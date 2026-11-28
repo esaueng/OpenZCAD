@@ -28,8 +28,12 @@ import { RemusKernel } from './remus-runtime';
  * Bumped whenever the JS half of a persisted session changes shape. 2: edge
  * selection records carry their faces' provenance, which an older record
  * lacks, so its session replays and records again instead of refusing carries.
+ * 3: the build result lists, per sketch it reached, the bodies its linked
+ * projections can follow (`sketchProjectionBodies`); an older record has no
+ * list, and restored as complete it would publish none, so its session
+ * replays the sketches instead.
  */
-export const PERSISTED_HISTORY_SESSION_FORMAT = 2;
+export const PERSISTED_HISTORY_SESSION_FORMAT = 3;
 
 export interface PersistedHistorySession {
   format: typeof PERSISTED_HISTORY_SESSION_FORMAT;

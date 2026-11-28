@@ -241,6 +241,10 @@ export class PreparedEditSession {
         before.sketchProjections ?? new Map()
       ) ||
       !sameMap(
+        result.sketchProjectionBodies ?? new Map(),
+        before.sketchProjectionBodies ?? new Map()
+      ) ||
+      !sameMap(
         result.sketchObjectOverrides ?? new Map(),
         before.sketchObjectOverrides ?? new Map()
       ) ||
