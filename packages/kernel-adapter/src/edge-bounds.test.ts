@@ -675,6 +675,32 @@ describe('rational quadratic bounds against exact arithmetic', () => {
     expect(edge![4]).toBeGreaterThanOrEqual(10);
   });
 
+  it('falls back to the control points where a trimmed piece is too wide to read', () => {
+    // The piece width 2e308 overflows while the trim offsets stay finite,
+    // so both divisions gave 0; the top y = 10 at the middle must be held.
+    const kernel: EdgeBoundsKernel = {
+      getEdgeCurveType: () => 'BSPLINE',
+      getEdgeNurbsData: () => ({
+        degree: 2,
+        knots: [-1e308, -1e308, -1e308, 1e308, 1e308, 1e308],
+        controlPoints: [
+          [0, 0, 0],
+          [5, 20, 0],
+          [10, 0, 0]
+        ],
+        weights: [1, 1, 1]
+      }),
+      getEdgeVertices: () => Float64Array.of(3.75, 7.5, 0, 6.25, 7.5, 0),
+      getEdgeParamSpan: () => Float64Array.of(-5e307, 5e307),
+      evaluateEdgeCurve: () => {
+        throw new Error('A stored curve is read from its control points.');
+      }
+    };
+    const edge = conservativeEdgeBounds(kernel, 0);
+    expect(edge).not.toBeNull();
+    expect(edge![4]).toBeGreaterThanOrEqual(10);
+  });
+
   it('falls back to the control points where the differences overflow', () => {
     // y(1/2) = (−1 + 4 − 1) / (1 + 4 + 1) × 1e308 ≈ 3.33e307, but p1 − p0
     // is 2e308: not a double.

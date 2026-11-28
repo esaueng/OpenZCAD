@@ -540,11 +540,15 @@ function nurbsEdgeBounds(
       const from = Math.max(span[0], start);
       const to = Math.min(span[1], end);
       if (!(from <= to)) return;
+      // A piece too wide for a double (knots near ±1e308) gives no span to
+      // read the interior from: NaN makes the piece read its control points.
+      const width = end - start;
+      const readable = Number.isFinite(width) && width > 0;
       const bounds = rationalQuadraticBounds(
         [point(2 * piece), point(2 * piece + 1), point(2 * piece + 2)],
         weights.slice(2 * piece, 2 * piece + 3),
-        (from - start) / (end - start),
-        (to - start) / (end - start)
+        readable ? (from - start) / width : NaN,
+        readable ? (to - start) / width : NaN
       );
       growBox(box, bounds.slice(0, 3));
       growBox(box, bounds.slice(3));
