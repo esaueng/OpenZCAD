@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import type { PlaneBasis } from '@openzcad/geometry';
 import {
   KERNEL_ARC_END_TOLERANCE,
-  PATH_ARC_CLOSABLE_RATIO,
   PATH_ARC_END_TOLERANCE_MM,
   circlePathSeamAngle,
   pathArcSpan,
@@ -102,8 +101,7 @@ describe('sweep path arc span', () => {
     expect(pathArcSpan(180, 450, 30, { oneEdge: false })).toEqual({
       kind: 'open',
       sweep: rad(270),
-      pieces: 3,
-      closable: false
+      pieces: 3
     });
     // A full turn is still closed, and refused by a sampled sweep by name.
     expect(pathArcSpan(180, 540, 20, { oneEdge: false })).toEqual({
@@ -137,20 +135,15 @@ describe('sweep path arc span', () => {
         const span = at(gapMm);
         // Open in every unit, a metre document's too: whether the kernel
         // can keep such ends apart there is the kernel's to say, and the
-        // closed circle is this arc's second reading if it cannot.
+        // arc is not closed for it either way.
         expect(span.kind, `${unit}, ${gapMm} mm`).toBe('open');
         if (span.kind === 'open') {
           const gapInUnits = gapMm / millimetresPerUnit;
           expect(span.pieces).toBe(
             gapInUnits <= KERNEL_ARC_END_TOLERANCE ? 2 : 1
           );
-          expect(span.closable).toBe(true);
         }
-        expect(at(gapMm, false)).toMatchObject({
-          kind: 'open',
-          pieces: 4,
-          closable: false
-        });
+        expect(at(gapMm, false)).toMatchObject({ kind: 'open', pieces: 4 });
       }
       expect(at(0.000005).kind, unit).toBe('closed');
       expect(at(0.000005, false)).toMatchObject({ kind: 'open', pieces: 4 });
@@ -162,46 +155,37 @@ describe('sweep path arc span', () => {
     });
   });
 
-  // Review of #2455, round 3: no join distance of the kernel's is guessed
-  // at. An open arc is built open, and only one that nearly closes may be
-  // read again as the closed circle when the kernel refuses it.
-  it('offers the closed circle only for an arc that nearly closes', () => {
+  // Review of #2455, round 4: an open arc has one reading, the arc as
+  // drawn. A gap that is small beside the radius may be meant (a clip's
+  // opening), so nothing marks such an arc as one to close.
+  it('reads an arc with a small gap as the open arc alone', () => {
     const degreesFor = (gap: number, radius: number) =>
       (2 * Math.asin(gap / (2 * radius)) * 180) / Math.PI;
-    for (const radius of [0.02, 20, 100_000]) {
-      const closable = (gap: number, oneEdge = true) => {
-        const span = pathArcSpan(180, 540 - degreesFor(gap, radius), radius, {
-          oneEdge,
-          // Metres at the smallest radius, so its gaps are above the
-          // 0.00001 mm inside which an arc is the closed circle outright.
-          millimetresPerUnit: radius < 1 ? 1000 : 1
-        });
-        if (span.kind !== 'open') throw new Error(`Expected open: ${gap}`);
-        return span.closable;
-      };
-      // A thousandth of the radius, either side.
-      expect(closable(radius * PATH_ARC_CLOSABLE_RATIO * 0.9)).toBe(true);
-      expect(closable(radius * PATH_ARC_CLOSABLE_RATIO * 1.1)).toBe(false);
-      // A sampled sweep has one reading, its quarter turns.
-      expect(closable(radius * PATH_ARC_CLOSABLE_RATIO * 0.9, false)).toBe(
-        false
-      );
+    // Exactly these keys: no mark of a second reading beside them.
+    const openAlone = (
+      span: ReturnType<typeof pathArcSpan>,
+      pieces: number
+    ) => {
+      expect(span).toMatchObject({ kind: 'open', pieces });
+      expect(Object.keys(span).sort()).toEqual(['kind', 'pieces', 'sweep']);
+    };
+    // A C-clip: radius 100, its ends 0.09 apart (0.0009 of the radius).
+    const clip = 360 - degreesFor(0.09, 100);
+    for (const millimetresPerUnit of [1, 10, 25.4, 1000]) {
+      const span = pathArcSpan(180, 180 + clip, 100 / millimetresPerUnit, {
+        millimetresPerUnit
+      });
+      openAlone(span, 1);
+      expect(span.kind === 'open' && span.sweep).toBeCloseTo(rad(clip), 12);
     }
-    // 359° of a radius-20 circle stops 0.35 mm short: an open arc, only.
-    expect(pathArcSpan(180, 539, 20)).toMatchObject({ closable: false });
-    // An arc that barely left its start is no nearer to closing.
-    expect(pathArcSpan(180, 180.01, 20)).toMatchObject({
-      kind: 'open',
-      closable: false
-    });
-    // The split arc of an inch document, 0.00015 mm short: two edges, with
-    // the closed circle to fall back on. The span has no position to read,
-    // so it is the same arc 200 m from the origin.
-    expect(
-      pathArcSpan(180, 540 - degreesFor(0.00015, 20), 20 / 25.4, {
-        millimetresPerUnit: 25.4
-      })
-    ).toMatchObject({ kind: 'open', pieces: 2, closable: true });
+    // The split arc of an inch document, 0.00015 mm short: two edges and
+    // nothing else. The span has no position to read, so it is the same arc
+    // 200 m from the origin.
+    const short = 360 - degreesFor(0.00015, 20);
+    openAlone(
+      pathArcSpan(180, 180 + short, 20 / 25.4, { millimetresPerUnit: 25.4 }),
+      2
+    );
   });
 
   it('leaves an arc with no radius to the kernel', () => {

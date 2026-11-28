@@ -448,12 +448,16 @@ describe(
       });
     }
 
-    // Review of #2455, round 3. The kernel joins path ends across a distance
-    // that grows with how far the path stands from the origin, so 200 m out
-    // it reads these ends as one point and refuses the open arc for the
-    // corner it then finds there. Its join distance is not guessed at: the
-    // arc is built as drawn, and read as the closed circle only when the
-    // kernel has refused it open.
+    // Review of #2455, rounds 3 and 4. The kernel joins path ends across a
+    // distance that grows with how far the path stands from the origin, so
+    // far enough out it reads an arc's two ends as one point and refuses the
+    // open arc for the corner it then finds there. That refusal is the
+    // sweep's answer, as it is on main: an open arc is built as drawn and is
+    // never read as the closed circle, because its gap may be meant.
+    const CORNER_REFUSAL = (degrees: string) =>
+      `The sweep path has a ${degrees}° corner next to an arc. A mitre is cut only between straight lines: set Corners to Round, or join the arc tangentially.`;
+    const FOLD_REFUSAL =
+      'The sweep would fold through itself: the path runs along the profile, or the profile is too big for a bend and reaches past the bend’s centre. Draw the profile across the path, or use a larger bend radius or a smaller profile.';
     const farStart = (units: UnitSystem, offset: number, radius: number) =>
       profileSketch(createProjectDocument('Far', user, units), {
         objectKind: 'circle',
@@ -473,77 +477,127 @@ describe(
       startAngleDeg: 180,
       endAngleDeg: 540 - (2 * Math.asin(gap / (2 * radius)) * 180) / Math.PI
     });
+    const refusalOf = (document: ProjectDocument, bodyId: BodyId) => {
+      expect(document.derived.bodyRepresentations[bodyId]).toBeUndefined();
+      const [warning] = document.derived.featureWarnings ?? [];
+      return plainRefusal(warning!.message).message;
+    };
 
-    for (const [units, millimetres, edges] of [
-      ['mm', 1, 'one edge'],
-      ['inch', 25.4, 'two edges'],
-      // A metre document's kernel joins ends 0.001 mm apart at the origin
-      // already, so there the arc is a ring at both places.
-      ['m', 1000, 'two edges']
-    ] as [UnitSystem, number, string][]) {
+    // The arc 0.00015 mm short of a full turn, where the kernel joins its
+    // ends: 200 m from the origin in millimetres and inches, and anywhere in
+    // a metre document, whose kernel joins ends 0.001 mm apart at the origin
+    // already. Main refuses each of these too; none is a ring.
+    for (const [units, millimetres, offsetMm] of [
+      ['mm', 1, 200_000],
+      ['inch', 25.4, 200_000],
+      ['m', 1000, 0],
+      ['m', 1000, 200_000]
+    ] as [UnitSystem, number, number][]) {
+      it(`refuses an arc 0.00015 mm short of a full turn ${offsetMm} mm from the origin in ${units}, where the kernel joins its ends`, async () => {
+        const offset = offsetMm / millimetres;
+        const { document, bodyId } = await built(
+          sweepAlong(farStart(units, offset, OUTER / millimetres), [
+            shortArc(offset, PATH_RADIUS / millimetres, GAP_MM / millimetres)
+          ])
+        );
+        expect(refusalOf(document, bodyId)).toBe(CORNER_REFUSAL('0'));
+      });
+    }
+
+    // A C-clip: a disc of radius 3 carried round a radius-100 arc that stops
+    // 0.09 mm short of closing. The opening is the part. Its gap is 0.0009
+    // of the radius in every unit, and round 3's second reading of such an
+    // arc made a capless closed ring of it 100 km from the origin.
+    const CLIP_RADIUS = 100;
+    const CLIP_GAP = 0.09;
+    const CLIP_VOLUME =
+      Math.PI *
+      OUTER ** 2 *
+      CLIP_RADIUS *
+      (2 * Math.PI - 2 * Math.asin(CLIP_GAP / (2 * CLIP_RADIUS)));
+
+    for (const [units, millimetres] of [
+      ['mm', 1],
+      ['inch', 25.4]
+    ] as [UnitSystem, number][]) {
       for (const offsetMm of [0, 200_000]) {
-        it(`builds an arc 0.00015 mm short of a full turn (${edges}) ${offsetMm} mm from the origin in ${units}`, async () => {
+        it(`builds a C-clip open, with its two caps, ${offsetMm} mm from the origin in ${units}`, async () => {
           const offset = offsetMm / millimetres;
-          const radius = PATH_RADIUS / millimetres;
           const { document, bodyId } = await built(
             sweepAlong(farStart(units, offset, OUTER / millimetres), [
-              shortArc(offset, radius, GAP_MM / millimetres)
+              shortArc(
+                offset,
+                CLIP_RADIUS / millimetres,
+                CLIP_GAP / millimetres
+              )
             ])
           );
           expect(document.derived.warnings).toEqual([]);
           expect(document.derived.featureWarnings ?? []).toEqual([]);
-          const counts = surfaceCounts(document, bodyId);
-          if (offsetMm === 0 && units !== 'm') {
-            // Where the kernel can tell the ends apart: a tube, two caps.
-            expect(counts.plane).toBe(2);
-          } else {
-            // Where it cannot: the ring it reads the path as.
-            expect(Object.keys(counts)).toEqual(['torus']);
-          }
+          expect(surfaceCounts(document, bodyId)).toEqual({
+            plane: 2,
+            torus: 1
+          });
           expect(
             rel(
               document.derived.bodyRepresentations[bodyId]!.volume,
-              SOLID_RING / millimetres ** 3
+              CLIP_VOLUME / millimetres ** 3
             )
-          ).toBeLessThan(1e-5);
+          ).toBeLessThan(1e-9);
         });
       }
+
+      it(`never closes a C-clip into a ring 100 km from the origin in ${units}`, async () => {
+        // There the kernel joins ends 0.1 mm apart and refuses the arc, as
+        // it does on main. The clip is refused; its opening is not sealed.
+        const offset = 100_000_000 / millimetres;
+        const { document, bodyId } = await built(
+          sweepAlong(farStart(units, offset, OUTER / millimetres), [
+            shortArc(offset, CLIP_RADIUS / millimetres, CLIP_GAP / millimetres)
+          ])
+        );
+        expect(refusalOf(document, bodyId)).toBe(CORNER_REFUSAL('0.1'));
+      });
     }
 
-    it('keeps the open arc’s refusal when the closed circle is refused too', async () => {
+    it('shows the open arc’s own refusal for a profile too big for it, as main does', async () => {
       // A disc of radius 25 reaches past the centre of a radius-20 path, so
-      // no reading of it sweeps. 200 m out the kernel refuses the open arc
-      // for the corner where it joins the ends, and then the closed circle
-      // for a profile that reaches past the arc's axis: the refusal shown
-      // is the first, of the path as drawn.
-      const offset = 200_000;
+      // nothing sweeps it. Where the kernel keeps the arc's ends apart it
+      // says so: at the origin, and 200 m out when the arc stops 0.05 mm
+      // short.
+      for (const [offset, gap] of [
+        [0, GAP_MM],
+        [200_000, 0.05]
+      ] as const) {
+        const { document, bodyId } = await built(
+          sweepAlong(farStart('mm', offset, 25), [
+            shortArc(offset, PATH_RADIUS, gap)
+          ])
+        );
+        expect(refusalOf(document, bodyId), `${offset}`).toBe(FOLD_REFUSAL);
+      }
+      // 200 m out with the ends 0.00015 mm apart the kernel joins them and
+      // refuses the path for that corner before it looks at the profile.
+      // That is the open build's refusal, the same as main's: no second
+      // sweep is tried, so none can stand in front of it or behind it.
       const { document, bodyId } = await built(
-        sweepAlong(farStart('mm', offset, 25), [
-          shortArc(offset, PATH_RADIUS, GAP_MM)
+        sweepAlong(farStart('mm', 200_000, 25), [
+          shortArc(200_000, PATH_RADIUS, GAP_MM)
         ])
       );
-      expect(document.derived.bodyRepresentations[bodyId]).toBeUndefined();
-      const [warning] = document.derived.featureWarnings ?? [];
-      expect(plainRefusal(warning!.message).message).toBe(
-        'The sweep path has a 0° corner next to an arc. A mitre is cut only between straight lines: set Corners to Round, or join the arc tangentially.'
-      );
+      expect(refusalOf(document, bodyId)).toBe(CORNER_REFUSAL('0'));
     });
 
     it('leaves an arc drawn visibly short refused, never closed for it', async () => {
       // 0.05 mm short at radius 20, 100 km out, where the kernel joins ends
-      // 0.1 mm apart. That gap is a quarter of a hundredth of the radius,
-      // nothing the closed circle may stand in for, so the refusal stays.
+      // 0.1 mm apart: refused for the corner, as on main.
       const offset = 100_000_000;
       const { document, bodyId } = await built(
         sweepAlong(farStart('mm', offset, OUTER), [
           shortArc(offset, PATH_RADIUS, 0.05)
         ])
       );
-      expect(document.derived.bodyRepresentations[bodyId]).toBeUndefined();
-      const [warning] = document.derived.featureWarnings ?? [];
-      expect(plainRefusal(warning!.message).message).toBe(
-        'The sweep path has a 0.1° corner next to an arc. A mitre is cut only between straight lines: set Corners to Round, or join the arc tangentially.'
-      );
+      expect(refusalOf(document, bodyId)).toBe(CORNER_REFUSAL('0.1'));
     });
 
     it('tells a sampled sweep that only an exact one follows a closed curve', async () => {

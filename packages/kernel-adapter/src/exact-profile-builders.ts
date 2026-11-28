@@ -2656,19 +2656,8 @@ export function sweepPathEdges(
    * through a full turn, is then one closed edge, a circle seamed where it
    * crosses this profile's plane. Without it a closed curve is refused, as
    * a sampled sweep, a guide rail and a loft guide all need.
-   *
-   * An open arc that nearly closes (`closable` of `pathArcSpan`) has two
-   * readings. It is built open, as drawn, and reported through
-   * `onNearlyClosedArc`; with `closeNearlyClosedArcs` it is built as the
-   * closed circle instead, seamed where it was drawn from, for the exact
-   * sweep to try once the kernel has refused it open.
    */
-  closedPath?: {
-    plane: PlaneBasis;
-    near: Vec3;
-    closeNearlyClosedArcs?: boolean;
-    onNearlyClosedArc?: () => void;
-  }
+  closedPath?: { plane: PlaneBasis; near: Vec3 }
 ): number[] {
   const sketch = findSketch(document, path.sketchId);
   if (!sketch) {
@@ -2818,12 +2807,6 @@ export function sweepPathEdges(
       // A full turn is a closed path, seamed where the arc was drawn from.
       if (!closedPath) throw new Error(CLOSED_PATH_NEEDS_EXACT);
       return [closedCirclePathEdge(kernel, basis, center2, radius, start)];
-    }
-    if (span.closable && closedPath) {
-      if (closedPath.closeNearlyClosedArcs) {
-        return [closedCirclePathEdge(kernel, basis, center2, radius, start)];
-      }
-      closedPath.onNearlyClosedArc?.();
     }
     const { sweep, pieces } = span;
     const center = planePoint3(basis, center2);
@@ -3304,9 +3287,6 @@ export function resolveSweepOptions(
   return Object.keys(options).length > 0 ? options : null;
 }
 
-/** The `kernelCode` of a sweep the kernel's exact sweep itself refused. */
-const EXACT_SWEEP_REFUSED = 'exact_sweep_refused';
-
 /**
  * M04: the exact in-place sweep. The profile stays where it is and the
  * kernel carries it along the path's lines and whole arcs as exact surfaces
@@ -3323,7 +3303,7 @@ const EXACT_SWEEP_REFUSED = 'exact_sweep_refused';
  * with the kernel's sentence, never a bare build failure.
  */
 function typedExactSweep(run: () => number): number {
-  return typedModelingCall(EXACT_SWEEP_REFUSED, run);
+  return typedModelingCall('exact_sweep_refused', run);
 }
 
 /**
@@ -3435,8 +3415,6 @@ function exactSweepSolid(
       )
     );
   }
-  const seam = { plane: profilePlane, near: profilePoint };
-  let nearlyClosedArcs = false;
   const edges = sweepPathEdges(
     kernel,
     document,
@@ -3444,84 +3422,43 @@ function exactSweepSolid(
     scope,
     sketchBases,
     false,
-    {
-      ...seam,
-      onNearlyClosedArc: () => {
-        nearlyClosedArcs = true;
-      }
-    }
+    { plane: profilePlane, near: profilePoint }
   );
-  const sweepAlong = (pathEdges: readonly number[]): number => {
-    if (options) {
-      try {
-        return typedExactSweep(() =>
-          kernel.sweepExactWithOptions(
-            face,
-            Uint32Array.from(pathEdges),
-            JSON.stringify(options)
-          )
-        );
-      } catch (error) {
-        const rounded = touchingRoundPathEdges(
-          kernel,
-          document,
-          path,
-          options,
-          scope,
-          sketchBases
-        );
-        if (!rounded) throw error;
-        // What refuses the joined path is the sweep's own reason: the first
-        // refusal only said the rounds did not fit, and they do.
-        return typedExactSweep(() =>
-          rounded.options
-            ? kernel.sweepExactWithOptions(
-                face,
-                Uint32Array.from(rounded.edges),
-                JSON.stringify(rounded.options)
-              )
-            : kernel.sweepExact(face, Uint32Array.from(rounded.edges))
-        );
-      }
-    }
-    return typedExactSweep(() =>
-      kernel.sweepExact(face, Uint32Array.from(pathEdges))
-    );
-  };
-  try {
-    return sweepAlong(edges);
-  } catch (error) {
-    // The path has an open arc that nearly closes, and the kernel refused
-    // the sweep. Where such an arc stands far from the model's origin the
-    // kernel joins its two ends as one point and refuses the path for the
-    // corner it finds there; how far is far is the kernel's own, so it is
-    // asked, not predicted: the path is tried once more with those arcs as
-    // the closed circles the kernel reads them as. The circle is the arc
-    // plus the sliver that closes it, so a refusal of anything else about
-    // the sweep (a profile the path folds through, an option an arc cannot
-    // take) refuses it as well, and then the first refusal, of the path as
-    // drawn, is the one shown. Only the sweep's own refusal is tried again,
-    // only for such an arc, and only once.
-    if (
-      !nearlyClosedArcs ||
-      !(error instanceof KernelRefusal) ||
-      error.kernelCode !== EXACT_SWEEP_REFUSED
-    ) {
-      throw error;
-    }
-    let closed: number;
+  if (options) {
     try {
-      closed = sweepAlong(
-        sweepPathEdges(kernel, document, path, scope, sketchBases, false, {
-          ...seam,
-          closeNearlyClosedArcs: true
-        })
+      return typedExactSweep(() =>
+        kernel.sweepExactWithOptions(
+          face,
+          Uint32Array.from(edges),
+          JSON.stringify(options)
+        )
       );
-    } catch {
-      throw error;
+    } catch (error) {
+      const rounded = touchingRoundPathEdges(
+        kernel,
+        document,
+        path,
+        options,
+        scope,
+        sketchBases
+      );
+      if (!rounded) throw error;
+      // What refuses the joined path is the sweep's own reason: the first
+      // refusal only said the rounds did not fit, and they do.
+      return typedExactSweep(() =>
+        rounded.options
+          ? kernel.sweepExactWithOptions(
+              face,
+              Uint32Array.from(rounded.edges),
+              JSON.stringify(rounded.options)
+            )
+          : kernel.sweepExact(face, Uint32Array.from(rounded.edges))
+      );
     }
-    return closed;
   }
+  return typedExactSweep(() =>
+    kernel.sweepExact(face, Uint32Array.from(edges))
+  );
 }
 
 /**
