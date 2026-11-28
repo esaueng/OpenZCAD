@@ -8,6 +8,7 @@ import type {
   BodyRepresentation,
   BodyId,
   EdgeTopology,
+  EdgeTopologyReferenceV5,
   FaceTopology,
   FaceTopologyReferenceV5,
   FeatureId
@@ -52,7 +53,11 @@ function bodyWith(
     bodyId: 'body_1' as BodyId,
     name: 'Part',
     source: 'primitive',
-    mesh: { kind: 'mesh', vertices: Float32Array.from([]), indices: Uint32Array.from([]) },
+    mesh: {
+      kind: 'mesh',
+      vertices: Float32Array.from([]),
+      indices: Uint32Array.from([])
+    },
     faceCount: faces.length,
     color: '#888888',
     exportableStep: true,
@@ -76,6 +81,26 @@ function lineage(name: string): FaceTopologyReferenceV5 {
       centroid: [0, 0, 0],
       analytic: { kind: 'none' },
       closure: { u: 'open', v: 'open' }
+    }
+  };
+}
+
+function sectionEdge(name: string, hash: number): EdgeTopologyReferenceV5 {
+  return {
+    kind: 'edge',
+    producingFeatureId: 'feature_1' as FeatureId,
+    lineageName: name,
+    currentHash: hash,
+    witnessVersion: 1,
+    witness: {
+      curveType: 'line',
+      length: 1,
+      closed: false,
+      endpoints: [
+        [0, 0, 0],
+        [1, 0, 0]
+      ],
+      midpoint: [0, 0, 0]
     }
   };
 }
@@ -151,6 +176,53 @@ describe('fail-closed topology resolution', () => {
     const twins = bodyWith([], [edge(3), edge(3)]);
     const found = resolveEdge(twins, { hash: 3 });
     expect(!found.ok && found.reason).toBe('ambiguous');
+  });
+
+  it('lets the hash outrank a section cut edge name that names another span', () => {
+    // D03 section edges are named by line segment, so a name can come to
+    // mean another span; the hash still says which edge was dimensioned.
+    const named = (hash: number, name: string): EdgeTopology => ({
+      ...edge(hash),
+      reference: sectionEdge(name, hash)
+    });
+    const body = bodyWith(
+      [],
+      [
+        named(11, 'section.edge.box.front@1'),
+        named(14, 'section.edge.box.front@2')
+      ]
+    );
+    const stale = {
+      hash: 11,
+      reference: sectionEdge('section.edge.box.front@2', 11)
+    };
+    const found = resolveEdge(body, stale);
+    expect(found.ok && found.index).toBe(0);
+    // No edge carries the hash (its jog moved): the name answers.
+    const moved = resolveEdge(body, {
+      hash: 99,
+      reference: sectionEdge('section.edge.box.front@2', 99)
+    });
+    expect(moved.ok && moved.index).toBe(1);
+    // Several edges carry it: the name picks only one of them, never another.
+    const twins = bodyWith(
+      [],
+      [
+        named(5, 'section.edge.box.front@0'),
+        edge(5),
+        named(6, 'section.edge.box.front@1')
+      ]
+    );
+    const picked = resolveEdge(twins, {
+      hash: 5,
+      reference: sectionEdge('section.edge.box.front@0', 5)
+    });
+    expect(picked.ok && picked.index).toBe(0);
+    const elsewhere = resolveEdge(twins, {
+      hash: 5,
+      reference: sectionEdge('section.edge.box.front@1', 5)
+    });
+    expect(!elsewhere.ok && elsewhere.reason).toBe('ambiguous');
   });
 
   it('has a plain-words message for every reason', () => {

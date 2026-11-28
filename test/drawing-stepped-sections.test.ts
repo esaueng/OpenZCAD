@@ -29,6 +29,8 @@ import {
   sectionLineOnPage
 } from '../apps/web/src/lib/drawing/sheetPage';
 import { sectionPlaneKey } from '../apps/web/src/lib/drawing/sheetSources';
+import { referenceTrust } from '../apps/web/src/lib/drawing/annotations';
+import { resolveEdge } from '../apps/web/src/lib/topologyResolution';
 
 /**
  * D03 stepped (offset) sections (schema v93): an aligned section whose
@@ -352,6 +354,14 @@ describe('stepped section steps that change no depth', () => {
       { at: 15, depth: 5 },
       { at: 26, depth: 2 }
     ]);
+    // A depth typed in another unit and converted back is that depth: an
+    // inch cut at -0.3 with a jog typed as the 7.62 mm it shows.
+    const jog = { at: 1, depth: -7.62 / 25.4 };
+    expect(jog.depth).not.toBe(-0.3);
+    expect(drawingEffectiveSectionSteps(-0.3, [jog])).toEqual([]);
+    expect(
+      drawingEffectiveSectionSteps(-0.3, [{ at: 1, depth: -0.31 }])
+    ).toHaveLength(1);
     // A section whose every step is redundant goes to the worker plain.
     const section = sheetOf('body_1' as BodyId, {
       steps: [{ at: 6, depth: -3 }]
@@ -512,5 +522,57 @@ describe('stepped section segments at a repeated depth', () => {
     )!;
     expect(moved).toBe(firstSpan(after));
     expect(moved.length).toBeCloseTo(5, 9);
+  });
+});
+
+describe('a section dimension after the line is counted another way', () => {
+  /** The cut edge on the block's front face (y = 0) at height `z`. */
+  const frontAt = (body: SectionBody, z: number) =>
+    body.edgeTopology.find((edge) => {
+      const p = edge.points;
+      if (edge.curve?.type !== 'LINE') return false;
+      for (let i = 0; i + 2 < p.length; i += 3)
+        if (Math.abs(p[i + 1]!) > 1e-9 || Math.abs(p[i + 2]! - z) > 1e-9)
+          return false;
+      return true;
+    });
+
+  it('keeps a dimension on its edge when a reused span name names another (review of #2462)', async () => {
+    // Cut at z = 3, stepping to z = 3 (redundant) at x = 6, z = 5 at x = 15
+    // and z = 2 at x = 26. The plane-indexed names counted the redundant
+    // step, so the 11 mm front edge (x 15–26) was `@2`; without it, `@2` is
+    // the 14 mm edge (x 26–40).
+    const document = block();
+    const bodyId = document.bodyOrder[0]!;
+    const body = (
+      await adapter.drawingSection(
+        document,
+        [bodyId],
+        topCut(-3, [
+          { at: 6, depth: -3 },
+          { at: 15, depth: -5 },
+          { at: 26, depth: -2 }
+        ])
+      )
+    )[bodyId]!;
+    const eleven = frontAt(body, 5)!;
+    const fourteen = frontAt(body, 2)!;
+    expect(eleven.length).toBeCloseTo(11, 9);
+    expect(fourteen.length).toBeCloseTo(14, 9);
+    expect(eleven.reference?.lineageName).toMatch(/@1$/);
+    const reused = fourteen.reference!.lineageName;
+    expect(reused).toMatch(/@2$/);
+    // The dimension as saved: the 11 mm edge's hash and witness, `@2`.
+    const saved = {
+      bodyId,
+      hash: eleven.hash,
+      reference: { ...eleven.reference!, lineageName: reused }
+    };
+    expect(referenceTrust(saved)).toBe('trusted');
+    const representation = {
+      topology: { faces: [], edges: body.edgeTopology }
+    } as unknown as Parameters<typeof resolveEdge>[0];
+    const found = resolveEdge(representation, saved);
+    expect(found.ok && found.entry).toBe(eleven);
   });
 });

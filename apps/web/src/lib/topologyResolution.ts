@@ -136,6 +136,16 @@ function hashMatches<T extends Identified>(
  * A lineage rung that finds MORE THAN ONE fails immediately and does not fall
  * through: two entries claiming the same lineage name is an ambiguity that the
  * hash cannot adjudicate, and ADR-011 forbids picking.
+ *
+ * A drawing section's cut edge (D03, `section.edge.<face>@<segment>`) is the
+ * exception: its name counts the line's segments, so a document whose
+ * segments were counted another way (a step at the depth the line already
+ * runs at, once counted and now dropped, or a section saved under the
+ * earlier plane-indexed names) can reuse a name for another span. There the
+ * hash outranks the name: one hash match is the edge even when the name
+ * names another, several hash matches resolve only to the one the name also
+ * names, and only when no edge carries the hash does the name answer (a jog
+ * that moved its span).
  */
 function resolve<T extends Identified>(
   entries: readonly T[] | undefined,
@@ -148,6 +158,12 @@ function resolve<T extends Identified>(
   // The hash rung is evaluated first even though lineage outranks it, so that
   // a lineage answer can still report whether the geometry itself is unchanged.
   const byHash = hashMatches(entries, identity);
+  if (
+    identity.reference?.kind === kind &&
+    isSectionSegmentName(identity.reference.lineageName)
+  ) {
+    return resolveSectionSegment(entries, identity.reference, byHash);
+  }
   if (identity.reference?.kind === kind) {
     const lineage = lineageMatches(entries, identity.reference);
     if (lineage.length === 1) {
@@ -173,6 +189,40 @@ function resolve<T extends Identified>(
     };
   }
   return { ok: false, reason: byHash.length === 0 ? 'not-found' : 'ambiguous' };
+}
+
+/** A D03 section cut edge's name, which counts the line's segments. */
+function isSectionSegmentName(name: string): boolean {
+  return /^section\.edge\..+@\d+$/.test(name);
+}
+
+/** {@link resolve} for a section cut edge: the hash outranks its name. */
+function resolveSectionSegment<T extends Identified>(
+  entries: readonly T[],
+  reference: TopologyReferenceV5,
+  byHash: { entry: T; index: number }[]
+): TopologyLookup<T> {
+  if (byHash.length === 1) {
+    const { entry, index } = byHash[0]!;
+    return { ok: true, entry, index, via: 'hash' };
+  }
+  const lineage = lineageMatches(entries, reference);
+  if (lineage.length > 1) return { ok: false, reason: 'ambiguous' };
+  if (byHash.length > 1) {
+    // The name may say which of the equal edges it is, never another one.
+    const named = lineage[0];
+    return named && byHash.some((match) => match.index === named.index)
+      ? { ok: true, entry: named.entry, index: named.index, via: 'hash' }
+      : { ok: false, reason: 'ambiguous' };
+  }
+  return lineage.length === 1
+    ? {
+        ok: true,
+        entry: lineage[0]!.entry,
+        index: lineage[0]!.index,
+        via: 'lineage'
+      }
+    : { ok: false, reason: 'not-found' };
 }
 
 export function resolveFace(

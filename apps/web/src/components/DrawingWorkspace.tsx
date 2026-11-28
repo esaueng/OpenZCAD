@@ -2461,6 +2461,7 @@ function AnnotationProperties(props: {
             </select>
           </label>
           <DrawingNumberField
+            key={selected.annotationId}
             label="Width (mm)"
             value={selected.widthMm}
             disabled={!editable}
@@ -7740,7 +7741,12 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const lengthField = modelLengthFieldProps(document.units, shownUnits);
   const viewProperties =
     selection === 'view' && selectedView ? (
-      <div className="drawing-panel-section is-selection">
+      // Keyed by the view: a value typed for one view commits to it even
+      // when a click on the canvas selects another first.
+      <div
+        key={`${sheet.sheetId}:${selectedView.viewId}`}
+        className="drawing-panel-section is-selection"
+      >
         <SelectionHeading
           title={`${viewLabel(selectedView)} view`}
           onDeselect={deselect}

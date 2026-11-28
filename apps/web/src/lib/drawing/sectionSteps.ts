@@ -1,4 +1,7 @@
-import type { DrawingSectionStep } from '@openzcad/shared';
+import {
+  MODEL_LENGTH_TOLERANCE,
+  type DrawingSectionStep
+} from '@openzcad/shared';
 
 /**
  * D03: where Add step puts a new step: half-way from the last step (or the
@@ -25,7 +28,8 @@ export function nextSectionStepAt(
 
 /**
  * Why step `index` cannot move to `at`, or null when it can: every step
- * needs its own position along the line (the document refuses two at one).
+ * needs its own position along the line (the document refuses two at one,
+ * and two within {@link MODEL_LENGTH_TOLERANCE} are one position).
  */
 export function sectionStepPositionError(
   steps: readonly DrawingSectionStep[],
@@ -33,7 +37,9 @@ export function sectionStepPositionError(
   at: number,
   format: (value: number) => string
 ): string | null {
-  const other = steps.findIndex((step, i) => i !== index && step.at === at);
+  const other = steps.findIndex(
+    (step, i) => i !== index && Math.abs(step.at - at) <= MODEL_LENGTH_TOLERANCE
+  );
   return other < 0
     ? null
     : `Each step needs its own position along the line: step ${other + 1} is already at ${format(at)}.`;

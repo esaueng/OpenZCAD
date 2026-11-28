@@ -44,4 +44,17 @@ describe('sectionStepPositionError', () => {
     // A step left where it is is no clash with itself.
     expect(sectionStepPositionError(steps, 0, 15, String)).toBeNull();
   });
+
+  it('counts a position a float off another as that position (review of #2462)', () => {
+    // 7.62 mm typed against a stored 0.3 in, converted back unrounded.
+    const inch = [
+      { at: 0.3, depth: -0.1 },
+      { at: 0.5, depth: -0.2 }
+    ];
+    expect(7.62 / 25.4).not.toBe(0.3);
+    expect(sectionStepPositionError(inch, 1, 7.62 / 25.4, String)).toMatch(
+      /step 1 is already at/
+    );
+    expect(sectionStepPositionError(inch, 1, 0.31, String)).toBeNull();
+  });
 });

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { convertLength, type UnitSystem } from '@openzcad/shared';
 
 /**
@@ -43,8 +43,16 @@ export function drawingFieldText(
 /**
  * A number the drawing properties edit. It commits only what was typed: a
  * focus change alone commits nothing, a blank or unreadable entry is
- * dropped, and once committed — accepted or refused — the field shows the
- * stored value again, so it never reads as a value the document refused.
+ * dropped, a typed value other than the stored one commits even when it
+ * matches the rounded text shown, and once committed — accepted or refused
+ * — the field shows the stored value again, so it never reads as a value
+ * the document refused.
+ *
+ * A field is bound to what it edits: key it by that (a view's id), so
+ * selecting another view makes a new field. A value typed and not yet
+ * committed when it goes (a click on another view on the canvas selects it
+ * before the field's blur) commits to the one it was typed for, never to
+ * the next one shown.
  */
 export function DrawingNumberField(props: {
   label: string;
@@ -69,18 +77,33 @@ export function DrawingNumberField(props: {
     props.trim ?? false
   );
   /** What was typed since the last commit; null while nothing was. */
-  const [draft, setDraft] = useState<string | null>(null);
-  const commit = () => {
-    if (draft === null) return;
-    setDraft(null);
-    const typed = draft.trim();
-    if (typed === '') return;
-    const value = Number(typed);
-    // Unreadable, or the value it shows typed back: nothing to change.
-    if (!Number.isFinite(value) || value === Number(resting)) return;
-    const stored = scale === 1 ? value : value / scale;
-    if (stored !== props.value) props.onCommit(stored);
+  const [draft, setDraftState] = useState<string | null>(null);
+  // The draft and the props it was last shown with, for a commit as the
+  // field goes (after its last render, before any blur).
+  const pending = useRef<string | null>(null);
+  const latest = useRef(props);
+  useLayoutEffect(() => {
+    latest.current = props;
+  });
+  const setDraft = (next: string | null) => {
+    pending.current = next;
+    setDraftState(next);
   };
+  const commit = () => {
+    const text = pending.current;
+    if (text === null) return;
+    setDraft(null);
+    commitTyped(text, latest.current);
+  };
+  useEffect(
+    () => () => {
+      const text = pending.current;
+      pending.current = null;
+      if (text !== null && !latest.current.disabled)
+        commitTyped(text, latest.current);
+    },
+    []
+  );
   return (
     <label className="drawing-field">
       <span>{props.label}</span>
@@ -98,4 +121,24 @@ export function DrawingNumberField(props: {
       />
     </label>
   );
+}
+
+/** Commits `text` typed in a field shown with `props`, when it changes it. */
+function commitTyped(
+  text: string,
+  props: { value: number; scale?: number; onCommit: (value: number) => void }
+): void {
+  const typed = text.trim();
+  if (typed === '') return;
+  const value = Number(typed);
+  if (!Number.isFinite(value)) return;
+  const scale = props.scale ?? 1;
+  // Converted back to the stored unit to twelve significant digits, far
+  // past any it shows, so a value typed as another unit shows it (7.62 mm
+  // for a stored 0.3 in) is that stored value, not one a float off it.
+  const stored = scale === 1 ? value : Number((value / scale).toPrecision(12));
+  // Whatever was typed commits unless it is the stored value itself, even
+  // when it reads like the rounded text shown (0 typed over 0.04 shown as
+  // 0.0).
+  if (stored !== props.value) props.onCommit(stored);
 }

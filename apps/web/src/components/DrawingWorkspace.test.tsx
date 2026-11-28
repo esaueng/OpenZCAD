@@ -3414,6 +3414,85 @@ describe('DrawingWorkspace section views (D03)', () => {
     expect(Number(second.value)).toBe(10);
   });
 
+  it('commits a value typed for one section to it when the canvas selects another first (review of #2462)', async () => {
+    resetRetainedProjections();
+    const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
+      bodyId
+    ])!;
+    const plain = withSection(fingerprint);
+    const a = plain.views.find((view) => view.section)!;
+    const sheet: DrawingSheet = {
+      ...plain,
+      views: [
+        ...plain.views.map((view) =>
+          view.section
+            ? { ...view, section: { ...view.section, depth: -3.96 } }
+            : view
+        ),
+        {
+          ...a,
+          viewId: 'dvw_section_b' as DrawingSheet['views'][number]['viewId'],
+          centerMm: { x: a.centerMm.x - 60, y: a.centerMm.y },
+          section: { ...a.section!, label: 'B', depth: -8 }
+        }
+      ]
+    };
+    const base = createProjectDocument('Bracket', toUserId('test'));
+    const document: ProjectDocument = {
+      ...base,
+      bodyOrder: [bodyId],
+      drawings: { sheets: [sheet] }
+    };
+    const bodies = { [bodyId]: cube() };
+    const onCommand = vi.fn((_command: AnyCommand) => true);
+    render(
+      <DrawingWorkspace
+        document={document}
+        bodies={bodies}
+        geometryPending={false}
+        defaultBodyIds={[bodyId]}
+        requestTessellation={displayTessellation(bodies)}
+        requestSection={() => Promise.resolve({ [bodyId]: halfCube() })}
+        editDisabledReason={null}
+        onCommand={onCommand}
+        onStatus={vi.fn()}
+      />
+    );
+    await userEvent.click(
+      within(
+        screen.getByRole('listbox', { name: 'Views on this sheet' })
+      ).getByRole('option', { name: 'Section A-A' })
+    );
+    const panel = screen.getByRole('complementary', {
+      name: 'Drawing properties'
+    });
+    const cutOfA =
+      within(panel).getByLabelText<HTMLInputElement>('Cut at X (mm)');
+    expect(cutOfA.value).toBe('3.96');
+    await userEvent.clear(cutOfA);
+    await userEvent.type(cutOfA, '6');
+    onCommand.mockClear();
+    // The canvas selects B on pointer-down, before the field's blur.
+    const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
+    fireEvent.pointerDown(
+      within(canvas).getByRole('button', { name: 'Section B-B view' }),
+      { button: 0, clientX: 100, clientY: 100 }
+    );
+    fireEvent.blur(cutOfA);
+    await waitFor(() => expect(onCommand).toHaveBeenCalledTimes(1));
+    const after = onCommand.mock.calls[0]![0].apply(document);
+    const depths = Object.fromEntries(
+      after.drawings!.sheets[0]!.views.flatMap((view) =>
+        view.section ? [[view.viewId, view.section.depth]] : []
+      )
+    );
+    expect(depths).toEqual({ [a.viewId]: -6, dvw_section_b: -8 });
+    // B's field shows B's own cut, not the value typed for A.
+    expect(
+      within(panel).getByLabelText<HTMLInputElement>('Cut at X (mm)').value
+    ).toBe('8');
+  });
+
   it('shows a refused section on its view and refuses export, without retrying', async () => {
     resetRetainedProjections();
     const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [

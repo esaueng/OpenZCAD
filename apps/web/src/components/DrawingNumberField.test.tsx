@@ -121,6 +121,81 @@ describe('DrawingNumberField', () => {
     expect(input().step).toBe('0.0005');
   });
 
+  it('commits an explicit zero over a value that shows as zero (review of #2462)', async () => {
+    const user = userEvent.setup();
+    const onCommit = vi.fn();
+    // A paper field to one decimal: a stored 0.04 shows as 0.0.
+    render(
+      <DrawingNumberField
+        label="Centre X (mm)"
+        value={0.04}
+        disabled={false}
+        onCommit={onCommit}
+      />
+    );
+    const field = screen.getByLabelText<HTMLInputElement>('Centre X (mm)');
+    expect(field.value).toBe('0.0');
+    // Through it without typing: nothing.
+    await user.click(field);
+    await user.tab();
+    await user.click(field);
+    await user.keyboard('{Enter}');
+    expect(onCommit).not.toHaveBeenCalled();
+    await user.clear(field);
+    await user.type(field, '0{Enter}');
+    expect(onCommit).toHaveBeenCalledWith(0);
+  });
+
+  it('reads a value typed as it shows in another unit as the stored value (review of #2462)', async () => {
+    const user = userEvent.setup();
+    const onCommit = vi.fn();
+    // An inch cut shown in millimetres: 0.3 in reads 7.62.
+    render(
+      <Field
+        initial={0.2}
+        onCommit={onCommit}
+        field={modelLengthFieldProps('inch', 'mm')}
+      />
+    );
+    await user.clear(input());
+    await user.type(input(), '7.62{Enter}');
+    expect(onCommit).toHaveBeenCalledWith(0.3);
+    expect(input().value).toBe('7.62');
+    // Typed again as it shows, it is the stored value: nothing.
+    await user.clear(input());
+    await user.type(input(), '7.62{Enter}');
+    expect(onCommit).toHaveBeenCalledTimes(1);
+  });
+
+  it('commits a typed value to the field it was typed in as that field goes (review of #2462)', async () => {
+    const user = userEvent.setup();
+    const commits: [string, number][] = [];
+    function Sections() {
+      const [target, setTarget] = useState('A');
+      return (
+        <>
+          <button type="button" onPointerDown={() => setTarget('B')}>
+            B
+          </button>
+          <DrawingNumberField
+            key={target}
+            label="Cut at Z (mm)"
+            value={target === 'A' ? 3.96 : 12}
+            disabled={false}
+            {...modelLengthFieldProps('mm', 'mm')}
+            onCommit={(value) => commits.push([target, value])}
+          />
+        </>
+      );
+    }
+    render(<Sections />);
+    await user.clear(input());
+    await user.type(input(), '6');
+    await user.click(screen.getByRole('button', { name: 'B' }));
+    expect(commits).toEqual([['A', 6]]);
+    expect(input().value).toBe('12');
+  });
+
   it('writes a value without float noise or a negative zero', () => {
     expect(drawingFieldText(0.1 + 0.2, 4, true)).toBe('0.3');
     expect(drawingFieldText(-0.00001, 4, true)).toBe('0');

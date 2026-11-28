@@ -1,4 +1,4 @@
-import { millimetresPerUnit } from './index';
+import { MODEL_LENGTH_TOLERANCE, millimetresPerUnit } from './index';
 import type { BodyId, Brand, UnitSystem, Vector3 } from './index';
 import {
   drawingAnnotationError,
@@ -532,9 +532,11 @@ export function drawingSectionStepAxis(
 
 /**
  * D03: a stepped section's steps that change its depth. A step to the depth
- * the line already runs at changes no plane, so it is dropped: the cut, its
- * named edges and its line are those of the same section without it. The
- * step stays in the document, editable to another depth later.
+ * the line already runs at (within {@link MODEL_LENGTH_TOLERANCE}, so a
+ * depth typed in another unit and converted back is still that depth)
+ * changes no plane, so it is dropped: the cut, its named edges and its line
+ * are those of the same section without it. The step stays in the document,
+ * editable to another depth later.
  */
 export function drawingEffectiveSectionSteps<T extends DrawingSectionStep>(
   depth: number,
@@ -543,7 +545,7 @@ export function drawingEffectiveSectionSteps<T extends DrawingSectionStep>(
   const out: T[] = [];
   let current = depth;
   for (const step of steps) {
-    if (step.depth === current) continue;
+    if (Math.abs(step.depth - current) <= MODEL_LENGTH_TOLERANCE) continue;
     out.push(step);
     current = step.depth;
   }

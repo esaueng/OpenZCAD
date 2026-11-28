@@ -1066,6 +1066,13 @@ export interface Vector3 {
   z: number;
 }
 
+/**
+ * The smallest model length told apart, in document units: two lengths or
+ * positions closer than this are one (the ADR-011 quantum below). Geometry's
+ * classification and healing tolerance is this value.
+ */
+export const MODEL_LENGTH_TOLERANCE = 1e-6;
+
 /** Integer coordinates measured in the frozen ADR-011 1e-6 document-unit quantum. */
 export type QuantizedTopologyPoint = [number, number, number];
 
