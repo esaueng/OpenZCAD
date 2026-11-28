@@ -472,9 +472,12 @@ function steppedCut(
  *   `section.edge.<face name>@<n>` under that face's feature, `n` as
  *   {@link sectionEdgeSlot} gives it.
  *
- * A name two edges would share (a plane crossing one cylinder twice) is
- * given to neither, and a body with no source lineage names nothing: both
- * stay hash-only, as before.
+ * A name two edges would share is given to neither (a plane crossing one
+ * cylinder twice). When they lie in different spans of the line, each is
+ * named for the declared plane its span starts at instead, so two spans
+ * one plane-indexed name would join keep a name apiece (and a name one
+ * span's edges still share is again given to none). A body with no
+ * source lineage names nothing: its edges stay hash-only, as before.
  */
 function sectionEdgeReferences(
   kernel: RemusKernel,
@@ -521,8 +524,15 @@ function sectionEdgeReferences(
     if (source) faceSource.set(handle, source);
   }
   const edgeToFaces = edgeToFaceMapOf(kernel, solid);
-  const generated = new Map<string, number[]>();
   const named = new Map<number, EdgeTopologyReferenceV5>();
+  /** The edges the section made, each beside one named face. */
+  const cut: {
+    handle: number;
+    face: FaceTopologyReferenceV5;
+    name: SectionEdgeName;
+    hash: EdgeTopologyReferenceV5['currentHash'];
+    witness: EdgeTopologyReferenceV5['witness'];
+  }[] = [];
   for (const candidate of resultCandidates) {
     if (candidate.kind !== 'edge') continue;
     const handle = candidate.handle;
@@ -537,27 +547,48 @@ function sectionEdgeReferences(
         continue;
       }
     }
-    const segment = sectionEdgeSlot(samples.get(handle), naming);
-    if (segment === null) continue;
+    const name = sectionEdgeName(samples.get(handle), naming);
+    if (name.slot === null) continue;
     const beside = (edgeToFaces[String(handle)] ?? []).flatMap((face) => {
       const source = faceSource.get(face);
       return source ? [source] : [];
     });
     if (beside.length !== 1) continue;
-    const face = beside[0]!;
-    const lineageName = `section.edge.${face.lineageName}@${segment}`;
-    const key = `${face.producingFeatureId}\u0000${lineageName}`;
-    generated.set(key, [...(generated.get(key) ?? []), handle]);
-    named.set(handle, {
+    cut.push({ handle, face: beside[0]!, name, hash, witness });
+  }
+  const keyOf = (face: FaceTopologyReferenceV5, slot: number) =>
+    `${face.producingFeatureId}\u0000${face.lineageName}@${slot}`;
+  const shared = new Map<string, typeof cut>();
+  for (const entry of cut) {
+    const key = keyOf(entry.face, entry.name.slot!);
+    shared.set(key, [...(shared.get(key) ?? []), entry]);
+  }
+  // Spans one name would join: each edge is named for its span's plane
+  // (an edge in no span among them, by none).
+  const bySpan = new Map<number, number | null>();
+  for (const group of shared.values()) {
+    const spans = new Set(group.flatMap((entry) => entry.name.span ?? []));
+    if (spans.size > 1)
+      for (const entry of group) bySpan.set(entry.handle, entry.name.span);
+  }
+  const generated = new Map<string, number[]>();
+  for (const entry of cut) {
+    const slot = bySpan.has(entry.handle)
+      ? bySpan.get(entry.handle)!
+      : entry.name.slot!;
+    if (slot === null) continue;
+    const key = keyOf(entry.face, slot);
+    generated.set(key, [...(generated.get(key) ?? []), entry.handle]);
+    named.set(entry.handle, {
       kind: 'edge',
-      producingFeatureId: face.producingFeatureId,
-      lineageName,
-      currentHash: hash,
+      producingFeatureId: entry.face.producingFeatureId,
+      lineageName: `section.edge.${entry.face.lineageName}@${slot}`,
+      currentHash: entry.hash,
       witnessVersion: 1,
-      witness
+      witness: entry.witness
     });
   }
-  // A generated name two edges share is no one's.
+  // A generated name two edges still share is no one's.
   for (const handles of generated.values())
     if (handles.length > 1) for (const handle of handles) named.delete(handle);
   for (const [handle, reference] of named) out.set(handle, reference);
@@ -615,21 +646,43 @@ export function sectionEdgeNaming(
  * As ever, `n` is the first declared plane (the section's own 0, the k-th
  * step's k) the edge lies in, to the kernel's precision: a section with no
  * depth declared twice names its edges exactly as it always has, so a
- * saved dimension keeps its name. Only an edge in a plane whose depth is
- * declared more than once (a line stepping out and back, or a step to the
- * depth it already runs at) is named by the segment of the line it lies in
- * instead, counted over the declared steps: two segments at one depth are
- * two names, a jog moving keeps each segment's, and the span a same-depth
- * step would start is named for the step the span holding it starts at.
+ * saved dimension keeps its name. Only an edge whose own plane has its
+ * depth declared more than once (a line stepping out and back, or a step
+ * to the depth it already runs at) is named by the segment of the line it
+ * lies in instead, counted over the declared steps: two segments at one
+ * depth are two names, a jog moving keeps each segment's, and the span a
+ * same-depth step would start is named for the step the span holding it
+ * starts at. Its own plane is the one its segment starts at, by identity:
+ * never another declared plane within the kernel's precision of it.
  */
 export function sectionEdgeSlot(
   samples: ArrayLike<number> | undefined,
   naming: SectionEdgeNaming
 ): number | null {
+  return sectionEdgeName(samples, naming).slot;
+}
+
+/** A cut edge's `n`, and the declared plane its segment starts at. */
+interface SectionEdgeName {
+  /** As {@link sectionEdgeSlot} gives it. */
+  slot: number | null;
+  /** The declared plane the segment holding the edge starts at, or null. */
+  span: number | null;
+}
+
+function sectionEdgeName(
+  samples: ArrayLike<number> | undefined,
+  naming: SectionEdgeNaming
+): SectionEdgeName {
   const plane = planeHolding(samples, naming.planes);
-  if (plane === null || !naming.repeated[plane]) return plane;
-  const span = segmentHolding(samples, naming.plane);
-  return span === null ? null : naming.slots[span]!;
+  if (plane === null) return { slot: null, span: null };
+  const segment = segmentHolding(samples, naming.plane);
+  const span = segment === null ? null : naming.slots[segment]!;
+  // Its own plane's depth is declared twice, or the plane-indexed name's
+  // is: the segment names it.
+  if ((span !== null && naming.repeated[span]) || naming.repeated[plane])
+    return { slot: span, span };
+  return { slot: plane, span };
 }
 
 /** The index of the section plane an edge lies wholly in, or null. */

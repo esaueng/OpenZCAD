@@ -862,3 +862,103 @@ describe('section edge names with no depth declared twice', () => {
     }
   });
 });
+
+describe('section edge names at a repeated or near-equal depth', () => {
+  it('keeps each declared slot of a repeated depth near another plane (review of #2462)', async () => {
+    // A 40 × 20 × 10 block at x = 100 000, cut at z = 3.00005 stepping to
+    // z = 3 at x = 50, z = 5 at x = 100 015 and z = 3 at x = 100 025. Both
+    // z = 3 front edges lie within the far block's precision of the
+    // section's own plane, but are the steps' planes: `@1` and `@3`, never
+    // one shared `@0` that names neither. Each keeps its name over a move.
+    const document = block();
+    const bodyId = document.bodyOrder[0]!;
+    const placed = (y: number) =>
+      transformBody(document, {
+        name: 'Far position',
+        targetBodyId: bodyId,
+        translation: { x: 100_000, y, z: 0 }
+      }).document;
+    const plane = topCut(-3.00005, [
+      { at: 50, depth: -3 },
+      { at: 100_015, depth: -5 },
+      { at: 100_025, depth: -3 }
+    ]);
+    const cut = async (y: number) => {
+      const moved = placed(y);
+      const id = moved.bodyOrder[0]!;
+      return {
+        id,
+        body: (await adapter.drawingSection(moved, [id], plane))[id]!
+      };
+    };
+    /** The z = 3 front edges at y = `y`, by x. */
+    const fronts = (body: SectionBody, y: number) =>
+      body.edgeTopology
+        .filter((edge) => {
+          const p = edge.points;
+          if (edge.curve?.type !== 'LINE') return false;
+          for (let i = 0; i + 2 < p.length; i += 3)
+            if (
+              Math.abs(p[i + 1]! - y) > 1e-6 ||
+              Math.abs(p[i + 2]! - 3) > 1e-6
+            )
+              return false;
+          return true;
+        })
+        .sort((a, b) => a.points[0]! - b.points[0]!);
+    const before = await cut(0);
+    const [first, second] = fronts(before.body, 0);
+    expect(fronts(before.body, 0)).toHaveLength(2);
+    expect(first!.length).toBeCloseTo(15, 6);
+    expect(second!.length).toBeCloseTo(15, 6);
+    expect(first!.reference?.lineageName).toMatch(/^section\.edge\..+@1$/);
+    expect(second!.reference?.lineageName).toMatch(/^section\.edge\..+@3$/);
+    expect(first!.reference?.lineageName.replace(/@1$/, '@3')).toBe(
+      second!.reference?.lineageName
+    );
+    const after = await cut(5);
+    const moved = fronts(after.body, 5);
+    expect(moved).toHaveLength(2);
+    expect(moved[0]!.hash).not.toBe(first!.hash);
+    expect(moved[1]!.hash).not.toBe(second!.hash);
+    expect(resolveOn(after.body, after.id, first!)).toBe(moved[0]);
+    expect(resolveOn(after.body, after.id, second!)).toBe(moved[1]);
+  });
+
+  it('names two spans one plane-indexed name would join for their own planes (review of #2462)', async () => {
+    // The block at x = 100 000 cut at z = 3, stepping to z = 5 at
+    // x = 100 010 and z = 3.00005 at x = 100 030: no depth declared twice,
+    // but both 10 mm front cut edges lie within the block's precision of
+    // z = 3, so main gave both `@0` and so neither a name. Each is named
+    // for its span's plane instead.
+    const source = block();
+    const document = transformBody(source, {
+      name: 'Far position',
+      targetBodyId: source.bodyOrder[0]!,
+      translation: { x: 100_000, y: 0, z: 0 }
+    }).document;
+    const bodyId = document.bodyOrder[0]!;
+    const plane = topCut(-3, [
+      { at: 100_010, depth: -5 },
+      { at: 100_030, depth: -3.00005 }
+    ]);
+    const body = (await adapter.drawingSection(document, [bodyId], plane))[
+      bodyId
+    ]!;
+    const front = body.edgeTopology
+      .filter((edge) => {
+        const p = edge.points;
+        if (edge.curve?.type !== 'LINE') return false;
+        for (let i = 0; i + 2 < p.length; i += 3)
+          if (Math.abs(p[i + 1]!) > 1e-6 || Math.abs(p[i + 2]! - 3) > 1e-4)
+            return false;
+        return true;
+      })
+      .sort((a, b) => a.points[0]! - b.points[0]!);
+    expect(front).toHaveLength(2);
+    expect(front[0]!.length).toBeCloseTo(10, 6);
+    expect(front[1]!.length).toBeCloseTo(10, 6);
+    expect(front[0]!.reference?.lineageName).toMatch(/^section\.edge\..+@0$/);
+    expect(front[1]!.reference?.lineageName).toMatch(/^section\.edge\..+@2$/);
+  });
+});
