@@ -6,6 +6,7 @@ import { Tooltip } from './Tooltip';
 import { PartsListModeProvider } from './ViewModeRail';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { parameterDisplayName } from '../lib/parameterDisplayName';
+import type { ExactExportControls } from '../lib/exactExportScope';
 
 /** Every format the Export mesh dialog offers; this said "3MF or STL". */
 const MESH_FORMATS = '3MF, STL, OBJ, glTF or PLY';
@@ -28,6 +29,12 @@ interface TweakPanelProps {
   exportUnavailableReason?: string | null;
   /** As TopBar's: why export is holding bodies back. */
   exportWithheld?: string | null;
+  /**
+   * #2097, #2102: what STEP and IGES say beside the shared scope. They
+   * leave mesh references out (`note`, `scopeLabel`) and are unavailable
+   * when the scope holds nothing else (`unavailableReason`).
+   */
+  exactExport?: ExactExportControls | null;
   onPreviewParameter?(name: string, expression: string | null): void;
   onSetParameter(
     name: string,
@@ -95,6 +102,7 @@ export function TweakPanel({
   exportScope,
   exportWithheld = null,
   exportUnavailableReason = null,
+  exactExport = null,
   onSetParameter,
   onViewActivityLog,
   onPreviewParameter,
@@ -171,6 +179,15 @@ export function TweakPanel({
         : (exportWithheld ??
           exportUnavailableReason ??
           'The model has no body to export');
+  // As TopBar's: STEP leaves mesh references out (#2102), and is off when
+  // the scope holds nothing else (#2097).
+  const stepScope = exactExport?.scopeLabel ?? exportScope;
+  const canExportStep = canExport && !exactExport?.unavailableReason;
+  const stepTitle = canExportStep
+    ? `Export ${stepScope ?? 'all bodies'} as STEP${exportWithheld ? `. ${exportWithheld}` : ''}${exactExport?.note ? `. ${exactExport.note}` : ''}`
+    : canExport && exactExport?.unavailableReason
+      ? exactExport.unavailableReason
+      : exportTitle('STEP');
   const table = parameterTable(parameters);
   return (
     <>
@@ -207,11 +224,11 @@ export function TweakPanel({
           </button>
         </Tooltip>
         <span className="tweak-rail-divider" aria-hidden="true" />
-        <Tooltip label="Export STEP" description={`${exportTitle('STEP')}`}>
+        <Tooltip label="Export STEP" description={stepTitle}>
           <button
             type="button"
-            aria-label={`Export STEP — ${exportScope ?? 'all bodies'}`}
-            disabled={!canExport}
+            aria-label={`Export STEP — ${stepScope ?? 'all bodies'}`}
+            disabled={!canExportStep}
             onClick={onExportStep}
           >
             <Download size={16} aria-hidden="true" />

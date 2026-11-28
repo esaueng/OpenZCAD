@@ -506,11 +506,13 @@
   grid-row: auto;
 }
 
-.topbar-menu-item:hover:not(:disabled) {
+.topbar-menu-item:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--color-surface-hover);
 }
 
-.topbar-menu-item:disabled {
+/* Off but focusable (STEP and IGES): drawn as a disabled item. */
+.topbar-menu-item:disabled,
+.topbar-menu-item[aria-disabled='true'] {
   color: var(--color-text-subtle);
 }
 

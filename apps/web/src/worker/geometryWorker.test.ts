@@ -1951,6 +1951,138 @@ describe('geometry worker rebuild coordination', () => {
     ).toBe(false);
   });
 
+  it('writes STEP and IGES as the kernel plans them, the plan the controls read (#2097, #2102)', async () => {
+    const box = 'body_box' as BodyId;
+    const plan = {
+      bodyIds: [box],
+      meshReferences: ['Scan'],
+      note: 'Mesh reference “Scan” is left out of STEP and IGES: it has no exact solid. Export it as STL from Export mesh… instead.',
+      refusal: null,
+      rowName: 'Wide'
+    };
+    const planExactExport = vi.fn(async () => plan);
+    const exportExact = vi.fn(async (format: 'step' | 'iges') =>
+      format === 'step'
+        ? {
+            format,
+            plan,
+            report: {
+              text: 'ISO-10303-21;',
+              warnings: [],
+              shellWarnings: [],
+              bodyCount: 1
+            }
+          }
+        : {
+            format,
+            plan,
+            report: { text: 'S      1', shellWarnings: [], bodyCount: 1 }
+          }
+    );
+    const exportStepReport = vi.fn();
+    const { scope } = await installWorker(async () => derived('unused'), {
+      planExactExport,
+      exportExact,
+      exportStepReport
+    });
+    const document = createProjectDocument('Row', toUserId('user'));
+    // A row id is passed on as it is, newline and all.
+    const rowId = 'wide\nvariant';
+    post(scope, {
+      type: 'exact-export-plan',
+      requestId: 'plan',
+      document,
+      target: { rowId }
+    });
+    post(scope, {
+      type: 'export',
+      requestId: 'row-step',
+      document,
+      bodyIds: [],
+      allShownBodies: true,
+      rowId,
+      format: 'step'
+    });
+    post(scope, {
+      type: 'export',
+      requestId: 'scoped-iges',
+      document,
+      bodyIds: [box],
+      format: 'iges'
+    });
+    await vi.waitFor(() => {
+      expect(scope.postMessage).toHaveBeenCalledWith({
+        type: 'exact-export-plan',
+        ok: true,
+        requestId: 'plan',
+        plan
+      });
+      for (const requestId of ['row-step', 'scoped-iges'])
+        expect(scope.postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: 'export',
+            ok: true,
+            requestId,
+            bodyCount: 1,
+            omittedMeshReferences: ['Scan'],
+            meshReferenceNote: plan.note
+          })
+        );
+    });
+    const withRowPreparer: unknown = expect.objectContaining({
+      prepareRow: expect.any(Function) as unknown
+    });
+    expect(planExactExport).toHaveBeenCalledWith(
+      document,
+      { rowId },
+      withRowPreparer
+    );
+    expect(exportExact).toHaveBeenCalledWith(
+      'step',
+      document,
+      { rowId },
+      withRowPreparer
+    );
+    expect(exportExact).toHaveBeenCalledWith(
+      'iges',
+      document,
+      { rowId: null, bodyIds: [box] },
+      withRowPreparer
+    );
+    // No exporter writes bodies the plan did not choose.
+    expect(exportStepReport).not.toHaveBeenCalled();
+  });
+
+  it("refuses STEP and IGES with the plan's reason", async () => {
+    const refusal =
+      'Configuration "Wide": Parameter "width": Unknown identifier "nosuch" in expression.';
+    const exportExact = vi.fn(async () => {
+      throw new Error(refusal);
+    });
+    const { scope } = await installWorker(async () => derived('unused'), {
+      exportExact
+    });
+    post(scope, {
+      type: 'export',
+      requestId: 'refused',
+      document: createProjectDocument('Row', toUserId('user')),
+      bodyIds: [],
+      allShownBodies: true,
+      rowId: 'wide',
+      format: 'step'
+    });
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'export',
+          ok: false,
+          requestId: 'refused',
+          error: refusal
+        })
+      )
+    );
+  });
+
   it('transfers binary mesh exports back with their request id', async () => {
     const exportMesh = vi.fn(async () => new Uint8Array([80, 75, 3, 4]));
     const { scope } = await installWorker(async () => derived('unused'), {

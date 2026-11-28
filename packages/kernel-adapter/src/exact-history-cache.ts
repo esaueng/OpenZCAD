@@ -557,6 +557,9 @@ export function cloneBuildState(result: ExactBuildResult): ExactBuildResult {
     ...(result.sketchProjections
       ? { sketchProjections: new Map(result.sketchProjections) }
       : {}),
+    ...(result.sketchProjectionBodies
+      ? { sketchProjectionBodies: new Map(result.sketchProjectionBodies) }
+      : {}),
     ...(result.sketchObjectOverrides
       ? { sketchObjectOverrides: new Map(result.sketchObjectOverrides) }
       : {}),

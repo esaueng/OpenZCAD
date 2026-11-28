@@ -5294,6 +5294,13 @@ export interface DerivedState {
    */
   sketchProjections?: Record<string, SketchProjectionState>;
   /**
+   * I01: per sketch the exact build reached, the bodies a linked projection
+   * of it can follow at its history position — the same lookup that
+   * resolves its linked sources. A sketch the build did not reach (rolled
+   * back, suppressed, paused, or failed before projection) is absent.
+   */
+  sketchProjectionBodies?: Record<SketchId, BodyId[]>;
+  /**
    * Session geometry from this exact build, including ordinary entities solved
    * against linked projections. Readers require both source identifiers to
    * match; authored nodes, expressions and history remain unchanged. Attaching

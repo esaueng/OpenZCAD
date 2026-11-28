@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import {
+  addAssemblyComponents,
   addConfigurationColumn,
   addConfigurationRow,
   addPrimitiveFeature,
@@ -8,7 +9,8 @@ import {
   createProjectDocument,
   listParameters,
   setConfigurationCell,
-  setParameter
+  setParameter,
+  updateAssemblyComponent
 } from '@openzcad/document-core';
 import {
   toUserId,
@@ -18,6 +20,7 @@ import {
 } from '@openzcad/shared';
 import {
   currentConfigurationRow,
+  displayedConfigurationRowIds,
   useConfigurationRowGeometry,
   type BuildRowGeometry
 } from './configurationRowGeometry';
@@ -103,6 +106,121 @@ describe('a configuration row build an export reads', () => {
         (p) => p.name === 'width'
       )!.expression
     ).toBe('60');
+  });
+});
+
+/** 99 parts in 100 rows, each part pinned to its own other row. */
+function ninetyNinePinned(): ProjectDocument {
+  let document = plate();
+  for (let i = 0; i < 98; i += 1) {
+    document = addConfigurationRow(document, {
+      rowId: `row_${i}`,
+      name: `Row ${i}`
+    });
+    document = addPrimitiveFeature(document, {
+      name: `Lug ${i}`,
+      primitiveKind: 'box',
+      dimensions: { width: 2, height: 2, depth: 2 }
+    });
+  }
+  const rows = document.configurations!.rows.filter(
+    (row) => row.id !== document.configurations!.activeRowId
+  );
+  const bodies = document.bodyOrder;
+  document = addAssemblyComponents(document, {
+    components: rows.map((_row, i) => ({
+      componentId: `c_${i}`,
+      name: `Part ${i}`,
+      bodyId: bodies[i]!,
+      grounded: true
+    }))
+  });
+  rows.forEach((row, i) => {
+    document = updateAssemblyComponent(document, {
+      componentId: `c_${i}`,
+      configurationId: row.id
+    });
+  });
+  return document;
+}
+
+describe('the rows the workspace builds', () => {
+  it('builds no pinned row outside View and Assemble, however often a dimension changes (P2)', async () => {
+    let builds = 0;
+    const build: BuildRowGeometry = () => {
+      builds += 1;
+      return Promise.resolve(ready);
+    };
+    const pinned = ninetyNinePinned();
+    expect(
+      pinned.assembly!.components.filter((c) => c.configurationId)
+    ).toHaveLength(99);
+    const rowsIn = (document: ProjectDocument) =>
+      displayedConfigurationRowIds(document, {
+        viewRowId: null,
+        assemble: false
+      });
+    expect(rowsIn(pinned).filter(Boolean)).toEqual([]);
+    const { rerender } = renderHook(
+      ({ document }) =>
+        useConfigurationRowGeometry(document, rowsIn(document), build),
+      { initialProps: { document: pinned } }
+    );
+    let document = pinned;
+    for (const width of ['21', '22', '23', '24', '25']) {
+      document = setParameter(document, { name: 'width', expression: width });
+      rerender({ document });
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(builds).toBe(0);
+    // Assemble draws each part's row, so it asks for all 99.
+    expect(
+      new Set(
+        displayedConfigurationRowIds(pinned, {
+          viewRowId: null,
+          assemble: true
+        }).filter(Boolean)
+      ).size
+    ).toBe(99);
+  });
+
+  it('builds a row whose id holds a newline as that row (P2)', async () => {
+    let document = plate();
+    const rowId = 'wide\nvariant';
+    document = addConfigurationRow(document, { rowId, name: 'Wide' });
+    const built: string[] = [];
+    const build: BuildRowGeometry = (row) => {
+      built.push(row.configurations!.activeRowId);
+      return Promise.resolve(ready);
+    };
+    const { result } = renderHook(() =>
+      useConfigurationRowGeometry(document, [rowId], build)
+    );
+    await waitFor(() =>
+      expect(currentConfigurationRow(result.current, rowId)).not.toBeNull()
+    );
+    expect(built).toEqual([rowId]);
+  });
+
+  it('never says an error of an earlier document state (P3)', async () => {
+    const build: BuildRowGeometry = () => Promise.resolve(ready);
+    const failing = largeWidth(plate(), 'nosuch * 2');
+    const { result, rerender } = renderHook(
+      ({ document }) => useConfigurationRowGeometry(document, ['large'], build),
+      { initialProps: { document: failing } }
+    );
+    await waitFor(() =>
+      expect(result.current.errors.get('large')).toMatch(/nosuch/)
+    );
+    // The row is fixed: the old error is not said for the new state.
+    rerender({ document: largeWidth(failing, '50') });
+    expect(result.current.errors.get('large')).toBeUndefined();
+    await waitFor(() =>
+      expect(currentConfigurationRow(result.current, 'large')).not.toBeNull()
+    );
+    expect(result.current.errors.size).toBe(0);
   });
 });
 
