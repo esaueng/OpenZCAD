@@ -77,7 +77,13 @@ export interface BodyClashUnknown {
 export type BodyClashVerdict =
   BodyClashInterference | BodyClashClear | BodyClashUnknown;
 
-/** One assembly component, posed, as the interference check reads it. */
+/**
+ * One assembly component, posed, as the interference check reads it.
+ * `bodyId` is the model's live body the part stands for. A part whose own
+ * Configuration names another row than the model's active one is checked as
+ * that row builds it (what Assemble draws), whatever `bodyId` says; the
+ * report's `configurations` names each such part's row.
+ */
 export interface AssemblyInterferenceOperand {
   componentId: string;
   bodyId: string;
@@ -102,6 +108,36 @@ export interface AssemblyInterferencePair {
 export interface AssemblyInterferenceReport {
   pairs: AssemblyInterferencePair[];
   missing: string[];
+  /**
+   * The parts checked as their own configuration row builds them, not as
+   * the model's active row does, by component id. A part whose row could
+   * not be built is listed too: its pairs are unknown, never clear.
+   */
+  configurations?: Record<string, AssemblyCheckedConfiguration>;
+  /**
+   * Not final: a build the check read (the model's, or a configuration
+   * row's) was not clean, so a part may have been checked as a stand-in (a
+   * failed feature's input passed through, or no body at all). A build is
+   * clean only when its own complete record shows no failed or refused
+   * feature (`buildRecordIsClean`) and nothing it built waited on a text
+   * face or an import source still to come. A provisional result is never
+   * posted, reused or taken as current, and never speaks for the pairs a
+   * sweep leaves at rest.
+   */
+  provisional?: true;
+  /**
+   * With `provisional`: no build waited on a text face or an import source
+   * still to come, so a failed or refused feature alone left the result
+   * provisional, and it stays so until the model builds in full. Without
+   * it, the same model may check final once what it waited on arrives.
+   */
+  unbuilt?: true;
+}
+
+/** The configuration row a part's checked geometry came from. */
+export interface AssemblyCheckedConfiguration {
+  rowId: string;
+  rowName: string;
 }
 
 /** AS04 through motion: a component the sweep may pose, with its body. */
@@ -132,4 +168,10 @@ export interface AssemblySweepPositionResult {
 export interface AssemblySweepWorkerReport {
   positions: AssemblySweepPositionResult[];
   missing: string[];
+  /** As `AssemblyInterferenceReport.configurations`. */
+  configurations?: Record<string, AssemblyCheckedConfiguration>;
+  /** As `AssemblyInterferenceReport.provisional`. */
+  provisional?: true;
+  /** As `AssemblyInterferenceReport.unbuilt`. */
+  unbuilt?: true;
 }

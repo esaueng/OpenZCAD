@@ -412,6 +412,63 @@ describe('geometry worker rebuild coordination', () => {
     );
   });
 
+  it('says when a text face a preview was built without has loaded, and nothing when none does', async () => {
+    // A preview is never run again by the worker: a row drawn beside the
+    // model from one built before its font landed has to be asked for again.
+    const geometry = {
+      bodyRepresentations: {},
+      warnings: [],
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      analysis: 'pending' as const
+    };
+    const arrivals = (scope: FakeWorkerScope) =>
+      scope.postMessage.mock.calls.filter(
+        ([message]) => message.type === 'fonts-arrived'
+      ).length;
+    const previewed = async (scope: FakeWorkerScope) => {
+      post(scope, {
+        type: 'preview-geometry',
+        document: boxDocument('Row'),
+        requestId: 'row'
+      });
+      await vi.waitFor(() =>
+        expect(
+          scope.postMessage.mock.calls.some(
+            ([message]) => message.type === 'preview-geometry' && message.ok
+          )
+        ).toBe(true)
+      );
+    };
+
+    const landing = deferred<boolean>();
+    vi.doMock('../lib/textFonts', () => ({
+      preloadDocumentFonts: vi.fn(async () => undefined),
+      documentFontsArrived: vi.fn(() => landing.promise)
+    }));
+    const waiting = await installWorker(
+      vi.fn(async () => derived('complete')),
+      { previewGeometry: vi.fn(async () => geometry) }
+    );
+    await previewed(waiting.scope);
+    // Built and answered while the face is still on its way.
+    expect(arrivals(waiting.scope)).toBe(0);
+    landing.resolve(true);
+    await vi.waitFor(() => expect(arrivals(waiting.scope)).toBe(1));
+
+    vi.resetModules();
+    vi.doMock('../lib/textFonts', () => ({
+      preloadDocumentFonts: vi.fn(async () => undefined),
+      documentFontsArrived: vi.fn(async () => false)
+    }));
+    const settled = await installWorker(
+      vi.fn(async () => derived('complete')),
+      { previewGeometry: vi.fn(async () => geometry) }
+    );
+    await previewed(settled.scope);
+    await settle(20);
+    expect(arrivals(settled.scope)).toBe(0);
+  });
+
   it('rejects a failed geometry preview through its own protocol', async () => {
     const document = createProjectDocument('Failed frame', toUserId('user'));
     const { scope } = await installWorker(vi.fn(), {

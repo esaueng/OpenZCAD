@@ -323,6 +323,7 @@ import {
   listNodesByKind,
   listExposedParameters,
   listParameters,
+  modelBuildFingerprint,
   suggestParameterQuantities,
   normalizeDocument,
   reservedDocumentIdentifierError,
@@ -878,6 +879,7 @@ import {
   useConfigurationRowGeometry,
   type BuildRowGeometry
 } from './lib/configurationRowGeometry';
+import { interferenceRows } from './lib/assembly/interferenceRows';
 import type {
   ExportProgress,
   MeshExportDialogFormat,
@@ -8365,6 +8367,24 @@ export function App() {
       geometryRef.current.previewGeometry(rowDocument, options),
     []
   );
+  /** AS04: interference checks and sweeps asked for, counted. */
+  const [interferenceChecks, setInterferenceChecks] = useState(0);
+  const noteInterferenceCheck = useCallback(
+    () => setInterferenceChecks((count) => count + 1),
+    []
+  );
+  // What gives a row built as a stand-in another try. An interference
+  // check being asked for is a retry, every time. A text face landing in
+  // the worker after a row was built without it, or the model itself
+  // building to other geometry (a font or a source arrived for it too), is
+  // a recovery: one try per geometry, so a row that wedges the worker,
+  // whose restart lands fonts again, cannot restart it for ever.
+  const liveBuildFingerprint = useMemo(
+    () => (assembleMode && doc ? modelBuildFingerprint(doc) : ''),
+    [assembleMode, doc]
+  );
+  const configurationRowRetry = String(interferenceChecks);
+  const configurationRowRecover = `${geometry.fontsArrived}:${liveBuildFingerprint}`;
   // Rows named by this view and, in Assemble, by each component. STEP and
   // IGES build no row here: they read the kernel's plan on demand.
   const configurationRows = useConfigurationRowGeometry(
@@ -8375,7 +8395,17 @@ export function App() {
     }),
     buildConfigurationRowGeometry,
     exactGeometryReady,
-    solveConfigurationRowSketch
+    solveConfigurationRowSketch,
+    configurationRowRetry,
+    configurationRowRecover
+  );
+  /** AS04: the pinned rows as drawn, which an interference result is of. */
+  const assemblyInterferenceRows = useMemo(
+    () =>
+      assembleMode && doc
+        ? interferenceRows(doc, configurationRows)
+        : undefined,
+    [assembleMode, doc, configurationRows]
   );
   /** The row View shows in place of the active one, once it is built. */
   const viewerRowDocument =
@@ -42746,7 +42776,11 @@ export function App() {
               bodyBounds: bodyMeshBounds,
               reducedMotion: appSettings.appearance.reducedMotion,
               checkInterference: geometry.assemblyInterference,
-              checkInterferenceSweep: geometry.assemblyInterferenceSweep
+              checkInterferenceSweep: geometry.assemblyInterferenceSweep,
+              ...(assemblyInterferenceRows
+                ? { interferenceRows: assemblyInterferenceRows }
+                : {}),
+              onInterferenceCheckStart: noteInterferenceCheck
             }}
             onStageCovered={requestClearStage}
           />
@@ -44658,6 +44692,10 @@ export function App() {
                 reducedMotion={appSettings.appearance.reducedMotion}
                 checkInterference={geometry.assemblyInterference}
                 checkInterferenceSweep={geometry.assemblyInterferenceSweep}
+                {...(assemblyInterferenceRows
+                  ? { interferenceRows: assemblyInterferenceRows }
+                  : {})}
+                onInterferenceCheckStart={noteInterferenceCheck}
               />
             </div>
           </ErrorBoundary>

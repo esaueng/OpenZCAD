@@ -41,6 +41,7 @@ import {
   assemblyRuntime,
   useAssemblyRuntime
 } from '../../lib/assembly/assemblyRuntime';
+import type { InterferenceRows } from '../../lib/assembly/interferenceRows';
 import {
   assemblyStatusChip,
   jointValueSummary,
@@ -121,6 +122,13 @@ export interface AssemblyPanelProps {
   checkInterference?: CheckInterference;
   /** AS04 through motion: the same query at positions along a motion. */
   checkInterferenceSweep?: AssemblySweepCheck;
+  /**
+   * AS04: the pinned configuration rows as the view draws them, which an
+   * interference result is tied to (`interferenceRows`).
+   */
+  interferenceRows?: InterferenceRows;
+  /** AS04: a check or sweep was asked for (the view retries its rows). */
+  onInterferenceCheckStart?(): void;
   /**
    * Only these sections, in the panel's order, without its header (U12
    * slice 8: each page of the compact sheet shows a few). All of them, with
@@ -243,6 +251,8 @@ function AssemblyLists({
   saveBomCsv,
   checkInterference,
   checkInterferenceSweep,
+  interferenceRows,
+  onInterferenceCheckStart,
   sections,
   touch = false
 }: AssemblyPanelProps) {
@@ -920,6 +930,10 @@ function AssemblyLists({
               check={checkInterference}
               {...(checkInterferenceSweep
                 ? { checkSweep: checkInterferenceSweep }
+                : {})}
+              {...(interferenceRows ? { rows: interferenceRows } : {})}
+              {...(onInterferenceCheckStart
+                ? { onCheckStart: onInterferenceCheckStart }
                 : {})}
               onStatus={onStatus}
             />
