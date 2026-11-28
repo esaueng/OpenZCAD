@@ -141,6 +141,12 @@ export interface ExactBuildResult {
    */
   sketchProjections?: Map<string, SketchProjectionState>;
   /**
+   * I01: per sketch the build reached, the bodies its linked projections can
+   * follow there (`sketchProjectionBodies`). Published as
+   * `derived.sketchProjectionBodies`.
+   */
+  sketchProjectionBodies?: Map<SketchId, BodyId[]>;
+  /**
    * I01: re-projected geometry for linked projections that moved, keyed by
    * object id. Every feature after the sketch builds from it in place of the
    * stored (last valid) geometry; see `buildDocumentHistorySteps`.

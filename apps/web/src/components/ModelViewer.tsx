@@ -771,6 +771,12 @@ export interface SketchModeState {
    * Absent takes any edge or face.
    */
   referenceAccepts?: (selection: TopologySelection) => boolean;
+  /**
+   * I01: offered the pick under the reference hover, asks for the verified
+   * identities a linked pick of it needs and the build publishes on demand.
+   * Absent when the step needs none (an unlinked copy).
+   */
+  referenceDemand?: (selection: TopologySelection) => void;
   /** Committed objects of the session's sketch, rendered in blue. */
   objects: { id: string; data: SketchObjectData }[];
   /** Held-line shape identities qualify names without changing solver picks. */
@@ -3654,6 +3660,8 @@ export function ModelViewer({
   const resetBodyPickingRef = useRef<(() => void) | null>(null);
   /** Drops the pointer's hover highlight and the dwell waiting on one. */
   const clearPointerHoverRef = useRef<(() => void) | null>(null);
+  /** Re-reads the reference hover at the resting pointer; see `replayReferenceHover`. */
+  const replayReferenceHoverRef = useRef<(() => void) | null>(null);
   const offsetGhostClearRef = useRef<(() => void) | null>(null);
   /** Drops the fillet/chamfer drag's ghost; see `beginEdgeGhost`. */
   const edgeGhostClearRef = useRef<(() => void) | null>(null);
@@ -4205,6 +4213,14 @@ export function ModelViewer({
 
     let animationFrame: number | null = null;
     let pendingHoverEvent: PointerEvent | null = null;
+    /**
+     * I01: the last hover move of a reference step (Project), kept while the
+     * pointer rests over the canvas so the hover can be read again when the
+     * model or the step's rule changes under a still pointer.
+     */
+    let lastReferenceHoverEvent: PointerEvent | null = null;
+    /** The next reference hover is a re-read: applied at once, no dwell. */
+    let referenceHoverReplay = false;
     /**
      * Newest pointer event of an in-flight drag, applied once per frame.
      * A drag only ever needs the latest position — it is absolute, not
@@ -5240,16 +5256,43 @@ export function ModelViewer({
     };
     clearPointerHoverRef.current = () => {
       pendingHoverEvent = null;
+      lastReferenceHoverEvent = null;
+      referenceHoverReplay = false;
       applyHover(null);
     };
+    /**
+     * I01: reads the reference hover again at the resting pointer, against
+     * the geometry and rule as they stand now. A rebuild replaces the meshes
+     * and a document change replaces the step's rule while the pointer stays
+     * put; the highlight then follows what a click there would take now —
+     * relit, moved, or dropped when the target is gone or refused — without
+     * waiting for the pointer to move. It runs on the next frame, after the
+     * scene holds the new bodies.
+     */
+    function replayReferenceHover(queued: PointerEvent | null = null) {
+      const event = queued ?? pendingHoverEvent ?? lastReferenceHoverEvent;
+      if (!event || !sketchToolTakesReference(sketchModeRef.current?.tool)) {
+        return;
+      }
+      pendingHoverEvent = event;
+      referenceHoverReplay = true;
+      requestHoverFrame();
+    }
+    replayReferenceHoverRef.current = replayReferenceHover;
     resetBodyPickingRef.current = () => {
       // Candidates and dwell can hold hits from a mesh that a proxy deformed
       // or an exact frame replaced. Nothing from that projection may fade out.
+      // A reference step's newest move, still waiting for its frame, is read
+      // again against the new meshes (`replayReferenceHover`), never an
+      // older resting position.
+      const queuedHoverEvent = pendingHoverEvent;
       pendingHoverEvent = null;
       depthCycle = null;
       topologyPickList.hide();
       hoverDwellRef.current.reset();
       selection.resetForRebuild();
+      syncE2eHoverState(null);
+      replayReferenceHover(queuedHoverEvent);
       // A highlight retired just before this was fading on the set that
       // call cleared, so it would never reach zero or be disposed, and one
       // entry left in the list keeps the loop drawing a still scene at full
@@ -8222,6 +8265,16 @@ export function ModelViewer({
       slots.sort((left, right) => left.slot - right.slot);
       detail.resolve({ settling: selection.isSettling, slots });
     };
+    /**
+     * e2e build only: runs the body-rebuild picking reset now, as an exact
+     * frame landing would, so a spec can land one between a pointer move and
+     * the frame that applies it. Cancelling the event acknowledges it, so a
+     * spec can tell the hook ran from a build that has none.
+     */
+    const handleE2EResetBodyPicking = (event: Event) => {
+      event.preventDefault();
+      resetBodyPickingRef.current?.();
+    };
     /** Read the document-backed sketch objects currently owned by the rig. */
     const handleE2ESketchState = (event: Event) => {
       if (!e2eCanvasHooksEnabled) {
@@ -8356,6 +8409,10 @@ export function ModelViewer({
       renderer.domElement.addEventListener(
         'openzcad:e2e-sketch-state',
         handleE2ESketchState
+      );
+      renderer.domElement.addEventListener(
+        'openzcad:e2e-reset-body-picking',
+        handleE2EResetBodyPicking
       );
     }
 
@@ -8722,6 +8779,24 @@ export function ModelViewer({
     }
 
     let hoveredProfileId: string | null = null;
+    /** e2e build only: stamps what the hover lit on the canvas. */
+    function syncE2eHoverState(result: PickCandidate | null) {
+      if (!e2eCanvasHooksEnabled) return;
+      const hovered = result?.selection;
+      if (hovered) {
+        renderer.domElement.dataset.e2eHoverTarget = `${hovered.kind}:${hovered.topologyId ?? ''}`;
+      } else {
+        delete renderer.domElement.dataset.e2eHoverTarget;
+      }
+      // What the edge overlay actually lights, not what was asked for.
+      const lit = selection.hoveredEdgeTopologyIds();
+      if (lit.length > 0) {
+        renderer.domElement.dataset.e2eHoverEdges = lit.join(',');
+      } else {
+        delete renderer.domElement.dataset.e2eHoverEdges;
+      }
+    }
+
     /** Applies a hover now and tells the dwell that is what is on screen. */
     function applyHover(result: PickCandidate | null) {
       hoverDwellRef.current.reset(result);
@@ -8730,21 +8805,7 @@ export function ModelViewer({
       selection.applyHover(result, {
         edgeRun: !sketchToolTakesReference(sketchModeRef.current?.tool)
       });
-      if (e2eCanvasHooksEnabled) {
-        const hovered = result?.selection;
-        if (hovered) {
-          renderer.domElement.dataset.e2eHoverTarget = `${hovered.kind}:${hovered.topologyId ?? ''}`;
-        } else {
-          delete renderer.domElement.dataset.e2eHoverTarget;
-        }
-        // What the edge overlay actually lights, not what was asked for.
-        const lit = selection.hoveredEdgeTopologyIds();
-        if (lit.length > 0) {
-          renderer.domElement.dataset.e2eHoverEdges = lit.join(',');
-        } else {
-          delete renderer.domElement.dataset.e2eHoverEdges;
-        }
-      }
+      syncE2eHoverState(result);
       const nextProfileId = result?.region?.profileId ?? null;
       if (nextProfileId !== hoveredProfileId) {
         hoveredProfileId = nextProfileId;
@@ -8939,15 +9000,25 @@ export function ModelViewer({
       // click would take — the same stack, read the same way — so geometry
       // it would refuse gets no highlight. Touch has no hover to show.
       if (sketchToolTakesReference(sketchModeRef.current?.tool)) {
-        const reference = sketchReferenceHoverApplies(
-          sketchModeRef.current?.tool,
+        const mode = sketchModeRef.current;
+        const applies = sketchReferenceHoverApplies(
+          mode?.tool,
           event.pointerType
-        )
-          ? sketchReferenceHover(
-              picker.pickAll(event),
-              sketchModeRef.current?.referenceAccepts
-            )
-          : null;
+        );
+        lastReferenceHoverEvent = applies ? event : null;
+        const stack = applies ? picker.pickAll(event) : [];
+        // A linked pick needs the body's verified identities; ask for them
+        // as the click would, so the hover can light what it then takes.
+        const front = sketchReferencePick(stack)?.selection;
+        if (front) mode?.referenceDemand?.(front);
+        const reference = sketchReferenceHover(stack, mode?.referenceAccepts);
+        if (referenceHoverReplay) {
+          // A re-read after the model or rule changed under a still pointer:
+          // what is on screen is stale, so it is replaced at once.
+          referenceHoverReplay = false;
+          applyHover(reference);
+          return;
+        }
         const verdict = hoverDwellRef.current.propose(
           reference,
           performance.now()
@@ -12356,6 +12427,17 @@ export function ModelViewer({
         return;
       }
       pendingHoverEvent = event;
+      // I01: the reference hover rests where the pointer last moved, not
+      // where the last applied frame saw it, so a re-read never goes back to
+      // an older position than the move still waiting for its frame.
+      if (
+        sketchReferenceHoverApplies(
+          sketchModeRef.current?.tool,
+          event.pointerType
+        )
+      ) {
+        lastReferenceHoverEvent = event;
+      }
       // In a sketch the same move has already posed the sketch rig's guides
       // (`updateSketchInProgress` above), which change what is drawn without
       // asking for a render; those frames keep drawing as they always have.
@@ -12496,6 +12578,8 @@ export function ModelViewer({
       rightClickGesture.move(event.pointerId, event.clientX, event.clientY);
       if (event.buttons !== 0) {
         pendingHoverEvent = null;
+        // A drag moves the pointer away from where the hover last rested.
+        lastReferenceHoverEvent = null;
       }
       const dragKind = pointerDragKind(event);
       if (dragKind) {
@@ -14150,6 +14234,7 @@ export function ModelViewer({
     };
     const handlePointerLeave = () => {
       pendingHoverEvent = null;
+      lastReferenceHoverEvent = null;
       sketchPointerOnCanvas = false;
       sketchRigRef.current?.setInference(null);
       sketchCenterTarget.hidden = true;
@@ -15355,6 +15440,10 @@ export function ModelViewer({
         'openzcad:e2e-sketch-state',
         handleE2ESketchState
       );
+      renderer.domElement.removeEventListener(
+        'openzcad:e2e-reset-body-picking',
+        handleE2EResetBodyPicking
+      );
       document.removeEventListener('keydown', handleCapturedEscape, true);
       document.removeEventListener(
         'pointerdown',
@@ -15370,6 +15459,7 @@ export function ModelViewer({
       // tree is disposed so ownership is not crossed or disposed twice.
       moveCopyPreview.clear();
       clearPointerHoverRef.current = null;
+      replayReferenceHoverRef.current = null;
       selection.dispose();
       clearGroup(bodyGroup);
       clearGroup(sketchGroup);
@@ -17488,8 +17578,8 @@ export function ModelViewer({
   // I01: a reference step's hover belongs to that step. Leaving it — another
   // sketch tool, or the sketch closing — drops whatever it lit, since the
   // tools after it do not hover the model and would leave it standing.
-  // Entering it, or its rule changing (a re-pick armed or disarmed), drops
-  // a highlight lit under the previous rule; the next pointer move relights.
+  // Entering it drops a highlight another tool lit; the next pointer move
+  // lights what the step would take.
   const sketchReferenceStep = sketchToolTakesReference(sketchMode?.tool);
   const sketchReferenceAccepts = sketchReferenceStep
     ? sketchMode?.referenceAccepts
@@ -17498,6 +17588,13 @@ export function ModelViewer({
     if (!sketchReferenceStep) return;
     clearPointerHoverRef.current?.();
     return () => clearPointerHoverRef.current?.();
+  }, [sketchReferenceStep]);
+  // Its rule changes with the document (a projection added or undone, a
+  // rebuild publishing new topology or identities) and when a re-pick is
+  // armed or disarmed. The pointer may not move, so the hover is read again
+  // where it rests, under the new rule.
+  useEffect(() => {
+    if (sketchReferenceStep) replayReferenceHoverRef.current?.();
   }, [sketchReferenceStep, sketchReferenceAccepts]);
 
   // Region-detected sketch rendering: curves stay readable while bounded
