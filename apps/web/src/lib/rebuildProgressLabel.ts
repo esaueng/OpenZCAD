@@ -1,6 +1,13 @@
 import type { RebuildProgress } from '@openzcad/kernel-adapter/exact';
 
-const labels: Record<RebuildProgress['stage'], string> = {
+/**
+ * What the status bar says for each stage of a rebuild in progress, ahead
+ * of the step's name ("Measuring: Box 1 …"). Exported so a browser test can
+ * wait until none is shown.
+ */
+export const REBUILD_PROGRESS_LABELS: Readonly<
+  Record<RebuildProgress['stage'], string>
+> = {
   sources: 'Loading sources',
   history: 'Building history',
   feature: 'Building',
@@ -18,5 +25,5 @@ export function rebuildProgressLabel(
     progress.status === 'completed'
       ? ` completed in ${((progress.durationMs ?? 0) / 1000).toFixed(1)}s`
       : '';
-  return `${labels[progress.stage]}: ${progress.name}${count}${timing}`;
+  return `${REBUILD_PROGRESS_LABELS[progress.stage]}: ${progress.name}${count}${timing}`;
 }

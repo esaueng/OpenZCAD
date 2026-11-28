@@ -210,6 +210,12 @@ export interface UseInPlaceCommandOptions extends InPlaceContext {
     edit: InPlaceEditSeed
   ): ProjectDocument | null;
   onStatus(message: string): void;
+  /**
+   * Takes `message` off the status line if it still shows it: a notice this
+   * command put up that has since turned false (the bodies it named as
+   * missing are built again). Without it such a notice expires on its own.
+   */
+  retireStatus?(message: string): void;
 }
 
 const SLOT_KEYS = [
@@ -373,6 +379,50 @@ interface Session {
    * stands now (its seed said so when armed; an undo may change it).
    */
   reshapedLater?: boolean;
+  /**
+   * The edited feature's missing-target refusal as the model has it now:
+   * its seed's when armed, then each live reseed's, so a body restored
+   * while the edit is open (its feature resumed, the marker moved past it)
+   * unblocks the edit, and one lost blocks it. Null once a reseed found the
+   * body built; absent, the seed's stands.
+   */
+  targetMissing?: InPlaceEditSeed['targetMissing'] | null;
+  /**
+   * A boolean's missing operands as the model has them now (its seed's when
+   * armed, then each live reseed's), and the notice naming them, set when a
+   * reseed finds a different set: the host shows the seed's notice only as
+   * the edit opens, so one opened before the model settled would otherwise
+   * never name them.
+   */
+  missingOperands?: readonly BodyId[] | null;
+  operandsNotice?: string | null;
+}
+
+/**
+ * What an edit blocked on its missing body calls its feature ("This
+ * chamfer's body …"): the tool's own name, in lower case, except where that
+ * reads as a verb or a part rather than a feature.
+ */
+const EDIT_TARGET_NOUNS: Partial<Record<InPlaceToolId, string>> = {
+  thicken: 'thickening',
+  'axis-rotate': 'rotation',
+  'gear-teeth': 'gear'
+};
+
+function editTargetNoun(spec: InPlaceToolSpec): string {
+  return (
+    EDIT_TARGET_NOUNS[spec.id] ?? (spec.featureName ?? spec.title).toLowerCase()
+  );
+}
+
+/** The missing-target refusal a session stands under now, if any. */
+function sessionTargetMissing(
+  session: Session | null | undefined
+): InPlaceEditSeed['targetMissing'] | null {
+  if (!session) return null;
+  return session.targetMissing !== undefined
+    ? session.targetMissing
+    : (session.edit?.targetMissing ?? null);
 }
 
 export interface InPlaceCommand {
@@ -720,12 +770,10 @@ export function useInPlaceCommand(
    * this sentence, read from the code, stands in the bar instead of a pick
    * prompt.
    */
+  const targetMissing = sessionTargetMissing(session);
   const targetMissingSentence =
-    editSeed?.targetMissing && spec
-      ? editTargetMissingSentence(
-          editSeed.targetMissing,
-          (spec.featureName ?? spec.title).toLowerCase()
-        )
+    targetMissing && spec
+      ? editTargetMissingSentence(targetMissing, editTargetNoun(spec))
       : null;
   const editRef = useRef(editSeed);
   editRef.current = editSeed;
@@ -1495,11 +1543,24 @@ export function useInPlaceCommand(
     // (two like Scales of one body): its own frame, so Done is not held.
   }, [requestKey, instant, options.baseVersion, preview, editIdentity]);
 
+  /**
+   * The model state (version, and whether its geometry settled) the live
+   * reseed last read. A change made while a Done was validating is not read
+   * then (the session holds still), so it is read once that Done settles:
+   * refused, the edit stays open on the model as it is now (a target body
+   * lost meanwhile blocks it), not as it was when Done was pressed.
+   */
+  const modelKey = `${options.baseVersion}|${options.geometrySettled}`;
+  const reseededFor = useRef<string | null>(null);
+  const endCheckedFor = useRef<string | null>(null);
+
   // A typed expression is stored as typed and evaluated against the model:
   // when the model changes under the command (an undo, a collaborator's
   // parameter edit), its number is read again, so the chip and the handle
   // stand where the preview builds.
   useEffect(() => {
+    if (committingRef.current || reseededFor.current === modelKey) return;
+    reseededFor.current = modelKey;
     setSession((current) => {
       if (!current) return current;
       // A Done still validating commits the request it took: the session
@@ -1555,6 +1616,9 @@ export function useInPlaceCommand(
       let chosen = current.options;
       let touched = current.touched;
       let reshapedLater = current.reshapedLater;
+      let targetMissing = current.targetMissing;
+      let missingOperands = current.missingOperands;
+      let operandsNotice = current.operandsNotice;
       // A stored value or option the user has not changed since it was
       // seeded takes the feature's as it is now. One the user changed keeps
       // its old baseline, so it stays theirs even if the feature later comes
@@ -1700,6 +1764,29 @@ export function useInPlaceCommand(
           reshapedLater = reshaped;
           changed = true;
         }
+        // So does whether its target body is built: restored while the edit
+        // is open, the edit unblocks (its picks were taken above), and lost,
+        // it blocks, without reopening either way.
+        const missingNow = live.targetMissing ?? null;
+        if (
+          (missingNow?.code ?? null) !==
+          (sessionTargetMissing(current)?.code ?? null)
+        ) {
+          targetMissing = missingNow;
+          changed = true;
+        }
+        // And which of a boolean's operands are missing, named again when
+        // the set changes (found once the model settles, or another lost).
+        const operandsNow = live.missingOperands ?? null;
+        const operandsBefore =
+          current.missingOperands !== undefined
+            ? current.missingOperands
+            : (current.edit?.missingOperands ?? null);
+        if ((operandsNow ?? []).join() !== (operandsBefore ?? []).join()) {
+          missingOperands = operandsNow;
+          operandsNotice = operandsNow ? live.notice : null;
+          changed = true;
+        }
         seededRef.current = nextBaseline;
       }
       for (const [valueId, raw] of Object.entries(raws)) {
@@ -1723,11 +1810,41 @@ export function useInPlaceCommand(
             values,
             raws,
             touched,
-            ...(reshapedLater !== undefined ? { reshapedLater } : {})
+            ...(reshapedLater !== undefined ? { reshapedLater } : {}),
+            ...(targetMissing !== undefined ? { targetMissing } : {}),
+            ...(missingOperands !== undefined ? { missingOperands } : {}),
+            ...(operandsNotice !== undefined ? { operandsNotice } : {})
           }
         : current;
     });
-  }, [options.baseVersion, options.geometrySettled]);
+  }, [modelKey, committing]);
+
+  // A boolean's missing operands found by a reseed are named on the status
+  // line, as the notice the edit opened with would have named them; a
+  // smaller set is named in its place, and none takes the notice off the
+  // line (only while the line still shows it), so it never says a body is
+  // missing once it is built again.
+  const namedNotice = !session
+    ? null
+    : session.operandsNotice !== undefined
+      ? session.operandsNotice
+      : session.edit?.missingOperands
+        ? session.edit.notice
+        : null;
+  const namedSession = session?.id ?? null;
+  const namedShown = useRef<{ session: number | null; notice: string | null }>({
+    session: null,
+    notice: null
+  });
+  useEffect(() => {
+    const before = namedShown.current;
+    namedShown.current = { session: namedSession, notice: namedNotice };
+    // A new edit starts from its own notice, which its host put up.
+    if (before.session !== namedSession) return;
+    if (before.notice === namedNotice) return;
+    if (namedNotice) optionsRef.current.onStatus(namedNotice);
+    else if (before.notice) optionsRef.current.retireStatus?.(before.notice);
+  }, [namedSession, namedNotice]);
 
   const end = useCallback(() => {
     commitToken.current += 1;
@@ -1747,15 +1864,18 @@ export function useInPlaceCommand(
 
   // An edit of a feature no in-place command edits any more (an undo made
   // its Scale a Move) ends: its old request would be written back over it.
+  // Read, like the reseed, once a Done that held it settles.
   useEffect(() => {
+    if (committingRef.current || endCheckedFor.current === modelKey) return;
+    endCheckedFor.current = modelKey;
     const armed = sessionRef.current?.edit;
-    if (!armed || committingRef.current || !optionsRef.current.reseed) return;
+    if (!armed || !optionsRef.current.reseed) return;
     if (optionsRef.current.reseed(armed) !== null) return;
     end();
     optionsRef.current.onStatus(
       `${armed.name}: it is no longer edited here · its edit closed.`
     );
-  }, [options.baseVersion, options.geometrySettled, end]);
+  }, [modelKey, committing, end]);
 
   const sessionCount = useRef(0);
   const start = useCallback(
@@ -1859,6 +1979,8 @@ export function useInPlaceCommand(
 
   const pickProfile = useCallback((pick: ProfilePick) => {
     if (committingRef.current) return;
+    // An edit whose target body is not built takes no pick of any kind.
+    if (sessionTargetMissing(sessionRef.current)) return;
     setSession((current) => {
       if (!current) return current;
       const toolSpec = IN_PLACE_TOOL_SPECS[current.tool];
@@ -1946,6 +2068,8 @@ export function useInPlaceCommand(
   /** A picked direction as the options and values its tool sets from it. */
   const takeDirection = useCallback((direction: Vector3) => {
     if (committingRef.current) return false;
+    // An edit whose target body is not built takes no pick of any kind.
+    if (sessionTargetMissing(sessionRef.current)) return false;
     const current = sessionRef.current;
     const taken = current
       ? IN_PLACE_TOOL_SPECS[current.tool].takeDirection?.(direction)
@@ -1971,6 +2095,8 @@ export function useInPlaceCommand(
   const pickAxis = useCallback(
     (axisId: string) => {
       if (committingRef.current) return;
+      // An edit whose target body is not built takes no pick of any kind.
+      if (sessionTargetMissing(sessionRef.current)) return;
       // A command taking a direction reads a listed line as one.
       const line = axisCandidatesRef.current.find(
         (candidate) => candidate.id === axisId
@@ -1986,6 +2112,8 @@ export function useInPlaceCommand(
   const pickAxisLine = useCallback(
     (line: RevolveAxisCandidate) => {
       if (committingRef.current) return false;
+      // An edit whose target body is not built takes no pick of any kind.
+      if (sessionTargetMissing(sessionRef.current)) return false;
       const current = sessionRef.current;
       const toolSpec = current ? IN_PLACE_TOOL_SPECS[current.tool] : null;
       if (!current || !toolSpec) return false;
@@ -2019,6 +2147,8 @@ export function useInPlaceCommand(
 
   const pickCurve = useCallback((curve: CurvePick, additive = true) => {
     if (committingRef.current) return;
+    // An edit whose target body is not built takes no pick of any kind.
+    if (sessionTargetMissing(sessionRef.current)) return;
     setSession((current) => {
       if (!current) return current;
       // While Options say so, clicks build a sweep's guide rail instead
@@ -2052,7 +2182,7 @@ export function useInPlaceCommand(
   const pickFace = useCallback((face: FacePick) => {
     if (committingRef.current) return false;
     // An edit whose target body is not built has nothing to pick on it.
-    if (sessionRef.current?.edit?.targetMissing) return false;
+    if (sessionTargetMissing(sessionRef.current)) return false;
     const current = sessionRef.current;
     const toolSpec = current ? IN_PLACE_TOOL_SPECS[current.tool] : null;
     const faceMode = inPlaceFaceMode(toolSpec, current?.options);
@@ -2133,7 +2263,7 @@ export function useInPlaceCommand(
 
   const addFaces = useCallback((faces: readonly FacePick[]) => {
     if (committingRef.current) return null;
-    if (sessionRef.current?.edit?.targetMissing) return null;
+    if (sessionTargetMissing(sessionRef.current)) return null;
     const current = sessionRef.current;
     const toolSpec = current ? IN_PLACE_TOOL_SPECS[current.tool] : null;
     // A sweep's faces name no feature, so a feature pattern takes none.
@@ -2152,7 +2282,7 @@ export function useInPlaceCommand(
   const pickBody = useCallback((body: BodyPick) => {
     if (committingRef.current) return false;
     // An edit whose target body is not built has nothing to pick on it.
-    if (sessionRef.current?.edit?.targetMissing) return false;
+    if (sessionTargetMissing(sessionRef.current)) return false;
     const current = sessionRef.current;
     const toolSpec = current ? IN_PLACE_TOOL_SPECS[current.tool] : null;
     const bodyMode = inPlaceBodyMode(
@@ -2189,7 +2319,7 @@ export function useInPlaceCommand(
   const pickEdge = useCallback((edge: EdgePick) => {
     if (committingRef.current) return false;
     // An edit whose target body is not built has nothing to pick on it.
-    if (sessionRef.current?.edit?.targetMissing) return false;
+    if (sessionTargetMissing(sessionRef.current)) return false;
     const current = sessionRef.current;
     const toolSpec = current ? IN_PLACE_TOOL_SPECS[current.tool] : null;
     if (!current || !toolSpec?.edgeMode) return false;
@@ -2213,7 +2343,7 @@ export function useInPlaceCommand(
   const setEdges = useCallback((edges: readonly EdgePick[]) => {
     if (committingRef.current) return false;
     // An edit whose target body is not built has nothing to pick on it.
-    if (sessionRef.current?.edit?.targetMissing) return false;
+    if (sessionTargetMissing(sessionRef.current)) return false;
     const current = sessionRef.current;
     const toolSpec = current ? IN_PLACE_TOOL_SPECS[current.tool] : null;
     if (!current || !toolSpec?.edgeMode) return false;
@@ -2225,6 +2355,8 @@ export function useInPlaceCommand(
 
   const pickPlane = useCallback((plane: PlanePick) => {
     if (committingRef.current) return false;
+    // An edit whose target body is not built takes no pick of any kind.
+    if (sessionTargetMissing(sessionRef.current)) return false;
     const current = sessionRef.current;
     const toolSpec = current ? IN_PLACE_TOOL_SPECS[current.tool] : null;
     if (!current || !toolSpec?.wantsPlane) return false;
@@ -2241,6 +2373,8 @@ export function useInPlaceCommand(
   const pickPlaneEdge = useCallback(
     (edge: PlaneEdgePick | { refused: 'curved-edge' }) => {
       if (committingRef.current) return false;
+      // An edit whose target body is not built takes no pick of any kind.
+      if (sessionTargetMissing(sessionRef.current)) return false;
       const current = sessionRef.current;
       const toolSpec = current ? IN_PLACE_TOOL_SPECS[current.tool] : null;
       if (
@@ -2803,7 +2937,9 @@ export function useInPlaceCommand(
   );
 
   // An edit with no target body to pick on shows no pick mode: the viewer
-  // neither offers its edges or faces nor sweeps them into the command.
+  // neither offers its edges, faces, planes, axes or curves nor sweeps them
+  // into the command, so a click (a datum plane's History row, say) cannot
+  // quietly replace a stored pick the bar says is not there to make.
   const shownSpec = useMemo((): InPlaceToolSpec | null => {
     if (!spec || !targetMissingSentence) return spec;
     const {
@@ -2811,9 +2947,18 @@ export function useInPlaceCommand(
       faceMode: _faces,
       bodyMode: _bodies,
       editBodyMode: _editBodies,
+      wantsPlane: _plane,
+      planeFromEdges: _planeEdges,
+      axisPicks: _axisPicks,
+      takeDirection: _direction,
       ...picksNothing
     } = spec;
-    return picksNothing;
+    return {
+      ...picksNothing,
+      profileMode: 'none',
+      wantsAxis: false,
+      wantsPath: false
+    };
   }, [spec, targetMissingSentence]);
 
   return {
