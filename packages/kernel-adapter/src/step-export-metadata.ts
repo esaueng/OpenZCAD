@@ -52,6 +52,11 @@ export interface StepBodiesExport {
   bodies: { bodyId: BodyId; solidCount: number }[];
   /** Shown bodies that had nothing to write. */
   skipped: { bodyId: BodyId; reason: StepBodySkipReason }[];
+  /**
+   * One sentence per written body whose outer shell is in separate parts
+   * that share no edge, naming the body; empty when none.
+   */
+  shellWarnings: string[];
 }
 
 /** One exported solid's label, in the order the writer receives solids. */
