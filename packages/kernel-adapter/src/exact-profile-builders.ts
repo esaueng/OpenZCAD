@@ -36,6 +36,7 @@ import {
   boundaryProvenanceEqual,
   FULL_REVOLVE_ANGLE_DEG,
   MAX_HELICAL_SWEEP_TURNS,
+  millimetresPerUnit,
   parseSketchBoundaryToken,
   resolveSketchPromotionBoundaryTokens,
   resolveSketchShapePointTarget,
@@ -2790,7 +2791,12 @@ export function sweepPathEdges(
       document.units
     );
     const start = (startDeg * Math.PI) / 180;
-    const span = pathArcSpan(startDeg, endDeg, radius);
+    // A sampled sweep splits the arc into quarter turns, so only the exact
+    // sweep's one edge (or a guide's) can be read as the closed circle.
+    const span = pathArcSpan(startDeg, endDeg, radius, {
+      oneEdge: !splitArcs,
+      millimetresPerUnit: millimetresPerUnit(document.units)
+    });
     if (span.kind === 'none') {
       throw new Error('Sweep path arc must have a non-zero sweep.');
     }
@@ -2802,11 +2808,8 @@ export function sweepPathEdges(
       if (!closedPath) throw new Error(CLOSED_PATH_NEEDS_EXACT);
       return [closedCirclePathEdge(kernel, basis, center2, radius, start)];
     }
-    const sweep = span.sweep;
+    const { sweep, pieces } = span;
     const center = planePoint3(basis, center2);
-    const pieces = splitArcs
-      ? Math.max(1, Math.ceil(sweep / (Math.PI / 2)))
-      : 1;
     return Array.from({ length: pieces }, (_, index) => {
       const angleA = start + (sweep * index) / pieces;
       const angleB = start + (sweep * (index + 1)) / pieces;

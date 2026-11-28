@@ -21,19 +21,34 @@ const FULL_TURN = Math.PI * 2;
 
 /**
  * How close an arc's two ends may come before the kernel reads them as one
- * point, in model units. Measured on the pin (Remus 2026.1.173):
- * `makeCircleArc3d` builds the whole circle from ends within 0.00001 of each
- * other, whether they were a sliver apart or a sliver short of a full turn,
- * at any radius and anywhere in the model. An arc is told from a closed
- * circle, and from nothing, by that distance and never by an angle: the same
- * angle is a different gap at every radius.
+ * point, in model units (the document's). Measured on the pin (Remus
+ * 2026.1.173): `makeCircleArc3d` builds the whole circle from ends within
+ * 0.00001 of each other, whether they were a sliver apart or a sliver short
+ * of a full turn, at any radius and anywhere in the model.
  */
-export const PATH_ARC_END_TOLERANCE = 1e-5;
+export const KERNEL_ARC_END_TOLERANCE = 1e-5;
+
+/** The kernel's join tolerance for a path near the origin, in model units. */
+const PATH_JOIN_TOLERANCE = 1e-6;
+
+/**
+ * How close an arc's two ends stand, in millimetres, before an arc nearly a
+ * full turn is the closed circle and one that barely left its start is no
+ * arc. It is a length in the world, not in the document's units, so an arc
+ * reads the same drawn in millimetres, centimetres, metres or inches: in
+ * millimetres it is the kernel's own {@link KERNEL_ARC_END_TOLERANCE}. An
+ * arc is told from a closed circle, and from nothing, by that distance and
+ * never by an angle: the same angle is a different gap at every radius.
+ */
+export const PATH_ARC_END_TOLERANCE_MM = 1e-5;
 
 /** What a sketch arc is as a sweep path, read from its angles as drawn. */
 export type PathArcSpan =
-  /** It runs `sweep` radians counter-clockwise, in (0, 2π), and has two ends. */
-  | { kind: 'open'; sweep: number }
+  /**
+   * It runs `sweep` radians counter-clockwise, in (0, 2π), and has two
+   * ends; it is built as `pieces` kernel edges of equal turn.
+   */
+  | { kind: 'open'; sweep: number; pieces: number }
   /** A full turn: its ends are one point, so the path closes on itself. */
   | { kind: 'closed' }
   /** No length: the same angle twice, or a turn backwards onto its start. */
@@ -49,27 +64,45 @@ function chord(radius: number, degrees: number): number {
   return 2 * radius * Math.abs(Math.sin((degrees * Math.PI) / 360));
 }
 
+/** Quarter-turn pieces, as the sampled sweeps have always split an arc. */
+const quarterPieces = (sweep: number) =>
+  Math.max(1, Math.ceil(sweep / (Math.PI / 2)));
+
 /**
- * A sketch arc from `startDeg` to `endDeg` as a sweep path.
+ * A sketch arc from `startDeg` to `endDeg` as a sweep path, in a document
+ * whose unit is `millimetresPerUnit` millimetres.
  *
  * The span is judged as drawn, before any wrapping, by the sketch's own rule
  * (`boundedArcSweepDegrees`): it runs counter-clockwise from start to end,
  * an end below the start is one turn further round, and more than 360°
  * either way is no arc. So 180° to 541° is refused where wrapping it first
- * made a 1° elbow, and 180° to 900° where it made a ring.
+ * made a 1° elbow, and 180° to 900° where it made a ring. A full turn is
+ * closed and a zero turn is nothing.
  *
- * A full turn is closed and a zero turn is nothing. Short of either, the arc
- * is open while its ends are further apart than
- * {@link PATH_ARC_END_TOLERANCE}: at a radius of 100 m an arc 1e-8° short of
- * a full turn has ends 0.0000175 apart and two caps. Nearer than that the
- * kernel cannot tell the ends apart, so the arc is the closed circle when it
- * ran nearly all the way round, and nothing when it barely left its start
- * (which the kernel would otherwise sweep as the whole circle).
+ * `oneEdge` is the exact sweep (and a guide), which takes the arc as one
+ * kernel edge. Only there can an arc short of a full turn be the closed
+ * circle: while its ends stand more than {@link PATH_ARC_END_TOLERANCE_MM}
+ * apart it is open (at a radius of 100 m an arc 1e-8° short of a full turn
+ * has ends 0.0000175 mm apart and two caps), and nearer than that it is the
+ * closed circle. Where the document's unit is larger than a millimetre the
+ * kernel, which measures in that unit, cannot keep every such gap open: an
+ * arc whose ends one kernel edge would merge is built as two, and one whose
+ * ends the kernel would join as a path anyway is the closed circle it would
+ * make of it. Otherwise (a sampled sweep) the arc keeps its quarter-turn
+ * pieces short of a full turn, whatever its gap, as it always has.
+ *
+ * Either way an arc that barely left its start is nothing when its one
+ * kernel edge would have ends the kernel cannot tell apart (it would sweep
+ * the whole circle instead).
  */
 export function pathArcSpan(
   startDeg: number,
   endDeg: number,
-  radius: number
+  radius: number,
+  {
+    oneEdge = true,
+    millimetresPerUnit = 1
+  }: { oneEdge?: boolean; millimetresPerUnit?: number } = {}
 ): PathArcSpan {
   const raw = endDeg - startDeg;
   if (!Number.isFinite(raw)) return { kind: 'none' };
@@ -77,15 +110,28 @@ export function pathArcSpan(
   const degrees = raw < 0 ? raw + 360 : raw;
   if (degrees <= 0) return { kind: 'none' };
   if (degrees >= 360) return { kind: 'closed' };
+  const sweep = (degrees * Math.PI) / 180;
+  const pieces = oneEdge ? 1 : quarterPieces(sweep);
   // An arc with no radius to measure by is left to the kernel to refuse.
-  if (radius > 0 && chord(radius, degrees) <= PATH_ARC_END_TOLERANCE) {
-    return { kind: degrees > 180 ? 'closed' : 'none' };
+  if (!(radius > 0)) return { kind: 'open', sweep, pieces };
+  const gap = chord(radius, degrees);
+  const endTolerance = PATH_ARC_END_TOLERANCE_MM / millimetresPerUnit;
+  if (degrees <= 180) {
+    // A sliver is one kernel edge in either sweep.
+    return gap <= Math.max(endTolerance, KERNEL_ARC_END_TOLERANCE)
+      ? { kind: 'none' }
+      : { kind: 'open', sweep, pieces };
   }
-  return { kind: 'open', sweep: (degrees * Math.PI) / 180 };
+  if (!oneEdge) return { kind: 'open', sweep, pieces };
+  if (gap <= Math.max(endTolerance, PATH_JOIN_TOLERANCE)) {
+    return { kind: 'closed' };
+  }
+  return {
+    kind: 'open',
+    sweep,
+    pieces: gap <= KERNEL_ARC_END_TOLERANCE ? 2 : 1
+  };
 }
-
-/** The kernel's join tolerance for a path near the origin. */
-const PATH_JOIN_TOLERANCE = 1e-6;
 
 /**
  * How far apart two path curves' ends may be for the kernel to join them, in
@@ -100,10 +146,13 @@ export function pathJoinTolerance(reach: number): number {
 
 /**
  * How far two rounds' tangent points may be from meeting and still be read
- * as meeting, as a fraction of the size of the numbers they were worked out
- * from. It covers what the arithmetic loses (a few parts in 1e16) and
- * nothing a person could have drawn: a tangent point is never moved further
- * than this to close a path.
+ * as meeting, as a fraction of the lengths they were worked out from: the
+ * line between the corners and the two trims the rounds take off it. Each
+ * is a difference of the path's own points or a product of the radius, so
+ * what the arithmetic loses (a few parts in 1e16) scales with them and not
+ * with where the path stands: the same rounds meet, or overlap, at the
+ * origin and ten kilometres from it. It is nothing a person could have
+ * drawn: a tangent point is never moved further than this to close a path.
  */
 const ROUND_MEET_RATIO = 1e-12;
 
@@ -308,14 +357,7 @@ export function roundLineCorners(
     const endTrim = trailing?.trim ?? 0;
     const kept = here.length - startTrim - endTrim;
     const tolerance =
-      ROUND_MEET_RATIO *
-      Math.max(
-        here.length,
-        Math.abs(here.from.x),
-        Math.abs(here.from.y),
-        Math.abs(here.to.x),
-        Math.abs(here.to.y)
-      );
+      ROUND_MEET_RATIO * Math.max(here.length, startTrim, endTrim, radius);
     if (kept < -tolerance) return null;
     if (kept > tolerance) {
       pieces.push({

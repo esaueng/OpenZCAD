@@ -344,6 +344,51 @@ describe('exact sweep round corners (M04, v135)', { timeout: 120_000 }, () => {
     );
   });
 
+  // Review of #2455: whether two rounds meet is read from the path's own
+  // lengths, never from where it stands. Rounds of 15.000002 overlap by
+  // 0.000004 mm on the 30 mm straight, at the origin and 10 km along x.
+  for (const offset of [0, 10_000_000]) {
+    const moved = elbows.map((entry) =>
+      entry.objectKind === 'line'
+        ? {
+            ...entry,
+            x1: Number(entry.x1) + offset,
+            x2: Number(entry.x2) + offset
+          }
+        : entry
+    );
+    const start = () =>
+      profileSketch(createProjectDocument('Moved', user), {
+        objectKind: 'circle',
+        radius: 3,
+        centerX: offset,
+        centerY: 0
+      });
+
+    it(`joins rounds that exactly consume the straight ${offset} mm along x`, async () => {
+      const { document, bodyId } = await built(
+        sweepWith(start(), moved, { cornerRadius: 15 })
+      );
+      expect(document.derived.warnings).toEqual([]);
+      expect(surfaceCounts(document, bodyId)).toEqual({
+        plane: 2,
+        cylinder: 2,
+        torus: 2
+      });
+    });
+
+    it(`refuses rounds that overlap by 0.000004 mm ${offset} mm along x`, async () => {
+      const { document, bodyId } = await built(
+        sweepWith(start(), moved, { cornerRadius: 15.000002 })
+      );
+      expect(document.derived.bodyRepresentations[bodyId]).toBeUndefined();
+      const [warning] = document.derived.featureWarnings ?? [];
+      expect(plainRefusal(warning!.message).message).toBe(
+        'A round corner of radius 15.000002 does not fit the curves beside it. Use a smaller corner radius.'
+      );
+    });
+  }
+
   // Rounds of 6000 exactly consume the 12 m straight between the corners.
   const gappedBy = (gap: number): SketchObjectData[] => [
     { objectKind: 'line', x1: 0, y1: 0, x2: 0, y2: 10_000 - gap },

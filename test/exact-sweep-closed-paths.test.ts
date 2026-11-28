@@ -17,7 +17,8 @@ import {
   type BodyId,
   type ProjectDocument,
   type SketchObjectData,
-  type SketchSectionReference
+  type SketchSectionReference,
+  type UnitSystem
 } from '@openzcad/shared';
 import { plainRefusal } from '../apps/web/src/lib/refusalLanguage';
 import {
@@ -369,6 +370,83 @@ describe(
         'A profile position applies to an open path on a sweep that turns with it, with no twist, scale, guide rail or parallel orientation.'
       );
     });
+
+    // Review of #2455: a sampled sweep splits an arc into quarter turns, so
+    // an arc short of a full turn is open there whatever its gap.
+    it('builds a sampled sweep along an arc 0.00001° short of a full turn, as before', async () => {
+      const start = solidStart();
+      const sketch = addSketchFeature(start.document, {
+        name: 'Path',
+        plane: 'XZ',
+        offset: 0,
+        object: arc(180, 539.99999)
+      });
+      const { document, bodyId } = await built(
+        sweepProfile(sketch.document, {
+          name: 'Sampled',
+          profile: start.section,
+          path: {
+            sketchId: sketch.sketchId,
+            entityIds: findSketch(sketch.document, sketch.sketchId)!.objectIds
+          },
+          mode: 'standard'
+        })
+      );
+      expect(document.derived.featureWarnings ?? []).toEqual([]);
+      expect(document.derived.warnings).toEqual([]);
+      const body = document.derived.bodyRepresentations[bodyId]!;
+      // Faceted (2.2% under the ring it nearly is), as it built before.
+      expect(rel(body.volume, SOLID_RING)).toBeLessThan(0.03);
+    });
+
+    // The same R 20 mm arc, 0.00015 mm short of a full turn, drawn in each
+    // unit: an open tube with two caps in all three. The kernel measures in
+    // the document's unit, where in inches those ends are 0.0000059 apart,
+    // close enough for one kernel edge to be the whole circle.
+    const GAP_MM = 0.00015;
+    for (const [units, millimetres] of [
+      ['mm', 1],
+      ['cm', 10],
+      ['inch', 25.4]
+    ] as [UnitSystem, number][]) {
+      it(`reads an arc 0.00015 mm short of a full turn as open in ${units}`, async () => {
+        const radius = PATH_RADIUS / millimetres;
+        const short =
+          (2 * Math.asin(GAP_MM / (2 * PATH_RADIUS)) * 180) / Math.PI;
+        const start = profileSketch(
+          createProjectDocument('Units', user, units),
+          roundProfile(OUTER / millimetres)
+        );
+        const path: SketchObjectData = {
+          objectKind: 'arc',
+          centerX: radius,
+          centerY: 0,
+          radius,
+          startAngleDeg: 180,
+          endAngleDeg: 540 - short
+        };
+        const exact = await built(sweepAlong(start, [path]));
+        expect(exact.document.derived.warnings).toEqual([]);
+        expect(exact.document.derived.featureWarnings ?? []).toEqual([]);
+        expect(surfaceCounts(exact.document, exact.bodyId).plane).toBe(2);
+        expect(
+          rel(
+            exact.document.derived.bodyRepresentations[exact.bodyId]!.volume,
+            SOLID_RING / millimetres ** 3
+          )
+        ).toBeLessThan(1e-5);
+        // Within 0.000005 mm it is the closed circle in every unit.
+        const closing =
+          (2 * Math.asin(0.000005 / (2 * PATH_RADIUS)) * 180) / Math.PI;
+        const ring = await built(
+          sweepAlong(start, [{ ...path, endAngleDeg: 540 - closing }])
+        );
+        expect(ring.document.derived.warnings).toEqual([]);
+        expect(Object.keys(surfaceCounts(ring.document, ring.bodyId))).toEqual([
+          'torus'
+        ]);
+      });
+    }
 
     it('tells a sampled sweep that only an exact one follows a closed curve', async () => {
       for (const path of [[circle], [arc(180, 540)]]) {

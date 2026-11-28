@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { PlaneBasis } from '@openzcad/geometry';
 import {
-  PATH_ARC_END_TOLERANCE,
+  KERNEL_ARC_END_TOLERANCE,
+  PATH_ARC_END_TOLERANCE_MM,
   circlePathSeamAngle,
   pathArcSpan,
   pathJoinTolerance,
@@ -69,14 +70,89 @@ describe('sweep path arc span', () => {
     const degreesFor = (gap: number, radius: number) =>
       (2 * Math.asin(gap / (2 * radius)) * 180) / Math.PI;
     for (const radius of [20, 1_000, 100_000]) {
-      const inside = degreesFor(PATH_ARC_END_TOLERANCE * 0.9, radius);
-      const outside = degreesFor(PATH_ARC_END_TOLERANCE * 1.1, radius);
+      const inside = degreesFor(PATH_ARC_END_TOLERANCE_MM * 0.9, radius);
+      const outside = degreesFor(PATH_ARC_END_TOLERANCE_MM * 1.1, radius);
       expect(pathArcSpan(180, 540 - inside, radius).kind).toBe('closed');
       expect(pathArcSpan(180, 540 - outside, radius).kind).toBe('open');
       // The same gap from the other side is an arc too short to be one.
       expect(pathArcSpan(180, 180 + inside, radius).kind).toBe('none');
       expect(pathArcSpan(180, 180 + outside, radius).kind).toBe('open');
     }
+  });
+
+  // Review of #2455: what closes an arc is the gap between its ends, and
+  // only where one kernel edge carries the arc.
+  it('keeps a sampled sweep’s nearly full arc open, in quarter turns', () => {
+    // 180° to 539.99999° at radius 20: ends 0.0000035 mm apart. Split into
+    // quarters the kernel sees four ordinary arcs, as it did before the
+    // exact sweep could follow a closed path.
+    for (const [start, end, degrees] of [
+      [180, 539.99999, 359.99999],
+      [180, 539.99999999, 359.99999999],
+      [180, 179.99999999, 359.99999999]
+    ] as const) {
+      const span = pathArcSpan(start, end, 20, { oneEdge: false });
+      expect(span).toMatchObject({ kind: 'open', pieces: 4 });
+      expect(span.kind === 'open' && span.sweep).toBeCloseTo(rad(degrees), 12);
+      // The exact sweep's one edge would have its ends merged: it is the
+      // closed circle.
+      expect(pathArcSpan(start, end, 20)).toEqual({ kind: 'closed' });
+    }
+    expect(pathArcSpan(180, 450, 30, { oneEdge: false })).toEqual({
+      kind: 'open',
+      sweep: rad(270),
+      pieces: 3
+    });
+    // A full turn is still closed, and refused by a sampled sweep by name.
+    expect(pathArcSpan(180, 540, 20, { oneEdge: false })).toEqual({
+      kind: 'closed'
+    });
+    // A sliver is one kernel edge in either sweep.
+    expect(pathArcSpan(180, 180.00001, 20, { oneEdge: false })).toEqual({
+      kind: 'none'
+    });
+  });
+
+  it('reads the same arc the same in every document unit', () => {
+    // An R 20 mm arc with ends 0.00015 mm, 0.00005 mm and 0.000005 mm apart,
+    // drawn in each unit. The kernel measures in the document's unit, so in
+    // inches the first gap is 0.0000059: one edge would be the whole circle.
+    const degreesShort = (gapMm: number) =>
+      (2 * Math.asin(gapMm / 40) * 180) / Math.PI;
+    for (const [unit, millimetresPerUnit] of [
+      ['mm', 1],
+      ['cm', 10],
+      ['inch', 25.4],
+      ['m', 1000]
+    ] as const) {
+      const radius = 20 / millimetresPerUnit;
+      const at = (gapMm: number, oneEdge = true) =>
+        pathArcSpan(180, 540 - degreesShort(gapMm), radius, {
+          oneEdge,
+          millimetresPerUnit
+        });
+      for (const gapMm of [0.00015, 0.00005]) {
+        const span = at(gapMm);
+        expect(span.kind, `${unit}, ${gapMm} mm`).toBe(
+          // A metre document's kernel joins path ends 0.001 mm apart.
+          unit === 'm' ? 'closed' : 'open'
+        );
+        if (span.kind === 'open') {
+          const gapInUnits = gapMm / millimetresPerUnit;
+          expect(span.pieces).toBe(
+            gapInUnits <= KERNEL_ARC_END_TOLERANCE ? 2 : 1
+          );
+        }
+        expect(at(gapMm, false)).toMatchObject({ kind: 'open', pieces: 4 });
+      }
+      expect(at(0.000005).kind, unit).toBe('closed');
+      expect(at(0.000005, false)).toMatchObject({ kind: 'open', pieces: 4 });
+    }
+    // In millimetres nothing changes: one edge, closed only within 0.00001.
+    expect(pathArcSpan(180, 540 - degreesShort(0.0000101), 20)).toMatchObject({
+      kind: 'open',
+      pieces: 1
+    });
   });
 
   it('leaves an arc with no radius to the kernel', () => {
@@ -280,19 +356,24 @@ describe('round corners on a path of lines', () => {
     ]);
   });
 
-  it('rounds a path far from the sketch origin by the size of its numbers', () => {
-    const offset = 1_000_000;
-    const moved = elbows.map((entry) =>
-      line(
-        entry.id,
-        entry.start.x + offset,
-        entry.start.y + offset,
-        entry.end.x + offset,
-        entry.end.y + offset
-      )
-    );
-    expect(roundLineCorners(moved, 15)!.consumedLines).toBe(1);
-    expect(roundLineCorners(moved, 15.00001)).toBeNull();
+  it('reads rounds as meeting by the path’s own lengths, wherever it stands', () => {
+    // Review of #2455: two rounds of 15.000002 overlap by 0.000004 mm on the
+    // 30 mm straight. Moved 10 km along x, the coordinates are 1e7 but the
+    // lines, the trims and the overlap are the same, and so is the answer.
+    for (const offset of [0, 1_000_000, 10_000_000]) {
+      const moved = elbows.map((entry) =>
+        line(
+          entry.id,
+          entry.start.x + offset,
+          entry.start.y + offset,
+          entry.end.x + offset,
+          entry.end.y + offset
+        )
+      );
+      expect(roundLineCorners(moved, 15)!.consumedLines, `${offset}`).toBe(1);
+      expect(roundLineCorners(moved, 15.000002), `${offset}`).toBeNull();
+      expect(roundLineCorners(moved, 15.00001), `${offset}`).toBeNull();
+    }
   });
 
   /** Rounds of 6000 exactly consume the 12 m straight. */
