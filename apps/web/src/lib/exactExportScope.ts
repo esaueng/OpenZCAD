@@ -108,6 +108,8 @@ export interface ExportClickToken {
   rowId: string | null;
   /** The active row's scope the click writes; empty for another row. */
   bodyIds: readonly string[];
+  /** Whether that scope is the user's body selection (#2258). */
+  selection: boolean;
   previewActive: boolean;
 }
 
@@ -121,6 +123,7 @@ export function sameExportClickToken(
     a.contentKey === b.contentKey &&
     a.activeRowId === b.activeRowId &&
     a.rowId === b.rowId &&
+    a.selection === b.selection &&
     a.previewActive === b.previewActive &&
     a.bodyIds.length === b.bodyIds.length &&
     a.bodyIds.every((bodyId, i) => bodyId === b.bodyIds[i])
@@ -221,11 +224,16 @@ export async function runExactExportClick<M>(input: {
   // `unread`: the worker could not read the plan; the export reads it
   // again, and says what stops it.
   if (read.status === 'plan' && read.plan.refusal !== null) {
+    if (!click.current()) return 'left';
     input.refuse(read.plan.refusal);
     return 'refused';
   }
   const loaded = await click.step(input.load);
   if (loaded.status === 'left') return 'left';
+  // The token can change in a microtask after the import settles: ask
+  // again right before saying anything or starting the job, with no await
+  // between the check and the start.
+  if (!click.current()) return 'left';
   if (loaded.status === 'failed') {
     input.unloaded(loaded.error);
     return 'unloaded';

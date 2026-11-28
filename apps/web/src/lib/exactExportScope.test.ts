@@ -7,6 +7,7 @@ import {
   exactExportControls,
   readExactExportPlanAtClick,
   runExactExportClick,
+  sameExportClickToken,
   type ExportClickToken
 } from './exactExportScope';
 import type { ExactExportRequest } from '../hooks/useExactExportPlans';
@@ -192,6 +193,7 @@ describe('one token guards every await of a STEP or IGES click', () => {
     activeRowId: 'default',
     rowId: null,
     bodyIds: ['body_a'],
+    selection: false,
     previewActive: false
   };
 
@@ -231,6 +233,54 @@ describe('one token guards every await of a STEP or IGES click', () => {
     const run = click(now);
     await expect(run.run).resolves.toBe('written');
     expect(run.write).toHaveBeenCalledWith('module', request);
+  });
+
+  it('never starts the job or says anything once the token changes after the last await (round 7)', async () => {
+    // The token flips some microtasks after the module settles: whatever
+    // the depth, nothing starts or is said for a click that changed first.
+    for (let depth = 0; depth < 6; depth += 1) {
+      for (const refusal of [null, 'Nothing to export.']) {
+        const now = { token: atClick };
+        let flipped = false;
+        const flip = () => {
+          flipped = true;
+          now.token = { ...atClick, previewActive: true };
+        };
+        const later = (n: number) =>
+          n === 0 ? flip() : queueMicrotask(() => later(n - 1));
+        const saidAfterFlip: string[] = [];
+        const run = runExactExportClick({
+          token: () => now.token,
+          ensure: async () => {
+            if (refusal) later(depth);
+            return plan({ refusal });
+          },
+          request,
+          load: () =>
+            Promise.resolve('module').then((module) => {
+              later(depth);
+              return module;
+            }),
+          refuse: () => {
+            if (flipped) saidAfterFlip.push('refuse');
+          },
+          unloaded: () => {
+            if (flipped) saidAfterFlip.push('unloaded');
+          },
+          write: async () => {
+            if (flipped) saidAfterFlip.push('write');
+          }
+        });
+        await run;
+        expect(saidAfterFlip, `depth ${depth}`).toEqual([]);
+      }
+    }
+  });
+
+  it('drops a click whose selection mode changed though its bodies did not (round 7)', () => {
+    expect(sameExportClickToken(atClick, { ...atClick, selection: true })).toBe(
+      false
+    );
   });
 
   it('a change after the job starts does not stop the write', async () => {

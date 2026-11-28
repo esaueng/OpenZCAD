@@ -449,4 +449,31 @@ describe('STEP and IGES plans read on demand (#2097, #2102)', () => {
     await settle(1000);
     expect(plan).toHaveBeenCalledTimes(4);
   });
+  it('renders again when closing drops a read waiting on its retry, so no control stays checking (round 7)', async () => {
+    const plan: PlanExactExport = vi.fn(async () => {
+      throw new Error('Geometry worker restarted.');
+    });
+    const request: ExactExportRequest = {
+      document: model(),
+      rowId: null,
+      bodyIds: []
+    };
+    // What a control outside the open entry points (Tweak's STEP button)
+    // shows, read while rendering.
+    const { result, rerender } = renderHook(
+      ({ wanted }: { wanted: ExactExportRequest[] }) =>
+        useExactExportPlans(plan, wanted, {
+          debounceMs: 50,
+          retryMs: 400
+        }).stateFor(request),
+      { initialProps: { wanted: [request] } }
+    );
+    // The read fails and waits on its retry: checking.
+    await settle(60);
+    expect(result.current).toEqual({ status: 'checking' });
+    // File closes before the retry: the dropped read is rendered away.
+    rerender({ wanted: [] });
+    await settle(0);
+    expect(result.current).toEqual({ status: 'unknown' });
+  });
 });

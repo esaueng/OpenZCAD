@@ -286,10 +286,17 @@ export function useExactExportPlans(
     // is carried to it; a read, a retry, a failed read or a transient plan
     // they no longer show is dropped, so it is read again when one opens.
     generation.current += 1;
+    let dropped = false;
     for (const entry of [...entries.current]) {
       if (isShown(entry)) entry.generation = generation.current;
-      else if (ofItsOpening(entry)) drop(entry);
+      else if (ofItsOpening(entry)) {
+        drop(entry);
+        dropped = true;
+      }
     }
+    // A control outside the open entry points (Tweak's STEP button) may
+    // have rendered the dropped entry as checking: render it again.
+    if (dropped) changed();
     const missing = wantedRef.current.requests.filter(
       (request) => find(request) === null
     );

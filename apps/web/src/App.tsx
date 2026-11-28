@@ -23408,6 +23408,10 @@ export function App() {
       activeRowId: document?.configurations?.activeRowId ?? null,
       rowId: request?.rowId ?? null,
       bodyIds: request?.bodyIds ?? [],
+      // #2258: a selected body's STEP leaves other PMI out of scope.
+      selection:
+        (request?.rowId ?? null) === null &&
+        exportScopeInfo?.selection === true,
       previewActive: savePreviewActiveRef.current
     };
   }
