@@ -25,7 +25,10 @@ subtraction) and lets the spline breakout refuse as the boolean it is. A cut
 whose result holds material outside its target is refused as
 `cut_gained_material`: with the blind bore turned 90° about its own axis the
 kernel reports the groove cut built, closed and valid, with the bore above
-the groove filled back in (187,159.389 mm³ for a 186,437.824 mm³ body).
+the groove filled back in (187,159.389 mm³ for a 186,437.824 mm³ body). A
+result with a point past its target's bounding box is refused on that alone,
+whatever the volumes say; inside the box the material is searched for off
+the target's faces nearest the tool, at the cut's size and the part's.
 `test/valid-boolean-refusals.test.ts` pins each issue's fixture through the
 document with its typed record and sentence, and the controls and
 neighbours that build at closed-form volume, bounds, a closed mesh and a

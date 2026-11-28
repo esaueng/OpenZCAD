@@ -721,6 +721,96 @@ describe('#2075: a side-opening groove across a blind bore', () => {
     );
   }, 300_000);
 
+  it("refuses a cut handed back in stock that leaves the target's box, though it weighs the same", async () => {
+    // A pocket in a 100 × 20 × 10 block. The kernel is made to cut it into
+    // the same block moved 1 mm along x: 500 mm³ comes out either way, so
+    // the measured overlap accounts for the removal, and the millimetre of
+    // added stock is 45 mm from the tool. A subtraction can only remove, so
+    // a result past its target's box is refused on that alone.
+    const boolean = RemusKernel.prototype.booleanWithCancellation;
+    const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+    let injected = 0;
+    const spy = vi
+      .spyOn(RemusKernel.prototype, 'booleanWithCancellation')
+      .mockImplementation(function (
+        this: RemusKernel,
+        operation: string,
+        target: number,
+        tool: number,
+        ...rest: unknown[]
+      ) {
+        const box = this.boundingBox(tool);
+        if (
+          operation === 'cut' &&
+          near(box[0]!, 45) &&
+          near(box[1]!, 5) &&
+          near(box[2]!, 5) &&
+          near(box[3]!, 55) &&
+          near(box[4]!, 15)
+        ) {
+          injected += 1;
+          target = this.copyAndTransformSolid(
+            target,
+            Float64Array.of(1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+          );
+        }
+        return (boolean as (...args: unknown[]) => unknown).call(
+          this,
+          operation,
+          target,
+          tool,
+          ...rest
+        );
+      } as never);
+    const own = await createExactKernelAdapter();
+    try {
+      const block = placed(createProjectDocument('Pocket', user), 'Block', {
+        primitiveKind: 'box',
+        dimensions: { width: 100, height: 20, depth: 10 }
+      });
+      const pocket = placed(
+        block.document,
+        'Pocket',
+        {
+          primitiveKind: 'box',
+          dimensions: { width: 10, height: 10, depth: 6 }
+        },
+        { x: 45, y: 5, z: 5 }
+      );
+      const cut = booleanBodies(pocket.document, {
+        name: 'Pocket cut',
+        operation: 'subtract',
+        targetBodyIds: [block.bodyId, pocket.bodyId]
+      });
+      const derived = await own.syncDocument(cut.document);
+      const warnings = blocking(derived);
+      expect(
+        warnings.map((warning) => warning.kernelRefusal),
+        warnings.map((warning) => warning.message).join(' | ')
+      ).toEqual([
+        {
+          family: 'validation',
+          category: 'internal',
+          code: 'cut_gained_material'
+        }
+      ]);
+      expect(warnings[0]!.message.split('\n')[0]).toBe(
+        'Feature "Pocket cut": Subtract refused: the exact kernel returned material that lies outside "Block Body". The target and tools were left unchanged.'
+      );
+      expect(warnings[0]!.message).toContain(
+        "1 outside the target's bounding box"
+      );
+      expect(derived.bodyRepresentations[block.bodyId]!.volume).toBeCloseTo(
+        100 * 20 * 10,
+        3
+      );
+      expect(injected).toBeGreaterThan(0);
+    } finally {
+      spy.mockRestore();
+      own.dispose();
+    }
+  }, 300_000);
+
   it('refuses the Intersect of the same pair, whose result keeps the bore', async () => {
     // The kernel's intersection is the groove's whole section, 5,755.576
     // mm³, with the bore's 567.489 mm³ still in it.

@@ -20,10 +20,11 @@ import { drillFeatureBores } from './exact-point-hole-cuts';
 import { splitRefusalReason } from './exact-split-contact';
 import { requireValidSolid } from './kernel-validation';
 import {
+  cutBeyondTargetBoxRefusal,
   cutGainedMaterialRefusal,
   cutGainedMaterialWitness,
   cutRemovalAccountsForOverlap,
-  cutResultWithinTargetBox,
+  cutResultBeyondTargetBox,
   cutKeptToolMaterialMeshRefusal,
   cutKeptToolMaterialRefusal,
   cutRetainedToolMaterialMeshWitness,
@@ -1337,28 +1338,31 @@ function buildExtrudeFeature(
     const resultVolume = kernel.volume(solid, MEASUREMENT_DEFLECTION);
     // The Boolean feature's subtract gate (#2075), for the same operation
     // reached through an extrusion: a cut can only remove, so material the
-    // result holds outside its target is a wrong body. Searched for only
-    // where the measured overlap does not account for what was removed.
-    if (
-      operation === 'cut' &&
-      coaxial === null &&
-      !(
+    // result holds outside its target is a wrong body. A result that leaves
+    // the target's box is refused on that alone; inside the box the material
+    // is searched for only where the measured overlap does not account for
+    // what was removed.
+    if (operation === 'cut' && coaxial === null) {
+      const beyond = cutResultBeyondTargetBox(kernel, targetSolid, solid);
+      if (beyond) {
+        throw cutBeyondTargetBoxRefusal('cut', beyond, operandNames[0]);
+      }
+      if (!(
         sharedVolume !== null &&
         cutRemovalAccountsForOverlap(
           targetBody.volume - resultVolume,
           sharedVolume
-        ) &&
-        cutResultWithinTargetBox(kernel, targetSolid, solid)
-      )
-    ) {
-      const gained = cutGainedMaterialWitness(
-        kernel,
-        targetSolid,
-        extrusionSolid,
-        solid
-      );
-      if (gained) {
-        throw cutGainedMaterialRefusal('cut', gained, operandNames[0]);
+        )
+      )) {
+        const gained = cutGainedMaterialWitness(
+          kernel,
+          targetSolid,
+          extrusionSolid,
+          solid
+        );
+        if (gained) {
+          throw cutGainedMaterialRefusal('cut', gained, operandNames[0]);
+        }
       }
     }
     // The Boolean feature's intersect gate (#1244), for the same operation
@@ -3478,24 +3482,27 @@ function combineBooleanOperands(
       // groove across a blind bore, breaking out of the block's side, came
       // back `ok`, closed and valid with the bore above the groove filled
       // in. A point outside the target and inside the result settles it.
-      // Searched for only where the measured overlap does not account for
-      // what was removed: that cut's overlap could not be measured.
-      if (
-        subtracting &&
-        coaxial === null &&
-        !(
+      // A result that leaves the target's box is refused on that alone,
+      // whatever the volumes say. Inside the box the point is searched for
+      // only where the measured overlap does not account for what was
+      // removed: that cut's overlap could not be measured.
+      if (subtracting && coaxial === null) {
+        const beyond = cutResultBeyondTargetBox(kernel, target, solid);
+        if (beyond) {
+          throw cutBeyondTargetBoxRefusal('subtract', beyond, operandNames[0]);
+        }
+        if (!(
           overlapMeasured &&
           cutRemovalAccountsForOverlap(
             kernel.volume(target, MEASUREMENT_DEFLECTION) -
               kernel.volume(solid, MEASUREMENT_DEFLECTION),
             sharedWithTool
-          ) &&
-          cutResultWithinTargetBox(kernel, target, solid)
-        )
-      ) {
-        const gained = cutGainedMaterialWitness(kernel, target, tool, solid);
-        if (gained) {
-          throw cutGainedMaterialRefusal('subtract', gained, operandNames[0]);
+          )
+        )) {
+          const gained = cutGainedMaterialWitness(kernel, target, tool, solid);
+          if (gained) {
+            throw cutGainedMaterialRefusal('subtract', gained, operandNames[0]);
+          }
         }
       }
       // An intersection is defined to hold only material inside both

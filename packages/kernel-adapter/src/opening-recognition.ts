@@ -19,7 +19,7 @@ import { recognizePlanarEmboss } from './planar-emboss';
 import {
   exactBooleanOutcome,
   refuseEmptyIntersection,
-  withSealedCavityCause
+  withEstablishedCause
 } from './exact-boolean-refusal';
 import {
   detectReflectionSymmetries,
@@ -353,8 +353,12 @@ function readProfile(
  * both, and every other face invariant along the axis. The kernel's
  * `section` query is not used: on NURBS-bearing solids it reports
  * silhouettes rather than cross-sections.
+ *
+ * A refusal is returned as its sentence, which is the reason recognition
+ * reports. Exported so that sentence can be pinned on bodies recognition
+ * turns away before it reaches the proof.
  */
-function proveStraightSection(
+export function proveStraightSection(
   kernel: RemusKernel,
   solid: number,
   axis: OpeningAxis,
@@ -374,12 +378,16 @@ function proveStraightSection(
       kernel.makeBox(max.x - min.x, max.y - min.y, max.z - min.z),
       Float64Array.of(1, 0, 0, min.x, 0, 1, 0, min.y, 0, 0, 1, min.z, 0, 0, 0, 1)
     );
-    // A probe: its refusal only declines the recognition, so it is not
-    // diagnosed past the sealed-cavity check (`withEstablishedCause` reads
-    // every face's surface class, which the sync otherwise reads once).
+    // The refusal is this recognition's stated reason, so it names the cause
+    // the operands establish: a cut plane through a spline face says so
+    // (#2175). The diagnosis reads the solid's surface classes through the
+    // sync memo, which already holds them, and none of the slab's: it is a
+    // box made here.
     const outcome = exactBooleanOutcome(kernel, 'intersect', solid, box);
     if (outcome.status === 'refused') {
-      throw withSealedCavityCause(kernel, outcome.refusal, solid, box);
+      throw withEstablishedCause(kernel, outcome.refusal, solid, box, {
+        planar: [box]
+      });
     }
     slab = refuseEmptyIntersection(kernel, outcome.solid);
     if (kernel.validateSolid(slab) !== 0)

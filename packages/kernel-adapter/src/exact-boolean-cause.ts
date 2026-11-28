@@ -41,6 +41,17 @@ export type EstablishedBooleanCause =
   | typeof COINCIDENT_CURVED_FACES_REASON
   | typeof FREEFORM_FACE_CROSSED_REASON;
 
+/** What a caller already knows about the operands of a refused boolean. */
+export interface BooleanCauseOptions {
+  /**
+   * Operands the caller built from planes alone, such as a slab or a mask
+   * box. None of their faces is a cylinder or free-form, so none is read:
+   * a probe that runs inside a document sync would otherwise spend six
+   * surface-class reads per refusal on a box it made itself.
+   */
+  planar?: readonly number[];
+}
+
 type Point = readonly [number, number, number];
 
 /** The surface types the kernel holds analytically; anything else is free-form. */
@@ -307,10 +318,28 @@ function ontoCylinder(cylinder: CylinderSurface, point: Point): Point | null {
 }
 
 /**
- * The bar two cylinder records must agree to, in model units: their own
- * radius's share, and no finer than the rounding of where they sit.
+ * Whether two cylinder records hold one radius, at the radius's own scale.
+ *
+ * A radius is a length the kernel records as it was given, wherever the
+ * cylinder sits, so where it sits allows it nothing: moved 1e10 mm from the
+ * origin, the R5 boss is still recorded as 5 and the R5.000001 cutter as
+ * 5.000001907348633, and a bar widened by the rounding of their coordinates
+ * (1.8e-5 mm there) read the two as one surface.
  */
-function sameSurfaceTolerance(a: CylinderSurface, b: CylinderSurface): number {
+function sameRadius(a: CylinderSurface, b: CylinderSurface): boolean {
+  return (
+    Math.abs(a.radius - b.radius) <=
+    Math.max(a.radius, b.radius) * SAME_SURFACE_RATIO
+  );
+}
+
+/**
+ * The bar two cylinders' axis lines must agree to, in model units: their
+ * own radius's share, and no finer than the rounding of where they sit. An
+ * axis is a position, and a position far from the origin is only held to
+ * the spacing of the numbers there.
+ */
+function sameAxisTolerance(a: CylinderSurface, b: CylinderSurface): number {
   const placement = Math.max(
     ...a.origin.map(Math.abs),
     ...b.origin.map(Math.abs)
@@ -331,8 +360,8 @@ function sameCylinder(
   b: CylinderSurface,
   reach: number
 ): boolean {
-  const tolerance = sameSurfaceTolerance(a, b);
-  if (Math.abs(a.radius - b.radius) > tolerance) return false;
+  if (!sameRadius(a, b)) return false;
+  const tolerance = sameAxisTolerance(a, b);
   // Two points of `b`'s axis a face length apart must both lie on `a`'s.
   const far: Point = [
     b.origin[0] + b.axis[0] * reach,
@@ -365,8 +394,10 @@ function sameCylinder(
 function coincidentCylinders(
   kernel: RemusKernel,
   a: number,
-  b: number
+  b: number,
+  planar: readonly number[]
 ): boolean {
+  if (planar.includes(a) || planar.includes(b)) return false;
   const cylinders = (solid: number) =>
     Array.from(kernel.getSolidFaces(solid))
       .slice(0, FACE_LIMIT)
@@ -404,10 +435,8 @@ function coincidentCylinders(
   ] as const) {
     for (const { face, surface } of own) {
       // The radii first, before the face is meshed for its length.
-      const candidates = others.filter(
-        (other) =>
-          Math.abs(surface.radius - other.surface.radius) <=
-          sameSurfaceTolerance(surface, other.surface)
+      const candidates = others.filter((other) =>
+        sameRadius(surface, other.surface)
       );
       if (candidates.length === 0) continue;
       const samples = sampleFace(kernel, face, (point) =>
@@ -452,13 +481,15 @@ function crossesFreeformFace(
   a: number,
   b: number,
   boxes: readonly [readonly number[], readonly number[]],
-  size: number
+  size: number,
+  planar: readonly number[]
 ): boolean {
   const tolerance = size * 1e-7;
   for (const [owner, other, otherBox] of [
     [a, b, boxes[1]],
     [b, a, boxes[0]]
   ] as const) {
+    if (planar.includes(owner)) continue;
     let faces: number[];
     try {
       faces = Array.from(kernel.getSolidFaces(owner)).slice(0, FACE_LIMIT);
@@ -592,21 +623,26 @@ export function establishedBooleanCause(
   kernel: RemusKernel,
   operation: 'cut' | 'fuse' | 'intersect',
   a: number,
-  b: number
+  b: number,
+  options: BooleanCauseOptions = {}
 ): EstablishedBooleanCause | null {
+  const planar = options.planar ?? [];
   try {
     const boxA = boundsOf(kernel, a);
     const boxB = boundsOf(kernel, b);
     if (!boxA || !boxB) return null;
     const size = Math.max(diagonal(boxA), diagonal(boxB));
     if (!(size > 0) || !boxesMeet(boxA, boxB, size * 1e-7)) return null;
-    if (operation !== 'intersect' && coincidentCylinders(kernel, a, b)) {
+    if (
+      operation !== 'intersect' &&
+      coincidentCylinders(kernel, a, b, planar)
+    ) {
       return COINCIDENT_CURVED_FACES_REASON;
     }
     if (operation === 'cut' && toolInsideTarget(kernel, a, b, size)) {
       return CREATES_SEALED_CAVITY_REASON;
     }
-    if (crossesFreeformFace(kernel, a, b, [boxA, boxB], size)) {
+    if (crossesFreeformFace(kernel, a, b, [boxA, boxB], size, planar)) {
       return FREEFORM_FACE_CROSSED_REASON;
     }
     return null;

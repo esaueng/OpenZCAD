@@ -8,10 +8,11 @@ import {
   FREEFORM_FACE_CROSSED_REASON,
   kernelRefusalOf
 } from './kernel-refusal';
+import { proveStraightSection } from './opening-recognition';
 import {
   cutGainedMaterialWitness,
   cutRemovalAccountsForOverlap,
-  cutResultWithinTargetBox
+  cutResultBeyondTargetBox
 } from './result-acceptance';
 
 /**
@@ -391,6 +392,49 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
         )
       ).toBe(COINCIDENT_CURVED_FACES_REASON);
     }, 60_000);
+
+    it('reads the radii as recorded, however far from the origin the faces sit', () => {
+      // The same blank and cutters moved 1e10 mm along x and y, where
+      // coordinates are held to 1.9e-6 mm. An axis there is only known to
+      // that; a radius is a length, recorded as given.
+      const far = (solid: number) =>
+        kernel.copyAndTransformSolid(solid, translation(1e10, 1e10, 0));
+      const long = () => {
+        const fused = exactBooleanOutcome(
+          kernel,
+          'fuse',
+          box(20, 1_000, 8),
+          cylinder(5, 8, 20, 10, 0)
+        );
+        if (fused.status !== 'ok') throw fused.refusal;
+        return far(fused.solid);
+      };
+      const radii = (solid: number) =>
+        Array.from(kernel.getSolidFaces(solid))
+          .filter((face) => kernel.getSurfaceType(face) === 'cylinder')
+          .map(
+            (face) =>
+              (
+                JSON.parse(kernel.getAnalyticSurfaceParams(face)) as {
+                  radius: number;
+                }
+              ).radius
+          );
+      const larger = far(cylinder(5.000001, 10, 20, 10, -1));
+      // The kernel's own records: 1.9e-6 mm apart, 3.8e-7 of the radius.
+      expect(radii(long())).toEqual([5, 5]);
+      expect(radii(larger)).toEqual([5.000001907348633]);
+      expect(establishedBooleanCause(kernel, 'cut', long(), larger)).toBeNull();
+      // The R5 cutter there is the boss's own surface, as at the origin.
+      expect(
+        establishedBooleanCause(
+          kernel,
+          'cut',
+          long(),
+          far(cylinder(5, 10, 20, 10, -1))
+        )
+      ).toBe(COINCIDENT_CURVED_FACES_REASON);
+    }, 60_000);
   });
 
   describe('#2175: a bore breaking out through an extruded spline wall', () => {
@@ -550,6 +594,26 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
         establishedBooleanCause(kernel, 'cut', plate(26), bore())
       ).toBeNull();
     }, 60_000);
+
+    it("names the spline face in the opening probe's reason as well", () => {
+      // The straight-section proof clips the body between two planes. At
+      // x = 5 and 15 both pass through the spline wall, the kernel refuses
+      // the slab, and the refusal is the reason recognition reports.
+      const reason = proveStraightSection(
+        kernel,
+        plate(24),
+        'x',
+        [5, 15],
+        { min: { x: -5, y: -5, z: -5 }, max: { x: 85, y: 67, z: 13 } },
+        1e-6,
+        0.01,
+        1
+      );
+      expect(typeof reason).toBe('string');
+      expect((reason as string).split('\n')[0]).toBe(
+        'Carving the section between the cuts failed: Intersect refused: these bodies could not be intersected exactly where one passes through a free-form (spline) face of the other. The exact modeling engine cannot always split a spline face. Moving the overlap clear of that face avoids it.'
+      );
+    }, 60_000);
   });
 
   describe('#2075: a groove across a blind bore, breaking out of the side', () => {
@@ -698,16 +762,16 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       expect(cutRemovalAccountsForOverlap(5188.09, 5188.087)).toBe(true);
     });
 
-    it("searches a result that reaches past its target's box, whatever the volumes say", () => {
+    it("finds a point of a result that reaches past its target's box", () => {
       const block = kernel.makeBox(20, 20, 20);
       const pocketed = exactCut(
         kernel,
         kernel.makeBox(20, 20, 20),
         box(10, 10, 10, 5, 5, 15)
       );
-      expect(cutResultWithinTargetBox(kernel, block, pocketed)).toBe(true);
-      expect(cutResultWithinTargetBox(kernel, block, block)).toBe(true);
-      // A post standing up out of the pocket's floor, past the box.
+      expect(cutResultBeyondTargetBox(kernel, block, pocketed)).toBeNull();
+      expect(cutResultBeyondTargetBox(kernel, block, block)).toBeNull();
+      // A post standing up out of the pocket's floor, 2 mm past the box.
       const grown = exactBooleanOutcome(
         kernel,
         'fuse',
@@ -715,8 +779,202 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
         box(4, 4, 10, 8, 8, 12)
       );
       if (grown.status !== 'ok') throw grown.refusal;
-      expect(cutResultWithinTargetBox(kernel, block, grown.solid)).toBe(false);
+      const witness = cutResultBeyondTargetBox(kernel, block, grown.solid);
+      expect(witness).not.toBeNull();
+      expect(witness!.excess).toBeCloseTo(2, 9);
+      expect(witness!.point[2]).toBeCloseTo(22, 9);
+      expect(kernel.classifyPoint(block, ...witness!.point, 1e-7)).toBe(
+        'outside'
+      );
     }, 60_000);
+
+    it('finds the stock a cut was handed back in, 1 mm along from its target', () => {
+      // A pocket in a 100 × 20 × 10 block, and the same pocket cut into
+      // stock moved 1 mm along x. Both remove 500 mm³, so the volumes say
+      // nothing, and the millimetre of added stock is 45 mm from the tool,
+      // where no search near the tool looks.
+      const block = box(100, 20, 10);
+      const tool = box(10, 10, 5, 45, 5, 5);
+      const handedBack = exactCut(kernel, box(100, 20, 10, 1, 0, 0), tool);
+      expect(
+        cutRemovalAccountsForOverlap(volume(block) - volume(handedBack), 500)
+      ).toBe(true);
+      const witness = cutResultBeyondTargetBox(kernel, block, handedBack);
+      expect(witness).not.toBeNull();
+      expect(witness!.excess).toBeCloseTo(1, 9);
+      expect(witness!.point[0]).toBeCloseTo(101, 9);
+      // The correct pocket leaves nothing past the box.
+      expect(
+        cutResultBeyondTargetBox(kernel, block, exactCut(kernel, block, tool))
+      ).toBeNull();
+    }, 60_000);
+
+    it("does not take the kernel's box of a trimmed curved face for the result's extent", () => {
+      // Correct cuts whose tool pokes out through a face of a 20 mm cube.
+      // The kernel boxes each result past that face, over surface the trim
+      // took away; no point of the result is there.
+      const turned = (() => {
+        const c = Math.cos(0.5);
+        const s = Math.sin(0.5);
+        return Float64Array.of(
+          ...[c, 0, s, 10],
+          ...[0, 1, 0, 10],
+          ...[-s, 0, c, -5],
+          ...[0, 0, 0, 1]
+        );
+      })();
+      for (const [tool, boxedTo] of [
+        [
+          kernel.copyAndTransformSolid(
+            kernel.makeSphere(5, 32),
+            translation(20, 10, 10)
+          ),
+          25
+        ],
+        [
+          kernel.copyAndTransformSolid(kernel.makeCylinder(3, 40), turned),
+          25.265495
+        ],
+        [
+          kernel.copyAndTransformSolid(
+            kernel.makeCone(5, 1, 30),
+            translation(18, 10, -5)
+          ),
+          22.333333
+        ]
+      ] as const) {
+        const target = kernel.makeBox(20, 20, 20);
+        const result = exactCut(kernel, target, tool);
+        expect(kernel.validateSolid(result)).toBe(0);
+        expect(kernel.boundingBox(result)[3]).toBeCloseTo(boxedTo, 5);
+        expect(cutResultBeyondTargetBox(kernel, target, result)).toBeNull();
+        expect(
+          cutGainedMaterialWitness(kernel, target, tool, result)
+        ).toBeNull();
+      }
+    }, 60_000);
+
+    it('looks at the faces the tool crosses before the ones that only stand near it', () => {
+      // A 120 × 40 × 10 plate with a pocket and 17 shallow slots in its
+      // top. The cutter runs in from the front edge under the slots, 0.04 mm
+      // below their floors, and on through the pocket. That is nearer than
+      // the plate's mesh stands off its faces, so the slots' 68 walls are
+      // all admitted beside the pocket's four, and 64 faces are examined.
+      const slotted = (stock: number) => {
+        let solid = stock;
+        for (let index = 0; index < 17; index += 1) {
+          solid = exactCut(
+            kernel,
+            solid,
+            box(6, 0.6, 1, 41, 1 + 1.3 * index, 9.5)
+          );
+        }
+        return solid;
+      };
+      const pocket = () => box(20, 9, 6, 30, 25, 5);
+      const cutter = () => box(8, 31, 6.46, 40, -1, 3);
+      // The body handed back: the pocket filled in outside the cutter
+      // (721.6 mm³), and the plate 1.804 mm shorter to weigh the same.
+      const handedBack = () =>
+        exactCut(kernel, slotted(box(118.196, 40, 10)), cutter());
+      // Either order of building the plate, so the pocket's faces come
+      // after the slots' in one of them.
+      for (const target of [
+        slotted(exactCut(kernel, box(120, 40, 10), pocket())),
+        exactCut(kernel, slotted(box(120, 40, 10)), pocket())
+      ]) {
+        expect(kernel.getSolidFaces(target)).toHaveLength(96);
+        const correct = exactCut(kernel, target, cutter());
+        const wrong = handedBack();
+        expect(volume(wrong)).toBeCloseTo(volume(correct), 6);
+        expect(cutResultBeyondTargetBox(kernel, target, wrong)).toBeNull();
+        const witness = cutGainedMaterialWitness(
+          kernel,
+          target,
+          cutter(),
+          wrong
+        );
+        expect(witness).not.toBeNull();
+        const [x, y, z] = witness!;
+        // In the pocket, outside the cutter.
+        expect(x).toBeGreaterThan(30);
+        expect(x).toBeLessThan(50);
+        expect(y).toBeGreaterThan(25);
+        expect(y).toBeLessThan(34);
+        expect(z).toBeGreaterThan(5);
+        expect(z).toBeLessThan(10);
+        expect(x < 40 || x > 48 || y > 30 || z > 9.46).toBe(true);
+        expect(kernel.classifyPoint(target, x, y, z, 1e-7)).toBe('outside');
+        expect(kernel.classifyPoint(wrong, x, y, z, 1e-7)).toBe('inside');
+        expect(
+          cutGainedMaterialWitness(kernel, target, cutter(), correct)
+        ).toBeNull();
+      }
+    }, 120_000);
+
+    it('finds material gained on a convex wall, at the size of the part and of the cut', () => {
+      // An R10 × 30 cylinder with a 0.3 mm cube clipping its side, handed
+      // back as an R10.5 × 25 cylinder with the cube's notch gone. At the
+      // cut's size the candidates stand 0.4 and 4 µm off the wall, less than
+      // the wall's own chords sag inside it.
+      const tool = () => box(0.3, 0.3, 0.3, 9.9, -0.15, 15);
+      const onWall = (witness: readonly number[] | null) => {
+        expect(witness).not.toBeNull();
+        const [x, y, z] = witness as [number, number, number];
+        expect(Math.hypot(x, y)).toBeGreaterThan(10);
+        expect(Math.hypot(x, y)).toBeLessThan(10.5);
+        expect(z).toBeGreaterThan(0);
+        expect(z).toBeLessThan(25);
+        return [x, y, z] as const;
+      };
+      const target = cylinder(10, 30, 0, 0, 0);
+      const wrong = cylinder(10.5, 25, 0, 0, 0);
+      const [x, y, z] = onWall(
+        cutGainedMaterialWitness(kernel, target, tool(), wrong)
+      );
+      expect(kernel.classifyPoint(target, x, y, z, 1e-7)).toBe('outside');
+      expect(kernel.classifyPoint(wrong, x, y, z, 1e-7)).toBe('inside');
+      expect(
+        cutGainedMaterialWitness(
+          kernel,
+          target,
+          tool(),
+          exactCut(kernel, target, tool())
+        )
+      ).toBeNull();
+
+      // The same boss on a 2,000 mm plate. A point 2.8 mm off the wall, the
+      // part's own scale, is past the R10.5 body, and the body stays in the
+      // plate's box: only the cut's scale, started on the exact wall, sees
+      // the half millimetre.
+      const onPlate = (r: number, h: number) => {
+        const fused = exactBooleanOutcome(
+          kernel,
+          'fuse',
+          box(2_000, 2_000, 10, -1_000, -1_000, -10),
+          cylinder(r, h, 0, 0, 0)
+        );
+        if (fused.status !== 'ok') throw fused.refusal;
+        return fused.solid;
+      };
+      const plate = onPlate(10, 30);
+      const fatter = onPlate(10.5, 25);
+      expect(cutResultBeyondTargetBox(kernel, plate, fatter)).toBeNull();
+      const [px, py, pz] = onWall(
+        cutGainedMaterialWitness(kernel, plate, tool(), fatter)
+      );
+      expect(Math.hypot(px, py)).toBeLessThan(10.01);
+      expect(kernel.classifyPoint(plate, px, py, pz, 1e-7)).toBe('outside');
+      expect(kernel.classifyPoint(fatter, px, py, pz, 1e-7)).toBe('inside');
+      expect(
+        cutGainedMaterialWitness(
+          kernel,
+          plate,
+          tool(),
+          exactCut(kernel, plate, tool())
+        )
+      ).toBeNull();
+    }, 120_000);
 
     it('finds no gained material in a correct cut', () => {
       for (const [y, turn] of [

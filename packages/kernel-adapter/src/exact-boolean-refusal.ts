@@ -38,6 +38,7 @@ import {
 } from './kernel-refusal';
 import {
   establishedBooleanCause,
+  type BooleanCauseOptions,
   type EstablishedBooleanCause
 } from './exact-boolean-cause';
 
@@ -607,7 +608,8 @@ export function withEstablishedCause(
   kernel: RemusKernel,
   refusal: ExactBooleanRefusal,
   a: number,
-  b: number
+  b: number,
+  options?: BooleanCauseOptions
 ): ExactBooleanRefusal {
   const cavity = withSealedCavityCause(kernel, refusal, a, b);
   if (
@@ -618,7 +620,13 @@ export function withEstablishedCause(
   ) {
     return cavity;
   }
-  const cause = establishedBooleanCause(kernel, refusal.operation, a, b);
+  const cause = establishedBooleanCause(
+    kernel,
+    refusal.operation,
+    a,
+    b,
+    options
+  );
   if (cause === null) return refusal;
   return new ExactBooleanRefusal({
     operation: refusal.operation,
