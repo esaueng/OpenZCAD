@@ -24,6 +24,16 @@ describe('nextSectionStepAt', () => {
     expect(nextSectionStepAt([{ at: 45, depth: 5 }], [0, 40], 1)).toBeNull();
   });
 
+  it('leaves no step within the length tolerance of the last (review of #2462)', () => {
+    // Half-way from 39.999999 to 40 is 5e-7 from each: one position.
+    expect(nextSectionStepAt([{ at: 39.999999, depth: 5 }], [0, 40], 1)).toBe(
+      null
+    );
+    // Rounding that lands within it of an end goes exactly half-way.
+    const at = nextSectionStepAt([{ at: 39.99999, depth: 5 }], [0, 40], 5)!;
+    expect(at).toBe((39.99999 + 40) / 2);
+  });
+
   it('rounds in the stored unit: a metre part keeps a fine position', () => {
     expect(nextSectionStepAt([], [0, 0.013], 4)).toBe(0.0065);
   });

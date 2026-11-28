@@ -1950,6 +1950,8 @@ function SectionStepFields(props: {
   /** The source's extent along the line; null while it is not drawn. */
   bounds: [number, number] | null;
   editable: boolean;
+  /** Whether a value still typed as a field goes may commit. */
+  canCommitOnLeave: () => boolean;
   onCommit: (steps: DrawingSectionStep[]) => void;
 }) {
   const { steps, sign, field } = props;
@@ -1981,6 +1983,7 @@ function SectionStepFields(props: {
             value={step.at}
             disabled={!props.editable}
             {...field}
+            canCommitOnLeave={props.canCommitOnLeave}
             onCommit={(at) => {
               const error = sectionStepPositionError(
                 steps,
@@ -2003,6 +2006,7 @@ function SectionStepFields(props: {
             value={step.depth * sign}
             disabled={!props.editable}
             {...field}
+            canCommitOnLeave={props.canCommitOnLeave}
             onCommit={(value) =>
               commit(
                 steps.map((entry, i) =>
@@ -4205,6 +4209,9 @@ function WeightField(props: {
 
 export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const { document, bodies, editDisabledReason } = props;
+  // The document as last rendered, for a field committing as it goes.
+  const documentRef = useRef(document);
+  documentRef.current = document;
   const shownUnits = useDisplayUnits(document.units);
   // A released edit's draft display (`BodyRepresentation.displayQuality`) is
   // geometry still on its way: its box and mesh are refined a moment later,
@@ -7739,6 +7746,22 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   // positions stay in sheet millimetres.
   const lengthUnitLabel = displayLengthName(shownUnits);
   const lengthField = modelLengthFieldProps(document.units, shownUnits);
+  // A value still typed in a view's field as it goes (a click on another
+  // view on the canvas) commits only while the document still holds that
+  // view and is the one it was typed against: an undo or a redo that took
+  // the view (or the field) away drops it, never commits it.
+  const typedAgainst = document;
+  const viewStillHere = (viewId: DrawingViewId) => () => {
+    const current = documentRef.current;
+    return (
+      current === typedAgainst &&
+      (current.drawings?.sheets ?? []).some(
+        (entry) =>
+          entry.sheetId === sheet?.sheetId &&
+          entry.views.some((view) => view.viewId === viewId)
+      )
+    );
+  };
   const viewProperties =
     selection === 'view' && selectedView ? (
       // Keyed by the view: a value typed for one view commits to it even
@@ -7756,6 +7779,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             label="Centre X (mm)"
             value={selectedView.centerMm.x}
             disabled={!editable}
+            canCommitOnLeave={viewStillHere(selectedView.viewId)}
             onCommit={(x) =>
               moveView(selectedView.viewId, {
                 ...selectedView.centerMm,
@@ -7767,6 +7791,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             label="Centre Y (mm)"
             value={selectedView.centerMm.y}
             disabled={!editable}
+            canCommitOnLeave={viewStillHere(selectedView.viewId)}
             onCommit={(y) =>
               moveView(selectedView.viewId, {
                 ...selectedView.centerMm,
@@ -7812,6 +7837,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                   value={section.depth * sign}
                   disabled={!editable}
                   {...lengthField}
+                  canCommitOnLeave={viewStillHere(selectedView.viewId)}
                   onCommit={(value) =>
                     run(
                       commandFactories.updateDrawingView(
@@ -7844,6 +7870,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                         : null
                     }
                     editable={editable}
+                    canCommitOnLeave={viewStillHere(selectedView.viewId)}
                     onCommit={(steps) =>
                       run(
                         commandFactories.updateDrawingView(
@@ -7937,6 +7964,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                   value={detail.radius}
                   disabled={!editable}
                   {...lengthField}
+                  canCommitOnLeave={viewStillHere(selectedView.viewId)}
                   onCommit={(value) =>
                     value > 0 && update({ radius: value }, 'Resize detail')
                   }

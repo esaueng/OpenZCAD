@@ -43,16 +43,18 @@ export function drawingFieldText(
 /**
  * A number the drawing properties edit. It commits only what was typed: a
  * focus change alone commits nothing, a blank or unreadable entry is
- * dropped, a typed value other than the stored one commits even when it
- * matches the rounded text shown, and once committed — accepted or refused
- * — the field shows the stored value again, so it never reads as a value
- * the document refused.
+ * dropped, the text it shows typed back commits nothing, any other typed
+ * value commits unless it is the stored value (even when it rounds to the
+ * text shown), and once committed — accepted or refused — the field shows
+ * the stored value again, so it never reads as a value the document
+ * refused.
  *
  * A field is bound to what it edits: key it by that (a view's id), so
  * selecting another view makes a new field. A value typed and not yet
  * committed when it goes (a click on another view on the canvas selects it
  * before the field's blur) commits to the one it was typed for, never to
- * the next one shown.
+ * the next one shown, and only while `canCommitOnLeave` says that one is
+ * still there to edit (an undo that takes it away drops the value).
  */
 export function DrawingNumberField(props: {
   label: string;
@@ -69,6 +71,12 @@ export function DrawingNumberField(props: {
   decimals?: number;
   /** Drop trailing zeros from what it shows. */
   trim?: boolean;
+  /**
+   * Whether a value still pending as the field goes may commit: what it
+   * edits is still there, and the field did not go because of an undo or
+   * a redo. Always, by default.
+   */
+  canCommitOnLeave?: () => boolean;
 }) {
   const scale = props.scale ?? 1;
   const resting = drawingFieldText(
@@ -99,8 +107,13 @@ export function DrawingNumberField(props: {
     () => () => {
       const text = pending.current;
       pending.current = null;
-      if (text !== null && !latest.current.disabled)
-        commitTyped(text, latest.current);
+      const last = latest.current;
+      if (
+        text !== null &&
+        !last.disabled &&
+        (last.canCommitOnLeave?.() ?? true)
+      )
+        commitTyped(text, last);
     },
     []
   );
@@ -126,18 +139,30 @@ export function DrawingNumberField(props: {
 /** Commits `text` typed in a field shown with `props`, when it changes it. */
 function commitTyped(
   text: string,
-  props: { value: number; scale?: number; onCommit: (value: number) => void }
+  props: {
+    value: number;
+    scale?: number;
+    decimals?: number;
+    trim?: boolean;
+    onCommit: (value: number) => void;
+  }
 ): void {
   const typed = text.trim();
   if (typed === '') return;
+  const scale = props.scale ?? 1;
+  // The text it shows, typed back: unchanged (a value shown in another
+  // unit, 7.62 mm for a stored 0.3 in, or 39370.123456 in for a stored
+  // 1000001.1357824 mm, converts back a float off what is stored).
+  const resting = drawingFieldText(
+    props.value * scale,
+    props.decimals ?? 1,
+    props.trim ?? false
+  );
+  if (typed === resting) return;
   const value = Number(typed);
   if (!Number.isFinite(value)) return;
-  const scale = props.scale ?? 1;
-  // Converted back to the stored unit to twelve significant digits, far
-  // past any it shows, so a value typed as another unit shows it (7.62 mm
-  // for a stored 0.3 in) is that stored value, not one a float off it.
-  const stored = scale === 1 ? value : Number((value / scale).toPrecision(12));
-  // Whatever was typed commits unless it is the stored value itself, even
+  const stored = scale === 1 ? value : value / scale;
+  // Any other value commits unless it is the stored value itself, even
   // when it reads like the rounded text shown (0 typed over 0.04 shown as
   // 0.0).
   if (stored !== props.value) props.onCommit(stored);

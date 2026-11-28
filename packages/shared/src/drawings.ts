@@ -556,6 +556,11 @@ export function drawingEffectiveSectionSteps<T extends DrawingSectionStep>(
  * A section view's whole cut for the geometry worker: its plane, and
  * (v93) its steps with the axis they are measured along. `source` is the
  * view it is cut from (its orientation places the steps).
+ *
+ * The steps go as declared, a step to the depth the line already runs at
+ * among them: the worker cuts without it but numbers the line's segments
+ * over every declared step, so the spans after it keep their names. A
+ * section whose every step is such a step goes plain.
  */
 export function drawingSectionCut(
   view: Pick<DrawingView, 'orientation'> & {
@@ -568,10 +573,11 @@ export function drawingSectionCut(
   steps?: { along: Vector3; at: number; depth: number }[];
 } {
   const plane = drawingSectionPlane(view);
-  const steps = drawingEffectiveSectionSteps(
-    view.section.depth,
-    view.section.steps ?? []
-  );
+  const declared = view.section.steps ?? [];
+  const steps =
+    drawingEffectiveSectionSteps(view.section.depth, declared).length > 0
+      ? declared
+      : [];
   const along =
     steps.length > 0 && source && !view.section.frame
       ? drawingSectionStepAxis(source, view.orientation)

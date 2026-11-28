@@ -159,12 +159,41 @@ describe('DrawingNumberField', () => {
     );
     await user.clear(input());
     await user.type(input(), '7.62{Enter}');
-    expect(onCommit).toHaveBeenCalledWith(0.3);
+    // Converted exactly: a float off 0.3, which the section's length
+    // tolerance reads as 0.3.
+    expect(onCommit).toHaveBeenCalledWith(7.62 / 25.4);
     expect(input().value).toBe('7.62');
-    // Typed again as it shows, it is the stored value: nothing.
+    // Typed again as it shows: nothing.
     await user.clear(input());
     await user.type(input(), '7.62{Enter}');
     expect(onCommit).toHaveBeenCalledTimes(1);
+  });
+
+  it('commits nothing for the text it shows typed back in another unit (review of #2462)', async () => {
+    const user = userEvent.setup();
+    const onCommit = vi.fn();
+    // A millimetre cut shown in inches; converted back, the text it shows
+    // is not the stored value (to twelve digits it is 1000001.13578).
+    render(
+      <Field
+        initial={1000001.1357824}
+        onCommit={onCommit}
+        field={modelLengthFieldProps('mm', 'inch')}
+      />
+    );
+    expect(input().value).toBe('39370.123456');
+    await user.clear(input());
+    await user.type(input(), '39370.123456{Enter}');
+    await user.clear(input());
+    await user.type(input(), '39370.123456');
+    await user.tab();
+    expect(onCommit).not.toHaveBeenCalled();
+    // Another value converts exactly.
+    await user.clear(input());
+    await user.type(input(), '39370.12345{Enter}');
+    expect(onCommit).toHaveBeenCalledWith(
+      39370.12345 / modelLengthFieldProps('mm', 'inch').scale
+    );
   });
 
   it('commits a typed value to the field it was typed in as that field goes (review of #2462)', async () => {
@@ -194,6 +223,38 @@ describe('DrawingNumberField', () => {
     await user.click(screen.getByRole('button', { name: 'B' }));
     expect(commits).toEqual([['A', 6]]);
     expect(input().value).toBe('12');
+  });
+
+  it('drops a value still typed as it goes when what it edits went (review of #2462)', async () => {
+    const user = userEvent.setup();
+    const commits: number[] = [];
+    let here = true;
+    function Section(props: { shown: boolean }) {
+      return props.shown ? (
+        <DrawingNumberField
+          label="Cut at Z (mm)"
+          value={3}
+          disabled={false}
+          {...modelLengthFieldProps('mm', 'mm')}
+          canCommitOnLeave={() => here}
+          onCommit={(value) => commits.push(value)}
+        />
+      ) : null;
+    }
+    const { rerender } = render(<Section shown />);
+    await user.clear(input());
+    await user.type(input(), '6');
+    // An undo takes the view away while the value is still typed.
+    here = false;
+    rerender(<Section shown={false} />);
+    expect(commits).toEqual([]);
+    // While it is still there, the value commits as the field goes.
+    here = true;
+    rerender(<Section shown />);
+    await user.clear(input());
+    await user.type(input(), '7');
+    rerender(<Section shown={false} />);
+    expect(commits).toEqual([7]);
   });
 
   it('writes a value without float noise or a negative zero', () => {

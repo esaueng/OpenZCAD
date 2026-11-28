@@ -3493,6 +3493,69 @@ describe('DrawingWorkspace section views (D03)', () => {
     ).toBe('8');
   });
 
+  it('drops a value typed for a section when an undo takes the section away (review of #2462)', async () => {
+    resetRetainedProjections();
+    const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
+      bodyId
+    ])!;
+    const sheet = withSection(fingerprint);
+    const base = createProjectDocument('Bracket', toUserId('test'));
+    const document: ProjectDocument = {
+      ...base,
+      bodyOrder: [bodyId],
+      drawings: { sheets: [sheet] }
+    };
+    // The section's creation undone: the sheet as it was before it.
+    const undone: ProjectDocument = {
+      ...document,
+      drawings: {
+        sheets: [
+          { ...sheet, views: sheet.views.filter((view) => !view.section) }
+        ]
+      }
+    };
+    const bodies = { [bodyId]: cube() };
+    const onCommand = vi.fn((_command: AnyCommand) => true);
+    const onStatus = vi.fn();
+    const workspace = (current: ProjectDocument) => (
+      <DrawingWorkspace
+        document={current}
+        bodies={bodies}
+        geometryPending={false}
+        defaultBodyIds={[bodyId]}
+        requestTessellation={displayTessellation(bodies)}
+        requestSection={() => Promise.resolve({ [bodyId]: halfCube() })}
+        editDisabledReason={null}
+        onCommand={onCommand}
+        onStatus={onStatus}
+      />
+    );
+    const { rerender } = render(workspace(document));
+    await userEvent.click(
+      within(
+        screen.getByRole('listbox', { name: 'Views on this sheet' })
+      ).getByRole('option', { name: 'Section A-A' })
+    );
+    const panel = screen.getByRole('complementary', {
+      name: 'Drawing properties'
+    });
+    const cut = within(panel).getByLabelText<HTMLInputElement>('Cut at X (mm)');
+    await userEvent.clear(cut);
+    await userEvent.type(cut, '6');
+    onCommand.mockClear();
+    onStatus.mockClear();
+    // Undo from the desktop Edit menu, the value still typed.
+    rerender(workspace(undone));
+    await act(async () => {});
+    expect(
+      within(panel).queryByLabelText('Cut at X (mm)')
+    ).not.toBeInTheDocument();
+    expect(onCommand).not.toHaveBeenCalled();
+    expect(onStatus).not.toHaveBeenCalledWith(
+      expect.stringMatching(/not found/)
+    );
+  });
+
   it('shows a refused section on its view and refuses export, without retrying', async () => {
     resetRetainedProjections();
     const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [

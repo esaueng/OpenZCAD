@@ -178,9 +178,10 @@ describe('fail-closed topology resolution', () => {
     expect(!found.ok && found.reason).toBe('ambiguous');
   });
 
-  it('lets the hash outrank a section cut edge name that names another span', () => {
-    // D03 section edges are named by line segment, so a name can come to
-    // mean another span; the hash still says which edge was dimensioned.
+  it('keeps a section cut edge on its name when another edge carries its old hash (review of #2462)', () => {
+    // A dimension on a 15 mm section edge whose jog moved (its hash is now
+    // 150): a 25 mm edge happens to carry the hash it was saved with. The
+    // name answers, as for any reference: the dimension stays on its edge.
     const named = (hash: number, name: string): EdgeTopology => ({
       ...edge(hash),
       reference: sectionEdge(name, hash)
@@ -188,41 +189,22 @@ describe('fail-closed topology resolution', () => {
     const body = bodyWith(
       [],
       [
-        named(11, 'section.edge.box.front@1'),
-        named(14, 'section.edge.box.front@2')
+        named(150, 'section.edge.box.front@1'),
+        named(11, 'section.edge.box.front@2')
       ]
     );
-    const stale = {
+    const found = resolveEdge(body, {
       hash: 11,
-      reference: sectionEdge('section.edge.box.front@2', 11)
-    };
-    const found = resolveEdge(body, stale);
+      reference: sectionEdge('section.edge.box.front@1', 11)
+    });
     expect(found.ok && found.index).toBe(0);
-    // No edge carries the hash (its jog moved): the name answers.
-    const moved = resolveEdge(body, {
-      hash: 99,
-      reference: sectionEdge('section.edge.box.front@2', 99)
+    expect(found.ok && found.via).toBe('lineage');
+    // A name no edge carries any more: the hash answers.
+    const gone = resolveEdge(body, {
+      hash: 11,
+      reference: sectionEdge('section.edge.box.front@7', 11)
     });
-    expect(moved.ok && moved.index).toBe(1);
-    // Several edges carry it: the name picks only one of them, never another.
-    const twins = bodyWith(
-      [],
-      [
-        named(5, 'section.edge.box.front@0'),
-        edge(5),
-        named(6, 'section.edge.box.front@1')
-      ]
-    );
-    const picked = resolveEdge(twins, {
-      hash: 5,
-      reference: sectionEdge('section.edge.box.front@0', 5)
-    });
-    expect(picked.ok && picked.index).toBe(0);
-    const elsewhere = resolveEdge(twins, {
-      hash: 5,
-      reference: sectionEdge('section.edge.box.front@1', 5)
-    });
-    expect(!elsewhere.ok && elsewhere.reason).toBe('ambiguous');
+    expect(gone.ok && gone.index).toBe(1);
   });
 
   it('has a plain-words message for every reason', () => {

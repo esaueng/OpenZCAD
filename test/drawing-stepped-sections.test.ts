@@ -369,6 +369,20 @@ describe('stepped section steps that change no depth', () => {
     expect(
       drawingSectionCut({ ...section, section: section.section! }, 'front')
     ).toEqual({ normal: { x: 0, y: 0, z: -1 }, depth: -3 });
+    // Among others it goes as declared, for the worker to number the
+    // line's spans over (it cuts without it).
+    const among = sheetOf('body_1' as BodyId, {
+      steps: [
+        { at: 6, depth: -3 },
+        { at: 15, depth: -5 }
+      ]
+    }).views[1]!;
+    expect(
+      drawingSectionCut({ ...among, section: among.section! }, 'front').steps
+    ).toEqual([
+      { along: { x: 1, y: 0, z: 0 }, at: 6, depth: -3 },
+      { along: { x: 1, y: 0, z: 0 }, at: 15, depth: -5 }
+    ]);
   });
 
   it('cuts and names a block as without a same-depth leading step (#2228)', async () => {
@@ -399,9 +413,18 @@ describe('stepped section steps that change no depth', () => {
       return true;
     });
     expect(seam).toEqual([]);
-    // The cut edges keep their names, so dimensions on them stay attached.
+    // The spans are numbered over the declared steps: the redundant step
+    // keeps its slot, so each span after it is one further on.
     expect(sectionNames(plain).length).toBeGreaterThan(0);
-    expect(sectionNames(redundant)).toEqual(sectionNames(plain));
+    expect(sectionNames(redundant)).toEqual(
+      sectionNames(plain)
+        .map((name) =>
+          name.replace(/@(\d+)$/, (_, n: string) =>
+            n === '0' ? '@0' : `@${Number(n) + 1}`
+          )
+        )
+        .sort()
+    );
   });
 
   it('still cuts a counterbored sleeve exactly after a same-depth step (#2226)', async () => {
@@ -525,54 +548,99 @@ describe('stepped section segments at a repeated depth', () => {
   });
 });
 
-describe('a section dimension after the line is counted another way', () => {
-  /** The cut edge on the block's front face (y = 0) at height `z`. */
-  const frontAt = (body: SectionBody, z: number) =>
+describe('section span names across a same-depth step', () => {
+  /** The cut edge on the block's face at y = `y`, at height `z`. */
+  const spanAt = (body: SectionBody, z: number, y = 0) =>
     body.edgeTopology.find((edge) => {
       const p = edge.points;
       if (edge.curve?.type !== 'LINE') return false;
       for (let i = 0; i + 2 < p.length; i += 3)
-        if (Math.abs(p[i + 1]!) > 1e-9 || Math.abs(p[i + 2]! - z) > 1e-9)
+        if (Math.abs(p[i + 1]! - y) > 1e-9 || Math.abs(p[i + 2]! - z) > 1e-9)
           return false;
       return true;
     });
-
-  it('keeps a dimension on its edge when a reused span name names another (review of #2462)', async () => {
-    // Cut at z = 3, stepping to z = 3 (redundant) at x = 6, z = 5 at x = 15
-    // and z = 2 at x = 26. The plane-indexed names counted the redundant
-    // step, so the 11 mm front edge (x 15–26) was `@2`; without it, `@2` is
-    // the 14 mm edge (x 26–40).
-    const document = block();
-    const bodyId = document.bodyOrder[0]!;
-    const body = (
-      await adapter.drawingSection(
-        document,
-        [bodyId],
-        topCut(-3, [
-          { at: 6, depth: -3 },
-          { at: 15, depth: -5 },
-          { at: 26, depth: -2 }
-        ])
-      )
-    )[bodyId]!;
-    const eleven = frontAt(body, 5)!;
-    const fourteen = frontAt(body, 2)!;
-    expect(eleven.length).toBeCloseTo(11, 9);
-    expect(fourteen.length).toBeCloseTo(14, 9);
-    expect(eleven.reference?.lineageName).toMatch(/@1$/);
-    const reused = fourteen.reference!.lineageName;
-    expect(reused).toMatch(/@2$/);
-    // The dimension as saved: the 11 mm edge's hash and witness, `@2`.
-    const saved = {
-      bodyId,
-      hash: eleven.hash,
-      reference: { ...eleven.reference!, lineageName: reused }
-    };
+  /** A dimension on `edge` as saved, resolved against `body`'s cut edges. */
+  const resolveOn = (
+    body: SectionBody,
+    bodyId: BodyId,
+    edge: SectionBody['edgeTopology'][number]
+  ) => {
+    const saved = { bodyId, hash: edge.hash, reference: edge.reference! };
     expect(referenceTrust(saved)).toBe('trusted');
     const representation = {
       topology: { faces: [], edges: body.edgeTopology }
     } as unknown as Parameters<typeof resolveEdge>[0];
     const found = resolveEdge(representation, saved);
-    expect(found.ok && found.entry).toBe(eleven);
+    return found.ok ? found.entry : null;
+  };
+
+  it('numbers spans over the declared steps, so later spans keep their names (review of #2462)', async () => {
+    // Cut at z = 3, stepping to z = 3 (redundant) at x = 6, z = 5 at x = 15
+    // and z = 2 at x = 26. The redundant step keeps its slot: the 11 mm
+    // front edge (x 15–26) is `@2` and the 14 mm one (x 26–40) `@3`, as
+    // they are once that step goes to a depth of its own.
+    const document = block();
+    const bodyId = document.bodyOrder[0]!;
+    const cut = async (second: number) =>
+      (
+        await adapter.drawingSection(
+          document,
+          [bodyId],
+          topCut(-3, [
+            { at: 6, depth: second },
+            { at: 15, depth: -5 },
+            { at: 26, depth: -2 }
+          ])
+        )
+      )[bodyId]!;
+    const redundant = await cut(-3);
+    const eleven = spanAt(redundant, 5)!;
+    const fourteen = spanAt(redundant, 2)!;
+    expect(eleven.length).toBeCloseTo(11, 9);
+    expect(fourteen.length).toBeCloseTo(14, 9);
+    expect(eleven.reference?.lineageName).toMatch(/@2$/);
+    expect(fourteen.reference?.lineageName).toMatch(/@3$/);
+    expect(spanAt(redundant, 3)!.reference?.lineageName).toMatch(/@0$/);
+    expect(resolveOn(redundant, bodyId, eleven)).toBe(eleven);
+    // The step given a depth of its own: the spans after it keep their
+    // names, so a dimension on the 11 mm edge stays on it.
+    const stepped = await cut(-4);
+    expect(spanAt(stepped, 4)!.reference?.lineageName).toMatch(/@1$/);
+    expect(spanAt(stepped, 5)!.reference?.lineageName).toBe(
+      eleven.reference!.lineageName
+    );
+    expect(spanAt(stepped, 2)!.reference?.lineageName).toBe(
+      fourteen.reference!.lineageName
+    );
+    expect(resolveOn(stepped, bodyId, eleven)).toBe(spanAt(stepped, 5));
+    expect(resolveOn(stepped, bodyId, fourteen)).toBe(spanAt(stepped, 2));
+  });
+
+  it('keeps a dimension on its own edge when another edge moves to where it was (review of #2462)', async () => {
+    // A 20 mm deep (y) block cut at z = 3: a dimension on the back cut edge
+    // at y = 20. Moved +20 in y, the front cut edge sits at y = 20, exactly
+    // where the dimensioned edge was; the dimension stays on its own edge.
+    const document = block();
+    const bodyId = document.bodyOrder[0]!;
+    const before = (
+      await adapter.drawingSection(document, [bodyId], topCut(-3, []))
+    )[bodyId]!;
+    const back = spanAt(before, 3, 20)!;
+    expect(back.length).toBeCloseTo(40, 9);
+    const moved = transformBody(document, {
+      name: 'Move',
+      targetBodyId: bodyId,
+      translation: { x: 0, y: 20, z: 0 }
+    }).document;
+    const movedId = moved.bodyOrder[0]!;
+    const after = (
+      await adapter.drawingSection(moved, [movedId], topCut(-3, []))
+    )[movedId]!;
+    const front = spanAt(after, 3, 20)!;
+    const movedBack = spanAt(after, 3, 40)!;
+    // The front edge now carries the dimensioned edge's old hash.
+    expect(front.hash).toBe(back.hash);
+    expect(movedBack.reference?.lineageName).toBe(back.reference?.lineageName);
+    expect(resolveOn(after, movedId, back)).toBe(movedBack);
   });
 });
