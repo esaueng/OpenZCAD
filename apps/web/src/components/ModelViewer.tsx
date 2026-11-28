@@ -772,11 +772,11 @@ export interface SketchModeState {
    */
   referenceAccepts?: (selection: TopologySelection) => boolean;
   /**
-   * I01: asks for the verified identities of the body under the reference
-   * hover, which a linked pick needs and the build publishes on demand.
+   * I01: offered the pick under the reference hover, asks for the verified
+   * identities a linked pick of it needs and the build publishes on demand.
    * Absent when the step needs none (an unlinked copy).
    */
-  referenceDemand?: (bodyId: TopologySelection['bodyId']) => void;
+  referenceDemand?: (selection: TopologySelection) => void;
   /** Committed objects of the session's sketch, rendered in blue. */
   objects: { id: string; data: SketchObjectData }[];
   /** Held-line shape identities qualify names without changing solver picks. */
@@ -5269,14 +5269,12 @@ export function ModelViewer({
      * waiting for the pointer to move. It runs on the next frame, after the
      * scene holds the new bodies.
      */
-    function replayReferenceHover() {
-      if (
-        !lastReferenceHoverEvent ||
-        !sketchToolTakesReference(sketchModeRef.current?.tool)
-      ) {
+    function replayReferenceHover(queued: PointerEvent | null = null) {
+      const event = queued ?? pendingHoverEvent ?? lastReferenceHoverEvent;
+      if (!event || !sketchToolTakesReference(sketchModeRef.current?.tool)) {
         return;
       }
-      pendingHoverEvent ??= lastReferenceHoverEvent;
+      pendingHoverEvent = event;
       referenceHoverReplay = true;
       requestHoverFrame();
     }
@@ -5284,13 +5282,17 @@ export function ModelViewer({
     resetBodyPickingRef.current = () => {
       // Candidates and dwell can hold hits from a mesh that a proxy deformed
       // or an exact frame replaced. Nothing from that projection may fade out.
+      // A reference step's newest move, still waiting for its frame, is read
+      // again against the new meshes (`replayReferenceHover`), never an
+      // older resting position.
+      const queuedHoverEvent = pendingHoverEvent;
       pendingHoverEvent = null;
       depthCycle = null;
       topologyPickList.hide();
       hoverDwellRef.current.reset();
       selection.resetForRebuild();
       syncE2eHoverState(null);
-      replayReferenceHover();
+      replayReferenceHover(queuedHoverEvent);
       // A highlight retired just before this was fading on the set that
       // call cleared, so it would never reach zero or be disposed, and one
       // entry left in the list keeps the loop drawing a still scene at full
@@ -8263,6 +8265,12 @@ export function ModelViewer({
       slots.sort((left, right) => left.slot - right.slot);
       detail.resolve({ settling: selection.isSettling, slots });
     };
+    /**
+     * e2e build only: runs the body-rebuild picking reset now, as an exact
+     * frame landing would, so a spec can land one between a pointer move and
+     * the frame that applies it.
+     */
+    const handleE2EResetBodyPicking = () => resetBodyPickingRef.current?.();
     /** Read the document-backed sketch objects currently owned by the rig. */
     const handleE2ESketchState = (event: Event) => {
       if (!e2eCanvasHooksEnabled) {
@@ -8397,6 +8405,10 @@ export function ModelViewer({
       renderer.domElement.addEventListener(
         'openzcad:e2e-sketch-state',
         handleE2ESketchState
+      );
+      renderer.domElement.addEventListener(
+        'openzcad:e2e-reset-body-picking',
+        handleE2EResetBodyPicking
       );
     }
 
@@ -8994,7 +9006,7 @@ export function ModelViewer({
         // A linked pick needs the body's verified identities; ask for them
         // as the click would, so the hover can light what it then takes.
         const front = sketchReferencePick(stack)?.selection;
-        if (front) mode?.referenceDemand?.(front.bodyId);
+        if (front) mode?.referenceDemand?.(front);
         const reference = sketchReferenceHover(stack, mode?.referenceAccepts);
         if (referenceHoverReplay) {
           // A re-read after the model or rule changed under a still pointer:
@@ -12411,6 +12423,17 @@ export function ModelViewer({
         return;
       }
       pendingHoverEvent = event;
+      // I01: the reference hover rests where the pointer last moved, not
+      // where the last applied frame saw it, so a re-read never goes back to
+      // an older position than the move still waiting for its frame.
+      if (
+        sketchReferenceHoverApplies(
+          sketchModeRef.current?.tool,
+          event.pointerType
+        )
+      ) {
+        lastReferenceHoverEvent = event;
+      }
       // In a sketch the same move has already posed the sketch rig's guides
       // (`updateSketchInProgress` above), which change what is drawn without
       // asking for a render; those frames keep drawing as they always have.
@@ -15412,6 +15435,10 @@ export function ModelViewer({
       renderer.domElement.removeEventListener(
         'openzcad:e2e-sketch-state',
         handleE2ESketchState
+      );
+      renderer.domElement.removeEventListener(
+        'openzcad:e2e-reset-body-picking',
+        handleE2EResetBodyPicking
       );
       document.removeEventListener('keydown', handleCapturedEscape, true);
       document.removeEventListener(

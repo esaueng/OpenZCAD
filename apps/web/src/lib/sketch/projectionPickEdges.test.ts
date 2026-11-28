@@ -19,7 +19,10 @@ import {
   type SketchNode,
   type TopologySelection
 } from '@openzcad/shared';
-import { projectionFromPick } from './projection';
+import {
+  projectionFromPick,
+  projectionFromPickWithLineage
+} from './projection';
 import {
   projectionPickAccepted,
   projectionPickEdges,
@@ -265,38 +268,71 @@ describe('projectionPickProjects', () => {
 });
 
 describe('projectionPickAccepted', () => {
-  /** Edge a has no verified identity: the build published none for it. */
-  const unverified = modelDocument(
-    EDGES.map((entry) =>
-      entry.topologyId === 'a' ? { ...entry, reference: undefined } : entry
-    )
+  const verified = modelDocument();
+  /** The same model before the build published edge a's identity. */
+  const unverified = withEdges(verified, (entry) =>
+    entry.topologyId === 'a' ? { ...entry, reference: undefined } : entry
   );
   const picks = [topFace, ...EDGES.map((entry) => edge(entry.topologyId))];
 
-  /** What the Project click commits on the same published document. */
-  function clickCommits(
-    selection: TopologySelection,
-    mode: 'linked' | 'unlinked',
+  function withEdges(
     document: ProjectDocument,
-    sketch: SketchNode | null
-  ): boolean {
+    map: (edge: EdgeTopology) => EdgeTopology
+  ): ProjectDocument {
+    const body = document.derived.bodyRepresentations[bodyId]!;
+    return {
+      ...document,
+      derived: {
+        ...document.derived,
+        bodyRepresentations: {
+          [bodyId]: {
+            ...body,
+            topology: {
+              ...body.topology!,
+              edges: body.topology!.edges.map(map)
+            }
+          }
+        }
+      }
+    };
+  }
+
+  /**
+   * What the Project click commits, through its own path: when an edge has
+   * no identity it rebuilds for identities first (`acquired` is what that
+   * build publishes, or null when it publishes nothing new), then decides.
+   */
+  async function clickCommits(input: {
+    selection: TopologySelection;
+    mode: 'linked' | 'unlinked';
+    document: ProjectDocument;
+    sketch: SketchNode | null;
+    acquired: ProjectDocument | null;
+    repairing?: string;
+  }): Promise<boolean> {
+    const { acquired, ...pick } = input;
     try {
-      return (
-        projectionFromPick({
-          document,
-          sketch,
-          selection,
-          basis,
-          mode,
-          construction: false
-        }).objects.length > 0
+      const result = await projectionFromPickWithLineage(
+        { ...pick, basis, construction: false },
+        {
+          rebuildWithLineage: async () =>
+            acquired
+              ? { ...pick.document, derived: acquired.derived }
+              : pick.document,
+          cancelled: () => false
+        }
       );
+      if (!result) return false;
+      return pick.repairing
+        ? result.objects.length === 1 &&
+            result.objects[0]!.objectKind === 'line'
+        : result.objects.length > 0;
     } catch {
       return false;
     }
   }
 
-  it('refuses the hover a linked edge the build never gave an identity', () => {
+  it('refuses the hover a linked edge the build never gave an identity', async () => {
     // The hover used to assume the click would acquire one, so it lit an
     // edge the click then refused.
     const rule = {
@@ -306,57 +342,155 @@ describe('projectionPickAccepted', () => {
       mode: 'linked' as const
     };
     expect(projectionPickAccepted(rule, edge('a'))).toBe(false);
-    expect(clickCommits(edge('a'), 'linked', unverified, null)).toBe(false);
+    expect(
+      await clickCommits({
+        selection: edge('a'),
+        mode: 'linked',
+        document: unverified,
+        sketch: null,
+        acquired: null
+      })
+    ).toBe(false);
     expect(
       projectionPickAccepted({ ...rule, mode: 'unlinked' }, edge('a'))
     ).toBe(true);
   });
 
-  it('agrees with the Project click on every pick, linked or not', () => {
-    const { document: on, sketch } = sketchFollowing(unverified, ['b']);
-    for (const document of [unverified, on]) {
-      const following = document === on ? sketch : null;
-      for (const mode of ['linked', 'unlinked'] as const) {
+  it('does not take a re-pick whose outcome waits on an identity', async () => {
+    // b and c are followed; the object being repaired follows f. The top
+    // face then adds d, and a once its identity is published: two edges,
+    // which a re-pick refuses. Counting only d lit a face the click, after
+    // rebuilding for identities, refused.
+    const {
+      document: on,
+      sketch,
+      objectFor
+    } = sketchFollowing(unverified, ['b', 'c', 'f']);
+    const repairing = objectFor('f');
+    expect(
+      projectionPickAccepted(
+        {
+          document: on,
+          sketch,
+          basis,
+          mode: 'linked',
+          repair: { objectId: repairing, objectKind: 'line' }
+        },
+        topFace
+      )
+    ).toBe(false);
+    expect(
+      await clickCommits({
+        selection: topFace,
+        mode: 'linked',
+        document: on,
+        sketch,
+        acquired: verified,
+        repairing
+      })
+    ).toBe(false);
+  });
+
+  it('lights only picks the click commits, whatever the identity rebuild publishes', async () => {
+    for (const base of [verified, unverified]) {
+      const following = sketchFollowing(base, ['b', 'c', 'f']);
+      for (const [document, sketch] of [
+        [base, null],
+        [following.document, following.sketch]
+      ] as const) {
         for (const selection of picks) {
-          expect(
-            projectionPickAccepted(
-              { document, sketch: following, basis, mode },
-              selection
-            ),
-            `${mode} ${selection.topologyId}`
-          ).toBe(clickCommits(selection, mode, document, following));
+          const label = `${base === verified ? 'verified' : 'pending'} ${sketch ? 'sketch' : 'new'} ${selection.topologyId}`;
+          const repairs = sketch
+            ? [undefined, following.objectFor('f'), following.objectFor('b')]
+            : [undefined];
+          for (const mode of ['linked', 'unlinked'] as const) {
+            for (const repairing of mode === 'linked' ? repairs : [undefined]) {
+              const accepted = projectionPickAccepted(
+                {
+                  document,
+                  sketch,
+                  basis,
+                  mode,
+                  repair: repairing
+                    ? { objectId: repairing, objectKind: 'line' }
+                    : null
+                },
+                selection
+              );
+              const commits = await Promise.all(
+                [verified, null].map((acquired) =>
+                  clickCommits({
+                    selection,
+                    mode,
+                    document,
+                    sketch,
+                    acquired,
+                    ...(repairing ? { repairing } : {})
+                  })
+                )
+              );
+              const where = `${label} ${mode} ${repairing ?? ''}`;
+              // Lit only when the click commits in every outcome of its
+              // identity rebuild; with every identity already published
+              // the rebuild changes nothing, and the two agree exactly.
+              if (accepted) expect(commits, where).toEqual([true, true]);
+              if (base === verified || mode === 'unlinked') {
+                expect(accepted, where).toBe(commits[0]);
+              }
+            }
+          }
         }
       }
     }
   });
 
-  it('agrees with the re-pick commit, and takes nothing for a missing object', () => {
-    const {
-      document: on,
-      sketch,
-      objectFor
-    } = sketchFollowing(unverified, ['b', 'f']);
-    for (const selection of picks) {
-      const input = {
-        document: on,
-        sketch,
-        selection,
-        repairing: objectFor('f')
-      };
-      expect(
-        projectionPickAccepted(
-          {
-            document: on,
-            sketch,
-            basis,
-            mode: 'linked',
-            repair: { objectId: objectFor('f'), objectKind: 'line' }
-          },
-          selection
-        ),
-        `f → ${selection.topologyId}`
-      ).toBe(repickCommits(input));
-    }
+  it('refuses a linked source a feature after the sketch made', () => {
+    // The sketch sits before Later; edge b and the top face's b now come
+    // from Later, which the exact build cannot re-find at the sketch.
+    const { document: sketched, sketch } = sketchFollowing(verified, ['f']);
+    const withLater = addPrimitiveFeature(sketched, {
+      name: 'Later',
+      primitiveKind: 'box',
+      dimensions: { width: 1, height: 1, depth: 1 }
+    });
+    const later = listFeaturesInOrder(withLater).at(-1)!.featureId;
+    const document = withEdges(withLater, (entry) =>
+      entry.topologyId === 'b'
+        ? {
+            ...entry,
+            reference: { ...entry.reference!, producingFeatureId: later }
+          }
+        : entry
+    );
+    const accepts = (
+      selection: TopologySelection,
+      mode: 'linked' | 'unlinked',
+      on: SketchNode | null = sketch,
+      repair: string | null = null
+    ) =>
+      projectionPickAccepted(
+        {
+          document,
+          sketch: on,
+          basis,
+          mode,
+          repair: repair ? { objectId: repair, objectKind: 'line' } : null
+        },
+        selection
+      );
+    expect(accepts(edge('a'), 'linked')).toBe(true);
+    expect(accepts(edge('b'), 'linked')).toBe(false);
+    expect(accepts(topFace, 'linked')).toBe(false);
+    expect(
+      accepts(edge('b'), 'linked', sketch, sketch.objectIds[0] ?? null)
+    ).toBe(false);
+    // A copy keeps no link, and a new sketch goes after every feature.
+    expect(accepts(edge('b'), 'unlinked')).toBe(true);
+    expect(accepts(edge('b'), 'linked', null)).toBe(true);
+  });
+
+  it('takes nothing for a re-pick whose object is gone', () => {
+    const { document: on, sketch } = sketchFollowing(verified, ['f']);
     expect(
       projectionPickAccepted(
         {

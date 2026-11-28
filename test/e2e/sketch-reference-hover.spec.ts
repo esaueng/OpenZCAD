@@ -285,10 +285,35 @@ test(
       /^edge:./
     );
 
+    // A rebuild landing after a move to empty space but before the frame
+    // that applies it re-reads that newest position, never the edge the
+    // pointer has already left.
+    const [empty] = await screenPoints(canvas, [{ x: 35, y: 5 }]);
+    await canvas.evaluate((element, point) => {
+      element.dispatchEvent(
+        new PointerEvent('pointermove', {
+          bubbles: true,
+          cancelable: true,
+          clientX: point.x,
+          clientY: point.y,
+          pointerId: 1,
+          pointerType: 'mouse',
+          isPrimary: true,
+          buttons: 0
+        })
+      );
+      element.dispatchEvent(new CustomEvent('openzcad:e2e-reset-body-picking'));
+    }, empty);
+    await expect.poll(() => hoverTarget(canvas)).toBeNull();
+    await page.waitForTimeout(200);
+    expect(await hoverTarget(canvas)).toBeNull();
+    const relit = await restUntilEdge(page, canvas, sweep);
+    expect(relit?.target).toBe(lit!.target);
+
     // Projecting it changes the document under the resting pointer: the
     // sketch now follows that edge, so the hover there is dropped at once.
     const status = page.getByRole('contentinfo');
-    await page.mouse.click(lit!.point.x, lit!.point.y);
+    await page.mouse.click(relit!.point.x, relit!.point.y);
     await expect(status).toContainText('Projected 1 linked edge.', {
       timeout: 30_000
     });
@@ -302,6 +327,6 @@ test(
     ).toHaveAttribute('aria-pressed', 'true');
     await expect
       .poll(() => hoverTarget(canvas), { timeout: 30_000 })
-      .toBe(lit!.target);
+      .toBe(relit!.target);
   }
 );

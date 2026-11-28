@@ -434,7 +434,10 @@ import {
 } from './lib/sketch/constraints';
 import { resolveBoundaryRegionReference } from './lib/profileProvenance';
 import { sketchDimensionAnnotations } from './lib/sketch/dimensionAnnotations';
-import { projectionPickAccepted } from './lib/sketch/projectionPickEdges';
+import {
+  documentPickEdges,
+  projectionPickAccepted
+} from './lib/sketch/projectionPickEdges';
 import {
   SKETCH_RELATION_GLYPHS,
   sketchRelationGlyphs,
@@ -27438,21 +27441,27 @@ export function App() {
       projectionPickAccepted(rule, selection);
   }, [referenceMode, referenceSketchId, doc, sketchBasis, projectionRepair]);
   /**
-   * A linked pick needs the body's verified identities, which the build
-   * publishes only for bodies that demand them. The hover asks for the body
-   * under it, as the click would, so an identity the build skipped while
-   * idle is published and the hover then lights what the click would take.
-   * A body already demanded asks for nothing, so a hover frame does not
-   * touch App state.
+   * A linked pick needs verified identities, which the build publishes only
+   * for bodies that demand them. When the pick under the hover names an edge
+   * without one, the hover asks for its body, as the click would, so an
+   * identity the build skipped while idle is published and the hover then
+   * lights what the click would take. A pick whose identities are all
+   * published, or a body already demanded, asks for nothing, so a hover
+   * frame does not touch App state.
    */
   const sketchReferenceDemand = useMemo(
     () =>
-      referenceMode === 'linked'
-        ? (bodyId: BodyId) => {
-            if (!lineageDemand.includes(bodyId)) addLineageDemand([bodyId]);
+      referenceMode === 'linked' && doc
+        ? (selection: TopologySelection) => {
+            if (
+              !lineageDemand.includes(selection.bodyId) &&
+              documentPickEdges(doc, selection).some((edge) => !edge.reference)
+            ) {
+              addLineageDemand([selection.bodyId]);
+            }
           }
         : undefined,
-    [referenceMode, lineageDemand, addLineageDemand]
+    [referenceMode, doc, lineageDemand, addLineageDemand]
   );
 
   const sketchModeForViewer = useMemo(

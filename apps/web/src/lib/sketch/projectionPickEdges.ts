@@ -4,6 +4,7 @@ import {
   type PlaneBasis,
   type SketchProjectionGeometry
 } from '@openzcad/geometry';
+import { listFeaturesInOrder } from '@openzcad/document-core';
 import { ownEntry } from '@openzcad/shared';
 import type {
   EdgeTopology,
@@ -114,7 +115,17 @@ export interface ProjectionPickEdge {
  * re-picked), and any pick leaves out an edge that does not project onto
  * the plane. `skipped` names each reason once.
  */
-export function projectionPickOutcome(input: ProjectionPickInput): {
+export function projectionPickOutcome(
+  input: ProjectionPickInput,
+  options: {
+    /**
+     * Keep a linked edge without a verified identity (its `source` is then
+     * undefined), so a caller can see that the pick's outcome still waits on
+     * identities the build has not published. The commit leaves this off.
+     */
+    keepUnverified?: boolean;
+  } = {}
+): {
   edges: EdgeTopology[];
   added: ProjectionPickEdge[];
   skipped: string[];
@@ -132,7 +143,7 @@ export function projectionPickOutcome(input: ProjectionPickInput): {
     const source = edge.reference
       ? { bodyId: selection.bodyId, edgeReference: edge.reference }
       : undefined;
-    if (mode === 'linked' && !source) {
+    if (mode === 'linked' && !source && !options.keepUnverified) {
       skipped.push(
         'an edge has no verified identity, so it cannot stay linked (project it unlinked instead)'
       );
@@ -181,12 +192,44 @@ export function projectionRepickAccepts(
 }
 
 /**
+ * Whether a linked source exists at the sketch's place in the history: the
+ * feature that produced the edge comes no later than the sketch's own
+ * feature. The exact build re-finds a linked source there and refuses one a
+ * later feature made; this is that rule read from the feature order alone,
+ * without a build. A new sketch goes at the end, after every feature; a
+ * producer or sketch feature the order does not name is left to the build.
+ */
+function sourceAtSketchPlace(
+  order: ReadonlyMap<string, number>,
+  sketchIndex: number | undefined,
+  source: SketchProjectionSource
+): boolean {
+  const producer = order.get(source.edgeReference.producingFeatureId);
+  return (
+    sketchIndex === undefined ||
+    producer === undefined ||
+    producer <= sketchIndex
+  );
+}
+
+/**
  * The Project step's acceptance rule: whether a click on this pick would be
- * taken. The hover over the Project tool lights a pick only when this holds,
- * and it reads the same published document the click decides on, so a
- * linked pick of an edge without a verified identity is refused by both —
- * the hover never assumes an identity the build has not published. A re-pick
- * whose repaired object is gone (`objectKind` null) takes nothing.
+ * taken. The hover over the Project tool lights a pick only when this holds.
+ * It reads the published document the click decides on and applies the
+ * commit's rules (`projectionPickOutcome`) and, for a linked pick, the exact
+ * build's checks the click then waits for:
+ *
+ * - Every edge the pick would add has a verified identity. While one does
+ *   not, the click first rebuilds for identities and the outcome depends on
+ *   what that publishes — a re-pick's single edge may become two, or an
+ *   edge may turn out to come from a later feature — so the pick is not
+ *   accepted yet. The hover asks for the identities, and lights once the
+ *   build has published them.
+ * - Every added source was made no later than the sketch, so the build can
+ *   re-find it there (`sourceAtSketchPlace`).
+ *
+ * A re-pick takes exactly one edge of the repaired object's kind of curve;
+ * one whose repaired object is gone (`objectKind` null) takes nothing.
  */
 export function projectionPickAccepted(
   rule: Omit<ProjectionPickInput, 'selection' | 'repairing'> & {
@@ -198,16 +241,42 @@ export function projectionPickAccepted(
   selection: TopologySelection
 ): boolean {
   const { repair, ...input } = rule;
-  if (repair) {
-    return (
-      repair.objectKind !== null &&
-      projectionRepickAccepts({
-        ...input,
-        selection,
-        repairing: repair.objectId,
-        objectKind: repair.objectKind
-      })
+  if (repair && repair.objectKind === null) return false;
+  const mode = repair ? 'linked' : input.mode;
+  const { added } = projectionPickOutcome(
+    {
+      ...input,
+      mode,
+      selection,
+      ...(repair ? { repairing: repair.objectId } : {})
+    },
+    { keepUnverified: true }
+  );
+  if (mode === 'linked') {
+    if (added.some(({ source }) => !source)) return false;
+    const features = listFeaturesInOrder(input.document);
+    const order = new Map(
+      features.map((feature, index) => [feature.featureId as string, index])
     );
+    const sketchId = input.sketch?.sketchId;
+    const sketchFeature = features.find(
+      (feature) =>
+        sketchId !== undefined &&
+        feature.data.featureKind === 'sketch' &&
+        feature.data.sketchId === sketchId
+    );
+    const sketchIndex = sketchFeature
+      ? order.get(sketchFeature.featureId)
+      : undefined;
+    if (
+      !added.every(({ source }) =>
+        sourceAtSketchPlace(order, sketchIndex, source!)
+      )
+    ) {
+      return false;
+    }
   }
-  return projectionPickProjects({ ...input, selection });
+  return repair
+    ? added.length === 1 && added[0]!.data.objectKind === repair.objectKind
+    : added.length > 0;
 }
