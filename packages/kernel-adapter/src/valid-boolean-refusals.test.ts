@@ -1250,6 +1250,66 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       }
     }, 120_000);
 
+    it('keeps a coarse ranking from rounding distinct faces to touching', () => {
+      // 22 tangential slots round the torus's inner wall and a small pocket
+      // on its outer one. On the 0.64 mm meshes the budget takes, 63 of the
+      // top 64 distances rounded to touching and slot faces pushed the
+      // pocket walls from ranks 43-44 to 68-69, past the cap. The body
+      // handed back is the torus cut with the slots and the pocket filled.
+      const cutter = kernel.copyAndTransformSolid(
+        kernel.makeTorus(15, 5, 32),
+        translation(30, 30, 20)
+      );
+      const slots = Array.from({ length: 22 }, (_, i) => {
+        const angle = (2 * Math.PI * (i + 0.5)) / 22;
+        const c = Math.cos(angle);
+        const s = Math.sin(angle);
+        return kernel.copyAndTransformSolid(
+          kernel.makeBox(0.25, 1, 0.65),
+          Float64Array.of(
+            ...[c, -s, 0, 30 + 9.4 * c + 0.5 * s],
+            ...[s, c, 0, 30 + 9.4 * s - 0.5 * c],
+            ...[0, 0, 1, 19.55],
+            ...[0, 0, 0, 1]
+          )
+        );
+      });
+      const allSlots = (stock: number) =>
+        slots.reduce((solid, slot) => exactCut(kernel, solid, slot), stock);
+      const stock = box(60, 60, 20);
+      const target = exactCut(
+        kernel,
+        allSlots(stock),
+        box(0.5, 0.2, 0.5, 39.7, 29.9, 19.7)
+      );
+      const wrong = allSlots(exactCut(kernel, stock, cutter));
+      expect(kernel.validateSolid(wrong)).toBe(0);
+      expect(
+        cutResultBeyondTargetBox(kernel, target, wrong, cutter)
+      ).toBeNull();
+      expect(
+        cutGainedMaterialRefusalFor(kernel, 'subtract', target, cutter, wrong)
+          ?.acceptanceCode
+      ).toBe('cut_gained_material');
+    }, 180_000);
+
+    it('proves a 0.04 mm gain past a 2,500 mm block by its mesh corner', () => {
+      // The same pocket cut into stock shifted 0.04 mm along x: the volume
+      // is right, and 4,000 mm3 is gained past the far end. A margin of the
+      // mesh's deflection (its floor 0.054 mm here) hid the corner.
+      const cutter = () => box(10, 10, 5, 45, 5, 95);
+      const target = box(2500, 1000, 100);
+      const wrong = exactCut(
+        kernel,
+        box(2500, 1000, 100, 0.04, 0, 0),
+        cutter()
+      );
+      expect(kernel.validateSolid(wrong)).toBe(0);
+      const witness = cutResultBeyondTargetBox(kernel, target, wrong, cutter());
+      expect(witness).not.toBeNull();
+      expect(witness!.point[0]).toBeGreaterThan(2500);
+    }, 120_000);
+
     it('measures every face against the tool where the finest meshes outrun the budget', () => {
       // The block above under a torus, major radius 15 and minor 5, centred
       // on its top: the same 105 faces meet its box, and the pocket

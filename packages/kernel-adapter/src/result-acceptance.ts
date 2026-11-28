@@ -1568,19 +1568,21 @@ export function cutResultBeyondTargetBox(
     }
   }
   const deflection = beyondBoxDeflection(claimed, local, size);
-  let meshedAt = deflection;
-  let mesh = meshOf(kernel, result, deflection);
-  if (!mesh && deflection < MEASUREMENT_DEFLECTION) {
-    meshedAt = MEASUREMENT_DEFLECTION;
-    mesh = meshOf(kernel, result, MEASUREMENT_DEFLECTION);
-  }
+  const mesh =
+    meshOf(kernel, result, deflection) ??
+    (deflection < MEASUREMENT_DEFLECTION
+      ? meshOf(kernel, result, MEASUREMENT_DEFLECTION)
+      : null);
   if (!mesh) return null;
-  // A mesh corner sits within the mesh's own deflection of the exact
-  // surface, so only a corner past the box by more than that proves the
-  // result left the target. Measured: an R4 bore tilted 22 degrees through
-  // an R10 bar left a corner 0.22 um past the bar's box, which both
-  // classifiers called outside, and a valid cut was refused.
-  const proof = Math.max(slack, meshedAt);
+  // A mesh corner is a point the kernel placed on the exact surface, to its
+  // own tolerance: an R4 bore tilted 22 degrees through an R10 × 60 bar
+  // left a corner 0.22 um past the bar's box, which both classifiers
+  // called outside, and a valid cut was refused. Ten parts per million of
+  // the target clears that and stays well under any gain the check is for
+  // (0.04 mm on a 2,500 mm block is 15 parts per million of it). Not the
+  // mesh's deflection: a corner is not a chord, and the deflection's floor
+  // or its 0.08 mm fallback can exceed the very gain the mesh shows.
+  const proof = Math.max(slack, size * 1e-5);
   // The farthest corner of a triangle past each of the box's six sides.
   const farthest: (BeyondTargetBoxWitness | null)[] = Array.from(
     { length: 6 },
