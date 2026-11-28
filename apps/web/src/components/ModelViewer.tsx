@@ -1,4 +1,5 @@
 import { denseBodyNeedsPreparation } from './viewer/bodyPreparationPolicy';
+import { cylinderRadiusProxyBounds } from './viewer/radiusProxyBounds';
 import {
   drawnBoundsReporter,
   drawnOffsetReporter,
@@ -4607,33 +4608,25 @@ export function ModelViewer({
     const reportCylinderRadiusProxyShown = drawnBoundsReporter((bounds) =>
       onCylinderRadiusProxyShownRef.current?.(bounds)
     );
-    const proxyMovedBox = new THREE.Box3();
-    /** The world box of what the radius proxy moved, as now drawn. */
-    function cylinderRadiusProxyBounds(proxy: {
-      object: THREE.Object3D;
-      profile?: CylinderProfilePreview;
-    }): DrawnBounds | null {
-      if (proxy.profile) {
-        const moved = proxy.profile.movedBounds?.();
-        if (moved === null) return null;
-        if (moved) {
-          proxyMovedBox.min.set(moved.min.x, moved.min.y, moved.min.z);
-          proxyMovedBox.max.set(moved.max.x, moved.max.y, moved.max.z);
-          proxy.object.updateMatrixWorld(true);
-          proxyMovedBox.applyMatrix4(proxy.object.matrixWorld);
-        } else {
-          proxyMovedBox.setFromObject(proxy.object);
-        }
-      } else {
-        // Scaled about the axis as a whole: all of it moved.
-        proxyMovedBox.setFromObject(proxy.object);
-      }
-      if (proxyMovedBox.isEmpty()) return null;
-      const { min, max } = proxyMovedBox;
-      return {
-        min: { x: min.x, y: min.y, z: min.z },
-        max: { x: max.x, y: max.y, z: max.z }
-      };
+    /**
+     * What the radius proxy moved, read only while a section view is on:
+     * that box is for the section note alone, and a whole-part proxy is
+     * read vertex by vertex.
+     */
+    function shownCylinderRadiusProxyBounds(
+      proxy: {
+        object: THREE.Object3D;
+        profile?: CylinderProfilePreview;
+        originalRadius: number;
+      },
+      radius: number
+    ): DrawnBounds | null {
+      if (!sectionViewRef.current) return null;
+      return cylinderRadiusProxyBounds({
+        object: proxy.object,
+        profile: proxy.profile,
+        atRest: radius === proxy.originalRadius
+      });
     }
     let cylinderRadiusProxy: {
       object: THREE.Object3D;
@@ -4779,7 +4772,9 @@ export function ModelViewer({
           return null;
         }
         renderer.domElement.dataset.e2eCylinderProxyRadius = String(radius);
-        reportCylinderRadiusProxyShown(cylinderRadiusProxyBounds(proxy));
+        reportCylinderRadiusProxyShown(
+          shownCylinderRadiusProxyBounds(proxy, radius)
+        );
         return { radius, requestedAt: proxy.requestedAt };
       }
       const previewMatrix = cylinderRadiusPreviewMatrix(
@@ -4796,7 +4791,9 @@ export function ModelViewer({
       proxy.object.matrixWorldNeedsUpdate = true;
       proxy.object.updateMatrixWorld(true);
       renderer.domElement.dataset.e2eCylinderProxyRadius = String(radius);
-      reportCylinderRadiusProxyShown(cylinderRadiusProxyBounds(proxy));
+      reportCylinderRadiusProxyShown(
+        shownCylinderRadiusProxyBounds(proxy, radius)
+      );
       return { radius, requestedAt: proxy.requestedAt };
     }
 
