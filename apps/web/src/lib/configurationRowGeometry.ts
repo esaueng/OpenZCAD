@@ -48,12 +48,6 @@ export interface ConfigurationRowGeometry {
    * A build whose own key differs is the last good one kept on screen.
    */
   contentKey: string;
-  /**
-   * Every named row has landed for the document as it stands: built (a
-   * stand-in for the `retry` now asked) or refused. False while a build
-   * that could change what a row shows is still to come.
-   */
-  settled: boolean;
 }
 
 /**
@@ -178,8 +172,9 @@ export function useConfigurationRowGeometry(
   solve?: SolveSketch,
   /**
    * Builds each stand-in row again when it changes: whatever says a font or
-   * a source may have arrived, or that a result is about to be read off the
-   * rows. A clean row is never rebuilt for it.
+   * a source may have arrived, or that a result was asked for beside the
+   * rows. A clean row is never rebuilt for it. Nobody waits for the retry:
+   * a row is read as it stands (`interferenceRows`).
    */
   retry = ''
 ): ConfigurationRowGeometry {
@@ -197,9 +192,7 @@ export function useConfigurationRowGeometry(
   const [state, setState] = useState<{
     builds: Map<string, ConfigurationRowBuild>;
     errors: Map<string, string>;
-    /** What each refused row was asked for: its content key and retry. */
-    refused: Map<string, { contentKey: string; retry: string }>;
-  }>(() => ({ builds: new Map(), errors: new Map(), refused: new Map() }));
+  }>(() => ({ builds: new Map(), errors: new Map() }));
   const current = useRef(state);
   current.current = state;
 
@@ -234,9 +227,7 @@ export function useConfigurationRowGeometry(
             builds.set(rowId, { ...built, contentKey, retry });
             const errors = new Map(current.errors);
             errors.delete(rowId);
-            const refused = new Map(current.refused);
-            refused.delete(rowId);
-            return { builds, errors, refused };
+            return { builds, errors };
           });
         } catch (error) {
           if (abort.signal.aborted) return;
@@ -250,9 +241,7 @@ export function useConfigurationRowGeometry(
                 ? error.message
                 : 'The configuration could not be built.'
             );
-            const refused = new Map(current.refused);
-            refused.set(rowId, { contentKey, retry });
-            return { builds, errors, refused };
+            return { builds, errors };
           });
         }
       }
@@ -272,19 +261,8 @@ export function useConfigurationRowGeometry(
     const errors = new Map(
       [...state.errors].filter(([rowId]) => keep.has(rowId))
     );
-    // Nothing more is coming for a row built or refused as it is now asked
-    // for; with nothing to build rows with, nothing is coming at all.
-    const settled =
-      !build ||
-      wanted.every((rowId) => {
-        const held = builds.get(rowId);
-        if (held?.contentKey === contentKey)
-          return !held.standIn || held.retry === retry;
-        const refused = state.refused.get(rowId);
-        return refused?.contentKey === contentKey && refused.retry === retry;
-      });
-    return { builds, errors, contentKey, settled };
+    return { builds, errors, contentKey };
     // `wanted` is derived from `wantedKey`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state, wantedKey, document?.projectId, contentKey, build, retry]);
+  }, [state, wantedKey, document?.projectId, contentKey]);
 }

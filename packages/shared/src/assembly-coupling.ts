@@ -201,6 +201,9 @@ function clampInto(
  * floating-point steps from two keys), so a candidate that only just
  * reaches the limit is never taken as held. Candidates that are all one
  * value are not this function's case (nothing clamps): null.
+ *
+ * A limit of no width (10 to 10) allows one value, so it holds the motion
+ * there wherever the candidates lie, on either side of it or across it.
  */
 export function limitHeldValue(
   limit: AssemblyDofLimit | null | undefined,
@@ -208,6 +211,7 @@ export function limitHeldValue(
 ): number | null {
   if (!limit || candidates.length === 0) return null;
   if (!candidates.every((value) => Number.isFinite(value))) return null;
+  if (limit.min === limit.max) return limit.min;
   const lowest = Math.min(...candidates);
   const highest = Math.max(...candidates);
   const slack =

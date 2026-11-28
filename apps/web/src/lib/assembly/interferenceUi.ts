@@ -185,7 +185,7 @@ export const SWEEP_OUTDATED_HEADLINE =
  * still loading (a text font, an imported file), so that part may have
  * been checked as a stand-in. It is never read out as the model's result,
  * and never taken for the pairs a sweep leaves at rest. Also said while the
- * view still draws a pinned part from such a build.
+ * view draws a pinned part from such a build, or has still to draw it.
  */
 export const INTERFERENCE_PROVISIONAL_HEADLINE =
   'Not final. A part was still loading. Check again for the parts as they are now.';
@@ -218,17 +218,22 @@ export const SWEEP_UNBUILT_STATUS =
 
 /**
  * What a result that is not final says, or null for a final one. `report`
- * is the check's own word (`provisional`, `unbuilt`). `standInShown` is the
- * view's: a pinned part is still drawn from a build that was not clean, so
- * the result, whatever the check built, is not of the parts on screen.
+ * is the check's own word (`provisional`, `unbuilt`). `rows` is the view's
+ * (`InterferenceRows.notFinal`): a pinned part on screen is not the clean
+ * build of the model, so the result, whatever the check built, is not of
+ * the parts shown. Anything still loading, on either side, leads: it may
+ * yet settle. Only when nothing is (a failed feature, a refused row) does
+ * it ask for a fix.
  */
 export function describeNotFinal(
   kind: 'check' | 'sweep',
   report: { provisional?: true; unbuilt?: true } | null | undefined,
-  standInShown = false
+  rows: 'loading' | 'unbuilt' | null = null
 ): { headline: string; note: string; status: string } | null {
-  if (!report?.provisional && !standInShown) return null;
-  const loading = !report?.provisional || report.unbuilt !== true;
+  if (!report?.provisional && !rows) return null;
+  const loading =
+    rows === 'loading' ||
+    (report?.provisional === true && report.unbuilt !== true);
   if (loading)
     return {
       headline:

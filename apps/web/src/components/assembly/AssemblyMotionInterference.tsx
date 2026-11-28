@@ -24,6 +24,10 @@ import {
 import { assemblyRuntime } from '../../lib/assembly/assemblyRuntime';
 import { formatAssemblyValue } from '../../lib/assembly/assemblyUi';
 import {
+  NO_INTERFERENCE_ROWS,
+  type InterferenceRows
+} from '../../lib/assembly/interferenceRows';
+import {
   checkedPartName,
   describeInterference,
   describeNotFinal,
@@ -38,14 +42,6 @@ import { formatNumber } from '../../lib/model';
 
 type SweepState =
   | { kind: 'idle' }
-  /** Asked for, and held until the rows the view draws have landed. */
-  | {
-      kind: 'waiting';
-      token: number;
-      pairs: number;
-      held: number;
-      positions: number;
-    }
   | {
       kind: 'running';
       key: string;
@@ -94,18 +90,18 @@ const sourceValue = (source: AssemblySweepSource) =>
  * the workspace status as if current. One that returns after this section
  * is gone (Assemble was left) posts nothing.
  *
- * As the static check above, a sweep is final only when every build it
- * read was clean and the view draws no pinned part from a stand-in
- * (`standInShown`), and one asked for while a row the view draws is still
- * to land waits for it (`settled`).
+ * As the static check above, a sweep starts at once, for the motion picked
+ * when it was asked for: it never waits for the rows the view draws, and
+ * nothing is queued behind them. It is final only when every build it read
+ * was clean and every pinned row on screen (`rows`, read as they stand) is
+ * the clean build of the model.
  */
 export function AssemblyMotionInterference({
   document,
   model,
   rest,
   check,
-  standInShown = false,
-  settled = true,
+  rows = NO_INTERFERENCE_ROWS,
   onStart,
   onStatus
 }: {
@@ -115,10 +111,8 @@ export function AssemblyMotionInterference({
   /** The static check's result, when it is of the model as it is now. */
   rest: AssemblyInterferenceReport | null;
   check: AssemblySweepCheck;
-  /** The view draws a pinned part from a build that was not clean. */
-  standInShown?: boolean;
-  /** Every row the view draws has landed. */
-  settled?: boolean;
+  /** The pinned configuration rows as the view draws them. */
+  rows?: InterferenceRows;
   /** A sweep was asked for: stand-in rows are worth another try. */
   onStart?(): void;
   onStatus(message: string): void;
@@ -175,10 +169,11 @@ export function AssemblyMotionInterference({
   );
   const key = selected ? `${model}:${selected.value}:${parts}` : '';
   // What a sweep that is still running is compared with when it returns,
-  // and the static result it may take for the pairs left at rest. Read only
-  // while mounted: once the section is gone nothing is current.
-  const current = useRef({ key, rest, standInShown });
-  current.current = { key, rest, standInShown };
+  // the static result it may take for the pairs left at rest, and the rows
+  // the view draws by then. Read only while mounted: once the section is
+  // gone nothing is current.
+  const current = useRef({ key, rest, rows });
+  current.current = { key, rest, rows };
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -186,14 +181,6 @@ export function AssemblyMotionInterference({
       mounted.current = false;
     };
   }, []);
-  const waiting = state.kind === 'waiting' ? state.token : null;
-  useEffect(() => {
-    if (waiting === null || !settled || run.current !== waiting) return;
-    launch(waiting);
-    // `launch` reads this render's model, which is the one to sweep.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [waiting, settled]);
-
   if (!set || sources.length === 0) return null;
 
   const format = (value: number, unit: AssemblyDofUnit | 's') =>
@@ -208,29 +195,10 @@ export function AssemblyMotionInterference({
       onStatus(planned.reason);
       return;
     }
+    const plan = planned.plan;
     const token = ++run.current;
     setOpenPair(null);
-    setState({
-      kind: 'waiting',
-      token,
-      pairs: planned.plan.pairs.length,
-      held: planned.plan.held.length,
-      positions: planned.plan.positions.length
-    });
     onStart?.();
-  };
-
-  // The sweep itself, once every row the view draws has landed: planned
-  // again, of the model and the rows as they are then.
-  function launch(token: number) {
-    if (!selected) return;
-    const planned = planAssemblySweep(document, selected.source);
-    if (!planned.ok) {
-      setState({ kind: 'idle' });
-      onStatus(planned.reason);
-      return;
-    }
-    const plan = planned.plan;
     setState({
       kind: 'running',
       key,
@@ -254,11 +222,12 @@ export function AssemblyMotionInterference({
         });
         // Of the motion and parts as they were when it started. A current
         // static result speaks for the pairs the motion leaves at rest.
+        // Beside the rows the view draws as they stand now, not waited for.
         const now = current.current;
         onStatus(
           now.key !== key
             ? SWEEP_OUTDATED_STATUS
-            : (describeNotFinal('sweep', report, now.standInShown)?.status ??
+            : (describeNotFinal('sweep', report, now.rows.notFinal)?.status ??
                 describeSweepSummary(
                   summarizeSweptPairs(coverSweepRestPairs(report, now.rest)),
                   report.checked,
@@ -274,7 +243,7 @@ export function AssemblyMotionInterference({
         onStatus(`Interference through motion failed: ${message}`);
       }
     );
-  }
+  };
 
   /**
    * Poses a position the way the motion's own player shows it: a study at
@@ -299,9 +268,8 @@ export function AssemblyMotionInterference({
     assemblyRuntime.setOverrides(overrides, drivers);
   };
 
-  const busy = state.kind === 'running' || state.kind === 'waiting';
-  const stale =
-    state.kind !== 'idle' && state.kind !== 'waiting' && state.key !== key;
+  const busy = state.kind === 'running';
+  const stale = state.kind !== 'idle' && state.key !== key;
   // The pairs the motion leaves at rest take the static check's verdicts
   // only while both results are of the model as it is now: an out-of-date
   // sweep is never completed from a newer static result.
@@ -312,8 +280,9 @@ export function AssemblyMotionInterference({
           report: coverSweepRestPairs(state.report, stale ? null : rest)
         }
       : null;
+  // Beside the rows as the view draws them now, as the check above.
   const notFinal = done
-    ? describeNotFinal('sweep', done.report, standInShown)
+    ? describeNotFinal('sweep', done.report, rows.notFinal)
     : null;
   // As checked: a part in another configuration row is named with its row.
   const name = (id: string) =>

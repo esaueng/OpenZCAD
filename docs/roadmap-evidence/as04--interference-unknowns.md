@@ -53,18 +53,26 @@ final only when every build it read was clean, the model's and each pinned
 configuration row's: the build's own complete record, with what a restored
 checkpoint carried, shows no failed or refused feature
 (`buildRecordIsClean`), and nothing it built waited on a font face or
-import source still to come. Anything else is `provisional`: it says "Not
+import source still to come. Waiting is judged for each feature as it
+runs and never taken back, so a text cut that ran without its face keeps
+the build waiting (uncached, rebuilt) even when the face loads during a
+later feature of the same replay. Anything else is `provisional`: it says "Not
 final" (a part still loading, or a feature that did not build), is never
 posted or reused as current, and never covers the pairs a sweep leaves at
 rest. So a failed Add that passes the bare base through under the part's
 id, and a row that replays a failed import behind a checkpoint that
-restored another, are not final. The result's key also carries each pinned
-row as the view draws it: a result is never final while a pinned part on
-screen is a stand-in, a row the view built as a stand-in is built again
-when a text face lands, the model rebuilds or a check is asked for, and a
-check waits for the rows still to land. A coupled group whose leading
-motion's own limit holds it at one value for its whole track is planned as
-standing still, as the solver poses it. A check that returns after
+restored another, are not final. A check or sweep starts at once and never
+waits for the rows the view draws, with nothing queued behind them: it
+reads them as they stand, when its result is posted and while it is shown,
+and is not final while a pinned row on screen is a stand-in, was refused
+(#2464 tracks the adapter replaying a stored profile where Assemble's
+sketch solve fails) or has still to land, so a font or source that never
+resolves gives "Not final", never an endless "Checking…". A row the view
+built as a stand-in is built again when a text face lands, the model
+rebuilds or a check is asked for. A coupled group
+whose leading motion's own limit holds it at one value for its whole track
+is planned as standing still, as the solver poses it; a limit of no width
+holds it wherever its keys lie. A check that returns after
 Assemble was left posts nothing. The adapter holds a sweep's row solids
 under that content hash, never holds a provisional row, reads a held row by
 its key again after every build it awaits (so two interleaved requests of
@@ -81,11 +89,14 @@ past a restored checkpoint), `test/model-content-hash.test.ts`,
 pair with its all-clear control, unanswered positions and refinements, a
 rest pose clear of a 2,400 mm³ clash at a study's playhead, and carriers a
 study holds coincident for its whole length, a coupled group led by a
-constant track, and one whose lead its own limit holds),
+constant track, one whose lead its own limit holds, and a limit of no
+width), `test/text-kernel-build.test.ts` (a face landing while a later
+feature builds),
 `packages/kernel-adapter/src/exact-body-clash.test.ts`,
 `apps/web/src/lib/assembly/interferenceUi.test.ts`,
 `apps/web/src/lib/assembly/assemblyView.test.ts`,
 `apps/web/src/lib/configurationRowGeometry.test.ts`,
 `apps/web/src/components/assembly/AssemblyInterferenceSection.test.tsx` and
-`apps/web/src/components/assembly/AssemblyInterferenceRows.test.tsx` (a row
-drawn while its font was loading is built again before the check runs).
+`apps/web/src/components/assembly/AssemblyInterferenceRows.test.tsx` (a
+check beside a stand-in, a refused or a never-landing row is not final and
+never waits; a sweep runs at once for the motion picked).

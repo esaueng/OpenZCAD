@@ -2839,16 +2839,17 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     const hasText = Object.values(document.nodes).some(
       (node) => node.kind === 'sketch-object' && node.data.objectKind === 'text'
     );
-    const transientFrom = features.findIndex(
-      (feature) =>
-        !isFeatureSuppressed(feature) &&
-        featureAwaitsEnvironment(
-          document,
-          feature,
-          this.unresolvedSources,
-          hasText
-        )
-    );
+    // This build's own misses: a later prefetch starts another set.
+    const unresolvedSources = this.unresolvedSources;
+    const awaitsEnvironment = (feature: (typeof features)[number]) =>
+      !isFeatureSuppressed(feature) &&
+      featureAwaitsEnvironment(document, feature, unresolvedSources, hasText);
+    const transientFrom = features.findIndex(awaitsEnvironment);
+    // Whether a feature this build ran did so without its font or source.
+    // Judged for each feature as it runs and never taken back: a face that
+    // lands while a later feature builds does not rebuild the one that
+    // already ran without it.
+    let waited = false;
     const recycled: RebuildCacheEvent['recycleReason'] =
       this.historyKernel === null
         ? undefined
@@ -3552,6 +3553,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     let nextBuildIndex = startIndex;
     const onFeatureStart = (index: number) => {
       executedFeatures += 1;
+      // Nothing before the first waiting feature waits, and a restored
+      // prefix is not run at all, so neither is asked.
+      if (
+        !waited &&
+        transientFrom >= 0 &&
+        index >= transientFrom &&
+        awaitsEnvironment(features[index]!)
+      )
+        waited = true;
       featureDone = report(
         'feature',
         features[index]!.name,
@@ -3941,20 +3951,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       readMemo,
       // Any feature this build ran, not only the first of the document
       // that waits: one restored from a checkpoint built while its source
-      // was to hand says nothing for a later one this build replayed.
-      transient:
-        transientFrom >= 0 &&
-        features.some(
-          (feature, index) =>
-            index >= Math.max(startIndex, transientFrom) &&
-            !isFeatureSuppressed(feature) &&
-            featureAwaitsEnvironment(
-              document,
-              feature,
-              this.unresolvedSources,
-              hasText
-            )
-        )
+      // was to hand says nothing for a later one this build replayed. Each
+      // was asked as it started (`onFeatureStart`), not here: by now the
+      // face a failed feature ran without may have loaded.
+      transient: waited
     };
   }
 

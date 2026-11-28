@@ -28,7 +28,7 @@ describe('a result that is not final (AS04)', () => {
   it('says nothing of a final result', () => {
     expect(describeNotFinal('check', {})).toBeNull();
     expect(describeNotFinal('sweep', null)).toBeNull();
-    expect(describeNotFinal('check', undefined, false)).toBeNull();
+    expect(describeNotFinal('check', undefined, null)).toBeNull();
   });
 
   it('says a part was still loading unless a failed feature alone stands behind it', () => {
@@ -46,13 +46,27 @@ describe('a result that is not final (AS04)', () => {
     ).toBe(SWEEP_UNBUILT_STATUS);
   });
 
-  it('is not final while the view draws a stand-in, whatever the check built', () => {
-    expect(describeNotFinal('check', {}, true)?.headline).toBe(
+  it('is not final when the view drew a stand-in or a refused row, whatever the check built', () => {
+    expect(describeNotFinal('check', {}, 'loading')?.headline).toBe(
       INTERFERENCE_PROVISIONAL_HEADLINE
     );
-    // The check's own reason leads when it has one.
+    // A refused row is nothing a second check settles: it asks for a fix.
+    expect(describeNotFinal('check', {}, 'unbuilt')?.headline).toBe(
+      INTERFERENCE_UNBUILT_HEADLINE
+    );
+    expect(describeNotFinal('sweep', {}, 'unbuilt')?.status).toBe(
+      SWEEP_UNBUILT_STATUS
+    );
+    // Anything still loading leads: checking again may settle it.
     expect(
-      describeNotFinal('check', { provisional: true, unbuilt: true }, true)
+      describeNotFinal('check', { provisional: true, unbuilt: true }, 'loading')
+        ?.headline
+    ).toBe(INTERFERENCE_PROVISIONAL_HEADLINE);
+    expect(
+      describeNotFinal('check', { provisional: true }, 'unbuilt')?.headline
+    ).toBe(INTERFERENCE_PROVISIONAL_HEADLINE);
+    expect(
+      describeNotFinal('check', { provisional: true, unbuilt: true }, 'unbuilt')
         ?.headline
     ).toBe(INTERFERENCE_UNBUILT_HEADLINE);
   });

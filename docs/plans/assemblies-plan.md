@@ -268,14 +268,21 @@ nothing, stands where its result should be), none built a shape the build
 refused, and nothing it built waited on a text font or an imported file
 still to come. Anything else is provisional and reads "Not final": it is
 never posted or reused as current, never speaks for the pairs a sweep
-leaves at rest, and its row is never held for a later request. The result's
-key also carries each pinned row as the view draws it (the view builds its
-rows on its own), so a result is never called final while a pinned part on
-screen is a stand-in, a row drawn anew puts an earlier result out of date,
-and a check asked for while a row is still to land waits for it. A row the
-view built as a stand-in is built again when a text face lands in the
-worker, when the model builds to other geometry, and when a check or sweep
-is asked for.
+leaves at rest, and its row is never held for a later request. Whether a
+build waited is judged for each feature as it runs and never taken back: a
+face that loads while a later feature builds does not clear it.
+
+A check builds its own rows and starts at once; it never waits for the rows
+the view draws, which the view builds on its own, and nothing is queued
+behind them. It reads them as they stand, when its result is posted and
+while it is shown: a result is not final while a pinned row on screen is a
+stand-in, was refused, or has still to land, so a font or source that never
+resolves gives "Not final" rather than an endless wait, and a clean result
+is final once the view draws the clean row too. A row the view
+built as a stand-in is built again when a text face lands in the worker,
+when the model builds to other geometry, and when a check or sweep is asked
+for. (The adapter replays a row's stored profiles where Assemble solves its
+sketches first; #2464 tracks making the two agree.)
 
 ### Interference through motion (AS04, no schema change)
 

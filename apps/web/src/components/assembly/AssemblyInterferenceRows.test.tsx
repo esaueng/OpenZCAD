@@ -8,6 +8,7 @@ import {
   within
 } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { commandFactories } from '@openzcad/command-system';
 import {
   addConfigurationRow,
   createConfigurations,
@@ -41,7 +42,8 @@ import type { CheckInterference } from './AssemblyInterferenceSection';
  * each pinned configuration row the view draws is clean and is the build
  * the result was made beside. The view builds its rows on its own, so a row
  * it drew while a text font was still loading stays a stand-in after the
- * check has built the real one, unless it is built again too.
+ * check has built the real one. A check never waits for the view: it reads
+ * the rows as they stand, when its result is posted and while it is shown.
  */
 afterEach(() => {
   act(() => {
@@ -61,28 +63,59 @@ const clearReport: AssemblyInterferenceReport = {
   pairs: [{ a: 'comp_a', b: 'comp_b', verdict: clearVerdict }],
   missing: []
 };
-const clearSweep: AssemblySweepCheck = async (
-  _document,
-  _parts,
-  positions
-) => ({
+type SweepAnswer = Awaited<ReturnType<AssemblySweepCheck>>;
+const clearAt = (
+  positions: Parameters<AssemblySweepCheck>[2]
+): SweepAnswer => ({
   positions: positions.map((position) => ({
     at: position.at,
     pairs: position.pairs.map(([a, b]) => ({ a, b, verdict: clearVerdict }))
   })),
   missing: []
 });
+const clearSweep: AssemblySweepCheck = async (_document, _parts, positions) =>
+  clearAt(positions);
 
 const section = () => screen.getByRole('region', { name: 'Interference' });
 const status = () => within(section()).getByRole('status');
 const sweepLine = () =>
   section().querySelector('.assembly-interference-motion [aria-live]');
+const picker = () =>
+  within(section()).getByRole('combobox', { name: 'Motion to check' });
 const NOT_FINAL =
   /^Not final\. A part was still loading\. Check again for the parts as they are now\.$/;
+const SWEEP_NOT_FINAL =
+  /^Not final\. A part was still loading\. Sweep again for the parts as they are now\.$/;
+const UNBUILT =
+  /^Not final\. A feature did not build, so a part may be a stand-in\. Fix it, then check again\.$/;
 
-/** Blade A pinned to the Wide row, which the model's active row is not. */
-function pinned() {
+/**
+ * Blade A pinned to the Wide row, which the model's active row is not.
+ * With `study`, a second motion beside the pivot's own sweep.
+ */
+function pinned(options: { study?: boolean } = {}) {
   const fixture = scissorsManager({ joint: true });
+  if (options.study)
+    fixture.manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: {
+          id: 'st_swing',
+          name: 'Swing',
+          durationS: 2,
+          playback: 'once',
+          tracks: [
+            {
+              jointId: 'joint_pin',
+              dof: 0,
+              keys: [
+                { t: 0, value: 0, easing: 'linear' },
+                { t: 2, value: 90, easing: 'linear' }
+              ]
+            }
+          ]
+        }
+      })
+    );
   const live = fixture.live();
   let document = createConfigurations(live, { rowId: 'base', name: 'Base' });
   document = addConfigurationRow(document, { rowId: 'wide', name: 'Wide' });
@@ -101,14 +134,15 @@ describe('Interference results and the rows the view draws (AS04)', () => {
   function renderRows(
     initial: InterferenceRows,
     check: CheckInterference,
-    checkSweep: AssemblySweepCheck = clearSweep
+    checkSweep: AssemblySweepCheck = clearSweep,
+    options: { study?: boolean } = {}
   ) {
-    const { document, execute } = pinned();
+    const { document, execute } = pinned(options);
     const onStatus = vi.fn();
     const onCheckStart = vi.fn();
-    const element = (rows: InterferenceRows) => (
+    const element = (rows: InterferenceRows, shown: ProjectDocument) => (
       <AssemblyPanel
-        document={document}
+        document={shown}
         execute={execute}
         onStatus={onStatus}
         checkInterference={check}
@@ -117,23 +151,20 @@ describe('Interference results and the rows the view draws (AS04)', () => {
         onInterferenceCheckStart={onCheckStart}
       />
     );
-    const view = render(element(initial));
+    const view = render(element(initial, document));
     return {
+      document,
       onStatus,
       onCheckStart,
-      draw: (rows: InterferenceRows) => view.rerender(element(rows))
+      draw: (rows: InterferenceRows, shown: ProjectDocument = document) =>
+        view.rerender(element(rows, shown))
     };
   }
-  const standIn: InterferenceRows = {
-    key: 'wide:stand-in',
-    settled: true,
-    standIn: true
-  };
-  const rebuilt: InterferenceRows = {
-    key: 'wide:rebuilt',
-    settled: true,
-    standIn: false
-  };
+  /** A stand-in is drawn, or the row's build has still to land. */
+  const standIn: InterferenceRows = { notFinal: 'loading' };
+  const toLand = standIn;
+  const refused: InterferenceRows = { notFinal: 'unbuilt' };
+  const rebuilt: InterferenceRows = { notFinal: null };
 
   it('never calls a result final while the view draws a pinned part from a stand-in', async () => {
     // The check built the row itself, with the font to hand: its report is
@@ -147,11 +178,14 @@ describe('Interference results and the rows the view draws (AS04)', () => {
     expect(onStatus).toHaveBeenLastCalledWith(
       'Interference: a part was still loading during the check. Check again.'
     );
-    // The view draws the row anew: the result is of the row before.
+    // The view draws the clean row: now the check's result is of the parts
+    // on screen. Back on a stand-in, it is not.
     draw(rebuilt);
     expect(status()).toHaveTextContent(
-      /^Out of date\. Check again for the parts as they are now\.$/
+      'No parts overlap at the rest position.'
     );
+    draw(standIn);
+    expect(status()).toHaveTextContent(NOT_FINAL);
   });
 
   it('never takes such a result for the pairs a sweep leaves at rest, and calls no sweep final either', async () => {
@@ -162,36 +196,49 @@ describe('Interference results and the rows the view draws (AS04)', () => {
     await act(async () => {
       fireEvent.click(within(section()).getByRole('button', { name: 'Sweep' }));
     });
-    expect(sweepLine()).toHaveTextContent(
-      /^Not final\. A part was still loading\. Sweep again for the parts as they are now\.$/
-    );
+    expect(sweepLine()).toHaveTextContent(SWEEP_NOT_FINAL);
     expect(onStatus).toHaveBeenLastCalledWith(
       'Interference through motion: a part was still loading during the check. Sweep again.'
     );
     expect(section()).not.toHaveTextContent(/No (parts )?overlap/);
   });
 
-  it('holds a check until the rows the view draws have landed, then checks the parts as they are', async () => {
+  it('checks at once and never waits for a row the view has still to land: one that never lands gives a result that is not final', async () => {
+    // A font or a source that never resolves: the view's row never lands.
     const check = vi.fn<CheckInterference>(async () => clearReport);
-    const { onStatus, onCheckStart, draw } = renderRows(
-      { ...standIn, settled: false },
-      check
-    );
+    const { onStatus, onCheckStart } = renderRows(toLand, check);
     await act(async () => {
       fireEvent.click(within(section()).getByRole('button', { name: 'Check' }));
     });
-    // Asked for: the view is told, and nothing is checked yet.
+    // Checked straight away, and answered: nothing is left "Checking…".
+    expect(check).toHaveBeenCalledTimes(1);
     expect(onCheckStart).toHaveBeenCalledTimes(1);
-    expect(check).not.toHaveBeenCalled();
-    expect(status()).toHaveTextContent('Checking 1 pair exactly…');
+    expect(status()).toHaveTextContent(NOT_FINAL);
+    expect(status()).not.toHaveTextContent(/Checking|overlap|clear/i);
     expect(
       within(section()).getByRole('button', { name: 'Check again' })
-    ).toBeDisabled();
-    // The row lands, clean: now the check runs, and its result is final.
-    await act(async () => {
-      draw(rebuilt);
-    });
+    ).toBeEnabled();
+    expect(onStatus).toHaveBeenLastCalledWith(
+      'Interference: a part was still loading during the check. Check again.'
+    );
+  });
+
+  it('posts beside the rows as they stand when the result returns, not when it was asked for', async () => {
+    let finish: (report: AssemblyInterferenceReport) => void = () => {};
+    const check = vi.fn<CheckInterference>(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+    );
+    const { onStatus, draw } = renderRows(toLand, check);
+    fireEvent.click(within(section()).getByRole('button', { name: 'Check' }));
     expect(check).toHaveBeenCalledTimes(1);
+    // The view's row lands, clean, while the check is still running.
+    draw(rebuilt);
+    await act(async () => {
+      finish(clearReport);
+    });
     expect(status()).toHaveTextContent(
       'No parts overlap at the rest position.'
     );
@@ -201,23 +248,112 @@ describe('Interference results and the rows the view draws (AS04)', () => {
     );
   });
 
-  it('holds a sweep the same way', async () => {
-    const checkSweep = vi.fn<AssemblySweepCheck>(clearSweep);
-    const { onCheckStart, draw } = renderRows(
-      { ...standIn, settled: false },
-      async () => clearReport,
-      checkSweep
+  it('never calls a result final while a pinned row the view draws was refused', async () => {
+    // The view refused the row (its sketch did not solve). The check
+    // replays the stored profile cleanly, so its own report is clean.
+    const { onStatus } = renderRows(refused, async () => clearReport);
+    await act(async () => {
+      fireEvent.click(within(section()).getByRole('button', { name: 'Check' }));
+    });
+    expect(status()).toHaveTextContent(UNBUILT);
+    expect(status()).not.toHaveTextContent(/overlap|clear/i);
+    expect(onStatus).toHaveBeenLastCalledWith(
+      'Interference: a feature did not build, so the result is not final. Fix it, then check again.'
     );
     await act(async () => {
       fireEvent.click(within(section()).getByRole('button', { name: 'Sweep' }));
     });
+    expect(sweepLine()).toHaveTextContent(
+      /^Not final\. A feature did not build, so a part may be a stand-in\. Fix it, then sweep again\.$/
+    );
+    expect(onStatus).toHaveBeenLastCalledWith(
+      'Interference through motion: a feature did not build, so the result is not final. Fix it, then sweep again.'
+    );
+    expect(section()).not.toHaveTextContent(/No (parts )?overlap/);
+  });
+
+  it('sweeps at once, for the motion picked when Sweep was pressed', async () => {
+    let finish: (answer: SweepAnswer) => void = () => {};
+    let asked: Parameters<AssemblySweepCheck>[2] = [];
+    const checkSweep = vi.fn<AssemblySweepCheck>(
+      (_document, _parts, positions) => {
+        asked = positions;
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      }
+    );
+    const { onStatus, onCheckStart } = renderRows(
+      toLand,
+      async () => clearReport,
+      checkSweep,
+      { study: true }
+    );
+    expect(picker()).toHaveDisplayValue('Pivot (0.0° to 360.0°)');
+    fireEvent.click(within(section()).getByRole('button', { name: 'Sweep' }));
+    // Asked for at once, of the pivot's whole turn: nothing is queued
+    // behind the row the view has still to land.
     expect(onCheckStart).toHaveBeenCalledTimes(1);
-    expect(checkSweep).not.toHaveBeenCalled();
+    expect(checkSweep).toHaveBeenCalledTimes(1);
+    expect(asked.at(-1)!.at).toBe(360);
+    // Another motion is picked while the pivot's sweep runs.
+    fireEvent.change(picker(), { target: { value: 'study:st_swing' } });
+    expect(picker()).toHaveDisplayValue('Swing (2 s study)');
     await act(async () => {
-      draw(rebuilt);
+      finish(clearAt(asked));
     });
-    expect(checkSweep).toHaveBeenCalled();
-    expect(sweepLine()).not.toHaveTextContent(/Not final|Out of date/);
+    // No sweep of the study was ever asked for, and the pivot's result is
+    // not read out as the study's.
+    expect(checkSweep.mock.calls.every(([, , at]) => at.at(-1)!.at > 2)).toBe(
+      true
+    );
+    expect(sweepLine()).toHaveTextContent(
+      /^Out of date\. Sweep again for the motion and parts as they are now\.$/
+    );
+    expect(onStatus).toHaveBeenCalledTimes(1);
+    expect(onStatus).toHaveBeenCalledWith(
+      'Interference through motion: the parts, their motion or the model changed during the check. Sweep again.'
+    );
+    expect(
+      within(section()).getByRole('button', { name: 'Sweep again' })
+    ).toBeEnabled();
+  });
+
+  it('leaves Sweep usable after the last motion is deleted while a sweep runs', async () => {
+    let finish: (answer: SweepAnswer) => void = () => {};
+    let asked: Parameters<AssemblySweepCheck>[2] = [];
+    const checkSweep = vi.fn<AssemblySweepCheck>(
+      (_document, _parts, positions) => {
+        asked = positions;
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      }
+    );
+    const { document, draw } = renderRows(
+      toLand,
+      async () => clearReport,
+      checkSweep
+    );
+    fireEvent.click(within(section()).getByRole('button', { name: 'Sweep' }));
+    expect(checkSweep).toHaveBeenCalledTimes(1);
+    // The only motion goes: there is nothing left to pick.
+    draw(toLand, {
+      ...document,
+      assembly: { ...document.assembly!, joints: [] }
+    });
+    expect(
+      within(section()).queryByRole('combobox', { name: 'Motion to check' })
+    ).toBeNull();
+    await act(async () => {
+      finish(clearAt(asked));
+    });
+    // It comes back: the sweep can be asked for again.
+    draw(toLand);
+    expect(
+      within(section()).getByRole('button', { name: /^Sweep/ })
+    ).toBeEnabled();
+    expect(sweepLine()).not.toHaveTextContent(/Checking/);
   });
 
   it('says a feature did not build when nothing was loading', async () => {
@@ -233,9 +369,7 @@ describe('Interference results and the rows the view draws (AS04)', () => {
     await act(async () => {
       fireEvent.click(within(section()).getByRole('button', { name: 'Check' }));
     });
-    expect(status()).toHaveTextContent(
-      /^Not final\. A feature did not build, so a part may be a stand-in\. Fix it, then check again\.$/
-    );
+    expect(status()).toHaveTextContent(UNBUILT);
     expect(status()).not.toHaveTextContent(/overlap|clear/i);
     expect(section()).toHaveTextContent(
       'Not final: a feature did not build, so its part may have been checked as it was before that feature, or not at all.'
@@ -302,8 +436,17 @@ describe('A pinned row drawn while its font was still loading (AS04)', () => {
       />
     );
   }
+  const uncut = (bodyId: BodyId): GeometryReadyState => ({
+    bodyRepresentations: {
+      [bodyId]: { bodyId, name: 'Blade A', consumed: false, faceCount: 6 }
+    } as unknown as GeometryReadyState['bodyRepresentations'],
+    warnings: [],
+    featureWarnings: failed,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    analysis: 'pending'
+  });
 
-  it('builds the drawn row again when Check is asked for, and checks beside that build', async () => {
+  it('checks at once beside the stand-in, has the view build the row again, and is final once the clean row is drawn', async () => {
     const { document, bodyId, execute } = pinned();
     // The row as the worker builds it: the uncut blade while the font is
     // missing (the cut fails and passes the blade through), the cut one
@@ -312,21 +455,23 @@ describe('A pinned row drawn while its font was still loading (AS04)', () => {
     const events: string[] = [];
     const build: BuildRowGeometry = async () => {
       events.push(fontLanded ? 'row built cut' : 'row built uncut');
-      return {
-        bodyRepresentations: {
-          [bodyId]: {
-            bodyId,
-            name: 'Blade A',
-            consumed: false,
-            faceCount: fontLanded ? 40 : 6,
-            volume: fontLanded ? 1900 : 2000
+      return fontLanded
+        ? {
+            bodyRepresentations: {
+              [bodyId]: {
+                bodyId,
+                name: 'Blade A',
+                consumed: false,
+                faceCount: 40,
+                volume: 1900
+              }
+            } as unknown as GeometryReadyState['bodyRepresentations'],
+            warnings: [],
+            featureWarnings: [],
+            updatedAt: '2026-01-01T00:00:00.000Z',
+            analysis: 'pending'
           }
-        } as unknown as GeometryReadyState['bodyRepresentations'],
-        warnings: [],
-        featureWarnings: fontLanded ? [] : failed,
-        updatedAt: '2026-01-01T00:00:00.000Z',
-        analysis: 'pending'
-      };
+        : uncut(bodyId);
     };
     const check = vi.fn<CheckInterference>(async () => {
       events.push('checked');
@@ -349,29 +494,46 @@ describe('A pinned row drawn while its font was still loading (AS04)', () => {
     // The font timed out while the row built: the view keeps the stand-in.
     await waitFor(() => expect(geometry!.builds.get('wide')).toBeDefined());
     expect(geometry!.builds.get('wide')).toMatchObject({ standIn: true });
-    expect(
-      geometry!.builds.get('wide')!.document.derived.bodyRepresentations[bodyId]
-    ).toMatchObject({ faceCount: 6 });
     expect(events).toEqual(['row built uncut']);
 
-    // The font lands. Nothing rebuilds the row by itself here; Check does.
+    // The font lands. Nothing rebuilds the row by itself here; Check does,
+    // without waiting for it: the check runs first, beside the stand-in.
     fontLanded = true;
     await act(async () => {
       fireEvent.click(within(section()).getByRole('button', { name: 'Check' }));
     });
-    await waitFor(() => expect(check).toHaveBeenCalledTimes(1));
-    // The view built the row again first, and the check ran beside it.
-    expect(events).toEqual(['row built uncut', 'row built cut', 'checked']);
-    expect(geometry!.builds.get('wide')).toMatchObject({ standIn: false });
-    expect(
-      geometry!.builds.get('wide')!.document.derived.bodyRepresentations[bodyId]
-    ).toMatchObject({ faceCount: 40 });
-    // The all-clear is of the cut part, which is now the part on screen.
+    await waitFor(() =>
+      expect(geometry!.builds.get('wide')).toMatchObject({ standIn: false })
+    );
+    expect(events).toEqual(['row built uncut', 'checked', 'row built cut']);
+    // Posted while the uncut blade was on screen: never as the result.
+    expect(onStatus).toHaveBeenCalledTimes(1);
+    expect(onStatus).toHaveBeenLastCalledWith(
+      'Interference: a part was still loading during the check. Check again.'
+    );
+    // The cut blade is drawn now, which is the part the check built.
+    expect(status()).toHaveTextContent(
+      'No parts overlap at the rest position.'
+    );
+    expect(within(section()).queryByText(/Out of date|Not final/)).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(
+        within(section()).getByRole('button', { name: 'Check again' })
+      );
+    });
     await waitFor(() =>
       expect(status()).toHaveTextContent(
         'No parts overlap at the rest position.'
       )
     );
+    // A clean row is not built again for the asking.
+    expect(events).toEqual([
+      'row built uncut',
+      'checked',
+      'row built cut',
+      'checked'
+    ]);
     expect(within(section()).queryByText(/Out of date|Not final/)).toBeNull();
     expect(onStatus).toHaveBeenLastCalledWith(
       'Interference: no parts overlap at the rest position.'
@@ -381,15 +543,7 @@ describe('A pinned row drawn while its font was still loading (AS04)', () => {
   it('says not final for as long as the drawn row stays a stand-in', async () => {
     const { document, bodyId, execute } = pinned();
     // The font never lands: every build of the row is the uncut blade.
-    const build: BuildRowGeometry = async () => ({
-      bodyRepresentations: {
-        [bodyId]: { bodyId, name: 'Blade A', consumed: false, faceCount: 6 }
-      } as unknown as GeometryReadyState['bodyRepresentations'],
-      warnings: [],
-      featureWarnings: failed,
-      updatedAt: '2026-01-01T00:00:00.000Z',
-      analysis: 'pending'
-    });
+    const build: BuildRowGeometry = async () => uncut(bodyId);
     // The check's own report is clean all the same.
     const check = vi.fn<CheckInterference>(async () => clearReport);
     const onStatus = vi.fn();
@@ -407,14 +561,82 @@ describe('A pinned row drawn while its font was still loading (AS04)', () => {
       />
     );
     await waitFor(() => expect(geometry!.builds.get('wide')).toBeDefined());
+    for (const [name, calls] of [
+      ['Check', 1],
+      ['Check again', 2]
+    ] as const) {
+      await act(async () => {
+        fireEvent.click(within(section()).getByRole('button', { name }));
+      });
+      await waitFor(() => expect(check).toHaveBeenCalledTimes(calls));
+      await waitFor(() => expect(status()).toHaveTextContent(NOT_FINAL));
+      expect(status()).not.toHaveTextContent(/overlap|clear/i);
+      expect(onStatus).toHaveBeenLastCalledWith(
+        'Interference: a part was still loading during the check. Check again.'
+      );
+    }
+  });
+
+  it('answers, as not final, when the row the view draws never finishes building', async () => {
+    const { document, execute } = pinned();
+    // A font or a source that never resolves: the row's build never ends.
+    const build: BuildRowGeometry = () => new Promise(() => {});
+    const check = vi.fn<CheckInterference>(async () => clearReport);
+    const onStatus = vi.fn();
+    render(
+      <Harness
+        document={document}
+        build={build}
+        check={check}
+        execute={execute}
+        onStatus={onStatus}
+        seen={() => {}}
+      />
+    );
+    await act(async () => {
+      fireEvent.click(within(section()).getByRole('button', { name: 'Check' }));
+    });
+    expect(check).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(status()).toHaveTextContent(NOT_FINAL));
+    expect(
+      within(section()).getByRole('button', { name: 'Check again' })
+    ).toBeEnabled();
+    expect(onStatus).toHaveBeenLastCalledWith(
+      'Interference: a part was still loading during the check. Check again.'
+    );
+  });
+
+  it('is not final while the view refuses the row, though the check built it cleanly', async () => {
+    const { document, execute } = pinned();
+    // The view solves the row's sketches before it builds, and that fails.
+    const build: BuildRowGeometry = async () => {
+      throw new Error('Sketch "Profile" could not be solved.');
+    };
+    // The check replays the stored profile, and reports nothing amiss.
+    const check = vi.fn<CheckInterference>(async () => clearReport);
+    const onStatus = vi.fn();
+    let geometry: ConfigurationRowGeometry | undefined;
+    render(
+      <Harness
+        document={document}
+        build={build}
+        check={check}
+        execute={execute}
+        onStatus={onStatus}
+        seen={(next) => {
+          geometry = next;
+        }}
+      />
+    );
+    await waitFor(() => expect(geometry!.errors.has('wide')).toBe(true));
     await act(async () => {
       fireEvent.click(within(section()).getByRole('button', { name: 'Check' }));
     });
     await waitFor(() => expect(check).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(status()).toHaveTextContent(NOT_FINAL));
+    await waitFor(() => expect(status()).toHaveTextContent(UNBUILT));
     expect(status()).not.toHaveTextContent(/overlap|clear/i);
     expect(onStatus).toHaveBeenLastCalledWith(
-      'Interference: a part was still loading during the check. Check again.'
+      'Interference: a feature did not build, so the result is not final. Fix it, then check again.'
     );
   });
 });
@@ -424,7 +646,8 @@ describe('The rows an interference result is tied to (AS04)', () => {
     document: ProjectDocument,
     bodyId: BodyId,
     faceCount: number,
-    standIn: boolean
+    standIn: boolean,
+    contentKey = 'k1'
   ) => ({
     document: {
       ...document,
@@ -435,53 +658,66 @@ describe('The rows an interference result is tied to (AS04)', () => {
         }
       }
     } as unknown as ProjectDocument,
-    contentKey: 'k1',
+    contentKey,
     standIn,
     retry: ''
   });
   const drawn = (
     builds: ConfigurationRowGeometry['builds'],
-    settled = true
-  ): ConfigurationRowGeometry => ({
-    builds,
-    errors: new Map(),
-    contentKey: 'k1',
-    settled
-  });
+    errors: ConfigurationRowGeometry['errors'] = new Map()
+  ): ConfigurationRowGeometry => ({ builds, errors, contentKey: 'k1' });
+  const read = (
+    document: ProjectDocument,
+    geometry: ConfigurationRowGeometry
+  ) => interferenceRows(document, geometry).notFinal;
 
-  it('names each pinned row by its build, so a row drawn anew is another key', () => {
+  it('is final only beside the clean build of each pinned row as the model stands', () => {
     const { document, bodyId } = pinned();
-    const none = interferenceRows(document, drawn(new Map(), false));
-    expect(none).toMatchObject({ settled: false, standIn: false });
-    const uncut = interferenceRows(
-      document,
-      drawn(new Map([['wide', rowBuild(document, bodyId, 6, true)]]))
-    );
-    expect(uncut).toMatchObject({ settled: true, standIn: true });
-    const cut = interferenceRows(
-      document,
-      drawn(new Map([['wide', rowBuild(document, bodyId, 40, false)]]))
-    );
-    expect(cut).toMatchObject({ settled: true, standIn: false });
-    expect(new Set([none.key, uncut.key, cut.key]).size).toBe(3);
-    // The same geometry, once as a stand-in and once clean, differs too.
+    // Still to land: nothing of the model as it stands is on screen yet.
+    expect(read(document, drawn(new Map()))).toBe('loading');
+    // Drawn from a build that was not clean.
     expect(
-      interferenceRows(
+      read(
         document,
-        drawn(new Map([['wide', rowBuild(document, bodyId, 6, false)]]))
-      ).key
-    ).not.toBe(uncut.key);
+        drawn(new Map([['wide', rowBuild(document, bodyId, 6, true)]]))
+      )
+    ).toBe('loading');
+    // A clean build of the model as it was, kept on screen meanwhile.
+    expect(
+      read(
+        document,
+        drawn(new Map([['wide', rowBuild(document, bodyId, 40, false, 'k0')]]))
+      )
+    ).toBe('loading');
+    expect(
+      read(
+        document,
+        drawn(new Map([['wide', rowBuild(document, bodyId, 40, false)]]))
+      )
+    ).toBeNull();
   });
 
-  it('has nothing to wait for, and an empty key, while no part is pinned', () => {
+  it('counts a refused row as not final', () => {
+    const { document } = pinned();
+    expect(
+      read(
+        document,
+        drawn(
+          new Map(),
+          new Map([['wide', 'Sketch "Profile" could not be solved.']])
+        )
+      )
+    ).toBe('unbuilt');
+  });
+
+  it('has nothing to read while no part is pinned', () => {
     const fixture = scissorsManager({ joint: true });
     expect(
       interferenceRows(fixture.live(), {
         builds: new Map(),
         errors: new Map(),
-        contentKey: '',
-        settled: false
+        contentKey: ''
       })
-    ).toEqual({ key: '', settled: true, standIn: false });
+    ).toEqual({ notFinal: null });
   });
 });

@@ -25,6 +25,7 @@ import {
 } from '@openzcad/kernel-adapter/exact';
 import {
   IDENTITY_PLACEMENT,
+  limitHeldValue,
   PROJECT_DOCUMENT_SCHEMA_VERSION,
   toUserId,
   type AssemblyFrame,
@@ -1043,7 +1044,8 @@ describe('AS04 sweep: a lead its own limit holds moves no group', () => {
   async function clampedLead(
     turn: [number, number] = [20, 30],
     /** The turn's saved value: where the parts rest. */
-    saved = 0
+    saved = 0,
+    limit: { min: number; max: number } = { min: 0, max: 10 }
   ) {
     const document = (await rig(null)).document;
     const set = document.assembly!;
@@ -1067,7 +1069,7 @@ describe('AS04 sweep: a lead its own limit holds moves no group', () => {
             parent: { componentId: 'c_block', frame: along(0) },
             child: { componentId: 'c_post', frame: along(0) },
             values: [saved],
-            limits: [{ min: 0, max: 10 }]
+            limits: [limit]
           }
         ],
         couplings: [
@@ -1130,12 +1132,10 @@ describe('AS04 sweep: a lead its own limit holds moves no group', () => {
     );
   });
 
-  it('does not refuse a sweep whose moving pairs fit the budget for a group that stands still', async () => {
-    // Saved at 10, where the limit holds the group: its pairs are at rest.
-    const document = await clampedLead([20, 30], 10);
+  /** 34 parts: the three, a rider on its own slide, and 30 fixed ones. */
+  function crowd(document: Awaited<ReturnType<typeof clampedLead>>) {
     const set = document.assembly;
     const block = set.components.find((c) => c.id === 'c_block')!;
-    // 34 parts: the three, a rider on its own slide, and 30 fixed ones.
     const fixed = Array.from({ length: 30 }, (_, index) => ({
       ...block,
       id: `c_fixed_${index}`,
@@ -1181,6 +1181,12 @@ describe('AS04 sweep: a lead its own limit holds moves no group', () => {
       }
     };
     expect(crowded.assembly!.components).toHaveLength(34);
+    return crowded;
+  }
+
+  it('does not refuse a sweep whose moving pairs fit the budget for a group that stands still', async () => {
+    // Saved at 10, where the limit holds the group: its pairs are at rest.
+    const crowded = crowd(await clampedLead([20, 30], 10));
     const planned = planAssemblySweep(crowded, source, () => true);
     if (!planned.ok) throw new Error(planned.reason);
     // Only the rider moves against anything: 33 pairs at 121 positions.
@@ -1192,6 +1198,34 @@ describe('AS04 sweep: a lead its own limit holds moves no group', () => {
     expect(planned.plan.pairs.length * planned.plan.positions.length).toBe(
       3993
     );
+    expect(planned.plan.held).toEqual([]);
+  });
+
+  it('holds a lead whose limit has no width, wherever its keys lie', async () => {
+    // 10 to 10 allows one value: keys from 5 to 15 run across it, and the
+    // solver clamps every value between them to 10.
+    const pinned = { min: 10, max: 10 };
+    expect(limitHeldValue(pinned, [5, 15])).toBe(10);
+    expect(limitHeldValue(pinned, [10, 30])).toBe(10);
+    expect(limitHeldValue(pinned, [-5, 2])).toBe(10);
+    // A limit with any width still lets keys across it move.
+    expect(limitHeldValue({ min: 10, max: 10.5 }, [5, 15])).toBeNull();
+
+    const document = await clampedLead([5, 15], 10, pinned);
+    const set = document.assembly;
+    const start = assemblySweepPoses(set, source, 0);
+    for (const at of [3.7, 7.5, 15])
+      expect(assemblySweepPoses(set, source, at)).toEqual(start);
+    expect(sweepMovedJoints(set, source)).toEqual(new Set());
+
+    // Taken as moving, the group's pairs at 121 positions pass the budget
+    // and the whole sweep is refused for parts that never move.
+    const planned = planAssemblySweep(crowd(document), source, () => true);
+    if (!planned.ok) throw new Error(planned.reason);
+    expect(planned.plan.pairs).toHaveLength(33);
+    expect(
+      planned.plan.pairs.every(([a, b]) => a === 'c_rider' || b === 'c_rider')
+    ).toBe(true);
     expect(planned.plan.held).toEqual([]);
   });
 });

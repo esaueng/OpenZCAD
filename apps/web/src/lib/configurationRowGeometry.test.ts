@@ -153,7 +153,6 @@ describe('a configuration row built as a stand-in', () => {
     // Drawn and current, but marked: its build was not clean.
     expect(result.current.builds.get('large')).toMatchObject({ standIn: true });
     expect(currentConfigurationRow(result.current, 'large')).not.toBeNull();
-    expect(result.current.settled).toBe(true);
     // Nothing asks for another try: it is not built again.
     rerender({ retry: 'a' });
     await act(async () => {
@@ -162,10 +161,9 @@ describe('a configuration row built as a stand-in', () => {
     expect(calls).toBe(1);
 
     // The font lands and another try is asked for: the same content is
-    // built again, and the hook says a build is still to come meanwhile.
+    // built again, and the stand-in stays drawn, marked, meanwhile.
     fontLanded = true;
     rerender({ retry: 'b' });
-    expect(result.current.settled).toBe(false);
     await waitFor(() => expect(finish).toBeDefined());
     expect(result.current.builds.get('large')).toMatchObject({ standIn: true });
     await act(async () => {
@@ -178,18 +176,16 @@ describe('a configuration row built as a stand-in', () => {
       })
     );
     expect(calls).toBe(2);
-    expect(result.current.settled).toBe(true);
 
     // A clean row is the finished build of its content: no retry builds it.
     rerender({ retry: 'c' });
-    expect(result.current.settled).toBe(true);
     await act(async () => {
       await Promise.resolve();
     });
     expect(calls).toBe(2);
   });
 
-  it('is settled once tried again, even while it stays a stand-in', async () => {
+  it('is built once for each try, and stays marked while it stays a stand-in', async () => {
     let calls = 0;
     const build: BuildRowGeometry = async () => {
       calls += 1;
@@ -208,32 +204,47 @@ describe('a configuration row built as a stand-in', () => {
         ),
       { initialProps: { retry: 'a' } }
     );
-    await waitFor(() => expect(result.current.settled).toBe(true));
+    await waitFor(() =>
+      expect(result.current.builds.get('large')).toMatchObject({ retry: 'a' })
+    );
     rerender({ retry: 'b' });
-    expect(result.current.settled).toBe(false);
-    await waitFor(() => expect(result.current.settled).toBe(true));
+    await waitFor(() =>
+      expect(result.current.builds.get('large')).toMatchObject({ retry: 'b' })
+    );
     expect(calls).toBe(2);
     expect(result.current.builds.get('large')).toMatchObject({ standIn: true });
   });
 
-  it('waits for a row that is still to be built, and settles on one that is refused', async () => {
-    let refuse: ((error: Error) => void) | undefined;
-    const build: BuildRowGeometry = () =>
-      new Promise((_resolve, reject) => {
-        refuse = reject;
-      });
+  it('keeps a refused row as refused, with no build, and tries it again when asked', async () => {
+    let calls = 0;
+    const build: BuildRowGeometry = async () => {
+      calls += 1;
+      throw new Error('The Large configuration could not be built.');
+    };
     const document = plate();
-    const { result } = renderHook(() =>
-      useConfigurationRowGeometry(document, ['large'], build)
+    const { result, rerender } = renderHook(
+      ({ retry }) =>
+        useConfigurationRowGeometry(
+          document,
+          ['large'],
+          build,
+          true,
+          undefined,
+          retry
+        ),
+      { initialProps: { retry: 'a' } }
     );
-    expect(result.current.settled).toBe(false);
-    await waitFor(() => expect(refuse).toBeDefined());
-    await act(async () => {
-      refuse!(new Error('The Large configuration could not be built.'));
-      await Promise.resolve();
-    });
+    // Nothing is drawn for it until it lands one way or the other.
+    expect(result.current.builds.has('large')).toBe(false);
+    expect(result.current.errors.has('large')).toBe(false);
     await waitFor(() => expect(result.current.errors.has('large')).toBe(true));
-    expect(result.current.settled).toBe(true);
+    expect(result.current.builds.has('large')).toBe(false);
+    expect(calls).toBe(1);
+    rerender({ retry: 'b' });
+    await waitFor(() => expect(calls).toBe(2));
+    expect(result.current.errors.get('large')).toBe(
+      'The Large configuration could not be built.'
+    );
   });
 });
 

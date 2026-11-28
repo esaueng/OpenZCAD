@@ -17,7 +17,10 @@ import {
   useAssemblyRuntime
 } from '../../lib/assembly/assemblyRuntime';
 import { assemblyViewLeavesRest } from '../../lib/assembly/assemblyView';
-import type { InterferenceRows } from '../../lib/assembly/interferenceRows';
+import {
+  NO_INTERFERENCE_ROWS,
+  type InterferenceRows
+} from '../../lib/assembly/interferenceRows';
 import {
   checkedPartName,
   describeInterference,
@@ -37,8 +40,6 @@ export type CheckInterference = (
 
 type CheckState =
   | { kind: 'idle' }
-  /** Asked for, and held until the rows the view draws have landed. */
-  | { kind: 'waiting'; token: number }
   | { kind: 'running'; key: string }
   | { kind: 'done'; key: string; report: AssemblyInterferenceReport }
   | { kind: 'failed'; key: string; message: string };
@@ -64,22 +65,23 @@ function plural(count: number, one: string, many = `${one}s`) {
  * and its summary is not posted to the workspace status as if current. Its
  * inputs are the model's content (`modelContentHash`), not only the
  * document version: a model can be replaced at the same version. They are
- * also the build it was shown by (`modelBuildFingerprint`), the model's and
- * each pinned configuration row's as the view draws it (`rows`): the same
- * model builds otherwise once a text font or an imported file it waited on
+ * also the build it was shown by (`modelBuildFingerprint`): the same model
+ * builds otherwise once a text font or an imported file it waited on
  * arrives.
  *
- * A result is final only when every build it read was clean: the check
- * says so itself (`provisional`), and so does the view, which builds its
- * rows on its own (`rows.standIn`). Anything else is shown as not final,
- * never posted or reused as current, and the sweep never takes it for the
- * pairs it leaves at rest. A check that returns after this section is gone
+ * A check builds its own configuration rows and starts at once: it never
+ * waits for the rows the view draws, and nothing is queued behind them.
+ * The view builds those on its own, so they are only read, as they stand
+ * (`rows`): when the result is posted, and whenever it is shown. A result
+ * is final only when every build it read was clean (the check says so
+ * itself, `provisional`) and every pinned row on screen is the clean build
+ * of the model (`rows.notFinal`), which is then the row the check built: a
+ * stand-in, a refused row or one still to land makes it not final for as
+ * long as it is on screen. Anything not final is shown as such, never
+ * posted or reused as current, and the sweep never takes it for the pairs
+ * it leaves at rest. Asking has the view build its stand-in rows again
+ * (`onCheckStart`). A check that returns after this section is gone
  * (Assemble was left) posts nothing.
- *
- * A check asked for while a row the view draws is still to land waits for
- * it (`rows.settled`), so the result is of the rows on screen and does not
- * go out of date the moment one lands. Asking also has the view build its
- * stand-in rows again (`onCheckStart`).
  */
 export function AssemblyInterferenceSection({
   document,
@@ -123,22 +125,20 @@ export function AssemblyInterferenceSection({
     [document]
   );
   // The model a result is of: its content, whatever its version says, and
-  // the builds that show it, the model's and each pinned row's.
-  const rowsKey = rows?.key ?? '';
+  // the build that shows it.
   const model = useMemo(
     () =>
-      `${document.projectId}:${document.version}:${modelContentHash(document)}:${modelBuildFingerprint(document)}:${rowsKey}`,
-    [document, rowsKey]
+      `${document.projectId}:${document.version}:${modelContentHash(document)}:${modelBuildFingerprint(document)}`,
+    [document]
   );
   const key = `${model}:${JSON.stringify(operands)}`;
-  // A pinned part on screen is a stand-in: no result is of what is shown.
-  const standInShown = rows?.standIn === true;
-  const settled = rows?.settled !== false;
-  // What a check that is still running is compared with when it returns.
-  // Read only while mounted: once the section is gone nothing is current,
-  // and this would only ever hold what was current when it went.
-  const current = useRef({ key, standInShown });
-  current.current = { key, standInShown };
+  const shown = rows ?? NO_INTERFERENCE_ROWS;
+  // What a check that is still running is compared with when it returns,
+  // and the rows the view draws by then. Read only while mounted: once the
+  // section is gone nothing is current, and this would only ever hold what
+  // was current when it went.
+  const current = useRef({ key, rows: shown });
+  current.current = { key, rows: shown };
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -151,15 +151,9 @@ export function AssemblyInterferenceSection({
 
   const start = () => {
     const token = ++run.current;
-    setState({ kind: 'waiting', token });
+    setState({ kind: 'running', key });
     setOpenPair(null);
     onCheckStart?.();
-  };
-
-  // The check itself, once every row the view draws has landed: of the
-  // model and the rows as they are then.
-  const launch = (token: number) => {
-    setState({ kind: 'running', key });
     check(document, operands).then(
       (report) => {
         if (!mounted.current || run.current !== token) return;
@@ -170,11 +164,12 @@ export function AssemblyInterferenceSection({
         };
         setState({ kind: 'done', key, report: merged });
         // Of the parts as they were when it started: not the current ones.
+        // Beside the rows the view draws as they stand now, not waited for.
         const now = current.current;
         onStatus(
           now.key !== key
             ? INTERFERENCE_OUTDATED_STATUS
-            : (describeNotFinal('check', merged, now.standInShown)?.status ??
+            : (describeNotFinal('check', merged, now.rows.notFinal)?.status ??
                 describeInterferenceSummary(summarizeInterference(merged))
                   .status)
         );
@@ -189,20 +184,13 @@ export function AssemblyInterferenceSection({
     );
   };
 
-  const waiting = state.kind === 'waiting' ? state.token : null;
-  useEffect(() => {
-    if (waiting === null || !settled || run.current !== waiting) return;
-    launch(waiting);
-    // `launch` reads this render's model, which is the one to check.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [waiting, settled]);
-
-  const busy = state.kind === 'running' || state.kind === 'waiting';
-  const stale =
-    state.kind !== 'idle' && state.kind !== 'waiting' && state.key !== key;
+  const busy = state.kind === 'running';
+  const stale = state.kind !== 'idle' && state.key !== key;
   const report = state.kind === 'done' ? state.report : null;
+  // Beside the rows as the view draws them now: a clean result is of the
+  // parts on screen once every pinned row there is the clean build too.
   const notFinal = report
-    ? describeNotFinal('check', report, standInShown)
+    ? describeNotFinal('check', report, shown.notFinal)
     : null;
   // What a sweep may take for the pairs its motion leaves at rest: a result
   // of the model and the positions as they are now, and no other. Never one
@@ -337,8 +325,7 @@ export function AssemblyInterferenceSection({
           model={model}
           rest={currentRest}
           check={checkSweep}
-          standInShown={standInShown}
-          settled={settled}
+          rows={shown}
           {...(onCheckStart ? { onStart: onCheckStart } : {})}
           onStatus={onStatus}
         />
