@@ -968,6 +968,57 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       }
     }, 60_000);
 
+    it("reads the result's extent off its triangles, not off vertices no triangle uses", () => {
+      // An R10 × 60 bar along x less an R6 cylinder through it at 20°: a
+      // correct cut. The kernel boxes it 1.449 mm past the bar in z, over
+      // the bore's trimmed wall, so the result is meshed; and the mesh
+      // lists vertices that no triangle uses, one 1,480 mm past the bar's
+      // end. Read as a point of the result, that vertex refused the cut.
+      const c = Math.cos((20 * Math.PI) / 180);
+      const s = Math.sin((20 * Math.PI) / 180);
+      const target = kernel.copyAndTransformSolid(
+        kernel.makeCylinder(10, 60),
+        alongX(-30, 0, 0)
+      );
+      const tool = () =>
+        kernel.copyAndTransformSolid(
+          kernel.makeCylinder(6, 60),
+          Float64Array.of(
+            ...[1, 0, 0, 0],
+            ...[0, c, -s, 30 * s],
+            ...[0, s, c, -30 * c],
+            ...[0, 0, 0, 1]
+          )
+        );
+      const result = exactCut(kernel, target, tool());
+      expect(kernel.validateSolid(result)).toBe(0);
+      expect(kernel.boundingBox(target)[5]).toBeCloseTo(10, 6);
+      expect(kernel.boundingBox(result)[5]).toBeCloseTo(11.449045, 5);
+      const mesh = kernel.tessellateSolid(result, 0.08);
+      try {
+        const used = new Set(mesh.indices);
+        const reach = (vertices: number[]) =>
+          Math.max(...vertices.map((vertex) => mesh.positions[vertex * 3]!));
+        const all = Array.from(
+          { length: mesh.positions.length / 3 },
+          (_, vertex) => vertex
+        );
+        expect(reach(all)).toBeGreaterThan(1500);
+        expect(reach(all.filter((vertex) => used.has(vertex)))).toBeCloseTo(
+          30,
+          6
+        );
+      } finally {
+        mesh.free();
+      }
+      expect(
+        cutResultBeyondTargetBox(kernel, target, result, tool())
+      ).toBeNull();
+      expect(
+        cutGainedMaterialRefusalFor(kernel, 'subtract', target, tool(), result)
+      ).toBeNull();
+    }, 60_000);
+
     it('looks at the faces the tool crosses before the ones that only stand near it', () => {
       // A 120 × 40 × 10 plate with a pocket and 17 shallow slots in its
       // top. The cutter runs in from the front edge under the slots, 0.04 mm
@@ -1148,6 +1199,154 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
           )
         ).toBeNull();
       }
+    }, 120_000);
+
+    it('measures every face against the tool where the finest meshes outrun the budget', () => {
+      // The block above under a torus, major radius 15 and minor 5, centred
+      // on its top: the same 105 faces meet its box, and the pocket
+      // straddles its outer wall. At the measurement deflection the torus
+      // is 8,700 triangles, so the budget measured 30 faces. The other 75
+      // kept the distance 0 of a face that touches the tool, went ahead of
+      // the slot walls measured 2 mm off it, and the slots' faces among
+      // them took the 64 places. The body handed back is the cut of the
+      // block with no pocket.
+      const cutter = () =>
+        kernel.copyAndTransformSolid(
+          kernel.makeTorus(15, 5, 32),
+          translation(30, 30, 20)
+        );
+      const pocket = () => box(1, 0.3, 1, 49.5, 29.85, 19.7);
+      Array.from(kernel.boundingBox(cutter())).forEach((value, slot) =>
+        expect(value).toBeCloseTo([10, 10, 15, 50, 50, 25][slot]!, 6)
+      );
+      // The slots 0.4 mm apart as above, and 0.2 mm apart.
+      for (const pitch of [0.8, 0.6]) {
+        const slotted = (stock: number) => {
+          let solid = stock;
+          for (const [x, y] of [
+            [10.6, 10.6],
+            [45.4, 10.6],
+            [10.6, 46.2],
+            [45.4, 46.2]
+          ] as const) {
+            for (let index = 0; index < 5; index += 1) {
+              solid = exactCut(
+                kernel,
+                solid,
+                box(4, 0.4, 2, x, y + pitch * index, 18.5)
+              );
+            }
+          }
+          return solid;
+        };
+        const unpocketed = slotted(box(60, 60, 20));
+        const wrong = exactCut(kernel, unpocketed, cutter());
+        expect(kernel.validateSolid(wrong)).toBe(0);
+        // The same body is the correct cut of the block with no pocket, and
+        // nothing is found in it on the coarser meshes either.
+        expect(
+          cutGainedMaterialWitness(kernel, unpocketed, cutter(), wrong)
+        ).toBeNull();
+        const witnesses = [
+          // The pocket cut last, then first.
+          exactCut(kernel, slotted(box(60, 60, 20)), pocket()),
+          slotted(exactCut(kernel, box(60, 60, 20), pocket()))
+        ].map((target) => {
+          expect(kernel.getSolidFaces(target)).toHaveLength(111);
+          expect(cutResultBeyondTargetBox(kernel, target, wrong)).toBeNull();
+          const witness = cutGainedMaterialWitness(
+            kernel,
+            target,
+            cutter(),
+            wrong
+          );
+          expect(witness).not.toBeNull();
+          const [x, y, z] = witness!;
+          // In the pocket, outside the torus.
+          expect(x).toBeGreaterThan(49.5);
+          expect(x).toBeLessThan(50.5);
+          expect(y).toBeGreaterThan(29.85);
+          expect(y).toBeLessThan(30.15);
+          expect(z).toBeGreaterThan(19.7);
+          expect(z).toBeLessThan(20);
+          expect(
+            Math.hypot(Math.hypot(x - 30, y - 30) - 15, z - 20)
+          ).toBeGreaterThan(5);
+          expect(kernel.classifyPoint(target, x, y, z, 1e-7)).toBe('outside');
+          expect(kernel.classifyPoint(wrong, x, y, z, 1e-7)).toBe('inside');
+          expect(
+            cutGainedMaterialRefusalFor(
+              kernel,
+              'subtract',
+              target,
+              cutter(),
+              wrong
+            )?.acceptanceCode
+          ).toBe('cut_gained_material');
+          return witness!;
+        });
+        // The same faces in the same order, so the same point.
+        witnesses[0]!.forEach((value, axis) =>
+          expect(value).toBeCloseTo(witnesses[1]![axis]!, 6)
+        );
+      }
+    }, 120_000);
+
+    it('ranks a face the budget never reached behind the ones it measured', () => {
+      // 72 slots in two bands of the block's top, under an R21 sphere that
+      // dips 6 mm into it between them: 361 faces meet the sphere's box and
+      // none of the slots' touches the sphere. Its coarsest useful mesh is
+      // 1,224 triangles, which the budget carries across 215 of them. The
+      // 146 left over are the slots' end walls and two of their floors. At
+      // the distance 0 of a face that touches the tool they took the places
+      // ahead of every wall that was measured, and the slot nearest the
+      // sphere, filled in, went unseen.
+      const tool = () =>
+        kernel.copyAndTransformSolid(
+          kernel.makeSphere(21, 32),
+          translation(30, 30, 35)
+        );
+      const slotted = (filled: boolean) => {
+        let solid = box(60, 60, 20);
+        for (let column = 0; column < 9; column += 1) {
+          for (const y of [10.2, 46.6]) {
+            for (let row = 0; row < 4; row += 1) {
+              if (filled && column === 4 && y === 10.2 && row === 3) continue;
+              solid = exactCut(
+                kernel,
+                solid,
+                box(4, 0.4, 2, 10 + 4.5 * column, y + 0.8 * row, 18.5)
+              );
+            }
+          }
+        }
+        return solid;
+      };
+      const target = slotted(false);
+      expect(kernel.getSolidFaces(target)).toHaveLength(366);
+      const wrong = exactCut(kernel, slotted(true), tool());
+      expect(kernel.validateSolid(wrong)).toBe(0);
+      expect(cutResultBeyondTargetBox(kernel, target, wrong)).toBeNull();
+      const witness = cutGainedMaterialWitness(kernel, target, tool(), wrong);
+      expect(witness).not.toBeNull();
+      const [x, y, z] = witness!;
+      // In the filled slot.
+      expect(x).toBeGreaterThan(28);
+      expect(x).toBeLessThan(32);
+      expect(y).toBeGreaterThan(12.6);
+      expect(y).toBeLessThan(13);
+      expect(z).toBeGreaterThan(18.5);
+      expect(z).toBeLessThan(20);
+      expect(kernel.classifyPoint(target, x, y, z, 1e-7)).toBe('outside');
+      expect(kernel.classifyPoint(wrong, x, y, z, 1e-7)).toBe('inside');
+      expect(
+        cutGainedMaterialWitness(
+          kernel,
+          target,
+          tool(),
+          exactCut(kernel, target, tool())
+        )
+      ).toBeNull();
     }, 120_000);
 
     it('finds material gained on a convex wall, at the size of the part and of the cut', () => {

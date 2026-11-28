@@ -830,6 +830,21 @@ function triangleSetOf(mesh: ClosedMesh): TriangleSet {
 const GAINED_RANKING_BUDGET = 1_000_000;
 
 /**
+ * The chord deflections the ranking's meshes are tried at, finest first, as
+ * multiples of the measurement deflection ({@link rankingMeshesFor}).
+ */
+const GAINED_RANKING_COARSENINGS = [1, 2, 4, 8, 16, 32] as const;
+
+/**
+ * The share of {@link GAINED_RANKING_BUDGET} the pairs every candidate is
+ * certain to cost may take; the rest is for the pairs that are measured.
+ * Measured on a torus and three spheres over the block of 20 slots: a
+ * ranking spent between 0.79 and 1.03 times its certain pairs, the faces
+ * that end early at the tool making up for the pairs that are measured.
+ */
+const GAINED_RANKING_CERTAIN_SHARE = 0.75;
+
+/**
  * The distance from face `index` of `grouped` to the tool itself rather than
  * to its box, measured mesh to mesh: 0 where the face enters or crosses the
  * tool. Null once `budget` is spent, or for a face with no triangles.
@@ -862,6 +877,7 @@ function faceToolDistance(
   const high = [0, 0, 0];
   let best = Infinity;
   for (let at = from; at + 2 < to; at += 3) {
+    if ((budget.left -= tool.count) < 0) return null;
     for (let axis = 0; axis < 3; axis += 1) {
       low[axis] = Infinity;
       high[axis] = -Infinity;
@@ -872,8 +888,22 @@ function faceToolDistance(
         if (value > high[axis]!) high[axis] = value;
       }
     }
+    // Two triangles are no farther apart than a corner of each. The nearest
+    // such pair bounds the distance before any pair is measured, so the
+    // boxes dismiss all but the tool's triangles around the face. Without
+    // it every pair is measured until one happens to be near.
+    let nearest = best * best;
     for (let other = 0; other < tool.count; other += 1) {
-      if ((budget.left -= 1) < 0) return null;
+      const corner = other * 9;
+      const dx = triangle[0]! - tool.corners[corner]!;
+      const dy = triangle[1]! - tool.corners[corner + 1]!;
+      const dz = triangle[2]! - tool.corners[corner + 2]!;
+      const squared = dx * dx + dy * dy + dz * dz;
+      if (squared < nearest) nearest = squared;
+    }
+    best = Math.sqrt(nearest);
+    if (best === 0) return 0;
+    for (let other = 0; other < tool.count; other += 1) {
       const box = other * 6;
       // The boxes' gap is the least the two triangles can stand apart.
       if (
@@ -886,7 +916,7 @@ function faceToolDistance(
       ) {
         continue;
       }
-      budget.left -= 15;
+      if ((budget.left -= 15) < 0) return null;
       best = Math.min(
         best,
         triangleDistance(triangle, 0, tool.corners, other * 9)
@@ -895,6 +925,110 @@ function faceToolDistance(
     }
   }
   return best;
+}
+
+/** The meshes one ranking measures on, and the coarser deflection of the two. */
+interface RankingMeshes {
+  readonly faces: GroupedFaces;
+  readonly tool: TriangleSet;
+  readonly deflection: number;
+}
+
+/**
+ * The meshes to measure the `meeting` faces against the tool on: the finest
+ * of {@link GAINED_RANKING_COARSENINGS} at which every one of them fits
+ * {@link GAINED_RANKING_BUDGET}, or null where the tool cannot be meshed.
+ *
+ * A face costs the tool's triangles once for the corner that says whether it
+ * is inside, and once more for each of its own triangles, whatever the
+ * boxes dismiss. Where that outruns the budget the meshes are built
+ * coarser: a distance read off a coarser mesh is off by its deflection and
+ * still ranks, while a face never measured has no rank at all. Measured: a
+ * torus of 8,700 triangles at the measurement deflection against 105 faces
+ * of 336 triangles is 3.8 million pairs before one is measured, and the
+ * budget ran out 30 faces in; at 0.64 mm the torus is 1,116 triangles and
+ * all 105 faces are measured for 0.42 million.
+ *
+ * `fine` is the target's mesh at the measurement deflection. The target is
+ * meshed coarser only where the tool's mesh alone is not enough, and kept
+ * only where that leaves every face a triangle and fewer of them. The
+ * kernel's meshes do not shrink steadily (an R21 sphere is 2,550 triangles
+ * at 0.08 mm, 1,224 at 0.16 and 6,400 at 0.32), so each deflection is
+ * judged by what it returns, and the search ends at the first that gains
+ * nothing. No deflection past a sixteenth of the tool's size is tried: a
+ * mesh that coarse no longer says where the tool is. Where none fits, the
+ * smallest meshes found are returned and the budget stops the ranking part
+ * way ({@link facesNearestTool}).
+ */
+function rankingMeshesFor(
+  kernel: RemusKernel,
+  target: number,
+  tool: number,
+  fine: GroupedFaces,
+  meeting: readonly number[],
+  toolBox: ArrayLike<number>
+): RankingMeshes | null {
+  const toolSize = Math.hypot(
+    ...[0, 1, 2].map((axis) => toolBox[axis + 3]! - toolBox[axis]!)
+  );
+  const trianglesOf = (grouped: GroupedFaces): number[] =>
+    meeting.map((index) =>
+      Math.floor((grouped.offsets[index + 1]! - grouped.offsets[index]!) / 3)
+    );
+  const sum = (counts: readonly number[]): number =>
+    counts.reduce((total, count) => total + count, 0);
+  const allowed = GAINED_RANKING_BUDGET * GAINED_RANKING_CERTAIN_SHARE;
+  // The smallest mesh of each found so far, and the deflection it is from.
+  let toolMesh: { mesh: ClosedMesh; count: number; deflection: number } | null =
+    null;
+  let faces = { grouped: fine, deflection: MEASUREMENT_DEFLECTION };
+  let triangles = sum(trianglesOf(fine));
+  for (const multiple of GAINED_RANKING_COARSENINGS) {
+    const deflection = MEASUREMENT_DEFLECTION * multiple;
+    if (multiple > 1 && !(deflection <= toolSize / 16)) break;
+    let gained = false;
+    const mesh = meshOf(kernel, tool, deflection);
+    const count = mesh ? Math.floor(mesh.indices.length / 3) : 0;
+    if (mesh && count > 0 && (!toolMesh || count < toolMesh.count)) {
+      toolMesh = { mesh, count, deflection };
+      gained = true;
+    }
+    if (!toolMesh) continue;
+    // The target is meshed again only where this mesh of the tool could fit
+    // and the target's own triangles are what keeps it from fitting.
+    if (
+      multiple > 1 &&
+      toolMesh.count * (meeting.length + triangles) > allowed &&
+      toolMesh.count * meeting.length * 2 <= allowed
+    ) {
+      const coarse = groupedFacesOf(
+        kernel,
+        target,
+        fine.boxes.length,
+        deflection
+      );
+      const counts = coarse && trianglesOf(coarse);
+      if (
+        coarse &&
+        counts &&
+        counts.every((each) => each > 0) &&
+        sum(counts) < triangles
+      ) {
+        faces = { grouped: coarse, deflection };
+        triangles = sum(counts);
+        gained = true;
+      }
+    }
+    if (toolMesh.count * (meeting.length + triangles) <= allowed) break;
+    if (multiple > 1 && !gained) break;
+  }
+  return (
+    toolMesh && {
+      faces: faces.grouped,
+      tool: triangleSetOf(toolMesh.mesh),
+      deflection: Math.max(toolMesh.deflection, faces.deflection)
+    }
+  );
 }
 
 /**
@@ -917,10 +1051,18 @@ function faceToolDistance(
  * Measured: with the same pocket cut before the 17 slots, and the cutter
  * raised through them, 89 faces met the tool's box; taken in stored order
  * the slots' 85 used the budget and the filled pocket went unseen, while the
- * same plate with the pocket cut last refused. The distance to the tool is
- * measured only when the faces meeting its box outnumber the budget, and
- * only while {@link GAINED_RANKING_BUDGET} lasts, largest face first; a face
- * left unmeasured keeps the rank its box gave it.
+ * same plate with the pocket cut last refused.
+ *
+ * The distance to the tool is measured only when the faces meeting its box
+ * outnumber the budget, and then for every one of them, on meshes coarse
+ * enough for {@link GAINED_RANKING_BUDGET} to cover them all
+ * ({@link rankingMeshesFor}). A face is never left at the distance 0 it
+ * would have if it touched the tool: one the budget did not reach ranks
+ * after every face that was measured. Measured: a torus cutter on the block
+ * of 20 slots was measured against 30 of 105 faces before the budget ran
+ * out; the 75 left at 0 went ahead of the measured ones, the slots' faces
+ * among them took the 64 places, and the filled pocket on the torus's wall
+ * went unseen.
  */
 function facesNearestTool(
   kernel: RemusKernel,
@@ -941,7 +1083,7 @@ function facesNearestTool(
   // Readings closer than the mesh can tell apart are the same reading, so a
   // last bit that differs with the build order decides nothing.
   const apart = (a: number, b: number, tolerance: number): number =>
-    Math.abs(a - b) <= tolerance ? 0 : a - b;
+    a === b || Math.abs(a - b) <= tolerance ? 0 : a - b;
   const byPlace = (a: readonly number[], b: readonly number[]): number => {
     for (let slot = 0; slot < 6; slot += 1) {
       const order = apart(a[slot]!, b[slot]!, resolution);
@@ -969,23 +1111,33 @@ function facesNearestTool(
     );
   const meeting = admitted.filter(({ gap }) => gap <= resolution);
   if (meeting.length > GAINED_FACE_LIMIT) {
-    const mesh = meshOf(kernel, tool, MEASUREMENT_DEFLECTION);
-    if (mesh) {
-      const triangles = triangleSetOf(mesh);
+    // Unmeasured is not touching: a face keeps the last rank until its
+    // distance is read.
+    for (const entry of admitted) entry.distance = Infinity;
+    const meshes = rankingMeshesFor(
+      kernel,
+      target,
+      tool,
+      grouped,
+      meeting.map(({ index }) => index),
+      toolBox
+    );
+    if (meshes) {
       const budget = { left: GAINED_RANKING_BUDGET };
+      // Within the meshes' own error of the tool is touching it.
+      const touching = resolution + meshes.deflection;
       for (const entry of meeting) {
         const distance = faceToolDistance(
-          grouped,
+          meshes.faces,
           entry.index,
-          triangles,
+          meshes.tool,
           budget
         );
         if (distance === null) {
           if (budget.left < 0) break;
           continue;
         }
-        // Within the mesh's own error of the tool is touching it.
-        entry.distance = distance <= slack ? 0 : distance;
+        entry.distance = distance <= touching ? 0 : distance;
       }
     }
   }
@@ -1329,10 +1481,16 @@ function beyondBoxDeflection(
  * trimmed curved face reaches over surface the trim took away (a 20 mm cube
  * less a sphere R5 centred on a face is boxed 5 mm past that face, on a
  * correct body), so it says where to look and proves nothing. The proof is a
- * vertex of the result's own mesh, which the kernel evaluates on the exact
- * face, that lies past the target's box and that both classifiers place
- * outside the target. The kernel's box of the target errs outward if at
- * all, which only hides a defect; it never makes one.
+ * corner of a triangle of the result's own mesh, which the kernel evaluates
+ * on the exact face, that lies past the target's box and that both
+ * classifiers place outside the target. The kernel's box of the target errs
+ * outward if at all, which only hides a defect; it never makes one.
+ *
+ * Only the corners of triangles are read. The mesh also lists vertices no
+ * triangle uses, and those are not points of the body. Measured: an R10 × 60
+ * bar less an R6 cylinder through it at 20°, a correct cut, is meshed with
+ * such vertices, one of them 1,480 mm past the bar's end; read as a point of
+ * the result it refused the cut.
  *
  * A mesh stands inside a convex face by up to its chord deflection, so it
  * is built finer than what it has to show ({@link beyondBoxDeflection}).
@@ -1411,13 +1569,14 @@ export function cutResultBeyondTargetBox(
       ? meshOf(kernel, result, MEASUREMENT_DEFLECTION)
       : null);
   if (!mesh) return null;
-  // The farthest vertex past each of the box's six sides.
+  // The farthest corner of a triangle past each of the box's six sides.
   const farthest: (BeyondTargetBoxWitness | null)[] = Array.from(
     { length: 6 },
     () => null
   );
-  const { positions } = mesh;
-  for (let offset = 0; offset + 2 < positions.length; offset += 3) {
+  const { positions, indices } = mesh;
+  for (const vertex of indices) {
+    const offset = vertex * 3;
     for (let axis = 0; axis < 3; axis += 1) {
       const value = positions[offset + axis]!;
       for (const [slot, excess] of [
