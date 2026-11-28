@@ -99,8 +99,8 @@ export type KernelRefusalFamily =
  * plane or a repositioned overlap, none of which can help. Each family
  * records this only where it is established: a modeling operation where the
  * kernel names the cavity shells (`remus-operation-refusal.ts`), a boolean
- * where the same pair builds once the cavities are ignored
- * (`exact-boolean-refusal.ts`).
+ * where the same pair builds once the cavities are ignored and the body it
+ * should build has material (`exact-boolean-refusal.ts`).
  */
 export const SEALED_CAVITY_REASON = 'sealed_cavity';
 

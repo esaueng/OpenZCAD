@@ -1,17 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { RemusKernel } from './remus-runtime';
+import { OperationCancellationToken, RemusKernel } from './remus-runtime';
 import {
+  EMPTY_INTERSECTION_CODE,
   ExactBooleanRefusal,
   exactBooleanOutcome,
   exactCut,
   exactFuse,
   exactFuseAll,
-  exactIntersect
+  exactIntersect,
+  withSealedCavityCause
 } from './exact-boolean-refusal';
 import {
   exactCutWithCancellation,
-  exactIntersectWithCancellation
+  exactIntersectWithCancellation,
+  isBuildCancelled,
+  type BuildCancellation
 } from './exact-cancellation';
+import {
+  MisfiledCavityExportError,
+  misfiledCavityCount,
+  refuseMisfiledCavityExport
+} from './misfiled-cavity-export';
 import {
   SEALED_CAVITY_REASON,
   kernelRefusalOf,
@@ -230,33 +239,97 @@ describe('sealed internal cavities on the exact kernel', () => {
       ).toBe('refuses');
     });
 
-    it('answers the cancellable entry points the same way', () => {
-      expect(
-        settle(
-          kernel,
-          () =>
+    describe('through the cancellable entry points', () => {
+      /** One build's cancellation, with a live kernel token. */
+      const cancellation = (cancelled: () => boolean): BuildCancellation => ({
+        signal: { isCancelled: cancelled },
+        token: new OperationCancellationToken()
+      });
+      const lower = () => box(84, 62, 32, -10, -10, -29);
+
+      it('refuses for the cavity while the build is live', () => {
+        const live = cancellation(() => false);
+        expect(
+          settle(
+            kernel,
+            () =>
+              exactIntersectWithCancellation(
+                kernel,
+                housing(),
+                clipAbove(3),
+                live
+              ),
+            upper
+          )
+        ).toBe('refuses');
+        expect(
+          settle(
+            kernel,
+            () => exactCutWithCancellation(kernel, housing(), lower(), live),
+            upper
+          )
+        ).toBe('refuses');
+        // A refusal is not a cancellation: the build's token stays unlatched.
+        expect(live.token.isCancelled()).toBe(false);
+      });
+
+      it('answers a cancelled build as cancelled, and diagnoses nothing', () => {
+        const serialized: number[] = [];
+        const traced = Object.create(kernel) as RemusKernel;
+        traced.serializeSolids = (solids: Uint32Array) => {
+          serialized.push(...solids);
+          return kernel.serializeSolids(solids);
+        };
+        const body = housing();
+        const before = read(kernel, body);
+        for (const run of [
+          (cancelled: BuildCancellation) =>
             exactIntersectWithCancellation(
-              kernel,
-              housing(),
+              traced,
+              body,
               clipAbove(3),
-              undefined
+              cancelled
             ),
-          upper
-        )
-      ).toBe('refuses');
-      expect(
-        settle(
-          kernel,
-          () =>
-            exactCutWithCancellation(
-              kernel,
-              housing(),
-              box(84, 62, 32, -10, -10, -29),
-              undefined
-            ),
-          upper
-        )
-      ).toBe('refuses');
+          (cancelled: BuildCancellation) =>
+            exactCutWithCancellation(traced, body, lower(), cancelled)
+        ]) {
+          const cancelled = cancellation(() => true);
+          let thrown: unknown;
+          try {
+            run(cancelled);
+          } catch (error) {
+            thrown = error;
+          }
+          expect(isBuildCancelled(thrown)).toBe(true);
+          const refusal = kernelRefusalOf(thrown);
+          expect(refusal?.category).toBe('cancelled');
+          expect(refusal?.kernelReason).toBeUndefined();
+          expect(cancelled.token.isCancelled()).toBe(true);
+        }
+        expect(serialized).toEqual([]);
+        expect(read(kernel, body)).toEqual(before);
+      });
+
+      it('answers a build cancelled during the boolean as cancelled', () => {
+        // The signal fires while the kernel is inside the refusing boolean:
+        // the cancellation is the answer, not the cavity the pair also has.
+        let polls = 0;
+        const during = cancellation(() => (polls += 1) > 1);
+        let thrown: unknown;
+        try {
+          exactIntersectWithCancellation(
+            kernel,
+            housing(),
+            clipAbove(3),
+            during
+          );
+        } catch (error) {
+          thrown = error;
+        }
+        expect(polls).toBe(2);
+        expect(isBuildCancelled(thrown)).toBe(true);
+        expect(kernelRefusalOf(thrown)?.kernelReason).toBeUndefined();
+      });
     });
 
     it('keeps a rectangular cavity, opens a crossed one and clips plain stock', () => {
@@ -352,13 +425,94 @@ describe('sealed internal cavities on the exact kernel', () => {
       expect(kernelRefusalOf(thrown)?.kernelReason).toBeUndefined();
     });
 
+    describe('a tool that lies wholly inside the void', () => {
+      // A 1 mm cube at (52, 21, 7): inside the R3 cavity, touching nothing.
+      const cube = () => box(1, 1, 1, 52, 21, 7);
+      const live = (): BuildCancellation => ({
+        signal: { isCancelled: () => false },
+        token: new OperationCancellationToken()
+      });
+
+      it('answers Intersect as sharing no volume, not as a cavity the engine cannot carry', () => {
+        // The pair shares no material, so the answer is nothing. The kernel
+        // refuses it as `exact_only_unattainable`, and with the cavity
+        // filled the cube overlaps the stock by its whole 1 mm³: a retry
+        // that builds, and no evidence that a cavity needed carrying.
+        for (const run of [
+          () => exactIntersect(kernel, housing(), cube(), ['Housing', 'Cube']),
+          () => exactIntersect(kernel, cube(), housing(), ['Housing', 'Cube']),
+          () =>
+            exactIntersectWithCancellation(kernel, housing(), cube(), live(), [
+              'Housing',
+              'Cube'
+            ])
+        ]) {
+          let thrown: unknown;
+          try {
+            run();
+          } catch (error) {
+            thrown = error;
+          }
+          expect(thrown).toBeInstanceOf(ExactBooleanRefusal);
+          const refusal = thrown as ExactBooleanRefusal;
+          expect(kernelRefusalRecordOf(refusal)).toEqual({
+            family: 'boolean',
+            operation: 'intersect',
+            category: 'invalid_input',
+            code: EMPTY_INTERSECTION_CODE
+          });
+          expect(refusal.kernelReason).toBeUndefined();
+          expect(refusal.message.split('\n')[0]).toBe(
+            'Intersect refused: "Housing" and "Cube" do not overlap, so nothing would be left. Move the bodies so they overlap, then try again.'
+          );
+        }
+      });
+
+      it('answers the same for a round tool that part fills the void', () => {
+        // An R1 × 2 cylinder standing inside the R3 cavity.
+        const plug = kernel.copyAndTransformSolid(
+          kernel.makeCylinder(1, 2),
+          translation(52, 21, 7)
+        );
+        let thrown: unknown;
+        try {
+          exactIntersect(kernel, housing(), plug);
+        } catch (error) {
+          thrown = error;
+        }
+        expect(kernelRefusalOf(thrown)?.kernelCode).toBe(
+          EMPTY_INTERSECTION_CODE
+        );
+        expect(kernelRefusalOf(thrown)?.kernelReason).toBeUndefined();
+      });
+
+      it('still names the cavity where the body it should build keeps it', () => {
+        // Subtracting the cube removes nothing and uniting it adds an island
+        // inside the void: both answers are the housing with its cavity, so
+        // the cavity is what the engine could not carry.
+        expect(
+          settle(kernel, () => exactCut(kernel, housing(), cube()), {
+            volume: STOCK - CYLINDER,
+            shells: [6, 3],
+            bounds: [0, 0, 0, 64, 42, 16]
+          })
+        ).toBe('refuses');
+        expect(
+          settle(kernel, () => exactFuse(kernel, housing(), cube()), {
+            volume: STOCK - CYLINDER + 1,
+            shells: [6, 3, 6],
+            bounds: [0, 0, 0, 64, 42, 16]
+          })
+        ).toBe('refuses');
+      });
+    });
+
     it('leaves the probes their plain answer and runs no diagnosis for them', () => {
       const trace: number[] = [];
       const traced = Object.create(kernel) as RemusKernel;
-      traced.copySolid = (solid: number) => {
-        const copy = kernel.copySolid(solid);
-        trace.push(copy);
-        return copy;
+      traced.serializeSolids = (solids: Uint32Array) => {
+        trace.push(...solids);
+        return kernel.serializeSolids(solids);
       };
       const outcome = exactBooleanOutcome(
         traced,
@@ -413,50 +567,138 @@ describe('sealed internal cavities on the exact kernel', () => {
     });
 
     // Pinned defect, same cause as the refusals above: the kept cavity is
-    // filed in the outer shell (one shell of ten faces), so STEP writes one
-    // disconnected CLOSED_SHELL and no BREP_WITH_VOIDS. Passes, and the
-    // `fails` comes off, once the kernel files it as an inner shell.
-    it.fails('keeps the cavity as an inner shell', () => {
-      expect(read(kernel, drilled()).shells).toEqual([7, 3]);
+    // filed in the outer shell (one shell of ten faces in two disconnected
+    // sets), which an exact file would write as one CLOSED_SHELL. Until the
+    // kernel files it as an inner shell ([7, 3], and no misfiled cavity),
+    // the exact writers refuse the body (`misfiled-cavity-export.ts`).
+    it('files the kept cavity in the outer shell, which the exact writers refuse', () => {
+      const solid = drilled();
+      expect(read(kernel, solid).shells).toEqual([10]);
+      expect(misfiledCavityCount(kernel, solid)).toBe(1);
+      let thrown: unknown;
+      try {
+        refuseMisfiledCavityExport(kernel, 'STEP', [
+          { name: 'Stock', solids: [stock()] },
+          { name: 'Housing', solids: [solid] }
+        ]);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(MisfiledCavityExportError);
+      const refusal = thrown as MisfiledCavityExportError;
+      expect(refusal.format).toBe('STEP');
+      expect(refusal.bodyNames).toEqual(['Housing']);
+      expect(refusal.message).toBe(
+        'STEP export refused: "Housing" has a sealed internal cavity that the exact modeling engine recorded as a loose part of the outer surface, which an exact STEP file cannot describe. Export "Housing" as a mesh (STL or 3MF) instead, or remove the cavity before exporting.'
+      );
+    });
+
+    it('is the same body whichever tool is cut first', () => {
+      // No order of the two cuts builds the inner shell on the pin, so the
+      // export refusal names no order to try.
+      const holeFirst = exactCut(
+        kernel,
+        exactCut(
+          kernel,
+          stock(),
+          kernel.copyAndTransformSolid(
+            kernel.makeCylinder(2, 30),
+            translation(10, 10, -5)
+          )
+        ),
+        cylinder()
+      );
+      expect(read(kernel, holeFirst).shells).toEqual([10]);
+      expect(misfiledCavityCount(kernel, holeFirst)).toBe(1);
+    });
+
+    it('counts no misfiled cavity in a body whose shells are whole', () => {
+      const hole = () =>
+        kernel.copyAndTransformSolid(
+          kernel.makeCylinder(2, 30),
+          translation(10, 10, -5)
+        );
+      // Plain stock, an inner shell of its own, a through hole, and a hole
+      // beside a planar cavity, which the kernel files correctly.
+      const holedPocket = exactCut(kernel, pocketed(), hole());
+      expect(read(kernel, holedPocket).shells).toEqual([7, 6]);
+      for (const solid of [
+        stock(),
+        housing(),
+        pocketed(),
+        exactCut(kernel, stock(), hole()),
+        holedPocket
+      ]) {
+        expect(misfiledCavityCount(kernel, solid)).toBe(0);
+      }
+      expect(() =>
+        refuseMisfiledCavityExport(kernel, 'IGES', [
+          { name: 'Housing', solids: [housing(), holedPocket] }
+        ])
+      ).not.toThrow();
+    });
+
+    it('leaves two separate pieces in one shell alone', () => {
+      // Two boxes 5 mm apart united by the bare kernel: one shell in two
+      // face sets, both facing outward. Not a cavity, and not this check's
+      // to refuse.
+      const pieces = kernel.fuseDetailed(
+        box(1, 1, 1, 0, 0, 0),
+        box(1, 1, 1, 5, 5, 5)
+      );
+      expect(pieces.status).toBe('ok');
+      if (pieces.status !== 'ok') return;
+      expect(read(kernel, pieces.value).shells).toEqual([12]);
+      expect(misfiledCavityCount(kernel, pieces.value)).toBe(0);
     });
   });
 
-  it('diagnoses on copies: the operands survive and every scratch solid is retired', () => {
+  it('diagnoses in a kernel of its own: the document arena is neither grown nor scanned', () => {
+    const arena = (): { allocatedSlots: number; retiredSlots: number } => {
+      const stats = JSON.parse(
+        (
+          kernel as unknown as { checkpointMemoryStats(): string }
+        ).checkpointMemoryStats()
+      ) as { allocatedSlots: number; retiredSlots: number };
+      return {
+        allocatedSlots: stats.allocatedSlots,
+        retiredSlots: stats.retiredSlots
+      };
+    };
     const body = housing();
-    const before = read(kernel, body);
-    const created: number[] = [];
-    const released: number[] = [];
-    const traced = Object.create(kernel) as RemusKernel;
-    traced.copySolid = (solid: number) => {
-      const copy = kernel.copySolid(solid);
-      created.push(copy);
-      return copy;
-    };
-    traced.solidFromShell = (shell: number) => {
-      const solid = kernel.solidFromShell(shell);
-      created.push(solid);
-      return solid;
-    };
-    let diagnosing = false;
-    traced.intersectDetailed = (a: number, b: number) => {
-      const result = kernel.intersectDetailed(a, b);
-      if (diagnosing && result.status === 'ok') created.push(result.value);
-      diagnosing = true;
-      return result;
-    };
-    traced.deleteSolid = (solid: number) => {
-      released.push(solid);
-      kernel.deleteSolid(solid);
-    };
     const clip = clipAbove(3);
-    expect(() => exactIntersect(traced, body, clip)).toThrowError(
-      ExactBooleanRefusal
-    );
-    // The copy, its filled stand-in and the filled result: all scratch.
-    expect(created).toHaveLength(3);
-    expect(released).toEqual([...created].reverse());
-    expect(released).not.toContain(body);
-    expect(released).not.toContain(clip);
+    const outcome = exactBooleanOutcome(kernel, 'intersect', body, clip);
+    expect(outcome.status).toBe('refused');
+    if (outcome.status !== 'refused') return;
+    const before = read(kernel, body);
+    const slots = arena();
+
+    // Every way the diagnosis could allocate in, or retire from, the
+    // document's kernel. `deleteSolid` scans the live arena for references,
+    // which is what made a refusal cost grow with the document.
+    const calls: string[] = [];
+    const traced = Object.create(kernel) as RemusKernel;
+    for (const name of [
+      'copySolid',
+      'solidFromShell',
+      'deleteSolid',
+      'cutDetailed',
+      'fuseDetailed',
+      'intersectDetailed',
+      'deserializeSolids'
+    ]) {
+      (traced as unknown as Record<string, unknown>)[name] = () => {
+        calls.push(name);
+        throw new Error(`the diagnosis called ${name} on the document kernel`);
+      };
+    }
+    for (let run = 0; run < 5; run += 1) {
+      expect(
+        withSealedCavityCause(traced, outcome.refusal, body, clip).kernelReason
+      ).toBe(SEALED_CAVITY_REASON);
+    }
+    expect(calls).toEqual([]);
+    expect(arena()).toEqual(slots);
     expect(read(kernel, body)).toEqual(before);
     expect(kernel.volume(clip, DEFLECTION)).toBeCloseTo(84 * 62 * 32, 3);
   });

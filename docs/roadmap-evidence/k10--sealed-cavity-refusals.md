@@ -10,8 +10,15 @@ typed cause `sealed_cavity` and a sentence naming the cavity in place of
 "repositioning the overlap", "does not support this combination of shapes"
 and "try a smaller angle or fewer faces". A modeling refusal records the
 cause where the kernel names the body's cavity shells; a boolean records it
-only where the refused pair builds once the cavities are filled, a rerun on
-scratch copies on the failure path. `test/sealed-cavity-operations.test.ts`
+only where the refused pair builds once the cavities are filled and the body
+it should build has material, a rerun in a kernel of its own on the failure
+path that only reads the document arena; an
+Intersect whose tool lies wholly inside the void is answered as sharing no
+volume instead. A through hole beside a cylindrical cavity builds with the
+cavity filed in the outer shell, in either order of the cuts, so exact STEP
+and IGES refuse that body by name before writing one closed shell in two
+disconnected face sets, and point to the mesh formats, which write it
+correctly. `test/sealed-cavity-operations.test.ts`
 pins each issue's fixture through the document with its typed record and
 sentence, the controls and the orders that build (split or draft first, then
 cut the cavity) at closed-form volume, bounds and one STEP

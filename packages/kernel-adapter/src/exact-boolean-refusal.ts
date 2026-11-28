@@ -24,7 +24,8 @@
  * body that would export as flats is exactly what this product refuses to
  * commit.
  */
-import type { RemusKernel } from './remus-runtime';
+import { RemusKernel } from './remus-runtime';
+import { MEASUREMENT_DEFLECTION } from './measurement-deflection';
 import {
   KernelRefusal,
   SEALED_CAVITY_REASON,
@@ -96,8 +97,8 @@ function refusalReason(
   sealedCavity = false
 ): string {
   const verb = OPERATION_PAST_TENSE[operation];
-  // Proven by {@link buildsWithoutSealedCavities}, so it is stated as the
-  // cause; the category sentence below would name none.
+  // Proven by {@link sealedCavityDiagnosis}, so it is stated as the cause;
+  // the category sentence below would name none.
   if (sealedCavity) {
     return `${subject} could not be ${verb} exactly because a body has a sealed internal cavity: the same ${OPERATION_NOUN[operation].toLowerCase()} builds once the cavity is ignored`;
   }
@@ -317,64 +318,145 @@ export function exactBooleanOutcome(
 }
 
 /**
- * Whether a refused pair builds once every sealed cavity of its operands is
- * ignored: the test that makes the cavity the stated cause.
+ * What rerunning a refused pair with its sealed cavities filled establishes:
+ * the cavity is what the engine could not carry, the pair shares no material
+ * at all, or nothing.
+ */
+type CavityDiagnosis = 'sealed_cavity' | 'empty' | null;
+
+/**
+ * The largest share of a filled intersection that may lie outside the
+ * operands' voids and still count as nothing: both volumes are the kernel's
+ * measure of the same faces, so they differ by rounding, not by tessellation.
+ */
+const EMPTY_VOLUME_RATIO = 1e-6;
+
+/**
+ * Whether the intersection of two filled operands still has material once
+ * the voids are taken back out.
+ *
+ * `A ∩ B` is the filled intersection minus both operands' voids, so a tool
+ * that sits inside a void intersects the filled body and shares nothing with
+ * the real one: the answer is no solid, and a cavity that was never going to
+ * be carried is not the cause. A filled intersection larger than every void
+ * together cannot be swallowed by them, which settles nearly every pair on
+ * two volumes. Otherwise each hollow operand's voids are built as a solid
+ * (its filled stand-in minus itself) and the part of the intersection inside
+ * them is measured. One operand's voids are disjoint, so their overlap is
+ * exact; two operands' voids may overlap each other, so when only their sum
+ * covers the intersection nothing is established.
+ */
+function intersectionBeyondVoids(
+  scratch: RemusKernel,
+  common: number,
+  operands: readonly (readonly [own: number, filled: number])[]
+): CavityDiagnosis {
+  if (scratch.getSolidFaces(common).length === 0) return 'empty';
+  const volume = (solid: number) =>
+    scratch.volume(solid, MEASUREMENT_DEFLECTION);
+  const shared = volume(common);
+  const negligible = shared * EMPTY_VOLUME_RATIO;
+  const hollow = operands.filter(([own, filled]) => own !== filled);
+  const voidVolume = hollow.reduce(
+    (total, [own, filled]) => total + volume(filled) - volume(own),
+    0
+  );
+  if (shared - voidVolume > negligible) return 'sealed_cavity';
+  let inVoids = 0;
+  for (const [own, filled] of hollow) {
+    const voids = detailedBoolean(scratch, 'cut', filled, own);
+    if (voids.status !== 'ok') return null;
+    const overlap = detailedBoolean(scratch, 'intersect', common, voids.value);
+    if (overlap.status !== 'ok') return null;
+    const inThese =
+      scratch.getSolidFaces(overlap.value).length === 0
+        ? 0
+        : volume(overlap.value);
+    if (shared - inThese <= negligible) return 'empty';
+    inVoids += inThese;
+  }
+  return shared - inVoids > negligible ? 'sealed_cavity' : null;
+}
+
+/**
+ * What a refused pair's sealed cavities have to do with the refusal.
  *
  * A body with a sealed cavity has an inner shell, and `getSolidShells`
- * lists the outer one first. Each such operand is deep-copied and the
- * copy's outer shell is made a solid of its own, which is the same body with
- * its voids filled; the caller's solids are only read. Everything built here
- * is scratch and is retired on the way out, newest first, so a stand-in is
- * gone before the copy whose shell it borrows.
+ * lists the outer one first. The pair is rerun with each such operand
+ * replaced by its outer shell as a solid of its own, which is the same body
+ * with its voids filled. If that builds, the cavity is what stopped the real
+ * pair, provided the body the real pair should build has material:
  *
- * False for a pair without a cavity, a pair that refuses filled as well, and
+ * - Subtract and Union always do. A filled tool has no void for the rest of
+ *   the target to hide in, so whatever the filled subtraction leaves reaches
+ *   the target's material; a union is never nothing. Both answers keep the
+ *   cavity (a tool inside the void removes nothing, or adds an island), so
+ *   the cavity is what the engine could not carry.
+ * - Intersect may not: see {@link intersectionBeyondVoids}.
+ *
+ * It runs in a kernel of its own. The two operands are copied in through
+ * their serialized form and the whole kernel is freed afterwards, so the
+ * document's arena is only read: nothing is allocated in it and nothing is
+ * retired from it. Retiring scratch from the document kernel scanned its
+ * live arena for references, which made one refusal cost grow with every
+ * unrelated body in the document and left retired slots behind each time.
+ *
+ * Null for a pair without a cavity, a pair that refuses filled as well, and
  * a kernel that cannot answer: then no cause is established and none is
  * stated.
  */
-function buildsWithoutSealedCavities(
+function sealedCavityDiagnosis(
   kernel: RemusKernel,
   operation: ExactBooleanOperation,
   a: number,
   b: number
-): boolean {
-  const scratch: number[] = [];
+): CavityDiagnosis {
+  let scratch: RemusKernel | null = null;
   try {
-    const filled = (solid: number): number | null => {
-      if (kernel.getSolidShells(solid).length <= 1) return null;
-      const copy = kernel.copySolid(solid);
-      scratch.push(copy);
-      const outer = kernel.getSolidShells(copy)[0];
-      if (outer === undefined) {
-        throw new Error('The copied solid has no outer shell.');
-      }
-      const standIn = kernel.solidFromShell(outer);
-      scratch.push(standIn);
-      return standIn;
-    };
-    const filledA = filled(a);
-    const filledB = filled(b);
-    if (filledA === null && filledB === null) return false;
-    const detailed = detailedBoolean(
-      kernel,
-      operation,
-      filledA ?? a,
-      filledB ?? b
+    if (
+      kernel.getSolidShells(a).length <= 1 &&
+      kernel.getSolidShells(b).length <= 1
+    ) {
+      return null;
+    }
+    const isolated = new RemusKernel();
+    scratch = isolated;
+    const own = isolated.deserializeSolids(
+      kernel.serializeSolids(Uint32Array.of(a, b))
     );
-    if (detailed.status !== 'ok') return false;
-    scratch.push(detailed.value);
-    return true;
+    const [ownA, ownB] = [own[0], own[1]];
+    if (own.length !== 2 || ownA === undefined || ownB === undefined) {
+      return null;
+    }
+    const filled = (solid: number): number => {
+      const shells = isolated.getSolidShells(solid);
+      return shells.length > 1 ? isolated.solidFromShell(shells[0]!) : solid;
+    };
+    const filledA = filled(ownA);
+    const filledB = ownB === ownA ? filledA : filled(ownB);
+    const retry = detailedBoolean(isolated, operation, filledA, filledB);
+    if (retry.status !== 'ok') return null;
+    if (operation !== 'intersect') return 'sealed_cavity';
+    return intersectionBeyondVoids(
+      isolated,
+      retry.value,
+      ownB === ownA
+        ? [[ownA, filledA]]
+        : [
+            [ownA, filledA],
+            [ownB, filledB]
+          ]
+    );
   } catch {
     // The diagnosis could not run; the refusal it was explaining stands.
-    return false;
+    return null;
   } finally {
-    for (const solid of scratch.reverse()) {
-      releaseIntermediate(kernel, solid);
-    }
+    scratch?.free();
   }
 }
 
 /**
- * A refusal with its sealed-cavity cause, where one is proven.
+ * A refusal with what its operands' sealed cavities establish about it.
  *
  * Measured on the pin (issues #2383 and #2385): the exact pipeline sorts a
  * result's closed shells into outer and cavity shells by a signed volume
@@ -385,11 +467,15 @@ function buildsWithoutSealedCavities(
  * `exact_only_unattainable` wherever the tool sits, and the category's
  * sentence advised repositioning the overlap.
  *
- * This reruns the refused pair with the cavities filled, on the failure path
- * only. It is diagnosis, never a rescue: the filled result is discarded, and
- * a pair that refuses filled as well keeps the refusal it had. Probes that
- * read a refusal as an answer call {@link exactBooleanOutcome} and never pay
- * for it.
+ * {@link sealedCavityDiagnosis} reruns the refused pair with the cavities
+ * filled, on the failure path only. It is diagnosis, never a rescue: the
+ * filled result is discarded with the kernel it was built in, and a pair
+ * that refuses filled as well keeps the refusal it had. Where the rerun shows
+ * an intersection that lies wholly inside a void, the pair shares no
+ * material and the refusal is the one an empty intersection always gets
+ * ({@link refuseEmptyIntersection}), not a cavity the engine could not
+ * carry. Probes that read a refusal as an answer call
+ * {@link exactBooleanOutcome} and never pay for it.
  */
 export function withSealedCavityCause(
   kernel: RemusKernel,
@@ -400,10 +486,14 @@ export function withSealedCavityCause(
   if (
     refusal.category !== 'quality_refused' ||
     refusal.kernelCode !== 'exact_only_unattainable' ||
-    refusal.kernelReason !== undefined ||
-    !buildsWithoutSealedCavities(kernel, refusal.operation, a, b)
+    refusal.kernelReason !== undefined
   ) {
     return refusal;
+  }
+  const diagnosis = sealedCavityDiagnosis(kernel, refusal.operation, a, b);
+  if (diagnosis === null) return refusal;
+  if (diagnosis === 'empty') {
+    return emptyIntersectionRefusal(refusal.operands, refusal.cause);
   }
   return new ExactBooleanRefusal({
     operation: refusal.operation,
@@ -469,6 +559,21 @@ export function exactIntersect(
  */
 export const EMPTY_INTERSECTION_CODE = 'empty_result';
 
+/** The refusal for an intersection whose operands share no volume. */
+function emptyIntersectionRefusal(
+  operands?: readonly string[],
+  cause?: unknown
+): ExactBooleanRefusal {
+  return new ExactBooleanRefusal({
+    operation: 'intersect',
+    category: 'invalid_input',
+    kernelCode: EMPTY_INTERSECTION_CODE,
+    kernelMessage: 'empty result: the operands share no volume',
+    operands,
+    ...(cause === undefined ? {} : { cause })
+  });
+}
+
 /**
  * Refuse an intersection that left no material, by name.
  *
@@ -486,13 +591,7 @@ export function refuseEmptyIntersection(
   operands?: readonly string[]
 ): number {
   if (kernel.getSolidFaces(solid).length > 0) return solid;
-  throw new ExactBooleanRefusal({
-    operation: 'intersect',
-    category: 'invalid_input',
-    kernelCode: EMPTY_INTERSECTION_CODE,
-    kernelMessage: 'empty result: the operands share no volume',
-    operands
-  });
+  throw emptyIntersectionRefusal(operands);
 }
 
 /**

@@ -359,6 +359,10 @@ import {
 } from './step-export-metadata';
 import { repeatStepExport } from './repeat-step-export';
 import {
+  refuseMisfiledCavityExport,
+  type ExactShellFormat
+} from './misfiled-cavity-export';
+import {
   planStepPmi,
   type StepPmiEntry,
   type StepPmiOmission
@@ -1793,6 +1797,30 @@ function stepPmiEntries(
 }
 
 /**
+ * Refuse an exact file that would hold a sealed cavity the kernel filed in a
+ * body's outer shell (`misfiled-cavity-export.ts`), naming each such body as
+ * the document does. Run on the solids as they are about to be written.
+ */
+function refuseMisfiledCavities(
+  kernel: RemusKernel,
+  format: ExactShellFormat,
+  document: ProjectDocument,
+  bodies: readonly { bodyId: BodyId; solids: number[] }[]
+): void {
+  const names = new Map(
+    listNodesByKind(document, 'body').map((body) => [body.bodyId, body.name])
+  );
+  refuseMisfiledCavityExport(
+    kernel,
+    format,
+    bodies.map(({ bodyId, solids }) => ({
+      name: names.get(bodyId) ?? '',
+      solids
+    }))
+  );
+}
+
+/**
  * One STEP of the given bodies' solids, each named after its body and styled
  * in its display colour.
  */
@@ -1805,6 +1833,7 @@ function writeStepBodies(
   /** The build the bodies came from, where the model's PMI faces resolve. */
   build?: ExactBuildResult
 ): StepExportReport {
+  refuseMisfiledCavities(kernel, 'STEP', document, bodies);
   const resolved =
     build && options.protocol === 'ap242'
       ? stepPmiEntries(
@@ -6049,6 +6078,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         units,
         true
       );
+      refuseMisfiledCavities(kernel, 'IGES', document, bodies);
       const unit = { mm: 'MM', cm: 'CM', m: 'M', inch: 'IN' }[units];
       const stamp = new Date()
         .toISOString()

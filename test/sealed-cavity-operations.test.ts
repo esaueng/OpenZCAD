@@ -496,6 +496,39 @@ describe('#2385: trimming a body that keeps its sealed cavity whole', () => {
     });
   }, 300_000);
 
+  it('answers a tool wholly inside the void as sharing no volume, not as a cavity', async () => {
+    // A 1 mm cube at (52, 21, 7) sits inside the R3 cavity and touches no
+    // material, so the intersection is nothing. With the cavity filled the
+    // pair overlaps by the whole cube, which must not be read as proof that
+    // the cavity is what stopped it.
+    const body = housing();
+    const cubed = placed(
+      body.document,
+      'Cube',
+      { primitiveKind: 'box', dimensions: { width: 1, height: 1, depth: 1 } },
+      { x: 52, y: 21, z: 7 }
+    );
+    const trim = boolean(cubed, 'intersect', [body.bodyId, last(cubed)]);
+    const derived = await adapter.syncDocument(trim.document);
+    const warnings = blocking(derived);
+    expect(warnings.map((warning) => warning.kernelRefusal)).toEqual([
+      {
+        family: 'boolean',
+        operation: 'intersect',
+        category: 'invalid_input',
+        code: 'empty_result'
+      }
+    ]);
+    const sentence = plainRefusalSentence(
+      warnings[0]!.message,
+      warnings[0]!.kernelRefusal,
+      'mm',
+      'Boolean'
+    );
+    expect(sentence).not.toBe(BOOLEAN_SEALED_CAVITY);
+    expect(sentence).toMatch(/do not overlap, so nothing would be left/);
+  }, 300_000);
+
   it('builds when the trim comes first and the cavity is cut last', async () => {
     const stock = stockDocument();
     const clipped = withClip(stock, 3);
@@ -613,5 +646,112 @@ describe('#2386: Draft of an exterior wall of a body with a sealed cavity', () =
       plain: 0,
       voids: [1]
     });
+  }, 300_000);
+});
+
+describe('a through hole drilled beside the sealed cavity', () => {
+  /** An R2 × 30 cylinder through the stock at (10, 10). */
+  const withHole = (document: ProjectDocument) =>
+    placed(
+      document,
+      'Hole',
+      { primitiveKind: 'cylinder', dimensions: { radius: 2, height: 30 } },
+      { x: 10, y: 10, z: -5 }
+    );
+  const HOLE = Math.PI * 2 ** 2 * 16;
+  const REFUSAL = (format: 'STEP' | 'IGES') =>
+    `${format} export refused: "Stock Body" has a sealed internal cavity that the exact modeling engine recorded as a loose part of the outer surface, which an exact ${format} file cannot describe. Export "Stock Body" as a mesh (STL or 3MF) instead, or remove the cavity before exporting.`;
+
+  /** The housing with the hole drilled after the cavity. */
+  function drilled(): { document: ProjectDocument; bodyId: BodyId } {
+    const body = housing();
+    const tooled = withHole(body.document);
+    return boolean(tooled, 'subtract', [body.bodyId, last(tooled)]);
+  }
+
+  // The kernel builds this body with its material right, but files the
+  // cavity's three faces in the outer shell (PR #2454, esaueng/remus#2031).
+  // Written exactly it was one MANIFOLD_SOLID_BREP whose CLOSED_SHELL held
+  // two disconnected face sets, which ISO 10303-42 does not allow. The
+  // modeling operation stays; the exact file is refused by name. When the
+  // kernel files the cavity as an inner shell this exports one
+  // BREP_WITH_VOIDS and these refusals come off.
+  it('builds at its closed-form volume and refuses the exact files by naming the body', async () => {
+    const { document, bodyId } = drilled();
+    const [body] = await built(document, [bodyId]);
+    expect(body!.volume).toBeCloseTo(STOCK - CYLINDER - HOLE, 3);
+    expectBounds(body!, { x: 0, y: 0, z: 0 }, { x: 64, y: 42, z: 16 });
+
+    await expect(adapter.exportStep(document, [bodyId])).rejects.toThrow(
+      REFUSAL('STEP')
+    );
+    await expect(
+      adapter.exportStepReport(document, [bodyId], { protocol: 'ap242' })
+    ).rejects.toThrow(REFUSAL('STEP'));
+    await expect(adapter.exportStepBodies(document)).rejects.toThrow(
+      REFUSAL('STEP')
+    );
+    await expect(adapter.exportIges(document, [bodyId])).rejects.toThrow(
+      REFUSAL('IGES')
+    );
+    await expect(
+      adapter.exportStep(document, [bodyId], { units: 'inch' })
+    ).rejects.toThrow(REFUSAL('STEP'));
+  }, 300_000);
+
+  it('writes the mesh formats the refusal points to, closed and at the same volume', async () => {
+    const { document, bodyId } = drilled();
+    const stl = await adapter.exportStl(document, [bodyId], 0.01);
+    const facets = [...stl.matchAll(/^\s*facet normal/gm)].length;
+    expect(facets).toBeGreaterThan(12);
+    const bytes = await adapter.exportMesh(document, [bodyId], {
+      format: '3mf',
+      deflection: 0.01
+    });
+    expect(bytes.byteLength).toBeGreaterThan(0);
+  }, 300_000);
+
+  it('is refused in either order of the two cuts, so the sentence names none', async () => {
+    const stock = stockDocument();
+    const holed = withHole(stock);
+    const drill = boolean(holed, 'subtract', [last(stock), last(holed)]);
+    expect(await stepShells(drill.document, [drill.bodyId])).toEqual({
+      plain: 1,
+      voids: []
+    });
+    const tooled = withCylinder(drill.document);
+    const cut = boolean(tooled, 'subtract', [drill.bodyId, last(tooled)]);
+    const [body] = await built(cut.document, [cut.bodyId]);
+    expect(body!.volume).toBeCloseTo(STOCK - CYLINDER - HOLE, 3);
+    await expect(
+      adapter.exportStep(cut.document, [cut.bodyId])
+    ).rejects.toThrow(REFUSAL('STEP'));
+  }, 300_000);
+
+  it('still writes the bodies whose shells are whole', async () => {
+    // The same hole beside a rectangular cavity, which the kernel files as
+    // an inner shell: one BREP_WITH_VOIDS, and an IGES file.
+    const stock = stockDocument();
+    const rectDocument = withRect(stock);
+    const pocketed = boolean(rectDocument, 'subtract', [
+      last(stock),
+      last(rectDocument)
+    ]);
+    const tooled = withHole(pocketed.document);
+    const cut = boolean(tooled, 'subtract', [pocketed.bodyId, last(tooled)]);
+    const [body] = await built(cut.document, [cut.bodyId]);
+    expect(body!.volume).toBeCloseTo(STOCK - RECT - HOLE, 3);
+    expect(await stepShells(cut.document, [cut.bodyId])).toEqual({
+      plain: 0,
+      voids: [1]
+    });
+    expect(await adapter.exportIges(cut.document, [cut.bodyId])).toMatch(
+      /\b186\b/
+    );
+    // And the cavity on its own, in IGES as in STEP above.
+    const alone = housing();
+    expect(await adapter.exportIges(alone.document, [alone.bodyId])).toMatch(
+      /\b186\b/
+    );
   }, 300_000);
 });
