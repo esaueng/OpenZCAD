@@ -10,19 +10,22 @@ import {
  * never waits for the view's; the view builds its rows on its own, so a row
  * it drew while a text font or an imported file was still to come can stay
  * a stand-in after the check has built the real one. A result is therefore
- * final only while every pinned row on screen is the clean build of the
- * model as it stands, which is the row the check built: read as the rows
- * stand, when a result is posted and whenever it is shown.
+ * final only when every pinned row on screen was the clean build of the
+ * model as it stood, which is the row the check built. The rows are read
+ * once for a result, as they stand when it is posted: what lands on screen
+ * afterwards never makes that result final, only another check does.
  */
 export interface InterferenceRows {
   /**
-   * Why a result read beside these rows is not final, or null when every
+   * Why a result posted beside these rows is not final, or null when every
    * pinned row drawn is the clean build of the model as it stands.
-   * `loading`: a row is drawn from a build that was not clean, or its build
-   * for the model as it stands has not landed, so the part on screen may be
-   * a stand-in and may yet be drawn otherwise. `unbuilt`: a row was refused
-   * (its sketches did not solve, say), so no part of the model as it stands
-   * is on screen for it until that is fixed.
+   * `loading`: a row's build for the model as it stands has not landed, or
+   * the build drawn ran without a text font or an imported file still to
+   * come, so the part on screen may yet be drawn otherwise and checking
+   * again may settle it. `unbuilt`: a row was refused (its sketches did
+   * not solve, say), or is drawn from a build in which a feature failed
+   * with nothing still to come (a fillet too large for its edge), so the
+   * part of the model as it stands is not on screen until that is fixed.
    */
   notFinal: 'loading' | 'unbuilt' | null;
 }
@@ -42,16 +45,22 @@ export function interferenceRows(
     ) ?? []
   );
   let loading = false;
-  let refused = false;
+  let unbuilt = false;
   for (const rowId of rowIds) {
     // A refusal is the row's last word until its next build lands.
     if (geometry.errors.has(rowId)) {
-      refused = true;
+      unbuilt = true;
       continue;
     }
     const build = geometry.builds.get(rowId);
-    if (!build || build.standIn || build.contentKey !== geometry.contentKey)
-      loading = true;
+    if (!build || build.contentKey !== geometry.contentKey) loading = true;
+    // A stand-in that waited on nothing is what the row builds to: the
+    // same row again gives the same part, so it is not called loading.
+    else if (build.standIn) {
+      if (build.waiting) loading = true;
+      else unbuilt = true;
+    }
   }
-  return { notFinal: loading ? 'loading' : refused ? 'unbuilt' : null };
+  // Anything still to come leads: it may settle by itself.
+  return { notFinal: loading ? 'loading' : unbuilt ? 'unbuilt' : null };
 }

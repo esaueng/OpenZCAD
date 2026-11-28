@@ -58,6 +58,11 @@ type SweepState =
       /** The motion as the picker named it when it was swept. */
       label: string;
       report: AssemblySweepReport;
+      /**
+       * The pinned rows on screen when the result was posted
+       * (`InterferenceRows.notFinal`). Read then and never again.
+       */
+      rows: InterferenceRows['notFinal'];
     }
   | { kind: 'failed'; key: string; message: string };
 
@@ -93,8 +98,9 @@ const sourceValue = (source: AssemblySweepSource) =>
  * As the static check above, a sweep starts at once, for the motion picked
  * when it was asked for: it never waits for the rows the view draws, and
  * nothing is queued behind them. It is final only when every build it read
- * was clean and every pinned row on screen (`rows`, read as they stand) is
- * the clean build of the model.
+ * was clean and every pinned row on screen when it was posted (`rows`, read
+ * once, as they stood) was the clean build of the model. Rows that land
+ * afterwards never make it final: only sweeping again does.
  */
 export function AssemblyMotionInterference({
   document,
@@ -212,18 +218,20 @@ export function AssemblyMotionInterference({
     runAssemblySweep(document, plan, check, abandoned).then(
       (report) => {
         if (!mounted.current || run.current !== token) return;
+        // Beside the rows the view draws as they stand now, not waited
+        // for, and kept with the result: this is the one time they are read.
+        const now = current.current;
         setState({
           kind: 'done',
           key,
           source: plan.source,
           unit: plan.unit,
           label: selected.label,
-          report
+          report,
+          rows: now.rows.notFinal
         });
         // Of the motion and parts as they were when it started. A current
         // static result speaks for the pairs the motion leaves at rest.
-        // Beside the rows the view draws as they stand now, not waited for.
-        const now = current.current;
         onStatus(
           now.key !== key
             ? SWEEP_OUTDATED_STATUS
@@ -280,9 +288,9 @@ export function AssemblyMotionInterference({
           report: coverSweepRestPairs(state.report, stale ? null : rest)
         }
       : null;
-  // Beside the rows as the view draws them now, as the check above.
+  // Beside the rows as they stood when it was posted, as the check above.
   const notFinal = done
-    ? describeNotFinal('sweep', done.report, rows.notFinal)
+    ? describeNotFinal('sweep', done.report, done.rows)
     : null;
   // As checked: a part in another configuration row is named with its row.
   const name = (id: string) =>

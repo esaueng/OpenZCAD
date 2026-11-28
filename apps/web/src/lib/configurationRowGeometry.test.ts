@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   addConfigurationColumn,
   addConfigurationRow,
@@ -17,6 +17,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import {
+  buildConfigurationRowState,
   currentConfigurationRow,
   useConfigurationRowGeometry,
   type BuildRowGeometry
@@ -213,6 +214,145 @@ describe('a configuration row built as a stand-in', () => {
     );
     expect(calls).toBe(2);
     expect(result.current.builds.get('large')).toMatchObject({ standIn: true });
+  });
+
+  it('says whether a stand-in waited on a font or a file, or failed for its own reasons', async () => {
+    const document = plate();
+    const state = (ready: GeometryReadyState) =>
+      buildConfigurationRowState(
+        document,
+        'large',
+        async () => ready,
+        new AbortController().signal
+      ).then(({ standIn, waiting }) => ({ standIn, waiting }));
+    // The feature failed and nothing was awaited: a fillet too large, say.
+    expect(await state(standIn)).toEqual({ standIn: true, waiting: false });
+    // The same record from a build that ran without its font.
+    expect(await state({ ...standIn, waiting: true })).toEqual({
+      standIn: true,
+      waiting: true
+    });
+    // A build that waited is a stand-in whatever its record says.
+    expect(await state({ ...clean, waiting: true })).toEqual({
+      standIn: true,
+      waiting: true
+    });
+    expect(await state(clean)).toEqual({ standIn: false, waiting: false });
+  });
+
+  it('never stops a build under way for another try, and builds a stand-in that lands from before the asking once more', async () => {
+    const signals: AbortSignal[] = [];
+    const finish: ((ready: GeometryReadyState) => void)[] = [];
+    const build = vi.fn<BuildRowGeometry>((_row, options) => {
+      signals.push(options.signal);
+      return new Promise((resolve) => {
+        finish.push(resolve);
+      });
+    });
+    const document = plate();
+    const { result, rerender } = renderHook(
+      ({ retry }) =>
+        useConfigurationRowGeometry(
+          document,
+          ['large'],
+          build,
+          true,
+          undefined,
+          retry
+        ),
+      { initialProps: { retry: 'a' } }
+    );
+    await waitFor(() => expect(build).toHaveBeenCalledTimes(1));
+    // Another try is asked for twice while the row's first build runs.
+    for (const retry of ['b', 'c']) {
+      rerender({ retry });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(build).toHaveBeenCalledTimes(1);
+      expect(signals[0]!.aborted).toBe(false);
+      expect(result.current.builds.has('large')).toBe(false);
+    }
+    // It lands as a stand-in, begun before the asking: built once more,
+    // for the try as it now stands, and the first build was never stopped.
+    await act(async () => {
+      finish[0]!(standIn);
+    });
+    await waitFor(() => expect(build).toHaveBeenCalledTimes(2));
+    expect(signals[0]!.aborted).toBe(false);
+    expect(result.current.builds.get('large')).toMatchObject({
+      standIn: true,
+      retry: 'a'
+    });
+    await act(async () => {
+      finish[1]!(clean);
+    });
+    await waitFor(() =>
+      expect(result.current.builds.get('large')).toMatchObject({
+        standIn: false,
+        retry: 'c'
+      })
+    );
+    expect(build).toHaveBeenCalledTimes(2);
+    expect(signals[1]!.aborted).toBe(false);
+  });
+
+  it('builds a row that lands clean once, however often another try was asked for meanwhile', async () => {
+    const signals: AbortSignal[] = [];
+    let finish: (ready: GeometryReadyState) => void = () => {};
+    const build = vi.fn<BuildRowGeometry>((_row, options) => {
+      signals.push(options.signal);
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    });
+    const document = plate();
+    const { result, rerender } = renderHook(
+      ({ retry }) =>
+        useConfigurationRowGeometry(
+          document,
+          ['large'],
+          build,
+          true,
+          undefined,
+          retry
+        ),
+      { initialProps: { retry: 'a' } }
+    );
+    await waitFor(() => expect(build).toHaveBeenCalledTimes(1));
+    rerender({ retry: 'b' });
+    rerender({ retry: 'c' });
+    await act(async () => {
+      finish(clean);
+    });
+    await waitFor(() =>
+      expect(result.current.builds.get('large')).toMatchObject({
+        standIn: false
+      })
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(build).toHaveBeenCalledTimes(1);
+    expect(signals[0]!.aborted).toBe(false);
+  });
+
+  it('still stops a build under way when the geometry it is of changes', async () => {
+    const signals: AbortSignal[] = [];
+    const build = vi.fn<BuildRowGeometry>((_row, options) => {
+      signals.push(options.signal);
+      return new Promise(() => {});
+    });
+    const { rerender } = renderHook(
+      ({ document }) =>
+        useConfigurationRowGeometry(document, ['large'], build, true),
+      { initialProps: { document: plate() } }
+    );
+    await waitFor(() => expect(build).toHaveBeenCalledTimes(1));
+    rerender({ document: largeWidth(plate(), '60') });
+    await waitFor(() => expect(build).toHaveBeenCalledTimes(2));
+    expect(signals[0]!.aborted).toBe(true);
+    expect(signals[1]!.aborted).toBe(false);
   });
 
   it('keeps a refused row as refused, with no build, and tries it again when asked', async () => {

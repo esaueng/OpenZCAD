@@ -44,6 +44,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
+  buildRecordIsClean,
   toUserId,
   type BodyRepresentation,
   type DerivedState,
@@ -510,6 +511,29 @@ describe('text built by the exact kernel', { timeout: 120_000 }, () => {
         retried: live(retried),
         transient: adapter.hasTransientFailures(retried)
       }).toEqual({ retried: 2, transient: false });
+    } finally {
+      setTextFontProvider((family, style) => library.peek(family, style));
+    }
+  });
+
+  it('says a geometry preview built without its face waited, and one built with it did not', async () => {
+    // A configuration row drawn beside the model is kept from a preview.
+    // Whoever keeps it reads `waiting` to tell a face still to come from a
+    // feature that failed for the document's own reasons.
+    let faceLoaded = false;
+    setTextFontProvider((family, style) =>
+      faceLoaded ? library.peek(family, style) : undefined
+    );
+    try {
+      const { document } = textScene('HI');
+      const cold = await adapter.previewGeometry(document);
+      expect(buildRecordIsClean(cold.featureWarnings)).toBe(false);
+      expect(cold.waiting).toBe(true);
+
+      faceLoaded = true;
+      const retried = await adapter.previewGeometry(document);
+      expect(buildRecordIsClean(retried.featureWarnings)).toBe(true);
+      expect(retried.waiting).toBeUndefined();
     } finally {
       setTextFontProvider((family, style) => library.peek(family, style));
     }

@@ -274,15 +274,23 @@ face that loads while a later feature builds does not clear it.
 
 A check builds its own rows and starts at once; it never waits for the rows
 the view draws, which the view builds on its own, and nothing is queued
-behind them. It reads them as they stand, when its result is posted and
-while it is shown: a result is not final while a pinned row on screen is a
-stand-in, was refused, or has still to land, so a font or source that never
-resolves gives "Not final" rather than an endless wait, and a clean result
-is final once the view draws the clean row too. A row the view
-built as a stand-in is built again when a text face lands in the worker,
-when the model builds to other geometry, and when a check or sweep is asked
-for. (The adapter replays a row's stored profiles where Assemble solves its
-sketches first; #2464 tracks making the two agree.)
+behind them. It reads them once, as they stand when its result is posted:
+a result posted while a pinned row on screen was a stand-in, was refused,
+or had still to land is not final, so a font or source that never resolves
+gives "Not final" rather than an endless wait. That is decided then and not
+again: a row that lands afterwards never makes the earlier result final,
+and a sweep never takes it for the pairs it leaves at rest; only checking
+again does. (The adapter replays a row's stored profiles where Assemble
+solves its sketches first, so the two builds of a row can differ; #2464
+tracks making them agree.) A stand-in the view drew from a build that ran
+without a font or a file says a part was still loading; one whose feature
+failed with nothing still to come (a fillet too large for its edge) says a
+feature did not build and asks for a fix, as the check's own `unbuilt`
+does. A row the view built as a stand-in is built again when a text face
+lands in the worker, when the model builds to other geometry, and when a
+check or sweep is asked for. A row build that is under way is never stopped
+for that: it lands, and is built once more only if it lands as a stand-in
+begun before the asking.
 
 ### Interference through motion (AS04, no schema change)
 

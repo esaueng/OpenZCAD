@@ -245,6 +245,23 @@ describe('AS04: a failed feature passed through is not the part', () => {
     expect(covered.unchecked).toEqual([['c_part', 'c_stop']]);
     expect(covered.pairs.some((pair) => pair.atRest)).toBe(false);
   }, 240_000);
+
+  it('is unbuilt, and its preview is not waiting: nothing is still to come for the failed Add', async () => {
+    const { rest, sweep } = await checked('5');
+    // Checking again changes nothing until the Add builds.
+    expect(rest.unbuilt).toBe(true);
+    expect(sweep.unbuilt).toBe(true);
+    // The view draws a pinned row from a preview. It says the same of the
+    // failure: a stand-in, and none that a font or a file would clear.
+    const preview = await adapter.previewGeometry(bossFixture('5'));
+    expect(
+      (preview.featureWarnings ?? []).map(({ featureName, kind }) => [
+        featureName,
+        kind
+      ])
+    ).toEqual([['Boss', 'build-failed']]);
+    expect(preview.waiting).toBeUndefined();
+  }, 240_000);
 });
 
 describe('AS04: a row that replays past a restored checkpoint is judged by its own record', () => {

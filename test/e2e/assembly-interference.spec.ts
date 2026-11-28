@@ -324,10 +324,17 @@ test(
     await expect(status).toHaveText(
       'Out of date. Check again for the parts as they are now.'
     );
+    // A result is final only when the pinned rows on screen were drawn
+    // when it was posted, and the product never waits for them. So this
+    // waits here, for the view to land the Wide row, before it asks.
+    await expect(
+      interference.locator('.assembly-interference')
+    ).toHaveAttribute('data-pinned-rows', 'drawn', { timeout: 60_000 });
     await interference.getByRole('button', { name: 'Check again' }).click();
     await expect(status).toHaveText('1 pair overlaps at the rest position.', {
       timeout: 60_000
     });
+    await expect(interference).not.toContainText('Not final');
     const overlap = interference.getByRole('button', {
       name: 'Plate (Wide) and Stop: 72 mm³'
     });

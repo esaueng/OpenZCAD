@@ -5882,6 +5882,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             updatedAt: nowIso(),
             analysis: 'pending' as const,
             ...(deferTopology ? { topology: 'pending' as const } : {}),
+            // Whoever keeps this preview (a configuration row drawn beside
+            // the model) reads a failure in it as one that may yet clear.
+            ...(transient ? { waiting: true as const } : {}),
             // A shown-only build (another configuration row, say) draws its
             // sketches from this build's solve, as an exact rebuild does.
             ...(build.sketchObjectOverrides?.size

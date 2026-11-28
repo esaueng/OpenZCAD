@@ -4724,6 +4724,13 @@ export interface GeometryReadyState {
   /** Current build attribution; never borrowed from a completed projection. */
   featureWarnings?: FeatureWarning[];
   /**
+   * A feature this build ran did so without a text font or an imported
+   * file that was still to come, so the same document may yet build
+   * otherwise. Only `previewGeometry` sets it. Absent, whatever failed in
+   * the record failed for the document's own reasons.
+   */
+  waiting?: true;
+  /**
    * A geometry-only preview's solved sketch geometry, shaped as
    * `DerivedState.sketchGeometry`. Only `previewGeometry` sets it.
    */

@@ -25,8 +25,15 @@ import {
  * stand-in. It is drawn, since it is what the row builds to for now, but it
  * is not taken as the finished build of that content: the same content
  * builds otherwise once a text font or an imported file arrives, so the
- * row is built again whenever `retry` changes, and whoever needs the row
- * as the model has it (an interference result) reads `standIn`.
+ * row is built again when `retry` changes, and whoever needs the row as
+ * the model has it (an interference result) reads `standIn`, and `waiting`
+ * for whether another try may settle it.
+ *
+ * A row's build that is under way is never stopped for a retry: only a
+ * change to the geometry, or to the rows named, ends it. A retry asks for
+ * the rows that have landed as stand-ins (or were refused) and are not
+ * being built; one that lands as a stand-in from a build begun before the
+ * asking is built once more then.
  */
 export interface ConfigurationRowBuild {
   /** The row's document, with the geometry it builds to. */
@@ -35,6 +42,12 @@ export interface ConfigurationRowBuild {
   contentKey: string;
   /** The build's record was not clean: a part in it may be a stand-in. */
   standIn: boolean;
+  /**
+   * The build ran a feature without a text font or an imported file still
+   * to come (`GeometryReadyState.waiting`), so it may yet build otherwise.
+   * A stand-in that waited on nothing stays one until its feature is fixed.
+   */
+  waiting: boolean;
   /** The `retry` this build answered. */
   retry: string;
 }
@@ -108,7 +121,8 @@ export async function buildConfigurationRow(
 /**
  * {@link buildConfigurationRow}, with whether the build is a stand-in: its
  * own record (`GeometryReadyState.featureWarnings`, which the document does
- * not keep) was not clean.
+ * not keep) was not clean, or it waited on a font or a source. `waiting`
+ * says which: only then can the same row build otherwise.
  */
 export async function buildConfigurationRowState(
   document: ProjectDocument,
@@ -116,16 +130,18 @@ export async function buildConfigurationRowState(
   build: BuildRowGeometry,
   signal: AbortSignal,
   solve?: SolveSketch
-): Promise<{ document: ProjectDocument; standIn: boolean }> {
+): Promise<{ document: ProjectDocument; standIn: boolean; waiting: boolean }> {
   const switched = documentForConfiguration(document, rowId);
   const row = solve
     ? await resolvedForDisplay(document, switched, solve)
     : switched;
   signal.throwIfAborted();
   const ready = await build(row, { signal });
+  const waiting = ready.waiting === true;
   return {
     document: rowDocument(row, ready),
-    standIn: !buildRecordIsClean(ready.featureWarnings)
+    standIn: waiting || !buildRecordIsClean(ready.featureWarnings),
+    waiting
   };
 }
 
@@ -171,10 +187,11 @@ export function useConfigurationRowGeometry(
    */
   solve?: SolveSketch,
   /**
-   * Builds each stand-in row again when it changes: whatever says a font or
-   * a source may have arrived, or that a result was asked for beside the
-   * rows. A clean row is never rebuilt for it. Nobody waits for the retry:
-   * a row is read as it stands (`interferenceRows`).
+   * Builds each stand-in or refused row again when it changes: whatever
+   * says a font or a source may have arrived, or that a result was asked
+   * for beside the rows. A clean row is never rebuilt for it, and a build
+   * under way is never stopped for it. Nobody waits for the retry: a row is
+   * read as it stands (`interferenceRows`).
    */
   retry = ''
 ): ConfigurationRowGeometry {
@@ -195,59 +212,93 @@ export function useConfigurationRowGeometry(
   }>(() => ({ builds: new Map(), errors: new Map() }));
   const current = useRef(state);
   current.current = state;
+  const retryRef = useRef(retry);
+  retryRef.current = retry;
+  // Starts whatever the rows of this geometry still need; the effect below
+  // sets it, and it is null while there is nothing to build for.
+  const pump = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const document = latest.current;
     if (!document || !build || !ready || wantedKey === '') return;
-    // A row already built for this geometry stays as it is, unless it is a
-    // stand-in and another try was asked for.
-    const rows = wantedKey.split('\n').filter((rowId) => {
+    const rows = wantedKey.split('\n');
+    // Each row's last build of this geometry: the `retry` it answered, and
+    // whether another try is worth it (a stand-in, or refused). A row
+    // already built for this geometry stays as it is.
+    const landed = new Map<string, { retry: string; again: boolean }>();
+    for (const rowId of rows) {
       const held = current.current.builds.get(rowId);
-      return (
-        held?.contentKey !== contentKey ||
-        (held.standIn && held.retry !== retry)
-      );
-    });
-    if (rows.length === 0) return;
+      if (held?.contentKey === contentKey)
+        landed.set(rowId, { retry: held.retry, again: held.standIn });
+    }
+    const due = (rowId: string) => {
+      const last = landed.get(rowId);
+      return !last || (last.again && last.retry !== retryRef.current);
+    };
     const abort = new AbortController();
-    void (async () => {
-      for (const rowId of rows) {
-        if (abort.signal.aborted) return;
-        try {
-          const built = await buildConfigurationRowState(
-            document,
-            rowId,
-            build,
-            abort.signal,
-            solveRef.current
-          );
+    let running = false;
+    // One row at a time. A retry that arrives while a row builds leaves
+    // that build alone: the loop reads `retry` again once it has landed.
+    const run = async () => {
+      if (running) return;
+      running = true;
+      try {
+        for (;;) {
           if (abort.signal.aborted) return;
-          setState((current) => {
-            const builds = new Map(current.builds);
-            builds.set(rowId, { ...built, contentKey, retry });
-            const errors = new Map(current.errors);
-            errors.delete(rowId);
-            return { builds, errors };
-          });
-        } catch (error) {
-          if (abort.signal.aborted) return;
-          setState((current) => {
-            const builds = new Map(current.builds);
-            builds.delete(rowId);
-            const errors = new Map(current.errors);
-            errors.set(
+          const rowId = rows.find(due);
+          if (rowId === undefined) return;
+          const answered = retryRef.current;
+          try {
+            const built = await buildConfigurationRowState(
+              document,
               rowId,
-              error instanceof Error
-                ? error.message
-                : 'The configuration could not be built.'
+              build,
+              abort.signal,
+              solveRef.current
             );
-            return { builds, errors };
-          });
+            if (abort.signal.aborted) return;
+            landed.set(rowId, { retry: answered, again: built.standIn });
+            setState((current) => {
+              const builds = new Map(current.builds);
+              builds.set(rowId, { ...built, contentKey, retry: answered });
+              const errors = new Map(current.errors);
+              errors.delete(rowId);
+              return { builds, errors };
+            });
+          } catch (error) {
+            if (abort.signal.aborted) return;
+            landed.set(rowId, { retry: answered, again: true });
+            setState((current) => {
+              const builds = new Map(current.builds);
+              builds.delete(rowId);
+              const errors = new Map(current.errors);
+              errors.set(
+                rowId,
+                error instanceof Error
+                  ? error.message
+                  : 'The configuration could not be built.'
+              );
+              return { builds, errors };
+            });
+          }
         }
+      } finally {
+        running = false;
       }
-    })();
-    return () => abort.abort();
-  }, [contentKey, build, wantedKey, ready, retry]);
+    };
+    pump.current = () => void run();
+    void run();
+    return () => {
+      pump.current = null;
+      abort.abort();
+    };
+  }, [contentKey, build, wantedKey, ready]);
+
+  // Another try was asked for: the rows that are not being built take it
+  // up now, and the one that is, when it lands.
+  useEffect(() => {
+    pump.current?.();
+  }, [retry]);
 
   // Rows no longer named, or of another project, are not shown.
   return useMemo(() => {

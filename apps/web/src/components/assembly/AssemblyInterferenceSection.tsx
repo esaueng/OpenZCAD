@@ -41,7 +41,16 @@ export type CheckInterference = (
 type CheckState =
   | { kind: 'idle' }
   | { kind: 'running'; key: string }
-  | { kind: 'done'; key: string; report: AssemblyInterferenceReport }
+  | {
+      kind: 'done';
+      key: string;
+      report: AssemblyInterferenceReport;
+      /**
+       * The pinned rows on screen when the result was posted
+       * (`InterferenceRows.notFinal`). Read then and never again.
+       */
+      rows: InterferenceRows['notFinal'];
+    }
   | { kind: 'failed'; key: string; message: string };
 
 function plural(count: number, one: string, many = `${one}s`) {
@@ -71,13 +80,16 @@ function plural(count: number, one: string, many = `${one}s`) {
  *
  * A check builds its own configuration rows and starts at once: it never
  * waits for the rows the view draws, and nothing is queued behind them.
- * The view builds those on its own, so they are only read, as they stand
- * (`rows`): when the result is posted, and whenever it is shown. A result
- * is final only when every build it read was clean (the check says so
- * itself, `provisional`) and every pinned row on screen is the clean build
- * of the model (`rows.notFinal`), which is then the row the check built: a
- * stand-in, a refused row or one still to land makes it not final for as
- * long as it is on screen. Anything not final is shown as such, never
+ * The view builds those on its own, so they are only read (`rows`), once,
+ * as they stand when the result is posted. A result is final only when
+ * every build it read was clean (the check says so itself, `provisional`)
+ * and every pinned row on screen at that moment was the clean build of the
+ * model (`rows.notFinal`), which is then the row the check built. One
+ * posted beside a stand-in, a refused row or a row still to land is not
+ * final and stays so whatever the view draws afterwards: the check's own
+ * build of a row and the view's can differ (#2464), so a row landing later
+ * says nothing for a result that was not posted beside it. Only checking
+ * again gives a final one. Anything not final is shown as such, never
  * posted or reused as current, and the sweep never takes it for the pairs
  * it leaves at rest. Asking has the view build its stand-in rows again
  * (`onCheckStart`). A check that returns after this section is gone
@@ -162,10 +174,16 @@ export function AssemblyInterferenceSection({
           ...report,
           missing: [...new Set([...missing, ...report.missing])]
         };
-        setState({ kind: 'done', key, report: merged });
-        // Of the parts as they were when it started: not the current ones.
-        // Beside the rows the view draws as they stand now, not waited for.
+        // Beside the rows the view draws as they stand now, not waited
+        // for, and kept with the result: this is the one time they are read.
         const now = current.current;
+        setState({
+          kind: 'done',
+          key,
+          report: merged,
+          rows: now.rows.notFinal
+        });
+        // Of the parts as they were when it started: not the current ones.
         onStatus(
           now.key !== key
             ? INTERFERENCE_OUTDATED_STATUS
@@ -187,11 +205,12 @@ export function AssemblyInterferenceSection({
   const busy = state.kind === 'running';
   const stale = state.kind !== 'idle' && state.key !== key;
   const report = state.kind === 'done' ? state.report : null;
-  // Beside the rows as the view draws them now: a clean result is of the
-  // parts on screen once every pinned row there is the clean build too.
-  const notFinal = report
-    ? describeNotFinal('check', report, shown.notFinal)
-    : null;
+  // Beside the rows as they stood when it was posted, never as they are
+  // now: a row that lands afterwards does not make an earlier result final.
+  const notFinal =
+    state.kind === 'done'
+      ? describeNotFinal('check', state.report, state.rows)
+      : null;
   // What a sweep may take for the pairs its motion leaves at rest: a result
   // of the model and the positions as they are now, and no other. Never one
   // that is not final: a part in it may have been a stand-in.
@@ -211,7 +230,12 @@ export function AssemblyInterferenceSection({
     : [];
 
   return (
-    <div className="assembly-interference">
+    <div
+      className="assembly-interference"
+      // The pinned rows as the view draws them now. Nothing here waits on
+      // it; whoever drives the panel (a browser test) can.
+      data-pinned-rows={shown.notFinal ?? 'drawn'}
+    >
       <div className="assembly-interference-head">
         <p className="assembly-muted" role="status">
           {!enough

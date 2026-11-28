@@ -63,13 +63,22 @@ rest. So a failed Add that passes the bare base through under the part's
 id, and a row that replays a failed import behind a checkpoint that
 restored another, are not final. A check or sweep starts at once and never
 waits for the rows the view draws, with nothing queued behind them: it
-reads them as they stand, when its result is posted and while it is shown,
-and is not final while a pinned row on screen is a stand-in, was refused
-(#2464 tracks the adapter replaying a stored profile where Assemble's
-sketch solve fails) or has still to land, so a font or source that never
-resolves gives "Not final", never an endless "Checking…". A row the view
+reads them once, as they stand when its result is posted, and is not final
+when a pinned row on screen was then a stand-in, was refused or had still
+to land, so a font or source that never resolves gives "Not final", never
+an endless "Checking…". That is decided when the result is posted and never
+again: a row landing afterwards does not promote the earlier result, and a
+sweep does not take it for the pairs it leaves at rest, until it is checked
+again (the adapter replays a row's stored profile where Assemble solves the
+sketch first, so a boss stored at 30 mm and solved to 45 mm can clear a
+stop in the check and overlap it on screen; making the two builds agree is
+#2464). A stand-in the view drew says a part was still loading only when
+its build ran without a font or an imported file
+(`GeometryReadyState.waiting`); a feature that failed with nothing still to
+come asks for a fix, as the check's own `unbuilt` does. A row the view
 built as a stand-in is built again when a text face lands, the model
-rebuilds or a check is asked for. A coupled group
+rebuilds or a check is asked for, and a row build under way is never
+stopped for that. A coupled group
 whose leading motion's own limit holds it at one value for its whole track
 is planned as standing still, as the solver poses it; a limit of no width
 holds it wherever its keys lie. A check that returns after
@@ -83,15 +92,15 @@ kernel: both false-result controls, the suppressed and unbuildable rows, the
 sweep, one row build across five requests, the unbuilt row's reason, a text
 part whose font lands between two requests, and two interleaved requests for
 two models), `test/assembly-interference-clean-builds.test.ts` (real
-kernel: a failed Add passed through, and a row replaying a missing import
-past a restored checkpoint), `test/model-content-hash.test.ts`,
+kernel: a failed Add passed through, whose preview is not waiting, and a
+row replaying a missing import past a restored checkpoint), `test/model-content-hash.test.ts`,
 `test/assembly-interference-sweep.test.ts` (the 37-sample Unknown
 pair with its all-clear control, unanswered positions and refinements, a
 rest pose clear of a 2,400 mm³ clash at a study's playhead, and carriers a
 study holds coincident for its whole length, a coupled group led by a
 constant track, one whose lead its own limit holds, and a limit of no
 width), `test/text-kernel-build.test.ts` (a face landing while a later
-feature builds),
+feature builds, and a preview built without its face waiting),
 `packages/kernel-adapter/src/exact-body-clash.test.ts`,
 `apps/web/src/lib/assembly/interferenceUi.test.ts`,
 `apps/web/src/lib/assembly/assemblyView.test.ts`,
@@ -99,4 +108,6 @@ feature builds),
 `apps/web/src/components/assembly/AssemblyInterferenceSection.test.tsx` and
 `apps/web/src/components/assembly/AssemblyInterferenceRows.test.tsx` (a
 check beside a stand-in, a refused or a never-landing row is not final and
-never waits; a sweep runs at once for the motion picked).
+never waits; it stays not final, and uncovered for a sweep's rest pairs,
+after the row lands; a failed-feature stand-in asks for a fix; Check never
+stops a row build under way; a sweep runs at once for the motion picked).
