@@ -183,37 +183,64 @@ describe(
       expect(faces(fromCircle)).toEqual(faces(fromArc));
     });
 
-    for (const [name, start, exact, tori] of [
-      ['solid', solidStart, SOLID_RING, 2],
-      ['hollow', hollowStart, HOLLOW_RING, 4]
-    ] as const) {
-      it(`exports the ${name} ring to STEP and re-imports it as one valid solid`, async () => {
-        const { document, bodyId } = await built(
-          sweepAlong(start(), [arc(180, 360), arc(0, 180)])
-        );
-        const step = await adapter.exportStep(document, [bodyId]);
-        expect(count(step, 'MANIFOLD_SOLID_BREP')).toBe(1);
-        expect(count(step, 'TOROIDAL_SURFACE')).toBe(tori);
-        // Capless: no planar end faces at all.
-        expect(count(step, 'PLANE')).toBe(0);
-        expect(count(step, 'ADVANCED_FACE')).toBe(tori);
-        const imported = importStepBody(
-          createProjectDocument('Round trip', user),
-          {
-            name: 'Ring',
-            artifactId: `exact-sweep-ring-${name}`,
-            sourceName: 'ring.step',
-            stepText: step
-          }
-        );
-        const rebuilt = await adapter.syncDocument(imported.document);
-        expect(rebuilt.warnings).toEqual([]);
-        const body = rebuilt.bodyRepresentations[imported.bodyId]!;
-        expect(body.importedStepDeclaredSolidCount).toBe(1);
-        expect(body.exportableStep).toBe(true);
-        expect(rel(body.volume, exact)).toBeLessThan(1e-6);
-      });
-    }
+    it('exports the solid ring to STEP and re-imports it as one valid solid', async () => {
+      const { document, bodyId } = await built(
+        sweepAlong(solidStart(), [arc(180, 360), arc(0, 180)])
+      );
+      const step = await adapter.exportStep(document, [bodyId]);
+      expect(count(step, 'MANIFOLD_SOLID_BREP')).toBe(1);
+      expect(count(step, 'CLOSED_SHELL')).toBe(1);
+      expect(count(step, 'TOROIDAL_SURFACE')).toBe(2);
+      // Capless: no planar end faces at all.
+      expect(count(step, 'PLANE')).toBe(0);
+      expect(count(step, 'ADVANCED_FACE')).toBe(2);
+      const imported = importStepBody(
+        createProjectDocument('Round trip', user),
+        {
+          name: 'Ring',
+          artifactId: 'exact-sweep-ring-solid',
+          sourceName: 'ring.step',
+          stepText: step
+        }
+      );
+      const rebuilt = await adapter.syncDocument(imported.document);
+      expect(rebuilt.warnings).toEqual([]);
+      const body = rebuilt.bodyRepresentations[imported.bodyId]!;
+      expect(body.importedStepDeclaredSolidCount).toBe(1);
+      expect(body.exportableStep).toBe(true);
+      expect(rel(body.volume, SOLID_RING)).toBeLessThan(1e-6);
+      expect(await adapter.exportIges(document, [bodyId])).toMatch(/186/);
+    });
+
+    it('refuses an exact file of the hollow ring, whose bore wall is filed in the outer shell', async () => {
+      // The kernel returns the tube ring's outer and bore walls in one shell
+      // though they share no edge. Written shell by shell that is one
+      // CLOSED_SHELL in two parts, which ISO 10303-42 does not allow, so the
+      // exact writers refuse the body by name; the model itself is sound.
+      const { document, bodyId } = await built(
+        sweepAlong(hollowStart(), [arc(180, 360), arc(0, 180)])
+      );
+      expect(document.derived.warnings).toEqual([]);
+      const refusal = (format: string) =>
+        `${format} export refused: "Ring" has a sealed internal cavity that the exact modeling engine recorded as a loose part of the outer surface, which an exact ${format} file cannot describe. Export "Ring" as a mesh (STL or 3MF) instead, or remove the cavity before exporting.`;
+      await expect(adapter.exportStep(document, [bodyId])).rejects.toThrow(
+        refusal('STEP')
+      );
+      await expect(
+        adapter.exportStepReport(document, [bodyId], { protocol: 'ap242' })
+      ).rejects.toThrow(refusal('STEP'));
+      await expect(adapter.exportIges(document, [bodyId])).rejects.toThrow(
+        refusal('IGES')
+      );
+      // The same ring from a circle and from a full-turn arc is the same
+      // body, refused the same.
+      for (const path of [[circle], [arc(180, 540)]]) {
+        const other = await built(sweepAlong(hollowStart(), path));
+        await expect(
+          adapter.exportStep(other.document, [other.bodyId])
+        ).rejects.toThrow(refusal('STEP'));
+      }
+    });
 
     it('measures the 359° tube control exactly, where the kernel read almost nothing', async () => {
       // #2331's control: the last arc one degree short. It always built; its
@@ -229,6 +256,94 @@ describe(
           (HOLLOW_RING * 359) / 360
         )
       ).toBeLessThan(1e-9);
+    });
+
+    // Review of #2455: the span is judged as drawn, before any wrapping. At
+    // a radius of 100 m an arc 1e-8° short of a full turn has its ends
+    // 0.0000175 mm apart, which the kernel sweeps as an open tube with two
+    // caps; only ends that meet are a ring.
+    const FAR = 100_000;
+    const farArc = (
+      startAngleDeg: number,
+      endAngleDeg: number
+    ): SketchObjectData => ({
+      objectKind: 'arc',
+      centerX: FAR,
+      centerY: 0,
+      radius: FAR,
+      startAngleDeg,
+      endAngleDeg
+    });
+
+    for (const [name, start, end] of [
+      ['ending just short of a full turn', 180, 539.99999999],
+      ['ending just before where it starts', 180, 179.99999999]
+    ] as const) {
+      it(`keeps a 100 m arc ${name} open, with its two caps`, async () => {
+        const { document, bodyId } = await built(
+          sweepAlong(solidStart(), [farArc(start, end)])
+        );
+        expect(document.derived.warnings).toEqual([]);
+        expect(document.derived.featureWarnings ?? []).toEqual([]);
+        expect(surfaceCounts(document, bodyId).plane).toBe(2);
+        expect(
+          rel(
+            document.derived.bodyRepresentations[bodyId]!.volume,
+            2 * Math.PI ** 2 * FAR * OUTER ** 2
+          )
+        ).toBeLessThan(1e-9);
+      });
+    }
+
+    it('closes a 100 m arc whose ends meet within what the kernel tells apart', async () => {
+      // 1e-10° short: the ends are 0.00000017 mm apart, one point to the
+      // kernel, so the path is the closed circle and the ring has no caps.
+      const { document, bodyId } = await built(
+        sweepAlong(solidStart(), [farArc(180, 539.9999999999)])
+      );
+      expect(document.derived.warnings).toEqual([]);
+      expect(Object.keys(surfaceCounts(document, bodyId))).toEqual(['torus']);
+    });
+
+    for (const [startDeg, endDeg] of [
+      [180, 541],
+      [180, 900],
+      [900, 180]
+    ] as const) {
+      it(`refuses an arc drawn from ${startDeg}° to ${endDeg}°, past the 360° a sketch arc may run`, async () => {
+        const { document, bodyId } = await built(
+          sweepAlong(solidStart(), [arc(startDeg, endDeg)])
+        );
+        expect(document.derived.bodyRepresentations[bodyId]).toBeUndefined();
+        const [warning] = document.derived.featureWarnings ?? [];
+        expect(warning!.message).toContain(
+          'Sweep path arc must not run more than 360 degrees.'
+        );
+      });
+    }
+
+    it('refuses an arc one turn backwards, which the sketch draws as nothing', async () => {
+      const { document, bodyId } = await built(
+        sweepAlong(solidStart(), [arc(540, 180)])
+      );
+      expect(document.derived.bodyRepresentations[bodyId]).toBeUndefined();
+      const [warning] = document.derived.featureWarnings ?? [];
+      expect(warning!.message).toContain(
+        'Sweep path arc must have a non-zero sweep.'
+      );
+    });
+
+    it('refuses a sliver of an arc instead of sweeping the whole circle', async () => {
+      // 1e-5° at radius 20 is a chord of 0.0000035 mm. The kernel reads arc
+      // ends that close as a full circle, so this built a whole ring.
+      const { document, bodyId } = await built(
+        sweepAlong(solidStart(), [arc(180, 180.00001)])
+      );
+      expect(document.derived.bodyRepresentations[bodyId]).toBeUndefined();
+      const [warning] = document.derived.featureWarnings ?? [];
+      expect(warning!.message).toContain(
+        'Sweep path arc must have a non-zero sweep.'
+      );
     });
 
     it('still refuses an arc with no sweep, building nothing', async () => {

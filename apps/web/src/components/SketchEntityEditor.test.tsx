@@ -278,6 +278,50 @@ describe('SketchEntityEditor', () => {
     expect(screen.getByRole('button', { name: /apply/i })).toBeDisabled();
     expect(onApply).not.toHaveBeenCalled();
   });
+
+  const HALF_TURN: SketchObjectData = {
+    objectKind: 'arc',
+    centerX: 20,
+    centerY: 0,
+    radius: 20,
+    startAngleDeg: 180,
+    endAngleDeg: 360
+  };
+
+  it('applies an arc through exactly one full turn (#2332)', async () => {
+    // 180° to 540° is a whole circle, the closed path an exact sweep
+    // follows; it read as a sweep of 0° and disabled Apply.
+    const applied = await applyEdit(HALF_TURN, 'End angle', '540');
+    expect(applied).toMatchObject({ objectKind: 'arc', startAngleDeg: 180 });
+    expect(Number((applied as { endAngleDeg: unknown }).endAngleDeg)).toBe(540);
+  });
+
+  it.each([
+    ['the start angle again', '180'],
+    ['one full turn backwards', '-180'],
+    ['half a degree short of a full turn', '539.5'],
+    ['half a degree past the start', '180.5']
+  ])('still refuses an arc ending at %s', async (_name, endAngle) => {
+    const onApply = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <SketchEntityEditor
+        data={HALF_TURN}
+        scope={{}}
+        onApply={onApply}
+        onDelete={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    const end = screen.getByLabelText('End angle');
+    await user.clear(end);
+    await user.type(end, endAngle);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Arc sweep must be at least 1 degree.'
+    );
+    expect(screen.getByRole('button', { name: /apply/i })).toBeDisabled();
+    expect(onApply).not.toHaveBeenCalled();
+  });
 });
 
 describe('text placement and movement', () => {

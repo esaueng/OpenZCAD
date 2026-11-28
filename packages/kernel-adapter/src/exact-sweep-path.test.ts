@@ -1,40 +1,100 @@
 import { describe, expect, it } from 'vitest';
 import type { PlaneBasis } from '@openzcad/geometry';
 import {
+  PATH_ARC_END_TOLERANCE,
   circlePathSeamAngle,
-  isFullTurn,
-  pathArcSweep,
+  pathArcSpan,
+  pathJoinTolerance,
   roundLineCorners,
   type RoundedPathPiece
 } from './exact-sweep-path';
 
 const rad = (degrees: number) => (degrees * Math.PI) / 180;
 
-describe('sweep path arc sweep', () => {
-  it('keeps an ordinary arc as drawn, wrapping past 360°', () => {
-    expect(pathArcSweep(rad(0), rad(90))).toBeCloseTo(rad(90), 12);
-    expect(pathArcSweep(rad(180), rad(450))).toBeCloseTo(rad(270), 12);
-    expect(pathArcSweep(rad(270), rad(90))).toBeCloseTo(rad(180), 12);
-    expect(isFullTurn(pathArcSweep(rad(180), rad(539))!)).toBe(false);
+describe('sweep path arc span', () => {
+  const open = (start: number, end: number, radius = 20) => {
+    const span = pathArcSpan(start, end, radius);
+    if (span.kind !== 'open')
+      throw new Error(`Expected open, got ${span.kind}`);
+    return span.sweep;
+  };
+
+  it('keeps an ordinary arc as drawn, an end below the start one turn on', () => {
+    expect(open(0, 90)).toBeCloseTo(rad(90), 12);
+    expect(open(180, 450)).toBeCloseTo(rad(270), 12);
+    expect(open(270, 90)).toBeCloseTo(rad(180), 12);
+    expect(open(180, 539)).toBeCloseTo(rad(359), 12);
+    expect(open(-90, -180)).toBeCloseTo(rad(270), 12);
   });
 
-  it('reads a whole number of turns as one full turn', () => {
+  it('reads exactly one turn forward as a closed path', () => {
     for (const [start, end] of [
       [180, 540],
       [0, 360],
-      [540, 180],
-      [-90, 270]
+      [-90, 270],
+      [-360, 0]
     ]) {
-      const sweep = pathArcSweep(rad(start!), rad(end!));
-      expect(sweep).toBe(Math.PI * 2);
-      expect(isFullTurn(sweep!)).toBe(true);
+      expect(pathArcSpan(start!, end!, 20)).toEqual({ kind: 'closed' });
+      expect(pathArcSpan(start!, end!, 100_000)).toEqual({ kind: 'closed' });
     }
   });
 
-  it('still has no arc between two equal angles', () => {
-    expect(pathArcSweep(rad(180), rad(180))).toBeNull();
-    expect(pathArcSweep(0, 0)).toBeNull();
-    expect(pathArcSweep(rad(45), rad(45) + 1e-12)).toBeNull();
+  it('has no arc between two equal angles, or one turn backwards', () => {
+    expect(pathArcSpan(180, 180, 20)).toEqual({ kind: 'none' });
+    expect(pathArcSpan(0, 0, 20)).toEqual({ kind: 'none' });
+    // The sketch wraps −360° to a sweep of nothing and draws no arc.
+    expect(pathArcSpan(540, 180, 20)).toEqual({ kind: 'none' });
+    expect(pathArcSpan(360, 0, 20)).toEqual({ kind: 'none' });
+  });
+
+  it('refuses a span past one turn before it could wrap to something else', () => {
+    // Wrapped first, these were a 1° elbow, a ring, and a ring.
+    expect(pathArcSpan(180, 541, 20)).toEqual({ kind: 'over' });
+    expect(pathArcSpan(180, 900, 20)).toEqual({ kind: 'over' });
+    expect(pathArcSpan(900, 180, 20)).toEqual({ kind: 'over' });
+    expect(pathArcSpan(0, 360.000001, 20)).toEqual({ kind: 'over' });
+    expect(pathArcSpan(0, -360.000001, 20)).toEqual({ kind: 'over' });
+  });
+
+  it('keeps a nearly full arc open while its ends stand apart at its radius', () => {
+    // 1e-8° of a 100 m circle is 0.0000175 mm: two ends, two caps.
+    expect(open(180, 539.99999999, 100_000)).toBeCloseTo(rad(359.99999999), 12);
+    expect(open(180, 179.99999999, 100_000)).toBeCloseTo(rad(359.99999999), 12);
+    // The same angle at radius 20 is 3.5e-9 mm: one point, a closed circle.
+    expect(pathArcSpan(180, 539.99999999, 20)).toEqual({ kind: 'closed' });
+    expect(pathArcSpan(180, 179.99999999, 20)).toEqual({ kind: 'closed' });
+  });
+
+  it('closes or drops an arc by the gap between its ends, either side of the tolerance', () => {
+    const degreesFor = (gap: number, radius: number) =>
+      (2 * Math.asin(gap / (2 * radius)) * 180) / Math.PI;
+    for (const radius of [20, 1_000, 100_000]) {
+      const inside = degreesFor(PATH_ARC_END_TOLERANCE * 0.9, radius);
+      const outside = degreesFor(PATH_ARC_END_TOLERANCE * 1.1, radius);
+      expect(pathArcSpan(180, 540 - inside, radius).kind).toBe('closed');
+      expect(pathArcSpan(180, 540 - outside, radius).kind).toBe('open');
+      // The same gap from the other side is an arc too short to be one.
+      expect(pathArcSpan(180, 180 + inside, radius).kind).toBe('none');
+      expect(pathArcSpan(180, 180 + outside, radius).kind).toBe('open');
+    }
+  });
+
+  it('leaves an arc with no radius to the kernel', () => {
+    expect(pathArcSpan(0, 90, 0).kind).toBe('open');
+    expect(pathArcSpan(0, 90, Number.NaN).kind).toBe('open');
+    expect(pathArcSpan(0, Number.NaN, 20).kind).toBe('none');
+  });
+});
+
+describe('sweep path join tolerance', () => {
+  it('is the kernel’s: a millionth of a unit, or a billionth of the reach', () => {
+    expect(pathJoinTolerance(0)).toBe(1e-6);
+    expect(pathJoinTolerance(999)).toBe(1e-6);
+    // Two 10 m legs: the far end stands 10000·√2 from the origin.
+    expect(pathJoinTolerance(Math.hypot(10_000, 10_000))).toBeCloseTo(
+      1.4142e-5,
+      9
+    );
   });
 });
 
@@ -183,6 +243,86 @@ describe('round corners on a path of lines', () => {
     expect(
       roundLineCorners([line('a', 0, 0, 0, 60), line('b', 0, 60, 18, 60)], 18.5)
     ).toBeNull();
+  });
+
+  /** #2330 a thousand times larger: a 30 m straight between the corners. */
+  const farElbows = [
+    line('a', 0, 0, 0, 25_000),
+    line('b', 0, 25_000, 30_000, 25_000),
+    line('c', 30_000, 25_000, 30_000, 43_000)
+  ];
+
+  it('joins tangent points only as far apart as the arithmetic could put them', () => {
+    // A radius δ too large overlaps the rounds by 2δ. On the 30 m straight
+    // the arithmetic is good to 3e-8 mm (1e-12 of it): inside that the
+    // rounds meet, outside it they overlap and the path is refused.
+    expect(roundLineCorners(farElbows, 15_000)!.consumedLines).toBe(1);
+    expect(roundLineCorners(farElbows, 15_000 + 1e-8)!.consumedLines).toBe(1);
+    expect(roundLineCorners(farElbows, 15_000 + 2e-8)).toBeNull();
+    expect(roundLineCorners(farElbows, 15_000.00001)).toBeNull();
+    // On the 30 mm straight: 3e-11 mm.
+    expect(roundLineCorners(elbows, 15 + 1e-11)!.consumedLines).toBe(1);
+    expect(roundLineCorners(elbows, 15 + 2e-11)).toBeNull();
+    expect(roundLineCorners(elbows, 15.00000001)).toBeNull();
+  });
+
+  it('keeps a sliver of the straight a radius just too small leaves', () => {
+    // 2e-7 mm of the 30 m straight is left: a line, not a meeting point, so
+    // this is not a path only the adapter can round.
+    const rounded = roundLineCorners(farElbows, 15_000 - 1e-7)!;
+    expect(rounded.consumedLines).toBe(0);
+    expect(rounded.pieces.map((piece) => piece.kind)).toEqual([
+      'line',
+      'arc',
+      'line',
+      'arc',
+      'line'
+    ]);
+  });
+
+  it('rounds a path far from the sketch origin by the size of its numbers', () => {
+    const offset = 1_000_000;
+    const moved = elbows.map((entry) =>
+      line(
+        entry.id,
+        entry.start.x + offset,
+        entry.start.y + offset,
+        entry.end.x + offset,
+        entry.end.y + offset
+      )
+    );
+    expect(roundLineCorners(moved, 15)!.consumedLines).toBe(1);
+    expect(roundLineCorners(moved, 15.00001)).toBeNull();
+  });
+
+  /** Rounds of 6000 exactly consume the 12 m straight. */
+  const gapped = (gap: number) => [
+    line('a', 0, 0, 0, 10_000 - gap),
+    line('b', 0, 10_000, 12_000, 10_000),
+    line('c', 12_000, 10_000, 12_000, 17_200)
+  ];
+
+  it('rounds only lines that meet within the join tolerance it is given', () => {
+    // 0.009 mm is one chain to the pattern tools' chaining, not the kernel.
+    expect(roundLineCorners(gapped(0), 6_000)!.consumedLines).toBe(1);
+    expect(roundLineCorners(gapped(0.009), 6_000)).toBeNull();
+    expect(roundLineCorners(gapped(0.009), 6_000, 1e-5)).toBeNull();
+    // Either side of the tolerance, the default and a given one.
+    expect(roundLineCorners(gapped(0.9e-6), 6_000)).not.toBeNull();
+    expect(roundLineCorners(gapped(1.1e-6), 6_000)).toBeNull();
+    expect(roundLineCorners(gapped(0.9e-5), 6_000, 1e-5)).not.toBeNull();
+    expect(roundLineCorners(gapped(1.1e-5), 6_000, 1e-5)).toBeNull();
+  });
+
+  it('checks the joint that closes a loop of lines as well', () => {
+    const square = (gap: number) => [
+      line('a', 0, 0, 10, 0),
+      line('b', 10, 0, 10, 10),
+      line('c', 10, 10, 0, 10),
+      line('d', 0, 10, 0, gap)
+    ];
+    expect(roundLineCorners(square(0), 2)).not.toBeNull();
+    expect(roundLineCorners(square(5e-6), 2)).toBeNull();
   });
 
   it('rounds the same path whatever order and direction its lines were drawn in', () => {

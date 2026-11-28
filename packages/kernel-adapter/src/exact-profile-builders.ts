@@ -138,8 +138,8 @@ import {
 } from './extrude-options';
 import {
   circlePathSeamAngle,
-  isFullTurn,
-  pathArcSweep,
+  pathArcSpan,
+  pathJoinTolerance,
   roundLineCorners
 } from './exact-sweep-path';
 import { generatedSolidVolume } from './solid-volume';
@@ -2777,33 +2777,32 @@ export function sweepPathEdges(
       'path radius',
       document.units
     );
-    const start =
-      (resolveParamValue(
-        data.startAngleDeg,
-        scope,
-        'path start angle',
-        document.units
-      ) *
-        Math.PI) /
-      180;
-    const end =
-      (resolveParamValue(
-        data.endAngleDeg,
-        scope,
-        'path end angle',
-        document.units
-      ) *
-        Math.PI) /
-      180;
-    const sweep = pathArcSweep(start, end);
-    if (sweep === null) {
+    const startDeg = resolveParamValue(
+      data.startAngleDeg,
+      scope,
+      'path start angle',
+      document.units
+    );
+    const endDeg = resolveParamValue(
+      data.endAngleDeg,
+      scope,
+      'path end angle',
+      document.units
+    );
+    const start = (startDeg * Math.PI) / 180;
+    const span = pathArcSpan(startDeg, endDeg, radius);
+    if (span.kind === 'none') {
       throw new Error('Sweep path arc must have a non-zero sweep.');
     }
-    if (isFullTurn(sweep)) {
+    if (span.kind === 'over') {
+      throw new Error('Sweep path arc must not run more than 360 degrees.');
+    }
+    if (span.kind === 'closed') {
       // A full turn is a closed path, seamed where the arc was drawn from.
       if (!closedPath) throw new Error(CLOSED_PATH_NEEDS_EXACT);
       return [closedCirclePathEdge(kernel, basis, center2, radius, start)];
     }
+    const sweep = span.sweep;
     const center = planePoint3(basis, center2);
     const pieces = splitArcs
       ? Math.max(1, Math.ceil(sweep / (Math.PI / 2)))
@@ -3499,7 +3498,17 @@ function touchingRoundPathEdges(
       end: { x: value(data.x2, 'path end X'), y: value(data.y2, 'path end Y') }
     });
   }
-  const rounded = roundLineCorners(lines, radius);
+  // The kernel joins across a distance set by how far the path stands from
+  // the model's origin, so that is read in the world, not in the sketch.
+  const reach = Math.max(
+    ...lines.flatMap((line) =>
+      [line.start, line.end].map((point) => {
+        const world = planePoint3(basis, point);
+        return Math.hypot(world.x, world.y, world.z);
+      })
+    )
+  );
+  const rounded = roundLineCorners(lines, radius, pathJoinTolerance(reach));
   if (!rounded || rounded.consumedLines === 0) return null;
   const edges = rounded.pieces.map((piece) => {
     const start = planePoint3(basis, piece.start);
