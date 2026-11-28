@@ -1373,6 +1373,101 @@ describe('useInPlaceCommand: thread', () => {
     expect(hook.result.current.spec?.edgeMode).toBeUndefined();
   });
 
+  // A model change while Done was validating was skipped (the session holds
+  // still) and never read again: refused, the edit stayed open on its old
+  // picks and missed a body lost meanwhile until the next model change.
+  it('reads a model change made during a refused Done once it settles', async () => {
+    const edge = { bodyId: BODY, hash: 4, topologyId: 'e4' };
+    const valid: InPlaceEditSeed = {
+      ...BLOCKED_CHAMFER,
+      slots: { ...BLOCKED_CHAMFER.slots, edges: [edge] }
+    };
+    delete valid.targetMissing;
+    let live: InPlaceEditSeed = valid;
+    const commit = vi.fn();
+    const options: UseInPlaceCommandOptions = {
+      ...setupOptions([], commit),
+      baseVersion: 1,
+      geometrySettled: true,
+      reseed: () => ({ tool: 'chamfer', seed: live })
+    };
+    const hook = renderHook(
+      (props: UseInPlaceCommandOptions) => useInPlaceCommand(props),
+      { initialProps: options }
+    );
+    act(() => hook.result.current.edit('chamfer', valid));
+    await waitFor(() => expect(hook.result.current.canFinish).toBe(true));
+    act(() => {
+      hook.result.current.done();
+    });
+    expect(commit).toHaveBeenCalledTimes(1);
+    // The body's feature is suppressed while Done validates: held still.
+    live = BLOCKED_CHAMFER;
+    hook.rerender({ ...options, baseVersion: 2 });
+    expect(hook.result.current.slots.edges).toEqual([edge]);
+    // Refused: the edit stays open, on the model as it is now.
+    act(() => hook.result.current.settleEdit(valid, false));
+    expect(hook.result.current.editing).toBe(valid);
+    expect(hook.result.current.refusal).toBe(
+      editTargetMissingSentence(MISSING_BODY, 'chamfer')
+    );
+    expect(hook.result.current.request).toBeNull();
+    expect(hook.result.current.canFinish).toBe(false);
+  });
+
+  // A blocked Mirror still offered its plane: a datum plane clicked in
+  // History replaced the stored one while the bar said there was nothing to
+  // pick, and once the source was resumed the edit committed that plane.
+  it('takes no plane or axis pick while blocked', () => {
+    const stored = {
+      kind: 'datum' as const,
+      featureId: 'plane_1' as FeatureId
+    };
+    const blocked: InPlaceEditSeed = {
+      ...BLOCKED_CHAMFER,
+      name: 'Mirror 1',
+      data: {
+        featureKind: 'mirror',
+        targetBodyId: 'body_gone' as BodyId,
+        plane: { type: 'datum', datumFeatureId: 'plane_1' as FeatureId }
+      } as never,
+      slots: { ...BLOCKED_CHAMFER.slots, plane: stored },
+      values: { offset: 0 },
+      touched: [],
+      options: {},
+      targetMissing: { ...MISSING_BODY, code: 'mirror_source_unavailable' }
+    };
+    const { hook } = setup();
+    act(() => hook.result.current.edit('mirror', blocked));
+    expect(hook.result.current.refusal).toBe(
+      editTargetMissingSentence(blocked.targetMissing!, 'mirror')
+    );
+    // The host is offered no plane, axis, curve or profile to route a
+    // click to.
+    expect(hook.result.current.spec?.wantsPlane).toBeUndefined();
+    expect(hook.result.current.spec?.planeFromEdges).toBeUndefined();
+    expect(hook.result.current.spec?.axisPicks).toBeUndefined();
+    expect(hook.result.current.spec?.wantsAxis).toBe(false);
+    expect(hook.result.current.spec?.wantsPath).toBe(false);
+    expect(hook.result.current.spec?.profileMode).toBe('none');
+    // And a pick routed anyway is refused, the stored plane kept.
+    let taken = true;
+    act(() => {
+      taken = hook.result.current.pickPlane({
+        kind: 'datum',
+        featureId: 'plane_2' as FeatureId
+      });
+    });
+    expect(taken).toBe(false);
+    act(() => {
+      taken = hook.result.current.pickPlaneEdge({ refused: 'curved-edge' });
+    });
+    expect(taken).toBe(false);
+    act(() => hook.result.current.pickAxis('world-z'));
+    expect(hook.result.current.slots.plane).toEqual(stored);
+    expect(hook.result.current.slots.axis).toBeNull();
+  });
+
   /** A stored partial thread, 10 long from 2 up, reopened from History. */
   const STORED: InPlaceEditSeed = {
     featureId: 'feat_t' as FeatureId,

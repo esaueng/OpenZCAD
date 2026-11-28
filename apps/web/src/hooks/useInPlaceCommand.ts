@@ -1528,11 +1528,24 @@ export function useInPlaceCommand(
     // (two like Scales of one body): its own frame, so Done is not held.
   }, [requestKey, instant, options.baseVersion, preview, editIdentity]);
 
+  /**
+   * The model state (version, and whether its geometry settled) the live
+   * reseed last read. A change made while a Done was validating is not read
+   * then (the session holds still), so it is read once that Done settles:
+   * refused, the edit stays open on the model as it is now (a target body
+   * lost meanwhile blocks it), not as it was when Done was pressed.
+   */
+  const modelKey = `${options.baseVersion}|${options.geometrySettled}`;
+  const reseededFor = useRef<string | null>(null);
+  const endCheckedFor = useRef<string | null>(null);
+
   // A typed expression is stored as typed and evaluated against the model:
   // when the model changes under the command (an undo, a collaborator's
   // parameter edit), its number is read again, so the chip and the handle
   // stand where the preview builds.
   useEffect(() => {
+    if (committingRef.current || reseededFor.current === modelKey) return;
+    reseededFor.current = modelKey;
     setSession((current) => {
       if (!current) return current;
       // A Done still validating commits the request it took: the session
@@ -1773,7 +1786,7 @@ export function useInPlaceCommand(
           }
         : current;
     });
-  }, [options.baseVersion, options.geometrySettled]);
+  }, [modelKey, committing]);
 
   const end = useCallback(() => {
     commitToken.current += 1;
@@ -1793,15 +1806,18 @@ export function useInPlaceCommand(
 
   // An edit of a feature no in-place command edits any more (an undo made
   // its Scale a Move) ends: its old request would be written back over it.
+  // Read, like the reseed, once a Done that held it settles.
   useEffect(() => {
+    if (committingRef.current || endCheckedFor.current === modelKey) return;
+    endCheckedFor.current = modelKey;
     const armed = sessionRef.current?.edit;
-    if (!armed || committingRef.current || !optionsRef.current.reseed) return;
+    if (!armed || !optionsRef.current.reseed) return;
     if (optionsRef.current.reseed(armed) !== null) return;
     end();
     optionsRef.current.onStatus(
       `${armed.name}: it is no longer edited here · its edit closed.`
     );
-  }, [options.baseVersion, options.geometrySettled, end]);
+  }, [modelKey, committing, end]);
 
   const sessionCount = useRef(0);
   const start = useCallback(
@@ -1905,6 +1921,8 @@ export function useInPlaceCommand(
 
   const pickProfile = useCallback((pick: ProfilePick) => {
     if (committingRef.current) return;
+    // An edit whose target body is not built takes no pick of any kind.
+    if (sessionTargetMissing(sessionRef.current)) return;
     setSession((current) => {
       if (!current) return current;
       const toolSpec = IN_PLACE_TOOL_SPECS[current.tool];
@@ -1992,6 +2010,8 @@ export function useInPlaceCommand(
   /** A picked direction as the options and values its tool sets from it. */
   const takeDirection = useCallback((direction: Vector3) => {
     if (committingRef.current) return false;
+    // An edit whose target body is not built takes no pick of any kind.
+    if (sessionTargetMissing(sessionRef.current)) return false;
     const current = sessionRef.current;
     const taken = current
       ? IN_PLACE_TOOL_SPECS[current.tool].takeDirection?.(direction)
@@ -2017,6 +2037,8 @@ export function useInPlaceCommand(
   const pickAxis = useCallback(
     (axisId: string) => {
       if (committingRef.current) return;
+      // An edit whose target body is not built takes no pick of any kind.
+      if (sessionTargetMissing(sessionRef.current)) return;
       // A command taking a direction reads a listed line as one.
       const line = axisCandidatesRef.current.find(
         (candidate) => candidate.id === axisId
@@ -2032,6 +2054,8 @@ export function useInPlaceCommand(
   const pickAxisLine = useCallback(
     (line: RevolveAxisCandidate) => {
       if (committingRef.current) return false;
+      // An edit whose target body is not built takes no pick of any kind.
+      if (sessionTargetMissing(sessionRef.current)) return false;
       const current = sessionRef.current;
       const toolSpec = current ? IN_PLACE_TOOL_SPECS[current.tool] : null;
       if (!current || !toolSpec) return false;
@@ -2065,6 +2089,8 @@ export function useInPlaceCommand(
 
   const pickCurve = useCallback((curve: CurvePick, additive = true) => {
     if (committingRef.current) return;
+    // An edit whose target body is not built takes no pick of any kind.
+    if (sessionTargetMissing(sessionRef.current)) return;
     setSession((current) => {
       if (!current) return current;
       // While Options say so, clicks build a sweep's guide rail instead
@@ -2271,6 +2297,8 @@ export function useInPlaceCommand(
 
   const pickPlane = useCallback((plane: PlanePick) => {
     if (committingRef.current) return false;
+    // An edit whose target body is not built takes no pick of any kind.
+    if (sessionTargetMissing(sessionRef.current)) return false;
     const current = sessionRef.current;
     const toolSpec = current ? IN_PLACE_TOOL_SPECS[current.tool] : null;
     if (!current || !toolSpec?.wantsPlane) return false;
@@ -2287,6 +2315,8 @@ export function useInPlaceCommand(
   const pickPlaneEdge = useCallback(
     (edge: PlaneEdgePick | { refused: 'curved-edge' }) => {
       if (committingRef.current) return false;
+      // An edit whose target body is not built takes no pick of any kind.
+      if (sessionTargetMissing(sessionRef.current)) return false;
       const current = sessionRef.current;
       const toolSpec = current ? IN_PLACE_TOOL_SPECS[current.tool] : null;
       if (
@@ -2849,7 +2879,9 @@ export function useInPlaceCommand(
   );
 
   // An edit with no target body to pick on shows no pick mode: the viewer
-  // neither offers its edges or faces nor sweeps them into the command.
+  // neither offers its edges, faces, planes, axes or curves nor sweeps them
+  // into the command, so a click (a datum plane's History row, say) cannot
+  // quietly replace a stored pick the bar says is not there to make.
   const shownSpec = useMemo((): InPlaceToolSpec | null => {
     if (!spec || !targetMissingSentence) return spec;
     const {
@@ -2857,9 +2889,18 @@ export function useInPlaceCommand(
       faceMode: _faces,
       bodyMode: _bodies,
       editBodyMode: _editBodies,
+      wantsPlane: _plane,
+      planeFromEdges: _planeEdges,
+      axisPicks: _axisPicks,
+      takeDirection: _direction,
       ...picksNothing
     } = spec;
-    return picksNothing;
+    return {
+      ...picksNothing,
+      profileMode: 'none',
+      wantsAxis: false,
+      wantsPath: false
+    };
   }, [spec, targetMissingSentence]);
 
   return {
