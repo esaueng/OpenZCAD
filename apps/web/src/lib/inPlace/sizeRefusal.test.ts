@@ -314,3 +314,18 @@ describe('close sizes in exponent notation', () => {
     expect(refusalSizeText('1.2e-7', metres, among)).toBe('1.2000e-10 m');
   });
 });
+
+// Re-check of #2466: in metres, a refused 1 mm read "0.001 m" and a proved
+// 0.999999 mm "1.000e-3 m": different strings for the same figure, so the
+// keep-apart step never ran.
+describe('sizes that differ only in notation', () => {
+  const metres = { units: 'mm', displayUnits: 'm' } as const;
+
+  it('kept apart by the figure they read as', () => {
+    const among = ['1', '0.999999'];
+    const refused = refusalSizeText('1', metres, among);
+    const proven = refusalSizeText('0.999999', metres, among);
+    expect(proven).toBe('9.99999e-4 m');
+    expect(Number.parseFloat(refused)).not.toBe(Number.parseFloat(proven));
+  });
+});

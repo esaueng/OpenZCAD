@@ -562,19 +562,39 @@ function NumericKeypadControl({
   const [dimensionMode, setDimensionMode] = useState(request.dimensionMode);
   const [entryUnit, setEntryUnit] = useState<KeypadUnit>(initialEntryUnit);
   /**
+   * The proved size a refusal's Try put in: the text it showed, in the
+   * entry unit it was written for, and the stored size itself.
+   */
+  const tried = useRef<{
+    raw: string;
+    unit: KeypadUnit;
+    stored: number;
+  } | null>(null);
+  /**
    * The entry as the document reads it. An untouched converted prefill is
    * the stored value itself, not its rounded display: Enter on it commits
-   * exactly what was there.
+   * exactly what was there. So is an untouched Try: the size that was
+   * proved, never its display text read back (12.699 mm shown in inches
+   * read back as 12.698999999993399 mm).
    */
   const evaluateEntry = (
     raw: string,
     unit: KeypadUnit,
     mode: typeof dimensionMode
   ): KeypadEvaluation => {
+    const proved = tried.current;
     const result =
-      convertsPrefill && raw === prefill && unit === initialEntryUnit
-        ? evaluateKeypadInput(request.initial, units, units, scope, mode)
-        : evaluateKeypadInput(raw, unit, units, scope, mode);
+      proved && raw === proved.raw && unit === proved.unit
+        ? evaluateKeypadInput(
+            String(proved.stored),
+            request.unitKind === 'length' ? units : unit,
+            units,
+            scope,
+            mode
+          )
+        : convertsPrefill && raw === prefill && unit === initialEntryUnit
+          ? evaluateKeypadInput(request.initial, units, units, scope, mode)
+          : evaluateKeypadInput(raw, unit, units, scope, mode);
     // A Diameter or Radius of zero or less is no size: refused at the
     // field, never previewed, and never handed to the commit.
     const sizeError =
@@ -1509,17 +1529,17 @@ function NumericKeypadControl({
               : unitText
           }
           lineId={reasonId}
-          onTrySize={(size) =>
-            previewIfValid(
-              fieldNumberText(
-                request.unitKind === 'length' &&
-                  entryUnit !== 'deg' &&
-                  entryUnit !== 'count'
-                  ? convertLength(size, units, entryUnit)
-                  : size
-              )
-            )
-          }
+          onTrySize={(size) => {
+            const raw = fieldNumberText(
+              request.unitKind === 'length' &&
+                entryUnit !== 'deg' &&
+                entryUnit !== 'count'
+                ? convertLength(size, units, entryUnit)
+                : size
+            );
+            tried.current = { raw, unit: entryUnit, stored: size };
+            previewIfValid(raw);
+          }}
           onOpenChange={setExplaining}
           {...(explained.onPickAnother
             ? { onPickAnother: explained.onPickAnother }

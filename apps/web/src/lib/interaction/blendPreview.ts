@@ -82,3 +82,14 @@ export function newBlendValidationTarget(command: {
     resultBodyId: payload.ids.bodyId
   };
 }
+
+/**
+ * The size a new fillet or chamfer commits. A drag released in the viewport
+ * lands on a pointer-noise value, so it is rounded to a thousandth of the
+ * stored unit. A size that was entered (typed, a proved size put in by
+ * Try, or the last size that built) is committed as it is: rounding a
+ * proved 0.049999 to 0.05 commits the size that was refused.
+ */
+export function edgeCommitSize(size: number, entered: boolean): number {
+  return entered ? size : Math.round(size * 1000) / 1000;
+}

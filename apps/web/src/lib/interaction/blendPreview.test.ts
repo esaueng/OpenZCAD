@@ -6,7 +6,8 @@ import {
   blendPreviewSelectionKey,
   canReuseBlendPreview,
   geometryPreviewSelectionKey,
-  newBlendValidationTarget
+  newBlendValidationTarget,
+  edgeCommitSize
 } from './blendPreview';
 import { faceOffsetPlanKey, type InteractionState } from './machine';
 
@@ -198,5 +199,18 @@ describe('new blend validation target', () => {
         )
       )
     ).toBeNull();
+  });
+});
+
+// Re-check of #2466: Try previewed a proved 0.049999 mm, and Apply rounded
+// it to 0.05 mm, the size that was refused.
+describe('edgeCommitSize', () => {
+  it('commits an entered size as it is', () => {
+    expect(edgeCommitSize(0.049999, true)).toBe(0.049999);
+    expect(edgeCommitSize(12.699, true)).toBe(12.699);
+  });
+
+  it("rounds a drag's size to a thousandth", () => {
+    expect(edgeCommitSize(0.0499994, false)).toBe(0.05);
   });
 });

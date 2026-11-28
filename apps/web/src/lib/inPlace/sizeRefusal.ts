@@ -5,6 +5,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { formatShownLength } from '../displayUnits';
+import { formatNumber } from '../model';
 
 /**
  * A fillet's or chamfer's refusal as its command bar reads it. The exact
@@ -155,23 +156,19 @@ export function refusalSizeText(
   const others = among
     .map(Number)
     .filter((other) => Number.isFinite(other) && other !== value);
-  const text = formatShownLength(value, unit.units, shown);
-  if (
-    others.every(
-      (other) => formatShownLength(other, unit.units, shown) !== text
-    )
-  )
-    return text;
   const toShown = (stored: number) => convertLength(stored, unit.units, shown);
   const mine = toShown(value);
+  // Compared as the numbers they read as, not as text: "0.001 m" and
+  // "1.000e-3 m" are different strings for the same figure.
+  const apart = (written: (shownValue: number) => string) => {
+    const figure = Number(written(mine));
+    return others.every((other) => Number(written(toShown(other))) !== figure);
+  };
+  if (apart(formatNumber)) return formatShownLength(value, unit.units, shown);
   for (let extra = 1; extra <= 14; extra += 1) {
-    const candidate = preciseNumberText(mine, extra);
-    if (
-      others.every(
-        (other) => preciseNumberText(toShown(other), extra) !== candidate
-      )
-    )
-      return `${candidate} ${displayLengthName(shown)}`;
+    const written = (shownValue: number) =>
+      preciseNumberText(shownValue, extra);
+    if (apart(written)) return `${written(mine)} ${displayLengthName(shown)}`;
   }
   // No precision tells them apart in the display unit: the adapter's own
   // stored-unit digits still do, so the sizes never read alike.

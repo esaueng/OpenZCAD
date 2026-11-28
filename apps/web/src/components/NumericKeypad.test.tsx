@@ -1171,7 +1171,8 @@ describe('a refusal on the control', () => {
 describe('a refusal on the control, shown in inches', () => {
   it('names the proved size in inches and enters it at full precision', () => {
     const onPreview = vi.fn();
-    render(
+    const onCommit = vi.fn();
+    const keypad = (verdict: PreviewVerdict) => (
       <DisplayUnitsProvider units="inch">
         <NumericKeypad
           request={{
@@ -1185,11 +1186,11 @@ describe('a refusal on the control, shown in inches', () => {
           scope={{}}
           anchorRef={{ current: null }}
           onPreview={onPreview}
-          onCommit={vi.fn()}
+          onCommit={onCommit}
           onCancel={vi.fn()}
-          verdict={{ value: 12.7, status: 'refused' }}
-          commitRefused
-          commitDisabled
+          verdict={verdict}
+          commitRefused={verdict.status === 'refused'}
+          commitDisabled={verdict.status === 'refused'}
           refusal={{
             operation: {
               title: 'Fillet',
@@ -1214,9 +1215,14 @@ describe('a refusal on the control, shown in inches', () => {
         />
       </DisplayUnitsProvider>
     );
+    const { rerender } = render(keypad({ value: 12.7, status: 'refused' }));
     fireEvent.click(screen.getByRole('button', { name: 'Try 0.49996 in' }));
-    expect(onPreview).toHaveBeenCalled();
-    expect(onPreview.mock.lastCall![0]).toBeCloseTo(12.699, 9);
+    // The proved size itself, not its inch text read back
+    // (12.698999999993399).
+    expect(onPreview).toHaveBeenLastCalledWith(12.699);
+    rerender(keypad({ value: 12.699, status: 'built' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply radius' }));
+    expect(onCommit).toHaveBeenLastCalledWith(12.699, '12.699');
   });
 });
 

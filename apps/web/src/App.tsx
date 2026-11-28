@@ -1046,7 +1046,7 @@ import type {
 } from './components/NumericKeypad';
 import type { DimensionMode } from './lib/keypad';
 import { usePreviewVerdict } from './hooks/usePreviewVerdict';
-import { evaluateKeypadInput } from './lib/keypad';
+import { evaluateEntryWithStored } from './lib/keypad';
 import {
   inPlacePanelSections,
   inPlacePanelState,
@@ -2296,6 +2296,7 @@ import { PreviewRebuilds } from './lib/previewRebuilds';
 import {
   blendPreviewSelectionKey,
   canReuseBlendPreview,
+  edgeCommitSize,
   geometryPreviewSelectionKey,
   newBlendValidationTarget
 } from './lib/interaction/blendPreview';
@@ -31431,12 +31432,20 @@ export function App() {
    * A value typed in the Options panel: a number or an expression, as the
    * keypad takes it, refused (false) where the keypad would refuse it.
    */
-  function commitInPlacePanelValue(valueId: string, text: string): boolean {
+  /**
+   * A value typed into the in-place Options panel. `stored` is a refusal's
+   * proved size behind `text`, committed as it is (`evaluateEntryWithStored`).
+   */
+  function commitInPlacePanelValue(
+    valueId: string,
+    text: string,
+    stored?: number
+  ): boolean {
     const valueSpec = inPlaceSpec?.values.find(
       (candidate) => candidate.id === valueId
     );
     if (!valueSpec) return false;
-    const evaluation = evaluateKeypadInput(
+    const evaluation = evaluateEntryWithStored(
       text,
       // I03: a plain number is read in the display unit, as it was shown.
       valueSpec.unit === 'length'
@@ -31445,7 +31454,8 @@ export function App() {
           ? 'deg'
           : 'count',
       inPlaceUnits,
-      parameterScope.scope
+      parameterScope.scope,
+      stored
     );
     if (!evaluation.ok || evaluation.value === undefined) {
       // Refused, so Done waits: it would take the value held while the
@@ -34174,8 +34184,12 @@ export function App() {
         });
   }
 
-  /** Edge-radius drag released (or exact entry): commit fillet/chamfer. */
-  function handleEdgeCommit(size: number, exact?: ParamValue) {
+  /**
+   * Edge-radius drag released (or exact entry): commit fillet/chamfer.
+   * `entered` is a size that was typed, tried or kept, committed as it is
+   * (`edgeCommitSize`); a drag's size is rounded.
+   */
+  function handleEdgeCommit(size: number, exact?: ParamValue, entered = false) {
     if (!requireDisplayedGeometryComplete()) {
       return;
     }
@@ -34186,7 +34200,7 @@ export function App() {
     if (interaction.mode !== 'edges') {
       return;
     }
-    const rounded = Math.round(size * 1000) / 1000;
+    const rounded = edgeCommitSize(size, entered);
     if (rounded <= 0) {
       const message =
         interaction.op === 'fillet'
@@ -35869,7 +35883,7 @@ export function App() {
                   keepingLastValid: true
                 });
               } else {
-                handleEdgeCommit(keepValue);
+                handleEdgeCommit(keepValue, undefined, true);
               }
             } else {
               handleRegionExtrudeCommit(keepValue);
@@ -43905,7 +43919,8 @@ export function App() {
                         if (keypad.kind === 'edge') {
                           handleEdgeCommit(
                             value,
-                            isExpression ? raw : undefined
+                            isExpression ? raw : undefined,
+                            true
                           );
                         } else if (keypad.kind === 'radius') {
                           handleCylinderRadiusCommit(
@@ -44860,7 +44875,10 @@ export function App() {
                         lengthValue,
                         inPlaceUnits,
                         inPlaceShownUnits
-                      )
+                      ),
+                      // The proved size itself, not its display text read
+                      // back through a conversion.
+                      size
                     );
                   }}
                   canFinish={
