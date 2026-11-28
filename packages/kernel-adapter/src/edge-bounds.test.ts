@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   conservativeEdgeBounds,
+  rationalQuadraticBounds,
   type Box,
   type EdgeBoundsKernel
 } from './edge-bounds';
@@ -405,5 +406,346 @@ describe('conservative bounds of a rational quadratic with extreme weights', () 
     ] as const;
     const box = expectHolds(points, [1, 1e-120, 1e-240]);
     expect(box[4]).toBeGreaterThanOrEqual(20);
+  });
+});
+
+/**
+ * The same pieces held against exact arithmetic. Every double is a rational,
+ * so whether any point of a piece passes a value B is decided exactly:
+ * f(s) ≤ B on a span is w0 (p0 − B) u² + 2 w1 (p1 − B) s u + w2 (p2 − B) s²
+ * ≤ 0 there (the denominator is positive), a quadratic in s whose largest
+ * value on the span is at an end or at its rational vertex.
+ */
+describe('rational quadratic bounds against exact arithmetic', () => {
+  interface Rational {
+    readonly n: bigint;
+    /** Positive. */
+    readonly d: bigint;
+  }
+  function exact(value: number): Rational {
+    if (!Number.isFinite(value)) throw new Error(`${value} is not finite.`);
+    let scaled = value;
+    let shift = 0n;
+    // Doubling is exact for a finite double that is not yet an integer.
+    while (!Number.isInteger(scaled)) {
+      scaled *= 2;
+      shift += 1n;
+    }
+    return { n: BigInt(scaled), d: 1n << shift };
+  }
+  const add = (a: Rational, b: Rational): Rational => ({
+    n: a.n * b.d + b.n * a.d,
+    d: a.d * b.d
+  });
+  const sub = (a: Rational, b: Rational): Rational => ({
+    n: a.n * b.d - b.n * a.d,
+    d: a.d * b.d
+  });
+  const mul = (a: Rational, b: Rational): Rational => ({
+    n: a.n * b.n,
+    d: a.d * b.d
+  });
+  const div = (a: Rational, b: Rational): Rational =>
+    b.n < 0n
+      ? { n: -a.n * b.d, d: a.d * -b.n }
+      : { n: a.n * b.d, d: a.d * b.n };
+  const sign = (a: Rational): number => (a.n > 0n ? 1 : a.n < 0n ? -1 : 0);
+  const compare = (a: Rational, b: Rational): number => sign(sub(a, b));
+  const ONE: Rational = { n: 1n, d: 1n };
+  const TWO: Rational = { n: 2n, d: 1n };
+
+  type Axis = readonly [number, number, number];
+  type Points = readonly (readonly [number, number, number])[];
+  /**
+   * Whether some point of the piece over `[from, to]` lies beyond `bound`:
+   * above it for `'max'`, below it for `'min'`.
+   */
+  function passes(
+    values: Axis,
+    weights: readonly number[],
+    bound: number,
+    from: number,
+    to: number,
+    side: 'max' | 'min'
+  ): boolean {
+    const b = exact(bound);
+    const [w0, w1, w2] = weights.map(exact) as [Rational, Rational, Rational];
+    const [e0, e1, e2] = values.map((value) => sub(exact(value), b)) as [
+      Rational,
+      Rational,
+      Rational
+    ];
+    // q(s) = A s² + B s + C, with u = 1 − s.
+    const alpha = mul(w0, e0);
+    const beta = mul(mul(TWO, w1), e1);
+    const gamma = mul(w2, e2);
+    const A = add(sub(alpha, beta), gamma);
+    const B = sub(beta, mul(TWO, alpha));
+    const C = alpha;
+    const q = (s: Rational) => add(add(mul(mul(A, s), s), mul(B, s)), C);
+    const lo = exact(from);
+    const hi = exact(to);
+    const candidates = [q(lo), q(hi)];
+    // The vertex is the span's largest value where q opens downwards, and
+    // its smallest where q opens upwards.
+    if (sign(A) === (side === 'max' ? -1 : 1)) {
+      const vertex = div(B, mul({ n: -2n, d: 1n }, A));
+      if (compare(vertex, lo) >= 0 && compare(vertex, hi) <= 0) {
+        candidates.push(q(vertex));
+      }
+    }
+    const beyond = side === 'max' ? 1 : -1;
+    return candidates.some((value) => sign(value) === beyond);
+  }
+  /** The exact point at the homogeneous parameter `s / u`, along one axis. */
+  function exactPointAt(
+    values: Axis,
+    weights: readonly number[],
+    s: Rational,
+    u: Rational
+  ): Rational {
+    const [w0, w1, w2] = weights.map(exact) as [Rational, Rational, Rational];
+    const b0 = mul(mul(w0, u), u);
+    const b1 = mul(mul(mul(TWO, w1), s), u);
+    const b2 = mul(mul(w2, s), s);
+    const [p0, p1, p2] = values.map(exact) as [Rational, Rational, Rational];
+    return div(
+      add(add(mul(b0, p0), mul(b1, p1)), mul(b2, p2)),
+      add(add(b0, b1), b2)
+    );
+  }
+  const axisOf = (points: Points, axis: number): Axis => [
+    points[0]![axis]!,
+    points[1]![axis]!,
+    points[2]![axis]!
+  ];
+  /**
+   * The piece's box over `[from, to]`: no point passes it, and it stands
+   * inside the control points. With `tight`, it also stands within 64 units
+   * of `Number.EPSILON` times the axis' largest control coordinate of the
+   * piece's true extremes, along every axis the piece moves on: a point does
+   * pass the box drawn in by that much.
+   */
+  function expectExactBox(
+    points: Points,
+    weights: readonly number[],
+    from = 0,
+    to = 1,
+    tight = true
+  ): Box {
+    const box = rationalQuadraticBounds(points, weights, from, to);
+    for (let axis = 0; axis < 3; axis += 1) {
+      const values = axisOf(points, axis);
+      const where = `axis ${axis}, points ${JSON.stringify(points)}, weights ${JSON.stringify(weights)}, span ${from}..${to}`;
+      const high = box[axis + 3]!;
+      const low = box[axis]!;
+      expect(passes(values, weights, high, from, to, 'max'), where).toBe(false);
+      expect(passes(values, weights, low, from, to, 'min'), where).toBe(false);
+      expect(high, where).toBeLessThanOrEqual(Math.max(...values));
+      expect(low, where).toBeGreaterThanOrEqual(Math.min(...values));
+      if (tight && Math.max(...values) > Math.min(...values)) {
+        const slack = 64 * Number.EPSILON * Math.max(...values.map(Math.abs));
+        expect(
+          passes(values, weights, high - slack, from, to, 'max'),
+          where
+        ).toBe(true);
+        expect(
+          passes(values, weights, low + slack, from, to, 'min'),
+          where
+        ).toBe(true);
+      }
+    }
+    return box;
+  }
+  /** A one-piece edge over `span` of a [0, 1] knot vector. */
+  function trimmedEdge(
+    points: Points,
+    weights: readonly number[],
+    span: readonly [number, number]
+  ): EdgeBoundsKernel {
+    const at = (s: number): number[] => {
+      const u = 1 - s;
+      const parts = [
+        weights[0]! * u * u,
+        2 * weights[1]! * s * u,
+        weights[2]! * s * s
+      ];
+      const total = parts[0]! + parts[1]! + parts[2]!;
+      return [0, 1, 2].map(
+        (axis) =>
+          (parts[0]! * points[0]![axis]! +
+            parts[1]! * points[1]![axis]! +
+            parts[2]! * points[2]![axis]!) /
+          total
+      );
+    };
+    return {
+      getEdgeCurveType: () => 'BSPLINE',
+      getEdgeNurbsData: () => ({
+        degree: 2,
+        knots: [0, 0, 0, 1, 1, 1],
+        controlPoints: points.map((point) => [...point]),
+        weights: [...weights]
+      }),
+      getEdgeVertices: () => Float64Array.of(...at(span[0]), ...at(span[1])),
+      getEdgeParamSpan: () => Float64Array.of(...span),
+      evaluateEdgeCurve: () => {
+        throw new Error('A stored curve is read from its control points.');
+      }
+    };
+  }
+  /** A fixed linear congruential sequence, so a failure reproduces. */
+  function sequence(start: number): () => number {
+    let seed = start;
+    return () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 2 ** 32;
+    };
+  }
+
+  // y = −1e6 (s − 13/32)², with unit weights: highest at s = 13/32, where
+  // y = 0, and the control values cancel to it from ±3.5e5.
+  const PARABOLA: Points = [
+    [0, -165039.0625, 0],
+    [5, 241210.9375, 0],
+    [10, -352539.0625, 0]
+  ];
+  const UNIT = [1, 1, 1];
+
+  it('reaches y = 0 at the top of a parabola whose control values cancel', () => {
+    const top = exactPointAt(
+      axisOf(PARABOLA, 1),
+      UNIT,
+      { n: 13n, d: 32n },
+      { n: 19n, d: 32n }
+    );
+    expect(sign(top)).toBe(0);
+    for (const [from, to] of [
+      [0, 1],
+      [0.25, 0.5]
+    ] as const) {
+      expect(
+        expectExactBox(PARABOLA, UNIT, from, to)[4]
+      ).toBeGreaterThanOrEqual(0);
+    }
+    // Reversed, the top is at s = 19/32, inside 0.5..0.75.
+    const reversed = [...PARABOLA].reverse();
+    expect(expectExactBox(reversed, UNIT, 0.5, 0.75)[4]).toBeGreaterThanOrEqual(
+      0
+    );
+    // And as an edge, whole and trimmed, with the span given either way.
+    const edges: [Points, [number, number]][] = [
+      [PARABOLA, [0, 1]],
+      [PARABOLA, [0.25, 0.5]],
+      [PARABOLA, [0.5, 0.25]],
+      [reversed, [0.5, 0.75]],
+      [reversed, [0.75, 0.5]]
+    ];
+    for (const [points, span] of edges) {
+      const box = conservativeEdgeBounds(trimmedEdge(points, UNIT, span), 0);
+      expect(box, JSON.stringify(span)).not.toBeNull();
+      expect(box![4], JSON.stringify(span)).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it('falls back to the control points where the differences overflow', () => {
+    // y(1/2) = (−1 + 4 − 1) / (1 + 4 + 1) × 1e308 ≈ 3.33e307, but p1 − p0
+    // is 2e308: not a double.
+    const points: Points = [
+      [0, -1e308, 0],
+      [5, 1e308, 0],
+      [10, -1e308, 0]
+    ];
+    const weights = [1e-100, 2e-100, 1e-100];
+    const half = { n: 1n, d: 2n };
+    const middle = exactPointAt(axisOf(points, 1), weights, half, half);
+    expect(compare(middle, exact(3.3e307))).toBe(1);
+    const box = expectExactBox(points, weights, 0, 1, false);
+    expect(box[4]).toBe(1e308);
+    const edge = conservativeEdgeBounds(
+      trimmedEdge(points, weights, [0, 1]),
+      0
+    );
+    expect(edge).not.toBeNull();
+    expect(edge![4]).toBeGreaterThanOrEqual(1e308);
+  });
+
+  it('reaches the top that weights 1e11, 1e-6, 2e-12 put at s / u = 1e17', () => {
+    const points: Points = [
+      [0, 0, 0],
+      [5, 2, 0],
+      [10, 1, 0]
+    ];
+    const weights = [1e11, 1e-6, 2e-12];
+    const top = exactPointAt(
+      axisOf(points, 1),
+      weights,
+      { n: 10n ** 17n, d: 1n },
+      ONE
+    );
+    // 1.000000000005, to the digits a double holds.
+    expect(
+      Math.abs(Number((top.n * 10n ** 15n) / top.d) / 1e15 - 1.000000000005)
+    ).toBeLessThan(1e-14);
+    const box = expectExactBox(points, weights);
+    expect(compare(exact(box[4]), top)).toBeGreaterThanOrEqual(0);
+    const edge = conservativeEdgeBounds(
+      trimmedEdge(points, weights, [0, 1]),
+      0
+    );
+    expect(compare(exact(edge![4]), top)).toBeGreaterThanOrEqual(0);
+  });
+
+  it('reaches y = 10 where the weights 1, 1e-6, 1e-12 put the top at u / s = 1e-6', () => {
+    const points: Points = [
+      [0, 0, 0],
+      [5, 20, 0],
+      [10, 0, 0]
+    ];
+    const weights = [1, 1e-6, 1e-12];
+    const top = exactPointAt(
+      axisOf(points, 1),
+      weights,
+      { n: 10n ** 6n, d: 1n },
+      ONE
+    );
+    const box = expectExactBox(points, weights);
+    expect(compare(exact(box[4]), top)).toBeGreaterThanOrEqual(0);
+    expect(box[4]).toBeLessThan(10 + 1e-9);
+  });
+
+  it('holds random pieces and spans exactly, within 64 units of their extremes', () => {
+    const random = sequence(0x2457);
+    const coordinate = () => (random() - 0.5) * 10 ** (6 * random() - 2);
+    for (let trial = 0; trial < 150; trial += 1) {
+      const points = [0, 1, 2].map(
+        () => [coordinate(), coordinate(), coordinate()] as const
+      );
+      const weights = [0, 1, 2].map(() => 10 ** (-12 + 24 * random()));
+      const ends = [random(), random()].sort((a, b) => a - b);
+      const [from, to] = trial % 3 === 0 ? [0, 1] : ends;
+      expectExactBox(points, weights, from, to);
+    }
+  });
+
+  it('holds random parabolas whose top cancels to exactly zero', () => {
+    const random = sequence(0x2116);
+    for (let trial = 0; trial < 60; trial += 1) {
+      // y = −k (s − j/1024)², every control value an exact double.
+      const k = 1 + Math.floor(random() * 2 ** 20);
+      const c = (1 + Math.floor(random() * 1022)) / 1024;
+      const points: Points = [
+        [0, -k * c * c, 0],
+        [1, k * c * (1 - c), 0],
+        [2, -k * (1 - c) * (1 - c), 0]
+      ];
+      const box = expectExactBox(
+        points,
+        UNIT,
+        c * random(),
+        c + (1 - c) * random()
+      );
+      expect(box[4]).toBeGreaterThanOrEqual(0);
+    }
   });
 });

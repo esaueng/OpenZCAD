@@ -12,12 +12,13 @@
  * - a circular or elliptical arc the kernel stores analytically, from its
  *   centre and two conjugate radii, with the extreme along each axis taken
  *   wherever it falls inside the arc's own angular span;
- * - an edge stored as a NURBS curve, from the exact extremes of each
- *   rational quadratic Bézier piece (every conic arc the kernel stores this
- *   way is one), and from its control points otherwise, or wherever a
- *   piece's weights lie too far apart to read its extremes reliably: a
- *   curve with positive weights lies in the convex hull of the control
- *   points that act on its span.
+ * - an edge stored as a NURBS curve, from the extremes of each rational
+ *   quadratic Bézier piece (every conic arc the kernel stores this way is
+ *   one), padded by a proved bound on their rounding and clamped to the
+ *   piece's control points, and from its control points otherwise, or
+ *   wherever a piece cannot be read within that bound: a curve with
+ *   positive weights lies in the convex hull of the control points that act
+ *   on its span.
  *
  * Anything that cannot be read exactly returns null, and the caller must
  * treat the edge as unbounded.
@@ -65,18 +66,28 @@ const END_TOLERANCE = 1e-7;
 const ROUNDING = 1e-12;
 /**
  * The largest ratio between a Bézier piece's weights whose extremes are
- * read from the roots; a piece with weights further apart is bounded by its
+ * read from the curve; a piece with weights further apart is bounded by its
  * control points.
  */
 const WEIGHT_RANGE = 1e100;
-/** The smallest coefficient, beside the largest, still trusted. */
-const UNDERFLOW = 1e-150;
 /**
- * A discriminant this small beside its terms is read as a double root:
- * rounding of at most a few units in the last place could move such roots
- * by more than a part in 1e10.
+ * The floating-point allowance on a rational quadratic's extremes, in units
+ * of `Number.EPSILON` times the piece's largest control coordinate along the
+ * axis. The rounding the estimate can carry is at most 9 of these units (see
+ * {@link quadraticAxisRange}); 32 leaves more than three times that.
  */
-const DOUBLE_ROOT = 1e-6;
+const PAD_UNITS = 32;
+/**
+ * The smallest scaled derivative coefficient whose digits are all kept: well
+ * above the subnormal range, so every rounding in the root is relative.
+ */
+const SMALLEST_COEFFICIENT = 2 ** -970;
+/**
+ * Control coordinates all smaller than this could lose digits to underflow
+ * in the products of the weighted average; such an axis is bounded by its
+ * control points.
+ */
+const SMALLEST_COORDINATE = 1e-200;
 
 export function emptyBox(): Box {
   return [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
@@ -307,128 +318,162 @@ function nurbsCurveOf(data: unknown): NurbsCurve | null {
 }
 
 /**
- * The extremes of one rational quadratic Bézier piece over `[from, to]` of
- * its own parameter (0 to 1), added to `box`.
+ * The range one rational quadratic Bézier piece covers along one axis over
+ * `[from, to]` of its own parameter s (0 to 1, u = 1 − s): a range the
+ * piece cannot leave, and never wider than its control points.
  *
- * The piece is read in its homogeneous parameter `r = s / (1 − s)`, where a
- * point is the weighted average of the control points with weights
- * `w0 u², 2 w1 s u, w2 s²` (u = 1 − s). All three are positive, so a point
- * is read without the cancellation the power form suffers near an end of
- * the piece, where a small end weight puts the whole bulge of the curve
- * within a millionth of the parameter of that end. Along an axis the
- * derivative's numerator is, in the same basis,
+ * In the homogeneous parameter r = s / u a point of the piece is
  *
- *   w0 w1 (P1 − P0) u² + w0 w2 (P2 − P0) s u + w1 w2 (P2 − P1) s²,
+ *   f(r) = (w0 p0 + 2 w1 p1 r + w2 p2 r²) / D(r),  D(r) = w0 + 2 w1 r + w2 r²,
  *
- * a quadratic in r whose coefficients carry no cancellation of their own,
- * so its positive roots (the interior extremes) are found to a few units in
- * the last place by the stable quadratic formula: exact for every conic.
+ * the weighted average of the control coordinates with the positive weights
+ * w0 u², 2 w1 s u, w2 s², read without the cancellation the power form
+ * suffers near an end, where extreme weights put the whole bulge. Its
+ * derivative is f'(r) = 2 Q(r) / D(r)², with
  *
- * Where the roots cannot be trusted that far (weights further apart than
- * {@link WEIGHT_RANGE}, coefficients lost to underflow, or two roots so
- * close that rounding can move them apart) the axis is bounded by the
- * piece's control points instead, which hold the whole piece for positive
- * weights: looser, never short.
+ *   Q(r) = w1 w2 (p2 − p1) r² + w0 w2 (p2 − p0) r + w0 w1 (p1 − p0).
+ *
+ * Where p1 − p0 and p2 − p1 have one sign (or either is zero) every
+ * coefficient of Q has that sign, so the piece is monotone along the axis
+ * and its extremes are at the ends. Otherwise the outer coefficients have
+ * opposite signs: Q has one positive root and one negative, its
+ * discriminant b² − 4ac is a sum of two positive terms, and the stable
+ * quadratic formula reads the positive root r* (the one interior extreme)
+ * with no cancellation anywhere.
+ *
+ * The estimate is the larger (smaller) of the values at the two ends and at
+ * the computed root. Its error against the true extreme, with M the largest
+ * |p_i| along the axis and unit roundoff 𝐮 = ε / 2 (ε = Number.EPSILON):
+ *
+ * - Evaluating the average: normalising a weight and forming each basis
+ *   weight are three roundings, a relative perturbation of the weights that
+ *   moves the average by at most 3𝐮 · max |p_i − f| ≤ 6𝐮 M; the three-term
+ *   sum of products, the positive denominator and the division add at most
+ *   3𝐮 M, 2𝐮 M and 𝐮 M. Together ≤ 12𝐮 M = 6 ε M.
+ * - An end s carries u = 1 − s, rounded (exact for s ≥ 1/2): a relative
+ *   change of at most 𝐮 in r. D(r)² ≥ 4 w1 w2 r³ + 2 w0 w2 r² + 4 w0 w1 r,
+ *   so |r Q(r)| ≤ 2M D(r)² and |r f'(r)| ≤ 4M: the value moves by at most
+ *   4𝐮 M = 2 ε M.
+ * - The root: each coefficient of Q carries at most five relative roundings
+ *   (a weight, the difference, two products, the scaling), the root's
+ *   relative condition number is at most 2 when the outer coefficients have
+ *   opposite signs, and the formula and the conversion to (s, u) add about
+ *   seven more: about 20𝐮 relative in r in all. As r* is an extreme,
+ *   f'(r*) = 0, and |d²f / d(ln r)²| ≤ 24M by the same bounds on D, so the
+ *   value at the computed root falls short by at most 12M (20𝐮)², far below
+ *   ε M.
+ * - Adding the pad rounds once more: at most 𝐮 (M + pad) < ε M.
+ *
+ * So the estimate is within 9 ε M of the true extreme, and the bound pads it
+ * by {@link PAD_UNITS} ε M, then clamps it to the control points, which hold
+ * the whole piece for positive weights. The ends are taken as the computed
+ * parameters; the edge's own vertices are added by the caller.
+ *
+ * Where that analysis does not hold, the control points are the range:
+ * weights further apart than {@link WEIGHT_RANGE}, coordinates so small that
+ * products could underflow, a scaled coefficient of Q in or near the
+ * subnormal range, or anything non-finite along the way (a difference, a
+ * coefficient, the root or a value).
  */
-function growByQuadraticPiece(
-  box: Box,
-  points: readonly Triple[],
-  weights: readonly number[],
+function quadraticAxisRange(
+  p0: number,
+  p1: number,
+  p2: number,
+  w0: number,
+  w1: number,
+  w2: number,
   from: number,
   to: number
-): void {
-  const top = Math.max(weights[0]!, weights[1]!, weights[2]!);
-  const w0 = weights[0]! / top;
-  const w1 = weights[1]! / top;
-  const w2 = weights[2]! / top;
-  const extremeWeights = Math.min(w0, w1, w2) < 1 / WEIGHT_RANGE;
-  const reach = (axis: number, value: number): void => {
-    if (value < box[axis]!) box[axis] = value;
-    if (value > box[axis + 3]!) box[axis + 3] = value;
+): [number, number] {
+  const hull: [number, number] = [Math.min(p0, p1, p2), Math.max(p0, p1, p2)];
+  const size = Math.max(Math.abs(p0), Math.abs(p1), Math.abs(p2));
+  if (!(size >= SMALLEST_COORDINATE)) return hull;
+  /** The point at `s / u`, from two non-negative parts of the parameter. */
+  const value = (s: number, u: number): number => {
+    const b0 = w0 * u * u;
+    const b1 = 2 * w1 * s * u;
+    const b2 = w2 * s * s;
+    return (b0 * p0 + b1 * p1 + b2 * p2) / (b0 + b1 + b2);
   };
-  for (let axis = 0; axis < 3; axis += 1) {
-    const p0 = points[0]![axis]!;
-    const p1 = points[1]![axis]!;
-    const p2 = points[2]![axis]!;
-    const hull = (): void => {
-      reach(axis, p0);
-      reach(axis, p1);
-      reach(axis, p2);
-    };
-    if (extremeWeights) {
-      hull();
-      continue;
-    }
-    /** The point at `s / u`, from two positive parts of the parameter. */
-    const value = (s: number, u: number): number => {
-      const b0 = w0 * u * u;
-      const b1 = 2 * w1 * s * u;
-      const b2 = w2 * s * s;
-      return (b0 * p0 + b1 * p1 + b2 * p2) / (b0 + b1 + b2);
-    };
-    const ends = [from, to].map((s) => value(s, 1 - s));
-    if (!ends.every(Number.isFinite)) {
-      hull();
-      continue;
-    }
-    ends.forEach((end) => reach(axis, end));
-    const near = p1 - p0;
-    const across = p2 - p0;
-    const far = p2 - p1;
-    // a r² + b r + c, with r = s / u.
+  let low = Infinity;
+  let high = -Infinity;
+  const take = (reached: number): void => {
+    if (reached < low) low = reached;
+    if (reached > high) high = reached;
+  };
+  take(value(from, 1 - from));
+  take(value(to, 1 - to));
+  const near = p1 - p0;
+  const far = p2 - p1;
+  const across = p2 - p0;
+  if (
+    !Number.isFinite(near) ||
+    !Number.isFinite(far) ||
+    !Number.isFinite(across)
+  )
+    return hull;
+  if ((near < 0 && far > 0) || (near > 0 && far < 0)) {
+    // a r² + b r + c, scaled so the largest coefficient is ±1.
     const rawA = w1 * w2 * far;
     const rawB = w0 * w2 * across;
     const rawC = w0 * w1 * near;
     const scale = Math.max(Math.abs(rawA), Math.abs(rawB), Math.abs(rawC));
-    /** A coefficient too small beside the others to keep its digits. */
-    const lost = (coefficient: number, difference: number): boolean =>
-      difference !== 0 && !(Math.abs(coefficient) >= UNDERFLOW * scale);
-    if (scale === 0) {
-      // Constant along this axis, unless underflow emptied every term.
-      if (near !== 0 || across !== 0 || far !== 0) hull();
-      continue;
-    }
-    if (lost(rawA, far) || lost(rawB, across) || lost(rawC, near)) {
-      hull();
-      continue;
-    }
+    if (!Number.isFinite(scale) || scale === 0) return hull;
     const a = rawA / scale;
     const b = rawB / scale;
     const c = rawC / scale;
-    const roots: number[] = [];
-    if (a === 0) {
-      if (b !== 0) roots.push(-c / b);
-    } else {
-      const discriminant = b * b - 4 * a * c;
-      if (
-        Math.abs(discriminant) <=
-        DOUBLE_ROOT * (b * b + 4 * Math.abs(a * c))
-      ) {
-        // Two roots rounding cannot tell apart. Where they lie on the piece
-        // the extreme between them is not read: the hull holds it.
-        if (b === 0 || -b / a > 0) {
-          hull();
-          continue;
-        }
-      } else if (discriminant > 0) {
-        // The form that does not cancel, whichever sign b has.
-        const root = Math.sqrt(discriminant);
-        const q = -(b + (b < 0 ? -root : root)) / 2;
-        roots.push(q / a, c / q);
-      }
-    }
-    for (const r of roots) {
-      if (!(r > 0)) continue;
-      const s = r === Infinity ? 1 : r / (1 + r);
-      const u = r === Infinity ? 0 : 1 / (1 + r);
-      if (!(s >= from - PARAMETER_SLACK && s <= to + PARAMETER_SLACK)) continue;
-      // Read at the root itself, not clamped to the span: a root just past
-      // an end lies on the curve extended, which only widens the box.
-      const reached = value(s, u);
-      if (Number.isFinite(reached)) reach(axis, reached);
-      else hull();
+    if (
+      !(Math.abs(a) >= SMALLEST_COEFFICIENT) ||
+      !(Math.abs(c) >= SMALLEST_COEFFICIENT) ||
+      (b !== 0 && !(Math.abs(b) >= SMALLEST_COEFFICIENT))
+    )
+      return hull;
+    // a c < 0: both terms are positive, so nothing cancels.
+    const discriminant = b * b - 4 * a * c;
+    const q = -(b + (b < 0 ? -1 : 1) * Math.sqrt(discriminant)) / 2;
+    // The roots' product c / a is negative: exactly one is positive.
+    const r = q / a > 0 ? q / a : c / q;
+    if (!(r > 0) || !Number.isFinite(r)) return hull;
+    const s = r / (1 + r);
+    // A root just past an end lies on the piece extended, which is still
+    // inside the control points: reading it only widens the range.
+    if (s >= from - PARAMETER_SLACK && s <= to + PARAMETER_SLACK) {
+      take(value(s, 1 / (1 + r)));
     }
   }
+  if (!Number.isFinite(low) || !Number.isFinite(high)) return hull;
+  const pad = PAD_UNITS * Number.EPSILON * size;
+  return [Math.max(low - pad, hull[0]), Math.min(high + pad, hull[1])];
+}
+
+/**
+ * The box of one rational quadratic Bézier piece over `[from, to]` of its
+ * own parameter (0 to 1): each axis from {@link quadraticAxisRange}, or the
+ * control points where the weights lie too far apart to read.
+ */
+export function rationalQuadraticBounds(
+  points: readonly Triple[],
+  weights: readonly number[],
+  from = 0,
+  to = 1
+): Box {
+  const top = Math.max(weights[0]!, weights[1]!, weights[2]!);
+  const w0 = weights[0]! / top;
+  const w1 = weights[1]! / top;
+  const w2 = weights[2]! / top;
+  const extremeWeights = !(Math.min(w0, w1, w2) >= 1 / WEIGHT_RANGE);
+  const box = emptyBox();
+  for (let axis = 0; axis < 3; axis += 1) {
+    const p0 = points[0]![axis]!;
+    const p1 = points[1]![axis]!;
+    const p2 = points[2]![axis]!;
+    const [low, high] = extremeWeights
+      ? [Math.min(p0, p1, p2), Math.max(p0, p1, p2)]
+      : quadraticAxisRange(p0, p1, p2, w0, w1, w2, from, to);
+    box[axis] = low;
+    box[axis + 3] = high;
+  }
+  return box;
 }
 
 /**
@@ -488,13 +533,14 @@ function nurbsEdgeBounds(
       const from = Math.max(span[0], start);
       const to = Math.min(span[1], end);
       if (!(from <= to)) return;
-      growByQuadraticPiece(
-        box,
+      const bounds = rationalQuadraticBounds(
         [point(2 * piece), point(2 * piece + 1), point(2 * piece + 2)],
         weights.slice(2 * piece, 2 * piece + 3),
         (from - start) / (end - start),
         (to - start) / (end - start)
       );
+      growBox(box, bounds.slice(0, 3));
+      growBox(box, bounds.slice(3));
     });
   } else {
     // Control point i acts on [knot i, knot i+degree+1]; the curve over the
