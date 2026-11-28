@@ -2,6 +2,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -364,7 +365,9 @@ import {
 import { drawingBodyReplacements } from '../lib/drawing/bodySuccessors';
 import {
   nextSectionStepAt,
-  sectionStepPositionError
+  sectionStepIds,
+  sectionStepPositionError,
+  type SectionStepIds
 } from '../lib/drawing/sectionSteps';
 import { fieldNumberText, useDisplayUnits } from '../lib/displayUnits';
 import {
@@ -1958,9 +1961,41 @@ function SectionStepFields(props: {
   const [refusal, setRefusal] = useState<string | null>(null);
   // Steps changed by any other way (an undo, another edit) settle it.
   useEffect(() => setRefusal(null), [steps]);
+  // Each step's row and fields are keyed by the step's id, not its place:
+  // an undo or a redo that removes a step takes its fields (and a value
+  // still typed in one) with it, never handing them to the step after it.
+  const known = useRef<SectionStepIds | null>(null);
+  const nextId = useRef(0);
+  const { ids } = (known.current = sectionStepIds(
+    known.current,
+    steps,
+    () => `step${(nextId.current += 1)}`
+  ));
+  // The steps as last shown, for a value committed as a field goes.
+  const current = useRef({ steps, ids });
+  useLayoutEffect(() => {
+    current.current = { steps, ids };
+  });
   const commit = (next: DrawingSectionStep[]) => {
     setRefusal(null);
     props.onCommit([...next].sort((a, b) => a.at - b.at));
+  };
+  /**
+   * Commits `change` to the step known by `id` in the steps as they now
+   * are, or drops it when that step is no longer there.
+   */
+  const commitTo = (
+    id: string,
+    change: (
+      steps: readonly DrawingSectionStep[],
+      index: number
+    ) => DrawingSectionStep[] | null
+  ) => {
+    const now = current.current;
+    const index = now.ids.indexOf(id);
+    if (index < 0) return;
+    const next = change(now.steps, index);
+    if (next) commit(next);
   };
   const nextAt = props.bounds
     ? nextSectionStepAt(steps, props.bounds, props.storedDecimals)
@@ -1977,29 +2012,31 @@ function SectionStepFields(props: {
   return (
     <div className="drawing-section-steps">
       {steps.map((step, index) => (
-        <div key={index} className="drawing-field-row">
+        <div key={ids[index]} className="drawing-field-row">
           <DrawingNumberField
             label={`Step ${index + 1} at (${props.unitLabel})`}
             value={step.at}
             disabled={!props.editable}
             {...field}
             canCommitOnLeave={props.canCommitOnLeave}
-            onCommit={(at) => {
-              const error = sectionStepPositionError(
-                steps,
-                index,
-                at,
-                (value) =>
-                  `${fieldNumberText(value * field.scale)} ${props.unitLabel}`
-              );
-              if (error) setRefusal(error);
-              else
-                commit(
-                  steps.map((entry, i) =>
-                    i === index ? { ...entry, at } : entry
-                  )
+            onCommit={(at) =>
+              commitTo(ids[index]!, (now, which) => {
+                const error = sectionStepPositionError(
+                  now,
+                  which,
+                  at,
+                  (value) =>
+                    `${fieldNumberText(value * field.scale)} ${props.unitLabel}`
                 );
-            }}
+                if (error) {
+                  setRefusal(error);
+                  return null;
+                }
+                return now.map((entry, i) =>
+                  i === which ? { ...entry, at } : entry
+                );
+              })
+            }
           />
           <DrawingNumberField
             label={`Step ${index + 1} cut at ${props.axisLabel} (${props.unitLabel})`}
@@ -2008,9 +2045,9 @@ function SectionStepFields(props: {
             {...field}
             canCommitOnLeave={props.canCommitOnLeave}
             onCommit={(value) =>
-              commit(
-                steps.map((entry, i) =>
-                  i === index ? { ...entry, depth: value * sign } : entry
+              commitTo(ids[index]!, (now, which) =>
+                now.map((entry, i) =>
+                  i === which ? { ...entry, depth: value * sign } : entry
                 )
               )
             }

@@ -31,6 +31,10 @@ import {
 import { sectionPlaneKey } from '../apps/web/src/lib/drawing/sheetSources';
 import { referenceTrust } from '../apps/web/src/lib/drawing/annotations';
 import { resolveEdge } from '../apps/web/src/lib/topologyResolution';
+import {
+  sectionEdgeNaming,
+  sectionEdgeSlot
+} from '../packages/kernel-adapter/src/exact-drawing-section';
 
 /**
  * D03 stepped (offset) sections (schema v93): an aligned section whose
@@ -548,32 +552,34 @@ describe('stepped section segments at a repeated depth', () => {
   });
 });
 
-describe('section span names across a same-depth step', () => {
-  /** The cut edge on the block's face at y = `y`, at height `z`. */
-  const spanAt = (body: SectionBody, z: number, y = 0) =>
-    body.edgeTopology.find((edge) => {
-      const p = edge.points;
-      if (edge.curve?.type !== 'LINE') return false;
-      for (let i = 0; i + 2 < p.length; i += 3)
-        if (Math.abs(p[i + 1]! - y) > 1e-9 || Math.abs(p[i + 2]! - z) > 1e-9)
-          return false;
-      return true;
-    });
-  /** A dimension on `edge` as saved, resolved against `body`'s cut edges. */
-  const resolveOn = (
-    body: SectionBody,
-    bodyId: BodyId,
-    edge: SectionBody['edgeTopology'][number]
-  ) => {
-    const saved = { bodyId, hash: edge.hash, reference: edge.reference! };
-    expect(referenceTrust(saved)).toBe('trusted');
-    const representation = {
-      topology: { faces: [], edges: body.edgeTopology }
-    } as unknown as Parameters<typeof resolveEdge>[0];
-    const found = resolveEdge(representation, saved);
-    return found.ok ? found.entry : null;
-  };
+/** The cut edge on the block's face at y = `y`, at height `z`. */
+function spanAt(body: SectionBody, z: number, y = 0) {
+  return body.edgeTopology.find((edge) => {
+    const p = edge.points;
+    if (edge.curve?.type !== 'LINE') return false;
+    for (let i = 0; i + 2 < p.length; i += 3)
+      if (Math.abs(p[i + 1]! - y) > 1e-9 || Math.abs(p[i + 2]! - z) > 1e-9)
+        return false;
+    return true;
+  });
+}
 
+/** A dimension on `edge` as saved, resolved against `body`'s cut edges. */
+function resolveOn(
+  body: SectionBody,
+  bodyId: BodyId,
+  edge: SectionBody['edgeTopology'][number]
+) {
+  const saved = { bodyId, hash: edge.hash, reference: edge.reference! };
+  expect(referenceTrust(saved)).toBe('trusted');
+  const representation = {
+    topology: { faces: [], edges: body.edgeTopology }
+  } as unknown as Parameters<typeof resolveEdge>[0];
+  const found = resolveEdge(representation, saved);
+  return found.ok ? found.entry : null;
+}
+
+describe('section span names across a same-depth step', () => {
   it('numbers spans over the declared steps, so later spans keep their names (review of #2462)', async () => {
     // Cut at z = 3, stepping to z = 3 (redundant) at x = 6, z = 5 at x = 15
     // and z = 2 at x = 26. The redundant step keeps its slot: the 11 mm
@@ -642,5 +648,217 @@ describe('section span names across a same-depth step', () => {
     expect(front.hash).toBe(back.hash);
     expect(movedBack.reference?.lineageName).toBe(back.reference?.lineageName);
     expect(resolveOn(after, movedId, back)).toBe(movedBack);
+  });
+});
+
+/**
+ * The section edge naming on main before #2462, copied as the reference:
+ * an edge cut by the section is named for the first of its planes (its own
+ * 0, the k-th step's k) it lies wholly in, to the kernel's precision.
+ */
+function legacySectionSlot(
+  samples: ArrayLike<number>,
+  plane: Parameters<typeof sectionEdgeNaming>[0]
+): number | null {
+  const steps = plane.steps ?? [];
+  const planes = [
+    plane,
+    ...steps.map((step) => ({ ...plane, depth: step.depth }))
+  ];
+  if (!samples || samples.length < 6) return null;
+  let extent = 1;
+  for (let i = 0; i < samples.length; i += 1)
+    extent = Math.max(extent, Math.abs(samples[i]!));
+  const tolerance = extent * 1e-9;
+  const index = planes.findIndex((entry) => {
+    const n = entry.normal;
+    for (let i = 0; i + 2 < samples.length; i += 3) {
+      const d =
+        n.x * samples[i]! + n.y * samples[i + 1]! + n.z * samples[i + 2]!;
+      if (Math.abs(d - entry.depth) > tolerance) return false;
+    }
+    return true;
+  });
+  return index < 0 ? null : index;
+}
+
+/** Every named cut edge of `body` carries the legacy name's slot. */
+function expectLegacyNames(
+  body: SectionBody,
+  plane: Parameters<typeof sectionEdgeNaming>[0]
+): number {
+  let count = 0;
+  for (const edge of body.edgeTopology) {
+    const match = /^section\.edge\..+@(\d+)$/.exec(
+      edge.reference?.lineageName ?? ''
+    );
+    if (!match) continue;
+    count += 1;
+    expect(Number(match[1])).toBe(legacySectionSlot(edge.points, plane));
+  }
+  return count;
+}
+
+describe('section edge names with no depth declared twice', () => {
+  /** A seeded generator, so a failure replays. */
+  const random = (seed: number) => () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 2 ** 32;
+  };
+
+  it('are the plane-indexed names main gave, across random step layouts (review of #2462)', () => {
+    const next = random(2462);
+    const unit = (v: { x: number; y: number; z: number }) => {
+      const l = Math.hypot(v.x, v.y, v.z);
+      return { x: v.x / l, y: v.y / l, z: v.z / l };
+    };
+    let named = 0;
+    for (let layout = 0; layout < 400; layout += 1) {
+      // A random frame: the plane's normal and an axis across it.
+      const normal =
+        layout % 2 === 0
+          ? { x: 0, y: 0, z: -1 }
+          : unit({ x: next() - 0.5, y: next() - 0.5, z: next() + 0.1 });
+      const seed =
+        Math.abs(normal.x) < 0.9 ? { x: 1, y: 0, z: 0 } : { x: 0, y: 1, z: 0 };
+      const dot = seed.x * normal.x + seed.y * normal.y + seed.z * normal.z;
+      const along = unit({
+        x: seed.x - dot * normal.x,
+        y: seed.y - dot * normal.y,
+        z: seed.z - dot * normal.z
+      });
+      const across = {
+        x: normal.y * along.z - normal.z * along.y,
+        y: normal.z * along.x - normal.x * along.z,
+        z: normal.x * along.y - normal.y * along.x
+      };
+      // Far from the origin at times, where the kernel's precision is
+      // coarser than a near-equal pair of depths.
+      const scale = [1, 100, 1e5][layout % 3]!;
+      const count = Math.floor(next() * 7);
+      const depths: number[] = [];
+      while (depths.length < count + 1) {
+        const near = depths.length > 0 && next() < 0.3;
+        const depth = near
+          ? depths.at(-1)! + (next() < 0.5 ? -1 : 1) * 5e-5 * (1 + next())
+          : (next() - 0.5) * 40;
+        if (depths.every((d) => Math.abs(d - depth) > 1e-6)) depths.push(depth);
+      }
+      let at = (next() - 0.5) * scale;
+      const first = at;
+      const steps = depths.slice(1).map((depth) => {
+        at += 0.5 + next() * scale * 0.2;
+        return { along, at, depth };
+      });
+      const plane = {
+        normal,
+        depth: depths[0]!,
+        ...(steps.length ? { steps } : {})
+      };
+      const naming = sectionEdgeNaming(plane);
+      const point = (depth: number, s: number, t: number) => [
+        normal.x * depth + along.x * s + across.x * t,
+        normal.y * depth + along.y * s + across.y * t,
+        normal.z * depth + along.z * s + across.z * t
+      ];
+      for (let edge = 0; edge < 12; edge += 1) {
+        const segment = Math.floor(next() * depths.length);
+        const from = segment === 0 ? first - scale : steps[segment - 1]!.at;
+        const to = segment === steps.length ? from + scale : steps[segment]!.at;
+        // In its segment, across its whole plane, or off every plane.
+        const kind = next();
+        const depth =
+          kind < 0.8 ? depths[segment]! : depths[segment]! + 0.5 + next();
+        const [s0, s1] =
+          kind < 0.6
+            ? [from + (to - from) * next(), from + (to - from) * next()]
+            : [first - 2 * scale * next(), at + 2 * scale * next()];
+        const t = (next() - 0.5) * scale;
+        const samples = [
+          ...point(depth, s0, t),
+          ...point(depth, (s0 + s1) / 2, t + next()),
+          ...point(depth, s1, t)
+        ];
+        const legacy = legacySectionSlot(samples, plane);
+        if (legacy !== null) named += 1;
+        expect(sectionEdgeSlot(samples, naming)).toBe(legacy);
+      }
+    }
+    expect(named).toBeGreaterThan(1000);
+  });
+
+  it('keeps the legacy name of a far block cut at a near-equal depth (review of #2462)', async () => {
+    // Two 40 × 20 × 10 blocks, at x = 0 and x = 100 000, cut at z = 3
+    // stepping at x = 50 to z = 3.00005: two depths, but within the far
+    // block's precision of each other, so main named its front cut edge
+    // `@0`. A dimension saved on it then stays on it after a 5 mm move.
+    let document = block();
+    const near = document.bodyOrder[0]!;
+    document = addPrimitiveFeature(document, {
+      name: 'Far block',
+      primitiveKind: 'box',
+      dimensions: { width: 40, height: 20, depth: 10 }
+    });
+    const far = document.bodyOrder.at(-1)!;
+    const placed = (y: number) =>
+      transformBody(document, {
+        name: 'Far position',
+        targetBodyId: far,
+        translation: { x: 100_000, y, z: 0 }
+      }).document;
+    const plane = topCut(-3, [{ at: 50, depth: -3.00005 }]);
+    const cut = async (y: number) =>
+      adapter.drawingSection(placed(y), [near, far], plane);
+    const frontOf = (body: SectionBody, y: number) =>
+      body.edgeTopology.find((edge) => {
+        const p = edge.points;
+        if (edge.curve?.type !== 'LINE') return false;
+        for (let i = 0; i + 2 < p.length; i += 3)
+          if (
+            Math.abs(p[i + 1]! - y) > 1e-6 ||
+            Math.abs(p[i + 2]! - 3.00005) > 1e-6
+          )
+            return false;
+        return p[0]! > 99_000;
+      });
+    const before = await cut(0);
+    const front = frontOf(before[far]!, 0)!;
+    expect(front.length).toBeCloseTo(40, 6);
+    expect(front.reference?.lineageName).toMatch(/^section\.edge\..+@0$/);
+    expect(expectLegacyNames(before[far]!, plane)).toBeGreaterThan(0);
+    expect(expectLegacyNames(before[near]!, plane)).toBeGreaterThan(0);
+    const after = await cut(5);
+    const moved = frontOf(after[far]!, 5)!;
+    expect(moved.hash).not.toBe(front.hash);
+    expect(resolveOn(after[far]!, far, front)).toBe(moved);
+    expectLegacyNames(after[far]!, plane);
+  });
+
+  it('are the legacy names on the earlier review cases (review of #2462)', async () => {
+    const document = block();
+    const bodyId = document.bodyOrder[0]!;
+    const planes = [
+      topCut(-3, []),
+      topCut(-3, [{ at: 20, depth: -7 }]),
+      topCut(-3, [
+        { at: 15, depth: -5 },
+        { at: 26, depth: -2 }
+      ]),
+      topCut(-3, [
+        { at: 6, depth: -4 },
+        { at: 15, depth: -5 },
+        { at: 26, depth: -2 }
+      ]),
+      topCut(-7, [
+        { at: 10, depth: -3 },
+        { at: 20, depth: -8 }
+      ])
+    ];
+    for (const plane of planes) {
+      const body = (await adapter.drawingSection(document, [bodyId], plane))[
+        bodyId
+      ]!;
+      expect(expectLegacyNames(body, plane)).toBeGreaterThan(0);
+    }
   });
 });

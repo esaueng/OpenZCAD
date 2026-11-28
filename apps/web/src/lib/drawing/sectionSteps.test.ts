@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { nextSectionStepAt, sectionStepPositionError } from './sectionSteps';
+import {
+  nextSectionStepAt,
+  sectionStepIds,
+  sectionStepPositionError
+} from './sectionSteps';
 
 describe('nextSectionStepAt', () => {
   it('puts a step half-way along the rest of the run, rounded', () => {
@@ -66,5 +70,43 @@ describe('sectionStepPositionError', () => {
       /step 1 is already at/
     );
     expect(sectionStepPositionError(inch, 1, 0.31, String)).toBeNull();
+  });
+});
+
+describe('sectionStepIds', () => {
+  const counter = () => {
+    let next = 0;
+    return () => `s${(next += 1)}`;
+  };
+
+  it('keeps each step its id across edits, and takes a removed one away (review of #2462)', () => {
+    const newId = counter();
+    const a = { at: 10, depth: 3 };
+    const b = { at: 20, depth: 5 };
+    const first = sectionStepIds(null, [a, b], newId);
+    expect(first.ids).toEqual(['s1', 's2']);
+    expect(sectionStepIds(first, first.steps, newId)).toBe(first);
+    // A redo that deletes the first: the second keeps its id, as a copy too.
+    expect(sectionStepIds(first, [b], newId).ids).toEqual(['s2']);
+    expect(sectionStepIds(first, [{ ...b }], newId).ids).toEqual(['s2']);
+    // A depth or a position typed: the step keeps its id, re-sorted too.
+    expect(
+      sectionStepIds(first, [{ at: 10, depth: 4 }, { ...b }], newId).ids
+    ).toEqual(['s1', 's2']);
+    expect(
+      sectionStepIds(first, [{ ...b }, { at: 25, depth: 3 }], newId).ids
+    ).toEqual(['s2', 's1']);
+    // A step added: a new id, the others kept.
+    expect(
+      sectionStepIds(first, [a, b, { at: 30, depth: 5 }], newId).ids
+    ).toEqual(['s1', 's2', 's3']);
+    // A step removed and another changed at once: neither is guessed.
+    expect(
+      sectionStepIds(
+        sectionStepIds(null, [a, b, { at: 30, depth: 5 }], newId),
+        [{ at: 12, depth: 3 }],
+        newId
+      ).ids
+    ).toEqual(['s7']);
   });
 });

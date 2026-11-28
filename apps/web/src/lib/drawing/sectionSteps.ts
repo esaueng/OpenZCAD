@@ -47,3 +47,48 @@ export function sectionStepPositionError(
     ? null
     : `Each step needs its own position along the line: step ${other + 1} is already at ${format(at)}.`;
 }
+
+/** A section's steps, each with the id the properties panel knows it by. */
+export interface SectionStepIds {
+  steps: readonly DrawingSectionStep[];
+  ids: readonly string[];
+}
+
+/**
+ * D03: the ids `steps` are known by in the properties panel, carried over
+ * from the steps it last showed (`previous`), so a step's fields stay its
+ * own however the list changes (the document stores steps by position
+ * only). A step is the one it was when it is the same object, or else has
+ * the same position and depth (no two steps share a position); the steps
+ * left over on each side, when as many, are the ones an edit changed, in
+ * order (a position or depth typed, a units change); any other step is new.
+ * So an undo or a redo that removes a step takes its id away, and the steps
+ * after it keep theirs.
+ */
+export function sectionStepIds(
+  previous: SectionStepIds | null,
+  steps: readonly DrawingSectionStep[],
+  newId: () => string
+): SectionStepIds {
+  if (previous?.steps === steps) return previous;
+  const before = previous?.steps ?? [];
+  const ids: (string | null)[] = steps.map(() => null);
+  const taken = before.map(() => false);
+  const match = (
+    same: (a: DrawingSectionStep, b: DrawingSectionStep) => boolean
+  ) =>
+    steps.forEach((step, index) => {
+      if (ids[index] !== null) return;
+      const at = before.findIndex((old, i) => !taken[i] && same(old, step));
+      if (at < 0) return;
+      taken[at] = true;
+      ids[index] = previous!.ids[at]!;
+    });
+  match((a, b) => a === b);
+  match((a, b) => a.at === b.at && a.depth === b.depth);
+  const left = before.flatMap((_, i) => (taken[i] ? [] : [i]));
+  const open = ids.flatMap((id, i) => (id === null ? [i] : []));
+  if (left.length === open.length)
+    open.forEach((index, k) => (ids[index] = previous!.ids[left[k]!]!));
+  return { steps, ids: ids.map((id) => id ?? newId()) };
+}

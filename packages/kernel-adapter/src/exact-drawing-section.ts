@@ -1,4 +1,5 @@
 import {
+  MODEL_LENGTH_TOLERANCE,
   drawingEffectiveSectionSteps,
   type EdgeTopology,
   type EdgeTopologyReferenceV5,
@@ -468,13 +469,8 @@ function steppedCut(
  *   is the plane's trace on the one model face beside it: when exactly one
  *   of its faces carries a face name (the boolean carrier rule names the
  *   cut solid's faces from the source's), it is named
- *   `section.edge.<face name>@<segment>` under that face's feature, by the
- *   segment of the line it lies in (0 before the first step, n after the
- *   n-th): two segments at one depth (a line stepping out and back) are
- *   two names, and a jog moving keeps each segment's. Segments count the
- *   declared steps: a step to the depth the line already runs at cuts
- *   nothing, and the span it would start is named for the slot the span
- *   holding it starts in, so the spans after it keep their names.
+ *   `section.edge.<face name>@<n>` under that face's feature, `n` as
+ *   {@link sectionEdgeSlot} gives it.
  *
  * A name two edges would share (a plane crossing one cylinder twice) is
  * given to neither, and a body with no source lineage names nothing: both
@@ -485,11 +481,9 @@ function sectionEdgeReferences(
   shape: ExactShape,
   solid: number,
   origin: number,
-  plane: DrawingSectionPlane,
+  naming: SectionEdgeNaming,
   /** Each edge's sampled points, flat xyz. */
-  samples: ReadonlyMap<number, ArrayLike<number>>,
-  /** Each span's declared segment, when a redundant step was dropped. */
-  slots?: readonly number[]
+  samples: ReadonlyMap<number, ArrayLike<number>>
 ): Map<number, EdgeTopologyReferenceV5> {
   const out = new Map<number, EdgeTopologyReferenceV5>();
   const lineage = shape.lineage;
@@ -543,9 +537,8 @@ function sectionEdgeReferences(
         continue;
       }
     }
-    const span = segmentHolding(samples.get(handle), plane);
-    if (span === null) continue;
-    const segment = slots ? slots[span]! : span;
+    const segment = sectionEdgeSlot(samples.get(handle), naming);
+    if (segment === null) continue;
     const beside = (edgeToFaces[String(handle)] ?? []).flatMap((face) => {
       const source = faceSource.get(face);
       return source ? [source] : [];
@@ -569,6 +562,97 @@ function sectionEdgeReferences(
     if (handles.length > 1) for (const handle of handles) named.delete(handle);
   for (const [handle, reference] of named) out.set(handle, reference);
   return out;
+}
+
+/**
+ * How a section names the edges it cuts, from its plane as declared (every
+ * step, a step to the depth the line already runs at among them).
+ */
+export interface SectionEdgeNaming {
+  /** The section as cut: a step to the depth already run at dropped. */
+  plane: DrawingSectionPlane;
+  /** The declared planes: the section's own, then each step's. */
+  planes: readonly DrawingSectionPlane[];
+  /** Per declared plane: whether another declared plane is at its depth. */
+  repeated: readonly boolean[];
+  /** Per span of `plane`: the declared plane it starts at. */
+  slots: readonly number[];
+}
+
+export function sectionEdgeNaming(
+  declared: DrawingSectionPlane
+): SectionEdgeNaming {
+  const steps = declared.steps ?? [];
+  const planes = [
+    declared,
+    ...steps.map((step) => ({ ...declared, depth: step.depth }))
+  ];
+  const repeated = planes.map((entry, index) =>
+    planes.some(
+      (other, at) =>
+        at !== index &&
+        Math.abs(other.depth - entry.depth) <= MODEL_LENGTH_TOLERANCE
+    )
+  );
+  // A step to the depth the line already runs at changes no plane: cut
+  // as without it (two boxes meeting flush at one depth would leave a seam
+  // on the part, or refuse it).
+  const effective = drawingEffectiveSectionSteps(declared.depth, steps);
+  const plane =
+    effective.length === steps.length
+      ? declared
+      : effective.length > 0
+        ? { ...declared, steps: effective }
+        : { normal: declared.normal, depth: declared.depth };
+  const slots = [0, ...effective.map((step) => steps.indexOf(step) + 1)];
+  return { plane, planes, repeated, slots };
+}
+
+/**
+ * The `n` of a cut edge's name `section.edge.<face name>@<n>`, or null when
+ * the edge lies in none of the section's planes.
+ *
+ * As ever, `n` is the first declared plane (the section's own 0, the k-th
+ * step's k) the edge lies in, to the kernel's precision: a section with no
+ * depth declared twice names its edges exactly as it always has, so a
+ * saved dimension keeps its name. Only an edge in a plane whose depth is
+ * declared more than once (a line stepping out and back, or a step to the
+ * depth it already runs at) is named by the segment of the line it lies in
+ * instead, counted over the declared steps: two segments at one depth are
+ * two names, a jog moving keeps each segment's, and the span a same-depth
+ * step would start is named for the step the span holding it starts at.
+ */
+export function sectionEdgeSlot(
+  samples: ArrayLike<number> | undefined,
+  naming: SectionEdgeNaming
+): number | null {
+  const plane = planeHolding(samples, naming.planes);
+  if (plane === null || !naming.repeated[plane]) return plane;
+  const span = segmentHolding(samples, naming.plane);
+  return span === null ? null : naming.slots[span]!;
+}
+
+/** The index of the section plane an edge lies wholly in, or null. */
+function planeHolding(
+  samples: ArrayLike<number> | undefined,
+  planes: readonly DrawingSectionPlane[]
+): number | null {
+  if (!samples || samples.length < 6) return null;
+  let extent = 1;
+  for (let i = 0; i < samples.length; i += 1)
+    extent = Math.max(extent, Math.abs(samples[i]!));
+  // The samples are the kernel's own points on the edge, to its precision.
+  const tolerance = extent * 1e-9;
+  const index = planes.findIndex((plane) => {
+    const n = plane.normal;
+    for (let i = 0; i + 2 < samples.length; i += 3) {
+      const d =
+        n.x * samples[i]! + n.y * samples[i + 1]! + n.z * samples[i + 2]!;
+      if (Math.abs(d - plane.depth) > tolerance) return false;
+    }
+    return true;
+  });
+  return index < 0 ? null : index;
 }
 
 /**
@@ -613,13 +697,11 @@ function segmentHolding(
 function sectionEdgeTopology(
   kernel: RemusKernel,
   solids: readonly number[],
-  /** D03: lineage, when the source has it: the shape, origins and plane. */
+  /** D03: lineage, when the source has it: the shape, origins and names. */
   naming?: {
     shape: ExactShape;
     origins: readonly number[];
-    plane: DrawingSectionPlane;
-    /** Each span's declared segment, when a redundant step was dropped. */
-    slots?: readonly number[];
+    names: SectionEdgeNaming;
   }
 ): EdgeTopology[] {
   const out: EdgeTopology[] = [];
@@ -662,9 +744,8 @@ function sectionEdgeTopology(
             naming.shape,
             solid,
             naming.origins[solidIndex]!,
-            naming.plane,
-            sampled,
-            naming.slots
+            naming.names,
+            sampled
           )
         : new Map<number, EdgeTopologyReferenceV5>();
       for (const edge of handles) {
@@ -760,23 +841,8 @@ export function drawingSectionOfShape(
   budget?: DrawingTessellationBudget
 ): (DrawingSectionBody & { cut: boolean }) | null {
   if (!shape.solids.length) throw new Error('Exact body contains no solids.');
-  // A step to the depth the line already runs at changes no plane: cut
-  // as without it (two boxes meeting flush at one depth would leave a seam
-  // on the part, or refuse it). Its spans are still numbered over the
-  // declared steps, so it keeps its slot and the spans after it keep
-  // their names: `slots[k]` is the declared segment the k-th span starts in.
-  let slots: number[] | undefined;
-  if (plane.steps?.length) {
-    const declared = plane.steps;
-    const steps = drawingEffectiveSectionSteps(plane.depth, declared);
-    if (steps.length !== declared.length) {
-      slots = [0, ...steps.map((step) => declared.indexOf(step) + 1)];
-      plane =
-        steps.length > 0
-          ? { ...plane, steps }
-          : { normal: plane.normal, depth: plane.depth };
-    }
-  }
+  const names = sectionEdgeNaming(plane);
+  plane = names.plane;
   const kept = cutSolids(kernel, shape, plane);
   if (kept.refusal !== null) {
     // Every solid the plane reaches, whole: the drawing cuts the mesh.
@@ -815,8 +881,7 @@ export function drawingSectionOfShape(
     edgeTopology: sectionEdgeTopology(kernel, kept.solids, {
       shape,
       origins: kept.origins,
-      plane,
-      slots
+      names
     }),
     cut: kept.cut
   };
