@@ -53,7 +53,7 @@ export interface PaletteCommand {
   modeHint?: string;
   /**
    * What an enabled command leaves out, said before it runs: the row's
-   * title here, the project sheet's detail line (#2102).
+   * reason line and title here, the project sheet's detail line (#2102).
    */
   note?: string | null;
   /**
@@ -441,9 +441,12 @@ export function CommandBar({
                   >
                     <span className="palette-icon">{command.icon}</span>
                     <span className="palette-label">{command.label}</span>
-                    {command.disabledReason ? (
+                    {/* A disabled command's reason, or what an enabled one
+                        leaves out (#2102): in the row, where a keyboard
+                        user reads it before Enter, not only on hover. */}
+                    {command.disabledReason || command.note ? (
                       <small className="palette-reason">
-                        {command.disabledReason}
+                        {command.disabledReason ?? command.note}
                       </small>
                     ) : (
                       <small className="palette-group">
