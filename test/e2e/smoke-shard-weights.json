@@ -63,6 +63,7 @@
   "drawing-gdt.spec.ts": 12,
   "model-pmi.spec.ts": 14,
   "step-pmi.spec.ts": 12,
+  "step-iges-mesh-reference-scope.spec.ts": 15,
   "drawing-title-block-layouts.spec.ts": 10,
   "drawing-tolerances.spec.ts": 14,
   "drawings.spec.ts": 16,
