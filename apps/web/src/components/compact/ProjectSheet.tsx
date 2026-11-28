@@ -136,6 +136,7 @@ function fromCommand(command: PaletteCommand): ProjectSheetRow {
     label: command.label,
     icon: command.icon ?? <Download size={18} />,
     disabledReason: command.disabledReason ?? null,
+    ...(command.note ? { detail: command.note } : {}),
     run: command.run
   };
 }
@@ -228,6 +229,9 @@ export function ProjectSheet({
             label: 'Export IGES',
             icon: <Download size={18} />,
             disabledReason: project.exportIges.disabledReason,
+            ...(project.exportIges.note
+              ? { detail: project.exportIges.note }
+              : {}),
             run: project.exportIges.run
           });
         }

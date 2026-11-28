@@ -1,4 +1,14 @@
 import type { Page } from '@playwright/test';
+import {
+  addConfigurationColumn,
+  addConfigurationRow,
+  addPrimitiveFeature,
+  createConfigurations,
+  createProjectDocument,
+  importMeshBody,
+  setConfigurationCell
+} from '@openzcad/document-core';
+import { toUserId } from '@openzcad/shared';
 import { writeAsciiStl } from '@openzcad/io-stl';
 import { coincidentBoxSoup } from '../support/mesh-import-fixtures';
 import { reimportSolids } from '../support/exchange-harness';
@@ -93,6 +103,144 @@ test(
     expect(solids.watertight).toBe(true);
     await expect(page.getByRole('contentinfo')).toContainText(
       /Exported 1 body to .+\.step\. Mesh reference “.+” is left out of STEP and IGES/
+    );
+    expect(errors).toEqual([]);
+  }
+);
+
+/**
+ * A plate and a mesh reference in two configurations: Small (active) shows
+ * the reference alone, Large shows the plate beside it.
+ */
+function scanConfigurations() {
+  let document = addPrimitiveFeature(
+    createProjectDocument('Scan rows', toUserId('user_e2e')),
+    {
+      name: 'Plate',
+      bodyName: 'Plate',
+      primitiveKind: 'box',
+      dimensions: { width: 20, height: 10, depth: 4 }
+    }
+  );
+  const [plate] = document.bodyOrder;
+  document = importMeshBody(document, {
+    name: 'Scan',
+    artifactId: 'artifact_scan_rows',
+    sourceName: 'scan.stl',
+    ...coincidentBoxSoup()
+  }).document;
+  document = createConfigurations(document, { rowId: 'small', name: 'Small' });
+  document = addConfigurationRow(document, { rowId: 'large', name: 'Large' });
+  document = addConfigurationColumn(document, {
+    column: { kind: 'body', bodyId: plate! }
+  });
+  for (const [rowId, value] of [
+    ['small', false],
+    ['large', true]
+  ] as const)
+    document = setConfigurationCell(document, {
+      rowId,
+      column: { kind: 'body', bodyId: plate! },
+      value
+    });
+  return document;
+}
+
+/**
+ * #2097, #2102 with configurations: each STEP and IGES control reads the
+ * row its export writes. The active row's selector STEP is off for a
+ * reference alone; another row's STEP counts and names what that row's
+ * file holds; View's row decides the File menu and the palette.
+ */
+test(
+  'STEP and IGES of a configuration row read that row, not the active one',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(150_000);
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    const document = scanConfigurations();
+    await stubApi(page);
+    await page.route('**/api/projects', (route) =>
+      route.request().method() === 'POST'
+        ? route.fulfill({
+            status: 201,
+            json: {
+              project: {
+                projectId: document.projectId,
+                name: document.name,
+                revisionCount: 1,
+                updatedAt: new Date().toISOString()
+              },
+              document
+            }
+          })
+        : route.fulfill({ json: { projects: [] } })
+    );
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await createProject(page, document.name);
+    await expect(
+      page
+        .getByRole('group', { name: 'Workspace status' })
+        .getByLabel(/ · \d+ features? · \d+ bod(y|ies)\. Sync /)
+    ).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole('radio', { name: 'Use Small' })).toBeChecked();
+
+    const only =
+      'STEP and IGES need an exact solid, and “Scan” is a mesh reference. Export it as STL from Export mesh… instead.';
+    const note =
+      'Mesh reference “Scan” is left out of STEP and IGES: it has no exact solid. Export it as STL from Export mesh… instead.';
+    // Small shows the reference alone: its STEP is off, saying why.
+    const smallStep = page
+      .getByLabel('Export Small')
+      .locator('option[value="step"]');
+    await expect(smallStep).toBeDisabled();
+    await expect(smallStep).toHaveAttribute('title', only);
+    await expect(
+      page.getByLabel('Export Large').locator('option[value="step"]')
+    ).toBeEnabled();
+
+    // Large's STEP writes its plate, counted and named as Large's file,
+    // while the active row has no exact body at all.
+    const large = await download(page, async () => {
+      await page.getByLabel('Export Large').selectOption('step');
+    });
+    const solids = await reimportSolids('step', Uint8Array.from(large));
+    expect(solids.bodyCount).toBe(1);
+    await expect(page.getByRole('contentinfo')).toContainText(
+      /Exported configuration Large to .*Large.*\.step\. Mesh reference “Scan” is left out of STEP and IGES/
+    );
+    await expect(
+      page.getByText('1 body; 1 mesh reference not exported')
+    ).toBeVisible();
+
+    // View shows Large: the File menu's STEP and IGES and the palette are
+    // Large's, on and naming the reference.
+    await page
+      .getByRole('group', { name: 'Workspace mode' })
+      .getByRole('button', { name: 'View', exact: true })
+      .click();
+    await page
+      .locator('.view-mode-rail-configuration select')
+      .selectOption('large');
+    const menu = page.locator('details.file-menu');
+    const step = menu.getByRole('button', { name: /^Export STEP/ });
+    const iges = menu.getByRole('button', { name: 'Export IGES' });
+    await expect
+      .poll(async () => {
+        if ((await menu.getAttribute('open')) === null)
+          await menu.locator('summary').click();
+        return step.getAttribute('title');
+      })
+      .toContain(note);
+    await expect(step).toBeEnabled();
+    await expect(iges).toBeEnabled();
+    const igesFile = await download(page, () => iges.click());
+    expect(
+      (await reimportSolids('iges', Uint8Array.from(igesFile))).bodyCount
+    ).toBe(1);
+    await expect(page.getByRole('contentinfo')).toContainText(
+      /Exported 1 body to .*Large.*\.igs\. Mesh reference “Scan” is left out of STEP and IGES/
     );
     expect(errors).toEqual([]);
   }

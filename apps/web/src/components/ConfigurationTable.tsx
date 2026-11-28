@@ -53,6 +53,14 @@ export interface ConfigurationTableProps {
    * `actions`: exporting needs no edit access. Absent offers no export.
    */
   onExportRow?(rowId: string, kind: 'step' | 'mesh'): void;
+  /**
+   * #2097, #2102: what a row's STEP writes, as far as is known before the
+   * export: why it has nothing exact to write, or the mesh references it
+   * leaves out. Null when the row is not built yet; the export then says.
+   */
+  stepExport?(
+    rowId: string
+  ): { unavailableReason: string | null; note: string | null } | null;
 }
 
 function materialValue(selection: MassDensitySelection | undefined): string {
@@ -125,7 +133,8 @@ export function ConfigurationTable({
   features,
   bodies,
   actions,
-  onExportRow
+  onExportRow,
+  stepExport
 }: ConfigurationTableProps) {
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState('');
@@ -340,6 +349,7 @@ export function ConfigurationTable({
           <tbody>
             {configurations.rows.map((row) => {
               const active = row.id === configurations.activeRowId;
+              const step = onExportRow ? (stepExport?.(row.id) ?? null) : null;
               return (
                 <tr key={row.id} className={active ? 'active' : undefined}>
                   <th scope="row">
@@ -381,7 +391,15 @@ export function ConfigurationTable({
                           }}
                         >
                           <option value="">Export…</option>
-                          <option value="step">STEP</option>
+                          <option
+                            value="step"
+                            disabled={Boolean(step?.unavailableReason)}
+                            title={
+                              step?.unavailableReason ?? step?.note ?? undefined
+                            }
+                          >
+                            STEP
+                          </option>
                           <option value="mesh">3MF, STL…</option>
                         </select>
                       )}

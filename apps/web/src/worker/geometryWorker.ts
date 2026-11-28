@@ -526,6 +526,11 @@ export type GeometryExportResult =
        * mesh references the file leaves out, which have no exact solid.
        */
       omittedMeshReferences?: string[];
+      /**
+       * 'step'/'iges': how many bodies the file writes, which the export's
+       * outcome counts, for another row as for the active one (#2102).
+       */
+      bodyCount?: number;
     }
   | {
       type: 'export';
@@ -1869,6 +1874,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         format: request.format,
         text,
         warnings: step ? step.warnings : [],
+        ...(exactFormat ? { bodyCount: exportBodyIds.length } : {}),
         ...(rowExact && rowExact.omittedMeshReferences.length > 0
           ? { omittedMeshReferences: rowExact.omittedMeshReferences }
           : {})

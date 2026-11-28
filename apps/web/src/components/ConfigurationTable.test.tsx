@@ -227,4 +227,39 @@ describe('ConfigurationTable', () => {
     // The picker resets, ready for the next export.
     expect(screen.getByLabelText('Export Large')).toHaveValue('');
   });
+
+  it("offers a row's STEP as its exact scope allows (#2097, #2102)", () => {
+    const only =
+      'STEP and IGES need an exact solid, and “Scan” is a mesh reference. Export it as STL from Export mesh… instead.';
+    const note =
+      'Mesh reference “Scan” is left out of STEP and IGES: it has no exact solid. Export it as STL from Export mesh… instead.';
+    render(
+      <ConfigurationTable
+        configurations={set}
+        parameters={[width]}
+        features={[lug]}
+        bodies={[lugBody]}
+        onExportRow={vi.fn()}
+        stepExport={(rowId) =>
+          rowId === 'small'
+            ? { unavailableReason: only, note: null }
+            : { unavailableReason: null, note }
+        }
+      />
+    );
+    const option = (row: string) =>
+      screen
+        .getByLabelText(`Export ${row}`)
+        .querySelector<HTMLOptionElement>('option[value="step"]')!;
+    expect(option('Small')).toBeDisabled();
+    expect(option('Small')).toHaveAttribute('title', only);
+    expect(option('Large')).toBeEnabled();
+    expect(option('Large')).toHaveAttribute('title', note);
+    // The mesh export stays on for a row of mesh references alone.
+    expect(
+      screen
+        .getByLabelText('Export Small')
+        .querySelector('option[value="mesh"]')
+    ).toBeEnabled();
+  });
 });

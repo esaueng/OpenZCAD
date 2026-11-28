@@ -52,6 +52,11 @@ export interface PaletteCommand {
   /** Visible before choosing a command that deliberately changes workspace. */
   modeHint?: string;
   /**
+   * What an enabled command leaves out, said before it runs: the row's
+   * title here, the project sheet's detail line (#2102).
+   */
+  note?: string | null;
+  /**
    * The command does not act on the current pick: an empty search leaves it
    * out and a typed one ranks it lower (`lib/commandSearch.ts`).
    */
@@ -423,7 +428,7 @@ export function CommandBar({
                     className={`palette-row ${index === clampedIndex ? 'active' : ''} ${
                       command.disabledReason ? 'disabled' : ''
                     }`}
-                    title={command.disabledReason ?? undefined}
+                    title={command.disabledReason ?? command.note ?? undefined}
                     // Movement, not entry: the list opens over the viewport
                     // where the pointer rests, and the row that appeared under
                     // a still pointer took the highlight from the keyboard.

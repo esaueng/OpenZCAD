@@ -77,6 +77,7 @@ export function exportIges(input: {
     document: ProjectDocument;
     bodyIds: BodyId[];
     allShownBodies: boolean;
+    omittedMeshReferences?: readonly string[];
   };
   fileName: string;
   /** The unit to write. */
@@ -108,6 +109,9 @@ export function exportIges(input: {
       return {
         save: () => saveCadTextFile(fileName, 'igs', result.text),
         warnings: result.warnings.length,
+        ...(result.bodyCount !== undefined
+          ? { bodyCount: result.bodyCount }
+          : {}),
         ...(result.omittedMeshReferences
           ? { omittedMeshReferences: result.omittedMeshReferences }
           : {})

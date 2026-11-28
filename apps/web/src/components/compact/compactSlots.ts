@@ -358,7 +358,12 @@ export interface CompactProjectSheet {
   /** The File menu's Units row and Convert stored units…. */
   displayUnits: TopBarProps['displayUnits'] | null;
   /** IGES shares the File menu's STEP row. */
-  exportIges: { disabledReason: string | null; run(): void } | null;
+  exportIges: {
+    disabledReason: string | null;
+    /** The mesh references IGES leaves out, named before it runs (#2102). */
+    note?: string | null;
+    run(): void;
+  } | null;
   /** Imports kept only on this device, to archive to the account. */
   archiveLocalSources: {
     count: number;

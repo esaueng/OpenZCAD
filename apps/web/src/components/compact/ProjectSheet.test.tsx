@@ -229,6 +229,29 @@ describe('the compact project sheet', () => {
     }
   });
 
+  it('names the mesh references STEP and IGES leave out before they run (#2102)', async () => {
+    const note =
+      'Mesh reference “Scan” is left out of STEP and IGES: it has no exact solid. Export it as STL from Export mesh… instead.';
+    render(
+      shell(
+        chrome({
+          fileCommands: FILE_COMMANDS.map((entry) =>
+            entry.id === 'file-export-step' ? { ...entry, note } : entry
+          ),
+          project: project({
+            exportIges: { disabledReason: null, note, run: vi.fn() }
+          })
+        })
+      )
+    );
+    const page = within(await openProjectSheet());
+    for (const label of ['Export STEP', 'Export IGES']) {
+      const row = page.getByRole('button', { name: label });
+      expect(row).toBeEnabled();
+      expect(row).toHaveAccessibleDescription(note);
+    }
+  });
+
   it('leaves out what the project does not offer', async () => {
     render(
       shell(

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { BodyId } from '@openzcad/shared';
 import { exportScope } from './exportScope';
 import {
+  exactExportControls,
   exactExportScope,
   exactRowExportBodies,
   meshReferenceOmissionMessage,
@@ -40,6 +41,7 @@ describe('exact export scope (#2097, #2102)', () => {
     const exact = exactExportScope(scopeOf(['a', 'm', 'b']), isMesh, name);
     expect(exact.bodyIds).toEqual(['a', 'b']);
     expect(exact.meshReferenceIds).toEqual(['m']);
+    expect(exact.meshReferenceNames).toEqual(['Scan']);
     expect(exact.unavailableReason).toBeNull();
     expect(exact.note).toBe(meshReferenceOmissionMessage(['Scan']));
     expect(exact.scopeLabel).toBe(
@@ -85,10 +87,25 @@ describe('exact export scope (#2097, #2102)', () => {
       expect(exactExportScope(scope, isMesh, name)).toEqual({
         bodyIds: scope.bodyIds,
         meshReferenceIds: [],
+        meshReferenceNames: [],
         note: null,
         unavailableReason: null,
         scopeLabel: null
       });
+  });
+
+  it('hands the controls only what they say', () => {
+    expect(exactExportControls(null)).toBeNull();
+    expect(
+      exactExportControls(exactExportScope(scopeOf(['a']), isMesh, name))
+    ).toBeNull();
+    expect(
+      exactExportControls(exactExportScope(scopeOf(['a', 'm']), isMesh, name))
+    ).toEqual({
+      unavailableReason: null,
+      note: meshReferenceOmissionMessage(['Scan']),
+      scopeLabel: 'exact bodies (1, 1 mesh reference left out)'
+    });
   });
 
   it("splits a row's kernel-listed bodies the same way", () => {

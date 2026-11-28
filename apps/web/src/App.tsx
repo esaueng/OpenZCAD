@@ -152,9 +152,12 @@ import {
   type ExportTarget
 } from './lib/modelExportScope';
 import {
+  exactExportControls,
   exactExportScope,
+  exactRowExportScope,
   meshReferenceOmissionMessage,
-  type ExactExportControls
+  scopedMeshReference,
+  type ExactExportScope
 } from './lib/exactExportScope';
 import {
   DESKTOP_IMAGE_MAX_PIXELS,
@@ -11890,20 +11893,21 @@ export function App() {
     emptyExportMessage(exportScopeInfo);
   // #2097, #2102: STEP and IGES write the scope without its mesh references,
   // which have no exact solid, and name the ones they leave out. A body
-  // Assemble draws from a part's own row is the exact writer's to decide.
+  // Assemble draws from a part's own row is read from that row's build: a
+  // pinned mesh reference is left out like any, and a pinned exact body is
+  // still the kernel's to refuse.
   const exactExport = useMemo(
     () =>
       doc && exportScopeInfo
         ? exactExportScope(
             exportScopeInfo,
-            (bodyId) =>
-              !exportDraw.fromRow.has(bodyId) &&
-              ownEntry(doc.derived.bodyRepresentations, bodyId)
-                ?.meshReference === true,
+            scopedMeshReference(doc, exportDraw, (rowId) =>
+              currentConfigurationRow(configurationRows, rowId)
+            ),
             (bodyId) => exportScopeBodyName(doc, exportDraw, bodyId)
           )
         : null,
-    [doc, exportScopeInfo, exportDraw]
+    [doc, exportScopeInfo, exportDraw, configurationRows]
   );
   const exactExportBodyIds = exactExport?.bodyIds ?? exportBodyIds;
   // Why STEP and IGES write nothing: the preview, then a scope of mesh
@@ -11912,19 +11916,6 @@ export function App() {
     previewLiveOutputRefusal(savePreviewActive, 'export-step') ??
     exactExport?.unavailableReason ??
     emptyExportMessage(exportScopeInfo);
-  // What the File menu, Tweak's rail and the compact tray say of STEP and
-  // IGES beside the scope every other export shares.
-  const exactExportControls: ExactExportControls | null =
-    exactExport &&
-    (exactExport.unavailableReason ||
-      exactExport.note ||
-      exactExport.scopeLabel)
-      ? {
-          unavailableReason: exactExport.unavailableReason,
-          note: exactExport.note,
-          scopeLabel: exactExport.scopeLabel
-        }
-      : null;
 
   /**
    * What the current selection is, and the figure that goes with it.
@@ -23255,6 +23246,8 @@ export function App() {
       pmiWarnings?: readonly string[];
       /** A row's mesh references an exact file left out, by name (#2102). */
       omittedMeshReferences?: readonly string[];
+      /** How many bodies the file writes, as the worker counted them. */
+      bodyCount?: number;
     }>;
     /** The status once the file is saved, when not the export's own. */
     completed?(bodies: string): string;
@@ -23262,10 +23255,14 @@ export function App() {
      * What the job writes. Another configuration row's bodies are the
      * kernel's to list, so the active row's own scope never stops its job.
      */
-    target: Pick<ExportTarget, 'bodyIds' | 'allShownBodies'>;
+    target: Pick<
+      ExportTarget,
+      'bodyIds' | 'allShownBodies' | 'omittedMeshReferences'
+    >;
     /**
-     * #2097, #2102: STEP or IGES, which write `exactExportBodyIds` and name
-     * the scope's mesh references they leave out.
+     * #2097, #2102: STEP or IGES, which leave mesh references out and name
+     * them: the active row's from its target, another row's from the
+     * worker's result.
      */
     exact?: boolean;
   }) {
@@ -23316,25 +23313,30 @@ export function App() {
         return;
       }
       trackUsage('export_completed');
-      const hiddenNote = exportScopeInfo?.hiddenExcluded
-        ? ` (${exportScopeInfo.hiddenExcluded} hidden left out)`
-        : '';
-      const written = input.exact ? exactExportBodyIds : exportBodyIds;
-      const bodies = `${countLabel(written.length, 'body', 'bodies')}${hiddenNote}`;
+      // The active scope's hidden bodies; another row writes all it shows.
+      const hiddenNote =
+        !input.target.allShownBodies && exportScopeInfo?.hiddenExcluded
+          ? ` (${exportScopeInfo.hiddenExcluded} hidden left out)`
+          : '';
+      // #2102: what the file holds, as the worker wrote it, never the
+      // active row's count for another row's file.
+      const written =
+        produced.bodyCount ??
+        (input.target.allShownBodies
+          ? exportBodyIds.length
+          : input.target.bodyIds.length);
+      const bodies = `${countLabel(written, 'body', 'bodies')}${hiddenNote}`;
       const pmiWarnings = produced.pmiWarnings ?? [];
       const pmiNote = stepPmiOmissionNote(pmiWarnings);
-      // #2102: the mesh references an exact file left out, named: the
-      // active scope's, or the ones the kernel found in another row.
-      const meshesLeftOut = !input.exact
-        ? 0
-        : input.target.allShownBodies
-          ? (produced.omittedMeshReferences?.length ?? 0)
-          : (exactExport?.meshReferenceIds.length ?? 0);
-      const meshNote = !input.exact
-        ? null
-        : input.target.allShownBodies
-          ? meshReferenceOmissionMessage(produced.omittedMeshReferences ?? [])
-          : (exactExport?.note ?? null);
+      // #2102: the mesh references an exact file left out, named: the ones
+      // the worker found in another row, or the active target's own.
+      const meshesOmitted = input.exact
+        ? (produced.omittedMeshReferences ??
+          input.target.omittedMeshReferences ??
+          [])
+        : [];
+      const meshesLeftOut = meshesOmitted.length;
+      const meshNote = meshReferenceOmissionMessage(meshesOmitted);
       const outcome =
         produced.warnings > 0
           ? `Exported ${input.label} with ${countLabel(produced.warnings, 'warning', 'warnings')}.`
@@ -23383,6 +23385,42 @@ export function App() {
     viewerRowId !== null && viewerRowId !== doc?.configurations?.activeRowId
       ? viewerRowId
       : null;
+
+  /**
+   * #2097, #2102, F06: what STEP and IGES of `rowId` write, known before the
+   * export from the document that export is built from: the active scope's
+   * split (`exactExport`), another row's own build, or null while that row
+   * is not built (the worker then splits it, and its result says).
+   */
+  function exactExportFor(rowId: string | null): ExactExportScope | null {
+    const set = doc?.configurations;
+    if (
+      rowId === null ||
+      !set ||
+      rowId === set.activeRowId ||
+      !set.rows.some((row) => row.id === rowId)
+    )
+      return exactExport;
+    const row = currentConfigurationRow(configurationRows, rowId);
+    return row ? exactRowExportScope(row) : null;
+  }
+  // What STEP and IGES of the row on screen write: every control and the
+  // desktop menu export that row (`shownExportRowId`), so they read it.
+  const shownExactExport =
+    shownExportRowId === null ? exactExport : exactExportFor(shownExportRowId);
+  // Why STEP and IGES of the row on screen cannot start: the active row's
+  // empty or mesh-only scope, or that row's own mesh-only build.
+  const shownExactExportReason =
+    shownExportRowId === null
+      ? exactExportBodyIds.length === 0
+        ? emptyExactExportReason
+        : null
+      : (previewLiveOutputRefusal(savePreviewActive, 'export-step') ??
+        shownExactExport?.unavailableReason ??
+        null);
+  // What the File menu, Tweak's rail and the compact tray say of STEP and
+  // IGES beside the scope every other export shares.
+  const shownExactExportControls = exactExportControls(shownExactExport);
 
   /**
    * F06: the document an export of what is on screen reads: the row View
@@ -23530,6 +23568,12 @@ export function App() {
     if (previewBlocksLiveOutput(output) || exportBlockedByUpdate()) {
       return null;
     }
+    // #2097, #2102: STEP and IGES of the row the target is built from.
+    const plan = exact ? exactExportFor(rowId) : null;
+    if (plan?.unavailableReason) {
+      setStatus(plan.unavailableReason);
+      return null;
+    }
     let target: ReturnType<typeof exportTarget>;
     try {
       target = exportTarget(rowId, exact);
@@ -23541,7 +23585,9 @@ export function App() {
       setStatus(exact ? emptyExactExportReason : emptyExportReason);
       return null;
     }
-    return target;
+    return plan && !target.allShownBodies
+      ? { ...target, omittedMeshReferences: plan.meshReferenceNames }
+      : target;
   }
 
   /**
@@ -23636,6 +23682,9 @@ export function App() {
           save: () => saveCadTextFile(fileName, 'step', result.text),
           warnings: 0,
           pmiWarnings: result.warnings,
+          ...(result.bodyCount !== undefined
+            ? { bodyCount: result.bodyCount }
+            : {}),
           ...(result.omittedMeshReferences
             ? { omittedMeshReferences: result.omittedMeshReferences }
             : {})
@@ -40612,13 +40661,14 @@ export function App() {
       label: 'Export STEP',
       group: 'File',
       icon: <Download size={16} aria-hidden="true" />,
-      // #2097: a scope of mesh references alone has no exact solid.
+      // #2097: a scope of mesh references alone has no exact solid; #2102:
+      // the references it leaves out are named before it runs. Both are
+      // the row on screen's, which the export writes.
       disabledReason:
         currentGeometrySnapshot !== null
           ? 'Wait for the model to finish updating'
-          : exactExportBodyIds.length === 0
-            ? emptyExactExportReason
-            : null,
+          : shownExactExportReason,
+      note: shownExactExport?.note ?? null,
       run: () => void handleExportStep()
     },
     {
@@ -41738,6 +41788,7 @@ export function App() {
       configurations: configurationView,
       features,
       onExportRow: handleExportConfigurationRow,
+      stepExport: (rowId) => exactExportControls(exactExportFor(rowId)),
       ...(editDisabledReason ? {} : { actions: configurationActions })
     },
     onSetPrintClearance: editDisabledReason
@@ -42188,8 +42239,8 @@ export function App() {
     ) : null;
   // Why IGES, which shares the File menu's STEP row, cannot export now.
   const compactExportReason =
-    exactExportBodyIds.length === 0
-      ? emptyExactExportReason
+    shownExactExportReason !== null
+      ? shownExactExportReason
       : parameterEditPending || parameterDraftActive
         ? 'Finish the parameter edit first'
         : null;
@@ -42236,6 +42287,7 @@ export function App() {
           },
           exportIges: {
             disabledReason: compactExportReason,
+            note: shownExactExport?.note ?? null,
             run: () => void handleExportIges()
           },
           archiveLocalSources: {
@@ -42422,7 +42474,7 @@ export function App() {
             exportScope={exportControlScope}
             exportWithheld={exportWithheldMessage}
             exportUnavailableReason={emptyExportReason}
-            exactExport={exactExportControls}
+            exactExport={shownExactExportControls}
             onExportStep={() => void handleExportStep()}
             onOpenMeshExport={openMeshExport}
             onViewActivityLog={openActivityLog}
@@ -42682,7 +42734,7 @@ export function App() {
           exportScope={exportControlScope}
           exportWithheld={exportWithheldMessage}
           exportUnavailableReason={emptyExportReason}
-          exactExport={exactExportControls}
+          exactExport={shownExactExportControls}
           saveState={presentedSaveState}
           saveToAccount={
             // Not known to be device-only until the account has answered.
@@ -42852,7 +42904,7 @@ export function App() {
             exportScope={exportControlScope}
             exportWithheld={exportWithheldMessage}
             exportUnavailableReason={emptyExportReason}
-            exactExport={exactExportControls}
+            exactExport={shownExactExportControls}
             onPreviewParameter={handlePreviewParameter}
             onSetParameter={(name, expression) =>
               handleSetParameter(name, expression)

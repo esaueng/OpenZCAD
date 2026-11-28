@@ -20,3 +20,15 @@ a reference through STEP and IGES, an exact selection beside a visible
 reference, a references-only project and a row export;
 `test/e2e/step-iges-mesh-reference-scope.spec.ts` checks the File menu state
 and the downloaded STEP.
+
+Review follow-up: every STEP and IGES entry point now reads the row its
+export writes. A mesh reference an Assemble part draws from another row is
+classified by that row's built body (`scopedMeshReference`), so it is left
+out and named instead of tripping the pinned-row refusal, which still
+covers pinned exact bodies. With View on another row, the File menu,
+palette and compact IGES take that row's split (`exactRowExportScope`);
+the configuration selector's STEP option does the same per row. The worker
+returns the body count it wrote, so another row's file is counted as that
+row's. The palette's Export STEP and the compact File rows name the
+references left out before the export. The macOS native File menu has no
+enable mechanism, so its Export STEP… states the same reason when chosen.

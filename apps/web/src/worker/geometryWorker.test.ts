@@ -1951,6 +1951,63 @@ describe('geometry worker rebuild coordination', () => {
     ).toBe(false);
   });
 
+  it("returns the bodies an exact file writes and a row's mesh references it leaves out (#2102)", async () => {
+    const box = 'body_box' as BodyId;
+    const scan = 'body_scan' as BodyId;
+    const exportStepReport = vi.fn(async () => ({
+      text: 'ISO-10303-21;',
+      warnings: []
+    }));
+    const exportIges = vi.fn(async () => 'S      1');
+    const documentExportBodies = vi.fn(async () => [
+      { bodyId: box, name: 'Box' },
+      { bodyId: scan, name: 'Scan', meshReference: true as const }
+    ]);
+    const { scope } = await installWorker(async () => derived('unused'), {
+      exportStepReport,
+      exportIges,
+      documentExportBodies
+    });
+    const document = createProjectDocument('Row', toUserId('user'));
+    // Another row's file: the worker lists and splits its bodies.
+    post(scope, {
+      type: 'export',
+      requestId: 'row-step',
+      document,
+      bodyIds: [],
+      allShownBodies: true,
+      format: 'step'
+    });
+    // The active row's file: the bodies the app sent, already exact.
+    post(scope, {
+      type: 'export',
+      requestId: 'scoped-iges',
+      document,
+      bodyIds: [box],
+      format: 'iges'
+    });
+    await vi.waitFor(() => {
+      expect(scope.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'export',
+          ok: true,
+          requestId: 'row-step',
+          bodyCount: 1,
+          omittedMeshReferences: ['Scan']
+        })
+      );
+      expect(scope.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'export',
+          ok: true,
+          requestId: 'scoped-iges',
+          bodyCount: 1
+        })
+      );
+    });
+    expect(exportStepReport).toHaveBeenCalledWith(document, [box], {});
+  });
+
   it('transfers binary mesh exports back with their request id', async () => {
     const exportMesh = vi.fn(async () => new Uint8Array([80, 75, 3, 4]));
     const { scope } = await installWorker(async () => derived('unused'), {

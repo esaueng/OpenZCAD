@@ -1,5 +1,14 @@
-import type { BodyId } from '@openzcad/shared';
-import type { ExportScope } from './exportScope';
+import {
+  getParameterHiddenBodyIds,
+  type AssemblyRowDraw
+} from '@openzcad/document-core';
+import { ownEntry, type BodyId, type ProjectDocument } from '@openzcad/shared';
+import { exportScope, type ExportScope } from './exportScope';
+import {
+  NO_ROW_DRAW,
+  exportScopeBodies,
+  exportScopeBodyName
+} from './modelExportScope';
 
 /**
  * #2097, #2102: what STEP and IGES write of an export scope. A mesh
@@ -14,6 +23,8 @@ export interface ExactExportScope {
   bodyIds: BodyId[];
   /** The scope's mesh references, in scope order, left out of the file. */
   meshReferenceIds: BodyId[];
+  /** Their names, as the note and the export's outcome say them. */
+  meshReferenceNames: string[];
   /** Names each mesh reference left out while exact solids still export. */
   note: string | null;
   /** Why STEP and IGES write nothing: every body in scope is a mesh reference. */
@@ -98,6 +109,7 @@ export function exactExportScope(
   return {
     bodyIds,
     meshReferenceIds,
+    meshReferenceNames: names,
     note: none ? null : meshReferenceOmissionMessage(names),
     unavailableReason: none ? meshReferenceOnlyMessage(names) : null,
     scopeLabel:
@@ -105,6 +117,68 @@ export function exactExportScope(
         ? exactScopeLabel(scope, bodyIds.length, meshReferenceIds.length)
         : null
   };
+}
+
+/** What the File menu, palette and compact controls show of `exact`. */
+export function exactExportControls(
+  exact: ExactExportScope | null
+): ExactExportControls | null {
+  return exact && (exact.unavailableReason || exact.note || exact.scopeLabel)
+    ? {
+        unavailableReason: exact.unavailableReason,
+        note: exact.note,
+        scopeLabel: exact.scopeLabel
+      }
+    : null;
+}
+
+/**
+ * Whether a scoped body is a mesh reference, read from the representation
+ * its file would be written from. F06: a body Assemble draws from a part's
+ * own row is that row's built body; while the row is not built, the body
+ * the part was made from, since a mesh reference is one in every row. A
+ * pinned exact body stays exact, so the kernel still refuses its export.
+ */
+export function scopedMeshReference(
+  document: ProjectDocument,
+  draw: AssemblyRowDraw,
+  rowDocument: (rowId: string) => ProjectDocument | null | undefined
+): (bodyId: BodyId) => boolean {
+  const own = (source: ProjectDocument, bodyId: BodyId) =>
+    ownEntry(source.derived.bodyRepresentations, bodyId);
+  return (bodyId) => {
+    const part = draw.fromRow.get(bodyId);
+    if (!part) return own(document, bodyId)?.meshReference === true;
+    const row =
+      part.pending || part.rowBodyId === null ? null : rowDocument(part.rowId);
+    const shown = row && part.rowBodyId ? own(row, part.rowBodyId) : undefined;
+    return (
+      (shown ?? own(document, part.componentBodyId))?.meshReference === true
+    );
+  };
+}
+
+/**
+ * F06: what STEP and IGES of a built configuration row write, before the
+ * export: every body the row shows (`documentExportBodies` in the kernel),
+ * split as the worker splits it (`exactRowExportBodies`).
+ */
+export function exactRowExportScope(row: ProjectDocument): ExactExportScope {
+  const hidden = getParameterHiddenBodyIds(row);
+  return exactExportScope(
+    exportScope(
+      exportScopeBodies(
+        row,
+        NO_ROW_DRAW,
+        (bodyId) => hidden.has(bodyId),
+        () => false
+      ),
+      null
+    ),
+    (bodyId) =>
+      ownEntry(row.derived.bodyRepresentations, bodyId)?.meshReference === true,
+    (bodyId) => exportScopeBodyName(row, NO_ROW_DRAW, bodyId)
+  );
 }
 
 /**
