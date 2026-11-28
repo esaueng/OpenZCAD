@@ -44156,6 +44156,17 @@ export function App() {
                       scope={parameterScope.scope}
                       anchorRef={keypadAnchorRef}
                       onDimensionModeChange={setCylinderDimensionMode}
+                      // A phone's sheet covers the guidance row, so the
+                      // section note stands in the sheet instead.
+                      {...(keypad.kind === 'offset' && offsetSectionNoteShown
+                        ? {
+                            sectionNote: (
+                              <SectionHidesEditNotice
+                                onTurnOff={turnSectionViewOff}
+                              />
+                            )
+                          }
+                        : {})}
                       {...(keypad.kind === 'extrude'
                         ? {
                             onEntryError: setRegionExtrudeEntryError,

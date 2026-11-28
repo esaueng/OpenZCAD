@@ -5,7 +5,8 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
-  type MutableRefObject
+  type MutableRefObject,
+  type ReactNode
 } from 'react';
 import {
   Check,
@@ -154,6 +155,13 @@ interface NumericKeypadProps {
   onEntryError?(error: string | null): void;
   /** Reveals an accepted Extrude hidden behind the section plane. */
   onShowFullModel?(): void;
+  /**
+   * The stage's section note (SectionHidesEditNotice), drawn in the phone
+   * sheet: the sheet covers the guidance row that otherwise carries it, and
+   * with the digits and the system keyboard up nothing above the sheet may
+   * be on screen at all.
+   */
+  sectionNote?: ReactNode;
   /**
    * Commit: evaluated value in document units, plus the raw text. `stored`
    * says the value is a stored size committed untouched (a converted or
@@ -518,6 +526,7 @@ function NumericKeypadControl({
   onPreview,
   onEntryError,
   onShowFullModel,
+  sectionNote,
   onCommit,
   commitDisabled = false,
   commitDisabledReason,
@@ -958,7 +967,26 @@ function NumericKeypadControl({
     // The phone sheet rides above the on-screen keyboard, which shrinks the
     // visual viewport rather than the layout one; a placed control keeps
     // above it too (keypadFloor reads the visual viewport).
-    const stopKeyboardInset = watchKeyboardInset(root, reposition);
+    // The sheet's height is capped by the visible height, not the layout
+    // viewport's (70dvh): with the system keyboard up a phone shows ~300 px,
+    // and a sheet taller than that hid its value row and the section note
+    // above the screen's top. Capped, the digits scroll under them instead.
+    const publishVisibleHeight = () => {
+      const visual = window.visualViewport;
+      if (visual && Math.abs(visual.scale - 1) < 0.01) {
+        root.style.setProperty(
+          '--keypad-visible-h',
+          `${Math.floor(visual.height)}px`
+        );
+      } else {
+        root.style.removeProperty('--keypad-visible-h');
+      }
+    };
+    publishVisibleHeight();
+    const stopKeyboardInset = watchKeyboardInset(root, () => {
+      publishVisibleHeight();
+      reposition();
+    });
     return () => {
       observer?.disconnect();
       window.removeEventListener('resize', reposition);
@@ -1486,6 +1514,21 @@ function NumericKeypadControl({
           </button>
         </div>
       )}
+      {placement === 'sheet' && overlayHost === null && sectionNote ? (
+        <div
+          className="keypad-section-note"
+          // The press keeps the value focused, so a phone's keyboard stays
+          // up, and focus returns to it once the note has gone.
+          onPointerDown={(event) => event.preventDefault()}
+          onClickCapture={() =>
+            requestAnimationFrame(() =>
+              inputRef.current?.focus({ preventScroll: true })
+            )
+          }
+        >
+          {sectionNote}
+        </div>
+      ) : null}
       {offsetMeaning !== null && (
         <p className="keypad-meaning" id={meaningId}>
           {offsetMeaning}
