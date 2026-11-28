@@ -246,13 +246,18 @@ export function useConfigurationRowGeometry(
   current.current = state;
   const retryRef = useRef(retry);
   retryRef.current = retry;
+  // Whether the model is built, read as each row starts: a live rebuild
+  // (a font or a source recovering) holds off the next row, but never stops
+  // one under way.
+  const readyRef = useRef(ready);
+  readyRef.current = ready;
   // Starts whatever the rows of this geometry still need; the effect below
   // sets it, and it is null while there is nothing to build for.
   const pump = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const document = latest.current;
-    if (!document || !build || !ready || wanted.length === 0) return;
+    if (!document || !build || wanted.length === 0) return;
     const rows = wanted;
     // Each row's last build of this geometry: the `retry` it answered, and
     // whether another try is worth it (a stand-in, or refused). A row
@@ -276,7 +281,7 @@ export function useConfigurationRowGeometry(
       running = true;
       try {
         for (;;) {
-          if (abort.signal.aborted) return;
+          if (abort.signal.aborted || !readyRef.current) return;
           const rowId = rows.find(due);
           if (rowId === undefined) return;
           const answered = retryRef.current;
@@ -325,13 +330,13 @@ export function useConfigurationRowGeometry(
       pump.current = null;
       abort.abort();
     };
-  }, [contentKey, build, wanted, ready]);
+  }, [contentKey, build, wanted]);
 
-  // Another try was asked for: the rows that are not being built take it
-  // up now, and the one that is, when it lands.
+  // Another try was asked for, or the model is built again: the rows that
+  // are not being built take it up now, and the one that is, when it lands.
   useEffect(() => {
-    pump.current?.();
-  }, [retry]);
+    if (ready) pump.current?.();
+  }, [retry, ready]);
 
   // Rows no longer named, or of another project, are not shown.
   return useMemo(() => {

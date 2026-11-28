@@ -340,6 +340,57 @@ describe('a configuration row built as a stand-in', () => {
     expect(signals[0]!.aborted).toBe(false);
   });
 
+  it('keeps a row build under way while the model rebuilds, and builds nothing new until it is ready', async () => {
+    const signals: AbortSignal[] = [];
+    let finish: (ready: GeometryReadyState) => void = () => {};
+    const build = vi.fn<BuildRowGeometry>((_row, options) => {
+      signals.push(options.signal);
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    });
+    const document = plate();
+    const { result, rerender } = renderHook(
+      ({ ready }) =>
+        useConfigurationRowGeometry(document, ['large'], build, ready),
+      { initialProps: { ready: true } }
+    );
+    await waitFor(() => expect(build).toHaveBeenCalledTimes(1));
+    // A font recovers: the model rebuilds live while the row solves.
+    rerender({ ready: false });
+    rerender({ ready: true });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(signals[0]!.aborted).toBe(false);
+    expect(build).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      finish(clean);
+    });
+    await waitFor(() =>
+      expect(result.current.builds.get('large')).toMatchObject({
+        standIn: false
+      })
+    );
+    expect(build).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts no row while the model is not built, and starts it once it is', async () => {
+    const build = vi.fn<BuildRowGeometry>(() => Promise.resolve(clean));
+    const document = plate();
+    const { rerender } = renderHook(
+      ({ ready }) =>
+        useConfigurationRowGeometry(document, ['large'], build, ready),
+      { initialProps: { ready: false } }
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(build).not.toHaveBeenCalled();
+    rerender({ ready: true });
+    await waitFor(() => expect(build).toHaveBeenCalledTimes(1));
+  });
+
   it('still stops a build under way when the geometry it is of changes', async () => {
     const signals: AbortSignal[] = [];
     const build = vi.fn<BuildRowGeometry>((_row, options) => {
