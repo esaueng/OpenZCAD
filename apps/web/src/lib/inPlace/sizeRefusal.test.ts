@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   blendRefusalText,
   blendSizesWithUnit,
+  quotedBlendSizes,
+  refusalSizeText,
   smallerSizeIn,
   withoutFeatureLead
 } from './sizeRefusal';
@@ -260,5 +262,31 @@ describe("a refusal's sizes in the document's display unit", () => {
         'Fillet 1'
       )
     ).toContain('radius 0.5 in.');
+  });
+});
+
+// Review of #2466: rounded to the display unit, a refused 12.701 mm and a
+// retry at 12.699 mm that builds both read "0.5 in", so the refusal offered
+// the size it had just refused.
+describe('a refused size and the one that builds stay apart', () => {
+  const inch = { units: 'mm', displayUnits: 'inch' } as const;
+  const close =
+    'Fillet could not be created on 1 selected edge with radius 12.701. Try a smaller radius: radius 12.699 builds here.';
+
+  it('gives both the decimals that tell them apart', () => {
+    expect(blendSizesWithUnit(close, inch)).toBe(
+      'Fillet could not be created on 1 selected edge with radius 0.50004 in. Try a smaller radius: radius 0.49996 in builds here.'
+    );
+  });
+
+  it('quotes the sizes it keeps apart', () => {
+    expect(quotedBlendSizes(close)).toEqual(['12.701', '12.699']);
+    expect(refusalSizeText('12.699', inch, quotedBlendSizes(close))).toBe(
+      '0.49996 in'
+    );
+  });
+
+  it('keeps the usual precision when the sizes already read apart', () => {
+    expect(refusalSizeText('6.35', inch, ['12.7', '6.35'])).toBe('0.25 in');
   });
 });

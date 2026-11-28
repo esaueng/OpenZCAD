@@ -1,4 +1,5 @@
 import {
+  convertLength,
   displayLengthName,
   documentDisplayUnits,
   type ProjectDocument
@@ -119,14 +120,62 @@ const BARE_WALL_THAT_BUILDS = new RegExp(
 export type RefusalSizeUnit =
   string | Pick<ProjectDocument, 'units' | 'displayUnits'>;
 
-/** One quoted stored-unit size as `unit` shows it, with its unit. */
-export function refusalSizeText(size: string, unit: RefusalSizeUnit): string {
+/** A length with `decimals` places at most, without float noise. */
+function fixedText(value: number, decimals: number): string {
+  const number = Number(value.toFixed(decimals));
+  return String(Object.is(number, -0) ? 0 : number);
+}
+
+/**
+ * One quoted stored-unit size as `unit` shows it, with its unit. `among` is
+ * every size the same refusal quotes (`quotedBlendSizes`). A size that
+ * differs from one of them is given the decimals that keep the two apart:
+ * a refusal at 12.701 mm whose retry at 12.699 mm builds reads 0.50004 in
+ * and 0.49996 in, not "0.5 in" twice, so the size it offers is never one a
+ * user could retype and get the refused size back.
+ */
+export function refusalSizeText(
+  size: string,
+  unit: RefusalSizeUnit,
+  among: readonly string[] = []
+): string {
   if (typeof unit === 'string') return `${size} ${unit}`;
   const shown = documentDisplayUnits(unit);
   // Shown in its own unit, the size keeps the adapter's digits.
-  return shown === unit.units
-    ? `${size} ${displayLengthName(shown)}`
-    : formatShownLength(Number(size), unit.units, shown);
+  if (shown === unit.units) return `${size} ${displayLengthName(shown)}`;
+  const value = Number(size);
+  const others = among
+    .map(Number)
+    .filter((other) => Number.isFinite(other) && other !== value);
+  const text = formatShownLength(value, unit.units, shown);
+  if (
+    others.every(
+      (other) => formatShownLength(other, unit.units, shown) !== text
+    )
+  )
+    return text;
+  const toShown = (stored: number) => convertLength(stored, unit.units, shown);
+  const mine = toShown(value);
+  for (let decimals = 4; decimals <= 12; decimals += 1) {
+    const candidate = fixedText(mine, decimals);
+    if (
+      others.every((other) => fixedText(toShown(other), decimals) !== candidate)
+    )
+      return `${candidate} ${displayLengthName(shown)}`;
+  }
+  return `${fixedText(mine, 12)} ${displayLengthName(shown)}`;
+}
+
+/**
+ * The bare sizes a blend refusal's adapter sentence quotes, in order: the
+ * refused one and the one that builds. Empty for any other text.
+ */
+export function quotedBlendSizes(adapterText: string): string[] {
+  if (!ADAPTER_SENTENCE.test(adapterText)) return [];
+  return [
+    BARE_REFUSED_SIZE.exec(adapterText)?.[3],
+    BARE_QUOTED_SIZE.exec(adapterText)?.[3]
+  ].filter((size): size is string => size !== undefined);
 }
 
 /**
@@ -157,16 +206,17 @@ export function blendSizesWithUnit(
     );
   }
   if (!ADAPTER_SENTENCE.test(adapterText)) return adapterText;
+  const among = quotedBlendSizes(adapterText);
   return adapterText
     .replace(
       BARE_REFUSED_SIZE,
       (_, lead: string, _dimension: string, size: string) =>
-        `${lead}${refusalSizeText(size, unit)}`
+        `${lead}${refusalSizeText(size, unit, among)}`
     )
     .replace(
       BARE_QUOTED_SIZE,
       (_, lead: string, _dimension: string, size: string) =>
-        `${lead}${refusalSizeText(size, unit)} builds here.`
+        `${lead}${refusalSizeText(size, unit, among)} builds here.`
     );
 }
 

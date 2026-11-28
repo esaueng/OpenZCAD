@@ -1431,6 +1431,32 @@ describe('a blend refused at a size another builds at', () => {
     expect(onTrySize).toHaveBeenCalledWith('radius', 6.35);
   });
 
+  // Review of #2466: the button offered "Use 0.5 in" for a retry that only
+  // builds at 12.699 mm, beside a refusal at 12.701 mm that read the same.
+  it('offers a size that reads apart from the refused one', () => {
+    const onTrySize = vi.fn();
+    render(
+      <InPlaceCommandBar
+        title="Edit Fillet"
+        hint="Drag the radius"
+        refusal={
+          'Feature "Fillet": Fillet could not be created on 1 selected edge with radius 12.701. Try a smaller radius: radius 12.699 builds here.'
+        }
+        refusalFeatureName="Fillet"
+        unitLabel={{ units: 'mm', displayUnits: 'inch' }}
+        onTrySize={onTrySize}
+        canFinish={false}
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'radius 0.50004 in. Try a smaller radius: radius 0.49996 in builds here.'
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Use 0.49996 in' }));
+    expect(onTrySize).toHaveBeenCalledWith('radius', 12.699);
+  });
+
   // Re-check of #2405: a name holding `": ` read like the adapter's
   // sentence, so the bar's fallback put the unit after the name's size.
   const SPOOF =

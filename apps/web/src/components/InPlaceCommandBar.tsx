@@ -21,6 +21,7 @@ import { booleanOperandRole, type BodyPick } from '../lib/inPlace/tools';
 import { spokenValueName } from '../lib/inPlace/chipNames';
 import {
   blendSizesWithUnit,
+  quotedBlendSizes,
   refusalSizeText,
   smallerSizeIn,
   withoutFeatureLead,
@@ -624,7 +625,12 @@ export function InPlaceCommandBar({
         >
           Use{' '}
           {unitLabel
-            ? refusalSizeText(String(smaller.size), unitLabel)
+            ? refusalSizeText(
+                String(smaller.size),
+                unitLabel,
+                // Kept apart from the refused size, as the sentence is.
+                lead ? quotedBlendSizes(lead.text) : []
+              )
             : smaller.size}
         </button>
       ) : null}
