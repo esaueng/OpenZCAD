@@ -1,4 +1,5 @@
 import { Scissors } from 'lucide-react';
+import { OWN_ENTER_ATTRIBUTE } from '../lib/exactEntryShortcut';
 import { FACE_OFFSET_SECTION_NOTE } from '../lib/faceOffsetSectionVisibility';
 
 export interface SectionHidesEditNoticeProps {
@@ -15,7 +16,13 @@ export function SectionHidesEditNotice({
   onTurnOff
 }: SectionHidesEditNoticeProps) {
   return (
-    <div className="section-hidden-notice" role="note">
+    <div
+      className="section-hidden-notice"
+      role="note"
+      // Enter on Turn off section is the button's, not the pick's value
+      // entry, which would cancel the press and open the keypad instead.
+      {...{ [OWN_ENTER_ATTRIBUTE]: '' }}
+    >
       <span className="section-hidden-notice-line">
         <Scissors size={14} aria-hidden="true" />
         <strong>{FACE_OFFSET_SECTION_NOTE}</strong>

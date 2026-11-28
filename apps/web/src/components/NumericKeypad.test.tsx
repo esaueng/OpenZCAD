@@ -26,6 +26,7 @@ import type { CommandDiagnostic } from '../lib/interaction/machine';
 import type { SelectionCalloutOperation } from '../lib/selectionCallout';
 import { prepareCommandChip } from '../lib/inPlace/chipNames';
 import { CompactOverlayHostContext } from './compact/compactSlots';
+import { DisplayUnitsProvider } from '../lib/displayUnits';
 
 /** Answers `(pointer: fine)` as a mouse (true) or a touch screen (false). */
 function stubPointer(fine: boolean) {
@@ -1161,6 +1162,110 @@ describe('a refusal on the control', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try 2.5 mm' }));
     expect(onPreview).toHaveBeenLastCalledWith(2.5);
     expect(screen.getByRole('textbox', { name: 'Radius' })).toHaveValue('2.5');
+  });
+});
+
+// Preview check of #2466: in an inch view, Try typed the proved size back
+// at three decimals of an inch, so 12.699 mm went in as 0.5 in: 12.7 mm, a
+// size the adapter never built.
+describe('a refusal on the control, shown in inches', () => {
+  it('names the proved size in inches and enters it at full precision', () => {
+    const onPreview = vi.fn();
+    const onCommit = vi.fn();
+    const keypad = (verdict: PreviewVerdict) => (
+      <DisplayUnitsProvider units="inch">
+        <NumericKeypad
+          request={{
+            kind: 'edge',
+            label: 'Radius',
+            initial: '0.5',
+            selectInitial: false,
+            unitKind: 'length'
+          }}
+          units="mm"
+          scope={{}}
+          anchorRef={{ current: null }}
+          onPreview={onPreview}
+          onCommit={onCommit}
+          onCancel={vi.fn()}
+          verdict={verdict}
+          commitRefused={verdict.status === 'refused'}
+          commitDisabled={verdict.status === 'refused'}
+          refusal={{
+            operation: {
+              title: 'Fillet',
+              error: {
+                message:
+                  'Fillet could not be created on 1 selected edge with radius 12.701. Try a smaller radius: radius 12.699 builds here.',
+                advice: {
+                  operation: 'fillet',
+                  edges: 1,
+                  kind: 'smaller-size',
+                  size: 12.699,
+                  reason:
+                    'Radius 12.701 is too large here; radius 12.699 builds.'
+                }
+              },
+              onEditCulprit: vi.fn(),
+              onViewDetails: vi.fn(),
+              onKeepLastValid: vi.fn(),
+              onSelectAllEdges: vi.fn()
+            }
+          }}
+        />
+      </DisplayUnitsProvider>
+    );
+    const { rerender } = render(keypad({ value: 12.7, status: 'refused' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Try 0.49996 in' }));
+    // The proved size itself, not its inch text read back
+    // (12.698999999993399).
+    expect(onPreview).toHaveBeenLastCalledWith(12.699);
+    rerender(keypad({ value: 12.699, status: 'built' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply radius' }));
+    expect(onCommit).toHaveBeenLastCalledWith(12.699, '12.699', true);
+  });
+});
+
+// Re-check of 3837a717: a typed entry is the host's to clean of conversion
+// noise; only an untouched stored size is committed as stored.
+describe('what a commit says it holds', () => {
+  function pad(onCommit: (value: number, raw: string, stored?: true) => void) {
+    render(
+      <DisplayUnitsProvider units="inch">
+        <NumericKeypad
+          request={{
+            kind: 'edge',
+            label: 'Radius',
+            initial: '12.7',
+            unitKind: 'length'
+          }}
+          units="mm"
+          scope={{}}
+          anchorRef={{ current: null }}
+          onPreview={vi.fn()}
+          onCommit={onCommit}
+          onCancel={vi.fn()}
+          verdict={null}
+        />
+      </DisplayUnitsProvider>
+    );
+    return screen.getByRole('textbox', { name: 'Radius' });
+  }
+
+  it('says a typed entry is typed', () => {
+    const onCommit = vi.fn();
+    const input = pad(onCommit);
+    fireEvent.change(input, { target: { value: '0.3' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onCommit).toHaveBeenCalledOnce();
+    expect(onCommit.mock.lastCall).toHaveLength(2);
+  });
+
+  it('says the untouched converted prefill is stored', () => {
+    const onCommit = vi.fn();
+    const input = pad(onCommit);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onCommit).toHaveBeenLastCalledWith(12.7, '12.7', true);
   });
 });
 

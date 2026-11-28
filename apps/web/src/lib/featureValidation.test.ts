@@ -480,7 +480,10 @@ describe('the refusing warning without its feature name', () => {
 describe('a rejected edit in the document unit', () => {
   const sentence =
     'Chamfer could not be created on 1 selected edge with distance 0.5. Try a smaller distance: distance 0.395 builds here.';
-  const reject = (name: string, unit: string | null) =>
+  const reject = (
+    name: string,
+    unit: Parameters<typeof validatedFeatureRejection>[0]['unit']
+  ) =>
     validatedFeatureRejection({
       featureName: name,
       featureId: toFeatureId('feat_chamfer'),
@@ -518,6 +521,16 @@ describe('a rejected edit in the document unit', () => {
 
   it('leaves sizes bare without a unit', () => {
     expect(reject('Chamfer 1', null)?.message).toBe(sentence);
+  });
+
+  // Preview check of #2466: History's "Edit not saved" card quoted a
+  // fillet's sizes in millimetres in an inch view of a millimetre model.
+  it("writes the sizes in the document's display unit", () => {
+    expect(
+      reject('Chamfer 1', { units: 'mm', displayUnits: 'inch' })?.message
+    ).toBe(
+      'Chamfer could not be created on 1 selected edge with distance 0.02 in. Try a smaller distance: distance 0.016 in builds here.'
+    );
   });
 });
 

@@ -530,8 +530,12 @@ function geometryError(
   ) {
     return `Arc sweep must not exceed ${MAX_SKETCH_ARC_SWEEP_DEGREES} degrees.`;
   }
+  // Exactly one turn forward is a whole circle, which the sketch draws and
+  // an exact sweep follows as a closed path (#2332). One turn backwards
+  // wraps to no sweep at all, as two equal angles do.
+  const fullTurn = rawArcSweep === MAX_SKETCH_ARC_SWEEP_DEGREES;
   const arcSweep = rawArcSweep === null ? null : Math.abs(rawArcSweep % 360);
-  if (arcSweep !== null && (arcSweep < 1 || 360 - arcSweep < 1)) {
+  if (arcSweep !== null && !fullTurn && (arcSweep < 1 || 360 - arcSweep < 1)) {
     return 'Arc sweep must be at least 1 degree.';
   }
   return null;

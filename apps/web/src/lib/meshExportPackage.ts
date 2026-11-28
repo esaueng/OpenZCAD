@@ -139,6 +139,15 @@ export interface MeshExportJob {
   }): Promise<{
     save(): Promise<boolean>;
     warnings: number;
+    /**
+     * #2097, #2102: the mesh references an exact (STEP or IGES) file left
+     * out, by name, and what the export says of them, from the kernel's
+     * plan of the file.
+     */
+    omittedMeshReferences?: readonly string[];
+    meshReferenceNote?: string;
+    /** How many bodies the file writes, as the worker counted them. */
+    bodyCount?: number;
     /** An exact file's bodies written with a shell in separate parts. */
     shellWarnings?: readonly string[];
   }>;

@@ -5,7 +5,8 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
-  type MutableRefObject
+  type MutableRefObject,
+  type ReactNode
 } from 'react';
 import {
   Check,
@@ -40,6 +41,7 @@ import { watchKeyboardInset } from '../lib/keyboardInset';
 import { MODEL_PANEL_OBSTACLES } from '../lib/selectionCalloutView';
 import { formatNumber } from '../lib/model';
 import {
+  fieldNumberText,
   isPlainLengthNumber,
   shownLengthText,
   useDisplayUnits
@@ -153,8 +155,19 @@ interface NumericKeypadProps {
   onEntryError?(error: string | null): void;
   /** Reveals an accepted Extrude hidden behind the section plane. */
   onShowFullModel?(): void;
-  /** Commit: evaluated value in document units, plus the raw text. */
-  onCommit(value: number, raw: string): void;
+  /**
+   * The stage's section note (SectionHidesEditNotice), drawn in the phone
+   * sheet: the sheet covers the guidance row that otherwise carries it, and
+   * with the digits and the system keyboard up nothing above the sheet may
+   * be on screen at all.
+   */
+  sectionNote?: ReactNode;
+  /**
+   * Commit: evaluated value in document units, plus the raw text. `stored`
+   * says the value is a stored size committed untouched (a converted or
+   * stored prefill, or a refusal's Try), not one read from typed text.
+   */
+  onCommit(value: number, raw: string, stored?: true): void;
   /** Exact preview refused the current value; entry stays editable. */
   commitDisabled?: boolean;
   commitDisabledReason?: string | null;
@@ -513,6 +526,7 @@ function NumericKeypadControl({
   onPreview,
   onEntryError,
   onShowFullModel,
+  sectionNote,
   onCommit,
   commitDisabled = false,
   commitDisabledReason,
@@ -561,17 +575,46 @@ function NumericKeypadControl({
   const [dimensionMode, setDimensionMode] = useState(request.dimensionMode);
   const [entryUnit, setEntryUnit] = useState<KeypadUnit>(initialEntryUnit);
   /**
+   * The proved size a refusal's Try put in: the text it showed, in the
+   * entry unit it was written for, and the stored size itself.
+   */
+  const tried = useRef<{
+    raw: string;
+    unit: KeypadUnit;
+    stored: number;
+  } | null>(null);
+  /** Whether the entry is the untouched text a Try put in. */
+  const triedEntry = (raw: string, unit: KeypadUnit) =>
+    tried.current !== null &&
+    raw === tried.current.raw &&
+    unit === tried.current.unit;
+  /** Whether the entry is a stored size, untouched: a prefill or a Try. */
+  const storedEntry = (raw: string, unit: KeypadUnit) =>
+    triedEntry(raw, unit) ||
+    (raw === prefill &&
+      unit === initialEntryUnit &&
+      (convertsPrefill || request.initialIsStored === true));
+  /**
    * The entry as the document reads it. An untouched converted prefill is
    * the stored value itself, not its rounded display: Enter on it commits
-   * exactly what was there.
+   * exactly what was there. So is an untouched Try: the size that was
+   * proved, never its display text read back (12.699 mm shown in inches
+   * read back as 12.698999999993399 mm).
    */
   const evaluateEntry = (
     raw: string,
     unit: KeypadUnit,
     mode: typeof dimensionMode
   ): KeypadEvaluation => {
-    const result =
-      convertsPrefill && raw === prefill && unit === initialEntryUnit
+    const result = triedEntry(raw, unit)
+      ? evaluateKeypadInput(
+          String(tried.current!.stored),
+          request.unitKind === 'length' ? units : unit,
+          units,
+          scope,
+          mode
+        )
+      : convertsPrefill && raw === prefill && unit === initialEntryUnit
         ? evaluateKeypadInput(request.initial, units, units, scope, mode)
         : evaluateKeypadInput(raw, unit, units, scope, mode);
     // A Diameter or Radius of zero or less is no size: refused at the
@@ -924,7 +967,26 @@ function NumericKeypadControl({
     // The phone sheet rides above the on-screen keyboard, which shrinks the
     // visual viewport rather than the layout one; a placed control keeps
     // above it too (keypadFloor reads the visual viewport).
-    const stopKeyboardInset = watchKeyboardInset(root, reposition);
+    // The sheet's height is capped by the visible height, not the layout
+    // viewport's (70dvh): with the system keyboard up a phone shows ~300 px,
+    // and a sheet taller than that hid its value row and the section note
+    // above the screen's top. Capped, the digits scroll under them instead.
+    const publishVisibleHeight = () => {
+      const visual = window.visualViewport;
+      if (visual && Math.abs(visual.scale - 1) < 0.01) {
+        root.style.setProperty(
+          '--keypad-visible-h',
+          `${Math.floor(visual.height)}px`
+        );
+      } else {
+        root.style.removeProperty('--keypad-visible-h');
+      }
+    };
+    publishVisibleHeight();
+    const stopKeyboardInset = watchKeyboardInset(root, () => {
+      publishVisibleHeight();
+      reposition();
+    });
     return () => {
       observer?.disconnect();
       window.removeEventListener('resize', reposition);
@@ -1117,6 +1179,9 @@ function NumericKeypadControl({
       normalizedRaw !== undefined
     ) {
       if (unchangedTotal(value, entryUnit) && normalizedValue === 0) onCancel();
+      // Said only when it is so, so a typed commit reads as it always did.
+      else if (!evaluation.isExpression && storedEntry(value, entryUnit))
+        onCommit(normalizedValue, normalizedRaw, true);
       else onCommit(normalizedValue, normalizedRaw);
     }
   };
@@ -1449,6 +1514,21 @@ function NumericKeypadControl({
           </button>
         </div>
       )}
+      {placement === 'sheet' && overlayHost === null && sectionNote ? (
+        <div
+          className="keypad-section-note"
+          // The press keeps the value focused, so a phone's keyboard stays
+          // up, and focus returns to it once the note has gone.
+          onPointerDown={(event) => event.preventDefault()}
+          onClickCapture={() =>
+            requestAnimationFrame(() =>
+              inputRef.current?.focus({ preventScroll: true })
+            )
+          }
+        >
+          {sectionNote}
+        </div>
+      ) : null}
       {offsetMeaning !== null && (
         <p className="keypad-meaning" id={meaningId}>
           {offsetMeaning}
@@ -1498,25 +1578,27 @@ function NumericKeypadControl({
         <EditRefusal
           operation={explained.operation}
           variant="control"
-          // The refusal's sizes are document-unit lengths, so they are
-          // named in that unit and typed back in the entry's own.
+          // The refusal's sizes are document-unit lengths: named in the
+          // display unit, and typed back in the entry's own at full
+          // precision, so the value entered is the size that was proved
+          // (three decimals of an inch could round it to one that was not).
           unitLabel={
             request.unitKind === 'length'
-              ? unitLabel('length', units)
+              ? { units, displayUnits: shown }
               : unitText
           }
           lineId={reasonId}
-          onTrySize={(size) =>
-            previewIfValid(
-              formatNumber(
-                request.unitKind === 'length' &&
-                  entryUnit !== 'deg' &&
-                  entryUnit !== 'count'
-                  ? convertLength(size, units, entryUnit)
-                  : size
-              )
-            )
-          }
+          onTrySize={(size) => {
+            const raw = fieldNumberText(
+              request.unitKind === 'length' &&
+                entryUnit !== 'deg' &&
+                entryUnit !== 'count'
+                ? convertLength(size, units, entryUnit)
+                : size
+            );
+            tried.current = { raw, unit: entryUnit, stored: size };
+            previewIfValid(raw);
+          }}
           onOpenChange={setExplaining}
           {...(explained.onPickAnother
             ? { onPickAnother: explained.onPickAnother }

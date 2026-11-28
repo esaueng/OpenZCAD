@@ -1454,6 +1454,33 @@
   bottom: var(--tour-bottom);
 }
 
+/* A notice in the guidance row (a refusal's Keep and Why?, the section
+   note's Turn off section) stands on a card over the search bar, and wider
+   than the bar it rose into the corner the card keeps: at 1280 × 800 the
+   folded guide stood over Turn off section's first letters. The guide
+   stands above the row, by the foot the row publishes (--lane-base), and
+   where it already stands higher it stays. Under 1240px it keeps the
+   notice stack's room above that foot (70 activity pill + 34 toast + 20),
+   as its 180px does over the bare bar. An upright touch phone places the
+   card in phone-stage.css, and its compact sheet carries the notice. */
+@media (pointer: fine), (min-width: 521px) {
+  .workspace.column-layout
+    .viewer-area:has(.command-bar-lane .workspace-hint.has-notice)
+    .workspace-tour {
+    bottom: max(var(--tour-bottom, 60px), var(--lane-base));
+  }
+}
+
+@container viewer-area (max-width: 1239px) {
+  @media (pointer: fine), (min-width: 521px) {
+    .workspace.column-layout
+      .viewer-area:has(.command-bar-lane .workspace-hint.has-notice)
+      .workspace-tour {
+      bottom: max(var(--tour-bottom, 180px), calc(var(--lane-base) + 124px));
+    }
+  }
+}
+
 /* A command's Options open up from the bar's left edge, the corner the
    tour card stands over: Box's Corner X/Y/Z covered the card's text and the
    card the options' edge (first-run, 1050px). The card stands aside while

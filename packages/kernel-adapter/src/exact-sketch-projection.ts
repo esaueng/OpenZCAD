@@ -17,6 +17,7 @@ import {
   type Vec3
 } from '@openzcad/geometry';
 import type {
+  BodyId,
   FeatureNode,
   ProjectDocument,
   SketchNode,
@@ -42,6 +43,36 @@ import { adapterRefusalRecord } from './adapter-refusal';
  * the card reads it as a lost pick, the way it reads a vanished fillet edge.
  */
 const MISSING_SOURCE = new WeakSet<SketchProjectionState>();
+
+/**
+ * I01: how a linked source's body stands at the sketch's place in the build:
+ * consumed by a feature before the sketch, not built yet (a later feature
+ * makes it, or the feature that would pass it through is suppressed), or
+ * the shape a source edge is re-found on. `resolveOne` refuses the first
+ * two; `sketchProjectionBodies` lists the third, from this same lookup.
+ */
+function sourceBodyAtHistory(
+  result: Pick<ExactBuildResult, 'shapes' | 'consumed'>,
+  bodyId: BodyId
+): ExactShape | 'consumed' | 'unavailable' {
+  if (result.consumed.has(bodyId)) return 'consumed';
+  return result.shapes.get(bodyId) ?? 'unavailable';
+}
+
+/**
+ * I01: the bodies a linked projection of a sketch built here can follow,
+ * sorted: every body `sourceBodyAtHistory` finds a shape for. Published per
+ * sketch as `derived.sketchProjectionBodies`, so the browser's Project hover
+ * refuses a body the build would not find at the sketch, and stays dark for
+ * a sketch the build did not reach (rolled back, suppressed, paused, failed).
+ */
+export function sketchProjectionBodies(
+  result: Pick<ExactBuildResult, 'shapes' | 'consumed'>
+): BodyId[] {
+  return [...result.shapes.keys()]
+    .filter((bodyId) => typeof sourceBodyAtHistory(result, bodyId) === 'object')
+    .sort();
+}
 
 /**
  * I01 (schema v33): re-project every linked projection of `sketch` at the
@@ -70,6 +101,8 @@ export function resolveSketchProjectionsAtHistory(
   const states = new Map<string, SketchProjectionState>();
   const overrides = new Map<string, SketchObjectData>();
   const linked = new Set<string>();
+  // Taken before anything here can fail; recorded only once it all held.
+  const bodies = sketchProjectionBodies(result);
   try {
     for (const objectId of sketch.objectIds) {
       const node = document.nodes[objectId];
@@ -135,6 +168,7 @@ export function resolveSketchProjectionsAtHistory(
       result.sketchObjectOverrides?.delete(objectId);
       result.sketchProjections?.delete(objectId);
     }
+    result.sketchProjectionBodies?.delete(sketch.sketchId);
     (result.sketchProjectionFailures ??= new Map()).set(
       sketch.sketchId,
       error instanceof Error
@@ -144,6 +178,7 @@ export function resolveSketchProjectionsAtHistory(
     throw error;
   }
   result.sketchProjectionFailures?.delete(sketch.sketchId);
+  (result.sketchProjectionBodies ??= new Map()).set(sketch.sketchId, bodies);
   for (const objectId of sketch.objectIds) {
     const data = overrides.get(objectId);
     if (data) (result.sketchObjectOverrides ??= new Map()).set(objectId, data);
@@ -187,13 +222,13 @@ function resolveOne(
   // A body a Boolean, transform or other feature has consumed is still in
   // `shapes`, but it is no longer part of the model at this point: its
   // edges are not projected.
-  if (result.consumed.has(source.bodyId)) {
+  const shape = sourceBodyAtHistory(result, source.bodyId);
+  if (shape === 'consumed') {
     return broken(
       `its source body was consumed by a feature before the sketch (source feature "${sourceFeatureName}"); re-pick the edge on the body that replaced it.`
     );
   }
-  const shape = result.shapes.get(source.bodyId);
-  if (!shape) {
+  if (shape === 'unavailable') {
     return broken(
       `its source body is unavailable at the sketch's place in the history (source feature "${sourceFeatureName}").`
     );

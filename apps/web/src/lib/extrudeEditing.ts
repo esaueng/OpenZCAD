@@ -1,6 +1,5 @@
 import { commandFactories } from '@openzcad/command-system';
 import {
-  displayLengthName,
   ownEntry,
   isFeatureSuppressed,
   type BodyId,
@@ -334,7 +333,7 @@ export function extrudePreviewError(
         ownEntry(derived.bodyRepresentations, target.resultBodyId)
       ),
       documentMoved: false,
-      unit: displayLengthName(document.units)
+      unit: document
     });
     if (rejection) return `${target.featureName}: ${rejection.message}`;
   }

@@ -9,6 +9,7 @@ import {
 import {
   FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
   FEATURE_SUPPRESSED_METADATA_KEY,
+  type FeatureId,
   isFeatureRollbackSuppressed,
   isFeatureSuppressed,
   toUserId,
@@ -29,6 +30,7 @@ import {
   rowResume,
   rowResumeAlreadyFailing,
   withFeatureAttribution,
+  withNamesakeSteps,
   validateHistoryResume
 } from './historyResume';
 
@@ -694,5 +696,42 @@ describe('activeResumePrompt', () => {
     expect(
       activeResumePrompt(null, { projectId: 'p1', version: 4 })
     ).toBeNull();
+  });
+});
+
+// Preview check of #2440: the Resume dialog listed namesake rows alike.
+describe('withNamesakeSteps', () => {
+  const features = [
+    { featureId: 'f-sketch' as FeatureId, name: 'Sketch 1' },
+    { featureId: 'f-a' as FeatureId, name: 'Fillet 1' },
+    { featureId: 'f-shell' as FeatureId, name: 'Shell 1' },
+    { featureId: 'f-b' as FeatureId, name: 'Fillet 1' }
+  ];
+
+  it('gives a failure its history step only when another feature shares its name', () => {
+    expect(
+      withNamesakeSteps(
+        [
+          { featureId: 'f-b' as FeatureId, name: 'Fillet 1' },
+          { featureId: 'f-shell' as FeatureId, name: 'Shell 1' }
+        ],
+        features
+      )
+    ).toEqual([
+      { featureId: 'f-b', name: 'Fillet 1', step: 4 },
+      { featureId: 'f-shell', name: 'Shell 1' }
+    ]);
+  });
+
+  it('numbers each namesake by its own place', () => {
+    expect(
+      withNamesakeSteps(
+        [
+          { featureId: 'f-a' as FeatureId, name: 'Fillet 1' },
+          { featureId: 'f-b' as FeatureId, name: 'Fillet 1' }
+        ],
+        features
+      ).map((failure) => failure.step)
+    ).toEqual([2, 4]);
   });
 });
