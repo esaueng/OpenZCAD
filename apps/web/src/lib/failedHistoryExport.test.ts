@@ -20,6 +20,7 @@ import {
 } from '@openzcad/shared';
 import {
   failedHistoryExportBodies,
+  failedHistoryFeatures,
   withheldExportMessage
 } from './failedHistoryExport';
 
@@ -137,6 +138,32 @@ describe('failed-history export guard', () => {
       expect(failedHistoryExportBodies(warned).size).toBe(0);
     }
   );
+
+  it('lists every failed feature once, with a body standing in or not (#2382)', () => {
+    const warning = (
+      featureId: string,
+      featureName: string,
+      kind: FeatureWarning['kind']
+    ) =>
+      ({
+        featureId,
+        featureName,
+        kind,
+        message: `Feature "${featureName}": failed.`
+      }) as FeatureWarning;
+    expect(
+      failedHistoryFeatures([
+        warning('f1', 'Revolve 1', 'build-failed'),
+        warning('f2', 'Fillet 1', 'advisory'),
+        warning('f3', 'Union 1', 'refusal'),
+        warning('f1', 'Revolve 1', 'build-failed')
+      ])
+    ).toEqual([
+      { featureId: 'f1', featureName: 'Revolve 1' },
+      { featureId: 'f3', featureName: 'Union 1' }
+    ]);
+    expect(failedHistoryFeatures(undefined)).toEqual([]);
+  });
 
   it('withholds nothing without typed attribution', () => {
     const { document, housing, bracket } = fixture();

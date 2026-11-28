@@ -23,6 +23,7 @@ import {
 } from '@openzcad/shared';
 import {
   bodySilhouettes,
+  triangleSag,
   projectView,
   type ViewProjection
 } from '../apps/web/src/lib/drawing/projectView';
@@ -636,6 +637,48 @@ describe('hidden edges export as hidden (#2073)', () => {
     expect(runs.map((run) => run.points.length)).toEqual([60, 60]);
   });
 
+  it('keeps concentric rings apart that the hidden pen would print as two (#2439)', () => {
+    // Ø20 and Ø20.2 rings, 0.1 mm apart, in 27 chords each: every chord
+    // sits up to 0.07 mm inside its circle, so the two pass within half
+    // the default pen of each other. They are two edges, and two rings.
+    const outer = arc(10.1, 0, 2 * Math.PI, 27);
+    const inner = arc(10, 0, 2 * Math.PI, 27);
+    const runs = joinHiddenRuns([outer, inner], [1, 2]);
+    expect(runs).toHaveLength(2);
+    expect(runs.map((run) => run.points.length)).toEqual([54, 54]);
+  });
+
+  it('draws two samplings of one curve once within the sheet’s own hidden pen (#2439)', () => {
+    // One Ø40 circle, sampled by two edges in 30 chords half a chord out of
+    // step: each passes 0.11 mm from the other's chords, under half the
+    // default 0.25 mm pen, so they print as one line. Under a 0.18 mm
+    // hidden pen they are two lines on the paper, and are drawn as two.
+    const step = Math.PI / 15;
+    const first = arc(20, 0, 2 * Math.PI, 30);
+    const second = arc(20, step / 2, step / 2 + 2 * Math.PI, 30);
+    expect(joinHiddenRuns([first, second], [1, 2])).toHaveLength(1);
+    expect(joinHiddenRuns([first, second], [1, 2], 0.18)).toHaveLength(2);
+    // The page reads the pen from the sheet's format.
+    const front = view(frontId, 'front');
+    const projection: ViewProjection = {
+      visible: [],
+      hidden: [Float64Array.from(first), Float64Array.from(second)],
+      hiddenSources: Uint32Array.from([1, 2]),
+      bounds: { minU: -20, minV: -20, maxU: 20, maxV: 20 }
+    };
+    const hiddenOf = (sheet: DrawingSheet) =>
+      composeSheetPage(sheet, [{ view: front, projection }], {
+        projectName: 'Pen',
+        units: 'mm'
+      }).strokes.filter((stroke) => stroke.kind === 'hidden');
+    expect(hiddenOf(sheetOf([front]))).toHaveLength(1);
+    const thin: DrawingSheet = {
+      ...sheetOf([front]),
+      format: { lineWidthsMm: { hidden: 0.18 } }
+    };
+    expect(hiddenOf(thin)).toHaveLength(2);
+  });
+
   it('takes two straight lines for one only where they are one', () => {
     // 5 µm apart: two lines, as a DXF reader will find them.
     expect(
@@ -845,12 +888,20 @@ describe('a hidden radial port prints dashed on the kernel’s own geometry (#20
 
 describe('a face seen edge-on has no silhouette (#2073)', () => {
   /**
-   * The wall of a Ø8 bore, 20 long, in 48 facets, along `axis`. Its far end
-   * is `ragged` off the cylinder, in and out from one vertex to the next,
-   * as an end the kernel approximates is.
+   * The wall of a Ø8 bore, 20 long, in 48 facets, along `axis`, or of the
+   * cylinder `size` says. Its far end is `ragged` off the cylinder, in and
+   * out from one vertex to the next, as an end the kernel approximates is.
    */
-  function wall(axis: [number, number, number], ragged: number) {
-    const n = 48;
+  function wall(
+    axis: [number, number, number],
+    ragged: number,
+    size: { radius: number; long: number; n: number } = {
+      radius: 4,
+      long: 20,
+      n: 48
+    }
+  ) {
+    const { n } = size;
     const length = Math.hypot(...axis);
     const w = axis.map((value) => value / length) as [number, number, number];
     // Two unit vectors square to the axis.
@@ -867,11 +918,11 @@ describe('a face seen edge-on has no silhouette (#2073)', () => {
     const vertices: number[] = [];
     for (const [along, off] of [
       [0, 0],
-      [20, ragged]
+      [size.long, ragged]
     ] as const)
       for (let k = 0; k < n; k += 1) {
         const a = (2 * Math.PI * k) / n;
-        const r = 4 + (k % 2 === 0 ? off : -off);
+        const r = size.radius + (k % 2 === 0 ? off : -off);
         for (let c = 0; c < 3; c += 1)
           vertices.push(
             w[c]! * along + r * (Math.cos(a) * p[c]! + Math.sin(a) * q[c]!)
@@ -906,6 +957,20 @@ describe('a face seen edge-on has no silhouette (#2073)', () => {
       const lines = bodySilhouettes(wall([tilt, 0, 1], ragged), top, 1e-9);
       expect(lines).toHaveLength(2);
       for (const line of lines) expect(line.points).toHaveLength(6);
+    }
+    // A large, short cylinder seen from the side: R 100, 0.5 long, in 30
+    // facets, so each facet may sit 1.1 mm off the surface, more than the
+    // 0.5 mm the band shows. It still shows, face on, and keeps the two
+    // outline strokes at its ends (#2439).
+    const band = wall([1, 0, 0], 0, { radius: 100, long: 0.5, n: 30 });
+    expect(Math.max(...triangleSag(band))).toBeCloseTo(1.095, 3);
+    const outline = bodySilhouettes(band, top, 1e-9);
+    expect(outline).toHaveLength(2);
+    for (const line of outline) {
+      const [x0, y0, , x1, y1] = line.points;
+      expect(Math.abs(x1! - x0!)).toBeCloseTo(0.5, 6);
+      expect(Math.abs(y1! - y0!)).toBeCloseTo(0, 6);
+      expect(Math.abs(y0!)).toBeGreaterThan(99);
     }
     // Without faces there is nothing to judge a wall by: unchanged.
     const bare = { ...wall([0, 0, 1], 3e-4), faces: undefined };
@@ -1063,6 +1128,41 @@ describe('a section cut from the tessellation says so on the paper (#2110)', () 
     minY: center.y - 10,
     maxX: center.x + 10,
     maxY: center.y + 10
+  });
+
+  it('keeps the approximation off the border’s line at a section by an edge (#2439)', () => {
+    // The border is drawn 10 mm in from each edge at a 0.5 mm pen: a note
+    // across it would print over that line.
+    const ink = (center: number) => ({
+      low: center - 0.25,
+      high: center + 0.25
+    });
+    const lines = [
+      { axis: 'x', ...ink(10) },
+      { axis: 'x', ...ink(a3.width - 10) },
+      { axis: 'y', ...ink(10) },
+      { axis: 'y', ...ink(a3.height - 10) }
+    ] as const;
+    for (const [name, page] of [
+      ['bottom', edgePage('bottom', { x: 120, y: 150 }, { x: 120, y: 18 })],
+      ['top', edgePage('right', { x: 120, y: 279 }, { x: 260, y: 279 })],
+      ['left', edgePage('right', { x: 200, y: 150 }, { x: 12, y: 150 })],
+      ['right', edgePage('right', { x: 200, y: 150 }, { x: 408, y: 150 })]
+    ] as const) {
+      const note = noteOf(page);
+      expect(note, name).toBeDefined();
+      const box = textBox(note!);
+      for (const line of lines) {
+        const [low, high] =
+          line.axis === 'x' ? [box.minX, box.maxX] : [box.minY, box.maxY];
+        expect(
+          high <= line.low || low >= line.high,
+          `${name} ${line.axis} ${line.low}`
+        ).toBe(true);
+      }
+      // And it still has a place of its own: the export goes ahead.
+      expect(sectionNoteRefusal(page), name).toBeNull();
+    }
   });
 
   it('keeps the approximation clear of the view next to its section', () => {

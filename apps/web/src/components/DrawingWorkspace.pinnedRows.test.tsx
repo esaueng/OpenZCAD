@@ -1331,6 +1331,58 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     ).not.toBeDisabled();
   });
 
+  it('holds a sheet back for a pinned row’s feature that failed with no body (#2382)', async () => {
+    // A revolve swept through no angle fails in Narrow and leaves nothing
+    // standing in for it on a view: the row is still not the design.
+    const revolveFailsInNarrow: NonNullable<Props['requestBodies']> = (row) =>
+      Promise.resolve({
+        bodies: sizedBodies(row),
+        ...(row.configurations!.activeRowId === NARROW
+          ? { failedFeatures: ['Revolve 1'] }
+          : {})
+      });
+    const reason = (then: string) =>
+      `The configuration “Narrow” cannot be built, so this sheet would not show it: “Revolve 1” failed to rebuild. Change that configuration’s values, then ${then}.`;
+    const sheet = fronts(null, NARROW);
+    const first = render(
+      sizedWorkspace(sized.document, sheet, {
+        requestBodies: revolveFailsInNarrow
+      })
+    );
+    await drawn();
+    const svg = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Export SVG'
+    });
+    await waitFor(() => expect(svg.title).toBe(reason('export')));
+    expect(svg.disabled).toBe(true);
+    expect(screen.queryByText('Drawing up to date')).toBeNull();
+    first.unmount();
+    // An out-of-date sheet's Update is refused, so no fence is saved.
+    const onCommand = vi.fn<Props['onCommand']>(() => true);
+    const onStatus = vi.fn<Props['onStatus']>();
+    const edited = setConfigurationCell(sized.document, {
+      rowId: NARROW,
+      column: sized.column,
+      value: '45'
+    });
+    render(
+      sizedWorkspace(edited, sheet, {
+        onCommand,
+        onStatus,
+        requestBodies: revolveFailsInNarrow
+      })
+    );
+    await screen.findByText('Model changed');
+    await userEvent.click(screen.getByRole('button', { name: 'Update' }));
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(
+        reason('Update the sheet to export it')
+      )
+    );
+    expect(onCommand).not.toHaveBeenCalled();
+    expect(screen.queryByText('Drawing up to date')).toBeNull();
+  });
+
   it('refuses the Update that would fence a sheet to a pinned row’s failed feature (#2382)', async () => {
     const sheet = fronts(null, NARROW);
     const first = render(sizedWorkspace(sized.document, sheet));

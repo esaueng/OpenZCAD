@@ -453,7 +453,9 @@ export interface DrawingWorkspaceProps {
    * #2382: with them, the row's bodies that stand in for a feature that
    * failed in that build, as `failedBodies` is for the active row's. A
    * sheet with a view drawing one is never marked current, updated or
-   * exported from it either.
+   * exported from it either. `failedFeatures`: every feature that failed
+   * in that build, by name, which holds the sheet back too, though it left
+   * no body standing in for it (a revolve through no angle).
    */
   requestBodies?: (
     document: ProjectDocument,
@@ -461,6 +463,7 @@ export interface DrawingWorkspaceProps {
   ) => Promise<{
     bodies: Readonly<Record<string, BodyRepresentation | undefined>>;
     failedBodies?: ReadonlyMap<BodyId, { featureName: string }>;
+    failedFeatures?: readonly string[];
   }>;
   /** Why drawing edits are refused, or null. */
   editDisabledReason: string | null;
@@ -1396,6 +1399,8 @@ type RowBodiesState =
        * this build, whatever the scope: each names a feature, no geometry.
        */
       failed: ReadonlyMap<BodyId, { featureName: string }>;
+      /** Every feature that failed in this build, by name, with a body or not. */
+      failedFeatures: readonly string[];
     }
   | { state: 'error'; message: string };
 
@@ -1479,7 +1484,8 @@ function useRowBodies(
         state: 'ready',
         bodies: scopedRowBodies(held.bodies, scope),
         scope,
-        failed: held.failed
+        failed: held.failed,
+        failedFeatures: held.failedFeatures
       });
       answered = true;
     }
@@ -1528,7 +1534,13 @@ function useRowBodies(
             state: 'ready',
             bodies: scopedRowBodies(built.bodies, scope),
             scope,
-            failed: built.failedBodies ?? NO_FAILED_BODIES
+            failed: built.failedBodies ?? NO_FAILED_BODIES,
+            failedFeatures: [
+              ...(built.failedFeatures ?? []),
+              ...[...(built.failedBodies?.values() ?? [])].map(
+                (entry) => entry.featureName
+              )
+            ]
           });
         },
         (error: unknown) =>
@@ -1575,8 +1587,9 @@ function useRowBodies(
  * #2382: what the builds of the configuration rows in `rows` (each cache
  * key with the bodies its views draw) hold a sheet back by: the bodies that
  * stand in for a feature that failed there, and the rows that could not be
- * built at all. `pending` while a row's build is not in. A fence is saved
- * only for rows that are all in with neither.
+ * built at all, or built with a feature failing that left no such body
+ * behind. `pending` while a row's build is not in. A fence is saved only for
+ * rows that are all in with neither.
  */
 function rowBuildFailures(
   rows: Iterable<readonly [string, readonly BodyId[]]>,
@@ -1601,12 +1614,21 @@ function rowBuildFailures(
       errors.push({ rowName, message: built.message });
       continue;
     }
-    if (built.failed.size === 0) continue;
-    failed.push(
-      ...sheetFailedBodies(ids, built.failed, (id) =>
-        bodyName(id, built.bodies)
-      ).map((entry) => ({ ...entry, rowName }))
+    const standIns = sheetFailedBodies(ids, built.failed, (id) =>
+      bodyName(id, built.bodies)
+    ).map((entry) => ({ ...entry, rowName }));
+    failed.push(...standIns);
+    // Any other failure in the build holds the sheet back too: the row is
+    // not the design, whether or not the feature left a body on a view.
+    const named = new Set(standIns.map((entry) => entry.featureName));
+    const others = [...new Set(built.failedFeatures)].filter(
+      (name) => !named.has(name)
     );
+    if (others.length > 0)
+      errors.push({
+        rowName,
+        message: `${others.map((name) => `“${name}”`).join(', ')} failed to rebuild`
+      });
   }
   return { pending, failed, errors };
 }

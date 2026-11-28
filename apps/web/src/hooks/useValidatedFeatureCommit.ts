@@ -280,6 +280,27 @@ export const VALIDATED_FEATURE_SUPERSEDED_STATUS =
   'The document kept changing while this validated, so nothing was applied. Try again once other edits have settled.';
 
 /**
+ * A feature's own edge picks (a fillet's or chamfer's edges, as hashes and
+ * the references that re-find them), for telling a standing failure from
+ * one an edit causes by moving them. Empty for a feature with none.
+ */
+function featureEdgeRefs(
+  document: ProjectDocument,
+  featureId: FeatureId | undefined
+): string {
+  if (!featureId) return '';
+  const feature = listFeaturesInOrder(document).find(
+    (node) => node.featureId === featureId
+  );
+  if (!feature) return 'missing';
+  const data = feature.data as {
+    edgeHashes?: unknown;
+    edgeReferences?: unknown;
+  };
+  return JSON.stringify([data.edgeHashes ?? null, data.edgeReferences ?? null]);
+}
+
+/**
  * Rebuilds an exact feature candidate before placing it in document history.
  * A rejected candidate leaves the current model, selection, and tool intact.
  */
@@ -389,6 +410,8 @@ export function useValidatedFeatureCommit(
     try {
       let derived: ProjectDocument['derived'];
       let documentMoved: boolean;
+      /** The candidate `derived` was rebuilt from. */
+      let candidate: ProjectDocument;
       // At most twice: an unrelated edit landing mid-rebuild is not the
       // candidate's fault, and destroying a multi-minute import over a feature
       // rename is a punishment out of all proportion to it. A second move ends
@@ -396,6 +419,7 @@ export function useValidatedFeatureCommit(
       // rebuild running forever.
       for (let attempt = 0; ; attempt += 1) {
         const preview = input.preview(current);
+        candidate = preview;
         const prebuilt =
           attempt === 0 &&
           input.prebuilt &&
@@ -452,7 +476,10 @@ export function useValidatedFeatureCommit(
             ...(target.featureId ? { featureId: target.featureId } : {}),
             uniqueName: named.get(target.featureName) === 1,
             before: prior,
-            candidate: derived
+            candidate: derived,
+            sameEdgeRefs:
+              featureEdgeRefs(current, target.featureId) ===
+              featureEdgeRefs(candidate, target.featureId)
           });
         const rejection = validatedFeatureRejection({
           featureName: target.featureName,

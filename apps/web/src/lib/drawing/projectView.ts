@@ -1052,12 +1052,17 @@ export function triangleSag(
  *
  * A face is edge-on when none of its triangles shows more width in the view
  * (its least projected altitude) than the face's tessellation may sit from
- * the surface it stands for (the largest `triangleSag` on the face). That
+ * the surface it stands for (the largest `triangleSag` on the face), and
+ * every one of its facets is turned square to the view to within the angle
+ * its facets turn from one to the next (the face's facet deviation). That
  * is judged per face, not per facet: a single thin facet says nothing (a
  * fine mesh is made of them), and a face that shows more than its own
  * tolerance anywhere keeps every facet's own facing, so a wall with real
- * draft, or a cylinder tilted enough to show, outlines as before. A planar
- * face has no sag, so it is edge-on only when it shows nothing at all.
+ * draft, or a cylinder tilted enough to show, outlines as before. Width
+ * alone is not enough: a short band of a large cylinder seen from the side
+ * (R 100, 0.5 long, 30 facets) shows less than its facets' 1.1 mm sag, yet
+ * faces the view and has real outlines at its ends (#2439). A planar face
+ * has no sag, so it is edge-on only when it shows nothing at all.
  * Triangles of no face are never flagged.
  */
 function edgeOnFaces(
@@ -1072,7 +1077,25 @@ function edgeOnFaces(
   const shown = new Float64Array(faceCount);
   const allowed = new Float64Array(faceCount);
   const seen = new Uint8Array(faceCount);
-  const { positions, welded } = mesh;
+  /** The most a facet faces the view or away (|cos| to the direction). */
+  const facing = new Float64Array(faceCount);
+  /** The face's facet deviation: the most its normal turns across an edge. */
+  const turn = new Float64Array(faceCount);
+  const { positions, welded, normals } = mesh;
+  for (const list of mesh.edgeTriangles.values()) {
+    if (list.length !== 2) continue;
+    const [p, q] = list as [number, number];
+    const face = mesh.faceOf[p]!;
+    if (face < 0 || mesh.faceOf[q] !== face) continue;
+    const cosine =
+      normals[p * 3]! * normals[q * 3]! +
+      normals[p * 3 + 1]! * normals[q * 3 + 1]! +
+      normals[p * 3 + 2]! * normals[q * 3 + 2]!;
+    turn[face] = Math.max(
+      turn[face]!,
+      Math.acos(Math.min(1, Math.max(-1, cosine)))
+    );
+  }
   const u = [0, 0, 0];
   const v = [0, 0, 0];
   for (let t = 0; t < mesh.faceOf.length; t += 1) {
@@ -1095,9 +1118,28 @@ function edgeOnFaces(
     );
     if (longest > 0) shown[face] = Math.max(shown[face]!, area / longest);
     allowed[face] = Math.max(allowed[face]!, sag[t] ?? 0);
+    facing[face] = Math.max(
+      facing[face]!,
+      Math.abs(
+        dot(
+          frame.direction,
+          normals[t * 3]!,
+          normals[t * 3 + 1]!,
+          normals[t * 3 + 2]!
+        )
+      )
+    );
   }
   for (let face = 0; face < faceCount; face += 1)
-    edgeOn[face] = seen[face] && shown[face]! <= allowed[face]! ? 1 : 0;
+    edgeOn[face] =
+      seen[face] &&
+      shown[face]! <= allowed[face]! &&
+      // Square to the view to within the facet deviation (the sine of the
+      // angle a normal leans out of the view plane is its cosine to the
+      // view direction), with a hair for the arithmetic.
+      facing[face]! <= Math.sin(Math.min(turn[face]!, Math.PI / 2)) + 1e-9
+        ? 1
+        : 0;
   return edgeOn;
 }
 

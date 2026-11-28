@@ -19,6 +19,7 @@ import {
   FEATURE_SUPPRESSED_METADATA_KEY,
   toUserId,
   type BodyId,
+  type FeatureNode,
   type FeatureWarning,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -625,6 +626,154 @@ describe('an edit ahead of a feature that already failed', () => {
     expect((await rename({ failures, prior: () => null })).outcome).toBe(
       'rejected'
     );
+  });
+
+  it('refuses a rename when the bore that already failed now fails another way (#2439)', async () => {
+    // Before: the bore failed on its face. Now: on its depth. A different
+    // failure is the edit's doing, though the bore failed before too.
+    const deeper = 'Feature "Bore": Hole is deeper than its body.';
+    const now = (built: Chain): FeatureWarning => ({
+      ...boreFailed(built),
+      message: deeper
+    });
+    const other = await rename({
+      failures: (built) => [now(built)],
+      prior: (built) => ({
+        warnings: [BORE_FAILURE],
+        featureWarnings: [boreFailed(built)]
+      })
+    });
+    expect(other.outcome).toBe('rejected');
+    expect(other.commit).not.toHaveBeenCalled();
+    expect(other.onStatus).toHaveBeenLastCalledWith(
+      'Hole is deeper than its body.'
+    );
+    // The standing failure plus a new one is refused as well.
+    const added = await rename({
+      failures: (built) => [boreFailed(built), now(built)],
+      prior: (built) => ({
+        warnings: [BORE_FAILURE],
+        featureWarnings: [boreFailed(built)]
+      })
+    });
+    expect(added.outcome).toBe('rejected');
+    // As is the same sentence of another kind: a refusal it now builds
+    // wrongly, where before it built nothing.
+    const kind = await rename({
+      failures: (built) => [{ ...boreFailed(built), kind: 'refusal' }],
+      prior: (built) => ({
+        warnings: [BORE_FAILURE],
+        featureWarnings: [boreFailed(built)]
+      })
+    });
+    expect(kind.outcome).toBe('rejected');
+  });
+
+  it('refuses an edit that moves a failing fillet’s edge picks, though it failed the same before (#2439)', async () => {
+    // A block, moved, and a fillet on it that already failed for its
+    // radius. The edit renames the move and, with it, re-points the fillet:
+    // its edges are not the ones a smaller radius would have mended.
+    const block = addPrimitiveFeature(
+      createProjectDocument('Moved edges', toUserId('user_moved_edges')),
+      {
+        name: 'Block',
+        primitiveKind: 'box',
+        dimensions: { width: 20, height: 10, depth: 10 }
+      }
+    );
+    const blockBodyId = block.bodyOrder[0]!;
+    const moved = transformBody(block, {
+      name: 'Move',
+      targetBodyId: blockBodyId,
+      translation: { x: 5, y: 0, z: 0 }
+    }).document;
+    const rounded = filletEdges(moved, {
+      name: 'Round',
+      targetBodyId: blockBodyId,
+      edgeHashes: [101],
+      size: 9
+    });
+    const document = rounded.document;
+    const [, move, round] = listFeaturesInOrder(document);
+    const message =
+      'Feature "Round": Fillet could not be created on this edge.';
+    const failed: FeatureWarning = {
+      featureId: round!.featureId,
+      featureName: 'Round',
+      message,
+      kind: 'build-failed'
+    };
+    const bodyIds = [blockBodyId, rounded.bodyId];
+    const attempt = async (repoint: boolean) => {
+      const manager = new CommandManager(document);
+      const commitTransaction = vi.fn(() => true);
+      const { result } = renderHook(() =>
+        useValidatedFeatureCommit({
+          manager: () => manager,
+          derive: async (candidate) => ({
+            bodyRepresentations: Object.fromEntries(
+              bodyIds.map((bodyId) => [bodyId, bodyRepresentation(bodyId)])
+            ),
+            exportableBodyIds: bodyIds,
+            warnings: [message],
+            featureWarnings: [failed],
+            updatedAt: candidate.derived.updatedAt
+          }),
+          priorModel: () => ({
+            warnings: [message],
+            featureWarnings: [failed]
+          }),
+          commit: () => true,
+          commitTransaction,
+          onBusy: vi.fn(),
+          onStatus: vi.fn()
+        })
+      );
+      const targets = affectedFeatureTargets(document, move!.featureId);
+      expect(targets.map((target) => target.featureId)).toEqual([
+        move!.featureId,
+        round!.featureId
+      ]);
+      const data = round!.data as Extract<
+        FeatureNode['data'],
+        { featureKind: 'fillet' }
+      >;
+      let outcome: ValidatedFeatureOutcome | undefined;
+      await act(async () => {
+        outcome = await result.current.runTransaction(
+          [
+            commandFactories.updateFeature(
+              { featureId: move!.featureId, name: 'Shift' },
+              'Rename Move'
+            ),
+            ...(repoint
+              ? [
+                  commandFactories.updateFeature(
+                    {
+                      featureId: round!.featureId,
+                      data: { ...data, edgeHashes: [202] }
+                    },
+                    'Re-point Round'
+                  )
+                ]
+              : [])
+          ],
+          {
+            label: 'Rename Move',
+            targets: targets.map((target, index) =>
+              index === 0 ? { ...target, featureName: 'Shift' } : target
+            ),
+            successMessage: 'Rename Move'
+          }
+        );
+      });
+      return { outcome, commitTransaction };
+    };
+    // Its picks as they were: the standing failure does not refuse.
+    expect((await attempt(false)).outcome).toBe('committed');
+    const repointed = await attempt(true);
+    expect(repointed.outcome).toBe('rejected');
+    expect(repointed.commitTransaction).not.toHaveBeenCalled();
   });
 
   it('still refuses the edited feature’s own failure, standing or not', async () => {

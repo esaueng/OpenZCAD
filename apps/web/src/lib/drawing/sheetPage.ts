@@ -767,11 +767,6 @@ const HIDDEN_JOIN_MIN_COS = Math.cos(0.24 + 1e-6);
  */
 const HIDDEN_CURVE_STEP = 0.24 + 1e-6;
 /**
- * The furthest apart two hidden lines may run and still be one line drawn
- * twice (mm): half the hidden pen, so they print on top of each other.
- */
-const HIDDEN_SAME_LINE_MAX_MM = SHEET_STROKE_WIDTH_MM.hidden / 2;
-/**
  * The least two chords of one curve agree in direction, as a cosine: each
  * may lean its own step from the curve.
  */
@@ -797,11 +792,16 @@ const HIDDEN_CELL_MM = 2;
  *
  * A segment is dropped when its ends and middle each lie beside a segment
  * already kept that runs the same way (within `HIDDEN_SAME_LINE_MIN_COS`),
- * no further off than their tessellations account for: what each chord may
- * sit from its curve (its length times the angle the line turns at its
- * ends, over four — a chord's sagitta doubled, as `triangleSag` has it; a
- * turn past the tessellation's step is a corner, not a curve), plus
- * `HIDDEN_JOIN_MM`, and never more than `HIDDEN_SAME_LINE_MAX_MM`. So two
+ * no further off than their tessellations account for, plus
+ * `HIDDEN_JOIN_MM`, and never more than half the sheet's hidden pen
+ * (`hiddenPenMm`), so the two print on top of each other. What a chord may
+ * sit from its curve is its length times the angle the line turns at its
+ * ends, over four (a chord's sagitta doubled, as `triangleSag` has it; a
+ * turn past the tessellation's step is a corner, not a curve). One edge
+ * passing over itself is held to both passes' allowances. Two edges are
+ * held to their chords' own sag, the larger of the two sagittas: two
+ * samplings of one curve sit no further apart than that, and two curves
+ * that do are two, as concentric rings 0.1 mm apart are (#2439). So two
  * straight lines are one only within `HIDDEN_JOIN_MM`, and curves a visible
  * distance apart stay two however coarsely they are sampled. Beside means
  * abreast of it, not beyond its end (the end being a point `HIDDEN_JOIN_MM`
@@ -815,7 +815,8 @@ const HIDDEN_CELL_MM = 2;
  */
 function hiddenLinesDrawnOnce(
   lines: readonly (readonly number[])[],
-  sources?: ArrayLike<number | undefined>
+  sources: ArrayLike<number | undefined> | undefined,
+  hiddenPenMm: number
 ): {
   lines: readonly (readonly number[])[];
   sources: ArrayLike<number | undefined> | undefined;
@@ -861,8 +862,9 @@ function hiddenLinesDrawnOnce(
     );
   };
 
-  // The segments kept so far (two ends and an allowance each), filed under
-  // the cells they pass through.
+  const sameLineMaxMm = hiddenPenMm / 2;
+  // The segments kept so far (two ends, an allowance and the edge each),
+  // filed under the cells they pass through.
   const kept: number[] = [];
   const cells = new Map<string, number[]>();
   const file = (
@@ -870,10 +872,11 @@ function hiddenLinesDrawnOnce(
     ay: number,
     bx: number,
     by: number,
-    slack: number
+    slack: number,
+    unit: number
   ) => {
     const id = kept.length;
-    kept.push(ax, ay, bx, by, slack);
+    kept.push(ax, ay, bx, by, slack, unit);
     const steps = Math.max(
       1,
       Math.ceil(Math.hypot(bx - ax, by - ay) / (HIDDEN_CELL_MM / 2))
@@ -893,7 +896,8 @@ function hiddenLinesDrawnOnce(
     y: number,
     dx: number,
     dy: number,
-    slack: number
+    slack: number,
+    unit: number
   ): boolean => {
     const cx = Math.floor(x / HIDDEN_CELL_MM);
     const cy = Math.floor(y / HIDDEN_CELL_MM);
@@ -909,12 +913,11 @@ function hiddenLinesDrawnOnce(
             continue;
           const along = ((x - ax) * ex + (y - ay) * ey) / length;
           const off = Math.abs((x - ax) * ey - (y - ay) * ex) / length;
+          const own = kept[id + 4]!;
+          const tolerance =
+            kept[id + 5] === unit ? slack + own : Math.max(slack, own) / 2;
           if (
-            off <=
-              Math.min(
-                HIDDEN_SAME_LINE_MAX_MM,
-                slack + kept[id + 4]! + HIDDEN_JOIN_MM
-              ) &&
+            off <= Math.min(sameLineMaxMm, tolerance + HIDDEN_JOIN_MM) &&
             Math.max(-along, along - length) <=
               HIDDEN_JOIN_MM + off * HIDDEN_SAME_LINE_WEDGE
           )
@@ -942,12 +945,12 @@ function hiddenLinesDrawnOnce(
         const [dx, dy] = [(bx - ax) / length, (by - ay) / length];
         const slack = slacks[s]!;
         if (
-          drawn(ax, ay, dx, dy, slack) &&
-          drawn((ax + bx) / 2, (ay + by) / 2, dx, dy, slack) &&
-          drawn(bx, by, dx, dy, slack)
+          drawn(ax, ay, dx, dy, slack, unit) &&
+          drawn((ax + bx) / 2, (ay + by) / 2, dx, dy, slack, unit) &&
+          drawn(bx, by, dx, dy, slack, unit)
         )
           return true;
-        file(ax, ay, bx, by, slack);
+        file(ax, ay, bx, by, slack, unit);
         return false;
       });
       if (flags.includes(true)) {
@@ -1011,13 +1014,19 @@ function hiddenLinesDrawnOnce(
  *
  * Before any of that, what two edges draw in one place is drawn once
  * (`hiddenLinesDrawnOnce`): two samplings of one curve share no piece to
- * be found repeated, and each would carry dashes of its own.
+ * be found repeated, and each would carry dashes of its own. Within half
+ * `hiddenPenMm`, the sheet's hidden pen, at most.
  */
 export function joinHiddenRuns(
   drawnLines: readonly (readonly number[])[],
-  drawnSources?: ArrayLike<number | undefined>
+  drawnSources?: ArrayLike<number | undefined>,
+  hiddenPenMm: number = SHEET_STROKE_WIDTH_MM.hidden
 ): { points: number[]; closed: boolean }[] {
-  const { lines, sources } = hiddenLinesDrawnOnce(drawnLines, drawnSources);
+  const { lines, sources } = hiddenLinesDrawnOnce(
+    drawnLines,
+    drawnSources,
+    hiddenPenMm
+  );
   const q = HIDDEN_JOIN_MM;
   const xs: number[] = [];
   const ys: number[] = [];
@@ -1300,6 +1309,9 @@ export function composeSheetPage(
       closed: true
     }
   ];
+  // What two hidden lines may be apart and print as one (#2439).
+  const hiddenPenMm =
+    sheet.format?.lineWidthsMm?.hidden ?? SHEET_STROKE_WIDTH_MM.hidden;
   for (const { view, projection } of views) {
     if (!projection.bounds) continue;
     const toPage = viewPageTransform(
@@ -1331,7 +1343,7 @@ export function composeSheetPage(
       });
       // #2073: hidden pieces joined, so the dash runs on along a curve.
       if (kind === 'hidden')
-        for (const run of joinHiddenRuns(pieces, sources))
+        for (const run of joinHiddenRuns(pieces, sources, hiddenPenMm))
           strokes.push({
             kind,
             points: run.points,
@@ -1360,9 +1372,41 @@ export function composeSheetPage(
   }
   const block = titleBlock(sheet, context);
   // #2110: each approximate section's note, placed last: clear of every
-  // view, text, line and picture the page prints, and of the title block.
+  // view, text, line and picture the page prints, of the title block, and
+  // of the border's line as it prints, at its pen (#2439).
   const crowded: NonNullable<SheetPage['crowdedSectionNotes']> = [];
   if (marks.notes.length > 0) {
+    const pen =
+      (sheet.format?.lineWidthsMm?.border ?? SHEET_STROKE_WIDTH_MM.border) / 2;
+    const [left, bottom, right, top] = [
+      SHEET_MARGIN_MM,
+      SHEET_MARGIN_MM,
+      paper.width - SHEET_MARGIN_MM,
+      paper.height - SHEET_MARGIN_MM
+    ];
+    const borderBands = [
+      {
+        minX: left - pen,
+        minY: bottom - pen,
+        maxX: right + pen,
+        maxY: bottom + pen
+      },
+      { minX: left - pen, minY: top - pen, maxX: right + pen, maxY: top + pen },
+      {
+        minX: left - pen,
+        minY: bottom - pen,
+        maxX: left + pen,
+        maxY: top + pen
+      },
+      {
+        minX: right - pen,
+        minY: bottom - pen,
+        maxX: right + pen,
+        maxY: top + pen
+      }
+    ];
+    /** Inside the border's ink, across the page. */
+    const frame = { minX: left + pen, maxX: right - pen };
     const boxOf = (box: {
       x: number;
       y: number;
@@ -1386,6 +1430,7 @@ export function composeSheetPage(
             : []
         ),
         boxOf(titleBlockBox(sheet)),
+        ...borderBands,
         ...(annotations?.images ?? []).map(boxOf),
         ...[
           ...marks.texts,
@@ -1405,7 +1450,7 @@ export function composeSheetPage(
       ]
     );
     for (const note of marks.notes) {
-      const placed = sectionNotePlacement(note, paper, obstacles);
+      const placed = sectionNotePlacement(note, paper, frame, obstacles);
       marks.texts.push({
         x: placed.x,
         y: placed.y,
@@ -1537,8 +1582,11 @@ interface SectionNoteRequest {
  * with the caption; in the gap between the caption and the view; beyond the
  * view on its other side; then line by line further out on either side, up
  * to `SECTION_NOTE_ROWS` lines. It is as wide as a small view, so along the
- * caption it is moved in from the left or right edge by as much as it would
- * overrun. The first place on the paper that `obstacles` leaves clear is
+ * caption it is moved in from the left or right side of the border
+ * (`frame`) by as much as it would overrun, and no further than the paper's
+ * edge where the frame is too narrow for it: across the border's line it
+ * would print over it. The first place on the paper that `obstacles` (the
+ * border's line among them) leaves clear is
  * taken and added to them, for the next section's note.
  *
  * With none clear the note is `crowded`: it goes where it would have with
@@ -1548,6 +1596,7 @@ interface SectionNoteRequest {
 function sectionNotePlacement(
   note: SectionNoteRequest,
   paper: { width: number; height: number },
+  frame: { minX: number; maxX: number },
   obstacles: PageObstacles
 ): { x: number; y: number; crowded: boolean } {
   const { box, captionY, below } = note;
@@ -1566,10 +1615,12 @@ function sectionNotePlacement(
       ];
   const top = paper.height - inset - SECTION_NOTE_MM;
   const half = textWidthMm(SECTION_APPROXIMATE_NOTE, SECTION_NOTE_MM) / 2;
-  const x = Math.min(
-    Math.max(note.centerX, half + inset),
-    Math.max(paper.width - half - inset, half + inset)
-  );
+  const within = (low: number, high: number) =>
+    Math.min(Math.max(note.centerX, low), Math.max(high, low));
+  const x =
+    frame.maxX - frame.minX >= 2 * (half + inset)
+      ? within(frame.minX + inset + half, frame.maxX - inset - half)
+      : within(half + inset, paper.width - half - inset);
   const onPaper = (y: number) => y >= inset && y <= top;
   const rectAt = (y: number): PaperRect => ({
     minX: x - half,

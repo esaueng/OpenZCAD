@@ -285,11 +285,18 @@ export interface RebuildWarnings {
  * one feature: a failure the design carries (History's "Resume anyway")
  * rather than one the change under validation causes.
  *
- * With typed attribution for the model `before`, a failing record on the
- * feature answers it. A saved document carries only the sentences, which
+ * The same failure, not merely a failure on the same feature: every failing
+ * record the candidate reports for it must be one the model `before` had, of
+ * the same kind and message, with the feature's own edge picks as they were
+ * (`sameEdgeRefs`). A fillet that failed for its radius and now has lost its
+ * edges fails anew, and a smaller radius will not mend that, so the edit is
+ * refused for it (#2439).
+ *
+ * With typed attribution for the model `before`, its failing records on the
+ * feature answer it. A saved document carries only the sentences, which
  * cannot say whether one was a failure or an advisory, nor whose it was
- * when names repeat: then only the exact failure the candidate reports, on
- * a feature no other shares its name with (`uniqueName`), counts.
+ * when names repeat: then only the exact failures the candidate reports, on
+ * a feature no other shares its name with (`uniqueName`), count.
  */
 export function featureFailedBefore(input: {
   featureName: string;
@@ -297,32 +304,37 @@ export function featureFailedBefore(input: {
   uniqueName: boolean;
   before: RebuildWarnings;
   candidate: RebuildWarnings;
+  /** Whether the feature's edge picks are the same in both. Default true. */
+  sameEdgeRefs?: boolean;
 }): boolean {
   const { featureName, featureId, before, candidate } = input;
-  if (before.featureWarnings)
-    return Boolean(
-      refusingWarningDetail(
-        featureName,
-        before.warnings,
-        before.featureWarnings,
-        featureId
+  if (input.sameEdgeRefs === false) return false;
+  const failing = (entry: FeatureWarning) =>
+    (featureId
+      ? entry.featureId === featureId
+      : entry.featureName === featureName) &&
+    (entry.kind === 'build-failed' || entry.kind === 'refusal');
+  // What the candidate says of the feature: typed records, or else its
+  // sentences, each standing for a failure of unknown kind.
+  const reported: { kind?: FeatureWarning['kind']; message: string }[] =
+    candidate.featureWarnings
+      ? candidate.featureWarnings.filter(failing)
+      : candidate.warnings
+          .filter((warning) => warning.startsWith(`Feature "${featureName}":`))
+          .map((message) => ({ message }));
+  if (reported.length === 0) return false;
+  if (before.featureWarnings) {
+    const had = before.featureWarnings.filter(failing);
+    return reported.every((now) =>
+      had.some(
+        (then) =>
+          then.message === now.message &&
+          (now.kind === undefined || then.kind === now.kind)
       )
     );
+  }
   if (!input.uniqueName) return false;
-  const reported = candidate.featureWarnings
-    ? candidate.featureWarnings
-        .filter(
-          (entry) =>
-            (featureId
-              ? entry.featureId === featureId
-              : entry.featureName === featureName) &&
-            (entry.kind === 'build-failed' || entry.kind === 'refusal')
-        )
-        .map((entry) => entry.message)
-    : candidate.warnings.filter((warning) =>
-        warning.startsWith(`Feature "${featureName}":`)
-      );
-  return reported.some((message) => before.warnings.includes(message));
+  return reported.every((now) => before.warnings.includes(now.message));
 }
 
 /**

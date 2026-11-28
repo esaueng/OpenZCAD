@@ -2327,6 +2327,7 @@ import {
 } from './lib/affectedFeatureTargets';
 import {
   failedHistoryExportBodies,
+  failedHistoryFeatures,
   withheldExportMessage,
   type WithheldExportBody
 } from './lib/failedHistoryExport';
@@ -44495,7 +44496,11 @@ export function App() {
                         failedBodies: failedHistoryExportBodies(
                           { ...solved, derived },
                           derived.featureWarnings
-                        )
+                        ),
+                        // And every failure, with a stand-in body or not.
+                        failedFeatures: failedHistoryFeatures(
+                          derived.featureWarnings
+                        ).map((entry) => entry.featureName)
                       }))
                   )
                 }
