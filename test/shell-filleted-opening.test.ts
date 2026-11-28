@@ -19,7 +19,11 @@ import {
   type DerivedState,
   type ProjectDocument
 } from '@openzcad/shared';
-import { plainRefusal } from '../apps/web/src/lib/refusalLanguage';
+import {
+  SHELL_ADJACENT_OPENINGS,
+  SHELL_FILLET_AT_OPENING,
+  plainRefusal
+} from '../apps/web/src/lib/refusalLanguage';
 import { expectPassedThrough } from './support/failed-pass-through';
 
 /**
@@ -40,6 +44,11 @@ import { expectPassedThrough } from './support/failed-pass-through';
  * wall". The outcome is pinned: a kernel that learns the configuration fails
  * here and the result is then qualified (closed, wall thickness, volume)
  * instead of absorbed.
+ *
+ * The kernel says the same sentence of two opened faces that share an edge
+ * (#2239) and of a wall that fills a round section (#2240), so the adapter
+ * reads which it was from the plate's B-rep (`shell-refusal-cause.ts`): here
+ * a cylinder tangent to the opened face along an edge they share.
  */
 
 const user = toUserId('user_shell_filleted_opening');
@@ -133,9 +142,6 @@ describe('#1630 shell through a face a fillet runs into', () => {
     );
   }
 
-  const ADVICE =
-    'Shell cannot close this opening yet: the wall it exposes has no flat rim. That happens when two open faces share an edge, or a fillet or other rounded face blends into an open face. A thinner wall will not help. Open faces that do not touch, or suppress the fillet.';
-
   it.each([
     ['x', 2],
     ['x', 1],
@@ -153,7 +159,8 @@ describe('#1630 shell through a face a fillet runs into', () => {
         kernelRefusal: {
           family: 'modeling',
           category: 'unsupported',
-          code: 'shell_refused'
+          code: 'shell_refused',
+          reason: 'rounded_face_at_opening'
         }
       });
       expect(warning!.message).toContain(
@@ -171,17 +178,21 @@ describe('#1630 shell through a face a fillet runs into', () => {
         warning!.message.replace(/^Feature "Shell": /, ''),
         warning!.kernelRefusal
       );
-      expect(plain.message).toBe(ADVICE);
+      expect(plain.message).toBe(SHELL_FILLET_AT_OPENING);
+      expect(plain.message).toContain(
+        'a fillet or other rounded face runs smoothly into the open face'
+      );
+      expect(plain.message).toContain('A thinner wall will not help');
       expect(plain.detail).toContain('Remus shell refused');
       expect(plain.category).toBe('unsupported');
     },
     300_000
   );
 
-  it('reads the same for a plain box opened through two adjacent faces', async () => {
+  it('names the shared edge, not a fillet, for a plain box opened through two adjacent faces', async () => {
     // The kernel gives this sentence for any opening without a flat rim,
     // and a box with its top and one side opened has no fillet to blame:
-    // the card must name that cause too.
+    // the card names the cause that is there.
     let document = addPrimitiveFeature(createProjectDocument('Box', user), {
       name: 'Box',
       primitiveKind: 'box',
@@ -205,14 +216,15 @@ describe('#1630 shell through a face a fillet runs into', () => {
     expect(warning?.kernelRefusal).toMatchObject({
       family: 'modeling',
       category: 'unsupported',
-      code: 'shell_refused'
+      code: 'shell_refused',
+      reason: 'adjacent_openings'
     });
     const plain = plainRefusal(
       warning!.message.replace(/^Feature "Shell": /, ''),
       warning!.kernelRefusal
     );
-    expect(plain.message).toBe(ADVICE);
-    expect(plain.message).toContain('two open faces share an edge');
+    expect(plain.message).toBe(SHELL_ADJACENT_OPENINGS);
+    expect(plain.message).not.toContain('fillet');
   }, 300_000);
 
   it('shells the same plate at 2 mm once the fillet is suppressed', async () => {

@@ -156,6 +156,13 @@ export interface KernelRefusalInit {
    * strictly inside it is not refused for this reason.
    */
   limit?: number;
+  /**
+   * A value of the refused parameter the adapter built with the same inputs
+   * while reading the cause, where that is all it proved: a wall thickness
+   * a refused Shell builds at. Not a limit: values between it and the
+   * refused one were not tried.
+   */
+  builds?: number;
   cause?: unknown;
 }
 
@@ -175,6 +182,7 @@ export class KernelRefusal extends Error {
   readonly kernelReason?: string;
   readonly neighborSurfaceType?: string;
   readonly limit?: number;
+  readonly builds?: number;
 
   constructor(init: KernelRefusalInit) {
     super(
@@ -195,6 +203,9 @@ export class KernelRefusal extends Error {
     }
     if (init.limit !== undefined) {
       this.limit = init.limit;
+    }
+    if (init.builds !== undefined) {
+      this.builds = init.builds;
     }
   }
 }
@@ -274,6 +285,8 @@ export interface KernelRefusalRecord {
   neighborSurfaceType?: string;
   /** {@link KernelRefusal.limit}, when the refusal named one. */
   limit?: number;
+  /** {@link KernelRefusal.builds}, when the adapter built one. */
+  builds?: number;
 }
 
 /** The record for an error, or undefined when the kernel gave no category. */
@@ -294,7 +307,8 @@ export function kernelRefusalRecordOf(
     ...(refusal.neighborSurfaceType
       ? { neighborSurfaceType: refusal.neighborSurfaceType }
       : {}),
-    ...(refusal.limit !== undefined ? { limit: refusal.limit } : {})
+    ...(refusal.limit !== undefined ? { limit: refusal.limit } : {}),
+    ...(refusal.builds !== undefined ? { builds: refusal.builds } : {})
   };
 }
 
