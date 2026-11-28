@@ -1124,8 +1124,13 @@ function facesNearestTool(
     );
     if (meshes) {
       const budget = { left: GAINED_RANKING_BUDGET };
-      // Within the meshes' own error of the tool is touching it.
-      const touching = resolution + meshes.deflection;
+      // Touching is judged at the measurement deflection, however coarse
+      // the meshes the budget took: at 0.64 mm, 63 of the top 64 distances
+      // rounded to touching and larger slot faces pushed a filled pocket
+      // past the cap. A coarser mesh orders faces less finely; it must not
+      // erase the order.
+      const touching =
+        resolution + Math.min(meshes.deflection, MEASUREMENT_DEFLECTION);
       for (const entry of meeting) {
         const distance = faceToolDistance(
           meshes.faces,
@@ -1563,12 +1568,19 @@ export function cutResultBeyondTargetBox(
     }
   }
   const deflection = beyondBoxDeflection(claimed, local, size);
-  const mesh =
-    meshOf(kernel, result, deflection) ??
-    (deflection < MEASUREMENT_DEFLECTION
-      ? meshOf(kernel, result, MEASUREMENT_DEFLECTION)
-      : null);
+  let meshedAt = deflection;
+  let mesh = meshOf(kernel, result, deflection);
+  if (!mesh && deflection < MEASUREMENT_DEFLECTION) {
+    meshedAt = MEASUREMENT_DEFLECTION;
+    mesh = meshOf(kernel, result, MEASUREMENT_DEFLECTION);
+  }
   if (!mesh) return null;
+  // A mesh corner sits within the mesh's own deflection of the exact
+  // surface, so only a corner past the box by more than that proves the
+  // result left the target. Measured: an R4 bore tilted 22 degrees through
+  // an R10 bar left a corner 0.22 um past the bar's box, which both
+  // classifiers called outside, and a valid cut was refused.
+  const proof = Math.max(slack, meshedAt);
   // The farthest corner of a triangle past each of the box's six sides.
   const farthest: (BeyondTargetBoxWitness | null)[] = Array.from(
     { length: 6 },
@@ -1583,7 +1595,7 @@ export function cutResultBeyondTargetBox(
         [axis, outer[axis]! - value],
         [axis + 3, value - outer[axis + 3]!]
       ] as const) {
-        if (excess > slack && excess > (farthest[slot]?.excess ?? 0)) {
+        if (excess > proof && excess > (farthest[slot]?.excess ?? 0)) {
           farthest[slot] = {
             point: [
               positions[offset]!,

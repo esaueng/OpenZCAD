@@ -968,6 +968,55 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       }
     }, 60_000);
 
+    it('builds inclined bores whose mesh corners sit a hair past the bar', () => {
+      // An R10 × 60 bar along x less a cylinder through the origin tilted
+      // from z about x. Main builds each; a mesh corner of the result lies
+      // up to 0.22 um past the bar's box (R4 at 22°), which both
+      // classifiers call outside: within the mesh's own deflection of the
+      // exact surface, so no proof of gained material.
+      for (const [radius, degrees] of [
+        [4, 20],
+        [4, 22],
+        [6, 34],
+        [6, 35]
+      ] as const) {
+        const c = Math.cos((degrees * Math.PI) / 180);
+        const s = Math.sin((degrees * Math.PI) / 180);
+        const target = kernel.copyAndTransformSolid(
+          kernel.makeCylinder(10, 60),
+          alongX(-30, 0, 0)
+        );
+        const tool = () =>
+          kernel.copyAndTransformSolid(
+            kernel.makeCylinder(radius, 60),
+            Float64Array.of(
+              ...[1, 0, 0, 0],
+              ...[0, c, -s, 30 * s],
+              ...[0, s, c, -30 * c],
+              ...[0, 0, 0, 1]
+            )
+          );
+        const result = exactCut(kernel, target, tool());
+        expect(kernel.validateSolid(result), `R${radius} at ${degrees}°`).toBe(
+          0
+        );
+        expect(
+          cutResultBeyondTargetBox(kernel, target, result, tool()),
+          `R${radius} at ${degrees}°`
+        ).toBeNull();
+        expect(
+          cutGainedMaterialRefusalFor(
+            kernel,
+            'subtract',
+            target,
+            tool(),
+            result
+          ),
+          `R${radius} at ${degrees}°`
+        ).toBeNull();
+      }
+    }, 120_000);
+
     it("reads the result's extent off its triangles, not off vertices no triangle uses", () => {
       // An R10 × 60 bar along x less an R6 cylinder through it at 20°: a
       // correct cut. The kernel boxes it 1.449 mm past the bar in z, over
