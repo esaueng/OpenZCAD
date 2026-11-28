@@ -300,7 +300,7 @@ interface ViewerShellProps {
   /** The viewer's mesh proxy offset as drawn (ModelViewer `onOffsetProxyShown`). */
   onOffsetProxyShown?: (offset: number | null) => void;
   /** The viewer's cylinder radius proxy as drawn (ModelViewer `onCylinderRadiusProxyShown`). */
-  onCylinderRadiusProxyShown?: (delta: number | null) => void;
+  onCylinderRadiusProxyShown?: ModelViewerProps['onCylinderRadiusProxyShown'];
   onOffsetCommit: ModelViewerProps['onOffsetCommit'];
   onOffsetCancel: ModelViewerProps['onOffsetCancel'];
   offsetPreviewInvalid: boolean;

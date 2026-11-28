@@ -17,8 +17,8 @@ import { FLOAT32_CLIP_SLACK } from './faceOffsetSectionVisibility';
  * - what the viewer draws for the preview: the vertices of the drawn
  *   preview bodies that the committed bodies do not have (the geometry the
  *   edit added or moved), or, while the viewer draws its own radial mesh
- *   proxy for a cylinder, the picked wall moved radially to the radius
- *   that proxy shows.
+ *   proxy for a cylinder, the box of everything that proxy moved, as the
+ *   viewer reports it (the wall, and any rim round or cap moving with it).
  *
  * A point on the cut-away side of `sectionClippingPlane(section)` (the
  * plane the renderer clips with) counts as hidden; a point lying in the
@@ -27,8 +27,9 @@ import { FLOAT32_CLIP_SLACK } from './faceOffsetSectionVisibility';
  * Approximation, kept cheap on purpose: a drawn triangle that kept some of
  * the committed body's vertices (a top face a Draft trims) is judged by its
  * new vertices only, so a cut that hides only its unchanged corner says
- * nothing; and a radial proxy that scales the whole part is judged by the
- * picked wall alone, whose rim bounds the caps it scales with it.
+ * nothing. A canonical cut is square to one axis, so a box on its cut-away
+ * side holds a point there exactly when one of its corners is: the proxy's
+ * box is judged without loss.
  */
 
 type MeshBody = Pick<BodyRepresentation, 'mesh'>;
@@ -65,88 +66,54 @@ export function faceMeshPoints(
 }
 
 /**
- * A face's points moved radially about an axis by `delta` (positive: away
- * from the axis), as a cylinder's radius proxy draws its wall: each point
- * keeps its place along the axis and its direction from it. A point on the
- * axis stays where it is. Empty when the axis has no length.
- */
-export function radiallyMovedPoints(
-  points: EditPoints,
-  axisStart: Vector3,
-  axisEnd: Vector3,
-  delta: number
-): Float64Array {
-  const ax = axisEnd.x - axisStart.x;
-  const ay = axisEnd.y - axisStart.y;
-  const az = axisEnd.z - axisStart.z;
-  const length = Math.hypot(ax, ay, az);
-  if (!(length > 0) || !Number.isFinite(delta)) return NO_POINTS;
-  const ux = ax / length;
-  const uy = ay / length;
-  const uz = az / length;
-  const moved = new Float64Array(points.length - (points.length % 3));
-  for (let at = 0; at + 2 < points.length; at += 3) {
-    const px = points[at]!;
-    const py = points[at + 1]!;
-    const pz = points[at + 2]!;
-    const along =
-      (px - axisStart.x) * ux +
-      (py - axisStart.y) * uy +
-      (pz - axisStart.z) * uz;
-    const fx = axisStart.x + ux * along;
-    const fy = axisStart.y + uy * along;
-    const fz = axisStart.z + uz * along;
-    const rx = px - fx;
-    const ry = py - fy;
-    const rz = pz - fz;
-    const radius = Math.hypot(rx, ry, rz);
-    const scale = radius > 1e-12 ? Math.max(0, radius + delta) / radius : 1;
-    moved[at] = fx + rx * scale;
-    moved[at + 1] = fy + ry * scale;
-    moved[at + 2] = fz + rz * scale;
-  }
-  return moved;
-}
-
-/**
  * A committed body's vertices, hashed on a grid fine enough to tell an
- * edit's geometry from a rebuild of the same surface (the cell is a
- * millionth of the body's size, at least 1e-6).
+ * edit's geometry from a rebuild of the same surface. Each axis has its own
+ * cell: four Float32 steps at the largest coordinate the body has along
+ * that axis (at least 1e-6), so a rebuild's rounding noise is absorbed
+ * while a part placed far out along one axis keeps a fine grid along the
+ * others. A move shorter than one cell along an axis is not told apart.
  */
 interface VertexIndex {
-  cell: number;
+  cells: [number, number, number];
   keys: Set<string>;
 }
+
+/** Four Float32 steps (2^-21) of a coordinate's magnitude. */
+const CELL_PER_MAGNITUDE = 2 ** -21;
 const vertexIndexes = new WeakMap<ArrayLike<number>, VertexIndex>();
 
 function vertexIndex(vertices: ArrayLike<number>): VertexIndex {
   const known = vertexIndexes.get(vertices);
   if (known) return known;
-  let scale = 1;
+  const largest = [0, 0, 0];
   for (let at = 0; at < vertices.length; at++) {
     const value = Math.abs(vertices[at]!);
-    if (Number.isFinite(value) && value > scale) scale = value;
+    if (Number.isFinite(value) && value > largest[at % 3]!) {
+      largest[at % 3] = value;
+    }
   }
-  const cell = Math.max(1e-6, scale * 1e-6);
+  const cells = largest.map((value) =>
+    Math.max(1e-6, value * CELL_PER_MAGNITUDE)
+  ) as [number, number, number];
   const keys = new Set<string>();
   for (let at = 0; at + 2 < vertices.length; at += 3) {
     keys.add(
-      `${Math.floor(vertices[at]! / cell)},${Math.floor(
-        vertices[at + 1]! / cell
-      )},${Math.floor(vertices[at + 2]! / cell)}`
+      `${Math.floor(vertices[at]! / cells[0])},${Math.floor(
+        vertices[at + 1]! / cells[1]
+      )},${Math.floor(vertices[at + 2]! / cells[2])}`
     );
   }
-  const index = { cell, keys };
+  const index = { cells, keys };
   vertexIndexes.set(vertices, index);
   return index;
 }
 
 /** Whether a committed body has a vertex within half a cell of the point. */
 function indexHas(index: VertexIndex, x: number, y: number, z: number) {
-  const half = index.cell / 2;
-  const xs = cellsAround(x, half, index.cell);
-  const ys = cellsAround(y, half, index.cell);
-  const zs = cellsAround(z, half, index.cell);
+  const [cx, cy, cz] = index.cells;
+  const xs = cellsAround(x, cx / 2, cx);
+  const ys = cellsAround(y, cy / 2, cy);
+  const zs = cellsAround(z, cz / 2, cz);
   for (const ix of xs) {
     for (const iy of ys) {
       for (const iz of zs) {
@@ -239,6 +206,22 @@ export function sectionHidesEditPoints(
   return lowest < -scale * FLOAT32_CLIP_SLACK;
 }
 
+/** A box's eight corners, as points. */
+export function boxCorners(box: { min: Vector3; max: Vector3 }): Float64Array {
+  const corners = new Float64Array(24);
+  let at = 0;
+  for (const x of [box.min.x, box.max.x]) {
+    for (const y of [box.min.y, box.max.y]) {
+      for (const z of [box.min.z, box.max.z]) {
+        corners[at++] = x;
+        corners[at++] = y;
+        corners[at++] = z;
+      }
+    }
+  }
+  return corners;
+}
+
 /** One picked face of the edit, on the committed body. */
 export interface EditSubjectFace {
   bodyId: string;
@@ -249,7 +232,7 @@ export interface EditSubjectFace {
  * What is drawn for one of these edits, as `sectionHidesEditPoints` reads
  * it: the picked faces where they are on the committed bodies, then what
  * the preview draws. The viewer's own radial proxy, while it reports one,
- * moves the picked faces about its axis; otherwise the drawn bodies' new
+ * is the box of what it moved; otherwise the drawn bodies' new
  * vertices stand for the exact preview frame; with no frame drawn they
  * are the committed bodies and add nothing.
  */
@@ -261,11 +244,11 @@ export function drawnEditPoints(input: {
   faces: readonly EditSubjectFace[];
   /** Hidden bodies: neither their faces nor their previews are on screen. */
   hiddenBodyIds?: ReadonlySet<string>;
-  radialProxy?: {
-    delta: number;
-    axisStart: Vector3;
-    axisEnd: Vector3;
-  } | null;
+  /**
+   * The box the viewer's radial proxy draws what it moved into, as it
+   * reports it (`onCylinderRadiusProxyShown`); null while it draws none.
+   */
+  radialProxy?: { min: Vector3; max: Vector3 } | null;
 }): EditPoints[] {
   const hidden = input.hiddenBodyIds;
   const subjects: Float64Array[] = [];
@@ -280,14 +263,7 @@ export function drawnEditPoints(input: {
   }
   if (bodyIds.size === 0) return [];
   const proxy = input.radialProxy;
-  if (proxy && Number.isFinite(proxy.delta) && proxy.delta !== 0) {
-    return [
-      ...subjects,
-      ...subjects.map((points) =>
-        radiallyMovedPoints(points, proxy.axisStart, proxy.axisEnd, proxy.delta)
-      )
-    ];
-  }
+  if (proxy) return [...subjects, boxCorners(proxy)];
   return [
     ...subjects,
     changedDrawnPoints(

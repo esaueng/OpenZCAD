@@ -375,6 +375,24 @@ describe('bore profile preview', () => {
     expect(coordinates(object)).toEqual(original);
   });
 
+  it('reports the box of what it moved, rim round included', () => {
+    // The rim's outer edge stands at 11; a 2 mm drag draws it at 13, past
+    // the wall's 12 (review of #2469: the wall alone missed it).
+    const object = objectAtPoints(borePoints);
+    const preview = createBoreProfilePreview(object, bore)!;
+    expect(preview.movedBounds?.()).toBeNull();
+    expect(preview.apply(2)).toBe(true);
+    const moved = preview.movedBounds!()!;
+    expect(moved.max.x).toBeCloseTo(13, 5);
+    expect(moved.max.y).toBeCloseTo(12, 5);
+    expect(moved.max.z).toBeCloseTo(21, 5);
+    expect(moved.min.z).toBeCloseTo(0, 5);
+    // The cap interior and the outer wall stay put, so never widen it.
+    expect(moved.max.x).toBeLessThan(20);
+    preview.restore();
+    expect(preview.movedBounds!()).toBeNull();
+  });
+
   it('refuses a radius at or below zero and a body with no bore points', () => {
     const preview = createBoreProfilePreview(objectAtPoints(borePoints), bore)!;
     expect(preview.apply(-10)).toBe(false);

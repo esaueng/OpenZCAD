@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { drawnOffsetReporter } from './drawnOffsetReport';
+import {
+  drawnBoundsReporter,
+  drawnOffsetReporter,
+  type DrawnBounds
+} from './drawnOffsetReport';
 
 function recorder() {
   const reports: (number | null)[] = [];
@@ -44,5 +48,31 @@ describe('drawnOffsetReporter', () => {
     report(2);
     report(0);
     expect(reports).toEqual([2, null]);
+  });
+});
+
+describe('drawnBoundsReporter', () => {
+  const box = (radius: number): DrawnBounds => ({
+    min: { x: -radius, y: -radius, z: 0 },
+    max: { x: radius, y: radius, z: 10 }
+  });
+
+  it('reports each drawn box once, as it changes, and null once restored', () => {
+    const reports: (DrawnBounds | null)[] = [];
+    const report = drawnBoundsReporter((bounds) => reports.push(bounds));
+    report(box(12));
+    report(box(12));
+    report(box(14));
+    report(null);
+    report(null);
+    expect(reports).toEqual([box(12), box(14), null]);
+  });
+
+  it('treats a box that is not finite as nothing moved', () => {
+    const reports: (DrawnBounds | null)[] = [];
+    const report = drawnBoundsReporter((bounds) => reports.push(bounds));
+    report(box(12));
+    report({ ...box(12), max: { x: Infinity, y: 0, z: 0 } });
+    expect(reports).toEqual([box(12), null]);
   });
 });

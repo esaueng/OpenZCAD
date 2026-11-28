@@ -1249,6 +1249,7 @@ import {
   drawnEditPoints,
   sectionHidesEditPoints
 } from './lib/editSectionVisibility';
+import type { DrawnBounds } from './lib/drawnOffsetReport';
 import type {
   ExtrudeFaceTarget,
   ExtrudeFormValue,
@@ -5305,11 +5306,12 @@ export function App() {
    */
   const [proxyFaceOffset, setProxyFaceOffset] = useState<number | null>(null);
   /**
-   * How far the viewer's own radial proxy draws a cylinder wall moved, as
-   * the viewer reports it (`onCylinderRadiusProxyShown`); null while it
-   * draws the part as it is.
+   * The box the viewer's own radial proxy draws what it moved into for a
+   * cylinder radius drag, as the viewer reports it
+   * (`onCylinderRadiusProxyShown`); null while it draws the part as it is.
    */
-  const [proxyRadiusDelta, setProxyRadiusDelta] = useState<number | null>(null);
+  const [proxyRadiusBounds, setProxyRadiusBounds] =
+    useState<DrawnBounds | null>(null);
   const submittedOffsetExpression = useRef<{
     document: ProjectDocument;
     key: string;
@@ -33138,7 +33140,7 @@ export function App() {
 
   // The same for the radial face edits, a cylinder's radius and a fillet's:
   // read from what the viewer draws for them. Its radial proxy while it
-  // reports one (the picked wall moved about the gesture's axis), else the
+  // reports one (the box of all it moved: wall, rim rounds, caps), else the
   // drawn exact frame's new geometry, else the picked face where it is.
   const radialHiddenBySection = useMemo(() => {
     if (
@@ -33150,24 +33152,6 @@ export function App() {
       return false;
     }
     const { target } = interaction;
-    const axis =
-      interaction.op === 'resize-cylinder-radius' &&
-      proxyRadiusDelta !== null &&
-      target.axisStart &&
-      target.axisEnd
-        ? {
-            axisStart: {
-              x: target.axisStart[0],
-              y: target.axisStart[1],
-              z: target.axisStart[2]
-            },
-            axisEnd: {
-              x: target.axisEnd[0],
-              y: target.axisEnd[1],
-              z: target.axisEnd[2]
-            }
-          }
-        : null;
     return sectionHidesEditPoints(
       drawnEditPoints({
         committed: representations,
@@ -33175,9 +33159,7 @@ export function App() {
         faces: [{ bodyId: target.bodyId, topologyId: target.topologyId }],
         hiddenBodyIds,
         radialProxy:
-          axis && proxyRadiusDelta !== null
-            ? { ...axis, delta: proxyRadiusDelta }
-            : null
+          interaction.op === 'resize-cylinder-radius' ? proxyRadiusBounds : null
       }),
       offsetSectionView
     );
@@ -33187,7 +33169,7 @@ export function App() {
     representations,
     viewerBodies,
     hiddenBodyIds,
-    proxyRadiusDelta
+    proxyRadiusBounds
   ]);
 
   // The in-place tools that rebuild the faces they are given (Draft, Shell,
@@ -43188,7 +43170,7 @@ export function App() {
             }
             onOffsetPreview={handleOffsetPreview}
             onOffsetProxyShown={setProxyFaceOffset}
-            onCylinderRadiusProxyShown={setProxyRadiusDelta}
+            onCylinderRadiusProxyShown={setProxyRadiusBounds}
             onOffsetCommit={(value, reading) => {
               if (interactionRef.current.mode === 'region') {
                 regionDistanceSetter.current?.(Math.round(value * 1000) / 1000);

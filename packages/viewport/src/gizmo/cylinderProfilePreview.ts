@@ -16,6 +16,13 @@ export interface CylinderProfilePreview {
   /** False outside the disposable profile's range; exact validation still owns release. */
   apply(delta: number): boolean;
   restore(): void;
+  /**
+   * The box of every point this preview has moved, where it draws them now
+   * (the wall, and any rim or cap that moves with it); null while it draws
+   * nothing moved. Points it leaves where they are never widen it. The
+   * radius and height profiles and the bore's report it; others may not.
+   */
+  movedBounds?(): { min: Vector3; max: Vector3 } | null;
   readonly cachedBytes: number;
 }
 
@@ -197,16 +204,28 @@ function createProfilePreview(
     }
     return { attribute, original, velocity };
   });
+  const movedMin = new THREE.Vector3();
+  const movedMax = new THREE.Vector3();
+  let moved = false;
   function write(delta: number) {
+    movedMin.set(Infinity, Infinity, Infinity);
+    movedMax.set(-Infinity, -Infinity, -Infinity);
+    moved = false;
     for (const { attribute, original, velocity } of entries) {
       for (let index = 0; index < attribute.count; index += 1) {
         const offset = index * 3;
-        attribute.setXYZ(
-          index,
-          original[offset]! + delta * velocity[offset]!,
-          original[offset + 1]! + delta * velocity[offset + 1]!,
-          original[offset + 2]! + delta * velocity[offset + 2]!
-        );
+        const vx = velocity[offset]!;
+        const vy = velocity[offset + 1]!;
+        const vz = velocity[offset + 2]!;
+        const x = original[offset]! + delta * vx;
+        const y = original[offset + 1]! + delta * vy;
+        const z = original[offset + 2]! + delta * vz;
+        attribute.setXYZ(index, x, y, z);
+        if (delta !== 0 && (vx !== 0 || vy !== 0 || vz !== 0)) {
+          moved = true;
+          movedMin.min(point.set(x, y, z));
+          movedMax.max(point);
+        }
       }
       attribute.needsUpdate = true;
     }
@@ -218,6 +237,14 @@ function createProfilePreview(
   }
   return {
     cachedBytes,
+    movedBounds() {
+      return moved
+        ? {
+            min: { x: movedMin.x, y: movedMin.y, z: movedMin.z },
+            max: { x: movedMax.x, y: movedMax.y, z: movedMax.z }
+          }
+        : null;
+    },
     apply(delta) {
       if (!Number.isFinite(delta) || delta <= -span + 1e-6) return false;
       write(delta);

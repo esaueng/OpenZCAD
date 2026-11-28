@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   changedDrawnPoints,
   drawnEditPoints,
+  boxCorners,
   faceMeshPoints,
-  radiallyMovedPoints,
   sectionHidesEditPoints
 } from './editSectionVisibility';
 
@@ -60,49 +60,14 @@ describe('faceMeshPoints', () => {
   });
 });
 
-describe('radiallyMovedPoints', () => {
-  const axisStart = { x: 0, y: 0, z: 0 };
-  const axisEnd = { x: 0, y: 0, z: 10 };
-
-  it('moves a wall away from its axis, keeping height and direction', () => {
-    const wall = [5, 0, 3, 0, -5, 7];
-    expect(list(radiallyMovedPoints(wall, axisStart, axisEnd, 2))).toEqual([
-      7, 0, 3, 0, -7, 7
-    ]);
-    // A bore that shrinks moves in.
-    const moved = radiallyMovedPoints([3, 4, 1], axisStart, axisEnd, -2.5);
-    expect(moved[0]).toBeCloseTo(1.5);
-    expect(moved[1]).toBeCloseTo(2);
-    expect(moved[2]).toBe(1);
-  });
-
-  it('follows an axis off the origin and slanted', () => {
-    const moved = radiallyMovedPoints(
-      [10, 0, 0],
-      { x: 10, y: 0, z: 0 },
-      { x: 10, y: 0, z: 0 },
-      1
+describe('boxCorners', () => {
+  it('lists the eight corners', () => {
+    const corners = Array.from(
+      boxCorners({ min: { x: 0, y: 1, z: 2 }, max: { x: 3, y: 4, z: 5 } })
     );
-    // No axis: nothing it can say.
-    expect(moved).toHaveLength(0);
-    const slanted = radiallyMovedPoints(
-      [1, -1, 5],
-      { x: 0, y: 0, z: 5 },
-      { x: 1, y: 1, z: 5 },
-      Math.SQRT2
-    );
-    expect(slanted[0]).toBeCloseTo(2);
-    expect(slanted[1]).toBeCloseTo(-2);
-    expect(slanted[2]).toBeCloseTo(5);
-  });
-
-  it('leaves a point on the axis where it is, and never crosses it', () => {
-    expect(list(radiallyMovedPoints([0, 0, 4], axisStart, axisEnd, 3))).toEqual(
-      [0, 0, 4]
-    );
-    expect(
-      list(radiallyMovedPoints([2, 0, 4], axisStart, axisEnd, -5))
-    ).toEqual([0, 0, 4]);
+    expect(corners).toHaveLength(24);
+    expect(corners.slice(0, 3)).toEqual([0, 1, 2]);
+    expect(corners.slice(21)).toEqual([3, 4, 5]);
   });
 });
 
@@ -136,6 +101,37 @@ describe('changedDrawnPoints', () => {
     expect(
       list(changedDrawnPoints({ block }, [block, result], ['block']))
     ).toEqual([25, 0, 0, 25, 10, 0, 25, 0, 8]);
+  });
+
+  it('tells a sub-millimetre move apart from a part placed far along another axis', () => {
+    // A face at z = 0 near x = 1 000 000 mm, thickened 0.25 mm up. The
+    // far X coordinate must not coarsen the grid along Z (review of #2469).
+    const far = body('far', [
+      [1_000_000, 0, 0, 1_000_010, 0, 0, 1_000_000, 10, 0]
+    ]);
+    const thickened = body('far', [
+      [1_000_000, 0, 0, 1_000_010, 0, 0, 1_000_000, 10, 0],
+      [1_000_000, 0, 0.25, 1_000_010, 0, 0.25, 1_000_000, 10, 0.25]
+    ]);
+    const changed = changedDrawnPoints({ far }, [thickened], ['far']);
+    expect(Array.from(changed)).toEqual([
+      1_000_000, 0, 0.25, 1_000_010, 0, 0.25, 1_000_000, 10, 0.25
+    ]);
+    expect(
+      sectionHidesEditPoints(
+        drawnEditPoints({
+          committed: { far },
+          drawn: [thickened],
+          faces: [{ bodyId: 'far', topologyId: 'f0' }]
+        }),
+        { plane: 'XY', offset: 0.125 }
+      )
+    ).toBe(true);
+    // Float32 rounding of a rebuild out there is still not a change.
+    const rebuilt = body('far', [
+      [1_000_000.0625, 0, 0, 1_000_010, 0, 0, 1_000_000, 10, 0]
+    ]);
+    expect(changedDrawnPoints({ far }, [rebuilt], ['far'])).toHaveLength(0);
   });
 
   it('leaves bodies the edit does not touch alone', () => {
@@ -237,16 +233,16 @@ describe('drawnEditPoints', () => {
       drawn: [wall],
       faces: [{ bodyId: 'can', topologyId: 'f0' }]
     };
-    const axis = {
-      axisStart: { x: 0, y: 0, z: 0 },
-      axisEnd: { x: 0, y: 0, z: 10 }
-    };
     const cut = { plane: 'YZ', offset: 6 } as const;
+    const proxyAt = (radius: number) => ({
+      min: { x: -radius, y: -radius, z: 0 },
+      max: { x: radius, y: radius, z: 10 }
+    });
     expect(sectionHidesEditPoints(drawnEditPoints(radial), cut)).toBe(false);
     // The proxy draws the wall at radius 8, past the cut at x = 6.
     expect(
       sectionHidesEditPoints(
-        drawnEditPoints({ ...radial, radialProxy: { ...axis, delta: 3 } }),
+        drawnEditPoints({ ...radial, radialProxy: proxyAt(8) }),
         cut
       )
     ).toBe(true);
@@ -258,7 +254,7 @@ describe('drawnEditPoints', () => {
         drawnEditPoints({
           ...radial,
           drawn: [frame],
-          radialProxy: { ...axis, delta: 0.5 }
+          radialProxy: proxyAt(5.5)
         }),
         cut
       )
@@ -267,6 +263,27 @@ describe('drawnEditPoints', () => {
     expect(
       sectionHidesEditPoints(
         drawnEditPoints({ ...radial, drawn: [frame], radialProxy: null }),
+        cut
+      )
+    ).toBe(true);
+  });
+
+  it('reads a bore’s rim round the proxy moves past the cut, not just its wall', () => {
+    // A radius 10 bore about z with a 2 mm rim round, dragged to 12: the
+    // proxy draws the wall at 12 and the round out to 14 (review of #2469).
+    const bore = body('plate', [[10, 0, 0, 0, 10, 20, -10, 0, 20]]);
+    const cut = { plane: 'YZ', offset: 13 } as const;
+    expect(
+      sectionHidesEditPoints(
+        drawnEditPoints({
+          committed: { plate: bore },
+          drawn: [bore],
+          faces: [{ bodyId: 'plate', topologyId: 'f0' }],
+          radialProxy: {
+            min: { x: -14, y: -14, z: 0 },
+            max: { x: 14, y: 14, z: 22 }
+          }
+        }),
         cut
       )
     ).toBe(true);

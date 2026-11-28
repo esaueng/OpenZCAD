@@ -1,5 +1,9 @@
 import { denseBodyNeedsPreparation } from './viewer/bodyPreparationPolicy';
-import { drawnOffsetReporter } from '../lib/drawnOffsetReport';
+import {
+  drawnBoundsReporter,
+  drawnOffsetReporter,
+  type DrawnBounds
+} from '../lib/drawnOffsetReport';
 import type * as AnalysisOverlayTypes from '@openzcad/viewport/analysis-overlay';
 import type { ParameterVisualPreview } from '../lib/parameterVisualPreview';
 import {
@@ -1512,12 +1516,13 @@ export interface ModelViewerProps {
    */
   onOffsetProxyShown?: (offset: number | null) => void;
   /**
-   * How far the viewer's own radial mesh proxy has moved a cylinder wall
-   * (drawn radius minus the radius it started from), whenever that
-   * changes; null once it draws the part as it is (restored, discarded for
-   * exact bodies, or a profile the proxy could not follow).
+   * Where the viewer's own radial mesh proxy draws what it moved for a
+   * cylinder radius drag (the wall, and any rim round or cap that moves
+   * with it), as a world box, whenever that changes; null once it draws
+   * the part as it is (restored, discarded for exact bodies, or a profile
+   * the proxy could not follow).
    */
-  onCylinderRadiusProxyShown?: (delta: number | null) => void;
+  onCylinderRadiusProxyShown?: (bounds: DrawnBounds | null) => void;
   /**
    * Fired when an offset-handle drag releases with a non-zero offset.
    * `reading.total`: the Total the chip showed at release, when it read one.
@@ -4599,9 +4604,37 @@ export function ModelViewer({
      * events only replace `pendingRadius`; the render loop applies the newest
      * value once per frame, so a fast drag cannot queue stale geometry work.
      */
-    const reportCylinderRadiusProxyShown = drawnOffsetReporter((delta) =>
-      onCylinderRadiusProxyShownRef.current?.(delta)
+    const reportCylinderRadiusProxyShown = drawnBoundsReporter((bounds) =>
+      onCylinderRadiusProxyShownRef.current?.(bounds)
     );
+    const proxyMovedBox = new THREE.Box3();
+    /** The world box of what the radius proxy moved, as now drawn. */
+    function cylinderRadiusProxyBounds(proxy: {
+      object: THREE.Object3D;
+      profile?: CylinderProfilePreview;
+    }): DrawnBounds | null {
+      if (proxy.profile) {
+        const moved = proxy.profile.movedBounds?.();
+        if (moved === null) return null;
+        if (moved) {
+          proxyMovedBox.min.set(moved.min.x, moved.min.y, moved.min.z);
+          proxyMovedBox.max.set(moved.max.x, moved.max.y, moved.max.z);
+          proxy.object.updateMatrixWorld(true);
+          proxyMovedBox.applyMatrix4(proxy.object.matrixWorld);
+        } else {
+          proxyMovedBox.setFromObject(proxy.object);
+        }
+      } else {
+        // Scaled about the axis as a whole: all of it moved.
+        proxyMovedBox.setFromObject(proxy.object);
+      }
+      if (proxyMovedBox.isEmpty()) return null;
+      const { min, max } = proxyMovedBox;
+      return {
+        min: { x: min.x, y: min.y, z: min.z },
+        max: { x: max.x, y: max.y, z: max.z }
+      };
+    }
     let cylinderRadiusProxy: {
       object: THREE.Object3D;
       originalMatrix: THREE.Matrix4;
@@ -4746,7 +4779,7 @@ export function ModelViewer({
           return null;
         }
         renderer.domElement.dataset.e2eCylinderProxyRadius = String(radius);
-        reportCylinderRadiusProxyShown(radius - proxy.originalRadius);
+        reportCylinderRadiusProxyShown(cylinderRadiusProxyBounds(proxy));
         return { radius, requestedAt: proxy.requestedAt };
       }
       const previewMatrix = cylinderRadiusPreviewMatrix(
@@ -4763,7 +4796,7 @@ export function ModelViewer({
       proxy.object.matrixWorldNeedsUpdate = true;
       proxy.object.updateMatrixWorld(true);
       renderer.domElement.dataset.e2eCylinderProxyRadius = String(radius);
-      reportCylinderRadiusProxyShown(radius - proxy.originalRadius);
+      reportCylinderRadiusProxyShown(cylinderRadiusProxyBounds(proxy));
       return { radius, requestedAt: proxy.requestedAt };
     }
 
