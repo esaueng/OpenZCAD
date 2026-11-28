@@ -882,7 +882,9 @@ describe('The rows an interference result is tied to (AS04)', () => {
     contentKey,
     standIn,
     waiting,
-    retry: ''
+    retry: '',
+    epoch: 0,
+    recoveries: 0
   });
   const drawn = (
     builds: ConfigurationRowGeometry['builds'],

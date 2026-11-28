@@ -50,6 +50,14 @@ export interface ConfigurationRowBuild {
   waiting: boolean;
   /** The `retry` this build answered. */
   retry: string;
+  /** How often the model had come back built when this build started. */
+  epoch: number;
+  /**
+   * Tries of this row the model coming back built (not `retry`) started,
+   * in a row: one such try is made, so a row that wedges the worker cannot
+   * restart it for ever.
+   */
+  recoveries: number;
 }
 
 export interface ConfigurationRowGeometry {
@@ -240,7 +248,16 @@ export function useConfigurationRowGeometry(
   solveRef.current = solve;
   const [state, setState] = useState<{
     builds: Map<string, ConfigurationRowBuild>;
-    errors: Map<string, { message: string; contentKey: string }>;
+    errors: Map<
+      string,
+      {
+        message: string;
+        contentKey: string;
+        retry: string;
+        epoch: number;
+        recoveries: number;
+      }
+    >;
   }>(() => ({ builds: new Map(), errors: new Map() }));
   const current = useRef(state);
   current.current = state;
@@ -267,27 +284,40 @@ export function useConfigurationRowGeometry(
     // Each row's last build of this geometry: the `retry` it answered, and
     // whether another try is worth it (a stand-in, or refused). A row
     // already built for this geometry stays as it is.
-    const landed = new Map<
-      string,
-      { retry: string; epoch: number; again: boolean }
-    >();
+    type Landed = {
+      retry: string;
+      epoch: number;
+      recoveries: number;
+      again: boolean;
+    };
+    const landed = new Map<string, Landed>();
     for (const rowId of rows) {
       const held = current.current.builds.get(rowId);
+      const failed = current.current.errors.get(rowId);
       if (held?.contentKey === contentKey)
         landed.set(rowId, {
           retry: held.retry,
-          epoch: readyEpoch.current,
+          epoch: held.epoch,
+          recoveries: held.recoveries,
           again: held.standIn
         });
+      else if (failed?.contentKey === contentKey)
+        landed.set(rowId, {
+          retry: failed.retry,
+          epoch: failed.epoch,
+          recoveries: failed.recoveries,
+          again: true
+        });
     }
+    /** Whether the row's next try would be a recovery's, not a retry's. */
+    const recovering = (last: Landed) =>
+      last.retry === retryRef.current && last.epoch !== readyEpoch.current;
     const due = (rowId: string) => {
       const last = landed.get(rowId);
-      return (
-        !last ||
-        (last.again &&
-          (last.retry !== retryRef.current ||
-            last.epoch !== readyEpoch.current))
-      );
+      if (!last) return true;
+      if (!last.again) return false;
+      if (last.retry !== retryRef.current) return true;
+      return recovering(last) && last.recoveries < 1;
     };
     const abort = new AbortController();
     let running = false;
@@ -303,6 +333,9 @@ export function useConfigurationRowGeometry(
           if (rowId === undefined) return;
           const answered = retryRef.current;
           const epoch = readyEpoch.current;
+          const before = landed.get(rowId);
+          const recoveries =
+            before && recovering(before) ? before.recoveries + 1 : 0;
           try {
             const built = await buildConfigurationRowState(
               document,
@@ -312,17 +345,33 @@ export function useConfigurationRowGeometry(
               solveRef.current
             );
             if (abort.signal.aborted) return;
-            landed.set(rowId, { retry: answered, epoch, again: built.standIn });
+            landed.set(rowId, {
+              retry: answered,
+              epoch,
+              recoveries,
+              again: built.standIn
+            });
             setState((current) => {
               const builds = new Map(current.builds);
-              builds.set(rowId, { ...built, contentKey, retry: answered });
+              builds.set(rowId, {
+                ...built,
+                contentKey,
+                retry: answered,
+                epoch,
+                recoveries
+              });
               const errors = new Map(current.errors);
               errors.delete(rowId);
               return { builds, errors };
             });
           } catch (error) {
             if (abort.signal.aborted) return;
-            landed.set(rowId, { retry: answered, epoch, again: true });
+            landed.set(rowId, {
+              retry: answered,
+              epoch,
+              recoveries,
+              again: true
+            });
             setState((current) => {
               const builds = new Map(current.builds);
               builds.delete(rowId);
@@ -332,7 +381,10 @@ export function useConfigurationRowGeometry(
                   error instanceof Error
                     ? error.message
                     : 'The configuration could not be built.',
-                contentKey
+                contentKey,
+                retry: answered,
+                epoch,
+                recoveries
               });
               return { builds, errors };
             });

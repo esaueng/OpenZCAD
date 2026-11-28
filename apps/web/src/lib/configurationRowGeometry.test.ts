@@ -403,6 +403,75 @@ describe('a configuration row built as a stand-in', () => {
     expect(build).toHaveBeenCalledTimes(2);
   });
 
+  it('tries a row that wedges the worker once per recovery, not for ever', async () => {
+    const build = vi.fn<BuildRowGeometry>(() =>
+      Promise.reject(new Error('Geometry worker restarted.'))
+    );
+    const document = plate();
+    const { result, rerender } = renderHook(
+      ({ ready }) =>
+        useConfigurationRowGeometry(document, ['large'], build, ready),
+      { initialProps: { ready: true } }
+    );
+    await waitFor(() => expect(result.current.errors.has('large')).toBe(true));
+    // Every try restarts the worker, whose live build succeeds again.
+    for (let restart = 0; restart < 3; restart += 1) {
+      rerender({ ready: false });
+      rerender({ ready: true });
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(build).toHaveBeenCalledTimes(2);
+    expect(result.current.errors.has('large')).toBe(true);
+  });
+
+  it('keeps a recovery owed to a stand-in across a change of the rows named', async () => {
+    const standIn = {
+      ...clean,
+      featureWarnings: [
+        { featureId: 'f', kind: 'failed', message: 'Waiting on a font.' }
+      ],
+      waiting: true
+    } as unknown as GeometryReadyState;
+    let calls = 0;
+    const build = vi.fn<BuildRowGeometry>(() => {
+      calls += 1;
+      if (calls === 1) return Promise.resolve(standIn);
+      // The recovery's try is left under way; later tries land clean.
+      if (calls === 2) return new Promise(() => {});
+      return Promise.resolve(clean);
+    });
+    const document = addConfigurationRow(plate(), {
+      rowId: 'huge',
+      name: 'Huge'
+    });
+    const { result, rerender } = renderHook(
+      ({ ready, rows }) =>
+        useConfigurationRowGeometry(document, rows, build, ready),
+      { initialProps: { ready: true, rows: ['large'] } }
+    );
+    await waitFor(() =>
+      expect(result.current.builds.get('large')).toMatchObject({
+        standIn: true
+      })
+    );
+    // The font recovers: the model comes back built, and the stand-in row
+    // is tried again; the user pins another component while it builds.
+    rerender({ ready: false, rows: ['large'] });
+    rerender({ ready: true, rows: ['large'] });
+    await waitFor(() => expect(build).toHaveBeenCalledTimes(2));
+    rerender({ ready: true, rows: ['large', 'huge'] });
+    await waitFor(() =>
+      expect(result.current.builds.get('large')).toMatchObject({
+        standIn: false
+      })
+    );
+  });
+
   it('starts no row while the model is not built, and starts it once it is', async () => {
     const build = vi.fn<BuildRowGeometry>(() => Promise.resolve(clean));
     const document = plate();
