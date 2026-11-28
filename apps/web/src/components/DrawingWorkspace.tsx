@@ -97,6 +97,7 @@ import {
   type DrawingGeometricCharacteristic,
   type DrawingMaterialCondition,
   type UnitSystem,
+  displayLengthName,
   type DrawingLineClass,
   type DrawingSheetFormat,
   DRAWING_LINE_CLASSES,
@@ -361,6 +362,16 @@ import {
   type DrawingAssistantSource
 } from '../lib/drawing/assistantContext';
 import { drawingBodyReplacements } from '../lib/drawing/bodySuccessors';
+import {
+  nextSectionStepAt,
+  sectionStepPositionError
+} from '../lib/drawing/sectionSteps';
+import { fieldNumberText, useDisplayUnits } from '../lib/displayUnits';
+import {
+  DrawingNumberField,
+  MODEL_LENGTH_FIELD,
+  modelLengthFieldProps
+} from './DrawingNumberField';
 
 /**
  * D01 drawing workspace: the sheet canvas and its properties.
@@ -1633,38 +1644,6 @@ function TextField(props: {
   );
 }
 
-function NumberField(props: {
-  label: string;
-  value: number;
-  disabled: boolean;
-  onCommit: (value: number) => void;
-}) {
-  const [draft, setDraft] = useState(props.value.toFixed(1));
-  useEffect(() => setDraft(props.value.toFixed(1)), [props.value]);
-  const commit = () => {
-    const value = Number(draft);
-    if (Number.isFinite(value) && Math.abs(value - props.value) > 1e-9)
-      props.onCommit(value);
-    else setDraft(props.value.toFixed(1));
-  };
-  return (
-    <label className="drawing-field">
-      <span>{props.label}</span>
-      <input
-        type="number"
-        step={0.5}
-        value={draft}
-        disabled={props.disabled}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') commit();
-        }}
-      />
-    </label>
-  );
-}
-
 /**
  * D07 (v98): a new frame's tolerance, by the units the sheet prints in:
  * about a tenth of a millimetre, a round number in each.
@@ -1963,43 +1942,67 @@ function SectionStepFields(props: {
   /** World coordinate per stored depth, as the Cut at field shows it. */
   sign: number;
   axisLabel: string;
-  units: string;
+  /** The shown unit's symbol, and how a model length field shows it. */
+  unitLabel: string;
+  field: ReturnType<typeof modelLengthFieldProps>;
+  /** Decimals of the stored unit a new step's position is rounded to. */
+  storedDecimals: number;
   /** The source's extent along the line; null while it is not drawn. */
   bounds: [number, number] | null;
   editable: boolean;
   onCommit: (steps: DrawingSectionStep[]) => void;
 }) {
-  const { steps, sign } = props;
-  const commit = (next: DrawingSectionStep[]) =>
+  const { steps, sign, field } = props;
+  const [refusal, setRefusal] = useState<string | null>(null);
+  // Steps changed by any other way (an undo, another edit) settle it.
+  useEffect(() => setRefusal(null), [steps]);
+  const commit = (next: DrawingSectionStep[]) => {
+    setRefusal(null);
     props.onCommit([...next].sort((a, b) => a.at - b.at));
-  const add = () => {
-    if (!props.bounds) return;
-    const [low, high] = props.bounds;
-    const last = steps.at(-1);
-    const from = last ? last.at : low;
-    const at = Math.round(((from + high) / 2) * 10) / 10;
-    commit([...steps, { at, depth: last ? last.depth : props.firstDepth }]);
   };
+  const nextAt = props.bounds
+    ? nextSectionStepAt(steps, props.bounds, props.storedDecimals)
+    : null;
+  const add = () => {
+    if (nextAt === null) return;
+    const last = steps.at(-1);
+    commit([
+      ...steps,
+      { at: nextAt, depth: last ? last.depth : props.firstDepth }
+    ]);
+  };
+  const full = steps.length >= MAX_DRAWING_SECTION_STEPS;
   return (
     <div className="drawing-section-steps">
       {steps.map((step, index) => (
         <div key={index} className="drawing-field-row">
-          <NumberField
-            label={`Step ${index + 1} at (${props.units})`}
+          <DrawingNumberField
+            label={`Step ${index + 1} at (${props.unitLabel})`}
             value={step.at}
             disabled={!props.editable}
-            onCommit={(at) =>
-              commit(
-                steps.map((entry, i) =>
-                  i === index ? { ...entry, at } : entry
-                )
-              )
-            }
+            {...field}
+            onCommit={(at) => {
+              const error = sectionStepPositionError(
+                steps,
+                index,
+                at,
+                (value) =>
+                  `${fieldNumberText(value * field.scale)} ${props.unitLabel}`
+              );
+              if (error) setRefusal(error);
+              else
+                commit(
+                  steps.map((entry, i) =>
+                    i === index ? { ...entry, at } : entry
+                  )
+                );
+            }}
           />
-          <NumberField
-            label={`Step ${index + 1} cut at ${props.axisLabel} (${props.units})`}
+          <DrawingNumberField
+            label={`Step ${index + 1} cut at ${props.axisLabel} (${props.unitLabel})`}
             value={step.depth * sign}
             disabled={!props.editable}
+            {...field}
             onCommit={(value) =>
               commit(
                 steps.map((entry, i) =>
@@ -2019,19 +2022,26 @@ function SectionStepFields(props: {
           </button>
         </div>
       ))}
+      {refusal && (
+        <p className="drawing-field-warning" role="alert">
+          {refusal}
+        </p>
+      )}
       <button
         type="button"
         className="secondary"
-        disabled={
-          !props.editable ||
-          !props.bounds ||
-          steps.length >= MAX_DRAWING_SECTION_STEPS
-        }
+        disabled={!props.editable || nextAt === null || full}
         onClick={add}
         title="Step the cutting line to another depth along its run"
       >
         Add step
       </button>
+      {props.bounds && nextAt === null && !full && (
+        <p className="drawing-hint">
+          No room for another step: the last one is at the end of the line. Move
+          it back along the line to add one after it.
+        </p>
+      )}
     </div>
   );
 }
@@ -2450,7 +2460,7 @@ function AnnotationProperties(props: {
               ))}
             </select>
           </label>
-          <NumberField
+          <DrawingNumberField
             label="Width (mm)"
             value={selected.widthMm}
             disabled={!editable}
@@ -4194,6 +4204,7 @@ function WeightField(props: {
 
 export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const { document, bodies, editDisabledReason } = props;
+  const shownUnits = useDisplayUnits(document.units);
   // A released edit's draft display (`BodyRepresentation.displayQuality`) is
   // geometry still on its way: its box and mesh are refined a moment later,
   // and a sheet's fingerprint and layout must never read them.
@@ -7722,6 +7733,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         onDelete={deleteAnnotation}
       />
     ) : null;
+  // I03: model lengths (a section's cut and steps, a detail's radius) are
+  // shown and typed in the display unit, as File > Units says; paper
+  // positions stay in sheet millimetres.
+  const lengthUnitLabel = displayLengthName(shownUnits);
+  const lengthField = modelLengthFieldProps(document.units, shownUnits);
   const viewProperties =
     selection === 'view' && selectedView ? (
       <div className="drawing-panel-section is-selection">
@@ -7730,7 +7746,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           onDeselect={deselect}
         />
         <div className="drawing-field-row">
-          <NumberField
+          <DrawingNumberField
             label="Centre X (mm)"
             value={selectedView.centerMm.x}
             disabled={!editable}
@@ -7741,7 +7757,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               })
             }
           />
-          <NumberField
+          <DrawingNumberField
             label="Centre Y (mm)"
             value={selectedView.centerMm.y}
             disabled={!editable}
@@ -7781,14 +7797,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                 : undefined;
             return (
               <>
-                <NumberField
+                <DrawingNumberField
                   label={
                     free
-                      ? `Plane offset (${document.units})`
-                      : `Cut at ${axis.toUpperCase()} (${document.units})`
+                      ? `Plane offset (${lengthUnitLabel})`
+                      : `Cut at ${axis.toUpperCase()} (${lengthUnitLabel})`
                   }
                   value={section.depth * sign}
                   disabled={!editable}
+                  {...lengthField}
                   onCommit={(value) =>
                     run(
                       commandFactories.updateDrawingView(
@@ -7808,7 +7825,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                     firstDepth={section.depth}
                     sign={sign}
                     axisLabel={axis.toUpperCase()}
-                    units={document.units}
+                    unitLabel={lengthUnitLabel}
+                    field={lengthField}
+                    storedDecimals={MODEL_LENGTH_FIELD[document.units].placed}
                     bounds={
                       projections.get(source.viewId)?.state === 'ready'
                         ? (sectionStepRange(
@@ -7907,10 +7926,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                     ))}
                   </select>
                 </label>
-                <NumberField
-                  label={`Circle radius (${document.units})`}
+                <DrawingNumberField
+                  label={`Circle radius (${lengthUnitLabel})`}
                   value={detail.radius}
                   disabled={!editable}
+                  {...lengthField}
                   onCommit={(value) =>
                     value > 0 && update({ radius: value }, 'Resize detail')
                   }

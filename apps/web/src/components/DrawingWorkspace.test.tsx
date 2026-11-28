@@ -3359,6 +3359,61 @@ describe('DrawingWorkspace section views (D03)', () => {
     ).toBe(true);
   });
 
+  it('refuses a step onto another visibly, and adds none past the end of the line (#2227, #2229)', async () => {
+    resetRetainedProjections();
+    const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
+      bodyId
+    ])!;
+    const plain = withSection(fingerprint);
+    const sheet: DrawingSheet = {
+      ...plain,
+      views: plain.views.map((view) =>
+        view.section
+          ? {
+              ...view,
+              section: {
+                ...view.section,
+                // The cube runs 0 to 10 along the line: the last step is
+                // at its end.
+                steps: [
+                  { at: 3, depth: -7 },
+                  { at: 10, depth: -8 }
+                ]
+              }
+            }
+          : view
+      )
+    };
+    const { onCommand } = renderSheet(sheet, () =>
+      Promise.resolve({ [bodyId]: halfCube() })
+    );
+    await userEvent.click(
+      within(
+        screen.getByRole('listbox', { name: 'Views on this sheet' })
+      ).getByRole('option', { name: 'Section A-A' })
+    );
+    const panel = screen.getByRole('complementary', {
+      name: 'Drawing properties'
+    });
+    const add = within(panel).getByRole<HTMLButtonElement>('button', {
+      name: 'Add step'
+    });
+    await waitFor(() =>
+      expect(within(panel).getByText(/No room for another step/)).toBeTruthy()
+    );
+    expect(add.disabled).toBe(true);
+    onCommand.mockClear();
+    const second =
+      within(panel).getByLabelText<HTMLInputElement>('Step 2 at (mm)');
+    await userEvent.clear(second);
+    await userEvent.type(second, '3{Enter}');
+    expect(onCommand).not.toHaveBeenCalled();
+    expect(within(panel).getByRole('alert').textContent).toBe(
+      'Each step needs its own position along the line: step 1 is already at 3 mm.'
+    );
+    expect(Number(second.value)).toBe(10);
+  });
+
   it('shows a refused section on its view and refuses export, without retrying', async () => {
     resetRetainedProjections();
     const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [

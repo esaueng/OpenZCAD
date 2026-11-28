@@ -3,12 +3,15 @@ import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   addPrimitiveFeature,
   assertStorableDocument,
+  booleanBodies,
   createProjectDocument,
   hasDrawingSteppedSection,
+  transformBody,
   updateDrawingView
 } from '@openzcad/document-core';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 import {
+  drawingEffectiveSectionSteps,
   drawingSectionCut,
   drawingSectionStepAxis,
   drawingSetError,
@@ -309,5 +312,205 @@ describe('stepped section on the kernel', () => {
       page.strokes.filter((stroke) => stroke.kind === 'cutting')
     ).toHaveLength(6);
     expect(page.texts.some((text) => text.text === 'SECTION A-A')).toBe(true);
+  });
+});
+
+/** The plane a top section of `sheetOf` cuts, with `steps` as given. */
+function topCut(
+  depth: number,
+  steps: { at: number; depth: number }[]
+): Parameters<Adapter['drawingSection']>[2] {
+  const along = { x: 1, y: 0, z: 0 };
+  return {
+    normal: { x: 0, y: 0, z: -1 },
+    depth,
+    ...(steps.length
+      ? { steps: steps.map((step) => ({ along, ...step })) }
+      : {})
+  };
+}
+
+type SectionBody = Awaited<ReturnType<Adapter['drawingSection']>>[BodyId];
+
+/** The cut edges' lineage names, sorted. */
+function sectionNames(body: SectionBody): string[] {
+  return body.edgeTopology
+    .flatMap((edge) => (edge.reference ? [edge.reference.lineageName] : []))
+    .sort();
+}
+
+describe('stepped section steps that change no depth', () => {
+  it('drops a step to the depth the line already runs at', () => {
+    expect(
+      drawingEffectiveSectionSteps(3, [
+        { at: 6, depth: 3 },
+        { at: 15, depth: 5 },
+        { at: 20, depth: 5 },
+        { at: 26, depth: 2 }
+      ])
+    ).toEqual([
+      { at: 15, depth: 5 },
+      { at: 26, depth: 2 }
+    ]);
+    // A section whose every step is redundant goes to the worker plain.
+    const section = sheetOf('body_1' as BodyId, {
+      steps: [{ at: 6, depth: -3 }]
+    }).views[1]!;
+    expect(
+      drawingSectionCut({ ...section, section: section.section! }, 'front')
+    ).toEqual({ normal: { x: 0, y: 0, z: -1 }, depth: -3 });
+  });
+
+  it('cuts and names a block as without a same-depth leading step (#2228)', async () => {
+    const document = block();
+    const bodyId = document.bodyOrder[0]!;
+    const real = [
+      { at: 15, depth: -5 },
+      { at: 26, depth: -2 }
+    ];
+    const plain = (
+      await adapter.drawingSection(document, [bodyId], topCut(-3, real))
+    )[bodyId]!;
+    const redundant = (
+      await adapter.drawingSection(
+        document,
+        [bodyId],
+        topCut(-3, [{ at: 6, depth: -3 }, ...real])
+      )
+    )[bodyId]!;
+    expect(redundant.approximate).toBeUndefined();
+    expect(Array.from(redundant.vertices)).toEqual(Array.from(plain.vertices));
+    expect(redundant.cutFaces).toEqual(plain.cutFaces);
+    expect(redundant.edges.length).toBe(plain.edges.length);
+    // No seam half-way from the redundant step to the next (x = 10.5).
+    const seam = redundant.edgeTopology.filter((edge) => {
+      for (let i = 0; i + 2 < edge.points.length; i += 3)
+        if (Math.abs(edge.points[i]! - 10.5) > 1e-6) return false;
+      return true;
+    });
+    expect(seam).toEqual([]);
+    // The cut edges keep their names, so dimensions on them stay attached.
+    expect(sectionNames(plain).length).toBeGreaterThan(0);
+    expect(sectionNames(redundant)).toEqual(sectionNames(plain));
+  });
+
+  it('still cuts a counterbored sleeve exactly after a same-depth step (#2226)', async () => {
+    // Ø26 × 16 sleeve, Ø7.5 through bore, Ø10.7 counterbore from z = 4.
+    let document = addPrimitiveFeature(
+      createProjectDocument('Sleeve', toUserId('test')),
+      {
+        name: 'Sleeve',
+        primitiveKind: 'cylinder',
+        dimensions: { radius: 13, height: 16 }
+      }
+    );
+    const sleeve = document.bodyOrder.at(-1)!;
+    document = addPrimitiveFeature(document, {
+      name: 'Bore',
+      primitiveKind: 'cylinder',
+      dimensions: { radius: 3.75, height: 20 }
+    });
+    const bore = document.bodyOrder.at(-1)!;
+    document = transformBody(document, {
+      name: 'Bore position',
+      targetBodyId: bore,
+      translation: { x: 0, y: 0, z: -2 }
+    }).document;
+    document = addPrimitiveFeature(document, {
+      name: 'Counterbore',
+      primitiveKind: 'cylinder',
+      dimensions: { radius: 5.35, height: 14 }
+    });
+    const counterbore = document.bodyOrder.at(-1)!;
+    document = transformBody(document, {
+      name: 'Counterbore position',
+      targetBodyId: counterbore,
+      translation: { x: 0, y: 0, z: 4 }
+    }).document;
+    document = booleanBodies(document, {
+      name: 'Bores',
+      operation: 'subtract',
+      targetBodyIds: [sleeve, bore, counterbore]
+    }).document;
+    const bodyId = document.bodyOrder.at(-1)!;
+    const along = { x: 1, y: 0, z: 0 };
+    // Looking along +z: the base cut at z = 3, stepping to z = 5 at x = 0.
+    const plane = (steps: { at: number; depth: number }[]) => ({
+      normal: { x: 0, y: 0, z: 1 },
+      depth: 3,
+      steps: steps.map((step) => ({ along, ...step }))
+    });
+    const one = (
+      await adapter.drawingSection(
+        document,
+        [bodyId],
+        plane([{ at: 0, depth: 5 }])
+      )
+    )[bodyId]!;
+    expect(one.approximate).toBeUndefined();
+    const two = (
+      await adapter.drawingSection(
+        document,
+        [bodyId],
+        plane([
+          { at: 0, depth: 5 },
+          { at: 6.5, depth: 5 }
+        ])
+      )
+    )[bodyId]!;
+    expect(two.approximate).toBeUndefined();
+    expect(Array.from(two.vertices)).toEqual(Array.from(one.vertices));
+    expect(two.cutFaces).toEqual(one.cutFaces);
+  });
+});
+
+describe('stepped section segments at a repeated depth', () => {
+  /** z = 5 and z = 3 by turns, stepping every 4 from x = `first`. */
+  const alternating = (first: number) =>
+    [first, 8, 12, 16, 20, 24, 28, 32].map((at, index) => ({
+      at,
+      depth: index % 2 === 0 ? -5 : -3
+    }));
+  /** The cut edge on the block's front face (y = 0) at z = 3 from x = 0. */
+  const firstSpan = (body: SectionBody) =>
+    body.edgeTopology.find((edge) => {
+      const p = edge.points;
+      const n = p.length;
+      if (edge.curve?.type !== 'LINE') return false;
+      for (let i = 0; i + 2 < n; i += 3)
+        if (Math.abs(p[i + 1]!) > 1e-9 || Math.abs(p[i + 2]! - 3) > 1e-9)
+          return false;
+      return Math.min(p[0]!, p[n - 3]!) < 1e-9;
+    });
+
+  it('names each span apart and keeps its name when its jog moves (#2230)', async () => {
+    const document = block();
+    const bodyId = document.bodyOrder[0]!;
+    const before = (
+      await adapter.drawingSection(
+        document,
+        [bodyId],
+        topCut(-3, alternating(4))
+      )
+    )[bodyId]!;
+    const edge = firstSpan(before)!;
+    expect(edge.length).toBeCloseTo(4, 9);
+    // Five spans at z = 3 trace the front face: each has its own name.
+    const name = edge.reference?.lineageName;
+    expect(name).toMatch(/^section\.edge\..+@0$/);
+    const names = sectionNames(before);
+    expect(new Set(names).size).toBe(names.length);
+    const after = (
+      await adapter.drawingSection(
+        document,
+        [bodyId],
+        topCut(-3, alternating(5))
+      )
+    )[bodyId]!;
+    const moved = after.edgeTopology.find(
+      (entry) => entry.reference?.lineageName === name
+    )!;
+    expect(moved).toBe(firstSpan(after));
+    expect(moved.length).toBeCloseTo(5, 9);
   });
 });

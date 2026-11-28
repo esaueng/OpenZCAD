@@ -531,6 +531,26 @@ export function drawingSectionStepAxis(
 }
 
 /**
+ * D03: a stepped section's steps that change its depth. A step to the depth
+ * the line already runs at changes no plane, so it is dropped: the cut, its
+ * named edges and its line are those of the same section without it. The
+ * step stays in the document, editable to another depth later.
+ */
+export function drawingEffectiveSectionSteps<T extends DrawingSectionStep>(
+  depth: number,
+  steps: readonly T[]
+): T[] {
+  const out: T[] = [];
+  let current = depth;
+  for (const step of steps) {
+    if (step.depth === current) continue;
+    out.push(step);
+    current = step.depth;
+  }
+  return out;
+}
+
+/**
  * A section view's whole cut for the geometry worker: its plane, and
  * (v93) its steps with the axis they are measured along. `source` is the
  * view it is cut from (its orientation places the steps).
@@ -546,7 +566,10 @@ export function drawingSectionCut(
   steps?: { along: Vector3; at: number; depth: number }[];
 } {
   const plane = drawingSectionPlane(view);
-  const steps = view.section.steps ?? [];
+  const steps = drawingEffectiveSectionSteps(
+    view.section.depth,
+    view.section.steps ?? []
+  );
   const along =
     steps.length > 0 && source && !view.section.frame
       ? drawingSectionStepAxis(source, view.orientation)
