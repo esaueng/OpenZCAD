@@ -56,6 +56,8 @@ import type {
   MeshQualityReport,
   MassPropertiesRead,
   ExportBodySummary,
+  ExactExportPlan,
+  ExactExportTarget,
   SectionOutlineReport,
   SheetMetalFlatPattern,
   SketchPlanarOperation,
@@ -340,10 +342,24 @@ export interface GeometryWorkerApi {
       bodySelection?: boolean;
       /** F06: write every body the document shows, ignoring `bodyIds`. */
       allShownBodies?: boolean;
+      /**
+       * #2097, #2102, F06, 'step' and 'iges': another configuration row of
+       * `document`, which the worker applies and writes as the kernel plans
+       * it (`planExactExport`).
+       */
+      rowId?: string;
       signal?: AbortSignal;
       onState?(state: GeometryWorkerState): void;
     }
   ): Promise<ExportSuccess>;
+  /**
+   * #2097, #2102, F06: what STEP and IGES of `target` would write: the
+   * kernel's plan, which the 'step' and 'iges' exports write.
+   */
+  planExactExport(
+    document: ProjectDocument,
+    target: ExactExportTarget
+  ): Promise<ExactExportPlan>;
   /**
    * Pre-export check of the mesh the export would write: watertightness,
    * triangle count and measured deviation per body at the deflection (mm)
@@ -553,6 +569,9 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
   const exportBodiesRequests = useRef(
     new Map<string, PendingRequest<ExportBodySummary[]>>()
   );
+  const exactExportPlanRequests = useRef(
+    new Map<string, PendingRequest<ExactExportPlan>>()
+  );
   const sheetMetalFoldRequests = useRef(
     new Map<string, PendingRequest<SheetMetalFoldPreview>>()
   );
@@ -661,6 +680,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       drawingTessellationRequests.current,
       massPropertiesRequests.current,
       exportBodiesRequests.current,
+      exactExportPlanRequests.current,
       sheetMetalFoldRequests.current,
       solveSketchRequests.current,
       entityFreedomRequests.current,
@@ -1175,6 +1195,16 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           if (!pending) return;
           exportBodiesRequests.current.delete(message.requestId);
           if (message.ok) pending.resolve(message.bodies);
+          else pending.reject(new Error(message.error));
+          return;
+        }
+        if (message.type === 'exact-export-plan') {
+          const pending = exactExportPlanRequests.current.get(
+            message.requestId
+          );
+          if (!pending) return;
+          exactExportPlanRequests.current.delete(message.requestId);
+          if (message.ok) pending.resolve(message.plan);
           else pending.reject(new Error(message.error));
           return;
         }
@@ -1781,7 +1811,8 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
             ? { stepProtocol: options.stepProtocol }
             : {}),
           ...(options?.bodySelection ? { bodySelection: true } : {}),
-          ...(options?.allShownBodies ? { allShownBodies: true } : {})
+          ...(options?.allShownBodies ? { allShownBodies: true } : {}),
+          ...(options?.rowId !== undefined ? { rowId: options.rowId } : {})
         });
       });
     },
@@ -1820,6 +1851,16 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       const posted = postRequest(exportBodiesRequests.current, {
         type: 'export-bodies',
         document: documentForWorker(document)
+      });
+      return posted.ok
+        ? posted.promise
+        : Promise.reject(new Error('Geometry worker is unavailable.'));
+    },
+    planExactExport(document, target) {
+      const posted = postRequest(exactExportPlanRequests.current, {
+        type: 'exact-export-plan',
+        document: documentForWorker(document),
+        target
       });
       return posted.ok
         ? posted.promise

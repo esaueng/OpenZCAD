@@ -77,6 +77,12 @@ export function exportIges(input: {
     document: ProjectDocument;
     bodyIds: BodyId[];
     allShownBodies: boolean;
+    /**
+     * #2097, #2102, F06: another configuration row of `document`, which
+     * the worker applies and writes as the kernel plans it; null for the
+     * active row's `bodyIds`.
+     */
+    rowId: string | null;
   };
   fileName: string;
   /** The unit to write. */
@@ -97,6 +103,7 @@ export function exportIges(input: {
         {
           ...options,
           ...(target.allShownBodies ? { allShownBodies: true } : {}),
+          ...(target.rowId !== null ? { rowId: target.rowId } : {}),
           fileName,
           units: input.units
         }
@@ -107,7 +114,16 @@ export function exportIges(input: {
       return {
         save: () => saveCadTextFile(fileName, 'igs', result.text),
         warnings: result.warnings.length,
-        shellWarnings: result.shellWarnings ?? []
+        shellWarnings: result.shellWarnings ?? [],
+        ...(result.bodyCount !== undefined
+          ? { bodyCount: result.bodyCount }
+          : {}),
+        ...(result.omittedMeshReferences
+          ? { omittedMeshReferences: result.omittedMeshReferences }
+          : {}),
+        ...(result.meshReferenceNote
+          ? { meshReferenceNote: result.meshReferenceNote }
+          : {})
       };
     }
   });

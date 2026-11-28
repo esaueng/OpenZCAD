@@ -47,7 +47,7 @@ export function interferenceRows(
   let loading = false;
   let unbuilt = false;
   for (const rowId of rowIds) {
-    // A refusal is the row's last word until its next build lands.
+    // Refused for the model as it stands: the view lists no older refusal.
     if (geometry.errors.has(rowId)) {
       unbuilt = true;
       continue;
