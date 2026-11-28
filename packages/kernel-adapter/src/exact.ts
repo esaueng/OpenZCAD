@@ -1711,6 +1711,11 @@ export interface StepExportReport {
    * a sealed cavity is refused instead (`misfiled-cavity-export.ts`).
    */
   shellWarnings: string[];
+  /**
+   * #2102: how many bodies the file holds: those asked for that the export
+   * kept (a part whose pinned row hides one drops it), counted once each.
+   */
+  bodyCount: number;
 }
 
 /** An IGES file and what is said of the shells it holds. */
@@ -1718,6 +1723,13 @@ export interface IgesExportReport {
   text: string;
   /** As {@link StepExportReport.shellWarnings}. */
   shellWarnings: string[];
+  /** As {@link StepExportReport.bodyCount}. */
+  bodyCount: number;
+}
+
+/** {@link StepExportReport.bodyCount} of the bodies an export writes. */
+function writtenBodyCount(bodies: readonly { bodyId: BodyId }[]): number {
+  return new Set(bodies.map((body) => body.bodyId)).size;
 }
 
 /**
@@ -1931,7 +1943,7 @@ function writeStepBodies(
         metadata
       )
   );
-  return { text, warnings, shellWarnings };
+  return { text, warnings, shellWarnings, bodyCount: writtenBodyCount(bodies) };
 }
 
 export type {
@@ -6136,7 +6148,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           })
         )
       );
-      return { text, shellWarnings };
+      return { text, shellWarnings, bodyCount: writtenBodyCount(bodies) };
     });
   }
 

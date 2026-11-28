@@ -23428,7 +23428,7 @@ export function App() {
   // empty or mesh-only scope, or that row's own mesh-only build.
   const shownExactExportReason =
     shownExportRowId === null
-      ? exactExportBodyIds.length === 0
+      ? exactExportBodyIds.length === 0 || exactExport?.unavailableReason
         ? emptyExactExportReason
         : null
       : (previewLiveOutputRefusal(savePreviewActive, 'export-step') ??
@@ -42254,7 +42254,8 @@ export function App() {
         }}
       />
     ) : null;
-  // Why IGES, which shares the File menu's STEP row, cannot export now.
+  // Why STEP and IGES of the row on screen cannot export now: compact
+  // IGES, which shares the File menu's STEP row, and the desktop File menu.
   const compactExportReason =
     shownExactExportReason !== null
       ? shownExactExportReason
@@ -42752,6 +42753,7 @@ export function App() {
           exportWithheld={exportWithheldMessage}
           exportUnavailableReason={emptyExportReason}
           exactExport={shownExactExportControls}
+          exactExportDisabledReason={compactExportReason}
           saveState={presentedSaveState}
           saveToAccount={
             // Not known to be device-only until the account has answered.

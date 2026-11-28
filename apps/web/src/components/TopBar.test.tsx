@@ -37,6 +37,7 @@ function renderTopBar(
     exportWithheld?: string | null;
     exportUnavailableReason?: string | null;
     exactExport?: ExactExportControls | null;
+    exactExportDisabledReason?: string | null;
     projectName?: string;
     encryption?: EncryptionIndicatorProps | null;
     shareSession?: {
@@ -81,6 +82,9 @@ function renderTopBar(
       exportWithheld={options.exportWithheld ?? null}
       exportUnavailableReason={options.exportUnavailableReason ?? null}
       exactExport={options.exactExport ?? null}
+      {...('exactExportDisabledReason' in options
+        ? { exactExportDisabledReason: options.exactExportDisabledReason }
+        : {})}
       saveState={options.saveState ?? 'local'}
       geometryPending={options.geometryPending}
       geometryFailed={options.geometryFailed}
@@ -787,6 +791,31 @@ describe('TopBar File menu', () => {
       canExport: true,
       exactExport: { unavailableReason: reason, note: null, scopeLabel: null }
     });
+    fileMenu().open = true;
+    for (const name of [/^Export STEP/, /^Export IGES$/]) {
+      const button = screen.getByRole('button', { name });
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute('title', reason);
+    }
+    expect(screen.getByRole('button', { name: /^Export mesh/ })).toBeEnabled();
+  });
+
+  it("gates STEP and IGES by the row they export, not the active row's bodies (F06)", () => {
+    // The active row hides every body; View shows a row with an exact one.
+    renderTopBar({
+      canExport: false,
+      exportUnavailableReason: 'Every body is hidden',
+      exactExportDisabledReason: null
+    });
+    fileMenu().open = true;
+    for (const name of [/^Export STEP/, /^Export IGES$/])
+      expect(screen.getByRole('button', { name })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^Export mesh/ })).toBeDisabled();
+  });
+
+  it('says why STEP and IGES of the row on screen cannot start (F06)', () => {
+    const reason = 'Building configuration “Wide” — try again in a moment.';
+    renderTopBar({ canExport: true, exactExportDisabledReason: reason });
     fileMenu().open = true;
     for (const name of [/^Export STEP/, /^Export IGES$/]) {
       const button = screen.getByRole('button', { name });

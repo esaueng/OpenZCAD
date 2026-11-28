@@ -94,6 +94,22 @@ describe('exact export scope (#2097, #2102)', () => {
       });
   });
 
+  it('waits, saying so, while a row still has to say what a body is', () => {
+    const exact = exactExportScope(
+      scopeOf(['a', 'm', 'b']),
+      (bodyId) => (bodyId === 'm' ? { buildingRow: 'Wide' } : false),
+      name
+    );
+    expect(exact.unavailableReason).toBe(
+      'Building configuration “Wide” — try again in a moment.'
+    );
+    expect(exact.note).toBeNull();
+    expect(exact.scopeLabel).toBeNull();
+    expect(exactExportControls(exact)?.unavailableReason).toBe(
+      exact.unavailableReason
+    );
+  });
+
   it('hands the controls only what they say', () => {
     expect(exactExportControls(null)).toBeNull();
     expect(

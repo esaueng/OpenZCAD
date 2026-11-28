@@ -8,6 +8,7 @@ import {
   createProjectDocument,
   documentForConfiguration,
   documentForConfigurationExport,
+  findBodyNode,
   getParameterHiddenBodyIds,
   importMeshBody,
   setConfigurationCell,
@@ -238,6 +239,42 @@ describe(
       );
     });
 
+    /** The scope as App computes it in Assemble, with Wide built or not. */
+    async function assembleScope(source: ProjectDocument, built: boolean) {
+      const synced: ProjectDocument = {
+        ...source,
+        derived: await adapter.syncDocument(source)
+      };
+      const wide = documentForConfiguration(synced, 'wide');
+      const row: ProjectDocument = {
+        ...wide,
+        derived: await adapter.syncDocument(wide)
+      };
+      const rowDocument = (rowId: string) =>
+        built && rowId === 'wide' ? row : null;
+      const draw = exportRowDraw(synced, rowDocument);
+      const hidden = rowDrawnHiddenBodyIds(
+        getParameterHiddenBodyIds(synced),
+        new Set(),
+        draw
+      );
+      const scope = exportScope(
+        exportScopeBodies(
+          synced,
+          draw,
+          (bodyId) => hidden.has(bodyId),
+          () => false
+        ),
+        null
+      );
+      const exact = exactExportScope(
+        scope,
+        scopedMeshReference(synced, draw, rowDocument),
+        (bodyId) => exportScopeBodyName(synced, draw, bodyId)
+      );
+      return { synced, scope, exact };
+    }
+
     it('leaves out a mesh reference Assemble draws from another row, and still refuses a pinned exact body (F06)', async () => {
       const { document: start, spindle, block, reference } = mixedProject();
       let document = createConfigurations(start, {
@@ -270,42 +307,6 @@ describe(
           });
         return next;
       };
-      /** The scope as App computes it in Assemble, with Wide built or not. */
-      async function assembleScope(source: ProjectDocument, built: boolean) {
-        const synced: ProjectDocument = {
-          ...source,
-          derived: await adapter.syncDocument(source)
-        };
-        const wide = documentForConfiguration(synced, 'wide');
-        const row: ProjectDocument = {
-          ...wide,
-          derived: await adapter.syncDocument(wide)
-        };
-        const rowDocument = (rowId: string) =>
-          built && rowId === 'wide' ? row : null;
-        const draw = exportRowDraw(synced, rowDocument);
-        const hidden = rowDrawnHiddenBodyIds(
-          getParameterHiddenBodyIds(synced),
-          new Set(),
-          draw
-        );
-        const scope = exportScope(
-          exportScopeBodies(
-            synced,
-            draw,
-            (bodyId) => hidden.has(bodyId),
-            () => false
-          ),
-          null
-        );
-        const exact = exactExportScope(
-          scope,
-          scopedMeshReference(synced, draw, rowDocument),
-          (bodyId) => exportScopeBodyName(synced, draw, bodyId)
-        );
-        return { synced, scope, exact };
-      }
-
       // Only the reference's part shows Wide: it is a mesh reference there
       // too, so STEP and IGES leave it out, named, and write the boxes.
       for (const built of [true, false]) {
@@ -334,6 +335,102 @@ describe(
       await expect(adapter.exportStep(synced, exact.bodyIds)).rejects.toThrow(
         /Export refused: Assemble shows Datum block in Wide/
       );
+    });
+
+    it('waits for a pinned row before it calls a reference suppressed in the active row exact (F06)', async () => {
+      // Narrow (active) suppresses Scan; its part shows Wide, which does not.
+      const mixed = mixedProject();
+      const scanFeature = findBodyNode(mixed.document, mixed.reference)!
+        .featureId;
+      const column = { kind: 'suppression', featureId: scanFeature } as const;
+      let document = createConfigurations(mixed.document, {
+        rowId: 'narrow',
+        name: 'Narrow'
+      });
+      document = addConfigurationColumn(document, { column });
+      document = addConfigurationRow(document, { rowId: 'wide', name: 'Wide' });
+      document = setConfigurationCell(document, {
+        rowId: 'narrow',
+        column,
+        value: true
+      });
+      document = setConfigurationCell(document, {
+        rowId: 'wide',
+        column,
+        value: false
+      });
+      document = addAssemblyComponents(document, {
+        components: [
+          {
+            componentId: 'c_scan',
+            name: 'Scan',
+            bodyId: mixed.reference,
+            grounded: true
+          }
+        ]
+      });
+      document = updateAssemblyComponent(document, {
+        componentId: 'c_scan',
+        configurationId: 'wide'
+      });
+      // Narrow builds no Scan, so nothing says yet whether it converted to
+      // a solid: STEP and IGES wait for Wide rather than guess it exact.
+      const pending = await assembleScope(document, false);
+      expect(
+        ownEntry(pending.synced.derived.bodyRepresentations, mixed.reference)
+      ).toBeUndefined();
+      expect(pending.exact.unavailableReason).toBe(
+        'Building configuration “Wide” — try again in a moment.'
+      );
+      expect(pending.exact.note).toBeNull();
+      // Built, Wide's Scan is a mesh reference: left out, named, and both
+      // boxes export.
+      const { synced, scope, exact } = await assembleScope(document, true);
+      expect(scope.bodyIds).toContain(mixed.reference);
+      expect(exact.bodyIds).toEqual([mixed.spindle, mixed.block]);
+      expect(exact.meshReferenceIds).toEqual([mixed.reference]);
+      expect(exact.unavailableReason).toBeNull();
+      expect(
+        await stepSolids(await adapter.exportStep(synced, exact.bodyIds))
+      ).toHaveLength(2);
+    });
+
+    it('counts the bodies the kernel writes, not the ones asked for (#2102)', async () => {
+      // Wide hides the boxes, and the block's part shows Wide: the kernel
+      // leaves the block out of a file asked for both boxes.
+      const mixed = configuredMixed({
+        narrow: { boxes: true, scan: true },
+        wide: { boxes: false, scan: true }
+      });
+      let document = addAssemblyComponents(mixed.document, {
+        components: [
+          {
+            componentId: 'c_block',
+            name: 'Datum block',
+            bodyId: mixed.block,
+            grounded: true
+          }
+        ]
+      });
+      document = updateAssemblyComponent(document, {
+        componentId: 'c_block',
+        configurationId: 'wide'
+      });
+      const synced: ProjectDocument = {
+        ...document,
+        derived: await adapter.syncDocument(document)
+      };
+      const both = [mixed.spindle, mixed.block];
+      const step = await adapter.exportStepReport(synced, both);
+      expect(await stepSolids(step.text)).toHaveLength(1);
+      expect(step.bodyCount).toBe(1);
+      const iges = await adapter.exportIgesReport(synced, both);
+      expect(await igesSolids(iges.text)).toHaveLength(1);
+      expect(iges.bodyCount).toBe(1);
+      // Without the part, both boxes are written and counted.
+      const plain = await adapter.exportStepReport(mixed.document, both);
+      expect(await stepSolids(plain.text)).toHaveLength(2);
+      expect(plain.bodyCount).toBe(2);
     });
 
     it("says what a built row's STEP and IGES write, as the worker splits that row (F06)", async () => {

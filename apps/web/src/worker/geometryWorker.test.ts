@@ -1957,11 +1957,15 @@ describe('geometry worker rebuild coordination', () => {
     const exportStepReport = vi.fn(async () => ({
       text: 'ISO-10303-21;',
       warnings: [],
-      shellWarnings: []
+      shellWarnings: [],
+      bodyCount: 1
     }));
+    // The kernel keeps one of the two bodies asked for (a part's pinned
+    // row hides the other): the file, and so the outcome, holds one.
     const exportIgesReport = vi.fn(async () => ({
       text: 'S      1',
-      shellWarnings: []
+      shellWarnings: [],
+      bodyCount: 1
     }));
     const documentExportBodies = vi.fn(async () => [
       { bodyId: box, name: 'Box' },
@@ -1987,7 +1991,7 @@ describe('geometry worker rebuild coordination', () => {
       type: 'export',
       requestId: 'scoped-iges',
       document,
-      bodyIds: [box],
+      bodyIds: [box, 'body_other' as BodyId],
       format: 'iges'
     });
     await vi.waitFor(() => {

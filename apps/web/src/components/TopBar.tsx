@@ -123,6 +123,12 @@ export interface TopBarProps {
    * when the scope holds nothing else (`unavailableReason`).
    */
   exactExport?: ExactExportControls | null;
+  /**
+   * F06: why STEP and IGES of the row they export (the one View shows, else
+   * the active row) cannot start, or null when they can. Given, it gates
+   * them in place of `canExport`, which counts the active row's bodies.
+   */
+  exactExportDisabledReason?: string | null;
   saveState: WorkspaceSaveState;
   geometryPending?: boolean;
   geometryFailed?: boolean;
@@ -399,6 +405,7 @@ export function TopBar({
   exportWithheld = null,
   exportUnavailableReason = null,
   exactExport = null,
+  exactExportDisabledReason,
   saveState,
   geometryPending = false,
   geometryFailed = false,
@@ -784,13 +791,17 @@ export function TopBar({
   // #2097, #2102: STEP and IGES write no mesh reference. They name the ones
   // they leave out, and are off, saying why, when nothing else is in scope.
   const exactExportScope = exactExport?.scopeLabel ?? exportScope;
-  const canExportExact = canExport && !exactExport?.unavailableReason;
+  const canExportExact =
+    exactExportDisabledReason !== undefined
+      ? exactExportDisabledReason === null
+      : canExport && !exactExport?.unavailableReason;
   const exactExportTitle = (format: string) =>
     canExportExact
       ? `Export ${exactExportScope ?? 'all bodies'} as ${format}${exportWithheld ? `. ${exportWithheld}` : ''}${exactExport?.note ? `. ${exactExport.note}` : ''}`
-      : canExport && exactExport?.unavailableReason
-        ? exactExport.unavailableReason
-        : exportTitle(format);
+      : (exactExportDisabledReason ??
+        (canExport && exactExport?.unavailableReason
+          ? exactExport.unavailableReason
+          : exportTitle(format)));
   // A project that is not in the account has no room to join, so its room
   // status is `offline` — which, beside "Save to my account", read as a
   // connection problem rather than the plain fact that nothing is shared yet.

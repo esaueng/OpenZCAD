@@ -1885,7 +1885,8 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         format: request.format,
         text,
         warnings: step ? step.warnings : [],
-        ...(exactFormat ? { bodyCount: exportBodyIds.length } : {}),
+        // #2102: the bodies the file holds, as the kernel wrote them.
+        ...(step || iges ? { bodyCount: (step ?? iges)!.bodyCount } : {}),
         ...(rowExact && rowExact.omittedMeshReferences.length > 0
           ? { omittedMeshReferences: rowExact.omittedMeshReferences }
           : {}),

@@ -1,4 +1,6 @@
 import {
+  findBodyNode,
+  findFeature,
   getParameterHiddenBodyIds,
   type AssemblyRowDraw
 } from '@openzcad/document-core';
@@ -48,6 +50,18 @@ export interface ExactExportControls {
 
 const MESH_ROUTE = 'as STL from Export mesh… instead';
 
+/**
+ * Whether a scoped body is a mesh reference, or the configuration row
+ * whose build has to say: an imported mesh no build has read yet may have
+ * closed into an exact solid or stayed a reference.
+ */
+export type MeshReferenceRead = boolean | { buildingRow: string };
+
+/** Why STEP and IGES wait: a row whose build says what they write. */
+export function exactExportBuildingMessage(rowName: string): string {
+  return `Building configuration “${rowName}” — try again in a moment.`;
+}
+
 function quotedList(names: readonly string[]): string {
   return names.map((name) => `“${name}”`).join(', ');
 }
@@ -92,18 +106,32 @@ function exactScopeLabel(
 
 /**
  * What STEP and IGES write of `scope`. `isMeshReference` reads the model's
- * representation: a body it does not know (one Assemble draws from a part's
- * own row) is the exact writer's to decide, as before.
+ * representation (`scopedMeshReference`). While it names a row still to
+ * build, STEP and IGES wait for it, saying so, rather than guess a body
+ * exact and have the kernel refuse the whole file.
  */
 export function exactExportScope(
   scope: ExportScope,
-  isMeshReference: (bodyId: BodyId) => boolean,
+  isMeshReference: (bodyId: BodyId) => MeshReferenceRead,
   bodyName: (bodyId: BodyId) => string
 ): ExactExportScope {
   const bodyIds: BodyId[] = [];
   const meshReferenceIds: BodyId[] = [];
-  for (const bodyId of scope.bodyIds as BodyId[])
-    (isMeshReference(bodyId) ? meshReferenceIds : bodyIds).push(bodyId);
+  let building: string | null = null;
+  for (const bodyId of scope.bodyIds as BodyId[]) {
+    const read = isMeshReference(bodyId);
+    if (typeof read === 'object') building ??= read.buildingRow;
+    else (read ? meshReferenceIds : bodyIds).push(bodyId);
+  }
+  if (building !== null)
+    return {
+      bodyIds,
+      meshReferenceIds,
+      meshReferenceNames: meshReferenceIds.map(bodyName),
+      note: null,
+      unavailableReason: exactExportBuildingMessage(building),
+      scopeLabel: null
+    };
   const names = meshReferenceIds.map(bodyName);
   const none = bodyIds.length === 0 && meshReferenceIds.length > 0;
   return {
@@ -135,15 +163,18 @@ export function exactExportControls(
 /**
  * Whether a scoped body is a mesh reference, read from the representation
  * its file would be written from. F06: a body Assemble draws from a part's
- * own row is that row's built body; while the row is not built, the body
- * the part was made from, since a mesh reference is one in every row. A
- * pinned exact body stays exact, so the kernel still refuses its export.
+ * own row is that row's built body. While that row is not built, any build
+ * of the body the part was made from says, since an imported mesh closes
+ * into a solid, or does not, alike in every row. Without one (the active
+ * row suppresses it and no row is built), its source decides: a body no
+ * mesh import made is exact, and a mesh import waits for the row. A pinned
+ * exact body stays exact, so the kernel still refuses its export.
  */
 export function scopedMeshReference(
   document: ProjectDocument,
   draw: AssemblyRowDraw,
   rowDocument: (rowId: string) => ProjectDocument | null | undefined
-): (bodyId: BodyId) => boolean {
+): (bodyId: BodyId) => MeshReferenceRead {
   const own = (source: ProjectDocument, bodyId: BodyId) =>
     ownEntry(source.derived.bodyRepresentations, bodyId);
   return (bodyId) => {
@@ -152,9 +183,21 @@ export function scopedMeshReference(
     const row =
       part.pending || part.rowBodyId === null ? null : rowDocument(part.rowId);
     const shown = row && part.rowBodyId ? own(row, part.rowBodyId) : undefined;
-    return (
-      (shown ?? own(document, part.componentBodyId))?.meshReference === true
-    );
+    if (shown) return shown.meshReference === true;
+    const built = [
+      document,
+      ...(document.configurations?.rows ?? []).map((entry) =>
+        rowDocument(entry.id)
+      )
+    ]
+      .map((source) => (source ? own(source, part.componentBodyId) : undefined))
+      .find((representation) => representation !== undefined);
+    if (built) return built.meshReference === true;
+    const node = findBodyNode(document, part.componentBodyId);
+    const source = node ? findFeature(document, node.featureId) : undefined;
+    return source?.featureKind === 'imported-mesh'
+      ? { buildingRow: part.rowName }
+      : false;
   };
 }
 
