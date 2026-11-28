@@ -25,7 +25,11 @@ import {
   supportsIdleLineageView,
   type IdleLineageView
 } from './exact-idle-lineage-view';
-import type { EditAnalysisRequest } from '@openzcad/shared';
+import type {
+  EditAnalysisRequest,
+  FeatureWarning,
+  SketchProjectionState
+} from '@openzcad/shared';
 import {
   modelPmiName,
   solveAssembly,
@@ -961,6 +965,14 @@ export interface ExactKernelAdapter {
    * dialog for a configuration that is not shown can describe it exactly.
    */
   documentExportBodies(document: ProjectDocument): Promise<ExportBodySummary[]>;
+  /**
+   * F06: those bodies together with what the document's own build says of
+   * them (which steps failed, which projections broke, which bodies stand),
+   * so an export of a configuration that is not shown can hold back and
+   * name what a failure leaves out, as an export of the model on screen
+   * does from its derived state.
+   */
+  documentExportBuild(document: ProjectDocument): Promise<ExportBuildReport>;
   /**
    * DXF R12 outline of one PLANAR face, in millimetres (or `options.units`)
    * — the laser-cutting export. Fails closed on non-planar faces and stale
@@ -6130,27 +6142,25 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
   async documentExportBodies(
     document: ProjectDocument
   ): Promise<ExportBodySummary[]> {
-    return this.withExportBuild(document, (_kernel, build) => {
-      const { written, skipped } = shownExportBodies(document, build);
-      const meshes = new Set(
-        skipped
-          .filter((entry) => entry.reason === 'mesh-reference')
-          .map((entry) => entry.bodyId)
-      );
-      const names = new Map(
-        listNodesByKind(document, 'body').map((body) => [
-          body.bodyId,
-          body.name
-        ])
-      );
-      return document.bodyOrder
-        .filter((bodyId) => written.includes(bodyId) || meshes.has(bodyId))
-        .map((bodyId) => ({
-          bodyId,
-          name: names.get(bodyId) ?? bodyId,
-          ...(meshes.has(bodyId) ? { meshReference: true as const } : {})
-        }));
-    });
+    return this.withExportBuild(document, (_kernel, build) =>
+      exportBodySummaries(document, build)
+    );
+  }
+
+  async documentExportBuild(
+    document: ProjectDocument
+  ): Promise<ExportBuildReport> {
+    return this.withExportBuild(document, (_kernel, build) => ({
+      bodies: exportBodySummaries(document, build),
+      built: [...build.shapes.keys()].map((bodyId) => ({
+        bodyId,
+        consumed: build.consumed.has(bodyId)
+      })),
+      featureWarnings: structuredClone(build.featureWarnings),
+      sketchProjections: structuredClone(
+        Object.fromEntries(build.sketchProjections ?? [])
+      )
+    }));
   }
 
   async exportStepBodies(
@@ -7663,6 +7673,48 @@ export interface ExportBodySummary {
   bodyId: BodyId;
   name: string;
   meshReference?: true;
+}
+
+/**
+ * F06: what a document's own build says of the bodies an export of it
+ * writes (`documentExportBuild`).
+ */
+export interface ExportBuildReport {
+  /** The bodies an export writes (`documentExportBodies`). */
+  bodies: ExportBodySummary[];
+  /**
+   * Every body the build holds geometry for, and whether a later step
+   * consumed it. A body the document records that is absent here was built
+   * by nothing.
+   */
+  built: { bodyId: BodyId; consumed: boolean }[];
+  /** The build's typed feature-warning record. */
+  featureWarnings: FeatureWarning[];
+  /** Each linked sketch projection's state, by object id. */
+  sketchProjections: Record<string, SketchProjectionState>;
+}
+
+/** `shownExportBodies` as an export dialog lists them, in body order. */
+function exportBodySummaries(
+  document: ProjectDocument,
+  build: ExactBuildResult
+): ExportBodySummary[] {
+  const { written, skipped } = shownExportBodies(document, build);
+  const meshes = new Set(
+    skipped
+      .filter((entry) => entry.reason === 'mesh-reference')
+      .map((entry) => entry.bodyId)
+  );
+  const names = new Map(
+    listNodesByKind(document, 'body').map((body) => [body.bodyId, body.name])
+  );
+  return document.bodyOrder
+    .filter((bodyId) => written.includes(bodyId) || meshes.has(bodyId))
+    .map((bodyId) => ({
+      bodyId,
+      name: names.get(bodyId) ?? bodyId,
+      ...(meshes.has(bodyId) ? { meshReference: true as const } : {})
+    }));
 }
 
 function shownExportBodies(

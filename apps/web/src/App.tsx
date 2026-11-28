@@ -135,10 +135,12 @@ import {
 import {
   omittedExportMessage,
   omittedFailedHistoryBodies,
+  rowFailedExportMessage,
   staleProjectionExportBodies,
   staleProjectionExportMessage,
   type OmittedExportBody
 } from './lib/exportOmissions';
+import { rowExportScope, type RowExportScope } from './lib/rowExportScope';
 import {
   SAVE_PREVIEW_MEASURE_REASON,
   previewLiveOutputRefusal,
@@ -152,6 +154,7 @@ import {
 } from './lib/saveStatePreview';
 import {
   NO_ROW_DRAW,
+  exportHiddenBodyIds,
   exportRowDraw,
   exportScopeBodies,
   exportScopeBodyName,
@@ -11871,8 +11874,9 @@ export function App() {
     }
     const bodyName = (bodyId: BodyId) =>
       exportScopeBodyName(doc, exportDraw, bodyId);
-    // What Assemble leaves out is not in a file, and what it draws is.
-    const hidden = rowDrawnHiddenBodyIds(
+    // What Assemble leaves out is not in a file, and what it draws is. A
+    // part its own row failed to build is missing rather than hidden.
+    const hidden = exportHiddenBodyIds(
       hiddenBodyIds,
       localHiddenBodyIds,
       exportDraw
@@ -11890,6 +11894,19 @@ export function App() {
       const entry = failedHistoryBodies.get(bodyId as BodyId);
       return entry ? [entry] : [];
     });
+    // F06: parts Assemble draws from a row that failed to build them.
+    const rowFailed = scope.withheldIds.flatMap((bodyId) => {
+      const part = exportDraw.failed.get(bodyId as BodyId);
+      return part?.rowFailure
+        ? [
+            {
+              partName: part.componentName,
+              rowName: part.rowName,
+              featureName: part.rowFailure.featureName
+            }
+          ]
+        : [];
+    });
     // A selection writes only itself, and a hidden body or one Assemble
     // draws from another row was never in the file: neither is owed a note.
     const omitted = scope.selection
@@ -11906,6 +11923,7 @@ export function App() {
       parts.filter((part) => part !== null).join(' ') || null;
     const heldOut = notes([
       withheldExportMessage(withheld, bodyName),
+      rowFailedExportMessage(rowFailed),
       omittedExportMessage(omitted)
     ]);
     return {
@@ -23270,6 +23288,11 @@ export function App() {
     produce(options: {
       signal: AbortSignal;
       onState(state: GeometryWorkerState): void;
+      /**
+       * F06: the bodies another row's own build holds back. Every job hands
+       * its options on to `exportModel`, which leaves them out of the file.
+       */
+      excludeBodyIds?: BodyId[];
     }): Promise<{
       save(): Promise<boolean>;
       warnings: number;
@@ -23286,8 +23309,12 @@ export function App() {
     /**
      * What the job writes. Another configuration row's bodies are the
      * kernel's to list, so the active row's own scope never stops its job.
+     * Its `document` is that row, solved: the job reads the scope of its
+     * file from the row's own build (`rowExportScope`).
      */
-    target: Pick<ExportTarget, 'bodyIds' | 'allShownBodies'>;
+    target: Pick<ExportTarget, 'bodyIds' | 'allShownBodies'> & {
+      document?: ProjectDocument;
+    };
   }) {
     if (!doc || exportTargetEmpty(input.target)) {
       setStatus(emptyExportReason);
@@ -23308,6 +23335,21 @@ export function App() {
       finishImportAbort(abort);
     };
     try {
+      // F06: another row is built for its file alone, so its failed and
+      // stale bodies are read from that build, as the model's are from the
+      // one on screen. A row a failure leaves nothing of is refused here,
+      // with the reason.
+      const rowScope: RowExportScope | null =
+        input.target.allShownBodies && input.target.document
+          ? rowExportScope(
+              input.target.document,
+              await geometry.exportBuild(input.target.document)
+            )
+          : null;
+      if (signal.aborted) {
+        cancelled();
+        return;
+      }
       const produced = await input.produce({
         signal,
         onState: (state) => {
@@ -23318,7 +23360,10 @@ export function App() {
               fraction: null
             });
           }
-        }
+        },
+        ...(rowScope && rowScope.excludedBodyIds.length > 0
+          ? { excludeBodyIds: rowScope.excludedBodyIds }
+          : {})
       });
       // The result can win the race against a cancel click; the user asked to
       // stop, so no save prompt may appear.
@@ -23336,25 +23381,33 @@ export function App() {
         return;
       }
       trackUsage('export_completed');
-      const hiddenNote = exportScopeInfo?.hiddenExcluded
-        ? ` (${exportScopeInfo.hiddenExcluded} hidden left out)`
-        : '';
-      const bodies = `${countLabel(exportBodyIds.length, 'body', 'bodies')}${hiddenNote}`;
+      // The model's file is counted and noted from the scope on screen;
+      // another row's from its own build, never from the active scope.
+      const scoped = !input.target.allShownBodies;
+      const hiddenNote =
+        scoped && exportScopeInfo?.hiddenExcluded
+          ? ` (${exportScopeInfo.hiddenExcluded} hidden left out)`
+          : '';
+      const bodies = `${countLabel(rowScope ? rowScope.written : exportBodyIds.length, 'body', 'bodies')}${hiddenNote}`;
       const pmiWarnings = produced.pmiWarnings ?? [];
       const pmiNote = stepPmiOmissionNote(pmiWarnings);
       // #2254, #2255: the activity card says the file is partial or built
       // from retained geometry, not a plain success; the status names which.
-      // Another configuration row's file is the kernel's to list, so the
-      // active scope's notes are not its own.
-      const scoped = !input.target.allShownBodies;
-      const heldOut =
-        scoped && exportScopeInfo ? exportScopeHeldOut(exportScopeInfo) : 0;
-      const stale = scoped ? exportStaleCount : 0;
+      const heldOut = rowScope
+        ? rowScope.heldOut
+        : scoped && exportScopeInfo
+          ? exportScopeHeldOut(exportScopeInfo)
+          : 0;
+      const stale = rowScope ? rowScope.stale : scoped ? exportStaleCount : 0;
       const caveats = [
         ...(heldOut > 0 ? [`${heldOut} not exported`] : []),
         ...(stale > 0 ? [`${stale} from last valid sketch geometry`] : [])
       ];
-      const note = scoped ? exportWithheldMessage : null;
+      const note = rowScope
+        ? rowScope.note
+        : scoped
+          ? exportWithheldMessage
+          : null;
       const outcome =
         produced.warnings > 0
           ? `Exported ${input.label} with ${countLabel(produced.warnings, 'warning', 'warnings')}.`
@@ -23561,6 +23614,7 @@ export function App() {
           target: solved,
           units,
           stem,
+          scopeNote: exportWithheldMessage,
           save: saveCadTextFile,
           announce: setStatus
         }),
@@ -23605,9 +23659,18 @@ export function App() {
     const bodySelection =
       !allShownBodies && exportScopeInfo?.selection === true;
     const fileName = `${exportStemFor(rowName)}.step`;
+    // Solved before the job starts: the job scopes the row it writes.
+    let solved: typeof target;
+    try {
+      solved = await solvedExportTarget(target, source);
+    } catch (error) {
+      setStatus(errorMessage(error, 'That configuration cannot be exported.'));
+      return;
+    }
+    const exported = solved.document;
     await runExportJob({
       fileName,
-      target,
+      target: solved,
       label: rowName ? `STEP of ${rowName}` : 'STEP',
       ...(rowName
         ? {
@@ -23615,7 +23678,6 @@ export function App() {
           }
         : {}),
       produce: async (options) => {
-        const { document: exported } = await solvedExportTarget(target, source);
         const result = await geometry.exportModel('step', exported, bodyIds, {
           ...options,
           ...(allShownBodies ? { allShownBodies: true } : {}),
@@ -23696,38 +23758,46 @@ export function App() {
     if (!slicer && target !== 'download') return;
     const info = MESH_EXPORT_FILE_INFO['3mf'];
     const fileName = `${exportStemFor(rowName)}.${info.extension}`;
-    void runExportJob({
-      fileName,
-      target: written,
-      label: slicer ? `3MF for ${slicer.label}` : '3MF for your slicer',
-      completed: (bodies) =>
-        slicer
-          ? `Opened ${bodies} in ${slicer.label} as ${fileName}.`
-          : `Downloaded ${bodies} as ${fileName}. Open it from your browser’s downloads in your slicer.`,
-      produce: async (options) => {
-        const { document: exported } = await solvedExportTarget(
-          written,
-          source
-        );
-        const result = await geometry.exportModel('3mf', exported, bodyIds, {
-          deflection,
-          ...tolerances,
-          ...(allShownBodies ? { allShownBodies: true } : {}),
-          units: exportUnitsFor(doc.units),
-          ...options
-        });
-        if (!('data' in result)) {
-          throw new Error('The 3MF export returned no file.');
-        }
-        return {
-          save: () =>
+    const units = exportUnitsFor(doc.units);
+    // Solved before the job starts: the job scopes the row it writes.
+    void solvedExportTarget(written, source).then(
+      (solved) =>
+        runExportJob({
+          fileName,
+          target: solved,
+          label: slicer ? `3MF for ${slicer.label}` : '3MF for your slicer',
+          completed: (bodies) =>
             slicer
-              ? openInDesktopSlicer(slicer.id, fileName, result.data)
-              : saveCadBinaryFile(fileName, '3mf', result.data),
-          warnings: result.warnings.length
-        };
-      }
-    });
+              ? `Opened ${bodies} in ${slicer.label} as ${fileName}.`
+              : `Downloaded ${bodies} as ${fileName}. Open it from your browser’s downloads in your slicer.`,
+          produce: async (options) => {
+            const result = await geometry.exportModel(
+              '3mf',
+              solved.document,
+              bodyIds,
+              {
+                deflection,
+                ...tolerances,
+                ...(allShownBodies ? { allShownBodies: true } : {}),
+                units,
+                ...options
+              }
+            );
+            if (!('data' in result)) {
+              throw new Error('The 3MF export returned no file.');
+            }
+            return {
+              save: () =>
+                slicer
+                  ? openInDesktopSlicer(slicer.id, fileName, result.data)
+                  : saveCadBinaryFile(fileName, '3mf', result.data),
+              warnings: result.warnings.length
+            };
+          }
+        }),
+      (error: unknown) =>
+        setStatus(errorMessage(error, 'That configuration cannot be exported.'))
+    );
   }
 
   function handleCheckMeshQuality(

@@ -15,3 +15,15 @@ reason when it holds back every body, keeping "Create a body" for an empty
 document. `apps/web/src/lib/exportOmissions.ts`;
 `test/export-omission-notes.test.ts` covers both cases against the exact
 kernel, and `test/e2e/step-in-isolation.spec.ts` checks the palette reason.
+Review follow-ups: a body a Move edits in place is still named when its
+feature fails (consumption is read from `featureConsumedBodyIds`); the stale
+note follows the entities a feature reads
+(`apps/web/src/lib/sketchReadProvenance.ts`) and the id a suppressed step
+hands the body on under; a configuration row exported on its own is scoped
+from its own build (`documentExportBuild`,
+`apps/web/src/lib/rowExportScope.ts`), so its file leaves out the body a
+failed step stands in for and names what a failure built nothing for
+(`test/configuration-row-export-scope.test.ts`,
+`test/e2e/configuration-export.spec.ts`); an assembly part whose own row
+failed to build it is reported as left out by that failure, not as hidden;
+and the CNC cut layout says the same notes when it is saved.

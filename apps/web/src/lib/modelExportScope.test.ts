@@ -25,9 +25,14 @@ import {
   type FeatureNode,
   type ProjectDocument
 } from '@openzcad/shared';
-import { emptyExportMessage, exportScope } from './exportScope';
+import {
+  emptyExportMessage,
+  exportScope,
+  exportScopeLabel
+} from './exportScope';
 import {
   NO_ROW_DRAW,
+  exportHiddenBodyIds,
   exportRowDraw,
   exportScopeBodies,
   exportScopeBodyName,
@@ -171,7 +176,7 @@ function scopeOf(
   local: BodyId[] = []
 ) {
   const draw = exportRowDraw(document, (rowId) => rows[rowId]);
-  const hidden = rowDrawnHiddenBodyIds(
+  const hidden = exportHiddenBodyIds(
     new Set<string>([...local, ...getParameterHiddenBodyIds(document)]),
     new Set<string>(local),
     draw
@@ -358,6 +363,60 @@ describe('the export scope of a configured assembly (F06, #2412)', () => {
     expect(removed.bodyIds).toEqual([plate]);
     expect(removed.scope.hiddenExcluded).toBe(1);
     expect(removed.refused).toEqual([]);
+    expect(removed.draw.failed.size).toBe(0);
+  });
+
+  it('reports a part whose own row failed to build it as failed, not hidden', () => {
+    // Narrow active builds the lug; its part is set to Wide, where the
+    // lug's feature fails and builds nothing.
+    const { document: start, plate, lug, lugFeature } = configuredPlate();
+    const document = built(
+      updateAssemblyComponent(suppress(start, 'wide', lugFeature, false), {
+        componentId: 'c_lug',
+        configurationId: 'wide'
+      }),
+      [plate, lug]
+    );
+    const wide = rowBuilt(document, 'wide', [plate]);
+    const failedRow: ProjectDocument = {
+      ...wide,
+      derived: {
+        ...wide.derived,
+        featureWarnings: [
+          {
+            featureId: lugFeature,
+            featureName: 'Indicator lug',
+            kind: 'build-failed',
+            message: 'failed'
+          }
+        ]
+      }
+    };
+    const shown = scopeOf(document, { wide: failedRow });
+    // Assemble draws nothing for it, and the file leaves it out…
+    expect(shown.draw.removed.has(lug)).toBe(true);
+    expect(shown.bodyIds).toEqual([plate]);
+    expect(shown.refused).toEqual([]);
+    // …as a body a failed feature holds out, with the row's own reason.
+    expect(shown.draw.failed.get(lug)).toEqual(
+      expect.objectContaining({
+        componentName: 'Indicator lug',
+        rowName: 'Wide',
+        rowFailure: { featureId: lugFeature, featureName: 'Indicator lug' }
+      })
+    );
+    expect(shown.scope.hiddenExcluded).toBe(0);
+    expect(shown.scope.withheldIds).toEqual([lug]);
+    // The viewport still draws nothing in its place.
+    expect(
+      rowDrawnHiddenBodyIds(new Set(), new Set(), shown.draw).has(lug)
+    ).toBe(true);
+    expect(exportScopeLabel(shown.scope)).toBe('1 of 2 bodies');
+    // Hidden in this browser, it is a hidden body like any other.
+    const local = scopeOf(document, { wide: failedRow }, [lug]);
+    expect(local.scope.withheldIds).toEqual([]);
+    // Without the row's warning record nothing says it failed.
+    expect(scopeOf(document, { wide }).draw.failed.size).toBe(0);
   });
 
   it('never stops another row for the active row having nothing to export', () => {

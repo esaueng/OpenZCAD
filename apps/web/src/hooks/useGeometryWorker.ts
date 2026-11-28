@@ -56,6 +56,7 @@ import type {
   MeshQualityReport,
   MassPropertiesRead,
   ExportBodySummary,
+  ExportBuildReport,
   SectionOutlineReport,
   SheetMetalFlatPattern,
   SketchPlanarOperation,
@@ -334,6 +335,8 @@ export interface GeometryWorkerApi {
       bodySelection?: boolean;
       /** F06: write every body the document shows, ignoring `bodyIds`. */
       allShownBodies?: boolean;
+      /** F06: bodies a row's own build holds back (`rowExportScope`). */
+      excludeBodyIds?: BodyId[];
       signal?: AbortSignal;
       onState?(state: GeometryWorkerState): void;
     }
@@ -388,6 +391,12 @@ export interface GeometryWorkerApi {
    * they are mesh references, for a configuration that is not shown.
    */
   exportBodies(document: ProjectDocument): Promise<ExportBodySummary[]>;
+  /**
+   * F06: those bodies with what the document's own exact build says of
+   * them (failed steps, broken projections, the bodies that stand), for
+   * the export scope of a configuration that is not shown.
+   */
+  exportBuild(document: ProjectDocument): Promise<ExportBuildReport>;
   /**
    * M16: a sheet-metal feature folded to `fraction` of every bend (0 flat,
    * 1 as stored), as a view-only mesh; later features are not applied.
@@ -545,6 +554,9 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
   const exportBodiesRequests = useRef(
     new Map<string, PendingRequest<ExportBodySummary[]>>()
   );
+  const exportBuildRequests = useRef(
+    new Map<string, PendingRequest<ExportBuildReport>>()
+  );
   const sheetMetalFoldRequests = useRef(
     new Map<string, PendingRequest<SheetMetalFoldPreview>>()
   );
@@ -652,6 +664,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       drawingTessellationRequests.current,
       massPropertiesRequests.current,
       exportBodiesRequests.current,
+      exportBuildRequests.current,
       sheetMetalFoldRequests.current,
       solveSketchRequests.current,
       entityFreedomRequests.current,
@@ -1155,6 +1168,17 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           drawingTessellationRequests.current.delete(message.requestId);
           if (message.ok) pending.resolve(message.bodies);
           else pending.reject(new Error(message.error));
+          return;
+        }
+        if (
+          message.type === 'export-bodies' &&
+          exportBuildRequests.current.has(message.requestId)
+        ) {
+          const pending = exportBuildRequests.current.get(message.requestId)!;
+          exportBuildRequests.current.delete(message.requestId);
+          if (!message.ok) pending.reject(new Error(message.error));
+          else if (message.build) pending.resolve(message.build);
+          else pending.reject(new Error('The build report is missing.'));
           return;
         }
         if (message.type === 'export-bodies') {
@@ -1767,7 +1791,10 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
             ? { stepProtocol: options.stepProtocol }
             : {}),
           ...(options?.bodySelection ? { bodySelection: true } : {}),
-          ...(options?.allShownBodies ? { allShownBodies: true } : {})
+          ...(options?.allShownBodies ? { allShownBodies: true } : {}),
+          ...(options?.excludeBodyIds?.length
+            ? { excludeBodyIds: options.excludeBodyIds }
+            : {})
         });
       });
     },
@@ -1806,6 +1833,16 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       const posted = postRequest(exportBodiesRequests.current, {
         type: 'export-bodies',
         document: documentForWorker(document)
+      });
+      return posted.ok
+        ? posted.promise
+        : Promise.reject(new Error('Geometry worker is unavailable.'));
+    },
+    exportBuild(document) {
+      const posted = postRequest(exportBuildRequests.current, {
+        type: 'export-bodies',
+        document: documentForWorker(document),
+        build: true
       });
       return posted.ok
         ? posted.promise

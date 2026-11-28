@@ -43,6 +43,7 @@ import type {
   MeshQualityReport,
   MassPropertiesRead,
   ExportBodySummary,
+  ExportBuildReport,
   PersistedHistorySession,
   RebuildProgress,
   SectionOutlineReport,
@@ -256,6 +257,12 @@ export type GeometryWorkerRequest =
        * bodies the caller cannot list.
        */
       allShownBodies?: boolean;
+      /**
+       * F06: bodies left out of whatever would otherwise be written. A
+       * configuration row's own build names the bodies a failed step stands
+       * in for (`rowExportScope`); the row's file must not hold them.
+       */
+      excludeBodyIds?: BodyId[];
     }
   | {
       /**
@@ -319,6 +326,11 @@ export type GeometryWorkerRequest =
       type: 'export-bodies';
       requestId: string;
       document: ProjectDocument;
+      /**
+       * Also return what the document's own build says of those bodies
+       * (`ExportBuildReport`), for the scope of a row that is not shown.
+       */
+      build?: boolean;
     }
   | {
       /**
@@ -577,6 +589,8 @@ export type GeometryExportBodiesResult =
       ok: true;
       requestId: string;
       bodies: ExportBodySummary[];
+      /** Present when the request asked for it. */
+      build?: ExportBuildReport;
     }
   | { type: 'export-bodies'; ok: false; requestId: string; error: string };
 
@@ -1370,12 +1384,18 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       }
       post(stateFor('rebuilding', request, { stale: true }));
       await preloadDocumentFonts(document);
-      const bodies = await exact.documentExportBodies(document);
+      const build = request.build
+        ? await exact.documentExportBuild(document)
+        : null;
+      const bodies = build
+        ? build.bodies
+        : await exact.documentExportBodies(document);
       post({
         type: 'export-bodies',
         ok: true,
         requestId: request.requestId,
-        bodies
+        bodies,
+        ...(build ? { build } : {})
       });
       post(stateFor('ready', request, { stale: false }));
       return;
@@ -1714,10 +1734,21 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         post(stateFor('ready', request, { stale: false }));
         return;
       }
+      // F06: a row's file leaves out the bodies its own build holds back.
+      const heldOut = new Set(request.excludeBodyIds ?? []);
+      const written = (bodyIds: BodyId[]) =>
+        heldOut.size === 0
+          ? bodyIds
+          : bodyIds.filter((bodyId) => !heldOut.has(bodyId));
       if (request.format === 'dxf' && request.cncLayout) {
         const layout = await exact.exportCncLayoutDxf(
           document,
-          request.allShownBodies ? [] : request.bodyIds,
+          // An empty list is every shown body, so the kept ones are named.
+          heldOut.size > 0 && request.allShownBodies
+            ? written(await exact.documentExportBodyIds(document))
+            : request.allShownBodies
+              ? []
+              : written(request.bodyIds),
           {
             ...(request.units ? { units: request.units } : {}),
             ...(request.cncLayout.gapMm !== undefined
@@ -1794,7 +1825,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         request.format !== 'stl' &&
         request.format !== 'iges'
       ) {
-        const data = await exact.exportMesh(document, exportBodyIds, {
+        const data = await exact.exportMesh(document, written(exportBodyIds), {
           format: request.format,
           deflection: request.deflection ?? DEFAULT_EXPORT_DEFLECTION,
           ...(request.objMaterials
@@ -1822,7 +1853,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       // #2258: a STEP says which model PMI an AP242 file left out.
       const step =
         request.format === 'step'
-          ? await exact.exportStepReport(document, exportBodyIds, {
+          ? await exact.exportStepReport(document, written(exportBodyIds), {
               ...(request.units ? { units: request.units } : {}),
               ...(request.fileName ? { fileName: request.fileName } : {}),
               ...(request.stepProtocol
@@ -1836,16 +1867,21 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       const text = step
         ? step.text
         : request.format === 'iges'
-          ? await exact.exportIges(document, exportBodyIds, {
+          ? await exact.exportIges(document, written(exportBodyIds), {
               ...(request.units ? { units: request.units } : {}),
               ...(request.fileName ? { fileName: request.fileName } : {})
             })
-          : await exact.exportStl(document, exportBodyIds, request.deflection, {
-              ...(request.units ? { units: request.units } : {}),
-              ...(request.angularTolerance !== undefined
-                ? { angularTolerance: request.angularTolerance }
-                : {})
-            });
+          : await exact.exportStl(
+              document,
+              written(exportBodyIds),
+              request.deflection,
+              {
+                ...(request.units ? { units: request.units } : {}),
+                ...(request.angularTolerance !== undefined
+                  ? { angularTolerance: request.angularTolerance }
+                  : {})
+              }
+            );
       const result: GeometryExportResult = {
         type: 'export',
         ok: true,

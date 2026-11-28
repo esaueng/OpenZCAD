@@ -169,6 +169,31 @@ describe('exportMesh (I04)', () => {
     );
   });
 
+  it('hands a row’s held-back bodies on to the export', async () => {
+    // The job runner reads another row's scope from its own build and
+    // passes the bodies a failure holds back with the job's options.
+    const base = request();
+    const { input, jobs, exportModel } = request({
+      target: { ...base.input.target, allShownBodies: true }
+    });
+    exportMesh(input);
+    const options = {
+      signal: new AbortController().signal,
+      onState: () => {},
+      excludeBodyIds: ['body_failed' as BodyId]
+    };
+    await jobs[0]!.produce(options);
+    expect(exportModel).toHaveBeenCalledWith(
+      'stl-binary',
+      input.target.document,
+      ['body_a'],
+      expect.objectContaining({
+        allShownBodies: true,
+        excludeBodyIds: ['body_failed']
+      })
+    );
+  });
+
   it('names a configuration in the label and the completion status', () => {
     const { input, jobs } = request({}, 'Wide');
     exportMesh(input);

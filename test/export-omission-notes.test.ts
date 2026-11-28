@@ -5,8 +5,10 @@ import {
   createProjectDocument,
   deleteFeature,
   extrudeSketch,
+  filletEdges,
   findSketch,
-  listFeaturesInOrder
+  listFeaturesInOrder,
+  transformBody
 } from '@openzcad/document-core';
 import {
   createExactKernelAdapter,
@@ -18,6 +20,7 @@ import {
   projectableCurveFromTopology
 } from '@openzcad/geometry';
 import {
+  FEATURE_SUPPRESSED_METADATA_KEY,
   toUserId,
   type BodyId,
   type DerivedState,
@@ -224,6 +227,142 @@ describe(
       ).toBe(
         'Plate Body is exported from the last valid geometry of “Outline”, whose linked projection is broken, so it does not follow the edited model. Re-pick or unlink the broken projection to update it.'
       );
+    });
+
+    /** The Plate's profile names an edge the sketch does not have. */
+    function withBrokenPlateProfile(document: ProjectDocument) {
+      const plate = listFeaturesInOrder(document).find(
+        (feature) => feature.name === 'Plate'
+      )!;
+      const broken = structuredClone(document);
+      const node = Object.values(broken.nodes).find(
+        (entry) =>
+          entry.kind === 'feature' && entry.featureId === plate.featureId
+      );
+      if (node?.kind !== 'feature' || node.data.featureKind !== 'extrude')
+        throw new Error('Plate is not an extrude.');
+      node.data.profiles = [{ sourceEntityIds: ['missing_edge'] }] as never;
+      return broken;
+    }
+
+    it('names a failed new-body Extrude that a Move edits in place', async () => {
+      const { document, plateId } = await model();
+      // A Move keeps the body id: it edits the Plate, it does not replace it.
+      const moved = await rebuild(
+        transformBody(document, {
+          name: 'Move plate',
+          targetBodyId: plateId,
+          translation: { x: 5, y: 0, z: 0 }
+        }).document
+      );
+      expect(moved.derived.bodyRepresentations[plateId]).toBeDefined();
+      const failed = await rebuild(withBrokenPlateProfile(moved));
+      expect(
+        (failed.derived.featureWarnings ?? []).some(
+          (warning) =>
+            warning.featureName === 'Plate' && warning.kind === 'build-failed'
+        )
+      ).toBe(true);
+      expect(failed.derived.bodyRepresentations[plateId]).toBeUndefined();
+      // The sound Stock and Block still export, so the file is partial.
+      expect(failedHistoryExportBodies(failed).size).toBe(0);
+      expect(omittedFailedHistoryBodies(failed)).toEqual([
+        expect.objectContaining({ bodyId: plateId, featureName: 'Plate' })
+      ]);
+    });
+
+    it('names a stale solid a suppressed fillet hands on under its own id', async () => {
+      const { document, plateId } = await model();
+      const edge =
+        document.derived.bodyRepresentations[plateId]!.topology!.edges[0]!;
+      const filleted = filletEdges(document, {
+        name: 'Round',
+        targetBodyId: plateId,
+        edgeHashes: [edge.hash],
+        edgeReferences: [edge.reference!],
+        size: 0.5
+      });
+      const built = await rebuild(filleted.document);
+      expect(built.derived.featureWarnings ?? []).toEqual([]);
+      const suppressed = structuredClone(built);
+      const round = Object.values(suppressed.nodes).find(
+        (node) => node.kind === 'feature' && node.name === 'Round'
+      )!;
+      round.metadata = {
+        ...round.metadata,
+        [FEATURE_SUPPRESSED_METADATA_KEY]: true
+      };
+      const block = listFeaturesInOrder(suppressed).find(
+        (feature) => feature.name === 'Block'
+      )!;
+      const stale = await rebuild(
+        deleteFeature(suppressed, { featureId: block.featureId })
+      );
+      // The suppressed fillet passes the stale Plate through under its id.
+      const shown = stale.derived.bodyRepresentations[filleted.bodyId];
+      expect(shown?.consumed).not.toBe(true);
+      expect(shown?.volume).toBeCloseTo(20 * 10 * 3, 6);
+      expect(staleProjectionExportBodies(stale)).toEqual([
+        expect.objectContaining({
+          bodyId: filleted.bodyId,
+          sketchName: 'Outline'
+        })
+      ]);
+    });
+
+    it('leaves a solid from an independent profile unnamed', async () => {
+      const { document, blockId, stockId } = await model();
+      // One construction-only projection of a Block edge, and beside it a
+      // rectangle nothing ties to that projection.
+      const [edge] = topEdges(document.derived, blockId);
+      const sketched = addSketchFeature(document, {
+        name: 'Pad outline',
+        planeRef: above,
+        objects: [
+          { ...linked(edge!, blockId), construction: true },
+          {
+            objectKind: 'rectangle',
+            width: 4,
+            height: 4,
+            centerX: 40,
+            centerY: 40
+          }
+        ]
+      });
+      const sketch = findSketch(sketched.document, sketched.sketchId)!;
+      const rectangle = sketch.objectIds[1]!;
+      const padded = extrudeSketch(sketched.document, {
+        name: 'Pad',
+        sketchId: sketched.sketchId,
+        distance: 2,
+        profiles: [{ all: true, sourceEntityIds: [rectangle] }]
+      });
+      const built = await rebuild(padded.document);
+      expect(built.derived.featureWarnings ?? []).toEqual([]);
+      const plate = listFeaturesInOrder(built).find(
+        (feature) => feature.name === 'Plate'
+      )!;
+      const outline = listFeaturesInOrder(built).find(
+        (feature) => feature.name === 'Outline'
+      )!;
+      // Without the Plate and its sketch the Block can go, which breaks the
+      // Pad sketch's construction projection alone.
+      let pruned = deleteFeature(built, { featureId: plate.featureId });
+      pruned = deleteFeature(pruned, { featureId: outline.featureId });
+      const block = listFeaturesInOrder(pruned).find(
+        (feature) => feature.name === 'Block'
+      )!;
+      const stale = await rebuild(
+        deleteFeature(pruned, { featureId: block.featureId })
+      );
+      expect(stale.derived.sketchProjections?.[sketch.objectIds[0]!]).toEqual(
+        expect.objectContaining({ status: 'broken' })
+      );
+      expect(
+        stale.derived.bodyRepresentations[padded.bodyId]?.volume
+      ).toBeCloseTo(4 * 4 * 2, 6);
+      expect(stale.derived.bodyRepresentations[stockId]).toBeDefined();
+      expect(staleProjectionExportBodies(stale)).toEqual([]);
     });
   }
 );

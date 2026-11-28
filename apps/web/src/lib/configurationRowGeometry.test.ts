@@ -106,6 +106,33 @@ describe('a configuration row build an export reads', () => {
   });
 });
 
+describe('a configuration row build', () => {
+  it('keeps the build’s own failure attribution', async () => {
+    // Assemble's export scope reads which feature left a part unbuilt in
+    // its row, so the row's warning record must come with its build.
+    const document = plate();
+    const featureWarnings = [
+      {
+        featureId: document.featureOrder[0]!,
+        featureName: 'Plate',
+        kind: 'build-failed' as const,
+        message: 'failed'
+      }
+    ];
+    const build: BuildRowGeometry = () =>
+      Promise.resolve({ ...ready, featureWarnings });
+    const { result } = renderHook(() =>
+      useConfigurationRowGeometry(document, ['large'], build)
+    );
+    await waitFor(() =>
+      expect(currentConfigurationRow(result.current, 'large')).not.toBeNull()
+    );
+    expect(
+      currentConfigurationRow(result.current, 'large')!.derived.featureWarnings
+    ).toEqual(featureWarnings);
+  });
+});
+
 describe('a planar face picked on another configuration row', () => {
   const bodyId = 'body_plate' as BodyId;
   const body = (topologyId: string) =>

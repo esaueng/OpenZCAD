@@ -1,5 +1,14 @@
-import { findBodyNode, listFeaturesInOrder } from '@openzcad/document-core';
 import {
+  featureConsumedBodyIds,
+  featureReplacedInputBody,
+  findBodyNode,
+  findSketch,
+  listFeaturesInOrder
+} from '@openzcad/document-core';
+import {
+  FEATURE_SUPPRESSED_METADATA_KEY,
+  isFeatureManuallySuppressed,
+  isFeatureRollbackSuppressed,
   isFeatureSuppressed,
   ownEntry,
   transformStampBodyIds
@@ -7,13 +16,67 @@ import {
 import type {
   BodyId,
   FeatureId,
+  FeatureNode,
   FeatureWarning,
   ProjectDocument,
   SketchId
 } from '@openzcad/shared';
 import { affectedFeatureTargets } from './affectedFeatureTargets';
-import { inputBodyIds } from './failedHistoryExport';
 import { sketchesWithBrokenProjections } from './sketch/projection';
+import {
+  featureReadsStaleSketch,
+  staleSketchEntities
+} from './sketchReadProvenance';
+
+/**
+ * Every body id `source` builds or stands under, and every one downstream
+ * of it: its own results, the results `affectedFeatureTargets` walks to,
+ * and the id each manually suppressed step hands one of those on under
+ * (ADR-017: the build shows the input, unchanged, under the suppressed
+ * step's result id), with what builds on that id in turn. The pass-through
+ * is read from the build's own table (`featureReplacedInputBody`), so a
+ * step that edits its body in place, or is paused by the rollback marker,
+ * hands nothing on. `features` is the document's history order.
+ */
+function branchBodyIds(
+  document: ProjectDocument,
+  features: readonly FeatureNode[],
+  source: FeatureNode
+): Set<BodyId> {
+  const bodies = new Set<BodyId>([
+    ...(source.bodyId ? [source.bodyId] : []),
+    ...(source.data.featureKind === 'split' ? [source.data.secondBodyId] : []),
+    ...transformStampBodyIds(source.data),
+    ...affectedFeatureTargets(document, source.featureId).map(
+      (target) => target.resultBodyId
+    )
+  ]);
+  const from = features.findIndex(
+    (feature) => feature.featureId === source.featureId
+  );
+  for (const feature of features.slice(from + 1)) {
+    if (
+      !isFeatureManuallySuppressed(feature) ||
+      isFeatureRollbackSuppressed(feature) ||
+      !feature.bodyId
+    )
+      continue;
+    const passed = featureReplacedInputBody(feature);
+    if (passed === null || !bodies.has(passed)) continue;
+    bodies.add(feature.bodyId);
+    // What builds on the stand-in is walked as it would be were the step
+    // active: the same dependency rules, from the same result id.
+    const { [FEATURE_SUPPRESSED_METADATA_KEY]: _suppressed, ...metadata } =
+      feature.metadata ?? {};
+    const active: ProjectDocument = {
+      ...document,
+      nodes: { ...document.nodes, [feature.id]: { ...feature, metadata } }
+    };
+    for (const target of affectedFeatureTargets(active, feature.featureId))
+      bodies.add(target.resultBodyId);
+  }
+  return bodies;
+}
 
 /** A saved body a failed feature left without geometry (#2254). */
 export interface OmittedExportBody {
@@ -36,11 +99,16 @@ export interface OmittedExportBody {
  * and the export wrote the rest of the model with a plain success. This
  * names those bodies so the export can say which output is missing and why.
  *
- * A body a later active feature consumes is not named: its consumer's result
- * is the output, and is withheld or named in its place. Suppressed features
- * withhold nothing and are never named, as a failure on another body's
- * branch never is. Attribution reads the typed feature-warning record, as
- * `failedHistoryExportBodies` does; without one, nothing is named.
+ * A body a later feature takes out of the live set is not named: its
+ * consumer's result is the output, and is withheld or named in its place.
+ * Which bodies those are is the build's own rule (`featureConsumedBodyIds`):
+ * a feature that replaces its input, a boolean's or Split's consumed
+ * operand, and the input a manually suppressed step hands on under its own
+ * id. A Move or direct edit rewrites its body in place under the same id and
+ * consumes nothing, so the body it edits is still the output and is named.
+ * A failure on another body's branch names nothing here. Attribution reads
+ * the typed feature-warning record, as `failedHistoryExportBodies` does;
+ * without one, nothing is named.
  */
 export function omittedFailedHistoryBodies(
   document: ProjectDocument,
@@ -57,25 +125,11 @@ export function omittedFailedHistoryBodies(
   );
   if (failed.size === 0) return [];
   const features = listFeaturesInOrder(document);
-  const consumed = new Set<BodyId>();
-  for (const feature of features) {
-    if (isFeatureSuppressed(feature)) continue;
-    for (const bodyId of inputBodyIds(feature)) consumed.add(bodyId);
-  }
+  const consumed = new Set<BodyId>(features.flatMap(featureConsumedBodyIds));
   const omitted = new Map<BodyId, OmittedExportBody>();
   for (const feature of features) {
     if (!failed.has(feature.featureId)) continue;
-    const bodies = [
-      ...(feature.bodyId ? [feature.bodyId] : []),
-      ...(feature.data.featureKind === 'split'
-        ? [feature.data.secondBodyId]
-        : []),
-      ...transformStampBodyIds(feature.data),
-      ...affectedFeatureTargets(document, feature.featureId).map(
-        (target) => target.resultBodyId
-      )
-    ];
-    for (const bodyId of bodies) {
+    for (const bodyId of branchBodyIds(document, features, feature)) {
       if (omitted.has(bodyId) || consumed.has(bodyId)) continue;
       // A body on screen is the failed-history guard's to withhold.
       if (ownEntry(document.derived.bodyRepresentations, bodyId)) continue;
@@ -101,54 +155,67 @@ export interface StaleProjectionExportBody {
 }
 
 /**
- * Bodies the exact build made from a sketch with a broken linked projection
- * (#2255). A broken projection keeps building from its stored, last valid
- * geometry, so the dependent feature reports no failure and its body looks
- * sound, but it no longer follows the edge it was projected from. The
- * export still writes it (that geometry is what the model shows), and says
- * which bodies are written from it.
+ * Bodies the exact build made from the last valid geometry of a sketch
+ * whose linked projection is broken (#2255). A broken projection keeps
+ * building from its stored geometry, so the dependent feature reports no
+ * failure and its body looks sound, but it no longer follows the edge it
+ * was projected from. The export still writes it (that geometry is what
+ * the model shows), and says which bodies are written from it.
  *
- * Every body on screen downstream of the sketch is named, through the same
- * walk an edit of the sketch would take. Consumed bodies and suppressed
- * sketches are not.
+ * A body is named for what its features read, not for sharing a sketch:
+ * only a feature that reads a stale entity of the sketch (the broken
+ * projection, or one a relation ties to it; `sketchReadProvenance`) builds
+ * from retained geometry, so a solid from an independent profile beside a
+ * broken construction projection is not named. From such a feature the
+ * note follows the body as the build does: to every result downstream of
+ * it, and under the id a manually suppressed step hands it on under
+ * (`branchBodyIds`). Consumed bodies and suppressed sketches or readers
+ * name nothing.
  */
 export function staleProjectionExportBodies(
   document: ProjectDocument
 ): StaleProjectionExportBody[] {
   const broken = sketchesWithBrokenProjections(document);
   if (broken.size === 0) return [];
+  const features = listFeaturesInOrder(document);
   const stale = new Map<BodyId, StaleProjectionExportBody>();
-  for (const feature of listFeaturesInOrder(document)) {
+  features.forEach((feature, index) => {
     if (
       feature.data.featureKind !== 'sketch' ||
       !broken.has(feature.data.sketchId) ||
       isFeatureSuppressed(feature)
     )
-      continue;
-    const sketchId = feature.data.sketchId;
-    for (const target of affectedFeatureTargets(document, feature.featureId)) {
-      const body = ownEntry(
-        document.derived.bodyRepresentations,
-        target.resultBodyId
-      );
-      if (!body || body.consumed || stale.has(body.bodyId)) continue;
-      stale.set(body.bodyId, {
-        bodyId: body.bodyId,
-        sketchId,
-        sketchName: feature.name
-      });
+      return;
+    const sketch = findSketch(document, feature.data.sketchId);
+    if (!sketch) return;
+    const entities = staleSketchEntities(document, sketch);
+    for (const reader of features.slice(index + 1)) {
+      if (
+        isFeatureSuppressed(reader) ||
+        !featureReadsStaleSketch(document, reader, sketch, entities)
+      )
+        continue;
+      for (const bodyId of branchBodyIds(document, features, reader)) {
+        const body = ownEntry(document.derived.bodyRepresentations, bodyId);
+        if (!body || body.consumed || stale.has(body.bodyId)) continue;
+        stale.set(body.bodyId, {
+          bodyId: body.bodyId,
+          sketchId: sketch.sketchId,
+          sketchName: feature.name
+        });
+      }
     }
-  }
+  });
   return [...stale.values()];
 }
 
 const quoted = (names: readonly string[]) =>
   names.map((name) => `“${name}”`).join(', ');
 
-function subjectOf(names: readonly string[]): string {
+function subjectOf(names: readonly string[], many = 'bodies'): string {
   return names.length === 1
     ? names[0]!
-    : `${names.length} bodies (${names.join(', ')})`;
+    : `${names.length} ${many} (${names.join(', ')})`;
 }
 
 /** One sentence naming the bodies a failure left without geometry. */
@@ -164,6 +231,36 @@ export function omittedExportMessage(
       ? `“${features[0]}” failed to rebuild`
       : `${features.length} features failed to rebuild (${quoted(features)})`;
   return `${subjectOf(names)} not exported: ${cause}, so ${one ? 'it has' : 'they have'} no geometry to write. Fix or suppress the failed feature in History to export ${one ? 'it' : 'them'}.`;
+}
+
+/**
+ * An assembly part Assemble draws from its own configuration row, where a
+ * feature failed to rebuild and built nothing for it (`AssemblyRowDraw`
+ * `failed`).
+ */
+export interface RowFailedExportPart {
+  partName: string;
+  rowName: string;
+  featureName: string;
+}
+
+/** One sentence naming the parts a failure in their own row left out. */
+export function rowFailedExportMessage(
+  parts: readonly RowFailedExportPart[]
+): string | null {
+  if (parts.length === 0) return null;
+  const names = parts.map((entry) => entry.partName);
+  const causes = [
+    ...new Set(
+      parts.map((entry) => `“${entry.featureName}” in ${entry.rowName}`)
+    )
+  ];
+  const one = names.length === 1;
+  const cause =
+    causes.length === 1
+      ? `${causes[0]} failed to rebuild`
+      : `${causes.length} features failed to rebuild (${causes.join(', ')})`;
+  return `${subjectOf(names, 'parts')} not exported: ${cause}, so ${one ? 'it has' : 'they have'} no geometry to write. Fix or suppress the failed feature in that configuration to export ${one ? 'it' : 'them'}.`;
 }
 
 /** One sentence naming the bodies written from last-valid sketch geometry. */
