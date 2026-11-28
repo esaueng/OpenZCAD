@@ -38,3 +38,11 @@ another row as STEP does, and never says a body it could not lay flat is
 also exported. A failed step's stand-in is still withheld after a suppressed
 step hands it on, and the stale note follows a projection of a stale solid's
 own edges to any depth (`test/export-plan-failures.test.ts`).
+Round 3: the failed-history walk follows a sketch's linked projections of an
+affected body, by the entities a feature reads (`affectedFeatureTargets`,
+`sketchEntitiesFollowing`), so a solid built from a projection of a failed
+step's stand-in is left out and named in STEP, IGES, the cut layout and the
+row mesh; a body traced through a sketch that projects several stale solids
+is named for the projection its feature reads, not the first in the sketch;
+and a scope of a mesh reference and a body a failed feature left out says
+both reasons in the STEP and IGES refusal and in the cut layout's.

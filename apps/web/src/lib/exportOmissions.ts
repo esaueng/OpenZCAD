@@ -24,8 +24,9 @@ import type {
 import { affectedFeatureTargets } from './affectedFeatureTargets';
 import { sketchesWithBrokenProjections } from './sketch/projection';
 import {
-  featureReadsStaleSketch,
-  staleSketchEntities
+  featureStaleSketchReads,
+  linkedProjectionBody,
+  staleSketchEntitySources
 } from './sketchReadProvenance';
 
 /**
@@ -177,7 +178,9 @@ export interface StaleProjectionExportBody {
  * broken, yet it is the edge of a solid that no longer follows the model.
  * It counts as stale too, and so does what is built from it, to any depth,
  * each named for the sketch whose projection is actually broken: that is
- * the one to repair.
+ * the one to repair. Where one sketch holds projections of several such
+ * solids, a body is named for the one its feature reads (the profile's),
+ * not for a projection it leaves unused.
  */
 export function staleProjectionExportBodies(
   document: ProjectDocument
@@ -185,6 +188,7 @@ export function staleProjectionExportBodies(
   const broken = sketchesWithBrokenProjections(document);
   if (broken.size === 0) return [];
   const features = listFeaturesInOrder(document);
+  const states = document.derived.sketchProjections ?? {};
   const stale = new Map<BodyId, StaleProjectionExportBody>();
   // Every body id built from last-valid geometry so far, on screen or not,
   // with the broken sketch it traces back to. History order: a projection's
@@ -195,31 +199,32 @@ export function staleProjectionExportBodies(
       return;
     const sketch = findSketch(document, feature.data.sketchId);
     if (!sketch) return;
-    const entities = staleSketchEntities(document, sketch, (bodyId) =>
+    // Each stale entity, with the projection it is stale through.
+    const sources = staleSketchEntitySources(document, sketch, (bodyId) =>
       traced.has(bodyId)
     );
-    if (entities.size === 0) return;
-    // Its own broken projection names it; otherwise the broken sketch the
-    // projected body traces back to.
-    const origin = broken.has(sketch.sketchId)
-      ? { sketchId: sketch.sketchId, sketchName: feature.name }
-      : sketch.objectIds
-          .map((objectId) => {
-            const node = ownEntry(document.nodes, objectId);
-            const projection =
-              node?.kind === 'sketch-object' ? node.data.projection : undefined;
-            return projection?.mode === 'linked'
-              ? traced.get(projection.source.bodyId)
-              : undefined;
-          })
-          .find((entry) => entry !== undefined);
-    if (!origin) return;
+    if (sources.size === 0) return;
+    const own = { sketchId: sketch.sketchId, sketchName: feature.name };
+    // A broken projection names this sketch; one that resolves on a stale
+    // solid, the broken sketch that solid traces back to.
+    const originOf = (entity: string) => {
+      const projection = sources.get(entity)!;
+      if (ownEntry(states, projection)?.status === 'broken') return own;
+      const source = linkedProjectionBody(document, projection);
+      return source === null ? undefined : traced.get(source);
+    };
     for (const reader of features.slice(index + 1)) {
-      if (
-        isFeatureSuppressed(reader) ||
-        !featureReadsStaleSketch(document, reader, sketch, entities)
-      )
-        continue;
+      if (isFeatureSuppressed(reader)) continue;
+      // Named for what the feature reads: this sketch's own broken
+      // projection first, as the nearest repair, then the first it reads.
+      const origins = featureStaleSketchReads(
+        document,
+        reader,
+        sketch,
+        sources.keys()
+      ).flatMap((entity) => originOf(entity) ?? []);
+      const origin = origins.find((entry) => entry === own) ?? origins[0];
+      if (!origin) continue;
       for (const bodyId of branchBodyIds(document, features, reader)) {
         if (!traced.has(bodyId)) traced.set(bodyId, origin);
         const body = ownEntry(document.derived.bodyRepresentations, bodyId);

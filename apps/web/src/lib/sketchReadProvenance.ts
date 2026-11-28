@@ -40,7 +40,7 @@ function namedEntities(value: unknown, known: ReadonlySet<string>): string[] {
 }
 
 /** The body a linked projection of `objectId` follows, or null. */
-function linkedProjectionBody(
+export function linkedProjectionBody(
   document: ProjectDocument,
   objectId: string
 ): BodyId | null {
@@ -51,29 +51,18 @@ function linkedProjectionBody(
 }
 
 /**
- * The entities of `sketch` built from last-valid geometry: each broken
- * linked projection, which the solver holds fixed where it last resolved,
- * each linked projection of an edge of a body that is itself built from
- * last-valid geometry (`isStaleBody`: it resolves, but to an edge that no
- * longer follows the model), and every entity a relation ties to one,
+ * `seeds` (entities of `sketch`) and every entity a relation ties to one,
  * directly or through others (a constraint, or membership of one drawn or
  * converted shape), since the solver places those against it. Reference
- * dimensions only measure and tie nothing. Empty when the sketch has no
- * such projection.
+ * dimensions only measure and tie nothing. Each entity is given with the
+ * seed it was reached from: itself for a seed, the first to reach it
+ * otherwise.
  */
-export function staleSketchEntities(
-  document: ProjectDocument,
+function tiedSketchEntities(
   sketch: SketchNode,
-  isStaleBody: (bodyId: BodyId) => boolean = () => false
-): Set<string> {
-  const states = document.derived.sketchProjections ?? {};
-  const stale = new Set<string>(
-    sketch.objectIds.filter((objectId) => {
-      if (ownEntry(states, objectId)?.status === 'broken') return true;
-      const source = linkedProjectionBody(document, objectId);
-      return source !== null && isStaleBody(source);
-    })
-  );
+  seeds: readonly string[]
+): Map<string, string> {
+  const stale = new Map<string, string>(seeds.map((seed) => [seed, seed]));
   if (stale.size === 0) return stale;
   const known = sketchEntityIds(sketch);
   const ties = [
@@ -87,15 +76,75 @@ export function staleSketchEntities(
   for (let grown = true; grown;) {
     grown = false;
     for (const group of ties) {
-      if (!group.some((id) => stale.has(id))) continue;
+      const reached = group.find((id) => stale.has(id));
+      if (reached === undefined) continue;
       for (const id of group)
         if (!stale.has(id)) {
-          stale.add(id);
+          stale.set(id, stale.get(reached)!);
           grown = true;
         }
     }
   }
   return stale;
+}
+
+/**
+ * The entities of `sketch` built from last-valid geometry, each with the
+ * projection it is stale through: each broken linked projection, which the
+ * solver holds fixed where it last resolved, each linked projection of an
+ * edge of a body that is itself built from last-valid geometry
+ * (`isStaleBody`: it resolves, but to an edge that no longer follows the
+ * model), and every entity a relation ties to one (`tiedSketchEntities`),
+ * under the projection that reached it. Empty when the sketch has no such
+ * projection.
+ */
+export function staleSketchEntitySources(
+  document: ProjectDocument,
+  sketch: SketchNode,
+  isStaleBody: (bodyId: BodyId) => boolean = () => false
+): Map<string, string> {
+  const states = document.derived.sketchProjections ?? {};
+  return tiedSketchEntities(
+    sketch,
+    sketch.objectIds.filter((objectId) => {
+      if (ownEntry(states, objectId)?.status === 'broken') return true;
+      const source = linkedProjectionBody(document, objectId);
+      return source !== null && isStaleBody(source);
+    })
+  );
+}
+
+/** The entities {@link staleSketchEntitySources} gives, alone. */
+export function staleSketchEntities(
+  document: ProjectDocument,
+  sketch: SketchNode,
+  isStaleBody: (bodyId: BodyId) => boolean = () => false
+): Set<string> {
+  return new Set(
+    staleSketchEntitySources(document, sketch, isStaleBody).keys()
+  );
+}
+
+/**
+ * The entities of `sketch` that follow a body `follows` names: each linked
+ * projection of one of its edges, broken or not (the link is the
+ * document's, whatever the last build made of it), and every entity a
+ * relation ties to one. Empty when the sketch projects no such body.
+ */
+export function sketchEntitiesFollowing(
+  document: ProjectDocument,
+  sketch: SketchNode,
+  follows: (bodyId: BodyId) => boolean
+): Set<string> {
+  return new Set(
+    tiedSketchEntities(
+      sketch,
+      sketch.objectIds.filter((objectId) => {
+        const source = linkedProjectionBody(document, objectId);
+        return source !== null && follows(source);
+      })
+    ).keys()
+  );
 }
 
 /**
@@ -172,23 +221,34 @@ export function featureSketchReads(
 }
 
 /**
- * Whether `feature` builds from one of the `stale` entities of `sketch`
- * ({@link staleSketchEntities}). A feature that reads the whole sketch
- * builds from its profile geometry, which construction entities never
- * bound, so a stale construction entity alone does not make it stale.
+ * The `stale` entities of `sketch` ({@link staleSketchEntities}) that
+ * `feature` builds from, in `stale`'s order. A feature that reads the whole
+ * sketch builds from its profile geometry, which construction entities
+ * never bound, so a stale construction entity is not one it reads.
  */
+export function featureStaleSketchReads(
+  document: ProjectDocument,
+  feature: FeatureNode,
+  sketch: SketchNode,
+  stale: Iterable<string>
+): string[] {
+  const entities = [...stale];
+  if (entities.length === 0) return [];
+  const reads = featureSketchReads(feature, sketch);
+  if (reads === null) return [];
+  if (reads !== 'all') return entities.filter((id) => reads.has(id));
+  return entities.filter((id) => {
+    const node = ownEntry(document.nodes, id);
+    return !(node?.kind === 'sketch-object' && node.data.construction);
+  });
+}
+
+/** Whether `feature` builds from one of the `stale` entities of `sketch`. */
 export function featureReadsStaleSketch(
   document: ProjectDocument,
   feature: FeatureNode,
   sketch: SketchNode,
   stale: ReadonlySet<string>
 ): boolean {
-  if (stale.size === 0) return false;
-  const reads = featureSketchReads(feature, sketch);
-  if (reads === null) return false;
-  if (reads !== 'all') return [...reads].some((id) => stale.has(id));
-  return [...stale].some((id) => {
-    const node = ownEntry(document.nodes, id);
-    return !(node?.kind === 'sketch-object' && node.data.construction);
-  });
+  return featureStaleSketchReads(document, feature, sketch, stale).length > 0;
 }

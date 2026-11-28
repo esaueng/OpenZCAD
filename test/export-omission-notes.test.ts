@@ -396,6 +396,99 @@ describe(
       expect(bodies.some((entry) => entry.bodyId === stockId)).toBe(false);
     });
 
+    it('names a stale solid for the projection its profile reads (P3)', async () => {
+      const { document, plateId } = await model();
+      // A second stale chain beside the first: a Slab, its top edges
+      // projected into "Slab outline", and a Tile extruded from that.
+      let grown = addPrimitiveFeature(document, {
+        name: 'Slab',
+        primitiveKind: 'box',
+        dimensions: { width: 12, height: 8, depth: 5 }
+      });
+      const slabId = grown.bodyOrder.at(-1)!;
+      grown = await rebuild(grown);
+      const slabEdges = topEdges(grown.derived, slabId);
+      expect(slabEdges).toHaveLength(4);
+      const slabSketch = addSketchFeature(grown, {
+        name: 'Slab outline',
+        planeRef: above,
+        objects: slabEdges.map((edge) => linked(edge, slabId))
+      });
+      const tile = extrudeSketch(slabSketch.document, {
+        name: 'Tile',
+        sketchId: slabSketch.sketchId,
+        distance: 3,
+        profiles: [
+          {
+            all: true,
+            sourceEntityIds: [
+              ...findSketch(slabSketch.document, slabSketch.sketchId)!.objectIds
+            ]
+          }
+        ]
+      });
+      const tiled = await rebuild(tile.document);
+      // One sketch projects both solids: an edge of the Plate first, as
+      // construction geometry nothing reads, then the Tile's top edges,
+      // which are the Cap's profile.
+      const planeRef: SketchPlaneRef = {
+        type: 'canonical',
+        plane: 'XY',
+        offset: 13
+      };
+      const onto = frameForPlaneRef(planeRef, (value) => Number(value));
+      const [plateEdge] = topEdges(tiled.derived, plateId, 11);
+      const tileEdges = topEdges(tiled.derived, tile.bodyId, 11);
+      expect(plateEdge).toBeDefined();
+      expect(tileEdges).toHaveLength(4);
+      const rim = addSketchFeature(tiled, {
+        name: 'Rim',
+        planeRef,
+        objects: [
+          { ...linked(plateEdge!, plateId, onto), construction: true },
+          ...tileEdges.map((edge) => linked(edge, tile.bodyId, onto))
+        ]
+      });
+      const rimIds = findSketch(rim.document, rim.sketchId)!.objectIds;
+      const cap = extrudeSketch(rim.document, {
+        name: 'Cap',
+        sketchId: rim.sketchId,
+        distance: 1,
+        profiles: [{ all: true, sourceEntityIds: rimIds.slice(1) }]
+      });
+      const built = await rebuild(cap.document);
+      expect(built.derived.featureWarnings ?? []).toEqual([]);
+      expect(staleProjectionExportBodies(built)).toEqual([]);
+
+      // Both source bodies go: each chain is stale on its own.
+      let pruned: ProjectDocument = built;
+      for (const name of ['Block', 'Slab'])
+        pruned = deleteFeature(pruned, {
+          featureId: listFeaturesInOrder(pruned).find(
+            (feature) => feature.name === name
+          )!.featureId
+        });
+      const stale = await rebuild(pruned);
+      expect(stale.derived.bodyRepresentations[cap.bodyId]).toBeDefined();
+      // The Rim's own projections resolve, on the two stale solids.
+      for (const objectId of rimIds)
+        expect(stale.derived.sketchProjections?.[objectId]?.status).not.toBe(
+          'broken'
+        );
+      // The Cap is the Tile's outline, so "Slab outline" is the sketch to
+      // repair; "Outline" feeds only the projection the Cap leaves unused.
+      expect(
+        staleProjectionExportBodies(stale).map((entry) => [
+          entry.bodyId,
+          entry.sketchName
+        ])
+      ).toEqual([
+        [plateId, 'Outline'],
+        [tile.bodyId, 'Slab outline'],
+        [cap.bodyId, 'Slab outline']
+      ]);
+    });
+
     it('leaves a solid from an independent profile unnamed', async () => {
       const { document, blockId, stockId } = await model();
       // One construction-only projection of a Block edge, and beside it a

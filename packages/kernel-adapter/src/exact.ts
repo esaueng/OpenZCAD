@@ -1971,9 +1971,11 @@ function exactExportSelectionIn(
 /**
  * #2097, #2102, F06: what STEP and IGES of a selection write
  * (`exactExportSelectionIn`), as the plan the controls read. With no exact
- * solid left the plan refuses: for mesh references alone it names the mesh
- * export, for bodies a failure holds back it names them and the failure,
- * and for nothing at all it asks for a body.
+ * solid left the plan refuses: for mesh references it names the mesh
+ * export, for bodies a failure holds back it names them and the failure
+ * (after the mesh references, when the scope holds both: the mesh export
+ * is not why a failed body is missing), and for nothing at all it asks for
+ * a body.
  */
 function exactExportPlanOf(
   selection: ExactExportSelection,
@@ -1993,7 +1995,9 @@ function exactExportPlanOf(
   if (selection.bodyIds.length === 0)
     return refuse(
       meshReferences.length > 0
-        ? meshReferenceOnlyMessage(meshReferences)
+        ? [meshReferenceOnlyMessage(meshReferences), selection.heldOutNote]
+            .filter((part) => part !== null)
+            .join(' ')
         : (selection.heldOutNote ?? EXACT_EXPORT_EMPTY_MESSAGE)
     );
   return {
@@ -7585,8 +7589,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         });
         refused.push(...unflat);
         if (!layout) {
+          // #2254: with the bodies a failed feature holds back, which no
+          // refusal above names.
           throw new Error(
-            `Nothing to lay out: ${refused.map(cncRefusalText).join('; ')}.`
+            [
+              `Nothing to lay out: ${refused.map(cncRefusalText).join('; ')}.`,
+              selection.heldOutNote
+            ]
+              .filter((part) => part !== null)
+              .join(' ')
           );
         }
         // A body the layout leaves out is named once, as left out: the

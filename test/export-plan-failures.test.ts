@@ -13,10 +13,12 @@ import {
   extrudeSketch,
   filletEdges,
   findSketch,
+  importMeshBody,
   listFeaturesInOrder,
   listParameters,
   setConfigurationCell,
   setParameter,
+  transformBody,
   updateAssemblyComponent
 } from '@openzcad/document-core';
 import {
@@ -36,7 +38,11 @@ import {
   type ProjectDocument,
   type SketchPlaneRef
 } from '@openzcad/shared';
-import { exportFailureReader } from '../apps/web/src/lib/rowExportScope';
+import {
+  exportFailureReader,
+  rowExportScope
+} from '../apps/web/src/lib/rowExportScope';
+import { coincidentBoxSoup } from './support/mesh-import-fixtures';
 import { rowExportScopeModel } from './support/row-export-scope-fixture';
 import {
   RemusKernel,
@@ -236,6 +242,241 @@ describe('an export plan that reads its build’s failures', () => {
     );
     expect(written.plan).toEqual(plan);
     expect(await stepSolids(written.report.text)).toBe(2);
+  }, 120_000);
+});
+
+/** Rows Sound (active) and Broken, which sets `parameter` to `value`. */
+function soundAndBroken(
+  document: ProjectDocument,
+  parameter: string,
+  value: string
+) {
+  const parameterId = listParameters(document).find(
+    (entry) => entry.name === parameter
+  )!.parameterId;
+  let next = createConfigurations(document, { rowId: 'sound', name: 'Sound' });
+  next = addConfigurationColumn(next, {
+    column: { kind: 'parameter', parameterId }
+  });
+  next = addConfigurationRow(next, { rowId: 'broken', name: 'Broken' });
+  return setConfigurationCell(next, {
+    rowId: 'broken',
+    column: { kind: 'parameter', parameterId },
+    value
+  });
+}
+
+describe('a solid built from a projection of a failed step’s stand-in (P2)', () => {
+  it('is left out and named in STEP, IGES, the cut layout and the row mesh', async () => {
+    // A Block scaled in place by `s` (1 in Sound, 0 in Broken, where the
+    // Scale fails and the unscaled Block stands), and a Plate extruded from
+    // the Block's top edges projected into a sketch on a fixed plane. In
+    // Broken every projection still resolves, on the Block the Scale never
+    // touched, so the Plate builds without a failure of its own.
+    const plane: SketchPlaneRef = { type: 'canonical', plane: 'XY', offset: 8 };
+    const basis = frameForPlaneRef(plane, (value) => Number(value));
+    let document = createProjectDocument(
+      'Projected stand-in',
+      toUserId('user_plan_projected')
+    );
+    document = setParameter(document, { name: 's', expression: '1' });
+    document = addPrimitiveFeature(document, {
+      name: 'Base',
+      bodyName: 'Base',
+      primitiveKind: 'box',
+      dimensions: { width: 6, height: 6, depth: 6 }
+    });
+    const base = document.bodyOrder.at(-1)!;
+    document = transformBody(document, {
+      name: 'Base placement',
+      targetBodyId: base,
+      translation: { x: 0, y: 0, z: 40 }
+    }).document;
+    document = addPrimitiveFeature(document, {
+      name: 'Block',
+      bodyName: 'Block',
+      primitiveKind: 'box',
+      dimensions: { width: 20, height: 10, depth: 5 }
+    });
+    const block = document.bodyOrder.at(-1)!;
+    document = transformBody(document, {
+      name: 'Scale',
+      targetBodyId: block,
+      translation: { x: 0, y: 0, z: 0 },
+      scale: 's'
+    }).document;
+    const derived = await adapter.syncDocument(document);
+    const top = (
+      derived.bodyRepresentations[block]?.topology?.edges ?? []
+    ).filter((edge) => {
+      const n = edge.points.length;
+      return Math.abs((edge.points[2]! + edge.points[n - 1]!) / 2 - 5) < 1e-9;
+    });
+    expect(top).toHaveLength(4);
+    const sketched = addSketchFeature(document, {
+      name: 'Outline',
+      planeRef: plane,
+      objects: top.map((edge) => {
+        const outcome = projectEdgeToSketch(
+          projectableCurveFromTopology(edge),
+          basis
+        );
+        if (outcome.status !== 'projected') throw new Error(outcome.reason);
+        return {
+          ...outcome.data,
+          projection: {
+            mode: 'linked' as const,
+            source: { bodyId: block, edgeReference: edge.reference! }
+          }
+        };
+      })
+    });
+    const sketch = findSketch(sketched.document, sketched.sketchId)!;
+    const plate = extrudeSketch(sketched.document, {
+      name: 'Plate',
+      bodyName: 'Plate',
+      sketchId: sketched.sketchId,
+      distance: 3,
+      profiles: [{ all: true, sourceEntityIds: [...sketch.objectIds] }]
+    });
+    document = soundAndBroken(plate.document, 's', '0');
+
+    // Sound: three bodies and nothing owed.
+    const sound = await adapter.planExactExport(
+      document,
+      { rowId: null },
+      reading
+    );
+    expect(sound.bodyIds).toEqual([base, block, plate.bodyId]);
+    expect(sound.failures).toEqual({ heldOut: 0, stale: 0, note: null });
+
+    // Broken: the Scale alone fails, every projection resolves, and the
+    // kernel lists the Plate as a result like any other.
+    const row = documentForConfiguration(document, 'broken');
+    const report = await adapter.documentExportBuild(row);
+    expect(
+      report.featureWarnings
+        .filter(
+          (warning) =>
+            warning.kind === 'build-failed' || warning.kind === 'refusal'
+        )
+        .map((warning) => warning.featureName)
+    ).toEqual(['Scale']);
+    expect(
+      Object.values(report.sketchProjections).filter(
+        (state) => state.status === 'broken'
+      )
+    ).toEqual([]);
+    expect(report.bodies.map((body) => body.bodyId)).toEqual([
+      base,
+      block,
+      plate.bodyId
+    ]);
+
+    const note =
+      '2 bodies (Block, Plate) not exported: “Scale” failed to rebuild, so they do not match the design. Fix or suppress the failed feature in History to export them.';
+    const plan = await adapter.planExactExport(
+      document,
+      { rowId: 'broken' },
+      reading
+    );
+    expect(plan.refusal).toBeNull();
+    expect(plan.bodyIds).toEqual([base]);
+    expect(plan.failures).toEqual({ heldOut: 2, stale: 0, note });
+    for (const format of ['step', 'iges'] as const) {
+      const written = await adapter.exportExact(
+        format,
+        document,
+        { rowId: 'broken' },
+        reading
+      );
+      expect(written.plan).toEqual(plan);
+      expect(written.report.bodyCount).toBe(1);
+      if (written.format === 'step')
+        expect(await stepSolids(written.report.text)).toBe(1);
+    }
+    const layout = await adapter.exportCncLayout(
+      document,
+      { rowId: 'broken' },
+      reading
+    );
+    expect(layout.placements.map((entry) => entry.bodyId)).toEqual([base]);
+    expect(layout.failures).toEqual({ heldOut: 2, stale: 0, note });
+    // The row's mesh file reads the same build with the same reader.
+    const scope = rowExportScope(row, report);
+    expect(scope.excludedBodyIds).toEqual([block, plate.bodyId]);
+    expect(scope).toMatchObject({ written: 1, heldOut: 2, stale: 0, note });
+  }, 120_000);
+});
+
+describe('a row of a mesh reference and a body a failed feature left out (P3)', () => {
+  it('says the failure with the mesh reference in STEP, IGES and the cut layout', async () => {
+    let document = createProjectDocument(
+      'Scan and pad',
+      toUserId('user_plan_scan')
+    );
+    document = setParameter(document, { name: 'h', expression: '3' });
+    const scan = importMeshBody(document, {
+      name: 'Scan',
+      artifactId: 'artifact_scan',
+      sourceName: 'Scan.stl',
+      ...coincidentBoxSoup()
+    });
+    const outline = addSketchFeature(scan.document, {
+      name: 'Pad outline',
+      planeRef: { type: 'canonical', plane: 'XY', offset: 20 },
+      objects: [
+        { objectKind: 'rectangle', width: 4, height: 4, centerX: 0, centerY: 0 }
+      ]
+    });
+    const pad = extrudeSketch(outline.document, {
+      name: 'Pad',
+      sketchId: outline.sketchId,
+      distance: 'h',
+      profiles: [
+        {
+          all: true,
+          sourceEntityIds: [
+            ...findSketch(outline.document, outline.sketchId)!.objectIds
+          ]
+        }
+      ]
+    });
+    document = soundAndBroken(pad.document, 'h', '0');
+
+    // Sound: the Pad is written and the Scan left out by name.
+    const sound = await adapter.planExactExport(
+      document,
+      { rowId: null },
+      reading
+    );
+    expect(sound.bodyIds).toEqual([pad.bodyId]);
+    expect(sound.meshReferences).toEqual(['Scan']);
+
+    // Broken: nothing exact is left. The mesh reference is one reason and
+    // the failed Pad the other; a refusal naming the Scan alone sent the
+    // user to the mesh export for a body that export does not hold either.
+    const MESH_ONLY =
+      'STEP and IGES need an exact solid, and “Scan” is a mesh reference. Export it as STL from Export mesh… instead.';
+    const plan = await adapter.planExactExport(
+      document,
+      { rowId: 'broken' },
+      reading
+    );
+    expect(plan.bodyIds).toEqual([]);
+    expect(plan.refusal).toBe(`${MESH_ONLY} ${PAD_NOTE}`);
+    for (const format of ['step', 'iges'] as const)
+      await expect(
+        adapter.exportExact(format, document, { rowId: 'broken' }, reading)
+      ).rejects.toThrow(`${MESH_ONLY} ${PAD_NOTE}`);
+    await expect(
+      adapter.exportCncLayout(document, { rowId: 'broken' }, reading)
+    ).rejects.toThrow(
+      `Nothing to lay out: Scan is a mesh reference with no exact faces. ${PAD_NOTE}`
+    );
+    // Without a reader no failure is read, and the refusals are as before.
+    const unread = await adapter.planExactExport(document, { rowId: 'broken' });
+    expect(unread.refusal).not.toContain('Pad');
   }, 120_000);
 });
 
