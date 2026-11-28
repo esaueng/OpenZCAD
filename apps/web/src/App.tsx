@@ -2286,6 +2286,7 @@ import {
   inPlaceEditOwnRefusal,
   inPlaceEditSeed,
   inPlaceEditSourceSketchIds,
+  inPlaceEditUnbuiltTarget,
   inPlaceFeatureUpdate,
   inPlaceToolForFeature,
   recheckedCurvePicks,
@@ -14495,12 +14496,23 @@ export function App() {
       bodyVertices: (bodyId) => representations[bodyId]?.mesh.vertices ?? null,
       bodyName: (bodyId) => findBodyNode(current, bodyId)?.name ?? null,
       // The feature's own typed refusal in the rebuild `current` carries:
-      // a missing target body leaves its edit nothing to pick.
-      ownRefusal: inPlaceEditOwnRefusal(
-        feature.featureId,
-        current.derived,
-        featureAttribution
-      )
+      // a missing target body leaves its edit nothing to pick. A feature
+      // that is not built itself (suppressed with the feature that makes its
+      // body) has none, so the settled model says whether its body is there.
+      ownRefusal:
+        inPlaceEditOwnRefusal(
+          feature.featureId,
+          current.derived,
+          featureAttribution
+        ) ??
+        (exactGeometryReadyRef.current
+          ? inPlaceEditUnbuiltTarget(
+              feature.data,
+              (bodyId) =>
+                ownEntry(current.derived.bodyRepresentations, bodyId) !==
+                undefined
+            )
+          : null)
     });
   }
 

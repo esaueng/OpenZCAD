@@ -35,6 +35,7 @@ import {
   inPlaceEditOperandRefusal,
   inPlaceEditRestDocument,
   inPlaceEditSeed,
+  inPlaceEditUnbuiltTarget,
   inPlaceEditSourceSketchIds,
   inPlaceFeatureUpdate,
   inPlaceToolForFeature,
@@ -2517,6 +2518,96 @@ describe('an untouched edit writes the feature back as stored', () => {
       )!;
       expect(armed.seed.targetMissing).toBeUndefined();
       expect(armed.seed.notice).toMatch(/no longer resolves/);
+    });
+
+    // A feature suppressed together with the feature that makes its body
+    // never rebuilt, so it has no typed record: the model says the body is
+    // not there, under the code the adapter would give.
+    describe('read from the model for a feature that is not built', () => {
+      const built = (bodyId: BodyId) => bodyId !== BODY;
+
+      it('types a missing target body, and a Mirror its own code', () => {
+        expect(
+          inPlaceEditUnbuiltTarget(
+            {
+              featureKind: 'chamfer',
+              targetBodyId: BODY,
+              edgeHashes: [21],
+              distance: 1
+            },
+            built
+          )
+        ).toEqual(missing);
+        expect(
+          inPlaceEditUnbuiltTarget(
+            {
+              featureKind: 'mirror',
+              targetBodyId: BODY,
+              plane: { origin: zero, normal: { x: 1, y: 0, z: 0 } }
+            },
+            built
+          )?.code
+        ).toBe('mirror_source_unavailable');
+      });
+
+      it('types a boolean with any operand not built', () => {
+        const union = (ids: BodyId[]): FeatureData => ({
+          featureKind: 'boolean',
+          operation: 'union',
+          targetBodyIds: ids
+        });
+        expect(
+          inPlaceEditUnbuiltTarget(union(['body_b' as BodyId, BODY]), built)
+        ).toEqual(missing);
+        expect(
+          inPlaceEditUnbuiltTarget(
+            union(['body_b' as BodyId, 'body_c' as BodyId]),
+            built
+          )
+        ).toBeNull();
+      });
+
+      it('says nothing when the body is built, or for a feature on none', () => {
+        expect(
+          inPlaceEditUnbuiltTarget(
+            {
+              featureKind: 'chamfer',
+              targetBodyId: 'body_b' as BodyId,
+              edgeHashes: [21],
+              distance: 1
+            },
+            built
+          )
+        ).toBeNull();
+        // A standalone gear makes its own body.
+        expect(
+          inPlaceEditUnbuiltTarget(
+            {
+              featureKind: 'gear',
+              gearType: 'external',
+              sizing: 'module',
+              pitch: 1,
+              teeth: 20
+            },
+            () => false
+          )
+        ).toBeNull();
+      });
+
+      it('blocks a chamfer seeded from it, as from the adapter', () => {
+        const chamferData: FeatureData = {
+          featureKind: 'chamfer',
+          targetBodyId: BODY,
+          edgeHashes: [21],
+          distance: 1
+        };
+        const armed = inPlaceEditSeed(feature(chamferData, BODY), {
+          ...gone,
+          ownRefusal: inPlaceEditUnbuiltTarget(chamferData, built)
+        })!;
+        expect(armed.seed.targetMissing).toEqual(missing);
+        expect(armed.seed.notice).toBeNull();
+      });
     });
 
     describe('boolean: an operand that is not built', () => {

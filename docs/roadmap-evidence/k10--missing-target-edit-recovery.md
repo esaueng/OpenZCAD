@@ -10,3 +10,7 @@ blocks it, without reopening (`useInPlaceCommand.test.tsx`,
 about axis, every pattern, Gear teeth and Wrap open blocked the same way; a
 Boolean keeps its re-pick but names the operand that is not built
 (`editOperandMissingNotice`; `edit.test.ts`, `refusalLanguage.test.ts`).
+A feature suppressed together with its body's feature, which never rebuilds
+and so carries no typed record, reads the absence from the settled model
+under the same code (`inPlaceEditUnbuiltTarget`; chamfer, mirror and union
+cases in the same e2e spec).

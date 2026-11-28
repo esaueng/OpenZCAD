@@ -350,6 +350,43 @@ export function inPlaceEditOwnRefusal(
   );
 }
 
+/**
+ * The edited feature's missing-target record read from the model itself,
+ * for a feature with no typed record of its own to read: one that is not
+ * built (suppressed with the feature that makes its body, say, or past the
+ * rollback marker) never reached the rebuild step that types the absence.
+ * `built` says whether a body has a shape in the settled model; a feature
+ * that works on one body it does not make, or a boolean with an operand,
+ * whose body has none is refused as the adapter would refuse it, under the
+ * same typed code (a Mirror's own `mirror_source_unavailable`), so the edit
+ * reads it exactly as it reads the adapter's. Null when every body it works
+ * on is built, or for a feature that works on no such body.
+ */
+export function inPlaceEditUnbuiltTarget(
+  data: FeatureData,
+  built: (bodyId: BodyId) => boolean
+): FeatureWarning['kernelRefusal'] | null {
+  const record = (code: string) => ({
+    family: 'reference' as const,
+    category: 'invalid_input',
+    code
+  });
+  if (data.featureKind === 'boolean') {
+    return data.targetBodyIds.some((bodyId) => !built(bodyId))
+      ? record('target_body_unavailable')
+      : null;
+  }
+  const tool = inPlaceToolForFeature(data);
+  if (!tool || !TARGET_BODY_PICK_TOOLS.has(tool)) return null;
+  const target = 'targetBodyId' in data ? data.targetBodyId : undefined;
+  if (target === undefined || built(target)) return null;
+  return record(
+    data.featureKind === 'mirror'
+      ? 'mirror_source_unavailable'
+      : 'target_body_unavailable'
+  );
+}
+
 /** The command and its seed for a stored feature; null when none edits it. */
 export function inPlaceEditSeed(
   feature: FeatureNode,

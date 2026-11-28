@@ -1,8 +1,10 @@
 import {
   addPrimitiveFeature,
+  booleanBodies,
   chamferEdges,
   createProjectDocument,
   listFeaturesInOrder,
+  mirrorBody,
   setNodeMetadata
 } from '@openzcad/document-core';
 import {
@@ -10,7 +12,7 @@ import {
   toUserId,
   type ProjectDocument
 } from '@openzcad/shared';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { revealModelPanel } from './openzcad-fixtures';
 import { test, expect, stubApi } from './openzcad-fixtures';
 import { editTargetMissingSentence } from '../../apps/web/src/lib/refusalLanguage';
@@ -24,6 +26,12 @@ import { editTargetMissingSentence } from '../../apps/web/src/lib/refusalLanguag
  * second box keeps the viewport from being empty. Resuming the box while the
  * edit is open unblocks it in place. Both boxes are invented: a 1-unit cube
  * whose first edge takes a small chamfer, and a plate.
+ *
+ * A feature suppressed together with its body's feature is not built at all,
+ * so it carries no typed record: its edit reads the absence from the model,
+ * under the same code. That path is covered for a Chamfer, a Mirror (whose
+ * plane mode switch must not reopen picking) and a Union (which keeps its
+ * re-pick but names the bodies that are missing). All invented boxes.
  */
 
 const SENTENCE = editTargetMissingSentence(
@@ -35,7 +43,10 @@ const SENTENCE = editTargetMissingSentence(
 const FIRST_EDGE = 3231434560;
 
 /** A suppressed box with a Chamfer on it, beside a live plate. */
-async function openChamferWithoutBody(page: Page): Promise<void> {
+async function openChamferWithoutBody(
+  page: Page,
+  chamferSuppressed = false
+): Promise<void> {
   let document: ProjectDocument = addPrimitiveFeature(
     createProjectDocument('Chamfer without body', toUserId('user_e2e')),
     {
@@ -45,7 +56,6 @@ async function openChamferWithoutBody(page: Page): Promise<void> {
       dimensions: { width: 1, height: 1, depth: 1 }
     }
   );
-  const box = listFeaturesInOrder(document)[0]!;
   document = chamferEdges(document, {
     name: 'Chamfer',
     targetBodyId: document.bodyOrder[0]!,
@@ -58,10 +68,33 @@ async function openChamferWithoutBody(page: Page): Promise<void> {
     primitiveKind: 'box',
     dimensions: { width: 12, height: 12, depth: 2 }
   });
-  document = setNodeMetadata(document, {
-    nodeId: box.id,
-    metadata: { [FEATURE_SUPPRESSED_METADATA_KEY]: true }
-  });
+  document = suppressed(
+    document,
+    chamferSuppressed ? ['Box', 'Chamfer'] : ['Box']
+  );
+  await openDocument(page, document);
+}
+
+/** `document` with the named features suppressed. */
+function suppressed(
+  document: ProjectDocument,
+  names: readonly string[]
+): ProjectDocument {
+  for (const feature of listFeaturesInOrder(document)) {
+    if (!names.includes(feature.name)) continue;
+    document = setNodeMetadata(document, {
+      nodeId: feature.id,
+      metadata: { [FEATURE_SUPPRESSED_METADATA_KEY]: true }
+    });
+  }
+  return document;
+}
+
+/** Opens `document` as a new project. */
+async function openDocument(
+  page: Page,
+  document: ProjectDocument
+): Promise<void> {
   await stubApi(page);
   await page.route('**/api/projects/*/artifacts', (route) =>
     route.fulfill({ json: { artifacts: [] } })
@@ -154,6 +187,161 @@ test(
     await expect(edit.getByRole('button', { name: 'Done' })).toBeEnabled({
       timeout: 30_000
     });
+
+    await edit.getByRole('button', { name: 'Cancel' }).click();
+    await expect(edit).toHaveCount(0);
+    expect(errors).toEqual([]);
+  }
+);
+
+/** Opens a suppressed row's edit from its menu, as Edit properties does. */
+async function editFromMenu(page: Page, row: Locator): Promise<void> {
+  await row.scrollIntoViewIfNeeded();
+  await row.hover();
+  await row.getByRole('button', { name: /^More actions for / }).click();
+  await page.getByRole('menuitem', { name: 'Edit properties' }).click();
+}
+
+/** A row of History by its feature's name. */
+function historyRow(page: Page, name: string): Locator {
+  return page.locator('.feature-row', { hasText: new RegExp(`^${name}`) });
+}
+
+test(
+  'blocks the edit of a Chamfer suppressed together with its box',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(120_000);
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await openChamferWithoutBody(page, true);
+    await revealModelPanel(page, 'History');
+    const chamfer = historyRow(page, 'Chamfer');
+    await expect(chamfer).toContainText('suppressed', { timeout: 30_000 });
+    // The plate is built: the model has settled.
+    await expect(page.locator('canvas').first()).toBeVisible();
+
+    await editFromMenu(page, chamfer);
+    const edit = page.getByRole('group', { name: 'Edit Chamfer command' });
+    const status = edit.getByRole('status');
+    await expect(status).toContainText(SENTENCE, { timeout: 30_000 });
+    await expect(status).not.toContainText(/click the edges/i);
+    await expect(edit.getByRole('button', { name: 'Done' })).toBeDisabled();
+    await expect(page.getByText(/no longer resolves/)).toHaveCount(0);
+
+    // The box is resumed with the edit still open: it unblocks.
+    await revealModelPanel(page, 'History');
+    const box = historyRow(page, 'Box');
+    await box.hover();
+    await box.getByRole('button', { name: 'Resume Box', exact: true }).click();
+    await expect(status).not.toContainText(SENTENCE, { timeout: 30_000 });
+
+    await edit.getByRole('button', { name: 'Cancel' }).click();
+    await expect(edit).toHaveCount(0);
+    expect(errors).toEqual([]);
+  }
+);
+
+test(
+  'keeps a suppressed Mirror of a suppressed box blocked across a plane mode switch',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(120_000);
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    let document: ProjectDocument = addPrimitiveFeature(
+      createProjectDocument('Mirror without body', toUserId('user_e2e')),
+      {
+        name: 'Box',
+        bodyName: 'Box',
+        primitiveKind: 'box',
+        dimensions: { width: 6, height: 4, depth: 3 }
+      }
+    );
+    document = mirrorBody(document, {
+      name: 'Mirror',
+      targetBodyId: document.bodyOrder[0]!,
+      plane: {
+        origin: { x: 10, y: 0, z: 0 },
+        normal: { x: 1, y: 0, z: 0 }
+      }
+    }).document;
+    document = addPrimitiveFeature(document, {
+      name: 'Plate',
+      bodyName: 'Plate',
+      primitiveKind: 'box',
+      dimensions: { width: 12, height: 12, depth: 2 }
+    });
+    await openDocument(page, suppressed(document, ['Box', 'Mirror']));
+    await revealModelPanel(page, 'History');
+    const mirror = historyRow(page, 'Mirror');
+    await expect(mirror).toContainText('suppressed', { timeout: 30_000 });
+
+    await editFromMenu(page, mirror);
+    const edit = page.getByRole('group', { name: 'Edit Mirror command' });
+    const status = edit.getByRole('status');
+    const sentence = editTargetMissingSentence(
+      { code: 'mirror_source_unavailable' },
+      'mirror'
+    )!;
+    await expect(status).toContainText(sentence, { timeout: 30_000 });
+    // Its plane typed or picked, the edit still has nothing to pick.
+    await edit.getByLabel('Mirror options').click();
+    await edit.getByRole('radio', { name: 'Picked', exact: true }).click();
+    await edit.getByLabel('Mirror options').click();
+    await expect(status).toContainText(sentence);
+    await expect(status).not.toContainText(/pick a plane/i);
+    await expect(edit.getByRole('button', { name: 'Done' })).toBeDisabled();
+
+    await edit.getByRole('button', { name: 'Cancel' }).click();
+    await expect(edit).toHaveCount(0);
+    expect(errors).toEqual([]);
+  }
+);
+
+test(
+  'names the bodies a suppressed Union of suppressed boxes is missing',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(120_000);
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    let document: ProjectDocument = createProjectDocument(
+      'Union without bodies',
+      toUserId('user_e2e')
+    );
+    for (const name of ['Block', 'Peg'])
+      document = addPrimitiveFeature(document, {
+        name,
+        bodyName: name,
+        primitiveKind: 'box',
+        dimensions: { width: 6, height: 4, depth: 3 }
+      });
+    document = booleanBodies(document, {
+      name: 'Union',
+      operation: 'union',
+      targetBodyIds: [...document.bodyOrder]
+    }).document;
+    document = addPrimitiveFeature(document, {
+      name: 'Plate',
+      bodyName: 'Plate',
+      primitiveKind: 'box',
+      dimensions: { width: 12, height: 12, depth: 2 }
+    });
+    await openDocument(page, suppressed(document, ['Block', 'Peg', 'Union']));
+    await revealModelPanel(page, 'History');
+    const union = historyRow(page, 'Union');
+    await expect(union).toContainText('suppressed', { timeout: 30_000 });
+
+    await editFromMenu(page, union);
+    const edit = page.getByRole('group', { name: 'Edit Union command' });
+    await expect(edit).toBeVisible({ timeout: 30_000 });
+    await expect(
+      page.getByText(
+        "Union: Block and Peg aren't built at this point in the history · restore their features in History, or pick other bodies in their place."
+      )
+    ).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText(/no longer resolves/)).toHaveCount(0);
 
     await edit.getByRole('button', { name: 'Cancel' }).click();
     await expect(edit).toHaveCount(0);
