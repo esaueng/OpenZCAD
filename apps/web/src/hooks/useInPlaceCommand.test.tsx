@@ -2788,6 +2788,97 @@ describe('useInPlaceCommand: editing a stored feature', () => {
     expect(onStatus).not.toHaveBeenCalledWith(named);
   });
 
+  // Once named by a reseed, the notice stayed on the status line after a
+  // later reseed found both operands built again, still saying they were
+  // not, until something else replaced it or it expired.
+  it('takes off the naming notice an edit opened with once its operands are built', () => {
+    const named =
+      "Subtract 1: Peg isn't built at this point in the history · restore its feature in History, or pick another body in its place.";
+    const opened: InPlaceEditSeed = {
+      ...SEED,
+      notice: named,
+      missingOperands: ['body_b' as BodyId]
+    };
+    let live: InPlaceEditSeed = opened;
+    const retireStatus = vi.fn();
+    const onStatus = vi.fn();
+    const options: UseInPlaceCommandOptions = {
+      ...setupOptions([], vi.fn()),
+      onStatus,
+      retireStatus,
+      baseVersion: 1,
+      geometrySettled: true,
+      reseed: () => ({ tool: 'subtract', seed: live })
+    };
+    const hook = renderHook(
+      (props: UseInPlaceCommandOptions) => useInPlaceCommand(props),
+      { initialProps: options }
+    );
+    // The host puts the notice an edit opens with up itself.
+    act(() => hook.result.current.edit('subtract', opened));
+    expect(onStatus).not.toHaveBeenCalledWith(named);
+    live = { ...opened, notice: null };
+    delete live.missingOperands;
+    hook.rerender({ ...options, baseVersion: 2 });
+    expect(retireStatus).toHaveBeenCalledWith(named);
+  });
+
+  it('takes the naming notice off once its operands are built again, and names a smaller set', () => {
+    const both =
+      "Subtract 1: Block and Peg aren't built at this point in the history · restore their features in History, or pick other bodies in their place.";
+    const peg =
+      "Subtract 1: Peg isn't built at this point in the history · restore its feature in History, or pick another body in its place.";
+    const pending: InPlaceEditSeed = {
+      ...SEED,
+      slots: { ...SEED.slots, bodies: [] },
+      notice: 'Subtract 1: its saved body no longer resolves · pick it again.'
+    };
+    // The host's status line: a message stays until replaced, and is taken
+    // off only while it is still the one shown.
+    let status = '';
+    let live: InPlaceEditSeed = pending;
+    const options: UseInPlaceCommandOptions = {
+      ...setupOptions([], vi.fn()),
+      onStatus: (message) => {
+        status = message;
+      },
+      retireStatus: (message) => {
+        if (status === message) status = '';
+      },
+      baseVersion: 1,
+      geometrySettled: false,
+      reseed: () => ({ tool: 'subtract', seed: live })
+    };
+    const hook = renderHook(
+      (props: UseInPlaceCommandOptions) => useInPlaceCommand(props),
+      { initialProps: options }
+    );
+    act(() => hook.result.current.edit('subtract', pending));
+    live = {
+      ...pending,
+      notice: both,
+      missingOperands: [BODY, 'body_b' as BodyId]
+    };
+    hook.rerender({ ...options, geometrySettled: true });
+    expect(status).toBe(both);
+    // Block is built again: only Peg is named now.
+    live = { ...pending, notice: peg, missingOperands: ['body_b' as BodyId] };
+    hook.rerender({ ...options, geometrySettled: true, baseVersion: 2 });
+    expect(status).toBe(peg);
+    // Both are built again: the line no longer says either is missing.
+    live = { ...pending, notice: null };
+    hook.rerender({ ...options, geometrySettled: true, baseVersion: 3 });
+    expect(status).not.toMatch(/built at this point/);
+    // A message set since is not taken off by a later change.
+    status = 'Something else.';
+    live = { ...pending, notice: peg, missingOperands: ['body_b' as BodyId] };
+    hook.rerender({ ...options, geometrySettled: true, baseVersion: 4 });
+    live = { ...pending, notice: null };
+    status = 'Newer.';
+    hook.rerender({ ...options, geometrySettled: true, baseVersion: 5 });
+    expect(status).toBe('Newer.');
+  });
+
   it('a face found again under a new hash is still the seeded pick', () => {
     const face = (hash: number, faceHash: number) => ({
       bodyId: 'body_a' as BodyId,

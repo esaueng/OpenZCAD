@@ -16,6 +16,7 @@ import type { Locator, Page } from '@playwright/test';
 import { revealModelPanel } from './openzcad-fixtures';
 import { test, expect, stubApi } from './openzcad-fixtures';
 import { editTargetMissingSentence } from '../../apps/web/src/lib/refusalLanguage';
+import { REBUILD_PROGRESS_LABELS } from '../../apps/web/src/lib/rebuildProgressLabel';
 
 /**
  * A Chamfer whose body is not built (the box that makes it is suppressed)
@@ -202,9 +203,25 @@ async function editFromMenu(page: Page, row: Locator): Promise<void> {
   await page.getByRole('menuitem', { name: 'Edit properties' }).click();
 }
 
-/** What the status bar says while the exact model is still being built. */
-const GEOMETRY_PENDING =
-  /Preparing model|Starting geometry worker|Loading exact Remus kernel|Rebuilding exact geometry|Waiting for exact geometry|Rebuilding geometry/i;
+/**
+ * What the status bar says while the exact model is still being built: the
+ * worker's phases, and each rebuild stage's own label ("Building history:",
+ * "Measuring:", …) read from the module that writes them.
+ */
+const GEOMETRY_PENDING = new RegExp(
+  [
+    'Preparing model',
+    'Starting geometry worker',
+    'Loading exact Remus kernel',
+    'Rebuilding exact geometry',
+    'Waiting for exact geometry',
+    'Rebuilding geometry',
+    ...Object.values(REBUILD_PROGRESS_LABELS).map(
+      (label) => `${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:`
+    )
+  ].join('|'),
+  'i'
+);
 
 /**
  * Opens a suppressed row's edit once the exact model is ready. The History
@@ -224,7 +241,8 @@ async function editWhenReady(
   await expect(async () => {
     if (!(await edit.isVisible())) await editFromMenu(page, row);
     await expect(edit).toBeVisible({ timeout: 3_000 });
-  }).toPass({ timeout: 60_000 });
+    // Bounded: a few spaced asks, never an open-ended loop.
+  }).toPass({ timeout: 60_000, intervals: [1_000, 2_000, 5_000] });
 }
 
 /** A row of History by its feature's name. */

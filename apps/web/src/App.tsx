@@ -1034,6 +1034,7 @@ import {
 } from './lib/platformShortcut';
 import {
   retireStatus,
+  withdrawStatus,
   statusEntryTone,
   type StatusEntry
 } from './lib/statusLifetime';
@@ -30685,7 +30686,9 @@ export function App() {
     },
     publishPreview: setPreviewDoc,
     editRestDocument: inPlaceEditRestDocument,
-    onStatus: setStatus
+    onStatus: setStatus,
+    retireStatus: (message) =>
+      setStatusEntry((current) => withdrawStatus(current, message))
   });
   // A value keypad opens from an armed handle, a running command or a tool
   // card. Load it once one is up, so a keypad that beats the idle warm-up

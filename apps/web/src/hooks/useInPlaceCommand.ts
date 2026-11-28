@@ -210,6 +210,12 @@ export interface UseInPlaceCommandOptions extends InPlaceContext {
     edit: InPlaceEditSeed
   ): ProjectDocument | null;
   onStatus(message: string): void;
+  /**
+   * Takes `message` off the status line if it still shows it: a notice this
+   * command put up that has since turned false (the bodies it named as
+   * missing are built again). Without it such a notice expires on its own.
+   */
+  retireStatus?(message: string): void;
 }
 
 const SLOT_KEYS = [
@@ -1814,11 +1820,31 @@ export function useInPlaceCommand(
   }, [modelKey, committing]);
 
   // A boolean's missing operands found by a reseed are named on the status
-  // line, as the notice the edit opened with would have named them.
-  const operandsNotice = session?.operandsNotice ?? null;
+  // line, as the notice the edit opened with would have named them; a
+  // smaller set is named in its place, and none takes the notice off the
+  // line (only while the line still shows it), so it never says a body is
+  // missing once it is built again.
+  const namedNotice = !session
+    ? null
+    : session.operandsNotice !== undefined
+      ? session.operandsNotice
+      : session.edit?.missingOperands
+        ? session.edit.notice
+        : null;
+  const namedSession = session?.id ?? null;
+  const namedShown = useRef<{ session: number | null; notice: string | null }>({
+    session: null,
+    notice: null
+  });
   useEffect(() => {
-    if (operandsNotice) optionsRef.current.onStatus(operandsNotice);
-  }, [operandsNotice]);
+    const before = namedShown.current;
+    namedShown.current = { session: namedSession, notice: namedNotice };
+    // A new edit starts from its own notice, which its host put up.
+    if (before.session !== namedSession) return;
+    if (before.notice === namedNotice) return;
+    if (namedNotice) optionsRef.current.onStatus(namedNotice);
+    else if (before.notice) optionsRef.current.retireStatus?.(before.notice);
+  }, [namedSession, namedNotice]);
 
   const end = useCallback(() => {
     commitToken.current += 1;
