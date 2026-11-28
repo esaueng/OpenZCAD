@@ -136,7 +136,12 @@ export interface MeshExportJob {
   produce(options: {
     signal: AbortSignal;
     onState(state: GeometryWorkerState): void;
-  }): Promise<{ save(): Promise<boolean>; warnings: number }>;
+  }): Promise<{
+    save(): Promise<boolean>;
+    warnings: number;
+    /** An exact file's bodies written with a shell in separate parts. */
+    shellWarnings?: readonly string[];
+  }>;
 }
 
 /** What the workspace hands over for one mesh export. */

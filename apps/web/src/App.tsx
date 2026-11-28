@@ -2400,6 +2400,7 @@ import {
   stepPmiOmissionClause,
   stepPmiOmissionNote
 } from './lib/pmi/stepPmiDisclosure';
+import { exportShellClause, exportShellNote } from './lib/exportShellWarnings';
 import { PreviewRefusalError, splitRefusal } from './lib/featureValidation';
 import {
   keptOffsetValue,
@@ -23211,6 +23212,12 @@ export function App() {
        * after the outcome, and the card waits to be read.
        */
       pmiWarnings?: readonly string[];
+      /**
+       * STEP and IGES: one sentence per body written with an outer shell in
+       * separate parts, naming it. Said after the outcome, like the PMI
+       * notes, and the card waits to be read.
+       */
+      shellWarnings?: readonly string[];
     }>;
     /** The status once the file is saved, when not the export's own. */
     completed?(bodies: string): string;
@@ -23279,13 +23286,19 @@ export function App() {
           : input.completed
             ? input.completed(bodies)
             : `Exported ${bodies} to ${input.fileName}.`;
-      const said = pmiNote ? `${outcome} ${pmiNote}` : outcome;
+      const shellWarnings = produced.shellWarnings ?? [];
+      const shellNote = exportShellNote(shellWarnings);
+      const shellClause = exportShellClause(shellWarnings);
+      const said = [outcome, pmiNote, shellNote]
+        .filter((part) => part !== null)
+        .join(' ');
       setStatus(
         exportWithheldMessage ? `${said} ${exportWithheldMessage}` : said
       );
+      const clause = stepPmiOmissionClause(bodies, pmiWarnings);
       sink.finish({
-        tone: pmiNote ? 'warning' : 'ok',
-        message: stepPmiOmissionClause(bodies, pmiWarnings),
+        tone: pmiNote || shellNote ? 'warning' : 'ok',
+        message: shellClause ? `${clause}; ${shellClause}` : clause,
         landed: true
       });
     } catch (error) {
@@ -23549,7 +23562,8 @@ export function App() {
         return {
           save: () => saveCadTextFile(fileName, 'step', result.text),
           warnings: 0,
-          pmiWarnings: result.warnings
+          pmiWarnings: result.warnings,
+          shellWarnings: result.shellWarnings ?? []
         };
       }
     });
@@ -31360,18 +31374,23 @@ export function App() {
               ? inPlaceShownName
               : undefined);
         const displayed = displayedValue(value, number);
+        const inShownUnit = (amount: number) =>
+          value.unit === 'length' && value.suffix === undefined
+            ? inPlaceShown(amount)
+            : amount;
+        const raw = inPlace.raws[value.id];
+        const text = raw ?? formatNumber(inShownUnit(displayed));
         return {
           id: value.id,
           label: labelOf(value),
-          text:
-            inPlace.raws[value.id] ??
-            formatNumber(
-              value.unit === 'length' && value.suffix === undefined
-                ? inPlaceShown(displayed)
-                : displayed
-            ),
+          text,
           ...(suffix ? { suffix } : {}),
           value: number,
+          // The number shown is short of the one held (1.001 turns as 1):
+          // that text typed in is then a new entry, not the value again.
+          ...(raw === undefined && Number(text) !== inShownUnit(number)
+            ? { rounded: true }
+            : {}),
           step: inPlaceValueStep(value, number),
           ...(value.min === undefined ? {} : { min: value.min }),
           ...(value.max === undefined ? {} : { max: value.max }),
