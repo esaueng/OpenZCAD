@@ -153,9 +153,11 @@ import {
 } from './lib/modelExportScope';
 import {
   exactExportControls,
-  readExactExportPlanAtClick
+  runExactExportClick,
+  type ExportClickToken
 } from './lib/exactExportScope';
 import {
+  exactExportContentKey,
   useExactExportPlans,
   type ExactExportPlanState,
   type ExactExportRequest
@@ -23239,6 +23241,11 @@ export function App() {
      * kernel's to list, so the active row's own scope never stops its job.
      */
     target: Pick<ExportTarget, 'bodyIds' | 'allShownBodies'>;
+    /**
+     * #2097, #2102: a STEP or IGES click's guard, asked once the file is
+     * produced and before its save: false drops the run without a word.
+     */
+    stillCurrent?(): boolean;
   }) {
     if (!doc || exportTargetEmpty(input.target)) {
       setStatus(emptyExportReason);
@@ -23275,6 +23282,12 @@ export function App() {
       // stop, so no save prompt may appear.
       if (signal.aborted) {
         cancelled();
+        return;
+      }
+      // What the click was for changed while the file was produced: it is
+      // not saved, and no status speaks for the click.
+      if (input.stillCurrent && !input.stillCurrent()) {
+        sink.finish({ tone: 'cancelled', message: 'nothing was written' });
         return;
       }
       sink.update({ phase: 'writing', fraction: null });
@@ -23385,6 +23398,32 @@ export function App() {
       ? { document: doc, rowId: null, bodyIds: exportBodyIds }
       : { document: doc, rowId: rowId!, bodyIds: [] };
   }
+  /**
+   * #2097, #2102, F06: what a STEP or IGES click of `rowId` (undefined: the
+   * row on screen, as it is now) is for (`ExportClickToken`): read at the
+   * click and after each await of it, through the ref below, so a click
+   * reads the workspace, the document and the preview as they are then.
+   */
+  function exactExportClickToken(
+    rowId: string | null | undefined
+  ): ExportClickToken {
+    const manager = managerRef.current;
+    const document = manager?.document ?? null;
+    const request = exactExportRequest(
+      rowId === undefined ? shownExportRowId : rowId
+    );
+    return {
+      workspace: manager,
+      projectId: document?.projectId ?? null,
+      contentKey: document ? exactExportContentKey(document) : null,
+      activeRowId: document?.configurations?.activeRowId ?? null,
+      rowId: request?.rowId ?? null,
+      bodyIds: request?.bodyIds ?? [],
+      previewActive: savePreviewActiveRef.current
+    };
+  }
+  const exactExportClickTokenRef = useRef(exactExportClickToken);
+  exactExportClickTokenRef.current = exactExportClickToken;
   /**
    * Why STEP and IGES of `rowId` cannot start, known without the kernel,
    * as every export gates it: a saved version is previewed, or the active
@@ -23616,26 +23655,35 @@ export function App() {
   }
 
   /**
-   * #2097, #2102, F06: STEP or IGES of `rowId`, when it can start now: the
-   * preview gate, the update gate and the empty scope, then the kernel's
-   * plan of the export, read at the click (cached when an entry point
-   * already read it). A refusal is said in the status line and nothing is
-   * written; otherwise the worker writes that same plan. Null when it
-   * cannot start.
+   * #2097, #2102, F06: STEP or IGES of `rowId` (undefined: the row on
+   * screen), when it can start now: the preview gate, the update gate and
+   * the empty scope, then the kernel's plan of the export, read at the
+   * click (cached when an entry point already read it), the writer's
+   * module, and `write`. A refusal is said in the status line and nothing
+   * is written; otherwise the worker writes that same plan. The click's
+   * token (`exactExportClickToken`) is read again after each await, and
+   * the click dropped silently once it changed: another project or the
+   * library, an edit, a configuration switch, another scope, or a saved
+   * version opened meanwhile.
    */
-  async function readyExactExport(
+  async function runExactExport<M>(
     output: PreviewLiveOutput,
-    rowId: string | null
-  ): Promise<{
-    request: ExactExportRequest;
-    target: ExportTarget;
-  } | null> {
-    if (previewBlocksLiveOutput(output) || exportBlockedByUpdate()) return null;
-    const request = exactExportRequest(rowId);
-    const reason = exactExportSyncReason(rowId);
+    rowId: string | null | undefined,
+    load: () => PromiseLike<M>,
+    write: (
+      ready: { request: ExactExportRequest; target: ExportTarget },
+      module: M,
+      stillCurrent: () => boolean
+    ) => Promise<void>
+  ): Promise<void> {
+    if (previewBlocksLiveOutput(output) || exportBlockedByUpdate()) return;
+    const row = rowId === undefined ? shownExportRowId : rowId;
+    const request = exactExportRequest(row);
+    const reason = exactExportSyncReason(row);
+    if (!managerRef.current) return;
     if (!doc || !request || reason !== null) {
       setStatus(reason ?? emptyExportReason);
-      return null;
+      return;
     }
     const target: ExportTarget =
       request.rowId === null
@@ -23653,31 +23701,22 @@ export function App() {
               doc.configurations?.rows.find((row) => row.id === request.rowId)
                 ?.name ?? null
           };
-    // The read can take a while: a click is dropped once the workspace it
-    // came from is gone (another project, or the library: a new manager or
-    // none), and the preview gate is asked again.
-    const manager = managerRef.current;
-    const read = await readExactExportPlanAtClick(
-      exactPlans.ensure,
+    await runExactExportClick({
+      token: () => exactExportClickTokenRef.current(rowId),
+      ensure: exactPlans.ensure,
       request,
-      () =>
-        manager !== null &&
-        managerRef.current === manager &&
-        manager.document.projectId === request.document.projectId &&
-        previewLiveOutputReason(output) === null
-    );
-    if (read.status === 'left') {
-      // A saved version opened meanwhile: say why, as the gate does.
-      if (managerRef.current === manager) previewBlocksLiveOutput(output);
-      return null;
-    }
-    // `unread`: the worker could not read the plan; the export reads it
-    // again, and says what stops it.
-    if (read.status === 'plan' && read.plan.refusal !== null) {
-      setStatus(read.plan.refusal);
-      return null;
-    }
-    return { request, target };
+      load,
+      refuse: (refusal) => setStatus(refusal),
+      unloaded: (error) =>
+        setStatus(
+          errorMessage(
+            error,
+            `${output === 'export-iges' ? 'IGES' : 'STEP'} export failed.`
+          )
+        ),
+      write: (module, stillCurrent) =>
+        write({ request, target }, module, stillCurrent)
+    });
   }
 
   /**
@@ -23711,15 +23750,15 @@ export function App() {
   /** I06: File › Export IGES, run from its lazy module. */
   async function handleExportIges() {
     // #2422: the central preview gate, asked before the plan is read and
-    // again once it is (`readyExactExport`).
+    // again after each await of the click (`runExactExport`).
     if (previewBlocksLiveOutput('export-iges')) return;
-    const ready = await readyExactExport('export-iges', shownExportRowId);
-    if (!ready || !doc) return;
-    const { request, target } = ready;
-    const fileName = `${exportStemFor(target.rowName)}.igs`;
+    if (!doc) return;
     const { units } = doc;
-    void import('./lib/igesImport').then(
-      (lazy) =>
+    await runExactExport(
+      'export-iges',
+      undefined,
+      () => import('./lib/igesImport'),
+      ({ request, target }, lazy, stillCurrent) =>
         lazy.exportIges({
           target: {
             document: request.document,
@@ -23727,24 +23766,36 @@ export function App() {
             allShownBodies: target.allShownBodies,
             rowId: request.rowId
           },
-          fileName,
+          fileName: `${exportStemFor(target.rowName)}.igs`,
           units: exportUnitsFor(units),
+          stillCurrent,
           runExportJob,
           exportModel: geometry.exportModel
-        }),
-      (error: unknown) => setStatus(errorMessage(error, 'IGES export failed.'))
+        })
     );
   }
 
-  async function handleExportStep(rowId: string | null = shownExportRowId) {
+  /** STEP of `rowId`, or (undefined) of the row on screen. */
+  async function handleExportStep(rowId?: string | null) {
     // #2422: the central preview gate, asked before the plan is read and
-    // again once it is (`readyExactExport`).
+    // again after each await of the click (`runExactExport`).
     if (previewBlocksLiveOutput('export-step')) return;
-    const ready = await readyExactExport('export-step', rowId);
-    if (!ready || !doc) {
-      return;
-    }
-    const { request, target } = ready;
+    await runExactExport(
+      'export-step',
+      rowId,
+      async () => null,
+      ({ request, target }, _module, stillCurrent) =>
+        writeStep(request, target, stillCurrent)
+    );
+  }
+
+  /** The STEP job of a click `runExactExport` let through. */
+  async function writeStep(
+    request: ExactExportRequest,
+    target: ExportTarget,
+    stillCurrent: () => boolean
+  ) {
+    if (!doc) return;
     const { bodyIds, allShownBodies, rowName } = target;
     // #2258: a selected body's file leaves the rest of the model's PMI out
     // of scope; a whole-model file names PMI it cannot place.
@@ -23754,6 +23805,7 @@ export function App() {
     await runExportJob({
       fileName,
       target,
+      stillCurrent,
       label: rowName ? `STEP of ${rowName}` : 'STEP',
       ...(rowName
         ? {

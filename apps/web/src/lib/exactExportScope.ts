@@ -91,11 +91,86 @@ export function exactExportControls(
 }
 
 /**
+ * #2097, #2102, F06: what one STEP or IGES click is for, read at the click
+ * and again after each await of it: the workspace (its command manager),
+ * the project, the document's content, its active row, the row and scope
+ * the click writes, and whether a saved version is previewed. Another
+ * project or the library, an edit, a configuration switch, a scope change
+ * or a preview opening meanwhile each change it, and the click is dropped.
+ */
+export interface ExportClickToken {
+  workspace: object | null;
+  projectId: string | null;
+  /** `exactExportContentKey` of the document, or null for none. */
+  contentKey: string | null;
+  activeRowId: string | null;
+  /** The row the click writes: another row's id, or null for the active one. */
+  rowId: string | null;
+  /** The active row's scope the click writes; empty for another row. */
+  bodyIds: readonly string[];
+  previewActive: boolean;
+}
+
+export function sameExportClickToken(
+  a: ExportClickToken,
+  b: ExportClickToken
+): boolean {
+  return (
+    a.workspace === b.workspace &&
+    a.projectId === b.projectId &&
+    a.contentKey === b.contentKey &&
+    a.activeRowId === b.activeRowId &&
+    a.rowId === b.rowId &&
+    a.previewActive === b.previewActive &&
+    a.bodyIds.length === b.bodyIds.length &&
+    a.bodyIds.every((bodyId, i) => bodyId === b.bodyIds[i])
+  );
+}
+
+/** What one await of a click came to: its value, its error, or `left`. */
+export type ExportClickStep<T> =
+  | { status: 'done'; value: T }
+  | { status: 'failed'; error: unknown }
+  | { status: 'left' };
+
+/**
+ * `work` started now (a throw is its error) and awaited, then `stillCurrent`
+ * asked: `left` once it says no.
+ */
+async function settleAtClick<T>(
+  work: () => PromiseLike<T>,
+  stillCurrent: () => boolean
+): Promise<ExportClickStep<T>> {
+  try {
+    const value = await work();
+    return stillCurrent() ? { status: 'done', value } : { status: 'left' };
+  } catch (error) {
+    return stillCurrent() ? { status: 'failed', error } : { status: 'left' };
+  }
+}
+
+/**
+ * The one guard of a STEP or IGES click: the token `capture` reads at the
+ * click is kept, and `current` reads it again and compares. `step` starts
+ * and awaits one piece of the click's work, then asks `current`: every await of the
+ * click (its plan, the writer's module, the export before its save) goes
+ * through it, so a click whose token changed is dropped there, silently.
+ */
+export function exportClickGuard(capture: () => ExportClickToken) {
+  const atClick = capture();
+  const current = () => sameExportClickToken(atClick, capture());
+  return {
+    current,
+    step: <T>(work: () => PromiseLike<T>) => settleAtClick(work, current)
+  };
+}
+
+/**
  * #2097, #2102: a STEP or IGES click's plan, read before the export runs
  * (`ensure`). The read can take a while, so the click is dropped
- * (`left`) when `stillCurrent` says the workspace it came from is gone
- * (another project, the library) or a saved version opened meanwhile.
- * `unread` when the worker could not read it: the export reads it again.
+ * (`left`) when `stillCurrent` (the click's `exportClickGuard`) says what
+ * it was for changed meanwhile. `unread` when the worker could not read
+ * it: the export reads it again.
  */
 export async function readExactExportPlanAtClick(
   ensure: (request: ExactExportRequest) => Promise<ExactExportPlan>,
@@ -106,11 +181,53 @@ export async function readExactExportPlanAtClick(
   | { status: 'unread' }
   | { status: 'left' }
 > {
-  let plan: ExactExportPlan;
-  try {
-    plan = await ensure(request);
-  } catch {
-    return stillCurrent() ? { status: 'unread' } : { status: 'left' };
+  const read = await settleAtClick(() => ensure(request), stillCurrent);
+  if (read.status === 'left') return read;
+  return read.status === 'done'
+    ? { status: 'plan', plan: read.value }
+    : { status: 'unread' };
+}
+
+/**
+ * #2097, #2102, F06: one STEP or IGES click, from its plan to the export:
+ * the plan is read (`ensure`), a refusal said, the writer's module loaded
+ * (`load`), then `write` runs with the click's guard, which it asks again
+ * before the file is saved. The guard (`exportClickGuard` of `token`) is
+ * asked after each await; once what the click was for changed, nothing is
+ * written or said.
+ */
+export async function runExactExportClick<M>(input: {
+  /** The click's `ExportClickToken`, read now. */
+  token: () => ExportClickToken;
+  ensure: (request: ExactExportRequest) => Promise<ExactExportPlan>;
+  request: ExactExportRequest;
+  /** The module that writes the file, imported on demand. */
+  load: () => PromiseLike<M>;
+  /** Says the plan's refusal. */
+  refuse: (reason: string) => void;
+  /** Says why the module could not be loaded. */
+  unloaded: (error: unknown) => void;
+  write: (module: M, stillCurrent: () => boolean) => Promise<void>;
+}): Promise<'written' | 'refused' | 'unloaded' | 'left'> {
+  const click = exportClickGuard(input.token);
+  const read = await readExactExportPlanAtClick(
+    input.ensure,
+    input.request,
+    click.current
+  );
+  if (read.status === 'left') return 'left';
+  // `unread`: the worker could not read the plan; the export reads it
+  // again, and says what stops it.
+  if (read.status === 'plan' && read.plan.refusal !== null) {
+    input.refuse(read.plan.refusal);
+    return 'refused';
   }
-  return stillCurrent() ? { status: 'plan', plan } : { status: 'left' };
+  const loaded = await click.step(input.load);
+  if (loaded.status === 'left') return 'left';
+  if (loaded.status === 'failed') {
+    input.unloaded(loaded.error);
+    return 'unloaded';
+  }
+  await input.write(loaded.value, click.current);
+  return 'written';
 }

@@ -133,6 +133,11 @@ export interface MeshExportJob {
    */
   target: { bodyIds: BodyId[]; allShownBodies: boolean };
   completed?(bodies: string): string;
+  /**
+   * #2097, #2102: a STEP or IGES click's guard, asked once the file is
+   * produced and before its save: false drops the run without a word.
+   */
+  stillCurrent?(): boolean;
   produce(options: {
     signal: AbortSignal;
     onState(state: GeometryWorkerState): void;

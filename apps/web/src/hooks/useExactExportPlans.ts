@@ -46,6 +46,14 @@ interface Entry {
   /** Why the read failed after its retries; null otherwise. */
   failure: string | null;
   promise: Promise<ExactExportPlan>;
+  /**
+   * The opening of the entry points the read belongs to. An entry still
+   * shown when they change is carried to the next one; one no longer shown
+   * is dropped with its retry, and its result or rejection then ignored.
+   */
+  generation: number;
+  /** The retry waiting to read it again, after a read that failed. */
+  retry: ReturnType<typeof setTimeout> | null;
 }
 
 /** How many times a read an open entry point shows is tried again. */
@@ -92,7 +100,20 @@ function targetOf(request: ExactExportRequest): ExactExportTarget {
  * would otherwise stand after the source is back.
  */
 function heldOnlyWhileShown(entry: Entry): boolean {
-  return entry.failure !== null || entry.plan?.transient === true;
+  return (
+    entry.failure !== null ||
+    entry.retry !== null ||
+    entry.plan?.transient === true
+  );
+}
+
+/**
+ * An entry that belongs to the opening that read it: one being read (or
+ * waiting to be read again), or one held only while shown. A closed entry
+ * point drops these; only a plan that stands (not transient) outlives it.
+ */
+function ofItsOpening(entry: Entry): boolean {
+  return entry.plan === null || heldOnlyWhileShown(entry);
 }
 
 function failureText(error: unknown): string {
@@ -116,6 +137,12 @@ function failureText(error: unknown): string {
  * open, then shown as failed until an entry point opens it again. A
  * transient plan is shown but not kept: closed and reopened, or clicked,
  * it is read again.
+ *
+ * Reads and their retries belong to the opening that asked for them, a
+ * generation bumped each time the open entry points change. A read still
+ * shown is carried to the next generation; one an entry point closed on
+ * is dropped, its retry cancelled, and what it later resolves or rejects
+ * with is ignored (a click awaiting it still gets it).
  */
 export function useExactExportPlans(
   plan: PlanExactExport,
@@ -129,6 +156,8 @@ export function useExactExportPlans(
   const planRef = useRef(plan);
   planRef.current = plan;
   const mounted = useRef(true);
+  /** The opening of the entry points now (see above). */
+  const generation = useRef(0);
   const [, changed] = useReducer((count: number) => count + 1, 0);
 
   const matches = useCallback(
@@ -182,6 +211,13 @@ export function useExactExportPlans(
     [matches]
   );
 
+  /** Drops `entry` from the cache, with the retry it waits on. */
+  const drop = useCallback((entry: Entry) => {
+    if (entry.retry !== null) clearTimeout(entry.retry);
+    entry.retry = null;
+    entries.current = entries.current.filter((other) => other !== entry);
+  }, []);
+
   const startRef = useRef<
     (request: ExactExportRequest, attempt: number) => Entry
   >(null as never);
@@ -195,30 +231,43 @@ export function useExactExportPlans(
         bodyIds: [...request.bodyIds],
         plan: null,
         failure: null,
-        promise: Promise.resolve(null as never)
+        promise: Promise.resolve(null as never),
+        generation: generation.current,
+        retry: null
       };
+      /** Whether the read still belongs to an opening now (not dropped). */
+      const live = () =>
+        mounted.current && entry.generation === generation.current;
       entry.promise = planRef.current(request.document, targetOf(request)).then(
         (read) => {
+          if (!live()) return read;
           entry.plan = read;
-          if (mounted.current) changed();
+          changed();
           return read;
         },
         (error: unknown) => {
+          if (!live()) throw error;
           // A read that failed is not a plan: it is never served from the
           // cache. While an entry point shows it, it is read again a few
           // times, then said to have failed until one opens it again.
-          entries.current = entries.current.filter((other) => other !== entry);
-          const shown = mounted.current && isShown(entry);
-          if (shown && attempt < EXACT_EXPORT_PLAN_RETRIES) {
-            setTimeout(() => {
-              if (mounted.current && isShown(entry) && find(request) === null)
+          if (isShown(entry) && attempt < EXACT_EXPORT_PLAN_RETRIES) {
+            // Kept, still checking, until its retry reads it again.
+            entry.retry = setTimeout(() => {
+              entry.retry = null;
+              if (!live()) return;
+              drop(entry);
+              if (isShown(entry) && find(request) === null)
                 startRef.current(request, attempt + 1);
+              else changed();
             }, retryMs);
-          } else if (shown) {
-            entry.failure = failureText(error);
-            entries.current = [entry, ...entries.current].slice(0, capacity);
+          } else {
+            drop(entry);
+            if (isShown(entry)) {
+              entry.failure = failureText(error);
+              entries.current = [entry, ...entries.current].slice(0, capacity);
+            }
           }
-          if (mounted.current) changed();
+          changed();
           throw error;
         }
       );
@@ -228,17 +277,19 @@ export function useExactExportPlans(
       changed();
       return entry;
     },
-    [capacity, retryMs, find, isShown]
+    [capacity, retryMs, find, isShown, drop]
   );
   startRef.current = start;
 
   useEffect(() => {
-    // A failed read or a transient plan is kept only while an entry point
-    // shows it: closed, it is read again when one opens.
-    const kept = entries.current.filter(
-      (entry) => !heldOnlyWhileShown(entry) || isShown(entry)
-    );
-    if (kept.length !== entries.current.length) entries.current = kept;
+    // The open entry points changed: a new opening. What they still show
+    // is carried to it; a read, a retry, a failed read or a transient plan
+    // they no longer show is dropped, so it is read again when one opens.
+    generation.current += 1;
+    for (const entry of [...entries.current]) {
+      if (isShown(entry)) entry.generation = generation.current;
+      else if (ofItsOpening(entry)) drop(entry);
+    }
     const missing = wantedRef.current.requests.filter(
       (request) => find(request) === null
     );
@@ -247,12 +298,14 @@ export function useExactExportPlans(
       for (const request of missing) if (find(request) === null) start(request);
     }, debounceMs);
     return () => clearTimeout(timer);
-  }, [wantedToken, debounceMs, find, start, isShown]);
+  }, [wantedToken, debounceMs, find, start, isShown, drop]);
 
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      for (const entry of entries.current)
+        if (entry.retry !== null) clearTimeout(entry.retry);
     };
   }, []);
 
@@ -274,13 +327,12 @@ export function useExactExportPlans(
 
   /**
    * `request`'s plan, read now unless it is cached or being read. A failed
-   * read or a transient plan is read again.
+   * read, one waiting on its retry, or a transient plan is read again.
    */
   const ensure = (request: ExactExportRequest): Promise<ExactExportPlan> => {
     const entry = find(request);
     if (entry && !heldOnlyWhileShown(entry)) return entry.promise;
-    if (entry)
-      entries.current = entries.current.filter((other) => other !== entry);
+    if (entry) drop(entry);
     return start(request).promise;
   };
 

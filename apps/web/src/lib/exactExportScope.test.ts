@@ -1,11 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { BodyId, ProjectDocument } from '@openzcad/shared';
 import type { ExactExportPlan } from '@openzcad/kernel-adapter/exact';
 import { exportScope } from './exportScope';
 import {
   EXACT_EXPORT_CHECKING,
   exactExportControls,
-  readExactExportPlanAtClick
+  readExactExportPlanAtClick,
+  runExactExportClick,
+  type ExportClickToken
 } from './exactExportScope';
 import type { ExactExportRequest } from '../hooks/useExactExportPlans';
 
@@ -173,5 +175,152 @@ describe('a STEP or IGES click waiting on its plan (P3)', () => {
         () => true
       )
     ).resolves.toEqual({ status: 'unread' });
+  });
+});
+
+describe('one token guards every await of a STEP or IGES click', () => {
+  const request = {
+    document: { projectId: 'project_a' } as ProjectDocument,
+    rowId: null,
+    bodyIds: ['body_a' as BodyId]
+  } satisfies ExactExportRequest;
+  const workspace = {};
+  const atClick: ExportClickToken = {
+    workspace,
+    projectId: 'project_a',
+    contentKey: 'content-1',
+    activeRowId: 'default',
+    rowId: null,
+    bodyIds: ['body_a'],
+    previewActive: false
+  };
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+
+  /** A click whose token is `now`, with what it said and wrote. */
+  function click(
+    now: { token: ExportClickToken },
+    steps: {
+      ensure?: () => Promise<ExactExportPlan>;
+      load?: () => Promise<string>;
+    } = {}
+  ) {
+    const refuse = vi.fn();
+    const unloaded = vi.fn();
+    const write = vi.fn(async () => undefined);
+    const run = runExactExportClick({
+      token: () => now.token,
+      ensure: steps.ensure ?? (async () => plan({})),
+      request,
+      load: steps.load ?? (async () => 'module'),
+      refuse,
+      unloaded,
+      write
+    });
+    return { run, refuse, unloaded, write };
+  }
+
+  it('writes once every await comes back to the same click', async () => {
+    const now = { token: atClick };
+    const run = click(now);
+    await expect(run.run).resolves.toBe('written');
+    expect(run.write).toHaveBeenCalledWith('module', expect.any(Function));
+    // The guard handed to the writer, asked before its save, still holds.
+    const [, stillCurrent] = run.write.mock.calls[0] as unknown as [
+      string,
+      () => boolean
+    ];
+    expect(stillCurrent()).toBe(true);
+    now.token = { ...atClick, previewActive: true };
+    expect(stillCurrent()).toBe(false);
+  });
+
+  it('writes nothing once a saved version opens while the writer loads (P2)', async () => {
+    // IGES with its module not cached yet: the import is still loading.
+    const now = { token: atClick };
+    const module = deferred<string>();
+    const run = click(now, { load: () => module.promise });
+    await Promise.resolve();
+    await Promise.resolve();
+    now.token = { ...atClick, previewActive: true };
+    module.resolve('iges');
+    await expect(run.run).resolves.toBe('left');
+    expect(run.write).not.toHaveBeenCalled();
+    expect(run.refuse).not.toHaveBeenCalled();
+    expect(run.unloaded).not.toHaveBeenCalled();
+  });
+
+  it('writes nothing once the configuration switches while the plan is read (P2)', async () => {
+    // STEP from the Tweak rail, its plan not cached: the same workspace and
+    // project, another active row and content when the plan lands.
+    const now = { token: atClick };
+    const read = deferred<ExactExportPlan>();
+    const run = click(now, { ensure: () => read.promise });
+    now.token = {
+      ...atClick,
+      contentKey: 'content-2',
+      activeRowId: 'wide'
+    };
+    read.resolve(plan({ refusal: 'Show a body before exporting.' }));
+    await expect(run.run).resolves.toBe('left');
+    expect(run.write).not.toHaveBeenCalled();
+    // Nor is the old row's refusal said.
+    expect(run.refuse).not.toHaveBeenCalled();
+  });
+
+  it('drops a click on an edit, another scope or another row alone', async () => {
+    for (const change of [
+      { contentKey: 'content-2' },
+      { activeRowId: 'wide' },
+      { rowId: 'wide', bodyIds: [] },
+      { bodyIds: ['body_b'] },
+      { workspace: {} },
+      { projectId: 'project_b' }
+    ] satisfies Partial<ExportClickToken>[]) {
+      const now = { token: atClick };
+      const read = deferred<ExactExportPlan>();
+      const run = click(now, { ensure: () => read.promise });
+      now.token = { ...atClick, ...change };
+      read.resolve(plan({}));
+      await expect(run.run, JSON.stringify(change)).resolves.toBe('left');
+      expect(run.write).not.toHaveBeenCalled();
+    }
+  });
+
+  it('says a refusal or a failed load only while the click holds', async () => {
+    const refused = click(
+      { token: atClick },
+      { ensure: async () => plan({ refusal: 'Nothing to export.' }) }
+    );
+    await expect(refused.run).resolves.toBe('refused');
+    expect(refused.refuse).toHaveBeenCalledWith('Nothing to export.');
+    expect(refused.write).not.toHaveBeenCalled();
+    const failed = click(
+      { token: atClick },
+      {
+        load: async () => {
+          throw new Error('Chunk failed to load.');
+        }
+      }
+    );
+    await expect(failed.run).resolves.toBe('unloaded');
+    expect(failed.unloaded).toHaveBeenCalledWith(
+      new Error('Chunk failed to load.')
+    );
+    const now = { token: atClick };
+    const left = click(now, {
+      load: async () => {
+        now.token = { ...atClick, previewActive: true };
+        throw new Error('Chunk failed to load.');
+      }
+    });
+    await expect(left.run).resolves.toBe('left');
+    expect(left.unloaded).not.toHaveBeenCalled();
   });
 });

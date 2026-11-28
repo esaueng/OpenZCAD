@@ -365,4 +365,88 @@ describe('STEP and IGES plans read on demand (#2097, #2102)', () => {
     );
     expect(plan).toHaveBeenCalledTimes(4);
   });
+
+  it('drops a read the entry point closed on, so a refusal it lands with is never shown on reopening (P2)', async () => {
+    // An import-backed plan: offline while File is first open.
+    const offline: ExactExportPlan = {
+      ...plain,
+      bodyIds: [],
+      refusal: 'Show a body before exporting.',
+      transient: true
+    };
+    const pending: Array<(read: ExactExportPlan) => void> = [];
+    let reachable = false;
+    const plan: PlanExactExport = vi.fn(
+      () =>
+        new Promise<ExactExportPlan>((resolve) => {
+          pending.push(resolve);
+        })
+    );
+    const request: ExactExportRequest = {
+      document: model(),
+      rowId: null,
+      bodyIds: []
+    };
+    const { result, rerender } = render(plan, { wanted: [request] });
+    await settle();
+    expect(plan).toHaveBeenCalledTimes(1);
+    expect(result.current.stateFor(request)).toEqual({ status: 'checking' });
+    // File closes while the read is pending; the refusal lands after.
+    rerender({ wanted: [] });
+    await settle();
+    await act(async () => pending.shift()!(offline));
+    expect(result.current.stateFor(request)).toEqual({ status: 'unknown' });
+    // The source is back. Reopened: read again, never the late refusal.
+    reachable = true;
+    rerender({ wanted: [{ ...request }] });
+    expect(result.current.stateFor(request)).toEqual({ status: 'checking' });
+    await settle();
+    expect(plan).toHaveBeenCalledTimes(2);
+    await act(async () => pending.shift()!(reachable ? plain : offline));
+    expect(result.current.stateFor(request)).toEqual({
+      status: 'ready',
+      plan: plain
+    });
+  });
+
+  it('cancels the retry of a closed opening, so a reopening gets all of its own (P3)', async () => {
+    const plan: PlanExactExport = vi.fn(async () => {
+      throw new Error('Geometry worker restarted.');
+    });
+    const request: ExactExportRequest = {
+      document: model(),
+      rowId: null,
+      bodyIds: []
+    };
+    const { result, rerender } = renderHook(
+      ({ wanted }: { wanted: ExactExportRequest[] }) =>
+        useExactExportPlans(plan, wanted, { debounceMs: 50, retryMs: 400 }),
+      { initialProps: { wanted: [request] } }
+    );
+    // t=50: the first opening's read fails; its retry waits for t=450.
+    await settle(60);
+    expect(plan).toHaveBeenCalledTimes(1);
+    // Closed and reopened before then: the reopening reads at t=160.
+    rerender({ wanted: [] });
+    await settle(50);
+    rerender({ wanted: [{ ...request }] });
+    await settle(60);
+    expect(plan).toHaveBeenCalledTimes(2);
+    // t=450 passes: the closed opening's retry never fires.
+    await settle(300);
+    expect(plan).toHaveBeenCalledTimes(2);
+    expect(result.current.stateFor(request)).toEqual({ status: 'checking' });
+    // The reopening's own retries, 400 ms apart, then it says it failed.
+    await settle(110);
+    expect(plan).toHaveBeenCalledTimes(3);
+    expect(result.current.stateFor(request)).toEqual({ status: 'checking' });
+    await settle(400);
+    expect(plan).toHaveBeenCalledTimes(4);
+    expect(result.current.stateFor(request)).toEqual({
+      status: 'failed',
+      error: 'Geometry worker restarted.'
+    });
+    await settle(1000);
+    expect(plan).toHaveBeenCalledTimes(4);
+  });
 });
