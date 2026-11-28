@@ -657,12 +657,16 @@ export function TopBar({
    * the click looked like it had done nothing, so the menu closes first and
    * the File button keeps focus, as it does for a dialog.
    */
+  // STEP and IGES stay focusable while off (aria-disabled), so their
+  // reason is read: pressing one then does nothing.
   function exportStepFromMenu() {
+    if (!canExportExact) return;
     closeFileMenuForDialog();
     onExportStep();
   }
 
   function exportIgesFromMenu() {
+    if (!canExportExact) return;
     closeFileMenuForDialog();
     onExportIges?.();
   }
@@ -923,6 +927,7 @@ export function TopBar({
   }, [workspaceMode, modeOptions.length]);
 
   const reloadDescriptionId = useId();
+  const exactExportReasonId = useId();
   const reloadMessage =
     reloadPrompt === 'update'
       ? NEW_VERSION_MESSAGE
@@ -1409,10 +1414,21 @@ export function TopBar({
               {/* IGES shares STEP's row: a row of its own pushed the File
                   menu past a 900px window's height. */}
               <div className="topbar-menu-item-row">
+                {/* #2097, #2102: off, STEP and IGES stay in the Tab order
+                    and say why (the plan's refusal, or Checking…) as
+                    their description, not only in a tooltip. */}
+                {!canExportExact && (
+                  <span id={exactExportReasonId} className="visually-hidden">
+                    {exactExportTitle('STEP')}
+                  </span>
+                )}
                 <button
                   type="button"
                   className="topbar-menu-item"
-                  disabled={!canExportExact}
+                  aria-disabled={!canExportExact || undefined}
+                  aria-describedby={
+                    canExportExact ? undefined : exactExportReasonId
+                  }
                   title={exactExportTitle('STEP')}
                   onClick={exportStepFromMenu}
                 >
@@ -1424,7 +1440,10 @@ export function TopBar({
                   <button
                     type="button"
                     className="topbar-menu-item topbar-menu-item-compact"
-                    disabled={!canExportExact}
+                    aria-disabled={!canExportExact || undefined}
+                    aria-describedby={
+                      canExportExact ? undefined : exactExportReasonId
+                    }
                     title={exactExportTitle('IGES')}
                     aria-label="Export IGES"
                     onClick={exportIgesFromMenu}

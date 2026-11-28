@@ -1,4 +1,8 @@
-import type { ExactExportPlanState } from '../hooks/useExactExportPlans';
+import type { ExactExportPlan } from '@openzcad/kernel-adapter/exact';
+import type {
+  ExactExportPlanState,
+  ExactExportRequest
+} from '../hooks/useExactExportPlans';
 import type { ExportScope } from './exportScope';
 
 /**
@@ -18,6 +22,14 @@ export interface ExactExportControls {
 
 /** Said for the moment between an entry point opening and its plan. */
 export const EXACT_EXPORT_CHECKING = 'Checking…';
+
+/**
+ * Said once the plan could not be read, after its retries (the worker
+ * restarted, say). Reopening the entry point reads it again.
+ */
+export function exactExportCheckFailed(error: string): string {
+  return `STEP and IGES could not be checked: ${error.replace(/[.\s]+$/, '')}. Reopen this menu to check again.`;
+}
 
 /**
  * "exact bodies (2, 1 mesh reference left out)" / "visible exact bodies (2,
@@ -53,6 +65,12 @@ export function exactExportControls(
       note: null,
       scopeLabel: null
     };
+  if (state.status === 'failed')
+    return {
+      unavailableReason: exactExportCheckFailed(state.error),
+      note: null,
+      scopeLabel: null
+    };
   const { plan } = state;
   if (plan.refusal === null && plan.note === null) return null;
   return {
@@ -70,4 +88,29 @@ export function exactExportControls(
           )
         : null
   };
+}
+
+/**
+ * #2097, #2102: a STEP or IGES click's plan, read before the export runs
+ * (`ensure`). The read can take a while, so the click is dropped
+ * (`left`) when `stillCurrent` says the workspace it came from is gone
+ * (another project, the library) or a saved version opened meanwhile.
+ * `unread` when the worker could not read it: the export reads it again.
+ */
+export async function readExactExportPlanAtClick(
+  ensure: (request: ExactExportRequest) => Promise<ExactExportPlan>,
+  request: ExactExportRequest,
+  stillCurrent: () => boolean
+): Promise<
+  | { status: 'plan'; plan: ExactExportPlan }
+  | { status: 'unread' }
+  | { status: 'left' }
+> {
+  let plan: ExactExportPlan;
+  try {
+    plan = await ensure(request);
+  } catch {
+    return stillCurrent() ? { status: 'unread' } : { status: 'left' };
+  }
+  return stillCurrent() ? { status: 'plan', plan } : { status: 'left' };
 }

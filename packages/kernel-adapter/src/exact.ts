@@ -6114,7 +6114,16 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
    */
   private withExportBuild<T>(
     document: ProjectDocument,
-    operate: (kernel: RemusKernel, build: ExactBuildResult) => T,
+    operate: (
+      kernel: RemusKernel,
+      build: ExactBuildResult,
+      /**
+       * The build holds a failure of this device's moment, not of the
+       * document: an import source that could not be read yet, or a text
+       * font still loading (`featureAwaitsEnvironment`).
+       */
+      transient: boolean
+    ) => T,
     lineageDemand?: readonly BodyId[]
   ): Promise<T> {
     return this.runHistoryJob(() =>
@@ -6124,11 +6133,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
 
   private async withOwnedExportBuild<T>(
     document: ProjectDocument,
-    operate: (kernel: RemusKernel, build: ExactBuildResult) => T,
+    operate: (
+      kernel: RemusKernel,
+      build: ExactBuildResult,
+      transient: boolean
+    ) => T,
     lineageDemand?: readonly BodyId[]
   ): Promise<T> {
     const { sources, pinned } = await this.prefetchImportSources(document);
-    const { kernel, build } = await this.buildWithHistoryCache(
+    const { kernel, build, transient } = await this.buildWithHistoryCache(
       document,
       sources,
       pinned,
@@ -6137,7 +6150,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       lineageDemand
     );
     try {
-      return operate(kernel, build);
+      return operate(kernel, build, transient);
     } finally {
       const last = this.historyCheckpoints.length - 1;
       if (last >= 0) {
@@ -6165,11 +6178,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
    * `assemblyExportBodyIds`; null when no part in it names another row, so
    * such an export builds nothing more. A row that cannot be applied or
    * built is left out: Assemble cannot draw from it either, and shows the
-   * part as the model has it.
+   * part as the model has it. `onTransient` hears of a row build that
+   * holds a failure of this device's moment (`withExportBuild`).
    */
   private async assemblyExportRows(
     document: ProjectDocument,
-    bodyIds?: readonly BodyId[]
+    bodyIds?: readonly BodyId[],
+    onTransient?: () => void
   ): Promise<AssemblyExportRows | null> {
     const rowIds = assemblyExportRowIds(document, bodyIds);
     if (rowIds.length === 0) return null;
@@ -6185,16 +6200,20 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         continue;
       }
       try {
-        const read = await this.withExportBuild(row, (_kernel, build) => {
-          const holds = exportBuiltBody(build);
-          const built = new Set([...build.shapes.keys()].filter(holds));
-          const meshes = new Set(
-            [...built].filter(
-              (bodyId) => build.shapes.get(bodyId)!.referenceMesh
-            )
-          );
-          return { built, meshes };
-        });
+        const read = await this.withExportBuild(
+          row,
+          (_kernel, build, transient) => {
+            if (transient) onTransient?.();
+            const holds = exportBuiltBody(build);
+            const built = new Set([...build.shapes.keys()].filter(holds));
+            const meshes = new Set(
+              [...built].filter(
+                (bodyId) => build.shapes.get(bodyId)!.referenceMesh
+              )
+            );
+            return { built, meshes };
+          }
+        );
         rows.set(rowId, { document: row, ...read });
       } catch (error) {
         if (isBuildCancelled(error)) throw error;
@@ -6567,19 +6586,33 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     }
     // Another row writes every body it shows; the active row its scope.
     const scope = row ? undefined : target.bodyIds;
+    // #2097, #2102: a build that read a source this device could not reach
+    // yet (or a font still loading) plans this moment, not the document:
+    // the plan says so (`transient`), and the app does not keep it.
+    let transient = false;
     let rows: AssemblyExportRows | null;
     try {
       // A pinned row that cannot be applied or built is left out here, and
       // its part is drawn as the model has it (`assemblyExportRows`).
-      rows = await this.assemblyExportRows(document, scope);
+      rows = await this.assemblyExportRows(document, scope, () => {
+        transient = true;
+      });
     } catch (error) {
       if (isBuildCancelled(error)) throw error;
       return refuse(error);
     }
     const state = { planned: false };
     try {
-      return await this.withExportBuild(document, (kernel, build) => {
-        const plan = exactExportPlanIn(document, build, rows, scope, rowName);
+      return await this.withExportBuild(document, (kernel, build, held) => {
+        const planned = exactExportPlanIn(
+          document,
+          build,
+          rows,
+          scope,
+          rowName
+        );
+        const plan: ExactExportPlan =
+          transient || held ? { ...planned, transient: true } : planned;
         state.planned = true;
         return operate(plan, document, kernel, build);
       });

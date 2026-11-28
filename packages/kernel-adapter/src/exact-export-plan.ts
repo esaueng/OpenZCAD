@@ -45,6 +45,13 @@ export interface ExactExportPlan {
   refusal: string | null;
   /** The exported row's name, for another row than the active one. */
   rowName: string | null;
+  /**
+   * Set when a build behind the plan held a failure of this device's
+   * moment rather than of the document: an import source that could not
+   * be read yet (offline, a stalled download) or a text font still
+   * loading. The plan holds for this read only; a cache must not keep it.
+   */
+  transient?: true;
 }
 
 const MESH_ROUTE = 'as STL from Export mesh… instead';

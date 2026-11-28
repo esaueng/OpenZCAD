@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import type { BodyId } from '@openzcad/shared';
+import type { BodyId, ProjectDocument } from '@openzcad/shared';
 import type { ExactExportPlan } from '@openzcad/kernel-adapter/exact';
 import { exportScope } from './exportScope';
-import { EXACT_EXPORT_CHECKING, exactExportControls } from './exactExportScope';
+import {
+  EXACT_EXPORT_CHECKING,
+  exactExportControls,
+  readExactExportPlanAtClick
+} from './exactExportScope';
+import type { ExactExportRequest } from '../hooks/useExactExportPlans';
 
 function scopeOf(
   ids: string[],
@@ -100,5 +105,73 @@ describe('STEP and IGES controls read the kernel plan (#2097, #2102)', () => {
     expect(
       exactExportControls({ status: 'ready', plan: plan({}) }, scopeOf(['a']))
     ).toBeNull();
+  });
+
+  it('is off, saying so, once the plan could not be read (P2)', () => {
+    expect(
+      exactExportControls(
+        { status: 'failed', error: 'Geometry worker restarted.' },
+        null
+      )
+    ).toEqual({
+      unavailableReason:
+        'STEP and IGES could not be checked: Geometry worker restarted. Reopen this menu to check again.',
+      note: null,
+      scopeLabel: null
+    });
+  });
+});
+
+describe('a STEP or IGES click waiting on its plan (P3)', () => {
+  const request = {
+    document: { projectId: 'project_a' } as ProjectDocument,
+    rowId: null,
+    bodyIds: []
+  } satisfies ExactExportRequest;
+
+  it('is dropped once the workspace it came from is left during the read', async () => {
+    let current = true;
+    const read = readExactExportPlanAtClick(
+      async () => {
+        // The user opens another project, or the library, meanwhile.
+        current = false;
+        return plan({});
+      },
+      request,
+      () => current
+    );
+    await expect(read).resolves.toEqual({ status: 'left' });
+    // A failed read is dropped too, rather than exported unread.
+    current = true;
+    await expect(
+      readExactExportPlanAtClick(
+        async () => {
+          current = false;
+          throw new Error('Geometry worker restarted.');
+        },
+        request,
+        () => current
+      )
+    ).resolves.toEqual({ status: 'left' });
+  });
+
+  it('goes on with the plan, or unread, while it is still there', async () => {
+    const read = plan({});
+    await expect(
+      readExactExportPlanAtClick(
+        async () => read,
+        request,
+        () => true
+      )
+    ).resolves.toEqual({ status: 'plan', plan: read });
+    await expect(
+      readExactExportPlanAtClick(
+        async () => {
+          throw new Error('Geometry worker restarted.');
+        },
+        request,
+        () => true
+      )
+    ).resolves.toEqual({ status: 'unread' });
   });
 });

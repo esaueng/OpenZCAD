@@ -151,7 +151,10 @@ import {
   rowDrawnHiddenBodyIds,
   type ExportTarget
 } from './lib/modelExportScope';
-import { exactExportControls } from './lib/exactExportScope';
+import {
+  exactExportControls,
+  readExactExportPlanAtClick
+} from './lib/exactExportScope';
 import {
   useExactExportPlans,
   type ExactExportPlanState,
@@ -23650,16 +23653,28 @@ export function App() {
               doc.configurations?.rows.find((row) => row.id === request.rowId)
                 ?.name ?? null
           };
-    let plan;
-    try {
-      plan = await exactPlans.ensure(request);
-    } catch {
-      // The worker could not read the plan; the export reads it again, and
-      // says what stops it.
-      return { request, target };
+    // The read can take a while: a click is dropped once the workspace it
+    // came from is gone (another project, or the library: a new manager or
+    // none), and the preview gate is asked again.
+    const manager = managerRef.current;
+    const read = await readExactExportPlanAtClick(
+      exactPlans.ensure,
+      request,
+      () =>
+        manager !== null &&
+        managerRef.current === manager &&
+        manager.document.projectId === request.document.projectId &&
+        previewLiveOutputReason(output) === null
+    );
+    if (read.status === 'left') {
+      // A saved version opened meanwhile: say why, as the gate does.
+      if (managerRef.current === manager) previewBlocksLiveOutput(output);
+      return null;
     }
-    if (plan.refusal !== null) {
-      setStatus(plan.refusal);
+    // `unread`: the worker could not read the plan; the export reads it
+    // again, and says what stops it.
+    if (read.status === 'plan' && read.plan.refusal !== null) {
+      setStatus(read.plan.refusal);
       return null;
     }
     return { request, target };
@@ -23695,6 +23710,9 @@ export function App() {
 
   /** I06: File › Export IGES, run from its lazy module. */
   async function handleExportIges() {
+    // #2422: the central preview gate, asked before the plan is read and
+    // again once it is (`readyExactExport`).
+    if (previewBlocksLiveOutput('export-iges')) return;
     const ready = await readyExactExport('export-iges', shownExportRowId);
     if (!ready || !doc) return;
     const { request, target } = ready;
@@ -23719,6 +23737,9 @@ export function App() {
   }
 
   async function handleExportStep(rowId: string | null = shownExportRowId) {
+    // #2422: the central preview gate, asked before the plan is read and
+    // again once it is (`readyExactExport`).
+    if (previewBlocksLiveOutput('export-step')) return;
     const ready = await readyExactExport('export-step', rowId);
     if (!ready || !doc) {
       return;

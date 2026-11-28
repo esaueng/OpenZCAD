@@ -650,6 +650,23 @@ describe('TopBar sharing chip', () => {
   });
 });
 
+/**
+ * STEP and IGES off: in the Tab order (aria-disabled, not disabled), with
+ * the reason as their accessible description and their tooltip.
+ */
+function expectExactExportOff(button: HTMLElement, reason: string) {
+  expect(button).not.toHaveAttribute('disabled');
+  expect(button).toHaveAttribute('aria-disabled', 'true');
+  expect(button).toHaveAccessibleDescription(reason);
+  expect(button).toHaveAttribute('title', reason);
+}
+
+function expectExactExportOn(button: HTMLElement) {
+  expect(button).toBeEnabled();
+  expect(button).not.toHaveAttribute('aria-disabled');
+  expect(button).not.toHaveAttribute('aria-describedby');
+}
+
 describe('TopBar File menu', () => {
   function fileMenu(): HTMLDetailsElement {
     return document.querySelector<HTMLDetailsElement>('details.file-menu')!;
@@ -763,18 +780,19 @@ describe('TopBar File menu', () => {
     fileMenu().open = true;
     expect(screen.getByRole('note')).toHaveTextContent(reason);
     const exportStep = screen.getByRole('button', { name: /Export STEP/ });
-    expect(exportStep).toBeDisabled();
-    expect(exportStep).toHaveAttribute('title', reason);
+    expectExactExportOff(exportStep, reason);
   });
 
   it('tells users to show a hidden body before exporting', () => {
     renderTopBar({ exportUnavailableReason: 'Show a body before exporting.' });
     fileMenu().open = true;
-    for (const name of [/Export STEP/, /Export mesh/]) {
-      const button = screen.getByRole('button', { name });
-      expect(button).toBeDisabled();
-      expect(button).toHaveAttribute('title', 'Show a body before exporting.');
-    }
+    expectExactExportOff(
+      screen.getByRole('button', { name: /Export STEP/ }),
+      'Show a body before exporting.'
+    );
+    const mesh = screen.getByRole('button', { name: /Export mesh/ });
+    expect(mesh).toBeDisabled();
+    expect(mesh).toHaveAttribute('title', 'Show a body before exporting.');
   });
 
   it('keeps a partial export available and says what it leaves out', () => {
@@ -797,11 +815,8 @@ describe('TopBar File menu', () => {
       exactExport: { unavailableReason: reason, note: null, scopeLabel: null }
     });
     fileMenu().open = true;
-    for (const name of [/^Export STEP/, /^Export IGES$/]) {
-      const button = screen.getByRole('button', { name });
-      expect(button).toBeDisabled();
-      expect(button).toHaveAttribute('title', reason);
-    }
+    for (const name of [/^Export STEP/, /^Export IGES$/])
+      expectExactExportOff(screen.getByRole('button', { name }), reason);
     expect(screen.getByRole('button', { name: /^Export mesh/ })).toBeEnabled();
   });
 
@@ -814,7 +829,7 @@ describe('TopBar File menu', () => {
     });
     fileMenu().open = true;
     for (const name of [/^Export STEP/, /^Export IGES$/])
-      expect(screen.getByRole('button', { name })).toBeEnabled();
+      expectExactExportOn(screen.getByRole('button', { name }));
     expect(screen.getByRole('button', { name: /^Export mesh/ })).toBeDisabled();
   });
 
@@ -836,11 +851,8 @@ describe('TopBar File menu', () => {
       'Configuration "Wide": Parameter "width": Unknown identifier "nosuch" in expression.';
     renderTopBar({ canExport: true, exactExportDisabledReason: reason });
     fileMenu().open = true;
-    for (const name of [/^Export STEP/, /^Export IGES$/]) {
-      const button = screen.getByRole('button', { name });
-      expect(button).toBeDisabled();
-      expect(button).toHaveAttribute('title', reason);
-    }
+    for (const name of [/^Export STEP/, /^Export IGES$/])
+      expectExactExportOff(screen.getByRole('button', { name }), reason);
     expect(screen.getByRole('button', { name: /^Export mesh/ })).toBeEnabled();
   });
 
@@ -857,7 +869,7 @@ describe('TopBar File menu', () => {
     });
     fileMenu().open = true;
     const step = screen.getByRole('button', { name: /^Export STEP/ });
-    expect(step).toBeEnabled();
+    expectExactExportOn(step);
     expect(step).toHaveTextContent(
       'exact bodies (3, 1 mesh reference left out)'
     );
@@ -1344,5 +1356,36 @@ describe('TopBar signed out', () => {
         hidden: true
       })
     ).toBeEnabled();
+  });
+});
+
+describe('TopBar File menu STEP and IGES while off (P3)', () => {
+  const fileMenu = () =>
+    document.querySelector<HTMLDetailsElement>('details.file-menu')!;
+
+  it('keeps them in the Tab order, says why to assistive tech, and does nothing when pressed', () => {
+    const { onExportStep, onExportIges } = renderTopBar({
+      canExport: true,
+      exactExport: {
+        unavailableReason: 'Checking…',
+        note: null,
+        scopeLabel: null
+      }
+    });
+    fileMenu().open = true;
+    const step = screen.getByRole('button', { name: /^Export STEP/ });
+    const iges = screen.getByRole('button', { name: /^Export IGES$/ });
+    for (const button of [step, iges]) {
+      expectExactExportOff(button, 'Checking…');
+      // Focusable: Tab reaches it.
+      button.focus();
+      expect(button).toHaveFocus();
+      fireEvent.click(button);
+      fireEvent.keyDown(button, { key: 'Enter' });
+    }
+    expect(onExportStep).not.toHaveBeenCalled();
+    expect(onExportIges).not.toHaveBeenCalled();
+    // The menu stays open: the press was a no-op.
+    expect(fileMenu().open).toBe(true);
   });
 });

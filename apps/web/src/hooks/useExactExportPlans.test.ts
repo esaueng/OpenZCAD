@@ -231,4 +231,138 @@ describe('STEP and IGES plans read on demand (#2097, #2102)', () => {
     );
     expect(plan).toHaveBeenCalledTimes(2);
   });
+
+  it('reads a rejected plan again while its entry point is open, then says it failed until reopened (P2)', async () => {
+    // The worker restarts under the first reads.
+    let failures = 3;
+    const plan: PlanExactExport = vi.fn(async () => {
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error('Geometry worker restarted.');
+      }
+      return plain;
+    });
+    const document = model();
+    const request: ExactExportRequest = { document, rowId: null, bodyIds: [] };
+    const { result, rerender } = renderHook(
+      ({ wanted }: { wanted: ExactExportRequest[] }) =>
+        useExactExportPlans(plan, wanted, { debounceMs: 50, retryMs: 100 }),
+      { initialProps: { wanted: [request] } }
+    );
+    // The first read, then one retry: still checking, never stuck there.
+    await settle(60);
+    expect(plan).toHaveBeenCalledTimes(1);
+    expect(result.current.stateFor(request)).toEqual({ status: 'checking' });
+    await settle(110);
+    expect(plan).toHaveBeenCalledTimes(2);
+    expect(result.current.stateFor(request)).toEqual({ status: 'checking' });
+    // The retries are bounded: after the last one the control says why.
+    await settle(110);
+    expect(plan).toHaveBeenCalledTimes(3);
+    expect(result.current.stateFor(request)).toEqual({
+      status: 'failed',
+      error: 'Geometry worker restarted.'
+    });
+    await settle(500);
+    expect(plan).toHaveBeenCalledTimes(3);
+    // Closed and reopened: read again, and this time it lands.
+    rerender({ wanted: [] });
+    await settle();
+    expect(result.current.stateFor(request)).toEqual({ status: 'unknown' });
+    rerender({ wanted: [{ ...request }] });
+    await settle(60);
+    expect(plan).toHaveBeenCalledTimes(4);
+    expect(result.current.stateFor(request)).toEqual({
+      status: 'ready',
+      plan: plain
+    });
+  });
+
+  it('shows a failed read once its retries land on a plan (P2)', async () => {
+    let failures = 1;
+    const plan: PlanExactExport = vi.fn(async () => {
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error('Geometry worker restarted.');
+      }
+      return plain;
+    });
+    const request: ExactExportRequest = {
+      document: model(),
+      rowId: null,
+      bodyIds: []
+    };
+    const { result } = renderHook(
+      ({ wanted }: { wanted: ExactExportRequest[] }) =>
+        useExactExportPlans(plan, wanted, { debounceMs: 50, retryMs: 100 }),
+      { initialProps: { wanted: [request] } }
+    );
+    await settle(60);
+    await settle(110);
+    expect(plan).toHaveBeenCalledTimes(2);
+    expect(result.current.stateFor(request)).toEqual({
+      status: 'ready',
+      plan: plain
+    });
+  });
+
+  it('never keeps a plan read while a source was unreachable (P2)', async () => {
+    // The cloud-backed import is offline for the first read.
+    const offline: ExactExportPlan = {
+      bodyIds: [],
+      meshReferences: [],
+      note: null,
+      refusal: 'Show a body before exporting.',
+      rowName: null,
+      transient: true
+    };
+    let reachable = false;
+    const plan: PlanExactExport = vi.fn(async () =>
+      reachable ? plain : offline
+    );
+    const request: ExactExportRequest = {
+      document: model(),
+      rowId: null,
+      bodyIds: []
+    };
+    const { result, rerender } = render(plan, { wanted: [request] });
+    await settle();
+    // Shown while the menu that read it is open.
+    expect(result.current.stateFor(request)).toEqual({
+      status: 'ready',
+      plan: offline
+    });
+    // The source is back. Closed and reopened on the same content: read
+    // again, not served from the cache.
+    reachable = true;
+    rerender({ wanted: [] });
+    await settle();
+    expect(result.current.stateFor(request)).toEqual({ status: 'unknown' });
+    rerender({ wanted: [{ ...request }] });
+    await settle();
+    expect(plan).toHaveBeenCalledTimes(2);
+    expect(result.current.stateFor(request)).toEqual({
+      status: 'ready',
+      plan: plain
+    });
+
+    // A click on a transient refusal shown in an open menu reads it again.
+    reachable = false;
+    const other = render(plan, { wanted: [{ ...request, bodyIds: [] }] });
+    const fresh: ExactExportRequest = {
+      ...request,
+      document: { ...request.document, name: 'Renamed' }
+    };
+    other.rerender({ wanted: [fresh] });
+    await settle();
+    expect(other.result.current.stateFor(fresh)).toEqual({
+      status: 'ready',
+      plan: offline
+    });
+    reachable = true;
+    await expect(act(() => other.result.current.ensure(fresh))).resolves.toBe(
+      plain
+    );
+    expect(plan).toHaveBeenCalledTimes(4);
+  });
 });

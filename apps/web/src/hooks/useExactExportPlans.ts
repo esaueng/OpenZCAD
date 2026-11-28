@@ -20,12 +20,14 @@ export interface ExactExportRequest {
 
 /**
  * What the controls know of a request's plan: nothing yet (no control asked
- * for it), being read, or the kernel's plan.
+ * for it), being read, the kernel's plan, or a read that kept failing
+ * (`error`), read again when an entry point opens again.
  */
 export type ExactExportPlanState =
   | { status: 'unknown' }
   | { status: 'checking' }
-  | { status: 'ready'; plan: ExactExportPlan };
+  | { status: 'ready'; plan: ExactExportPlan }
+  | { status: 'failed'; error: string };
 
 export type PlanExactExport = (
   document: ProjectDocument,
@@ -39,10 +41,15 @@ interface Entry {
   contentKey: string;
   rowId: string | null;
   bodyIds: readonly BodyId[];
-  /** Null while the kernel reads it. */
+  /** Null while the kernel reads it, or once the read failed. */
   plan: ExactExportPlan | null;
+  /** Why the read failed after its retries; null otherwise. */
+  failure: string | null;
   promise: Promise<ExactExportPlan>;
 }
+
+/** How many times a read an open entry point shows is tried again. */
+export const EXACT_EXPORT_PLAN_RETRIES = 2;
 
 const contentKeys = new WeakMap<ProjectDocument, string>();
 
@@ -79,6 +86,22 @@ function targetOf(request: ExactExportRequest): ExactExportTarget {
 }
 
 /**
+ * An entry kept only while an open entry point shows it, and read again by
+ * a click: a read that failed, or a plan of this device's moment
+ * (`ExactExportPlan.transient`: an import source not reachable yet), which
+ * would otherwise stand after the source is back.
+ */
+function heldOnlyWhileShown(entry: Entry): boolean {
+  return entry.failure !== null || entry.plan?.transient === true;
+}
+
+function failureText(error: unknown): string {
+  return error instanceof Error && error.message
+    ? error.message
+    : 'The export could not be checked.';
+}
+
+/**
  * #2097, #2102, F06: the kernel's STEP and IGES plans (`planExactExport`),
  * read on demand. Nothing is read while no export entry point is open:
  * `wanted` lists the requests the open ones show (the File menu, the
@@ -87,72 +110,51 @@ function targetOf(request: ExactExportRequest): ExactExportTarget {
  * project, document content, row and scope, with the row id an opaque
  * value, so a plan or refusal is shown only for the document it was read
  * for, never for a newer state or another project.
+ *
+ * A read that fails (the worker restarted, the build was cancelled) is
+ * tried again `EXACT_EXPORT_PLAN_RETRIES` times while its entry point is
+ * open, then shown as failed until an entry point opens it again. A
+ * transient plan is shown but not kept: closed and reopened, or clicked,
+ * it is read again.
  */
 export function useExactExportPlans(
   plan: PlanExactExport,
   wanted: readonly ExactExportRequest[],
-  options: { debounceMs?: number; capacity?: number } = {}
+  options: { debounceMs?: number; capacity?: number; retryMs?: number } = {}
 ) {
   const debounceMs = options.debounceMs ?? 120;
   const capacity = options.capacity ?? 16;
+  const retryMs = options.retryMs ?? 400;
   const entries = useRef<Entry[]>([]);
   const planRef = useRef(plan);
   planRef.current = plan;
   const mounted = useRef(true);
   const [, changed] = useReducer((count: number) => count + 1, 0);
 
-  const find = useCallback((request: ExactExportRequest) => {
-    const { document } = request;
-    for (const entry of entries.current) {
+  const matches = useCallback(
+    (entry: Entry, request: ExactExportRequest): boolean => {
+      const { document } = request;
       if (
         entry.projectId !== document.projectId ||
         entry.rowId !== request.rowId ||
         !sameBodies(entry.bodyIds, request.bodyIds)
       )
-        continue;
+        return false;
       if (
-        entry.document === document ||
-        entry.contentKey === exactExportContentKey(document)
-      ) {
-        entry.document = document;
-        return entry;
-      }
-    }
-    return null;
-  }, []);
-
-  const start = useCallback(
-    (request: ExactExportRequest): Entry => {
-      const entry: Entry = {
-        projectId: request.document.projectId,
-        document: request.document,
-        contentKey: exactExportContentKey(request.document),
-        rowId: request.rowId,
-        bodyIds: [...request.bodyIds],
-        plan: null,
-        promise: Promise.resolve(null as never)
-      };
-      entry.promise = planRef.current(request.document, targetOf(request)).then(
-        (read) => {
-          entry.plan = read;
-          if (mounted.current) changed();
-          return read;
-        },
-        (error: unknown) => {
-          // A read that failed (the worker restarted, the build was
-          // cancelled) is not a plan: the next ask reads it again.
-          entries.current = entries.current.filter((other) => other !== entry);
-          if (mounted.current) changed();
-          throw error;
-        }
-      );
-      // `ensure` callers handle the error; the cache only drops the entry.
-      entry.promise.catch(() => undefined);
-      entries.current = [entry, ...entries.current].slice(0, capacity);
-      changed();
-      return entry;
+        entry.document !== document &&
+        entry.contentKey !== exactExportContentKey(document)
+      )
+        return false;
+      entry.document = document;
+      return true;
     },
-    [capacity]
+    []
+  );
+
+  const find = useCallback(
+    (request: ExactExportRequest) =>
+      entries.current.find((entry) => matches(entry, request)) ?? null,
+    [matches]
   );
 
   // `wanted` is a new array each render: read it again only when it names
@@ -173,7 +175,70 @@ export function useExactExportPlans(
     };
   const wantedToken = wantedRef.current.token;
 
+  /** Whether an open entry point shows `entry`'s request now. */
+  const isShown = useCallback(
+    (entry: Entry) =>
+      wantedRef.current.requests.some((request) => matches(entry, request)),
+    [matches]
+  );
+
+  const startRef = useRef<
+    (request: ExactExportRequest, attempt: number) => Entry
+  >(null as never);
+  const start = useCallback(
+    (request: ExactExportRequest, attempt = 0): Entry => {
+      const entry: Entry = {
+        projectId: request.document.projectId,
+        document: request.document,
+        contentKey: exactExportContentKey(request.document),
+        rowId: request.rowId,
+        bodyIds: [...request.bodyIds],
+        plan: null,
+        failure: null,
+        promise: Promise.resolve(null as never)
+      };
+      entry.promise = planRef.current(request.document, targetOf(request)).then(
+        (read) => {
+          entry.plan = read;
+          if (mounted.current) changed();
+          return read;
+        },
+        (error: unknown) => {
+          // A read that failed is not a plan: it is never served from the
+          // cache. While an entry point shows it, it is read again a few
+          // times, then said to have failed until one opens it again.
+          entries.current = entries.current.filter((other) => other !== entry);
+          const shown = mounted.current && isShown(entry);
+          if (shown && attempt < EXACT_EXPORT_PLAN_RETRIES) {
+            setTimeout(() => {
+              if (mounted.current && isShown(entry) && find(request) === null)
+                startRef.current(request, attempt + 1);
+            }, retryMs);
+          } else if (shown) {
+            entry.failure = failureText(error);
+            entries.current = [entry, ...entries.current].slice(0, capacity);
+          }
+          if (mounted.current) changed();
+          throw error;
+        }
+      );
+      // `ensure` callers handle the error; the cache only drops the entry.
+      entry.promise.catch(() => undefined);
+      entries.current = [entry, ...entries.current].slice(0, capacity);
+      changed();
+      return entry;
+    },
+    [capacity, retryMs, find, isShown]
+  );
+  startRef.current = start;
+
   useEffect(() => {
+    // A failed read or a transient plan is kept only while an entry point
+    // shows it: closed, it is read again when one opens.
+    const kept = entries.current.filter(
+      (entry) => !heldOnlyWhileShown(entry) || isShown(entry)
+    );
+    if (kept.length !== entries.current.length) entries.current = kept;
     const missing = wantedRef.current.requests.filter(
       (request) => find(request) === null
     );
@@ -182,7 +247,7 @@ export function useExactExportPlans(
       for (const request of missing) if (find(request) === null) start(request);
     }, debounceMs);
     return () => clearTimeout(timer);
-  }, [wantedToken, debounceMs, find, start]);
+  }, [wantedToken, debounceMs, find, start, isShown]);
 
   useEffect(() => {
     mounted.current = true;
@@ -198,6 +263,7 @@ export function useExactExportPlans(
     if (!request) return { status: 'unknown' };
     const entry = find(request);
     if (entry?.plan) return { status: 'ready', plan: entry.plan };
+    if (entry?.failure) return { status: 'failed', error: entry.failure };
     if (entry) return { status: 'checking' };
     return wantedRef.current.requests.some((other) =>
       sameRequest(other, request)
@@ -206,9 +272,17 @@ export function useExactExportPlans(
       : { status: 'unknown' };
   };
 
-  /** `request`'s plan, read now unless it is cached or being read. */
-  const ensure = (request: ExactExportRequest): Promise<ExactExportPlan> =>
-    (find(request) ?? start(request)).promise;
+  /**
+   * `request`'s plan, read now unless it is cached or being read. A failed
+   * read or a transient plan is read again.
+   */
+  const ensure = (request: ExactExportRequest): Promise<ExactExportPlan> => {
+    const entry = find(request);
+    if (entry && !heldOnlyWhileShown(entry)) return entry.promise;
+    if (entry)
+      entries.current = entries.current.filter((other) => other !== entry);
+    return start(request).promise;
+  };
 
   return { stateFor, ensure };
 }

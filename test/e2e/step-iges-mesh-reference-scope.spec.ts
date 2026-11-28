@@ -512,3 +512,129 @@ test('STEP of a part pinned to a failing row writes the active box, and the row 
   await expect(wideStep).toHaveAttribute('title', refusal);
   expect(errors).toEqual([]);
 });
+
+/**
+ * Preview P2: on a phone, Project › Export's STEP and IGES rows wrap their
+ * reason inside the row. Kept to one line, the omission note and the
+ * mesh-only refusal set the sheet's width once "Checking…" resolved: the
+ * STEP row grew from 374 to 996 px, and the text ran offscreen or was cut
+ * short.
+ */
+test.describe('the compact project sheet at 390 px', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  function scanProject(name: string, withBox: boolean) {
+    let document = createProjectDocument(name, toUserId('user_e2e'));
+    if (withBox)
+      document = addPrimitiveFeature(document, {
+        name: 'Plate',
+        bodyName: 'Plate',
+        primitiveKind: 'box',
+        dimensions: { width: 20, height: 10, depth: 4 }
+      });
+    return importMeshBody(document, {
+      name: 'Scan of the left-hand mounting bracket',
+      artifactId: 'artifact_compact_scan',
+      sourceName: 'scan.stl',
+      ...coincidentBoxSoup()
+    }).document;
+  }
+
+  for (const { withBox, reason } of [
+    {
+      withBox: false,
+      reason:
+        /^STEP and IGES need an exact solid, and “.+” is a mesh reference\. Export it as STL from Export mesh… instead\.$/
+    },
+    {
+      withBox: true,
+      reason:
+        /^Mesh reference “.+” is left out of STEP and IGES: it has no exact solid\. Export it as STL from Export mesh… instead\.$/
+    }
+  ])
+    test(`keeps STEP and IGES rows on screen with ${withBox ? 'the omission note' : 'the mesh-only refusal'} wrapped`, async ({
+      page
+    }) => {
+      test.setTimeout(120_000);
+      const document = scanProject(
+        withBox ? 'Bracket and scan' : 'Bracket scan',
+        withBox
+      );
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.addInitScript(() =>
+        localStorage.setItem('openzcad.layout:v1', 'compact')
+      );
+      await stubApi(page);
+      await page.route('**/api/projects', (route) =>
+        route.request().method() === 'POST'
+          ? route.fulfill({
+              status: 201,
+              json: {
+                project: {
+                  projectId: document.projectId,
+                  name: document.name,
+                  revisionCount: 1,
+                  updatedAt: new Date().toISOString()
+                },
+                document
+              }
+            })
+          : route.fulfill({ json: { projects: [] } })
+      );
+      await page.goto('/');
+      await page.getByLabel('Project name').first().fill(document.name);
+      await page.getByRole('button', { name: 'New project' }).tap();
+      await expect(
+        page.locator('.app-shell[data-shell="compact"]')
+      ).toBeVisible({ timeout: 60_000 });
+      await expect(page.locator('.viewer-host canvas')).toBeVisible({
+        timeout: 60_000
+      });
+      await page
+        .locator('.compact-header')
+        .getByRole('button', { name: document.name, exact: true })
+        .tap();
+      const sheet = page.locator('.compact-sheet');
+      await expect(
+        sheet.getByRole('heading', { name: 'Project' })
+      ).toBeVisible();
+      const rows = ['file-export-step', 'file-export-iges'].map((id) =>
+        sheet.locator(`[data-sheet-row="${id}"]`)
+      );
+      for (const row of rows)
+        await expect(row.locator('.compact-menu-detail')).toHaveText(reason, {
+          timeout: 60_000
+        });
+      await rows[0]!.scrollIntoViewIfNeeded();
+      const widths = await sheet
+        .locator('.compact-menu-row')
+        .evaluateAll((elements) =>
+          elements.map((element) => {
+            const box = element.getBoundingClientRect();
+            const detail = element.querySelector('.compact-menu-detail');
+            return {
+              row: element.getAttribute('data-sheet-row'),
+              left: Math.round(box.left),
+              right: Math.round(box.right),
+              // A detail cut short scrolls past its own box.
+              cut: detail
+                ? detail.scrollWidth > detail.clientWidth + 1 ||
+                  detail.scrollHeight > detail.clientHeight + 1
+                : false
+            };
+          })
+        );
+      expect(widths.length).toBeGreaterThan(2);
+      for (const entry of widths) {
+        expect(entry.left, `${entry.row} left edge`).toBeGreaterThanOrEqual(0);
+        expect(entry.right, `${entry.row} right edge`).toBeLessThanOrEqual(390);
+        expect(entry.cut, `${entry.row} detail cut short`).toBe(false);
+      }
+      // The page never scrolls sideways.
+      expect(
+        await page.evaluate(
+          () => window.document.documentElement.scrollWidth <= window.innerWidth
+        )
+      ).toBe(true);
+    });
+});

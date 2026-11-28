@@ -18,7 +18,14 @@ import {
   type ExactExportTarget,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
-import { toUserId, type BodyId, type ProjectDocument } from '@openzcad/shared';
+import {
+  toUserId,
+  type BodyId,
+  type ImportedSourceReference,
+  type ProjectDocument
+} from '@openzcad/shared';
+import { CommandManager, commandFactories } from '@openzcad/command-system';
+import { createHash } from 'node:crypto';
 import {
   RemusKernel,
   loadRemusTranslators
@@ -538,6 +545,70 @@ describe(
       expect(active.refusal).toMatch(
         /^Export refused: Assemble shows Box in Wide/
       );
+    });
+
+    it('marks a plan read while an import source is unreachable as transient (P2)', async () => {
+      // A box as STEP bytes, imported by reference: the bytes live outside
+      // the document, as a cloud-backed import's do.
+      let seed = createProjectDocument('Seed', user);
+      seed = addPrimitiveFeature(seed, {
+        name: 'Box',
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 4, depth: 6 }
+      });
+      const bytes = new TextEncoder().encode(
+        await adapter.exportStep(seed, [...seed.bodyOrder])
+      );
+      const ref: ImportedSourceReference = {
+        marker: 'openzcad-source-ref',
+        version: 1,
+        hashAlgorithm: 'sha256',
+        checksumSha256: createHash('sha256').update(bytes).digest('hex'),
+        logicalBytes: bytes.byteLength
+      };
+      const manager = new CommandManager(
+        createProjectDocument('Referenced import', user)
+      );
+      manager.execute(
+        commandFactories.importStep({
+          name: 'Referenced STEP',
+          artifactId: 'artifact_plan_transient',
+          sourceName: 'referenced.step',
+          stepSourceRef: ref
+        })
+      );
+      const document = manager.document;
+      // The first read fails as the browser resolver does offline or on a
+      // stalled download; the source is reachable again after it.
+      let reachable = false;
+      const sourced = await createExactKernelAdapter({
+        resolveSourceBytes: async () => {
+          if (!reachable)
+            throw new Error(
+              'Import source for "referenced.step" is not in local storage and could not be fetched.'
+            );
+          return bytes;
+        }
+      });
+      try {
+        const offline = await sourced.planExactExport(document, {
+          rowId: null
+        });
+        expect(offline).toMatchObject({
+          bodyIds: [],
+          refusal: 'Show a body before exporting.',
+          transient: true
+        });
+        reachable = true;
+        const online = await sourced.planExactExport(document, {
+          rowId: null
+        });
+        expect(online.refusal).toBeNull();
+        expect(online.bodyIds).toHaveLength(1);
+        expect(online.transient).toBeUndefined();
+      } finally {
+        sourced.dispose();
+      }
     });
   }
 );
