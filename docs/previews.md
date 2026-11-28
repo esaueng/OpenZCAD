@@ -77,6 +77,11 @@ git commit -m "fix(web): ..." -m "Preview: yes"
 git commit --allow-empty -m "chore: request a Preview" -m "Preview: yes"
 ```
 
+Push that empty commit on its own. Pushed together with unpushed changes
+that the watch paths skip (docs, tests), the push is skipped as a whole
+before the gate ever reads the trailer; push those changes first. A push of
+the empty commit alone has no files, which always builds.
+
 A Preview stays at the last commit that requested it. A preview review of a
 later head may use it when the commits since then touch only paths the
 watch paths below skip; otherwise request a new one.
@@ -86,13 +91,18 @@ The dashboard holds the settings, copied from `scripts/workers-builds.mjs`:
 | Setting | Value |
 | --- | --- |
 | Preview build command | empty |
-| Preview command | `node scripts/workers-builds.mjs preview -- 'pnpm install --frozen-lockfile && <the Preview build>'` |
+| Preview command | `if [ -f scripts/workers-builds.mjs ]; then node scripts/workers-builds.mjs preview -- 'pnpm install --frozen-lockfile && <the Preview build>'; else echo 'No Preview: merge main to use the Preview gate.'; fi` |
 | Preview build variable | `SKIP_DEPENDENCY_INSTALL=1` (the gated command installs) |
 | Production commands | unchanged: every push to `main` deploys |
 
-Keep the gated command in one quoted argument. Unquoted, the dashboard's
-shell would split it at `&&` and run the build after the gate even when the
-gate skips.
+Keep the gated command in one quoted argument; the gate refuses anything
+else. Unquoted, the dashboard's shell would split it at `&&` and run the
+build after the gate even when the gate skips. The `if` covers branches cut
+before the gate existed: they skip until they merge main.
+
+Each existing Preview keeps a copy of the base settings from when it was
+created, so a change to the Preview settings must also reach them: in the
+API, `PATCH /accounts/{account}/builds/workers/{worker_tag}?patch_existing_previews=true`.
 
 ### Build watch paths
 

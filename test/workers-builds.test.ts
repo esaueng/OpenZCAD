@@ -62,6 +62,20 @@ describe('Workers Builds watch paths', () => {
     expect(required.filter((path) => !pathTriggersBuild(path))).toEqual([]);
   });
 
+  it('keeps building static assets, whatever they are named', () => {
+    // Vite copies apps/web/public verbatim, so a test-like name is still shipped.
+    const assets = trackedFiles.filter((path) => path.startsWith('apps/web/public/'));
+    expect(assets.length).toBeGreaterThan(0);
+    for (const path of [
+      ...assets,
+      'apps/web/public/diagnostics.test.mjs',
+      'apps/web/public/fixtures/sample.spec.js',
+      'apps/web/public/docs/help.md'
+    ]) {
+      expect(pathTriggersBuild(path), path).toBe(true);
+    }
+  });
+
   it('keeps building the desktop version manifests the build cross-checks', () => {
     for (const { path } of APP_VERSION_FILES) expect(pathTriggersBuild(path)).toBe(true);
   });
@@ -174,7 +188,8 @@ describe('Preview trailer gate', () => {
     }
   });
 
-  it('refuses to run without a command', () => {
-    expect(() => runPreviewGate([])).toThrow(/command/);
+  it('refuses anything but one quoted command', () => {
+    expect(() => runPreviewGate([])).toThrow(/one quoted command/);
+    expect(() => runPreviewGate(['pnpm', 'build'])).toThrow(/one quoted command/);
   });
 });

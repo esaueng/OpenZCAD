@@ -28,7 +28,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { pushTriggersBuild as wouldBuild } from './workers-builds.mjs';
+import { BUILD_WATCH_PATHS, pushTriggersBuild as wouldBuild } from './workers-builds.mjs';
 
 const run = promisify(execFile);
 
@@ -201,7 +201,10 @@ async function analyse(pr, fallback) {
 
 // ---- Run.
 
-const cache = existsSync(CACHE) ? JSON.parse(readFileSync(CACHE, 'utf8')) : {};
+// Cached results depend on the rules, so a rules edit starts a fresh cache.
+const RULES_KEY = JSON.stringify([BUILD_WATCH_PATHS, MUST_BUILD.map(String)]);
+const stored = existsSync(CACHE) ? JSON.parse(readFileSync(CACHE, 'utf8')) : null;
+const cache = stored?.rules === RULES_KEY ? stored.prs : {};
 const results = [];
 const pending = [];
 async function flush() {
@@ -221,7 +224,7 @@ try {
   }
   await flush();
 } finally {
-  writeFileSync(CACHE, JSON.stringify(cache));
+  writeFileSync(CACHE, JSON.stringify({ rules: RULES_KEY, prs: cache }));
 }
 
 const sum = (k) => results.reduce((n, r) => n + Number(r[k]), 0);

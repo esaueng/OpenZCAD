@@ -15,6 +15,7 @@ export function pushTriggersBuild(
 ): boolean;
 export function previewRequested(trailerValues: readonly string[]): boolean;
 export function runPreviewGate(
+  /** Exactly one element: the command, run through the shell as written. */
   command: readonly string[],
   options?: {
     cwd?: string;

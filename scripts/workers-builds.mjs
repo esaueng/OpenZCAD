@@ -8,8 +8,9 @@
  *   node scripts/workers-builds.mjs watch-paths
  *     Print the include and exclude lists as JSON for the dashboard or API.
  *
- *   node scripts/workers-builds.mjs preview -- <command...>
- *     The Preview command. Runs <command...> through the shell only when the
+ *   node scripts/workers-builds.mjs preview -- '<command>'
+ *     The Preview command. Runs <command>, one quoted argument, through the
+ *     shell only when the
  *     pushed head commit carries a `Preview: yes` trailer; otherwise it says
  *     so and exits 0 before anything is installed or built.
  */
@@ -50,7 +51,6 @@ export const BUILD_WATCH_PATHS = Object.freeze({
     '.github/*',
     '*.test.ts',
     '*.test.tsx',
-    '*.test.mjs',
     '*.spec.ts',
     'playwright*',
     'vitest*',
@@ -131,7 +131,12 @@ function headPreviewTrailers(cwd) {
  * runs, 0 when the head commit did not ask for a Preview.
  */
 export function runPreviewGate(command, { cwd = process.cwd(), env = process.env, log = console } = {}) {
-  if (command.length === 0) throw new Error('preview needs a command after --');
+  // One argument, run as written: joining several would re-split them as
+  // shell words, and an unquoted `&&` in the Preview command would already
+  // have run the build outside the gate.
+  if (command.length !== 1 || !command[0].trim()) {
+    throw new Error("preview needs exactly one quoted command after --, e.g. -- 'pnpm install && pnpm build'");
+  }
   const branch = env.WORKERS_CI_BRANCH ?? 'this branch';
   const commit = (env.WORKERS_CI_COMMIT_SHA ?? 'HEAD').slice(0, 12);
   if (!previewRequested(headPreviewTrailers(cwd))) {
@@ -141,8 +146,8 @@ export function runPreviewGate(command, { cwd = process.cwd(), env = process.env
     );
     return 0;
   }
-  log.log(`Building the Preview for ${branch} at ${commit}: ${command.join(' ')}`);
-  const result = spawnSync(command.join(' '), { cwd, env, shell: true, stdio: 'inherit' });
+  log.log(`Building the Preview for ${branch} at ${commit}: ${command[0]}`);
+  const result = spawnSync(command[0], { cwd, env, shell: true, stdio: 'inherit' });
   if (result.error) throw result.error;
   return result.status ?? 1;
 }
@@ -154,7 +159,7 @@ function main(argv) {
     return 0;
   }
   if (mode === 'preview' && rest[0] === '--') return runPreviewGate(rest.slice(1));
-  throw new Error('Usage: workers-builds.mjs watch-paths | preview -- <command...>');
+  throw new Error("Usage: workers-builds.mjs watch-paths | preview -- '<command>'");
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
