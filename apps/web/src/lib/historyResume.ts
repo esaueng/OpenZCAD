@@ -271,3 +271,28 @@ export function activeResumePrompt<
     ? pending
     : null;
 }
+
+/**
+ * Each failure with its history step (1-based, in `features` order) when
+ * another feature in the document shares its name. Copies and auto names
+ * can leave two rows called "Fillet 1"; the Resume dialog lists failures by
+ * name, so without the step a namesake's failure could not be told from the
+ * row that builds. A name no other feature has is left as it is.
+ */
+export function withNamesakeSteps<
+  T extends { featureId: FeatureId; name: string }
+>(
+  failures: readonly T[],
+  features: readonly Pick<FeatureNode, 'featureId' | 'name'>[]
+): (T & { step?: number })[] {
+  const uses = new Map<string, number>();
+  for (const feature of features)
+    uses.set(feature.name, (uses.get(feature.name) ?? 0) + 1);
+  return failures.map((failure) => {
+    if ((uses.get(failure.name) ?? 0) < 2) return failure;
+    const index = features.findIndex(
+      (feature) => feature.featureId === failure.featureId
+    );
+    return index < 0 ? failure : { ...failure, step: index + 1 };
+  });
+}

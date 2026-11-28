@@ -1,3 +1,10 @@
+import {
+  displayLengthName,
+  documentDisplayUnits,
+  type ProjectDocument
+} from '@openzcad/shared';
+import { formatShownLength } from '../displayUnits';
+
 /**
  * A fillet's or chamfer's refusal as its command bar reads it. The exact
  * kernel's sentence is unit-free and opens with the feature's own name
@@ -103,24 +110,64 @@ const BARE_WALL_THAT_BUILDS = new RegExp(
 );
 
 /**
+ * How a refusal's sizes are shown. The adapter quotes them in the
+ * document's stored unit. A document writes each in its display unit
+ * (`documentDisplayUnits`), converted with `formatShownLength`, so an inch
+ * view of a millimetre model reads `0.5 in`, never `12.7 mm`. A bare unit
+ * name is put after the size as quoted.
+ */
+export type RefusalSizeUnit =
+  string | Pick<ProjectDocument, 'units' | 'displayUnits'>;
+
+/** One quoted stored-unit size as `unit` shows it, with its unit. */
+export function refusalSizeText(size: string, unit: RefusalSizeUnit): string {
+  if (typeof unit === 'string') return `${size} ${unit}`;
+  const shown = documentDisplayUnits(unit);
+  // Shown in its own unit, the size keeps the adapter's digits.
+  return shown === unit.units
+    ? `${size} ${displayLengthName(shown)}`
+    : formatShownLength(Number(size), unit.units, shown);
+}
+
+/**
  * The document's unit after each size the adapter's blend sentence quotes:
  * the refused one and the one that builds, each on its own, and neither
  * when it already has a unit. Only text that opens with that sentence is
  * changed, so pass the adapter's own text (`withoutFeatureLead`). A refused
  * Shell's wall limit, and the wall it was built at instead, take the unit
- * the same way.
+ * the same way. Given the document, each size is written in its display
+ * unit (`RefusalSizeUnit`).
  */
-export function blendSizesWithUnit(adapterText: string, unit: string): string {
+export function blendSizesWithUnit(
+  adapterText: string,
+  unit: RefusalSizeUnit
+): string {
   if (BARE_WALL_LIMIT.test(adapterText)) {
-    return adapterText.replace(BARE_WALL_LIMIT, `$1$2 ${unit}.`);
+    return adapterText.replace(
+      BARE_WALL_LIMIT,
+      (_, lead: string, size: string) =>
+        `${lead}${refusalSizeText(size, unit)}.`
+    );
   }
   if (BARE_WALL_THAT_BUILDS.test(adapterText)) {
-    return adapterText.replace(BARE_WALL_THAT_BUILDS, `$1$2 ${unit}$3`);
+    return adapterText.replace(
+      BARE_WALL_THAT_BUILDS,
+      (_, lead: string, size: string, tail: string) =>
+        `${lead}${refusalSizeText(size, unit)}${tail}`
+    );
   }
   if (!ADAPTER_SENTENCE.test(adapterText)) return adapterText;
   return adapterText
-    .replace(BARE_REFUSED_SIZE, `$1$3 ${unit}`)
-    .replace(BARE_QUOTED_SIZE, `$1$3 ${unit} builds here.`);
+    .replace(
+      BARE_REFUSED_SIZE,
+      (_, lead: string, _dimension: string, size: string) =>
+        `${lead}${refusalSizeText(size, unit)}`
+    )
+    .replace(
+      BARE_QUOTED_SIZE,
+      (_, lead: string, _dimension: string, size: string) =>
+        `${lead}${refusalSizeText(size, unit)} builds here.`
+    );
 }
 
 /**
@@ -132,7 +179,7 @@ export function blendSizesWithUnit(adapterText: string, unit: string): string {
  */
 export function blendRefusalText(
   refusal: string,
-  unit: string | null,
+  unit: RefusalSizeUnit | null,
   featureName?: string | null
 ): string {
   const { text, adapterText } = withoutFeatureLead(refusal, featureName);

@@ -204,3 +204,61 @@ describe('each size takes the unit on its own', () => {
     );
   });
 });
+
+// Preview check of #2440: an inch view of a millimetre model quoted a
+// fillet's sizes in millimetres. The sizes are stored-unit lengths; given
+// the document, they are written in its display unit.
+describe("a refusal's sizes in the document's display unit", () => {
+  const fillet =
+    'Fillet could not be created on 1 selected edge with radius 12.7. Try a smaller radius: radius 6.35 builds here.';
+
+  it('converts a millimetre model shown in inches', () => {
+    expect(
+      blendSizesWithUnit(fillet, { units: 'mm', displayUnits: 'inch' })
+    ).toBe(
+      'Fillet could not be created on 1 selected edge with radius 0.5 in. Try a smaller radius: radius 0.25 in builds here.'
+    );
+  });
+
+  it("keeps the adapter's digits when the model is shown in its own unit", () => {
+    const text =
+      'Fillet could not be created on 1 selected edge with radius 0.5. Try a smaller radius: radius 0.12345 builds here.';
+    expect(blendSizesWithUnit(text, { units: 'inch' })).toBe(
+      blendSizesWithUnit(text, 'in')
+    );
+    expect(blendSizesWithUnit(text, { units: 'inch' })).toContain(
+      'radius 0.12345 in builds here.'
+    );
+  });
+
+  it("converts a refused Shell's wall limit", () => {
+    expect(
+      blendSizesWithUnit(
+        'This wall fills a round section of the body, so no opening is left through it. Use a wall thinner than 25.4.',
+        { units: 'mm', displayUnits: 'inch' }
+      )
+    ).toBe(
+      'This wall fills a round section of the body, so no opening is left through it. Use a wall thinner than 1 in.'
+    );
+  });
+
+  it('never converts a size twice', () => {
+    const once = blendSizesWithUnit(fillet, {
+      units: 'mm',
+      displayUnits: 'inch'
+    });
+    expect(
+      blendSizesWithUnit(once, { units: 'mm', displayUnits: 'inch' })
+    ).toBe(once);
+  });
+
+  it('converts through the lead once it is removed as the feature name', () => {
+    expect(
+      blendRefusalText(
+        `Feature "Fillet 1": ${fillet}`,
+        { units: 'mm', displayUnits: 'inch' },
+        'Fillet 1'
+      )
+    ).toContain('radius 0.5 in.');
+  });
+});

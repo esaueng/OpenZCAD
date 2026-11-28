@@ -2362,6 +2362,7 @@ import {
   rowResumeAlreadyFailing,
   withFeatureAttribution,
   validateHistoryResume,
+  withNamesakeSteps,
   type RollbackMarkerMove,
   type RowResume
 } from './lib/historyResume';
@@ -44842,7 +44843,7 @@ export function App() {
                   // last request that built stays on screen meanwhile.
                   refusalInput={inPlace.refusalInput}
                   refusalPick={inPlace.refusalPick}
-                  unitLabel={displayLengthName(doc.units)}
+                  unitLabel={doc}
                   onTrySize={(dimension, size) => {
                     // The proved size is stored-unit; the panel reads a
                     // plain number in the display unit (I03).
@@ -45706,8 +45707,15 @@ export function App() {
             <ResumeHistoryDialog
               action={pendingResume.label}
               {...(pendingResume.row ? { row: pendingResume.row } : {})}
-              failures={pendingResume.failures}
-              unitLabel={doc ? displayLengthName(doc.units) : null}
+              failures={
+                doc
+                  ? withNamesakeSteps(
+                      pendingResume.failures,
+                      listFeaturesInOrder(doc)
+                    )
+                  : pendingResume.failures
+              }
+              unitLabel={doc}
               onKeep={() => {
                 setPendingResume(null);
                 setStatus(

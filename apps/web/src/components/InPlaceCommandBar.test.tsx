@@ -1405,6 +1405,32 @@ describe('a blend refused at a size another builds at', () => {
     expect(onTrySize).toHaveBeenCalledWith('radius', 6.25);
   });
 
+  // Preview check of #2440: an inch view of a millimetre model quoted the
+  // sizes in millimetres. The proved size is still handed back stored.
+  it("writes the sizes in the document's display unit", () => {
+    const onTrySize = vi.fn();
+    render(
+      <InPlaceCommandBar
+        title="Edit Fillet"
+        hint="Drag the radius"
+        refusal={
+          'Feature "Fillet": Fillet could not be created on 12 selected edges with radius 12.7. Try a smaller radius: radius 6.35 builds here.'
+        }
+        refusalFeatureName="Fillet"
+        unitLabel={{ units: 'mm', displayUnits: 'inch' }}
+        onTrySize={onTrySize}
+        canFinish={false}
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(
+      /^Fillet could not be created on 12 selected edges with radius 0\.5 in\. Try a smaller radius: radius 0\.25 in builds here\.$/
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Use 0.25 in' }));
+    expect(onTrySize).toHaveBeenCalledWith('radius', 6.35);
+  });
+
   // Re-check of #2405: a name holding `": ` read like the adapter's
   // sentence, so the bar's fallback put the unit after the name's size.
   const SPOOF =
