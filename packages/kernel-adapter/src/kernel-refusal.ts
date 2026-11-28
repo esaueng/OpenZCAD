@@ -89,6 +89,21 @@ export type KernelRefusalFamily =
   /** A saved edge or face selection that no longer resolves (adapter). */
   | 'reference';
 
+/**
+ * The cause recorded on `kernelRefusal.reason` when an operation stopped
+ * because a body has a sealed internal cavity: a second, inner shell that
+ * encloses a void (issues #2383–#2386).
+ *
+ * The category says no more than that the engine would not do it, and the
+ * copy written for the category then advised a smaller angle, a different
+ * plane or a repositioned overlap, none of which can help. Each family
+ * records this only where it is established: a modeling operation where the
+ * kernel names the cavity shells (`remus-operation-refusal.ts`), a boolean
+ * where the same pair builds once the cavities are ignored and the body it
+ * should build has material (`exact-boolean-refusal.ts`).
+ */
+export const SEALED_CAVITY_REASON = 'sealed_cavity';
+
 export interface KernelRefusalInit {
   family: KernelRefusalFamily;
   category: KernelRefusalCategory;
@@ -113,6 +128,13 @@ export interface KernelRefusalInit {
    * strictly inside it is not refused for this reason.
    */
   limit?: number;
+  /**
+   * A value of the refused parameter the adapter built with the same inputs
+   * while reading the cause, where that is all it proved: a wall thickness
+   * a refused Shell builds at. Not a limit: values between it and the
+   * refused one were not tried.
+   */
+  builds?: number;
   cause?: unknown;
 }
 
@@ -132,6 +154,7 @@ export class KernelRefusal extends Error {
   readonly kernelReason?: string;
   readonly neighborSurfaceType?: string;
   readonly limit?: number;
+  readonly builds?: number;
 
   constructor(init: KernelRefusalInit) {
     super(
@@ -152,6 +175,9 @@ export class KernelRefusal extends Error {
     }
     if (init.limit !== undefined) {
       this.limit = init.limit;
+    }
+    if (init.builds !== undefined) {
+      this.builds = init.builds;
     }
   }
 }
@@ -231,6 +257,8 @@ export interface KernelRefusalRecord {
   neighborSurfaceType?: string;
   /** {@link KernelRefusal.limit}, when the refusal named one. */
   limit?: number;
+  /** {@link KernelRefusal.builds}, when the adapter built one. */
+  builds?: number;
 }
 
 /** The record for an error, or undefined when the kernel gave no category. */
@@ -251,7 +279,8 @@ export function kernelRefusalRecordOf(
     ...(refusal.neighborSurfaceType
       ? { neighborSurfaceType: refusal.neighborSurfaceType }
       : {}),
-    ...(refusal.limit !== undefined ? { limit: refusal.limit } : {})
+    ...(refusal.limit !== undefined ? { limit: refusal.limit } : {}),
+    ...(refusal.builds !== undefined ? { builds: refusal.builds } : {})
   };
 }
 

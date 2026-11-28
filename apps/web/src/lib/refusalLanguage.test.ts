@@ -1,14 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  BOOLEAN_SEALED_CAVITY,
+  DRAFT_SEALED_CAVITY,
   FACE_SWEEP_BLOCKED,
   FACE_SWEEP_UNPROVEN,
   GENERIC_REFUSAL,
   MIRROR_SOURCE_UNAVAILABLE,
+  SEALED_CAVITY_UNSUPPORTED,
+  SHELL_ADJACENT_OPENINGS,
+  SHELL_FILLET_AT_OPENING,
+  SHELL_NO_FLAT_RIM,
   SPLIT_PLANE_MISSES,
   SPLIT_PLANE_ON_EDGE,
   SPLIT_CURVED_SECTION,
   SPLIT_PLANE_ON_FACE,
   SPLIT_PLANE_TOUCHES,
+  SPLIT_SEALED_CAVITY,
   TARGET_BODY_UNAVAILABLE,
   editTargetMissingSentence,
   plainRefusal,
@@ -221,6 +228,21 @@ describe('plainRefusal', () => {
       [
         'offset: move-face would change topology: conical cap reaches or crosses its support apex',
         'The conical end would collapse at that distance. Try a smaller offset.'
+      ],
+      [
+        // #2189: the kernel's own refusal of a coil pitched too finely.
+        'invalid input: helical sweep coils would overlap: the profile spans 2.993766783018019 along the axis, at least the pitch 2.99',
+        'The coils would overlap: one turn must climb further than the profile is tall. Increase Pitch or Height, or wind less than one full turn.'
+      ],
+      [
+        // #2188: the adapter's, from the profile's own curves.
+        'helical sweep coils would overlap: one turn carries the profile 2.997 along the axis, onto itself',
+        'The coils would overlap: one turn must climb further than the profile is tall. Increase Pitch or Height, or wind less than one full turn.'
+      ],
+      [
+        // The adapter's check ran out of the work it is allowed.
+        'helical sweep coils could not be checked: the profile was not shown clear of itself one turn on within 2000000 steps',
+        'The coils could not be shown to clear one another: the profile is too intricate to check this close. Increase Pitch or Height, simplify the profile, or wind less than one full turn.'
       ],
       [
         'resize blend: radial resize intersects nonincident meridian boundaries 2 and 7',
@@ -612,9 +634,11 @@ describe('kernel refusals named in the 2026-11-14 production QA', () => {
       'The shell could not be built with this wall thickness. Try a thinner wall or different open faces.'
     ],
     [
-      // Issue #1630: no wall thickness helps, so the thickness advice is wrong.
+      // Issues #1630, #2239, #2240: three shells end in this sentence, and
+      // a thinner wall helps one of them. Without a typed cause the line
+      // claims neither.
       "Remus shell refused: shell: unsupported configuration: a free loop of the shelled body lies in none of the opened faces' planes, so there is no face that closes it",
-      'Shell cannot close this opening yet: the wall it exposes has no flat rim. That happens when two open faces share an edge, or a fillet or other rounded face blends into an open face. A thinner wall will not help. Open faces that do not touch, or suppress the fillet.'
+      'Shell cannot close this opening yet: the wall it exposes has no flat rim. Try opening different faces, or a different wall thickness.'
     ],
     [
       'resize blend: exact reconstruction refused: blend-aware planar move requires a prismatic sharp support neighborhood',
@@ -919,6 +943,158 @@ describe('a Split section the kernel could not build across a curved face', () =
 
 // The command bar puts the document's unit after a blend refusal's sizes;
 // History and Resume read refusals through the same helper.
+describe('a refused Shell, by the cause the adapter proved', () => {
+  // Issues #1630, #2239 and #2240: one kernel sentence, three causes, and a
+  // thinner wall helps exactly one of them.
+  const kernelWords =
+    "Remus shell refused: shell: unsupported configuration: a free loop of the shelled body lies in none of the opened faces' planes, so there is no face that closes it";
+  const typed = (reason?: string, limit?: number) => ({
+    family: 'modeling' as const,
+    category: 'unsupported',
+    code: 'shell_refused',
+    ...(reason ? { reason } : {}),
+    ...(limit !== undefined ? { limit } : {})
+  });
+
+  it('says a thinner wall will not help only where none does', () => {
+    const adjacent = plainRefusal(kernelWords, typed('adjacent_openings'));
+    expect(adjacent.message).toBe(SHELL_ADJACENT_OPENINGS);
+    expect(adjacent.message).toContain('A thinner wall will not help');
+    expect(adjacent.detail).toBe(kernelWords);
+    const fillet = plainRefusal(kernelWords, typed('rounded_face_at_opening'));
+    expect(fillet.message).toBe(SHELL_FILLET_AT_OPENING);
+    expect(fillet.message).toContain('A thinner wall will not help');
+    expect(fillet.detail).toBe(kernelWords);
+  });
+
+  it('names the wall to stay under where a thinner wall builds', () => {
+    const plain = plainRefusal(
+      kernelWords,
+      typed('wall_closes_round_section', 14)
+    );
+    expect(plain.message).toBe(
+      'This wall fills a round section of the body, so no opening is left through it. Use a wall thinner than 14.'
+    );
+    expect(plain.message).not.toContain('will not help');
+    expect(plain.detail).toBe(kernelWords);
+    // A radius the kernel read a rounding step off is still said plainly.
+    expect(
+      plainRefusal(
+        kernelWords,
+        typed('wall_closes_round_section', 13.999999999999998)
+      ).message
+    ).toContain('thinner than 14.');
+    expect(
+      plainRefusal(kernelWords, typed('wall_closes_round_section', 0.375))
+        .message
+    ).toContain('thinner than 0.375.');
+  });
+
+  it('says only that a thinner wall builds where that is all the adapter proved', () => {
+    // Review of #2457: the trial wall built a blind pocket that never came
+    // near the round section, so the section is not named as the cause.
+    const plain = plainRefusal(kernelWords, {
+      ...typed('thinner_wall_builds'),
+      builds: 13.986
+    });
+    expect(plain.message).toBe(
+      'Shell cannot build this wall thickness yet. A wall of 13.986 builds with the same openings.'
+    );
+    expect(plain.message).not.toContain('round section');
+    expect(plain.message).not.toContain('will not help');
+    expect(plain.detail).toBe(kernelWords);
+    // A rounding step in the trial wall is not printed.
+    expect(
+      plainRefusal(kernelWords, {
+        ...typed('thinner_wall_builds'),
+        builds: 13.986000000000002
+      }).message
+    ).toContain('A wall of 13.986 builds');
+    // Without the wall that built there is nothing proved to say.
+    for (const builds of [undefined, Number.NaN, 0, -3]) {
+      expect(
+        plainRefusal(kernelWords, {
+          ...typed('thinner_wall_builds'),
+          ...(builds !== undefined ? { builds } : {})
+        }).message
+      ).toBe(SHELL_NO_FLAT_RIM);
+    }
+    // The card's sentence carries the document's unit, once.
+    const once = plainRefusalSentence(
+      `Feature "Shell 1": ${kernelWords}`,
+      { ...typed('thinner_wall_builds'), builds: 13.986 },
+      'mm',
+      'Shell 1'
+    );
+    expect(once).toBe(
+      'Shell cannot build this wall thickness yet. A wall of 13.986 mm builds with the same openings.'
+    );
+    expect(plainRefusalSentence(once, undefined, 'mm')).toBe(once);
+  });
+
+  it('names no number it was not given', () => {
+    for (const limit of [undefined, Number.NaN, 0, -3]) {
+      expect(
+        plainRefusal(kernelWords, typed('wall_closes_round_section', limit))
+          .message
+      ).toBe(
+        'This wall fills a round section of the body, so no opening is left through it. Use a thinner wall.'
+      );
+    }
+  });
+
+  it('claims nothing about a thinner wall where no cause was proved', () => {
+    for (const classification of [undefined, typed(), typed('unheard_of')]) {
+      const plain = plainRefusal(kernelWords, classification);
+      expect(plain.message).toBe(SHELL_NO_FLAT_RIM);
+      expect(plain.message).not.toContain('will not help');
+    }
+  });
+
+  it('keeps the thickness advice for a shell refused in other words', () => {
+    expect(
+      plainRefusal(
+        'Remus shell refused: shell interference: offset faces 4 and 9 cross',
+        typed()
+      ).message
+    ).toBe(
+      'The shell could not be built with this wall thickness. Try a thinner wall or different open faces.'
+    );
+  });
+
+  it("keeps the adapter's own sentence for a wall its standing walls cannot fit", () => {
+    // #2153: refused before the kernel is asked, in the adapter's words.
+    const sentence =
+      'Shell thickness is oversized for the target solid: the walls it leaves standing would meet. Use a thinner wall.';
+    expect(plainRefusal(sentence)).toEqual({ message: sentence });
+  });
+
+  it.each([
+    ['mm', 'mm'],
+    ['in', 'in']
+  ])('writes %s after the wall limit, once', (unit) => {
+    const once = plainRefusalSentence(
+      `Feature "Shell 1": ${kernelWords}`,
+      typed('wall_closes_round_section', 14),
+      unit,
+      'Shell 1'
+    );
+    expect(once).toBe(
+      `This wall fills a round section of the body, so no opening is left through it. Use a wall thinner than 14 ${unit}.`
+    );
+    expect(plainRefusalSentence(once, undefined, unit)).toBe(once);
+    // The sentences without a number are left as they are.
+    expect(
+      plainRefusalSentence(
+        `Feature "Shell 1": ${kernelWords}`,
+        typed('adjacent_openings'),
+        unit,
+        'Shell 1'
+      )
+    ).toBe(SHELL_ADJACENT_OPENINGS);
+  });
+});
+
 describe('plainRefusalSentence', () => {
   const raw =
     'Feature "Chamfer 1": Chamfer could not be created on 1 selected edge with distance 0.5. Try a smaller distance: distance 0.095 builds here.';
@@ -994,5 +1170,94 @@ describe('plainRefusalSentence with a name that reads like the refusal', () => {
 
   it('writes no unit without it', () => {
     expect(plainRefusalSentence(raw, undefined, 'in')).not.toMatch(/\d in\b/);
+  });
+});
+
+/**
+ * Issues #2383–#2386: a body with a sealed internal cavity. The kernel text
+ * is the pinned Remus's; the typed records are the ones the adapter writes
+ * (`test/sealed-cavity-operations.test.ts` reads them off the real kernel).
+ */
+describe('a refusal for a sealed internal cavity', () => {
+  const KERNEL_NOTATION =
+    /Remus|Some\(|Id\(|\b[a-z]+_[a-z_]+\b|\b(?:face|edge|vertex|wire|corner|shell) \d|cavity shell|outer shell/;
+  const SPLIT =
+    'split: unsupported configuration: solid has 1 cavity shell(s); split only operates on the outer shell';
+  const DRAFT =
+    'Remus draft refused: draft: unsupported configuration: solid has 2 cavity shell(s); draft only operates on the outer shell';
+  const SHELL =
+    'Remus shell refused: shell: unsupported configuration: solid has 1 cavity shell(s); this engine rebuilds only the outer shell';
+  const BOOLEAN =
+    'Intersect refused: "Housing" and "Clip" could not be intersected exactly because a body has a sealed internal cavity: the same intersect builds once the cavity is ignored. The exact modeling engine cannot carry this sealed cavity through the operation yet.\nKernel refusal exact_only_unattainable (quality_refused): exact-only policy: the exact boolean pipeline could not produce this result and the approximate fallback was declined';
+  const modeling = (code: string) => ({
+    category: 'unsupported',
+    code,
+    reason: 'sealed_cavity'
+  });
+
+  it.each([
+    [SPLIT, modeling('split_refused'), SPLIT_SEALED_CAVITY],
+    [DRAFT, modeling('draft_refused'), DRAFT_SEALED_CAVITY],
+    [SHELL, modeling('shell_refused'), SEALED_CAVITY_UNSUPPORTED]
+  ])('names the cavity for %j', (raw, typed, sentence) => {
+    const plain = plainRefusal(raw, typed);
+    expect(plain).toEqual({
+      message: sentence,
+      detail: raw,
+      category: 'unsupported',
+      code: typed.code
+    });
+    expect(plain.message).toMatch(/sealed internal cavity/);
+    expect(plain.message).not.toMatch(KERNEL_NOTATION);
+  });
+
+  it('reads the same sentences from the kernel text alone, on an untyped path', () => {
+    // A preview refuses without a record; the operation fallback used to
+    // answer a Draft with "Try a smaller angle or fewer faces" (#2386) and
+    // the category answered a Split with "does not support this combination
+    // of shapes" (#2384).
+    expect(plainRefusal(SPLIT).message).toBe(SPLIT_SEALED_CAVITY);
+    expect(plainRefusal(SPLIT, 'unsupported').message).toBe(
+      SPLIT_SEALED_CAVITY
+    );
+    expect(plainRefusal(DRAFT).message).toBe(DRAFT_SEALED_CAVITY);
+    expect(plainRefusal(DRAFT, 'unsupported').message).toBe(
+      DRAFT_SEALED_CAVITY
+    );
+    expect(plainRefusal(SHELL, 'unsupported').message).toBe(
+      SEALED_CAVITY_UNSUPPORTED
+    );
+  });
+
+  it('advises nothing about the angle, the faces or the plane', () => {
+    expect(DRAFT_SEALED_CAVITY).not.toMatch(/angle|fewer faces/i);
+    expect(SPLIT_SEALED_CAVITY).not.toMatch(/plane|combination of shapes/i);
+    expect(BOOLEAN_SEALED_CAVITY).not.toMatch(/reposition/i);
+  });
+
+  it('names the cavity for a boolean the adapter proved it blocks', () => {
+    const typed = {
+      category: 'quality_refused',
+      code: 'exact_only_unattainable',
+      reason: 'sealed_cavity'
+    };
+    const plain = plainRefusal(BOOLEAN, typed);
+    expect(plain.message).toBe(BOOLEAN_SEALED_CAVITY);
+    expect(plain.detail).toBe(BOOLEAN);
+    expect(plain.message).not.toMatch(KERNEL_NOTATION);
+    expect(
+      plainRefusalSentence(`Feature "Trim": ${BOOLEAN}`, typed, 'mm', 'Trim')
+    ).toBe(BOOLEAN_SEALED_CAVITY);
+  });
+
+  it('keeps the category sentence for an exact-only refusal with no cause', () => {
+    expect(
+      plainRefusal(
+        'Intersect refused: these bodies could not be intersected exactly, and an approximate result was declined. Repositioning the overlap sometimes clears it.',
+        { category: 'quality_refused', code: 'exact_only_unattainable' }
+      ).message
+    ).toBe(
+      'The exact kernel could not build this exactly, and an approximate result was declined.'
+    );
   });
 });

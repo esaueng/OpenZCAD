@@ -136,6 +136,10 @@ export interface RefusalClassification {
   code?: string;
   reason?: string;
   neighborSurfaceType?: string;
+  /** Where the refused value starts refusing, when the refusal names it. */
+  limit?: number;
+  /** A value the adapter built in the refused one's place, when it did. */
+  builds?: number;
 }
 
 const FREEFORM_NEIGHBOR =
@@ -264,11 +268,100 @@ export const SPLIT_EDGE_PLANE_SENTENCES: Readonly<
  */
 export const SPLIT_CURVED_SECTION =
   "Split couldn't build the cut across a curved face at this plane. Move the plane a little, or split the body somewhere else.";
+/**
+ * A body with a sealed internal cavity: a void closed on every side, such as
+ * a pocket cut strictly inside the stock (issues #2383–#2386). The adapter
+ * records `sealed_cavity` on `kernelRefusal.reason` only where that is
+ * established: the kernel names the body's cavity shells, or a refused
+ * boolean builds once the cavity is ignored.
+ *
+ * Split, Draft, Shell and the edge blends refuse every such body before they
+ * look at the plane, angle or faces, so the sentences they used to get
+ * ("try a smaller angle or fewer faces", "does not support this combination
+ * of shapes") sent people to change inputs that play no part. Each sentence
+ * names the cavity. Split and Draft also name the order that builds, which
+ * the regression suite runs on the issues' fixtures
+ * (`test/sealed-cavity-operations.test.ts`). The boolean sentence offers no
+ * move: where the cavity is the operation's own cut there is none to offer.
+ */
+export const SPLIT_SEALED_CAVITY =
+  "This body has a sealed internal cavity, and Split can't cut a body with an enclosed void yet. Split the body first, then cut the cavity.";
+export const DRAFT_SEALED_CAVITY =
+  "This body has a sealed internal cavity, and Draft can't work on a body with an enclosed void yet. Apply the draft first, then cut the cavity.";
+export const SEALED_CAVITY_UNSUPPORTED =
+  "This body has a sealed internal cavity, which this operation can't work on yet.";
+export const BOOLEAN_SEALED_CAVITY =
+  "A body in this operation has a sealed internal cavity, and the exact kernel can't carry it through yet. The same operation builds without the cavity.";
+const SEALED_CAVITY_SENTENCES: Readonly<Record<string, string>> = {
+  split_refused: SPLIT_SEALED_CAVITY,
+  draft_refused: DRAFT_SEALED_CAVITY,
+  exact_only_unattainable: BOOLEAN_SEALED_CAVITY
+};
 const SPLIT_SENTENCES: Readonly<Record<string, string>> = {
   plane_misses_body: SPLIT_PLANE_MISSES,
   plane_on_face: SPLIT_PLANE_ON_FACE,
   plane_on_edge: SPLIT_PLANE_ON_EDGE
 };
+
+/**
+ * A refused Shell, by the cause the adapter proved on the target's B-rep
+ * (`shell-refusal-cause.ts`). The kernel refuses all three with one sentence
+ * about a free loop, and they part on the one thing the user can change: no
+ * wall thickness opens two faces that share an edge (#2239) or closes a rim
+ * a fillet runs into (#1630), while a wall that fills a round section of the
+ * body builds again just below that section's radius (#2240). Where the
+ * adapter only found a thinner wall that builds, the sentence says that and
+ * names no cause.
+ */
+export const SHELL_ADJACENT_OPENINGS =
+  'Shell cannot open two faces that share an edge yet. A thinner wall will not help. Open only one of them, or faces that do not touch.';
+export const SHELL_FILLET_AT_OPENING =
+  'Shell cannot close this opening yet: a fillet or other rounded face runs smoothly into the open face, so the wall it exposes has no flat rim. A thinner wall will not help. Suppress the fillet, or open a different face.';
+const SHELL_WALL_FILLS_SECTION =
+  'This wall fills a round section of the body, so no opening is left through it.';
+/**
+ * The sentence for a wall that fills a round section, naming the wall it has
+ * to stay under when the adapter measured it. The number is the document's,
+ * bare; `blendSizesWithUnit` gives it the unit where one is shown.
+ */
+export function shellWallFillsSection(limit?: number): string {
+  return limit !== undefined && Number.isFinite(limit) && limit > 0
+    ? `${SHELL_WALL_FILLS_SECTION} Use a wall thinner than ${Number(limit.toPrecision(9))}.`
+    : `${SHELL_WALL_FILLS_SECTION} Use a thinner wall.`;
+}
+/**
+ * The sentence where the adapter built the same shell with a thinner wall
+ * and proved nothing else: it says that wall builds, not why this one does
+ * not, and not that every wall between them fails. Null without the wall.
+ * The number is bare here too (`blendSizesWithUnit`).
+ */
+export function shellThinnerWallBuilds(builds?: number): string | null {
+  return builds !== undefined && Number.isFinite(builds) && builds > 0
+    ? `Shell cannot build this wall thickness yet. A wall of ${Number(builds.toPrecision(9))} builds with the same openings.`
+    : null;
+}
+/**
+ * The same kernel sentence where no cause was proved: it says the opening
+ * has no flat rim and nothing about why, so neither does this, and it makes
+ * no claim about a thinner wall.
+ */
+export const SHELL_NO_FLAT_RIM =
+  'Shell cannot close this opening yet: the wall it exposes has no flat rim. Try opening different faces, or a different wall thickness.';
+
+function shellSentence(typed: RefusalClassification): string | null {
+  switch (typed.reason) {
+    case 'adjacent_openings':
+      return SHELL_ADJACENT_OPENINGS;
+    case 'rounded_face_at_opening':
+      return SHELL_FILLET_AT_OPENING;
+    case 'wall_closes_round_section':
+      return shellWallFillsSection(typed.limit);
+    case 'thinner_wall_builds':
+      return shellThinnerWallBuilds(typed.builds);
+    default:
+      return null;
+  }
+}
 
 /**
  * The sentence for a refused face move the kernel typed, read from its code
@@ -277,8 +370,16 @@ const SPLIT_SENTENCES: Readonly<Record<string, string>> = {
  * because untyped paths (move-faces, previews) reach the same sentences.
  */
 function typedSentence(typed: RefusalClassification): string | null {
+  if (typed.reason === 'sealed_cavity') {
+    return (
+      ownEntry(SEALED_CAVITY_SENTENCES, typed.code) ?? SEALED_CAVITY_UNSUPPORTED
+    );
+  }
   if (typed.code === 'split_refused') {
     return ownEntry(SPLIT_SENTENCES, typed.reason) ?? null;
+  }
+  if (typed.code === 'shell_refused') {
+    return shellSentence(typed);
   }
   const blendResize = typed.code ? BLEND_RESIZE_SENTENCES[typed.code] : null;
   if (blendResize) {
@@ -361,17 +462,17 @@ const TRANSLATIONS: readonly Translation[] = [
     sentence: 'This mesh could not be made into a solid.'
   },
   {
-    // Issue #1630. The kernel rims an opening with flat faces, one per
-    // opened plane. A fillet tangent to an opened face leaves the inner
-    // wall's edge below that plane, and two adjacent opened faces leave one
-    // loop spanning both planes; neither depends on the wall thickness, so
-    // the operation fallback ("try a thinner wall") sends the user the
-    // wrong way. The sentence names both causes: the message alone does
-    // not say which one it was.
+    // Issues #1630, #2239, #2240. The kernel rims an opening with flat
+    // faces, one per opened plane, and says this when a loop of the wall
+    // lies in none of them. Three shells end here: a fillet tangent to an
+    // opened face, two opened faces that share an edge, and a wall thick
+    // enough to close a round section. The first two hold at every
+    // thickness and the third does not, so the cause is read from the typed
+    // record (`shellSentence`) and this row is only what is left when the
+    // adapter proved none: it claims nothing about a thinner wall.
     pattern:
       /free loop of the shelled body lies in none of the opened faces' planes/i,
-    sentence:
-      'Shell cannot close this opening yet: the wall it exposes has no flat rim. That happens when two open faces share an edge, or a fillet or other rounded face blends into an open face. A thinner wall will not help. Open faces that do not touch, or suppress the fillet.'
+    sentence: SHELL_NO_FLAT_RIM
   },
   {
     pattern:
@@ -381,6 +482,24 @@ const TRANSLATIONS: readonly Translation[] = [
   {
     pattern: /exact-only policy|approximate fallback/i,
     sentence: 'The exact kernel could not build this result.'
+  },
+  {
+    // Issue #2189. The kernel, and the adapter's own measure of the profile
+    // ahead of it (#2188), refuse a coil whose turns would run into one
+    // another. The headline used to be the generic one, with the cause and
+    // the two controls that clear it only under Technical details.
+    pattern: /helical sweep coils would overlap/i,
+    sentence:
+      'The coils would overlap: one turn must climb further than the profile is tall. Increase Pitch or Height, or wind less than one full turn.'
+  },
+  {
+    // The adapter's check of a profile against itself a turn on is given a
+    // fixed amount of work. A profile it cannot settle within that is
+    // refused, not passed: its turns run alongside one another within a
+    // hair of touching, so more room between them settles it too.
+    pattern: /helical sweep coils could not be checked/i,
+    sentence:
+      'The coils could not be shown to clear one another: the profile is too intricate to check this close. Increase Pitch or Height, simplify the profile, or wind less than one full turn.'
   },
   {
     pattern: /conical cap reaches or crosses its support apex/i,
@@ -429,6 +548,23 @@ const TRANSLATIONS: readonly Translation[] = [
     pattern:
       /swept face reaches nonadjacent face|sweep may contact a nonadjacent|crosses a nonadjacent source boundary/i,
     sentence: FACE_SWEEP_BLOCKED
+  },
+  {
+    // The kernel's own words for a body with a sealed internal cavity
+    // ("draft: unsupported configuration: solid has 1 cavity shell(s); draft
+    // only operates on the outer shell"), for the paths that reach here
+    // untyped. Ahead of the operation fallbacks, which advise a smaller
+    // angle or a thinner wall: neither can help a body refused for its void.
+    pattern: /solid has \d+ cavity shell\(s\); split only operates/i,
+    sentence: SPLIT_SEALED_CAVITY
+  },
+  {
+    pattern: /solid has \d+ cavity shell\(s\); draft only operates/i,
+    sentence: DRAFT_SEALED_CAVITY
+  },
+  {
+    pattern: /solid has \d+ cavity shell\(s\)/i,
+    sentence: SEALED_CAVITY_UNSUPPORTED
   },
   {
     // Draft, chamfer and split all re-trim the faces around the one they
