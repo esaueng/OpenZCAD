@@ -9,7 +9,7 @@ import {
   Share2,
   Upload
 } from 'lucide-react';
-import { Suspense, useId, useState, type ReactNode } from 'react';
+import { Suspense, useEffect, useId, useState, type ReactNode } from 'react';
 import type { PaletteCommand } from '../CommandBar';
 import { lazyWithStaleChunkNotice } from '../../lib/staleChunk';
 import { DisplayUnitsRow } from '../TopBar';
@@ -136,6 +136,7 @@ function fromCommand(command: PaletteCommand): ProjectSheetRow {
     label: command.label,
     icon: command.icon ?? <Download size={18} />,
     disabledReason: command.disabledReason ?? null,
+    ...(command.note ? { detail: command.note } : {}),
     run: command.run
   };
 }
@@ -211,6 +212,9 @@ export function ProjectSheet({
   /** Closes the sheet's pages before a row runs, as the More rows do. */
   done(): void;
 }) {
+  // #2097, #2102: STEP and IGES read their plan while the sheet is open.
+  const exactExportShown = project?.onExactExportShown;
+  useEffect(() => exactExportShown?.(), [exactExportShown]);
   const byId = new Map(fileCommands.map((command) => [command.id, command]));
   const take = (id: string) => {
     const command = byId.get(id);
@@ -228,6 +232,9 @@ export function ProjectSheet({
             label: 'Export IGES',
             icon: <Download size={18} />,
             disabledReason: project.exportIges.disabledReason,
+            ...(project.exportIges.note
+              ? { detail: project.exportIges.note }
+              : {}),
             run: project.exportIges.run
           });
         }

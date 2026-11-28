@@ -4724,6 +4724,13 @@ export interface GeometryReadyState {
   /** Current build attribution; never borrowed from a completed projection. */
   featureWarnings?: FeatureWarning[];
   /**
+   * A feature this build ran did so without a text font or an imported
+   * file that was still to come, so the same document may yet build
+   * otherwise. Only `previewGeometry` sets it. Absent, whatever failed in
+   * the record failed for the document's own reasons.
+   */
+  waiting?: true;
+  /**
    * A geometry-only preview's solved sketch geometry, shaped as
    * `DerivedState.sketchGeometry`. Only `previewGeometry` sets it.
    */
@@ -5180,6 +5187,42 @@ export interface FeatureWarning {
 }
 
 /**
+ * The warning kinds a build can carry and still be the document's own
+ * geometry: an advisory describes a result that is real, a suppression is
+ * the document's own choice, and a history fork is about the history.
+ * Listed by what is known to be harmless, so a kind added later counts
+ * against a build until someone decides otherwise.
+ */
+const CLEAN_FEATURE_WARNING_KINDS: ReadonlySet<string> = new Set([
+  'advisory',
+  'suppressed',
+  'history-fork'
+]);
+
+/**
+ * Whether a build's complete feature record (`featureWarnings`, with what a
+ * restored checkpoint carried) shows every feature built as the document
+ * asks: no feature failed (its input, or nothing, stands where its result
+ * should be), and none came back as a shape the build itself refused. A
+ * source or font that was missing fails its feature, so it is in the
+ * record too. A build with no record at all is not known to be clean.
+ *
+ * What reads a build as the model's geometry (an interference check, a row
+ * kept for a later request) asks this one question instead of naming the
+ * ways a part can be a stand-in.
+ */
+export function buildRecordIsClean(
+  featureWarnings: readonly Pick<FeatureWarning, 'kind'>[] | undefined
+): boolean {
+  return (
+    featureWarnings !== undefined &&
+    featureWarnings.every((warning) =>
+      CLEAN_FEATURE_WARNING_KINDS.has(warning.kind)
+    )
+  );
+}
+
+/**
  * The verdict of a refused fillet or chamfer, as data.
  *
  * - `smaller-size`: the probe ladder BUILT `size` exactly, so it is safe to
@@ -5286,6 +5329,13 @@ export interface DerivedState {
    * Unlinked projections and sketches the build did not reach are absent.
    */
   sketchProjections?: Record<string, SketchProjectionState>;
+  /**
+   * I01: per sketch the exact build reached, the bodies a linked projection
+   * of it can follow at its history position — the same lookup that
+   * resolves its linked sources. A sketch the build did not reach (rolled
+   * back, suppressed, paused, or failed before projection) is absent.
+   */
+  sketchProjectionBodies?: Record<SketchId, BodyId[]>;
   /**
    * Session geometry from this exact build, including ordinary entities solved
    * against linked projections. Readers require both source identifiers to

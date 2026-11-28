@@ -193,7 +193,8 @@ describe('the keypad in a project shown in other units', () => {
   it('commits an untouched prefill as the exact stored value', () => {
     const { input, onCommit } = renderKeypad('20');
     fireEvent.keyDown(input, { key: 'Enter' });
-    expect(onCommit).toHaveBeenCalledWith(20, '20');
+    // Said to be the stored value, so the host commits it as it is.
+    expect(onCommit).toHaveBeenCalledWith(20, '20', true);
   });
 
   it('reads a typed number in the display unit and commits millimetres', () => {
@@ -218,7 +219,7 @@ describe('the keypad in a project shown in other units', () => {
       String(Number((2.5 / 25.4).toPrecision(12)))
     );
     fireEvent.keyDown(proved.input, { key: 'Enter' });
-    expect(proved.onCommit).toHaveBeenCalledWith(2.5, '2.5');
+    expect(proved.onCommit).toHaveBeenCalledWith(2.5, '2.5', true);
   });
 
   it('opens an expression prefill on the stored unit, where it means the same', () => {

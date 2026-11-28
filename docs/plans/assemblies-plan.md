@@ -252,8 +252,45 @@ A component whose body is gone is listed as having no geometry to check.
 
 The list leads with overlaps (largest first), then unknown pairs and
 contact; clear pairs are counted. Picking a pair picks both parts and shows
-its witness. A result is tied to the model version and poses it checked and
-says "Out of date" once either changes.
+its witness. A result is tied to the model and poses it checked and says
+"Out of date" once either changes. The model is named by a hash of its
+content (`modelContentHash`: features, parameters, configuration rows, the
+assembly), not by the document version alone, since a model can be replaced
+at the same version (a room's document adopted in place). A check that
+returns after its model changed posts that it is out of date, and one that
+returns after Assemble was left posts nothing.
+
+A result is final only when every build it read was clean: the model's, and
+that of each configuration row a part is pinned to. Clean is one question
+asked of the build's own complete record, with whatever a restored
+checkpoint carried (`buildRecordIsClean`): no feature failed (its input, or
+nothing, stands where its result should be), none built a shape the build
+refused, and nothing it built waited on a text font or an imported file
+still to come. Anything else is provisional and reads "Not final": it is
+never posted or reused as current, never speaks for the pairs a sweep
+leaves at rest, and its row is never held for a later request. Whether a
+build waited is judged for each feature as it runs and never taken back: a
+face that loads while a later feature builds does not clear it.
+
+A check builds its own rows and starts at once; it never waits for the rows
+the view draws, which the view builds on its own, and nothing is queued
+behind them. It reads them once, as they stand when its result is posted:
+a result posted while a pinned row on screen was a stand-in, was refused,
+or had still to land is not final, so a font or source that never resolves
+gives "Not final" rather than an endless wait. That is decided then and not
+again: a row that lands afterwards never makes the earlier result final,
+and a sweep never takes it for the pairs it leaves at rest; only checking
+again does. (The adapter replays a row's stored profiles where Assemble
+solves its sketches first, so the two builds of a row can differ; #2464
+tracks making them agree.) A stand-in the view drew from a build that ran
+without a font or a file says a part was still loading; one whose feature
+failed with nothing still to come (a fillet too large for its edge) says a
+feature did not build and asks for a fix, as the check's own `unbuilt`
+does. A row the view built as a stand-in is built again when a text face
+lands in the worker, when the model builds to other geometry, and when a
+check or sweep is asked for. A row build that is under way is never stopped
+for that: it lands, and is built once more only if it lands as a stand-in
+begun before the asking.
 
 ### Interference through motion (AS04, no schema change)
 
@@ -262,16 +299,39 @@ positions along one motion: a joint's Animate sweep (its limits, or a full
 turn for an unlimited angle, a coupled joint only as far as its mates
 allow) or a motion study's timeline, couplings followed as in playback. It is read-only and stores nothing.
 
-- **Pairs.** Only pairs whose relative pose changes along the motion are
-  checked; pairs that keep their places are counted and left to the static
-  check. More than 4000 pair checks in one sweep is refused by name.
+- **Pairs.** Every pair of parts with geometry is accounted for. A pair the
+  motion can move is checked at every position. A pair it holds in one
+  relative pose away from its rest pose, as by a study that keys two parts
+  to one place for its whole length, is checked there once, and that
+  verdict stands for the whole motion. A pair it holds in its rest pose is
+  not checked by the sweep: it takes the static check's verdict while that
+  result is current, and is otherwise listed as not checked, so the summary
+  never says "No overlap" over it. More than 4000 pair checks in one sweep
+  is refused by name.
+- **Held.** Whether a pair is held is read from the motion's definition,
+  never from sampled poses or a tolerance on them: a joint sweep moves the
+  swept motion, a study every motion whose track's keys do not all hold one
+  value, and whatever is coupled to either. A pair is held exactly when no
+  such joint lies between its two parts in the solve's tree, and held at
+  rest when every joint between them stands at its saved value. A track a
+  limit clamps to one value still counts as moving, and is swept, with one
+  exception read from the keys and the limit alone: a coupled group whose
+  leading motion's own limit holds it at one value for its whole track (a
+  0 to 10 limit under keys at 20 and 30) stands still, as the solver poses
+  it.
 - **Positions.** 37 evenly spaced positions along a joint's sweep (36
   steps), or 8 per second of a study (24 to 120 steps), ends included, all
   in one geometry-worker job on one build: each position poses copies of
   the parts it checks (`assemblyInterferenceSweep` in the adapter). Then,
   four times, each gap across which a pair turns between overlap and no
   overlap is halved. An unknown position decides nothing, so every gap
-  between the two decided positions around it is halved instead. Each
+  between the two decided positions around it is halved instead. A
+  refinement the check does not answer is recorded as unknown, so it is
+  counted and never asked for again. The requests of one sweep share its
+  builds of the configuration rows the parts name: a built row is held
+  under a hash of the model's content, so an edit builds it again whatever
+  the sweep is called, another sweep's request drops what was held before
+  it builds, and what is held stays within 64 MiB. Each
   start and end is found to within 1/16 of a step; where undecided
   positions stay beside a turn, the pair says how far from it the turn
   can lie.

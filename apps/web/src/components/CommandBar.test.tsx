@@ -87,6 +87,23 @@ afterEach(() => {
 });
 
 describe('CommandBar', () => {
+  it('names what an enabled command leaves out in its row, before Enter runs it (#2102)', async () => {
+    const user = userEvent.setup();
+    const note =
+      'Mesh reference “Scan” is left out of STEP and IGES: it has no exact solid. Export it as STL from Export mesh… instead.';
+    const step = command('file-export-step', 'Export STEP', 'File', { note });
+    render(<Bar commands={[step]} />);
+    await user.type(searchField(), 'export step');
+    const row = screen.getByRole('option');
+    expect(row).toHaveAttribute('title', note);
+    // Shown in the row, not only on hover: a keyboard user reads it there.
+    expect(within(row).getByText(note)).toBeVisible();
+    expect(row).toHaveAccessibleName(expect.stringContaining(note));
+    expect(row).not.toHaveAttribute('aria-disabled');
+    await user.keyboard('{Enter}');
+    expect(step.run).toHaveBeenCalledOnce();
+  });
+
   it('states the destination before a cross-mode tool runs', async () => {
     const user = userEvent.setup();
     const tool = command('fillet', 'Fillet', 'Finish', {

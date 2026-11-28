@@ -1,6 +1,5 @@
 import { useMemo } from 'react';
 import {
-  displayLengthName,
   isFeatureManuallySuppressed,
   isFeatureRollbackSuppressed,
   isFeatureSuppressed,
@@ -84,12 +83,12 @@ export function FeatureHistoryPanel({
           graph.features.map((feature) => feature.name)
         )
       : null;
-  // With the document's unit after a blend's sizes, as the bar shows them.
+  // A blend's sizes in the document's display unit, as the bar shows them.
   const warning = refusing
     ? plainRefusalSentence(
         refusing.reason,
         refusing.kernelRefusal ?? refusing.category,
-        displayLengthName(document.units)
+        document
       )
     : null;
   const link = (feature: FeatureNode) => (

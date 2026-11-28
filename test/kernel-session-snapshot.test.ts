@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   addPrimitiveFeature,
+  addSketchFeature,
   booleanBodies,
   createProjectDocument,
   filletEdges,
@@ -769,6 +770,44 @@ describe.skipIf(!supported)('persisted history sessions', () => {
     expect(isPersistedHistorySession(undigested)).toBe(false);
     const { reuse: _tables, ...tableless } = session;
     expect(isPersistedHistorySession(tableless)).toBe(false);
+  });
+
+  it('replays a session recorded before its build listed sketch projection bodies', async () => {
+    // I01: a sketch's linked projections can follow only the bodies the
+    // build lists for it. A record from before that list existed must not
+    // restore as complete, or the reopened model would publish none and the
+    // Project hover would stay dark on edges a click projects.
+    const box = addPrimitiveFeature(
+      createProjectDocument('Session sketch', user),
+      {
+        name: 'Block',
+        primitiveKind: 'box',
+        dimensions: { width: 20, height: 10, depth: 5 }
+      }
+    );
+    const sketched = addSketchFeature(box, {
+      name: 'Top sketch',
+      planeRef: { type: 'canonical', plane: 'XY', offset: 5 },
+      objects: [{ objectKind: 'circle', centerX: 4, centerY: 4, radius: 1 }]
+    });
+    const document = sketched.document;
+    const listed = { [sketched.sketchId]: [document.bodyOrder[0]!] };
+    const session = await capturedSession(document);
+    const restored = await reopen(document, session);
+    expect(restored.events[0]).toMatchObject({ sessionRestore: 'restored' });
+    expect(restored.derived.sketchProjectionBodies).toEqual(listed);
+
+    const { sketchProjectionBodies: _absent, ...olderBuild } = session.build;
+    const older = {
+      ...session,
+      format: 2 as unknown as PersistedHistorySession['format'],
+      build: olderBuild
+    };
+    expect(isPersistedHistorySession(older)).toBe(false);
+    const { derived, events } = await reopen(document, older);
+    expect(events[0]!.kind).toBe('full-rebuild');
+    expect(events[0]!.sessionRestore).toBeUndefined();
+    expect(derived.sketchProjectionBodies).toEqual(listed);
   });
 
   it('ignores a session for another project', async () => {
