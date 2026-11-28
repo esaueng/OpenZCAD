@@ -572,3 +572,25 @@ export function editControlState(input: {
     return 'checking';
   return input.verdict.status === 'refused' ? 'refused' : 'ready';
 }
+
+/**
+ * A value handed to a field as text with, when it came from a refusal's
+ * proved size, that size in stored units. The stored size is the entry: the
+ * text shows it in the display unit, and reading the text back would land
+ * a conversion's float noise in the feature (a proved 0.984 mm, shown in
+ * inches, read back as 0.9840000000000001 mm). Without one, the text is
+ * evaluated as typed.
+ */
+export function evaluateEntryWithStored(
+  text: string,
+  entryUnit: KeypadUnit,
+  documentUnits: UnitSystem,
+  scope: Record<string, number>,
+  stored?: number
+): KeypadEvaluation {
+  if (stored === undefined)
+    return evaluateKeypadInput(text, entryUnit, documentUnits, scope);
+  const unit =
+    entryUnit === 'deg' || entryUnit === 'count' ? entryUnit : documentUnits;
+  return evaluateKeypadInput(String(stored), unit, documentUnits, scope);
+}

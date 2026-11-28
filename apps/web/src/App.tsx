@@ -1061,7 +1061,7 @@ import type {
 } from './components/NumericKeypad';
 import type { DimensionMode } from './lib/keypad';
 import { usePreviewVerdict } from './hooks/usePreviewVerdict';
-import { evaluateKeypadInput } from './lib/keypad';
+import { evaluateEntryWithStored } from './lib/keypad';
 import {
   inPlacePanelSections,
   inPlacePanelState,
@@ -2311,6 +2311,8 @@ import { PreviewRebuilds } from './lib/previewRebuilds';
 import {
   blendPreviewSelectionKey,
   canReuseBlendPreview,
+  edgeCommitSize,
+  type EdgeCommitSource,
   geometryPreviewSelectionKey,
   newBlendValidationTarget
 } from './lib/interaction/blendPreview';
@@ -2377,6 +2379,7 @@ import {
   rowResumeAlreadyFailing,
   withFeatureAttribution,
   validateHistoryResume,
+  withNamesakeSteps,
   type RollbackMarkerMove,
   type RowResume
 } from './lib/historyResume';
@@ -31762,12 +31765,20 @@ export function App() {
    * A value typed in the Options panel: a number or an expression, as the
    * keypad takes it, refused (false) where the keypad would refuse it.
    */
-  function commitInPlacePanelValue(valueId: string, text: string): boolean {
+  /**
+   * A value typed into the in-place Options panel. `stored` is a refusal's
+   * proved size behind `text`, committed as it is (`evaluateEntryWithStored`).
+   */
+  function commitInPlacePanelValue(
+    valueId: string,
+    text: string,
+    stored?: number
+  ): boolean {
     const valueSpec = inPlaceSpec?.values.find(
       (candidate) => candidate.id === valueId
     );
     if (!valueSpec) return false;
-    const evaluation = evaluateKeypadInput(
+    const evaluation = evaluateEntryWithStored(
       text,
       // I03: a plain number is read in the display unit, as it was shown.
       valueSpec.unit === 'length'
@@ -31776,7 +31787,8 @@ export function App() {
           ? 'deg'
           : 'count',
       inPlaceUnits,
-      parameterScope.scope
+      parameterScope.scope,
+      stored
     );
     if (!evaluation.ok || evaluation.value === undefined) {
       // Refused, so Done waits: it would take the value held while the
@@ -34506,8 +34518,16 @@ export function App() {
         });
   }
 
-  /** Edge-radius drag released (or exact entry): commit fillet/chamfer. */
-  function handleEdgeCommit(size: number, exact?: ParamValue) {
+  /**
+   * Edge-radius drag released (or exact entry): commit fillet/chamfer.
+   * `source` says whether the size was dragged, typed, or a stored size
+   * (tried or kept), which `edgeCommitSize` commits as it is.
+   */
+  function handleEdgeCommit(
+    size: number,
+    exact?: ParamValue,
+    source: EdgeCommitSource = 'drag'
+  ) {
     if (!requireDisplayedGeometryComplete()) {
       return;
     }
@@ -34518,7 +34538,7 @@ export function App() {
     if (interaction.mode !== 'edges') {
       return;
     }
-    const rounded = Math.round(size * 1000) / 1000;
+    const rounded = edgeCommitSize(size, source);
     if (rounded <= 0) {
       const message =
         interaction.op === 'fillet'
@@ -34627,7 +34647,9 @@ export function App() {
       current
         ? {
             ...current,
-            initial: String(Math.round(size * 100) / 100),
+            // The proved size itself: rounding it to hundredths could
+            // enter one the adapter never built.
+            initial: String(size),
             selectInitial: false,
             // A proved document-unit size, not typed keys (I03).
             initialIsStored: true
@@ -36199,7 +36221,7 @@ export function App() {
                   keepingLastValid: true
                 });
               } else {
-                handleEdgeCommit(keepValue);
+                handleEdgeCommit(keepValue, undefined, 'stored');
               }
             } else {
               handleRegionExtrudeCommit(keepValue);
@@ -44222,7 +44244,7 @@ export function App() {
                           ? shownOffsetLimit(interaction.error).message
                           : null
                       }
-                      onCommit={(value, raw) => {
+                      onCommit={(value, raw, stored) => {
                         const dimensionDraft = sketchDimensionDraft;
                         const editDraft = sketchEditDraft;
                         setKeypad(null);
@@ -44265,7 +44287,8 @@ export function App() {
                         if (keypad.kind === 'edge') {
                           handleEdgeCommit(
                             value,
-                            isExpression ? raw : undefined
+                            isExpression ? raw : undefined,
+                            stored ? 'stored' : 'typed'
                           );
                         } else if (keypad.kind === 'radius') {
                           handleCylinderRadiusCommit(
@@ -45142,7 +45165,7 @@ export function App() {
                         ? refusalReveal.count
                         : 0
                     }
-                    unitLabel={displayLengthName(doc.units)}
+                    unitLabel={doc}
                     onTrySize={tryRefusalSize}
                     onPickAnother={pickAnotherAfterRefusal}
                     pickAnotherLabel={
@@ -45209,7 +45232,7 @@ export function App() {
                   // last request that built stays on screen meanwhile.
                   refusalInput={inPlace.refusalInput}
                   refusalPick={inPlace.refusalPick}
-                  unitLabel={displayLengthName(doc.units)}
+                  unitLabel={doc}
                   onTrySize={(dimension, size) => {
                     // The proved size is stored-unit; the panel reads a
                     // plain number in the display unit (I03).
@@ -45224,7 +45247,10 @@ export function App() {
                         lengthValue,
                         inPlaceUnits,
                         inPlaceShownUnits
-                      )
+                      ),
+                      // The proved size itself, not its display text read
+                      // back through a conversion.
+                      size
                     );
                   }}
                   canFinish={
@@ -46073,8 +46099,15 @@ export function App() {
             <ResumeHistoryDialog
               action={pendingResume.label}
               {...(pendingResume.row ? { row: pendingResume.row } : {})}
-              failures={pendingResume.failures}
-              unitLabel={doc ? displayLengthName(doc.units) : null}
+              failures={
+                doc
+                  ? withNamesakeSteps(
+                      pendingResume.failures,
+                      listFeaturesInOrder(doc)
+                    )
+                  : pendingResume.failures
+              }
+              unitLabel={doc}
               onKeep={() => {
                 setPendingResume(null);
                 setStatus(

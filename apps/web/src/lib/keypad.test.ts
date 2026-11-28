@@ -9,8 +9,10 @@ import {
   keypadInPlacePosition,
   keypadKeptPosition,
   radialSizeError,
-  typedUnitValue
+  typedUnitValue,
+  evaluateEntryWithStored
 } from './keypad';
+import { convertLength } from '@openzcad/shared';
 
 const SIZE = { width: 220, height: 260 };
 const VIEWPORT = { width: 1000, height: 700 };
@@ -566,5 +568,21 @@ describe('radialSizeError', () => {
   it('takes any size more than zero', () => {
     expect(radialSizeError(6, 'diameter', 'mm')).toBeNull();
     expect(radialSizeError(1e-6, 'radius', 'mm')).toBeNull();
+  });
+});
+
+// Re-check of #2466: the command bar's Use put a proved 0.984 mm into the
+// Options panel as its inch text, read back as 0.9840000000000001 mm.
+describe('evaluateEntryWithStored', () => {
+  const shown = String(convertLength(0.984, 'mm', 'inch'));
+
+  it('commits the proved stored size, not its display text read back', () => {
+    const entry = evaluateEntryWithStored(shown, 'inch', 'mm', {}, 0.984);
+    expect(entry.value).toBe(0.984);
+    expect(entry.normalizedRaw).toBe('0.984');
+  });
+
+  it('reads the text as typed without one', () => {
+    expect(evaluateEntryWithStored('0.5', 'inch', 'mm', {}).value).toBe(12.7);
   });
 });

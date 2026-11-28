@@ -1,6 +1,5 @@
 import { findSketch, listFeaturesInOrder } from '@openzcad/document-core';
 import {
-  displayLengthName,
   transformStampBodyIds,
   ownEntry,
   datumAxisPlaneSources,
@@ -582,7 +581,7 @@ export function reorderRefusal(
         Boolean(ownEntry(derived.bodyRepresentations, bodyId))
       ),
       documentMoved: false,
-      unit: displayLengthName(document.units)
+      unit: document
     });
     if (rejection && !failedBefore(feature)) {
       return new FeatureBuildError(

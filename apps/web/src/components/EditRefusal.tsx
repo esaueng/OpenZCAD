@@ -3,6 +3,12 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { AlertTriangle, Info, X } from 'lucide-react';
 import type { SelectionCalloutOperation } from '../lib/selectionCallout';
 import { formatNumber } from '../lib/model';
+import {
+  adviceSizes,
+  adviceWithUnit,
+  refusalSizeText,
+  type RefusalSizeUnit
+} from '../lib/inPlace/sizeRefusal';
 import { REFUSAL_STATUS_LABELS, refusalSummary } from '../lib/refusalSummary';
 import {
   SAVE_REPRODUCTION_HINT,
@@ -18,9 +24,13 @@ export interface EditRefusalProps {
    * is open to carry it (a refused drag); its explanation opens upward.
    */
   variant: 'control' | 'bar';
-  /** The unit a "Try …" size is read in ("mm"). */
-  unitLabel: string;
-  /** Puts a size the adapter proved buildable into the value. */
+  /**
+   * How the refusal's stored-unit sizes are shown: the document (stored and
+   * display units), which writes them in the display unit, or a bare unit
+   * name ("mm"). The "Try …" size is kept apart from the refused one.
+   */
+  unitLabel: RefusalSizeUnit;
+  /** Puts a size the adapter proved buildable, in stored units, into the value. */
   onTrySize?(size: number): void;
   /** Leaves this pick so another edge or face can be chosen. */
   onPickAnother?(): void;
@@ -122,6 +132,18 @@ export function EditRefusal({
   const compact = variant === 'bar';
   const trySize =
     summary.trySize !== undefined && onTrySize ? summary.trySize : undefined;
+  const advice =
+    error.advice?.kind === 'smaller-size' ? error.advice.reason : null;
+  const cause =
+    advice !== null && summary.cause === advice
+      ? adviceWithUnit(advice, unitLabel)
+      : summary.cause;
+  const tryLabel =
+    trySize === undefined
+      ? ''
+      : typeof unitLabel === 'string'
+        ? `Try ${formatNumber(trySize)} ${unitLabel}`.trim()
+        : `Try ${refusalSizeText(String(trySize), unitLabel, advice ? adviceSizes(advice) : [])}`;
   return (
     <div
       className={`edit-refusal is-${variant}${open ? ' is-open' : ''}`}
@@ -132,7 +154,11 @@ export function EditRefusal({
       <div className="edit-refusal-row">
         {/* The live region holds the words only; the buttons beside it are
             outside, so pressing one announces nothing but itself. */}
-        <span id={id} className="edit-refusal-line" role={choosingRim ? 'status' : 'alert'}>
+        <span
+          id={id}
+          className="edit-refusal-line"
+          role={choosingRim ? 'status' : 'alert'}
+        >
           <StatusIcon size={13} aria-hidden="true" />
           <strong>{REFUSAL_STATUS_LABELS[summary.status]}</strong>
           <span
@@ -150,7 +176,7 @@ export function EditRefusal({
             className="edit-refusal-action is-primary"
             onClick={() => onTrySize!(trySize)}
           >
-            {`Try ${formatNumber(trySize)} ${unitLabel}`.trim()}
+            {tryLabel}
           </button>
         )}
         {operation.onChooseRim &&
@@ -201,7 +227,7 @@ export function EditRefusal({
               <X size={13} aria-hidden="true" />
             </button>
           </div>
-          <p>{summary.cause}</p>
+          <p>{cause}</p>
           <p className="edit-refusal-unchanged">The solid is unchanged.</p>
           <div className="edit-refusal-card-actions">
             {compact && trySize !== undefined && (
@@ -210,7 +236,7 @@ export function EditRefusal({
                 className="edit-refusal-action is-primary"
                 onClick={() => onTrySize!(trySize)}
               >
-                {`Try ${formatNumber(trySize)} ${unitLabel}`.trim()}
+                {tryLabel}
               </button>
             )}
             {culprit && (

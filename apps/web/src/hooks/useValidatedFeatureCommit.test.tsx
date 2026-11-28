@@ -417,6 +417,101 @@ describe('validated feature commit', () => {
       'Fillet could not be created on 2 selected edges with radius 1 mm.'
     );
   });
+
+  it("words the refused fillet's sizes in the document's display unit", async () => {
+    const base = addPrimitiveFeature(
+      createProjectDocument('Fillet resize', toUserId('user_fillet_resize')),
+      {
+        name: 'Cylinder',
+        primitiveKind: 'cylinder',
+        dimensions: { radius: 4.6, height: 12 }
+      }
+    );
+    const sourceBodyId = base.bodyOrder[0]!;
+    const sourceFeature = listFeaturesInOrder(base)[0]!;
+    const filleted = filletEdges(base, {
+      name: 'Two rim fillet',
+      targetBodyId: sourceBodyId,
+      edgeHashes: [101, 202],
+      size: 1
+    });
+    // Preview check of #2466: an inch view of a millimetre model showed
+    // History's "Edit not saved" card in millimetres.
+    const manager = new CommandManager({
+      ...filleted.document,
+      displayUnits: 'inch'
+    });
+    const command = commandFactories.updateFeature(
+      {
+        featureId: sourceFeature.featureId,
+        data: { dimensions: { radius: 0.5 } }
+      },
+      'Resize cylinder radius'
+    );
+    const before = structuredClone(manager.document);
+    const commit = vi.fn(() => true);
+    const onStatus = vi.fn();
+    const { result } = renderHook(() =>
+      useValidatedFeatureCommit({
+        manager: () => manager,
+        derive: async (
+          candidate: ProjectDocument
+        ): Promise<ProjectDocument['derived']> => ({
+          bodyRepresentations: {
+            [sourceBodyId]: {
+              bodyId: sourceBodyId,
+              name: 'Cylinder',
+              source: 'primitive',
+              color: '#56b4e9',
+              consumed: false,
+              exportableStep: true,
+              mesh: {
+                kind: 'mesh',
+                vertices: new Float32Array(),
+                indices: new Uint32Array()
+              },
+              faceCount: 3,
+              volume: Math.PI * 0.5 ** 2 * 12,
+              bbox: {
+                min: { x: 0, y: 0, z: 0 },
+                max: { x: 1, y: 1, z: 12 }
+              }
+            }
+          },
+          exportableBodyIds: [sourceBodyId],
+          warnings: [
+            'Feature "Two rim fillet": Fillet could not be created on 2 selected edges with radius 17.75. Try a smaller radius: radius 12.5 builds here.'
+          ],
+          updatedAt: candidate.derived.updatedAt
+        }),
+        commit,
+        commitTransaction: () => true,
+        onBusy: vi.fn(),
+        onStatus
+      })
+    );
+
+    let applied: ValidatedFeatureOutcome | undefined;
+    await act(async () => {
+      applied = await result.current.run(command, {
+        featureName: 'Cylinder',
+        resultBodyId: sourceBodyId,
+        targets: [
+          { featureName: 'Cylinder', resultBodyId: sourceBodyId },
+          { featureName: 'Two rim fillet', resultBodyId: filleted.bodyId }
+        ],
+        successMessage: command.label
+      });
+    });
+
+    expect(applied).toBe('rejected');
+    expect(commit).not.toHaveBeenCalled();
+    expect(manager.document).toEqual(before);
+    expect(manager.canUndo).toBe(false);
+    expect(onStatus).toHaveBeenLastCalledWith(
+      'Fillet could not be created on 2 selected edges with radius 0.699 in. Try a smaller radius: radius 0.492 in builds here.'
+    );
+  });
 });
 
 describe('a run with its rebuild already in hand (QA 2026-11-14 #16)', () => {
