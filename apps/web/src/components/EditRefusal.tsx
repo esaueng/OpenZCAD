@@ -8,6 +8,7 @@ import {
   SAVE_REPRODUCTION_HINT,
   SAVE_REPRODUCTION_LABEL
 } from '../lib/selectionCalloutView';
+import { OWN_ENTER_ATTRIBUTE } from '../lib/exactEntryShortcut';
 
 export interface EditRefusalProps {
   /** The refused operation: its error, title and ways out. */
@@ -126,13 +127,21 @@ export function EditRefusal({
     <div
       className={`edit-refusal is-${variant}${open ? ' is-open' : ''}`}
       data-status={summary.status}
+      // Enter on Why?, Keep or Try is that button's. The workspace's key
+      // handler read it as the pick's value entry and cancelled the press:
+      // in the compact sheet, Enter on Why? opened the keypad instead.
+      {...{ [OWN_ENTER_ATTRIBUTE]: '' }}
       // The viewport must never read a press here as a pick or an orbit.
       onPointerDown={(event) => event.stopPropagation()}
     >
       <div className="edit-refusal-row">
         {/* The live region holds the words only; the buttons beside it are
             outside, so pressing one announces nothing but itself. */}
-        <span id={id} className="edit-refusal-line" role={choosingRim ? 'status' : 'alert'}>
+        <span
+          id={id}
+          className="edit-refusal-line"
+          role={choosingRim ? 'status' : 'alert'}
+        >
           <StatusIcon size={13} aria-hidden="true" />
           <strong>{REFUSAL_STATUS_LABELS[summary.status]}</strong>
           <span

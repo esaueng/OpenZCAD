@@ -371,6 +371,30 @@
   );
 }
 
+/* So does a notice's card over the search bar (the section note and its
+   Turn off section, a refusal's Keep and Why?): standing at the bar's foot,
+   its last 8px of button went under the sheet's top at 390 × 844. The lane
+   rises by the same height, and the foot the toasts stand on with it, so
+   the card stands whole above the sheet and the toasts above the card. */
+.workspace.column-layout
+  .viewer-area:has(.numeric-keypad[data-placement='sheet']):has(
+    .command-bar-lane .workspace-hint.has-notice
+  ) {
+  --keypad-notice-lift: max(
+    0px,
+    calc(var(--keypad-sheet-h, 0px) - var(--command-bar-h) - var(--island-gap))
+  );
+  --lane-base: calc(
+    var(--island-gap) + var(--command-bar-h) +
+      var(--workspace-guidance-h, 0px) + 8px + var(--keypad-notice-lift)
+  );
+}
+
+.viewer-area:has(.numeric-keypad[data-placement='sheet'])
+  .command-bar-lane:has(.workspace-hint.has-notice) {
+  bottom: calc(var(--island-gap) + var(--keypad-notice-lift, 0px));
+}
+
 .keypad-section-recovery {
   display: flex;
   align-items: center;

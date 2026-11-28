@@ -370,3 +370,191 @@ test(
     await expect(refusal).toBeVisible();
   }
 );
+
+type Box = { x: number; y: number; width: number; height: number };
+
+function intersects(a: Box, b: Box) {
+  return (
+    a.x < b.x + b.width &&
+    b.x < a.x + a.width &&
+    a.y < b.y + b.height &&
+    b.y < a.y + a.height
+  );
+}
+
+/** Whether a press anywhere on `control`, its centre and its corners, lands on it. */
+async function pressableWhole(control: Locator) {
+  return control.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const inset = 2;
+    return [
+      [rect.left + rect.width / 2, rect.top + rect.height / 2],
+      [rect.left + inset, rect.top + inset],
+      [rect.right - inset, rect.top + inset],
+      [rect.left + inset, rect.bottom - inset],
+      [rect.right - inset, rect.bottom - inset]
+    ].every(([x, y]) => {
+      const top = element.ownerDocument.elementFromPoint(x!, y!);
+      return top !== null && element.contains(top);
+    });
+  });
+}
+
+test(
+  'the note’s Turn off section stands clear of the folded guide and above a phone’s keypad',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(120_000);
+    await stubApi(page, { panelLayout: MODEL_ONLY });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await openBlock(page);
+    const canvas = page.locator('.viewer-host canvas');
+    const span = await boxSpanX(canvas);
+    const note = page.locator('.section-hidden-notice');
+    const turnOff = note.getByRole('button', { name: 'Turn off section' });
+
+    // The guide, asked for again and folded, in the stage's lower-left corner.
+    await page.keyboard.press('?');
+    await page.getByRole('button', { name: 'Open modeling guide' }).click();
+    const guide = page.locator('.workspace-tour');
+    await expect(guide).toBeVisible();
+    await guide
+      .getByRole('button', { name: 'Minimize modeling guide' })
+      .dispatchEvent('click');
+    await expect(
+      guide.getByRole('button', { name: 'Expand modeling guide' })
+    ).toBeVisible();
+
+    await cutSideAt(page, (span.min + span.max) / 2);
+    await armSideFace(canvas);
+    await expect(turnOff).toBeVisible(ready);
+
+    // At 1280 × 800 the folded guide stood over the button's first letters.
+    for (const size of [
+      { width: 1280, height: 800 },
+      { width: 1024, height: 768 },
+      { width: 1440, height: 1000 }
+    ]) {
+      await page.setViewportSize(size);
+      await expect(turnOff).toBeVisible();
+      await expect(guide).toBeVisible();
+      await expect
+        .poll(async () =>
+          intersects((await guide.boundingBox())!, (await note.boundingBox())!)
+        )
+        .toBe(false);
+      expect(await pressableWhole(turnOff)).toBe(true);
+    }
+
+    // On a phone's width the value's keypad docks at the screen's foot; it
+    // covered the button's last 8 px. The note stands whole above it.
+    await page.setViewportSize({ width: 390, height: 844 });
+    const closeDrawer = page.getByRole('button', {
+      name: 'Close tools drawer'
+    });
+    if (await closeDrawer.isVisible()) await closeDrawer.click();
+    await page.getByTestId('direct-manipulation-value').click();
+    const keypad = page.locator('.numeric-keypad[data-placement="sheet"]');
+    await expect(keypad).toBeVisible();
+    await expect(turnOff).toBeVisible();
+    await expect
+      .poll(async () => {
+        const button = (await turnOff.boundingBox())!;
+        return button.y + button.height <= (await keypad.boundingBox())!.y;
+      })
+      .toBe(true);
+    expect(await pressableWhole(turnOff)).toBe(true);
+    // The section's own line still stands above the note, not under it.
+    const sectionLine = page.locator('.workspace-toast[data-section-line]');
+    if (await sectionLine.isVisible()) {
+      expect(
+        intersects(
+          (await sectionLine.boundingBox())!,
+          (await note.boundingBox())!
+        )
+      ).toBe(false);
+    }
+  }
+);
+
+test.describe('in the compact workspace', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test(
+    'Enter and Space on a refusal’s Why? open its explanation, never the keypad',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(120_000);
+      await stubApi(page);
+      await page.addInitScript(() => {
+        if (!sessionStorage.getItem('compact-seeded')) {
+          sessionStorage.setItem('compact-seeded', '1');
+          localStorage.setItem('openzcad.layout:v1', 'compact');
+        }
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await openBlock(page);
+      await expect(
+        page.locator('.app-shell[data-shell="compact"]')
+      ).toBeVisible(ready);
+      const canvas = page.locator('.viewer-host canvas');
+      const span = await boxSpanX(canvas);
+      const sheet = page.locator('.compact-sheet');
+      const modes = page.getByRole('group', { name: 'Workspace mode' });
+
+      // A Side cut through the block, from View's Section view.
+      await modes.getByRole('button', { name: 'View', exact: true }).tap();
+      await page
+        .getByRole('toolbar', { name: 'View tools' })
+        .getByRole('button', { name: 'Section view', exact: true })
+        .tap();
+      const cut = sheet.getByRole('switch', { name: 'Section cut' });
+      await cut.tap();
+      await expect(cut).toHaveAttribute('aria-checked', 'true');
+      await sheet.getByRole('button', { name: 'Side (YZ plane)' }).tap();
+      const position = sheet.getByRole('spinbutton', { name: 'Cut position' });
+      await position.fill(String((span.min + span.max) / 2));
+      await position.press('Enter');
+      await sheet.getByRole('button', { name: 'Back', exact: true }).tap();
+      await modes.getByRole('button', { name: 'Build', exact: true }).tap();
+
+      // The +X face pushed in past the block's width: refused on release.
+      await armSideFace(canvas);
+      const grab = await handleGrab(canvas);
+      await page.mouse.move(grab.start.x, grab.start.y);
+      await page.mouse.down();
+      const inside = grab.at(-(span.max - span.min) * 0.75);
+      await page.mouse.move(inside.x, inside.y, { steps: 8 });
+      const past = grab.at(-(span.max - span.min + 10));
+      await page.mouse.move(past.x, past.y, { steps: 4 });
+      await page.mouse.up();
+      const refusal = sheet.locator('.edit-refusal');
+      const why = refusal.getByRole('button', { name: 'Why?' });
+      await expect(why).toBeVisible(ready);
+      await expect(sheet.locator('.section-hidden-notice')).toBeVisible();
+      const keypad = page.locator('.numeric-keypad');
+      await expect(keypad).toHaveCount(0);
+
+      // Enter on Why? opens the explanation, and only that.
+      await why.focus();
+      await page.keyboard.press('Enter');
+      await expect(why).toHaveAttribute('aria-expanded', 'true');
+      await expect(refusal.locator('.edit-refusal-card')).toBeVisible();
+      await page.waitForTimeout(300);
+      await expect(keypad).toHaveCount(0);
+      // Again closes it; Space opens it the same way.
+      await page.keyboard.press('Enter');
+      await expect(why).toHaveAttribute('aria-expanded', 'false');
+      await page.keyboard.press(' ');
+      await expect(why).toHaveAttribute('aria-expanded', 'true');
+      await page.waitForTimeout(300);
+      await expect(keypad).toHaveCount(0);
+
+      // Enter on the note's Turn off section turns the cut off.
+      await sheet.getByRole('button', { name: 'Turn off section' }).focus();
+      await page.keyboard.press('Enter');
+      await expect(page.locator('.section-hidden-notice')).toHaveCount(0);
+      await expect(keypad).toHaveCount(0);
+    }
+  );
+});
