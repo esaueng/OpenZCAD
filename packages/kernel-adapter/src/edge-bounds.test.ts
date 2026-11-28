@@ -648,6 +648,33 @@ describe('rational quadratic bounds against exact arithmetic', () => {
     }
   });
 
+  it('falls back to the control points where the knot span overflows', () => {
+    // end − start = 2e308 is not a double, so the span normalises to
+    // [0, NaN]; the top y = 10 at s = 1/2 must still be held, though both
+    // vertices sit at y = 0.
+    const kernel: EdgeBoundsKernel = {
+      getEdgeCurveType: () => 'BSPLINE',
+      getEdgeNurbsData: () => ({
+        degree: 2,
+        knots: [-1e308, -1e308, -1e308, 1e308, 1e308, 1e308],
+        controlPoints: [
+          [0, 0, 0],
+          [5, 20, 0],
+          [10, 0, 0]
+        ],
+        weights: [1, 1, 1]
+      }),
+      getEdgeVertices: () => Float64Array.of(0, 0, 0, 10, 0, 0),
+      getEdgeParamSpan: () => Float64Array.of(-1e308, 1e308),
+      evaluateEdgeCurve: () => {
+        throw new Error('A stored curve is read from its control points.');
+      }
+    };
+    const edge = conservativeEdgeBounds(kernel, 0);
+    expect(edge).not.toBeNull();
+    expect(edge![4]).toBeGreaterThanOrEqual(10);
+  });
+
   it('falls back to the control points where the differences overflow', () => {
     // y(1/2) = (−1 + 4 − 1) / (1 + 4 + 1) × 1e308 ≈ 3.33e307, but p1 − p0
     // is 2e308: not a double.

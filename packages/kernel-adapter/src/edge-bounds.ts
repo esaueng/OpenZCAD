@@ -388,6 +388,11 @@ function quadraticAxisRange(
   const hull: [number, number] = [Math.min(p0, p1, p2), Math.max(p0, p1, p2)];
   const size = Math.max(Math.abs(p0), Math.abs(p1), Math.abs(p2));
   if (!(size >= SMALLEST_COORDINATE)) return hull;
+  // A span the kernel's knots overflow (0 / Inf, Inf / Inf) is no span to
+  // read the interior from.
+  if (!Number.isFinite(from) || !Number.isFinite(to) || !(from <= to)) {
+    return hull;
+  }
   /** The point at `s / u`, from two non-negative parts of the parameter. */
   const value = (s: number, u: number): number => {
     const b0 = w0 * u * u;
@@ -398,6 +403,8 @@ function quadraticAxisRange(
   let low = Infinity;
   let high = -Infinity;
   const take = (reached: number): void => {
+    // NaN fails both comparisons below; make it fail the final check.
+    if (Number.isNaN(reached)) low = NaN;
     if (reached < low) low = reached;
     if (reached > high) high = reached;
   };
