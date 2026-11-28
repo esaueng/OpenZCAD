@@ -10,7 +10,8 @@ import {
 } from './kernel-refusal';
 import {
   cutGainedMaterialWitness,
-  cutRemovalAccountsForOverlap
+  cutRemovalAccountsForOverlap,
+  cutResultWithinTargetBox
 } from './result-acceptance';
 
 /**
@@ -358,6 +359,38 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
         )
       ).toBeNull();
     }, 60_000);
+
+    it("reads coincidence at the faces' own size, not the model's", () => {
+      // The same lug on a blank 1,000 mm long: 1 nm off the R5 boss is a
+      // different radius however large the part around it.
+      const long = () => {
+        const fused = exactBooleanOutcome(
+          kernel,
+          'fuse',
+          box(20, 1_000, 8),
+          cylinder(5, 8, 20, 10, 0)
+        );
+        if (fused.status !== 'ok') throw fused.refusal;
+        return fused.solid;
+      };
+      expect(
+        establishedBooleanCause(
+          kernel,
+          'cut',
+          long(),
+          cylinder(5.000001, 10, 20, 10, -1)
+        )
+      ).toBeNull();
+      // The coincident cutter on the same blank still names it.
+      expect(
+        establishedBooleanCause(
+          kernel,
+          'cut',
+          long(),
+          cylinder(5, 10, 20, 10, -1)
+        )
+      ).toBe(COINCIDENT_CURVED_FACES_REASON);
+    }, 60_000);
   });
 
   describe('#2175: a bore breaking out through an extruded spline wall', () => {
@@ -616,6 +649,39 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       expect(kernel.classifyPoint(result, x, y, z, 1e-7)).toBe('inside');
     }, 60_000);
 
+    it("finds the filled bore in stock 2,100 mm wide, at the bore's own size", () => {
+      // Only the block's width changes: the bore, the groove and the wrong
+      // body the kernel hands back are the same.
+      const wide = 96 * 2_100 * 56;
+      const target = exactCut(
+        kernel,
+        kernel.makeBox(96, 2_100, 56),
+        kernel.copyAndTransformSolid(
+          kernel.makeCylinder(4, 40),
+          aboutZ(90, 12, 5, -2)
+        )
+      );
+      const tool = groove(5);
+      const outcome = exactBooleanOutcome(kernel, 'cut', target, tool);
+      if (outcome.status === 'refused') {
+        expect(outcome.refusal.kernelCode).toBe('exact_only_unattainable');
+        expect.fail('the pinned kernel no longer returns the wrong body');
+      }
+      const correct = wide - BORE - 53 * grooveArea(5) + CROSSING;
+      expect(volume(outcome.solid) - correct).toBeGreaterThan(600);
+      const witness = cutGainedMaterialWitness(
+        kernel,
+        target,
+        tool,
+        outcome.solid
+      );
+      expect(witness).not.toBeNull();
+      const [x, y, z] = witness!;
+      expect(Math.hypot(x - 12, y - 5)).toBeLessThan(4);
+      expect(z).toBeGreaterThan(24);
+      expect(z).toBeLessThan(38);
+    }, 60_000);
+
     it('is searched for only where the removed volume leaves the overlap unaccounted', () => {
       // The correct cut removes its overlap, to rounding.
       expect(cutRemovalAccountsForOverlap(5188.087, 5188.087)).toBe(true);
@@ -626,7 +692,31 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       expect(cutRemovalAccountsForOverlap(5188.03, 5188.087)).toBe(false);
       expect(cutRemovalAccountsForOverlap(Number.NaN, 1)).toBe(false);
       expect(cutRemovalAccountsForOverlap(1, Number.NaN)).toBe(false);
+      // Removing more than the overlap took material outside the tool, and
+      // can hide material gained elsewhere: searched for as well.
+      expect(cutRemovalAccountsForOverlap(5288.087, 5188.087)).toBe(false);
+      expect(cutRemovalAccountsForOverlap(5188.09, 5188.087)).toBe(true);
     });
+
+    it("searches a result that reaches past its target's box, whatever the volumes say", () => {
+      const block = kernel.makeBox(20, 20, 20);
+      const pocketed = exactCut(
+        kernel,
+        kernel.makeBox(20, 20, 20),
+        box(10, 10, 10, 5, 5, 15)
+      );
+      expect(cutResultWithinTargetBox(kernel, block, pocketed)).toBe(true);
+      expect(cutResultWithinTargetBox(kernel, block, block)).toBe(true);
+      // A post standing up out of the pocket's floor, past the box.
+      const grown = exactBooleanOutcome(
+        kernel,
+        'fuse',
+        pocketed,
+        box(4, 4, 10, 8, 8, 12)
+      );
+      if (grown.status !== 'ok') throw grown.refusal;
+      expect(cutResultWithinTargetBox(kernel, block, grown.solid)).toBe(false);
+    }, 60_000);
 
     it('finds no gained material in a correct cut', () => {
       for (const [y, turn] of [

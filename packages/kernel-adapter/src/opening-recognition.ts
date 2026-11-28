@@ -16,7 +16,11 @@ import type {
 } from '@openzcad/shared';
 import type { RemusKernel } from './remus-runtime';
 import { recognizePlanarEmboss } from './planar-emboss';
-import { exactIntersect } from './exact-boolean-refusal';
+import {
+  exactBooleanOutcome,
+  refuseEmptyIntersection,
+  withSealedCavityCause
+} from './exact-boolean-refusal';
 import {
   detectReflectionSymmetries,
   measureAnalyticInventory,
@@ -370,7 +374,14 @@ function proveStraightSection(
       kernel.makeBox(max.x - min.x, max.y - min.y, max.z - min.z),
       Float64Array.of(1, 0, 0, min.x, 0, 1, 0, min.y, 0, 0, 1, min.z, 0, 0, 0, 1)
     );
-    slab = exactIntersect(kernel, solid, box);
+    // A probe: its refusal only declines the recognition, so it is not
+    // diagnosed past the sealed-cavity check (`withEstablishedCause` reads
+    // every face's surface class, which the sync otherwise reads once).
+    const outcome = exactBooleanOutcome(kernel, 'intersect', solid, box);
+    if (outcome.status === 'refused') {
+      throw withSealedCavityCause(kernel, outcome.refusal, solid, box);
+    }
+    slab = refuseEmptyIntersection(kernel, outcome.solid);
     if (kernel.validateSolid(slab) !== 0)
       return 'The material between the proposed cuts is not a valid solid.';
   } catch (error) {

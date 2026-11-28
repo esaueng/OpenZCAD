@@ -27,6 +27,7 @@
  */
 import { RemusKernel } from './remus-runtime';
 import { MEASUREMENT_DEFLECTION } from './measurement-deflection';
+import { surfaceTypeOf } from './exact-sync-memo';
 import {
   COINCIDENT_CURVED_FACES_REASON,
   CREATES_SEALED_CAVITY_REASON,
@@ -52,13 +53,23 @@ const ANALYTIC_SURFACE_TYPES = new Set([
 ]);
 
 /**
- * How closely two cylinders' axes and radii must agree, as a fraction of the
- * pair's size, to be the same surface. The kernel's records for two faces cut
- * from one cylinder agree to rounding, and a deliberate difference is not
- * coincidence however small: the R4 cutter on an R4.000001 cap (2.5e-7 of
- * the radius) builds.
+ * How closely two cylinders' axes and radii must agree, as a fraction of
+ * their own radius, to be the same surface. The kernel's records for two
+ * faces cut from one cylinder agree to rounding, and a deliberate difference
+ * is not coincidence however small: the R4 cutter on an R4.000001 cap
+ * (2.5e-7 of the radius) builds. The bar is the surfaces' own size, never
+ * the model's: on a lug blank 1,000 mm long, a bar scaled to the blank
+ * (1e-6 mm) read the R5.000001 cutter as lying on the R5 boss.
  */
 const SAME_SURFACE_RATIO = 1e-9;
+
+/**
+ * How far off the other operand's boundary a point of a coincident face may
+ * lie, as a fraction of the face's own radius: well inside the 1e-6 mm a
+ * deliberate R5.000001 cutter stands off the R5 boss, well outside the
+ * rounding of a point moved analytically onto the cylinder.
+ */
+const ON_SURFACE_RATIO = 1e-8;
 
 /** Points of one face tried as witnesses, at most. */
 const FACE_SAMPLES = 96;
@@ -243,7 +254,7 @@ function finitePoint(value: unknown): Point | null {
 /** The kernel's own record of a cylindrical face's surface, or null. */
 function cylinderOf(kernel: RemusKernel, face: number): CylinderSurface | null {
   try {
-    if (kernel.getSurfaceType(face) !== 'cylinder') return null;
+    if (surfaceTypeOf(kernel, face) !== 'cylinder') return null;
     const record: unknown = JSON.parse(kernel.getAnalyticSurfaceParams(face));
     if (!record || typeof record !== 'object') return null;
     const { origin, axis, radius } = record as Record<string, unknown>;
@@ -295,29 +306,41 @@ function ontoCylinder(cylinder: CylinderSurface, point: Point): Point | null {
   ];
 }
 
-/** Whether two records describe one cylinder: one axis line, one radius. */
+/**
+ * The bar two cylinder records must agree to, in model units: their own
+ * radius's share, and no finer than the rounding of where they sit.
+ */
+function sameSurfaceTolerance(a: CylinderSurface, b: CylinderSurface): number {
+  const placement = Math.max(
+    ...a.origin.map(Math.abs),
+    ...b.origin.map(Math.abs)
+  );
+  return Math.max(
+    Math.max(a.radius, b.radius) * SAME_SURFACE_RATIO,
+    placement * 8 * Number.EPSILON
+  );
+}
+
+/**
+ * Whether two records describe one cylinder: one axis line, one radius.
+ * `reach` is the length of the face being matched, along which the two axes
+ * must stay together.
+ */
 function sameCylinder(
   a: CylinderSurface,
   b: CylinderSurface,
-  size: number
+  reach: number
 ): boolean {
-  const tolerance = Math.max(size, a.radius, b.radius) * SAME_SURFACE_RATIO;
+  const tolerance = sameSurfaceTolerance(a, b);
   if (Math.abs(a.radius - b.radius) > tolerance) return false;
-  const cross = Math.hypot(
-    a.axis[1] * b.axis[2] - a.axis[2] * b.axis[1],
-    a.axis[2] * b.axis[0] - a.axis[0] * b.axis[2],
-    a.axis[0] * b.axis[1] - a.axis[1] * b.axis[0]
-  );
-  // Two points of `b`'s axis a body length apart must both lie on `a`'s.
+  // Two points of `b`'s axis a face length apart must both lie on `a`'s.
   const far: Point = [
-    b.origin[0] + b.axis[0] * size,
-    b.origin[1] + b.axis[1] * size,
-    b.origin[2] + b.axis[2] * size
+    b.origin[0] + b.axis[0] * reach,
+    b.origin[1] + b.axis[1] * reach,
+    b.origin[2] + b.axis[2] * reach
   ];
   return (
-    cross <= SAME_SURFACE_RATIO &&
-    axisDistance(a, b.origin) <= tolerance &&
-    axisDistance(a, far) <= tolerance
+    axisDistance(a, b.origin) <= tolerance && axisDistance(a, far) <= tolerance
   );
 }
 
@@ -342,10 +365,8 @@ function sameCylinder(
 function coincidentCylinders(
   kernel: RemusKernel,
   a: number,
-  b: number,
-  size: number
+  b: number
 ): boolean {
-  const tolerance = size * 1e-7;
   const cylinders = (solid: number) =>
     Array.from(kernel.getSolidFaces(solid))
       .slice(0, FACE_LIMIT)
@@ -354,7 +375,11 @@ function coincidentCylinders(
         (entry): entry is { face: number; surface: CylinderSurface } =>
           entry.surface !== null
       );
-  const onBoundary = (solid: number, point: Point): boolean => {
+  const onBoundary = (
+    solid: number,
+    point: Point,
+    tolerance: number
+  ): boolean => {
     try {
       return (
         kernel.classifyPoint(solid, point[0], point[1], point[2], tolerance) ===
@@ -378,16 +403,27 @@ function coincidentCylinders(
     [ofB, a, ofA]
   ] as const) {
     for (const { face, surface } of own) {
-      if (!others.some((other) => sameCylinder(surface, other.surface, size))) {
-        continue;
-      }
+      // The radii first, before the face is meshed for its length.
+      const candidates = others.filter(
+        (other) =>
+          Math.abs(surface.radius - other.surface.radius) <=
+          sameSurfaceTolerance(surface, other.surface)
+      );
+      if (candidates.length === 0) continue;
       const samples = sampleFace(kernel, face, (point) =>
         ontoCylinder(surface, point)
       );
       if (!samples) continue;
+      const reach = Math.max(diagonal(samples.bounds), surface.radius);
+      if (
+        !candidates.some((other) => sameCylinder(surface, other.surface, reach))
+      ) {
+        continue;
+      }
+      const tolerance = surface.radius * ON_SURFACE_RATIO;
       let shared = 0;
       for (const point of samples.points) {
-        if (onBoundary(otherSolid, point)) shared += 1;
+        if (onBoundary(otherSolid, point, tolerance)) shared += 1;
         if (shared >= 2) return true;
       }
     }
@@ -432,7 +468,7 @@ function crossesFreeformFace(
     for (const face of faces) {
       let type: string;
       try {
-        type = kernel.getSurfaceType(face);
+        type = surfaceTypeOf(kernel, face);
       } catch {
         continue;
       }
@@ -564,7 +600,7 @@ export function establishedBooleanCause(
     if (!boxA || !boxB) return null;
     const size = Math.max(diagonal(boxA), diagonal(boxB));
     if (!(size > 0) || !boxesMeet(boxA, boxB, size * 1e-7)) return null;
-    if (operation !== 'intersect' && coincidentCylinders(kernel, a, b, size)) {
+    if (operation !== 'intersect' && coincidentCylinders(kernel, a, b)) {
       return COINCIDENT_CURVED_FACES_REASON;
     }
     if (operation === 'cut' && toolInsideTarget(kernel, a, b, size)) {

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   addPrimitiveFeature,
   addSketchFeature,
@@ -31,6 +31,7 @@ import {
   inspectTriangleMeshClosure,
   isClosedConsistentlyOrientedMesh
 } from '../packages/kernel-adapter/src/boolean-result-validation';
+import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
 
 /**
  * Issues #2333, #2075, #2161 and #2175 through the document: exact Subtracts
@@ -386,6 +387,91 @@ describe('#2161: a bore cut on the semicircular cap of a capsule', () => {
     expect(again.body.volume).toBeCloseTo(notchedArea(3.999) * 8, 3);
   }, 300_000);
 
+  it("refuses a cut handed back with the tool's material still in it, where the overlap is unmeasured", async () => {
+    // Both overlap probes refuse this pair, so nothing measured says how
+    // much the cut should remove. The kernel is made to hand back the R3
+    // cutter's correct body for the R4 cutter: 4,014.768 mm³ where the R4
+    // cut leaves 3,838.940 mm³. It removed something, and still kept
+    // material inside the target and the R4 tool.
+    // The sync runs its cut through the cancellable entry point.
+    const boolean = RemusKernel.prototype.booleanWithCancellation;
+    const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+    let injected = 0;
+    const spy = vi
+      .spyOn(RemusKernel.prototype, 'booleanWithCancellation')
+      .mockImplementation(function (
+        this: RemusKernel,
+        operation: string,
+        target: number,
+        tool: number,
+        ...rest: unknown[]
+      ) {
+        const box = this.boundingBox(tool);
+        if (
+          operation === 'cut' &&
+          near(box[0]!, 22) &&
+          near(box[1]!, 38) &&
+          near(box[3]!, 30) &&
+          near(box[4]!, 46)
+        ) {
+          injected += 1;
+          tool = this.copyAndTransformSolid(
+            this.makeCylinder(3, box[5]! - box[2]!),
+            Float64Array.of(
+              1,
+              0,
+              0,
+              26,
+              0,
+              1,
+              0,
+              42,
+              0,
+              0,
+              1,
+              box[2]!,
+              0,
+              0,
+              0,
+              1
+            )
+          );
+        }
+        return (boolean as (...args: unknown[]) => unknown).call(
+          this,
+          operation,
+          target,
+          tool,
+          ...rest
+        );
+      } as never);
+    const own = await createExactKernelAdapter();
+    try {
+      const { document, padId } = padWithCut(capsule(3.999), cutter);
+      const derived = await own.syncDocument(document);
+      expect(
+        blocking(derived).map((warning) => warning.kernelRefusal),
+        blocking(derived)
+          .map((warning) => warning.message)
+          .join(' | ')
+      ).toEqual([
+        {
+          family: 'validation',
+          category: 'internal',
+          code: 'cut_kept_tool_material'
+        }
+      ]);
+      expect(derived.bodyRepresentations[padId]!.volume).toBeCloseTo(
+        (60 * 2 * 3.999 + Math.PI * 3.999 ** 2) * 8,
+        3
+      );
+      expect(injected).toBeGreaterThan(0);
+    } finally {
+      spy.mockRestore();
+      own.dispose();
+    }
+  }, 300_000);
+
   it('builds the R3 breakout and the R6 enclosed bore, the issue controls', async () => {
     const breakout = padWithCut(capsule(3), cutter);
     const open = await built(breakout.document, breakout.cutId);
@@ -529,11 +615,12 @@ describe('#2075: a side-opening groove across a blind bore', () => {
   function model(
     y: number,
     operation: 'subtract' | 'intersect' = 'subtract',
-    turn = 0
+    turn = 0,
+    stockY = 36
   ) {
     const stock = placed(createProjectDocument('Groove', user), 'Stock', {
       primitiveKind: 'box',
-      dimensions: { width: 96, height: 36, depth: 56 }
+      dimensions: { width: 96, height: stockY, depth: 56 }
     });
     const bore = placed(
       stock.document,
@@ -612,6 +699,24 @@ describe('#2075: a side-opening groove across a blind bore', () => {
     );
     expect(derived.bodyRepresentations[boredId]!.volume).toBeCloseTo(
       STOCK - BORE,
+      3
+    );
+  }, 300_000);
+
+  it('refuses the same wrong body in stock 2,100 mm wide', async () => {
+    // Only the block's width changes. A search scaled to the whole block
+    // looked past the Ø8 bore and published the 721.565 mm³ excess.
+    const { document, boredId } = model(5, 'subtract', 90, 2_100);
+    const derived = await adapter.syncDocument(document);
+    expect(blocking(derived).map((warning) => warning.kernelRefusal)).toEqual([
+      {
+        family: 'validation',
+        category: 'internal',
+        code: 'cut_gained_material'
+      }
+    ]);
+    expect(derived.bodyRepresentations[boredId]!.volume).toBeCloseTo(
+      96 * 2_100 * 56 - BORE,
       3
     );
   }, 300_000);

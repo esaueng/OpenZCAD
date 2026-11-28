@@ -23,6 +23,7 @@ import {
   cutGainedMaterialRefusal,
   cutGainedMaterialWitness,
   cutRemovalAccountsForOverlap,
+  cutResultWithinTargetBox,
   cutKeptToolMaterialMeshRefusal,
   cutKeptToolMaterialRefusal,
   cutRetainedToolMaterialMeshWitness,
@@ -1346,7 +1347,8 @@ function buildExtrudeFeature(
         cutRemovalAccountsForOverlap(
           targetBody.volume - resultVolume,
           sharedVolume
-        )
+        ) &&
+        cutResultWithinTargetBox(kernel, targetSolid, solid)
       )
     ) {
       const gained = cutGainedMaterialWitness(
@@ -1392,12 +1394,15 @@ function buildExtrudeFeature(
             : targetBody.volume + extrusionBody.volume - resultVolume;
       return overlap > overlapTolerance ? overlap : 0;
     };
-    // A cut that removed nothing, with no measure to say whether there was
-    // anything to remove. The kernel is known to hand back a target
-    // untouched although the tool overlaps it (`result-acceptance.ts`), so
-    // "no longer overlaps" would be a claim: a point inside all three bodies
-    // proves the cut did not take, and otherwise the overlap stays unknown.
-    if (operation === 'cut' && sharedVolume === null && builtOverlap() <= 0) {
+    // A cut with no measure of what it should remove. The kernel is known to
+    // hand back a target untouched although the tool overlaps it
+    // (`result-acceptance.ts`), and a removal it did make proves only that
+    // it removed something, not all of the overlap: a result that kept
+    // material inside the target and the tool is a wrong body however much
+    // it took. A point inside all three bodies settles that, whatever was
+    // removed. A cut that removed nothing and keeps no such point leaves the
+    // overlap unknown, so "no longer overlaps" would be a claim.
+    if (operation === 'cut' && sharedVolume === null) {
       const kept = cutRetainedToolMaterialWitness(
         kernel,
         targetSolid,
@@ -1414,7 +1419,7 @@ function buildExtrudeFeature(
       if (keptOnMeshes) {
         throw cutKeptToolMaterialMeshRefusal('cut', keptOnMeshes);
       }
-      throw extrusionOverlapUnmeasured();
+      if (builtOverlap() <= 0) throw extrusionOverlapUnmeasured();
     }
     // An add only needs the two to meet. Shared volume cannot answer that —
     // a boss grown off the face it was sketched on meets its target exactly
@@ -3484,7 +3489,8 @@ function combineBooleanOperands(
             kernel.volume(target, MEASUREMENT_DEFLECTION) -
               kernel.volume(solid, MEASUREMENT_DEFLECTION),
             sharedWithTool
-          )
+          ) &&
+          cutResultWithinTargetBox(kernel, target, solid)
         )
       ) {
         const gained = cutGainedMaterialWitness(kernel, target, tool, solid);

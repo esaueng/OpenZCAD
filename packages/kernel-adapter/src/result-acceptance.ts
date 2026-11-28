@@ -532,7 +532,12 @@ export function cutKeptToolMaterialMeshRefusal(
   });
 }
 
-/** Faces of the target examined for gained material, at most. */
+/**
+ * Faces of the target examined for gained material, at most. Applied before
+ * any face is meshed on its own: the faces are picked from one grouped mesh
+ * of the target, so a target of thousands of faces costs one tessellation
+ * and at most this many more.
+ */
 const GAINED_FACE_LIMIT = 64;
 
 /** Points tried on one face of the target, at most. */
@@ -540,16 +545,62 @@ const GAINED_FACE_SAMPLES = 12;
 
 /**
  * How far off a face of the target a candidate is placed, as fractions of
- * the target's diagonal. The nearer one stays inside a narrow void; the
- * farther one clears the sag of a convex wall's chords.
+ * the cut's local size (the diagonal of the target and tool boxes' overlap,
+ * never more than the target's). The nearer one stays inside a narrow void;
+ * the farther one clears the sag of a convex wall's chords. Scaled to the
+ * whole target, the #2075 bore in stock widened from 36 to 2,100 mm put the
+ * nearer point 2.1 mm into an Ø8 bore and the mesh margin beyond it, and
+ * the filled bore went unseen.
  */
 const GAINED_OFFSETS = [1e-3, 1e-2] as const;
 
 /**
- * Boundary band, as a fraction of the target's diagonal, inside which a
+ * Boundary band, as a fraction of the cut's local size, inside which a
  * classification is not a witness: the intersect gate's own bar.
  */
 const GAINED_WITNESS_BAND = 1e-6;
+
+/** Per-face mesh boxes of `solid`'s `faceCount` faces, or null. */
+function groupedFaceBoxes(
+  kernel: RemusKernel,
+  solid: number,
+  faceCount: number,
+  deflection: number
+): number[][] | null {
+  let mesh: ReturnType<RemusKernel['tessellateSolidGroupedPositions']>;
+  try {
+    mesh = kernel.tessellateSolidGroupedPositions(solid, deflection);
+  } catch {
+    return null;
+  }
+  try {
+    const { positions, indices, faceOffsets } = mesh;
+    if (faceOffsets.length !== faceCount + 1) return null;
+    return Array.from({ length: faceCount }, (_, face) => {
+      const box = [
+        Infinity,
+        Infinity,
+        Infinity,
+        -Infinity,
+        -Infinity,
+        -Infinity
+      ];
+      for (let at = faceOffsets[face]!; at < faceOffsets[face + 1]!; at += 1) {
+        const vertex = indices[at]! * 3;
+        for (let axis = 0; axis < 3; axis += 1) {
+          const value = positions[vertex + axis]!;
+          if (value < box[axis]!) box[axis] = value;
+          if (value > box[axis + 3]!) box[axis + 3] = value;
+        }
+      }
+      return box;
+    });
+  } catch {
+    return null;
+  } finally {
+    mesh.free();
+  }
+}
 
 /**
  * A point outside the target and inside the cut's result (proof that the
@@ -606,9 +657,50 @@ export function cutGainedMaterialWitness(
     ...[0, 1, 2].map((axis) => targetBox[axis + 3]! - targetBox[axis]!)
   );
   if (!(size > 0) || !Number.isFinite(size)) return null;
-  const band = Math.max(size * GAINED_WITNESS_BAND, 1e-12);
+  // The cut's own size: where the tool meets the target. A bore in a block
+  // is searched at the bore's scale however wide the stock around it.
+  const local = Math.min(
+    size,
+    Math.hypot(
+      ...[0, 1, 2].map((axis) =>
+        Math.max(
+          0,
+          Math.min(targetBox[axis + 3]!, toolBox[axis + 3]!) -
+            Math.max(targetBox[axis]!, toolBox[axis]!)
+        )
+      )
+    )
+  );
+  if (!(local > 0)) return null;
+  const band = Math.max(local * GAINED_WITNESS_BAND, 1e-12);
+  const meets = (box: ArrayLike<number>, slack: number): boolean =>
+    [0, 1, 2].every(
+      (axis) =>
+        box[axis]! <= toolBox[axis + 3]! + slack &&
+        toolBox[axis]! <= box[axis + 3]! + slack
+    );
+  // The faces whose box meets the tool's, picked before any face is meshed
+  // on its own. The grouped mesh is single precision and a chord off its
+  // faces, so its boxes are grown by both before they are compared.
+  const boxes = groupedFaceBoxes(
+    kernel,
+    target,
+    faces.length,
+    MEASUREMENT_DEFLECTION
+  );
+  if (boxes) {
+    const reach = Math.max(
+      ...[0, 1, 2].flatMap((axis) => [
+        Math.abs(targetBox[axis]!),
+        Math.abs(targetBox[axis + 3]!)
+      ])
+    );
+    const slack = band + MEASUREMENT_DEFLECTION + reach * 2 ** -20;
+    faces = faces.filter((_, index) => meets(boxes[index]!, slack));
+  }
+  faces = faces.slice(0, GAINED_FACE_LIMIT);
   // Built only for a candidate both classifiers already agree on.
-  const deflection = size * 2e-4;
+  const deflection = local * 2e-4;
   const margin = deflection * TESSELLATED_WITNESS_MARGIN;
   let meshes: { target: ClosedMesh; result: ClosedMesh } | null | undefined;
   const meshesAgree = (point: readonly number[]): boolean => {
@@ -639,9 +731,7 @@ export function cutGainedMaterialWitness(
       return null;
     }
   };
-  let examined = 0;
   for (const face of faces) {
-    if (examined >= GAINED_FACE_LIMIT) break;
     let mesh: ReturnType<RemusKernel['tessellateFace']>;
     try {
       mesh = kernel.tessellateFace(face, MEASUREMENT_DEFLECTION);
@@ -659,16 +749,7 @@ export function cutGainedMaterialWitness(
           high[axis] = Math.max(high[axis]!, positions[offset + axis]!);
         }
       }
-      if (
-        [0, 1, 2].some(
-          (axis) =>
-            !(low[axis]! <= toolBox[axis + 3]! + band) ||
-            !(toolBox[axis]! <= high[axis]! + band)
-        )
-      ) {
-        continue;
-      }
-      examined += 1;
+      if (!meets([...low, ...high], band)) continue;
       const triangles = Math.floor(indices.length / 3);
       const stride = Math.max(1, Math.ceil(triangles / GAINED_FACE_SAMPLES));
       for (let triangle = 0; triangle < triangles; triangle += stride) {
@@ -695,7 +776,7 @@ export function cutGainedMaterialWitness(
                 positions[b + axis]! +
                 positions[c + axis]!) /
                 3 +
-              (normal[axis]! / length) * size * fraction
+              (normal[axis]! / length) * local * fraction
           ) as [number, number, number];
           if (
             side('classifyPoint', target, point) === 'outside' &&
@@ -717,14 +798,18 @@ export function cutGainedMaterialWitness(
 
 /**
  * Whether the volume a cut removed accounts for the overlap measured before
- * it ran, to a part per million.
+ * it ran, to a part per million either way.
  *
  * Material gained anywhere leaves the result heavier, so the cut then
- * removed less than the overlap; where the two agree there is nothing for
- * {@link cutGainedMaterialWitness} to find, and its search (tens of
- * milliseconds on a plate with a hundred holes, against a millisecond for
- * the cut) is skipped. A measure that is itself too large only runs the
- * search, which refuses on its own proof and never on these volumes.
+ * removed less than the overlap; material removed outside the tool leaves
+ * it lighter, and can hide material gained as well. Where the two agree
+ * there is little for {@link cutGainedMaterialWitness} to find, and its
+ * search (tens of milliseconds on a plate with a hundred holes, against a
+ * millisecond for the cut) is skipped. Volumes alone cannot rule out a gain
+ * that a loss elsewhere exactly cancels; {@link cutResultWithinTargetBox}
+ * catches the part of that which leaves the target's box. A measure that is
+ * itself wrong only runs the search, which refuses on its own proof and
+ * never on these volumes.
  */
 export function cutRemovalAccountsForOverlap(
   removed: number,
@@ -733,8 +818,38 @@ export function cutRemovalAccountsForOverlap(
   return (
     Number.isFinite(removed) &&
     Number.isFinite(overlap) &&
-    removed >= overlap * (1 - 1e-6) - 1e-9
+    removed >= overlap * (1 - 1e-6) - 1e-9 &&
+    removed <= overlap * (1 + 1e-6) + 1e-9
   );
+}
+
+/**
+ * Whether a cut's result lies within its target's bounding box, to a part
+ * per million of the target's size. A subtraction can only remove, so a
+ * result that reaches past the box holds material the target never had,
+ * whatever the volumes say. False where either box cannot be read.
+ */
+export function cutResultWithinTargetBox(
+  kernel: RemusKernel,
+  target: number,
+  result: number
+): boolean {
+  try {
+    const outer = kernel.boundingBox(target);
+    const inner = kernel.boundingBox(result);
+    const size = Math.hypot(
+      ...[0, 1, 2].map((axis) => outer[axis + 3]! - outer[axis]!)
+    );
+    if (!Number.isFinite(size)) return false;
+    const slack = Math.max(size * 1e-6, 1e-9);
+    return [0, 1, 2].every(
+      (axis) =>
+        inner[axis]! >= outer[axis]! - slack &&
+        inner[axis + 3]! <= outer[axis + 3]! + slack
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** The refusal for a cut whose result holds material its target never had. */
