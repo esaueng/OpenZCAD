@@ -383,6 +383,24 @@ const TRANSLATIONS: readonly Translation[] = [
     sentence: 'The exact kernel could not build this result.'
   },
   {
+    // Issue #2189. The kernel, and the adapter's own measure of the profile
+    // ahead of it (#2188), refuse a coil whose turns would run into one
+    // another. The headline used to be the generic one, with the cause and
+    // the two controls that clear it only under Technical details.
+    pattern: /helical sweep coils would overlap/i,
+    sentence:
+      'The coils would overlap: one turn must climb further than the profile is tall. Increase Pitch or Height, or wind less than one full turn.'
+  },
+  {
+    // The adapter's check of a profile against itself a turn on is given a
+    // fixed amount of work. A profile it cannot settle within that is
+    // refused, not passed: its turns run alongside one another within a
+    // hair of touching, so more room between them settles it too.
+    pattern: /helical sweep coils could not be checked/i,
+    sentence:
+      'The coils could not be shown to clear one another: the profile is too intricate to check this close. Increase Pitch or Height, simplify the profile, or wind less than one full turn.'
+  },
+  {
     pattern: /conical cap reaches or crosses its support apex/i,
     sentence:
       'The conical end would collapse at that distance. Try a smaller offset.'
