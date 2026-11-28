@@ -256,15 +256,29 @@ describe('earlier-sketch reference eligibility (S06 / I01)', () => {
         },
         selection
       );
+      // Setup, the pick and the rebuild must succeed: only the click's own
+      // acceptance check below may refuse.
+      const { objectIds, derived } = await candidate(selection, 'linked', on);
       let click: boolean;
       try {
-        const { objectIds, derived } = await candidate(selection, 'linked', on);
         assertProjectionsResolve(derived, objectIds);
         click = true;
       } catch {
         click = false;
       }
-      return { hover, click };
+      return {
+        hover,
+        click,
+        // The build's verdict per new object; `none` when it gave none.
+        states: [
+          ...new Set(
+            objectIds.map(
+              (id) => derived.sketchProjections?.[id]?.status ?? 'none'
+            )
+          )
+        ],
+        listed: derived.sketchProjectionBodies?.[part.bossSketchId] ?? null
+      };
     }
 
     it('lights the earlier edge and not the later face', async () => {
@@ -273,10 +287,21 @@ describe('earlier-sketch reference eligibility (S06 / I01)', () => {
       );
       expect(
         await verdicts(built, slabEdge(built.derived, part.baseBodyId))
-      ).toEqual({ hover: true, click: true });
+      ).toEqual({
+        hover: true,
+        click: true,
+        states: ['current'],
+        listed: [part.baseBodyId]
+      });
+      // Cap is not a body at Boss profile, so every new object is broken.
       expect(
         await verdicts(built, capTopFace(built.derived, part.capBodyId))
-      ).toEqual({ hover: false, click: false });
+      ).toEqual({
+        hover: false,
+        click: false,
+        states: ['broken'],
+        listed: [part.baseBodyId]
+      });
     });
 
     it('refuses an earlier edge a suppressed boolean passes through after the sketch', async () => {
@@ -297,7 +322,14 @@ describe('earlier-sketch reference eligibility (S06 / I01)', () => {
       // Premise: Union's result shows Base's slab edge, verified.
       expect(on.derived.bodyRepresentations[union.bodyId]).toBeDefined();
       const edge = slabEdge(on.derived, union.bodyId);
-      expect(await verdicts(on, edge)).toEqual({ hover: false, click: false });
+      // At Boss profile only Base is there; the Union's id is not, so the
+      // build finds no body for the source and breaks the projection.
+      expect(await verdicts(on, edge)).toEqual({
+        hover: false,
+        click: false,
+        states: ['broken'],
+        listed: [part.baseBodyId]
+      });
     });
 
     it('stays dark for a sketch the build does not reach', async () => {
@@ -315,10 +347,16 @@ describe('earlier-sketch reference eligibility (S06 / I01)', () => {
           on.derived.sketchProjectionBodies?.[part.bossSketchId],
           key
         ).toBeUndefined();
+        // The build never reaches the sketch: no verdict at all.
         expect(
           await verdicts(on, slabEdge(on.derived, part.baseBodyId)),
           key
-        ).toEqual({ hover: false, click: false });
+        ).toEqual({
+          hover: false,
+          click: false,
+          states: ['none'],
+          listed: null
+        });
       }
     });
   });

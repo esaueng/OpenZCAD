@@ -2866,6 +2866,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     let seeded: PersistedHistorySession | undefined;
     if (
       offered &&
+      // A record of an older shape lacks state the build now publishes; the
+      // worker refuses one on read, and so does a direct offer.
+      (offered.format as number) === PERSISTED_HISTORY_SESSION_FORMAT &&
       cachingEnabled &&
       transientFrom < 0 &&
       (!kernel || this.historyProjectId !== document.projectId) &&
