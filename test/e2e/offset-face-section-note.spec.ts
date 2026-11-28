@@ -531,14 +531,14 @@ test.describe('on a touch phone in the regular workspace', () => {
           visual.dispatchEvent(new Event('resize'));
         };
       });
+      const sectionLine = page.locator('.workspace-toast[data-section-line]');
+      await expect(sectionLine).toBeVisible();
       await page.getByTestId('direct-manipulation-value').tap();
       const keypad = page.locator('.numeric-keypad[data-placement="sheet"]');
       await expect(keypad).toHaveAttribute('data-grid', 'open');
-      // The digits cover the notice lane: its status line, the section's own
-      // with its Turn off, is not left reachable by Tab behind them.
-      await expect(
-        page.locator('.workspace-toast[data-section-line]')
-      ).toBeHidden();
+      // The sheet carries the note, so the status line's own section line,
+      // the same way out behind the sheet, is not left reachable by Tab.
+      await expect(sectionLine).toBeHidden();
 
       // The keyboard comes up, leaving 304 px: the sheet rides above it and
       // the value and the note stay inside what is shown, the digits under.
@@ -576,6 +576,60 @@ test.describe('on a touch phone in the regular workspace', () => {
       await turnOff.tap();
       await expect(page.locator('.section-hidden-notice')).toHaveCount(0);
       await expect(value).toBeFocused();
+    }
+  );
+
+  test(
+    'a keypad without the note leaves the section line and its Turn off in place',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(120_000);
+      await stubApi(page, { panelLayout: MODEL_ONLY });
+      await page.addInitScript(() =>
+        localStorage.setItem('openzcad.layout:v1', 'full')
+      );
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      await openBlock(page);
+      const canvas = page.locator('.viewer-host canvas');
+      const span = await boxSpanX(canvas);
+      await cutSideAt(page, (span.min + span.max) / 2);
+
+      // A Fillet's radius on a phone: its keypad has no section note.
+      await page.setViewportSize({ width: 390, height: 664 });
+      const closeDrawer = page.getByRole('button', {
+        name: 'Close tools drawer'
+      });
+      if (await closeDrawer.isVisible()) await closeDrawer.tap();
+      await expect
+        .poll(
+          () =>
+            canvas.evaluate(
+              (element) =>
+                new Promise<boolean>((resolve) => {
+                  element.dispatchEvent(
+                    new CustomEvent('openzcad:e2e-select-edge', {
+                      detail: {
+                        curve: 'any',
+                        resolve: (value: unknown) => resolve(value !== null)
+                      }
+                    })
+                  );
+                })
+            ),
+          ready
+        )
+        .toBe(true);
+      const sectionLine = page.locator('.workspace-toast[data-section-line]');
+      await expect(sectionLine).toBeVisible();
+      await page.getByTestId('direct-manipulation-value').tap();
+      const keypad = page.locator('.numeric-keypad[data-placement="sheet"]');
+      await expect(keypad).toHaveAttribute('data-grid', 'open');
+      await expect(keypad.locator('.section-hidden-notice')).toHaveCount(0);
+      // The status line's way out stays drawn and in the tab order.
+      await expect(sectionLine).toBeVisible();
+      await expect(
+        sectionLine.getByRole('button', { name: 'Turn off section view' })
+      ).toBeVisible();
     }
   );
 });
