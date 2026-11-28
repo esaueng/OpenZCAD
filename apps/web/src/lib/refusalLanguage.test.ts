@@ -4,6 +4,9 @@ import {
   FACE_SWEEP_UNPROVEN,
   GENERIC_REFUSAL,
   MIRROR_SOURCE_UNAVAILABLE,
+  SHELL_ADJACENT_OPENINGS,
+  SHELL_FILLET_AT_OPENING,
+  SHELL_NO_FLAT_RIM,
   SPLIT_PLANE_MISSES,
   SPLIT_PLANE_ON_EDGE,
   SPLIT_CURVED_SECTION,
@@ -612,9 +615,11 @@ describe('kernel refusals named in the 2026-11-14 production QA', () => {
       'The shell could not be built with this wall thickness. Try a thinner wall or different open faces.'
     ],
     [
-      // Issue #1630: no wall thickness helps, so the thickness advice is wrong.
+      // Issues #1630, #2239, #2240: three shells end in this sentence, and
+      // a thinner wall helps one of them. Without a typed cause the line
+      // claims neither.
       "Remus shell refused: shell: unsupported configuration: a free loop of the shelled body lies in none of the opened faces' planes, so there is no face that closes it",
-      'Shell cannot close this opening yet: the wall it exposes has no flat rim. That happens when two open faces share an edge, or a fillet or other rounded face blends into an open face. A thinner wall will not help. Open faces that do not touch, or suppress the fillet.'
+      'Shell cannot close this opening yet: the wall it exposes has no flat rim. Try opening different faces, or a different wall thickness.'
     ],
     [
       'resize blend: exact reconstruction refused: blend-aware planar move requires a prismatic sharp support neighborhood',
@@ -919,6 +924,116 @@ describe('a Split section the kernel could not build across a curved face', () =
 
 // The command bar puts the document's unit after a blend refusal's sizes;
 // History and Resume read refusals through the same helper.
+describe('a refused Shell, by the cause the adapter proved', () => {
+  // Issues #1630, #2239 and #2240: one kernel sentence, three causes, and a
+  // thinner wall helps exactly one of them.
+  const kernelWords =
+    "Remus shell refused: shell: unsupported configuration: a free loop of the shelled body lies in none of the opened faces' planes, so there is no face that closes it";
+  const typed = (reason?: string, limit?: number) => ({
+    family: 'modeling' as const,
+    category: 'unsupported',
+    code: 'shell_refused',
+    ...(reason ? { reason } : {}),
+    ...(limit !== undefined ? { limit } : {})
+  });
+
+  it('says a thinner wall will not help only where none does', () => {
+    const adjacent = plainRefusal(kernelWords, typed('adjacent_openings'));
+    expect(adjacent.message).toBe(SHELL_ADJACENT_OPENINGS);
+    expect(adjacent.message).toContain('A thinner wall will not help');
+    expect(adjacent.detail).toBe(kernelWords);
+    const fillet = plainRefusal(kernelWords, typed('rounded_face_at_opening'));
+    expect(fillet.message).toBe(SHELL_FILLET_AT_OPENING);
+    expect(fillet.message).toContain('A thinner wall will not help');
+    expect(fillet.detail).toBe(kernelWords);
+  });
+
+  it('names the wall to stay under where a thinner wall builds', () => {
+    const plain = plainRefusal(
+      kernelWords,
+      typed('wall_closes_round_section', 14)
+    );
+    expect(plain.message).toBe(
+      'This wall fills a round section of the body, so no opening is left through it. Use a wall thinner than 14.'
+    );
+    expect(plain.message).not.toContain('will not help');
+    expect(plain.detail).toBe(kernelWords);
+    // A radius the kernel read a rounding step off is still said plainly.
+    expect(
+      plainRefusal(
+        kernelWords,
+        typed('wall_closes_round_section', 13.999999999999998)
+      ).message
+    ).toContain('thinner than 14.');
+    expect(
+      plainRefusal(kernelWords, typed('wall_closes_round_section', 0.375))
+        .message
+    ).toContain('thinner than 0.375.');
+  });
+
+  it('names no number it was not given', () => {
+    for (const limit of [undefined, Number.NaN, 0, -3]) {
+      expect(
+        plainRefusal(kernelWords, typed('wall_closes_round_section', limit))
+          .message
+      ).toBe(
+        'This wall fills a round section of the body, so no opening is left through it. Use a thinner wall.'
+      );
+    }
+  });
+
+  it('claims nothing about a thinner wall where no cause was proved', () => {
+    for (const classification of [undefined, typed(), typed('unheard_of')]) {
+      const plain = plainRefusal(kernelWords, classification);
+      expect(plain.message).toBe(SHELL_NO_FLAT_RIM);
+      expect(plain.message).not.toContain('will not help');
+    }
+  });
+
+  it('keeps the thickness advice for a shell refused in other words', () => {
+    expect(
+      plainRefusal(
+        'Remus shell refused: shell interference: offset faces 4 and 9 cross',
+        typed()
+      ).message
+    ).toBe(
+      'The shell could not be built with this wall thickness. Try a thinner wall or different open faces.'
+    );
+  });
+
+  it("keeps the adapter's own sentence for a wall its standing walls cannot fit", () => {
+    // #2153: refused before the kernel is asked, in the adapter's words.
+    const sentence =
+      'Shell thickness is oversized for the target solid: the walls it leaves standing would meet. Use a thinner wall.';
+    expect(plainRefusal(sentence)).toEqual({ message: sentence });
+  });
+
+  it.each([
+    ['mm', 'mm'],
+    ['in', 'in']
+  ])('writes %s after the wall limit, once', (unit) => {
+    const once = plainRefusalSentence(
+      `Feature "Shell 1": ${kernelWords}`,
+      typed('wall_closes_round_section', 14),
+      unit,
+      'Shell 1'
+    );
+    expect(once).toBe(
+      `This wall fills a round section of the body, so no opening is left through it. Use a wall thinner than 14 ${unit}.`
+    );
+    expect(plainRefusalSentence(once, undefined, unit)).toBe(once);
+    // The sentences without a number are left as they are.
+    expect(
+      plainRefusalSentence(
+        `Feature "Shell 1": ${kernelWords}`,
+        typed('adjacent_openings'),
+        unit,
+        'Shell 1'
+      )
+    ).toBe(SHELL_ADJACENT_OPENINGS);
+  });
+});
+
 describe('plainRefusalSentence', () => {
   const raw =
     'Feature "Chamfer 1": Chamfer could not be created on 1 selected edge with distance 0.5. Try a smaller distance: distance 0.095 builds here.';

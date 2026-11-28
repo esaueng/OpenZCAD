@@ -1,5 +1,15 @@
 import { GEOMETRY_LINEAR_TOLERANCE } from '@openzcad/geometry';
-import { modelingOperationRefusal } from './remus-operation-refusal';
+import {
+  modelingOperationRefusal,
+  operationErrorCategory
+} from './remus-operation-refusal';
+import {
+  canReadShellCause,
+  openDirections,
+  shellRefusalCause,
+  type ShellCauseKernel,
+  type ShellRefusalCause
+} from './shell-refusal-cause';
 
 const VOLUME_DEFLECTION_RATIO = 1e-4;
 /**
@@ -49,8 +59,18 @@ export interface RemusThickenInput {
   readonly thickness: number;
 }
 
-/** The pinned Remus calls and read-only gates used by these helpers. */
-export interface RemusModelingKernel {
+/**
+ * The pinned Remus calls and read-only gates used by these helpers.
+ *
+ * The B-rep readers of {@link ShellCauseKernel} and the checkpoint calls are
+ * optional: with them a Shell counts its walls by the faces it opens and a
+ * refused one says why; without them it keeps the closed-body wall rule and
+ * the kernel's own words.
+ */
+export interface RemusModelingKernel extends Partial<ShellCauseKernel> {
+  checkpoint?(): number;
+  restore?(checkpoint: number): void;
+  discardCheckpoint?(checkpoint: number): void;
   mirror(
     solid: number,
     px: number,
@@ -99,7 +119,6 @@ interface SolidSnapshot {
   readonly scale: number;
   readonly linearTolerance: number;
   readonly volumeTolerance: number;
-  readonly minimumExtent: number;
 }
 
 function finitePoint(value: RemusModelingPoint, label: string): void {
@@ -181,8 +200,7 @@ function inspectSolid(
     volumeDeflection,
     scale,
     linearTolerance,
-    volumeTolerance,
-    minimumExtent: Math.min(...extents)
+    volumeTolerance
   };
 }
 
@@ -226,13 +244,26 @@ function assertNewOutputHandle(
   }
 }
 
-function operationFailure(operation: string, error: unknown): Error {
+/** A refusal's cause code, and the limit it names when it names one. */
+interface RefusalCause {
+  readonly reason: string;
+  readonly limit?: number;
+}
+
+function operationFailure(
+  operation: string,
+  error: unknown,
+  cause: RefusalCause | null = null
+): Error {
   const detail =
     error instanceof Error ? error.message : 'unknown kernel error';
   return modelingOperationRefusal(
     operation,
     error,
-    `Remus ${operation} refused: ${detail}`
+    `Remus ${operation} refused: ${detail}`,
+    'modeling',
+    cause?.reason,
+    cause?.limit
   );
 }
 
@@ -245,7 +276,12 @@ function runOperation(
     input: SolidSnapshot,
     output: SolidSnapshot,
     outputSolid: number
-  ) => void
+  ) => void,
+  /**
+   * Reads why the kernel refused, for an operation that can tell. Called
+   * with the input proved unchanged; a cause it cannot prove is null.
+   */
+  causeOf?: (error: unknown, input: SolidSnapshot) => RefusalCause | null
 ): number {
   const input = inspectSolid(kernel, inputSolid, 'Target solid');
   let outputSolid: number;
@@ -254,7 +290,7 @@ function runOperation(
   } catch (error) {
     const afterFailure = inspectSolid(kernel, inputSolid, 'Target solid');
     assertInputUnchanged(input, afterFailure, operation);
-    throw operationFailure(operation, error);
+    throw operationFailure(operation, error, causeOf?.(error, input) ?? null);
   }
   const unchangedInput = inspectSolid(kernel, inputSolid, 'Target solid');
   assertInputUnchanged(input, unchangedInput, operation);
@@ -350,23 +386,70 @@ function assertScaleAppropriateDistance(
   input: SolidSnapshot,
   label: string,
   /**
-   * Whether the distance eats into the solid. Only an inward distance (a
-   * shell wall) runs out of material at half the thinnest extent; growing
-   * outward never does, so an outward offset leaves its limit to the kernel.
+   * For a distance that eats into the solid (a shell wall), how many walls
+   * stand along each axis: the material runs out once they fill the extent.
+   * Null for an outward distance, which never runs out and leaves its limit
+   * to the kernel.
    */
-  inward: boolean
+  wallsAlongAxis: readonly number[] | null
 ): void {
   if (!Number.isFinite(value) || value <= input.linearTolerance) {
     throw new Error(
       `${label} must be finite and positive at the solid's scale.`
     );
   }
-  if (inward && value * 2 >= input.minimumExtent - input.linearTolerance) {
-    throw new Error(
-      `${label} is oversized for the target solid's minimum extent.`
-    );
+  if (!wallsAlongAxis) return;
+  for (let axis = 0; axis < 3; axis += 1) {
+    const walls = wallsAlongAxis[axis]!;
+    const extent = input.bounds[axis + 3]! - input.bounds[axis]!;
+    if (walls > 0 && value * walls >= extent - input.linearTolerance) {
+      // One wall on an axis with a side opened, two on a closed one: the
+      // sentence says what ran out, not which extent, since it is no longer
+      // always the thinnest.
+      throw new Error(
+        `${label} is oversized for the target solid: the walls it leaves standing would meet. Use a thinner wall.`
+      );
+    }
   }
 }
+
+/**
+ * How many shell walls stand along each axis of the target's box.
+ *
+ * A closed body keeps a wall on both sides of every axis, which is where
+ * "twice the wall must fit the thinnest extent" comes from. An opened face
+ * takes the wall off the side it faces: with the top of a tray open, the
+ * floor is the only wall along its height, and a wall of more than half the
+ * height is still a valid tray (#2153). Each count is a bound no valid shell
+ * escapes (see {@link openDirections}), so the kernel still decides every
+ * shell this lets through. A kernel without the readers keeps two walls.
+ */
+function shellWallsAlongAxis(
+  kernel: RemusModelingKernel,
+  openingFaces: readonly number[]
+): number[] {
+  if (
+    typeof kernel.getSurfaceType !== 'function' ||
+    typeof kernel.getFaceNormal !== 'function'
+  ) {
+    return [2, 2, 2];
+  }
+  const open = openDirections(
+    {
+      getSurfaceType: kernel.getSurfaceType.bind(kernel),
+      getFaceNormal: kernel.getFaceNormal.bind(kernel)
+    },
+    openingFaces,
+    NORMAL_TOLERANCE
+  );
+  return [0, 1, 2].map(
+    (axis) => (open[axis] ? 0 : 1) + (open[axis + 3] ? 0 : 1)
+  );
+}
+
+/** The kernel's refusal for an opening it has no flat rim face to close. */
+const NO_FLAT_RIM =
+  /free loop of the shelled body lies in none of the opened faces' planes/;
 
 function boundsContain(
   outer: SolidSnapshot,
@@ -442,7 +525,7 @@ function shellSolid(
     input.thickness,
     source,
     'Shell thickness',
-    true
+    null
   );
   if (input.openingFaces.length === 0) {
     throw new Error('Shell requires at least one opening face.');
@@ -458,28 +541,92 @@ function shellSolid(
   if ([...uniqueOpenings].some((handle) => !sourceFaces.has(handle))) {
     throw new Error('Shell opening face does not belong to the target solid.');
   }
-  return runOperation(
+  assertScaleAppropriateDistance(
+    input.thickness,
+    source,
+    'Shell thickness',
+    shellWallsAlongAxis(kernel, input.openingFaces)
+  );
+  const shellAt = (
+    thickness: number,
+    causeOf?: (error: unknown, original: SolidSnapshot) => RefusalCause | null
+  ): number =>
+    runOperation(
+      kernel,
+      'shell',
+      input.targetSolid,
+      () =>
+        kernel.shell(
+          input.targetSolid,
+          thickness,
+          Uint32Array.from(input.openingFaces)
+        ),
+      (original, output) => {
+        if (!boundsContain(original, output, original.linearTolerance)) {
+          throw new Error(
+            'Shell output escaped the input bounds, indicating an oversized or self-intersecting wall.'
+          );
+        }
+        if (output.volume >= original.volume - original.volumeTolerance) {
+          throw new Error(
+            'Shell output did not remove a finite interior volume.'
+          );
+        }
+      },
+      causeOf
+    );
+  return shellAt(input.thickness, (error, original) =>
+    shellCause(kernel, input, original, error, shellAt)
+  );
+}
+
+/**
+ * Why the kernel refused this shell, where the target's B-rep proves it
+ * ({@link shellRefusalCause}). Only an `unsupported` refusal is read: the
+ * kernel's other categories already say what is wrong.
+ */
+function shellCause(
+  kernel: RemusModelingKernel,
+  input: RemusShellInput,
+  original: SolidSnapshot,
+  error: unknown,
+  shellAt: (thickness: number) => number
+): ShellRefusalCause | null {
+  const message = error instanceof Error ? error.message : '';
+  if (
+    operationErrorCategory(message) !== 'unsupported' ||
+    !canReadShellCause(kernel)
+  ) {
+    return null;
+  }
+  const { checkpoint, restore, discardCheckpoint } = kernel;
+  // A trial shell is built and thrown away, so it needs a checkpoint to be
+  // thrown away to; without one that cause is left unread.
+  const builds =
+    typeof checkpoint === 'function' &&
+    typeof restore === 'function' &&
+    typeof discardCheckpoint === 'function'
+      ? (thickness: number): boolean => {
+          const mark = checkpoint.call(kernel);
+          try {
+            shellAt(thickness);
+            return true;
+          } catch {
+            return false;
+          } finally {
+            restore.call(kernel, mark);
+            discardCheckpoint.call(kernel, mark);
+          }
+        }
+      : null;
+  return shellRefusalCause(
     kernel,
-    'shell',
     input.targetSolid,
-    () =>
-      kernel.shell(
-        input.targetSolid,
-        input.thickness,
-        Uint32Array.from(input.openingFaces)
-      ),
-    (original, output) => {
-      if (!boundsContain(original, output, original.linearTolerance)) {
-        throw new Error(
-          'Shell output escaped the input bounds, indicating an oversized or self-intersecting wall.'
-        );
-      }
-      if (output.volume >= original.volume - original.volumeTolerance) {
-        throw new Error(
-          'Shell output did not remove a finite interior volume.'
-        );
-      }
-    }
+    input.openingFaces,
+    input.thickness,
+    original.linearTolerance,
+    NO_FLAT_RIM.test(message),
+    builds
   );
 }
 
@@ -488,7 +635,7 @@ function offsetSolid(
   input: RemusSolidOffsetInput
 ): number {
   const source = inspectSolid(kernel, input.targetSolid, 'Target solid');
-  assertScaleAppropriateDistance(input.distance, source, 'Solid offset', false);
+  assertScaleAppropriateDistance(input.distance, source, 'Solid offset', null);
   return runOperation(
     kernel,
     'solid offset',

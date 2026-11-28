@@ -60,6 +60,33 @@ describe('a blend refusal as its command bar reads it', () => {
 // Review of #2405: units go only into the adapter's own sentence. A feature
 // name with a number in it must not take the unit, and a size that has one
 // already must not take a second.
+describe("a refused Shell's wall limit", () => {
+  const sentence =
+    'This wall fills a round section of the body, so no opening is left through it. Use a wall thinner than';
+
+  it.each(['14', '0.375', '1.5e-9'])('takes the unit after %s', (size) => {
+    expect(blendSizesWithUnit(`${sentence} ${size}.`, 'mm')).toBe(
+      `${sentence} ${size} mm.`
+    );
+  });
+
+  it('leaves a limit that already has a unit alone', () => {
+    const once = blendSizesWithUnit(`${sentence} 14.`, 'in');
+    expect(once).toBe(`${sentence} 14 in.`);
+    expect(blendSizesWithUnit(once, 'in')).toBe(once);
+  });
+
+  it('writes no unit into other text that ends in a number', () => {
+    for (const text of [
+      'Use a wall thinner than 14.',
+      `Box 2: ${sentence} 14.`,
+      `${sentence} 14. And then 3.`
+    ]) {
+      expect(blendSizesWithUnit(text, 'mm')).toBe(text);
+    }
+  });
+});
+
 describe('a unit only where the adapter quoted a size', () => {
   const SENTENCE =
     'Chamfer could not be created on 1 selected edge with distance 1.5. Try a smaller distance: distance 0.985 builds here.';

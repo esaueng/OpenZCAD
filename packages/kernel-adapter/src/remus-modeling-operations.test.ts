@@ -1,6 +1,7 @@
 import { RemusKernel } from './remus-runtime';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { KernelRefusal } from './kernel-refusal';
 import { createRemusModelingOperations } from './remus-modeling-operations';
 
 const DEFLECTION = 0.001;
@@ -360,6 +361,332 @@ describe('Remus modeling operations', () => {
       })
     ).toThrow(/oversized/);
     expect(readSolid(kernel, source)).toEqual(before);
+  });
+
+  describe('a shell wall is limited by the walls left standing (#2153)', () => {
+    const face = (solid: number, normal: readonly number[]): number => {
+      const matches = Array.from(kernel.getSolidFaces(solid)).filter(
+        (candidate) =>
+          kernel.getSurfaceType(candidate) === 'plane' &&
+          Array.from(kernel.getFaceNormal(candidate)).every(
+            (value, axis) => Math.abs(value - normal[axis]!) < 1e-12
+          )
+      );
+      expect(matches).toHaveLength(1);
+      return matches[0]!;
+    };
+
+    it('builds an open-top tray whose floor is thicker than half the height', () => {
+      const source = kernel.makeBox(84, 56, 30);
+      const before = readSolid(kernel, source);
+      const operations = createRemusModelingOperations(kernel);
+      for (const wall of [14.9, 16, 27.9]) {
+        const tray = readSolid(
+          kernel,
+          operations.shell({
+            targetSolid: source,
+            thickness: wall,
+            openingFaces: [face(source, [0, 0, 1])]
+          })
+        );
+        expect(tray.validationErrors).toBe(0);
+        // The box less the pocket the three pairs of walls and the floor
+        // leave; 123,648 at 16 mm, the issue's subtracted control.
+        expect(tray.volume).toBeCloseTo(
+          84 * 56 * 30 - (84 - 2 * wall) * (56 - 2 * wall) * (30 - wall),
+          6
+        );
+        expect(tray.bounds).toEqual(before.bounds);
+      }
+      expect(readSolid(kernel, source)).toEqual(before);
+    });
+
+    it('counts no wall along an axis opened at both ends', () => {
+      const source = kernel.makeBox(84, 56, 30);
+      const sleeve = readSolid(
+        kernel,
+        createRemusModelingOperations(kernel).shell({
+          targetSolid: source,
+          thickness: 16,
+          openingFaces: [face(source, [0, 0, 1]), face(source, [0, 0, -1])]
+        })
+      );
+      expect(sleeve.validationErrors).toBe(0);
+      expect(sleeve.volume).toBeCloseTo(84 * 56 * 30 - 52 * 24 * 30, 6);
+    });
+
+    it('still refuses a wall the standing walls cannot fit, before the kernel', () => {
+      const source = kernel.makeBox(84, 56, 30);
+      const before = readSolid(kernel, source);
+      const shell = vi.spyOn(kernel, 'shell');
+      const operations = createRemusModelingOperations(kernel);
+      for (const [normal, wall] of [
+        // A side opened: the floor and the top both stand along the height.
+        [[1, 0, 0], 16],
+        [[1, 0, 0], 15],
+        // The top opened: the two side walls fill the 56 mm width at 28,
+        // and the floor alone fills the height at 30.
+        [[0, 0, 1], 28],
+        [[0, 0, 1], 30]
+      ] as const) {
+        expect(() =>
+          operations.shell({
+            targetSolid: source,
+            thickness: wall,
+            openingFaces: [face(source, normal)]
+          })
+        ).toThrow(/oversized/);
+      }
+      expect(shell).not.toHaveBeenCalled();
+      expect(readSolid(kernel, source)).toEqual(before);
+    });
+
+    it('keeps the closed-body rule for a kernel that cannot read the opening', () => {
+      const source = kernel.makeBox(84, 56, 30);
+      const top = face(source, [0, 0, 1]);
+      const blind = {
+        mirror: kernel.mirror.bind(kernel),
+        shell: kernel.shell.bind(kernel),
+        offsetSolidV2: kernel.offsetSolidV2.bind(kernel),
+        draft: kernel.draft.bind(kernel),
+        thicken: kernel.thicken.bind(kernel),
+        boundingBox: kernel.boundingBox.bind(kernel),
+        getSolidFaces: kernel.getSolidFaces.bind(kernel),
+        getSolidShells: kernel.getSolidShells.bind(kernel),
+        validateSolid: kernel.validateSolid.bind(kernel),
+        volume: kernel.volume.bind(kernel)
+      };
+      const operations = createRemusModelingOperations(blind);
+      expect(() =>
+        operations.shell({
+          targetSolid: source,
+          thickness: 16,
+          openingFaces: [top]
+        })
+      ).toThrow(/oversized/);
+      expect(
+        readSolid(
+          kernel,
+          operations.shell({
+            targetSolid: source,
+            thickness: 14.9,
+            openingFaces: [top]
+          })
+        ).validationErrors
+      ).toBe(0);
+    });
+  });
+
+  describe('a refused shell carries the cause its B-rep proves', () => {
+    const planes = (solid: number, normal: readonly number[]): number[] =>
+      Array.from(kernel.getSolidFaces(solid)).filter(
+        (candidate) =>
+          kernel.getSurfaceType(candidate) === 'plane' &&
+          Array.from(kernel.getFaceNormal(candidate)).every(
+            (value, axis) => Math.abs(value - normal[axis]!) < 1e-12
+          )
+      );
+    const refusal = (run: () => unknown): KernelRefusal => {
+      try {
+        run();
+      } catch (error) {
+        expect(error).toBeInstanceOf(KernelRefusal);
+        return error as KernelRefusal;
+      }
+      throw new Error('The shell was expected to be refused.');
+    };
+    /** R22 over z 0..20 united with R14 over z 18..44 (#2240). */
+    const stepped = (): { solid: number; ends: number[] } => {
+      const wide = kernel.makeCylinder(22, 20);
+      const narrow = kernel.makeCylinder(14, 26);
+      kernel.transformSolid(
+        narrow,
+        Float64Array.of(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 18, 0, 0, 0, 1)
+      );
+      const solid = kernel.fuse(wide, narrow);
+      const level = (candidate: number) =>
+        kernel.getVertexPosition(kernel.getFaceVertices(candidate)[0]!)[2]!;
+      return {
+        solid,
+        ends: [
+          ...planes(solid, [0, 0, -1]),
+          ...planes(solid, [0, 0, 1]).filter(
+            (candidate) => Math.abs(level(candidate) - 44) < 1e-9
+          )
+        ]
+      };
+    };
+
+    it('names openings that share an edge, in either order (#2239)', () => {
+      const source = kernel.makeBox(60, 44, 26);
+      const before = readSolid(kernel, source);
+      const operations = createRemusModelingOperations(kernel);
+      const top = planes(source, [0, 0, 1])[0]!;
+      const right = planes(source, [1, 0, 0])[0]!;
+      const front = planes(source, [0, -1, 0])[0]!;
+      for (const [openingFaces, thickness] of [
+        [[top, right], 4],
+        [[right, top], 4],
+        [[right, top], 0.5],
+        [[top, right, front], 4]
+      ] as const) {
+        const refused = refusal(() =>
+          operations.shell({
+            targetSolid: source,
+            thickness,
+            openingFaces: [...openingFaces]
+          })
+        );
+        expect(refused).toMatchObject({
+          family: 'modeling',
+          category: 'unsupported',
+          kernelCode: 'shell_refused',
+          kernelReason: 'adjacent_openings'
+        });
+        expect(refused.limit).toBeUndefined();
+        expect(refused.message).toMatch(/^Remus shell refused: shell: /);
+      }
+      expect(readSolid(kernel, source)).toEqual(before);
+    });
+
+    it('names a fillet that runs into the opened face (#1630)', () => {
+      const plate = kernel.makeBox(65, 40, 10);
+      const edge = Array.from(kernel.getSolidEdges(plate)).filter(
+        (candidate) => {
+          const ends = kernel.getEdgeVertices(candidate);
+          return (
+            ends[0] === 0 && ends[3] === 0 && ends[2] === 10 && ends[5] === 10
+          );
+        }
+      );
+      const filleted = kernel.fillet(plate, Uint32Array.from(edge), 2);
+      const operations = createRemusModelingOperations(kernel);
+      for (const thickness of [0.5, 2, 3]) {
+        expect(
+          refusal(() =>
+            operations.shell({
+              targetSolid: filleted,
+              thickness,
+              openingFaces: planes(filleted, [0, 0, 1])
+            })
+          )
+        ).toMatchObject({
+          kernelCode: 'shell_refused',
+          kernelReason: 'rounded_face_at_opening'
+        });
+      }
+      // A fillet that only crosses the opened face, on a vertical edge, is
+      // no obstacle, and is not read as one: the shell builds.
+      const corner = Array.from(kernel.getSolidEdges(plate)).filter(
+        (candidate) => {
+          const ends = kernel.getEdgeVertices(candidate);
+          return (
+            ends[0] === 0 && ends[3] === 0 && ends[1] === 0 && ends[4] === 0
+          );
+        }
+      );
+      const rounded = kernel.fillet(plate, Uint32Array.from(corner), 2);
+      expect(
+        readSolid(
+          kernel,
+          operations.shell({
+            targetSolid: rounded,
+            thickness: 3,
+            openingFaces: planes(rounded, [0, 0, 1])
+          })
+        ).validationErrors
+      ).toBe(0);
+    });
+
+    it('names the wall that fills a round section, and the wall to stay under (#2240)', () => {
+      const { solid, ends } = stepped();
+      const before = readSolid(kernel, solid);
+      const counts = Array.from(kernel.getEntityCounts(solid));
+      const operations = createRemusModelingOperations(kernel);
+      for (const thickness of [14, 15, 20]) {
+        const refused = refusal(() =>
+          operations.shell({
+            targetSolid: solid,
+            thickness,
+            openingFaces: ends
+          })
+        );
+        expect(refused).toMatchObject({
+          category: 'unsupported',
+          kernelCode: 'shell_refused',
+          kernelReason: 'wall_closes_round_section'
+        });
+        expect(refused.limit).toBeCloseTo(14, 12);
+      }
+      // The trial shell that proved it left nothing behind.
+      expect(readSolid(kernel, solid)).toEqual(before);
+      expect(Array.from(kernel.getEntityCounts(solid))).toEqual(counts);
+      // And a wall under the limit builds, as the refusal says.
+      const bored = readSolid(
+        kernel,
+        operations.shell({
+          targetSolid: solid,
+          thickness: 13.99,
+          openingFaces: ends
+        })
+      );
+      expect(bored.validationErrors).toBe(0);
+      expect(bored.volume).toBeCloseTo(
+        Math.PI *
+          (22 * 22 * 20 + 14 * 14 * 24 - 8.01 ** 2 * 6.01 - 0.01 ** 2 * 37.99),
+        2
+      );
+    });
+
+    it('names no cause it has not proved', () => {
+      // Opened through the narrow end alone, a wall just under 14 mm is
+      // refused as well, so "thinner than 14" would be false: no cause.
+      const { solid, ends } = stepped();
+      const operations = createRemusModelingOperations(kernel);
+      const refused = refusal(() =>
+        operations.shell({
+          targetSolid: solid,
+          thickness: 14,
+          openingFaces: [ends[1]!]
+        })
+      );
+      expect(refused.kernelCode).toBe('shell_refused');
+      expect(refused.kernelReason).toBeUndefined();
+      expect(refused.limit).toBeUndefined();
+    });
+
+    it('reads no trial shell without a checkpoint to discard it to', () => {
+      const { solid, ends } = stepped();
+      const shell = vi.fn(kernel.shell.bind(kernel));
+      const operations = createRemusModelingOperations({
+        mirror: kernel.mirror.bind(kernel),
+        shell,
+        offsetSolidV2: kernel.offsetSolidV2.bind(kernel),
+        draft: kernel.draft.bind(kernel),
+        thicken: kernel.thicken.bind(kernel),
+        boundingBox: kernel.boundingBox.bind(kernel),
+        getSolidFaces: kernel.getSolidFaces.bind(kernel),
+        getSolidShells: kernel.getSolidShells.bind(kernel),
+        validateSolid: kernel.validateSolid.bind(kernel),
+        volume: kernel.volume.bind(kernel),
+        getFaceEdges: kernel.getFaceEdges.bind(kernel),
+        getFaceVertices: kernel.getFaceVertices.bind(kernel),
+        getVertexPosition: kernel.getVertexPosition.bind(kernel),
+        getSurfaceType: kernel.getSurfaceType.bind(kernel),
+        getFaceNormal: kernel.getFaceNormal.bind(kernel),
+        getAnalyticSurfaceParams: kernel.getAnalyticSurfaceParams.bind(kernel),
+        classifyPoint: kernel.classifyPoint.bind(kernel)
+      });
+      const refused = refusal(() =>
+        operations.shell({
+          targetSolid: solid,
+          thickness: 14,
+          openingFaces: ends
+        })
+      );
+      expect(refused.kernelReason).toBeUndefined();
+      expect(shell).toHaveBeenCalledOnce();
+    });
   });
 
   // QA 2026-11-14 finding #12: the wall cap (half the thinnest extent) was

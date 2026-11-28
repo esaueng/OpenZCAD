@@ -136,6 +136,8 @@ export interface RefusalClassification {
   code?: string;
   reason?: string;
   neighborSurfaceType?: string;
+  /** Where the refused value starts refusing, when the refusal names it. */
+  limit?: number;
 }
 
 const FREEFORM_NEIGHBOR =
@@ -271,6 +273,51 @@ const SPLIT_SENTENCES: Readonly<Record<string, string>> = {
 };
 
 /**
+ * A refused Shell, by the cause the adapter proved on the target's B-rep
+ * (`shell-refusal-cause.ts`). The kernel refuses all three with one sentence
+ * about a free loop, and they part on the one thing the user can change: no
+ * wall thickness opens two faces that share an edge (#2239) or closes a rim
+ * a fillet runs into (#1630), while a wall that fills a round section of the
+ * body builds again just below that section's radius (#2240).
+ */
+export const SHELL_ADJACENT_OPENINGS =
+  'Shell cannot open two faces that share an edge yet. A thinner wall will not help. Open only one of them, or faces that do not touch.';
+export const SHELL_FILLET_AT_OPENING =
+  'Shell cannot close this opening yet: a fillet or other rounded face runs smoothly into the open face, so the wall it exposes has no flat rim. A thinner wall will not help. Suppress the fillet, or open a different face.';
+const SHELL_WALL_FILLS_SECTION =
+  'This wall fills a round section of the body, so no opening is left through it.';
+/**
+ * The sentence for a wall that fills a round section, naming the wall it has
+ * to stay under when the adapter measured it. The number is the document's,
+ * bare; `blendSizesWithUnit` gives it the unit where one is shown.
+ */
+export function shellWallFillsSection(limit?: number): string {
+  return limit !== undefined && Number.isFinite(limit) && limit > 0
+    ? `${SHELL_WALL_FILLS_SECTION} Use a wall thinner than ${Number(limit.toPrecision(9))}.`
+    : `${SHELL_WALL_FILLS_SECTION} Use a thinner wall.`;
+}
+/**
+ * The same kernel sentence where no cause was proved: it says the opening
+ * has no flat rim and nothing about why, so neither does this, and it makes
+ * no claim about a thinner wall.
+ */
+export const SHELL_NO_FLAT_RIM =
+  'Shell cannot close this opening yet: the wall it exposes has no flat rim. Try opening different faces, or a different wall thickness.';
+
+function shellSentence(typed: RefusalClassification): string | null {
+  switch (typed.reason) {
+    case 'adjacent_openings':
+      return SHELL_ADJACENT_OPENINGS;
+    case 'rounded_face_at_opening':
+      return SHELL_FILLET_AT_OPENING;
+    case 'wall_closes_round_section':
+      return shellWallFillsSection(typed.limit);
+    default:
+      return null;
+  }
+}
+
+/**
  * The sentence for a refused face move the kernel typed, read from its code
  * and cause rather than its prose. Null when the record does not name a cause
  * this table has a sentence for; the prose table below then still applies,
@@ -279,6 +326,9 @@ const SPLIT_SENTENCES: Readonly<Record<string, string>> = {
 function typedSentence(typed: RefusalClassification): string | null {
   if (typed.code === 'split_refused') {
     return ownEntry(SPLIT_SENTENCES, typed.reason) ?? null;
+  }
+  if (typed.code === 'shell_refused') {
+    return shellSentence(typed);
   }
   const blendResize = typed.code ? BLEND_RESIZE_SENTENCES[typed.code] : null;
   if (blendResize) {
@@ -361,17 +411,17 @@ const TRANSLATIONS: readonly Translation[] = [
     sentence: 'This mesh could not be made into a solid.'
   },
   {
-    // Issue #1630. The kernel rims an opening with flat faces, one per
-    // opened plane. A fillet tangent to an opened face leaves the inner
-    // wall's edge below that plane, and two adjacent opened faces leave one
-    // loop spanning both planes; neither depends on the wall thickness, so
-    // the operation fallback ("try a thinner wall") sends the user the
-    // wrong way. The sentence names both causes: the message alone does
-    // not say which one it was.
+    // Issues #1630, #2239, #2240. The kernel rims an opening with flat
+    // faces, one per opened plane, and says this when a loop of the wall
+    // lies in none of them. Three shells end here: a fillet tangent to an
+    // opened face, two opened faces that share an edge, and a wall thick
+    // enough to close a round section. The first two hold at every
+    // thickness and the third does not, so the cause is read from the typed
+    // record (`shellSentence`) and this row is only what is left when the
+    // adapter proved none: it claims nothing about a thinner wall.
     pattern:
       /free loop of the shelled body lies in none of the opened faces' planes/i,
-    sentence:
-      'Shell cannot close this opening yet: the wall it exposes has no flat rim. That happens when two open faces share an edge, or a fillet or other rounded face blends into an open face. A thinner wall will not help. Open faces that do not touch, or suppress the fillet.'
+    sentence: SHELL_NO_FLAT_RIM
   },
   {
     pattern:

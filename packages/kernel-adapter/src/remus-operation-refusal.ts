@@ -60,7 +60,9 @@ export function modelingOperationRefusal(
    * split's `plane_on_face`; see `exact-split-contact.ts`), recorded as the
    * refusal's `reason`.
    */
-  kernelReason?: string
+  kernelReason?: string,
+  /** Where the refused value starts refusing, when the cause names it. */
+  limit?: number
 ): KernelRefusal {
   const kernelMessage =
     error instanceof Error ? error.message : 'unknown kernel error';
@@ -72,6 +74,7 @@ export function modelingOperationRefusal(
     message,
     reason: message,
     ...(kernelReason ? { kernelReason } : {}),
+    ...(limit !== undefined ? { limit } : {}),
     cause: error
   });
 }
