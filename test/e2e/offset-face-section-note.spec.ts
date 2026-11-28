@@ -446,36 +446,75 @@ test(
       expect(await pressableWhole(turnOff)).toBe(true);
     }
 
-    // On a phone's width the value's keypad docks at the screen's foot; it
-    // covered the button's last 8 px. The note stands whole above it.
+    // On a phone's width the value's keypad docks at the screen's foot,
+    // over the guidance row: it covered the button's last 8 px. The note
+    // stands in the keypad's sheet instead, whole, and the row's copy goes.
     await page.setViewportSize({ width: 390, height: 844 });
     const closeDrawer = page.getByRole('button', {
       name: 'Close tools drawer'
     });
     if (await closeDrawer.isVisible()) await closeDrawer.click();
     await page.getByTestId('direct-manipulation-value').click();
-    const keypad = page.locator('.numeric-keypad[data-placement="sheet"]');
-    await expect(keypad).toBeVisible();
-    await expect(turnOff).toBeVisible();
-    await expect
-      .poll(async () => {
-        const button = (await turnOff.boundingBox())!;
-        return button.y + button.height <= (await keypad.boundingBox())!.y;
-      })
-      .toBe(true);
-    expect(await pressableWhole(turnOff)).toBe(true);
-    // The section's own line still stands above the note, not under it.
-    const sectionLine = page.locator('.workspace-toast[data-section-line]');
-    if (await sectionLine.isVisible()) {
-      expect(
-        intersects(
-          (await sectionLine.boundingBox())!,
-          (await note.boundingBox())!
-        )
-      ).toBe(false);
-    }
+    await expectNoteInKeypadSheet(page);
   }
 );
+
+/** The section note stands in the keypad's sheet, whole and on screen. */
+async function expectNoteInKeypadSheet(page: Page) {
+  const keypad = page.locator('.numeric-keypad[data-placement="sheet"]');
+  await expect(keypad).toBeVisible();
+  // Wherever it is drawn, the one note shown can be pressed in full.
+  const shown = page.locator('.section-hidden-notice:visible');
+  await expect(shown).toHaveCount(1);
+  const turnOff = shown.getByRole('button', { name: 'Turn off section' });
+  await expect(turnOff).toBeInViewport({ ratio: 1 });
+  expect(await pressableWhole(turnOff)).toBe(true);
+  // It is the sheet's; the guidance row's copy, under the sheet, steps aside.
+  await expect(keypad.locator('.section-hidden-notice')).toBeVisible();
+  // Its way out turns the cut off and leaves the value open.
+  await turnOff.click();
+  await expect(page.locator('.section-hidden-notice')).toHaveCount(0);
+  await expect(keypad).toBeVisible();
+}
+
+test.describe('on a touch phone in the regular workspace', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test(
+    'with the digits open in a short window the note stays on screen in the keypad',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(120_000);
+      await stubApi(page, { panelLayout: MODEL_ONLY });
+      await page.addInitScript(() =>
+        localStorage.setItem('openzcad.layout:v1', 'full')
+      );
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      await openBlock(page);
+      await expect(
+        page.locator('.app-shell[data-shell="compact"]')
+      ).toHaveCount(0);
+      const canvas = page.locator('.viewer-host canvas');
+      const span = await boxSpanX(canvas);
+      await cutSideAt(page, (span.min + span.max) / 2);
+      await armSideFace(canvas);
+      await expect(page.locator('.section-hidden-notice')).toBeVisible(ready);
+
+      // A phone with little room left, as the system keyboard leaves it:
+      // the keypad's digits take most of the height.
+      await page.setViewportSize({ width: 390, height: 520 });
+      const closeDrawer = page.getByRole('button', {
+        name: 'Close tools drawer'
+      });
+      if (await closeDrawer.isVisible()) await closeDrawer.tap();
+      await page.getByTestId('direct-manipulation-value').tap();
+      await expect(
+        page.locator('.numeric-keypad[data-placement="sheet"]')
+      ).toHaveAttribute('data-grid', 'open');
+      await expectNoteInKeypadSheet(page);
+    }
+  );
+});
 
 test.describe('in the compact workspace', () => {
   test.use({ hasTouch: true, isMobile: true });
