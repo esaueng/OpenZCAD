@@ -481,7 +481,7 @@ test.describe('on a touch phone in the regular workspace', () => {
   test.use({ hasTouch: true, isMobile: true });
 
   test(
-    'with the digits open in a short window the note stays on screen in the keypad',
+    'with the digits and the system keyboard up the note stays on screen in the keypad',
     { tag: '@ci-smoke' },
     async ({ page }) => {
       test.setTimeout(120_000);
@@ -500,18 +500,82 @@ test.describe('on a touch phone in the regular workspace', () => {
       await armSideFace(canvas);
       await expect(page.locator('.section-hidden-notice')).toBeVisible(ready);
 
-      // A phone with little room left, as the system keyboard leaves it:
-      // the keypad's digits take most of the height.
-      await page.setViewportSize({ width: 390, height: 520 });
+      // A phone, its visual viewport standing in for the browser's own so
+      // the system keyboard can be raised: browsers that make room for the
+      // keyboard shrink the visual viewport and leave the layout one alone.
+      await page.setViewportSize({ width: 390, height: 664 });
       const closeDrawer = page.getByRole('button', {
         name: 'Close tools drawer'
       });
       if (await closeDrawer.isVisible()) await closeDrawer.tap();
+      await page.evaluate(() => {
+        const visual = new EventTarget();
+        const state = { height: window.innerHeight };
+        Object.defineProperties(visual, {
+          height: { get: () => state.height },
+          width: { get: () => window.innerWidth },
+          offsetTop: { get: () => 0 },
+          offsetLeft: { get: () => 0 },
+          pageTop: { get: () => window.scrollY },
+          pageLeft: { get: () => window.scrollX },
+          scale: { get: () => 1 }
+        });
+        Object.defineProperty(window, 'visualViewport', {
+          configurable: true,
+          get: () => visual
+        });
+        (
+          window as unknown as { raiseKeyboard(px: number): void }
+        ).raiseKeyboard = (px: number) => {
+          state.height = window.innerHeight - px;
+          visual.dispatchEvent(new Event('resize'));
+        };
+      });
       await page.getByTestId('direct-manipulation-value').tap();
+      const keypad = page.locator('.numeric-keypad[data-placement="sheet"]');
+      await expect(keypad).toHaveAttribute('data-grid', 'open');
+      // The digits cover the notice lane: its status line, the section's own
+      // with its Turn off, is not left reachable by Tab behind them.
       await expect(
-        page.locator('.numeric-keypad[data-placement="sheet"]')
-      ).toHaveAttribute('data-grid', 'open');
-      await expectNoteInKeypadSheet(page);
+        page.locator('.workspace-toast[data-section-line]')
+      ).toBeHidden();
+
+      // The keyboard comes up, leaving 304 px: the sheet rides above it and
+      // the value and the note stay inside what is shown, the digits under.
+      await page.evaluate(() =>
+        (
+          window as unknown as { raiseKeyboard(px: number): void }
+        ).raiseKeyboard(360)
+      );
+      const visibleBottom = 664 - 360;
+      const value = keypad.getByRole('textbox');
+      const turnOff = keypad
+        .locator('.section-hidden-notice')
+        .getByRole('button', { name: 'Turn off section' });
+      await expect
+        .poll(async () => {
+          const boxes = [
+            await keypad.boundingBox(),
+            await value.boundingBox(),
+            await turnOff.boundingBox()
+          ];
+          return boxes.every(
+            (box) =>
+              box !== null && box.y >= 0 && box.y + box.height <= visibleBottom
+          );
+        })
+        .toBe(true);
+      expect(await pressableWhole(turnOff)).toBe(true);
+      await expect(
+        page.locator('.command-bar-lane .section-hidden-notice')
+      ).toBeHidden();
+
+      // Pressed, it turns the cut off and the value keeps the focus, so the
+      // keyboard stays up for it.
+      await value.focus();
+      await turnOff.tap();
+      await expect(page.locator('.section-hidden-notice')).toHaveCount(0);
+      await expect(value).toBeFocused();
     }
   );
 });

@@ -933,7 +933,26 @@ function NumericKeypadControl({
     // The phone sheet rides above the on-screen keyboard, which shrinks the
     // visual viewport rather than the layout one; a placed control keeps
     // above it too (keypadFloor reads the visual viewport).
-    const stopKeyboardInset = watchKeyboardInset(root, reposition);
+    // The sheet's height is capped by the visible height, not the layout
+    // viewport's (70dvh): with the system keyboard up a phone shows ~300 px,
+    // and a sheet taller than that hid its value row and the section note
+    // above the screen's top. Capped, the digits scroll under them instead.
+    const publishVisibleHeight = () => {
+      const visual = window.visualViewport;
+      if (visual && Math.abs(visual.scale - 1) < 0.01) {
+        root.style.setProperty(
+          '--keypad-visible-h',
+          `${Math.floor(visual.height)}px`
+        );
+      } else {
+        root.style.removeProperty('--keypad-visible-h');
+      }
+    };
+    publishVisibleHeight();
+    const stopKeyboardInset = watchKeyboardInset(root, () => {
+      publishVisibleHeight();
+      reposition();
+    });
     return () => {
       observer?.disconnect();
       window.removeEventListener('resize', reposition);
