@@ -28,7 +28,9 @@ kernel reports the groove cut built, closed and valid, with the bore above
 the groove filled back in (187,159.389 mm³ for a 186,437.824 mm³ body). A
 result with a point past its target's bounding box is refused on that alone,
 whatever the volumes say; inside the box the material is searched for off
-the target's faces nearest the tool, at the cut's size and the part's.
+the target's faces nearest the tool, at the cut's size and the part's, on
+every cut: a removal equal to the measured overlap does not skip the search,
+since a result can gain in one place what it lost in another.
 `test/valid-boolean-refusals.test.ts` pins each issue's fixture through the
 document with its typed record and sentence, and the controls and
 neighbours that build at closed-form volume, bounds, a closed mesh and a

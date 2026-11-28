@@ -365,17 +365,17 @@ export function meshDistance(
 
 /** Euclidean point–triangle distance (Ericson, Real-Time Collision Detection 5.1.5). */
 function pointTriangleDistance(
-  p: readonly number[],
-  a: readonly number[],
-  b: readonly number[],
-  c: readonly number[]
+  p: ArrayLike<number>,
+  a: ArrayLike<number>,
+  b: ArrayLike<number>,
+  c: ArrayLike<number>
 ): number {
-  const sub = (u: readonly number[], v: readonly number[]) => [
+  const sub = (u: ArrayLike<number>, v: ArrayLike<number>) => [
     u[0]! - v[0]!,
     u[1]! - v[1]!,
     u[2]! - v[2]!
   ];
-  const dot = (u: readonly number[], v: readonly number[]) =>
+  const dot = (u: ArrayLike<number>, v: ArrayLike<number>) =>
     u[0]! * v[0]! + u[1]! * v[1]! + u[2]! * v[2]!;
   // The point `a + s·u` on an edge leaving `a`.
   const along = (s: number, u: readonly number[]) => [
@@ -383,7 +383,7 @@ function pointTriangleDistance(
     a[1]! + s * u[1]!,
     a[2]! + s * u[2]!
   ];
-  const distanceTo = (q: readonly number[]) => Math.hypot(...sub(p, q));
+  const distanceTo = (q: ArrayLike<number>) => Math.hypot(...sub(p, q));
   const ab = sub(b, a);
   const ac = sub(c, a);
   const ap = sub(p, a);
@@ -565,13 +565,23 @@ const GAINED_OFFSETS = [1e-3, 1e-2] as const;
  */
 const GAINED_WITNESS_BAND = 1e-6;
 
-/** Per-face mesh boxes of `solid`'s `faceCount` faces, or null. */
-function groupedFaceBoxes(
+/** The faces of a solid's grouped mesh: each one's box, area and triangles. */
+interface GroupedFaces {
+  readonly positions: Float32Array;
+  readonly indices: Uint32Array;
+  /** Where each face's triangles start in `indices`, and where the last ends. */
+  readonly offsets: Uint32Array;
+  readonly boxes: number[][];
+  readonly areas: number[];
+}
+
+/** The grouped mesh of `solid`'s `faceCount` faces, or null. */
+function groupedFacesOf(
   kernel: RemusKernel,
   solid: number,
   faceCount: number,
   deflection: number
-): number[][] | null {
+): GroupedFaces | null {
   let mesh: ReturnType<RemusKernel['tessellateSolidGroupedPositions']>;
   try {
     mesh = kernel.tessellateSolidGroupedPositions(solid, deflection);
@@ -579,9 +589,13 @@ function groupedFaceBoxes(
     return null;
   }
   try {
-    const { positions, indices, faceOffsets } = mesh;
-    if (faceOffsets.length !== faceCount + 1) return null;
-    return Array.from({ length: faceCount }, (_, face) => {
+    const positions = mesh.positions.slice();
+    const indices = mesh.indices.slice();
+    const offsets = mesh.faceOffsets.slice();
+    if (offsets.length !== faceCount + 1) return null;
+    const boxes: number[][] = [];
+    const areas: number[] = [];
+    for (let face = 0; face < faceCount; face += 1) {
       const box = [
         Infinity,
         Infinity,
@@ -590,7 +604,8 @@ function groupedFaceBoxes(
         -Infinity,
         -Infinity
       ];
-      for (let at = faceOffsets[face]!; at < faceOffsets[face + 1]!; at += 1) {
+      let area = 0;
+      for (let at = offsets[face]!; at < offsets[face + 1]!; at += 1) {
         const vertex = indices[at]! * 3;
         for (let axis = 0; axis < 3; axis += 1) {
           const value = positions[vertex + axis]!;
@@ -598,8 +613,24 @@ function groupedFaceBoxes(
           if (value > box[axis + 3]!) box[axis + 3] = value;
         }
       }
-      return box;
-    });
+      for (let at = offsets[face]!; at + 2 < offsets[face + 1]!; at += 3) {
+        const a = indices[at]! * 3;
+        const b = indices[at + 1]! * 3;
+        const c = indices[at + 2]! * 3;
+        const ux = positions[b]! - positions[a]!;
+        const uy = positions[b + 1]! - positions[a + 1]!;
+        const uz = positions[b + 2]! - positions[a + 2]!;
+        const vx = positions[c]! - positions[a]!;
+        const vy = positions[c + 1]! - positions[a + 1]!;
+        const vz = positions[c + 2]! - positions[a + 2]!;
+        area +=
+          Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) /
+          2;
+      }
+      boxes.push(box);
+      areas.push(area);
+    }
+    return { positions, indices, offsets, boxes, areas };
   } catch {
     return null;
   } finally {
@@ -618,6 +649,358 @@ function boxGap(a: ArrayLike<number>, b: ArrayLike<number>): number {
 }
 
 /**
+ * Whether the segment between the points at `p` and `q` of `points` passes
+ * through the triangle at `at` of `corners` (Möller–Trumbore). A segment in
+ * the triangle's own plane does not: the distances answer for that contact.
+ */
+function segmentMeetsTriangle(
+  points: ArrayLike<number>,
+  p: number,
+  q: number,
+  corners: ArrayLike<number>,
+  at: number
+): boolean {
+  const e1x = corners[at + 3]! - corners[at]!;
+  const e1y = corners[at + 4]! - corners[at + 1]!;
+  const e1z = corners[at + 5]! - corners[at + 2]!;
+  const e2x = corners[at + 6]! - corners[at]!;
+  const e2y = corners[at + 7]! - corners[at + 1]!;
+  const e2z = corners[at + 8]! - corners[at + 2]!;
+  const dx = points[q]! - points[p]!;
+  const dy = points[q + 1]! - points[p + 1]!;
+  const dz = points[q + 2]! - points[p + 2]!;
+  const hx = dy * e2z - dz * e2y;
+  const hy = dz * e2x - dx * e2z;
+  const hz = dx * e2y - dy * e2x;
+  const det = e1x * hx + e1y * hy + e1z * hz;
+  if (!(Math.abs(det) > 0)) return false;
+  const sx = points[p]! - corners[at]!;
+  const sy = points[p + 1]! - corners[at + 1]!;
+  const sz = points[p + 2]! - corners[at + 2]!;
+  const u = (sx * hx + sy * hy + sz * hz) / det;
+  if (!(u >= 0 && u <= 1)) return false;
+  const qx = sy * e1z - sz * e1y;
+  const qy = sz * e1x - sx * e1z;
+  const qz = sx * e1y - sy * e1x;
+  const v = (dx * qx + dy * qy + dz * qz) / det;
+  if (!(v >= 0 && u + v <= 1)) return false;
+  const t = (e2x * qx + e2y * qy + e2z * qz) / det;
+  return t >= 0 && t <= 1;
+}
+
+/**
+ * The distance between the segment `p1`–`q1` of `first` and the segment
+ * `p2`–`q2` of `second` (Ericson, Real-Time Collision Detection 5.1.9).
+ */
+function segmentDistance(
+  first: ArrayLike<number>,
+  p1: number,
+  q1: number,
+  second: ArrayLike<number>,
+  p2: number,
+  q2: number
+): number {
+  const clamp = (value: number) => Math.min(1, Math.max(0, value));
+  const d1 = [0, 1, 2].map((axis) => first[q1 + axis]! - first[p1 + axis]!);
+  const d2 = [0, 1, 2].map((axis) => second[q2 + axis]! - second[p2 + axis]!);
+  const r = [0, 1, 2].map((axis) => first[p1 + axis]! - second[p2 + axis]!);
+  const dot = (u: readonly number[], v: readonly number[]) =>
+    u[0]! * v[0]! + u[1]! * v[1]! + u[2]! * v[2]!;
+  const a = dot(d1, d1);
+  const e = dot(d2, d2);
+  const f = dot(d2, r);
+  let s = 0;
+  let t = 0;
+  if (a > 0 && e > 0) {
+    const b = dot(d1, d2);
+    const c = dot(d1, r);
+    const denominator = a * e - b * b;
+    s = denominator > 0 ? clamp((b * f - c * e) / denominator) : 0;
+    t = (b * s + f) / e;
+    if (t < 0) {
+      t = 0;
+      s = clamp(-c / a);
+    } else if (t > 1) {
+      t = 1;
+      s = clamp((b - c) / a);
+    }
+  } else if (a > 0) {
+    s = clamp(-dot(d1, r) / a);
+  } else if (e > 0) {
+    t = clamp(f / e);
+  }
+  return Math.hypot(
+    ...[0, 1, 2].map((axis) => r[axis]! + d1[axis]! * s - d2[axis]! * t)
+  );
+}
+
+/**
+ * The distance between the triangle at `a` of `first` and the one at `b` of
+ * `second`, nine coordinates each: 0 where an edge of either passes through
+ * the other, and otherwise the nearest of their corners and edges.
+ */
+function triangleDistance(
+  first: Float64Array,
+  a: number,
+  second: Float64Array,
+  b: number
+): number {
+  for (let edge = 0; edge < 3; edge += 1) {
+    const from = edge * 3;
+    const to = ((edge + 1) % 3) * 3;
+    if (
+      segmentMeetsTriangle(first, a + from, a + to, second, b) ||
+      segmentMeetsTriangle(second, b + from, b + to, first, a)
+    ) {
+      return 0;
+    }
+  }
+  const corner = (corners: Float64Array, at: number, k: number) =>
+    corners.subarray(at + k * 3, at + k * 3 + 3);
+  let best = Infinity;
+  for (let k = 0; k < 3; k += 1) {
+    best = Math.min(
+      best,
+      pointTriangleDistance(
+        corner(first, a, k),
+        corner(second, b, 0),
+        corner(second, b, 1),
+        corner(second, b, 2)
+      ),
+      pointTriangleDistance(
+        corner(second, b, k),
+        corner(first, a, 0),
+        corner(first, a, 1),
+        corner(first, a, 2)
+      )
+    );
+    for (let other = 0; other < 3; other += 1) {
+      best = Math.min(
+        best,
+        segmentDistance(
+          first,
+          a + k * 3,
+          a + ((k + 1) % 3) * 3,
+          second,
+          b + other * 3,
+          b + ((other + 1) % 3) * 3
+        )
+      );
+    }
+  }
+  return best;
+}
+
+/** A closed mesh with its triangles laid out for distance queries. */
+interface TriangleSet {
+  readonly mesh: ClosedMesh;
+  /** Nine coordinates a triangle. */
+  readonly corners: Float64Array;
+  /** `[minX, minY, minZ, maxX, maxY, maxZ]` a triangle. */
+  readonly boxes: Float64Array;
+  readonly count: number;
+}
+
+function triangleSetOf(mesh: ClosedMesh): TriangleSet {
+  const count = Math.floor(mesh.indices.length / 3);
+  const corners = new Float64Array(count * 9);
+  const boxes = new Float64Array(count * 6);
+  for (let triangle = 0; triangle < count; triangle += 1) {
+    for (let axis = 0; axis < 3; axis += 1) {
+      let low = Infinity;
+      let high = -Infinity;
+      for (let k = 0; k < 3; k += 1) {
+        const value =
+          mesh.positions[mesh.indices[triangle * 3 + k]! * 3 + axis]!;
+        corners[triangle * 9 + k * 3 + axis] = value;
+        if (value < low) low = value;
+        if (value > high) high = value;
+      }
+      boxes[triangle * 6 + axis] = low;
+      boxes[triangle * 6 + axis + 3] = high;
+    }
+  }
+  return { mesh, corners, boxes, count };
+}
+
+/**
+ * Triangle pairs the ranking may weigh across one search, at most: a pair
+ * dismissed by its boxes counts once, a pair measured sixteen times.
+ */
+const GAINED_RANKING_BUDGET = 1_000_000;
+
+/**
+ * The distance from face `index` of `grouped` to the tool itself rather than
+ * to its box, measured mesh to mesh: 0 where the face enters or crosses the
+ * tool. Null once `budget` is spent, or for a face with no triangles.
+ */
+function faceToolDistance(
+  grouped: GroupedFaces,
+  index: number,
+  tool: TriangleSet,
+  budget: { left: number }
+): number | null {
+  const { positions, indices, offsets } = grouped;
+  const from = offsets[index]!;
+  const to = offsets[index + 1]!;
+  if (!(from + 2 < to)) return null;
+  if ((budget.left -= tool.count) < 0) return null;
+  const first = indices[from]! * 3;
+  // A face no triangle of the tool crosses is wholly inside it or wholly
+  // outside, and one corner says which.
+  if (
+    meshWindingNumber(tool.mesh, [
+      positions[first]!,
+      positions[first + 1]!,
+      positions[first + 2]!
+    ]) > 0.5
+  ) {
+    return 0;
+  }
+  const triangle = new Float64Array(9);
+  const low = [0, 0, 0];
+  const high = [0, 0, 0];
+  let best = Infinity;
+  for (let at = from; at + 2 < to; at += 3) {
+    for (let axis = 0; axis < 3; axis += 1) {
+      low[axis] = Infinity;
+      high[axis] = -Infinity;
+      for (let k = 0; k < 3; k += 1) {
+        const value = positions[indices[at + k]! * 3 + axis]!;
+        triangle[k * 3 + axis] = value;
+        if (value < low[axis]!) low[axis] = value;
+        if (value > high[axis]!) high[axis] = value;
+      }
+    }
+    for (let other = 0; other < tool.count; other += 1) {
+      if ((budget.left -= 1) < 0) return null;
+      const box = other * 6;
+      // The boxes' gap is the least the two triangles can stand apart.
+      if (
+        low[0]! - tool.boxes[box + 3]! >= best ||
+        tool.boxes[box]! - high[0]! >= best ||
+        low[1]! - tool.boxes[box + 4]! >= best ||
+        tool.boxes[box + 1]! - high[1]! >= best ||
+        low[2]! - tool.boxes[box + 5]! >= best ||
+        tool.boxes[box + 2]! - high[2]! >= best
+      ) {
+        continue;
+      }
+      budget.left -= 15;
+      best = Math.min(
+        best,
+        triangleDistance(triangle, 0, tool.corners, other * 9)
+      );
+      if (best === 0) return 0;
+    }
+  }
+  return best;
+}
+
+/**
+ * The faces of the target to examine for gained material, in the order they
+ * are examined: at most {@link GAINED_FACE_LIMIT}, picked from one grouped
+ * mesh of the target before any face is meshed on its own.
+ *
+ * Only faces whose box meets the tool's are candidates. The grouped mesh is
+ * single precision and a chord off its faces, so its boxes are admitted with
+ * that much `slack`, and ranked by how far they stand from the tool's box:
+ * the faces it overlaps come first, and the ones only the slack admits fill
+ * what is left of the budget. Measured: a pocket the tool crosses, behind 17
+ * slots ending 0.04 mm short of the tool, was dropped for the slots' walls
+ * taken in face order, none of which the tool's box reaches.
+ *
+ * The rank is the same however the target was built, so nothing is left to
+ * the order its faces happen to be stored in. Faces as near the tool's box
+ * as each other are taken nearest the tool itself first
+ * ({@link faceToolDistance}), then largest first, then by where they are.
+ * Measured: with the same pocket cut before the 17 slots, and the cutter
+ * raised through them, 89 faces met the tool's box; taken in stored order
+ * the slots' 85 used the budget and the filled pocket went unseen, while the
+ * same plate with the pocket cut last refused. The distance to the tool is
+ * measured only when the faces meeting its box outnumber the budget, and
+ * only while {@link GAINED_RANKING_BUDGET} lasts, largest face first; a face
+ * left unmeasured keeps the rank its box gave it.
+ */
+function facesNearestTool(
+  kernel: RemusKernel,
+  target: number,
+  tool: number,
+  faces: readonly number[],
+  toolBox: ArrayLike<number>,
+  slack: number,
+  resolution: number
+): number[] {
+  const grouped = groupedFacesOf(
+    kernel,
+    target,
+    faces.length,
+    MEASUREMENT_DEFLECTION
+  );
+  if (!grouped) return faces.slice(0, GAINED_FACE_LIMIT);
+  // Readings closer than the mesh can tell apart are the same reading, so a
+  // last bit that differs with the build order decides nothing.
+  const apart = (a: number, b: number, tolerance: number): number =>
+    Math.abs(a - b) <= tolerance ? 0 : a - b;
+  const byPlace = (a: readonly number[], b: readonly number[]): number => {
+    for (let slot = 0; slot < 6; slot += 1) {
+      const order = apart(a[slot]!, b[slot]!, resolution);
+      if (order !== 0) return order;
+    }
+    return 0;
+  };
+  const admitted = faces
+    .map((face, index) => ({
+      face,
+      index,
+      box: grouped.boxes[index]!,
+      area: grouped.areas[index]!,
+      gap: boxGap(grouped.boxes[index]!, toolBox),
+      distance: 0
+    }))
+    .filter(({ gap }) => gap <= slack)
+    // Largest first, then by place: the order the tool's distance is
+    // measured in, and the order that settles what the distance leaves tied.
+    .sort(
+      (a, b) =>
+        apart(b.area, a.area, Math.max(a.area, b.area) * 1e-6) ||
+        byPlace(a.box, b.box) ||
+        a.index - b.index
+    );
+  const meeting = admitted.filter(({ gap }) => gap <= resolution);
+  if (meeting.length > GAINED_FACE_LIMIT) {
+    const mesh = meshOf(kernel, tool, MEASUREMENT_DEFLECTION);
+    if (mesh) {
+      const triangles = triangleSetOf(mesh);
+      const budget = { left: GAINED_RANKING_BUDGET };
+      for (const entry of meeting) {
+        const distance = faceToolDistance(
+          grouped,
+          entry.index,
+          triangles,
+          budget
+        );
+        if (distance === null) {
+          if (budget.left < 0) break;
+          continue;
+        }
+        // Within the mesh's own error of the tool is touching it.
+        entry.distance = distance <= slack ? 0 : distance;
+      }
+    }
+  }
+  // `sort` is stable, so the order above stands wherever these two tie.
+  return admitted
+    .sort(
+      (a, b) =>
+        apart(a.gap, b.gap, resolution) ||
+        apart(a.distance, b.distance, resolution)
+    )
+    .slice(0, GAINED_FACE_LIMIT)
+    .map(({ face }) => face);
+}
+
+/**
  * `point`, the centroid of a triangle of `face`'s mesh, moved onto the
  * face's exact surface, with the surface's normal there on the side
  * `outward` (the triangle's own normal) points to.
@@ -627,6 +1010,14 @@ function boxGap(a: ArrayLike<number>, b: ArrayLike<number>): number {
  * still inside the wall, and no candidate of that face is ever outside the
  * target. Where the kernel cannot project the point, or lands it somewhere
  * a chord could not have been, the centroid and the triangle's normal stand.
+ *
+ * The two readings fail apart. A projection that succeeded is kept when the
+ * surface's normal there cannot be read: the foot is on the exact face
+ * either way, and the triangle's normal, a chord's turn off the surface's,
+ * points the candidates the same way. Measured: on the R10 boss of a
+ * 2,000 mm plate, falling back to the centroid as well put every candidate
+ * of the cut's scale inside the wall, and the half millimetre gained on it
+ * went unseen.
  */
 function ontoExactFace(
   kernel: RemusKernel,
@@ -635,23 +1026,28 @@ function ontoExactFace(
   outward: readonly number[],
   deflection: number
 ): { point: readonly number[]; normal: readonly number[] } {
+  let projected: ArrayLike<number>;
   try {
-    const projected = kernel.projectPointOnSurface(
+    projected = kernel.projectPointOnSurface(
       face,
       point[0]!,
       point[1]!,
       point[2]!
     );
-    const foot = [projected[2]!, projected[3]!, projected[4]!];
-    if (
-      !foot.every(Number.isFinite) ||
-      !(
-        Math.hypot(...foot.map((value, axis) => value - point[axis]!)) <=
-        4 * deflection
-      )
-    ) {
-      return { point, normal: outward };
-    }
+  } catch {
+    return { point, normal: outward };
+  }
+  const foot = [projected[2]!, projected[3]!, projected[4]!];
+  if (
+    !foot.every(Number.isFinite) ||
+    !(
+      Math.hypot(...foot.map((value, axis) => value - point[axis]!)) <=
+      4 * deflection
+    )
+  ) {
+    return { point, normal: outward };
+  }
+  try {
     const normal = Array.from(
       kernel.evaluateSurfaceNormal(face, projected[0]!, projected[1]!)
     );
@@ -668,7 +1064,7 @@ function ontoExactFace(
     const sign = Math.sign(along) / length;
     return { point: foot, normal: normal.map((value) => value * sign) };
   } catch {
-    return { point, normal: outward };
+    return { point: foot, normal: outward };
   }
 }
 
@@ -687,16 +1083,18 @@ function ontoExactFace(
  * 186,437.824 mm³. No structural check and no volume bound sees that; a
  * point in the bore, above the groove, does.
  *
- * Callers run it only where a measured overlap does not already account
- * for what the cut removed ({@link cutRemovalAccountsForOverlap}): here the
- * kernel refused to measure the overlap at all.
+ * It runs for every cut, whatever the volumes say: a cut that removed as
+ * much as its measured overlap can still have gained material in one place
+ * and lost as much in another ({@link cutGainedMaterialRefusalFor}).
  *
  * Material can only be gained where the target has a boundary, so the
  * candidates are points just off the target's faces on their open side: the
  * faces whose box meets the tool's (the filled bore reaches 14 mm past the
  * tool, on a face the tool crosses), a few points each. The faces are taken
- * nearest the tool first, so a face the tool's box overlaps is never
- * crowded out of the budget by faces that only stand close to it. Each
+ * nearest the tool first, in an order that does not depend on how the
+ * target was built ({@link facesNearestTool}), so a face the tool crosses
+ * is never crowded out of the budget by faces that only stand close to it,
+ * or by faces that happen to be stored ahead of it. Each
  * point starts on the face's exact surface and is tried at two scales, the
  * cut's and the target's ({@link GAINED_OFFSETS}): a witness at either
  * refuses.
@@ -784,45 +1182,38 @@ export function cutGainedMaterialWitness(
       };
       return {
         scale,
+        // The result is asked first: a correct cut holds nothing off its
+        // target's faces, so nearly every candidate ends at that one call.
         gained: (point: readonly number[]): boolean =>
-          side('classifyPoint', target, point, band) === 'outside' &&
           side('classifyPoint', result, point, band) === 'inside' &&
-          side('classifyPointRobust', target, point, band) === 'outside' &&
+          side('classifyPoint', target, point, band) === 'outside' &&
           side('classifyPointRobust', result, point, band) === 'inside' &&
+          side('classifyPointRobust', target, point, band) === 'outside' &&
           meshesAgree(point)
       };
     }
   );
   const band = Math.max(size * GAINED_WITNESS_BAND, 1e-12);
-  // The faces whose box meets the tool's, picked before any face is meshed
-  // on its own. The grouped mesh is single precision and a chord off its
-  // faces, so its boxes are admitted with that much slack, and ranked by how
-  // far they stand from the tool's box: the faces it overlaps come first,
-  // and the ones only the slack admits fill what is left of the budget.
-  // Measured: a pocket the tool crosses, behind 17 slots ending 0.04 mm
-  // short of the tool, was dropped for the slots' walls taken in face
-  // order, none of which the tool's box reaches.
-  const boxes = groupedFaceBoxes(
-    kernel,
-    target,
-    faces.length,
-    MEASUREMENT_DEFLECTION
-  );
-  if (boxes) {
-    const reach = Math.max(
+  // What the single-precision grouped mesh can tell apart where the target
+  // sits: the witness band, and the spacing of its numbers that far out.
+  const resolution =
+    band +
+    Math.max(
       ...[0, 1, 2].flatMap((axis) => [
         Math.abs(targetBox[axis]!),
         Math.abs(targetBox[axis + 3]!)
       ])
-    );
-    const slack = band + MEASUREMENT_DEFLECTION + reach * 2 ** -20;
-    faces = faces
-      .map((face, index) => ({ face, gap: boxGap(boxes[index]!, toolBox) }))
-      .filter(({ gap }) => gap <= slack)
-      .sort((a, b) => a.gap - b.gap)
-      .map(({ face }) => face);
-  }
-  faces = faces.slice(0, GAINED_FACE_LIMIT);
+    ) *
+      2 ** -20;
+  faces = facesNearestTool(
+    kernel,
+    target,
+    tool,
+    faces,
+    toolBox,
+    resolution + MEASUREMENT_DEFLECTION,
+    resolution
+  );
   for (const face of faces) {
     let mesh: ReturnType<RemusKernel['tessellateFace']>;
     try {
@@ -890,38 +1281,37 @@ export function cutGainedMaterialWitness(
   return null;
 }
 
-/**
- * Whether the volume a cut removed accounts for the overlap measured before
- * it ran, to a part per million either way.
- *
- * Material gained anywhere leaves the result heavier, so the cut then
- * removed less than the overlap; material removed outside the tool leaves
- * it lighter, and can hide material gained as well. Where the two agree
- * there is little for {@link cutGainedMaterialWitness} to find, and its
- * search (tens of milliseconds on a plate with a hundred holes, against a
- * millisecond for the cut) is skipped. Volumes alone cannot rule out a gain
- * that a loss elsewhere exactly cancels; {@link cutResultBeyondTargetBox}
- * catches the part of that which leaves the target's box. A measure that is
- * itself wrong only runs the search, which refuses on its own proof and
- * never on these volumes.
- */
-export function cutRemovalAccountsForOverlap(
-  removed: number,
-  overlap: number
-): boolean {
-  return (
-    Number.isFinite(removed) &&
-    Number.isFinite(overlap) &&
-    removed >= overlap * (1 - 1e-6) - 1e-9 &&
-    removed <= overlap * (1 + 1e-6) + 1e-9
-  );
-}
-
 /** A point of a cut's result that lies outside its target's bounding box. */
 export interface BeyondTargetBoxWitness {
   readonly point: readonly [number, number, number];
   /** How far past the target's box the point lies, model units. */
   readonly excess: number;
+}
+
+/**
+ * The chord deflection {@link cutResultBeyondTargetBox} meshes the result
+ * at.
+ *
+ * A mesh at deflection `d` has a vertex within `d` of the body's extreme
+ * along every axis, so it shows any excess larger than `d`. It is built at
+ * a quarter of the excess the kernel's own box `claimed`, so that excess is
+ * shown if it is there, and no coarser than the nearer offset the search
+ * places its candidates at for the cut's `local` scale
+ * ({@link GAINED_OFFSETS}): a box that overstates one trimmed face must not
+ * coarsen the mesh for a smaller excess beside it.
+ * Never coarser than the measurement deflection, and never finer than 2e-5
+ * of the target's `size`, which bounds the mesh of a large body with a
+ * small cut in it.
+ */
+function beyondBoxDeflection(
+  claimed: number,
+  local: number,
+  size: number
+): number {
+  return Math.min(
+    MEASUREMENT_DEFLECTION,
+    Math.max(Math.min(claimed / 4, local * GAINED_OFFSETS[0]), size * 2e-5)
+  );
 }
 
 /**
@@ -943,11 +1333,23 @@ export interface BeyondTargetBoxWitness {
  * face, that lies past the target's box and that both classifiers place
  * outside the target. The kernel's box of the target errs outward if at
  * all, which only hides a defect; it never makes one.
+ *
+ * A mesh stands inside a convex face by up to its chord deflection, so it
+ * is built finer than what it has to show ({@link beyondBoxDeflection}).
+ * Measured: an R10 cylinder whose seam is turned 0.1 rad, handed back
+ * 0.04 mm along x. The body reaches x = 10.04; its mesh at the 0.08 mm
+ * measurement deflection stops at 9.99004, inside the target's box, and the
+ * check found nothing. Null means only that this check proved nothing: the
+ * search for gained material runs either way.
+ *
+ * `tool`, where given, sets the cut's own scale; without it the target's
+ * stands in.
  */
 export function cutResultBeyondTargetBox(
   kernel: RemusKernel,
   target: number,
-  result: number
+  result: number,
+  tool?: number
 ): BeyondTargetBoxWitness | null {
   let outer: ArrayLike<number>;
   let inner: ArrayLike<number>;
@@ -975,7 +1377,39 @@ export function cutResultBeyondTargetBox(
   ) {
     return null;
   }
-  const mesh = meshOf(kernel, result, MEASUREMENT_DEFLECTION);
+  // The least the kernel's own box of the result claims past any side.
+  const claimed = Math.min(
+    ...[0, 1, 2]
+      .flatMap((axis) => [
+        outer[axis]! - inner[axis]!,
+        inner[axis + 3]! - outer[axis + 3]!
+      ])
+      .filter((excess) => excess > slack)
+  );
+  let local = size;
+  if (tool !== undefined) {
+    try {
+      const toolBox = kernel.boundingBox(tool);
+      const overlap = Math.hypot(
+        ...[0, 1, 2].map((axis) =>
+          Math.max(
+            0,
+            Math.min(outer[axis + 3]!, toolBox[axis + 3]!) -
+              Math.max(outer[axis]!, toolBox[axis]!)
+          )
+        )
+      );
+      if (overlap > 0 && overlap < size) local = overlap;
+    } catch {
+      // The target's own scale stands.
+    }
+  }
+  const deflection = beyondBoxDeflection(claimed, local, size);
+  const mesh =
+    meshOf(kernel, result, deflection) ??
+    (deflection < MEASUREMENT_DEFLECTION
+      ? meshOf(kernel, result, MEASUREMENT_DEFLECTION)
+      : null);
   if (!mesh) return null;
   // The farthest vertex past each of the box's six sides.
   const farthest: (BeyondTargetBoxWitness | null)[] = Array.from(
@@ -1073,6 +1507,39 @@ export function cutBeyondTargetBoxRefusal(
       `${Number(witness.excess.toPrecision(3))} outside the target's ` +
       'bounding box.'
   });
+}
+
+/**
+ * The refusal for a cut whose result holds material its target never had,
+ * or null where no check proves any.
+ *
+ * A subtraction can only remove. The result's reach past the target's box
+ * is checked first ({@link cutResultBeyondTargetBox}); whether or not that
+ * proves anything, the target's faces are then searched at the cut's scale
+ * and at the target's ({@link cutGainedMaterialWitness}).
+ *
+ * The search is not skipped where the removed volume matches the overlap
+ * measured before the cut. Equal volumes say only that what was gained
+ * equals what was lost. Measured: a 20 mm cube with a 2 mm³ pocket in one
+ * side, less a sphere R5 centred on that side, handed back with the pocket
+ * filled and 0.005 mm off the far end, removes the overlap to the last
+ * digit; and the kernel boxes even the correct body 5 mm past that side, so
+ * the box check proves nothing either. Only the search sees the pocket.
+ */
+export function cutGainedMaterialRefusalFor(
+  kernel: RemusKernel,
+  operation: 'subtract' | 'cut',
+  target: number,
+  tool: number,
+  result: number,
+  targetName?: string
+): ResultAcceptanceRefusal | null {
+  const beyond = cutResultBeyondTargetBox(kernel, target, result, tool);
+  if (beyond) return cutBeyondTargetBoxRefusal(operation, beyond, targetName);
+  const gained = cutGainedMaterialWitness(kernel, target, tool, result);
+  return gained
+    ? cutGainedMaterialRefusal(operation, gained, targetName)
+    : null;
 }
 
 /** The faces sharing an edge with `face` in `solid`, `face` excluded. */

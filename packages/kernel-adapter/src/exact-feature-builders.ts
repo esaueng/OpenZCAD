@@ -20,11 +20,7 @@ import { drillFeatureBores } from './exact-point-hole-cuts';
 import { splitRefusalReason } from './exact-split-contact';
 import { requireValidSolid } from './kernel-validation';
 import {
-  cutBeyondTargetBoxRefusal,
-  cutGainedMaterialRefusal,
-  cutGainedMaterialWitness,
-  cutRemovalAccountsForOverlap,
-  cutResultBeyondTargetBox,
+  cutGainedMaterialRefusalFor,
   cutKeptToolMaterialMeshRefusal,
   cutKeptToolMaterialRefusal,
   cutRetainedToolMaterialMeshWitness,
@@ -1339,31 +1335,19 @@ function buildExtrudeFeature(
     // The Boolean feature's subtract gate (#2075), for the same operation
     // reached through an extrusion: a cut can only remove, so material the
     // result holds outside its target is a wrong body. A result that leaves
-    // the target's box is refused on that alone; inside the box the material
-    // is searched for only where the measured overlap does not account for
-    // what was removed.
+    // the target's box is refused on that alone, and the target's faces are
+    // searched for the material whatever the volumes say: a removal that
+    // matches the measured overlap can hide a gain behind an equal loss.
     if (operation === 'cut' && coaxial === null) {
-      const beyond = cutResultBeyondTargetBox(kernel, targetSolid, solid);
-      if (beyond) {
-        throw cutBeyondTargetBoxRefusal('cut', beyond, operandNames[0]);
-      }
-      if (!(
-        sharedVolume !== null &&
-        cutRemovalAccountsForOverlap(
-          targetBody.volume - resultVolume,
-          sharedVolume
-        )
-      )) {
-        const gained = cutGainedMaterialWitness(
-          kernel,
-          targetSolid,
-          extrusionSolid,
-          solid
-        );
-        if (gained) {
-          throw cutGainedMaterialRefusal('cut', gained, operandNames[0]);
-        }
-      }
+      const gained = cutGainedMaterialRefusalFor(
+        kernel,
+        'cut',
+        targetSolid,
+        extrusionSolid,
+        solid,
+        operandNames[0]
+      );
+      if (gained) throw gained;
     }
     // The Boolean feature's intersect gate (#1244), for the same operation
     // reached through an extrusion: material the result holds outside the
@@ -3483,27 +3467,19 @@ function combineBooleanOperands(
       // back `ok`, closed and valid with the bore above the groove filled
       // in. A point outside the target and inside the result settles it.
       // A result that leaves the target's box is refused on that alone,
-      // whatever the volumes say. Inside the box the point is searched for
-      // only where the measured overlap does not account for what was
-      // removed: that cut's overlap could not be measured.
+      // and the point is searched for whatever the volumes say. A removal
+      // equal to the measured overlap does not excuse the search: a result
+      // can gain in one place exactly what it lost in another.
       if (subtracting && coaxial === null) {
-        const beyond = cutResultBeyondTargetBox(kernel, target, solid);
-        if (beyond) {
-          throw cutBeyondTargetBoxRefusal('subtract', beyond, operandNames[0]);
-        }
-        if (!(
-          overlapMeasured &&
-          cutRemovalAccountsForOverlap(
-            kernel.volume(target, MEASUREMENT_DEFLECTION) -
-              kernel.volume(solid, MEASUREMENT_DEFLECTION),
-            sharedWithTool
-          )
-        )) {
-          const gained = cutGainedMaterialWitness(kernel, target, tool, solid);
-          if (gained) {
-            throw cutGainedMaterialRefusal('subtract', gained, operandNames[0]);
-          }
-        }
+        const gained = cutGainedMaterialRefusalFor(
+          kernel,
+          'subtract',
+          target,
+          tool,
+          solid,
+          operandNames[0]
+        );
+        if (gained) throw gained;
       }
       // An intersection is defined to hold only material inside both
       // operands. Measured on Remus 2026.1.122 (#1244): a torus and a holed

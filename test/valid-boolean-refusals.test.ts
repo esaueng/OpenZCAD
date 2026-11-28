@@ -172,6 +172,10 @@ function placed(
         dimensions: { radius: number; height: number };
       }
     | {
+        primitiveKind: 'sphere';
+        dimensions: { radius: number };
+      }
+    | {
         primitiveKind: 'torus';
         dimensions: { majorRadius: number; minorRadius: number };
       },
@@ -809,6 +813,265 @@ describe('#2075: a side-opening groove across a blind bore', () => {
       spy.mockRestore();
       own.dispose();
     }
+  }, 300_000);
+
+  /**
+   * Sync `document` on a kernel made to run the cut whose tool is boxed
+   * `toolBox` (`[minX, minY, maxX, maxY]`) on `handBack`'s body instead of
+   * its target, and return what the sync refused.
+   */
+  async function refusedWithFaultedCut(
+    document: ProjectDocument,
+    toolBox: readonly [number, number, number, number],
+    handBack: (kernel: RemusKernel, target: number) => number
+  ): Promise<{ derived: DerivedState; warnings: FeatureWarning[] }> {
+    const boolean = RemusKernel.prototype.booleanWithCancellation;
+    const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+    let injected = 0;
+    const spy = vi
+      .spyOn(RemusKernel.prototype, 'booleanWithCancellation')
+      .mockImplementation(function (
+        this: RemusKernel,
+        operation: string,
+        target: number,
+        tool: number,
+        ...rest: unknown[]
+      ) {
+        const box = this.boundingBox(tool);
+        if (
+          operation === 'cut' &&
+          near(box[0]!, toolBox[0]) &&
+          near(box[1]!, toolBox[1]) &&
+          near(box[3]!, toolBox[2]) &&
+          near(box[4]!, toolBox[3])
+        ) {
+          injected += 1;
+          target = handBack(this, target);
+        }
+        return (boolean as (...args: unknown[]) => unknown).call(
+          this,
+          operation,
+          target,
+          tool,
+          ...rest
+        );
+      } as never);
+    const own = await createExactKernelAdapter();
+    try {
+      const derived = await own.syncDocument(document);
+      expect(injected, 'the fault was injected').toBeGreaterThan(0);
+      return { derived, warnings: blocking(derived) };
+    } finally {
+      spy.mockRestore();
+      own.dispose();
+    }
+  }
+  const moved = (x: number, y: number, z: number) =>
+    Float64Array.of(1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z, 0, 0, 0, 1);
+  const GAINED = {
+    family: 'validation',
+    category: 'internal',
+    code: 'cut_gained_material'
+  };
+
+  it('refuses a cut handed back with a pocket filled, though it weighs the same and stays in the box', async () => {
+    // A 20 mm cube with a 2 × 1 × 1 pocket in the side a sphere R5 is
+    // centred on. The kernel is made to cut the sphere from a cube with the
+    // pocket filled (2 mm³) and 0.005 mm off its far end (2 mm³), so the
+    // measured overlap accounts for the removal to the last digit. The
+    // kernel boxes even the correct body 5 mm past that side, over the
+    // trimmed sphere, so the box says nothing: only the search for a point
+    // sees the pocket, and it used to be skipped on the matching volumes.
+    const block = placed(createProjectDocument('Dimple', user), 'Block', {
+      primitiveKind: 'box',
+      dimensions: { width: 20, height: 20, depth: 20 }
+    });
+    const pocket = placed(
+      block.document,
+      'Pocket',
+      { primitiveKind: 'box', dimensions: { width: 2, height: 1, depth: 1 } },
+      { x: 18, y: 14, z: 14 }
+    );
+    const pocketed = booleanBodies(pocket.document, {
+      name: 'Pocket cut',
+      operation: 'subtract',
+      targetBodyIds: [block.bodyId, pocket.bodyId]
+    });
+    const sphere = placed(
+      pocketed.document,
+      'Sphere',
+      { primitiveKind: 'sphere', dimensions: { radius: 5 } },
+      { x: 20, y: 10, z: 10 }
+    );
+    const cut = booleanBodies(sphere.document, {
+      name: 'Sphere cut',
+      operation: 'subtract',
+      targetBodyIds: [pocketed.bodyId, sphere.bodyId]
+    });
+    const { derived, warnings } = await refusedWithFaultedCut(
+      cut.document,
+      [15, 5, 25, 15],
+      (kernel) =>
+        kernel.copyAndTransformSolid(
+          kernel.makeBox(19.995, 20, 20),
+          moved(0.005, 0, 0)
+        )
+    );
+    expect(
+      warnings.map((warning) => warning.kernelRefusal),
+      warnings.map((warning) => warning.message).join(' | ')
+    ).toEqual([GAINED]);
+    expect(warnings[0]!.message.split('\n')[0]).toBe(
+      'Feature "Sphere cut": Subtract refused: the exact kernel returned material that lies outside "Block Body". The target and tools were left unchanged.'
+    );
+    // Found by a point in the pocket, not by the box.
+    expect(warnings[0]!.message).toContain(
+      'lies inside the result and outside the target'
+    );
+    expect(derived.bodyRepresentations[pocketed.bodyId]!.volume).toBeCloseTo(
+      20 ** 3 - 2,
+      3
+    );
+    // The same cut, left alone, builds.
+    const body = await built(cut.document, cut.bodyId);
+    expect(body.volume).toBeCloseTo(20 ** 3 - 2 - (2 / 3) * Math.PI * 125, 3);
+  }, 300_000);
+
+  it('refuses a cut handed back in stock 0.04 mm along, which its coarse mesh keeps inside the box', async () => {
+    // An R10 × 20 cylinder with its seam turned 0.1 rad and a 4 × 4 × 4
+    // pocket in its top. The kernel is made to cut the pocket into the same
+    // stock moved 0.04 mm along x: 64 mm³ comes out either way. The body
+    // reaches x = 10.04 between two vertices of its 0.08 mm mesh, the
+    // farthest of which stands at 9.99004.
+    const stock = placed(
+      createProjectDocument('Turned stock', user),
+      'Stock',
+      { primitiveKind: 'cylinder', dimensions: { radius: 10, height: 20 } },
+      { x: 0, y: 0, z: 0 },
+      { x: 0, y: 0, z: (0.1 * 180) / Math.PI }
+    );
+    const pocket = placed(
+      stock.document,
+      'Pocket',
+      { primitiveKind: 'box', dimensions: { width: 4, height: 4, depth: 4 } },
+      { x: -2, y: -2, z: 16 }
+    );
+    const cut = booleanBodies(pocket.document, {
+      name: 'Pocket cut',
+      operation: 'subtract',
+      targetBodyIds: [stock.bodyId, pocket.bodyId]
+    });
+    const { derived, warnings } = await refusedWithFaultedCut(
+      cut.document,
+      [-2, -2, 2, 2],
+      (kernel, target) =>
+        kernel.copyAndTransformSolid(target, moved(0.04, 0, 0))
+    );
+    expect(
+      warnings.map((warning) => warning.kernelRefusal),
+      warnings.map((warning) => warning.message).join(' | ')
+    ).toEqual([GAINED]);
+    expect(warnings[0]!.message).toMatch(
+      /0\.03\d* outside the target's bounding box/
+    );
+    expect(derived.bodyRepresentations[stock.bodyId]!.volume).toBeCloseTo(
+      Math.PI * 100 * 20,
+      3
+    );
+    const body = await built(cut.document, cut.bodyId);
+    expect(body.volume).toBeCloseTo(Math.PI * 100 * 20 - 64, 3);
+  }, 300_000);
+
+  it('refuses an extruded cut handed back with a notch filled, though it weighs the same', async () => {
+    // The same gate reached through an extrusion. A 20 × 20 × 8 pad with a
+    // 3 × 1 × 2 notch, then a 6 × 6 × 3 pocket that takes the first
+    // millimetre of the notch. The kernel is made to cut the pocket from a
+    // pad with the notch filled and 0.025 mm off its end: 4 mm³ gained, 4
+    // lost, and the measured overlap of 106 mm³ accounted for.
+    const all = (document: ProjectDocument, sketchId: string) => [
+      {
+        all: true as const,
+        sourceEntityIds: [...findSketch(document, sketchId as never)!.objectIds]
+      }
+    ];
+    const rectangle = (
+      width: number,
+      height: number,
+      centerX: number,
+      centerY: number
+    ): SketchObjectData[] => [
+      { objectKind: 'rectangle', width, height, centerX, centerY }
+    ];
+    const pad = addSketchFeature(createProjectDocument('Pad', user), {
+      name: 'Pad',
+      objects: rectangle(20, 20, 10, 10)
+    });
+    const extruded = extrudeSketch(pad.document, {
+      name: 'Pad',
+      sketchId: pad.sketchId,
+      distance: 8,
+      profiles: all(pad.document, pad.sketchId)
+    });
+    const cutFrom = (
+      document: ProjectDocument,
+      targetBodyId: BodyId,
+      name: string,
+      objects: SketchObjectData[],
+      depth: number
+    ) => {
+      const sketch = addSketchFeature(document, {
+        name,
+        planeRef: { type: 'canonical', plane: 'XY', offset: 8 },
+        objects
+      });
+      return extrudeSketch(sketch.document, {
+        name,
+        sketchId: sketch.sketchId,
+        distance: -depth,
+        operation: 'cut',
+        targetBodyId,
+        profiles: all(sketch.document, sketch.sketchId)
+      });
+    };
+    const notched = cutFrom(
+      extruded.document,
+      extruded.bodyId,
+      'Notch',
+      rectangle(3, 1, 13.5, 10),
+      2
+    );
+    const pocketed = cutFrom(
+      notched.document,
+      notched.bodyId,
+      'Pocket',
+      rectangle(6, 6, 10, 10),
+      3
+    );
+    const { derived, warnings } = await refusedWithFaultedCut(
+      pocketed.document,
+      [7, 7, 13, 13],
+      (kernel) =>
+        kernel.copyAndTransformSolid(
+          kernel.makeBox(19.975, 20, 8),
+          moved(0.025, 0, 0)
+        )
+    );
+    expect(
+      warnings.map((warning) => warning.kernelRefusal),
+      warnings.map((warning) => warning.message).join(' | ')
+    ).toEqual([GAINED]);
+    expect(warnings[0]!.message).toContain(
+      'Cut refused: the exact kernel returned material that lies outside'
+    );
+    expect(warnings[0]!.message).toContain(
+      'lies inside the result and outside the target'
+    );
+    expect(derived.bodyRepresentations[notched.bodyId]!.volume).toBeCloseTo(
+      20 * 20 * 8 - 6,
+      3
+    );
+    const body = await built(pocketed.document, pocketed.bodyId);
+    expect(body.volume).toBeCloseTo(20 * 20 * 8 - 6 - 106, 3);
   }, 300_000);
 
   it('refuses the Intersect of the same pair, whose result keeps the bore', async () => {
