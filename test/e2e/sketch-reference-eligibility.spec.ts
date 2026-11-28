@@ -400,6 +400,31 @@ test('an earlier sketch refuses a later face, survives a view round trip, and ke
 });
 
 /**
+ * I01: the Project hover lights only what the click would take, including
+ * the build's history rule: Cap's face, whose edges a feature after Boss
+ * profile made, lights nothing, while the slab's earlier edge does.
+ */
+test(
+  'Project hover lights the earlier edge and not the later face',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(120_000);
+    const { canvas, aim } = await enterBossProfile(page);
+    const hoverTarget = () =>
+      canvas.evaluate((element) => element.dataset.e2eHoverTarget ?? null);
+    const { downstreamFace, upstreamEdge } = await aim();
+
+    await page.mouse.move(upstreamEdge.x, upstreamEdge.y, { steps: 4 });
+    await expect.poll(hoverTarget).toMatch(/^edge:./);
+
+    await page.mouse.move(downstreamFace.x, downstreamFace.y, { steps: 4 });
+    await expect.poll(hoverTarget).toBeNull();
+    await page.waitForTimeout(300);
+    expect(await hoverTarget()).toBeNull();
+  }
+);
+
+/**
  * Finding (Pick, U11 / viewer), recorded at the Remus pin in the evidence
  * fragment: with Project armed in Boss profile, hovering Cap's face (refused
  * on click), the slab's exposed edge (accepted) or empty plane looks the

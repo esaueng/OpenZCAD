@@ -225,6 +225,13 @@ unmergeable.
   included, fix the real ones, reply with the traced reason for the rest, and
   resolve each thread. Main requires conversation resolution, so one
   unanswered bot thread blocks the merge.
+- **Previews are on request.** A branch push publishes a Worker Preview only
+  when its head commit carries the trailer `Preview: yes`; other pushes
+  stop before building. Put it on the push a preview review needs (an empty
+  commit works), not on every push. A preview review of a later head may use
+  that Preview when the commits since touch only paths the build watch paths
+  skip. A commit with no Workers Builds check was skipped by those paths, not
+  left pending. See [Worker Previews](docs/previews.md#deploying-a-preview).
 - **Then arm auto-merge (see [Merge gate](#merge-gate)) as the session's last
   action.** Any later push lands once green, so finish pushing first, and
   disarm before reopening work. Instead of arming, add the `hold` label when

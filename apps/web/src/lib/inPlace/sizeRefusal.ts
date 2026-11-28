@@ -1,3 +1,12 @@
+import {
+  convertLength,
+  displayLengthName,
+  documentDisplayUnits,
+  type ProjectDocument
+} from '@openzcad/shared';
+import { formatShownLength } from '../displayUnits';
+import { formatNumber } from '../model';
+
 /**
  * A fillet's or chamfer's refusal as its command bar reads it. The exact
  * kernel's sentence is unit-free and opens with the feature's own name
@@ -103,24 +112,157 @@ const BARE_WALL_THAT_BUILDS = new RegExp(
 );
 
 /**
+ * How a refusal's sizes are shown. The adapter quotes them in the
+ * document's stored unit. A document writes each in its display unit
+ * (`documentDisplayUnits`), converted with `formatShownLength`, so an inch
+ * view of a millimetre model reads `0.5 in`, never `12.7 mm`. A bare unit
+ * name is put after the size as quoted.
+ */
+export type RefusalSizeUnit =
+  string | Pick<ProjectDocument, 'units' | 'displayUnits'>;
+
+/**
+ * `value` as `formatNumber` writes it, with `extra` more digits: the same
+ * notation, so a size keeps its magnitude. A very small or large length
+ * stays in exponent notation with more significant digits (5.0001e-5);
+ * any other gets more decimals (0.50004), without float noise.
+ */
+function preciseNumberText(value: number, extra: number): string {
+  const abs = Math.abs(value);
+  if (abs !== 0 && (abs >= 1e7 || abs < 1e-3))
+    return value.toExponential(3 + extra);
+  const number = Number(value.toFixed(3 + extra));
+  return String(Object.is(number, -0) ? 0 : number);
+}
+
+/**
+ * One quoted stored-unit size as `unit` shows it, with its unit. `among` is
+ * every size the same refusal quotes (`quotedBlendSizes`). A size that
+ * differs from one of them is given the digits that keep the two apart:
+ * a refusal at 12.701 mm whose retry at 12.699 mm builds reads 0.50004 in
+ * and 0.49996 in, not "0.5 in" twice, so the size it offers is never one a
+ * user could retype and get the refused size back.
+ */
+export function refusalSizeText(
+  size: string,
+  unit: RefusalSizeUnit,
+  among: readonly string[] = []
+): string {
+  if (typeof unit === 'string') return `${size} ${unit}`;
+  const shown = documentDisplayUnits(unit);
+  // Shown in its own unit, the size keeps the adapter's digits.
+  if (shown === unit.units) return `${size} ${displayLengthName(shown)}`;
+  const value = Number(size);
+  const others = among
+    .map(Number)
+    .filter((other) => Number.isFinite(other) && other !== value);
+  const toShown = (stored: number) => convertLength(stored, unit.units, shown);
+  const mine = toShown(value);
+  // Compared as the numbers they read as, not as text: "0.001 m" and
+  // "1.000e-3 m" are different strings for the same figure.
+  const apart = (written: (shownValue: number) => string) => {
+    const figure = Number(written(mine));
+    return others.every((other) => Number(written(toShown(other))) !== figure);
+  };
+  if (apart(formatNumber)) return formatShownLength(value, unit.units, shown);
+  for (let extra = 1; extra <= 14; extra += 1) {
+    const written = (shownValue: number) =>
+      preciseNumberText(shownValue, extra);
+    if (apart(written)) return `${written(mine)} ${displayLengthName(shown)}`;
+  }
+  // No precision tells them apart in the display unit: the adapter's own
+  // stored-unit digits still do, so the sizes never read alike.
+  return `${size} ${displayLengthName(unit.units)}`;
+}
+
+/**
+ * The bare sizes a blend refusal's adapter sentence quotes, in order: the
+ * refused one and the one that builds. Empty for any other text.
+ */
+export function quotedBlendSizes(adapterText: string): string[] {
+  if (!ADAPTER_SENTENCE.test(adapterText)) return [];
+  return [
+    BARE_REFUSED_SIZE.exec(adapterText)?.[3],
+    BARE_QUOTED_SIZE.exec(adapterText)?.[3]
+  ].filter((size): size is string => size !== undefined);
+}
+
+/**
  * The document's unit after each size the adapter's blend sentence quotes:
  * the refused one and the one that builds, each on its own, and neither
  * when it already has a unit. Only text that opens with that sentence is
  * changed, so pass the adapter's own text (`withoutFeatureLead`). A refused
  * Shell's wall limit, and the wall it was built at instead, take the unit
- * the same way.
+ * the same way. Given the document, each size is written in its display
+ * unit (`RefusalSizeUnit`).
  */
-export function blendSizesWithUnit(adapterText: string, unit: string): string {
+export function blendSizesWithUnit(
+  adapterText: string,
+  unit: RefusalSizeUnit
+): string {
   if (BARE_WALL_LIMIT.test(adapterText)) {
-    return adapterText.replace(BARE_WALL_LIMIT, `$1$2 ${unit}.`);
+    return adapterText.replace(
+      BARE_WALL_LIMIT,
+      (_, lead: string, size: string) =>
+        `${lead}${refusalSizeText(size, unit)}.`
+    );
   }
   if (BARE_WALL_THAT_BUILDS.test(adapterText)) {
-    return adapterText.replace(BARE_WALL_THAT_BUILDS, `$1$2 ${unit}$3`);
+    return adapterText.replace(
+      BARE_WALL_THAT_BUILDS,
+      (_, lead: string, size: string, tail: string) =>
+        `${lead}${refusalSizeText(size, unit)}${tail}`
+    );
   }
   if (!ADAPTER_SENTENCE.test(adapterText)) return adapterText;
+  const among = quotedBlendSizes(adapterText);
   return adapterText
-    .replace(BARE_REFUSED_SIZE, `$1$3 ${unit}`)
-    .replace(BARE_QUOTED_SIZE, `$1$3 ${unit} builds here.`);
+    .replace(
+      BARE_REFUSED_SIZE,
+      (_, lead: string, _dimension: string, size: string) =>
+        `${lead}${refusalSizeText(size, unit, among)}`
+    )
+    .replace(
+      BARE_QUOTED_SIZE,
+      (_, lead: string, _dimension: string, size: string) =>
+        `${lead}${refusalSizeText(size, unit, among)} builds here.`
+    );
+}
+
+/**
+ * The adapter's smaller-size advice (`BlendRefusalAdvice.reason`): "Radius
+ * 50 is too large here; radius 6.25 builds." Matched whole, since it is the
+ * adapter's own sentence and nothing the user wrote is part of it.
+ */
+const ADVICE_SENTENCE = new RegExp(
+  String.raw`^(Radius|Distance) (${SIZE}) is too large here; (radius|distance) (${SIZE}) builds\.$`,
+  'u'
+);
+
+/** The refused and proven sizes a smaller-size advice quotes, or empty. */
+export function adviceSizes(reason: string): string[] {
+  const match = ADVICE_SENTENCE.exec(reason);
+  return match ? [match[2]!, match[4]!] : [];
+}
+
+/**
+ * The smaller-size advice with each size as `unit` shows it, kept apart
+ * from each other (`refusalSizeText`). Any other text is left as it is.
+ */
+export function adviceWithUnit(reason: string, unit: RefusalSizeUnit): string {
+  const among = adviceSizes(reason);
+  if (among.length === 0) return reason;
+  return reason.replace(
+    ADVICE_SENTENCE,
+    (
+      _,
+      Dimension: string,
+      refused: string,
+      dimension: string,
+      proven: string
+    ) =>
+      `${Dimension} ${refusalSizeText(refused, unit, among)} is too large here; ${dimension} ${refusalSizeText(proven, unit, among)} builds.`
+  );
 }
 
 /**
@@ -132,7 +274,7 @@ export function blendSizesWithUnit(adapterText: string, unit: string): string {
  */
 export function blendRefusalText(
   refusal: string,
-  unit: string | null,
+  unit: RefusalSizeUnit | null,
   featureName?: string | null
 ): string {
   const { text, adapterText } = withoutFeatureLead(refusal, featureName);

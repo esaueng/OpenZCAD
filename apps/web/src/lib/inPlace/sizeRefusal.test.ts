@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   blendRefusalText,
   blendSizesWithUnit,
+  quotedBlendSizes,
+  refusalSizeText,
   smallerSizeIn,
   withoutFeatureLead
 } from './sizeRefusal';
@@ -202,5 +204,128 @@ describe('each size takes the unit on its own', () => {
     ).toBe(
       `Chamfer could not be created on 1 selected edge with distance 1.5 ${unit}. Try a smaller distance: distance 0.985 ${unit} builds here.`
     );
+  });
+});
+
+// Preview check of #2440: an inch view of a millimetre model quoted a
+// fillet's sizes in millimetres. The sizes are stored-unit lengths; given
+// the document, they are written in its display unit.
+describe("a refusal's sizes in the document's display unit", () => {
+  const fillet =
+    'Fillet could not be created on 1 selected edge with radius 12.7. Try a smaller radius: radius 6.35 builds here.';
+
+  it('converts a millimetre model shown in inches', () => {
+    expect(
+      blendSizesWithUnit(fillet, { units: 'mm', displayUnits: 'inch' })
+    ).toBe(
+      'Fillet could not be created on 1 selected edge with radius 0.5 in. Try a smaller radius: radius 0.25 in builds here.'
+    );
+  });
+
+  it("keeps the adapter's digits when the model is shown in its own unit", () => {
+    const text =
+      'Fillet could not be created on 1 selected edge with radius 0.5. Try a smaller radius: radius 0.12345 builds here.';
+    expect(blendSizesWithUnit(text, { units: 'inch' })).toBe(
+      blendSizesWithUnit(text, 'in')
+    );
+    expect(blendSizesWithUnit(text, { units: 'inch' })).toContain(
+      'radius 0.12345 in builds here.'
+    );
+  });
+
+  it("converts a refused Shell's wall limit", () => {
+    expect(
+      blendSizesWithUnit(
+        'This wall fills a round section of the body, so no opening is left through it. Use a wall thinner than 25.4.',
+        { units: 'mm', displayUnits: 'inch' }
+      )
+    ).toBe(
+      'This wall fills a round section of the body, so no opening is left through it. Use a wall thinner than 1 in.'
+    );
+  });
+
+  it('never converts a size twice', () => {
+    const once = blendSizesWithUnit(fillet, {
+      units: 'mm',
+      displayUnits: 'inch'
+    });
+    expect(
+      blendSizesWithUnit(once, { units: 'mm', displayUnits: 'inch' })
+    ).toBe(once);
+  });
+
+  it('converts through the lead once it is removed as the feature name', () => {
+    expect(
+      blendRefusalText(
+        `Feature "Fillet 1": ${fillet}`,
+        { units: 'mm', displayUnits: 'inch' },
+        'Fillet 1'
+      )
+    ).toContain('radius 0.5 in.');
+  });
+});
+
+// Review of #2466: rounded to the display unit, a refused 12.701 mm and a
+// retry at 12.699 mm that builds both read "0.5 in", so the refusal offered
+// the size it had just refused.
+describe('a refused size and the one that builds stay apart', () => {
+  const inch = { units: 'mm', displayUnits: 'inch' } as const;
+  const close =
+    'Fillet could not be created on 1 selected edge with radius 12.701. Try a smaller radius: radius 12.699 builds here.';
+
+  it('gives both the decimals that tell them apart', () => {
+    expect(blendSizesWithUnit(close, inch)).toBe(
+      'Fillet could not be created on 1 selected edge with radius 0.50004 in. Try a smaller radius: radius 0.49996 in builds here.'
+    );
+  });
+
+  it('quotes the sizes it keeps apart', () => {
+    expect(quotedBlendSizes(close)).toEqual(['12.701', '12.699']);
+    expect(refusalSizeText('12.699', inch, quotedBlendSizes(close))).toBe(
+      '0.49996 in'
+    );
+  });
+
+  it('keeps the usual precision when the sizes already read apart', () => {
+    expect(refusalSizeText('6.35', inch, ['12.7', '6.35'])).toBe('0.25 in');
+  });
+});
+
+// Re-check of #2466: in metres, 0.050001 mm and 0.049999 mm both read
+// "5.000e-5 m", and fixed decimals then turned them into "0.0001 m" and
+// "0 m". More significant digits keep the notation and the magnitude.
+describe('close sizes in exponent notation', () => {
+  const metres = { units: 'mm', displayUnits: 'm' } as const;
+
+  it('adds significant digits and keeps exponent notation', () => {
+    expect(
+      blendSizesWithUnit(
+        'Fillet could not be created on 1 selected edge with radius 0.050001. Try a smaller radius: radius 0.049999 builds here.',
+        metres
+      )
+    ).toBe(
+      'Fillet could not be created on 1 selected edge with radius 5.0001e-5 m. Try a smaller radius: radius 4.9999e-5 m builds here.'
+    );
+  });
+
+  it('tells apart sizes a twelve-place figure would merge', () => {
+    const among = ['1.2004e-7', '1.2e-7'];
+    expect(refusalSizeText('1.2004e-7', metres, among)).toBe('1.2004e-10 m');
+    expect(refusalSizeText('1.2e-7', metres, among)).toBe('1.2000e-10 m');
+  });
+});
+
+// Re-check of #2466: in metres, a refused 1 mm read "0.001 m" and a proved
+// 0.999999 mm "1.000e-3 m": different strings for the same figure, so the
+// keep-apart step never ran.
+describe('sizes that differ only in notation', () => {
+  const metres = { units: 'mm', displayUnits: 'm' } as const;
+
+  it('kept apart by the figure they read as', () => {
+    const among = ['1', '0.999999'];
+    const refused = refusalSizeText('1', metres, among);
+    const proven = refusalSizeText('0.999999', metres, among);
+    expect(proven).toBe('9.99999e-4 m');
+    expect(Number.parseFloat(refused)).not.toBe(Number.parseFloat(proven));
   });
 });

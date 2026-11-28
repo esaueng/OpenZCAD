@@ -21,8 +21,11 @@ import { booleanOperandRole, type BodyPick } from '../lib/inPlace/tools';
 import { spokenValueName } from '../lib/inPlace/chipNames';
 import {
   blendSizesWithUnit,
+  quotedBlendSizes,
+  refusalSizeText,
   smallerSizeIn,
   withoutFeatureLead,
+  type RefusalSizeUnit,
   type SmallerSize
 } from '../lib/inPlace/sizeRefusal';
 import { previewExpression } from '../lib/model';
@@ -137,8 +140,11 @@ export interface InPlaceCommandBarProps {
    * about it, said after it.
    */
   refusalPick?: { name: string; advice: string } | null;
-  /** The document's length unit, after each size a refusal quotes. */
-  unitLabel?: string | null;
+  /**
+   * How each size a refusal quotes is shown: the document, which writes it
+   * in its display unit, or a bare unit name after it (`RefusalSizeUnit`).
+   */
+  unitLabel?: RefusalSizeUnit | null;
   /**
    * The feature whose `Feature "<name>": ` lead the refusal opens with,
    * when the rebuild attributed it. Units go into the sizes only once the
@@ -625,8 +631,15 @@ export function InPlaceCommandBar({
           disabled={locked}
           onClick={() => onTrySize(smaller.dimension, smaller.size)}
         >
-          Use {smaller.size}
-          {unitLabel ? ` ${unitLabel}` : ''}
+          Use{' '}
+          {unitLabel
+            ? refusalSizeText(
+                String(smaller.size),
+                unitLabel,
+                // Kept apart from the refused size, as the sentence is.
+                lead ? quotedBlendSizes(lead.text) : []
+              )
+            : smaller.size}
         </button>
       ) : null}
       {technical && (

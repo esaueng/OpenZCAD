@@ -115,3 +115,69 @@ describe('EditRefusal reveal request', () => {
     );
   });
 });
+
+// Preview check of #2466: in an inch view of a millimetre model the card
+// named a refused fillet's sizes in millimetres. They read in inches now,
+// and Try hands back the proved stored size itself.
+describe('EditRefusal in the display unit', () => {
+  const inch = { units: 'mm', displayUnits: 'inch' } as const;
+  const fillet = (refused: number, proven: number) =>
+    refused_({
+      title: 'Fillet',
+      error: {
+        message: `Fillet could not be created on 1 selected edge with radius ${refused}. Try a smaller radius: radius ${proven} builds here.`,
+        advice: {
+          operation: 'fillet',
+          edges: 1,
+          kind: 'smaller-size',
+          size: proven,
+          reason: `Radius ${refused} is too large here; radius ${proven} builds.`
+        }
+      }
+    });
+  const refused_ = (overrides: Partial<SelectionCalloutOperation>) =>
+    ({
+      phase: 'failed' as const,
+      onEditCulprit: vi.fn(),
+      onViewDetails: vi.fn(),
+      onKeepLastValid: vi.fn(),
+      onSelectAllEdges: vi.fn(),
+      ...overrides
+    }) as SelectionCalloutOperation;
+
+  it('names both sizes in inches and tries the proved stored size', () => {
+    const onTrySize = vi.fn();
+    render(
+      <EditRefusal
+        operation={fillet(17.75, 12.5)}
+        variant="control"
+        unitLabel={inch}
+        onTrySize={onTrySize}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Why?' }));
+    expect(
+      screen.getByText(
+        'Radius 0.699 in is too large here; radius 0.492 in builds.'
+      )
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getAllByRole('button', { name: 'Try 0.492 in' })[0]!
+    );
+    expect(onTrySize).toHaveBeenCalledWith(12.5);
+  });
+
+  it('keeps the size it offers apart from the refused one', () => {
+    render(
+      <EditRefusal
+        operation={fillet(12.701, 12.699)}
+        variant="control"
+        unitLabel={inch}
+        onTrySize={vi.fn()}
+      />
+    );
+    expect(
+      screen.getAllByRole('button', { name: 'Try 0.49996 in' }).length
+    ).toBeGreaterThan(0);
+  });
+});

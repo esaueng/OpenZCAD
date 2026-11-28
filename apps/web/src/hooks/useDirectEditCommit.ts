@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { refusalOfWorkerError } from '../lib/workerRefusal';
-import { displayLengthName, ownEntry } from '@openzcad/shared';
+import { ownEntry } from '@openzcad/shared';
 import type { BodyId, ProjectDocument } from '@openzcad/shared';
 import type { AnyCommand, CommandManager } from '@openzcad/command-system';
 import { createdFeatureId, directEditRejection } from '../lib/directEdit';
@@ -257,7 +257,7 @@ export function useDirectEditCommit(
                 ownEntry(derived.bodyRepresentations, target.resultBodyId)
               ),
               documentMoved,
-              unit: displayLengthName(current.units)
+              unit: current
             });
             if (rejection) {
               break;

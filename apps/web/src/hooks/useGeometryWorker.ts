@@ -56,6 +56,8 @@ import type {
   MeshQualityReport,
   MassPropertiesRead,
   ExportBodySummary,
+  ExactExportPlan,
+  ExactExportTarget,
   SectionOutlineReport,
   SheetMetalFlatPattern,
   SketchPlanarOperation,
@@ -225,6 +227,12 @@ export interface GeometryWorkerApi {
   /** Lifecycle for the broadcast document currently shown in the workspace. */
   state: GeometryWorkerState;
   /**
+   * Counts the times a text face a geometry preview was built without has
+   * since loaded in the worker. A preview kept past its request (a
+   * configuration row) is worth asking for again when it changes.
+   */
+  fontsArrived: number;
+  /**
    * The user is about to open a project: the worker starts loading the exact
    * kernel now rather than on the first rebuild. Once per worker, and never
    * when the browser asks to save data (a hover is not yet an open).
@@ -334,10 +342,24 @@ export interface GeometryWorkerApi {
       bodySelection?: boolean;
       /** F06: write every body the document shows, ignoring `bodyIds`. */
       allShownBodies?: boolean;
+      /**
+       * #2097, #2102, F06, 'step' and 'iges': another configuration row of
+       * `document`, which the worker applies and writes as the kernel plans
+       * it (`planExactExport`).
+       */
+      rowId?: string;
       signal?: AbortSignal;
       onState?(state: GeometryWorkerState): void;
     }
   ): Promise<ExportSuccess>;
+  /**
+   * #2097, #2102, F06: what STEP and IGES of `target` would write: the
+   * kernel's plan, which the 'step' and 'iges' exports write.
+   */
+  planExactExport(
+    document: ProjectDocument,
+    target: ExactExportTarget
+  ): Promise<ExactExportPlan>;
   /**
    * Pre-export check of the mesh the export would write: watertightness,
    * triangle count and measured deviation per body at the deflection (mm)
@@ -438,12 +460,14 @@ export interface GeometryWorkerApi {
   ): Promise<AssemblyInterferenceReport>;
   /**
    * AS04 through motion: the clash query at each position of a sweep, on
-   * one build of the model.
+   * one build of the model. `sweep` names the sweep a request is one of, so
+   * the worker builds the configuration rows its parts name once for all.
    */
   assemblyInterferenceSweep(
     document: ProjectDocument,
     components: AssemblySweepComponent[],
-    positions: AssemblySweepPosition[]
+    positions: AssemblySweepPosition[],
+    sweep?: string
   ): Promise<AssemblySweepWorkerReport>;
   /**
    * M09 analysis overlays: the exact per-face analysis of the named bodies,
@@ -545,6 +569,9 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
   const exportBodiesRequests = useRef(
     new Map<string, PendingRequest<ExportBodySummary[]>>()
   );
+  const exactExportPlanRequests = useRef(
+    new Map<string, PendingRequest<ExactExportPlan>>()
+  );
   const sheetMetalFoldRequests = useRef(
     new Map<string, PendingRequest<SheetMetalFoldPreview>>()
   );
@@ -639,6 +666,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
     phase: 'starting',
     stale: true
   });
+  const [fontsArrived, setFontsArrived] = useState(0);
 
   // The host closes over React state that changes every render; reading it
   // through a ref keeps the worker from being torn down and rebuilt.
@@ -652,6 +680,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       drawingTessellationRequests.current,
       massPropertiesRequests.current,
       exportBodiesRequests.current,
+      exactExportPlanRequests.current,
       sheetMetalFoldRequests.current,
       solveSketchRequests.current,
       entityFreedomRequests.current,
@@ -823,6 +852,10 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       > | null = null;
       worker.onmessage = (event: MessageEvent<GeometryWorkerResult>) => {
         let message = event.data;
+        if (message.type === 'fonts-arrived') {
+          setFontsArrived((count) => count + 1);
+          return;
+        }
         if (message.type === 'prepare-pattern-display') {
           const preview = message;
           void import('@openzcad/viewport')
@@ -1162,6 +1195,16 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           if (!pending) return;
           exportBodiesRequests.current.delete(message.requestId);
           if (message.ok) pending.resolve(message.bodies);
+          else pending.reject(new Error(message.error));
+          return;
+        }
+        if (message.type === 'exact-export-plan') {
+          const pending = exactExportPlanRequests.current.get(
+            message.requestId
+          );
+          if (!pending) return;
+          exactExportPlanRequests.current.delete(message.requestId);
+          if (message.ok) pending.resolve(message.plan);
           else pending.reject(new Error(message.error));
           return;
         }
@@ -1511,6 +1554,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
 
   return {
     state,
+    fontsArrived,
     prepareKernel() {
       const worker = workerRef.current;
       if (
@@ -1767,7 +1811,8 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
             ? { stepProtocol: options.stepProtocol }
             : {}),
           ...(options?.bodySelection ? { bodySelection: true } : {}),
-          ...(options?.allShownBodies ? { allShownBodies: true } : {})
+          ...(options?.allShownBodies ? { allShownBodies: true } : {}),
+          ...(options?.rowId !== undefined ? { rowId: options.rowId } : {})
         });
       });
     },
@@ -1806,6 +1851,16 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       const posted = postRequest(exportBodiesRequests.current, {
         type: 'export-bodies',
         document: documentForWorker(document)
+      });
+      return posted.ok
+        ? posted.promise
+        : Promise.reject(new Error('Geometry worker is unavailable.'));
+    },
+    planExactExport(document, target) {
+      const posted = postRequest(exactExportPlanRequests.current, {
+        type: 'exact-export-plan',
+        document: documentForWorker(document),
+        target
       });
       return posted.ok
         ? posted.promise
@@ -1903,12 +1958,13 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         ? posted.promise
         : Promise.reject(new Error('Geometry worker is unavailable.'));
     },
-    assemblyInterferenceSweep(document, components, positions) {
+    assemblyInterferenceSweep(document, components, positions, sweep) {
       const posted = postRequest(sweepRequests.current, {
         type: 'assembly-interference-sweep',
         document: documentForWorker(document),
         components,
-        positions
+        positions,
+        ...(sweep === undefined ? {} : { sweep })
       });
       return posted.ok
         ? posted.promise

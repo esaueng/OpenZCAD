@@ -216,4 +216,57 @@ describe('ResumeHistoryDialog', () => {
       `Shell 1: ${TARGET_BODY_UNAVAILABLE}`
     );
   });
+
+  // Preview check of #2440: in an inch view of a millimetre model the
+  // dialog quoted a fillet's radius in millimetres.
+  it("writes a fillet's sizes in the document's display unit", () => {
+    render(
+      <ResumeHistoryDialog
+        action="Resume Fillet 1"
+        row={{ name: 'Fillet 1', state: 'paused' }}
+        failures={[
+          {
+            name: 'Fillet 1',
+            reason:
+              'Fillet could not be created on 1 selected edge with radius 12.7. Try a smaller radius: radius 6.35 builds here.',
+            kernelRefusal: {
+              category: 'quality_refused',
+              code: 'edge_modifier_refused'
+            }
+          }
+        ]}
+        unitLabel={{ units: 'mm', displayUnits: 'inch' }}
+        onKeep={vi.fn()}
+        onResume={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('listitem').textContent).toBe(
+      'Fillet 1: Fillet could not be created on 1 selected edge with radius 0.5 in. Try a smaller radius: radius 0.25 in builds here.'
+    );
+  });
+
+  // Preview check of #2440: two rows called "Fillet 1" were listed alike,
+  // so the failing one could not be told from the one that builds.
+  it('tells a namesake apart by its history step', () => {
+    render(
+      <ResumeHistoryDialog
+        action="Resume full history"
+        failures={[
+          {
+            name: 'Fillet 1',
+            step: 4,
+            reason: 'Fillet target is unavailable.'
+          },
+          { name: 'Shell 1', reason: 'Shell target is unavailable.' }
+        ]}
+        onKeep={vi.fn()}
+        onResume={vi.fn()}
+      />
+    );
+    const items = screen
+      .getAllByRole('listitem')
+      .map((item) => item.textContent);
+    expect(items[0]).toMatch(/^Fillet 1 \(step 4\): /);
+    expect(items[1]).toMatch(/^Shell 1: /);
+  });
 });

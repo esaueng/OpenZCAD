@@ -247,3 +247,92 @@ test(
     expect(edgesLit, 'the sweep crossed a rounded edge').toBeGreaterThan(0);
   }
 );
+
+test(
+  'Project reads its hover again when the model changes under a resting pointer',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(120_000);
+    await stubApi(page);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('Reference hover reread');
+    await page.getByRole('button', { name: 'New project' }).click();
+    const canvas = page.locator('.viewer-host canvas');
+
+    // A corner-origin box: x 0..20, y 0..10, z 0..5.
+    await createPrimitiveInPlace(page, 'box', {
+      sizes: { width: '20', depth: '10', height: '5' }
+    });
+    await expectBodyCount(page, 1);
+
+    await page.getByRole('button', { name: /^Sketch \(S\)/ }).click();
+    await page.getByRole('button', { name: 'Top (XY)' }).click();
+    const rail = page.getByRole('toolbar', { name: 'Sketch tools' });
+    await expect(rail).toBeVisible();
+    await waitForStillViewport(page);
+    await page.keyboard.press('u');
+
+    const sweep = await screenPoints(
+      canvas,
+      Array.from({ length: 33 }, (_, index) => ({
+        x: 10,
+        y: 1.6 - index * 0.1
+      }))
+    );
+    const lit = await restUntilEdge(page, canvas, sweep);
+    expect(lit?.target, 'a model edge under the pointer is lit').toMatch(
+      /^edge:./
+    );
+
+    // A rebuild landing after a move to empty space but before the frame
+    // that applies it re-reads that newest position, never the edge the
+    // pointer has already left.
+    const [empty] = await screenPoints(canvas, [{ x: 35, y: 5 }]);
+    const resetRan = await canvas.evaluate((element, point) => {
+      element.dispatchEvent(
+        new PointerEvent('pointermove', {
+          bubbles: true,
+          cancelable: true,
+          clientX: point.x,
+          clientY: point.y,
+          pointerId: 1,
+          pointerType: 'mouse',
+          isPrimary: true,
+          buttons: 0
+        })
+      );
+      // The viewer cancels the reset event once it has run the reset.
+      return !element.dispatchEvent(
+        new CustomEvent('openzcad:e2e-reset-body-picking', {
+          cancelable: true
+        })
+      );
+    }, empty);
+    expect(resetRan, 'the rebuild reset ran between move and frame').toBe(true);
+    await expect.poll(() => hoverTarget(canvas)).toBeNull();
+    await page.waitForTimeout(200);
+    expect(await hoverTarget(canvas)).toBeNull();
+    const relit = await restUntilEdge(page, canvas, sweep);
+    expect(relit?.target).toBe(lit!.target);
+
+    // Projecting it changes the document under the resting pointer: the
+    // sketch now follows that edge, so the hover there is dropped at once.
+    const status = page.getByRole('contentinfo');
+    await page.mouse.click(relit!.point.x, relit!.point.y);
+    await expect(status).toContainText('Projected 1 linked edge.', {
+      timeout: 30_000
+    });
+    await expect.poll(() => hoverTarget(canvas)).toBeNull();
+
+    // Undoing it, with the pointer still resting on the edge, makes the
+    // edge projectable again: the hover returns without a pointer move.
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(
+      rail.getByRole('button', { name: 'Project edges', exact: true })
+    ).toHaveAttribute('aria-pressed', 'true');
+    await expect
+      .poll(() => hoverTarget(canvas), { timeout: 30_000 })
+      .toBe(relit!.target);
+  }
+);

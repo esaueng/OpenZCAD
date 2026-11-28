@@ -1,6 +1,6 @@
 import { FeatureBuildError } from '../lib/featureValidation';
 import { useRef } from 'react';
-import { displayLengthName, ownEntry } from '@openzcad/shared';
+import { ownEntry } from '@openzcad/shared';
 import type { FeatureId, BodyId, ProjectDocument } from '@openzcad/shared';
 import { CommandManager, type AnyCommand } from '@openzcad/command-system';
 import { errorMessage } from '../lib/errors';
@@ -422,7 +422,7 @@ export function useValidatedFeatureCommit(
             ownEntry(derived.bodyRepresentations, target.resultBodyId)
           ),
           documentMoved,
-          unit: displayLengthName(current.units)
+          unit: current
         });
         if (rejection) {
           throw new FeatureBuildError(

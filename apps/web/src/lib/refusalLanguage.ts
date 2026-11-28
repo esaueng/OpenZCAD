@@ -13,7 +13,11 @@
  */
 
 import { ownEntry } from '@openzcad/shared';
-import { blendSizesWithUnit, withoutFeatureLead } from './inPlace/sizeRefusal';
+import {
+  blendSizesWithUnit,
+  withoutFeatureLead,
+  type RefusalSizeUnit
+} from './inPlace/sizeRefusal';
 export interface PlainRefusal {
   message: string;
   headline?: string;
@@ -1030,7 +1034,8 @@ export function plainRefusal(
  * size a fillet or chamfer refusal quotes ("with distance 0.5 mm. Try a
  * smaller distance: distance 0.095 mm builds here."). History's failing-step
  * card and the Resume dialog read a refusal through this too, so a size
- * never reaches them without its unit. `unit` is the display name
+ * never reaches them without its unit. `unit` is the document, whose sizes
+ * are then written in its display unit, a bare unit name
  * (`displayLengthName`), or null to leave sizes bare.
  *
  * Units go only into the adapter's own text: a `Feature "<name>": ` lead is
@@ -1041,7 +1046,7 @@ export function plainRefusal(
 export function plainRefusalSentence(
   text: string,
   classification: string | RefusalClassification | undefined,
-  unit: string | null,
+  unit: RefusalSizeUnit | null,
   featureName?: string | null
 ): string {
   const lead = withoutFeatureLead(text, featureName);
