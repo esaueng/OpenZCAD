@@ -6,11 +6,14 @@ import {
   addConfigurationColumn,
   addConfigurationRow,
   addPrimitiveFeature,
+  addSketchFeature,
   assemblyCheckComponents,
   assemblyInterferenceOperands,
   attachDerivedState,
   createConfigurations,
   createProjectDocument,
+  extrudeSketch,
+  findSketch,
   listParameters,
   planAssemblySweep,
   runAssemblySweep,
@@ -21,6 +24,7 @@ import {
   updateAssemblyComponent,
   type AssemblySweepCheck
 } from '@openzcad/document-core';
+import { setTextFontProvider } from '@openzcad/geometry';
 import {
   createExactKernelAdapter,
   type ExactKernelAdapter
@@ -35,6 +39,11 @@ import {
   type FeatureNode,
   type ProjectDocument
 } from '@openzcad/shared';
+import { FontLibrary } from '../packages/geometry/src/text/loader';
+import { nodeFontDataSource } from '../packages/geometry/src/text/nodeFontSource';
+
+/** Text faces, loaded only when a test lets its font land. */
+const fonts = new FontLibrary(nodeFontDataSource());
 
 /**
  * AS04 / F06 (#2388): a part whose own Configuration names another row than
@@ -546,6 +555,184 @@ describe('AS04 interference of parts in another configuration (#2388)', () => {
     } finally {
       internals.sweepRowByteLimit = limit;
       builds.mockRestore();
+    }
+  }, 240_000);
+
+  it('never reuses a row built while two requests of one sweep, for two models, interleave', async () => {
+    // Model A names two rows: Spare (for the lug, listed first) and Wide
+    // (the plate, 45 wide). Model B names Wide alone, 20 wide. A's build of
+    // Spare is held back until B has stored its Wide row under the same
+    // sweep; A must still check its own Wide row.
+    const base = addConfigurationRow(fixture(), {
+      rowId: 'spare',
+      name: 'Spare'
+    });
+    const wideA = updateAssemblyComponent(pinnedTo(base, '45'), {
+      componentId: 'c_lug',
+      configurationId: 'spare'
+    });
+    const modelA: ProjectDocument = {
+      ...wideA,
+      assembly: {
+        ...wideA.assembly!,
+        // The lug first, so its row is built (and awaited) before Wide.
+        components: [
+          wideA.assembly!.components.find((c) => c.id === 'c_lug')!,
+          ...wideA.assembly!.components.filter((c) => c.id !== 'c_lug')
+        ]
+      }
+    };
+    const modelB = pinnedTo(base, '20');
+    const internals = adapter as unknown as {
+      assemblyCheckRow(
+        document: ProjectDocument,
+        rowId: string,
+        parts: readonly unknown[]
+      ): Promise<unknown>;
+    };
+    const original = internals.assemblyCheckRow.bind(adapter);
+    let reached: () => void = () => {};
+    const atGate = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const rows = vi
+      .spyOn(internals, 'assemblyCheckRow')
+      .mockImplementation(async (document, rowId, parts) => {
+        if (rowId === 'spare') {
+          reached();
+          await gate;
+        }
+        return original(document, rowId, parts);
+      });
+    try {
+      const a = request(modelA, 'sweep-mixed');
+      await atGate;
+      expect(await request(modelB, 'sweep-mixed')).toMatchObject({
+        kind: 'clear',
+        distance: 10
+      });
+      release();
+      expect(await a).toMatchObject({ kind: 'interference', volume: 72 });
+    } finally {
+      release();
+      rows.mockRestore();
+    }
+  }, 240_000);
+
+  it('never keeps or reuses a row built while its text font was still loading', async () => {
+    // A text part pinned to the Wide row, its font held back for the first
+    // request of a sweep: that row is a stand-in (no lettering), so the
+    // check says it is provisional and the row is not held. Once the face
+    // lands, the next request of the same sweep builds the row again.
+    let document = fixture();
+    const sketch = addSketchFeature(document, {
+      name: 'Label sketch',
+      planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
+      objects: [
+        {
+          objectKind: 'text',
+          text: 'HI',
+          fontFamily: 'open-sans',
+          fontStyle: 'regular',
+          size: 20,
+          x: 0,
+          y: 0
+        }
+      ]
+    });
+    const label = findSketch(sketch.document, sketch.sketchId)!.objectIds[0]!;
+    document = extrudeSketch(sketch.document, {
+      name: 'Label',
+      sketchId: sketch.sketchId,
+      distance: 5,
+      profiles: [{ all: true, sourceEntityIds: [label] }]
+    }).document;
+    const labelBody = document.bodyOrder.at(-1)!;
+    document = addAssemblyComponents(document, {
+      components: [
+        {
+          componentId: 'c_label',
+          name: 'Label',
+          bodyId: labelBody,
+          grounded: true,
+          placement: {
+            ...IDENTITY_PLACEMENT,
+            translation: { x: 0, y: -100, z: 0 }
+          }
+        }
+      ]
+    });
+    document = updateAssemblyComponent(document, {
+      componentId: 'c_label',
+      configurationId: 'wide'
+    });
+    const internals = adapter as unknown as {
+      sweepRows: { sweep: string; rows: Map<string, unknown> } | null;
+    };
+    const ask = async (live: ProjectDocument) => {
+      const components = assemblyCheckComponents(live, () => true).components;
+      return adapter.assemblyInterferenceSweep(
+        live,
+        components,
+        [
+          {
+            at: 0,
+            matrices: Object.fromEntries(
+              assemblyInterferenceOperands(live).operands.map((operand) => [
+                operand.componentId,
+                operand.matrix
+              ])
+            ),
+            pairs: [['c_plate', 'c_label']]
+          }
+        ],
+        'sweep-font'
+      );
+    };
+    let faceLoaded = false;
+    setTextFontProvider((family, style) =>
+      faceLoaded ? fonts.peek(family, style) : undefined
+    );
+    try {
+      const cold = await ask(await synced(document));
+      expect(cold.provisional).toBe(true);
+      // The row shows no lettering yet: nothing to check, and not held.
+      expect(cold.missing).toContain('c_label');
+      expect(internals.sweepRows).toMatchObject({ sweep: 'sweep-font' });
+      expect(internals.sweepRows!.rows.size).toBe(0);
+
+      await fonts.load('open-sans', 'regular');
+      faceLoaded = true;
+      const warm = await ask(await synced(document));
+      expect(warm.provisional).toBeUndefined();
+      expect(warm.missing).not.toContain('c_label');
+      const pairs = warm.positions[0]!.pairs;
+      expect(pairs.map(({ a, b }) => [a, b])).toEqual([['c_plate', 'c_label']]);
+      expect(pairs[0]!.verdict.kind).toBe('clear');
+      // A row of the model as it builds now is held again.
+      expect(internals.sweepRows!.rows.size).toBe(1);
+
+      // And the static check: provisional only while the face is missing.
+      faceLoaded = false;
+      const live = await synced(document);
+      const before = await adapter.assemblyInterference(
+        live,
+        assemblyInterferenceOperands(live).operands
+      );
+      expect(before.provisional).toBe(true);
+      faceLoaded = true;
+      const rebuilt = await synced(document);
+      const after = await adapter.assemblyInterference(
+        rebuilt,
+        assemblyInterferenceOperands(rebuilt).operands
+      );
+      expect(after.provisional).toBeUndefined();
+    } finally {
+      setTextFontProvider(null);
     }
   }, 240_000);
 });

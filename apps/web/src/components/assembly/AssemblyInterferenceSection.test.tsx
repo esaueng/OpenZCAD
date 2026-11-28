@@ -796,6 +796,25 @@ describe('Interference results of a model that is no longer the one shown (AS04)
         expect(document.version).toBe(version);
         view.rerender(element());
       },
+      /**
+       * The same document rebuilt to other geometry: a text face that was
+       * still loading has landed, and Blade A now has its lettering.
+       */
+      rebuild: () => {
+        const bodies = document.derived.bodyRepresentations;
+        const [bodyId, body] = Object.entries(bodies)[0]!;
+        document = {
+          ...document,
+          derived: {
+            ...document.derived,
+            bodyRepresentations: {
+              ...bodies,
+              [bodyId]: { ...body, faceCount: 120, volume: 980 }
+            }
+          }
+        };
+        view.rerender(element());
+      },
       section: () => screen.getByRole('region', { name: 'Interference' })
     };
   }
@@ -844,6 +863,62 @@ describe('Interference results of a model that is no longer the one shown (AS04)
     replaceModel();
     expect(within(section()).getByText(/Out of date:/)).toBeInTheDocument();
     expectOutdatedStatus(section());
+  });
+
+  it('marks a result out of date once the same model builds to other geometry (a font landing)', async () => {
+    // Checked while Blade A's lettering waited on its font: the model is the
+    // same once it lands, but the build is not, and neither is the result.
+    const { section, rebuild } = renderModel(async () => clearReport);
+    await act(async () => {
+      fireEvent.click(within(section()).getByRole('button', { name: 'Check' }));
+    });
+    expect(within(section()).queryByText(/Out of date/)).toBeNull();
+    rebuild();
+    expect(within(section()).getByText(/Out of date:/)).toBeInTheDocument();
+    expectOutdatedStatus(section());
+  });
+
+  it('shows a check made while a part was still loading as not final, and never posts it as the result', async () => {
+    const { section, onStatus } = renderModel(async () => ({
+      ...clearReport,
+      provisional: true
+    }));
+    await act(async () => {
+      fireEvent.click(within(section()).getByRole('button', { name: 'Check' }));
+    });
+    const status = within(section()).getByRole('status');
+    expect(status).toHaveTextContent(
+      /^Not final\. A part was still loading\. Check again for the parts as they are now\.$/
+    );
+    expect(status).not.toHaveTextContent(/overlap|clear/i);
+    expect(section()).toHaveTextContent(
+      'Not final: a part was still loading (a font or an imported file), so it may have been checked as a stand-in.'
+    );
+    expect(onStatus).toHaveBeenLastCalledWith(
+      'Interference: a part was still loading during the check. Check again.'
+    );
+  });
+
+  it('shows a sweep made while a part was still loading as not final', async () => {
+    const { section, onStatus } = renderModel(
+      async () => clearReport,
+      async (...args) => ({
+        ...(await clearSweep(...args)),
+        provisional: true
+      })
+    );
+    await act(async () => {
+      fireEvent.click(within(section()).getByRole('button', { name: 'Sweep' }));
+    });
+    const line = section().querySelector(
+      '.assembly-interference-motion [aria-live]'
+    );
+    expect(line).toHaveTextContent(
+      /^Not final\. A part was still loading\. Sweep again for the parts as they are now\.$/
+    );
+    expect(onStatus).toHaveBeenLastCalledWith(
+      'Interference through motion: a part was still loading during the check. Sweep again.'
+    );
   });
 
   it('does not post a sweep all-clear for a model replaced at the same version', async () => {
@@ -1005,6 +1080,23 @@ describe('Interference through motion accounts for every pair (AS04)', () => {
     );
     expect(section()).toHaveTextContent(
       'The motion leaves these parts where they rest. This result is from the check of the rest position above, and stands for the whole motion.'
+    );
+  });
+
+  it('never covers a pair left at rest with a check made while a part was still loading', async () => {
+    const { section } = renderThree({
+      ...restReport(clearVerdict),
+      provisional: true
+    });
+    await act(async () => {
+      fireEvent.click(within(section()).getByRole('button', { name: 'Check' }));
+    });
+    await act(async () => {
+      fireEvent.click(within(section()).getByRole('button', { name: 'Sweep' }));
+    });
+    expect(section()).not.toHaveTextContent('No overlap at the');
+    expect(section()).toHaveTextContent(
+      '1 pair left at rest, not checked: run Check above'
     );
   });
 

@@ -179,6 +179,25 @@ export const INTERFERENCE_OUTDATED_HEADLINE =
 export const SWEEP_OUTDATED_HEADLINE =
   'Out of date. Sweep again for the motion and parts as they are now.';
 
+/**
+ * A provisional result (`AssemblyInterferenceReport.provisional`): the check
+ * ran while a part's geometry was still loading (a text font, an imported
+ * file), so that part may have been checked as a stand-in. It is never read
+ * out as the model's result, and never taken for the pairs a sweep leaves
+ * at rest.
+ */
+export const INTERFERENCE_PROVISIONAL_HEADLINE =
+  'Not final. A part was still loading. Check again for the parts as they are now.';
+export const SWEEP_PROVISIONAL_HEADLINE =
+  'Not final. A part was still loading. Sweep again for the parts as they are now.';
+/** The note under a provisional result, where an out-of-date one says so. */
+export const INTERFERENCE_PROVISIONAL_NOTE =
+  'Not final: a part was still loading (a font or an imported file), so it may have been checked as a stand-in.';
+export const INTERFERENCE_PROVISIONAL_STATUS =
+  'Interference: a part was still loading during the check. Check again.';
+export const SWEEP_PROVISIONAL_STATUS =
+  'Interference through motion: a part was still loading during the check. Sweep again.';
+
 /** Said beside a static result while the view is posed somewhere else. */
 export const INTERFERENCE_OTHER_POSITION =
   'The view shows another position, which this check does not cover.';

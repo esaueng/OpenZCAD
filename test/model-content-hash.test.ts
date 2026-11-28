@@ -2,9 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   addPrimitiveFeature,
   createProjectDocument,
+  modelBuildFingerprint,
   modelContentHash
 } from '@openzcad/document-core';
-import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import {
+  toUserId,
+  type BodyRepresentation,
+  type ProjectDocument
+} from '@openzcad/shared';
 
 /**
  * AS04: what names the model a geometry result is of. A result is out of
@@ -82,5 +87,63 @@ describe('model content hash', () => {
     expect(modelContentHash(withNested(1))).not.toBe(
       modelContentHash(withNested(2))
     );
+  });
+});
+
+describe('modelBuildFingerprint', () => {
+  /** `document` as a build showed its box: `body` over a plain body. */
+  const built = (
+    document: ProjectDocument,
+    body: Partial<BodyRepresentation>
+  ): ProjectDocument => {
+    const bodyId = document.bodyOrder[0]!;
+    return {
+      ...document,
+      derived: {
+        ...document.derived,
+        bodyRepresentations: {
+          [bodyId]: {
+            bodyId,
+            name: 'Box',
+            consumed: false,
+            faceCount: 6,
+            volume: 1000,
+            mesh: {
+              kind: 'mesh',
+              vertices: new Float32Array(3),
+              indices: new Uint32Array(3)
+            },
+            ...body
+          } as BodyRepresentation
+        }
+      }
+    };
+  };
+
+  it('tells two builds of one model apart, which the content hash cannot', () => {
+    const document = box(10);
+    // The same model, rebuilt once a font it waited on has landed.
+    const before = built(document, { faceCount: 6, volume: 1000 });
+    const after = built(document, { faceCount: 48, volume: 940 });
+    expect(modelContentHash(before)).toBe(modelContentHash(after));
+    expect(modelBuildFingerprint(before)).not.toBe(
+      modelBuildFingerprint(after)
+    );
+    expect(modelBuildFingerprint(built(document, { consumed: true }))).not.toBe(
+      modelBuildFingerprint(before)
+    );
+  });
+
+  it('ignores what a refinement of the same solids fills in later', () => {
+    const document = box(10);
+    const coarse = built(document, {});
+    const refined = built(document, {
+      mesh: {
+        kind: 'mesh',
+        vertices: new Float32Array(9),
+        indices: new Uint32Array([0, 1, 2])
+      }
+    });
+    expect(modelBuildFingerprint(refined)).toBe(modelBuildFingerprint(coarse));
   });
 });

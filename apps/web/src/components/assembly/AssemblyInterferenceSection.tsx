@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { TriangleAlert } from 'lucide-react';
 import {
   assemblyInterferenceOperands,
+  modelBuildFingerprint,
   modelContentHash,
   sortInterferencePairs,
   summarizeInterference
@@ -22,7 +23,10 @@ import {
   describeInterferenceSummary,
   INTERFERENCE_OTHER_POSITION,
   INTERFERENCE_OUTDATED_HEADLINE,
-  INTERFERENCE_OUTDATED_STATUS
+  INTERFERENCE_OUTDATED_STATUS,
+  INTERFERENCE_PROVISIONAL_HEADLINE,
+  INTERFERENCE_PROVISIONAL_NOTE,
+  INTERFERENCE_PROVISIONAL_STATUS
 } from '../../lib/assembly/interferenceUi';
 import { AssemblyMotionInterference } from './AssemblyMotionInterference';
 import type { AssemblySweepCheck } from '@openzcad/document-core';
@@ -58,8 +62,13 @@ function plural(count: number, one: string, many = `${one}s`) {
  * A check that returns after its inputs changed is shown as out of date,
  * and its summary is not posted to the workspace status as if current. Its
  * inputs are the model's content (`modelContentHash`), not only the
- * document version: a model can be replaced at the same version. A check
- * that returns after this section is gone (Assemble was left) posts nothing.
+ * document version: a model can be replaced at the same version. They are
+ * also the build it was shown by (`modelBuildFingerprint`): the same model
+ * builds otherwise once a text font or an imported file it waited on
+ * arrives. A check that ran while one was still to come is provisional: it
+ * is shown as not final, never posted or reused as current, and the sweep
+ * never takes it for the pairs it leaves at rest. A check that returns
+ * after this section is gone (Assemble was left) posts nothing.
  */
 export function AssemblyInterferenceSection({
   document,
@@ -93,10 +102,11 @@ export function AssemblyInterferenceSection({
     () => assemblyInterferenceOperands(document),
     [document]
   );
-  // The model a result is of: its content, whatever its version says.
+  // The model a result is of: its content, whatever its version says, and
+  // the build that shows it.
   const model = useMemo(
     () =>
-      `${document.projectId}:${document.version}:${modelContentHash(document)}`,
+      `${document.projectId}:${document.version}:${modelContentHash(document)}:${modelBuildFingerprint(document)}`,
     [document]
   );
   const key = `${model}:${JSON.stringify(operands)}`;
@@ -130,9 +140,12 @@ export function AssemblyInterferenceSection({
         setState({ kind: 'done', key, report: merged });
         // Of the parts as they were when it started: not the current ones.
         onStatus(
-          current.current === key
-            ? describeInterferenceSummary(summarizeInterference(merged)).status
-            : INTERFERENCE_OUTDATED_STATUS
+          current.current !== key
+            ? INTERFERENCE_OUTDATED_STATUS
+            : merged.provisional
+              ? INTERFERENCE_PROVISIONAL_STATUS
+              : describeInterferenceSummary(summarizeInterference(merged))
+                  .status
         );
       },
       (error: unknown) => {
@@ -147,9 +160,11 @@ export function AssemblyInterferenceSection({
 
   const stale = state.kind !== 'idle' && state.key !== key;
   const report = state.kind === 'done' ? state.report : null;
+  const provisional = report?.provisional === true;
   // What a sweep may take for the pairs its motion leaves at rest: a result
-  // of the model and the positions as they are now, and no other.
-  const currentRest = report && !stale ? report : null;
+  // of the model and the positions as they are now, and no other. Never a
+  // provisional one: a part in it may have been a stand-in.
+  const currentRest = report && !stale && !provisional ? report : null;
   const summary = report ? summarizeInterference(report) : null;
   // As checked: a part in another configuration row is named with its row.
   const name = (id: string) =>
@@ -178,11 +193,13 @@ export function AssemblyInterferenceSection({
                   // read out as if it held now.
                   stale
                   ? INTERFERENCE_OUTDATED_HEADLINE
-                  : summary
-                    ? `${describeInterferenceSummary(summary).headline}${
-                        elsewhere ? ` ${INTERFERENCE_OTHER_POSITION}` : ''
-                      }`
-                    : 'Checks every pair of parts at the rest position, with the exact kernel.'}
+                  : provisional
+                    ? INTERFERENCE_PROVISIONAL_HEADLINE
+                    : summary
+                      ? `${describeInterferenceSummary(summary).headline}${
+                          elsewhere ? ` ${INTERFERENCE_OTHER_POSITION}` : ''
+                        }`
+                      : 'Checks every pair of parts at the rest position, with the exact kernel.'}
         </p>
         <button
           type="button"
@@ -198,6 +215,11 @@ export function AssemblyInterferenceSection({
         <p className="assembly-interference-stale">
           <TriangleAlert size={12} aria-hidden="true" />
           Out of date: the parts or their positions changed since this check.
+        </p>
+      ) : provisional ? (
+        <p className="assembly-interference-stale">
+          <TriangleAlert size={12} aria-hidden="true" />
+          {INTERFERENCE_PROVISIONAL_NOTE}
         </p>
       ) : null}
       {report && summary ? (

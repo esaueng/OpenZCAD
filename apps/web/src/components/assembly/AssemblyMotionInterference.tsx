@@ -29,8 +29,11 @@ import {
   describeSweepSummary,
   describeSweepUnknown,
   SWEEP_HELD_NOTE,
+  INTERFERENCE_PROVISIONAL_NOTE,
   SWEEP_OUTDATED_HEADLINE,
   SWEEP_OUTDATED_STATUS,
+  SWEEP_PROVISIONAL_HEADLINE,
+  SWEEP_PROVISIONAL_STATUS,
   SWEEP_REST_NOTE
 } from '../../lib/assembly/interferenceUi';
 import { formatNumber } from '../../lib/model';
@@ -206,13 +209,15 @@ export function AssemblyMotionInterference({
         // static result speaks for the pairs the motion leaves at rest.
         const now = current.current;
         onStatus(
-          now.key === key
-            ? describeSweepSummary(
-                summarizeSweptPairs(coverSweepRestPairs(report, now.rest)),
-                report.checked,
-                selected.label
-              ).status
-            : SWEEP_OUTDATED_STATUS
+          now.key !== key
+            ? SWEEP_OUTDATED_STATUS
+            : report.provisional
+              ? SWEEP_PROVISIONAL_STATUS
+              : describeSweepSummary(
+                  summarizeSweptPairs(coverSweepRestPairs(report, now.rest)),
+                  report.checked,
+                  selected.label
+                ).status
         );
       },
       (error: unknown) => {
@@ -326,13 +331,15 @@ export function AssemblyMotionInterference({
               ? `The check failed: ${state.message}`
               : stale
                 ? SWEEP_OUTDATED_HEADLINE
-                : done
-                  ? describeSweepSummary(
-                      summarizeSweptPairs(done.report),
-                      done.report.checked,
-                      done.label
-                    ).headline
-                  : 'Checks the parts that move against each other, at positions along the motion.'}
+                : done?.report.provisional
+                  ? SWEEP_PROVISIONAL_HEADLINE
+                  : done
+                    ? describeSweepSummary(
+                        summarizeSweptPairs(done.report),
+                        done.report.checked,
+                        done.label
+                      ).headline
+                    : 'Checks the parts that move against each other, at positions along the motion.'}
         </p>
         <button
           type="button"
@@ -349,6 +356,11 @@ export function AssemblyMotionInterference({
           <TriangleAlert size={12} aria-hidden="true" />
           Out of date: the parts, their motion or the model changed since this
           check.
+        </p>
+      ) : done?.report.provisional ? (
+        <p className="assembly-interference-stale">
+          <TriangleAlert size={12} aria-hidden="true" />
+          {INTERFERENCE_PROVISIONAL_NOTE}
         </p>
       ) : null}
       {done ? (

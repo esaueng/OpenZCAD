@@ -16,6 +16,7 @@ import {
   summarizeSweptPairs,
   SWEEP_JOINT_STEPS,
   SWEEP_REFINEMENTS,
+  sweepMovedJoints,
   type AssemblySweepCheck
 } from '@openzcad/document-core';
 import {
@@ -944,6 +945,94 @@ describe('AS04 interference through motion', () => {
   });
 });
 
+describe('AS04 sweep: a coupled group moves as the solver leads it', () => {
+  /**
+   * The rig with the post on a revolute that drives the slide, and a study
+   * keying both: the turn first, then the slide.
+   */
+  async function coupledStudy(turn: [number, number], slide: [number, number]) {
+    const document = (await rig(null)).document;
+    const set = document.assembly!;
+    const keys = ([a, b]: [number, number]) => [
+      { t: 0, value: a, easing: 'linear' as const },
+      { t: 1, value: b, easing: 'linear' as const }
+    ];
+    return {
+      ...document,
+      assembly: {
+        ...set,
+        components: set.components.map((c) =>
+          c.id === 'c_post' ? { ...c, grounded: false } : c
+        ),
+        joints: [
+          set.joints[0]!,
+          {
+            id: 'j_turn',
+            name: 'Turn',
+            kind: 'revolute' as const,
+            parent: { componentId: 'c_block', frame: along(0) },
+            child: { componentId: 'c_post', frame: along(0) },
+            values: [0],
+            limits: [null]
+          }
+        ],
+        couplings: [
+          {
+            id: 'cp',
+            name: 'Turn drives slide',
+            driver: { jointId: 'j_turn', dof: 0 },
+            driven: { jointId: 'j_slide', dof: 0 },
+            ratio: 1,
+            offset: 0
+          }
+        ],
+        studies: [
+          {
+            id: 'st_both',
+            name: 'Both',
+            durationS: 1,
+            playback: 'once' as const,
+            tracks: [
+              { jointId: 'j_turn', dof: 0, keys: keys(turn) },
+              { jointId: 'j_slide', dof: 0, keys: keys(slide) }
+            ]
+          }
+        ]
+      }
+    } satisfies ProjectDocument;
+  }
+  const source = { kind: 'study' as const, studyId: 'st_both' };
+
+  it('plans a group as static when only a track the solver does not follow varies', async () => {
+    // The turn's track leads the group and holds 0, so the solver keeps the
+    // slide at 0 too, whatever its own track asks.
+    const document = await coupledStudy([0, 0], [0, 40]);
+    const set = document.assembly;
+    expect(sweepMovedJoints(set, source)).toEqual(new Set());
+    const start = assemblySweepPoses(set, source, 0);
+    const end = assemblySweepPoses(set, source, 1);
+    expect(end).toEqual(start);
+    const planned = planAssemblySweep(document, source, () => true);
+    // Nothing moves and nothing is held away from rest: no sweep to run.
+    expect(planned.ok).toBe(false);
+  });
+
+  it('sweeps the whole group when the track the solver follows varies', async () => {
+    const document = await coupledStudy([0, 40], [0, 0]);
+    const set = document.assembly;
+    expect(sweepMovedJoints(set, source)).toEqual(
+      new Set(['j_turn', 'j_slide'])
+    );
+    const planned = planAssemblySweep(document, source, () => true);
+    if (!planned.ok) throw new Error(planned.reason);
+    expect(planned.plan.pairs).toEqual([
+      ['c_block', 'c_pin'],
+      ['c_block', 'c_post'],
+      ['c_pin', 'c_post']
+    ]);
+  });
+});
+
 /** A fake check: `verdict(at, a, b)` for every pair asked at every position. */
 const answering =
   (
@@ -1275,5 +1364,13 @@ describe('AS04 sweep: held is read from the motion, and every pair is accounted 
     // The report it was made from is unchanged: covering is repeatable.
     expect(report.pairs).toHaveLength(2);
     expect(coverSweepRestPairs(allClear, null).unchecked).toHaveLength(1);
+    // A rest check made while a part was still loading covers nothing.
+    const provisional = coverSweepRestPairs(report, {
+      pairs: [{ a: 'c_block', b: 'c_post', verdict: clear }],
+      missing: [],
+      provisional: true
+    });
+    expect(provisional.unchecked).toEqual([['c_block', 'c_post']]);
+    expect(summarizeSweptPairs(provisional)).toMatchObject({ unchecked: 1 });
   });
 });

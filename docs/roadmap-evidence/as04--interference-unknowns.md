@@ -36,23 +36,38 @@ of its summary; and one sweep's requests share its builds of the named
 configuration rows (one build per row, not one per request).
 Whether a pair is held is read from the motion's definition (the swept
 joint, each study track whose keys differ, and what is coupled to them),
-never from sampled poses or a pose tolerance, so a study that enters and
+never from sampled poses or a pose tolerance; a coupled group moves exactly
+when the member the solver leads it from (`couplingGroupLead`, the first
+study track in the group) moves, so a varying later track in a group whose
+leading track is constant plans the group as static, so a study that enters and
 leaves a clash between two samples, or moves a part 0.0008 mm at
 1,000,010 mm, is swept at every position. The sweep accounts for every
 pair: one the motion leaves at rest takes a current static result's verdict
 and is otherwise listed as not checked, never summed up as "No overlap". A
 result's staleness key carries a hash of the model's content, so a model
-replaced at the same document version marks it out of date, and a check
-that returns after Assemble was left posts nothing. The adapter holds a
-sweep's row solids under that content hash, drops them before another
-sweep builds, and keeps them within 64 MiB.
+replaced at the same document version marks it out of date, and a
+fingerprint of the build that shows it (`modelBuildFingerprint`: each
+body's faces, volume, exact bounds and consumption), so a rebuild of the
+same model to other geometry (a text font landing) does too. A check whose
+build, or any configuration row's build, waited on a font face or import
+source still to come is `provisional`: it says "Not final", is never posted
+or reused as current, and never covers the pairs a sweep leaves at rest. A
+check that returns after Assemble was left posts nothing. The adapter holds
+a sweep's row solids under that content hash, never holds a provisional
+row, reads a held row by its key again after every build it awaits (so two
+interleaved requests of one sweep for two models never take each other's
+rows), drops them before another sweep builds, and keeps them within
+64 MiB.
 Regression: `test/assembly-interference-configurations.test.ts` (real
 kernel: both false-result controls, the suppressed and unbuildable rows, the
-sweep, one row build across five requests, the unbuilt row's reason),
+sweep, one row build across five requests, the unbuilt row's reason, a text
+part whose font lands between two requests, and two interleaved requests for
+two models), `test/model-content-hash.test.ts`,
 `test/assembly-interference-sweep.test.ts` (the 37-sample Unknown
 pair with its all-clear control, unanswered positions and refinements, a
 rest pose clear of a 2,400 mm³ clash at a study's playhead, and carriers a
-study holds coincident for its whole length),
+study holds coincident for its whole length, and a coupled group led by a
+constant track),
 `packages/kernel-adapter/src/exact-body-clash.test.ts`,
 `apps/web/src/lib/assembly/interferenceUi.test.ts`,
 `apps/web/src/lib/assembly/assemblyView.test.ts` and

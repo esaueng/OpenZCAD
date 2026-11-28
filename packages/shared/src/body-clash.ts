@@ -114,6 +114,14 @@ export interface AssemblyInterferenceReport {
    * not be built is listed too: its pairs are unknown, never clear.
    */
   configurations?: Record<string, AssemblyCheckedConfiguration>;
+  /**
+   * The check read a build that waited on a text face or an import source
+   * this device may still provide, so a part may have been checked as a
+   * stand-in (a failed feature's input passed through, or no body at all).
+   * The same model can check otherwise once it arrives: a provisional
+   * result is never reused or taken as current.
+   */
+  provisional?: true;
 }
 
 /** The configuration row a part's checked geometry came from. */
@@ -152,4 +160,6 @@ export interface AssemblySweepWorkerReport {
   missing: string[];
   /** As `AssemblyInterferenceReport.configurations`. */
   configurations?: Record<string, AssemblyCheckedConfiguration>;
+  /** As `AssemblyInterferenceReport.provisional`. */
+  provisional?: true;
 }

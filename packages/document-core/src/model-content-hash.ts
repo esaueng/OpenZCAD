@@ -52,3 +52,36 @@ export function modelContentHash(document: ProjectDocument): string {
   const text = JSON.stringify(content);
   return `${text.length.toString(36)}.${hashText(text)}`;
 }
+
+/**
+ * A hash of the geometry the last build attached to `document` shows: each
+ * body's id, face count, volume, exact bounds and whether it is consumed.
+ * `modelContentHash` leaves derived state out, so it cannot tell two builds
+ * of one model apart; this can. The same model builds otherwise when what a
+ * build waited on arrives (a text face loading after a rebuild ran without
+ * it, an import source resolving), and a result of the build before is then
+ * not a result of the model as it is shown.
+ *
+ * Only what the exact solids decide: display tessellation and mass
+ * properties, which a refinement fills in later for the same solids, are
+ * left out, so a refinement alone never marks a result out of date.
+ */
+export function modelBuildFingerprint(document: ProjectDocument): string {
+  const bodies = document.derived?.bodyRepresentations ?? {};
+  const text = JSON.stringify(
+    Object.keys(bodies)
+      .sort()
+      .map((bodyId) => {
+        const body = bodies[bodyId as keyof typeof bodies]!;
+        return [
+          bodyId,
+          body.faceCount,
+          body.volume,
+          body.consumed,
+          body.meshReference === true,
+          body.solidBounds ?? null
+        ];
+      })
+  );
+  return `${text.length.toString(36)}.${hashText(text)}`;
+}

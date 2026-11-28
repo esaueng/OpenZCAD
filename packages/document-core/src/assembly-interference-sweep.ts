@@ -1,6 +1,8 @@
 import {
   ASSEMBLY_JOINT_DOFS,
   coupledJointLimits,
+  couplingEndKey,
+  couplingGroupLead,
   couplingGroups,
   jointSweepRange,
   motionStudyDrivers,
@@ -162,7 +164,14 @@ export function assemblySweepOverrides(
  * A joint sweep moves the swept motion. A study moves every motion whose
  * track does not hold one value in all of its keys: a track is constant
  * exactly when its keys are, since a value is only ever interpolated
- * between two of them. Whatever is coupled to a moved motion moves with it.
+ * between two of them. Two tracks on one motion: the later one sets it, as
+ * `motionStudyValues` applies them in track order.
+ *
+ * A coupled group moves exactly when the motion that leads it does, the
+ * one the solver follows ({@link couplingGroupLead}, asked with the same
+ * values and drivers the poses are solved with): every other member takes
+ * the lead's value, so a member's own varying track moves nothing while
+ * the lead's is constant. A moving group moves all of its members.
  *
  * Nothing here looks at a pose. Sampled poses can agree while the parts
  * move between them, and a move too small for a tolerance on a pose is
@@ -180,19 +189,34 @@ export function sweepMovedJoints(
     moved.push({ jointId: source.jointId, dof: source.dof });
   else {
     const study = set.studies.find((entry) => entry.id === source.studyId);
-    for (const track of study?.tracks ?? []) {
+    if (!study) return new Set();
+    // The track that sets each motion: the last one keying it.
+    const setting = new Map<string, (typeof study.tracks)[number]>();
+    for (const track of study.tracks) setting.set(couplingEndKey(track), track);
+    for (const track of setting.values()) {
       const first = track.keys[0];
       // Not `!==`: a value that is not a number is not taken as constant.
       if (first && track.keys.some((key) => !(key.value === first.value)))
         moved.push({ jointId: track.jointId, dof: track.dof });
     }
   }
-  const joints = new Set(moved.map((end) => end.jointId));
   const isMoved = (end: AssemblyCouplingEnd) =>
     moved.some((m) => m.jointId === end.jointId && m.dof === end.dof);
-  for (const group of couplingGroups(set))
-    if (group.members.some(isMoved))
+  // What the poses are solved with (`assemblySweepPoses`): the lead is
+  // asked with those, never with the values a pose happens to take.
+  const overrides = sourceValues(set, source, 0);
+  const drivers = sourceDrivers(set, source);
+  const grouped = new Set<string>();
+  const joints = new Set<string>();
+  for (const group of couplingGroups(set)) {
+    for (const member of group.members) grouped.add(couplingEndKey(member));
+    const lead = couplingGroupLead(group, overrides, drivers);
+    if (lead && isMoved(lead))
       for (const member of group.members) joints.add(member.jointId);
+  }
+  // A motion in no group moves on its own.
+  for (const end of moved)
+    if (!grouped.has(couplingEndKey(end))) joints.add(end.jointId);
   return joints;
 }
 
@@ -533,6 +557,11 @@ export interface AssemblySweepReport {
    * component id (`AssemblyInterferenceReport.configurations`).
    */
   configurations: Record<string, AssemblyCheckedConfiguration>;
+  /**
+   * A request of the sweep read a build that waited on a font or source
+   * (`AssemblyInterferenceReport.provisional`): never reused or current.
+   */
+  provisional?: true;
 }
 
 /**
@@ -681,7 +710,8 @@ export function summarizeAssemblySweep(
  *
  * `rest` must be the static result of the model and positions the sweep
  * ran on, and current: pass null when there is none, or when it is out of
- * date. Pure, and repeatable on its own output: what an earlier call
+ * date. A provisional `rest` covers nothing: it may have checked a part as
+ * a stand-in. Pure, and repeatable on its own output: what an earlier call
  * covered is worked out again from `rest`.
  */
 export function coverSweepRestPairs(
@@ -689,7 +719,7 @@ export function coverSweepRestPairs(
   rest: AssemblyInterferenceReport | null
 ): AssemblySweepReport {
   const verdicts = new Map<string, BodyClashVerdict>();
-  for (const pair of rest?.pairs ?? []) {
+  for (const pair of rest?.provisional ? [] : (rest?.pairs ?? [])) {
     verdicts.set(pairKey(pair.a, pair.b), pair.verdict);
     verdicts.set(pairKey(pair.b, pair.a), pair.verdict);
   }
@@ -829,6 +859,8 @@ export type AssemblySweepCheck = (
   positions: AssemblySweepPositionResult[];
   missing: string[];
   configurations?: Record<string, AssemblyCheckedConfiguration>;
+  /** As `AssemblyInterferenceReport.provisional`. */
+  provisional?: true;
 }>;
 
 let sweepsRun = 0;
@@ -859,6 +891,7 @@ export async function runAssemblySweep(
   const results: AssemblySweepPositionResult[] = [];
   const missing = new Set<string>();
   const configurations: Record<string, AssemblyCheckedConfiguration> = {};
+  let provisional = false;
   const asked = new Set<string>();
   const request = async (
     wanted: readonly { at: number; pairs: readonly [string, string][] }[]
@@ -881,6 +914,7 @@ export async function runAssemblySweep(
     if (abandoned()) throw new Error('The sweep was abandoned.');
     for (const id of response.missing) missing.add(id);
     Object.assign(configurations, response.configurations);
+    if (response.provisional) provisional = true;
     const answers = new Map<string, BodyClashVerdict>();
     for (const result of response.positions)
       for (const pair of result.pairs) {
@@ -906,5 +940,11 @@ export async function runAssemblySweep(
   );
   for (let round = 0; round < SWEEP_REFINEMENTS; round += 1)
     if (!(await request(assemblySweepRefinements(results)))) break;
-  return summarizeAssemblySweep(plan, results, [...missing], configurations);
+  const report = summarizeAssemblySweep(
+    plan,
+    results,
+    [...missing],
+    configurations
+  );
+  return provisional ? { ...report, provisional: true } : report;
 }

@@ -1681,6 +1681,36 @@ interface AssemblyCheckRowPart {
   componentName: string;
   built: boolean;
   solids: Uint8Array | null;
+  /**
+   * The row's build waited on this device's moment (a text face or an
+   * import source still to come; see `featureAwaitsEnvironment`), so what
+   * it shows may be a stand-in: a failed feature's pass-through, or no body
+   * at all. A check that reads it is provisional, and the row is never held
+   * for a later request.
+   */
+  provisional: boolean;
+}
+
+/** What an export build tells its operation beyond the build itself. */
+interface ExportBuildState {
+  /**
+   * A feature of this build waited on a text face or an import source this
+   * device may still provide (`featureAwaitsEnvironment`). The build is
+   * real, but the same document can build otherwise once it arrives, so
+   * nothing read from it may be kept or reused as the document's.
+   */
+  transient: boolean;
+}
+
+/**
+ * AS04: whether any part's row was built while a font or source was still
+ * to come (`AssemblyCheckRowPart.provisional`).
+ */
+function provisionalRows(
+  rows: ReadonlyMap<string, AssemblyCheckRowPart>
+): boolean {
+  for (const part of rows.values()) if (part.provisional) return true;
+  return false;
 }
 
 /** A part that names another configuration row than the active one. */
@@ -6026,7 +6056,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
    */
   private withExportBuild<T>(
     document: ProjectDocument,
-    operate: (kernel: RemusKernel, build: ExactBuildResult) => T,
+    operate: (
+      kernel: RemusKernel,
+      build: ExactBuildResult,
+      state: ExportBuildState
+    ) => T,
     lineageDemand?: readonly BodyId[]
   ): Promise<T> {
     return this.runHistoryJob(() =>
@@ -6036,11 +6070,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
 
   private async withOwnedExportBuild<T>(
     document: ProjectDocument,
-    operate: (kernel: RemusKernel, build: ExactBuildResult) => T,
+    operate: (
+      kernel: RemusKernel,
+      build: ExactBuildResult,
+      state: ExportBuildState
+    ) => T,
     lineageDemand?: readonly BodyId[]
   ): Promise<T> {
     const { sources, pinned } = await this.prefetchImportSources(document);
-    const { kernel, build } = await this.buildWithHistoryCache(
+    const { kernel, build, transient } = await this.buildWithHistoryCache(
       document,
       sources,
       pinned,
@@ -6049,7 +6087,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       lineageDemand
     );
     try {
-      return operate(kernel, build);
+      return operate(kernel, build, { transient });
     } finally {
       const last = this.historyCheckpoints.length - 1;
       if (last >= 0) {
@@ -6146,7 +6184,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     const entry = (
       part: AssemblyRowNamedPart,
       built: boolean,
-      solids: Uint8Array | null
+      solids: Uint8Array | null,
+      provisional = false
     ): [string, AssemblyCheckRowPart] => [
       part.componentId,
       {
@@ -6154,7 +6193,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         rowName: part.rowName,
         componentName: part.componentName,
         built,
-        solids
+        solids,
+        provisional
       }
     ];
     let row: ProjectDocument;
@@ -6164,11 +6204,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       return parts.map((part) => entry(part, false, null));
     }
     try {
-      const drawn = await this.withExportBuild(
+      const { drawn, transient } = await this.withExportBuild(
         row,
-        (kernel, build) => {
+        (kernel, build, { transient }) => {
           const holds = exportBuiltBody(build);
-          return assemblyRowDrawnParts(
+          const drawn = assemblyRowDrawnParts(
             document,
             (id) => (id === rowId ? row : undefined),
             (built, bodyId) => (built === row ? holds(bodyId) : true)
@@ -6190,10 +6230,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
                     : null
               };
             });
+          return { drawn, transient };
         },
         []
       );
-      return drawn.map(({ part, solids }) => entry(part, true, solids));
+      return drawn.map(({ part, solids }) =>
+        entry(part, true, solids, transient)
+      );
     } catch (error) {
       if (isBuildCancelled(error)) throw error;
       return parts.map((part) => entry(part, false, null));
@@ -6275,21 +6318,33 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       held.bytes -= row.bytes;
     }
     for (const [rowId, parts] of named) {
-      let row = held.rows.get(rowId);
+      const key = keyOf(rowId, parts);
+      // Read by its key every time, never by its id alone: an earlier row's
+      // build awaited, and another request of this sweep, for another
+      // model, may have stored this row as that model builds it meanwhile.
+      const found = held.rows.get(rowId);
+      let row = found?.key === key ? found : undefined;
       if (!row) {
         const built = await this.assemblyCheckRow(document, rowId, parts);
         const bytes = built.reduce(
           (sum, [, part]) => sum + (part.solids?.byteLength ?? 0),
           0
         );
-        row = { key: keyOf(rowId, parts), bytes, parts: built };
+        row = { key, bytes, parts: built };
         // Kept only within the budget, and only by the sweep still held:
         // another sweep's request may have replaced it during the build.
+        // A row built while a font or source was still to come is never
+        // kept: the same model builds it otherwise once that arrives. What
+        // is held is read again after the build's await: a row of this
+        // model stored meanwhile stays, one of another model is replaced.
+        const now = held.rows.get(rowId);
         if (
           this.sweepRows === held &&
-          !held.rows.has(rowId) &&
-          held.bytes + bytes <= this.sweepRowByteLimit
+          now?.key !== key &&
+          !built.some(([, part]) => part.provisional) &&
+          held.bytes - (now?.bytes ?? 0) + bytes <= this.sweepRowByteLimit
         ) {
+          if (now) held.bytes -= now.bytes;
           held.rows.set(rowId, row);
           held.bytes += bytes;
         }
@@ -7390,7 +7445,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     );
     return this.withExportBuild(
       document,
-      (kernel, build) => {
+      (kernel, build, { transient }) => {
         const copies: number[] = [];
         try {
           const resolved = assemblyCheckSolids(
@@ -7425,6 +7480,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             missing: resolved.missing,
             ...(Object.keys(resolved.configurations).length > 0
               ? { configurations: resolved.configurations }
+              : {}),
+            ...(transient || provisionalRows(rows)
+              ? { provisional: true as const }
               : {})
           };
         } finally {
@@ -7463,7 +7521,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     );
     return this.withExportBuild(
       document,
-      (kernel, build) => {
+      (kernel, build, { transient }) => {
         const restored: number[] = [];
         try {
           const resolved = assemblyCheckSolids(
@@ -7526,6 +7584,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             missing: resolved.missing,
             ...(Object.keys(resolved.configurations).length > 0
               ? { configurations: resolved.configurations }
+              : {}),
+            ...(transient || provisionalRows(rows)
+              ? { provisional: true as const }
               : {})
           };
         } finally {
