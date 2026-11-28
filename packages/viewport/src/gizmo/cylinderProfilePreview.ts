@@ -4,6 +4,7 @@ import {
   collectPreviewTargets,
   type PreviewDeformation
 } from '../render/previewDeformation';
+import { forEachDrawnPoint } from '../render/drawnPoints';
 
 export interface CylinderPreviewProfile {
   axisStart: Vector3;
@@ -17,9 +18,11 @@ export interface CylinderProfilePreview {
   apply(delta: number): boolean;
   restore(): void;
   /**
-   * The box of every point this preview has moved, where it draws them now
-   * (the wall, and any rim or cap that moves with it); null while it draws
-   * nothing moved. Points it leaves where they are never widen it. The
+   * The box of every drawn point this preview has moved, where it draws
+   * them now (the wall, and any rim or cap that moves with it); null while
+   * it draws nothing moved. Points it leaves where they are, and buffer
+   * slots nothing draws (a hidden batch, an idle batch's zero-filled
+   * capacity), never widen it. Read on demand, never per move. The
    * radius and height profiles and the bore's report it; others may not.
    */
   movedBounds?(): { min: Vector3; max: Vector3 } | null;
@@ -204,28 +207,19 @@ function createProfilePreview(
     }
     return { attribute, original, velocity };
   });
-  const movedMin = new THREE.Vector3();
-  const movedMax = new THREE.Vector3();
-  let moved = false;
+  const byAttribute = new Map(entries.map((entry) => [entry.attribute, entry]));
+  let shownDelta = 0;
   function write(delta: number) {
-    movedMin.set(Infinity, Infinity, Infinity);
-    movedMax.set(-Infinity, -Infinity, -Infinity);
-    moved = false;
+    shownDelta = delta;
     for (const { attribute, original, velocity } of entries) {
       for (let index = 0; index < attribute.count; index += 1) {
         const offset = index * 3;
-        const vx = velocity[offset]!;
-        const vy = velocity[offset + 1]!;
-        const vz = velocity[offset + 2]!;
-        const x = original[offset]! + delta * vx;
-        const y = original[offset + 1]! + delta * vy;
-        const z = original[offset + 2]! + delta * vz;
-        attribute.setXYZ(index, x, y, z);
-        if (delta !== 0 && (vx !== 0 || vy !== 0 || vz !== 0)) {
-          moved = true;
-          movedMin.min(point.set(x, y, z));
-          movedMax.max(point);
-        }
+        attribute.setXYZ(
+          index,
+          original[offset]! + delta * velocity[offset]!,
+          original[offset + 1]! + delta * velocity[offset + 1]!,
+          original[offset + 2]! + delta * velocity[offset + 2]!
+        );
       }
       attribute.needsUpdate = true;
     }
@@ -238,10 +232,31 @@ function createProfilePreview(
   return {
     cachedBytes,
     movedBounds() {
+      if (shownDelta === 0) return null;
+      const min = new THREE.Vector3(Infinity, Infinity, Infinity);
+      const max = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
+      let moved = false;
+      forEachDrawnPoint(object, (attribute, index) => {
+        const entry = byAttribute.get(attribute);
+        if (!entry) return;
+        const offset = index * 3;
+        const vx = entry.velocity[offset]!;
+        const vy = entry.velocity[offset + 1]!;
+        const vz = entry.velocity[offset + 2]!;
+        if (vx === 0 && vy === 0 && vz === 0) return;
+        moved = true;
+        point.set(
+          entry.original[offset]! + shownDelta * vx,
+          entry.original[offset + 1]! + shownDelta * vy,
+          entry.original[offset + 2]! + shownDelta * vz
+        );
+        min.min(point);
+        max.max(point);
+      });
       return moved
         ? {
-            min: { x: movedMin.x, y: movedMin.y, z: movedMin.z },
-            max: { x: movedMax.x, y: movedMax.y, z: movedMax.z }
+            min: { x: min.x, y: min.y, z: min.z },
+            max: { x: max.x, y: max.y, z: max.z }
           }
         : null;
     },

@@ -68,6 +68,7 @@ export * from './gizmo/edgeBlendFrame';
 export * from './gizmo/centerAlign';
 export * from './gizmo/moveTransform';
 export * from './gizmo/cylinderRadiusPreview';
+export * from './render/drawnPoints';
 export * from './gizmo/offsetBodyPreview';
 export * from './gizmo/faceSetTicks';
 

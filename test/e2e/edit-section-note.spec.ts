@@ -276,10 +276,42 @@ test(
     await expect.poll(proxyRadius, ready).toBeLessThan(12.5);
     await expect(note).toHaveCount(0, ready);
 
-    // Past the cut again, then let go: the exact wall stands past it.
+    // Past the cut again.
     await page.mouse.move(at(10).x, at(10).y, { steps: 6 });
     await expect.poll(proxyRadius, ready).toBeGreaterThan(13.5);
     await expect(note).toBeVisible(ready);
+
+    // The cut turned off, the wall grown further with it off, then the cut
+    // turned back on while the drag holds still: the proxy has no new
+    // radius to draw, and the note must not wait for one.
+    const toggle = page.getByRole('button', { name: /^Section view — now:/ });
+    await note
+      .getByRole('button', { name: 'Turn off section' })
+      .dispatchEvent('click');
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false', ready);
+    await expect(note).toHaveCount(0);
+    const before = await proxyRadius();
+    await page.mouse.move(at(11).x, at(11).y, { steps: 3 });
+    await expect.poll(proxyRadius, ready).toBeGreaterThan(before);
+    const held = await proxyRadius();
+    await toggle.dispatchEvent('click');
+    if ((await toggle.getAttribute('aria-pressed')) !== 'true') {
+      await page
+        .getByRole('switch', { name: 'Section cut' })
+        .dispatchEvent('click');
+    }
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true', ready);
+    await expect(note).toBeVisible(ready);
+    expect(await proxyRadius()).toBe(held);
+    if (
+      await page
+        .getByRole('group', { name: 'Section view', exact: true })
+        .isVisible()
+    ) {
+      await toggle.dispatchEvent('click');
+    }
+
+    // Then let go: the exact wall stands past the cut.
     await page.mouse.up();
     await expect
       .poll(async () => (await pinBounds()).max[0]! - centre, ready)
