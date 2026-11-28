@@ -106,7 +106,8 @@ export function exportIges(input: {
       }
       return {
         save: () => saveCadTextFile(fileName, 'igs', result.text),
-        warnings: result.warnings.length
+        warnings: result.warnings.length,
+        shellWarnings: result.shellWarnings ?? []
       };
     }
   });
