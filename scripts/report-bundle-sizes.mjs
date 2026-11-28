@@ -75,13 +75,18 @@ const CHECK = process.argv.includes('--check');
 // 1,097,106 bytes, 622 under the edge, after the multi-face offset slices
 // already moved their face-set ordering and reproduction recording into
 // lazy modules to fit. The tripwire stays a tripwire.
-//
-// 2026-11-28: raised by 24 KiB at the maintainer's direction. The exact
-// kernel chunk stood at 1,110,476 bytes on main, and the boolean result
-// acceptance gate of #2461 (about 15.7 KB, run on every cut, so it cannot
-// load lazily) takes it to 1,126,182. The tripwire stays a tripwire.
-const DEFAULT_RAW_BUDGET = (1024 + 96) * 1024;
+const DEFAULT_RAW_BUDGET = (1024 + 72) * 1024;
 const APPROVED_LAZY_ASSETS = [
+  {
+    // 2026-11-28: 24 KiB above the default at the maintainer's direction,
+    // for this chunk alone. It stood at 1,110,476 bytes on main; the boolean
+    // result acceptance gate of #2461 (about 15.7 KB, run synchronously on
+    // every cut) takes it to 1,126,182. The launcher entry chunk and every
+    // other chunk keep the default.
+    pattern: /^assets\/exact-[A-Za-z0-9_-]{8}\.js$/,
+    maxBytes: (1024 + 96) * 1024,
+    reason: 'Exact geometry adapter, loaded behind its lazy boundary'
+  },
   {
     pattern: /^assets\/three-.*\.js$/,
     maxBytes: 600 * 1024,
