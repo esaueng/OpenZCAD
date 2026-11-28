@@ -23241,11 +23241,6 @@ export function App() {
      * kernel's to list, so the active row's own scope never stops its job.
      */
     target: Pick<ExportTarget, 'bodyIds' | 'allShownBodies'>;
-    /**
-     * #2097, #2102: a STEP or IGES click's guard, asked once the file is
-     * produced and before its save: false drops the run without a word.
-     */
-    stillCurrent?(): boolean;
   }) {
     if (!doc || exportTargetEmpty(input.target)) {
       setStatus(emptyExportReason);
@@ -23282,12 +23277,6 @@ export function App() {
       // stop, so no save prompt may appear.
       if (signal.aborted) {
         cancelled();
-        return;
-      }
-      // What the click was for changed while the file was produced: it is
-      // not saved, and no status speaks for the click.
-      if (input.stillCurrent && !input.stillCurrent()) {
-        sink.finish({ tone: 'cancelled', message: 'nothing was written' });
         return;
       }
       sink.update({ phase: 'writing', fraction: null });
@@ -23661,10 +23650,11 @@ export function App() {
    * click (cached when an entry point already read it), the writer's
    * module, and `write`. A refusal is said in the status line and nothing
    * is written; otherwise the worker writes that same plan. The click's
-   * token (`exactExportClickToken`) is read again after each await, and
-   * the click dropped silently once it changed: another project or the
-   * library, an edit, a configuration switch, another scope, or a saved
-   * version opened meanwhile.
+   * token (`exactExportClickToken`) is read again after the plan and the
+   * module, and the click dropped silently once it changed: another
+   * project or the library, an edit, a configuration switch, another
+   * scope, or a saved version opened meanwhile. Once the job starts it
+   * writes the click's document and row, whatever changes later.
    */
   async function runExactExport<M>(
     output: PreviewLiveOutput,
@@ -23672,8 +23662,7 @@ export function App() {
     load: () => PromiseLike<M>,
     write: (
       ready: { request: ExactExportRequest; target: ExportTarget },
-      module: M,
-      stillCurrent: () => boolean
+      module: M
     ) => Promise<void>
   ): Promise<void> {
     if (previewBlocksLiveOutput(output) || exportBlockedByUpdate()) return;
@@ -23714,8 +23703,9 @@ export function App() {
             `${output === 'export-iges' ? 'IGES' : 'STEP'} export failed.`
           )
         ),
-      write: (module, stillCurrent) =>
-        write({ request, target }, module, stillCurrent)
+      // Once the job starts it writes the click's request and target: a
+      // later edit, switch or navigation does not cancel it.
+      write: (module, clicked) => write({ request: clicked, target }, module)
     });
   }
 
@@ -23750,7 +23740,7 @@ export function App() {
   /** I06: File › Export IGES, run from its lazy module. */
   async function handleExportIges() {
     // #2422: the central preview gate, asked before the plan is read and
-    // again after each await of the click (`runExactExport`).
+    // again after each await before the job starts (`runExactExport`).
     if (previewBlocksLiveOutput('export-iges')) return;
     if (!doc) return;
     const { units } = doc;
@@ -23758,7 +23748,7 @@ export function App() {
       'export-iges',
       undefined,
       () => import('./lib/igesImport'),
-      ({ request, target }, lazy, stillCurrent) =>
+      ({ request, target }, lazy) =>
         lazy.exportIges({
           target: {
             document: request.document,
@@ -23768,7 +23758,6 @@ export function App() {
           },
           fileName: `${exportStemFor(target.rowName)}.igs`,
           units: exportUnitsFor(units),
-          stillCurrent,
           runExportJob,
           exportModel: geometry.exportModel
         })
@@ -23778,23 +23767,18 @@ export function App() {
   /** STEP of `rowId`, or (undefined) of the row on screen. */
   async function handleExportStep(rowId?: string | null) {
     // #2422: the central preview gate, asked before the plan is read and
-    // again after each await of the click (`runExactExport`).
+    // again after each await before the job starts (`runExactExport`).
     if (previewBlocksLiveOutput('export-step')) return;
     await runExactExport(
       'export-step',
       rowId,
       async () => null,
-      ({ request, target }, _module, stillCurrent) =>
-        writeStep(request, target, stillCurrent)
+      ({ request, target }) => writeStep(request, target)
     );
   }
 
   /** The STEP job of a click `runExactExport` let through. */
-  async function writeStep(
-    request: ExactExportRequest,
-    target: ExportTarget,
-    stillCurrent: () => boolean
-  ) {
+  async function writeStep(request: ExactExportRequest, target: ExportTarget) {
     if (!doc) return;
     const { bodyIds, allShownBodies, rowName } = target;
     // #2258: a selected body's file leaves the rest of the model's PMI out
@@ -23805,7 +23789,6 @@ export function App() {
     await runExportJob({
       fileName,
       target,
-      stillCurrent,
       label: rowName ? `STEP of ${rowName}` : 'STEP',
       ...(rowName
         ? {
@@ -23825,7 +23808,7 @@ export function App() {
             ...(request.rowId !== null ? { rowId: request.rowId } : {}),
             ...(bodySelection ? { bodySelection: true } : {}),
             fileName,
-            units: exportUnitsFor(doc.units),
+            units: exportUnitsFor(request.document.units),
             stepProtocol: appSettingsRef.current.files.stepProtocol
           }
         );

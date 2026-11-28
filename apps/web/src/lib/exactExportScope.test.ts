@@ -230,15 +230,65 @@ describe('one token guards every await of a STEP or IGES click', () => {
     const now = { token: atClick };
     const run = click(now);
     await expect(run.run).resolves.toBe('written');
-    expect(run.write).toHaveBeenCalledWith('module', expect.any(Function));
-    // The guard handed to the writer, asked before its save, still holds.
-    const [, stillCurrent] = run.write.mock.calls[0] as unknown as [
-      string,
-      () => boolean
-    ];
-    expect(stillCurrent()).toBe(true);
-    now.token = { ...atClick, previewActive: true };
-    expect(stillCurrent()).toBe(false);
+    expect(run.write).toHaveBeenCalledWith('module', request);
+  });
+
+  it('a change after the job starts does not stop the write', async () => {
+    const now = { token: atClick };
+    const saved = deferred<void>();
+    let started = false;
+    const write = vi.fn(async () => {
+      started = true;
+      // A saved version opens and the model is edited while the job runs.
+      now.token = { ...atClick, previewActive: true, contentKey: 'content-2' };
+      await saved.promise;
+    });
+    const run = runExactExportClick({
+      token: () => now.token,
+      ensure: async () => plan({}),
+      request,
+      load: async () => 'module',
+      refuse: vi.fn(),
+      unloaded: vi.fn(),
+      write
+    });
+    await vi.waitFor(() => expect(started).toBe(true));
+    saved.resolve();
+    await expect(run).resolves.toBe('written');
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  it('an edit during the write still writes the click-time document', async () => {
+    // The live document, as an edit replaces it.
+    const live = { document: request.document };
+    const now = { token: atClick };
+    const files: string[] = [];
+    const built = deferred<void>();
+    let started = false;
+    const clickRequest: ExactExportRequest = {
+      ...request,
+      document: live.document
+    };
+    const run = runExactExportClick({
+      token: () => now.token,
+      ensure: async () => plan({}),
+      request: clickRequest,
+      load: async () => 'module',
+      refuse: vi.fn(),
+      unloaded: vi.fn(),
+      write: async (_module, clicked) => {
+        started = true;
+        await built.promise;
+        files.push(`file of ${clicked.document.projectId}`);
+      }
+    });
+    await vi.waitFor(() => expect(started).toBe(true));
+    // The edit lands mid-write: another document, another content key.
+    live.document = { projectId: 'project_edited' } as ProjectDocument;
+    now.token = { ...atClick, contentKey: 'content-2' };
+    built.resolve();
+    await expect(run).resolves.toBe('written');
+    expect(files).toEqual(['file of project_a']);
   });
 
   it('writes nothing once a saved version opens while the writer loads (P2)', async () => {

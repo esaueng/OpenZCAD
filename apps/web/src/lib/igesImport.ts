@@ -87,8 +87,6 @@ export function exportIges(input: {
   fileName: string;
   /** The unit to write. */
   units: ProjectDocument['units'];
-  /** The click's guard, asked before the file is saved (`MeshExportJob`). */
-  stillCurrent?(): boolean;
   runExportJob(job: MeshExportJob): Promise<void>;
   exportModel: GeometryWorkerApi['exportModel'];
 }): Promise<void> {
@@ -97,7 +95,6 @@ export function exportIges(input: {
     fileName,
     target,
     label: 'IGES',
-    ...(input.stillCurrent ? { stillCurrent: input.stillCurrent } : {}),
     produce: async (options) => {
       const result = await input.exportModel(
         'iges',

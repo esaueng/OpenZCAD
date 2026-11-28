@@ -152,9 +152,9 @@ async function settleAtClick<T>(
 /**
  * The one guard of a STEP or IGES click: the token `capture` reads at the
  * click is kept, and `current` reads it again and compares. `step` starts
- * and awaits one piece of the click's work, then asks `current`: every await of the
- * click (its plan, the writer's module, the export before its save) goes
- * through it, so a click whose token changed is dropped there, silently.
+ * and awaits one piece of the click's work, then asks `current`: each await
+ * before the export starts (its plan, the writer's module) goes through it,
+ * so a click whose token changed is dropped there, silently.
  */
 export function exportClickGuard(capture: () => ExportClickToken) {
   const atClick = capture();
@@ -191,10 +191,11 @@ export async function readExactExportPlanAtClick(
 /**
  * #2097, #2102, F06: one STEP or IGES click, from its plan to the export:
  * the plan is read (`ensure`), a refusal said, the writer's module loaded
- * (`load`), then `write` runs with the click's guard, which it asks again
- * before the file is saved. The guard (`exportClickGuard` of `token`) is
- * asked after each await; once what the click was for changed, nothing is
- * written or said.
+ * (`load`), then `write` starts the export job. The guard
+ * (`exportClickGuard` of `token`) is asked after the plan and the module;
+ * once what the click was for changed there, nothing is written or said.
+ * Once `write` starts, the job writes the file of the click's `request`:
+ * a later edit, switch or navigation does not cancel it.
  */
 export async function runExactExportClick<M>(input: {
   /** The click's `ExportClickToken`, read now. */
@@ -207,7 +208,8 @@ export async function runExactExportClick<M>(input: {
   refuse: (reason: string) => void;
   /** Says why the module could not be loaded. */
   unloaded: (error: unknown) => void;
-  write: (module: M, stillCurrent: () => boolean) => Promise<void>;
+  /** Starts the export job of the click's `request` with the module. */
+  write: (module: M, request: ExactExportRequest) => Promise<void>;
 }): Promise<'written' | 'refused' | 'unloaded' | 'left'> {
   const click = exportClickGuard(input.token);
   const read = await readExactExportPlanAtClick(
@@ -228,6 +230,6 @@ export async function runExactExportClick<M>(input: {
     input.unloaded(loaded.error);
     return 'unloaded';
   }
-  await input.write(loaded.value, click.current);
+  await input.write(loaded.value, input.request);
   return 'written';
 }
