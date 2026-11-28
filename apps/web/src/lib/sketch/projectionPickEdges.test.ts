@@ -21,6 +21,7 @@ import {
 } from '@openzcad/shared';
 import { projectionFromPick } from './projection';
 import {
+  projectionPickAccepted,
   projectionPickEdges,
   projectionPickProjects,
   projectionRepickAccepts
@@ -240,7 +241,7 @@ describe('projectionPickProjects', () => {
     expect(projects(topFace, 'linked', sketch, on)).toBe(true);
   });
 
-  it('counts an edge whose identity the click would first acquire', () => {
+  it('refuses a linked edge without a verified identity, as the click does', () => {
     const unverified = modelDocument(
       EDGES.map((entry) =>
         entry.topologyId === 'a' ? { ...entry, reference: undefined } : entry
@@ -253,12 +254,121 @@ describe('projectionPickProjects', () => {
       basis,
       mode: 'linked' as const
     };
-    // The commit skips it until lineage is published; the click rebuilds
-    // with lineage first, which the hover assumes.
     expect(projectionPickProjects(input)).toBe(false);
-    expect(projectionPickProjects({ ...input, lineagePending: true })).toBe(
-      true
+    expect(() => projectionFromPick({ ...input, construction: false })).toThrow(
+      /no verified identity/
     );
+    // A copy needs no identity; the face still has three edges to link.
+    expect(projectionPickProjects({ ...input, mode: 'unlinked' })).toBe(true);
+    expect(projectionPickProjects({ ...input, selection: topFace })).toBe(true);
+  });
+});
+
+describe('projectionPickAccepted', () => {
+  /** Edge a has no verified identity: the build published none for it. */
+  const unverified = modelDocument(
+    EDGES.map((entry) =>
+      entry.topologyId === 'a' ? { ...entry, reference: undefined } : entry
+    )
+  );
+  const picks = [topFace, ...EDGES.map((entry) => edge(entry.topologyId))];
+
+  /** What the Project click commits on the same published document. */
+  function clickCommits(
+    selection: TopologySelection,
+    mode: 'linked' | 'unlinked',
+    document: ProjectDocument,
+    sketch: SketchNode | null
+  ): boolean {
+    try {
+      return (
+        projectionFromPick({
+          document,
+          sketch,
+          selection,
+          basis,
+          mode,
+          construction: false
+        }).objects.length > 0
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  it('refuses the hover a linked edge the build never gave an identity', () => {
+    // The hover used to assume the click would acquire one, so it lit an
+    // edge the click then refused.
+    const rule = {
+      document: unverified,
+      sketch: null,
+      basis,
+      mode: 'linked' as const
+    };
+    expect(projectionPickAccepted(rule, edge('a'))).toBe(false);
+    expect(clickCommits(edge('a'), 'linked', unverified, null)).toBe(false);
+    expect(
+      projectionPickAccepted({ ...rule, mode: 'unlinked' }, edge('a'))
+    ).toBe(true);
+  });
+
+  it('agrees with the Project click on every pick, linked or not', () => {
+    const { document: on, sketch } = sketchFollowing(unverified, ['b']);
+    for (const document of [unverified, on]) {
+      const following = document === on ? sketch : null;
+      for (const mode of ['linked', 'unlinked'] as const) {
+        for (const selection of picks) {
+          expect(
+            projectionPickAccepted(
+              { document, sketch: following, basis, mode },
+              selection
+            ),
+            `${mode} ${selection.topologyId}`
+          ).toBe(clickCommits(selection, mode, document, following));
+        }
+      }
+    }
+  });
+
+  it('agrees with the re-pick commit, and takes nothing for a missing object', () => {
+    const {
+      document: on,
+      sketch,
+      objectFor
+    } = sketchFollowing(unverified, ['b', 'f']);
+    for (const selection of picks) {
+      const input = {
+        document: on,
+        sketch,
+        selection,
+        repairing: objectFor('f')
+      };
+      expect(
+        projectionPickAccepted(
+          {
+            document: on,
+            sketch,
+            basis,
+            mode: 'linked',
+            repair: { objectId: objectFor('f'), objectKind: 'line' }
+          },
+          selection
+        ),
+        `f → ${selection.topologyId}`
+      ).toBe(repickCommits(input));
+    }
+    expect(
+      projectionPickAccepted(
+        {
+          document: on,
+          sketch,
+          basis,
+          mode: 'linked',
+          repair: { objectId: 'gone', objectKind: null }
+        },
+        edge('d')
+      )
+    ).toBe(false);
   });
 });
 

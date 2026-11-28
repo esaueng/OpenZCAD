@@ -98,12 +98,6 @@ export interface ProjectionPickInput {
   mode: SketchProjectionMode;
   /** A re-pick: the object whose source the pick replaces. */
   repairing?: string;
-  /**
-   * The hover's view of a linked pick: an edge whose verified identity has
-   * not been published yet counts as projecting, since the click acquires
-   * it before deciding. The commit leaves this off and skips such an edge.
-   */
-  lineagePending?: boolean;
 }
 
 /** One edge a pick would add, with its projection onto the plane. */
@@ -138,7 +132,7 @@ export function projectionPickOutcome(input: ProjectionPickInput): {
     const source = edge.reference
       ? { bodyId: selection.bodyId, edgeReference: edge.reference }
       : undefined;
-    if (mode === 'linked' && !source && !input.lineagePending) {
+    if (mode === 'linked' && !source) {
       skipped.push(
         'an edge has no verified identity, so it cannot stay linked (project it unlinked instead)'
       );
@@ -184,4 +178,36 @@ export function projectionRepickAccepts(
 ): boolean {
   const { added } = projectionPickOutcome({ ...input, mode: 'linked' });
   return added.length === 1 && added[0]!.data.objectKind === input.objectKind;
+}
+
+/**
+ * The Project step's acceptance rule: whether a click on this pick would be
+ * taken. The hover over the Project tool lights a pick only when this holds,
+ * and it reads the same published document the click decides on, so a
+ * linked pick of an edge without a verified identity is refused by both —
+ * the hover never assumes an identity the build has not published. A re-pick
+ * whose repaired object is gone (`objectKind` null) takes nothing.
+ */
+export function projectionPickAccepted(
+  rule: Omit<ProjectionPickInput, 'selection' | 'repairing'> & {
+    repair?: {
+      objectId: string;
+      objectKind: SketchObjectData['objectKind'] | null;
+    } | null;
+  },
+  selection: TopologySelection
+): boolean {
+  const { repair, ...input } = rule;
+  if (repair) {
+    return (
+      repair.objectKind !== null &&
+      projectionRepickAccepts({
+        ...input,
+        selection,
+        repairing: repair.objectId,
+        objectKind: repair.objectKind
+      })
+    );
+  }
+  return projectionPickProjects({ ...input, selection });
 }

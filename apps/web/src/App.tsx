@@ -434,10 +434,7 @@ import {
 } from './lib/sketch/constraints';
 import { resolveBoundaryRegionReference } from './lib/profileProvenance';
 import { sketchDimensionAnnotations } from './lib/sketch/dimensionAnnotations';
-import {
-  projectionPickProjects,
-  projectionRepickAccepts
-} from './lib/sketch/projectionPickEdges';
+import { projectionPickAccepted } from './lib/sketch/projectionPickEdges';
 import {
   SKETCH_RELATION_GLYPHS,
   sketchRelationGlyphs,
@@ -27396,10 +27393,11 @@ export function App() {
   // The viewport's copy of the session also knows whether a solve or rebuild
   // owns the sketch, so a click cannot place text the card has disabled.
   /**
-   * I01: what the Project tool would accept, so its hover lights only that:
-   * a pick that projects onto the sketch plane, and under a re-pick one
-   * edge projecting to the repaired object's kind of curve — the rules its
-   * commit applies (`lib/sketch/projectionPickEdges`).
+   * I01: what the Project tool would accept, so its hover lights only that.
+   * The hover and the click share `projectionPickAccepted` and read the same
+   * published document: a pick that projects onto the sketch plane and, for
+   * a linked pick, has a verified identity; under a re-pick one edge
+   * projecting to the repaired object's kind of curve.
    */
   const referenceSession =
     interaction.mode === 'sketch' && interaction.session.tool === 'project'
@@ -27407,7 +27405,9 @@ export function App() {
       : null;
   const referenceSketchId = referenceSession?.sketchId ?? null;
   const referenceMode = referenceSession
-    ? (referenceSession.projectMode ?? 'linked')
+    ? projectionRepair
+      ? 'linked'
+      : (referenceSession.projectMode ?? 'linked')
     : null;
   const sketchReferenceAccepts = useMemo(() => {
     if (!referenceMode || !doc || !sketchBasis) {
@@ -27416,34 +27416,44 @@ export function App() {
     const sketch = referenceSketchId
       ? (findSketch(doc, referenceSketchId as SketchId) ?? null)
       : null;
-    const basis = sketchBasis;
-    if (projectionRepair) {
-      const repaired = ownEntry(doc.nodes, projectionRepair.objectId);
-      const objectKind =
-        repaired?.kind === 'sketch-object' ? repaired.data.objectKind : null;
-      return (selection: TopologySelection) =>
-        objectKind !== null &&
-        projectionRepickAccepts({
-          document: doc,
-          sketch,
-          selection,
-          basis,
-          repairing: projectionRepair.objectId,
-          objectKind,
-          lineagePending: true
-        });
-    }
-    const mode = referenceMode;
+    const repaired = projectionRepair
+      ? ownEntry(doc.nodes, projectionRepair.objectId)
+      : undefined;
+    const rule = {
+      document: doc,
+      sketch,
+      basis: sketchBasis,
+      mode: referenceMode,
+      repair: projectionRepair
+        ? {
+            objectId: projectionRepair.objectId,
+            objectKind:
+              repaired?.kind === 'sketch-object'
+                ? repaired.data.objectKind
+                : null
+          }
+        : null
+    };
     return (selection: TopologySelection) =>
-      projectionPickProjects({
-        document: doc,
-        sketch,
-        selection,
-        basis,
-        mode,
-        lineagePending: true
-      });
+      projectionPickAccepted(rule, selection);
   }, [referenceMode, referenceSketchId, doc, sketchBasis, projectionRepair]);
+  /**
+   * A linked pick needs the body's verified identities, which the build
+   * publishes only for bodies that demand them. The hover asks for the body
+   * under it, as the click would, so an identity the build skipped while
+   * idle is published and the hover then lights what the click would take.
+   * A body already demanded asks for nothing, so a hover frame does not
+   * touch App state.
+   */
+  const sketchReferenceDemand = useMemo(
+    () =>
+      referenceMode === 'linked'
+        ? (bodyId: BodyId) => {
+            if (!lineageDemand.includes(bodyId)) addLineageDemand([bodyId]);
+          }
+        : undefined,
+    [referenceMode, lineageDemand, addLineageDemand]
+  );
 
   const sketchModeForViewer = useMemo(
     () =>
@@ -27455,6 +27465,9 @@ export function App() {
         textDraftBusy: sketchSolving || geometryBusy,
         ...(sketchReferenceAccepts
           ? { referenceAccepts: sketchReferenceAccepts }
+          : {}),
+        ...(sketchReferenceDemand
+          ? { referenceDemand: sketchReferenceDemand }
           : {})
       },
     [
@@ -27464,7 +27477,8 @@ export function App() {
       sketchRelationKeepOutPoints,
       sketchSolving,
       geometryBusy,
-      sketchReferenceAccepts
+      sketchReferenceAccepts,
+      sketchReferenceDemand
     ]
   );
 
