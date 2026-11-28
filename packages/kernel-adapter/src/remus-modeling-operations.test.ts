@@ -655,6 +655,127 @@ describe('Remus modeling operations', () => {
       expect(refused.limit).toBeUndefined();
     });
 
+    it('does not read a coplanar seam between two openings as a shared edge', () => {
+      // A 44 x 44 x 20 box under a centred R14 post (z 18..44), with a 4 mm
+      // square imprinted on the bottom. The square and the face around it
+      // are one opening in one plane: the edges between them are a seam in
+      // that plane, not an edge the rim has to turn, and the body shells
+      // through the bottom and the post's cap like the #2240 one does.
+      const post = kernel.makeCylinder(14, 26);
+      kernel.transformSolid(
+        post,
+        Float64Array.of(1, 0, 0, 22, 0, 1, 0, 22, 0, 0, 1, 18, 0, 0, 0, 1)
+      );
+      const fused = kernel.fuse(kernel.makeBox(44, 44, 20), post);
+      const imprinted = JSON.parse(
+        kernel.imprintPlanarPolygon(
+          fused,
+          planes(fused, [0, 0, -1])[0]!,
+          Float64Array.of(20, 20, 0, 24, 20, 0, 24, 24, 0, 20, 24, 0)
+        )
+      ) as { solid: number; innerFace: number; surroundFace: number };
+      const solid = imprinted.solid;
+      const bottom = planes(solid, [0, 0, -1]);
+      expect([...bottom].sort()).toEqual(
+        [imprinted.innerFace, imprinted.surroundFace].sort()
+      );
+      const openingFaces = [...bottom, ...planes(solid, [0, 0, 1])].filter(
+        (candidate) =>
+          bottom.includes(candidate) ||
+          Math.abs(
+            kernel.getVertexPosition(
+              kernel.getFaceVertices(candidate)[0]!
+            )[2]! - 44
+          ) < 1e-9
+      );
+      expect(openingFaces).toHaveLength(3);
+      const operations = createRemusModelingOperations(kernel);
+      const refused = refusal(() =>
+        operations.shell({ targetSolid: solid, thickness: 14, openingFaces })
+      );
+      // Not `adjacent_openings`, whose sentence says no thinner wall helps.
+      expect(refused).toMatchObject({
+        category: 'unsupported',
+        kernelCode: 'shell_refused',
+        kernelReason: 'wall_closes_round_section'
+      });
+      expect(refused.limit).toBeCloseTo(14, 12);
+      // And the thinner wall does help: 13.986 mm builds.
+      const bored = readSolid(
+        kernel,
+        operations.shell({
+          targetSolid: solid,
+          thickness: 13.986,
+          openingFaces
+        })
+      );
+      expect(bored.validationErrors).toBe(0);
+      expect(bored.volume).toBeCloseTo(
+        44 * 44 * 20 +
+          Math.PI * 14 * 14 * 24 -
+          16.028 ** 2 * 6.014 -
+          Math.PI * 0.014 ** 2 * 37.986,
+        2
+      );
+      // Two openings in one plane that only share a seam still do not hide
+      // a real shared edge elsewhere in the selection.
+      expect(
+        refusal(() =>
+          operations.shell({
+            targetSolid: solid,
+            thickness: 4,
+            openingFaces: [...bottom, planes(solid, [1, 0, 0])[0]!]
+          })
+        ).kernelReason
+      ).toBe('adjacent_openings');
+    });
+
+    it('says only that a thinner wall builds where the cavity never reaches the round section', () => {
+      // The #2240 body with the R14 section cut down to z 18..22, opened
+      // through the wide end alone. A 13.986 mm wall builds, but as a blind
+      // pocket 6 mm deep (with a sliver on its axis up to z 8) that ends far
+      // below the R14 section at z 20: nothing shows that section is what
+      // refused 14 mm, so it is not named.
+      const wide = kernel.makeCylinder(22, 20);
+      const narrow = kernel.makeCylinder(14, 4);
+      kernel.transformSolid(
+        narrow,
+        Float64Array.of(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 18, 0, 0, 0, 1)
+      );
+      const solid = kernel.fuse(wide, narrow);
+      const before = readSolid(kernel, solid);
+      const openingFaces = planes(solid, [0, 0, -1]);
+      expect(openingFaces).toHaveLength(1);
+      const operations = createRemusModelingOperations(kernel);
+      const refused = refusal(() =>
+        operations.shell({ targetSolid: solid, thickness: 14, openingFaces })
+      );
+      expect(refused).toMatchObject({
+        category: 'unsupported',
+        kernelCode: 'shell_refused',
+        kernelReason: 'thinner_wall_builds'
+      });
+      expect(refused.builds).toBeCloseTo(13.986, 12);
+      expect(refused.limit).toBeUndefined();
+      expect(readSolid(kernel, solid)).toEqual(before);
+      // What the refusal says is true: that wall builds, as a pocket.
+      const pocket = operations.shell({
+        targetSolid: solid,
+        thickness: 13.986,
+        openingFaces
+      });
+      const reading = readSolid(kernel, pocket);
+      expect(reading.validationErrors).toBe(0);
+      expect(reading.volume).toBeCloseTo(
+        Math.PI *
+          (22 * 22 * 20 + 14 * 14 * 2 - 8.014 ** 2 * 6.014 - 0.014 ** 2 * 2),
+        2
+      );
+      expect(kernel.classifyPoint(pocket, 0, 0, 3, 1e-6)).toBe('outside');
+      expect(kernel.classifyPoint(pocket, 0, 0, 9, 1e-6)).toBe('inside');
+      expect(kernel.classifyPoint(pocket, 0, 0, 21, 1e-6)).toBe('inside');
+    });
+
     it('reads no trial shell without a checkpoint to discard it to', () => {
       const { solid, ends } = stepped();
       const shell = vi.fn(kernel.shell.bind(kernel));

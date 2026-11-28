@@ -45,7 +45,13 @@ import { expectPassedThrough } from './support/failed-pass-through';
  *   14 mm wall fills the R14 section, so no opening is left through it, and
  *   a 13.99 mm wall builds a 0.01 mm bore. The refusal is right and the
  *   advice was false: it now says which wall to stay under, and the adapter
- *   only says so after building a wall just under that radius.
+ *   only says so after building a wall just under that radius and finding
+ *   its cavity inside the R14 section.
+ * - The same body with the R14 section cut down to z 18..22, opened through
+ *   the wide end alone. The wall just under 14 mm builds there too, but as a
+ *   blind pocket that ends at z 8, below the R14 section, so nothing shows
+ *   that section is the cause: the refusal says only that the thinner wall
+ *   builds.
  */
 
 const user = toUserId('user_shell_refusal_causes');
@@ -207,8 +213,8 @@ describe('a refused Shell says why (#2239, #2240)', () => {
   });
 
   describe('#2240 a wall that fills the R14 section of a stepped cylinder', () => {
-    /** R22 over z 0..20 united with R14 over z 18..44, on one axis. */
-    async function stepped() {
+    /** R22 over z 0..20 united with R14 over z 18..`top`, on one axis. */
+    async function stepped(top = 44) {
       let document = addPrimitiveFeature(
         createProjectDocument('Stepped', user),
         {
@@ -221,7 +227,7 @@ describe('a refused Shell says why (#2239, #2240)', () => {
       document = addPrimitiveFeature(document, {
         name: 'Narrow',
         primitiveKind: 'cylinder',
-        dimensions: { radius: 14, height: 26 }
+        dimensions: { radius: 14, height: top - 18 }
       });
       const narrow = last(document);
       const before = await adapter.syncDocument(document);
@@ -243,17 +249,18 @@ describe('a refused Shell says why (#2239, #2240)', () => {
       expect(derived.warnings).toEqual([]);
       const body = derived.bodyRepresentations[last(document)]!;
       expect(body.volume).toBeCloseTo(
-        Math.PI * (22 * 22 * 20 + 14 * 14 * 24),
+        Math.PI * (22 * 22 * 20 + 14 * 14 * (top - 20)),
         4
       );
       const z0 = body.bbox.min.z;
-      expect(body.bbox.max.z - z0).toBeCloseTo(44, 9);
+      expect(body.bbox.max.z - z0).toBeCloseTo(top, 9);
       return {
         document,
         body,
+        z0,
         ends: [
           planeFacing(body, 'z', -1, z0),
-          planeFacing(body, 'z', 1, z0 + 44)
+          planeFacing(body, 'z', 1, z0 + top)
         ]
       };
     }
@@ -330,5 +337,85 @@ describe('a refused Shell says why (#2239, #2240)', () => {
       );
       await expectStepRoundTrip(document, shellVolume(13.99));
     }, 300_000);
+
+    describe('with the R14 section cut down to z 18..22, opened through the wide end alone', () => {
+      /**
+       * The body less a pocket in the wide section and, on the axis above
+       * it, the sliver one wall under the R14 section's cap and one wall
+       * inside its side: 2 mm tall, and as wide as the wall is short of 14.
+       */
+      const pocketVolume = (wall: number) =>
+        Math.PI *
+        (22 * 22 * 20 +
+          14 * 14 * 2 -
+          (22 - wall) ** 2 * (20 - wall) -
+          (14 - wall) ** 2 * 2);
+
+      it('refuses 14 mm and says only that the thinner wall builds', async () => {
+        const made = await stepped(22);
+        const document = shellOf(made.document, [made.ends[0]!], 14);
+        const derived = await adapter.syncDocument(document);
+        const warning = shellWarning(document, derived);
+        expect(warning).toMatchObject({
+          kind: 'build-failed',
+          kernelRefusal: {
+            family: 'modeling',
+            category: 'unsupported',
+            code: 'shell_refused',
+            reason: 'thinner_wall_builds'
+          }
+        });
+        expect(warning!.kernelRefusal!.builds).toBeCloseTo(13.986, 9);
+        // No limit: nothing was proved about the walls in between.
+        expect(warning!.kernelRefusal).not.toHaveProperty('limit');
+        expectPassedThrough(derived, last(document), last(made.document));
+        const plain = plainRefusal(
+          warning!.message.replace(/^Feature "Shell": /, ''),
+          warning!.kernelRefusal
+        );
+        expect(plain.message).toBe(
+          'Shell cannot build this wall thickness yet. A wall of 13.986 builds with the same openings.'
+        );
+        // The section the trial never reached is not blamed.
+        expect(plain.message).not.toContain('round section');
+        expect(plain.message).not.toContain('will not help');
+        expect(plain.detail).toContain('Remus shell refused');
+        expect(
+          plainRefusalSentence(
+            warning!.message,
+            warning!.kernelRefusal,
+            'mm',
+            'Shell'
+          )
+        ).toBe(
+          'Shell cannot build this wall thickness yet. A wall of 13.986 mm builds with the same openings.'
+        );
+      }, 300_000);
+
+      it('builds the 13.986 mm wall it names, as a pocket below the R14 section', async () => {
+        const made = await stepped(22);
+        const document = shellOf(made.document, [made.ends[0]!], 13.986);
+        const derived = await adapter.syncDocument(document);
+        expect(shellWarning(document, derived)).toBeUndefined();
+        const body = derived.bodyRepresentations[last(document)]!;
+        expect(body.volume).toBeCloseTo(pocketVolume(13.986), 2);
+        // The cavity's ceilings are the faces looking down from above the
+        // rim: the pocket's at z 6.014 and the sliver's at z 8.014. Both lie
+        // far under the R14 section, which starts at z 20.
+        const ceilings = body
+          .topology!.faces.filter(
+            (face) =>
+              face.geometry?.surfaceType === 'plane' &&
+              (face.geometry.normal?.z ?? 0) < -0.999 &&
+              face.geometry.center.z - made.z0 > 1e-6
+          )
+          .map((face) => face.geometry!.center.z - made.z0)
+          .sort((a, b) => a - b);
+        expect(ceilings).toHaveLength(2);
+        expect(ceilings[0]).toBeCloseTo(6.014, 6);
+        expect(ceilings[1]).toBeCloseTo(8.014, 6);
+        await expectStepRoundTrip(document, pocketVolume(13.986));
+      }, 300_000);
+    });
   });
 });

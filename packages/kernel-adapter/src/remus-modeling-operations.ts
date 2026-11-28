@@ -8,7 +8,8 @@ import {
   openDirections,
   shellRefusalCause,
   type ShellCauseKernel,
-  type ShellRefusalCause
+  type ShellRefusalCause,
+  type ShellTrial
 } from './shell-refusal-cause';
 
 const VOLUME_DEFLECTION_RATIO = 1e-4;
@@ -244,10 +245,14 @@ function assertNewOutputHandle(
   }
 }
 
-/** A refusal's cause code, and the limit it names when it names one. */
+/**
+ * A refusal's cause code, with the limit it names when it names one, or the
+ * value the adapter built instead when that is what it proved.
+ */
 interface RefusalCause {
   readonly reason: string;
   readonly limit?: number;
+  readonly builds?: number;
 }
 
 function operationFailure(
@@ -263,7 +268,8 @@ function operationFailure(
     `Remus ${operation} refused: ${detail}`,
     'modeling',
     cause?.reason,
-    cause?.limit
+    cause?.limit,
+    cause?.builds
   );
 }
 
@@ -601,18 +607,29 @@ function shellCause(
   }
   const { checkpoint, restore, discardCheckpoint } = kernel;
   // A trial shell is built and thrown away, so it needs a checkpoint to be
-  // thrown away to; without one that cause is left unread.
-  const builds =
+  // thrown away to; without one that cause is left unread. The probe is
+  // read in the trial before it goes: a point of the body the trial no
+  // longer holds as material is in its cavity.
+  const trial: ShellTrial | null =
     typeof checkpoint === 'function' &&
     typeof restore === 'function' &&
     typeof discardCheckpoint === 'function'
-      ? (thickness: number): boolean => {
+      ? (thickness, probe) => {
           const mark = checkpoint.call(kernel);
           try {
-            shellAt(thickness);
-            return true;
+            const shelled = shellAt(thickness);
+            return {
+              probeInCavity:
+                kernel.classifyPoint(
+                  shelled,
+                  probe[0],
+                  probe[1],
+                  probe[2],
+                  original.linearTolerance
+                ) === 'outside'
+            };
           } catch {
-            return false;
+            return null;
           } finally {
             restore.call(kernel, mark);
             discardCheckpoint.call(kernel, mark);
@@ -626,7 +643,7 @@ function shellCause(
     input.thickness,
     original.linearTolerance,
     NO_FLAT_RIM.test(message),
-    builds
+    trial
   );
 }
 

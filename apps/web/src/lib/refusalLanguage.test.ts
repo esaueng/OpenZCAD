@@ -990,6 +990,48 @@ describe('a refused Shell, by the cause the adapter proved', () => {
     ).toContain('thinner than 0.375.');
   });
 
+  it('says only that a thinner wall builds where that is all the adapter proved', () => {
+    // Review of #2457: the trial wall built a blind pocket that never came
+    // near the round section, so the section is not named as the cause.
+    const plain = plainRefusal(kernelWords, {
+      ...typed('thinner_wall_builds'),
+      builds: 13.986
+    });
+    expect(plain.message).toBe(
+      'Shell cannot build this wall thickness yet. A wall of 13.986 builds with the same openings.'
+    );
+    expect(plain.message).not.toContain('round section');
+    expect(plain.message).not.toContain('will not help');
+    expect(plain.detail).toBe(kernelWords);
+    // A rounding step in the trial wall is not printed.
+    expect(
+      plainRefusal(kernelWords, {
+        ...typed('thinner_wall_builds'),
+        builds: 13.986000000000002
+      }).message
+    ).toContain('A wall of 13.986 builds');
+    // Without the wall that built there is nothing proved to say.
+    for (const builds of [undefined, Number.NaN, 0, -3]) {
+      expect(
+        plainRefusal(kernelWords, {
+          ...typed('thinner_wall_builds'),
+          ...(builds !== undefined ? { builds } : {})
+        }).message
+      ).toBe(SHELL_NO_FLAT_RIM);
+    }
+    // The card's sentence carries the document's unit, once.
+    const once = plainRefusalSentence(
+      `Feature "Shell 1": ${kernelWords}`,
+      { ...typed('thinner_wall_builds'), builds: 13.986 },
+      'mm',
+      'Shell 1'
+    );
+    expect(once).toBe(
+      'Shell cannot build this wall thickness yet. A wall of 13.986 mm builds with the same openings.'
+    );
+    expect(plainRefusalSentence(once, undefined, 'mm')).toBe(once);
+  });
+
   it('names no number it was not given', () => {
     for (const limit of [undefined, Number.NaN, 0, -3]) {
       expect(

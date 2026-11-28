@@ -82,7 +82,9 @@ export function modelingOperationRefusal(
    */
   kernelReason?: string,
   /** Where the refused value starts refusing, when the cause names it. */
-  limit?: number
+  limit?: number,
+  /** A value the adapter built in its place, when that is the cause read. */
+  builds?: number
 ): KernelRefusal {
   const kernelMessage =
     error instanceof Error ? error.message : 'unknown kernel error';
@@ -100,6 +102,7 @@ export function modelingOperationRefusal(
     reason: message,
     ...(cause ? { kernelReason: cause } : {}),
     ...(limit !== undefined ? { limit } : {}),
+    ...(builds !== undefined ? { builds } : {}),
     cause: error
   });
 }

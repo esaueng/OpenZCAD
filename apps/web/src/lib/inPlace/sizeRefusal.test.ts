@@ -60,6 +60,33 @@ describe('a blend refusal as its command bar reads it', () => {
 // Review of #2405: units go only into the adapter's own sentence. A feature
 // name with a number in it must not take the unit, and a size that has one
 // already must not take a second.
+describe("a refused Shell's wall that builds", () => {
+  const lead = 'Shell cannot build this wall thickness yet. A wall of';
+  const tail = 'builds with the same openings.';
+
+  it.each(['13.986', '0.375', '1.5e-9'])('takes the unit after %s', (size) => {
+    expect(blendSizesWithUnit(`${lead} ${size} ${tail}`, 'mm')).toBe(
+      `${lead} ${size} mm ${tail}`
+    );
+  });
+
+  it('leaves a wall that already has a unit alone', () => {
+    const once = blendSizesWithUnit(`${lead} 13.986 ${tail}`, 'in');
+    expect(once).toBe(`${lead} 13.986 in ${tail}`);
+    expect(blendSizesWithUnit(once, 'in')).toBe(once);
+  });
+
+  it('writes no unit into other text that quotes a wall', () => {
+    for (const text of [
+      `A wall of 13.986 ${tail}`,
+      `Box 2: ${lead} 13.986 ${tail}`,
+      `${lead} 13.986 ${tail} And then 3.`
+    ]) {
+      expect(blendSizesWithUnit(text, 'mm')).toBe(text);
+    }
+  });
+});
+
 describe("a refused Shell's wall limit", () => {
   const sentence =
     'This wall fills a round section of the body, so no opening is left through it. Use a wall thinner than';

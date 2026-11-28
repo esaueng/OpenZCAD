@@ -138,6 +138,8 @@ export interface RefusalClassification {
   neighborSurfaceType?: string;
   /** Where the refused value starts refusing, when the refusal names it. */
   limit?: number;
+  /** A value the adapter built in the refused one's place, when it did. */
+  builds?: number;
 }
 
 const FREEFORM_NEIGHBOR =
@@ -307,7 +309,9 @@ const SPLIT_SENTENCES: Readonly<Record<string, string>> = {
  * about a free loop, and they part on the one thing the user can change: no
  * wall thickness opens two faces that share an edge (#2239) or closes a rim
  * a fillet runs into (#1630), while a wall that fills a round section of the
- * body builds again just below that section's radius (#2240).
+ * body builds again just below that section's radius (#2240). Where the
+ * adapter only found a thinner wall that builds, the sentence says that and
+ * names no cause.
  */
 export const SHELL_ADJACENT_OPENINGS =
   'Shell cannot open two faces that share an edge yet. A thinner wall will not help. Open only one of them, or faces that do not touch.';
@@ -326,6 +330,17 @@ export function shellWallFillsSection(limit?: number): string {
     : `${SHELL_WALL_FILLS_SECTION} Use a thinner wall.`;
 }
 /**
+ * The sentence where the adapter built the same shell with a thinner wall
+ * and proved nothing else: it says that wall builds, not why this one does
+ * not, and not that every wall between them fails. Null without the wall.
+ * The number is bare here too (`blendSizesWithUnit`).
+ */
+export function shellThinnerWallBuilds(builds?: number): string | null {
+  return builds !== undefined && Number.isFinite(builds) && builds > 0
+    ? `Shell cannot build this wall thickness yet. A wall of ${Number(builds.toPrecision(9))} builds with the same openings.`
+    : null;
+}
+/**
  * The same kernel sentence where no cause was proved: it says the opening
  * has no flat rim and nothing about why, so neither does this, and it makes
  * no claim about a thinner wall.
@@ -341,6 +356,8 @@ function shellSentence(typed: RefusalClassification): string | null {
       return SHELL_FILLET_AT_OPENING;
     case 'wall_closes_round_section':
       return shellWallFillsSection(typed.limit);
+    case 'thinner_wall_builds':
+      return shellThinnerWallBuilds(typed.builds);
     default:
       return null;
   }

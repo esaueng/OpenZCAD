@@ -18,6 +18,7 @@ import {
   type DerivedState,
   type ProjectDocument
 } from '@openzcad/shared';
+import { certifyFilletEnvelope } from '../packages/kernel-adapter/src/fillet-envelope';
 import {
   RemusKernel,
   loadRemusTranslators
@@ -263,4 +264,132 @@ describe('#2116 fillet on the edge two drafted walls share', () => {
     },
     300_000
   );
+});
+
+/**
+ * Review of #2457. The certificate first proved the loose band by its
+ * neighbours' kernel boxes. Remus boxes a planar face by sampling its edges,
+ * so those boxes can stop short of an arc the face shares with the band: the
+ * caps of a 110° sector of radius 10 are boxed to y = 9.936686 although the
+ * outer arc reaches y = 10. Against an envelope ending at y = 9.95 the
+ * certificate accepted a body that passes it by 0.05 mm, 500 tolerances. The
+ * band is now proved by conservative bounds of its own edges, and a planar
+ * face is not taken as inside on its sampled box.
+ */
+describe('the fillet envelope certificate bounds faces by their own edges', () => {
+  let kernel: RemusKernel;
+  beforeAll(async () => {
+    await loadRemusTranslators();
+    kernel = new RemusKernel();
+  }, 120_000);
+  afterAll(() => kernel.free());
+
+  const sheetBox = (face: number) =>
+    kernel.sheetBoundingBox(kernel.makeSheetBody(Uint32Array.of(face)));
+
+  it('rejects a 110° sector whose outer arc passes the envelope between the kernel samples', () => {
+    // A rectangle r 4..10, z 0..5 in the plane y = 0, turned 110° about z.
+    const sector = kernel.revolve(
+      kernel.makePolygon(Float64Array.of(4, 0, 0, 10, 0, 0, 10, 0, 5, 4, 0, 5)),
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      110
+    );
+    expect(kernel.validateSolid(sector)).toBe(0);
+    expect(kernel.volume(sector, 1e-4)).toBeCloseTo(
+      ((110 * Math.PI) / 360) * (100 - 16) * 5,
+      6
+    );
+    const exact = Array.from(kernel.boundingBox(sector));
+    expect(exact[4]).toBeCloseTo(10, 9);
+
+    // The premise: the caps (z = 0 and z = 5) reach y = 10 along the outer
+    // arc, and the kernel boxes all four of them short of the envelope.
+    const caps = Array.from(kernel.getSolidFaces(sector)).filter(
+      (face) =>
+        kernel.getSurfaceType(face) === 'plane' &&
+        Math.abs(kernel.getFaceNormal(face)[2]!) > 0.999
+    );
+    expect(caps).toHaveLength(4);
+    const capReach = Math.max(...caps.map((face) => sheetBox(face)[4]!));
+    expect(capReach).toBeGreaterThan(9.9);
+    expect(capReach).toBeLessThan(9.95);
+    // The trimmed faces themselves reach the arc's top.
+    let meshed = -Infinity;
+    for (const face of kernel.getSolidFaces(sector)) {
+      const mesh = kernel.tessellateFace(face, 2.5e-5, 0.06);
+      for (let at = 1; at < mesh.positions.length; at += 3) {
+        meshed = Math.max(meshed, mesh.positions[at]!);
+      }
+      mesh.free();
+    }
+    expect(meshed).toBeGreaterThan(9.9999);
+
+    const short = [...exact];
+    short[4] = 9.95;
+    expect(certifyFilletEnvelope(kernel, sector, short, 1e-4)).toBe(false);
+    // Just short of the arc's top is still short of it.
+    short[4] = 9.999;
+    expect(certifyFilletEnvelope(kernel, sector, short, 1e-4)).toBe(false);
+    // The control: the same body inside its own box.
+    expect(certifyFilletEnvelope(kernel, sector, exact, 1e-4)).toBe(true);
+    expect(kernel.validateSolid(sector)).toBe(0);
+  }, 300_000);
+
+  it('still certifies the #2116 round by its edges, and not past them', () => {
+    const box = kernel.makeBox(84, 56, 30);
+    const wall = (normal: readonly number[]) =>
+      Array.from(kernel.getSolidFaces(box)).find((face) =>
+        Array.from(kernel.getFaceNormal(face)).every(
+          (value, axis) => Math.abs(value - normal[axis]!) < 1e-9
+        )
+      )!;
+    const drafted = kernel.draft(
+      box,
+      Uint32Array.of(wall([0, -1, 0]), wall([1, 0, 0])),
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      8
+    );
+    const reach = 30 * Math.tan((8 * Math.PI) / 180);
+    const shared = Array.from(kernel.getSolidEdges(drafted)).filter((edge) => {
+      const ends = kernel.getEdgeVertices(edge);
+      const low = ends[2]! < ends[5]! ? 0 : 3;
+      return (
+        Math.abs(ends[low]! - 84) < 1e-9 &&
+        Math.abs(ends[low + 1]!) < 1e-9 &&
+        Math.abs(ends[low + 2]!) < 1e-9 &&
+        Math.abs(ends[3 - low]! - (84 + reach)) < 1e-9 &&
+        Math.abs(ends[5 - low]! - 30) < 1e-9
+      );
+    });
+    expect(shared).toHaveLength(1);
+    const target = Array.from(kernel.boundingBox(drafted));
+    const tolerance = 88.3 * 1e-7;
+    for (const radius of [0.5, 2]) {
+      const rounded = kernel.fillet(drafted, Uint32Array.from(shared), radius);
+      // The kernel boxes the band below the floor and above the top.
+      const loose = kernel.boundingBox(rounded);
+      expect(loose[2]).toBeLessThan(-0.02);
+      expect(loose[5]).toBeGreaterThan(30.02);
+      expect(certifyFilletEnvelope(kernel, rounded, target, tolerance)).toBe(
+        true
+      );
+      // An envelope the round does leave is not certified: its top arc
+      // runs out to the body's own corner at x = 84 + reach.
+      const short = [...target];
+      short[3] = 84 + reach - 0.01;
+      expect(certifyFilletEnvelope(kernel, rounded, short, tolerance)).toBe(
+        false
+      );
+    }
+  }, 300_000);
 });

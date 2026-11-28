@@ -12,13 +12,18 @@
  * The cause is read here instead, from the B-rep the kernel was given, and
  * only as far as it can be proved: adjacency and tangency are exact
  * topology and analytic geometry, and a closed section is reported only
- * after a wall just under its radius has actually been built. A refusal none
- * of these explains carries no cause.
+ * after a wall just under its radius has actually been built and its cavity
+ * found inside that section. A trial that builds without reaching the
+ * section proves only that the thinner wall builds, and that is all it is
+ * reported as. A refusal none of these explains carries no cause.
  */
 
 /** A refused shell's cause, as `KernelRefusal.kernelReason` carries it. */
 export type ShellRefusalCause =
-  /** Two opened faces share an edge; no wall thickness builds it. */
+  /**
+   * Two opened faces that are not one flat opening share an edge; no wall
+   * thickness builds it.
+   */
   | { readonly reason: 'adjacent_openings' }
   /** A rounded face runs tangent into an opened face; likewise. */
   | { readonly reason: 'rounded_face_at_opening' }
@@ -26,7 +31,24 @@ export type ShellRefusalCause =
    * The wall is at least `limit`, the radius of a round section of the body,
    * so that section's inner wall closes; a wall just under `limit` builds.
    */
-  | { readonly reason: 'wall_closes_round_section'; readonly limit: number };
+  | { readonly reason: 'wall_closes_round_section'; readonly limit: number }
+  /**
+   * A wall of `builds` builds with the same openings, and nothing more is
+   * known: its cavity stops short of the round section the refused wall
+   * could have closed, so that section is not shown to be the cause.
+   */
+  | { readonly reason: 'thinner_wall_builds'; readonly builds: number };
+
+/**
+ * A trial of the same shell at another wall thickness, through every
+ * acceptance rule the real one passes, leaving the kernel as it found it.
+ * Null when the trial is refused; otherwise whether `probe` lies in the
+ * trial's cavity or opening (outside its material) rather than in its wall.
+ */
+export type ShellTrial = (
+  thickness: number,
+  probe: readonly [number, number, number]
+) => { readonly probeInCavity: boolean } | null;
 
 /** The read-only kernel calls the cause is read with. */
 export interface ShellCauseKernel {
@@ -146,18 +168,59 @@ function planeOf(
   }
 }
 
-/** Whether two opened faces share an edge. */
+/** Whether two planar faces lie in one plane, facing the same way. */
+function coplanar(
+  kernel: ShellCauseKernel,
+  first: number,
+  second: number,
+  tolerance: number
+): boolean {
+  const a = planeOf(kernel, first);
+  const b = planeOf(kernel, second);
+  if (!a || !b) return false;
+  const cross = Math.hypot(
+    a.normal[1] * b.normal[2] - a.normal[2] * b.normal[1],
+    a.normal[2] * b.normal[0] - a.normal[0] * b.normal[2],
+    a.normal[0] * b.normal[1] - a.normal[1] * b.normal[0]
+  );
+  const offset: Triple = [
+    b.point[0] - a.point[0],
+    b.point[1] - a.point[1],
+    b.point[2] - a.point[2]
+  ];
+  return (
+    cross <= ANGLE_TOLERANCE &&
+    dot(a.normal, b.normal) > 0 &&
+    Math.abs(dot(offset, a.normal)) <= tolerance
+  );
+}
+
+/**
+ * Whether two opened faces share an edge the rim would have to turn.
+ *
+ * An edge between two opened faces of one plane is a seam inside a single
+ * flat opening (an imprint, or a face a boolean left split): the rim never
+ * meets it, and such a body shells like the one without the seam. Only an
+ * edge between openings in different planes, or with a curved one, counts.
+ */
 function openingsShareAnEdge(
   kernel: ShellCauseKernel,
-  openingFaces: readonly number[]
+  openingFaces: readonly number[],
+  tolerance: number
 ): boolean {
-  const seen = new Set<number>();
+  const owners = new Map<number, number[]>();
   for (const face of openingFaces) {
-    const edges = new Set(kernel.getFaceEdges(face));
-    for (const edge of edges) {
-      if (seen.has(edge)) return true;
+    for (const edge of new Set(kernel.getFaceEdges(face))) {
+      const others = owners.get(edge);
+      if (!others) {
+        owners.set(edge, [face]);
+        continue;
+      }
+      if (others.some((other) => !coplanar(kernel, other, face, tolerance))) {
+        return true;
+      }
+      others.push(face);
     }
-    for (const edge of edges) seen.add(edge);
   }
   return false;
 }
@@ -205,25 +268,31 @@ function roundedFaceAtOpening(
   return false;
 }
 
+/** A round section of the body, and the point of its axis level with it. */
+interface RoundSection {
+  readonly radius: number;
+  readonly axisPoint: Triple;
+}
+
 /**
- * The smallest radius among the kept cylinders the wall reaches the axis of:
- * round sections with material on their axis and a radius no larger than the
+ * The narrowest of the kept cylinders the wall reaches the axis of: round
+ * sections with material on their axis and a radius no larger than the
  * wall. Null when there is none.
  */
-function closedSectionRadius(
+function closedSection(
   kernel: ShellCauseKernel,
   solid: number,
   openingFaces: readonly number[],
   thickness: number,
   tolerance: number
-): number | null {
+): RoundSection | null {
   const opened = new Set(openingFaces);
-  let smallest: number | null = null;
+  let smallest: RoundSection | null = null;
   for (const face of kernel.getSolidFaces(solid)) {
     if (opened.has(face)) continue;
     const cylinder = cylinderOf(kernel, face);
     if (!cylinder || cylinder.radius > thickness + tolerance) continue;
-    if (smallest !== null && cylinder.radius >= smallest) continue;
+    if (smallest !== null && cylinder.radius >= smallest.radius) continue;
     const centroid = faceCentroid(kernel, face);
     if (!centroid) continue;
     // The point of the axis level with the face: inside the body for a
@@ -236,19 +305,24 @@ function closedSectionRadius(
       ],
       cylinder.axis
     );
+    const axisPoint: Triple = [
+      cylinder.origin[0] + along * cylinder.axis[0],
+      cylinder.origin[1] + along * cylinder.axis[1],
+      cylinder.origin[2] + along * cylinder.axis[2]
+    ];
     let where: string;
     try {
       where = kernel.classifyPoint(
         solid,
-        cylinder.origin[0] + along * cylinder.axis[0],
-        cylinder.origin[1] + along * cylinder.axis[1],
-        cylinder.origin[2] + along * cylinder.axis[2],
+        axisPoint[0],
+        axisPoint[1],
+        axisPoint[2],
         tolerance
       );
     } catch {
       continue;
     }
-    if (where === 'inside') smallest = cylinder.radius;
+    if (where === 'inside') smallest = { radius: cylinder.radius, axisPoint };
   }
   return smallest;
 }
@@ -258,11 +332,16 @@ function closedSectionRadius(
  *
  * `noFlatRim` says the kernel refused for want of a flat rim, the one
  * refusal adjacent openings and a tangent fillet produce; neither is read
- * into any other refusal. `builds` runs the same shell at another wall
- * thickness, through every acceptance rule the real one passes, and must
- * leave the kernel as it found it. It is asked at most once, and only where
- * a round section the wall closes could explain the refusal; a null `builds`
- * skips that cause.
+ * into any other refusal. `trial` ({@link ShellTrial}) is asked at most
+ * once, and only where a round section the wall closes could explain the
+ * refusal; a null `trial` skips that cause.
+ *
+ * The trial wall stands just under the section's radius. Where it builds
+ * and the section's axis lies in its cavity, the cavity runs through the
+ * section as a bore a thousandth of the radius wide, which the refused wall
+ * closes: that is the cause. Where it builds and the axis is still in
+ * material, the cavity never came near the section (a blind pocket opened
+ * from the far end), and the trial shows only that this wall builds.
  */
 export function shellRefusalCause(
   kernel: ShellCauseKernel,
@@ -271,28 +350,31 @@ export function shellRefusalCause(
   thickness: number,
   tolerance: number,
   noFlatRim: boolean,
-  builds: ((thickness: number) => boolean) | null
+  trial: ShellTrial | null
 ): ShellRefusalCause | null {
   try {
-    if (noFlatRim && openingsShareAnEdge(kernel, openingFaces)) {
+    if (noFlatRim && openingsShareAnEdge(kernel, openingFaces, tolerance)) {
       return { reason: 'adjacent_openings' };
     }
     if (noFlatRim && roundedFaceAtOpening(kernel, solid, openingFaces)) {
       return { reason: 'rounded_face_at_opening' };
     }
-    if (!builds) return null;
-    const radius = closedSectionRadius(
+    if (!trial) return null;
+    const section = closedSection(
       kernel,
       solid,
       openingFaces,
       thickness,
       tolerance
     );
-    if (radius === null) return null;
-    const probe = radius * PROBE_RATIO;
-    return probe > tolerance && builds(probe)
-      ? { reason: 'wall_closes_round_section', limit: radius }
-      : null;
+    if (section === null) return null;
+    const wall = section.radius * PROBE_RATIO;
+    if (!(wall > tolerance) || !(wall < thickness)) return null;
+    const built = trial(wall, section.axisPoint);
+    if (!built) return null;
+    return built.probeInCavity
+      ? { reason: 'wall_closes_round_section', limit: section.radius }
+      : { reason: 'thinner_wall_builds', builds: wall };
   } catch {
     // A cause that cannot be read is no cause; the refusal stands as it was.
     return null;
