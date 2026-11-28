@@ -250,6 +250,11 @@ export function useConfigurationRowGeometry(
   // (a font or a source recovering) holds off the next row, but never stops
   // one under way.
   const readyRef = useRef(ready);
+  // Counts the model coming back built (after a live rebuild or a worker
+  // restart): a row whose last try failed or stood in is tried again then,
+  // as when another try is asked for.
+  const readyEpoch = useRef(0);
+  const wasReady = useRef(ready);
   readyRef.current = ready;
   // Starts whatever the rows of this geometry still need; the effect below
   // sets it, and it is null while there is nothing to build for.
@@ -262,15 +267,27 @@ export function useConfigurationRowGeometry(
     // Each row's last build of this geometry: the `retry` it answered, and
     // whether another try is worth it (a stand-in, or refused). A row
     // already built for this geometry stays as it is.
-    const landed = new Map<string, { retry: string; again: boolean }>();
+    const landed = new Map<
+      string,
+      { retry: string; epoch: number; again: boolean }
+    >();
     for (const rowId of rows) {
       const held = current.current.builds.get(rowId);
       if (held?.contentKey === contentKey)
-        landed.set(rowId, { retry: held.retry, again: held.standIn });
+        landed.set(rowId, {
+          retry: held.retry,
+          epoch: readyEpoch.current,
+          again: held.standIn
+        });
     }
     const due = (rowId: string) => {
       const last = landed.get(rowId);
-      return !last || (last.again && last.retry !== retryRef.current);
+      return (
+        !last ||
+        (last.again &&
+          (last.retry !== retryRef.current ||
+            last.epoch !== readyEpoch.current))
+      );
     };
     const abort = new AbortController();
     let running = false;
@@ -285,6 +302,7 @@ export function useConfigurationRowGeometry(
           const rowId = rows.find(due);
           if (rowId === undefined) return;
           const answered = retryRef.current;
+          const epoch = readyEpoch.current;
           try {
             const built = await buildConfigurationRowState(
               document,
@@ -294,7 +312,7 @@ export function useConfigurationRowGeometry(
               solveRef.current
             );
             if (abort.signal.aborted) return;
-            landed.set(rowId, { retry: answered, again: built.standIn });
+            landed.set(rowId, { retry: answered, epoch, again: built.standIn });
             setState((current) => {
               const builds = new Map(current.builds);
               builds.set(rowId, { ...built, contentKey, retry: answered });
@@ -304,7 +322,7 @@ export function useConfigurationRowGeometry(
             });
           } catch (error) {
             if (abort.signal.aborted) return;
-            landed.set(rowId, { retry: answered, again: true });
+            landed.set(rowId, { retry: answered, epoch, again: true });
             setState((current) => {
               const builds = new Map(current.builds);
               builds.delete(rowId);
@@ -335,6 +353,8 @@ export function useConfigurationRowGeometry(
   // Another try was asked for, or the model is built again: the rows that
   // are not being built take it up now, and the one that is, when it lands.
   useEffect(() => {
+    if (ready && !wasReady.current) readyEpoch.current += 1;
+    wasReady.current = ready;
     if (ready) pump.current?.();
   }, [retry, ready]);
 

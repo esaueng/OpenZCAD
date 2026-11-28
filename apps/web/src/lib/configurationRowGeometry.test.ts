@@ -375,6 +375,34 @@ describe('a configuration row built as a stand-in', () => {
     expect(build).toHaveBeenCalledTimes(1);
   });
 
+  it('tries a row again once the model is back after a worker restart failed it', async () => {
+    let calls = 0;
+    const build = vi.fn<BuildRowGeometry>(() => {
+      calls += 1;
+      // The worker crashes during the first preview and rejects it.
+      return calls === 1
+        ? Promise.reject(new Error('Geometry worker restarted.'))
+        : Promise.resolve(clean);
+    });
+    const document = plate();
+    const { result, rerender } = renderHook(
+      ({ ready }) =>
+        useConfigurationRowGeometry(document, ['large'], build, ready),
+      { initialProps: { ready: true } }
+    );
+    await waitFor(() => expect(result.current.errors.has('large')).toBe(true));
+    // The replacement worker rebuilds the live model: same geometry, same
+    // retry token.
+    rerender({ ready: false });
+    rerender({ ready: true });
+    await waitFor(() =>
+      expect(result.current.builds.get('large')).toMatchObject({
+        standIn: false
+      })
+    );
+    expect(build).toHaveBeenCalledTimes(2);
+  });
+
   it('starts no row while the model is not built, and starts it once it is', async () => {
     const build = vi.fn<BuildRowGeometry>(() => Promise.resolve(clean));
     const document = plate();
