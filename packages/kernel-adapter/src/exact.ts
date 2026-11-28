@@ -5823,6 +5823,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         ...(build.sketchProjections?.size
           ? { sketchProjections: Object.fromEntries(build.sketchProjections) }
           : {}),
+        ...(build.sketchProjectionBodies?.size
+          ? {
+              sketchProjectionBodies: Object.fromEntries(
+                build.sketchProjectionBodies
+              )
+            }
+          : {}),
         ...(build.sketchObjectOverrides?.size
           ? {
               sketchGeometry: {

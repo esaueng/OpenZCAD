@@ -853,6 +853,7 @@ const FIELD_POSITIONS: Readonly<
     datumPoints: ID_MAP,
     datumCsys: ID_MAP,
     sketchProjections: ID_MAP,
+    sketchProjectionBodies: ID_MAP,
     sketchGeometry: { shape: 'sketchGeometry' }
   },
   sketchGeometry: { objects: ID_MAP },

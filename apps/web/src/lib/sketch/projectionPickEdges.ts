@@ -192,24 +192,46 @@ export function projectionRepickAccepts(
 }
 
 /**
- * Whether a linked source exists at the sketch's place in the history: the
- * feature that produced the edge comes no later than the sketch's own
- * feature. The exact build re-finds a linked source there and refuses one a
- * later feature made; this is that rule read from the feature order alone,
- * without a build. A new sketch goes at the end, after every feature; a
- * producer or sketch feature the order does not name is left to the build.
+ * Whether the exact build can re-find a linked source at the sketch's place
+ * in the history, from what that build published:
+ *
+ * - The sketch was built and its source body was there. The build lists,
+ *   per sketch it reached, the bodies its linked sources resolve on
+ *   (`derived.sketchProjectionBodies`, the lookup that resolves them). A
+ *   sketch it did not reach — rolled back, suppressed, paused, or failed —
+ *   has no entry, and nothing linked can be confirmed there. A body made or
+ *   passed through only after the sketch is not listed.
+ * - The edge itself existed there: the feature that produced it comes no
+ *   later than the sketch's own feature, since a later feature's edge on an
+ *   earlier body is not on the body the sketch sees.
+ *
+ * A new sketch goes at the end of the history, after every feature, where
+ * every body on screen is there.
  */
 function sourceAtSketchPlace(
-  order: ReadonlyMap<string, number>,
-  sketchIndex: number | undefined,
-  source: SketchProjectionSource
+  document: ProjectDocument,
+  sketch: SketchNode | null,
+  sources: readonly SketchProjectionSource[]
 ): boolean {
-  const producer = order.get(source.edgeReference.producingFeatureId);
-  return (
-    sketchIndex === undefined ||
-    producer === undefined ||
-    producer <= sketchIndex
+  if (!sketch) return true;
+  const bodies = document.derived.sketchProjectionBodies?.[sketch.sketchId];
+  if (!bodies) return false;
+  const features = listFeaturesInOrder(document);
+  const order = new Map(
+    features.map((feature, index) => [feature.featureId as string, index])
   );
+  const sketchIndex = features.findIndex(
+    (feature) =>
+      feature.data.featureKind === 'sketch' &&
+      feature.data.sketchId === sketch.sketchId
+  );
+  return sources.every((source) => {
+    const producer = order.get(source.edgeReference.producingFeatureId);
+    return (
+      bodies.includes(source.bodyId) &&
+      (producer === undefined || producer <= sketchIndex)
+    );
+  });
 }
 
 /**
@@ -225,8 +247,8 @@ function sourceAtSketchPlace(
  *   edge may turn out to come from a later feature — so the pick is not
  *   accepted yet. The hover asks for the identities, and lights once the
  *   build has published them.
- * - Every added source was made no later than the sketch, so the build can
- *   re-find it there (`sourceAtSketchPlace`).
+ * - Every added source can be re-found at the sketch's place in the history
+ *   (`sourceAtSketchPlace`).
  *
  * A re-pick takes exactly one edge of the repaired object's kind of curve;
  * one whose repaired object is gone (`objectKind` null) takes nothing.
@@ -253,25 +275,10 @@ export function projectionPickAccepted(
     { keepUnverified: true }
   );
   if (mode === 'linked') {
-    if (added.some(({ source }) => !source)) return false;
-    const features = listFeaturesInOrder(input.document);
-    const order = new Map(
-      features.map((feature, index) => [feature.featureId as string, index])
-    );
-    const sketchId = input.sketch?.sketchId;
-    const sketchFeature = features.find(
-      (feature) =>
-        sketchId !== undefined &&
-        feature.data.featureKind === 'sketch' &&
-        feature.data.sketchId === sketchId
-    );
-    const sketchIndex = sketchFeature
-      ? order.get(sketchFeature.featureId)
-      : undefined;
+    const sources = added.flatMap(({ source }) => (source ? [source] : []));
     if (
-      !added.every(({ source }) =>
-        sourceAtSketchPlace(order, sketchIndex, source!)
-      )
+      sources.length < added.length ||
+      !sourceAtSketchPlace(input.document, input.sketch, sources)
     ) {
       return false;
     }

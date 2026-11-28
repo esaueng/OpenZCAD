@@ -162,7 +162,15 @@ function sketchFollowing(document: ProjectDocument, ids: string[]) {
   });
   const sketch = findSketch(sketched.document, sketched.sketchId)!;
   return {
-    document: sketched.document,
+    // The exact build reached the sketch with the block there, as it
+    // publishes in `sketchProjectionBodies`.
+    document: {
+      ...sketched.document,
+      derived: {
+        ...sketched.document.derived,
+        sketchProjectionBodies: { [sketch.sketchId]: [bodyId] }
+      }
+    },
     sketch,
     objectFor: (id: string) => sketch.objectIds[ids.indexOf(id)]!
   };
@@ -487,6 +495,50 @@ describe('projectionPickAccepted', () => {
     // A copy keeps no link, and a new sketch goes after every feature.
     expect(accepts(edge('b'), 'unlinked')).toBe(true);
     expect(accepts(edge('b'), 'linked', null)).toBe(true);
+  });
+
+  it('refuses a linked pick the build cannot follow at the sketch', () => {
+    const { document, sketch } = sketchFollowing(verified, ['f']);
+    const accepts = (
+      on: ProjectDocument,
+      mode: 'linked' | 'unlinked' = 'linked'
+    ) =>
+      projectionPickAccepted({ document: on, sketch, basis, mode }, edge('a'));
+    expect(accepts(document)).toBe(true);
+    // The block is not a body at the sketch's place: a later feature makes
+    // or passes it through (a suppressed boolean replacing an earlier body
+    // keeps that body's edges and lineage under its own result id).
+    const elsewhere = {
+      ...document,
+      derived: {
+        ...document.derived,
+        sketchProjectionBodies: {
+          [sketch.sketchId]: [toBodyId('body_earlier')]
+        }
+      }
+    };
+    expect(accepts(elsewhere)).toBe(false);
+    expect(accepts(elsewhere, 'unlinked')).toBe(true);
+    // The build did not reach the sketch: rolled back, suppressed, paused
+    // or failed. Nothing linked can be confirmed there.
+    const unbuilt = {
+      ...document,
+      derived: { ...document.derived, sketchProjectionBodies: {} }
+    };
+    expect(accepts(unbuilt)).toBe(false);
+    expect(
+      projectionPickAccepted(
+        {
+          document: unbuilt,
+          sketch,
+          basis,
+          mode: 'linked',
+          repair: { objectId: sketch.objectIds[0]!, objectKind: 'line' }
+        },
+        edge('a')
+      )
+    ).toBe(false);
+    expect(accepts(unbuilt, 'unlinked')).toBe(true);
   });
 
   it('takes nothing for a re-pick whose object is gone', () => {

@@ -8268,9 +8268,13 @@ export function ModelViewer({
     /**
      * e2e build only: runs the body-rebuild picking reset now, as an exact
      * frame landing would, so a spec can land one between a pointer move and
-     * the frame that applies it.
+     * the frame that applies it. Cancelling the event acknowledges it, so a
+     * spec can tell the hook ran from a build that has none.
      */
-    const handleE2EResetBodyPicking = () => resetBodyPickingRef.current?.();
+    const handleE2EResetBodyPicking = (event: Event) => {
+      event.preventDefault();
+      resetBodyPickingRef.current?.();
+    };
     /** Read the document-backed sketch objects currently owned by the rig. */
     const handleE2ESketchState = (event: Event) => {
       if (!e2eCanvasHooksEnabled) {

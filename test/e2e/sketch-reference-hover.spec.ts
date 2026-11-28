@@ -289,7 +289,7 @@ test(
     // that applies it re-reads that newest position, never the edge the
     // pointer has already left.
     const [empty] = await screenPoints(canvas, [{ x: 35, y: 5 }]);
-    await canvas.evaluate((element, point) => {
+    const resetRan = await canvas.evaluate((element, point) => {
       element.dispatchEvent(
         new PointerEvent('pointermove', {
           bubbles: true,
@@ -302,8 +302,14 @@ test(
           buttons: 0
         })
       );
-      element.dispatchEvent(new CustomEvent('openzcad:e2e-reset-body-picking'));
+      // The viewer cancels the reset event once it has run the reset.
+      return !element.dispatchEvent(
+        new CustomEvent('openzcad:e2e-reset-body-picking', {
+          cancelable: true
+        })
+      );
     }, empty);
+    expect(resetRan, 'the rebuild reset ran between move and frame').toBe(true);
     await expect.poll(() => hoverTarget(canvas)).toBeNull();
     await page.waitForTimeout(200);
     expect(await hoverTarget(canvas)).toBeNull();

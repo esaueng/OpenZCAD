@@ -1,22 +1,29 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { addSketchObjects, findSketch } from '@openzcad/document-core';
+import {
+  addSketchObjects,
+  booleanBodies,
+  findSketch
+} from '@openzcad/document-core';
 import {
   createExactKernelAdapter,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import { frameForPlaneRef } from '@openzcad/geometry';
-import type {
-  BodyId,
-  DerivedState,
-  EdgeTopology,
-  ProjectDocument,
-  SketchProjectionMode,
-  TopologySelection
+import {
+  FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
+  FEATURE_SUPPRESSED_METADATA_KEY,
+  type BodyId,
+  type DerivedState,
+  type EdgeTopology,
+  type ProjectDocument,
+  type SketchProjectionMode,
+  type TopologySelection
 } from '@openzcad/shared';
 import {
   assertProjectionsResolve,
   projectionFromPick
 } from '../apps/web/src/lib/sketch/projection';
+import { projectionPickAccepted } from '../apps/web/src/lib/sketch/projectionPickEdges';
 import {
   BOSS_PLANE,
   VOLUMES,
@@ -100,18 +107,19 @@ describe('earlier-sketch reference eligibility (S06 / I01)', () => {
   /** Adds the pick to Boss profile and rebuilds, as the browser's candidate. */
   async function candidate(
     selection: TopologySelection,
-    mode: SketchProjectionMode
+    mode: SketchProjectionMode,
+    on: ProjectDocument = built
   ) {
-    const sketch = findSketch(built, part.bossSketchId)!;
+    const sketch = findSketch(on, part.bossSketchId)!;
     const pick = projectionFromPick({
-      document: built,
+      document: on,
       sketch,
       selection,
       basis,
       mode,
       construction: true
     });
-    const added = addSketchObjects(built, {
+    const added = addSketchObjects(on, {
       sketchId: part.bossSketchId,
       objects: pick.objects
     });
@@ -210,6 +218,108 @@ describe('earlier-sketch reference eligibility (S06 / I01)', () => {
       expect((refusal as Error).message).toBe(
         `Switch Project to Unlinked and pick again: "Cap" is after this sketch, so it can't stay linked.`
       );
+    });
+  });
+  /**
+   * I01: the Project hover lights a linked pick only when the click's build
+   * at Boss profile resolves it. The hover reads what the build published
+   * (`derived.sketchProjectionBodies`); the click adds the pick and
+   * rebuilds. Both must agree when the body under the pointer only exists
+   * after the sketch, or when the build never reaches the sketch.
+   */
+  describe('the linked Project hover agrees with the build at the sketch', () => {
+    function withFeatureMetadata(
+      document: ProjectDocument,
+      names: readonly string[],
+      key: string
+    ): ProjectDocument {
+      const nodes = { ...document.nodes };
+      for (const [id, node] of Object.entries(nodes)) {
+        if (node.kind === 'feature' && names.includes(node.name)) {
+          nodes[id] = { ...node, metadata: { ...node.metadata, [key]: true } };
+        }
+      }
+      return { ...document, nodes };
+    }
+
+    async function rebuilt(document: ProjectDocument) {
+      return { ...document, derived: await adapter.syncDocument(document) };
+    }
+
+    async function verdicts(on: ProjectDocument, selection: TopologySelection) {
+      const hover = projectionPickAccepted(
+        {
+          document: on,
+          sketch: findSketch(on, part.bossSketchId)!,
+          basis,
+          mode: 'linked'
+        },
+        selection
+      );
+      let click: boolean;
+      try {
+        const { objectIds, derived } = await candidate(selection, 'linked', on);
+        assertProjectionsResolve(derived, objectIds);
+        click = true;
+      } catch {
+        click = false;
+      }
+      return { hover, click };
+    }
+
+    it('lights the earlier edge and not the later face', async () => {
+      expect(built.derived.sketchProjectionBodies?.[part.bossSketchId]).toEqual(
+        [part.baseBodyId]
+      );
+      expect(
+        await verdicts(built, slabEdge(built.derived, part.baseBodyId))
+      ).toEqual({ hover: true, click: true });
+      expect(
+        await verdicts(built, capTopFace(built.derived, part.capBodyId))
+      ).toEqual({ hover: false, click: false });
+    });
+
+    it('refuses an earlier edge a suppressed boolean passes through after the sketch', async () => {
+      // A suppressed Union shows Base under its own result id, with Base's
+      // edges and lineage: the producer is earlier, the body is not.
+      const union = booleanBodies(part.document, {
+        name: 'Union',
+        operation: 'union',
+        targetBodyIds: [part.baseBodyId, part.capBodyId]
+      });
+      const on = await rebuilt(
+        withFeatureMetadata(
+          union.document,
+          ['Union'],
+          FEATURE_SUPPRESSED_METADATA_KEY
+        )
+      );
+      // Premise: Union's result shows Base's slab edge, verified.
+      expect(on.derived.bodyRepresentations[union.bodyId]).toBeDefined();
+      const edge = slabEdge(on.derived, union.bodyId);
+      expect(await verdicts(on, edge)).toEqual({ hover: false, click: false });
+    });
+
+    it('stays dark for a sketch the build does not reach', async () => {
+      for (const [names, key] of [
+        [['Boss profile'], FEATURE_SUPPRESSED_METADATA_KEY],
+        [
+          ['Boss profile', 'Boss', 'Cap profile', 'Cap'],
+          FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY
+        ]
+      ] as const) {
+        const on = await rebuilt(
+          withFeatureMetadata(part.document, names, key)
+        );
+        expect(
+          on.derived.sketchProjectionBodies?.[part.bossSketchId],
+          key
+        ).toBeUndefined();
+        expect(
+          await verdicts(on, slabEdge(on.derived, part.baseBodyId)),
+          key
+        ).toEqual({ hover: false, click: false });
+      }
     });
   });
 });
