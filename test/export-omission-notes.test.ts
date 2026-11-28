@@ -56,20 +56,25 @@ import {
 const above: SketchPlaneRef = { type: 'canonical', plane: 'XY', offset: 8 };
 const basis = frameForPlaneRef(above, (value) => Number(value));
 
-/** Top-face (z = 5) edges of the block. */
-function topEdges(derived: DerivedState, bodyId: BodyId): EdgeTopology[] {
+/** The edges of a body's top face, at height `z` (the block's is 5). */
+function topEdges(
+  derived: DerivedState,
+  bodyId: BodyId,
+  z = 5
+): EdgeTopology[] {
   const edges = derived.bodyRepresentations[bodyId]?.topology?.edges ?? [];
   return edges.filter((edge) => {
     const n = edge.points.length;
-    return Math.abs((edge.points[2]! + edge.points[n - 1]!) / 2 - 5) < 1e-9;
+    return Math.abs((edge.points[2]! + edge.points[n - 1]!) / 2 - z) < 1e-9;
   });
 }
 
-function linked(edge: EdgeTopology, bodyId: BodyId): SketchObjectData {
-  const outcome = projectEdgeToSketch(
-    projectableCurveFromTopology(edge),
-    basis
-  );
+function linked(
+  edge: EdgeTopology,
+  bodyId: BodyId,
+  onto = basis
+): SketchObjectData {
+  const outcome = projectEdgeToSketch(projectableCurveFromTopology(edge), onto);
   if (outcome.status !== 'projected') throw new Error(outcome.reason);
   return {
     ...outcome.data,
@@ -308,6 +313,87 @@ describe(
           sketchName: 'Outline'
         })
       ]);
+    });
+
+    it('follows a stale solid through a projection of its own edges (P2)', async () => {
+      const { document, stockId, blockId, plateId } = await model();
+      // A second sketch projects the Plate's top edges (z = 8 + 3), and a
+      // Cap is built from it; a third projects the Cap's, for a Crown.
+      // Neither sketch projects the Block, so neither projection breaks
+      // when the Block goes: both resolve, to edges of a solid that no
+      // longer follows the model.
+      const stack = async (
+        from: ProjectDocument,
+        source: BodyId,
+        z: number,
+        sketchName: string,
+        name: string
+      ) => {
+        const planeRef: SketchPlaneRef = {
+          type: 'canonical',
+          plane: 'XY',
+          offset: z + 2
+        };
+        const edges = topEdges(from.derived, source, z);
+        expect(edges).toHaveLength(4);
+        const onto = frameForPlaneRef(planeRef, (value) => Number(value));
+        const sketched = addSketchFeature(from, {
+          name: sketchName,
+          planeRef,
+          objects: edges.map((edge) => linked(edge, source, onto))
+        });
+        const sketch = findSketch(sketched.document, sketched.sketchId)!;
+        const extruded = extrudeSketch(sketched.document, {
+          name,
+          sketchId: sketched.sketchId,
+          distance: 1,
+          profiles: [{ all: true, sourceEntityIds: [...sketch.objectIds] }]
+        });
+        return {
+          document: await rebuild(extruded.document),
+          bodyId: extruded.bodyId
+        };
+      };
+      const capped = await stack(document, plateId, 11, 'Rim', 'Cap');
+      const crowned = await stack(
+        capped.document,
+        capped.bodyId,
+        14,
+        'Crest',
+        'Crown'
+      );
+      expect(crowned.document.derived.featureWarnings ?? []).toEqual([]);
+      expect(staleProjectionExportBodies(crowned.document)).toEqual([]);
+
+      const block = listFeaturesInOrder(crowned.document).find(
+        (feature) => feature.name === 'Block'
+      )!;
+      expect(blockId).toBe(block.bodyId);
+      const stale = await rebuild(
+        deleteFeature(crowned.document, { featureId: block.featureId })
+      );
+      // Only the Outline's projections are broken: the later ones resolve.
+      const outlineFeature = listFeaturesInOrder(stale).find(
+        (feature) => feature.name === 'Outline'
+      )!;
+      if (outlineFeature.data.featureKind !== 'sketch')
+        throw new Error('Outline is not a sketch.');
+      const outline = findSketch(stale, outlineFeature.data.sketchId)!;
+      const states = stale.derived.sketchProjections ?? {};
+      const outlined = new Set<string>(outline.objectIds);
+      for (const [objectId, state] of Object.entries(states))
+        expect(state.status === 'broken').toBe(outlined.has(objectId));
+      for (const bodyId of [capped.bodyId, crowned.bodyId])
+        expect(stale.derived.bodyRepresentations[bodyId]).toBeDefined();
+
+      const bodies = staleProjectionExportBodies(stale);
+      // Each is named for the sketch to repair: the broken one.
+      expect(bodies.map((entry) => [entry.bodyId, entry.sketchName])).toEqual([
+        [plateId, 'Outline'],
+        [capped.bodyId, 'Outline'],
+        [crowned.bodyId, 'Outline']
+      ]);
+      expect(bodies.some((entry) => entry.bodyId === stockId)).toBe(false);
     });
 
     it('leaves a solid from an independent profile unnamed', async () => {

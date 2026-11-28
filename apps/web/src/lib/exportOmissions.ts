@@ -171,6 +171,13 @@ export interface StaleProjectionExportBody {
  * it, and under the id a manually suppressed step hands it on under
  * (`branchBodyIds`). Consumed bodies and suppressed sketches or readers
  * name nothing.
+ *
+ * The provenance is transitive. A later sketch may hold a linked projection
+ * of an edge of such a body: that projection resolves, so nothing marks it
+ * broken, yet it is the edge of a solid that no longer follows the model.
+ * It counts as stale too, and so does what is built from it, to any depth,
+ * each named for the sketch whose projection is actually broken: that is
+ * the one to repair.
  */
 export function staleProjectionExportBodies(
   document: ProjectDocument
@@ -179,16 +186,34 @@ export function staleProjectionExportBodies(
   if (broken.size === 0) return [];
   const features = listFeaturesInOrder(document);
   const stale = new Map<BodyId, StaleProjectionExportBody>();
+  // Every body id built from last-valid geometry so far, on screen or not,
+  // with the broken sketch it traces back to. History order: a projection's
+  // source body is built before the sketch that projects it.
+  const traced = new Map<BodyId, { sketchId: SketchId; sketchName: string }>();
   features.forEach((feature, index) => {
-    if (
-      feature.data.featureKind !== 'sketch' ||
-      !broken.has(feature.data.sketchId) ||
-      isFeatureSuppressed(feature)
-    )
+    if (feature.data.featureKind !== 'sketch' || isFeatureSuppressed(feature))
       return;
     const sketch = findSketch(document, feature.data.sketchId);
     if (!sketch) return;
-    const entities = staleSketchEntities(document, sketch);
+    const entities = staleSketchEntities(document, sketch, (bodyId) =>
+      traced.has(bodyId)
+    );
+    if (entities.size === 0) return;
+    // Its own broken projection names it; otherwise the broken sketch the
+    // projected body traces back to.
+    const origin = broken.has(sketch.sketchId)
+      ? { sketchId: sketch.sketchId, sketchName: feature.name }
+      : sketch.objectIds
+          .map((objectId) => {
+            const node = ownEntry(document.nodes, objectId);
+            const projection =
+              node?.kind === 'sketch-object' ? node.data.projection : undefined;
+            return projection?.mode === 'linked'
+              ? traced.get(projection.source.bodyId)
+              : undefined;
+          })
+          .find((entry) => entry !== undefined);
+    if (!origin) return;
     for (const reader of features.slice(index + 1)) {
       if (
         isFeatureSuppressed(reader) ||
@@ -196,13 +221,10 @@ export function staleProjectionExportBodies(
       )
         continue;
       for (const bodyId of branchBodyIds(document, features, reader)) {
+        if (!traced.has(bodyId)) traced.set(bodyId, origin);
         const body = ownEntry(document.derived.bodyRepresentations, bodyId);
         if (!body || body.consumed || stale.has(body.bodyId)) continue;
-        stale.set(body.bodyId, {
-          bodyId: body.bodyId,
-          sketchId: sketch.sketchId,
-          sketchName: feature.name
-        });
+        stale.set(body.bodyId, { bodyId: body.bodyId, ...origin });
       }
     }
   });

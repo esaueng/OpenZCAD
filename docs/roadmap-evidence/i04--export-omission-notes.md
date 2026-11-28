@@ -27,3 +27,14 @@ failed step stands in for and names what a failure built nothing for
 `test/e2e/configuration-export.spec.ts`); an assembly part whose own row
 failed to build it is reported as left out by that failure, not as hidden;
 and the CNC cut layout says the same notes when it is saved.
+Round 2, on the one kernel export plan (#2456): the plan reads the failures
+of the build it writes from through the worker's reader
+(`ExactExportPlanOptions.failures`, `exportFailureReader`), leaves out and
+counts what they hold back (`ExactExportPlan.failures`), and builds each row
+a part is pinned to itself, so STEP, IGES and the cut layout
+(`exportCncLayout`) write, count and name one answer and the outcome reads
+the scope the worker returns. The cut layout refuses a part pinned to
+another row as STEP does, and never says a body it could not lay flat is
+also exported. A failed step's stand-in is still withheld after a suppressed
+step hands it on, and the stale note follows a projection of a stale solid's
+own edges to any depth (`test/export-plan-failures.test.ts`).

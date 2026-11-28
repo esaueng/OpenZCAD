@@ -4,6 +4,7 @@ import {
   ownEntry
 } from '@openzcad/shared';
 import type {
+  BodyId,
   FeatureNode,
   ProjectDocument,
   SketchNode
@@ -38,23 +39,40 @@ function namedEntities(value: unknown, known: ReadonlySet<string>): string[] {
   return found;
 }
 
+/** The body a linked projection of `objectId` follows, or null. */
+function linkedProjectionBody(
+  document: ProjectDocument,
+  objectId: string
+): BodyId | null {
+  const node = ownEntry(document.nodes, objectId);
+  const projection =
+    node?.kind === 'sketch-object' ? node.data.projection : undefined;
+  return projection?.mode === 'linked' ? projection.source.bodyId : null;
+}
+
 /**
  * The entities of `sketch` built from last-valid geometry: each broken
  * linked projection, which the solver holds fixed where it last resolved,
- * and every entity a relation ties to one, directly or through others (a
- * constraint, or membership of one drawn or converted shape), since the
- * solver places those against it. Reference dimensions only measure and tie
- * nothing. Empty when no projection of the sketch is broken.
+ * each linked projection of an edge of a body that is itself built from
+ * last-valid geometry (`isStaleBody`: it resolves, but to an edge that no
+ * longer follows the model), and every entity a relation ties to one,
+ * directly or through others (a constraint, or membership of one drawn or
+ * converted shape), since the solver places those against it. Reference
+ * dimensions only measure and tie nothing. Empty when the sketch has no
+ * such projection.
  */
 export function staleSketchEntities(
   document: ProjectDocument,
-  sketch: SketchNode
+  sketch: SketchNode,
+  isStaleBody: (bodyId: BodyId) => boolean = () => false
 ): Set<string> {
   const states = document.derived.sketchProjections ?? {};
   const stale = new Set<string>(
-    sketch.objectIds.filter(
-      (objectId) => ownEntry(states, objectId)?.status === 'broken'
-    )
+    sketch.objectIds.filter((objectId) => {
+      if (ownEntry(states, objectId)?.status === 'broken') return true;
+      const source = linkedProjectionBody(document, objectId);
+      return source !== null && isStaleBody(source);
+    })
   );
   if (stale.size === 0) return stale;
   const known = sketchEntityIds(sketch);
