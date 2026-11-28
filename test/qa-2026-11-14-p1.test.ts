@@ -199,14 +199,26 @@ describe('QA 2026-11-14 P1 #3: draft and blends, in either order', () => {
     expect(verticals).toHaveLength(4);
     const draftedVolume = derived.bodyRepresentations[drafted.bodyId]!.volume;
 
-    // Vertical edges between two 2° drafted walls still refuse by type on the
-    // pin; the top-loop round on the drafted walls builds (esaueng/remus#1778).
+    // The edges between two 2° drafted walls round exactly (#2116). The
+    // kernel always built them; the adapter's envelope guard refused the
+    // result, on a band the kernel boxes past the body (`fillet-envelope`).
+    // Each round removes a prism along its edge whose section is the corner
+    // between the walls less the circular sector, r² (tan(φ/2) − φ/2), with
+    // φ the angle between the walls' outward normals; the floor and the top
+    // are parallel, so the prism is as long as the edge.
+    const lean = (2 * Math.PI) / 180;
+    const between = Math.acos(Math.sin(lean) ** 2);
+    const reach = 20 * Math.tan(lean);
+    const removed = (size: number) =>
+      size ** 2 *
+      (Math.tan(between / 2) - between / 2) *
+      Math.hypot(reach, reach, 20);
     for (const [label, edges] of [
       ['1 drafted vertical edge', verticals.slice(0, 1)],
       ['4 drafted vertical edges', verticals]
     ] as const) {
       for (const size of [1, 5]) {
-        expectTypedRefusal(
+        const round = expectBuilt(
           await outcome(
             filletEdges(drafted.document, {
               name: 'Round',
@@ -215,8 +227,11 @@ describe('QA 2026-11-14 P1 #3: draft and blends, in either order', () => {
               size
             }).document
           ),
-          'blend/quality_refused/edge_modifier_refused',
           `${label} R${size}`
+        );
+        expect(round.volumes[0]!).toBeCloseTo(
+          draftedVolume - edges.length * removed(size),
+          6
         );
       }
     }
