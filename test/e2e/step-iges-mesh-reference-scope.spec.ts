@@ -8,7 +8,7 @@ import {
   importMeshBody,
   setConfigurationCell
 } from '@openzcad/document-core';
-import { toUserId } from '@openzcad/shared';
+import { toUserId, type ProjectDocument } from '@openzcad/shared';
 import { writeAsciiStl } from '@openzcad/io-stl';
 import { coincidentBoxSoup } from '../support/mesh-import-fixtures';
 import { reimportSolids } from '../support/exchange-harness';
@@ -112,7 +112,7 @@ test(
  * A plate and a mesh reference in two configurations: Small (active) shows
  * the reference alone, Large shows the plate beside it.
  */
-function scanConfigurations() {
+function scanConfigurations(scanInSmall = true) {
   let document = addPrimitiveFeature(
     createProjectDocument('Scan rows', toUserId('user_e2e')),
     {
@@ -143,7 +143,51 @@ function scanConfigurations() {
       column: { kind: 'body', bodyId: plate! },
       value
     });
+  if (!scanInSmall) {
+    const scan = document.bodyOrder.at(-1)!;
+    document = addConfigurationColumn(document, {
+      column: { kind: 'body', bodyId: scan }
+    });
+    for (const [rowId, value] of [
+      ['small', false],
+      ['large', true]
+    ] as const)
+      document = setConfigurationCell(document, {
+        rowId,
+        column: { kind: 'body', bodyId: scan },
+        value
+      });
+  }
   return document;
+}
+
+/** Opens `document` as a new project and waits for its build. */
+async function openScanRows(page: Page, document: ProjectDocument) {
+  await stubApi(page);
+  await page.route('**/api/projects', (route) =>
+    route.request().method() === 'POST'
+      ? route.fulfill({
+          status: 201,
+          json: {
+            project: {
+              projectId: document.projectId,
+              name: document.name,
+              revisionCount: 1,
+              updatedAt: new Date().toISOString()
+            },
+            document
+          }
+        })
+      : route.fulfill({ json: { projects: [] } })
+  );
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await createProject(page, document.name);
+  await expect(
+    page
+      .getByRole('group', { name: 'Workspace status' })
+      .getByLabel(/ · \d+ features? · \d+ bod(y|ies)\. Sync /)
+  ).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('radio', { name: 'Use Small' })).toBeChecked();
 }
 
 /**
@@ -159,32 +203,7 @@ test(
     test.setTimeout(150_000);
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
-    const document = scanConfigurations();
-    await stubApi(page);
-    await page.route('**/api/projects', (route) =>
-      route.request().method() === 'POST'
-        ? route.fulfill({
-            status: 201,
-            json: {
-              project: {
-                projectId: document.projectId,
-                name: document.name,
-                revisionCount: 1,
-                updatedAt: new Date().toISOString()
-              },
-              document
-            }
-          })
-        : route.fulfill({ json: { projects: [] } })
-    );
-    await page.setViewportSize({ width: 1440, height: 1000 });
-    await createProject(page, document.name);
-    await expect(
-      page
-        .getByRole('group', { name: 'Workspace status' })
-        .getByLabel(/ · \d+ features? · \d+ bod(y|ies)\. Sync /)
-    ).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByRole('radio', { name: 'Use Small' })).toBeChecked();
+    await openScanRows(page, scanConfigurations());
 
     const only =
       'STEP and IGES need an exact solid, and “Scan” is a mesh reference. Export it as STL from Export mesh… instead.';
@@ -245,3 +264,49 @@ test(
     expect(errors).toEqual([]);
   }
 );
+
+/**
+ * F06: the File menu gates STEP and IGES by the row View shows. Small
+ * (active) hides every body, so its own export has nothing; View on Large
+ * still exports Large's plate.
+ */
+test("File STEP and IGES follow View's row when the active row shows no body", async ({
+  page
+}) => {
+  test.setTimeout(150_000);
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await openScanRows(page, scanConfigurations(false));
+  const menu = page.locator('details.file-menu');
+  const step = menu.getByRole('button', { name: /^Export STEP/ });
+  const iges = menu.getByRole('button', { name: 'Export IGES' });
+  await menu.locator('summary').click();
+  await expect(step).toBeDisabled();
+  await expect(iges).toBeDisabled();
+  await page.keyboard.press('Escape');
+
+  await page
+    .getByRole('group', { name: 'Workspace mode' })
+    .getByRole('button', { name: 'View', exact: true })
+    .click();
+  await page
+    .locator('.view-mode-rail-configuration select')
+    .selectOption('large');
+  await expect
+    .poll(async () => {
+      if ((await menu.getAttribute('open')) === null)
+        await menu.locator('summary').click();
+      return step.isEnabled();
+    })
+    .toBe(true);
+  await expect(iges).toBeEnabled();
+  // The mesh export still reads the active row, which shows nothing.
+  await expect(
+    menu.getByRole('button', { name: /^Export mesh/ })
+  ).toBeDisabled();
+  const file = await download(page, () => step.click());
+  expect((await reimportSolids('step', Uint8Array.from(file))).bodyCount).toBe(
+    1
+  );
+  expect(errors).toEqual([]);
+});

@@ -42753,7 +42753,11 @@ export function App() {
           exportWithheld={exportWithheldMessage}
           exportUnavailableReason={emptyExportReason}
           exactExport={shownExactExportControls}
-          exactExportDisabledReason={compactExportReason}
+          // F06: STEP and IGES of the row View shows are gated by that row;
+          // the active row's keep `canExport` and its withheld wording.
+          {...(shownExportRowId !== null
+            ? { exactExportDisabledReason: compactExportReason }
+            : {})}
           saveState={presentedSaveState}
           saveToAccount={
             // Not known to be device-only until the account has answered.

@@ -340,8 +340,10 @@ describe(
     it('waits for a pinned row before it calls a reference suppressed in the active row exact (F06)', async () => {
       // Narrow (active) suppresses Scan; its part shows Wide, which does not.
       const mixed = mixedProject();
-      const scanFeature = findBodyNode(mixed.document, mixed.reference)!
-        .featureId;
+      const scanFeature = findBodyNode(
+        mixed.document,
+        mixed.reference
+      )!.featureId;
       const column = { kind: 'suppression', featureId: scanFeature } as const;
       let document = createConfigurations(mixed.document, {
         rowId: 'narrow',
