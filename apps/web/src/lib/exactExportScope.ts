@@ -113,6 +113,19 @@ export interface ExportClickToken {
   previewActive: boolean;
 }
 
+/**
+ * #2258: whether a click's token keeps the body-selection mode. Only a STEP
+ * of the active row writes a different file for a selection (it leaves the
+ * other bodies' PMI out of scope); IGES, and another row, write the same.
+ */
+export function exportClickMindsSelection(
+  output: string,
+  rowId: string | null,
+  selection: boolean
+): boolean {
+  return output === 'export-step' && rowId === null && selection;
+}
+
 export function sameExportClickToken(
   a: ExportClickToken,
   b: ExportClickToken

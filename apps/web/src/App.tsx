@@ -154,6 +154,7 @@ import {
 import {
   exactExportControls,
   runExactExportClick,
+  exportClickMindsSelection,
   type ExportClickToken
 } from './lib/exactExportScope';
 import {
@@ -23394,7 +23395,8 @@ export function App() {
    * reads the workspace, the document and the preview as they are then.
    */
   function exactExportClickToken(
-    rowId: string | null | undefined
+    rowId: string | null | undefined,
+    output: PreviewLiveOutput
   ): ExportClickToken {
     const manager = managerRef.current;
     const document = manager?.document ?? null;
@@ -23408,10 +23410,13 @@ export function App() {
       activeRowId: document?.configurations?.activeRowId ?? null,
       rowId: request?.rowId ?? null,
       bodyIds: request?.bodyIds ?? [],
-      // #2258: a selected body's STEP leaves other PMI out of scope.
-      selection:
-        (request?.rowId ?? null) === null &&
-        exportScopeInfo?.selection === true,
+      // #2258: a selected body's STEP leaves other PMI out of scope; IGES
+      // writes the same file either way, so only a STEP click minds it.
+      selection: exportClickMindsSelection(
+        output,
+        request?.rowId ?? null,
+        exportScopeInfo?.selection === true
+      ),
       previewActive: savePreviewActiveRef.current
     };
   }
@@ -23695,7 +23700,7 @@ export function App() {
                 ?.name ?? null
           };
     await runExactExportClick({
-      token: () => exactExportClickTokenRef.current(rowId),
+      token: () => exactExportClickTokenRef.current(rowId, output),
       ensure: exactPlans.ensure,
       request,
       load,

@@ -8,6 +8,7 @@ import {
   readExactExportPlanAtClick,
   runExactExportClick,
   sameExportClickToken,
+  exportClickMindsSelection,
   type ExportClickToken
 } from './exactExportScope';
 import type { ExactExportRequest } from '../hooks/useExactExportPlans';
@@ -275,6 +276,15 @@ describe('one token guards every await of a STEP or IGES click', () => {
         expect(saidAfterFlip, `depth ${depth}`).toEqual([]);
       }
     }
+  });
+
+  it('lets only a STEP of the active row mind the selection mode (round 8)', () => {
+    expect(exportClickMindsSelection('export-step', null, true)).toBe(true);
+    // IGES writes the same file either way: clearing a selection never
+    // drops it.
+    expect(exportClickMindsSelection('export-iges', null, true)).toBe(false);
+    expect(exportClickMindsSelection('export-step', 'wide', true)).toBe(false);
+    expect(exportClickMindsSelection('export-step', null, false)).toBe(false);
   });
 
   it('drops a click whose selection mode changed though its bodies did not (round 7)', () => {
