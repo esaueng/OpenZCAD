@@ -648,21 +648,53 @@ describe('hidden edges export as hidden (#2073)', () => {
     expect(runs.map((run) => run.points.length)).toEqual([54, 54]);
   });
 
-  it('draws two samplings of one curve once within the sheet’s own hidden pen (#2439)', () => {
-    // One Ø40 circle, sampled by two edges in 30 chords half a chord out of
-    // step: each passes 0.11 mm from the other's chords, under half the
-    // default 0.25 mm pen, so they print as one line. Under a 0.18 mm
-    // hidden pen they are two lines on the paper, and are drawn as two.
+  it('keeps concentric rings apart whose gap is under their chords’ sag (#2439)', () => {
+    // Ø40 and Ø40.2 rings on the paper, 0.1 mm apart, in 30 aligned chords
+    // each: every chord sits 0.11 mm inside its circle, more than the gap,
+    // and within half the default 0.25 mm pen. Two edges, two rings.
+    const outer = arc(20.1, 0, 2 * Math.PI, 30);
+    const inner = arc(20, 0, 2 * Math.PI, 30);
+    expect(20 * (1 - Math.cos(Math.PI / 30))).toBeGreaterThan(0.1);
+    const runs = joinHiddenRuns([outer, inner], [1, 2]);
+    expect(runs).toHaveLength(2);
+    expect(runs.map((run) => run.points.length)).toEqual([60, 60]);
+    // So on the page, with the sheet's default pen.
+    const front = view(frontId, 'front');
+    const projection: ViewProjection = {
+      visible: [],
+      hidden: [Float64Array.from(outer), Float64Array.from(inner)],
+      hiddenSources: Uint32Array.from([1, 2]),
+      bounds: { minU: -21, minV: -21, maxU: 21, maxV: 21 }
+    };
+    const hidden = composeSheetPage(
+      sheetOf([front]),
+      [{ view: front, projection }],
+      { projectName: 'Rings', units: 'mm' }
+    ).strokes.filter((stroke) => stroke.kind === 'hidden');
+    expect(hidden).toHaveLength(2);
+  });
+
+  it('takes two edges for one line only where they coincide, never by chord sag (#2439)', () => {
+    // One Ø40 circle sampled by two edges in 30 chords half a chord out of
+    // step: each passes 0.11 mm from the other's chords. That is the sag,
+    // not one line: two edges this far apart are two.
     const step = Math.PI / 15;
     const first = arc(20, 0, 2 * Math.PI, 30);
     const second = arc(20, step / 2, step / 2 + 2 * Math.PI, 30);
-    expect(joinHiddenRuns([first, second], [1, 2])).toHaveLength(1);
-    expect(joinHiddenRuns([first, second], [1, 2], 0.18)).toHaveLength(2);
+    expect(joinHiddenRuns([first, second], [1, 2])).toHaveLength(2);
+    // 8 µm apart they coincide, unless the sheet's hidden pen is finer than
+    // twice that, when they are two lines on the paper.
+    const near = [
+      [0, 0, 10, 0],
+      [0, 0.008, 10, 0.008]
+    ];
+    expect(joinHiddenRuns(near, [1, 2])).toHaveLength(1);
+    expect(joinHiddenRuns(near, [1, 2], 0.015)).toHaveLength(2);
     // The page reads the pen from the sheet's format.
     const front = view(frontId, 'front');
     const projection: ViewProjection = {
       visible: [],
-      hidden: [Float64Array.from(first), Float64Array.from(second)],
+      hidden: near.map((line) => Float64Array.from(line)),
       hiddenSources: Uint32Array.from([1, 2]),
       bounds: { minU: -20, minV: -20, maxU: 20, maxV: 20 }
     };
@@ -674,18 +706,19 @@ describe('hidden edges export as hidden (#2073)', () => {
     expect(hiddenOf(sheetOf([front]))).toHaveLength(1);
     const thin: DrawingSheet = {
       ...sheetOf([front]),
-      format: { lineWidthsMm: { hidden: 0.18 } }
+      format: { lineWidthsMm: { hidden: 0.015 } }
     };
     expect(hiddenOf(thin)).toHaveLength(2);
   });
 
   it('takes two straight lines for one only where they are one', () => {
-    // 5 µm apart: two lines, as a DXF reader will find them.
+    // 20 µm apart: two lines, past what two samplings of one place differ
+    // by, as a DXF reader will find them.
     expect(
       joinHiddenRuns(
         [
           [0, 0, 10, 0],
-          [0, 0.005, 10, 0.005]
+          [0, 0.02, 10, 0.02]
         ],
         [1, 2]
       )
@@ -1224,6 +1257,69 @@ describe('a section cut from the tessellation says so on the paper (#2110)', () 
         maxX: block.x + block.width,
         maxY: block.y + block.height
       })
+    ).toBe(false);
+  });
+
+  it('places the approximation beside a neighbouring view it would otherwise cross (#2439)', () => {
+    // Landscape A4: a 30 x 20 mm approximate section at (35, 95) and its
+    // source, 25 x 110 mm, at x 125-150, y 45-155. The note is 119 mm
+    // long: kept to the frame by the section, every line of it crosses the
+    // source. Past the source's right side it fits, from x 151.
+    const source = view(frontId, 'front', { centerMm: { x: 137.5, y: 100 } });
+    const section = view(sectionId, 'left', {
+      centerMm: { x: 35, y: 95 },
+      section: { sourceViewId: frontId, label: 'A', depth: 0 }
+    });
+    const sheet: DrawingSheet = {
+      ...sheetOf([source, section]),
+      paper: { size: 'A4', orientation: 'landscape' }
+    };
+    const page = composeSheetPage(
+      sheet,
+      [
+        {
+          view: source,
+          projection: {
+            visible: [],
+            hidden: [],
+            bounds: { minU: -12.5, minV: -55, maxU: 12.5, maxV: 55 }
+          }
+        },
+        {
+          view: section,
+          projection: {
+            visible: [],
+            hidden: [],
+            bounds: { minU: -15, minV: -10, maxU: 15, maxV: 10 },
+            sectionApproximate: 'The kernel could not cut it exactly.'
+          }
+        }
+      ],
+      { projectName: 'Spindle', units: 'mm' }
+    );
+    expect(page.crowdedSectionNotes).toBeUndefined();
+    expect(sectionNoteRefusal(page)).toBeNull();
+    const box = textBox(noteOf(page)!);
+    expect(overlap(box, { minX: 125, minY: 45, maxX: 150, maxY: 155 })).toBe(
+      false
+    );
+    expect(box.minX).toBeGreaterThanOrEqual(150);
+    // On the paper and inside the border's line.
+    const a4 = drawingPaperMm({ size: 'A4', orientation: 'landscape' });
+    expect(box.maxX).toBeLessThan(a4.width - 10);
+    expect(
+      overlap(
+        box,
+        (() => {
+          const block = titleBlockBox(sheet);
+          return {
+            minX: block.x,
+            minY: block.y,
+            maxX: block.x + block.width,
+            maxY: block.y + block.height
+          };
+        })()
+      )
     ).toBe(false);
   });
 

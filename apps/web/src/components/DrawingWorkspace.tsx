@@ -165,6 +165,7 @@ import {
   composeSheetPage,
   sectionNoteRefusal,
   sectionCaption,
+  textWidthMm,
   detailCaption,
   auxiliaryCaption,
   sectionLineOnPage,
@@ -362,8 +363,9 @@ import {
   type DrawingAssistantSource
 } from '../lib/drawing/assistantContext';
 import { drawingBodyReplacements } from '../lib/drawing/bodySuccessors';
+import { viewLabelBaselineMm } from '../lib/drawing/viewLabelPlacement';
 import {
-  sheetFailedBodies,
+  buildFailures,
   sheetRowErrorMessage,
   sheetSourceFailureMessage,
   type SheetFailedBody,
@@ -407,6 +409,12 @@ export interface DrawingWorkspaceProps {
    * updated or exported from it. Absent: nothing failed.
    */
   failedBodies?: ReadonlyMap<BodyId, { featureName: string }>;
+  /**
+   * Every feature that failed in the active build, by name, with a body
+   * standing in for it or not: held to the same rule as a configuration
+   * row's `failedFeatures` (`buildFailures`). Absent: none.
+   */
+  failedFeatures?: readonly string[];
   /**
    * The rebuild's progress while `geometryPending`, when the geometry worker
    * reports one: the feature it is on, counted from 1.
@@ -1614,21 +1622,14 @@ function rowBuildFailures(
       errors.push({ rowName, message: built.message });
       continue;
     }
-    const standIns = sheetFailedBodies(ids, built.failed, (id) =>
-      bodyName(id, built.bodies)
-    ).map((entry) => ({ ...entry, rowName }));
-    failed.push(...standIns);
-    // Any other failure in the build holds the sheet back too: the row is
-    // not the design, whether or not the feature left a body on a view.
-    const named = new Set(standIns.map((entry) => entry.featureName));
-    const others = [...new Set(built.failedFeatures)].filter(
-      (name) => !named.has(name)
+    const found = buildFailures(
+      ids,
+      built,
+      (id) => bodyName(id, built.bodies),
+      rowName
     );
-    if (others.length > 0)
-      errors.push({
-        rowName,
-        message: `${others.map((name) => `“${name}”`).join(', ')} failed to rebuild`
-      });
+    failed.push(...found.failed);
+    errors.push(...found.errors);
   }
   return { pending, failed, errors };
 }
@@ -4942,7 +4943,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
    * a sheet is never current, never updated, and never exported from that
    * geometry.
    */
-  const { failedBodies } = props;
+  const { failedBodies, failedFeatures } = props;
   const sourceFailures = useMemo((): {
     failed: SheetFailedBody[];
     errors: SheetRowError[];
@@ -4961,13 +4962,14 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         : null;
     const drawnIds = (ids: readonly BodyId[]) =>
       targets ? ids.map((id) => targets.get(id) ?? id) : ids;
-    const failed = sheetFailedBodies(
+    // The active build, held to the rule each other row's is.
+    const active = buildFailures(
       drawnIds(
         sheetBodyIds(
           activeRowSheet(sheet, viewConfigurationRows(sheet, document))
         )
       ),
-      failedBodies,
+      { failed: failedBodies, failedFeatures },
       (id) => bodies[id]?.name ?? 'A body'
     );
     // Each other row a view draws, once, in view order.
@@ -4982,12 +4984,16 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       document,
       (id, built) => built[id]?.name ?? bodies[id]?.name ?? 'A body'
     );
-    return { failed: [...failed, ...inRows.failed], errors: inRows.errors };
+    return {
+      failed: [...active.failed, ...inRows.failed],
+      errors: [...active.errors, ...inRows.errors]
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     sheet,
     status,
     failedBodies,
+    failedFeatures,
     bodies,
     document.configurations,
     keySheets,
@@ -9539,6 +9545,24 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               const pad = 3;
               const ready = state?.state === 'ready';
               const label = viewLabel(view);
+              const shownLabel =
+                state?.state === 'error'
+                  ? `${label} — ${state.message}`
+                  : ready
+                    ? label
+                    : status.kind === 'ready'
+                      ? `${label} — drawing…`
+                      : canUpdate
+                        ? `${label} — update to draw`
+                        : label;
+              // #2439: clear of an approximate section's printed note.
+              const labelBaseline = viewLabelBaselineMm({
+                box,
+                pad,
+                sizeMm: labelSizeMm,
+                widthMm: textWidthMm(shownLabel, labelSizeMm),
+                texts: page?.texts ?? []
+              });
               return (
                 <g
                   key={view.viewId}
@@ -9564,21 +9588,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                   <text
                     className="drawing-view-label"
                     x={box.x}
-                    y={Math.max(
-                      labelSizeMm + 2,
-                      paper.height - box.y - box.height - pad
-                    )}
+                    y={Math.max(labelSizeMm + 2, paper.height - labelBaseline)}
                     fontSize={labelSizeMm}
                   >
-                    {state?.state === 'error'
-                      ? `${label} — ${state.message}`
-                      : ready
-                        ? label
-                        : status.kind === 'ready'
-                          ? `${label} — drawing…`
-                          : canUpdate
-                            ? `${label} — update to draw`
-                            : label}
+                    {shownLabel}
                   </text>
                   <rect
                     className="drawing-view-hit"

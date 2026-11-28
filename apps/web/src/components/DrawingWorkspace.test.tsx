@@ -3459,12 +3459,16 @@ describe('DrawingWorkspace section views (D03)', () => {
     ).findByText(note);
     await waitFor(() => expect(pdf().disabled).toBe(false));
     cleanup();
-    // Sheet notes over every line it could take: from eight lines under the
-    // 50 mm view to eight over its caption, all of them on the paper.
-    const crowd: DrawingAnnotation[] = Array.from({ length: 52 }, (_, i) => ({
+    // Sheet notes over every line it could take, in two columns across the
+    // sheet, leaving no room beside them: from eight lines under the 50 mm
+    // view to eight over its caption, all of them on the paper.
+    const crowd: DrawingAnnotation[] = Array.from({ length: 104 }, (_, i) => ({
       kind: 'note',
       annotationId: `dann_crowd_${i}` as DrawingAnnotationId,
-      placementMm: { x: 5, y: section.centerMm.y - 62.5 + i * 2.5 },
+      placementMm: {
+        x: i % 2 === 0 ? 5 : 180,
+        y: section.centerMm.y - 62.5 + Math.floor(i / 2) * 2.5
+      },
       text: 'M'.repeat(60)
     }));
     resetRetainedProjections();
@@ -3479,6 +3483,56 @@ describe('DrawingWorkspace section views (D03)', () => {
     expect(screen.getAllByText(refusal).length).toBeGreaterThan(0);
     fireEvent.click(pdf());
     expect(onStatus).not.toHaveBeenCalledWith(expect.stringMatching(/^Saved/));
+  });
+
+  it('keeps a view’s name on screen clear of its section’s approximation note (#2439)', async () => {
+    const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
+      bodyId
+    ])!;
+    const cutFromMesh = () =>
+      Promise.resolve({
+        [bodyId]: {
+          ...halfCube(),
+          ...projectionBodyInput(cube())!,
+          approximate: 'The kernel could not cut it exactly.'
+        }
+      });
+    // A phone-wide sheet: 390 px across the A3 paper, so the view's 11 px
+    // name is a dozen millimetres of it, over the caption and the note.
+    const rect = vi
+      .spyOn(Element.prototype, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, 0, 390, 276));
+    try {
+      resetRetainedProjections();
+      renderSheet(withSection(fingerprint), cutFromMesh);
+      const canvas = screen.getByRole('application', {
+        name: 'Sheet Sheet 1'
+      });
+      const note = await within(canvas).findByText(
+        'APPROXIMATE: CUT FROM THE TESSELLATION, NOT DIMENSIONABLE'
+      );
+      const group = canvas.querySelector<HTMLElement>(
+        '[data-view="section-A"]'
+      )!;
+      const label = within(group).getByText('Section A-A');
+      const hit = group.querySelector('.drawing-view-hit')!;
+      const top = Number(hit.getAttribute('y')) + 3;
+      const noteY = Number(note.getAttribute('y'));
+      // Over the view, by its caption, as the export prints it.
+      expect(noteY).toBeLessThan(top);
+      const size = Number(label.getAttribute('font-size'));
+      expect(size).toBeGreaterThan(10);
+      const labelY = Number(label.getAttribute('y'));
+      // The name's glyphs and the note's, top to bottom on screen: apart.
+      const [labelTop, labelBottom] = [
+        labelY - 0.8 * size,
+        labelY + 0.25 * size
+      ];
+      const [noteTop, noteBottom] = [noteY - 2.5, noteY + 0.25 * 2.5];
+      expect(labelBottom <= noteTop || labelTop >= noteBottom).toBe(true);
+    } finally {
+      rect.mockRestore();
+    }
   });
 
   it('creates a section from a line dragged across a view, placed by a click', async () => {
@@ -5226,7 +5280,10 @@ describe('DrawingWorkspace export integrity', () => {
     rerender(<DrawingWorkspace document={document} {...props} />);
     await waitFor(() => expect(svg.disabled).toBe(false));
     expect(screen.getByText('Drawing up to date')).toBeTruthy();
-    // A failure on a body this sheet does not draw holds nothing.
+    // A failure on a body this sheet does not draw holds it back too, as
+    // any failure in a pinned row's build does: the build is not the
+    // design, and what the failed feature would have done to the bodies
+    // drawn is not known (#2439).
     rerender(
       <DrawingWorkspace
         document={document}
@@ -5236,8 +5293,11 @@ describe('DrawingWorkspace export integrity', () => {
         }
       />
     );
-    expect(svg.disabled).toBe(false);
-    expect(screen.getByText('Drawing up to date')).toBeTruthy();
+    await waitFor(() => expect(svg.disabled).toBe(true));
+    expect(svg.title).toBe(
+      '“Cut 9” failed to rebuild, so this sheet would not show the design. Fix or suppress the failed feature in History, then export.'
+    );
+    expect(screen.queryByText('Drawing up to date')).toBeNull();
   });
 
   it('offers no Update that would draw a failed cut’s input (#2382)', async () => {

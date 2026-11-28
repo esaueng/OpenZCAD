@@ -6,6 +6,7 @@ import type { FeatureId, BodyId, ProjectDocument } from '@openzcad/shared';
 import { CommandManager, type AnyCommand } from '@openzcad/command-system';
 import { errorMessage } from '../lib/errors';
 import {
+  entityNameTokens,
   featureFailedBefore,
   validatedFeatureRejection,
   type RebuildWarnings
@@ -300,6 +301,22 @@ function featureEdgeRefs(
   return JSON.stringify([data.edgeHashes ?? null, data.edgeReferences ?? null]);
 }
 
+/** A document's feature and body names, for `featureFailedBefore`. */
+function documentNameTokens(
+  document: ProjectDocument,
+  derived: ProjectDocument['derived'] = document.derived
+): ReadonlyMap<string, string> {
+  return entityNameTokens([
+    ...listFeaturesInOrder(document).map((feature) => ({
+      id: `feature:${feature.featureId}`,
+      name: feature.name
+    })),
+    ...Object.entries(derived.bodyRepresentations).flatMap(([bodyId, body]) =>
+      body ? [{ id: `body:${bodyId}`, name: body.name }] : []
+    )
+  ]);
+}
+
 /**
  * Rebuilds an exact feature candidate before placing it in document history.
  * A rejected candidate leaves the current model, selection, and tool intact.
@@ -461,6 +478,13 @@ export function useValidatedFeatureCommit(
       if (prior)
         for (const feature of listFeaturesInOrder(current))
           named.set(feature.name, (named.get(feature.name) ?? 0) + 1);
+      // Names in a failure's sentence, as tokens: a rename is not a failure.
+      const names = prior
+        ? {
+            before: documentNameTokens(current),
+            candidate: documentNameTokens(candidate, derived)
+          }
+        : undefined;
       for (const target of input.targets) {
         const bodyPresent = Boolean(
           ownEntry(derived.bodyRepresentations, target.resultBodyId)
@@ -477,6 +501,7 @@ export function useValidatedFeatureCommit(
             uniqueName: named.get(target.featureName) === 1,
             before: prior,
             candidate: derived,
+            ...(names ? { names } : {}),
             sameEdgeRefs:
               featureEdgeRefs(current, target.featureId) ===
               featureEdgeRefs(candidate, target.featureId)

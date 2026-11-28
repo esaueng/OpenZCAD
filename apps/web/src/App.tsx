@@ -11801,6 +11801,17 @@ export function App() {
         : new Map<BodyId, WithheldExportBody>(),
     [doc, featureAttribution]
   );
+  // #2382: every feature the active build failed, by name, for drawings: a
+  // sheet of a build with a failure is not the design, body left or not.
+  const failedHistoryFeatureNames = useMemo(
+    () =>
+      doc && featureAttribution?.derived === doc.derived
+        ? failedHistoryFeatures(featureAttribution.featureWarnings).map(
+            (entry) => entry.featureName
+          )
+        : [],
+    [doc, featureAttribution]
+  );
   // Rows named "needs repair" for failures that leave every body standing,
   // such as a transform whose target survives its own failure.
   const failedHistoryFeatureIds = useMemo(
@@ -44568,6 +44579,7 @@ export function App() {
                 bodies={doc.derived.bodyRepresentations}
                 geometryPending={!geometry.isReadyFor(doc)}
                 failedBodies={failedHistoryBodies}
+                failedFeatures={failedHistoryFeatureNames}
                 rebuildProgress={
                   geometry.state.phase === 'rebuilding' &&
                   geometry.state.progress?.stage === 'feature'

@@ -777,6 +777,14 @@ const HIDDEN_SAME_LINE_MIN_COS = Math.cos(2 * HIDDEN_CURVE_STEP);
  * curve's chords meet, the wedge outside their corner belongs to both.
  */
 const HIDDEN_SAME_LINE_WEDGE = Math.tan(HIDDEN_CURVE_STEP / 2);
+/**
+ * How close two hidden lines of different edges must lie, on the paper, to
+ * be one line (mm): the same curve sampled twice, as finely as the kernel
+ * meshes a radial port and the saddle it cuts, with room for roundoff. Two
+ * curves further apart are two, however coarsely either is sampled (#2439).
+ */
+const HIDDEN_COINCIDENT_MM = 0.01;
+
 /** The cell of the grid the drawn hidden segments are filed in (mm). */
 const HIDDEN_CELL_MM = 2;
 
@@ -792,18 +800,16 @@ const HIDDEN_CELL_MM = 2;
  *
  * A segment is dropped when its ends and middle each lie beside a segment
  * already kept that runs the same way (within `HIDDEN_SAME_LINE_MIN_COS`),
- * no further off than their tessellations account for, plus
- * `HIDDEN_JOIN_MM`, and never more than half the sheet's hidden pen
- * (`hiddenPenMm`), so the two print on top of each other. What a chord may
- * sit from its curve is its length times the angle the line turns at its
- * ends, over four (a chord's sagitta doubled, as `triangleSag` has it; a
- * turn past the tessellation's step is a corner, not a curve). One edge
- * passing over itself is held to both passes' allowances. Two edges are
- * held to their chords' own sag, the larger of the two sagittas: two
- * samplings of one curve sit no further apart than that, and two curves
- * that do are two, as concentric rings 0.1 mm apart are (#2439). So two
- * straight lines are one only within `HIDDEN_JOIN_MM`, and curves a visible
- * distance apart stay two however coarsely they are sampled. Beside means
+ * close enough to be the same place on the paper, and never more than half
+ * the sheet's hidden pen (`hiddenPenMm`), so the two print on top of each
+ * other. One edge passing over itself is held to both passes' allowances,
+ * plus `HIDDEN_JOIN_MM`: what a chord may sit from its curve is its length
+ * times the angle the line turns at its ends, over four (a chord's sagitta
+ * doubled, as `triangleSag` has it; a turn past the tessellation's step is
+ * a corner, not a curve). Two edges are one only where they coincide,
+ * within `HIDDEN_COINCIDENT_MM`, never by their chords' sag: two curves
+ * closer together than their chords sit from them, as concentric rings
+ * 0.1 mm apart in 30 chords each are, stay two (#2439). Beside means
  * abreast of it, not beyond its end (the end being a point `HIDDEN_JOIN_MM`
  * across): a line that carries on from the end of another is not a repeat
  * of it, however short its first piece.
@@ -913,11 +919,12 @@ function hiddenLinesDrawnOnce(
             continue;
           const along = ((x - ax) * ex + (y - ay) * ey) / length;
           const off = Math.abs((x - ax) * ey - (y - ay) * ex) / length;
-          const own = kept[id + 4]!;
-          const tolerance =
-            kept[id + 5] === unit ? slack + own : Math.max(slack, own) / 2;
+          const reach =
+            kept[id + 5] === unit
+              ? slack + kept[id + 4]! + HIDDEN_JOIN_MM
+              : HIDDEN_COINCIDENT_MM;
           if (
-            off <= Math.min(sameLineMaxMm, tolerance + HIDDEN_JOIN_MM) &&
+            off <= Math.min(sameLineMaxMm, reach) &&
             Math.max(-along, along - length) <=
               HIDDEN_JOIN_MM + off * HIDDEN_SAME_LINE_WEDGE
           )
@@ -1219,11 +1226,14 @@ function rectsOverlap(a: PaperRect, b: PaperRect): boolean {
 /**
  * What else a page prints, for a mark still to be placed to keep clear of:
  * boxes (views, texts, pictures, the title block) and lines (dimensions,
- * leaders, cutting lines). `add` takes another box.
+ * leaders, cutting lines). `add` takes another box. `sides` gives the left
+ * and right sides of every box and line's extent that reaches into the band
+ * from `minY` to `maxY`: where a mark beside them may start or end.
  */
 interface PageObstacles {
   crosses(rect: PaperRect): boolean;
   add(rect: PaperRect): void;
+  sides(minY: number, maxY: number): number[];
 }
 
 function pageObstacles(
@@ -1241,6 +1251,10 @@ function pageObstacles(
   });
   return {
     add: (rect) => void rects.push(rect),
+    sides: (minY, maxY) =>
+      [...rects, ...lines.map((line) => line.bounds)].flatMap((box) =>
+        box.maxY > minY && box.minY < maxY ? [box.minX, box.maxX] : []
+      ),
     crosses: (rect) => {
       if (rects.some((box) => rectsOverlap(box, rect))) return true;
       // A line along the box's edge only touches it.
@@ -1586,8 +1600,12 @@ interface SectionNoteRequest {
  * (`frame`) by as much as it would overrun, and no further than the paper's
  * edge where the frame is too narrow for it: across the border's line it
  * would print over it. The first place on the paper that `obstacles` (the
- * border's line among them) leaves clear is
- * taken and added to them, for the next section's note.
+ * border's line among them) leaves clear is taken and added to them, for
+ * the next section's note. With none clear along the caption, each of those
+ * lines is tried again further along it, from the nearest out: against
+ * either side of the frame, and just past either side of every mark in its
+ * way, so a neighbouring view does not refuse a note the page has room for
+ * beside it (#2439).
  *
  * With none clear the note is `crowded`: it goes where it would have with
  * nothing else on the page, for the sheet on screen to keep saying so, and
@@ -1617,15 +1635,15 @@ function sectionNotePlacement(
   const half = textWidthMm(SECTION_APPROXIMATE_NOTE, SECTION_NOTE_MM) / 2;
   const within = (low: number, high: number) =>
     Math.min(Math.max(note.centerX, low), Math.max(high, low));
-  const x =
-    frame.maxX - frame.minX >= 2 * (half + inset)
-      ? within(frame.minX + inset + half, frame.maxX - inset - half)
-      : within(half + inset, paper.width - half - inset);
+  const wide = frame.maxX - frame.minX >= 2 * (half + inset);
+  const x = wide
+    ? within(frame.minX + inset + half, frame.maxX - inset - half)
+    : within(half + inset, paper.width - half - inset);
   const onPaper = (y: number) => y >= inset && y <= top;
-  const rectAt = (y: number): PaperRect => ({
-    minX: x - half,
+  const rectAt = (at: number, y: number): PaperRect => ({
+    minX: at - half,
     minY: y,
-    maxX: x + half,
+    maxX: at + half,
     maxY: y + SECTION_NOTE_MM
   });
   const line = SECTION_NOTE_MM + 1.5;
@@ -1636,10 +1654,36 @@ function sectionNotePlacement(
       candidates[0]! + away * k * line,
       candidates[2]! - away * k * line
     );
-  const clear = rows.find((y) => onPaper(y) && !obstacles.crosses(rectAt(y)));
+  const clear = rows.find(
+    (y) => onPaper(y) && !obstacles.crosses(rectAt(x, y))
+  );
   if (clear !== undefined) {
-    obstacles.add(rectAt(clear));
+    obstacles.add(rectAt(x, clear));
     return { x, y: clear, crowded: false };
+  }
+  // Further along each line: where the note's ends meet the frame, or clear
+  // a mark in its way, nearest first.
+  const [low, high] = wide
+    ? [frame.minX + inset + half, frame.maxX - inset - half]
+    : [half + inset, paper.width - half - inset];
+  for (const y of rows) {
+    if (!onPaper(y)) continue;
+    const along = [
+      low,
+      high,
+      ...obstacles
+        .sides(y - inset, y + SECTION_NOTE_MM + inset)
+        .flatMap((side) => [side + inset + half, side - inset - half])
+    ]
+      .filter((at) => at >= low - 1e-9 && at <= high + 1e-9)
+      .sort((a, b) => Math.abs(a - x) - Math.abs(b - x) || a - b);
+    const at = along.find(
+      (candidate) => !obstacles.crosses(rectAt(candidate, y))
+    );
+    if (at !== undefined) {
+      obstacles.add(rectAt(at, y));
+      return { x: at, y, crowded: false };
+    }
   }
   const y =
     candidates.find(onPaper) ?? Math.min(Math.max(candidates[0]!, inset), top);

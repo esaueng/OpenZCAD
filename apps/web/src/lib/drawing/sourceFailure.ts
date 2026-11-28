@@ -38,6 +38,44 @@ export function sheetFailedBodies(
 }
 
 /**
+ * #2382: what one build holds a sheet that draws `bodyIds` of it back by,
+ * the same rule for the active build and each configuration row's: the
+ * drawn bodies that stand in for a feature that failed (`failed`), and any
+ * other feature that failed in the build (`failedFeatures`, by name), which
+ * leaves the build not the design whether or not it left a body on a view —
+ * a revolve swept through no angle leaves none. `rowName`: the row whose
+ * build it is; absent, the active build.
+ */
+export function buildFailures(
+  bodyIds: readonly BodyId[],
+  build: {
+    failed?: ReadonlyMap<BodyId, { featureName: string }>;
+    failedFeatures?: readonly string[];
+  },
+  bodyName: (bodyId: BodyId) => string,
+  rowName?: string
+): { failed: SheetFailedBody[]; errors: SheetRowError[] } {
+  const failed = sheetFailedBodies(bodyIds, build.failed, bodyName).map(
+    (entry) => (rowName === undefined ? entry : { ...entry, rowName })
+  );
+  const named = new Set(failed.map((entry) => entry.featureName));
+  const others = [
+    ...new Set([
+      ...(build.failedFeatures ?? []),
+      ...[...(build.failed?.values() ?? [])].map((entry) => entry.featureName)
+    ])
+  ].filter((name) => !named.has(name));
+  const message = `${others.map((name) => `“${name}”`).join(', ')} failed to rebuild`;
+  return {
+    failed,
+    errors:
+      others.length === 0
+        ? []
+        : [rowName === undefined ? { message } : { rowName, message }]
+  };
+}
+
+/**
  * What a failure holds back: the export of a current sheet (false), the
  * Update of one that is out of date (true), or moving a view to the
  * configuration row (`'pinning'`).
@@ -52,9 +90,14 @@ function heldStep(step: SheetHeldStep): string {
       : 'export';
 }
 
-/** A configuration row a sheet draws that could not be built at all. */
+/**
+ * A build a sheet draws that is not the design: a configuration row that
+ * could not be built at all, or a build (the active one, or a row's) with a
+ * feature failing that left no body on the sheet standing in for it.
+ */
 export interface SheetRowError {
-  rowName: string;
+  /** The configuration row. Absent: the active build. */
+  rowName?: string;
   /** Why, as the build or the configuration table said it. */
   message: string;
 }
@@ -71,7 +114,21 @@ export function sheetRowErrorMessage(
   step: SheetHeldStep
 ): string | null {
   if (errors.length === 0) return null;
-  const byRow = new Map(errors.map((entry) => [entry.rowName, entry.message]));
+  const active = errors.flatMap((entry) =>
+    entry.rowName === undefined
+      ? [entry.message.trim().replace(/[.\s]+$/, '')]
+      : []
+  );
+  // The active build: History shows the failure, so the sheet points there.
+  if (active.length > 0)
+    return `${[...new Set(active)].join('; ')}, so this sheet would not show the design. Fix or suppress the failed feature in History, then ${heldStep(step)}.`;
+  const byRow = new Map(
+    errors.flatMap((entry) =>
+      entry.rowName === undefined
+        ? []
+        : [[entry.rowName, entry.message] as const]
+    )
+  );
   const names = [...byRow.keys()].map((name) => `“${name}”`);
   const reasons = [...byRow.values()].map((message) =>
     message.trim().replace(/[.\s]+$/, '')

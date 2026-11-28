@@ -669,6 +669,91 @@ describe('an edit ahead of a feature that already failed', () => {
     expect(kind.outcome).toBe('rejected');
   });
 
+  it('commits a rename that renames the bore’s standing failure in its sentence (#2439)', async () => {
+    // A path pattern failing for its disconnected curves names the sketch it
+    // runs along: renamed, the sentence changes, the failure does not.
+    const said = (name: string) =>
+      `Feature "Bore": The path's curves do not connect end to end (${name})`;
+    const failed = (built: Chain, name: string): FeatureWarning => ({
+      ...boreFailed(built),
+      message: said(name)
+    });
+    const typed = await rename({
+      failures: (built) => [failed(built, 'Shift')],
+      prior: (built) => ({
+        warnings: [said('Move')],
+        featureWarnings: [failed(built, 'Move')]
+      })
+    });
+    expect(typed.outcome).toBe('committed');
+    // On the saved sentences alone too.
+    const saved = await rename({
+      failures: (built) => [failed(built, 'Shift')],
+      prior: () => ({ warnings: [said('Move')] })
+    });
+    expect(saved.outcome).toBe('committed');
+    // A name that is not an entity's is the sentence's own: another failure.
+    const other = await rename({
+      failures: (built) => [failed(built, 'Rail')],
+      prior: (built) => ({
+        warnings: [said('Move')],
+        featureWarnings: [failed(built, 'Move')]
+      })
+    });
+    expect(other.outcome).toBe('rejected');
+  });
+
+  it('tells a standing kernel refusal by its code, not its sentence (#2439)', async () => {
+    const refused = (
+      built: Chain,
+      message: string,
+      code: string
+    ): FeatureWarning => ({
+      ...boreFailed(built),
+      message,
+      kind: 'refusal',
+      kernelRefusal: {
+        family: 'boolean',
+        operation: 'subtract',
+        category: 'invalid_topology',
+        code
+      }
+    });
+    const prior = (built: Chain) => ({
+      warnings: [BORE_FAILURE],
+      featureWarnings: [refused(built, BORE_FAILURE, 'open_shell')]
+    });
+    // Reworded, the same code: the failure the model had.
+    const reworded = await rename({
+      failures: (built) => [
+        refused(
+          built,
+          'Feature "Bore": The cut left an open shell.',
+          'open_shell'
+        )
+      ],
+      prior
+    });
+    expect(reworded.outcome).toBe('committed');
+    // The same sentence with another code: another failure.
+    const recoded = await rename({
+      failures: (built) => [refused(built, BORE_FAILURE, 'non_manifold')],
+      prior
+    });
+    expect(recoded.outcome).toBe('rejected');
+    // One with a code where the model's had none is not the same either.
+    const coded = await rename({
+      failures: (built) => [
+        { ...refused(built, BORE_FAILURE, 'open_shell'), kind: 'build-failed' }
+      ],
+      prior: (built) => ({
+        warnings: [BORE_FAILURE],
+        featureWarnings: [boreFailed(built)]
+      })
+    });
+    expect(coded.outcome).toBe('rejected');
+  });
+
   it('refuses an edit that moves a failing fillet’s edge picks, though it failed the same before (#2439)', async () => {
     // A block, moved, and a fillet on it that already failed for its
     // radius. The edit renames the move and, with it, re-points the fillet:
