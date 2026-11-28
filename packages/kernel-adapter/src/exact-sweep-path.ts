@@ -42,13 +42,33 @@ const PATH_JOIN_TOLERANCE = 1e-6;
  */
 export const PATH_ARC_END_TOLERANCE_MM = 1e-5;
 
+/**
+ * How near to closing an open arc must come, as its end gap over its
+ * radius, for the closed circle to be its second reading: the path the
+ * exact sweep may try when the kernel refuses the arc as drawn.
+ *
+ * It is not a tolerance of the kernel's and predicts none. The kernel joins
+ * path ends across a distance of its own that grows with how far the path
+ * stands from the model's origin; where an arc's ends fall inside it the
+ * kernel reads the path as closing on itself and refuses the open arc for
+ * the corner it then finds. Nothing here guesses where that happens: the
+ * arc is built open, and only the kernel's refusal of it brings the closed
+ * circle up. This ratio is only how far that may reach. Inside it the
+ * circle is the arc as drawn to within one part in 6000 of its length and
+ * 0.06° of direction where its ends meet; past it the arc was drawn
+ * visibly short of closing, and no refusal makes it a ring.
+ */
+export const PATH_ARC_CLOSABLE_RATIO = 1e-3;
+
 /** What a sketch arc is as a sweep path, read from its angles as drawn. */
 export type PathArcSpan =
   /**
    * It runs `sweep` radians counter-clockwise, in (0, 2π), and has two
-   * ends; it is built as `pieces` kernel edges of equal turn.
+   * ends; it is built as `pieces` kernel edges of equal turn. `closable`
+   * is whether the closed circle is its second reading (see
+   * {@link PATH_ARC_CLOSABLE_RATIO}), which only the exact sweep takes.
    */
-  | { kind: 'open'; sweep: number; pieces: number }
+  | { kind: 'open'; sweep: number; pieces: number; closable: boolean }
   /** A full turn: its ends are one point, so the path closes on itself. */
   | { kind: 'closed' }
   /** No length: the same angle twice, or a turn backwards onto its start. */
@@ -84,12 +104,17 @@ const quarterPieces = (sweep: number) =>
  * circle: while its ends stand more than {@link PATH_ARC_END_TOLERANCE_MM}
  * apart it is open (at a radius of 100 m an arc 1e-8° short of a full turn
  * has ends 0.0000175 mm apart and two caps), and nearer than that it is the
- * closed circle. Where the document's unit is larger than a millimetre the
- * kernel, which measures in that unit, cannot keep every such gap open: an
- * arc whose ends one kernel edge would merge is built as two, and one whose
- * ends the kernel would join as a path anyway is the closed circle it would
- * make of it. Otherwise (a sampled sweep) the arc keeps its quarter-turn
- * pieces short of a full turn, whatever its gap, as it always has.
+ * closed circle. Where the document's unit is larger than a millimetre one
+ * kernel edge, which the kernel measures in that unit, would merge ends
+ * that are still apart: such an arc is built as two edges. Otherwise (a
+ * sampled sweep) the arc keeps its quarter-turn pieces short of a full
+ * turn, whatever its gap, as it always has.
+ *
+ * Whether the kernel can keep an open arc's ends apart as a path is not
+ * decided here: that depends on where the path stands and is the kernel's
+ * to say. An open arc that nearly closes is marked `closable`, and the
+ * exact sweep reads it as the closed circle only after the kernel has
+ * refused it open.
  *
  * Either way an arc that barely left its start is nothing when its one
  * kernel edge would have ends the kernel cannot tell apart (it would sweep
@@ -113,23 +138,22 @@ export function pathArcSpan(
   const sweep = (degrees * Math.PI) / 180;
   const pieces = oneEdge ? 1 : quarterPieces(sweep);
   // An arc with no radius to measure by is left to the kernel to refuse.
-  if (!(radius > 0)) return { kind: 'open', sweep, pieces };
+  if (!(radius > 0)) return { kind: 'open', sweep, pieces, closable: false };
   const gap = chord(radius, degrees);
   const endTolerance = PATH_ARC_END_TOLERANCE_MM / millimetresPerUnit;
   if (degrees <= 180) {
     // A sliver is one kernel edge in either sweep.
     return gap <= Math.max(endTolerance, KERNEL_ARC_END_TOLERANCE)
       ? { kind: 'none' }
-      : { kind: 'open', sweep, pieces };
+      : { kind: 'open', sweep, pieces, closable: false };
   }
-  if (!oneEdge) return { kind: 'open', sweep, pieces };
-  if (gap <= Math.max(endTolerance, PATH_JOIN_TOLERANCE)) {
-    return { kind: 'closed' };
-  }
+  if (!oneEdge) return { kind: 'open', sweep, pieces, closable: false };
+  if (gap <= endTolerance) return { kind: 'closed' };
   return {
     kind: 'open',
     sweep,
-    pieces: gap <= KERNEL_ARC_END_TOLERANCE ? 2 : 1
+    pieces: gap <= KERNEL_ARC_END_TOLERANCE ? 2 : 1,
+    closable: gap <= radius * PATH_ARC_CLOSABLE_RATIO
   };
 }
 
@@ -146,15 +170,53 @@ export function pathJoinTolerance(reach: number): number {
 
 /**
  * How far two rounds' tangent points may be from meeting and still be read
- * as meeting, as a fraction of the lengths they were worked out from: the
- * line between the corners and the two trims the rounds take off it. Each
- * is a difference of the path's own points or a product of the radius, so
- * what the arithmetic loses (a few parts in 1e16) scales with them and not
- * with where the path stands: the same rounds meet, or overlap, at the
- * origin and ten kilometres from it. It is nothing a person could have
- * drawn: a tangent point is never moved further than this to close a path.
+ * as meeting, in units in the last place of the numbers the answer is
+ * worked out from. The question is whether
+ *
+ *     kept = length − startTrim − endTrim
+ *
+ * is zero for the line between two corners, and the most that sum can be
+ * off by when the rounds do meet as drawn is taken as
+ *
+ *     ROUND_MEET_ULPS · 2⁻⁵² · (|x₁| + |y₁| + |x₂| + |y₂|
+ *                               + startTrim + endTrim + length)
+ *
+ * Writing u = 2⁻⁵³ for the relative error of one rounded operation:
+ *
+ * - The line's four end coordinates are each stored to the nearest double,
+ *   within u of their own size, whether typed or worked out. The line is a
+ *   difference of them, so its length is off by up to u·Σ|coordinate|
+ *   however short it is: 10 km from the origin a 30.2 mm line is stored
+ *   7.45e-10 mm from 30.2. This is the term that grows with where the path
+ *   stands, and the only one.
+ * - `length` is two subtractions (each within u of its result) and a
+ *   hypot: about 3u of the length.
+ * - A trim is `radius · tan(turn / 2)`, the turn an `atan2` of a cross and
+ *   a dot of two unit directions: a dozen rounded operations, at worst
+ *   about 13u of the trim at a square corner.
+ * - The stored error of the end points also turns the lines, each by that
+ *   error over its length, and a turned line moves a trim by the trim's
+ *   share of it. A round cannot take more off a line than the line has, so
+ *   at square corners this is at most the coordinate term again for this
+ *   line and for each of its two neighbours, which stand where it does.
+ *
+ * Summed, a line between two square corners can be off by about 2 · 2⁻⁵²
+ * of the coordinates, 6.5 · 2⁻⁵² of the trims and 1.5 · 2⁻⁵² of the
+ * length. Sixteen is eight times the first and two and a half times the
+ * worst of the rest.
+ *
+ * The radius is not a term. A trim's error is a share of the trim, and a
+ * large radius on a shallow turn is a small trim: 1e-12 of a 100 km radius
+ * was 0.0001 mm, and read rounds overlapping by 0.000025 mm on 100 mm
+ * lines as meeting. What a corner's angle does is divide the turn's error
+ * by the sine of the turn, and the factor of eight is what covers that,
+ * for corners turning between about 6° and 174°. A shallower or sharper
+ * corner is deliberately given no more room. Its rounds are read as
+ * meeting only where the numbers bring them this close; otherwise they are
+ * the overlap or the sliver of line the numbers show, and the path is left
+ * to the kernel. An overlap a person could have drawn is never joined.
  */
-const ROUND_MEET_RATIO = 1e-12;
+const ROUND_MEET_ULPS = 16;
 
 /**
  * Where a whole circle used as a sweep path is seamed, as an angle in its
@@ -356,8 +418,17 @@ export function roundLineCorners(
     const startTrim = leading?.trim ?? 0;
     const endTrim = trailing?.trim ?? 0;
     const kept = here.length - startTrim - endTrim;
+    // The error of this sum (see ROUND_MEET_ULPS), not a share of the radius.
     const tolerance =
-      ROUND_MEET_RATIO * Math.max(here.length, startTrim, endTrim, radius);
+      ROUND_MEET_ULPS *
+      Number.EPSILON *
+      (Math.abs(here.from.x) +
+        Math.abs(here.from.y) +
+        Math.abs(here.to.x) +
+        Math.abs(here.to.y) +
+        startTrim +
+        endTrim +
+        here.length);
     if (kept < -tolerance) return null;
     if (kept > tolerance) {
       pieces.push({

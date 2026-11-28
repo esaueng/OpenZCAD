@@ -344,9 +344,9 @@ describe('exact sweep round corners (M04, v135)', { timeout: 120_000 }, () => {
     );
   });
 
-  // Review of #2455: whether two rounds meet is read from the path's own
-  // lengths, never from where it stands. Rounds of 15.000002 overlap by
-  // 0.000004 mm on the 30 mm straight, at the origin and 10 km along x.
+  // Review of #2455: a real overlap is one wherever the path stands. Rounds
+  // of 15.000002 overlap by 0.000004 mm on the 30 mm straight, at the origin
+  // and 10 km along x, where the coordinates can lose only 0.00000007 mm.
   for (const offset of [0, 10_000_000]) {
     const moved = elbows.map((entry) =>
       entry.objectKind === 'line'
@@ -388,6 +388,93 @@ describe('exact sweep round corners (M04, v135)', { timeout: 120_000 }, () => {
       );
     });
   }
+
+  // Review of #2455, round 3. Up 25, across 30.2, up 18, rounded at 15.1:
+  // the rounds exactly consume the middle line. 10 km along x the line's
+  // ends are stored to the nearest 0.0000000019 mm and it reads 7.45e-10 mm
+  // from 30.2, which a tolerance of 1e-12 of the line took for an overlap.
+  for (const offset of [0, 10_000_000]) {
+    it(`joins 15.1 mm rounds that exactly consume a 30.2 mm straight ${offset} mm along x`, async () => {
+      const path: SketchObjectData[] = [
+        { objectKind: 'line', x1: offset, y1: 0, x2: offset, y2: 25 },
+        { objectKind: 'line', x1: offset, y1: 25, x2: offset + 30.2, y2: 25 },
+        {
+          objectKind: 'line',
+          x1: offset + 30.2,
+          y1: 25,
+          x2: offset + 30.2,
+          y2: 43
+        }
+      ];
+      const { document, bodyId } = await built(
+        sweepWith(
+          profileSketch(createProjectDocument('Moved 15.1', user), {
+            objectKind: 'circle',
+            radius: 3,
+            centerX: offset,
+            centerY: 0
+          }),
+          path,
+          { cornerRadius: 15.1 }
+        )
+      );
+      expect(document.derived.warnings).toEqual([]);
+      expect(document.derived.featureWarnings ?? []).toEqual([]);
+      expect(surfaceCounts(document, bodyId)).toEqual({
+        plane: 2,
+        cylinder: 2,
+        torus: 2
+      });
+      const centreLine = 9.9 + 2.9 + 2 * 15.1 * (Math.PI / 2);
+      expect(
+        rel(
+          document.derived.bodyRepresentations[bodyId]!.volume,
+          Math.PI * 9 * centreLine
+        )
+      ).toBeLessThan(1e-6);
+    });
+  }
+
+  // Review of #2455, round 3. Three lines turning 0.001 rad at each joint,
+  // rounded at 100 m: each round takes 50 mm off the lines beside it, and
+  // the middle line is 0.00000005 mm short of the 100 mm they need. A
+  // tolerance of 1e-12 of the radius (0.0000001 mm) read that as meeting
+  // and built the path. The review's own case, a 100 km radius and a
+  // 0.000025 mm overlap, is pinned on `roundLineCorners` in
+  // exact-sweep-path.test.ts: at that radius the pinned kernel's own
+  // rounding is unsteady (it builds that path itself, and refuses one whose
+  // rounds fit), so nothing of the adapter's can be read from a document.
+  it('refuses 100 m rounds that overlap by 0.00000005 mm on shallow turns', async () => {
+    const radius = 1e5;
+    const turn = 2 * Math.atan(50 / radius);
+    const middle = 100 - 5e-8;
+    const bend = {
+      x: middle * Math.sin(turn),
+      y: 100 + middle * Math.cos(turn)
+    };
+    const { document, bodyId } = await built(
+      sweepWith(
+        profileSketch(createProjectDocument('Shallow', user), roundProfile(3)),
+        [
+          { objectKind: 'line', x1: 0, y1: 0, x2: 0, y2: 100 },
+          { objectKind: 'line', x1: 0, y1: 100, x2: bend.x, y2: bend.y },
+          {
+            objectKind: 'line',
+            x1: bend.x,
+            y1: bend.y,
+            x2: bend.x + 100 * Math.sin(2 * turn),
+            y2: bend.y + 100 * Math.cos(2 * turn)
+          }
+        ],
+        { cornerRadius: radius }
+      )
+    );
+    expect(document.derived.bodyRepresentations[bodyId]).toBeUndefined();
+    const [warning] = document.derived.featureWarnings ?? [];
+    expect(plainRefusal(warning!.message).message).toBe(
+      'A round corner of radius 100000 does not fit the curves beside it. Use a smaller corner radius.'
+    );
+  });
 
   // Rounds of 6000 exactly consume the 12 m straight between the corners.
   const gappedBy = (gap: number): SketchObjectData[] => [

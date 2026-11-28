@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { PlaneBasis } from '@openzcad/geometry';
 import {
   KERNEL_ARC_END_TOLERANCE,
+  PATH_ARC_CLOSABLE_RATIO,
   PATH_ARC_END_TOLERANCE_MM,
   circlePathSeamAngle,
   pathArcSpan,
@@ -101,7 +102,8 @@ describe('sweep path arc span', () => {
     expect(pathArcSpan(180, 450, 30, { oneEdge: false })).toEqual({
       kind: 'open',
       sweep: rad(270),
-      pieces: 3
+      pieces: 3,
+      closable: false
     });
     // A full turn is still closed, and refused by a sampled sweep by name.
     expect(pathArcSpan(180, 540, 20, { oneEdge: false })).toEqual({
@@ -133,17 +135,22 @@ describe('sweep path arc span', () => {
         });
       for (const gapMm of [0.00015, 0.00005]) {
         const span = at(gapMm);
-        expect(span.kind, `${unit}, ${gapMm} mm`).toBe(
-          // A metre document's kernel joins path ends 0.001 mm apart.
-          unit === 'm' ? 'closed' : 'open'
-        );
+        // Open in every unit, a metre document's too: whether the kernel
+        // can keep such ends apart there is the kernel's to say, and the
+        // closed circle is this arc's second reading if it cannot.
+        expect(span.kind, `${unit}, ${gapMm} mm`).toBe('open');
         if (span.kind === 'open') {
           const gapInUnits = gapMm / millimetresPerUnit;
           expect(span.pieces).toBe(
             gapInUnits <= KERNEL_ARC_END_TOLERANCE ? 2 : 1
           );
+          expect(span.closable).toBe(true);
         }
-        expect(at(gapMm, false)).toMatchObject({ kind: 'open', pieces: 4 });
+        expect(at(gapMm, false)).toMatchObject({
+          kind: 'open',
+          pieces: 4,
+          closable: false
+        });
       }
       expect(at(0.000005).kind, unit).toBe('closed');
       expect(at(0.000005, false)).toMatchObject({ kind: 'open', pieces: 4 });
@@ -153,6 +160,48 @@ describe('sweep path arc span', () => {
       kind: 'open',
       pieces: 1
     });
+  });
+
+  // Review of #2455, round 3: no join distance of the kernel's is guessed
+  // at. An open arc is built open, and only one that nearly closes may be
+  // read again as the closed circle when the kernel refuses it.
+  it('offers the closed circle only for an arc that nearly closes', () => {
+    const degreesFor = (gap: number, radius: number) =>
+      (2 * Math.asin(gap / (2 * radius)) * 180) / Math.PI;
+    for (const radius of [0.02, 20, 100_000]) {
+      const closable = (gap: number, oneEdge = true) => {
+        const span = pathArcSpan(180, 540 - degreesFor(gap, radius), radius, {
+          oneEdge,
+          // Metres at the smallest radius, so its gaps are above the
+          // 0.00001 mm inside which an arc is the closed circle outright.
+          millimetresPerUnit: radius < 1 ? 1000 : 1
+        });
+        if (span.kind !== 'open') throw new Error(`Expected open: ${gap}`);
+        return span.closable;
+      };
+      // A thousandth of the radius, either side.
+      expect(closable(radius * PATH_ARC_CLOSABLE_RATIO * 0.9)).toBe(true);
+      expect(closable(radius * PATH_ARC_CLOSABLE_RATIO * 1.1)).toBe(false);
+      // A sampled sweep has one reading, its quarter turns.
+      expect(closable(radius * PATH_ARC_CLOSABLE_RATIO * 0.9, false)).toBe(
+        false
+      );
+    }
+    // 359° of a radius-20 circle stops 0.35 mm short: an open arc, only.
+    expect(pathArcSpan(180, 539, 20)).toMatchObject({ closable: false });
+    // An arc that barely left its start is no nearer to closing.
+    expect(pathArcSpan(180, 180.01, 20)).toMatchObject({
+      kind: 'open',
+      closable: false
+    });
+    // The split arc of an inch document, 0.00015 mm short: two edges, with
+    // the closed circle to fall back on. The span has no position to read,
+    // so it is the same arc 200 m from the origin.
+    expect(
+      pathArcSpan(180, 540 - degreesFor(0.00015, 20), 20 / 25.4, {
+        millimetresPerUnit: 25.4
+      })
+    ).toMatchObject({ kind: 'open', pieces: 2, closable: true });
   });
 
   it('leaves an arc with no radius to the kernel', () => {
@@ -329,16 +378,17 @@ describe('round corners on a path of lines', () => {
   ];
 
   it('joins tangent points only as far apart as the arithmetic could put them', () => {
-    // A radius δ too large overlaps the rounds by 2δ. On the 30 m straight
-    // the arithmetic is good to 3e-8 mm (1e-12 of it): inside that the
+    // A radius δ too large overlaps the rounds by 2δ. The middle line's
+    // end coordinates, its length and its two trims sum to 140 m, and the
+    // arithmetic is good to 16 × 2⁻⁵² of that, 5e-10 mm: inside it the
     // rounds meet, outside it they overlap and the path is refused.
     expect(roundLineCorners(farElbows, 15_000)!.consumedLines).toBe(1);
-    expect(roundLineCorners(farElbows, 15_000 + 1e-8)!.consumedLines).toBe(1);
-    expect(roundLineCorners(farElbows, 15_000 + 2e-8)).toBeNull();
+    expect(roundLineCorners(farElbows, 15_000 + 1e-10)!.consumedLines).toBe(1);
+    expect(roundLineCorners(farElbows, 15_000 + 1e-9)).toBeNull();
     expect(roundLineCorners(farElbows, 15_000.00001)).toBeNull();
-    // On the 30 mm straight: 3e-11 mm.
-    expect(roundLineCorners(elbows, 15 + 1e-11)!.consumedLines).toBe(1);
-    expect(roundLineCorners(elbows, 15 + 2e-11)).toBeNull();
+    // On the 30 mm straight: 5e-13 mm.
+    expect(roundLineCorners(elbows, 15 + 1e-13)!.consumedLines).toBe(1);
+    expect(roundLineCorners(elbows, 15 + 1e-12)).toBeNull();
     expect(roundLineCorners(elbows, 15.00000001)).toBeNull();
   });
 
@@ -356,10 +406,10 @@ describe('round corners on a path of lines', () => {
     ]);
   });
 
-  it('reads rounds as meeting by the path’s own lengths, wherever it stands', () => {
+  it('refuses a real overlap wherever the path stands', () => {
     // Review of #2455: two rounds of 15.000002 overlap by 0.000004 mm on the
-    // 30 mm straight. Moved 10 km along x, the coordinates are 1e7 but the
-    // lines, the trims and the overlap are the same, and so is the answer.
+    // 30 mm straight. Moved 10 km along x and y the coordinates are 1e7,
+    // and what they can lose (1.4e-7 mm) is still far below that overlap.
     for (const offset of [0, 1_000_000, 10_000_000]) {
       const moved = elbows.map((entry) =>
         line(
@@ -374,6 +424,69 @@ describe('round corners on a path of lines', () => {
       expect(roundLineCorners(moved, 15.000002), `${offset}`).toBeNull();
       expect(roundLineCorners(moved, 15.00001), `${offset}`).toBeNull();
     }
+  });
+
+  // Review of #2455, round 3. Up 25, across 30.2, up 18: rounds of 15.1
+  // exactly consume the middle line. 10 km along x its ends are stored to
+  // the nearest 1.9e-9 mm, so the line reads 7.45e-10 mm from 30.2; a
+  // tolerance of 1e-12 of the line (3e-11 mm) took that for an overlap.
+  it('joins rounds that meet as drawn where the coordinates cannot say so exactly', () => {
+    for (const offset of [0, 200_000, 10_000_000]) {
+      const path = [
+        line('a', offset, 0, offset, 25),
+        line('b', offset, 25, offset + 30.2, 25),
+        line('c', offset + 30.2, 25, offset + 30.2, 43)
+      ];
+      const rounded = roundLineCorners(path, 15.1);
+      expect(rounded, `${offset}`).not.toBeNull();
+      expect(rounded!.consumedLines, `${offset}`).toBe(1);
+      expect(rounded!.pieces.map((piece) => piece.kind)).toEqual([
+        'line',
+        'arc',
+        'arc',
+        'line'
+      ]);
+      // A real overlap there is still one: 0.000004 mm against 7e-8.
+      expect(roundLineCorners(path, 15.100002), `${offset}`).toBeNull();
+    }
+  });
+
+  // Review of #2455, round 3. Three 100 mm lines turning 0.000001 rad at
+  // each joint, rounded at 100 km: each round takes 50 mm off the lines
+  // beside it. A tolerance that grew with the radius (1e-12 of it, 0.0001
+  // mm) read rounds overlapping by 0.000025 mm as meeting.
+  it('does not let a large radius hide an overlap the lines can show', () => {
+    const radius = 1e8;
+    const turn = 2 * Math.atan(50 / radius);
+    const shallow = (middle: number) => {
+      const bend = {
+        x: middle * Math.cos(turn),
+        y: middle * Math.sin(turn)
+      };
+      return [
+        line('a', -100, 0, 0, 0),
+        line('b', 0, 0, bend.x, bend.y),
+        line(
+          'c',
+          bend.x,
+          bend.y,
+          bend.x + 100 * Math.cos(2 * turn),
+          bend.y + 100 * Math.sin(2 * turn)
+        )
+      ];
+    };
+    expect(roundLineCorners(shallow(100 - 2.5e-5), radius)).toBeNull();
+    expect(roundLineCorners(shallow(100 - 1e-6), radius)).toBeNull();
+    // With room to spare the rounds simply fit, a piece of each line kept.
+    const fits = roundLineCorners(shallow(101), radius)!;
+    expect(fits.consumedLines).toBe(0);
+    expect(fits.pieces.map((piece) => piece.kind)).toEqual([
+      'line',
+      'arc',
+      'line',
+      'arc',
+      'line'
+    ]);
   });
 
   /** Rounds of 6000 exactly consume the 12 m straight. */
