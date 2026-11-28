@@ -38,7 +38,11 @@ import {
   type UnitSystem,
   type ProjectDocument
 } from '@openzcad/shared';
-import { DrawingWorkspace, resetRetainedProjections } from './DrawingWorkspace';
+import {
+  DrawingWorkspace,
+  keptDrawingWhen,
+  resetRetainedProjections
+} from './DrawingWorkspace';
 import { AppShell } from './AppShell';
 import CompactModeTray from './compact/CompactModeTray';
 import { ANNOTATION_TOOLS } from '../lib/drawing/toolKeys';
@@ -65,7 +69,21 @@ import {
   type ProjectionBodyInput
 } from '../lib/drawing/projectView';
 import type * as SheetSources from '../lib/drawing/sheetSources';
+import type * as DesktopBridge from '../lib/desktopBridge';
 import { COMPACT_PANEL_ORDER } from './compact/panelSheet';
+
+// A drawing export is saved here, not downloaded.
+const saved = vi.hoisted(() => [] as { name: string; text: string }[]);
+vi.mock('../lib/desktopBridge', async (importOriginal) => {
+  const actual = await importOriginal<typeof DesktopBridge>();
+  return {
+    ...actual,
+    saveCadTextFile: vi.fn((name: string, _format: string, text: string) => {
+      saved.push({ name, text });
+      return Promise.resolve(true);
+    })
+  };
+});
 
 // Pass-through, counted: fingerprinting is the costly step a drag must skip.
 vi.mock('../lib/drawing/sheetSources', async (importOriginal) => {
@@ -5241,6 +5259,87 @@ describe('DrawingWorkspace export integrity', () => {
       screen.getByRole<HTMLButtonElement>('button', { name: 'Export PDF' })
         .disabled
     ).toBe(true);
+  });
+
+  it('says why the Update is withheld, and that an export is the earlier drawing (#2382)', async () => {
+    resetRetainedProjections();
+    saved.length = 0;
+    const document = withSheets([starter(fingerprint())]);
+    const first = render(
+      <DrawingWorkspace document={document} {...shared()} />
+    );
+    await drawn();
+    const drawnAt = Date.now();
+    // Leave Draw, change the model so that its cut fails, come back.
+    first.unmount();
+    const bodies = { [bodyId]: cube(12) };
+    const props = {
+      ...shared(),
+      bodies,
+      requestTessellation: displayTessellation(bodies)
+    };
+    const { rerender } = render(
+      <DrawingWorkspace
+        document={document}
+        {...props}
+        failedBodies={failedCut}
+      />
+    );
+    // No Update, and no chip to say the model changed: the reason is on
+    // the sheet's banner, with what an export writes meanwhile.
+    expect(screen.queryByRole('button', { name: /Update/ })).toBeNull();
+    const banner = screen.getByRole('status');
+    expect(banner.className).toBe('drawing-banner is-blocked');
+    expect(banner.textContent).toBe(
+      '“Cut 3” failed to rebuild, so Cube is not the design and this sheet would not show it. Fix or suppress the failed feature in History, then Update the sheet to export it. Export now writes this sheet as drawn, before the latest model change.'
+    );
+    // The earlier drawing is still on the sheet, and exports.
+    const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
+    expect(
+      canvas.querySelectorAll('.drawing-view.is-placeholder')
+    ).toHaveLength(0);
+    const svg = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Export SVG'
+    });
+    expect(svg.disabled).toBe(false);
+    fireEvent.click(svg);
+    await waitFor(() => expect(saved).toHaveLength(1));
+    // The export says which drawing it wrote, and when that was drawn.
+    await waitFor(() =>
+      expect(props.onStatus).toHaveBeenCalledWith(
+        `Exported the earlier drawing, drawn ${keptDrawingWhen(drawnAt, Date.now())}, to Bracket-Sheet-1.svg.`
+      )
+    );
+
+    // Once the cut builds the banner goes and the Update is offered, with
+    // the chip that says the model changed.
+    rerender(<DrawingWorkspace document={document} {...props} />);
+    expect(screen.getByRole('button', { name: /Update/ })).toBeTruthy();
+    expect(screen.getByRole('status').className).toBe(
+      'drawing-sync is-outdated'
+    );
+    // An export of a current sheet is the drawing, as before.
+    resetRetainedProjections();
+    const current = shared();
+    cleanup();
+    render(<DrawingWorkspace document={document} {...current} />);
+    await drawn();
+    fireEvent.click(screen.getByRole('button', { name: 'Export SVG' }));
+    await waitFor(() =>
+      expect(current.onStatus).toHaveBeenCalledWith(
+        'Exported the drawing to Bracket-Sheet-1.svg.'
+      )
+    );
+  });
+
+  it('says when a kept drawing was drawn: the time, and the day when not today', () => {
+    const noon = new Date(2026, 10, 28, 12, 0).getTime();
+    const morning = new Date(2026, 10, 28, 9, 5).getTime();
+    const yesterday = new Date(2026, 10, 27, 17, 40).getTime();
+    expect(keptDrawingWhen(morning, noon)).toMatch(/^at \D*0?9\D05/);
+    expect(keptDrawingWhen(yesterday, noon)).toMatch(
+      /^on .*27.* at \D*(17|0?5)\D40/
+    );
   });
 
   it('refuses to export a dimension that runs off the paper, naming it (#2166)', async () => {

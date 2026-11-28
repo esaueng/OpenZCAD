@@ -743,9 +743,29 @@ interface KeptDrawing {
   rowHoles: ReadonlyMap<string, HoleCalloutLookup | null>;
   /** When it was last kept, in keeping order: the oldest go first. */
   stamp: number;
+  /**
+   * When the sheet was first drawn complete from this model (epoch
+   * milliseconds), for an export of it to say which drawing was written.
+   */
+  drawnAt: number;
 }
 
 let keptStamp = 0;
+
+/**
+ * When a kept drawing was drawn, as an export of it says: the time, with
+ * the day when that is not today.
+ */
+export function keptDrawingWhen(drawnAt: number, now: number): string {
+  const drawn = new Date(drawnAt);
+  const time = drawn.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+  return drawn.toDateString() === new Date(now).toDateString()
+    ? `at ${time}`
+    : `on ${drawn.toLocaleDateString([], { day: 'numeric', month: 'short' })} at ${time}`;
+}
 
 /**
  * F06: lets the oldest kept drawings go while what the kept drawings hold of
@@ -5324,7 +5344,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       configurationKey,
       rowBodies,
       rowHoles: liveRowHoles,
-      stamp: keptStamp
+      stamp: keptStamp,
+      drawnAt: same?.drawnAt ?? Date.now()
     };
     keptDrawings.set(
       shownSheet.sheetId,
@@ -6295,14 +6316,17 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                 ? sheetPageToDxf(page)
                 : sheetPageToSvg(page, sheet.name, svgPictures ?? undefined)
             );
+      const leftOut =
+        format === 'dxf' && pictureCount > 0
+          ? ' (its pictures are left out: DXF R12 cannot embed them)'
+          : '';
       props.onStatus(
-        saved
-          ? `Exported the drawing to ${fileName}${
-              format === 'dxf' && pictureCount > 0
-                ? ' (its pictures are left out: DXF R12 cannot embed them)'
-                : ''
-            }.`
-          : 'Drawing export cancelled.'
+        !saved
+          ? 'Drawing export cancelled.'
+          : keptDrawing
+            ? // Not the model as it is now: the file is the kept drawing.
+              `Exported the earlier drawing, drawn ${keptDrawingWhen(keptDrawing.drawnAt, Date.now())}, to ${fileName}${leftOut}.`
+            : `Exported the drawing to ${fileName}${leftOut}.`
       );
     } catch (error) {
       props.onStatus(
@@ -8126,6 +8150,14 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     outdated && exportReason === null
       ? `${sourceFailureReason ?? message ?? ''} Export now writes this sheet as drawn, before the latest model change.`.trim()
       : null;
+  // #2382: with the Update withheld for a failed feature, its chip (which
+  // says the model changed) is not shown either, and the exports stay on
+  // for the kept drawing: the reason is said where a refusal would be, as
+  // the compact Export page says it.
+  const heldUpdateNotice =
+    outdated && sourceFailureReason !== null && !failureBlocks
+      ? (outdatedExportWarning ?? sourceFailureReason)
+      : null;
   const exportBlocked =
     failureBlocks ||
     ((!message || keptDrawing !== null) &&
@@ -9348,6 +9380,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                 <Trash2 size={13} aria-hidden="true" /> Delete all broken
               </button>
             )}
+          </div>
+        ) : heldUpdateNotice && !compact ? (
+          <div className="drawing-banner is-blocked" role="status">
+            <span>{heldUpdateNotice}</span>
           </div>
         ) : null}
         <div className="drawing-canvas-area">
