@@ -11841,6 +11841,15 @@ export function App() {
         : new Map<BodyId, WithheldExportBody>(),
     [doc, featureAttribution]
   );
+  // Rows named "needs repair" for failures that leave every body standing,
+  // such as a transform whose target survives its own failure.
+  const failedHistoryFeatureIds = useMemo(
+    () =>
+      doc && featureAttribution?.derived === doc.derived
+        ? failedFeatureIds(featureAttribution.featureWarnings)
+        : new Set<FeatureId>(),
+    [doc, featureAttribution]
+  );
   // #2254: saved bodies a failed feature built nothing for. Nothing of them
   // is on screen, so the export names them instead of leaving them out unsaid.
   const omittedHistoryBodies = useMemo(
@@ -11855,15 +11864,6 @@ export function App() {
   const staleProjectionBodies = useMemo(
     () => (doc ? staleProjectionExportBodies(doc) : []),
     [doc]
-  );
-  // Rows named "needs repair" for failures that leave every body standing,
-  // such as a transform whose target survives its own failure.
-  const failedHistoryFeatureIds = useMemo(
-    () =>
-      doc && featureAttribution?.derived === doc.derived
-        ? failedFeatureIds(featureAttribution.featureWarnings)
-        : new Set<FeatureId>(),
-    [doc, featureAttribution]
   );
   /**
    * F06: what Assemble draws from other configuration rows, as an export of
