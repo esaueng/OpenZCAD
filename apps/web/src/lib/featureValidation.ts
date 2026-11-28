@@ -359,7 +359,10 @@ function failureCode(entry: FeatureWarning): string | null {
  * refused for it (#2439). Only a failure with no structured code is told by
  * its sentence, with every entity name in it a token (`names`, of each
  * document: `entityNameTokens`): renaming the sketch a failing path pattern
- * runs along renames it in the sentence, and is not a new failure.
+ * runs along renames it in the sentence, and is not a new failure. Both
+ * sentences are read with the names of both documents, whole words only, so
+ * renaming that sketch to a word the sentence already has ("path") does not
+ * make the same sentence read as another.
  *
  * With typed attribution for the model `before`, its failing records on the
  * feature answer it. A saved document carries only the sentences, which
@@ -389,8 +392,14 @@ export function featureFailedBefore(input: {
       ? entry.featureId === featureId
       : entry.featureName === featureName) &&
     (entry.kind === 'build-failed' || entry.kind === 'refusal');
-  const then = (message: string) => withEntityTokens(message, names?.before);
-  const now = (message: string) => withEntityTokens(message, names?.candidate);
+  // Each sentence read with every name either document has: a name only
+  // one has (the word a sketch was just renamed to) is a token in both, so
+  // a sentence that never named the entity reads alike in each. Where both
+  // have a name, each document's own entities stand for it.
+  const thenNames = names && new Map([...names.candidate, ...names.before]);
+  const nowNames = names && new Map([...names.before, ...names.candidate]);
+  const then = (message: string) => withEntityTokens(message, thenNames);
+  const now = (message: string) => withEntityTokens(message, nowNames);
   // What the candidate says of the feature: typed records, or else its
   // sentences, each standing for a failure of unknown kind.
   const reported: {

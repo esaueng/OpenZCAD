@@ -6,6 +6,8 @@ import {
 
 /** How far a view's on-screen name sits over a note it would cover (mm). */
 const VIEW_LABEL_NOTE_GAP_MM = 0.5;
+/** The least room between the top of a view's name and the paper's (mm). */
+const VIEW_LABEL_TOP_MM = 2;
 
 /**
  * #2439: the baseline, on the paper (y up), of a view's name in the editor
@@ -15,6 +17,13 @@ const VIEW_LABEL_NOTE_GAP_MM = 0.5;
  * where the export prints it (`composeSheetPage`); so the name, not the
  * note, gives way, and the sheet on screen keeps showing the note where the
  * file has it. `widthMm` and `sizeMm`: the name's, at the zoom on screen.
+ *
+ * The name stays on the paper: its baseline at most `sizeMm` plus
+ * `VIEW_LABEL_TOP_MM` under the paper's top (`paperHeightMm`), which is
+ * where the editor draws it, so the place chosen is the place drawn. Where
+ * that edge would push it back over a note, it goes under the view instead,
+ * likewise clear of the notes there, and over the note only when neither
+ * side has room.
  */
 export function viewLabelBaselineMm(input: {
   box: { x: number; y: number; width: number; height: number };
@@ -22,6 +31,7 @@ export function viewLabelBaselineMm(input: {
   sizeMm: number;
   widthMm: number;
   texts: readonly SheetText[];
+  paperHeightMm: number;
 }): number {
   const { box, pad, sizeMm, widthMm } = input;
   // A name's glyphs, about its baseline: descenders under, capitals over.
@@ -42,18 +52,30 @@ export function viewLabelBaselineMm(input: {
       }
     ];
   });
-  let baseline = box.y + box.height + pad;
-  // Each move lifts it past one note for good, so this ends.
-  for (let moved = 0; moved <= notes.length; moved += 1) {
-    const covered = notes.find(
+  const covered = (baseline: number) =>
+    notes.find(
       (note) =>
         note.minX < box.x + widthMm &&
         box.x < note.maxX &&
         note.minY < baseline + ascent &&
         baseline - descent < note.maxY
     );
-    if (!covered) break;
-    baseline = covered.maxY + VIEW_LABEL_NOTE_GAP_MM + descent;
+  const highest = input.paperHeightMm - sizeMm - VIEW_LABEL_TOP_MM;
+  let over = box.y + box.height + pad;
+  // Each move lifts it past one note for good, so this ends.
+  for (let moved = 0; moved <= notes.length; moved += 1) {
+    const note = covered(over);
+    if (!note) break;
+    over = note.maxY + VIEW_LABEL_NOTE_GAP_MM + descent;
   }
-  return baseline;
+  const kept = Math.min(over, highest);
+  if (!covered(kept)) return kept;
+  // Under the view, each move lowering it past one note for good.
+  let under = box.y - pad - ascent;
+  for (let moved = 0; moved <= notes.length; moved += 1) {
+    const note = covered(under);
+    if (!note) break;
+    under = note.minY - VIEW_LABEL_NOTE_GAP_MM - ascent;
+  }
+  return under - descent >= 0 && !covered(under) ? under : kept;
 }

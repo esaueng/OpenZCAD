@@ -779,11 +779,179 @@ const HIDDEN_SAME_LINE_MIN_COS = Math.cos(2 * HIDDEN_CURVE_STEP);
 const HIDDEN_SAME_LINE_WEDGE = Math.tan(HIDDEN_CURVE_STEP / 2);
 /**
  * How close two hidden lines of different edges must lie, on the paper, to
- * be one line (mm): the same curve sampled twice, as finely as the kernel
- * meshes a radial port and the saddle it cuts, with room for roundoff. Two
- * curves further apart are two, however coarsely either is sampled (#2439).
+ * be one line (mm), beyond what their chords sit from their curves: the
+ * same curve sampled twice, with room for the kernel's own error on the
+ * curve and roundoff. Two curves further apart are two (#2439).
  */
 const HIDDEN_COINCIDENT_MM = 0.01;
+
+/**
+ * The most a hidden curve's chords may sit from it on the paper (mm). The
+ * kernel samples a curve for the screen, in model units, so the sheet's
+ * scale enlarges its chords' sag: at 10:1 a Ø8 port's sit 18 µm inside its
+ * circle. A sheet draws each curve finer than this, wherever it is coarser
+ * (`hiddenLinesSampled`), so two samplings of one curve lie within this of
+ * each other, and of the curve, at any scale (#2439).
+ */
+const HIDDEN_SAG_MM = 0.01;
+/**
+ * The most chords a sheet draws one hidden line in, however long and curved,
+ * so a line costs at most this many segments to draw and compare: 4096, as
+ * many as a circle 68 m across on the paper needs within `HIDDEN_SAG_MM`.
+ * Past it, the line's chords are split evenly fewer times, and sit further
+ * from it: two edges are then one line within what those chords actually
+ * sag. With `HIDDEN_MAX_SPLIT`, neither binds on any paper: a kernel chord
+ * that turns the whole of its 0.24 rad step needs 64 pieces only on a curve
+ * 11 m across on the paper.
+ */
+const HIDDEN_MAX_SEGMENTS = 4096;
+/**
+ * The most a curve's chords turn, on the paper, from one to the next: the
+ * kernel's step (`HIDDEN_CURVE_STEP`) in space, and up to three times that
+ * where the projection flattens a circle to an ellipse a third as wide. A
+ * line that turns more has a corner there (`hiddenLinesSampled`).
+ */
+const HIDDEN_SMOOTH_TURN = Math.PI / 4;
+/** The most pieces one of the kernel's chords is split into. */
+const HIDDEN_MAX_SPLIT = 64;
+
+/**
+ * #2439: hidden lines on the paper, each drawn in chords that sit no more
+ * than `HIDDEN_SAG_MM` from its curve, and what each chord sits from it.
+ *
+ * A line is the kernel's sampling of a curve: its points are on the curve,
+ * its chords inside it. Between two points the curve is the cubic that
+ * leaves and arrives along its tangents there, each halfway between the
+ * chords that meet at the point. A circle sampled at even steps is one such
+ * curve to within its chords' sag times their turn; so is a piece of one
+ * that hidden-line removal cut short, whose part-chords keep their chords'
+ * direction. Where a line turns more than `HIDDEN_SMOOTH_TURN`, it has a
+ * corner (an edge seen edge-on turns back on itself), and at its ends no
+ * neighbour: the tangent there is taken as the chord's other end has it,
+ * as the circle through the chord's three points would. A chord is split
+ * evenly into as many pieces as bring each piece's sag (its curvature times
+ * its length squared, over eight) under `HIDDEN_SAG_MM`, at most
+ * `HIDDEN_MAX_SPLIT`, and a line into at most `HIDDEN_MAX_SEGMENTS`; a
+ * straight line is left as it is. The points the kernel gave are kept.
+ *
+ * `sag` holds, per line, what each drawn chord sits from the curve;
+ * `parent` the chord of the given line each one is a piece of.
+ */
+function hiddenLinesSampled(lines: readonly (readonly number[])[]): {
+  lines: (readonly number[])[];
+  sag: number[][];
+  parent: number[][];
+} {
+  const outLines: (readonly number[])[] = [];
+  const outSag: number[][] = [];
+  const outParent: number[][] = [];
+  for (const line of lines) {
+    const count = Math.floor(line.length / 2) - 1;
+    const length: number[] = [];
+    for (let s = 0; s < count; s += 1)
+      length.push(
+        Math.hypot(
+          line[s * 2 + 2]! - line[s * 2]!,
+          line[s * 2 + 3]! - line[s * 2 + 1]!
+        )
+      );
+    // The signed turn at each point between two chords, or NaN at a corner
+    // or where a chord has no length.
+    const turn: number[] = [NaN];
+    for (let s = 1; s < count; s += 1) {
+      const [ax, ay] = [
+        line[s * 2]! - line[s * 2 - 2]!,
+        line[s * 2 + 1]! - line[s * 2 - 1]!
+      ];
+      const [bx, by] = [
+        line[s * 2 + 2]! - line[s * 2]!,
+        line[s * 2 + 3]! - line[s * 2 + 1]!
+      ];
+      const angle = Math.atan2(ax * by - ay * bx, ax * bx + ay * by);
+      turn.push(
+        length[s - 1]! > 0 &&
+          length[s]! > 0 &&
+          Math.abs(angle) <= HIDDEN_SMOOTH_TURN
+          ? angle
+          : NaN
+      );
+    }
+    turn.push(NaN);
+    // Per chord: how far its tangents lean from it at either end, to the
+    // left, its curvature and how many pieces it is drawn in.
+    const lean: [number, number][] = [];
+    const curvature: number[] = [];
+    const split: number[] = [];
+    let total = 0;
+    for (let s = 0; s < count; s += 1) {
+      const L = length[s]!;
+      const atStart = turn[s]!;
+      const atEnd = turn[s + 1]!;
+      // The tangent at the chord's start, turned from it (clockwise for a
+      // curve turning left), and at its end, past it.
+      let a = -atStart / 2;
+      let b = atEnd / 2;
+      if (Number.isNaN(a)) a = Number.isNaN(b) ? 0 : -b;
+      if (Number.isNaN(b)) b = -a;
+      lean.push([a, b]);
+      // The cubic's offset is L·(a·t(1−t)² − b·t²(1−t)): its second
+      // derivative, per unit length squared, is largest at an end.
+      const k =
+        L > 0
+          ? Math.max(Math.abs(4 * a + 2 * b), Math.abs(4 * b + 2 * a)) / L
+          : 0;
+      curvature.push(k);
+      const pieces =
+        k > 0
+          ? Math.min(
+              HIDDEN_MAX_SPLIT,
+              Math.max(1, Math.ceil(L * Math.sqrt(k / (8 * HIDDEN_SAG_MM))))
+            )
+          : 1;
+      split.push(pieces);
+      total += pieces;
+    }
+    if (total > HIDDEN_MAX_SEGMENTS) {
+      const share = HIDDEN_MAX_SEGMENTS / total;
+      for (let s = 0; s < count; s += 1)
+        split[s] = Math.max(1, Math.floor(split[s]! * share));
+    }
+    const points: number[] = count >= 0 ? [line[0]!, line[1]!] : [];
+    const sag: number[] = [];
+    const parent: number[] = [];
+    for (let s = 0; s < count; s += 1) {
+      const [ax, ay] = [line[s * 2]!, line[s * 2 + 1]!];
+      const [bx, by] = [line[s * 2 + 2]!, line[s * 2 + 3]!];
+      const L = length[s]!;
+      const pieces = split[s]!;
+      const [a, b] = lean[s]!;
+      // Along the chord, and to its left. The tangents' length is the one
+      // that puts the cubic on a circular arc's middle.
+      const [ux, uy] = L > 0 ? [(bx - ax) / L, (by - ay) / L] : [0, 0];
+      const reach = L / Math.cos((Math.abs(a) + Math.abs(b)) / 4) ** 2;
+      for (let k = 1; k < pieces; k += 1) {
+        const t = k / pieces;
+        const start = t * (1 - t) ** 2;
+        const end = -t * t * (1 - t);
+        const along =
+          L * t * t * (3 - 2 * t) +
+          reach * (start * Math.cos(a) + end * Math.cos(b));
+        const off = reach * (start * Math.sin(a) + end * Math.sin(b));
+        points.push(ax + ux * along - uy * off, ay + uy * along + ux * off);
+      }
+      points.push(bx, by);
+      const piece = L / pieces;
+      for (let k = 0; k < pieces; k += 1) {
+        sag.push((curvature[s]! * piece * piece) / 8);
+        parent.push(s);
+      }
+    }
+    outLines.push(points);
+    outSag.push(sag);
+    outParent.push(parent);
+  }
+  return { lines: outLines, sag: outSag, parent: outParent };
+}
 
 /** The cell of the grid the drawn hidden segments are filed in (mm). */
 const HIDDEN_CELL_MM = 2;
@@ -806,10 +974,13 @@ const HIDDEN_CELL_MM = 2;
  * plus `HIDDEN_JOIN_MM`: what a chord may sit from its curve is its length
  * times the angle the line turns at its ends, over four (a chord's sagitta
  * doubled, as `triangleSag` has it; a turn past the tessellation's step is
- * a corner, not a curve). Two edges are one only where they coincide,
- * within `HIDDEN_COINCIDENT_MM`, never by their chords' sag: two curves
- * closer together than their chords sit from them, as concentric rings
- * 0.1 mm apart in 30 chords each are, stay two (#2439). Beside means
+ * a corner, not a curve). Two edges are one only where they coincide: each
+ * is first drawn finer than `HIDDEN_SAG_MM` (`hiddenLinesSampled`), so two
+ * samplings of one curve lie within that of each other at any scale, and
+ * two edges are one line within what the coarser of their drawn chords sags,
+ * plus `HIDDEN_COINCIDENT_MM`. Never by the kernel's chords' sag, which the
+ * sheet's scale enlarges: concentric rings 0.05 mm apart on the paper, in
+ * chords that sit 0.1 mm inside them, stay two (#2439). Beside means
  * abreast of it, not beyond its end (the end being a point `HIDDEN_JOIN_MM`
  * across): a line that carries on from the end of another is not a repeat
  * of it, however short its first piece.
@@ -820,13 +991,14 @@ const HIDDEN_CELL_MM = 2;
  * unbroken stretch a line of its own.
  */
 function hiddenLinesDrawnOnce(
-  lines: readonly (readonly number[])[],
+  given: readonly (readonly number[])[],
   sources: ArrayLike<number | undefined> | undefined,
   hiddenPenMm: number
 ): {
   lines: readonly (readonly number[])[];
   sources: ArrayLike<number | undefined> | undefined;
 } {
+  const { lines, sag, parent } = hiddenLinesSampled(given);
   const unitOf: number[] = [];
   const unitLength: number[] = [];
   const unitIds = new Map<string, number>();
@@ -853,8 +1025,18 @@ function hiddenLinesDrawnOnce(
     lengths.push(own);
   });
 
-  /** What each segment may sit from the curve it samples. */
-  const allowance = (line: readonly number[], own: number[]): number[] => {
+  /**
+   * What each of the kernel's chords may sit from the curve it samples,
+   * for each drawn piece of it: one edge over itself keeps its kernel
+   * chords' allowance, however finely they are drawn.
+   */
+  const allowance = (index: number): number[] => {
+    const line = given[index]!;
+    const own: number[] = [];
+    for (let i = 2; i + 1 < line.length; i += 2)
+      own.push(
+        Math.hypot(line[i]! - line[i - 2]!, line[i + 1]! - line[i - 1]!)
+      );
     const turn: number[] = [0];
     for (let i = 2; i + 3 < line.length; i += 2) {
       const [ax, ay] = [line[i]! - line[i - 2]!, line[i + 1]! - line[i - 1]!];
@@ -863,14 +1045,15 @@ function hiddenLinesDrawnOnce(
       turn.push(angle <= HIDDEN_CURVE_STEP ? angle : 0);
     }
     turn.push(0);
-    return own.map(
+    const chord = own.map(
       (length, s) => (length * Math.max(turn[s]!, turn[s + 1]!)) / 4
     );
+    return parent[index]!.map((s) => chord[s]!);
   };
 
   const sameLineMaxMm = hiddenPenMm / 2;
-  // The segments kept so far (two ends, an allowance and the edge each),
-  // filed under the cells they pass through.
+  // The segments kept so far (two ends, an allowance, the edge and the
+  // drawn chord's sag each), filed under the cells they pass through.
   const kept: number[] = [];
   const cells = new Map<string, number[]>();
   const file = (
@@ -879,10 +1062,11 @@ function hiddenLinesDrawnOnce(
     bx: number,
     by: number,
     slack: number,
-    unit: number
+    unit: number,
+    sagMm: number
   ) => {
     const id = kept.length;
-    kept.push(ax, ay, bx, by, slack, unit);
+    kept.push(ax, ay, bx, by, slack, unit, sagMm);
     const steps = Math.max(
       1,
       Math.ceil(Math.hypot(bx - ax, by - ay) / (HIDDEN_CELL_MM / 2))
@@ -903,7 +1087,8 @@ function hiddenLinesDrawnOnce(
     dx: number,
     dy: number,
     slack: number,
-    unit: number
+    unit: number,
+    sagMm: number
   ): boolean => {
     const cx = Math.floor(x / HIDDEN_CELL_MM);
     const cy = Math.floor(y / HIDDEN_CELL_MM);
@@ -922,7 +1107,7 @@ function hiddenLinesDrawnOnce(
           const reach =
             kept[id + 5] === unit
               ? slack + kept[id + 4]! + HIDDEN_JOIN_MM
-              : HIDDEN_COINCIDENT_MM;
+              : Math.max(sagMm, kept[id + 6]!) + HIDDEN_COINCIDENT_MM;
           if (
             off <= Math.min(sameLineMaxMm, reach) &&
             Math.max(-along, along - length) <=
@@ -944,20 +1129,22 @@ function hiddenLinesDrawnOnce(
   for (const unit of order)
     for (const index of linesOf[unit]!) {
       const line = lines[index]!;
-      const slacks = allowance(line, lengths[index]!);
+      const slacks = allowance(index);
+      const sags = sag[index]!;
       const flags = lengths[index]!.map((length, s) => {
         if (!(length > 0)) return false;
         const [ax, ay] = [line[s * 2]!, line[s * 2 + 1]!];
         const [bx, by] = [line[s * 2 + 2]!, line[s * 2 + 3]!];
         const [dx, dy] = [(bx - ax) / length, (by - ay) / length];
         const slack = slacks[s]!;
+        const own = sags[s]!;
         if (
-          drawn(ax, ay, dx, dy, slack, unit) &&
-          drawn((ax + bx) / 2, (ay + by) / 2, dx, dy, slack, unit) &&
-          drawn(bx, by, dx, dy, slack, unit)
+          drawn(ax, ay, dx, dy, slack, unit, own) &&
+          drawn((ax + bx) / 2, (ay + by) / 2, dx, dy, slack, unit, own) &&
+          drawn(bx, by, dx, dy, slack, unit, own)
         )
           return true;
-        file(ax, ay, bx, by, slack, unit);
+        file(ax, ay, bx, by, slack, unit, own);
         return false;
       });
       if (flags.includes(true)) {

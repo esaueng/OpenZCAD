@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { toFeatureId } from '@openzcad/shared';
+import type { FeatureWarning } from '@openzcad/shared';
 import {
+  entityNameTokens,
+  featureFailedBefore,
   PreviewRefusalError,
   refusingWarningDetail,
   splitRefusal,
@@ -515,5 +518,100 @@ describe('a rejected edit in the document unit', () => {
 
   it('leaves sizes bare without a unit', () => {
     expect(reject('Chamfer 1', null)?.message).toBe(sentence);
+  });
+});
+
+describe('a standing failure told by its sentence, across a rename (#2439)', () => {
+  const featureId = toFeatureId('feat_pattern');
+  const failure = (message: string): FeatureWarning => ({
+    featureId,
+    featureName: 'Pattern',
+    message,
+    kind: 'build-failed'
+  });
+  /** Whether the candidate's failure is the one the model had. */
+  const standing = (
+    before: string,
+    after: string,
+    names: { before: [string, string][]; candidate: [string, string][] }
+  ) => {
+    const tokens = (entries: [string, string][]) =>
+      entityNameTokens(entries.map(([id, name]) => ({ id, name })));
+    const input = {
+      featureName: 'Pattern',
+      featureId,
+      uniqueName: true,
+      names: {
+        before: tokens(names.before),
+        candidate: tokens(names.candidate)
+      }
+    };
+    return {
+      typed: featureFailedBefore({
+        ...input,
+        before: { warnings: [before], featureWarnings: [failure(before)] },
+        candidate: { warnings: [after], featureWarnings: [failure(after)] }
+      }),
+      saved: featureFailedBefore({
+        ...input,
+        before: { warnings: [before] },
+        candidate: { warnings: [after], featureWarnings: [failure(after)] }
+      })
+    };
+  };
+  const pattern: [string, string] = ['feat_pattern', 'Pattern'];
+
+  it('is the same failure when the sketch is renamed to a word the sentence has', () => {
+    // The path pattern needs 15 mm of a 10 mm path; its sketch "Guide" is
+    // renamed "path", and the kernel says what it said.
+    const said =
+      'Feature "Pattern": needs 15 mm along the path, which is 10 mm';
+    expect(
+      standing(said, said, {
+        before: [pattern, ['sketch_guide', 'Guide']],
+        candidate: [pattern, ['sketch_guide', 'path']]
+      })
+    ).toEqual({ typed: true, saved: true });
+    // And back again.
+    expect(
+      standing(said, said, {
+        before: [pattern, ['sketch_guide', 'path']],
+        candidate: [pattern, ['sketch_guide', 'Guide']]
+      })
+    ).toEqual({ typed: true, saved: true });
+    // Only as a whole word: "paths" is not the sketch.
+    const plural =
+      'Feature "Pattern": needs 15 mm along its paths, which are 10 mm';
+    expect(
+      standing(plural, plural, {
+        before: [pattern, ['sketch_guide', 'Guide']],
+        candidate: [pattern, ['sketch_guide', 'path']]
+      })
+    ).toEqual({ typed: true, saved: true });
+  });
+
+  it('follows the sketch renamed in the sentence, and nothing else', () => {
+    const said = (name: string) =>
+      `Feature "Pattern": The path's curves do not connect end to end (${name})`;
+    const renamed = {
+      before: [pattern, ['sketch_guide', 'Move']] as [string, string][],
+      candidate: [pattern, ['sketch_guide', 'Shift']] as [string, string][]
+    };
+    expect(standing(said('Move'), said('Shift'), renamed)).toEqual({
+      typed: true,
+      saved: true
+    });
+    // A name no entity has is the sentence's own: another failure.
+    expect(standing(said('Move'), said('Rail'), renamed)).toEqual({
+      typed: false,
+      saved: false
+    });
+    // A name that now stands for another entity is another failure too.
+    expect(
+      standing(said('Move'), said('Move'), {
+        before: [pattern, ['sketch_guide', 'Move']],
+        candidate: [pattern, ['sketch_other', 'Move']]
+      })
+    ).toEqual({ typed: false, saved: false });
   });
 });

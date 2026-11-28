@@ -1200,9 +1200,9 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
     });
-    // Nothing is built or drawn from the current rows until an Update.
+    // The current rows are built, to check them (#2439), but nothing is
+    // drawn from them until an Update.
     const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
-    expect(requestBodies).not.toHaveBeenCalled();
     expect(dimension(canvas, 90)).toBeNull();
     expect(
       canvas.querySelectorAll('.drawing-view.is-placeholder')
@@ -1270,9 +1270,10 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     );
     render(sizedWorkspace(sized.document, sheet, { requestBodies }));
     await screen.findByText('Model changed');
+    // Its row is built, to check it (#2439), and builds: the Update stays.
+    await waitFor(() => expect(requestBodies).toHaveBeenCalled());
     expect(screen.getByRole('button', { name: 'Update' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Export SVG' })).toBeDisabled();
-    expect(requestBodies).not.toHaveBeenCalled();
   });
 
   /**
@@ -1361,9 +1362,9 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     expect(svg.disabled).toBe(true);
     expect(screen.queryByText('Drawing up to date')).toBeNull();
     first.unmount();
-    // An out-of-date sheet's Update is refused, so no fence is saved.
+    // An out-of-date sheet names it and offers no Update (#2439), so no
+    // fence is saved.
     const onCommand = vi.fn<Props['onCommand']>(() => true);
-    const onStatus = vi.fn<Props['onStatus']>();
     const edited = setConfigurationCell(sized.document, {
       rowId: NARROW,
       column: sized.column,
@@ -1372,17 +1373,11 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     render(
       sizedWorkspace(edited, sheet, {
         onCommand,
-        onStatus,
         requestBodies: revolveFailsInNarrow
       })
     );
-    await screen.findByText('Model changed');
-    await userEvent.click(screen.getByRole('button', { name: 'Update' }));
-    await waitFor(() =>
-      expect(onStatus).toHaveBeenCalledWith(
-        reason('Update the sheet to export it')
-      )
-    );
+    await screen.findByText(reason('Update the sheet to export it'));
+    expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
     expect(onCommand).not.toHaveBeenCalled();
     expect(screen.queryByText('Drawing up to date')).toBeNull();
   });
@@ -1453,6 +1448,56 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     expect(screen.queryByText('Drawing up to date')).toBeNull();
   });
 
+  it('holds a sheet with no view on the active row to none of its failures (#2439)', async () => {
+    // Every view draws Narrow, which builds; Wide is active and a feature
+    // fails there. The sheet draws nothing of Wide's build.
+    const sheet = fronts(NARROW);
+    const first = render(
+      sizedWorkspace(sized.document, sheet, { failedFeatures: ['Edge bore'] })
+    );
+    await drawn(1);
+    await screen.findByText('Drawing up to date');
+    expect(
+      screen.getByRole('button', { name: 'Export SVG' })
+    ).not.toBeDisabled();
+    expect(screen.queryByText(/Edge bore/)).toBeNull();
+    first.unmount();
+    // Out of date, it is offered its Update, which saves.
+    const onCommand = vi.fn<Props['onCommand']>(() => true);
+    const edited = setConfigurationCell(sized.document, {
+      rowId: NARROW,
+      column: sized.column,
+      value: '45'
+    });
+    render(
+      sizedWorkspace(edited, sheet, {
+        onCommand,
+        failedFeatures: ['Edge bore']
+      })
+    );
+    await screen.findByText('Model changed');
+    await userEvent.click(screen.getByRole('button', { name: 'Update' }));
+    await waitFor(() => expect(onCommand).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(/Edge bore/)).toBeNull();
+  });
+
+  it('names a pinned row’s failure on an out-of-date sheet, and offers no Update (#2439)', async () => {
+    // Wide is active and builds; the sheet is out of date and the view
+    // pinned to Narrow draws a row whose bore fails: held back at once, as
+    // it would be with Narrow active.
+    const onCommand = vi.fn<Props['onCommand']>(() => true);
+    render(
+      sizedWorkspace(resized(), fronts(null, NARROW), {
+        onCommand,
+        requestBodies: boreFailsInNarrow()
+      })
+    );
+    await screen.findByText(narrowFailure('Update the sheet to export it'));
+    expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
+    expect(screen.queryByText('Drawing up to date')).toBeNull();
+    expect(onCommand).not.toHaveBeenCalled();
+  });
+
   it('refuses the Update that would fence a sheet to a pinned row’s failed feature (#2382)', async () => {
     const sheet = fronts(null, NARROW);
     const first = render(sizedWorkspace(sized.document, sheet));
@@ -1475,18 +1520,13 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       requestBodies: vi.fn(boreFailsInNarrow(() => fails))
     };
     const view = render(sizedWorkspace(edit('45'), sheet, options));
-    await screen.findByText('Model changed');
-    // Nothing of the row is built until the Update is asked for.
-    expect(options.requestBodies).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole('button', { name: 'Update' }));
-    await waitFor(() =>
-      expect(screen.queryByRole('button', { name: 'Update' })).toBeNull()
-    );
-    // The fence is not saved, and the sheet says why.
+    // The row is built as soon as the sheet is out of date (#2439): it
+    // names the failure, and offers no Update that would fence it.
+    await screen.findByText(narrowFailure('Update the sheet to export it'), {
+      exact: false
+    });
+    expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
     expect(onCommand).not.toHaveBeenCalled();
-    expect(onStatus).toHaveBeenCalledWith(
-      narrowFailure('Update the sheet to export it')
-    );
     expect(screen.queryByText('Drawing up to date')).toBeNull();
     // The drawing of the row as it last built still exports, as drawn.
     const kept = svgTexts(await exported('SVG'));
@@ -1613,10 +1653,12 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     const onStatus = vi.fn<Props['onStatus']>();
     const options = { onCommand, onStatus };
     const view = render(sizedWorkspace(narrowUnbuildable(), sheet, options));
-    await screen.findByText('Model changed');
-    await userEvent.click(screen.getByRole('button', { name: 'Update' }));
+    // Known as soon as the sheet is out of date (#2439), with no Update.
     const reason = narrowUnbuildableReason('Update the sheet to export it');
-    await waitFor(() => expect(statusWith(onStatus, reason)).toBe(true));
+    await screen.findByText(
+      (text) => reason.test(text.replace(/ Export now writes .*$/, '')),
+      { selector: 'p, span, div' }
+    );
     // No fence is saved: the sheet stays as it was last verified, and its
     // drawing of the row as it last built still exports, as drawn.
     expect(onCommand).not.toHaveBeenCalled();

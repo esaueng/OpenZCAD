@@ -4920,10 +4920,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     () => (pinScopes ? new Map([...rowScopes, ...pinScopes]) : rowScopes),
     [rowScopes, pinScopes]
   );
+  // Built for an out-of-date sheet too: a failure in a row a view draws
+  // holds the sheet back, and names itself, as one in the active row does.
   const builtRowBodies = useRowBodies(
     builtKeys,
     builtScopes,
-    status?.kind === 'ready' || checkingRows,
+    status?.kind === 'ready' ||
+      status?.kind === 'stale' ||
+      status?.kind === 'replaced' ||
+      checkingRows,
     document,
     props.requestBodies
   );
@@ -4962,16 +4967,20 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         : null;
     const drawnIds = (ids: readonly BodyId[]) =>
       targets ? ids.map((id) => targets.get(id) ?? id) : ids;
-    // The active build, held to the rule each other row's is.
-    const active = buildFailures(
-      drawnIds(
-        sheetBodyIds(
-          activeRowSheet(sheet, viewConfigurationRows(sheet, document))
-        )
-      ),
-      { failed: failedBodies, failedFeatures },
-      (id) => bodies[id]?.name ?? 'A body'
+    // The active build, held to the rule each other row's is, when a view
+    // draws it: a sheet whose views all draw other rows draws none of it.
+    const activeViews = activeRowSheet(
+      sheet,
+      viewConfigurationRows(sheet, document)
     );
+    const active =
+      activeViews.views.length > 0
+        ? buildFailures(
+            drawnIds(sheetBodyIds(activeViews)),
+            { failed: failedBodies, failedFeatures },
+            (id) => bodies[id]?.name ?? 'A body'
+          )
+        : { failed: [], errors: [] };
     // Each other row a view draws, once, in view order.
     const rows = new Map<string, BodyId[]>();
     for (const view of keySheets.get(sheet.sheetId)?.views ?? []) {
@@ -9561,7 +9570,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                 pad,
                 sizeMm: labelSizeMm,
                 widthMm: textWidthMm(shownLabel, labelSizeMm),
-                texts: page?.texts ?? []
+                texts: page?.texts ?? [],
+                paperHeightMm: paper.height
               });
               return (
                 <g
@@ -9588,7 +9598,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                   <text
                     className="drawing-view-label"
                     x={box.x}
-                    y={Math.max(labelSizeMm + 2, paper.height - labelBaseline)}
+                    y={paper.height - labelBaseline}
                     fontSize={labelSizeMm}
                   >
                     {shownLabel}

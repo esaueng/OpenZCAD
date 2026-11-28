@@ -625,6 +625,25 @@ describe('hidden edges export as hidden (#2073)', () => {
     expect(runLength(runs[0]!)).toBeCloseTo(20 * 1.75, 1);
   });
 
+  /**
+   * Whether a closed run is a ring of this radius about the origin: every
+   * point on it, every chord within the sheet's 10 µm sag of it.
+   */
+  function isRing(run: { points: number[]; closed: boolean }, radius: number) {
+    const { points } = run;
+    for (let i = 0; i + 1 < points.length; i += 2) {
+      const [ax, ay] = [points[i]!, points[i + 1]!];
+      const [bx, by] = [
+        points[(i + 2) % points.length]!,
+        points[(i + 3) % points.length]!
+      ];
+      if (Math.abs(Math.hypot(ax, ay) - radius) > 1e-4) return false;
+      const middle = Math.hypot((ax + bx) / 2, (ay + by) / 2);
+      if (Math.abs(middle - radius) > 0.01) return false;
+    }
+    return run.closed;
+  }
+
   it('keeps two curves a visible distance apart, however coarsely sampled', () => {
     // The inner and outer wall of a tube, half a millimetre apart on the
     // paper, in 30 chords each: either's chords sit 0.23 mm inside its
@@ -633,8 +652,28 @@ describe('hidden edges export as hidden (#2073)', () => {
     const inner = arc(41.5, 0.1, 0.1 + 2 * Math.PI, 30);
     const runs = joinHiddenRuns([outer, inner], [1, 2]);
     expect(runs).toHaveLength(2);
-    expect(runs.every((run) => run.closed)).toBe(true);
-    expect(runs.map((run) => run.points.length)).toEqual([60, 60]);
+    // Each drawn whole, finer than its chords, through the points it had.
+    expect(isRing(runs[0]!, 42)).toBe(true);
+    expect(isRing(runs[1]!, 41.5)).toBe(true);
+    expect(runs[0]!.points.slice(0, 2)).toEqual(outer.slice(0, 2));
+    expect(runs.map((run) => run.points.length % 60)).toEqual([0, 0]);
+  });
+
+  it('draws a curve the sheet enlarges in chords within 10 µm of it (#2439)', () => {
+    // A Ø80 circle on the paper in 105 chords, as a Ø8 port at 10:1: its
+    // chords sit 18 µm inside it. A straight line keeps its two points.
+    const [ring] = joinHiddenRuns([arc(40, 0, 2 * Math.PI, 105)], [1]);
+    expect(40 * (1 - Math.cos(Math.PI / 105))).toBeGreaterThan(0.017);
+    expect(isRing(ring!, 40)).toBe(true);
+    expect(ring!.points.length).toBe(2 * 2 * 105);
+    expect(joinHiddenRuns([[0, 0, 50, 0]], [1])).toEqual([
+      { points: [0, 0, 50, 0], closed: false }
+    ]);
+    // However large, at most 4096 chords: 200 that sit 12 mm inside a
+    // circle 200 m across would take 7200.
+    const [huge] = joinHiddenRuns([arc(1e5, 0, 2 * Math.PI, 200)], [1]);
+    expect(huge!.points.length / 2).toBeLessThanOrEqual(4096);
+    expect(huge!.points.length / 2).toBeGreaterThan(3000);
   });
 
   it('keeps concentric rings apart that the hidden pen would print as two (#2439)', () => {
@@ -645,7 +684,39 @@ describe('hidden edges export as hidden (#2073)', () => {
     const inner = arc(10, 0, 2 * Math.PI, 27);
     const runs = joinHiddenRuns([outer, inner], [1, 2]);
     expect(runs).toHaveLength(2);
-    expect(runs.map((run) => run.points.length)).toEqual([54, 54]);
+    expect(isRing(runs[0]!, 10.1)).toBe(true);
+    expect(isRing(runs[1]!, 10)).toBe(true);
+    // Ø20.0 and Ø20.1, 0.05 mm apart, in 27 chords 0.067 mm inside them:
+    // drawn within 10 µm of their circles, still two.
+    const wide = arc(10.05, 0, 2 * Math.PI, 27);
+    const narrow = arc(10, 0, 2 * Math.PI, 27);
+    expect(10 * (1 - Math.cos(Math.PI / 27))).toBeGreaterThan(0.05);
+    const rings = joinHiddenRuns([wide, narrow], [1, 2]);
+    expect(rings).toHaveLength(2);
+    expect(isRing(rings[0]!, 10.05)).toBe(true);
+    expect(isRing(rings[1]!, 10)).toBe(true);
+    // So on a 10:1 sheet of Ø2.0 and Ø2.01 rings, sampled as the kernel
+    // samples them in the model.
+    const front = view(frontId, 'front');
+    const projection: ViewProjection = {
+      visible: [],
+      hidden: [
+        Float64Array.from(arc(1.005, 0, 2 * Math.PI, 27)),
+        Float64Array.from(arc(1, 0, 2 * Math.PI, 27))
+      ],
+      hiddenSources: Uint32Array.from([1, 2]),
+      bounds: { minU: -1.1, minV: -1.1, maxU: 1.1, maxV: 1.1 }
+    };
+    const enlarged: DrawingSheet = {
+      ...sheetOf([front]),
+      scale: { numerator: 10, denominator: 1 }
+    };
+    const drawn = composeSheetPage(enlarged, [{ view: front, projection }], {
+      projectName: 'Rings',
+      units: 'mm'
+    }).strokes.filter((stroke) => stroke.kind === 'hidden');
+    expect(drawn).toHaveLength(2);
+    expect(drawn.every((stroke) => stroke.closed)).toBe(true);
   });
 
   it('keeps concentric rings apart whose gap is under their chords’ sag (#2439)', () => {
@@ -657,7 +728,8 @@ describe('hidden edges export as hidden (#2073)', () => {
     expect(20 * (1 - Math.cos(Math.PI / 30))).toBeGreaterThan(0.1);
     const runs = joinHiddenRuns([outer, inner], [1, 2]);
     expect(runs).toHaveLength(2);
-    expect(runs.map((run) => run.points.length)).toEqual([60, 60]);
+    expect(isRing(runs[0]!, 20.1)).toBe(true);
+    expect(isRing(runs[1]!, 20)).toBe(true);
     // So on the page, with the sheet's default pen.
     const front = view(frontId, 'front');
     const projection: ViewProjection = {
@@ -674,14 +746,19 @@ describe('hidden edges export as hidden (#2073)', () => {
     expect(hidden).toHaveLength(2);
   });
 
-  it('takes two edges for one line only where they coincide, never by chord sag (#2439)', () => {
+  it('takes two edges for one line only where they coincide, as finely as the paper shows (#2439)', () => {
     // One Ø40 circle sampled by two edges in 30 chords half a chord out of
-    // step: each passes 0.11 mm from the other's chords. That is the sag,
-    // not one line: two edges this far apart are two.
+    // step: each passes 0.11 mm from the other's chords. Drawn within
+    // 10 µm of their curve, they are the one circle, once.
     const step = Math.PI / 15;
     const first = arc(20, 0, 2 * Math.PI, 30);
     const second = arc(20, step / 2, step / 2 + 2 * Math.PI, 30);
-    expect(joinHiddenRuns([first, second], [1, 2])).toHaveLength(2);
+    const once = joinHiddenRuns([first, second], [1, 2]);
+    expect(once).toHaveLength(1);
+    expect(isRing(once[0]!, 20)).toBe(true);
+    // 0.05 mm out, though, the second is a ring of its own.
+    const out = arc(20.05, step / 2, step / 2 + 2 * Math.PI, 30);
+    expect(joinHiddenRuns([first, out], [1, 2])).toHaveLength(2);
     // 8 µm apart they coincide, unless the sheet's hidden pen is finer than
     // twice that, when they are two lines on the paper.
     const near = [
@@ -786,15 +863,19 @@ describe('a hidden radial port prints dashed on the kernel’s own geometry (#20
 
   const center = { x: 316, y: 205 };
 
-  /** An A3 first-angle sheet at 2:1 with one view of the block. */
-  function pageOf(orientation: DrawingView['orientation']) {
+  /** An A3 first-angle sheet, 2:1 unless said, with one view of the block. */
+  function pageOf(
+    orientation: DrawingView['orientation'],
+    numerator = 2,
+    centerMm = center
+  ) {
     const drawn = view(frontId, orientation, {
       bodyIds: [bodyId as DrawingView['bodyIds'][number]],
-      centerMm: center
+      centerMm
     });
     const sheet: DrawingSheet = {
       ...sheetOf([drawn]),
-      scale: { numerator: 2, denominator: 1 },
+      scale: { numerator, denominator: 1 },
       projectionAngle: 'first'
     };
     const projection = projectView({
@@ -892,6 +973,45 @@ describe('a hidden radial port prints dashed on the kernel’s own geometry (#20
       )
     ).toHaveLength(1);
   });
+
+  it.each([2, 10])(
+    'prints the port as one dashed loop at %i:1, nothing shorter than a dash (#2439)',
+    (numerator) => {
+      // At 10:1 the port is a Ø80 circle on the paper: the rim's chords sit
+      // 18 µm inside it and the saddle's elsewhere, so unless both are drawn
+      // finer than that they are two loops, in 70 pieces that print solid.
+      const middle = { x: 210, y: 148 };
+      const { page } = pageOf('left', numerator, middle);
+      const hidden = page.strokes.filter((stroke) => stroke.kind === 'hidden');
+      expect(hidden.length).toBeLessThanOrEqual(6);
+      expect(
+        hidden.every((stroke) => strokeLength(stroke) > SHEET_HIDDEN_DASH_MM[0])
+      ).toBe(true);
+      const radius = 4 * numerator;
+      const port = hidden.filter((stroke) =>
+        strokePoints(stroke).every(
+          ([x, y]) =>
+            Math.abs(Math.hypot(x - middle.x, y - middle.y) - radius) <
+            0.02 * numerator
+        )
+      );
+      expect(port).toHaveLength(1);
+      expect(port[0]!.closed).toBe(true);
+      expect(strokeLength(port[0]!)).toBeCloseTo(2 * Math.PI * radius, 1);
+      // Drawn as finely as the paper shows: no chord's middle sits more
+      // than 10 µm inside the circle (and the kernel's own error, scaled).
+      const points = strokePoints(port[0]!);
+      for (let i = 0; i < points.length; i += 1) {
+        const [ax, ay] = points[i]!;
+        const [bx, by] = points[(i + 1) % points.length]!;
+        const mid = Math.hypot(
+          (ax + bx) / 2 - middle.x,
+          (ay + by) / 2 - middle.y
+        );
+        expect(radius - mid).toBeLessThan(0.01 + 1e-3 * numerator);
+      }
+    }
+  );
 
   it('draws the saddle once where it doubles back, seen from the side', () => {
     // From the front the saddle runs out along its near half and back
