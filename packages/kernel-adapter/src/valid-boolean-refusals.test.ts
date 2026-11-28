@@ -1293,22 +1293,35 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       ).toBe('cut_gained_material');
     }, 180_000);
 
-    it('proves a 0.04 mm gain past a 2,500 mm block by its mesh corner', () => {
-      // The same pocket cut into stock shifted 0.04 mm along x: the volume
-      // is right, and 4,000 mm3 is gained past the far end. A margin of the
-      // mesh's deflection (its floor 0.054 mm here) hid the corner.
-      const cutter = () => box(10, 10, 5, 45, 5, 95);
-      const target = box(2500, 1000, 100);
-      const wrong = exactCut(
-        kernel,
-        box(2500, 1000, 100, 0.04, 0, 0),
-        cutter()
-      );
-      expect(kernel.validateSolid(wrong)).toBe(0);
-      const witness = cutResultBeyondTargetBox(kernel, target, wrong, cutter());
-      expect(witness).not.toBeNull();
-      expect(witness!.point[0]).toBeGreaterThan(2500);
-    }, 120_000);
+    it('proves a gain past the target by its mesh corner at any size', () => {
+      // A pocket cut into stock shifted along x: the volume is right, and
+      // material is gained past the far end. A margin of the mesh's
+      // deflection (its floor 0.054 mm on 2,500 mm) hid 0.04 mm; ten parts
+      // per million hid 0.09 mm on 10 m and 15 um on a 1 mm cube.
+      for (const [length, width, height, shift, pocket] of [
+        [2500, 1000, 100, 0.04, [10, 10, 5, 45, 5, 95]],
+        [10000, 1000, 100, 0.09, [10, 10, 5, 45, 5, 95]],
+        [1, 1, 1, 0.015, [0.2, 0.2, 0.2, 0.1, 0.1, 0.8]]
+      ] as const) {
+        const [dx, dy, dz, px, py, pz] = pocket;
+        const cutter = () => box(dx, dy, dz, px, py, pz);
+        const target = box(length, width, height);
+        const wrong = exactCut(
+          kernel,
+          box(length, width, height, shift, 0, 0),
+          cutter()
+        );
+        expect(kernel.validateSolid(wrong)).toBe(0);
+        const witness = cutResultBeyondTargetBox(
+          kernel,
+          target,
+          wrong,
+          cutter()
+        );
+        expect(witness, `${length} mm by ${shift}`).not.toBeNull();
+        expect(witness!.point[0]).toBeGreaterThan(length);
+      }
+    }, 180_000);
 
     it('measures every face against the tool where the finest meshes outrun the budget', () => {
       // The block above under a torus, major radius 15 and minor 5, centred

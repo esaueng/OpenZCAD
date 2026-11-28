@@ -1472,6 +1472,13 @@ function beyondBoxDeflection(
 }
 
 /**
+ * How far past the target's box a corner of the result's mesh may sit from
+ * the kernel placing it on the exact surface alone (measured 0.22 um), so
+ * no proof of gained material.
+ */
+const CORNER_PLACEMENT_MM = 1e-3;
+
+/**
  * A point of the cut's result outside the target's bounding box by more
  * than a part per million of the target's size, or null.
  *
@@ -1577,12 +1584,11 @@ export function cutResultBeyondTargetBox(
   // A mesh corner is a point the kernel placed on the exact surface, to its
   // own tolerance: an R4 bore tilted 22 degrees through an R10 × 60 bar
   // left a corner 0.22 um past the bar's box, which both classifiers
-  // called outside, and a valid cut was refused. Ten parts per million of
-  // the target clears that and stays well under any gain the check is for
-  // (0.04 mm on a 2,500 mm block is 15 parts per million of it). Not the
-  // mesh's deflection: a corner is not a chord, and the deflection's floor
-  // or its 0.08 mm fallback can exceed the very gain the mesh shows.
-  const proof = Math.max(slack, size * 1e-5);
+  // called outside, and a valid cut was refused. That error does not grow
+  // with the part, so the margin is a micrometre beyond the rounding
+  // `slack` already allows, not a share of the part: ten parts per million
+  // hid 0.09 mm gained on a 10 m block, and 15 um on a 1 mm cube.
+  const proof = Math.max(slack, CORNER_PLACEMENT_MM);
   // The farthest corner of a triangle past each of the box's six sides.
   const farthest: (BeyondTargetBoxWitness | null)[] = Array.from(
     { length: 6 },
