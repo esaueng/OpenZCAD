@@ -27,12 +27,19 @@
 import { RemusKernel } from './remus-runtime';
 import { MEASUREMENT_DEFLECTION } from './measurement-deflection';
 import {
+  COINCIDENT_CURVED_FACES_REASON,
+  CREATES_SEALED_CAVITY_REASON,
+  FREEFORM_FACE_CROSSED_REASON,
   KernelRefusal,
   SEALED_CAVITY_REASON,
   kernelDetailString,
   kernelRefusalIn,
   type KernelRefusalCategory
 } from './kernel-refusal';
+import {
+  establishedBooleanCause,
+  type EstablishedBooleanCause
+} from './exact-boolean-cause';
 
 /** The three exact booleans with a typed twin in the pinned kernel. */
 export type ExactBooleanOperation = 'cut' | 'fuse' | 'intersect';
@@ -85,6 +92,15 @@ function operandPhrase(operands: readonly string[] | undefined): string {
 }
 
 /**
+ * A cause the adapter established for a refused boolean, recorded on
+ * `kernelRefusal.reason`: an operand's sealed cavity
+ * ({@link sealedCavityDiagnosis}), or one of the configurations
+ * `exact-boolean-cause.ts` reads from the operands.
+ */
+export type BooleanRefusalCause =
+  typeof SEALED_CAVITY_REASON | EstablishedBooleanCause;
+
+/**
  * The refusal as a clause, so a caller with its own heading — "Filling the
  * through-hole failed: …" — can say what happened without stacking two
  * headings onto one sentence.
@@ -94,13 +110,22 @@ function refusalReason(
   category: BooleanRefusalCategory,
   subject: string,
   kernelMessage = '',
-  sealedCavity = false
+  cause?: BooleanRefusalCause
 ): string {
   const verb = OPERATION_PAST_TENSE[operation];
-  // Proven by {@link sealedCavityDiagnosis}, so it is stated as the cause;
-  // the category sentence below would name none.
-  if (sealedCavity) {
-    return `${subject} could not be ${verb} exactly because a body has a sealed internal cavity: the same ${OPERATION_NOUN[operation].toLowerCase()} builds once the cavity is ignored`;
+  // Each is proven before it is recorded, so it is stated as the cause; the
+  // category sentence below would name none.
+  switch (cause) {
+    case SEALED_CAVITY_REASON:
+      return `${subject} could not be ${verb} exactly because a body has a sealed internal cavity: the same ${OPERATION_NOUN[operation].toLowerCase()} builds once the cavity is ignored`;
+    case CREATES_SEALED_CAVITY_REASON:
+      return `${subject} could not be ${verb} exactly because the tool lies entirely inside the body, so the cut would leave a sealed internal cavity`;
+    case COINCIDENT_CURVED_FACES_REASON:
+      return `${subject} could not be ${verb} exactly because a cylindrical face of one lies exactly on a cylindrical face of the other`;
+    case FREEFORM_FACE_CROSSED_REASON:
+      return `${subject} could not be ${verb} exactly where one passes through a free-form (spline) face of the other`;
+    default:
+      break;
   }
   // An empty result is an answer, not a failure: the kernel files it under
   // `internal` (code `operation_failed`), but nothing broke — subtracting a
@@ -158,13 +183,32 @@ function refusalRemedy(
   operation: ExactBooleanOperation,
   category: BooleanRefusalCategory,
   kernelMessage = '',
-  sealedCavity = false
+  cause?: BooleanRefusalCause
 ): string | null {
-  // Moving the overlap cannot help a pair the cavity itself blocks (#2385
-  // refuses with the tool 2 mm clear of the cavity), so this states the
-  // limit and offers no move.
-  if (sealedCavity) {
-    return 'The exact modeling engine cannot carry this sealed cavity through the operation yet.';
+  switch (cause) {
+    // Moving the overlap cannot help a pair the cavity itself blocks (#2385
+    // refuses with the tool 2 mm clear of the cavity), so this states the
+    // limit and offers no move.
+    case SEALED_CAVITY_REASON:
+      return 'The exact modeling engine cannot carry this sealed cavity through the operation yet.';
+    // No move either: the cavity is the body that was asked for (#2333).
+    // The engine does build some enclosed voids (a torus inside a box), so
+    // the limit is stated for this one and not for cavities at large.
+    case CREATES_SEALED_CAVITY_REASON:
+      return 'The exact modeling engine cannot build this enclosed void yet.';
+    // Offered as something that sometimes works, never promised. Measured
+    // on the pin (#2161): the R4 cutter on the capsule's R4 cap builds at
+    // every other radius tried and 1 mm off the cap's axis across the
+    // capsule, and still refuses 1 mm along it; the R5 cutter on a lug's R5
+    // boss builds at R4.9 and 1 mm off axis, and refuses at R5.001.
+    case COINCIDENT_CURVED_FACES_REASON:
+      return 'The exact modeling engine cannot work along faces that coincide. A different radius or position sometimes clears it.';
+    // Measured on the pin (#2175): the bore that refuses where it breaks out
+    // through the spline wall builds with the wall 0.026 mm clear of it.
+    case FREEFORM_FACE_CROSSED_REASON:
+      return 'The exact modeling engine cannot always split a spline face. Moving the overlap clear of that face avoids it.';
+    default:
+      break;
   }
   if (EMPTY_RESULT.test(kernelMessage)) {
     if (operation === 'cut') {
@@ -190,10 +234,10 @@ export interface ExactBooleanRefusalInit {
   kernelMessage: string;
   operands?: readonly string[];
   /**
-   * The pair builds once its operands' sealed cavities are ignored
-   * ({@link withSealedCavityCause}); recorded as {@link SEALED_CAVITY_REASON}.
+   * The cause the adapter established for the refusal
+   * ({@link withEstablishedCause}); recorded as `kernelRefusal.reason`.
    */
-  sealedCavity?: boolean;
+  establishedCause?: BooleanRefusalCause;
   cause?: unknown;
 }
 
@@ -216,20 +260,20 @@ export class ExactBooleanRefusal extends KernelRefusal {
       init.category,
       subject,
       init.kernelMessage,
-      init.sealedCavity
+      init.establishedCause
     );
     const remedy = refusalRemedy(
       init.operation,
       init.category,
       init.kernelMessage,
-      init.sealedCavity
+      init.establishedCause
     );
     super({
       family: 'boolean',
       category: init.category,
       kernelCode: init.kernelCode,
       kernelMessage: init.kernelMessage,
-      ...(init.sealedCavity ? { kernelReason: SEALED_CAVITY_REASON } : {}),
+      ...(init.establishedCause ? { kernelReason: init.establishedCause } : {}),
       reason,
       message:
         `${OPERATION_NOUN[init.operation]} refused: ${reason}.` +
@@ -540,7 +584,49 @@ export function withSealedCavityCause(
     kernelCode: refusal.kernelCode,
     kernelMessage: refusal.kernelMessage,
     operands: refusal.operands,
-    sealedCavity: true,
+    establishedCause: SEALED_CAVITY_REASON,
+    ...(refusal.cause === undefined ? {} : { cause: refusal.cause })
+  });
+}
+
+/**
+ * A refusal with the cause its operands establish, where they establish one.
+ *
+ * An operand's sealed cavity is read first ({@link withSealedCavityCause}),
+ * then the configurations `exact-boolean-cause.ts` reads: a tool wholly
+ * inside its target, coincident cylindrical faces, a free-form face crossed
+ * (issues #2333, #2161, #2175). Each of those refuses on the pin as
+ * `exact_only_unattainable`, whose sentence could only advise repositioning
+ * the overlap.
+ *
+ * Diagnosis on the failure path, never a rescue: a refusal with no
+ * established cause is returned as it came, and probes that read a refusal
+ * as an answer call {@link exactBooleanOutcome} and never pay for it.
+ */
+export function withEstablishedCause(
+  kernel: RemusKernel,
+  refusal: ExactBooleanRefusal,
+  a: number,
+  b: number
+): ExactBooleanRefusal {
+  const cavity = withSealedCavityCause(kernel, refusal, a, b);
+  if (
+    cavity !== refusal ||
+    refusal.category !== 'quality_refused' ||
+    refusal.kernelCode !== 'exact_only_unattainable' ||
+    refusal.kernelReason !== undefined
+  ) {
+    return cavity;
+  }
+  const cause = establishedBooleanCause(kernel, refusal.operation, a, b);
+  if (cause === null) return refusal;
+  return new ExactBooleanRefusal({
+    operation: refusal.operation,
+    category: refusal.category,
+    kernelCode: refusal.kernelCode,
+    kernelMessage: refusal.kernelMessage,
+    operands: refusal.operands,
+    establishedCause: cause,
     ...(refusal.cause === undefined ? {} : { cause: refusal.cause })
   });
 }
@@ -555,7 +641,7 @@ export function exactBoolean(
 ): number {
   const outcome = exactBooleanOutcome(kernel, operation, a, b, operands);
   if (outcome.status === 'refused') {
-    throw withSealedCavityCause(kernel, outcome.refusal, a, b);
+    throw withEstablishedCause(kernel, outcome.refusal, a, b);
   }
   return outcome.solid;
 }
@@ -695,7 +781,7 @@ function firstRefusedMember(
         return null;
       }
       if (outcome.status === 'refused') {
-        return withSealedCavityCause(
+        return withEstablishedCause(
           kernel,
           new ExactBooleanRefusal({
             operation: 'fuse',

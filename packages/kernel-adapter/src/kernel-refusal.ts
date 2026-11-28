@@ -104,6 +104,34 @@ export type KernelRefusalFamily =
  */
 export const SEALED_CAVITY_REASON = 'sealed_cavity';
 
+/**
+ * The cause recorded when a refused Subtract would itself make a sealed
+ * internal cavity: its tool lies wholly inside the target, so the body it
+ * should build is the target with an enclosed void (issue #2333, an r 1.8
+ * torus inside an r 3 one). Distinct from {@link SEALED_CAVITY_REASON}, which
+ * says an operand already has one. Recorded only where the kernel itself
+ * answers that the tool is contained and no sampled point of the tool's
+ * boundary reaches the target's (`exact-boolean-cause.ts`).
+ */
+export const CREATES_SEALED_CAVITY_REASON = 'creates_sealed_cavity';
+
+/**
+ * The cause recorded when a refused Subtract or Union has a cylindrical face
+ * of one operand lying on a cylindrical face of the other, same axis and
+ * same radius, over a shared stretch of both (issue #2161, an R4 cutter on
+ * the R4 cap of a capsule). Read from the kernel's own analytic surface
+ * records, never from a mesh.
+ */
+export const COINCIDENT_CURVED_FACES_REASON = 'coincident_curved_faces';
+
+/**
+ * The cause recorded when a refused boolean has one operand's boundary
+ * passing through a free-form (spline) face of the other (issue #2175, a
+ * bore breaking out through an extruded spline wall): the face holds a point
+ * strictly inside the other operand and a point strictly outside it.
+ */
+export const FREEFORM_FACE_CROSSED_REASON = 'freeform_face_crossed';
+
 export interface KernelRefusalInit {
   family: KernelRefusalFamily;
   category: KernelRefusalCategory;

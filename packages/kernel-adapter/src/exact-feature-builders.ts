@@ -20,6 +20,9 @@ import { drillFeatureBores } from './exact-point-hole-cuts';
 import { splitRefusalReason } from './exact-split-contact';
 import { requireValidSolid } from './kernel-validation';
 import {
+  cutGainedMaterialRefusal,
+  cutGainedMaterialWitness,
+  cutRemovalAccountsForOverlap,
   cutKeptToolMaterialMeshRefusal,
   cutKeptToolMaterialRefusal,
   cutRetainedToolMaterialMeshWitness,
@@ -157,6 +160,7 @@ import {
   fuseUniformSolidChecked,
   inferenceBodyForShape,
   isFaceConnectedSolid,
+  extrusionOverlapUnmeasured,
   sharedShapeVolume,
   shapesShareMaterialOrTouch,
   sharedSolidVolume,
@@ -1190,16 +1194,27 @@ function buildExtrudeFeature(
     // column, not the block); the remove-everything guard below is measured
     // against the target, whose remainder it judges.
     const throughAll = data.endCondition === 'through-all';
+    const overlapTolerance =
+      throughAll || toNext
+        ? overlapRegionTolerance(targetBody, extrusionBody)
+        : extrudeVolumeTolerance(targetBody, extrusionBody);
+    // Null where the kernel declines the measure (`sharedShapeVolume`): the
+    // operation then runs, and its own result answers the same question.
     const sharedVolume = sharedShapeVolume(
       kernel,
       target,
       extrusion,
       targetBody,
       extrusionBody,
-      throughAll || toNext
-        ? overlapRegionTolerance(targetBody, extrusionBody)
-        : undefined
+      overlapTolerance
     );
+    // Wording unchanged on purpose: `isMeasuredZeroOverlap` in the web app
+    // matches this sentence to tell a measured zero-overlap candidate from
+    // a kernel refusal.
+    const noLongerOverlaps = () =>
+      new Error(
+        `Stored ${operation} extrusion no longer overlaps ${targetBody.name}; operation was not re-inferred.`
+      );
     // A cut needs shared material: with none there is nothing to remove, and
     // that can be settled before doing any work. That holds for through-all
     // too, whose span covers the target along the normal but not a profile
@@ -1207,14 +1222,10 @@ function buildExtrudeFeature(
     // would be an empty body (ZC-060), so it is refused the same way.
     if (
       (operation === 'cut' || operation === 'intersect') &&
+      sharedVolume !== null &&
       sharedVolume <= 0
     ) {
-      // Wording unchanged on purpose: `isMeasuredZeroOverlap` in the web app
-      // matches this sentence to tell a measured zero-overlap candidate from
-      // a kernel refusal.
-      throw new Error(
-        `Stored ${operation} extrusion no longer overlaps ${targetBody.name}; operation was not re-inferred.`
-      );
+      throw noLongerOverlaps();
     }
     const targetSolid = collapseShape(kernel, target);
     const operandNames = [targetBody.name, extrusionBody.name];
@@ -1322,6 +1333,32 @@ function buildExtrudeFeature(
       }
     }
     const { operandLineage, extrusionSolid, coaxial, solid } = combined;
+    const resultVolume = kernel.volume(solid, MEASUREMENT_DEFLECTION);
+    // The Boolean feature's subtract gate (#2075), for the same operation
+    // reached through an extrusion: a cut can only remove, so material the
+    // result holds outside its target is a wrong body. Searched for only
+    // where the measured overlap does not account for what was removed.
+    if (
+      operation === 'cut' &&
+      coaxial === null &&
+      !(
+        sharedVolume !== null &&
+        cutRemovalAccountsForOverlap(
+          targetBody.volume - resultVolume,
+          sharedVolume
+        )
+      )
+    ) {
+      const gained = cutGainedMaterialWitness(
+        kernel,
+        targetSolid,
+        extrusionSolid,
+        solid
+      );
+      if (gained) {
+        throw cutGainedMaterialRefusal('cut', gained, operandNames[0]);
+      }
+    }
     // The Boolean feature's intersect gate (#1244), for the same operation
     // reached through an extrusion: material the result holds outside the
     // target or the extrusion is a wrong body, whatever route rebuilt it.
@@ -1342,6 +1379,43 @@ function buildExtrudeFeature(
     if (combined.union) {
       ctx.strictVerdicts?.set(solid, combined.union.verdict);
     }
+    // The overlap the kernel declined to measure, read from the body it did
+    // build: a cut removes exactly the shared material, an intersection is
+    // it, and a union holds it once where the operands hold it twice. Each
+    // is a difference of exact volumes, held to the bar the measure uses.
+    const builtOverlap = (): number => {
+      const overlap =
+        operation === 'intersect'
+          ? resultVolume
+          : operation === 'cut'
+            ? targetBody.volume - resultVolume
+            : targetBody.volume + extrusionBody.volume - resultVolume;
+      return overlap > overlapTolerance ? overlap : 0;
+    };
+    // A cut that removed nothing, with no measure to say whether there was
+    // anything to remove. The kernel is known to hand back a target
+    // untouched although the tool overlaps it (`result-acceptance.ts`), so
+    // "no longer overlaps" would be a claim: a point inside all three bodies
+    // proves the cut did not take, and otherwise the overlap stays unknown.
+    if (operation === 'cut' && sharedVolume === null && builtOverlap() <= 0) {
+      const kept = cutRetainedToolMaterialWitness(
+        kernel,
+        targetSolid,
+        extrusionSolid,
+        solid
+      );
+      if (kept) throw cutKeptToolMaterialRefusal('cut', kept);
+      const keptOnMeshes = cutRetainedToolMaterialMeshWitness(
+        kernel,
+        targetSolid,
+        extrusionSolid,
+        solid
+      );
+      if (keptOnMeshes) {
+        throw cutKeptToolMaterialMeshRefusal('cut', keptOnMeshes);
+      }
+      throw extrusionOverlapUnmeasured();
+    }
     // An add only needs the two to meet. Shared volume cannot answer that —
     // a boss grown off the face it was sketched on meets its target exactly
     // there and shares none — so contact is measured by exact distance. A
@@ -1350,19 +1424,17 @@ function buildExtrudeFeature(
     // other — and the exact contact probes refuse that very configuration.
     if (
       operation === 'add' &&
-      sharedVolume <= 0 &&
+      (sharedVolume ?? builtOverlap()) <= 0 &&
       combined.tool === extrusion &&
       !shapesShareMaterialOrTouch(kernel, target, extrusion)
     ) {
-      throw new Error(
-        `Stored ${operation} extrusion no longer overlaps ${targetBody.name}; operation was not re-inferred.`
-      );
+      throw noLongerOverlaps();
     }
     const resultBounds = kernel.boundingBox(solid);
     const resultBody: ExtrudeInferenceBody = {
       bodyId: feature.bodyId,
       name: feature.name,
-      volume: kernel.volume(solid, MEASUREMENT_DEFLECTION),
+      volume: resultVolume,
       bbox: {
         min: {
           x: resultBounds[0]!,
@@ -3395,6 +3467,29 @@ function combineBooleanOperands(
         );
         if (meshWitness) {
           throw cutKeptToolMaterialMeshRefusal('subtract', meshWitness);
+        }
+      }
+      // A subtraction can only remove. Measured on the pin (#2075): a
+      // groove across a blind bore, breaking out of the block's side, came
+      // back `ok`, closed and valid with the bore above the groove filled
+      // in. A point outside the target and inside the result settles it.
+      // Searched for only where the measured overlap does not account for
+      // what was removed: that cut's overlap could not be measured.
+      if (
+        subtracting &&
+        coaxial === null &&
+        !(
+          overlapMeasured &&
+          cutRemovalAccountsForOverlap(
+            kernel.volume(target, MEASUREMENT_DEFLECTION) -
+              kernel.volume(solid, MEASUREMENT_DEFLECTION),
+            sharedWithTool
+          )
+        )
+      ) {
+        const gained = cutGainedMaterialWitness(kernel, target, tool, solid);
+        if (gained) {
+          throw cutGainedMaterialRefusal('subtract', gained, operandNames[0]);
         }
       }
       // An intersection is defined to hold only material inside both

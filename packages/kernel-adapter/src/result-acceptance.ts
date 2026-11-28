@@ -32,6 +32,7 @@ import { MEASUREMENT_DEFLECTION } from './exact-witnesses';
 
 /** The adapter's codes for a result it refused after the kernel built it. */
 export type ResultAcceptanceCode =
+  | 'cut_gained_material'
   | 'cut_kept_tool_material'
   | 'intersect_kept_outside_material'
   | 'resize_left_blend_behind'
@@ -528,6 +529,231 @@ export function cutKeptToolMaterialMeshRefusal(
       `tool and result all enclose point ${formatPoint(witness.point)} by ` +
       `at least ${Number(witness.clearance.toPrecision(3))} ` +
       `(chord deflection ${Number(witness.deflection.toPrecision(3))}).`
+  });
+}
+
+/** Faces of the target examined for gained material, at most. */
+const GAINED_FACE_LIMIT = 64;
+
+/** Points tried on one face of the target, at most. */
+const GAINED_FACE_SAMPLES = 12;
+
+/**
+ * How far off a face of the target a candidate is placed, as fractions of
+ * the target's diagonal. The nearer one stays inside a narrow void; the
+ * farther one clears the sag of a convex wall's chords.
+ */
+const GAINED_OFFSETS = [1e-3, 1e-2] as const;
+
+/**
+ * Boundary band, as a fraction of the target's diagonal, inside which a
+ * classification is not a witness: the intersect gate's own bar.
+ */
+const GAINED_WITNESS_BAND = 1e-6;
+
+/**
+ * A point outside the target and inside the cut's result (proof that the
+ * cut returned material the target never had), or null when the search
+ * finds none.
+ *
+ * A subtraction can only remove, so its result lies inside its target.
+ * Measured on the pin (issue #2075): a 96 × 36 × 56 block with a blind Ø8
+ * bore 1 mm from its side, cross-cut by a Ø12 groove that breaks out through
+ * that side, refuses in the bore's default orientation; with the bore turned
+ * 90° about its own axis before it is cut, which changes no point of it, the
+ * same subtraction is reported `ok`, closed and valid, with the bore above
+ * the groove filled back in: 187,159.389 mm³ where the body is
+ * 186,437.824 mm³. No structural check and no volume bound sees that; a
+ * point in the bore, above the groove, does.
+ *
+ * Callers run it only where a measured overlap does not already account
+ * for what the cut removed ({@link cutRemovalAccountsForOverlap}): here the
+ * kernel refused to measure the overlap at all.
+ *
+ * Material can only be gained where the target has a boundary, so the
+ * candidates are points just off the target's faces on their open side: the
+ * faces whose box meets the tool's (the filled bore reaches 14 mm past the
+ * tool, on a face the tool crosses), a few points each. A candidate counts
+ * only when three independent readings agree that it is outside the target
+ * and inside the result: the exact classifier and the dual-method one, clear
+ * of every boundary by {@link GAINED_WITNESS_BAND}, and the two bodies' own
+ * tessellations, which must enclose or exclude it by
+ * {@link TESSELLATED_WITNESS_MARGIN} chord deflections. The classifier has
+ * misplaced points of curved bodies before (issue #1242), and a refusal of a
+ * correct cut costs more than a missed defect, so no one method refuses on
+ * its own. A candidate that lands in material across a narrow slot, or that
+ * any method cannot place, is no witness. Like the other gates it can miss a
+ * defect between samples; missing one accepts, it never refuses a correct
+ * body.
+ */
+export function cutGainedMaterialWitness(
+  kernel: RemusKernel,
+  target: number,
+  tool: number,
+  result: number
+): readonly [number, number, number] | null {
+  let targetBox: ArrayLike<number>;
+  let toolBox: ArrayLike<number>;
+  let faces: number[];
+  try {
+    targetBox = kernel.boundingBox(target);
+    toolBox = kernel.boundingBox(tool);
+    faces = Array.from(kernel.getSolidFaces(target));
+  } catch {
+    return null;
+  }
+  const size = Math.hypot(
+    ...[0, 1, 2].map((axis) => targetBox[axis + 3]! - targetBox[axis]!)
+  );
+  if (!(size > 0) || !Number.isFinite(size)) return null;
+  const band = Math.max(size * GAINED_WITNESS_BAND, 1e-12);
+  // Built only for a candidate both classifiers already agree on.
+  const deflection = size * 2e-4;
+  const margin = deflection * TESSELLATED_WITNESS_MARGIN;
+  let meshes: { target: ClosedMesh; result: ClosedMesh } | null | undefined;
+  const meshesAgree = (point: readonly number[]): boolean => {
+    if (meshes === undefined) {
+      const targetMesh = meshOf(kernel, target, deflection);
+      const resultMesh = targetMesh && meshOf(kernel, result, deflection);
+      meshes =
+        targetMesh && resultMesh
+          ? { target: targetMesh, result: resultMesh }
+          : null;
+    }
+    return (
+      meshes !== null &&
+      meshWindingNumber(meshes.target, point) < 0.5 &&
+      meshDistance(meshes.target, point) > margin &&
+      meshWindingNumber(meshes.result, point) > 0.5 &&
+      meshDistance(meshes.result, point) > margin
+    );
+  };
+  const side = (
+    method: 'classifyPoint' | 'classifyPointRobust',
+    solid: number,
+    point: readonly number[]
+  ): string | null => {
+    try {
+      return kernel[method](solid, point[0]!, point[1]!, point[2]!, band);
+    } catch {
+      return null;
+    }
+  };
+  let examined = 0;
+  for (const face of faces) {
+    if (examined >= GAINED_FACE_LIMIT) break;
+    let mesh: ReturnType<RemusKernel['tessellateFace']>;
+    try {
+      mesh = kernel.tessellateFace(face, MEASUREMENT_DEFLECTION);
+    } catch {
+      continue;
+    }
+    try {
+      const positions = mesh.positions;
+      const indices = mesh.indices;
+      const low = [Infinity, Infinity, Infinity];
+      const high = [-Infinity, -Infinity, -Infinity];
+      for (let offset = 0; offset + 2 < positions.length; offset += 3) {
+        for (let axis = 0; axis < 3; axis += 1) {
+          low[axis] = Math.min(low[axis]!, positions[offset + axis]!);
+          high[axis] = Math.max(high[axis]!, positions[offset + axis]!);
+        }
+      }
+      if (
+        [0, 1, 2].some(
+          (axis) =>
+            !(low[axis]! <= toolBox[axis + 3]! + band) ||
+            !(toolBox[axis]! <= high[axis]! + band)
+        )
+      ) {
+        continue;
+      }
+      examined += 1;
+      const triangles = Math.floor(indices.length / 3);
+      const stride = Math.max(1, Math.ceil(triangles / GAINED_FACE_SAMPLES));
+      for (let triangle = 0; triangle < triangles; triangle += stride) {
+        const corner = (k: number): number => indices[triangle * 3 + k]! * 3;
+        const [a, b, c] = [corner(0), corner(1), corner(2)];
+        const u = [0, 1, 2].map(
+          (axis) => positions[b + axis]! - positions[a + axis]!
+        );
+        const v = [0, 1, 2].map(
+          (axis) => positions[c + axis]! - positions[a + axis]!
+        );
+        // The face mesh is wound to the face's open side.
+        const normal = [
+          u[1]! * v[2]! - u[2]! * v[1]!,
+          u[2]! * v[0]! - u[0]! * v[2]!,
+          u[0]! * v[1]! - u[1]! * v[0]!
+        ];
+        const length = Math.hypot(...normal);
+        if (!(length > 0)) continue;
+        for (const fraction of GAINED_OFFSETS) {
+          const point = [0, 1, 2].map(
+            (axis) =>
+              (positions[a + axis]! +
+                positions[b + axis]! +
+                positions[c + axis]!) /
+                3 +
+              (normal[axis]! / length) * size * fraction
+          ) as [number, number, number];
+          if (
+            side('classifyPoint', target, point) === 'outside' &&
+            side('classifyPoint', result, point) === 'inside' &&
+            side('classifyPointRobust', target, point) === 'outside' &&
+            side('classifyPointRobust', result, point) === 'inside' &&
+            meshesAgree(point)
+          ) {
+            return point;
+          }
+        }
+      }
+    } finally {
+      mesh.free();
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether the volume a cut removed accounts for the overlap measured before
+ * it ran, to a part per million.
+ *
+ * Material gained anywhere leaves the result heavier, so the cut then
+ * removed less than the overlap; where the two agree there is nothing for
+ * {@link cutGainedMaterialWitness} to find, and its search (tens of
+ * milliseconds on a plate with a hundred holes, against a millisecond for
+ * the cut) is skipped. A measure that is itself too large only runs the
+ * search, which refuses on its own proof and never on these volumes.
+ */
+export function cutRemovalAccountsForOverlap(
+  removed: number,
+  overlap: number
+): boolean {
+  return (
+    Number.isFinite(removed) &&
+    Number.isFinite(overlap) &&
+    removed >= overlap * (1 - 1e-6) - 1e-9
+  );
+}
+
+/** The refusal for a cut whose result holds material its target never had. */
+export function cutGainedMaterialRefusal(
+  operation: 'subtract' | 'cut',
+  point: readonly number[],
+  targetName?: string
+): ResultAcceptanceRefusal {
+  const target = targetName ? `"${targetName}"` : 'the target';
+  return new ResultAcceptanceRefusal({
+    code: 'cut_gained_material',
+    category: 'internal',
+    headline:
+      `${operation === 'subtract' ? 'Subtract' : 'Cut'} refused: the exact ` +
+      `kernel returned material that lies outside ${target}. The target ` +
+      'and tools were left unchanged.',
+    detail:
+      `the kernel reported the cut as built, but point ${formatPoint(point)} ` +
+      'lies inside the result and outside the target.'
   });
 }
 

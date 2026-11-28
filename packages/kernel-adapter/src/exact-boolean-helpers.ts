@@ -1884,6 +1884,25 @@ export function tessellatedFaceBounds(
   }
 }
 
+/**
+ * The exact union measured an overlap outside what its operands can share:
+ * evidence that the kernel built a wrong body from this pair, which is not
+ * the same thing as a measure it declined to take.
+ */
+class InconsistentOverlapMeasure extends Error {}
+
+/**
+ * The refusal for a stored extrude whose overlap with its target is not
+ * known: the kernel declined the measure, or took one that contradicts the
+ * operands.
+ */
+export function extrusionOverlapUnmeasured(cause?: unknown): Error {
+  return new Error(
+    'The exact kernel could not measure extrusion overlap; the stored operation was not changed.',
+    cause === undefined ? undefined : { cause }
+  );
+}
+
 function exactSharedSolidVolume(
   kernel: RemusKernel,
   left: number,
@@ -1909,9 +1928,10 @@ function exactSharedSolidVolume(
       common < -tolerance ||
       common > Math.min(a, b) + tolerance
     ) {
-      throw new Error('Exact union produced an inconsistent overlap volume.', {
-        cause: intersectionError
-      });
+      throw new InconsistentOverlapMeasure(
+        'Exact union produced an inconsistent overlap volume.',
+        { cause: intersectionError }
+      );
     }
     return Math.max(0, Math.min(common, a, b));
   }
@@ -2426,7 +2446,24 @@ export function shapesShareMaterialOrTouch(
   return false;
 }
 
-/** Exact common material between two body shapes; tangency returns zero. */
+/**
+ * Exact common material between two body shapes; tangency returns zero.
+ *
+ * Null where the kernel declines the measure: both the exact intersection
+ * and the exact union it could be read from were refused. That is not a
+ * verdict on the operation the caller is about to run. Measured on the pin
+ * (issue #2161): an R4 cutter on the R3.999 cap of a capsule is refused as an
+ * intersection and as a union, and subtracts exactly. Refusing the stored cut
+ * for want of the measure turned a body the kernel builds into "could not
+ * measure extrusion overlap", and where the kernel refuses the cut as well
+ * (issue #2175) it hid the boolean's own typed refusal behind that sentence.
+ * The caller reads the overlap from the operation's result instead, and
+ * keeps that sentence for the one case the result cannot settle: a cut that
+ * came back having removed nothing.
+ *
+ * An overlap the union measures outside what the operands can share still
+ * throws: that is a wrong body, not a declined measure.
+ */
 export function sharedShapeVolume(
   kernel: RemusKernel,
   left: ExactShape,
@@ -2439,7 +2476,7 @@ export function sharedShapeVolume(
    * passes the target's own scale instead.
    */
   tolerance: number = extrudeVolumeTolerance(leftBody, rightBody)
-): number {
+): number | null {
   if (!extrudeBoundsCanShareVolume(leftBody.bbox, rightBody.bbox)) {
     return 0;
   }
@@ -2463,10 +2500,8 @@ export function sharedShapeVolume(
           exactSharedSolidVolume(kernel, leftSolid, rightSolid)
         );
       } catch (error) {
-        throw new Error(
-          'The exact kernel could not measure extrusion overlap; the stored operation was not changed.',
-          { cause: error }
-        );
+        if (!(error instanceof InconsistentOverlapMeasure)) return null;
+        throw extrusionOverlapUnmeasured(error);
       }
     }
   }
