@@ -348,12 +348,7 @@
   /* No taller than what the visual viewport shows over the keyboard
      (NumericKeypad publishes --keypad-visible-h), so the value row and the
      note under it stay on screen and the digits scroll beneath them. */
-  /* Never under 120px, the value row and the start of the note: a smaller
-     cap left no row to type in. */
-  max-height: min(
-    70dvh,
-    max(120px, calc(var(--keypad-visible-h, 100dvh) - 8px))
-  );
+  max-height: min(70dvh, calc(var(--keypad-visible-h, 100dvh) - 8px));
   padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
   border-width: 1px 0 0;
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
@@ -397,13 +392,18 @@
   display: none;
 }
 
-/* While the sheet carries the note, the status line's own section line
-   (its Turn off section view) is the same way out a second time, behind
-   the sheet and still reached by Tab. It steps aside until the sheet lets
-   the note go. Any other status, and the section line beside a keypad
-   with no note (a Fillet's radius), stays. */
-.viewer-area:has(.numeric-keypad .keypad-section-note)
-  .workspace-toast[data-section-line] {
+/* While the sheet carries the note with its digits open, it stands over the
+   status line, whose section line (and its Turn off section view) is the
+   same way out a second time, still reached by Tab behind the sheet. That
+   line's own parts step aside until the digits fold or the note goes; the
+   footer's status summary stays read out. Any other status, and the section
+   line beside a keypad with no note (a Fillet's radius), stays. */
+.viewer-area:has(
+    .numeric-keypad[data-placement='sheet'][data-grid='open']
+      .keypad-section-note
+  )
+  .workspace-toast[data-section-line]
+  > :not(.workspace-status-summary) {
   visibility: hidden;
 }
 

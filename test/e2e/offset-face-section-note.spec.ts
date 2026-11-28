@@ -400,6 +400,18 @@ async function pressableWhole(control: Locator) {
   });
 }
 
+/** Whether a press at the centre of `control` lands on it. */
+async function pressableAtCentre(control: Locator) {
+  return control.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const top = element.ownerDocument.elementFromPoint(
+      rect.left + rect.width / 2,
+      rect.top + rect.height / 2
+    );
+    return top !== null && element.contains(top);
+  });
+}
+
 test(
   'the note’s Turn off section stands clear of the folded guide and above a phone’s keypad',
   { tag: '@ci-smoke' },
@@ -537,8 +549,16 @@ test.describe('on a touch phone in the regular workspace', () => {
       const keypad = page.locator('.numeric-keypad[data-placement="sheet"]');
       await expect(keypad).toHaveAttribute('data-grid', 'open');
       // The sheet carries the note, so the status line's own section line,
-      // the same way out behind the sheet, is not left reachable by Tab.
-      await expect(sectionLine).toBeHidden();
+      // the same way out behind the open digits, is not left reachable by
+      // Tab; the footer's status summary is still read out.
+      await expect(
+        sectionLine.getByRole('button', { name: 'Turn off section view' })
+      ).toBeHidden();
+      expect(
+        await sectionLine
+          .locator('.workspace-status-summary')
+          .evaluate((element) => getComputedStyle(element).visibility)
+      ).toBe('visible');
 
       // The keyboard comes up, leaving 304 px: the sheet rides above it and
       // the value and the note stay inside what is shown, the digits under.
@@ -620,16 +640,28 @@ test.describe('on a touch phone in the regular workspace', () => {
         )
         .toBe(true);
       const sectionLine = page.locator('.workspace-toast[data-section-line]');
-      await expect(sectionLine).toBeVisible();
+      const turnOff = sectionLine.getByRole('button', {
+        name: 'Turn off section view'
+      });
+      expect(await pressableAtCentre(turnOff)).toBe(true);
       await page.getByTestId('direct-manipulation-value').tap();
       const keypad = page.locator('.numeric-keypad[data-placement="sheet"]');
       await expect(keypad).toHaveAttribute('data-grid', 'open');
       await expect(keypad.locator('.section-hidden-notice')).toHaveCount(0);
-      // The status line's way out stays drawn and in the tab order.
-      await expect(sectionLine).toBeVisible();
-      await expect(
-        sectionLine.getByRole('button', { name: 'Turn off section view' })
-      ).toBeVisible();
+      // The open digits stand over the status line, as they did before the
+      // note had a place in the sheet; the line is not hidden for it, so it
+      // stays in the tab order.
+      expect(
+        await turnOff.evaluate(
+          (element) => getComputedStyle(element).visibility
+        )
+      ).toBe('visible');
+      // Folded, the sheet leaves the line's Turn off to a press, and it works.
+      await keypad.getByRole('button', { name: 'Keypad' }).tap();
+      await expect(keypad).toHaveAttribute('data-grid', 'closed');
+      await expect.poll(() => pressableAtCentre(turnOff)).toBe(true);
+      await turnOff.tap();
+      await expect(sectionLine).toHaveCount(0);
     }
   );
 });
