@@ -968,6 +968,39 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       }
     }, 60_000);
 
+    it('builds a large inclined bore whose fitted trim overruns the bar', () => {
+      // An R80 bore tilted 22° through an R200 × 1,200 bar, at the origin
+      // and 100 km off it: main builds both; a mesh corner follows the
+      // fitted trim 4.4 um past the bar's box.
+      const c = Math.cos((22 * Math.PI) / 180);
+      const s = Math.sin((22 * Math.PI) / 180);
+      for (const [ox, oy, oz] of [
+        [0, 0, 0],
+        [100000, -100000, 25000]
+      ] as const) {
+        const target = kernel.copyAndTransformSolid(
+          kernel.makeCylinder(200, 1200),
+          alongX(ox - 600, oy, oz)
+        );
+        const tool = () =>
+          kernel.copyAndTransformSolid(
+            kernel.makeCylinder(80, 1200),
+            Float64Array.of(
+              ...[1, 0, 0, ox],
+              ...[0, c, -s, oy + 600 * s],
+              ...[0, s, c, oz - 600 * c],
+              ...[0, 0, 0, 1]
+            )
+          );
+        const result = exactCut(kernel, target, tool());
+        expect(kernel.validateSolid(result)).toBe(0);
+        expect(
+          cutResultBeyondTargetBox(kernel, target, result, tool()),
+          `at ${ox}, ${oy}, ${oz}`
+        ).toBeNull();
+      }
+    }, 180_000);
+
     it('builds inclined bores whose mesh corners sit a hair past the bar', () => {
       // An R10 × 60 bar along x less a cylinder through the origin tilted
       // from z about x. Main builds each; a mesh corner of the result lies
@@ -1295,12 +1328,12 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
 
     it('proves a gain past the target by its mesh corner at any size', () => {
       // A pocket cut into stock shifted along x: the volume is right, and
-      // material is gained past the far end. A margin of the mesh's
-      // deflection (its floor 0.054 mm on 2,500 mm) hid 0.04 mm; ten parts
-      // per million hid 0.09 mm on 10 m and 15 um on a 1 mm cube.
+      // material is gained past the far end. The margin is a micrometre and
+      // twenty parts per million of the target, so gains past it are proved
+      // at every size; smaller ones are left to the search (#2476).
       for (const [length, width, height, shift, pocket] of [
-        [2500, 1000, 100, 0.04, [10, 10, 5, 45, 5, 95]],
-        [10000, 1000, 100, 0.09, [10, 10, 5, 45, 5, 95]],
+        [2500, 1000, 100, 0.1, [10, 10, 5, 45, 5, 95]],
+        [10000, 1000, 100, 0.3, [10, 10, 5, 45, 5, 95]],
         [1, 1, 1, 0.015, [0.2, 0.2, 0.2, 0.1, 0.1, 0.8]]
       ] as const) {
         const [dx, dy, dz, px, py, pz] = pocket;

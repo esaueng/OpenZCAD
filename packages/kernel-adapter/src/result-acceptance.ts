@@ -1472,9 +1472,8 @@ function beyondBoxDeflection(
 }
 
 /**
- * How far past the target's box a corner of the result's mesh may sit from
- * the kernel placing it on the exact surface alone (measured 0.22 um), so
- * no proof of gained material.
+ * The least distance past the target's box that a corner of the result's
+ * mesh must reach to prove gained material, whatever the part's size.
  */
 const CORNER_PLACEMENT_MM = 1e-3;
 
@@ -1582,13 +1581,14 @@ export function cutResultBeyondTargetBox(
       : null);
   if (!mesh) return null;
   // A mesh corner is a point the kernel placed on the exact surface, to its
-  // own tolerance: an R4 bore tilted 22 degrees through an R10 × 60 bar
-  // left a corner 0.22 um past the bar's box, which both classifiers
-  // called outside, and a valid cut was refused. That error does not grow
-  // with the part, so the margin is a micrometre beyond the rounding
-  // `slack` already allows, not a share of the part: ten parts per million
-  // hid 0.09 mm gained on a 10 m block, and 15 um on a 1 mm cube.
-  const proof = Math.max(slack, CORNER_PLACEMENT_MM);
+  // own tolerance, and along a fitted trim that tolerance grows with the
+  // part: an R4 bore tilted 22 degrees through an R10 bar left a corner
+  // 0.22 um past the bar's box, and an R80 bore at 22 degrees through an
+  // R200 × 1,200 bar 4.4 um past it (35 um on a 9.6 m bar), all valid cuts
+  // main builds. So a corner proves gained material only past a
+  // micrometre and past twenty parts per million of the target, five times
+  // the largest overrun measured. A smaller gain is left to the search.
+  const proof = Math.max(slack, CORNER_PLACEMENT_MM, size * 2e-5);
   // The farthest corner of a triangle past each of the box's six sides.
   const farthest: (BeyondTargetBoxWitness | null)[] = Array.from(
     { length: 6 },
