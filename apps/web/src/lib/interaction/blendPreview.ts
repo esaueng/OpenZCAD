@@ -84,12 +84,23 @@ export function newBlendValidationTarget(command: {
 }
 
 /**
- * The size a new fillet or chamfer commits. A drag released in the viewport
- * lands on a pointer-noise value, so it is rounded to a thousandth of the
- * stored unit. A size that was entered (typed, a proved size put in by
- * Try, or the last size that built) is committed as it is: rounding a
- * proved 0.049999 to 0.05 commits the size that was refused.
+ * Where a new fillet's or chamfer's committed size came from: a viewport
+ * drag, a typed entry, or a stored size committed as it is (a proved size
+ * put in by Try, or the last size that built, kept).
  */
-export function edgeCommitSize(size: number, entered: boolean): number {
-  return entered ? size : Math.round(size * 1000) / 1000;
+export type EdgeCommitSource = 'drag' | 'typed' | 'stored';
+
+/**
+ * The size a new fillet or chamfer commits. A drag lands on a pointer-noise
+ * value, so it is rounded to a thousandth of the stored unit. A typed entry
+ * keeps every digit typed, with only a unit conversion's float noise
+ * stripped (12 significant digits, as `fieldNumberText`): "0.3 in" in a
+ * millimetre model is 7.62, not 7.619999999999999. A stored size is
+ * committed exactly: rounding a proved 0.049999 to 0.05 commits the size
+ * that was refused.
+ */
+export function edgeCommitSize(size: number, source: EdgeCommitSource): number {
+  if (source === 'drag') return Math.round(size * 1000) / 1000;
+  if (source === 'typed') return Number(size.toPrecision(12));
+  return size;
 }

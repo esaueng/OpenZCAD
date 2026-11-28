@@ -1222,7 +1222,50 @@ describe('a refusal on the control, shown in inches', () => {
     expect(onPreview).toHaveBeenLastCalledWith(12.699);
     rerender(keypad({ value: 12.699, status: 'built' }));
     fireEvent.click(screen.getByRole('button', { name: 'Apply radius' }));
-    expect(onCommit).toHaveBeenLastCalledWith(12.699, '12.699');
+    expect(onCommit).toHaveBeenLastCalledWith(12.699, '12.699', true);
+  });
+});
+
+// Re-check of 3837a717: a typed entry is the host's to clean of conversion
+// noise; only an untouched stored size is committed as stored.
+describe('what a commit says it holds', () => {
+  function pad(onCommit: (value: number, raw: string, stored?: true) => void) {
+    render(
+      <DisplayUnitsProvider units="inch">
+        <NumericKeypad
+          request={{
+            kind: 'edge',
+            label: 'Radius',
+            initial: '12.7',
+            unitKind: 'length'
+          }}
+          units="mm"
+          scope={{}}
+          anchorRef={{ current: null }}
+          onPreview={vi.fn()}
+          onCommit={onCommit}
+          onCancel={vi.fn()}
+          verdict={null}
+        />
+      </DisplayUnitsProvider>
+    );
+    return screen.getByRole('textbox', { name: 'Radius' });
+  }
+
+  it('says a typed entry is typed', () => {
+    const onCommit = vi.fn();
+    const input = pad(onCommit);
+    fireEvent.change(input, { target: { value: '0.3' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onCommit).toHaveBeenCalledOnce();
+    expect(onCommit.mock.lastCall).toHaveLength(2);
+  });
+
+  it('says the untouched converted prefill is stored', () => {
+    const onCommit = vi.fn();
+    const input = pad(onCommit);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onCommit).toHaveBeenLastCalledWith(12.7, '12.7', true);
   });
 });
 

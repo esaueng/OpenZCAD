@@ -154,8 +154,12 @@ interface NumericKeypadProps {
   onEntryError?(error: string | null): void;
   /** Reveals an accepted Extrude hidden behind the section plane. */
   onShowFullModel?(): void;
-  /** Commit: evaluated value in document units, plus the raw text. */
-  onCommit(value: number, raw: string): void;
+  /**
+   * Commit: evaluated value in document units, plus the raw text. `stored`
+   * says the value is a stored size committed untouched (a converted or
+   * stored prefill, or a refusal's Try), not one read from typed text.
+   */
+  onCommit(value: number, raw: string, stored?: true): void;
   /** Exact preview refused the current value; entry stays editable. */
   commitDisabled?: boolean;
   commitDisabledReason?: string | null;
@@ -570,6 +574,17 @@ function NumericKeypadControl({
     unit: KeypadUnit;
     stored: number;
   } | null>(null);
+  /** Whether the entry is the untouched text a Try put in. */
+  const triedEntry = (raw: string, unit: KeypadUnit) =>
+    tried.current !== null &&
+    raw === tried.current.raw &&
+    unit === tried.current.unit;
+  /** Whether the entry is a stored size, untouched: a prefill or a Try. */
+  const storedEntry = (raw: string, unit: KeypadUnit) =>
+    triedEntry(raw, unit) ||
+    (raw === prefill &&
+      unit === initialEntryUnit &&
+      (convertsPrefill || request.initialIsStored === true));
   /**
    * The entry as the document reads it. An untouched converted prefill is
    * the stored value itself, not its rounded display: Enter on it commits
@@ -582,19 +597,17 @@ function NumericKeypadControl({
     unit: KeypadUnit,
     mode: typeof dimensionMode
   ): KeypadEvaluation => {
-    const proved = tried.current;
-    const result =
-      proved && raw === proved.raw && unit === proved.unit
-        ? evaluateKeypadInput(
-            String(proved.stored),
-            request.unitKind === 'length' ? units : unit,
-            units,
-            scope,
-            mode
-          )
-        : convertsPrefill && raw === prefill && unit === initialEntryUnit
-          ? evaluateKeypadInput(request.initial, units, units, scope, mode)
-          : evaluateKeypadInput(raw, unit, units, scope, mode);
+    const result = triedEntry(raw, unit)
+      ? evaluateKeypadInput(
+          String(tried.current!.stored),
+          request.unitKind === 'length' ? units : unit,
+          units,
+          scope,
+          mode
+        )
+      : convertsPrefill && raw === prefill && unit === initialEntryUnit
+        ? evaluateKeypadInput(request.initial, units, units, scope, mode)
+        : evaluateKeypadInput(raw, unit, units, scope, mode);
     // A Diameter or Radius of zero or less is no size: refused at the
     // field, never previewed, and never handed to the commit.
     const sizeError =
@@ -1138,6 +1151,9 @@ function NumericKeypadControl({
       normalizedRaw !== undefined
     ) {
       if (unchangedTotal(value, entryUnit) && normalizedValue === 0) onCancel();
+      // Said only when it is so, so a typed commit reads as it always did.
+      else if (!evaluation.isExpression && storedEntry(value, entryUnit))
+        onCommit(normalizedValue, normalizedRaw, true);
       else onCommit(normalizedValue, normalizedRaw);
     }
   };

@@ -2297,6 +2297,7 @@ import {
   blendPreviewSelectionKey,
   canReuseBlendPreview,
   edgeCommitSize,
+  type EdgeCommitSource,
   geometryPreviewSelectionKey,
   newBlendValidationTarget
 } from './lib/interaction/blendPreview';
@@ -34186,10 +34187,14 @@ export function App() {
 
   /**
    * Edge-radius drag released (or exact entry): commit fillet/chamfer.
-   * `entered` is a size that was typed, tried or kept, committed as it is
-   * (`edgeCommitSize`); a drag's size is rounded.
+   * `source` says whether the size was dragged, typed, or a stored size
+   * (tried or kept), which `edgeCommitSize` commits as it is.
    */
-  function handleEdgeCommit(size: number, exact?: ParamValue, entered = false) {
+  function handleEdgeCommit(
+    size: number,
+    exact?: ParamValue,
+    source: EdgeCommitSource = 'drag'
+  ) {
     if (!requireDisplayedGeometryComplete()) {
       return;
     }
@@ -34200,7 +34205,7 @@ export function App() {
     if (interaction.mode !== 'edges') {
       return;
     }
-    const rounded = edgeCommitSize(size, entered);
+    const rounded = edgeCommitSize(size, source);
     if (rounded <= 0) {
       const message =
         interaction.op === 'fillet'
@@ -35883,7 +35888,7 @@ export function App() {
                   keepingLastValid: true
                 });
               } else {
-                handleEdgeCommit(keepValue, undefined, true);
+                handleEdgeCommit(keepValue, undefined, 'stored');
               }
             } else {
               handleRegionExtrudeCommit(keepValue);
@@ -43876,7 +43881,7 @@ export function App() {
                           ? shownOffsetLimit(interaction.error).message
                           : null
                       }
-                      onCommit={(value, raw) => {
+                      onCommit={(value, raw, stored) => {
                         const dimensionDraft = sketchDimensionDraft;
                         const editDraft = sketchEditDraft;
                         setKeypad(null);
@@ -43920,7 +43925,7 @@ export function App() {
                           handleEdgeCommit(
                             value,
                             isExpression ? raw : undefined,
-                            true
+                            stored ? 'stored' : 'typed'
                           );
                         } else if (keypad.kind === 'radius') {
                           handleCylinderRadiusCommit(

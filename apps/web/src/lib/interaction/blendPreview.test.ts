@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createProjectDocument } from '@openzcad/document-core';
-import { toBodyId, toFeatureId, toUserId } from '@openzcad/shared';
+import {
+  convertLength,
+  toBodyId,
+  toFeatureId,
+  toUserId
+} from '@openzcad/shared';
 import { commandFactories } from '@openzcad/command-system';
 import {
   blendPreviewSelectionKey,
@@ -205,12 +210,22 @@ describe('new blend validation target', () => {
 // Re-check of #2466: Try previewed a proved 0.049999 mm, and Apply rounded
 // it to 0.05 mm, the size that was refused.
 describe('edgeCommitSize', () => {
-  it('commits an entered size as it is', () => {
-    expect(edgeCommitSize(0.049999, true)).toBe(0.049999);
-    expect(edgeCommitSize(12.699, true)).toBe(12.699);
+  it('commits a stored size exactly', () => {
+    expect(edgeCommitSize(0.049999, 'stored')).toBe(0.049999);
+    expect(edgeCommitSize(12.699, 'stored')).toBe(12.699);
+    expect(edgeCommitSize(0.1 + 0.2, 'stored')).toBe(0.1 + 0.2);
+  });
+
+  // Re-check of 3837a717: "0.3 in" typed in a millimetre model committed
+  // 7.619999999999999 once the thousandth rounding stopped applying.
+  it("strips a typed entry's conversion noise and keeps its digits", () => {
+    expect(edgeCommitSize(convertLength(0.3, 'inch', 'mm'), 'typed')).toBe(
+      7.62
+    );
+    expect(edgeCommitSize(0.049999, 'typed')).toBe(0.049999);
   });
 
   it("rounds a drag's size to a thousandth", () => {
-    expect(edgeCommitSize(0.0499994, false)).toBe(0.05);
+    expect(edgeCommitSize(0.0499994, 'drag')).toBe(0.05);
   });
 });
