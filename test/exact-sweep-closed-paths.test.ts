@@ -20,7 +20,10 @@ import {
   type SketchSectionReference,
   type UnitSystem
 } from '@openzcad/shared';
-import { plainRefusal } from '../apps/web/src/lib/refusalLanguage';
+import {
+  plainRefusal,
+  plainRefusalSentence
+} from '../apps/web/src/lib/refusalLanguage';
 import {
   profileSketch,
   ringProfileSketch,
@@ -598,6 +601,196 @@ describe(
         ])
       );
       expect(refusalOf(document, bodyId)).toBe(CORNER_REFUSAL('0.1'));
+    });
+
+    // Review of #2455, round 5. 100 km from the origin the kernel joins path
+    // ends 0.1 mm apart. An arc of radius 100 m that stops 0.05 mm short of
+    // a full turn is carried by one kernel edge whose ends it joins without
+    // a word: the sweep comes back as two toroidal faces and no caps, a
+    // closed ring for a path drawn open. Main refuses this sweep. The result
+    // is checked for its two end caps and the ring is refused by name.
+    const JOINED_REFUSAL =
+      'The exact modeling engine joined the ends of this open sweep path into a ring. Close the path, or leave a larger gap between its ends.';
+    const RING_OFFSET_MM = 100_000_000;
+    const RING_RADIUS_MM = 100_000;
+    const RING_DISC_MM = 50;
+    for (const [units, millimetres] of [
+      ['mm', 1],
+      ['inch', 25.4]
+    ] as [UnitSystem, number][]) {
+      it(`refuses the ring the kernel makes of an arc 0.05 mm short of a full turn 100 km out in ${units}`, async () => {
+        const offset = RING_OFFSET_MM / millimetres;
+        const radius = RING_RADIUS_MM / millimetres;
+        const { document, bodyId } = await built(
+          sweepAlong(farStart(units, offset, RING_DISC_MM / millimetres), [
+            {
+              objectKind: 'arc',
+              centerX: offset + radius,
+              centerY: 0,
+              radius,
+              startAngleDeg: 180,
+              // 0.05 mm of chord at this radius, whatever the unit.
+              endAngleDeg: 539.9999713521103
+            }
+          ])
+        );
+        expect(document.derived.bodyRepresentations[bodyId]).toBeUndefined();
+        const [warning] = document.derived.featureWarnings ?? [];
+        expect(warning!.kernelRefusal).toMatchObject({
+          category: 'unsupported',
+          code: 'sweep-path:open-ends-joined'
+        });
+        // What the History card shows, with the feature's name taken off.
+        expect(
+          plainRefusalSentence(
+            warning!.message,
+            warning!.kernelRefusal,
+            null,
+            'Ring'
+          )
+        ).toBe(JOINED_REFUSAL);
+      });
+
+      it(`still builds a ring round the same circle drawn closed 100 km out in ${units}`, async () => {
+        const offset = RING_OFFSET_MM / millimetres;
+        const radius = RING_RADIUS_MM / millimetres;
+        for (const path of [
+          {
+            objectKind: 'circle',
+            centerX: offset + radius,
+            centerY: 0,
+            radius
+          },
+          {
+            objectKind: 'arc',
+            centerX: offset + radius,
+            centerY: 0,
+            radius,
+            startAngleDeg: 180,
+            endAngleDeg: 540
+          }
+        ] satisfies SketchObjectData[]) {
+          const { document, bodyId } = await built(
+            sweepAlong(farStart(units, offset, RING_DISC_MM / millimetres), [
+              path
+            ])
+          );
+          expect(document.derived.featureWarnings ?? []).toEqual([]);
+          expect(Object.keys(surfaceCounts(document, bodyId))).toEqual([
+            'torus'
+          ]);
+          expect(
+            rel(
+              document.derived.bodyRepresentations[bodyId]!.volume,
+              (2 * Math.PI ** 2 * RING_RADIUS_MM * RING_DISC_MM ** 2) /
+                millimetres ** 3
+            )
+          ).toBeLessThan(1e-9);
+        }
+      });
+    }
+
+    // The check is of the solid, so it holds for any path and profile. The
+    // second case is the one a count of faces that measure like the profile
+    // would pass: a square of side 10 round a square path of side 20 has
+    // inner walls that are 10 by 10 too, and the ring has sixteen planar
+    // faces. None of them is the profile, lying where it was drawn.
+    for (const [name, profile, path] of [
+      [
+        'two semicircles, the second stopping 0.05 mm short',
+        {
+          objectKind: 'circle',
+          radius: RING_DISC_MM,
+          centerX: RING_OFFSET_MM,
+          centerY: 0
+        },
+        [
+          {
+            objectKind: 'arc',
+            centerX: RING_OFFSET_MM + RING_RADIUS_MM,
+            centerY: 0,
+            radius: RING_RADIUS_MM,
+            startAngleDeg: 180,
+            endAngleDeg: 360
+          },
+          {
+            objectKind: 'arc',
+            centerX: RING_OFFSET_MM + RING_RADIUS_MM,
+            centerY: 0,
+            radius: RING_RADIUS_MM,
+            startAngleDeg: 0,
+            endAngleDeg: 179.9999713521103
+          }
+        ]
+      ],
+      [
+        'a square of lines, the last stopping 0.05 mm short, under a square profile',
+        {
+          objectKind: 'rectangle',
+          width: 10,
+          height: 10,
+          centerX: RING_OFFSET_MM,
+          centerY: 0
+        },
+        [
+          [0, 0, 0, 20],
+          [0, 20, 20, 20],
+          [20, 20, 20, 0],
+          [20, 0, 0.05, 0]
+        ].map(([x1, y1, x2, y2]) => ({
+          objectKind: 'line',
+          x1: RING_OFFSET_MM + x1!,
+          y1: y1!,
+          x2: RING_OFFSET_MM + x2!,
+          y2: y2!
+        }))
+      ]
+    ] satisfies [string, SketchObjectData, SketchObjectData[]][]) {
+      it(`refuses the ring the kernel makes 100 km out of ${name}`, async () => {
+        const { document, bodyId } = await built(
+          sweepAlong(
+            profileSketch(createProjectDocument('Far', user), profile),
+            path
+          )
+        );
+        expect(document.derived.bodyRepresentations[bodyId]).toBeUndefined();
+        const [warning] = document.derived.featureWarnings ?? [];
+        expect(warning!.kernelRefusal).toMatchObject({
+          code: 'sweep-path:open-ends-joined'
+        });
+        expect(warning!.message).toContain(JOINED_REFUSAL);
+      });
+    }
+
+    it('still builds the square ring 100 km out when its path is drawn closed', async () => {
+      const { document, bodyId } = await built(
+        sweepAlong(
+          profileSketch(createProjectDocument('Far', user), {
+            objectKind: 'rectangle',
+            width: 10,
+            height: 10,
+            centerX: RING_OFFSET_MM,
+            centerY: 0
+          }),
+          [
+            [0, 0, 0, 20],
+            [0, 20, 20, 20],
+            [20, 20, 20, 0],
+            [20, 0, 0, 0]
+          ].map(([x1, y1, x2, y2]) => ({
+            objectKind: 'line',
+            x1: RING_OFFSET_MM + x1!,
+            y1: y1!,
+            x2: RING_OFFSET_MM + x2!,
+            y2: y2!
+          }))
+        )
+      );
+      expect(document.derived.featureWarnings ?? []).toEqual([]);
+      expect(surfaceCounts(document, bodyId)).toEqual({ plane: 16 });
+      expect(
+        rel(document.derived.bodyRepresentations[bodyId]!.volume, 8000)
+      ).toBeLessThan(1e-9);
     });
 
     it('tells a sampled sweep that only an exact one follows a closed curve', async () => {

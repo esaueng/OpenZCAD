@@ -138,6 +138,57 @@ export function pathArcSpan(
 }
 
 /**
+ * A path curve's two ends in its sketch, as entered; null for a curve that
+ * closes on itself (a circle, an arc through a full turn).
+ */
+export type DrawnCurveEnds = { start: Point2; end: Point2 } | null;
+
+/**
+ * Whether a path closes on itself as drawn: every end of every curve stands
+ * on an end of another curve, or a lone curve's two ends on each other,
+ * within `tolerance` (the document's unit; for a millimetre document
+ * {@link PATH_ARC_END_TOLERANCE_MM}). It is read from the stored curves
+ * alone and asks the kernel nothing.
+ *
+ * A path that does not close this way is open, and an open path's sweep has
+ * two end caps. The kernel joins path ends across a distance of its own
+ * that grows with how far the path stands from the model's origin, so it
+ * can return a ring for a path drawn with a gap; this is what tells such a
+ * ring from one that was drawn.
+ */
+export function drawnPathCloses(
+  curves: readonly DrawnCurveEnds[],
+  tolerance: number
+): boolean {
+  const ends: { curve: number; point: Point2 }[] = [];
+  curves.forEach((curve, index) => {
+    if (curve === null) return;
+    ends.push(
+      { curve: index, point: curve.start },
+      { curve: index, point: curve.end }
+    );
+  });
+  const meet = (a: Point2, b: Point2) =>
+    Math.hypot(a.x - b.x, a.y - b.y) <= tolerance;
+  if (ends.length === 2) return meet(ends[0]!.point, ends[1]!.point);
+  const joined = new Set<number>();
+  for (let i = 0; i < ends.length; i += 1) {
+    if (joined.has(i)) continue;
+    const partner = ends.findIndex(
+      (other, j) =>
+        j > i &&
+        !joined.has(j) &&
+        other.curve !== ends[i]!.curve &&
+        meet(other.point, ends[i]!.point)
+    );
+    // A free end: the path is open there.
+    if (partner < 0) return false;
+    joined.add(i).add(partner);
+  }
+  return true;
+}
+
+/**
  * How far apart two path curves' ends may be for the kernel to join them, in
  * model units, for a path whose farthest end stands `reach` from the model's
  * origin. Measured on the pin (Remus 2026.1.173): `sweepExact` chains two

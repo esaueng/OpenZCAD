@@ -4,6 +4,7 @@ import {
   KERNEL_ARC_END_TOLERANCE,
   PATH_ARC_END_TOLERANCE_MM,
   circlePathSeamAngle,
+  drawnPathCloses,
   pathArcSpan,
   pathJoinTolerance,
   roundLineCorners,
@@ -204,6 +205,78 @@ describe('sweep path join tolerance', () => {
       1.4142e-5,
       9
     );
+  });
+});
+
+describe('a path closed as drawn', () => {
+  const line = (x1: number, y1: number, x2: number, y2: number) => ({
+    start: { x: x1, y: y1 },
+    end: { x: x2, y: y2 }
+  });
+  const TOLERANCE = PATH_ARC_END_TOLERANCE_MM;
+
+  it('is a curve that closes on itself, or nothing with an end', () => {
+    expect(drawnPathCloses([null], TOLERANCE)).toBe(true);
+  });
+
+  it('reads a lone curve by the distance between its own two ends', () => {
+    // A 0.05 mm opening is open wherever it stands: 100 km out the kernel
+    // joins those ends, and this is what says they were drawn apart.
+    expect(
+      drawnPathCloses([line(100_000_000, 0, 100_000_000, 0.05)], TOLERANCE)
+    ).toBe(false);
+    expect(drawnPathCloses([line(0, 0, 0, TOLERANCE * 1.01)], TOLERANCE)).toBe(
+      false
+    );
+    expect(drawnPathCloses([line(0, 0, 0, TOLERANCE * 0.99)], TOLERANCE)).toBe(
+      true
+    );
+  });
+
+  it('closes a chain only when every end meets an end of another curve', () => {
+    const square = [
+      line(0, 0, 10, 0),
+      line(10, 0, 10, 10),
+      line(10, 10, 0, 10),
+      line(0, 10, 0, 0)
+    ];
+    expect(drawnPathCloses(square, TOLERANCE)).toBe(true);
+    // In any order, and drawn either way round.
+    expect(
+      drawnPathCloses(
+        [square[2]!, line(10, 0, 0, 0), square[3]!, square[1]!],
+        TOLERANCE
+      )
+    ).toBe(true);
+    // The last line stops 0.05 short of the first: two free ends.
+    expect(
+      drawnPathCloses([...square.slice(0, 3), line(0, 10, 0, 0.05)], TOLERANCE)
+    ).toBe(false);
+    expect(drawnPathCloses(square.slice(0, 3), TOLERANCE)).toBe(false);
+  });
+
+  it('leaves a path open while any curve has a free end', () => {
+    // A lone open line beside a circle stays open, and so does a chain
+    // with a curve standing apart from it.
+    expect(drawnPathCloses([null, line(0, 0, 10, 0)], TOLERANCE)).toBe(false);
+    expect(
+      drawnPathCloses(
+        [line(0, 0, 10, 0), line(10, 0, 10, 10), line(20, 0, 20, 5)],
+        TOLERANCE
+      )
+    ).toBe(false);
+  });
+
+  it('measures in the unit it is given', () => {
+    // 0.00015 mm in inches is 0.0000059: apart by the inch document's
+    // tolerance (0.00001 mm in inches), one point by a millimetre's number.
+    const gap = 0.00015 / 25.4;
+    expect(
+      drawnPathCloses([line(0, 0, 0, gap)], PATH_ARC_END_TOLERANCE_MM / 25.4)
+    ).toBe(false);
+    expect(
+      drawnPathCloses([line(0, 0, 0, gap)], PATH_ARC_END_TOLERANCE_MM)
+    ).toBe(true);
   });
 });
 

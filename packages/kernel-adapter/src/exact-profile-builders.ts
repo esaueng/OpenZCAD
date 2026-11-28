@@ -139,9 +139,12 @@ import {
 } from './extrude-options';
 import {
   circlePathSeamAngle,
+  drawnPathCloses,
+  PATH_ARC_END_TOLERANCE_MM,
   pathArcSpan,
   pathJoinTolerance,
-  roundLineCorners
+  roundLineCorners,
+  type DrawnCurveEnds
 } from './exact-sweep-path';
 import { generatedSolidVolume } from './solid-volume';
 import { faceVertexCentroid } from './exact-brep';
@@ -3342,6 +3345,258 @@ function exactSweepSolid(
   /** A point of the profile in the world, to seam a circle path beside. */
   profilePoint: Vec3
 ): number {
+  // Read before the sweep, which is free to take the profile face.
+  const outline = sweepProfileOutline(kernel, face);
+  const { solid, endScale } = exactSweepAlongPath(
+    kernel,
+    document,
+    face,
+    path,
+    guide,
+    options,
+    profilePlane,
+    scope,
+    sketchBases,
+    profilePoint
+  );
+  // The result is checked, not the kernel's tolerance predicted: a path
+  // drawn open sweeps to a solid with two end caps. The kernel joins a
+  // path's ends across a distance that grows with how far the path stands
+  // from the origin, and then returns a capless ring for a path drawn with
+  // a gap (an arc 0.05 mm short of a full turn, 100 km out). That ring is
+  // never published: the gap may be meant. Whether the path is open is read
+  // from the document, not from anything the kernel built.
+  if (
+    sweepPathDrawnOpen(document, path, scope) &&
+    !sweepHasEndCaps(
+      kernel,
+      solid,
+      outline,
+      endScale,
+      // A profile position can stand the profile inside the path, where
+      // the sweep runs both ways from it and neither cap is the profile.
+      options?.position === undefined
+    )
+  ) {
+    throw new KernelRefusal({
+      family: 'modeling',
+      category: 'unsupported',
+      kernelCode: 'sweep-path:open-ends-joined',
+      kernelMessage: OPEN_PATH_SWEPT_AS_RING,
+      reason: OPEN_PATH_SWEPT_AS_RING,
+      message: OPEN_PATH_SWEPT_AS_RING
+    });
+  }
+  return solid;
+}
+
+const OPEN_PATH_SWEPT_AS_RING =
+  'The exact modeling engine joined the ends of this open sweep path into a ring. Close the path, or leave a larger gap between its ends.';
+
+/**
+ * Whether a sweep path is open as drawn: its two ends stand apart by more
+ * than the document's length tolerance (0.00001 mm, in its unit). Read from
+ * the stored curves alone, by the arithmetic `sweepPathEdges` builds them
+ * with, so it does not depend on what the kernel makes of them. A curve
+ * `sweepPathEdges` refuses is skipped: that refusal has already been given.
+ */
+function sweepPathDrawnOpen(
+  document: ProjectDocument,
+  path: SketchPathReference,
+  scope: Record<string, number>
+): boolean {
+  const value = (param: ParamValue, label: string) =>
+    resolveParamValue(param, scope, label, document.units);
+  const perUnit = millimetresPerUnit(document.units);
+  const curves: DrawnCurveEnds[] = [];
+  for (const entityId of path.entityIds) {
+    const node = document.nodes[entityId];
+    if (node?.kind !== 'sketch-object') continue;
+    const data = node.data;
+    if (data.objectKind === 'line') {
+      curves.push({
+        start: {
+          x: value(data.x1, 'path start X'),
+          y: value(data.y1, 'path start Y')
+        },
+        end: {
+          x: value(data.x2, 'path end X'),
+          y: value(data.y2, 'path end Y')
+        }
+      });
+    } else if (data.objectKind === 'circle') {
+      curves.push(null);
+    } else if (data.objectKind === 'spline') {
+      const spline = resolveSplineGeometry(data, (param) =>
+        value(param, 'path spline')
+      );
+      // An open spline is clamped: it runs from its first control point to
+      // its last.
+      const first = spline.controls[0];
+      const last = spline.controls[spline.controls.length - 1];
+      curves.push(
+        spline.closed || !first || !last
+          ? null
+          : { start: { x: first.x, y: first.y }, end: { x: last.x, y: last.y } }
+      );
+    } else if (data.objectKind === 'arc') {
+      const center = {
+        x: value(data.centerX, 'path center X'),
+        y: value(data.centerY, 'path center Y')
+      };
+      const radius = value(data.radius, 'path radius');
+      const startDeg = value(data.startAngleDeg, 'path start angle');
+      const span = pathArcSpan(
+        startDeg,
+        value(data.endAngleDeg, 'path end angle'),
+        radius,
+        { millimetresPerUnit: perUnit }
+      );
+      if (span.kind === 'closed') {
+        curves.push(null);
+      } else if (span.kind === 'open') {
+        const at = (angle: number) => ({
+          x: center.x + Math.cos(angle) * radius,
+          y: center.y + Math.sin(angle) * radius
+        });
+        const start = (startDeg * Math.PI) / 180;
+        curves.push({ start: at(start), end: at(start + span.sweep) });
+      }
+    }
+  }
+  return !drawnPathCloses(curves, PATH_ARC_END_TOLERANCE_MM / perUnit);
+}
+
+/** What tells a copy of a sweep's profile among the faces of its solid. */
+interface SweepProfileOutline {
+  /** Its boundary loops: one outer, and one for each hole. */
+  wires: number;
+  perimeter: number;
+  vertices: Vec3[];
+  /** Null where the kernel has no analytic normal for the face. */
+  normal: Vec3 | null;
+}
+
+/** How nearly a cap's perimeter matches its profile's, as a share of it. */
+const SWEEP_CAP_OUTLINE_TOLERANCE = 1e-6;
+
+function planarFaceNormal(kernel: RemusKernel, face: number): Vec3 | null {
+  try {
+    const raw = kernel.getFaceNormal(face);
+    const normal = { x: raw[0]!, y: raw[1]!, z: raw[2]! };
+    return Number.isFinite(normal.x + normal.y + normal.z) ? normal : null;
+  } catch {
+    return null;
+  }
+}
+
+function faceVertexPositions(kernel: RemusKernel, face: number): Vec3[] {
+  return Array.from(kernel.getFaceVertices(face), (vertex) => {
+    const position = kernel.getVertexPosition(vertex);
+    return { x: position[0]!, y: position[1]!, z: position[2]! };
+  });
+}
+
+function sweepProfileOutline(
+  kernel: RemusKernel,
+  face: number
+): SweepProfileOutline {
+  return {
+    wires: kernel.getFaceWires(face).length,
+    perimeter: kernel.facePerimeter(face),
+    vertices: faceVertexPositions(kernel, face),
+    normal: planarFaceNormal(kernel, face)
+  };
+}
+
+/**
+ * Whether a swept solid has its two end caps, found by structure and never
+ * by what the kernel said: a cap is a planar face bounded as the profile is
+ * (as many loops, the same perimeter, times the end scale at the far end).
+ *
+ * The exact sweep leaves the profile where it is and carries it from there
+ * (`inPlace`), so the near cap is the profile itself: it lies in the
+ * profile's plane on the profile's own vertices, and the far cap is another
+ * face. A ring has no face there: its walls pass through the profile's
+ * plane and none lies in it, and a wall that happens to measure like the
+ * profile is not on those vertices. With a profile position the profile can
+ * stand inside the path, so two faces bounded like it are asked for
+ * instead; the kernel refuses a profile position on a path it reads as
+ * closed.
+ */
+function sweepHasEndCaps(
+  kernel: RemusKernel,
+  solid: number,
+  profile: SweepProfileOutline,
+  endScale: number,
+  inPlace: boolean
+): boolean {
+  const boundedLikeProfile = (face: number, scale: number) =>
+    kernel.getSurfaceType(face) === 'plane' &&
+    kernel.getFaceWires(face).length === profile.wires &&
+    Math.abs(kernel.facePerimeter(face) - scale * profile.perimeter) <=
+      SWEEP_CAP_OUTLINE_TOLERANCE * scale * profile.perimeter;
+  const faces = Array.from(kernel.getSolidFaces(solid));
+  if (!inPlace) {
+    return faces.filter((face) => boundedLikeProfile(face, 1)).length >= 2;
+  }
+  // The kernel keeps the profile's vertices as they are; the room is for
+  // the last digits of coordinates far from the origin.
+  const reach = Math.max(
+    0,
+    ...profile.vertices.map((vertex) =>
+      Math.hypot(vertex.x, vertex.y, vertex.z)
+    )
+  );
+  const near = Math.max(
+    SWEEP_CAP_OUTLINE_TOLERANCE * profile.perimeter,
+    1e-12 * reach
+  );
+  const isProfile = (face: number) => {
+    if (!boundedLikeProfile(face, 1)) return false;
+    const normal = planarFaceNormal(kernel, face);
+    if (
+      normal &&
+      profile.normal &&
+      Math.abs(dot(normal, profile.normal)) < 1 - SWEEP_CAP_OUTLINE_TOLERANCE
+    ) {
+      return false;
+    }
+    const vertices = faceVertexPositions(kernel, face);
+    return profile.vertices.every((vertex) =>
+      vertices.some(
+        (other) =>
+          Math.hypot(
+            other.x - vertex.x,
+            other.y - vertex.y,
+            other.z - vertex.z
+          ) <= near
+      )
+    );
+  };
+  const nearCap = faces.find(isProfile);
+  return (
+    nearCap !== undefined &&
+    faces.some((face) => face !== nearCap && boundedLikeProfile(face, endScale))
+  );
+}
+
+/**
+ * The exact sweep's kernel calls, and the scale the profile ends at (1
+ * unless a guide rail or an end scale sets it).
+ */
+function exactSweepAlongPath(
+  kernel: RemusKernel,
+  document: ProjectDocument,
+  face: number,
+  path: SketchPathReference,
+  guide: SketchPathReference | undefined,
+  options: Record<string, number | string> | null,
+  profilePlane: PlaneBasis,
+  scope: Record<string, number>,
+  sketchBases: ReadonlyMap<SketchId, PlaneBasis>,
+  profilePoint: Vec3
+): { solid: number; endScale: number } {
   if (guide) {
     if (options) {
       throw new Error(
@@ -3407,13 +3662,16 @@ function exactSweepSolid(
       false
     );
     const endScale = railEndScale(kernel, pathEdges, railEdges, profilePlane);
-    return typedExactSweep(() =>
-      kernel.sweepExactWithOptions(
-        face,
-        Uint32Array.from(pathEdges),
-        JSON.stringify({ endScale })
-      )
-    );
+    return {
+      solid: typedExactSweep(() =>
+        kernel.sweepExactWithOptions(
+          face,
+          Uint32Array.from(pathEdges),
+          JSON.stringify({ endScale })
+        )
+      ),
+      endScale
+    };
   }
   const edges = sweepPathEdges(
     kernel,
@@ -3425,14 +3683,19 @@ function exactSweepSolid(
     { plane: profilePlane, near: profilePoint }
   );
   if (options) {
+    const endScale =
+      typeof options.endScale === 'number' ? options.endScale : 1;
     try {
-      return typedExactSweep(() =>
-        kernel.sweepExactWithOptions(
-          face,
-          Uint32Array.from(edges),
-          JSON.stringify(options)
-        )
-      );
+      return {
+        solid: typedExactSweep(() =>
+          kernel.sweepExactWithOptions(
+            face,
+            Uint32Array.from(edges),
+            JSON.stringify(options)
+          )
+        ),
+        endScale
+      };
     } catch (error) {
       const rounded = touchingRoundPathEdges(
         kernel,
@@ -3445,20 +3708,26 @@ function exactSweepSolid(
       if (!rounded) throw error;
       // What refuses the joined path is the sweep's own reason: the first
       // refusal only said the rounds did not fit, and they do.
-      return typedExactSweep(() =>
-        rounded.options
-          ? kernel.sweepExactWithOptions(
-              face,
-              Uint32Array.from(rounded.edges),
-              JSON.stringify(rounded.options)
-            )
-          : kernel.sweepExact(face, Uint32Array.from(rounded.edges))
-      );
+      return {
+        solid: typedExactSweep(() =>
+          rounded.options
+            ? kernel.sweepExactWithOptions(
+                face,
+                Uint32Array.from(rounded.edges),
+                JSON.stringify(rounded.options)
+              )
+            : kernel.sweepExact(face, Uint32Array.from(rounded.edges))
+        ),
+        endScale
+      };
     }
   }
-  return typedExactSweep(() =>
-    kernel.sweepExact(face, Uint32Array.from(edges))
-  );
+  return {
+    solid: typedExactSweep(() =>
+      kernel.sweepExact(face, Uint32Array.from(edges))
+    ),
+    endScale: 1
+  };
 }
 
 /**
