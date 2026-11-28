@@ -1024,3 +1024,71 @@ test('a picked arc that ends on the profile plane stands the profile at its cros
   expect(body.bbox.min.x).toBeLessThan(19.01);
   expect(body.bbox.max.z).toBeGreaterThan(10.99);
 });
+
+test('a picked sketch circle sweeps a closed ring, and its edit keeps the path (#2332)', async ({
+  page
+}) => {
+  test.setTimeout(180_000);
+  await stubApi(page, { panelLayout: MODEL_ONLY });
+  // The circle about (30, 0) passes under the disc at x = 20, where it
+  // crosses the profile's plane square to it.
+  const document = sweepDocument(
+    'Ring sweep',
+    { objectKind: 'circle', radius: 1, centerX: 20, centerY: 0 },
+    [
+      {
+        name: 'Path',
+        plane: 'XZ',
+        offset: 0,
+        objects: [{ objectKind: 'circle', centerX: 30, centerY: 0, radius: 10 }]
+      }
+    ]
+  );
+  const { canvas, bar } = await startTool(page, document, /^Sweep\b/);
+  await expect
+    .poll(async () => {
+      await pickProfile(canvas, 0);
+      return bar.textContent();
+    })
+    .toContain('Pick the path');
+  // The top of the circle: sketch (30, −10) is world (30, 0, 10).
+  await pickCurve(page, canvas, bar, [30, 0, 10], 'Path of 1');
+  await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
+    timeout: 30_000
+  });
+  await bar.getByRole('button', { name: /Done/ }).click();
+  await expect(bar).toHaveCount(0);
+  await expectBodyCount(page, 2);
+  const { saved, sweep, data } = await savedSweep(page);
+  expect(data.construction).toBe('in-place');
+  expect(
+    data.path.entityIds.map((id) => {
+      const node = saved.nodes[id];
+      return node?.kind === 'sketch-object' ? node.data.objectKind : null;
+    })
+  ).toEqual(['circle']);
+  const derived = await rebuilt(saved);
+  expect(derived.featureWarnings ?? []).toEqual([]);
+  // A capless ring: every face is toroidal, at Pappus's volume.
+  expect(new Set(surfaces(derived, sweep.bodyId!))).toEqual(new Set(['torus']));
+  expect(derived.bodyRepresentations[sweep.bodyId!]!.volume).toBeCloseTo(
+    Math.PI * 2 * Math.PI * 10,
+    6
+  );
+
+  // Its History edit opens with the circle still its path, ready to apply.
+  await revealModelPanel(page, 'History');
+  await page
+    .locator('.feature-row', { hasText: sweep.name })
+    .locator('.feature-row-main')
+    .click();
+  const edit = page.getByRole('group', {
+    name: `Edit ${sweep.name} command`
+  });
+  await expect(edit).toBeVisible();
+  await expect(edit).toContainText('Path of 1');
+  await expect(edit).not.toContainText('Pick the path curves');
+  await expect(edit.getByRole('button', { name: /Done/ })).toBeEnabled({
+    timeout: 30_000
+  });
+});

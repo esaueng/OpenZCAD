@@ -393,6 +393,11 @@ import {
   solidDisplayTessellation
 } from './exact-display-refinement';
 import {
+  exactIntegralVolume,
+  meshSignedVolume,
+  reconcileVolume
+} from './solid-volume';
+import {
   displayOnlyBlendSalt,
   displayOnlyBlendsSupported,
   withDisplayOnlyBlends
@@ -3953,6 +3958,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         }
       }
       const meshDone = onStage?.('Display mesh and face topology');
+      // Set only for a solid with a toroidal face; null leaves the kernel's
+      // volume as read.
+      let displayMeshVolume: number | null = null;
       const mesh =
         takeUnionDisplayMeshForMeasurement(
           strictVerdicts?.get(solid),
@@ -4062,6 +4070,18 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           meshTessellation,
           !draftDisplay
         );
+        // The kernel's fast volume misreads some toroidal sweeps (see
+        // solid-volume.ts); this solid's own display mesh screens for it.
+        if (
+          faceHandles.some(
+            (handle) =>
+              faceTopologyByHandle
+                .get(handle)
+                ?.geometry?.surfaceType.toLowerCase() === 'torus'
+          )
+        ) {
+          displayMeshVolume = meshSignedVolume(positions, meshIndices);
+        }
       } finally {
         mesh.free();
       }
@@ -4292,7 +4312,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       }
       analysisJobs.push(() => {
         const done = onStage?.('Volume');
-        volume += kernel.volume(solid, MEASUREMENT_DEFLECTION);
+        volume += reconcileVolume(
+          kernel.volume(solid, MEASUREMENT_DEFLECTION),
+          displayMeshVolume,
+          () => exactIntegralVolume(kernel, solid)
+        );
         done?.();
         analysisRemaining -= 1;
       });
