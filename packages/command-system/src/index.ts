@@ -5457,13 +5457,24 @@ export function commandsForCadPatch(
           target.data.featureKind === 'helical-sweep' &&
           'radius' in operation.data &&
           operation.data.radius !== target.data.radius &&
-          recordedCoilRadiusReads(projectedDocument, target.data.radius) &&
           !operation.clearData.includes('construction') &&
           ('construction' in operation.data
             ? operation.data.construction
             : target.data.construction) === 'in-place'
         ) {
-          throw new Error(recordedCoilRadiusRefusal(target.name));
+          if (recordedCoilRadiusReads(projectedDocument, target.data.radius)) {
+            throw new Error(recordedCoilRadiusRefusal(target.name));
+          }
+          // The repair must itself read. `MissingR` in place of a deleted
+          // `R` would leave the record as stranded as it was, and the coil,
+          // which does not read it, would build and hide that. History as
+          // text refuses the same expression at the step.
+          resolveParamValue(
+            operation.data.radius as ParamValue,
+            getParameterScope(projectedDocument).scope,
+            'radius',
+            projectedDocument.units
+          );
         }
         return commandFactories.updateFeature({
           featureId: operation.featureId,

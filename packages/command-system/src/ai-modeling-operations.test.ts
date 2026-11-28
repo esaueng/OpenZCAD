@@ -403,6 +403,25 @@ describe('AI modeling command translation', () => {
     expect(findFeature(repaired, named.featureId)).toMatchObject({
       data: { radius: 12, construction: 'in-place' }
     });
+    // The repair must read too. A name no parameter has would leave the
+    // record as stranded as it was, on a coil that builds without it.
+    for (const radius of ['MissingR', 'R * 2']) {
+      expect(
+        () => commandsForCadPatch(stranded, named.proposal({ radius })),
+        radius
+      ).toThrow(/radius: Unknown identifier "(MissingR|R)" in expression\./);
+    }
+    // One that reads against another parameter is a repair.
+    const renamed = setParameter(stranded, { name: 'Coil', expression: '14' });
+    expect(
+      findFeature(
+        applyCandidate(
+          renamed,
+          commandsForCadPatch(renamed, named.proposal({ radius: 'Coil' }))
+        ),
+        named.featureId
+      )
+    ).toMatchObject({ data: { radius: 'Coil', construction: 'in-place' } });
 
     const faceted = radiusEdit();
     const widened = applyCandidate(

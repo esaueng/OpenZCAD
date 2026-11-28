@@ -305,6 +305,60 @@ describe('exact helical sweep', { timeout: 300_000 }, () => {
     });
   });
 
+  describe('a profile under a fit spline', () => {
+    // A block 4 mm wide and 1 mm tall under a spline through five points,
+    // which rises 0.5 mm over its middle: 1.5 mm at its tallest. The
+    // kernel holds the spline as a cubic of two spans, whose control points
+    // bound it wherever between its knots the top falls.
+    const humped = (): SketchObjectData[] => [
+      {
+        objectKind: 'spline',
+        method: 'fit',
+        points: [
+          { x: 10, y: 0 },
+          { x: 11, y: -0.3 },
+          { x: 12, y: -0.5 },
+          { x: 13, y: -0.3 },
+          { x: 14, y: 0 }
+        ]
+      },
+      { objectKind: 'line', x1: 14, y1: 0, x2: 14, y2: 1 },
+      { objectKind: 'line', x1: 14, y1: 1, x2: 10, y2: 1 },
+      { objectKind: 'line', x1: 10, y1: 1, x2: 10, y2: 0 }
+    ];
+
+    it.each([1.2, 1.49, 1.4999, -1.4999])(
+      'refuses a %s mm pitch, under the top of the spline',
+      async (pitch) => {
+        await expectRefusedSweep(
+          sweepOf(humped(), UPRIGHT, pitch, 1),
+          `one turn carries the profile ${String(Math.abs(pitch))} along the axis, onto itself`
+        );
+      }
+    );
+
+    it('builds a turn that clears it', async () => {
+      const made = sweepOf(humped(), UPRIGHT, 1.52, 1);
+      const { derived, body } = await built(made.document, made.bodyId);
+      expect(
+        (derived.featureWarnings ?? []).filter(
+          (warning) => warning.kind !== 'advisory'
+        )
+      ).toEqual([]);
+      expect(derived.exportableBodyIds).toContain(made.bodyId);
+      expect(body!.volume).toBeGreaterThan(0);
+    });
+  });
+
+  it('builds a turn with clearance wherever along the axis its origin is given', async () => {
+    // The same axis, named by a point a thousand kilometres along it. The
+    // tolerance was scaled by the profile's height above that point, which
+    // made a 0.05 mm gap between turns count as touching.
+    const far = { ...UPRIGHT, origin: { x: 0, y: 0, z: 1e9 } };
+    await expectSound(far, 3.05, 1);
+    await expectRefused(far, 2.99, 1);
+  });
+
   it('builds a hair short of a full turn: the ends have not come round', async () => {
     // 0.99999999 of a turn is not a turn. The kernel builds it, and nothing
     // here stands in for an angle the coil has not swept.

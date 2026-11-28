@@ -27,6 +27,16 @@
  * height that way, and on a Ø3 mm circle it made 2.9938 mm, so a one-turn
  * coil at a 2.997 mm pitch was built with its end caps overlapping in one
  * plane (issue #2188). The builder asks here before it asks the kernel.
+ *
+ * Nothing here is bounded from sampled points. Every curve is read as the
+ * kernel's exact NURBS form (a line, a circle and an ellipse included) and
+ * cut at its knots into Bézier pieces, and a piece with positive weights
+ * lies inside the convex hull of its control points. All that is said of a
+ * piece (the box it lies in, how far it stands off its chord, the arc it
+ * covers about the axis) is said of that hull, so a peak however narrow is
+ * inside the bound that discards a pair. A curve read at a fixed number of
+ * points to each knot span instead passed a 0.02 mm peak between two of
+ * them.
  */
 import { geometryTolerance } from '@openzcad/geometry';
 import type { RemusKernel } from './remus-runtime';
@@ -44,29 +54,48 @@ export type HelicalClearanceKernel = Pick<
   | 'getNurbsCurveData'
 >;
 
+export interface HelicalClearanceOptions {
+  /** Steps allowed before the check gives up and refuses. */
+  maxWork?: number;
+  /** Filled with the steps the check took, whatever it answered. */
+  stats?: { work: number };
+}
+
 const TAU = 2 * Math.PI;
-/** Pieces each polynomial span of a curve starts in, before any is halved. */
-const PIECES_PER_SPAN = 8;
-const MAX_PIECES_PER_EDGE = 1024;
-const MAX_EDGES = 2048;
 /**
- * How much further than its sampled points a piece of curve is taken to
- * stand off its chord. Read at the quarter points and the middle, a circular
- * arc is farthest at the middle and a cubic within 3% of the largest reading.
- */
-const DEVIATION_ALLOWANCE = 2;
-/** A piece this close to its chord, as a share of the tolerance, is its chord. */
-const FLAT_SHARE = 1e-3;
-/** No piece is halved below this share of its curve's parameter range. */
-const MIN_PARAMETER_SHARE = 2 ** -40;
-/**
- * Pairs of pieces compared before the test gives up and refuses. Curves that
- * cross or clear are settled in a few hundred; only curves running alongside
+ * Steps the whole check may take: every curve piece made, from the first
+ * read of an edge on, every grouping of pieces and every pair compared. A
+ * profile not settled within it is refused, never passed. Curves that cross
+ * or clear are settled in a few hundred steps; only curves running alongside
  * one another within a hair of the tolerance over a long stretch come near.
  */
-const MAX_COMPARISONS = 2_000_000;
+const MAX_WORK = 2_000_000;
+/** A piece this close to its chord, as a share of the tolerance, is its chord. */
+const FLAT_SHARE = 1e-3;
+/** No piece of a Bézier span is halved more often than this. */
+const MAX_HALVINGS = 40;
+/** Halvings allowed in finding pieces that keep off the axis. */
+const MAX_FIRST_HALVINGS = 30;
 /** The least arc round the axis a profile must leave empty, in radians. */
 const MIN_EMPTY_ARC = 1e-3;
+/** The widest arc round the axis one first piece's control points may span. */
+const MAX_SECTOR = Math.PI / 4;
+/** How far that arc may reach beyond the piece's own two ends. */
+const MAX_SECTOR_EXCESS = 1e-4;
+const MAX_DEGREE = 64;
+
+/** The check ran out of the work it is allowed. */
+class WorkExceeded extends Error {}
+
+interface Budget {
+  work: number;
+  limit: number;
+}
+
+function spend(budget: Budget, steps = 1): void {
+  budget.work += steps;
+  if (budget.work > budget.limit) throw new WorkExceeded();
+}
 
 function dot(a: Triple, b: Triple): number {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -86,20 +115,6 @@ function wrapped(angle: number): number {
   return turned <= -Math.PI ? turned + TAU : turned;
 }
 
-/** How many polynomial pieces the edge's curve has: lines and arcs, a few. */
-function spanCount(kernel: HelicalClearanceKernel, edge: number): number {
-  try {
-    const data = JSON.parse(kernel.getNurbsCurveData(edge)) as {
-      distinctKnots?: unknown;
-    };
-    return Array.isArray(data.distinctKnots)
-      ? Math.max(1, data.distinctKnots.length - 1)
-      : 1;
-  } catch {
-    return 1;
-  }
-}
-
 /** From the point `p` to the nearest point of the segment `a`–`b`. */
 function pointToSegment(p: Point, a: Point, b: Point): number {
   const dx = b[0] - a[0];
@@ -113,6 +128,30 @@ function pointToSegment(p: Point, a: Point, b: Point): number {
         )
       : 0;
   return Math.hypot(p[0] - (a[0] + dx * along), p[1] - (a[1] + dy * along));
+}
+
+/** The same in space. */
+function pointToSegment3(p: Triple, a: Triple, b: Triple): number {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const dz = b[2] - a[2];
+  const length2 = dx * dx + dy * dy + dz * dz;
+  const along =
+    length2 > 0
+      ? Math.min(
+          1,
+          Math.max(
+            0,
+            ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy + (p[2] - a[2]) * dz) /
+              length2
+          )
+        )
+      : 0;
+  return Math.hypot(
+    p[0] - (a[0] + dx * along),
+    p[1] - (a[1] + dy * along),
+    p[2] - (a[2] + dz * along)
+  );
 }
 
 /** Which side of the line `a`→`b` the point `p` lies on. */
@@ -142,132 +181,604 @@ function segmentDistance(a0: Point, a1: Point, b0: Point, b1: Point): number {
   );
 }
 
-/** One boundary curve of the profile, read in `(r, h)`. */
-interface Curve {
-  at: (t: number) => Point;
-  /** The shortest parameter range a piece of it is halved to. */
-  minWidth: number;
+/**
+ * The control points of one Bézier piece, four numbers each: the point about
+ * the axis (`x` and `y` square to it, `z` along it) times its weight, then
+ * the weight. Every weight is positive, so the piece lies in the convex hull
+ * of the points themselves.
+ */
+type Poles = Float64Array;
+
+/** The point at control point `index`. */
+function poleAt(poles: Poles, index: number): Triple {
+  const w = poles[4 * index + 3]!;
+  return [
+    poles[4 * index]! / w,
+    poles[4 * index + 1]! / w,
+    poles[4 * index + 2]! / w
+  ];
+}
+
+/** The piece's two halves, by de Casteljau's construction at the middle. */
+function halved(poles: Poles): [Poles, Poles] {
+  const count = poles.length / 4;
+  const left = new Float64Array(poles.length);
+  const right = new Float64Array(poles.length);
+  const level = Float64Array.from(poles);
+  for (let step = 0; step < count; step += 1) {
+    const last = count - 1 - step;
+    left.set(level.subarray(0, 4), 4 * step);
+    right.set(level.subarray(4 * last, 4 * last + 4), 4 * last);
+    for (let index = 0; index < 4 * last; index += 1) {
+      level[index] = (level[index]! + level[index + 4]!) / 2;
+    }
+  }
+  return [left, right];
+}
+
+/** How far the control points stand off the chord between the two ends. */
+function chordDeviation(poles: Poles): number {
+  const count = poles.length / 4;
+  const from = poleAt(poles, 0);
+  const to = poleAt(poles, count - 1);
+  let deviation = 0;
+  for (let index = 1; index + 1 < count; index += 1) {
+    deviation = Math.max(
+      deviation,
+      pointToSegment3(poleAt(poles, index), from, to)
+    );
+  }
+  return deviation;
+}
+
+/** An edge's curve as the kernel holds it, about the axis. */
+interface EdgeCurve {
+  degree: number;
+  knots: number[];
+  /** Every control point, as in {@link Poles}. */
+  poles: Float64Array;
 }
 
 /**
- * A stretch of one curve between two parameters, both ends included, held
- * as its chord and a bound on how far the curve stands off that chord.
+ * The Bézier pieces of the curve between the parameters `low` and `high`,
+ * one to each knot span. A control point of a piece is the curve's polar
+ * form at the span's two ends, each taken some number of times, which de
+ * Boor's construction evaluates from the span's own control points.
  */
-interface Piece {
-  curve: Curve;
-  t0: number;
-  t1: number;
-  p0: Point;
-  /** At the quarter, the middle and the three-quarter parameter. */
-  p1: Point;
-  p2: Point;
-  p3: Point;
-  p4: Point;
-  deviation: number;
-  /** The box round the chord, grown by the deviation. */
+function bezierPieces(
+  curve: EdgeCurve,
+  low: number,
+  high: number,
+  budget: Budget
+): Poles[] {
+  const { degree, knots, poles } = curve;
+  const count = poles.length / 4;
+  const pieces: Poles[] = [];
+  const local = new Float64Array(4 * (degree + 1));
+  for (let span = degree; span < count; span += 1) {
+    const from = Math.max(knots[span]!, low);
+    const to = Math.min(knots[span + 1]!, high);
+    if (!(to > from)) continue;
+    spend(budget, degree + 1);
+    const piece = new Float64Array(4 * (degree + 1));
+    for (let point = 0; point <= degree; point += 1) {
+      local.set(poles.subarray(4 * (span - degree), 4 * (span + 1)));
+      for (let round = 1; round <= degree; round += 1) {
+        const at = round <= degree - point ? from : to;
+        for (let index = degree; index >= round; index -= 1) {
+          const knot = span - degree + index;
+          const alpha =
+            (at - knots[knot]!) /
+            (knots[knot + degree - round + 1]! - knots[knot]!);
+          for (let part = 0; part < 4; part += 1) {
+            local[4 * index + part] =
+              (1 - alpha) * local[4 * (index - 1) + part]! +
+              alpha * local[4 * index + part]!;
+          }
+        }
+      }
+      piece.set(local.subarray(4 * degree, 4 * degree + 4), 4 * point);
+    }
+    pieces.push(piece);
+  }
+  return pieces;
+}
+
+/**
+ * Whether the curve made of `pieces` passes within `tolerance` of the point.
+ * A piece is no nearer than its chord less what its control points stand
+ * off that chord, and reaches every point of the chord to within as much.
+ */
+function onCurve(
+  pieces: readonly Poles[],
+  point: Triple,
+  tolerance: number,
+  budget: Budget
+): boolean {
+  const stack = pieces.map((poles) => ({ poles, halvings: 0 }));
+  for (let piece = stack.pop(); piece; piece = stack.pop()) {
+    spend(budget);
+    const { poles, halvings } = piece;
+    const deviation = chordDeviation(poles);
+    const chord = pointToSegment3(
+      point,
+      poleAt(poles, 0),
+      poleAt(poles, poles.length / 4 - 1)
+    );
+    if (!(chord - deviation <= tolerance)) continue;
+    if (deviation <= tolerance || halvings >= MAX_HALVINGS) return true;
+    for (const half of halved(poles)) {
+      stack.push({ poles: half, halvings: halvings + 1 });
+    }
+  }
+  return false;
+}
+
+function finite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+/** The edge's curve as the kernel wrote it, in the model's coordinates. */
+function parsedCurve(text: string): {
+  degree: number;
+  knots: number[];
+  points: Triple[];
+  weights: number[];
+} {
+  const data = JSON.parse(text) as {
+    degree?: unknown;
+    knots?: unknown;
+    controlPoints?: unknown;
+    weights?: unknown;
+  };
+  const { degree, knots, controlPoints, weights } = data;
+  if (
+    typeof degree !== 'number' ||
+    !Number.isInteger(degree) ||
+    degree < 1 ||
+    degree > MAX_DEGREE ||
+    !Array.isArray(knots) ||
+    !Array.isArray(controlPoints) ||
+    !Array.isArray(weights) ||
+    controlPoints.length <= degree ||
+    weights.length !== controlPoints.length ||
+    knots.length !== controlPoints.length + degree + 1 ||
+    !knots.every(finite) ||
+    knots.some((knot, index) => index > 0 && knot < knots[index - 1]!) ||
+    // The hull of the control points holds the curve only for weights
+    // above zero.
+    !weights.every((weight) => finite(weight) && weight > 0) ||
+    !controlPoints.every(
+      (point) =>
+        Array.isArray(point) && point.length === 3 && point.every(finite)
+    )
+  ) {
+    throw new Error('unreadable curve');
+  }
+  return {
+    degree,
+    knots,
+    points: controlPoints as Triple[],
+    weights: weights as number[]
+  };
+}
+
+/**
+ * The profile face's boundary about `axis` (a unit vector) through `origin`,
+ * as Bézier pieces, with the tolerance its own size sets.
+ *
+ * `getNurbsCurveData` gives the exact curve of the edge alone: a trimmed arc
+ * comes as that arc. That is checked, not taken on trust. The pieces are
+ * kept only if they run between the two ends the kernel evaluates the edge
+ * at and pass through its middle; a B-spline given whole for an edge that
+ * covers part of it is cut to the edge's own parameter span. An edge that
+ * agrees neither way is not read.
+ */
+function profilePieces(
+  kernel: HelicalClearanceKernel,
+  face: number,
+  origin: Triple,
+  axis: Triple,
+  budget: Budget
+): { pieces: Poles[]; tolerance: number } {
+  const edges = [...new Set(Array.from(kernel.getFaceEdges(face)))];
+  if (edges.length === 0) throw new Error('no boundary');
+
+  // Any frame square to the axis serves; the angle is read from `u` toward
+  // `v`, the way the kernel turns (right-handed about the axis).
+  const least = [0, 1, 2].reduce((a, b) =>
+    Math.abs(axis[a]!) <= Math.abs(axis[b]!) ? a : b
+  );
+  const square = cross(axis, [
+    least === 0 ? 1 : 0,
+    least === 1 ? 1 : 0,
+    least === 2 ? 1 : 0
+  ]);
+  const length = Math.hypot(square[0], square[1], square[2]);
+  if (!(length > 0)) throw new Error('unreadable axis');
+  const u: Triple = [
+    square[0] / length,
+    square[1] / length,
+    square[2] / length
+  ];
+  const v = cross(axis, u);
+
+  spend(budget, edges.length);
+  const curves = edges.map((edge) => ({
+    edge,
+    ...parsedCurve(kernel.getNurbsCurveData(edge))
+  }));
+
+  // Points are counted from one of the profile's own, so that a profile far
+  // along the axis from `origin` keeps every place of its shape. Where that
+  // point stands from the axis is added back whole; how high it stands is
+  // not, since a height common to the whole profile moves nothing against
+  // anything else.
+  const anchor = curves[0]!.points[0]!;
+  const out: Triple = [
+    anchor[0] - origin[0],
+    anchor[1] - origin[1],
+    anchor[2] - origin[2]
+  ];
+  const outU = dot(out, u);
+  const outV = dot(out, v);
+  const placed = (point: ArrayLike<number>): Triple => {
+    const offset: Triple = [
+      point[0]! - anchor[0],
+      point[1]! - anchor[1],
+      point[2]! - anchor[2]
+    ];
+    return [dot(offset, u) + outU, dot(offset, v) + outV, dot(offset, axis)];
+  };
+
+  // The profile's own size sets the tolerance: wherever the axis is taken
+  // from, and however far from the model's origin the profile sits, two
+  // turns of it are as near or as far apart.
+  const low = [Infinity, Infinity, Infinity];
+  const high = [-Infinity, -Infinity, -Infinity];
+  let reach = 0;
+  for (const curve of curves) {
+    spend(budget, curve.points.length);
+    for (const point of curve.points) {
+      for (let part = 0; part < 3; part += 1) {
+        low[part] = Math.min(low[part]!, point[part]!);
+        high[part] = Math.max(high[part]!, point[part]!);
+        reach = Math.max(
+          reach,
+          Math.abs(point[part]!),
+          Math.abs(point[part]! - origin[part]!)
+        );
+      }
+    }
+  }
+  const tolerance = geometryTolerance(
+    Math.hypot(high[0]! - low[0]!, high[1]! - low[1]!, high[2]! - low[2]!)
+  );
+  // Whether two readings of one curve agree is a matter of the numbers they
+  // are written in, which do lose places far from where they are counted
+  // from.
+  const agreement = geometryTolerance(reach);
+
+  const pieces: Poles[] = [];
+  for (const curve of curves) {
+    const { edge, degree, knots, points, weights } = curve;
+    const poles = new Float64Array(4 * points.length);
+    points.forEach((point, index) => {
+      const [x, y, z] = placed(point);
+      const weight = weights[index]!;
+      poles.set([x * weight, y * weight, z * weight, weight], 4 * index);
+    });
+    const [t0, t1] = Array.from(kernel.getEdgeParamSpan(edge));
+    if (!finite(t0) || !finite(t1) || t0 === t1) {
+      throw new Error('unreadable edge');
+    }
+    const ends = [t0, t1].map((t) => placed(kernel.evaluateEdgeCurve(edge, t)));
+    const middle = placed(kernel.evaluateEdgeCurve(edge, (t0 + t1) / 2));
+    if (![...ends, middle].every((point) => point.every(finite))) {
+      throw new Error('unreadable edge');
+    }
+    const apart = (a: Triple, b: Triple) =>
+      Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    const domain: [number, number] = [knots[degree]!, knots[points.length]!];
+    const span: [number, number] = [Math.min(t0, t1), Math.max(t0, t1)];
+    const ranges =
+      span[0] >= domain[0] &&
+      span[1] <= domain[1] &&
+      (span[0] > domain[0] || span[1] < domain[1])
+        ? [domain, span]
+        : [domain];
+    const own = ranges
+      .map((range) =>
+        bezierPieces({ degree, knots, poles }, range[0], range[1], budget)
+      )
+      .find((cut) => {
+        if (cut.length === 0) return false;
+        const first = poleAt(cut[0]!, 0);
+        const last = poleAt(cut.at(-1)!, degree);
+        return (
+          ((apart(first, ends[0]!) <= agreement &&
+            apart(last, ends[1]!) <= agreement) ||
+            (apart(first, ends[1]!) <= agreement &&
+              apart(last, ends[0]!) <= agreement)) &&
+          onCurve(cut, middle, agreement, budget)
+        );
+      });
+    if (!own) throw new Error('unreadable edge');
+    pieces.push(...own);
+  }
+  return { pieces, tolerance };
+}
+
+/**
+ * The arc about the axis a piece's control points span, in radians from the
+ * frame's `u`, read on from the first of them; or null when they do not lie
+ * within a half turn of one another clear of the axis, so that their hull
+ * might hold it. `excess` is how far the arc reaches beyond the piece's own
+ * two ends.
+ */
+function sectorOf(
+  poles: Poles,
+  onAxis: number
+): { low: number; high: number; excess: number } | null {
+  const count = poles.length / 4;
+  let first = 0;
+  let last = 0;
+  let low = Infinity;
+  let high = -Infinity;
+  for (let index = 0; index < count; index += 1) {
+    const [x, y] = poleAt(poles, index);
+    if (!(Math.hypot(x, y) > onAxis)) return null;
+    const raw = Math.atan2(y, x);
+    const angle = index === 0 ? raw : first + wrapped(raw - first);
+    if (index === 0) first = angle;
+    last = angle;
+    low = Math.min(low, angle);
+    high = Math.max(high, angle);
+  }
+  if (!(high - low < Math.PI)) return null;
+  return {
+    low,
+    high,
+    excess: high - Math.max(first, last) + (Math.min(first, last) - low)
+  };
+}
+
+/** The box in `(r, h)` a stretch of the boundary lies in. */
+interface Box {
   rMin: number;
   rMax: number;
   hMin: number;
   hMax: number;
+}
+
+/**
+ * One Bézier piece of a boundary curve in `(r, h)`, both ends included: its
+ * chord, and a bound on how far the curve stands off that chord.
+ */
+interface Piece extends Box {
+  poles: Poles;
+  halvings: number;
+  from: Point;
+  to: Point;
+  deviation: number;
   halves: [Piece, Piece] | null;
 }
 
+/** Several pieces, in two parts. */
+interface Group extends Box {
+  poles: null;
+  parts: [Node, Node];
+}
+
+type Node = Piece | Group;
+
+/**
+ * The piece in `(r, h = z − lead·φ)`, the angle `φ` read within half a turn
+ * of `centre`.
+ *
+ * The curve lies in the hull `H` of its control points `P`, which spans an
+ * arc of width `W` about the axis and keeps `ρ = min|P|·cos(W/2)` or more
+ * from it. A point `X` of `H` is within `d = max dist(P, chord)` of some
+ * point `Y` of the chord in space, and along the straight line from `Y` to
+ * `X` the point's place in `(r, h)` moves by no more than `d + |lead|·T/ρ`,
+ * `T` bounding the part of `X − Y` that runs round the axis: no more than
+ * `d`, and no more than the hull's width across its middle half-plane plus
+ * `d·sin(W/2)`. The chord, a straight line in space, bows in `(r, h)` by an
+ * eighth of its second derivative there, which its own turning about the
+ * axis `τ = |v × A|/ρ` (for the chord `v` from the end `A`, both taken
+ * square to the axis) bounds as `τ²/ρ + 2|lead|·|v|·τ/ρ²`. The curve stands
+ * off the chord between its two ends in `(r, h)` by no more than the sum.
+ *
+ * In a plane through the axis `W`, `T` and `τ` vanish and the bound is `d`,
+ * that of the plane curve itself; a straight side there has none.
+ */
 function pieceOf(
-  curve: Curve,
-  t0: number,
-  t1: number,
-  p0: Point,
-  p2: Point,
-  p4: Point
+  poles: Poles,
+  halvings: number,
+  lead: number,
+  centre: number
 ): Piece {
-  const p1 = curve.at(t0 + (t1 - t0) * 0.25);
-  const p3 = curve.at(t0 + (t1 - t0) * 0.75);
+  const count = poles.length / 4;
+  let radiusMin = Infinity;
+  let radiusMax = 0;
+  let angleMin = Infinity;
+  let angleMax = -Infinity;
+  let zMin = Infinity;
+  let zMax = -Infinity;
+  let angleFrom = 0;
+  let angleTo = 0;
+  for (let index = 0; index < count; index += 1) {
+    const [x, y, z] = poleAt(poles, index);
+    const radius = Math.hypot(x, y);
+    const angle = centre + wrapped(Math.atan2(y, x) - centre);
+    if (index === 0) angleFrom = angle;
+    angleTo = angle;
+    radiusMin = Math.min(radiusMin, radius);
+    radiusMax = Math.max(radiusMax, radius);
+    angleMin = Math.min(angleMin, angle);
+    angleMax = Math.max(angleMax, angle);
+    zMin = Math.min(zMin, z);
+    zMax = Math.max(zMax, z);
+  }
+  const width = angleMax - angleMin;
+  const clear = radiusMin * Math.cos(width / 2);
+  if (!(clear > 0) || !(width < Math.PI / 2) || !Number.isFinite(radiusMax)) {
+    throw new Error('unreadable curve');
+  }
+
+  const start = poleAt(poles, 0);
+  const end = poleAt(poles, count - 1);
+  const off = chordDeviation(poles);
+  const middle = (angleMin + angleMax) / 2;
+  let acrossMin = Infinity;
+  let acrossMax = -Infinity;
+  for (let index = 0; index < count; index += 1) {
+    const [x, y] = poleAt(poles, index);
+    const across = y * Math.cos(middle) - x * Math.sin(middle);
+    acrossMin = Math.min(acrossMin, across);
+    acrossMax = Math.max(acrossMax, across);
+  }
+  const round = Math.min(
+    off,
+    acrossMax - acrossMin + off * Math.sin(width / 2)
+  );
+  const vx = end[0] - start[0];
+  const vy = end[1] - start[1];
+  const run = Math.hypot(vx, vy);
+  const turning = Math.min(
+    run,
+    Math.abs(vx * start[1] - vy * start[0]) / clear
+  );
+  const steep = Math.abs(lead);
   const deviation =
-    DEVIATION_ALLOWANCE *
-    Math.max(
-      pointToSegment(p1, p0, p4),
-      pointToSegment(p2, p0, p4),
-      pointToSegment(p3, p0, p4)
-    );
+    off +
+    (steep * round) / clear +
+    ((turning * turning) / clear +
+      (2 * steep * run * turning) / (clear * clear)) /
+      8;
   if (!Number.isFinite(deviation)) throw new Error('unreadable curve');
+
+  const from: Point = [
+    Math.hypot(start[0], start[1]),
+    start[2] - lead * angleFrom
+  ];
+  const to: Point = [Math.hypot(end[0], end[1]), end[2] - lead * angleTo];
+  const turned = [lead * angleMin, lead * angleMax];
+  // Both boxes hold the curve: the hull's own, and the chord's grown by the
+  // deviation.
   return {
-    curve,
-    t0,
-    t1,
-    p0,
-    p1,
-    p2,
-    p3,
-    p4,
+    poles,
+    halvings,
+    from,
+    to,
     deviation,
-    rMin: Math.min(p0[0], p4[0]) - deviation,
-    rMax: Math.max(p0[0], p4[0]) + deviation,
-    hMin: Math.min(p0[1], p4[1]) - deviation,
-    hMax: Math.max(p0[1], p4[1]) + deviation,
+    rMin: Math.max(clear, Math.min(from[0], to[0]) - deviation),
+    rMax: Math.min(radiusMax, Math.max(from[0], to[0]) + deviation),
+    hMin: Math.max(
+      zMin - Math.max(...turned),
+      Math.min(from[1], to[1]) - deviation
+    ),
+    hMax: Math.min(
+      zMax - Math.min(...turned),
+      Math.max(from[1], to[1]) + deviation
+    ),
     halves: null
   };
 }
 
-/** The piece's two halves, read once however many pairs ask for them. */
-function halvesOf(piece: Piece): [Piece, Piece] {
-  if (!piece.halves) {
-    const middle = (piece.t0 + piece.t1) / 2;
-    piece.halves = [
-      pieceOf(piece.curve, piece.t0, middle, piece.p0, piece.p1, piece.p2),
-      pieceOf(piece.curve, middle, piece.t1, piece.p2, piece.p3, piece.p4)
-    ];
+/**
+ * The pieces as one tree, each group split across its longer side, so that
+ * whole stretches of the boundary clear of one another are dropped at once.
+ */
+function grouped(nodes: Node[], budget: Budget): Node {
+  if (nodes.length === 1) return nodes[0]!;
+  spend(budget, nodes.length);
+  const box: Box = {
+    rMin: Infinity,
+    rMax: -Infinity,
+    hMin: Infinity,
+    hMax: -Infinity
+  };
+  for (const node of nodes) {
+    box.rMin = Math.min(box.rMin, node.rMin);
+    box.rMax = Math.max(box.rMax, node.rMax);
+    box.hMin = Math.min(box.hMin, node.hMin);
+    box.hMax = Math.max(box.hMax, node.hMax);
   }
-  return piece.halves;
+  const sorted =
+    box.rMax - box.rMin >= box.hMax - box.hMin
+      ? nodes.sort((a, b) => a.rMin + a.rMax - (b.rMin + b.rMax))
+      : nodes.sort((a, b) => a.hMin + a.hMax - (b.hMin + b.hMax));
+  const half = sorted.length >> 1;
+  return {
+    ...box,
+    poles: null,
+    parts: [
+      grouped(sorted.slice(0, half), budget),
+      grouped(sorted.slice(half), budget)
+    ]
+  };
 }
 
 /**
- * Whether the curves come within `tolerance` of their own copy moved `shift`
- * along `h`: true where they cross, touch or pass within the tolerance, and
- * also where that could not be settled within the work allowed.
+ * Whether the boundary comes within `tolerance` of its own copy moved
+ * `shift` along `h`: true where they cross, touch or pass within the
+ * tolerance.
  *
  * Each pair of pieces is bounded from below by the distance between its
  * chords less what the curves stand off them. A pair bounded clear is
  * dropped; a pair of pieces flat enough to be their chords is decided by the
  * chords; any other pair is halved along its more curved piece. Every piece
  * holds both its ends, so no stretch of a curve, and no join between two
- * curves, is left unread.
+ * curves, is left unread. The search starts from the whole boundary against
+ * the whole of its copy, and every pair it looks at is counted.
  */
 function meetsOwnCopy(
-  pieces: readonly Piece[],
+  boundary: Node,
   shift: number,
-  tolerance: number
+  tolerance: number,
+  lead: number,
+  centre: number,
+  budget: Budget
 ): boolean {
   const flat = tolerance * FLAT_SHARE;
   const settled = (piece: Piece) =>
-    piece.deviation <= flat ||
-    Math.abs(piece.t1 - piece.t0) <= piece.curve.minWidth;
+    piece.deviation <= flat || piece.halvings >= MAX_HALVINGS;
   const moved = (point: Point): Point => [point[0], point[1] + shift];
   // The copy is `b`, moved up by the shift.
-  const apart = (a: Piece, b: Piece) =>
+  const apart = (a: Box, b: Box) =>
     a.rMin - b.rMax > tolerance ||
     b.rMin - a.rMax > tolerance ||
     a.hMin - (b.hMax + shift) > tolerance ||
     b.hMin + shift - a.hMax > tolerance;
-
-  const stack: [Piece, Piece][] = [];
-  const byRadius = [...pieces].sort((a, b) => a.rMin - b.rMin);
-  for (let i = 0; i < byRadius.length; i += 1) {
-    const a = byRadius[i]!;
-    for (let j = i; j < byRadius.length; j += 1) {
-      const b = byRadius[j]!;
-      if (b.rMin - a.rMax > tolerance) break;
-      if (!apart(a, b)) stack.push([a, b]);
-      if (i !== j && !apart(b, a)) stack.push([b, a]);
+  const size = (box: Box) => Math.max(box.rMax - box.rMin, box.hMax - box.hMin);
+  const halvesOf = (piece: Piece): [Piece, Piece] => {
+    if (!piece.halves) {
+      spend(budget, 2);
+      const [first, second] = halved(piece.poles);
+      piece.halves = [
+        pieceOf(first, piece.halvings + 1, lead, centre),
+        pieceOf(second, piece.halvings + 1, lead, centre)
+      ];
     }
-  }
+    return piece.halves;
+  };
 
-  let comparisons = 0;
+  const stack: [Node, Node][] = [[boundary, boundary]];
   for (let pair = stack.pop(); pair; pair = stack.pop()) {
+    spend(budget);
     const [a, b] = pair;
-    comparisons += 1;
-    if (comparisons > MAX_COMPARISONS) return true;
     if (apart(a, b)) continue;
-    const chords = segmentDistance(a.p0, a.p4, moved(b.p0), moved(b.p4));
+    if (a.poles === null && (b.poles !== null || size(a) >= size(b))) {
+      stack.push([a.parts[0], b], [a.parts[1], b]);
+      continue;
+    }
+    if (b.poles === null) {
+      stack.push([a, b.parts[0]], [a, b.parts[1]]);
+      continue;
+    }
+    if (a.poles === null) continue;
+    const chords = segmentDistance(a.from, a.to, moved(b.from), moved(b.to));
     if (chords - a.deviation - b.deviation > tolerance) continue;
     const aSettled = settled(a);
     const bSettled = settled(b);
@@ -284,160 +795,76 @@ function meetsOwnCopy(
 }
 
 /**
- * The profile face's boundary in `(r, h)` about `axis` (a unit vector)
- * through `origin`, cut into its first pieces, or null when it cannot be
- * read; the kernel's own check then stands alone, as it did before.
+ * The half-plane through the axis the profile keeps clear of, as the angle
+ * directly across the axis from it, with the pieces cut until each spans a
+ * narrow arc about the axis; or null when the profile leaves no arc round
+ * the axis empty.
+ *
+ * The angle about the axis is read on one branch across the whole profile.
+ * A profile beside the axis leaves an arc round it empty, and the cut goes
+ * through the middle of that arc. Each piece covers the arc its control
+ * points span, which holds the arc the curve does. A profile on or round the
+ * axis leaves no arc empty and is the kernel's to refuse by name.
  */
-function sectionPieces(
-  kernel: HelicalClearanceKernel,
-  face: number,
-  origin: Triple,
-  axis: Triple,
-  pitch: number
-): { pieces: Piece[]; scale: number } | null {
-  let edges: number[];
-  try {
-    edges = [...new Set(Array.from(kernel.getFaceEdges(face)))];
-  } catch {
-    return null;
+function clearOfAxis(
+  spans: readonly Poles[],
+  onAxis: number,
+  budget: Budget
+): { centre: number; first: { poles: Poles; halvings: number }[] } | null {
+  const first: { poles: Poles; halvings: number }[] = [];
+  const covered: { from: number; to: number }[] = [];
+  const stack = spans.map((poles) => ({ poles, halvings: 0 }));
+  for (let piece = stack.pop(); piece; piece = stack.pop()) {
+    spend(budget);
+    const { poles, halvings } = piece;
+    // The two ends are points of the curve itself.
+    for (const end of [poleAt(poles, 0), poleAt(poles, poles.length / 4 - 1)]) {
+      if (!(Math.hypot(end[0], end[1]) > onAxis)) {
+        throw new Error('profile on the axis');
+      }
+    }
+    const sector = sectorOf(poles, onAxis);
+    if (
+      sector &&
+      sector.high - sector.low <= MAX_SECTOR &&
+      sector.excess <= MAX_SECTOR_EXCESS
+    ) {
+      const from = sector.low - TAU * Math.floor((sector.low + Math.PI) / TAU);
+      covered.push({ from, to: from + (sector.high - sector.low) });
+      first.push(piece);
+      continue;
+    }
+    if (halvings >= MAX_FIRST_HALVINGS) throw new Error('profile on the axis');
+    for (const half of halved(poles)) {
+      stack.push({ poles: half, halvings: halvings + 1 });
+    }
   }
-  if (edges.length === 0 || edges.length > MAX_EDGES) return null;
-
-  // The frame the angle is read in: `u` toward the first point read and `v`
-  // a quarter turn on from it the way the kernel turns (right-handed about
-  // the axis).
-  let u: Triple | null = null;
-  let v: Triple | null = null;
-  /** Radius, height along the axis and angle in (−π, π] of a point. */
-  const locate = (point: Triple): Triple => {
-    const offset: Triple = [
-      point[0] - origin[0],
-      point[1] - origin[1],
-      point[2] - origin[2]
-    ];
-    const z = dot(offset, axis);
-    const radial: Triple = [
-      offset[0] - axis[0] * z,
-      offset[1] - axis[1] * z,
-      offset[2] - axis[2] * z
-    ];
-    const radius = Math.hypot(radial[0], radial[1], radial[2]);
-    if (u === null && radius > 0) {
-      u = [radial[0] / radius, radial[1] / radius, radial[2] / radius];
-      v = cross(axis, u);
+  // Once round from the lowest start. An arc that runs on past the end of
+  // that round covers the beginning of it too, so each is laid down a
+  // turn earlier as well before the gaps are read.
+  spend(budget, covered.length);
+  covered.sort((a, b) => a.from - b.from);
+  const start = covered[0]!.from;
+  let reach = start;
+  for (const arc of covered) reach = Math.max(reach, arc.to - TAU);
+  let emptyFrom = reach;
+  let empty = -Infinity;
+  for (const arc of [...covered, { from: start + TAU, to: start + TAU }]) {
+    if (arc.from - reach > empty) {
+      empty = arc.from - reach;
+      emptyFrom = reach;
     }
-    const angle =
-      u !== null && v !== null && radius > 0
-        ? Math.atan2(dot(radial, v), dot(radial, u))
-        : 0;
-    return [radius, z, angle];
-  };
-
-  try {
-    const read = edges.map((edge) => {
-      const [t0, t1] = Array.from(kernel.getEdgeParamSpan(edge));
-      if (
-        t0 === undefined ||
-        t1 === undefined ||
-        !Number.isFinite(t0) ||
-        !Number.isFinite(t1) ||
-        t0 === t1
-      ) {
-        throw new Error('unreadable edge');
-      }
-      const count = Math.min(
-        MAX_PIECES_PER_EDGE,
-        PIECES_PER_SPAN * spanCount(kernel, edge)
-      );
-      const place = (t: number) => {
-        const p = kernel.evaluateEdgeCurve(edge, t);
-        return locate([p[0]!, p[1]!, p[2]!]);
-      };
-      // Each first piece is read at its ends and its middle.
-      const parameters = Array.from(
-        { length: 2 * count + 1 },
-        (_unused, index) => t0 + ((t1 - t0) * index) / (2 * count)
-      );
-      return { t0, t1, place, parameters, placed: parameters.map(place) };
-    });
-
-    // The angle about the axis is read on one branch across the whole
-    // profile. A profile beside the axis leaves an arc round it empty, and
-    // the cut goes through the middle of that arc. Each curve covers the
-    // arc its angle runs over, followed from point to point (neighbouring
-    // points on a curve that keeps off the axis are less than half a turn
-    // apart). A profile on or round the axis leaves no arc empty and is the
-    // kernel's to refuse by name.
-    const covered: { from: number; to: number }[] = [];
-    let scale = Math.abs(pitch);
-    for (const edge of read) {
-      let angle = 0;
-      let low = Infinity;
-      let high = -Infinity;
-      edge.placed.forEach(([radius, z, raw], index) => {
-        if (!Number.isFinite(z) || !Number.isFinite(radius) || !(radius > 0)) {
-          throw new Error('profile on the axis');
-        }
-        angle = index === 0 ? raw : angle + wrapped(raw - angle);
-        low = Math.min(low, angle);
-        high = Math.max(high, angle);
-        scale = Math.max(scale, radius, Math.abs(z));
-      });
-      const from = low - TAU * Math.floor((low + Math.PI) / TAU);
-      covered.push({ from, to: from + (high - low) });
-    }
-    // Once round from the lowest start. An arc that runs on past the end of
-    // that round covers the beginning of it too, so each is laid down a
-    // turn earlier as well before the gaps are read.
-    covered.sort((a, b) => a.from - b.from);
-    const first = covered[0]!.from;
-    let reach = first;
-    for (const arc of covered) reach = Math.max(reach, arc.to - TAU);
-    let emptyFrom = reach;
-    let empty = -Infinity;
-    for (const arc of [...covered, { from: first + TAU, to: first + TAU }]) {
-      if (arc.from - reach > empty) {
-        empty = arc.from - reach;
-        emptyFrom = reach;
-      }
-      reach = Math.max(reach, arc.to);
-    }
-    if (!(empty > MIN_EMPTY_ARC)) return null;
-    const centre = emptyFrom + empty / 2 + Math.PI;
-
-    const pieces: Piece[] = [];
-    for (const edge of read) {
-      const section = ([radius, z, angle]: Triple): Point => [
-        radius,
-        z - (pitch * (centre + wrapped(angle - centre))) / TAU
-      ];
-      const curve: Curve = {
-        at: (t) => section(edge.place(t)),
-        minWidth: Math.abs(edge.t1 - edge.t0) * MIN_PARAMETER_SHARE
-      };
-      const points = edge.placed.map(section);
-      for (let index = 0; index + 2 < points.length; index += 2) {
-        pieces.push(
-          pieceOf(
-            curve,
-            edge.parameters[index]!,
-            edge.parameters[index + 2]!,
-            points[index]!,
-            points[index + 1]!,
-            points[index + 2]!
-          )
-        );
-      }
-    }
-    return { pieces, scale };
-  } catch {
-    return null;
+    reach = Math.max(reach, arc.to);
   }
+  if (!(empty > MIN_EMPTY_ARC)) return null;
+  return { centre: emptyFrom + empty / 2 + Math.PI, first };
 }
 
 /**
  * Why the turns of this in-place helical sweep would run into one another,
- * or null when they clear or the profile cannot be read.
+ * or null when they clear or the profile cannot be read (its curves are not
+ * the kernel's to give, or it lies on or round the axis); the kernel's own
+ * check then stands alone, as it did before.
  *
  * Asked only of a sweep that makes a full turn: until `turns` reaches 1 the
  * profile has not come back round to where it started, and a sweep a hair
@@ -448,6 +875,9 @@ function sectionPieces(
  * sweep stops just short of bringing together; the kernel's rule, which
  * measures the whole height, refuses every such coil as well.
  *
+ * A profile that is read but not settled within the work allowed is refused
+ * as well, in words of its own: it is never let through unchecked.
+ *
  * `axis` is a unit vector.
  */
 export function helicalCoilOverlap(
@@ -456,23 +886,38 @@ export function helicalCoilOverlap(
   origin: Triple,
   axis: Triple,
   pitch: number,
-  turns: number
+  turns: number,
+  options: HelicalClearanceOptions = {}
 ): string | null {
   const climb = Math.abs(pitch);
   if (!(turns >= 1) || !(climb > 0) || !Number.isFinite(climb)) return null;
-  const section = sectionPieces(kernel, face, origin, axis, pitch);
-  if (!section) return null;
-  let meets: boolean;
+  const budget: Budget = { work: 0, limit: options.maxWork ?? MAX_WORK };
+  const lead = pitch / TAU;
   try {
-    meets = meetsOwnCopy(
-      section.pieces,
-      climb,
-      geometryTolerance(section.scale)
+    const { pieces, tolerance } = profilePieces(
+      kernel,
+      face,
+      origin,
+      axis,
+      budget
     );
-  } catch {
+    const clear = clearOfAxis(pieces, tolerance, budget);
+    if (!clear) return null;
+    const boundary = grouped(
+      clear.first.map(({ poles, halvings }) =>
+        pieceOf(poles, halvings, lead, clear.centre)
+      ),
+      budget
+    );
+    return meetsOwnCopy(boundary, climb, tolerance, lead, clear.centre, budget)
+      ? `helical sweep coils would overlap: one turn carries the profile ${String(climb)} along the axis, onto itself`
+      : null;
+  } catch (error) {
+    if (error instanceof WorkExceeded) {
+      return `helical sweep coils could not be checked: the profile was not shown clear of itself one turn on within ${String(budget.limit)} steps`;
+    }
     return null;
+  } finally {
+    if (options.stats) options.stats.work = budget.work;
   }
-  return meets
-    ? `helical sweep coils would overlap: one turn carries the profile ${String(climb)} along the axis, onto itself`
-    : null;
 }

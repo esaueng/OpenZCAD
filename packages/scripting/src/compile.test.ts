@@ -236,6 +236,14 @@ describe('compileHistoryEdit', () => {
       ]);
       // While R still reads, the record is as good as a number: refused.
       expect(errorsOf(edit(spring('in-place', 'R'), repair))).toHaveLength(1);
+      // A name no parameter has is no repair, here or in a patch.
+      expect(
+        errorsOf(
+          edit(stranded, (text) =>
+            text.replace('radius: `R`,', 'radius: `MissingR`,')
+          )
+        )
+      ).toEqual(['Unknown identifier "MissingR" in expression.']);
     });
 
     it('leaves the rest of a coil wound in place editable', () => {

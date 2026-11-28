@@ -5,8 +5,11 @@ row: M04
 Exact helical sweep corrections (#2188, #2120, #2190, #2191, #2119, #2189):
 the adapter tests the profile against its own copy one pitch along the axis,
 curve against curve in the plane the screw keeps (bounded subdivision over
-every boundary curve, ends included), and refuses a coil of a full turn or
-more whose turns would overlap or touch before the kernel is asked; the
+every boundary curve, ends included, each piece bounded by the control points
+of the kernel's exact NURBS form and never by sampled points, to a tolerance
+set by the profile's own size), and refuses a coil of a full turn or
+more whose turns would overlap or touch before the kernel is asked, or whose
+check is not settled within its allowed work; the
 kernel's own check reads the profile's height from sampled points and let a
 one-turn Ø3 mm coil through at a 2.997 mm pitch with its end caps
 overlapping. A slanted profile is held to its longest line along the axis,

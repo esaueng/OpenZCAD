@@ -392,6 +392,15 @@ const TRANSLATIONS: readonly Translation[] = [
       'The coils would overlap: one turn must climb further than the profile is tall. Increase Pitch or Height, or wind less than one full turn.'
   },
   {
+    // The adapter's check of a profile against itself a turn on is given a
+    // fixed amount of work. A profile it cannot settle within that is
+    // refused, not passed: its turns run alongside one another within a
+    // hair of touching, so more room between them settles it too.
+    pattern: /helical sweep coils could not be checked/i,
+    sentence:
+      'The coils could not be shown to clear one another: the profile is too intricate to check this close. Increase Pitch or Height, simplify the profile, or wind less than one full turn.'
+  },
+  {
     pattern: /conical cap reaches or crosses its support apex/i,
     sentence:
       'The conical end would collapse at that distance. Try a smaller offset.'

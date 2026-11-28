@@ -233,6 +233,11 @@ describe('plainRefusal', () => {
         'The coils would overlap: one turn must climb further than the profile is tall. Increase Pitch or Height, or wind less than one full turn.'
       ],
       [
+        // The adapter's check ran out of the work it is allowed.
+        'helical sweep coils could not be checked: the profile was not shown clear of itself one turn on within 2000000 steps',
+        'The coils could not be shown to clear one another: the profile is too intricate to check this close. Increase Pitch or Height, simplify the profile, or wind less than one full turn.'
+      ],
+      [
         'resize blend: radial resize intersects nonincident meridian boundaries 2 and 7',
         'That diameter would make parts of the body overlap.'
       ],
