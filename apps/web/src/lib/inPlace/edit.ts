@@ -196,6 +196,13 @@ export interface InPlaceEditSeed {
    * how to recover (`editTargetMissingSentence`).
    */
   targetMissing?: NonNullable<FeatureWarning['kernelRefusal']>;
+  /**
+   * A boolean's operands that are not built where it stands, when its
+   * notice names them (`editOperandMissingNotice`): the edit shows that
+   * notice again once a live reseed first finds them missing (an edit
+   * opened before the model settled read none).
+   */
+  missingOperands?: BodyId[];
 }
 
 /**
@@ -1268,6 +1275,7 @@ export function inPlaceEditSeed(
     );
     if (named) {
       seed.notice = named;
+      seed.missingOperands = [...unbuilt];
       return { tool, seed };
     }
   }

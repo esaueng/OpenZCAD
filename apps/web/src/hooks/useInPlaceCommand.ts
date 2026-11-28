@@ -381,6 +381,15 @@ interface Session {
    * body built; absent, the seed's stands.
    */
   targetMissing?: InPlaceEditSeed['targetMissing'] | null;
+  /**
+   * A boolean's missing operands as the model has them now (its seed's when
+   * armed, then each live reseed's), and the notice naming them, set when a
+   * reseed finds a different set: the host shows the seed's notice only as
+   * the edit opens, so one opened before the model settled would otherwise
+   * never name them.
+   */
+  missingOperands?: readonly BodyId[] | null;
+  operandsNotice?: string | null;
 }
 
 /**
@@ -1602,6 +1611,8 @@ export function useInPlaceCommand(
       let touched = current.touched;
       let reshapedLater = current.reshapedLater;
       let targetMissing = current.targetMissing;
+      let missingOperands = current.missingOperands;
+      let operandsNotice = current.operandsNotice;
       // A stored value or option the user has not changed since it was
       // seeded takes the feature's as it is now. One the user changed keeps
       // its old baseline, so it stays theirs even if the feature later comes
@@ -1758,6 +1769,18 @@ export function useInPlaceCommand(
           targetMissing = missingNow;
           changed = true;
         }
+        // And which of a boolean's operands are missing, named again when
+        // the set changes (found once the model settles, or another lost).
+        const operandsNow = live.missingOperands ?? null;
+        const operandsBefore =
+          current.missingOperands !== undefined
+            ? current.missingOperands
+            : (current.edit?.missingOperands ?? null);
+        if ((operandsNow ?? []).join() !== (operandsBefore ?? []).join()) {
+          missingOperands = operandsNow;
+          operandsNotice = operandsNow ? live.notice : null;
+          changed = true;
+        }
         seededRef.current = nextBaseline;
       }
       for (const [valueId, raw] of Object.entries(raws)) {
@@ -1782,11 +1805,20 @@ export function useInPlaceCommand(
             raws,
             touched,
             ...(reshapedLater !== undefined ? { reshapedLater } : {}),
-            ...(targetMissing !== undefined ? { targetMissing } : {})
+            ...(targetMissing !== undefined ? { targetMissing } : {}),
+            ...(missingOperands !== undefined ? { missingOperands } : {}),
+            ...(operandsNotice !== undefined ? { operandsNotice } : {})
           }
         : current;
     });
   }, [modelKey, committing]);
+
+  // A boolean's missing operands found by a reseed are named on the status
+  // line, as the notice the edit opened with would have named them.
+  const operandsNotice = session?.operandsNotice ?? null;
+  useEffect(() => {
+    if (operandsNotice) optionsRef.current.onStatus(operandsNotice);
+  }, [operandsNotice]);
 
   const end = useCallback(() => {
     commitToken.current += 1;

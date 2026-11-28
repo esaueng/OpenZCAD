@@ -2636,6 +2636,8 @@ describe('an untouched edit writes the feature back as stored', () => {
         expect(armed.seed.notice).toBe(
           "Stored: Peg isn't built at this point in the history · restore its feature in History, or pick its bodies again, in order."
         );
+        // So a reseed that finds them later names them too.
+        expect(armed.seed.missingOperands).toEqual(['body_b']);
       });
 
       it('names every missing operand, in stored order', () => {
@@ -2680,6 +2682,7 @@ describe('an untouched edit writes the feature back as stored', () => {
         expect(armed.seed.notice).toMatch(
           /saved body no longer resolves · pick its bodies again, in order/
         );
+        expect(armed.seed.missingOperands).toBeUndefined();
       });
     });
 

@@ -2746,6 +2746,48 @@ describe('useInPlaceCommand: editing a stored feature', () => {
     );
   });
 
+  // A boolean edit opened before the model settled read none of its
+  // operands as missing and opened with the generic re-pick notice; the
+  // reseed once it settled found them, but the notice naming them was
+  // shown only at open, so they stayed unnamed until the edit was reopened.
+  it('names the missing operands a reseed finds once the model settles', () => {
+    const named =
+      "Subtract 1: Block and Peg aren't built at this point in the history · restore their features in History, or pick other bodies in their place.";
+    const pending: InPlaceEditSeed = {
+      ...SEED,
+      slots: { ...SEED.slots, bodies: [] },
+      notice: 'Subtract 1: its saved body no longer resolves · pick it again.'
+    };
+    let live: InPlaceEditSeed = pending;
+    const onStatus = vi.fn();
+    const options: UseInPlaceCommandOptions = {
+      ...setupOptions([], vi.fn()),
+      onStatus,
+      baseVersion: 1,
+      geometrySettled: false,
+      reseed: () => ({ tool: 'subtract', seed: live })
+    };
+    const hook = renderHook(
+      (props: UseInPlaceCommandOptions) => useInPlaceCommand(props),
+      { initialProps: options }
+    );
+    act(() => hook.result.current.edit('subtract', pending));
+    expect(onStatus).not.toHaveBeenCalledWith(named);
+    // The model settles: both operands are found missing, and named.
+    live = {
+      ...pending,
+      notice: named,
+      missingOperands: [BODY, 'body_b' as BodyId]
+    };
+    hook.rerender({ ...options, geometrySettled: true });
+    expect(onStatus).toHaveBeenCalledWith(named);
+    expect(hook.result.current.editing).toBe(pending);
+    // The same set again is not named a second time.
+    onStatus.mockClear();
+    hook.rerender({ ...options, geometrySettled: true, baseVersion: 2 });
+    expect(onStatus).not.toHaveBeenCalledWith(named);
+  });
+
   it('a face found again under a new hash is still the seeded pick', () => {
     const face = (hash: number, faceHash: number) => ({
       bodyId: 'body_a' as BodyId,

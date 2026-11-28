@@ -202,6 +202,31 @@ async function editFromMenu(page: Page, row: Locator): Promise<void> {
   await page.getByRole('menuitem', { name: 'Edit properties' }).click();
 }
 
+/** What the status bar says while the exact model is still being built. */
+const GEOMETRY_PENDING =
+  /Preparing model|Starting geometry worker|Loading exact Remus kernel|Rebuilding exact geometry|Waiting for exact geometry|Rebuilding geometry/i;
+
+/**
+ * Opens a suppressed row's edit once the exact model is ready. The History
+ * row and the canvas can both show before the exact result is accepted, and
+ * an edit asked for in that window is refused (it waits for exact geometry),
+ * so the menu action is asked for again until the edit's bar opens.
+ */
+async function editWhenReady(
+  page: Page,
+  row: Locator,
+  edit: Locator
+): Promise<void> {
+  await expect(page.getByRole('contentinfo')).not.toContainText(
+    GEOMETRY_PENDING,
+    { timeout: 60_000 }
+  );
+  await expect(async () => {
+    if (!(await edit.isVisible())) await editFromMenu(page, row);
+    await expect(edit).toBeVisible({ timeout: 3_000 });
+  }).toPass({ timeout: 60_000 });
+}
+
 /** A row of History by its feature's name. */
 function historyRow(page: Page, name: string): Locator {
   return page.locator('.feature-row', { hasText: new RegExp(`^${name}`) });
@@ -218,11 +243,9 @@ test(
     await revealModelPanel(page, 'History');
     const chamfer = historyRow(page, 'Chamfer');
     await expect(chamfer).toContainText('suppressed', { timeout: 30_000 });
-    // The plate is built: the model has settled.
-    await expect(page.locator('canvas').first()).toBeVisible();
 
-    await editFromMenu(page, chamfer);
     const edit = page.getByRole('group', { name: 'Edit Chamfer command' });
+    await editWhenReady(page, chamfer, edit);
     const status = edit.getByRole('status');
     await expect(status).toContainText(SENTENCE, { timeout: 30_000 });
     await expect(status).not.toContainText(/click the edges/i);
@@ -277,8 +300,8 @@ test(
     const mirror = historyRow(page, 'Mirror');
     await expect(mirror).toContainText('suppressed', { timeout: 30_000 });
 
-    await editFromMenu(page, mirror);
     const edit = page.getByRole('group', { name: 'Edit Mirror command' });
+    await editWhenReady(page, mirror, edit);
     const status = edit.getByRole('status');
     const sentence = editTargetMissingSentence(
       { code: 'mirror_source_unavailable' },
@@ -333,9 +356,8 @@ test(
     const union = historyRow(page, 'Union');
     await expect(union).toContainText('suppressed', { timeout: 30_000 });
 
-    await editFromMenu(page, union);
     const edit = page.getByRole('group', { name: 'Edit Union command' });
-    await expect(edit).toBeVisible({ timeout: 30_000 });
+    await editWhenReady(page, union, edit);
     await expect(
       page.getByText(
         "Union: Block and Peg aren't built at this point in the history · restore their features in History, or pick other bodies in their place."
