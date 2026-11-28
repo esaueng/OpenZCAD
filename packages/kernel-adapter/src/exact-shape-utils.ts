@@ -86,7 +86,14 @@ export function resolveParametricPoint(
 export function validateGeneratedSolid(
   kernel: RemusKernel,
   solid: number,
-  label: string
+  label: string,
+  /**
+   * How the solid's volume is read for the gate; the kernel's fast reading
+   * when absent. An exact sweep passes `generatedSolidVolume`, which checks
+   * a non-positive reading on toroidal faces before refusing the solid.
+   */
+  measure: (kernel: RemusKernel, solid: number) => number = (k, handle) =>
+    k.volume(handle, MEASUREMENT_DEFLECTION)
 ): number {
   if (!Number.isSafeInteger(solid) || solid < 0) {
     throw new Error(`${label} produced no solid.`);
@@ -96,7 +103,7 @@ export function validateGeneratedSolid(
     solid,
     `${label} did not produce a valid closed solid.`
   );
-  const volume = kernel.volume(solid, MEASUREMENT_DEFLECTION);
+  const volume = measure(kernel, solid);
   if (!Number.isFinite(volume) || volume <= 0) {
     throw new Error(`${label} did not produce a finite positive volume.`);
   }

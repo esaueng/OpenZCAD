@@ -1,5 +1,6 @@
 import {
   addSketchFeature,
+  addSketchObjects,
   createProjectDocument,
   findSketch,
   resolveParamValue,
@@ -64,6 +65,53 @@ export function profileSketch(
     document: result.document,
     section: {
       sketchId: result.sketchId,
+      profile: {
+        profileId: profile.profileId,
+        regionFingerprint: profile.regionFingerprint,
+        samplePoint: profile.samplePoint,
+        sourceArea: profile.area,
+        sourceEntityIds: profile.sourceEntityIds
+      }
+    }
+  };
+}
+
+/**
+ * A top-plane sketch of two concentric circles about the origin, and the
+ * section reference of the ring between them: a tube's wall.
+ */
+export function ringProfileSketch(
+  document: ProjectDocument,
+  outerRadius: number,
+  boreRadius: number
+): { document: ProjectDocument; section: SketchSectionReference } {
+  const outer = addSketchFeature(document, {
+    name: 'Profile',
+    plane: 'XY',
+    offset: 0,
+    object: roundProfile(outerRadius)
+  });
+  const drawn = addSketchObjects(outer.document, {
+    sketchId: outer.sketchId,
+    objects: [roundProfile(boreRadius)]
+  }).document;
+  const objects = findSketch(drawn, outer.sketchId)!.objectIds.map(
+    (objectId) => {
+      const node = drawn.nodes[objectId];
+      if (node?.kind !== 'sketch-object')
+        throw new Error('Expected an object.');
+      return { id: node.id, data: node.data };
+    }
+  );
+  const wall = Math.PI * (outerRadius ** 2 - boreRadius ** 2);
+  const profile = computeSketchProfileAnalysis(objects, (value) =>
+    resolveParamValue(value, {}, 'profile dimension')
+  ).profiles.find((candidate) => Math.abs(candidate.area - wall) < 1e-6);
+  if (!profile) throw new Error('Expected the ring between the circles.');
+  return {
+    document: drawn,
+    section: {
+      sketchId: outer.sketchId,
       profile: {
         profileId: profile.profileId,
         regionFingerprint: profile.regionFingerprint,
