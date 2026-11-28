@@ -48,27 +48,44 @@ result's staleness key carries a hash of the model's content, so a model
 replaced at the same document version marks it out of date, and a
 fingerprint of the build that shows it (`modelBuildFingerprint`: each
 body's faces, volume, exact bounds and consumption), so a rebuild of the
-same model to other geometry (a text font landing) does too. A check whose
-build, or any configuration row's build, waited on a font face or import
-source still to come is `provisional`: it says "Not final", is never posted
-or reused as current, and never covers the pairs a sweep leaves at rest. A
-check that returns after Assemble was left posts nothing. The adapter holds
-a sweep's row solids under that content hash, never holds a provisional
-row, reads a held row by its key again after every build it awaits (so two
-interleaved requests of one sweep for two models never take each other's
-rows), drops them before another sweep builds, and keeps them within
-64 MiB.
+same model to other geometry (a text font landing) does too. A result is
+final only when every build it read was clean, the model's and each pinned
+configuration row's: the build's own complete record, with what a restored
+checkpoint carried, shows no failed or refused feature
+(`buildRecordIsClean`), and nothing it built waited on a font face or
+import source still to come. Anything else is `provisional`: it says "Not
+final" (a part still loading, or a feature that did not build), is never
+posted or reused as current, and never covers the pairs a sweep leaves at
+rest. So a failed Add that passes the bare base through under the part's
+id, and a row that replays a failed import behind a checkpoint that
+restored another, are not final. The result's key also carries each pinned
+row as the view draws it: a result is never final while a pinned part on
+screen is a stand-in, a row the view built as a stand-in is built again
+when a text face lands, the model rebuilds or a check is asked for, and a
+check waits for the rows still to land. A coupled group whose leading
+motion's own limit holds it at one value for its whole track is planned as
+standing still, as the solver poses it. A check that returns after
+Assemble was left posts nothing. The adapter holds a sweep's row solids
+under that content hash, never holds a provisional row, reads a held row by
+its key again after every build it awaits (so two interleaved requests of
+one sweep for two models never take each other's rows), drops them before
+another sweep builds, and keeps them within 64 MiB.
 Regression: `test/assembly-interference-configurations.test.ts` (real
 kernel: both false-result controls, the suppressed and unbuildable rows, the
 sweep, one row build across five requests, the unbuilt row's reason, a text
 part whose font lands between two requests, and two interleaved requests for
-two models), `test/model-content-hash.test.ts`,
+two models), `test/assembly-interference-clean-builds.test.ts` (real
+kernel: a failed Add passed through, and a row replaying a missing import
+past a restored checkpoint), `test/model-content-hash.test.ts`,
 `test/assembly-interference-sweep.test.ts` (the 37-sample Unknown
 pair with its all-clear control, unanswered positions and refinements, a
 rest pose clear of a 2,400 mm³ clash at a study's playhead, and carriers a
-study holds coincident for its whole length, and a coupled group led by a
-constant track),
+study holds coincident for its whole length, a coupled group led by a
+constant track, and one whose lead its own limit holds),
 `packages/kernel-adapter/src/exact-body-clash.test.ts`,
 `apps/web/src/lib/assembly/interferenceUi.test.ts`,
-`apps/web/src/lib/assembly/assemblyView.test.ts` and
-`apps/web/src/components/assembly/AssemblyInterferenceSection.test.tsx`.
+`apps/web/src/lib/assembly/assemblyView.test.ts`,
+`apps/web/src/lib/configurationRowGeometry.test.ts`,
+`apps/web/src/components/assembly/AssemblyInterferenceSection.test.tsx` and
+`apps/web/src/components/assembly/AssemblyInterferenceRows.test.tsx` (a row
+drawn while its font was loading is built again before the check runs).

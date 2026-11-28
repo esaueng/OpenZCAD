@@ -106,6 +106,137 @@ describe('a configuration row build an export reads', () => {
   });
 });
 
+describe('a configuration row built as a stand-in', () => {
+  // The row's own record: a feature failed, so its input stands in for it.
+  const standIn = {
+    ...ready,
+    featureWarnings: [
+      {
+        featureId: 'feat_label',
+        featureName: 'Label cut',
+        message: 'Feature "Label cut": Open Sans has not loaded.',
+        kind: 'build-failed'
+      }
+    ]
+  } as GeometryReadyState;
+  const clean = { ...ready, featureWarnings: [] } as GeometryReadyState;
+
+  it('is drawn, but built again when another try is asked for, and a clean row is not', async () => {
+    let fontLanded = false;
+    let calls = 0;
+    let finish: (() => void) | undefined;
+    const build: BuildRowGeometry = () => {
+      calls += 1;
+      const built = fontLanded ? clean : standIn;
+      if (calls !== 2) return Promise.resolve(built);
+      // The second build is held, to see the hook while it runs.
+      return new Promise((resolve) => {
+        finish = () => resolve(built);
+      });
+    };
+    const document = plate();
+    const { result, rerender } = renderHook(
+      ({ retry }) =>
+        useConfigurationRowGeometry(
+          document,
+          ['large'],
+          build,
+          true,
+          undefined,
+          retry
+        ),
+      { initialProps: { retry: 'a' } }
+    );
+    await waitFor(() =>
+      expect(result.current.builds.get('large')).toBeDefined()
+    );
+    // Drawn and current, but marked: its build was not clean.
+    expect(result.current.builds.get('large')).toMatchObject({ standIn: true });
+    expect(currentConfigurationRow(result.current, 'large')).not.toBeNull();
+    expect(result.current.settled).toBe(true);
+    // Nothing asks for another try: it is not built again.
+    rerender({ retry: 'a' });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(calls).toBe(1);
+
+    // The font lands and another try is asked for: the same content is
+    // built again, and the hook says a build is still to come meanwhile.
+    fontLanded = true;
+    rerender({ retry: 'b' });
+    expect(result.current.settled).toBe(false);
+    await waitFor(() => expect(finish).toBeDefined());
+    expect(result.current.builds.get('large')).toMatchObject({ standIn: true });
+    await act(async () => {
+      finish!();
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(result.current.builds.get('large')).toMatchObject({
+        standIn: false
+      })
+    );
+    expect(calls).toBe(2);
+    expect(result.current.settled).toBe(true);
+
+    // A clean row is the finished build of its content: no retry builds it.
+    rerender({ retry: 'c' });
+    expect(result.current.settled).toBe(true);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(calls).toBe(2);
+  });
+
+  it('is settled once tried again, even while it stays a stand-in', async () => {
+    let calls = 0;
+    const build: BuildRowGeometry = async () => {
+      calls += 1;
+      return standIn;
+    };
+    const document = plate();
+    const { result, rerender } = renderHook(
+      ({ retry }) =>
+        useConfigurationRowGeometry(
+          document,
+          ['large'],
+          build,
+          true,
+          undefined,
+          retry
+        ),
+      { initialProps: { retry: 'a' } }
+    );
+    await waitFor(() => expect(result.current.settled).toBe(true));
+    rerender({ retry: 'b' });
+    expect(result.current.settled).toBe(false);
+    await waitFor(() => expect(result.current.settled).toBe(true));
+    expect(calls).toBe(2);
+    expect(result.current.builds.get('large')).toMatchObject({ standIn: true });
+  });
+
+  it('waits for a row that is still to be built, and settles on one that is refused', async () => {
+    let refuse: ((error: Error) => void) | undefined;
+    const build: BuildRowGeometry = () =>
+      new Promise((_resolve, reject) => {
+        refuse = reject;
+      });
+    const document = plate();
+    const { result } = renderHook(() =>
+      useConfigurationRowGeometry(document, ['large'], build)
+    );
+    expect(result.current.settled).toBe(false);
+    await waitFor(() => expect(refuse).toBeDefined());
+    await act(async () => {
+      refuse!(new Error('The Large configuration could not be built.'));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(result.current.errors.has('large')).toBe(true));
+    expect(result.current.settled).toBe(true);
+  });
+});
+
 describe('a planar face picked on another configuration row', () => {
   const bodyId = 'body_plate' as BodyId;
   const body = (topologyId: string) =>

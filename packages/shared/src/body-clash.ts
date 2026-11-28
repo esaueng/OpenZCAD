@@ -115,13 +115,23 @@ export interface AssemblyInterferenceReport {
    */
   configurations?: Record<string, AssemblyCheckedConfiguration>;
   /**
-   * The check read a build that waited on a text face or an import source
-   * this device may still provide, so a part may have been checked as a
-   * stand-in (a failed feature's input passed through, or no body at all).
-   * The same model can check otherwise once it arrives: a provisional
-   * result is never reused or taken as current.
+   * Not final: a build the check read (the model's, or a configuration
+   * row's) was not clean, so a part may have been checked as a stand-in (a
+   * failed feature's input passed through, or no body at all). A build is
+   * clean only when its own complete record shows no failed or refused
+   * feature (`buildRecordIsClean`) and nothing it built waited on a text
+   * face or an import source still to come. A provisional result is never
+   * posted, reused or taken as current, and never speaks for the pairs a
+   * sweep leaves at rest.
    */
   provisional?: true;
+  /**
+   * With `provisional`: no build waited on a text face or an import source
+   * still to come, so a failed or refused feature alone left the result
+   * provisional, and it stays so until the model builds in full. Without
+   * it, the same model may check final once what it waited on arrives.
+   */
+  unbuilt?: true;
 }
 
 /** The configuration row a part's checked geometry came from. */
@@ -162,4 +172,6 @@ export interface AssemblySweepWorkerReport {
   configurations?: Record<string, AssemblyCheckedConfiguration>;
   /** As `AssemblyInterferenceReport.provisional`. */
   provisional?: true;
+  /** As `AssemblyInterferenceReport.unbuilt`. */
+  unbuilt?: true;
 }

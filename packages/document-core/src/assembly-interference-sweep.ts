@@ -5,6 +5,7 @@ import {
   couplingGroupLead,
   couplingGroups,
   jointSweepRange,
+  limitHeldValue,
   motionStudyDrivers,
   motionStudyValues,
   solveAssembly,
@@ -15,6 +16,7 @@ import {
   type AssemblySet,
   type AssemblySweepPosition,
   type AssemblySweepPositionResult,
+  type AssemblyTrack,
   type BodyClashVerdict,
   type BodyId,
   type ProjectDocument
@@ -171,27 +173,33 @@ export function assemblySweepOverrides(
  * one the solver follows ({@link couplingGroupLead}, asked with the same
  * values and drivers the poses are solved with): every other member takes
  * the lead's value, so a member's own varying track moves nothing while
- * the lead's is constant. A moving group moves all of its members.
+ * the lead's is constant. A moving group moves all of its members. A lead
+ * whose own limit holds it at one value for its whole track (a 0 to 10
+ * limit under keys at 20 and 30: the solver clamps every value between
+ * them to 10) leads nowhere either, so its group is not moving: that is
+ * read with the solver's clamp ({@link limitHeldValue}), from the keys and
+ * the limit.
  *
  * Nothing here looks at a pose. Sampled poses can agree while the parts
  * move between them, and a move too small for a tolerance on a pose is
  * still a move, so neither decides that a joint stands still. The reading
  * errs one way only: a joint named here may turn out not to move (a limit
- * clamps its whole track to one value), and its pairs are then swept for
- * nothing; a joint not named here cannot move.
+ * clamps the whole track of a joint in no group to one value, or a mate's
+ * limit holds a group its lead's own limit does not), and its pairs are
+ * then swept for nothing; a joint not named here cannot move.
  */
 export function sweepMovedJoints(
   set: AssemblySet,
   source: AssemblySweepSource
 ): Set<string> {
   const moved: AssemblyCouplingEnd[] = [];
+  // The track that sets each motion of a study: the last one keying it.
+  const setting = new Map<string, AssemblyTrack>();
   if (source.kind === 'joint')
     moved.push({ jointId: source.jointId, dof: source.dof });
   else {
     const study = set.studies.find((entry) => entry.id === source.studyId);
     if (!study) return new Set();
-    // The track that sets each motion: the last one keying it.
-    const setting = new Map<string, (typeof study.tracks)[number]>();
     for (const track of study.tracks) setting.set(couplingEndKey(track), track);
     for (const track of setting.values()) {
       const first = track.keys[0];
@@ -202,6 +210,21 @@ export function sweepMovedJoints(
   }
   const isMoved = (end: AssemblyCouplingEnd) =>
     moved.some((m) => m.jointId === end.jointId && m.dof === end.dof);
+  // A study's lead whose own limit clamps every value its track takes to
+  // one: the solver holds its group there. A joint sweep runs inside the
+  // limits, so nothing holds it.
+  const heldByLimit = (lead: AssemblyCouplingEnd) => {
+    const track = setting.get(couplingEndKey(lead));
+    const joint = set.joints.find((entry) => entry.id === lead.jointId);
+    return (
+      !!track &&
+      !!joint &&
+      limitHeldValue(
+        joint.limits[lead.dof],
+        track.keys.map((key) => key.value)
+      ) !== null
+    );
+  };
   // What the poses are solved with (`assemblySweepPoses`): the lead is
   // asked with those, never with the values a pose happens to take.
   const overrides = sourceValues(set, source, 0);
@@ -211,7 +234,7 @@ export function sweepMovedJoints(
   for (const group of couplingGroups(set)) {
     for (const member of group.members) grouped.add(couplingEndKey(member));
     const lead = couplingGroupLead(group, overrides, drivers);
-    if (lead && isMoved(lead))
+    if (lead && isMoved(lead) && !heldByLimit(lead))
       for (const member of group.members) joints.add(member.jointId);
   }
   // A motion in no group moves on its own.
@@ -558,10 +581,12 @@ export interface AssemblySweepReport {
    */
   configurations: Record<string, AssemblyCheckedConfiguration>;
   /**
-   * A request of the sweep read a build that waited on a font or source
+   * A request of the sweep read a build that was not clean
    * (`AssemblyInterferenceReport.provisional`): never reused or current.
    */
   provisional?: true;
+  /** As `AssemblyInterferenceReport.unbuilt`, of every such request. */
+  unbuilt?: true;
 }
 
 /**
@@ -861,6 +886,8 @@ export type AssemblySweepCheck = (
   configurations?: Record<string, AssemblyCheckedConfiguration>;
   /** As `AssemblyInterferenceReport.provisional`. */
   provisional?: true;
+  /** As `AssemblyInterferenceReport.unbuilt`. */
+  unbuilt?: true;
 }>;
 
 let sweepsRun = 0;
@@ -892,6 +919,7 @@ export async function runAssemblySweep(
   const missing = new Set<string>();
   const configurations: Record<string, AssemblyCheckedConfiguration> = {};
   let provisional = false;
+  let waiting = false;
   const asked = new Set<string>();
   const request = async (
     wanted: readonly { at: number; pairs: readonly [string, string][] }[]
@@ -915,6 +943,7 @@ export async function runAssemblySweep(
     for (const id of response.missing) missing.add(id);
     Object.assign(configurations, response.configurations);
     if (response.provisional) provisional = true;
+    if (response.provisional && !response.unbuilt) waiting = true;
     const answers = new Map<string, BodyClashVerdict>();
     for (const result of response.positions)
       for (const pair of result.pairs) {
@@ -946,5 +975,7 @@ export async function runAssemblySweep(
     [...missing],
     configurations
   );
-  return provisional ? { ...report, provisional: true } : report;
+  return provisional
+    ? { ...report, provisional: true, ...(waiting ? {} : { unbuilt: true }) }
+    : report;
 }

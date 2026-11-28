@@ -17,16 +17,15 @@ import {
   useAssemblyRuntime
 } from '../../lib/assembly/assemblyRuntime';
 import { assemblyViewLeavesRest } from '../../lib/assembly/assemblyView';
+import type { InterferenceRows } from '../../lib/assembly/interferenceRows';
 import {
   checkedPartName,
   describeInterference,
   describeInterferenceSummary,
+  describeNotFinal,
   INTERFERENCE_OTHER_POSITION,
   INTERFERENCE_OUTDATED_HEADLINE,
-  INTERFERENCE_OUTDATED_STATUS,
-  INTERFERENCE_PROVISIONAL_HEADLINE,
-  INTERFERENCE_PROVISIONAL_NOTE,
-  INTERFERENCE_PROVISIONAL_STATUS
+  INTERFERENCE_OUTDATED_STATUS
 } from '../../lib/assembly/interferenceUi';
 import { AssemblyMotionInterference } from './AssemblyMotionInterference';
 import type { AssemblySweepCheck } from '@openzcad/document-core';
@@ -38,6 +37,8 @@ export type CheckInterference = (
 
 type CheckState =
   | { kind: 'idle' }
+  /** Asked for, and held until the rows the view draws have landed. */
+  | { kind: 'waiting'; token: number }
   | { kind: 'running'; key: string }
   | { kind: 'done'; key: string; report: AssemblyInterferenceReport }
   | { kind: 'failed'; key: string; message: string };
@@ -63,23 +64,42 @@ function plural(count: number, one: string, many = `${one}s`) {
  * and its summary is not posted to the workspace status as if current. Its
  * inputs are the model's content (`modelContentHash`), not only the
  * document version: a model can be replaced at the same version. They are
- * also the build it was shown by (`modelBuildFingerprint`): the same model
- * builds otherwise once a text font or an imported file it waited on
- * arrives. A check that ran while one was still to come is provisional: it
- * is shown as not final, never posted or reused as current, and the sweep
- * never takes it for the pairs it leaves at rest. A check that returns
- * after this section is gone (Assemble was left) posts nothing.
+ * also the build it was shown by (`modelBuildFingerprint`), the model's and
+ * each pinned configuration row's as the view draws it (`rows`): the same
+ * model builds otherwise once a text font or an imported file it waited on
+ * arrives.
+ *
+ * A result is final only when every build it read was clean: the check
+ * says so itself (`provisional`), and so does the view, which builds its
+ * rows on its own (`rows.standIn`). Anything else is shown as not final,
+ * never posted or reused as current, and the sweep never takes it for the
+ * pairs it leaves at rest. A check that returns after this section is gone
+ * (Assemble was left) posts nothing.
+ *
+ * A check asked for while a row the view draws is still to land waits for
+ * it (`rows.settled`), so the result is of the rows on screen and does not
+ * go out of date the moment one lands. Asking also has the view build its
+ * stand-in rows again (`onCheckStart`).
  */
 export function AssemblyInterferenceSection({
   document,
   check,
   checkSweep,
+  rows,
+  onCheckStart,
   onStatus
 }: {
   document: ProjectDocument;
   check: CheckInterference;
   /** AS04 through motion; absent hides it. */
   checkSweep?: AssemblySweepCheck;
+  /**
+   * The pinned configuration rows as the view draws them. Absent, the
+   * view draws none on its own.
+   */
+  rows?: InterferenceRows;
+  /** A check or sweep was asked for: stand-in rows are worth another try. */
+  onCheckStart?(): void;
   onStatus(message: string): void;
 }) {
   const [state, setState] = useState<CheckState>({ kind: 'idle' });
@@ -103,18 +123,22 @@ export function AssemblyInterferenceSection({
     [document]
   );
   // The model a result is of: its content, whatever its version says, and
-  // the build that shows it.
+  // the builds that show it, the model's and each pinned row's.
+  const rowsKey = rows?.key ?? '';
   const model = useMemo(
     () =>
-      `${document.projectId}:${document.version}:${modelContentHash(document)}:${modelBuildFingerprint(document)}`,
-    [document]
+      `${document.projectId}:${document.version}:${modelContentHash(document)}:${modelBuildFingerprint(document)}:${rowsKey}`,
+    [document, rowsKey]
   );
   const key = `${model}:${JSON.stringify(operands)}`;
+  // A pinned part on screen is a stand-in: no result is of what is shown.
+  const standInShown = rows?.standIn === true;
+  const settled = rows?.settled !== false;
   // What a check that is still running is compared with when it returns.
   // Read only while mounted: once the section is gone nothing is current,
   // and this would only ever hold what was current when it went.
-  const current = useRef(key);
-  current.current = key;
+  const current = useRef({ key, standInShown });
+  current.current = { key, standInShown };
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -127,8 +151,15 @@ export function AssemblyInterferenceSection({
 
   const start = () => {
     const token = ++run.current;
-    setState({ kind: 'running', key });
+    setState({ kind: 'waiting', token });
     setOpenPair(null);
+    onCheckStart?.();
+  };
+
+  // The check itself, once every row the view draws has landed: of the
+  // model and the rows as they are then.
+  const launch = (token: number) => {
+    setState({ kind: 'running', key });
     check(document, operands).then(
       (report) => {
         if (!mounted.current || run.current !== token) return;
@@ -139,13 +170,13 @@ export function AssemblyInterferenceSection({
         };
         setState({ kind: 'done', key, report: merged });
         // Of the parts as they were when it started: not the current ones.
+        const now = current.current;
         onStatus(
-          current.current !== key
+          now.key !== key
             ? INTERFERENCE_OUTDATED_STATUS
-            : merged.provisional
-              ? INTERFERENCE_PROVISIONAL_STATUS
-              : describeInterferenceSummary(summarizeInterference(merged))
-                  .status
+            : (describeNotFinal('check', merged, now.standInShown)?.status ??
+                describeInterferenceSummary(summarizeInterference(merged))
+                  .status)
         );
       },
       (error: unknown) => {
@@ -158,13 +189,25 @@ export function AssemblyInterferenceSection({
     );
   };
 
-  const stale = state.kind !== 'idle' && state.key !== key;
+  const waiting = state.kind === 'waiting' ? state.token : null;
+  useEffect(() => {
+    if (waiting === null || !settled || run.current !== waiting) return;
+    launch(waiting);
+    // `launch` reads this render's model, which is the one to check.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waiting, settled]);
+
+  const busy = state.kind === 'running' || state.kind === 'waiting';
+  const stale =
+    state.kind !== 'idle' && state.kind !== 'waiting' && state.key !== key;
   const report = state.kind === 'done' ? state.report : null;
-  const provisional = report?.provisional === true;
+  const notFinal = report
+    ? describeNotFinal('check', report, standInShown)
+    : null;
   // What a sweep may take for the pairs its motion leaves at rest: a result
-  // of the model and the positions as they are now, and no other. Never a
-  // provisional one: a part in it may have been a stand-in.
-  const currentRest = report && !stale && !provisional ? report : null;
+  // of the model and the positions as they are now, and no other. Never one
+  // that is not final: a part in it may have been a stand-in.
+  const currentRest = report && !stale && !notFinal ? report : null;
   const summary = report ? summarizeInterference(report) : null;
   // As checked: a part in another configuration row is named with its row.
   const name = (id: string) =>
@@ -185,7 +228,7 @@ export function AssemblyInterferenceSection({
         <p className="assembly-muted" role="status">
           {!enough
             ? 'Add a second part to check for interference.'
-            : state.kind === 'running'
+            : busy
               ? `Checking ${plural((operands.length * (operands.length - 1)) / 2, 'pair')} exactly…`
               : state.kind === 'failed'
                 ? `The check failed: ${state.message}`
@@ -193,8 +236,8 @@ export function AssemblyInterferenceSection({
                   // read out as if it held now.
                   stale
                   ? INTERFERENCE_OUTDATED_HEADLINE
-                  : provisional
-                    ? INTERFERENCE_PROVISIONAL_HEADLINE
+                  : notFinal
+                    ? notFinal.headline
                     : summary
                       ? `${describeInterferenceSummary(summary).headline}${
                           elsewhere ? ` ${INTERFERENCE_OTHER_POSITION}` : ''
@@ -204,7 +247,7 @@ export function AssemblyInterferenceSection({
         <button
           type="button"
           className="assembly-link-button"
-          disabled={!enough || state.kind === 'running'}
+          disabled={!enough || busy}
           onClick={start}
           title="Exact pairwise check of the parts at the rest position"
         >
@@ -216,10 +259,10 @@ export function AssemblyInterferenceSection({
           <TriangleAlert size={12} aria-hidden="true" />
           Out of date: the parts or their positions changed since this check.
         </p>
-      ) : provisional ? (
+      ) : notFinal ? (
         <p className="assembly-interference-stale">
           <TriangleAlert size={12} aria-hidden="true" />
-          {INTERFERENCE_PROVISIONAL_NOTE}
+          {notFinal.note}
         </p>
       ) : null}
       {report && summary ? (
@@ -294,6 +337,9 @@ export function AssemblyInterferenceSection({
           model={model}
           rest={currentRest}
           check={checkSweep}
+          standInShown={standInShown}
+          settled={settled}
+          {...(onCheckStart ? { onStart: onCheckStart } : {})}
           onStatus={onStatus}
         />
       ) : null}

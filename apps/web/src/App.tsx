@@ -299,6 +299,7 @@ import {
   listNodesByKind,
   listExposedParameters,
   listParameters,
+  modelBuildFingerprint,
   suggestParameterQuantities,
   normalizeDocument,
   reservedDocumentIdentifierError,
@@ -852,6 +853,7 @@ import {
   useConfigurationRowGeometry,
   type BuildRowGeometry
 } from './lib/configurationRowGeometry';
+import { interferenceRows } from './lib/assembly/interferenceRows';
 import type {
   ExportProgress,
   MeshExportDialogFormat,
@@ -8339,6 +8341,21 @@ export function App() {
       geometryRef.current.previewGeometry(rowDocument, options),
     []
   );
+  /** AS04: interference checks and sweeps asked for, counted. */
+  const [interferenceChecks, setInterferenceChecks] = useState(0);
+  const noteInterferenceCheck = useCallback(
+    () => setInterferenceChecks((count) => count + 1),
+    []
+  );
+  // What gives a row built as a stand-in another try: a text face landing
+  // in the worker after a row was built without it, the model itself
+  // building to other geometry (a font or a source arrived for it too),
+  // and an interference check being asked for.
+  const liveBuildFingerprint = useMemo(
+    () => (assembleMode && doc ? modelBuildFingerprint(doc) : ''),
+    [assembleMode, doc]
+  );
+  const configurationRowRetry = `${geometry.fontsArrived}:${liveBuildFingerprint}:${interferenceChecks}`;
   // Rows named by this view and, in Assemble, by each component.
   const configurationRows = useConfigurationRowGeometry(
     viewMode || assembleMode ? (doc ?? null) : null,
@@ -8352,7 +8369,16 @@ export function App() {
     ],
     buildConfigurationRowGeometry,
     exactGeometryReady,
-    solveConfigurationRowSketch
+    solveConfigurationRowSketch,
+    configurationRowRetry
+  );
+  /** AS04: the pinned rows as drawn, which an interference result is of. */
+  const assemblyInterferenceRows = useMemo(
+    () =>
+      assembleMode && doc
+        ? interferenceRows(doc, configurationRows)
+        : undefined,
+    [assembleMode, doc, configurationRows]
   );
   /** The row View shows in place of the active one, once it is built. */
   const viewerRowDocument =
@@ -42242,7 +42268,11 @@ export function App() {
               bodyBounds: bodyMeshBounds,
               reducedMotion: appSettings.appearance.reducedMotion,
               checkInterference: geometry.assemblyInterference,
-              checkInterferenceSweep: geometry.assemblyInterferenceSweep
+              checkInterferenceSweep: geometry.assemblyInterferenceSweep,
+              ...(assemblyInterferenceRows
+                ? { interferenceRows: assemblyInterferenceRows }
+                : {}),
+              onInterferenceCheckStart: noteInterferenceCheck
             }}
             onStageCovered={requestClearStage}
           />
@@ -44145,6 +44175,10 @@ export function App() {
                 reducedMotion={appSettings.appearance.reducedMotion}
                 checkInterference={geometry.assemblyInterference}
                 checkInterferenceSweep={geometry.assemblyInterferenceSweep}
+                {...(assemblyInterferenceRows
+                  ? { interferenceRows: assemblyInterferenceRows }
+                  : {})}
+                onInterferenceCheckStart={noteInterferenceCheck}
               />
             </div>
           </ErrorBoundary>

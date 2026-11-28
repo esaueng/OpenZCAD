@@ -27,6 +27,7 @@ import {
 } from './exact-idle-lineage-view';
 import type { EditAnalysisRequest } from '@openzcad/shared';
 import {
+  buildRecordIsClean,
   modelPmiName,
   solveAssembly,
   transformStampBodyIds,
@@ -1682,35 +1683,56 @@ interface AssemblyCheckRowPart {
   built: boolean;
   solids: Uint8Array | null;
   /**
-   * The row's build waited on this device's moment (a text face or an
-   * import source still to come; see `featureAwaitsEnvironment`), so what
-   * it shows may be a stand-in: a failed feature's pass-through, or no body
-   * at all. A check that reads it is provisional, and the row is never held
+   * The row's build was not clean (`ExportBuildState.clean`), so what it
+   * shows may be a stand-in: a failed feature's pass-through, or no body at
+   * all. A check that reads it is provisional, and the row is never held
    * for a later request.
    */
   provisional: boolean;
+  /** The row's build waited on a font or source (`ExportBuildState`). */
+  waiting: boolean;
 }
 
 /** What an export build tells its operation beyond the build itself. */
 interface ExportBuildState {
   /**
-   * A feature of this build waited on a text face or an import source this
-   * device may still provide (`featureAwaitsEnvironment`). The build is
-   * real, but the same document can build otherwise once it arrives, so
-   * nothing read from it may be kept or reused as the document's.
+   * The build is the document's own geometry, start to end: its complete
+   * feature record, with what a restored checkpoint carried, shows no
+   * failed or refused feature (`buildRecordIsClean`), and no feature it
+   * built waited on a text face or an import source this device may still
+   * provide (`featureAwaitsEnvironment`). Anything else may hold a
+   * stand-in, and nothing read from it may be kept, reused or reported as
+   * the document's.
    */
-  transient: boolean;
+  clean: boolean;
+  /**
+   * A feature this build ran waited on a text face or an import source
+   * still to come. Such a build is never clean; this says the same
+   * document can build clean once it arrives, with nothing changed.
+   */
+  waiting: boolean;
 }
 
 /**
- * AS04: whether any part's row was built while a font or source was still
- * to come (`AssemblyCheckRowPart.provisional`).
+ * AS04: what a report says of the builds it read, the model's
+ * (`state`) and each pinned row's: `provisional` when any was not clean,
+ * and `unbuilt` when none of them waited on a font or source, so only a
+ * failed or refused feature stands behind it.
  */
-function provisionalRows(
+function checkedBuildsState(
+  state: ExportBuildState,
   rows: ReadonlyMap<string, AssemblyCheckRowPart>
-): boolean {
-  for (const part of rows.values()) if (part.provisional) return true;
-  return false;
+): { provisional?: true; unbuilt?: true } {
+  let provisional = !state.clean;
+  let waiting = state.waiting;
+  for (const part of rows.values()) {
+    if (part.provisional) provisional = true;
+    if (part.waiting) waiting = true;
+  }
+  return {
+    ...(provisional ? { provisional: true as const } : {}),
+    ...(provisional && !waiting ? { unbuilt: true as const } : {})
+  };
 }
 
 /** A part that names another configuration row than the active one. */
@@ -3917,7 +3939,22 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       ...(recycled ? { recycleReason: recycled } : {}),
       strictVerdicts,
       readMemo,
-      transient: transientFrom >= startIndex
+      // Any feature this build ran, not only the first of the document
+      // that waits: one restored from a checkpoint built while its source
+      // was to hand says nothing for a later one this build replayed.
+      transient:
+        transientFrom >= 0 &&
+        features.some(
+          (feature, index) =>
+            index >= Math.max(startIndex, transientFrom) &&
+            !isFeatureSuppressed(feature) &&
+            featureAwaitsEnvironment(
+              document,
+              feature,
+              this.unresolvedSources,
+              hasText
+            )
+        )
     };
   }
 
@@ -6087,7 +6124,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       lineageDemand
     );
     try {
-      return operate(kernel, build, { transient });
+      return operate(kernel, build, {
+        clean: !transient && buildRecordIsClean(build.featureWarnings),
+        waiting: transient
+      });
     } finally {
       const last = this.historyCheckpoints.length - 1;
       if (last >= 0) {
@@ -6185,7 +6225,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       part: AssemblyRowNamedPart,
       built: boolean,
       solids: Uint8Array | null,
-      provisional = false
+      state: ExportBuildState = { clean: true, waiting: false }
     ): [string, AssemblyCheckRowPart] => [
       part.componentId,
       {
@@ -6194,7 +6234,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         componentName: part.componentName,
         built,
         solids,
-        provisional
+        provisional: !state.clean,
+        waiting: state.waiting
       }
     ];
     let row: ProjectDocument;
@@ -6204,9 +6245,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       return parts.map((part) => entry(part, false, null));
     }
     try {
-      const { drawn, transient } = await this.withExportBuild(
+      const { drawn, state } = await this.withExportBuild(
         row,
-        (kernel, build, { transient }) => {
+        (kernel, build, state) => {
           const holds = exportBuiltBody(build);
           const drawn = assemblyRowDrawnParts(
             document,
@@ -6230,13 +6271,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
                     : null
               };
             });
-          return { drawn, transient };
+          return { drawn, state };
         },
         []
       );
-      return drawn.map(({ part, solids }) =>
-        entry(part, true, solids, transient)
-      );
+      return drawn.map(({ part, solids }) => entry(part, true, solids, state));
     } catch (error) {
       if (isBuildCancelled(error)) throw error;
       return parts.map((part) => entry(part, false, null));
@@ -6333,8 +6372,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         row = { key, bytes, parts: built };
         // Kept only within the budget, and only by the sweep still held:
         // another sweep's request may have replaced it during the build.
-        // A row built while a font or source was still to come is never
-        // kept: the same model builds it otherwise once that arrives. What
+        // A row whose build was not clean is never kept: it may hold a
+        // stand-in, and the same model can build it otherwise later. What
         // is held is read again after the build's await: a row of this
         // model stored meanwhile stays, one of another model is replaced.
         const now = held.rows.get(rowId);
@@ -7445,7 +7484,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     );
     return this.withExportBuild(
       document,
-      (kernel, build, { transient }) => {
+      (kernel, build, state) => {
         const copies: number[] = [];
         try {
           const resolved = assemblyCheckSolids(
@@ -7481,9 +7520,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             ...(Object.keys(resolved.configurations).length > 0
               ? { configurations: resolved.configurations }
               : {}),
-            ...(transient || provisionalRows(rows)
-              ? { provisional: true as const }
-              : {})
+            ...checkedBuildsState(state, rows)
           };
         } finally {
           for (const copy of copies) {
@@ -7521,7 +7558,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     );
     return this.withExportBuild(
       document,
-      (kernel, build, { transient }) => {
+      (kernel, build, state) => {
         const restored: number[] = [];
         try {
           const resolved = assemblyCheckSolids(
@@ -7585,9 +7622,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             ...(Object.keys(resolved.configurations).length > 0
               ? { configurations: resolved.configurations }
               : {}),
-            ...(transient || provisionalRows(rows)
-              ? { provisional: true as const }
-              : {})
+            ...checkedBuildsState(state, rows)
           };
         } finally {
           for (const solid of restored) {

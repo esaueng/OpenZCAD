@@ -260,6 +260,23 @@ at the same version (a room's document adopted in place). A check that
 returns after its model changed posts that it is out of date, and one that
 returns after Assemble was left posts nothing.
 
+A result is final only when every build it read was clean: the model's, and
+that of each configuration row a part is pinned to. Clean is one question
+asked of the build's own complete record, with whatever a restored
+checkpoint carried (`buildRecordIsClean`): no feature failed (its input, or
+nothing, stands where its result should be), none built a shape the build
+refused, and nothing it built waited on a text font or an imported file
+still to come. Anything else is provisional and reads "Not final": it is
+never posted or reused as current, never speaks for the pairs a sweep
+leaves at rest, and its row is never held for a later request. The result's
+key also carries each pinned row as the view draws it (the view builds its
+rows on its own), so a result is never called final while a pinned part on
+screen is a stand-in, a row drawn anew puts an earlier result out of date,
+and a check asked for while a row is still to land waits for it. A row the
+view built as a stand-in is built again when a text face lands in the
+worker, when the model builds to other geometry, and when a check or sweep
+is asked for.
+
 ### Interference through motion (AS04, no schema change)
 
 Under the static check, "Through motion" runs the same exact query at
@@ -282,7 +299,11 @@ allow) or a motion study's timeline, couplings followed as in playback. It is re
   value, and whatever is coupled to either. A pair is held exactly when no
   such joint lies between its two parts in the solve's tree, and held at
   rest when every joint between them stands at its saved value. A track a
-  limit clamps to one value still counts as moving, and is swept.
+  limit clamps to one value still counts as moving, and is swept, with one
+  exception read from the keys and the limit alone: a coupled group whose
+  leading motion's own limit holds it at one value for its whole track (a
+  0 to 10 limit under keys at 20 and 30) stands still, as the solver poses
+  it.
 - **Positions.** 37 evenly spaced positions along a joint's sweep (36
   steps), or 8 per second of a study (24 to 120 steps), ends included, all
   in one geometry-worker job on one build: each position poses copies of

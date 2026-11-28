@@ -719,6 +719,14 @@ export type GeometrySheetMetalFlatPatternResult =
 
 export type GeometryWorkerResult =
   | {
+      /**
+       * A text face a geometry preview was built without has loaded. A
+       * preview is never run again by the worker, so whoever kept one (a
+       * configuration row drawn beside the model) asks for it again.
+       */
+      type: 'fonts-arrived';
+    }
+  | {
       type: 'prepare-pattern-display';
       projectId: string;
       version: number;
@@ -1287,6 +1295,15 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
           : new Error('The exact Remus kernel failed to load.');
       }
       await preloadDocumentFonts(document);
+      // A face that outlived the budget may land after this preview was
+      // built without it. Said to every holder of a preview, whatever
+      // request is current by then.
+      void documentFontsArrived(document).then(
+        (arrived) => {
+          if (arrived) self.postMessage({ type: 'fonts-arrived' });
+        },
+        () => undefined
+      );
       post(stateFor('rebuilding', request, { stale: true }));
       const kernelStartedMs = performance.now();
       const yieldTask = geometryYield();

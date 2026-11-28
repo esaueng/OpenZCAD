@@ -180,11 +180,12 @@ export const SWEEP_OUTDATED_HEADLINE =
   'Out of date. Sweep again for the motion and parts as they are now.';
 
 /**
- * A provisional result (`AssemblyInterferenceReport.provisional`): the check
- * ran while a part's geometry was still loading (a text font, an imported
- * file), so that part may have been checked as a stand-in. It is never read
- * out as the model's result, and never taken for the pairs a sweep leaves
- * at rest.
+ * A provisional result (`AssemblyInterferenceReport.provisional`) that is
+ * not `unbuilt`: the check ran while a part's geometry was
+ * still loading (a text font, an imported file), so that part may have
+ * been checked as a stand-in. It is never read out as the model's result,
+ * and never taken for the pairs a sweep leaves at rest. Also said while the
+ * view still draws a pinned part from such a build.
  */
 export const INTERFERENCE_PROVISIONAL_HEADLINE =
   'Not final. A part was still loading. Check again for the parts as they are now.';
@@ -197,6 +198,57 @@ export const INTERFERENCE_PROVISIONAL_STATUS =
   'Interference: a part was still loading during the check. Check again.';
 export const SWEEP_PROVISIONAL_STATUS =
   'Interference through motion: a part was still loading during the check. Sweep again.';
+
+/**
+ * A provisional result nothing was loading for (`unbuilt`): a feature failed to build
+ * (or built a shape the build refused), so the part it belongs to is what
+ * was there before it, or nothing. Checking again changes nothing until
+ * the feature builds, so the wording asks for that first.
+ */
+export const INTERFERENCE_UNBUILT_HEADLINE =
+  'Not final. A feature did not build, so a part may be a stand-in. Fix it, then check again.';
+export const SWEEP_UNBUILT_HEADLINE =
+  'Not final. A feature did not build, so a part may be a stand-in. Fix it, then sweep again.';
+export const INTERFERENCE_UNBUILT_NOTE =
+  'Not final: a feature did not build, so its part may have been checked as it was before that feature, or not at all.';
+export const INTERFERENCE_UNBUILT_STATUS =
+  'Interference: a feature did not build, so the result is not final. Fix it, then check again.';
+export const SWEEP_UNBUILT_STATUS =
+  'Interference through motion: a feature did not build, so the result is not final. Fix it, then sweep again.';
+
+/**
+ * What a result that is not final says, or null for a final one. `report`
+ * is the check's own word (`provisional`, `unbuilt`). `standInShown` is the
+ * view's: a pinned part is still drawn from a build that was not clean, so
+ * the result, whatever the check built, is not of the parts on screen.
+ */
+export function describeNotFinal(
+  kind: 'check' | 'sweep',
+  report: { provisional?: true; unbuilt?: true } | null | undefined,
+  standInShown = false
+): { headline: string; note: string; status: string } | null {
+  if (!report?.provisional && !standInShown) return null;
+  const loading = !report?.provisional || report.unbuilt !== true;
+  if (loading)
+    return {
+      headline:
+        kind === 'check'
+          ? INTERFERENCE_PROVISIONAL_HEADLINE
+          : SWEEP_PROVISIONAL_HEADLINE,
+      note: INTERFERENCE_PROVISIONAL_NOTE,
+      status:
+        kind === 'check'
+          ? INTERFERENCE_PROVISIONAL_STATUS
+          : SWEEP_PROVISIONAL_STATUS
+    };
+  return {
+    headline:
+      kind === 'check' ? INTERFERENCE_UNBUILT_HEADLINE : SWEEP_UNBUILT_HEADLINE,
+    note: INTERFERENCE_UNBUILT_NOTE,
+    status:
+      kind === 'check' ? INTERFERENCE_UNBUILT_STATUS : SWEEP_UNBUILT_STATUS
+  };
+}
 
 /** Said beside a static result while the view is posed somewhere else. */
 export const INTERFERENCE_OTHER_POSITION =

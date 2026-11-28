@@ -5173,6 +5173,42 @@ export interface FeatureWarning {
 }
 
 /**
+ * The warning kinds a build can carry and still be the document's own
+ * geometry: an advisory describes a result that is real, a suppression is
+ * the document's own choice, and a history fork is about the history.
+ * Listed by what is known to be harmless, so a kind added later counts
+ * against a build until someone decides otherwise.
+ */
+const CLEAN_FEATURE_WARNING_KINDS: ReadonlySet<string> = new Set([
+  'advisory',
+  'suppressed',
+  'history-fork'
+]);
+
+/**
+ * Whether a build's complete feature record (`featureWarnings`, with what a
+ * restored checkpoint carried) shows every feature built as the document
+ * asks: no feature failed (its input, or nothing, stands where its result
+ * should be), and none came back as a shape the build itself refused. A
+ * source or font that was missing fails its feature, so it is in the
+ * record too. A build with no record at all is not known to be clean.
+ *
+ * What reads a build as the model's geometry (an interference check, a row
+ * kept for a later request) asks this one question instead of naming the
+ * ways a part can be a stand-in.
+ */
+export function buildRecordIsClean(
+  featureWarnings: readonly Pick<FeatureWarning, 'kind'>[] | undefined
+): boolean {
+  return (
+    featureWarnings !== undefined &&
+    featureWarnings.every((warning) =>
+      CLEAN_FEATURE_WARNING_KINDS.has(warning.kind)
+    )
+  );
+}
+
+/**
  * The verdict of a refused fillet or chamfer, as data.
  *
  * - `smaller-size`: the probe ladder BUILT `size` exactly, so it is safe to

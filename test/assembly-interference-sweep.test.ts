@@ -1033,6 +1033,169 @@ describe('AS04 sweep: a coupled group moves as the solver leads it', () => {
   });
 });
 
+describe('AS04 sweep: a lead its own limit holds moves no group', () => {
+  const source = { kind: 'study' as const, studyId: 'st_both' };
+  /**
+   * The block, the pin on its slide and the post on a turn that drives the
+   * slide. The turn is limited to 0 to 10 and keyed from 20 to 30, so the
+   * solver holds it, and the slide it drives, at 10 for the whole study.
+   */
+  async function clampedLead(
+    turn: [number, number] = [20, 30],
+    /** The turn's saved value: where the parts rest. */
+    saved = 0
+  ) {
+    const document = (await rig(null)).document;
+    const set = document.assembly!;
+    const keys = ([a, b]: [number, number], end: number) => [
+      { t: 0, value: a, easing: 'linear' as const },
+      { t: end, value: b, easing: 'linear' as const }
+    ];
+    return {
+      ...document,
+      assembly: {
+        ...set,
+        components: set.components.map((c) =>
+          c.id === 'c_post' ? { ...c, grounded: false } : c
+        ),
+        joints: [
+          set.joints[0]!,
+          {
+            id: 'j_turn',
+            name: 'Turn',
+            kind: 'revolute' as const,
+            parent: { componentId: 'c_block', frame: along(0) },
+            child: { componentId: 'c_post', frame: along(0) },
+            values: [saved],
+            limits: [{ min: 0, max: 10 }]
+          }
+        ],
+        couplings: [
+          {
+            id: 'cp',
+            name: 'Turn drives slide',
+            driver: { jointId: 'j_turn', dof: 0 },
+            driven: { jointId: 'j_slide', dof: 0 },
+            ratio: 1,
+            offset: 0
+          }
+        ],
+        studies: [
+          {
+            id: 'st_both',
+            name: 'Both',
+            durationS: 15,
+            playback: 'once' as const,
+            tracks: [{ jointId: 'j_turn', dof: 0, keys: keys(turn, 15) }]
+          }
+        ]
+      }
+    } satisfies ProjectDocument;
+  }
+
+  it('plans the group as held, as the solver poses it', async () => {
+    const document = await clampedLead();
+    const set = document.assembly;
+    // Every pose of the study is the one pose the limit allows.
+    const start = assemblySweepPoses(set, source, 0);
+    for (const at of [3.7, 7.5, 15])
+      expect(assemblySweepPoses(set, source, at)).toEqual(start);
+    expect(sweepMovedJoints(set, source)).toEqual(new Set());
+    const planned = planAssemblySweep(document, source, () => true);
+    if (!planned.ok) throw new Error(planned.reason);
+    // Held at 10, away from the saved 0: checked once each, not swept.
+    expect(planned.plan.pairs).toEqual([]);
+    expect(planned.plan.held).toEqual([
+      ['c_block', 'c_pin'],
+      ['c_block', 'c_post'],
+      ['c_pin', 'c_post']
+    ]);
+  });
+
+  it('still sweeps a lead whose keys reach inside its limit', async () => {
+    // 5 is inside 0 to 10: the turn runs from 5 up to its limit.
+    const moving = await clampedLead([5, 30]);
+    expect(sweepMovedJoints(moving.assembly, source)).toEqual(
+      new Set(['j_turn', 'j_slide'])
+    );
+    // A key on the limit itself is not taken as beyond it.
+    const onLimit = await clampedLead([10, 30]);
+    expect(sweepMovedJoints(onLimit.assembly, source)).toEqual(
+      new Set(['j_turn', 'j_slide'])
+    );
+    // Keys beyond opposite ends pass through the whole range.
+    const across = await clampedLead([-20, 30]);
+    expect(sweepMovedJoints(across.assembly, source)).toEqual(
+      new Set(['j_turn', 'j_slide'])
+    );
+  });
+
+  it('does not refuse a sweep whose moving pairs fit the budget for a group that stands still', async () => {
+    // Saved at 10, where the limit holds the group: its pairs are at rest.
+    const document = await clampedLead([20, 30], 10);
+    const set = document.assembly;
+    const block = set.components.find((c) => c.id === 'c_block')!;
+    // 34 parts: the three, a rider on its own slide, and 30 fixed ones.
+    const fixed = Array.from({ length: 30 }, (_, index) => ({
+      ...block,
+      id: `c_fixed_${index}`,
+      name: `Fixed ${index}`
+    }));
+    const crowded: ProjectDocument = {
+      ...document,
+      assembly: {
+        ...set,
+        components: [
+          ...set.components,
+          { ...block, id: 'c_rider', name: 'Rider', grounded: false },
+          ...fixed
+        ],
+        joints: [
+          ...set.joints,
+          {
+            id: 'j_ride',
+            name: 'Ride',
+            kind: 'slider' as const,
+            parent: { componentId: 'c_block', frame: along(0) },
+            child: { componentId: 'c_rider', frame: along(0) },
+            values: [0],
+            limits: [null]
+          }
+        ],
+        studies: [
+          {
+            ...set.studies[0]!,
+            tracks: [
+              ...set.studies[0]!.tracks,
+              {
+                jointId: 'j_ride',
+                dof: 0,
+                keys: [
+                  { t: 0, value: 0, easing: 'linear' as const },
+                  { t: 15, value: 40, easing: 'linear' as const }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    };
+    expect(crowded.assembly!.components).toHaveLength(34);
+    const planned = planAssemblySweep(crowded, source, () => true);
+    if (!planned.ok) throw new Error(planned.reason);
+    // Only the rider moves against anything: 33 pairs at 121 positions.
+    expect(planned.plan.positions).toHaveLength(121);
+    expect(planned.plan.pairs).toHaveLength(33);
+    expect(
+      planned.plan.pairs.every(([a, b]) => a === 'c_rider' || b === 'c_rider')
+    ).toBe(true);
+    expect(planned.plan.pairs.length * planned.plan.positions.length).toBe(
+      3993
+    );
+    expect(planned.plan.held).toEqual([]);
+  });
+});
+
 /** A fake check: `verdict(at, a, b)` for every pair asked at every position. */
 const answering =
   (

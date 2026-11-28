@@ -225,6 +225,12 @@ export interface GeometryWorkerApi {
   /** Lifecycle for the broadcast document currently shown in the workspace. */
   state: GeometryWorkerState;
   /**
+   * Counts the times a text face a geometry preview was built without has
+   * since loaded in the worker. A preview kept past its request (a
+   * configuration row) is worth asking for again when it changes.
+   */
+  fontsArrived: number;
+  /**
    * The user is about to open a project: the worker starts loading the exact
    * kernel now rather than on the first rebuild. Once per worker, and never
    * when the browser asks to save data (a hover is not yet an open).
@@ -641,6 +647,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
     phase: 'starting',
     stale: true
   });
+  const [fontsArrived, setFontsArrived] = useState(0);
 
   // The host closes over React state that changes every render; reading it
   // through a ref keeps the worker from being torn down and rebuilt.
@@ -825,6 +832,10 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       > | null = null;
       worker.onmessage = (event: MessageEvent<GeometryWorkerResult>) => {
         let message = event.data;
+        if (message.type === 'fonts-arrived') {
+          setFontsArrived((count) => count + 1);
+          return;
+        }
         if (message.type === 'prepare-pattern-display') {
           const preview = message;
           void import('@openzcad/viewport')
@@ -1513,6 +1524,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
 
   return {
     state,
+    fontsArrived,
     prepareKernel() {
       const worker = workerRef.current;
       if (

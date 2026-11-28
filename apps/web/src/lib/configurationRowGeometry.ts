@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { documentForConfiguration } from '@openzcad/document-core';
-import type { GeometryReadyState, ProjectDocument } from '@openzcad/shared';
+import {
+  buildRecordIsClean,
+  type GeometryReadyState,
+  type ProjectDocument
+} from '@openzcad/shared';
 import { geometryContentKey } from '../worker/exactRebuildCache';
 import {
   resolvedForDisplay,
@@ -15,12 +19,24 @@ import {
  * content (moving a part, a drawing or a folder does not rebuild it), one at
  * a time, and keeps the last good build of a row on screen until its next
  * one lands, so an edit elsewhere does not blank the part.
+ *
+ * A build whose own record is not clean (`buildRecordIsClean`: a feature
+ * failed, so its input or nothing stands where its result should be) is a
+ * stand-in. It is drawn, since it is what the row builds to for now, but it
+ * is not taken as the finished build of that content: the same content
+ * builds otherwise once a text font or an imported file arrives, so the
+ * row is built again whenever `retry` changes, and whoever needs the row
+ * as the model has it (an interference result) reads `standIn`.
  */
 export interface ConfigurationRowBuild {
   /** The row's document, with the geometry it builds to. */
   document: ProjectDocument;
   /** `geometryContentKey` of the live document it was built from. */
   contentKey: string;
+  /** The build's record was not clean: a part in it may be a stand-in. */
+  standIn: boolean;
+  /** The `retry` this build answered. */
+  retry: string;
 }
 
 export interface ConfigurationRowGeometry {
@@ -32,6 +48,12 @@ export interface ConfigurationRowGeometry {
    * A build whose own key differs is the last good one kept on screen.
    */
   contentKey: string;
+  /**
+   * Every named row has landed for the document as it stands: built (a
+   * stand-in for the `retry` now asked) or refused. False while a build
+   * that could change what a row shows is still to come.
+   */
+  settled: boolean;
 }
 
 /**
@@ -84,12 +106,39 @@ export async function buildConfigurationRow(
   /** Solves the sketches the row's parameter values drive, for display. */
   solve?: SolveSketch
 ): Promise<ProjectDocument> {
+  return (
+    await buildConfigurationRowState(document, rowId, build, signal, solve)
+  ).document;
+}
+
+/**
+ * {@link buildConfigurationRow}, with whether the build is a stand-in: its
+ * own record (`GeometryReadyState.featureWarnings`, which the document does
+ * not keep) was not clean.
+ */
+export async function buildConfigurationRowState(
+  document: ProjectDocument,
+  rowId: string,
+  build: BuildRowGeometry,
+  signal: AbortSignal,
+  solve?: SolveSketch
+): Promise<{ document: ProjectDocument; standIn: boolean }> {
   const switched = documentForConfiguration(document, rowId);
   const row = solve
     ? await resolvedForDisplay(document, switched, solve)
     : switched;
   signal.throwIfAborted();
   const ready = await build(row, { signal });
+  return {
+    document: rowDocument(row, ready),
+    standIn: !buildRecordIsClean(ready.featureWarnings)
+  };
+}
+
+function rowDocument(
+  row: ProjectDocument,
+  ready: GeometryReadyState
+): ProjectDocument {
   // The active row's solve never stands in for this row's.
   const { sketchGeometry: _activeGeometry, ...derived } = row.derived;
   return {
@@ -126,7 +175,13 @@ export function useConfigurationRowGeometry(
    * row solved to other sizes; each row's build solves those again, so it
    * shows the row's geometry rather than the active row's.
    */
-  solve?: SolveSketch
+  solve?: SolveSketch,
+  /**
+   * Builds each stand-in row again when it changes: whatever says a font or
+   * a source may have arrived, or that a result is about to be read off the
+   * rows. A clean row is never rebuilt for it.
+   */
+  retry = ''
 ): ConfigurationRowGeometry {
   const wanted = configurationRowsToBuild(document, rowIds);
   const wantedKey = wanted.join('\n');
@@ -142,26 +197,31 @@ export function useConfigurationRowGeometry(
   const [state, setState] = useState<{
     builds: Map<string, ConfigurationRowBuild>;
     errors: Map<string, string>;
-  }>(() => ({ builds: new Map(), errors: new Map() }));
+    /** What each refused row was asked for: its content key and retry. */
+    refused: Map<string, { contentKey: string; retry: string }>;
+  }>(() => ({ builds: new Map(), errors: new Map(), refused: new Map() }));
   const current = useRef(state);
   current.current = state;
 
   useEffect(() => {
     const document = latest.current;
     if (!document || !build || !ready || wantedKey === '') return;
-    // A row already built for this geometry stays as it is.
-    const rows = wantedKey
-      .split('\n')
-      .filter(
-        (rowId) => current.current.builds.get(rowId)?.contentKey !== contentKey
+    // A row already built for this geometry stays as it is, unless it is a
+    // stand-in and another try was asked for.
+    const rows = wantedKey.split('\n').filter((rowId) => {
+      const held = current.current.builds.get(rowId);
+      return (
+        held?.contentKey !== contentKey ||
+        (held.standIn && held.retry !== retry)
       );
+    });
     if (rows.length === 0) return;
     const abort = new AbortController();
     void (async () => {
       for (const rowId of rows) {
         if (abort.signal.aborted) return;
         try {
-          const built = await buildConfigurationRow(
+          const built = await buildConfigurationRowState(
             document,
             rowId,
             build,
@@ -171,10 +231,12 @@ export function useConfigurationRowGeometry(
           if (abort.signal.aborted) return;
           setState((current) => {
             const builds = new Map(current.builds);
-            builds.set(rowId, { document: built, contentKey });
+            builds.set(rowId, { ...built, contentKey, retry });
             const errors = new Map(current.errors);
             errors.delete(rowId);
-            return { builds, errors };
+            const refused = new Map(current.refused);
+            refused.delete(rowId);
+            return { builds, errors, refused };
           });
         } catch (error) {
           if (abort.signal.aborted) return;
@@ -188,13 +250,15 @@ export function useConfigurationRowGeometry(
                 ? error.message
                 : 'The configuration could not be built.'
             );
-            return { builds, errors };
+            const refused = new Map(current.refused);
+            refused.set(rowId, { contentKey, retry });
+            return { builds, errors, refused };
           });
         }
       }
     })();
     return () => abort.abort();
-  }, [contentKey, build, wantedKey, ready]);
+  }, [contentKey, build, wantedKey, ready, retry]);
 
   // Rows no longer named, or of another project, are not shown.
   return useMemo(() => {
@@ -208,8 +272,19 @@ export function useConfigurationRowGeometry(
     const errors = new Map(
       [...state.errors].filter(([rowId]) => keep.has(rowId))
     );
-    return { builds, errors, contentKey };
+    // Nothing more is coming for a row built or refused as it is now asked
+    // for; with nothing to build rows with, nothing is coming at all.
+    const settled =
+      !build ||
+      wanted.every((rowId) => {
+        const held = builds.get(rowId);
+        if (held?.contentKey === contentKey)
+          return !held.standIn || held.retry === retry;
+        const refused = state.refused.get(rowId);
+        return refused?.contentKey === contentKey && refused.retry === retry;
+      });
+    return { builds, errors, contentKey, settled };
     // `wanted` is derived from `wantedKey`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state, wantedKey, document?.projectId, contentKey]);
+  }, [state, wantedKey, document?.projectId, contentKey, build, retry]);
 }

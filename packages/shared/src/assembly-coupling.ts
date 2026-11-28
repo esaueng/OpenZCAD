@@ -189,6 +189,42 @@ function clampInto(
 }
 
 /**
+ * The one value `limit` holds a motion at while its candidate value runs
+ * between `candidates` (a track's keys, anywhere between two of them), or
+ * null when the motion can take more than one value. It is the clamp
+ * {@link coupledJointValues} applies to a candidate, asked of a whole range.
+ *
+ * Read from the limit and the candidates alone, never from a solved pose.
+ * A held motion is one whose candidates all lie beyond the same end of the
+ * limit: every value between them does too, so each clamps to that end.
+ * "Beyond" leaves room for the rounding of an interpolated value (three
+ * floating-point steps from two keys), so a candidate that only just
+ * reaches the limit is never taken as held. Candidates that are all one
+ * value are not this function's case (nothing clamps): null.
+ */
+export function limitHeldValue(
+  limit: AssemblyDofLimit | null | undefined,
+  candidates: readonly number[]
+): number | null {
+  if (!limit || candidates.length === 0) return null;
+  if (!candidates.every((value) => Number.isFinite(value))) return null;
+  const lowest = Math.min(...candidates);
+  const highest = Math.max(...candidates);
+  const slack =
+    8 *
+    Number.EPSILON *
+    Math.max(
+      Math.abs(lowest),
+      Math.abs(highest),
+      Math.abs(limit.min),
+      Math.abs(limit.max)
+    );
+  if (lowest - limit.max > slack) return clampInto(lowest, limit);
+  if (limit.min - highest > slack) return clampInto(highest, limit);
+  return null;
+}
+
+/**
  * The lead values every member's limits allow. `feasible` is false when the
  * limits leave the group no shared position at all.
  */

@@ -4,8 +4,13 @@ import {
   checkedPartName,
   describeInterference,
   describeInterferenceSummary,
+  describeNotFinal,
   describeSweepSummary,
-  describeSweepUnknown
+  describeSweepUnknown,
+  INTERFERENCE_PROVISIONAL_HEADLINE,
+  INTERFERENCE_UNBUILT_HEADLINE,
+  SWEEP_PROVISIONAL_STATUS,
+  SWEEP_UNBUILT_STATUS
 } from './interferenceUi';
 
 const clear = (
@@ -17,6 +22,40 @@ const clear = (
   closest: null,
   atLeast: null,
   ...patch
+});
+
+describe('a result that is not final (AS04)', () => {
+  it('says nothing of a final result', () => {
+    expect(describeNotFinal('check', {})).toBeNull();
+    expect(describeNotFinal('sweep', null)).toBeNull();
+    expect(describeNotFinal('check', undefined, false)).toBeNull();
+  });
+
+  it('says a part was still loading unless a failed feature alone stands behind it', () => {
+    expect(describeNotFinal('check', { provisional: true })?.headline).toBe(
+      INTERFERENCE_PROVISIONAL_HEADLINE
+    );
+    expect(describeNotFinal('sweep', { provisional: true })?.status).toBe(
+      SWEEP_PROVISIONAL_STATUS
+    );
+    expect(
+      describeNotFinal('check', { provisional: true, unbuilt: true })?.headline
+    ).toBe(INTERFERENCE_UNBUILT_HEADLINE);
+    expect(
+      describeNotFinal('sweep', { provisional: true, unbuilt: true })?.status
+    ).toBe(SWEEP_UNBUILT_STATUS);
+  });
+
+  it('is not final while the view draws a stand-in, whatever the check built', () => {
+    expect(describeNotFinal('check', {}, true)?.headline).toBe(
+      INTERFERENCE_PROVISIONAL_HEADLINE
+    );
+    // The check's own reason leads when it has one.
+    expect(
+      describeNotFinal('check', { provisional: true, unbuilt: true }, true)
+        ?.headline
+    ).toBe(INTERFERENCE_UNBUILT_HEADLINE);
+  });
 });
 
 describe('interference wording (AS04)', () => {
