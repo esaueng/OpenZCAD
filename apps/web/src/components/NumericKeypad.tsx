@@ -40,6 +40,7 @@ import { watchKeyboardInset } from '../lib/keyboardInset';
 import { MODEL_PANEL_OBSTACLES } from '../lib/selectionCalloutView';
 import { formatNumber } from '../lib/model';
 import {
+  fieldNumberText,
   isPlainLengthNumber,
   shownLengthText,
   useDisplayUnits
@@ -1498,17 +1499,19 @@ function NumericKeypadControl({
         <EditRefusal
           operation={explained.operation}
           variant="control"
-          // The refusal's sizes are document-unit lengths, so they are
-          // named in that unit and typed back in the entry's own.
+          // The refusal's sizes are document-unit lengths: named in the
+          // display unit, and typed back in the entry's own at full
+          // precision, so the value entered is the size that was proved
+          // (three decimals of an inch could round it to one that was not).
           unitLabel={
             request.unitKind === 'length'
-              ? unitLabel('length', units)
+              ? { units, displayUnits: shown }
               : unitText
           }
           lineId={reasonId}
           onTrySize={(size) =>
             previewIfValid(
-              formatNumber(
+              fieldNumberText(
                 request.unitKind === 'length' &&
                   entryUnit !== 'deg' &&
                   entryUnit !== 'count'

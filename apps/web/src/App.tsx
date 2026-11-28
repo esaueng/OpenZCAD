@@ -34295,7 +34295,9 @@ export function App() {
       current
         ? {
             ...current,
-            initial: String(Math.round(size * 100) / 100),
+            // The proved size itself: rounding it to hundredths could
+            // enter one the adapter never built.
+            initial: String(size),
             selectInitial: false,
             // A proved document-unit size, not typed keys (I03).
             initialIsStored: true
@@ -44776,7 +44778,7 @@ export function App() {
                         ? refusalReveal.count
                         : 0
                     }
-                    unitLabel={displayLengthName(doc.units)}
+                    unitLabel={doc}
                     onTrySize={tryRefusalSize}
                     onPickAnother={pickAnotherAfterRefusal}
                     pickAnotherLabel={

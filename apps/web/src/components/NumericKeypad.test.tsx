@@ -26,6 +26,7 @@ import type { CommandDiagnostic } from '../lib/interaction/machine';
 import type { SelectionCalloutOperation } from '../lib/selectionCallout';
 import { prepareCommandChip } from '../lib/inPlace/chipNames';
 import { CompactOverlayHostContext } from './compact/compactSlots';
+import { DisplayUnitsProvider } from '../lib/displayUnits';
 
 /** Answers `(pointer: fine)` as a mouse (true) or a touch screen (false). */
 function stubPointer(fine: boolean) {
@@ -1161,6 +1162,61 @@ describe('a refusal on the control', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try 2.5 mm' }));
     expect(onPreview).toHaveBeenLastCalledWith(2.5);
     expect(screen.getByRole('textbox', { name: 'Radius' })).toHaveValue('2.5');
+  });
+});
+
+// Preview check of #2466: in an inch view, Try typed the proved size back
+// at three decimals of an inch, so 12.699 mm went in as 0.5 in: 12.7 mm, a
+// size the adapter never built.
+describe('a refusal on the control, shown in inches', () => {
+  it('names the proved size in inches and enters it at full precision', () => {
+    const onPreview = vi.fn();
+    render(
+      <DisplayUnitsProvider units="inch">
+        <NumericKeypad
+          request={{
+            kind: 'edge',
+            label: 'Radius',
+            initial: '0.5',
+            selectInitial: false,
+            unitKind: 'length'
+          }}
+          units="mm"
+          scope={{}}
+          anchorRef={{ current: null }}
+          onPreview={onPreview}
+          onCommit={vi.fn()}
+          onCancel={vi.fn()}
+          verdict={{ value: 12.7, status: 'refused' }}
+          commitRefused
+          commitDisabled
+          refusal={{
+            operation: {
+              title: 'Fillet',
+              error: {
+                message:
+                  'Fillet could not be created on 1 selected edge with radius 12.701. Try a smaller radius: radius 12.699 builds here.',
+                advice: {
+                  operation: 'fillet',
+                  edges: 1,
+                  kind: 'smaller-size',
+                  size: 12.699,
+                  reason:
+                    'Radius 12.701 is too large here; radius 12.699 builds.'
+                }
+              },
+              onEditCulprit: vi.fn(),
+              onViewDetails: vi.fn(),
+              onKeepLastValid: vi.fn(),
+              onSelectAllEdges: vi.fn()
+            }
+          }}
+        />
+      </DisplayUnitsProvider>
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Try 0.49996 in' }));
+    expect(onPreview).toHaveBeenCalled();
+    expect(onPreview.mock.lastCall![0]).toBeCloseTo(12.699, 9);
   });
 });
 

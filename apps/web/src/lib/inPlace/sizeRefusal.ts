@@ -233,6 +233,42 @@ export function blendSizesWithUnit(
 }
 
 /**
+ * The adapter's smaller-size advice (`BlendRefusalAdvice.reason`): "Radius
+ * 50 is too large here; radius 6.25 builds." Matched whole, since it is the
+ * adapter's own sentence and nothing the user wrote is part of it.
+ */
+const ADVICE_SENTENCE = new RegExp(
+  String.raw`^(Radius|Distance) (${SIZE}) is too large here; (radius|distance) (${SIZE}) builds\.$`,
+  'u'
+);
+
+/** The refused and proven sizes a smaller-size advice quotes, or empty. */
+export function adviceSizes(reason: string): string[] {
+  const match = ADVICE_SENTENCE.exec(reason);
+  return match ? [match[2]!, match[4]!] : [];
+}
+
+/**
+ * The smaller-size advice with each size as `unit` shows it, kept apart
+ * from each other (`refusalSizeText`). Any other text is left as it is.
+ */
+export function adviceWithUnit(reason: string, unit: RefusalSizeUnit): string {
+  const among = adviceSizes(reason);
+  if (among.length === 0) return reason;
+  return reason.replace(
+    ADVICE_SENTENCE,
+    (
+      _,
+      Dimension: string,
+      refused: string,
+      dimension: string,
+      proven: string
+    ) =>
+      `${Dimension} ${refusalSizeText(refused, unit, among)} is too large here; ${dimension} ${refusalSizeText(proven, unit, among)} builds.`
+  );
+}
+
+/**
  * The refusal without the feature name the bar's title already gives, and
  * with the document's unit after every size it quotes. Units are written
  * only into the adapter's own text: pass the refusing feature's name when
