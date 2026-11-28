@@ -36,6 +36,7 @@ import {
   boundaryProvenanceEqual,
   FULL_REVOLVE_ANGLE_DEG,
   MAX_HELICAL_SWEEP_TURNS,
+  millimetresPerUnit,
   parseSketchBoundaryToken,
   resolveSketchPromotionBoundaryTokens,
   resolveSketchShapePointTarget,
@@ -136,6 +137,17 @@ import {
   resolveExtrudeStartOffset,
   straightRoundWallAsLoft
 } from './extrude-options';
+import {
+  circlePathSeamAngle,
+  drawnPathCloses,
+  PATH_ARC_END_TOLERANCE_MM,
+  pathArcSpan,
+  pathJoinTolerance,
+  roundLineCorners,
+  type DrawnCurveEnds
+} from './exact-sweep-path';
+import { generatedSolidVolume } from './solid-volume';
+import { faceVertexCentroid } from './exact-brep';
 
 const CURVE_SEGMENTS = 32;
 /** `liftCurve2dToPlane` curve types: 0 line, 1 circle, 2 ellipse, 3 NURBS. */
@@ -2597,6 +2609,39 @@ export function buildLoft(
   };
 }
 
+const CLOSED_PATH_NEEDS_EXACT =
+  'A circle or an arc through a full turn closes on itself: only an exact sweep follows it as a path, and a guide cannot be one.';
+
+/**
+ * A whole circle of a sketch as one closed path edge, running
+ * counter-clockwise in the sketch from the point at `seamAngle` (radians).
+ */
+function closedCirclePathEdge(
+  kernel: RemusKernel,
+  basis: PlaneBasis,
+  center2: Vec2Like,
+  radius: number,
+  seamAngle: number
+): number {
+  const center = planePoint3(basis, center2);
+  const seam = planePoint3(basis, {
+    x: center2.x + Math.cos(seamAngle) * radius,
+    y: center2.y + Math.sin(seamAngle) * radius
+  });
+  return kernel.makeCircleEdgeWithRef(
+    center.x,
+    center.y,
+    center.z,
+    basis.normal.x,
+    basis.normal.y,
+    basis.normal.z,
+    radius,
+    seam.x - center.x,
+    seam.y - center.y,
+    seam.z - center.z
+  );
+}
+
 export function sweepPathEdges(
   kernel: RemusKernel,
   document: ProjectDocument,
@@ -2608,7 +2653,14 @@ export function sweepPathEdges(
    * sampled sweeps always have. The exact sweep takes each arc whole: one
    * motion, one face per profile edge.
    */
-  splitArcs = true
+  splitArcs = true,
+  /**
+   * Given by the exact sweep for its path alone: a circle, or an arc drawn
+   * through a full turn, is then one closed edge, a circle seamed where it
+   * crosses this profile's plane. Without it a closed curve is refused, as
+   * a sampled sweep, a guide rail and a loft guide all need.
+   */
+  closedPath?: { plane: PlaneBasis; near: Vec3 }
 ): number[] {
   const sketch = findSketch(document, path.sketchId);
   if (!sketch) {
@@ -2667,9 +2719,51 @@ export function sweepPathEdges(
       }
       return [splinePathEdge(kernel, basis, spline)];
     }
+    if (data.objectKind === 'circle' && closedPath) {
+      const circleCenter = {
+        x: resolveParamValue(
+          data.centerX,
+          scope,
+          'path center X',
+          document.units
+        ),
+        y: resolveParamValue(
+          data.centerY,
+          scope,
+          'path center Y',
+          document.units
+        )
+      };
+      const circleRadius = resolveParamValue(
+        data.radius,
+        scope,
+        'path radius',
+        document.units
+      );
+      if (!(circleRadius > GEOMETRY_EPSILON)) {
+        throw new Error('Sweep path circle must have a radius above zero.');
+      }
+      return [
+        closedCirclePathEdge(
+          kernel,
+          basis,
+          circleCenter,
+          circleRadius,
+          circlePathSeamAngle(
+            basis,
+            circleCenter,
+            circleRadius,
+            closedPath.plane,
+            closedPath.near
+          )
+        )
+      ];
+    }
     if (data.objectKind !== 'arc') {
       throw new Error(
-        'Sweep paths support line and arc entities, and splines on an exact sweep.'
+        data.objectKind === 'circle'
+          ? CLOSED_PATH_NEEDS_EXACT
+          : 'Sweep paths support line and arc entities, and circles and splines on an exact sweep.'
       );
     }
     const center2 = {
@@ -2687,33 +2781,38 @@ export function sweepPathEdges(
       'path radius',
       document.units
     );
-    const start =
-      (resolveParamValue(
-        data.startAngleDeg,
-        scope,
-        'path start angle',
-        document.units
-      ) *
-        Math.PI) /
-      180;
-    const end =
-      (resolveParamValue(
-        data.endAngleDeg,
-        scope,
-        'path end angle',
-        document.units
-      ) *
-        Math.PI) /
-      180;
-    const wrap = Math.PI * 2;
-    const sweep = (((end - start) % wrap) + wrap) % wrap;
-    if (sweep <= GEOMETRY_EPSILON) {
+    const startDeg = resolveParamValue(
+      data.startAngleDeg,
+      scope,
+      'path start angle',
+      document.units
+    );
+    const endDeg = resolveParamValue(
+      data.endAngleDeg,
+      scope,
+      'path end angle',
+      document.units
+    );
+    const start = (startDeg * Math.PI) / 180;
+    // A sampled sweep splits the arc into quarter turns, so only the exact
+    // sweep's one edge (or a guide's) can be read as the closed circle.
+    const span = pathArcSpan(startDeg, endDeg, radius, {
+      oneEdge: !splitArcs,
+      millimetresPerUnit: millimetresPerUnit(document.units)
+    });
+    if (span.kind === 'none') {
       throw new Error('Sweep path arc must have a non-zero sweep.');
     }
+    if (span.kind === 'over') {
+      throw new Error('Sweep path arc must not run more than 360 degrees.');
+    }
+    if (span.kind === 'closed') {
+      // A full turn is a closed path, seamed where the arc was drawn from.
+      if (!closedPath) throw new Error(CLOSED_PATH_NEEDS_EXACT);
+      return [closedCirclePathEdge(kernel, basis, center2, radius, start)];
+    }
+    const { sweep, pieces } = span;
     const center = planePoint3(basis, center2);
-    const pieces = splitArcs
-      ? Math.max(1, Math.ceil(sweep / (Math.PI / 2)))
-      : 1;
     return Array.from({ length: pieces }, (_, index) => {
       const angleA = start + (sweep * index) / pieces;
       const angleB = start + (sweep * (index + 1)) / pieces;
@@ -3242,8 +3341,262 @@ function exactSweepSolid(
   options: Record<string, number | string> | null,
   profilePlane: PlaneBasis,
   scope: Record<string, number>,
-  sketchBases: ReadonlyMap<SketchId, PlaneBasis>
+  sketchBases: ReadonlyMap<SketchId, PlaneBasis>,
+  /** A point of the profile in the world, to seam a circle path beside. */
+  profilePoint: Vec3
 ): number {
+  // Read before the sweep, which is free to take the profile face.
+  const outline = sweepProfileOutline(kernel, face);
+  const { solid, endScale } = exactSweepAlongPath(
+    kernel,
+    document,
+    face,
+    path,
+    guide,
+    options,
+    profilePlane,
+    scope,
+    sketchBases,
+    profilePoint
+  );
+  // The result is checked, not the kernel's tolerance predicted: a path
+  // drawn open sweeps to a solid with two end caps. The kernel joins a
+  // path's ends across a distance that grows with how far the path stands
+  // from the origin, and then returns a capless ring for a path drawn with
+  // a gap (an arc 0.05 mm short of a full turn, 100 km out). That ring is
+  // never published: the gap may be meant. Whether the path is open is read
+  // from the document, not from anything the kernel built.
+  if (
+    sweepPathDrawnOpen(document, path, scope) &&
+    !sweepHasEndCaps(
+      kernel,
+      solid,
+      outline,
+      endScale,
+      // A profile position can stand the profile inside the path, where
+      // the sweep runs both ways from it and neither cap is the profile.
+      options?.position === undefined
+    )
+  ) {
+    throw new KernelRefusal({
+      family: 'modeling',
+      category: 'unsupported',
+      kernelCode: 'sweep-path:open-ends-joined',
+      kernelMessage: OPEN_PATH_SWEPT_AS_RING,
+      reason: OPEN_PATH_SWEPT_AS_RING,
+      message: OPEN_PATH_SWEPT_AS_RING
+    });
+  }
+  return solid;
+}
+
+const OPEN_PATH_SWEPT_AS_RING =
+  'The exact modeling engine joined the ends of this open sweep path into a ring. Close the path, or leave a larger gap between its ends.';
+
+/**
+ * Whether a sweep path is open as drawn: its two ends stand apart by more
+ * than the document's length tolerance (0.00001 mm, in its unit). Read from
+ * the stored curves alone, by the arithmetic `sweepPathEdges` builds them
+ * with, so it does not depend on what the kernel makes of them. A curve
+ * `sweepPathEdges` refuses is skipped: that refusal has already been given.
+ */
+function sweepPathDrawnOpen(
+  document: ProjectDocument,
+  path: SketchPathReference,
+  scope: Record<string, number>
+): boolean {
+  const value = (param: ParamValue, label: string) =>
+    resolveParamValue(param, scope, label, document.units);
+  const perUnit = millimetresPerUnit(document.units);
+  const curves: DrawnCurveEnds[] = [];
+  for (const entityId of path.entityIds) {
+    const node = document.nodes[entityId];
+    if (node?.kind !== 'sketch-object') continue;
+    const data = node.data;
+    if (data.objectKind === 'line') {
+      curves.push({
+        start: {
+          x: value(data.x1, 'path start X'),
+          y: value(data.y1, 'path start Y')
+        },
+        end: {
+          x: value(data.x2, 'path end X'),
+          y: value(data.y2, 'path end Y')
+        }
+      });
+    } else if (data.objectKind === 'circle') {
+      curves.push(null);
+    } else if (data.objectKind === 'spline') {
+      const spline = resolveSplineGeometry(data, (param) =>
+        value(param, 'path spline')
+      );
+      // An open spline is clamped: it runs from its first control point to
+      // its last.
+      const first = spline.controls[0];
+      const last = spline.controls[spline.controls.length - 1];
+      curves.push(
+        spline.closed || !first || !last
+          ? null
+          : { start: { x: first.x, y: first.y }, end: { x: last.x, y: last.y } }
+      );
+    } else if (data.objectKind === 'arc') {
+      const center = {
+        x: value(data.centerX, 'path center X'),
+        y: value(data.centerY, 'path center Y')
+      };
+      const radius = value(data.radius, 'path radius');
+      const startDeg = value(data.startAngleDeg, 'path start angle');
+      const span = pathArcSpan(
+        startDeg,
+        value(data.endAngleDeg, 'path end angle'),
+        radius,
+        { millimetresPerUnit: perUnit }
+      );
+      if (span.kind === 'closed') {
+        curves.push(null);
+      } else if (span.kind === 'open') {
+        const at = (angle: number) => ({
+          x: center.x + Math.cos(angle) * radius,
+          y: center.y + Math.sin(angle) * radius
+        });
+        const start = (startDeg * Math.PI) / 180;
+        curves.push({ start: at(start), end: at(start + span.sweep) });
+      }
+    }
+  }
+  return !drawnPathCloses(curves, PATH_ARC_END_TOLERANCE_MM / perUnit);
+}
+
+/** What tells a copy of a sweep's profile among the faces of its solid. */
+interface SweepProfileOutline {
+  /** Its boundary loops: one outer, and one for each hole. */
+  wires: number;
+  perimeter: number;
+  vertices: Vec3[];
+  /** Null where the kernel has no analytic normal for the face. */
+  normal: Vec3 | null;
+}
+
+/** How nearly a cap's perimeter matches its profile's, as a share of it. */
+const SWEEP_CAP_OUTLINE_TOLERANCE = 1e-6;
+
+function planarFaceNormal(kernel: RemusKernel, face: number): Vec3 | null {
+  try {
+    const raw = kernel.getFaceNormal(face);
+    const normal = { x: raw[0]!, y: raw[1]!, z: raw[2]! };
+    return Number.isFinite(normal.x + normal.y + normal.z) ? normal : null;
+  } catch {
+    return null;
+  }
+}
+
+function faceVertexPositions(kernel: RemusKernel, face: number): Vec3[] {
+  return Array.from(kernel.getFaceVertices(face), (vertex) => {
+    const position = kernel.getVertexPosition(vertex);
+    return { x: position[0]!, y: position[1]!, z: position[2]! };
+  });
+}
+
+function sweepProfileOutline(
+  kernel: RemusKernel,
+  face: number
+): SweepProfileOutline {
+  return {
+    wires: kernel.getFaceWires(face).length,
+    perimeter: kernel.facePerimeter(face),
+    vertices: faceVertexPositions(kernel, face),
+    normal: planarFaceNormal(kernel, face)
+  };
+}
+
+/**
+ * Whether a swept solid has its two end caps, found by structure and never
+ * by what the kernel said: a cap is a planar face bounded as the profile is
+ * (as many loops, the same perimeter, times the end scale at the far end).
+ *
+ * The exact sweep leaves the profile where it is and carries it from there
+ * (`inPlace`), so the near cap is the profile itself: it lies in the
+ * profile's plane on the profile's own vertices, and the far cap is another
+ * face. A ring has no face there: its walls pass through the profile's
+ * plane and none lies in it, and a wall that happens to measure like the
+ * profile is not on those vertices. With a profile position the profile can
+ * stand inside the path, so two faces bounded like it are asked for
+ * instead; the kernel refuses a profile position on a path it reads as
+ * closed.
+ */
+function sweepHasEndCaps(
+  kernel: RemusKernel,
+  solid: number,
+  profile: SweepProfileOutline,
+  endScale: number,
+  inPlace: boolean
+): boolean {
+  const boundedLikeProfile = (face: number, scale: number) =>
+    kernel.getSurfaceType(face) === 'plane' &&
+    kernel.getFaceWires(face).length === profile.wires &&
+    Math.abs(kernel.facePerimeter(face) - scale * profile.perimeter) <=
+      SWEEP_CAP_OUTLINE_TOLERANCE * scale * profile.perimeter;
+  const faces = Array.from(kernel.getSolidFaces(solid));
+  if (!inPlace) {
+    return faces.filter((face) => boundedLikeProfile(face, 1)).length >= 2;
+  }
+  // The kernel keeps the profile's vertices as they are; the room is for
+  // the last digits of coordinates far from the origin.
+  const reach = Math.max(
+    0,
+    ...profile.vertices.map((vertex) =>
+      Math.hypot(vertex.x, vertex.y, vertex.z)
+    )
+  );
+  const near = Math.max(
+    SWEEP_CAP_OUTLINE_TOLERANCE * profile.perimeter,
+    1e-12 * reach
+  );
+  const isProfile = (face: number) => {
+    if (!boundedLikeProfile(face, 1)) return false;
+    const normal = planarFaceNormal(kernel, face);
+    if (
+      normal &&
+      profile.normal &&
+      Math.abs(dot(normal, profile.normal)) < 1 - SWEEP_CAP_OUTLINE_TOLERANCE
+    ) {
+      return false;
+    }
+    const vertices = faceVertexPositions(kernel, face);
+    return profile.vertices.every((vertex) =>
+      vertices.some(
+        (other) =>
+          Math.hypot(
+            other.x - vertex.x,
+            other.y - vertex.y,
+            other.z - vertex.z
+          ) <= near
+      )
+    );
+  };
+  const nearCap = faces.find(isProfile);
+  return (
+    nearCap !== undefined &&
+    faces.some((face) => face !== nearCap && boundedLikeProfile(face, endScale))
+  );
+}
+
+/**
+ * The exact sweep's kernel calls, and the scale the profile ends at (1
+ * unless a guide rail or an end scale sets it).
+ */
+function exactSweepAlongPath(
+  kernel: RemusKernel,
+  document: ProjectDocument,
+  face: number,
+  path: SketchPathReference,
+  guide: SketchPathReference | undefined,
+  options: Record<string, number | string> | null,
+  profilePlane: PlaneBasis,
+  scope: Record<string, number>,
+  sketchBases: ReadonlyMap<SketchId, PlaneBasis>,
+  profilePoint: Vec3
+): { solid: number; endScale: number } {
   if (guide) {
     if (options) {
       throw new Error(
@@ -3256,7 +3609,10 @@ function exactSweepSolid(
       path,
       scope,
       sketchBases,
-      false
+      false,
+      // A closed path is read as one, so it is refused below as the curved
+      // path it is, not as a curve only an exact sweep follows.
+      { plane: profilePlane, near: profilePoint }
     );
     // Only one straight sketch line can be a rail; anything else (a circle,
     // a spline, several curves) is refused as typed before its edges are
@@ -3306,13 +3662,16 @@ function exactSweepSolid(
       false
     );
     const endScale = railEndScale(kernel, pathEdges, railEdges, profilePlane);
-    return typedExactSweep(() =>
-      kernel.sweepExactWithOptions(
-        face,
-        Uint32Array.from(pathEdges),
-        JSON.stringify({ endScale })
-      )
-    );
+    return {
+      solid: typedExactSweep(() =>
+        kernel.sweepExactWithOptions(
+          face,
+          Uint32Array.from(pathEdges),
+          JSON.stringify({ endScale })
+        )
+      ),
+      endScale
+    };
   }
   const edges = sweepPathEdges(
     kernel,
@@ -3320,20 +3679,145 @@ function exactSweepSolid(
     path,
     scope,
     sketchBases,
-    false
+    false,
+    { plane: profilePlane, near: profilePoint }
   );
   if (options) {
-    return typedExactSweep(() =>
-      kernel.sweepExactWithOptions(
-        face,
-        Uint32Array.from(edges),
-        JSON.stringify(options)
-      )
-    );
+    const endScale =
+      typeof options.endScale === 'number' ? options.endScale : 1;
+    try {
+      return {
+        solid: typedExactSweep(() =>
+          kernel.sweepExactWithOptions(
+            face,
+            Uint32Array.from(edges),
+            JSON.stringify(options)
+          )
+        ),
+        endScale
+      };
+    } catch (error) {
+      const rounded = touchingRoundPathEdges(
+        kernel,
+        document,
+        path,
+        options,
+        scope,
+        sketchBases
+      );
+      if (!rounded) throw error;
+      // What refuses the joined path is the sweep's own reason: the first
+      // refusal only said the rounds did not fit, and they do.
+      return {
+        solid: typedExactSweep(() =>
+          rounded.options
+            ? kernel.sweepExactWithOptions(
+                face,
+                Uint32Array.from(rounded.edges),
+                JSON.stringify(rounded.options)
+              )
+            : kernel.sweepExact(face, Uint32Array.from(rounded.edges))
+        ),
+        endScale
+      };
+    }
   }
-  return typedExactSweep(() =>
-    kernel.sweepExact(face, Uint32Array.from(edges))
+  return {
+    solid: typedExactSweep(() =>
+      kernel.sweepExact(face, Uint32Array.from(edges))
+    ),
+    endScale: 1
+  };
+}
+
+/**
+ * The path a refused round-corner sweep asked for, rounded here, when its
+ * rounds fit only by meeting: the kernel's search wants a positive length
+ * of every line kept, so it refuses two rounds whose tangent points meet on
+ * the line between them, which is a valid tangent path (and builds when
+ * drawn as arcs). That is read from the path's own arithmetic, a line the
+ * rounds leave nothing of, never from the kernel's sentence. Only a path of
+ * straight lines is rounded here; null leaves the kernel's refusal
+ * standing, as for rounds that truly overlap or a path it rounds itself.
+ */
+function touchingRoundPathEdges(
+  kernel: RemusKernel,
+  document: ProjectDocument,
+  path: SketchPathReference,
+  options: Record<string, number | string>,
+  scope: Record<string, number>,
+  sketchBases: ReadonlyMap<SketchId, PlaneBasis>
+): { edges: number[]; options: Record<string, number | string> | null } | null {
+  const radius = options.cornerRadius;
+  if (options.corner !== 'round' || typeof radius !== 'number') return null;
+  const basis = sketchBases.get(path.sketchId);
+  if (!basis) return null;
+  const lines: { id: string; start: Vec2Like; end: Vec2Like }[] = [];
+  for (const entityId of path.entityIds) {
+    const node = document.nodes[entityId];
+    if (node?.kind !== 'sketch-object' || node.data.objectKind !== 'line') {
+      return null;
+    }
+    const data = node.data;
+    const value = (param: ParamValue, label: string) =>
+      resolveParamValue(param, scope, label, document.units);
+    lines.push({
+      id: entityId,
+      start: {
+        x: value(data.x1, 'path start X'),
+        y: value(data.y1, 'path start Y')
+      },
+      end: { x: value(data.x2, 'path end X'), y: value(data.y2, 'path end Y') }
+    });
+  }
+  // The kernel joins across a distance set by how far the path stands from
+  // the model's origin, so that is read in the world, not in the sketch.
+  const reach = Math.max(
+    ...lines.flatMap((line) =>
+      [line.start, line.end].map((point) => {
+        const world = planePoint3(basis, point);
+        return Math.hypot(world.x, world.y, world.z);
+      })
+    )
   );
+  const rounded = roundLineCorners(lines, radius, pathJoinTolerance(reach));
+  if (!rounded || rounded.consumedLines === 0) return null;
+  const edges = rounded.pieces.map((piece) => {
+    const start = planePoint3(basis, piece.start);
+    const end = planePoint3(basis, piece.end);
+    if (piece.kind === 'line') {
+      return kernel.makeLineEdge(
+        start.x,
+        start.y,
+        start.z,
+        end.x,
+        end.y,
+        end.z
+      );
+    }
+    const center = planePoint3(basis, piece.center);
+    const turn = piece.ccw ? 1 : -1;
+    return kernel.makeCircleArc3d(
+      start.x,
+      start.y,
+      start.z,
+      end.x,
+      end.y,
+      end.z,
+      center.x,
+      center.y,
+      center.z,
+      basis.normal.x * turn,
+      basis.normal.y * turn,
+      basis.normal.z * turn
+    );
+  });
+  const rest = Object.fromEntries(
+    Object.entries(options).filter(
+      ([key]) => key !== 'corner' && key !== 'cornerRadius'
+    )
+  );
+  return { edges, options: Object.keys(rest).length > 0 ? rest : null };
 }
 
 function sketchBasisOf(
@@ -3369,6 +3853,10 @@ export function buildProfileSweep(
   const guide = feature.data.guide;
   const guided = guide !== undefined;
   if (feature.data.construction === 'in-place') {
+    const profilePlane = sketchBasisOf(
+      feature.data.profile.sketchId,
+      sketchBases
+    );
     return {
       solids: [
         validateGeneratedSolid(
@@ -3380,11 +3868,15 @@ export function buildProfileSweep(
             feature.data.path,
             guide,
             resolveSweepOptions(feature.data, scope, document.units),
-            sketchBasisOf(feature.data.profile.sketchId, sketchBases),
+            profilePlane,
             scope,
-            sketchBases
+            sketchBases,
+            faceVertexCentroid(kernel, face) ?? profilePlane.origin
           ),
-          'Sweep'
+          'Sweep',
+          // A closed ring has no caps, and the kernel's fast volume reads
+          // such a torus as nothing: see solid-volume.ts.
+          generatedSolidVolume
         )
       ],
       lineage: remusHashOnlyLineage(

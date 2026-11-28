@@ -14508,7 +14508,8 @@ export function App() {
             feature.data.patternKind === 'points') ||
             feature.data.featureKind === 'hole',
           feature.data.featureKind === 'pattern' &&
-            feature.data.patternKind === 'path'
+            feature.data.patternKind === 'path',
+          feature.data.featureKind === 'sweep'
         ),
       body: (bodyId) => inPlaceBodyPick(bodyId),
       laterTransforms: laterInPlaceSteps(current, feature),
@@ -14804,7 +14805,9 @@ export function App() {
     /** M02: a pattern on sketch points picks point entities instead. */
     point = false,
     /** M02: a pattern along a path takes lines and arcs, construction too. */
-    pathCurve = false
+    pathCurve = false,
+    /** M04: an exact sweep follows a whole circle as a closed path. */
+    circle = false
   ): boolean {
     const node = ownEntry(current.nodes, entityId as EntityId);
     return (
@@ -14820,7 +14823,8 @@ export function App() {
                 node.data.objectKind === 'arc' ||
                 // M04 (v134): an exact sweep follows a spline exactly when
                 // it keeps the profile parallel.
-                node.data.objectKind === 'spline')) &&
+                node.data.objectKind === 'spline' ||
+                (circle && node.data.objectKind === 'circle'))) &&
       (findSketch(current, sketchId)?.objectIds.includes(
         entityId as EntityId
       ) ??
@@ -32266,7 +32270,8 @@ export function App() {
             pick.entityId,
             inPlace.tool === 'bend',
             inPlace.tool === 'point-pattern' || inPlace.tool === 'hole',
-            inPlace.tool === 'path-pattern'
+            inPlace.tool === 'path-pattern',
+            inPlace.tool === 'sweep'
           ),
         inPlace.tool === 'bend'
       );
