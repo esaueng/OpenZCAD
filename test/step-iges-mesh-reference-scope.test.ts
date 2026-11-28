@@ -38,6 +38,7 @@ import {
   rowDrawnHiddenBodyIds
 } from '../apps/web/src/lib/modelExportScope';
 import {
+  exactExportRowsToBuild,
   exactExportScope,
   exactRowExportBodies,
   exactRowExportScope,
@@ -385,9 +386,26 @@ describe(
         'Building configuration “Wide” — try again in a moment.'
       );
       expect(pending.exact.note).toBeNull();
+      // Outside Assemble nothing asks for Wide, so the wait names it as the
+      // row App builds for the export: never requested, it still resolves.
+      expect(exactExportRowsToBuild(pending.synced)).toEqual(['wide']);
       // Built, Wide's Scan is a mesh reference: left out, named, and both
       // boxes export.
       const { synced, scope, exact } = await assembleScope(document, true);
+      // With Scan built in the active row, or no part pinned, the export
+      // waits on no row and asks for none.
+      const shown = setConfigurationCell(document, {
+        rowId: 'narrow',
+        column,
+        value: false
+      });
+      expect(
+        exactExportRowsToBuild({
+          ...shown,
+          derived: await adapter.syncDocument(shown)
+        })
+      ).toEqual([]);
+      expect(exactExportRowsToBuild(mixed.document)).toEqual([]);
       expect(scope.bodyIds).toContain(mixed.reference);
       expect(exact.bodyIds).toEqual([mixed.spindle, mixed.block]);
       expect(exact.meshReferenceIds).toEqual([mixed.reference]);
@@ -481,6 +499,19 @@ describe(
       );
       expect(() => exactRowExportBodies(scanOnly.kernel)).toThrow(
         scanOnly.plan.unavailableReason!
+      );
+
+      // A row that shows no body has nothing to export: STEP and IGES are
+      // off with the reason every other export gives (desktop File included).
+      const empty = configuredMixed({
+        narrow: { boxes: true, scan: true },
+        wide: { boxes: false, scan: false }
+      });
+      const nothing = await row(empty.document, 'wide');
+      expect(nothing.plan.bodyIds).toEqual([]);
+      expect(nothing.plan.meshReferenceIds).toEqual([]);
+      expect(nothing.plan.unavailableReason).toBe(
+        'Show a body before exporting.'
       );
     });
 

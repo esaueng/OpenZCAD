@@ -5,9 +5,14 @@ import {
   type AssemblyRowDraw
 } from '@openzcad/document-core';
 import { ownEntry, type BodyId, type ProjectDocument } from '@openzcad/shared';
-import { exportScope, type ExportScope } from './exportScope';
+import {
+  emptyExportMessage,
+  exportScope,
+  type ExportScope
+} from './exportScope';
 import {
   NO_ROW_DRAW,
+  exportRowDraw,
   exportScopeBodies,
   exportScopeBodyName
 } from './modelExportScope';
@@ -202,26 +207,49 @@ export function scopedMeshReference(
 }
 
 /**
+ * F06: the rows whose build STEP and IGES of `document` would wait on
+ * (`scopedMeshReference`'s `buildingRow`) while no row is built: a part
+ * pinned to another row whose body comes from a mesh import the active row
+ * does not build. Nothing else asks for those rows outside Assemble, so
+ * App builds them for the export (`useConfigurationRowGeometry`), and the
+ * wait ends in the row's answer rather than lasting.
+ */
+export function exactExportRowsToBuild(document: ProjectDocument): string[] {
+  const draw = exportRowDraw(document, () => null);
+  if (draw.fromRow.size === 0) return [];
+  const read = scopedMeshReference(document, draw, () => null);
+  const rows = new Set<string>();
+  for (const [bodyId, part] of draw.fromRow)
+    if (typeof read(bodyId) === 'object') rows.add(part.rowId);
+  return [...rows].sort();
+}
+
+/**
  * F06: what STEP and IGES of a built configuration row write, before the
  * export: every body the row shows (`documentExportBodies` in the kernel),
- * split as the worker splits it (`exactRowExportBodies`).
+ * split as the worker splits it (`exactRowExportBodies`). A row that shows
+ * no body has nothing to export, said as every other export says it.
  */
 export function exactRowExportScope(row: ProjectDocument): ExactExportScope {
   const hidden = getParameterHiddenBodyIds(row);
-  return exactExportScope(
-    exportScope(
-      exportScopeBodies(
-        row,
-        NO_ROW_DRAW,
-        (bodyId) => hidden.has(bodyId),
-        () => false
-      ),
-      null
+  const scope = exportScope(
+    exportScopeBodies(
+      row,
+      NO_ROW_DRAW,
+      (bodyId) => hidden.has(bodyId),
+      () => false
     ),
+    null
+  );
+  const exact = exactExportScope(
+    scope,
     (bodyId) =>
       ownEntry(row.derived.bodyRepresentations, bodyId)?.meshReference === true,
     (bodyId) => exportScopeBodyName(row, NO_ROW_DRAW, bodyId)
   );
+  return scope.bodyIds.length === 0
+    ? { ...exact, unavailableReason: emptyExportMessage(scope) }
+    : exact;
 }
 
 /**

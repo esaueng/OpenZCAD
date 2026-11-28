@@ -153,6 +153,7 @@ import {
 } from './lib/modelExportScope';
 import {
   exactExportControls,
+  exactExportRowsToBuild,
   exactExportScope,
   exactRowExportScope,
   meshReferenceOmissionMessage,
@@ -8347,16 +8348,27 @@ export function App() {
       geometryRef.current.previewGeometry(rowDocument, options),
     []
   );
-  // Rows named by this view and, in Assemble, by each component.
+  // #2097, #2102, F06: rows STEP and IGES wait on to say whether a pinned
+  // part's mesh import is a reference. Outside Assemble nothing else asks
+  // for them, so they are built here, or the wait would never end.
+  const exactExportRowIds = useMemo(
+    () => (doc ? exactExportRowsToBuild(doc) : []),
+    [doc]
+  );
+  // Rows named by this view and, in Assemble, by each component, and the
+  // rows the exact export scope waits on.
   const configurationRows = useConfigurationRowGeometry(
-    viewMode || assembleMode ? (doc ?? null) : null,
+    viewMode || assembleMode || exactExportRowIds.length > 0
+      ? (doc ?? null)
+      : null,
     [
       viewMode ? viewerRowId : null,
       ...(assembleMode
         ? (doc?.assembly?.components.map(
             (component) => component.configurationId
           ) ?? [])
-        : [])
+        : []),
+      ...exactExportRowIds
     ],
     buildConfigurationRowGeometry,
     exactGeometryReady,
