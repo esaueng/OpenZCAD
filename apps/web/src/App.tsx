@@ -1245,6 +1245,10 @@ import {
   shownFaceOffset
 } from './lib/faceOffsetSectionVisibility';
 import { SectionHidesEditNotice } from './components/SectionHidesEditNotice';
+import {
+  drawnEditPoints,
+  sectionHidesEditPoints
+} from './lib/editSectionVisibility';
 import type {
   ExtrudeFaceTarget,
   ExtrudeFormValue,
@@ -5300,6 +5304,12 @@ export function App() {
    * viewer reports it (`onOffsetProxyShown`); null while it draws the part.
    */
   const [proxyFaceOffset, setProxyFaceOffset] = useState<number | null>(null);
+  /**
+   * How far the viewer's own radial proxy draws a cylinder wall moved, as
+   * the viewer reports it (`onCylinderRadiusProxyShown`); null while it
+   * draws the part as it is.
+   */
+  const [proxyRadiusDelta, setProxyRadiusDelta] = useState<number | null>(null);
   const submittedOffsetExpression = useRef<{
     document: ProjectDocument;
     key: string;
@@ -33126,6 +33136,93 @@ export function App() {
     proxyFaceOffset
   ]);
 
+  // The same for the radial face edits, a cylinder's radius and a fillet's:
+  // read from what the viewer draws for them. Its radial proxy while it
+  // reports one (the picked wall moved about the gesture's axis), else the
+  // drawn exact frame's new geometry, else the picked face where it is.
+  const radialHiddenBySection = useMemo(() => {
+    if (
+      !offsetSectionView ||
+      interaction.mode !== 'face' ||
+      (interaction.op !== 'resize-cylinder-radius' &&
+        interaction.op !== 'edit-fillet')
+    ) {
+      return false;
+    }
+    const { target } = interaction;
+    const axis =
+      interaction.op === 'resize-cylinder-radius' &&
+      proxyRadiusDelta !== null &&
+      target.axisStart &&
+      target.axisEnd
+        ? {
+            axisStart: {
+              x: target.axisStart[0],
+              y: target.axisStart[1],
+              z: target.axisStart[2]
+            },
+            axisEnd: {
+              x: target.axisEnd[0],
+              y: target.axisEnd[1],
+              z: target.axisEnd[2]
+            }
+          }
+        : null;
+    return sectionHidesEditPoints(
+      drawnEditPoints({
+        committed: representations,
+        drawn: viewerBodies,
+        faces: [{ bodyId: target.bodyId, topologyId: target.topologyId }],
+        hiddenBodyIds,
+        radialProxy:
+          axis && proxyRadiusDelta !== null
+            ? { ...axis, delta: proxyRadiusDelta }
+            : null
+      }),
+      offsetSectionView
+    );
+  }, [
+    offsetSectionView,
+    interaction,
+    representations,
+    viewerBodies,
+    hiddenBodyIds,
+    proxyRadiusDelta
+  ]);
+
+  // The in-place tools that rebuild the faces they are given (Draft, Shell,
+  // Solid offset, Thicken): their command bar says so too when the cut
+  // hides part of the picked faces or of what their drawn preview adds or
+  // moves. A refused value keeps its last preview drawn, which this reads.
+  const inPlaceFaceTool =
+    inPlace.active &&
+    (inPlace.tool === 'draft' ||
+      inPlace.tool === 'shell' ||
+      inPlace.tool === 'solid-offset' ||
+      inPlace.tool === 'thicken');
+  const inPlaceFaces = inPlace.slots.faces;
+  const inPlaceHiddenBySection = useMemo(() => {
+    if (!offsetSectionView || !inPlaceFaceTool || inPlaceFaces.length === 0) {
+      return false;
+    }
+    return sectionHidesEditPoints(
+      drawnEditPoints({
+        committed: representations,
+        drawn: viewerBodies,
+        faces: inPlaceFaces,
+        hiddenBodyIds
+      }),
+      offsetSectionView
+    );
+  }, [
+    offsetSectionView,
+    inPlaceFaceTool,
+    inPlaceFaces,
+    representations,
+    viewerBodies,
+    hiddenBodyIds
+  ]);
+
   // M07: the armed face set's faces, for their direction ticks.
   const offsetSetTarget =
     interaction.mode === 'face' &&
@@ -41033,7 +41130,7 @@ export function App() {
   // the slot: its last valid preview stays drawn, and the cut can hide it.
   // The compact workspace reads it in its sheet, as it does a refusal.
   const offsetSectionNoteShown =
-    offsetHiddenBySection &&
+    (offsetHiddenBySection || radialHiddenBySection) &&
     !modelingLocked &&
     !savePreviewActive &&
     !liveSessionConnecting;
@@ -43091,6 +43188,7 @@ export function App() {
             }
             onOffsetPreview={handleOffsetPreview}
             onOffsetProxyShown={setProxyFaceOffset}
+            onCylinderRadiusProxyShown={setProxyRadiusDelta}
             onOffsetCommit={(value, reading) => {
               if (interactionRef.current.mode === 'region') {
                 regionDistanceSetter.current?.(Math.round(value * 1000) / 1000);
@@ -44842,6 +44940,11 @@ export function App() {
                   // last request that built stays on screen meanwhile.
                   refusalInput={inPlace.refusalInput}
                   refusalPick={inPlace.refusalPick}
+                  notice={
+                    inPlaceHiddenBySection && !savePreviewActive ? (
+                      <SectionHidesEditNotice onTurnOff={turnSectionViewOff} />
+                    ) : null
+                  }
                   unitLabel={displayLengthName(doc.units)}
                   onTrySize={(dimension, size) => {
                     // The proved size is stored-unit; the panel reads a

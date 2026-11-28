@@ -1512,6 +1512,13 @@ export interface ModelViewerProps {
    */
   onOffsetProxyShown?: (offset: number | null) => void;
   /**
+   * How far the viewer's own radial mesh proxy has moved a cylinder wall
+   * (drawn radius minus the radius it started from), whenever that
+   * changes; null once it draws the part as it is (restored, discarded for
+   * exact bodies, or a profile the proxy could not follow).
+   */
+  onCylinderRadiusProxyShown?: (delta: number | null) => void;
+  /**
    * Fired when an offset-handle drag releases with a non-zero offset.
    * `reading.total`: the Total the chip showed at release, when it read one.
    */
@@ -2862,6 +2869,7 @@ export function ModelViewer({
   offsetDragTarget,
   onOffsetPreview,
   onOffsetProxyShown,
+  onCylinderRadiusProxyShown,
   onOffsetCommit,
   onOffsetCancel,
   offsetPreviewInvalid,
@@ -3243,6 +3251,8 @@ export function ModelViewer({
   onOffsetPreviewRef.current = onOffsetPreview;
   const onOffsetProxyShownRef = useRef(onOffsetProxyShown);
   onOffsetProxyShownRef.current = onOffsetProxyShown;
+  const onCylinderRadiusProxyShownRef = useRef(onCylinderRadiusProxyShown);
+  onCylinderRadiusProxyShownRef.current = onCylinderRadiusProxyShown;
   const onOffsetCancelRef = useRef(onOffsetCancel);
   onOffsetCancelRef.current = onOffsetCancel;
   const offsetPreviewInvalidRef = useRef(offsetPreviewInvalid);
@@ -4589,6 +4599,9 @@ export function ModelViewer({
      * events only replace `pendingRadius`; the render loop applies the newest
      * value once per frame, so a fast drag cannot queue stale geometry work.
      */
+    const reportCylinderRadiusProxyShown = drawnOffsetReporter((delta) =>
+      onCylinderRadiusProxyShownRef.current?.(delta)
+    );
     let cylinderRadiusProxy: {
       object: THREE.Object3D;
       originalMatrix: THREE.Matrix4;
@@ -4629,6 +4642,7 @@ export function ModelViewer({
       if (!proxy) {
         updateCylinderRadiusLabels(null);
         delete renderer.domElement.dataset.e2eCylinderProxyRadius;
+        reportCylinderRadiusProxyShown(null);
         return;
       }
       proxy.profile?.restore();
@@ -4640,6 +4654,7 @@ export function ModelViewer({
       cylinderRadiusLabelSetterRef.current?.(null);
       delete renderer.domElement.dataset.e2eCylinderProxyRadius;
       cylinderRadiusProxy = null;
+      reportCylinderRadiusProxyShown(null);
       refreshShadowMap();
       requestRender();
     }
@@ -4731,6 +4746,7 @@ export function ModelViewer({
           return null;
         }
         renderer.domElement.dataset.e2eCylinderProxyRadius = String(radius);
+        reportCylinderRadiusProxyShown(radius - proxy.originalRadius);
         return { radius, requestedAt: proxy.requestedAt };
       }
       const previewMatrix = cylinderRadiusPreviewMatrix(
@@ -4747,6 +4763,7 @@ export function ModelViewer({
       proxy.object.matrixWorldNeedsUpdate = true;
       proxy.object.updateMatrixWorld(true);
       renderer.domElement.dataset.e2eCylinderProxyRadius = String(radius);
+      reportCylinderRadiusProxyShown(radius - proxy.originalRadius);
       return { radius, requestedAt: proxy.requestedAt };
     }
 
@@ -15437,6 +15454,7 @@ export function ModelViewer({
       offsetBodyProxyControllerRef.current = null;
       // The scene and its proxy go with this effect: nothing is drawn moved.
       onOffsetProxyShownRef.current?.(null);
+      onCylinderRadiusProxyShownRef.current?.(null);
       resetBodyPickingRef.current = null;
       retireOffsetDragRef.current = null;
       offsetGhostClearRef.current?.();
