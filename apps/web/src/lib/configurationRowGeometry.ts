@@ -219,13 +219,21 @@ export function useConfigurationRowGeometry(
    */
   solve?: SolveSketch,
   /**
-   * Builds each stand-in or refused row again when it changes: whatever
-   * says a font or a source may have arrived, or that a result was asked
-   * for beside the rows. A clean row is never rebuilt for it, and a build
-   * under way is never stopped for it. Nobody waits for the retry: a row is
-   * read as it stands (`interferenceRows`).
+   * Builds each stand-in or refused row again when it changes: someone
+   * asked for a result beside the rows (Check, Sweep). Every change is a
+   * try. A clean row is never rebuilt for it, and a build under way is
+   * never stopped for it. Nobody waits for the retry: a row is read as it
+   * stands (`interferenceRows`).
    */
-  retry = ''
+  retry = '',
+  /**
+   * Says a font or a source may have arrived, or the model built to other
+   * geometry. Like the model coming back built, a change of it is a
+   * recovery: a stand-in or refused row gets one such try per geometry, so
+   * a row that wedges the worker (whose restart lands fonts again) cannot
+   * restart it for ever.
+   */
+  recover = ''
 ): ConfigurationRowGeometry {
   // Row ids are opaque: the list is compared entry by entry, never joined
   // into one string, so an id holding any character is built as itself.
@@ -272,6 +280,10 @@ export function useConfigurationRowGeometry(
   // as when another try is asked for.
   const readyEpoch = useRef(0);
   const wasReady = useRef(ready);
+  const lastRecover = useRef(recover);
+  // The rows the last run named: a row named afresh (View reselecting it,
+  // say) is a new request, owed its tries again.
+  const named = useRef<readonly string[]>([]);
   readyRef.current = ready;
   // Starts whatever the rows of this geometry still need; the effect below
   // sets it, and it is null while there is nothing to build for.
@@ -279,7 +291,10 @@ export function useConfigurationRowGeometry(
 
   useEffect(() => {
     const document = latest.current;
-    if (!document || !build || wanted.length === 0) return;
+    if (!document || !build || wanted.length === 0) {
+      named.current = wanted;
+      return;
+    }
     const rows = wanted;
     // Each row's last build of this geometry: the `retry` it answered, and
     // whether another try is worth it (a stand-in, or refused). A row
@@ -291,17 +306,22 @@ export function useConfigurationRowGeometry(
       again: boolean;
     };
     const landed = new Map<string, Landed>();
+    const before = named.current;
+    named.current = rows;
     for (const rowId of rows) {
+      // A clean build stays; a stand-in or a failure of a row named afresh
+      // is tried again.
+      const fresh = !before.includes(rowId);
       const held = current.current.builds.get(rowId);
       const failed = current.current.errors.get(rowId);
-      if (held?.contentKey === contentKey)
+      if (held?.contentKey === contentKey && (!held.standIn || !fresh))
         landed.set(rowId, {
           retry: held.retry,
           epoch: held.epoch,
           recoveries: held.recoveries,
           again: held.standIn
         });
-      else if (failed?.contentKey === contentKey)
+      else if (failed?.contentKey === contentKey && !fresh)
         landed.set(rowId, {
           retry: failed.retry,
           epoch: failed.epoch,
@@ -406,9 +426,11 @@ export function useConfigurationRowGeometry(
   // are not being built take it up now, and the one that is, when it lands.
   useEffect(() => {
     if (ready && !wasReady.current) readyEpoch.current += 1;
+    if (recover !== lastRecover.current) readyEpoch.current += 1;
     wasReady.current = ready;
+    lastRecover.current = recover;
     if (ready) pump.current?.();
-  }, [retry, ready]);
+  }, [retry, recover, ready]);
 
   // Rows no longer named, or of another project, are not shown.
   return useMemo(() => {

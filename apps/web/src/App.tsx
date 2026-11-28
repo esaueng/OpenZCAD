@@ -8360,15 +8360,18 @@ export function App() {
     () => setInterferenceChecks((count) => count + 1),
     []
   );
-  // What gives a row built as a stand-in another try: a text face landing
-  // in the worker after a row was built without it, the model itself
-  // building to other geometry (a font or a source arrived for it too),
-  // and an interference check being asked for.
+  // What gives a row built as a stand-in another try. An interference
+  // check being asked for is a retry, every time. A text face landing in
+  // the worker after a row was built without it, or the model itself
+  // building to other geometry (a font or a source arrived for it too), is
+  // a recovery: one try per geometry, so a row that wedges the worker,
+  // whose restart lands fonts again, cannot restart it for ever.
   const liveBuildFingerprint = useMemo(
     () => (assembleMode && doc ? modelBuildFingerprint(doc) : ''),
     [assembleMode, doc]
   );
-  const configurationRowRetry = `${geometry.fontsArrived}:${liveBuildFingerprint}:${interferenceChecks}`;
+  const configurationRowRetry = String(interferenceChecks);
+  const configurationRowRecover = `${geometry.fontsArrived}:${liveBuildFingerprint}`;
   // Rows named by this view and, in Assemble, by each component. STEP and
   // IGES build no row here: they read the kernel's plan on demand.
   const configurationRows = useConfigurationRowGeometry(
@@ -8380,7 +8383,8 @@ export function App() {
     buildConfigurationRowGeometry,
     exactGeometryReady,
     solveConfigurationRowSketch,
-    configurationRowRetry
+    configurationRowRetry,
+    configurationRowRecover
   );
   /** AS04: the pinned rows as drawn, which an interference result is of. */
   const assemblyInterferenceRows = useMemo(
