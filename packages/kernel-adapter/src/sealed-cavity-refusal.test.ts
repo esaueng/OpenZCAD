@@ -1,5 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { OperationCancellationToken, RemusKernel } from './remus-runtime';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  OperationCancellationToken,
+  RemusKernel,
+  loadRemusTranslators
+} from './remus-runtime';
 import {
   EMPTY_INTERSECTION_CODE,
   ExactBooleanRefusal,
@@ -16,10 +20,13 @@ import {
   isBuildCancelled,
   type BuildCancellation
 } from './exact-cancellation';
+import { importMeshSolid } from './exact-shape-utils';
 import {
   MisfiledCavityExportError,
+  disconnectedShellWarning,
+  inspectExactShellExport,
   misfiledCavityCount,
-  refuseMisfiledCavityExport
+  readOuterShell
 } from './misfiled-cavity-export';
 import {
   SEALED_CAVITY_REASON,
@@ -56,6 +63,46 @@ const RECT = 23 * 19 * 4;
 function translation(x: number, y: number, z: number): Float64Array {
   return Float64Array.of(1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z, 0, 0, 0, 1);
 }
+
+/** A uniform scale about the origin, then `offset` along every axis. */
+function placement(offset: number, scale: number): Float64Array {
+  const s = scale;
+  const o = offset;
+  return Float64Array.of(s, 0, 0, o, 0, s, 0, o, 0, 0, s, o, 0, 0, 0, 1);
+}
+
+type Point = readonly [number, number, number];
+
+const facet = (a: Point, b: Point, c: Point): string =>
+  `facet normal 0 0 0\nouter loop\n${[a, b, c]
+    .map((vertex) => `vertex ${vertex.join(' ')}\n`)
+    .join('')}endloop\nendfacet\n`;
+
+/**
+ * The twelve facets of a cube of side `size` at `origin`, facing outward, or
+ * inward when `inverted` (the wall of a void).
+ */
+function cubeFacets(origin: Point, size: number, inverted = false): string {
+  const at = (i: number, j: number, k: number): Point => [
+    origin[0] + i * size,
+    origin[1] + j * size,
+    origin[2] + k * size
+  ];
+  const quad = (a: Point, b: Point, c: Point, d: Point): string =>
+    inverted
+      ? facet(a, c, b) + facet(a, d, c)
+      : facet(a, b, c) + facet(a, c, d);
+  return (
+    quad(at(0, 0, 0), at(0, 1, 0), at(1, 1, 0), at(1, 0, 0)) +
+    quad(at(0, 0, 1), at(1, 0, 1), at(1, 1, 1), at(0, 1, 1)) +
+    quad(at(0, 0, 0), at(1, 0, 0), at(1, 0, 1), at(0, 0, 1)) +
+    quad(at(0, 1, 0), at(0, 1, 1), at(1, 1, 1), at(1, 1, 0)) +
+    quad(at(0, 0, 0), at(0, 0, 1), at(0, 1, 1), at(0, 1, 0)) +
+    quad(at(1, 0, 0), at(1, 1, 0), at(1, 1, 1), at(1, 0, 1))
+  );
+}
+
+const stl = (facets: string): string => `solid mesh\n${facets}endsolid mesh\n`;
 
 interface Reading {
   volume: number;
@@ -505,6 +552,145 @@ describe('sealed internal cavities on the exact kernel', () => {
           })
         ).toBe('refuses');
       });
+
+      // Review round 2: the answer was read from two volumes against a
+      // cutoff of a millionth of the filled intersection, which is
+      // 1,000 mm³ of a 1 m cube. At 1000 times the size, a cube standing in
+      // the R3000 cavity with two edges 0.4 mm through its wall leaves
+      // 975 mm³ of material and was told the bodies do not overlap. An
+      // intersection is empty only where the kernel itself finds the whole
+      // of it inside the void.
+      describe('at 1000 times the size', () => {
+        const SIDE = 1000;
+        const big = () =>
+          kernel.copyAndTransformSolid(housing(), placement(0, 1000));
+        /**
+         * A 1 m cube at mid-height of the cavity whose two far edges stand
+         * `past` beyond the R3000 wall (inside it when negative).
+         */
+        const cubeReaching = (past: number) =>
+          box(
+            SIDE,
+            SIDE,
+            SIDE,
+            52_000 + Math.sqrt((3000 + past) ** 2 - 500 ** 2) - SIDE,
+            21_000 - 500,
+            7000
+          );
+        const refusalOf = (run: () => number): ExactBooleanRefusal => {
+          let thrown: unknown;
+          try {
+            run();
+          } catch (error) {
+            thrown = error;
+          }
+          expect(thrown).toBeInstanceOf(ExactBooleanRefusal);
+          return thrown as ExactBooleanRefusal;
+        };
+
+        it('builds the scaled fixture with its cavity', () => {
+          const result = read(kernel, big());
+          expect(result.shells).toEqual([6, 3]);
+          expect(result.volume / 1e9).toBeCloseTo(STOCK - CYLINDER, 6);
+        });
+
+        it('does not call the intersection empty while material lies outside the void', () => {
+          for (const run of [
+            () => exactIntersect(kernel, big(), cubeReaching(0.4)),
+            () => exactIntersect(kernel, cubeReaching(0.4), big())
+          ]) {
+            const refusal = refusalOf(run);
+            expect(refusal.kernelCode).not.toBe(EMPTY_INTERSECTION_CODE);
+            // The kernel's own refusal, as it was: 975 mm³ is too little
+            // of a 1 m cube to tell from the volumes' rounding, so no
+            // cause is stated either.
+            expect(kernelRefusalRecordOf(refusal)).toEqual({
+              family: 'boolean',
+              operation: 'intersect',
+              category: 'quality_refused',
+              code: 'exact_only_unattainable'
+            });
+            expect(refusal.message.split('\n')[0]).not.toMatch(
+              /do not overlap/
+            );
+          }
+        });
+
+        it('names the cavity once the material outside the void is beyond rounding', () => {
+          // 40 mm through the wall: about a million mm³ of material.
+          const refusal = refusalOf(() =>
+            exactIntersect(kernel, big(), cubeReaching(40))
+          );
+          expect(refusal.kernelCode).toBe('exact_only_unattainable');
+          expect(refusal.kernelReason).toBe(SEALED_CAVITY_REASON);
+        });
+
+        // What the empty answer rests on: the kernel's own "target fully
+        // contained in tool", which has to be a classification of the
+        // whole target and not of its corners. Each bar below has all
+        // eight corners inside a void that is not convex and its middle
+        // in the material the void wraps.
+        it('rests on a containment answer that is not a corner test', () => {
+          const fused = (a: number, b: number): number => {
+            const result = kernel.fuseDetailed(a, b);
+            expect(result.status).toBe('ok');
+            return result.status === 'ok' ? result.value : -1;
+          };
+          // A U of two 2 mm arms 6 mm apart on a 2 mm base, and a bar
+          // across the arms above the base.
+          const channel = fused(
+            fused(box(2, 2, 10, 0, 0, 0), box(2, 2, 10, 8, 0, 0)),
+            box(10, 2, 2, 0, 0, 0)
+          );
+          const across = kernel.cutDetailed(box(9, 1, 1, 0.5, 0.5, 6), channel);
+          expect(across.status).toBe('ok');
+          if (across.status === 'ok') {
+            expect(kernel.volume(across.value, DEFLECTION)).toBeCloseTo(6, 6);
+          }
+          // A tube, R3 around an R1 core, and a bar through the core.
+          const tube = kernel.cutDetailed(
+            kernel.makeCylinder(3, 4),
+            kernel.makeCylinder(1, 4)
+          );
+          expect(tube.status).toBe('ok');
+          if (tube.status !== 'ok') return;
+          const through = kernel.cutDetailed(
+            box(5, 0.5, 0.5, -2.5, -0.25, 2),
+            tube.value
+          );
+          expect(through.status).toBe('ok');
+          if (through.status === 'ok') {
+            const left = kernel.volume(through.value, DEFLECTION);
+            expect(left).toBeGreaterThan(0.45);
+            expect(left).toBeLessThan(0.5);
+          }
+          // And the answer it gives a target that is inside.
+          const inside = kernel.cutDetailed(
+            box(1, 1, 1, 0.5, 0.5, 0.5),
+            box(2, 2, 2, 0, 0, 0)
+          );
+          expect(inside.status).toBe('error');
+          expect(JSON.stringify(inside)).toContain(
+            'empty result: Cut with target fully contained in tool'
+          );
+        });
+
+        it('still answers a cube wholly inside the void as sharing no volume', () => {
+          for (const past of [-0.4, -1000]) {
+            const refusal = refusalOf(() =>
+              exactIntersect(kernel, big(), cubeReaching(past), [
+                'Housing',
+                'Cube'
+              ])
+            );
+            expect(refusal.kernelCode).toBe(EMPTY_INTERSECTION_CODE);
+            expect(refusal.kernelReason).toBeUndefined();
+            expect(refusal.message.split('\n')[0]).toBe(
+              'Intersect refused: "Housing" and "Cube" do not overlap, so nothing would be left. Move the bodies so they overlap, then try again.'
+            );
+          }
+        });
+      });
     });
 
     it('leaves the probes their plain answer and runs no diagnosis for them', () => {
@@ -577,7 +763,7 @@ describe('sealed internal cavities on the exact kernel', () => {
       expect(misfiledCavityCount(kernel, solid)).toBe(1);
       let thrown: unknown;
       try {
-        refuseMisfiledCavityExport(kernel, 'STEP', [
+        inspectExactShellExport(kernel, 'STEP', [
           { name: 'Stock', solids: [stock()] },
           { name: 'Housing', solids: [solid] }
         ]);
@@ -631,25 +817,178 @@ describe('sealed internal cavities on the exact kernel', () => {
       ]) {
         expect(misfiledCavityCount(kernel, solid)).toBe(0);
       }
-      expect(() =>
-        refuseMisfiledCavityExport(kernel, 'IGES', [
+      // Nothing to refuse and nothing to warn about.
+      expect(
+        inspectExactShellExport(kernel, 'IGES', [
           { name: 'Housing', solids: [housing(), holedPocket] }
         ])
-      ).not.toThrow();
+      ).toEqual([]);
     });
 
-    it('leaves two separate pieces in one shell alone', () => {
-      // Two boxes 5 mm apart united by the bare kernel: one shell in two
-      // face sets, both facing outward. Not a cavity, and not this check's
-      // to refuse.
+    // Review round 2: detection read single-precision mesh positions. Those
+    // hold a point 80 km from the origin to 8 mm, so the sign of the volume
+    // a face set encloses was lost, the count read zero and the writers
+    // emitted the disconnected shell. Connectivity is now read from the
+    // kernel's edge adjacency and the sign from double-precision face
+    // meshes, so neither depends on where the body sits or how big it is.
+    describe('wherever the body sits and whatever its size', () => {
+      const placements: [label: string, matrix: Float64Array][] = [
+        ['80 km out on each axis', placement(8e7, 1)],
+        ['80 km out the other way', placement(-8e7, 1)],
+        ['at 64 µm, 100 m out', placement(1e5, 1e-3)],
+        ['at 1000 times the size', placement(0, 1000)],
+        ['at 1000 times the size, 80 km out', placement(8e7, 1000)]
+      ];
+
+      it.each(placements)(
+        'counts the misfiled cavity and refuses the exact file: %s',
+        (_label, matrix) => {
+          const moved = kernel.copyAndTransformSolid(drilled(), matrix);
+          expect(read(kernel, moved).shells).toEqual([10]);
+          expect(misfiledCavityCount(kernel, moved)).toBe(1);
+          expect(readOuterShell(kernel, moved)).toEqual({
+            faceSets: 2,
+            misfiledCavities: 1
+          });
+          expect(() =>
+            inspectExactShellExport(kernel, 'STEP', [
+              { name: 'Housing', solids: [moved] }
+            ])
+          ).toThrow(MisfiledCavityExportError);
+        }
+      );
+
+      it.each(placements)(
+        'counts none in the bodies whose shells are whole: %s',
+        (_label, matrix) => {
+          for (const solid of [stock(), housing(), pocketed()]) {
+            const moved = kernel.copyAndTransformSolid(solid, matrix);
+            expect(misfiledCavityCount(kernel, moved)).toBe(0);
+            expect(readOuterShell(kernel, moved)).toEqual({
+              faceSets: 1,
+              misfiledCavities: 0
+            });
+            expect(
+              inspectExactShellExport(kernel, 'IGES', [
+                { name: 'Body', solids: [moved] }
+              ])
+            ).toEqual([]);
+          }
+        }
+      );
+    });
+  });
+
+  describe('an outer shell in separate parts that holds no misfiled cavity', () => {
+    beforeAll(async () => {
+      await loadRemusTranslators();
+    });
+
+    /** A mesh file's facets as the document imports them. */
+    const imported = (facets: string): number => {
+      const kept: string[] = [];
+      const solid = importMeshSolid(kernel, stl(facets), (message) =>
+        kept.push(message)
+      );
+      expect(kept, 'converted to a solid').toEqual([]);
+      return solid;
+    };
+    /** Two unit cubes 5 mm apart, united by the bare kernel. */
+    const twoLumps = (): number => {
       const pieces = kernel.fuseDetailed(
         box(1, 1, 1, 0, 0, 0),
         box(1, 1, 1, 5, 5, 5)
       );
       expect(pieces.status).toBe('ok');
-      if (pieces.status !== 'ok') return;
-      expect(read(kernel, pieces.value).shells).toEqual([12]);
-      expect(misfiledCavityCount(kernel, pieces.value)).toBe(0);
+      return pieces.status === 'ok' ? pieces.value : -1;
+    };
+    const WARNING = (format: 'STEP' | 'IGES', subject: string) =>
+      `${subject} was written to the ${format} file with an outer surface in separate parts that share no edge, where an exact ${format} solid is expected to hold one connected shell. Some programs may repair or reject it.`;
+
+    // Review round 2: the two lumps were left alone and exported without
+    // a word, as one CLOSED_SHELL of twelve faces in two sets. The solid is
+    // sound and its file is still written; the export now says so by name.
+    it('warns for two separate lumps in one shell, and refuses nothing', () => {
+      const solid = twoLumps();
+      expect(read(kernel, solid).shells).toEqual([12]);
+      expect(misfiledCavityCount(kernel, solid)).toBe(0);
+      expect(readOuterShell(kernel, solid)).toEqual({
+        faceSets: 2,
+        misfiledCavities: 0
+      });
+      for (const format of ['STEP', 'IGES'] as const) {
+        expect(
+          inspectExactShellExport(kernel, format, [
+            { name: 'Stock', solids: [stock()] },
+            { name: 'Twin Cubes', solids: [solid] },
+            { name: '  ', solids: [solid] }
+          ])
+        ).toEqual([WARNING(format, '"Twin Cubes"'), WARNING(format, 'A body')]);
+      }
+      expect(disconnectedShellWarning('STEP', 'Twin Cubes')).toBe(
+        WARNING('STEP', '"Twin Cubes"')
+      );
+    });
+
+    it('warns for the same two lumps 80 km out', () => {
+      const moved = kernel.copyAndTransformSolid(twoLumps(), placement(8e7, 1));
+      expect(readOuterShell(kernel, moved)).toEqual({
+        faceSets: 2,
+        misfiledCavities: 0
+      });
+    });
+
+    // Review round 2: a 20 mm cube from an STL with one more facet that
+    // touches nothing and faces down. The facet is a face set of its own
+    // whose three edges border nothing, so it encloses no volume at all;
+    // its one triangle read as a negative volume and the body was refused
+    // as holding a sealed cavity. Only a closed face set can be a cavity.
+    it('does not call a loose open facet a sealed cavity', () => {
+      const solid = imported(
+        cubeFacets([0, 0, 0], 20) + facet([30, 0, 5], [30, 5, 5], [35, 0, 5])
+      );
+      expect(read(kernel, solid).shells).toEqual([13]);
+      expect(misfiledCavityCount(kernel, solid)).toBe(0);
+      expect(readOuterShell(kernel, solid)).toEqual({
+        faceSets: 2,
+        misfiledCavities: 0
+      });
+      expect(
+        inspectExactShellExport(kernel, 'STEP', [
+          { name: 'Scan', solids: [solid] }
+        ])
+      ).toEqual([WARNING('STEP', '"Scan"')]);
+    });
+
+    it('reads the loose facet the same whichever way it faces and wherever it lies', () => {
+      for (const loose of [
+        facet([30, 0, 5], [35, 0, 5], [30, 5, 5]),
+        facet([-30, 0, -5], [-30, 5, -5], [-35, 0, -5]),
+        facet([5, 5, 40], [5, 10, 40], [10, 5, 40])
+      ]) {
+        const solid = imported(cubeFacets([0, 0, 0], 20) + loose);
+        expect(misfiledCavityCount(kernel, solid)).toBe(0);
+      }
+    });
+
+    it('still refuses a closed void a mesh file leaves in the outer shell', () => {
+      // A 20 mm cube whose 10 mm inner cube faces inward: a hollow part.
+      const solid = imported(
+        cubeFacets([0, 0, 0], 20) + cubeFacets([5, 5, 5], 10, true)
+      );
+      expect(read(kernel, solid).shells).toEqual([24]);
+      expect(kernel.volume(solid, DEFLECTION)).toBeCloseTo(
+        20 ** 3 - 10 ** 3,
+        6
+      );
+      expect(misfiledCavityCount(kernel, solid)).toBe(1);
+      expect(() =>
+        inspectExactShellExport(kernel, 'IGES', [
+          { name: 'Hollow', solids: [solid] }
+        ])
+      ).toThrow(
+        'IGES export refused: "Hollow" has a sealed internal cavity that the exact modeling engine recorded as a loose part of the outer surface'
+      );
     });
   });
 

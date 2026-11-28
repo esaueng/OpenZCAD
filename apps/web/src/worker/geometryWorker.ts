@@ -520,6 +520,12 @@ export type GeometryExportResult =
       format: 'step' | 'iges' | 'stl' | 'dxf' | 'svg';
       text: string;
       warnings: string[];
+      /**
+       * STEP and IGES: one sentence per body written with an outer shell in
+       * separate parts that share no edge, naming the body. Kept apart from
+       * `warnings`, which a STEP reads as its model PMI notes.
+       */
+      shellWarnings?: string[];
     }
   | {
       type: 'export';
@@ -1833,13 +1839,18 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                 : {})
             })
           : null;
-      const text = step
-        ? step.text
-        : request.format === 'iges'
-          ? await exact.exportIges(document, exportBodyIds, {
+      const iges =
+        request.format === 'iges'
+          ? await exact.exportIgesReport(document, exportBodyIds, {
               ...(request.units ? { units: request.units } : {}),
               ...(request.fileName ? { fileName: request.fileName } : {})
             })
+          : null;
+      const shellWarnings = (step ?? iges)?.shellWarnings ?? [];
+      const text = step
+        ? step.text
+        : iges
+          ? iges.text
           : await exact.exportStl(document, exportBodyIds, request.deflection, {
               ...(request.units ? { units: request.units } : {}),
               ...(request.angularTolerance !== undefined
@@ -1852,7 +1863,8 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         requestId: request.requestId,
         format: request.format,
         text,
-        warnings: step ? step.warnings : []
+        warnings: step ? step.warnings : [],
+        ...(shellWarnings.length > 0 ? { shellWarnings } : {})
       };
       post(result);
       post(stateFor('ready', request, { stale: false }));

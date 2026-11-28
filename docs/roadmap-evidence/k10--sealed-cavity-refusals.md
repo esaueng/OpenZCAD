@@ -18,7 +18,13 @@ volume instead. A through hole beside a cylindrical cavity builds with the
 cavity filed in the outer shell, in either order of the cuts, so exact STEP
 and IGES refuse that body by name before writing one closed shell in two
 disconnected face sets, and point to the mesh formats, which write it
-correctly. `test/sealed-cavity-operations.test.ts`
+correctly. That check reads shell connectivity from the kernel's edge
+adjacency and the sign of each closed face set from double-precision face
+meshes, so it holds 80 km from the origin and at 64 µm; an outer shell in
+separate parts that holds no cavity (two lumps, a stray mesh facet) is
+written with a warning naming the body. An intersection is called empty only
+where the kernel itself finds all of it inside the void, never from a volume
+cutoff. `test/sealed-cavity-operations.test.ts`
 pins each issue's fixture through the document with its typed record and
 sentence, the controls and the orders that build (split or draft first, then
 cut the cavity) at closed-form volume, bounds and one STEP

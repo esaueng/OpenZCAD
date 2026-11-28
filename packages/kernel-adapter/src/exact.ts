@@ -359,7 +359,7 @@ import {
 } from './step-export-metadata';
 import { repeatStepExport } from './repeat-step-export';
 import {
-  refuseMisfiledCavityExport,
+  inspectExactShellExport,
   type ExactShellFormat
 } from './misfiled-cavity-export';
 import {
@@ -935,6 +935,15 @@ export interface ExactKernelAdapter {
     bodyIds: BodyId[],
     options?: ExportUnitOptions & { fileName?: string }
   ): Promise<string>;
+  /**
+   * The same file as {@link exportIges}, with what is said of its shells:
+   * one sentence per body written with an outer shell in separate parts.
+   */
+  exportIgesReport(
+    document: ProjectDocument,
+    bodyIds: BodyId[],
+    options?: ExportUnitOptions & { fileName?: string }
+  ): Promise<IgesExportReport>;
   /**
    * I06: an IGES file's 186 solids restated as ISO 10303-21 text in
    * millimetres, the exact source the STEP import path then reads. Refuses
@@ -1695,6 +1704,20 @@ export interface StepExportReport {
    * written on a face whose surface class is not analytic; empty when none.
    */
   warnings: string[];
+  /**
+   * One sentence per written body whose outer shell is in separate parts
+   * that share no edge (two lumps in one solid, a stray facet from a mesh
+   * file), naming the body; empty when none. A body whose separate part is
+   * a sealed cavity is refused instead (`misfiled-cavity-export.ts`).
+   */
+  shellWarnings: string[];
+}
+
+/** An IGES file and what is said of the shells it holds. */
+export interface IgesExportReport {
+  text: string;
+  /** As {@link StepExportReport.shellWarnings}. */
+  shellWarnings: string[];
 }
 
 /**
@@ -1799,18 +1822,20 @@ function stepPmiEntries(
 /**
  * Refuse an exact file that would hold a sealed cavity the kernel filed in a
  * body's outer shell (`misfiled-cavity-export.ts`), naming each such body as
- * the document does. Run on the solids as they are about to be written.
+ * the document does, and return the warnings for the other bodies whose
+ * outer shell is in separate parts. Run on the solids as they are about to
+ * be written.
  */
-function refuseMisfiledCavities(
+function inspectExportShells(
   kernel: RemusKernel,
   format: ExactShellFormat,
   document: ProjectDocument,
   bodies: readonly { bodyId: BodyId; solids: number[] }[]
-): void {
+): string[] {
   const names = new Map(
     listNodesByKind(document, 'body').map((body) => [body.bodyId, body.name])
   );
-  refuseMisfiledCavityExport(
+  return inspectExactShellExport(
     kernel,
     format,
     bodies.map(({ bodyId, solids }) => ({
@@ -1833,7 +1858,7 @@ function writeStepBodies(
   /** The build the bodies came from, where the model's PMI faces resolve. */
   build?: ExactBuildResult
 ): StepExportReport {
-  refuseMisfiledCavities(kernel, 'STEP', document, bodies);
+  const shellWarnings = inspectExportShells(kernel, 'STEP', document, bodies);
   const resolved =
     build && options.protocol === 'ap242'
       ? stepPmiEntries(
@@ -1906,7 +1931,7 @@ function writeStepBodies(
         metadata
       )
   );
-  return { text, warnings };
+  return { text, warnings, shellWarnings };
 }
 
 export type {
@@ -6065,6 +6090,14 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     bodyIds: BodyId[],
     options: ExportUnitOptions & { fileName?: string } = {}
   ): Promise<string> {
+    return (await this.exportIgesReport(document, bodyIds, options)).text;
+  }
+
+  async exportIgesReport(
+    document: ProjectDocument,
+    bodyIds: BodyId[],
+    options: ExportUnitOptions & { fileName?: string } = {}
+  ): Promise<IgesExportReport> {
     const rows = await this.assemblyExportRows(document, bodyIds);
     const units = options.units ?? 'mm';
     const io = await loadRemusTranslators();
@@ -6078,14 +6111,19 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         units,
         true
       );
-      refuseMisfiledCavities(kernel, 'IGES', document, bodies);
+      const shellWarnings = inspectExportShells(
+        kernel,
+        'IGES',
+        document,
+        bodies
+      );
       const unit = { mm: 'MM', cm: 'CM', m: 'M', inch: 'IN' }[units];
       const stamp = new Date()
         .toISOString()
         .replace(/[-:]/g, '')
         .replace('T', '.')
         .slice(0, 15);
-      return decodeText(
+      const text = decodeText(
         io.exportIgesBrep(
           kernel.serializeSolids(
             new Uint32Array(bodies.flatMap(({ solids }) => solids))
@@ -6098,6 +6136,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           })
         )
       );
+      return { text, shellWarnings };
     });
   }
 
@@ -6211,14 +6250,22 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         written,
         units
       );
+      const report = writeStepBodies(
+        kernel,
+        io,
+        document,
+        bodies,
+        options,
+        build
+      );
       return {
-        text: writeStepBodies(kernel, io, document, bodies, options, build)
-          .text,
+        text: report.text,
         bodies: bodies.map(({ bodyId, solids }) => ({
           bodyId,
           solidCount: solids.length
         })),
-        skipped
+        skipped,
+        shellWarnings: report.shellWarnings
       };
     });
   }

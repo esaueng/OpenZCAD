@@ -5,6 +5,7 @@ import {
   booleanBodies,
   createProjectDocument,
   draftBody,
+  importMeshBody,
   importStepBody,
   transformBody
 } from '@openzcad/document-core';
@@ -752,6 +753,154 @@ describe('a through hole drilled beside the sealed cavity', () => {
     const alone = housing();
     expect(await adapter.exportIges(alone.document, [alone.bodyId])).toMatch(
       /\b186\b/
+    );
+    // None of them has anything said about its shell.
+    expect(
+      (await adapter.exportStepReport(cut.document, [cut.bodyId])).shellWarnings
+    ).toEqual([]);
+    expect(
+      (await adapter.exportIgesReport(alone.document, [alone.bodyId]))
+        .shellWarnings
+    ).toEqual([]);
+  }, 300_000);
+
+  // Review round 2: the check read single-precision mesh positions, which
+  // hold a point 80 km out to 8 mm, so the same body moved there read as
+  // sound and both writers emitted the disconnected shell.
+  it('is refused the same 80 km from the origin', async () => {
+    const body = drilled();
+    const far = transformBody(body.document, {
+      name: 'Move far',
+      targetBodyId: body.bodyId,
+      translation: { x: 8e7, y: 8e7, z: 8e7 }
+    }).document;
+    // Read without `built`: the display mesh is single precision, which
+    // is not this test's subject and does not close at this distance.
+    const derived = await adapter.syncDocument(far);
+    expect(blocking(derived).map((warning) => warning.message)).toEqual([]);
+    const moved = derived.bodyRepresentations[body.bodyId]!;
+    expect(moved.exportableStep).toBe(true);
+    expect(moved.volume).toBeCloseTo(STOCK - CYLINDER - HOLE, 2);
+    expectBounds(
+      { volume: moved.volume, min: moved.bbox.min, max: moved.bbox.max },
+      { x: 8e7, y: 8e7, z: 8e7 },
+      { x: 8e7 + 64, y: 8e7 + 42, z: 8e7 + 16 }
+    );
+    await expect(adapter.exportStep(far, [body.bodyId])).rejects.toThrow(
+      REFUSAL('STEP')
+    );
+    await expect(adapter.exportIges(far, [body.bodyId])).rejects.toThrow(
+      REFUSAL('IGES')
+    );
+  }, 300_000);
+});
+
+describe('an outer shell in separate parts that holds no sealed cavity', () => {
+  type Point = [number, number, number];
+  /** The twelve outward triangles of a cube of side `size` at `origin`. */
+  function cube(origin: Point, size: number): Point[][] {
+    const at = (i: number, j: number, k: number): Point => [
+      origin[0] + i * size,
+      origin[1] + j * size,
+      origin[2] + k * size
+    ];
+    const quad = (a: Point, b: Point, c: Point, d: Point): Point[][] => [
+      [a, b, c],
+      [a, c, d]
+    ];
+    return [
+      ...quad(at(0, 0, 0), at(0, 1, 0), at(1, 1, 0), at(1, 0, 0)),
+      ...quad(at(0, 0, 1), at(1, 0, 1), at(1, 1, 1), at(0, 1, 1)),
+      ...quad(at(0, 0, 0), at(1, 0, 0), at(1, 0, 1), at(0, 0, 1)),
+      ...quad(at(0, 1, 0), at(0, 1, 1), at(1, 1, 1), at(1, 1, 0)),
+      ...quad(at(0, 0, 0), at(0, 0, 1), at(0, 1, 1), at(0, 1, 0)),
+      ...quad(at(1, 0, 0), at(1, 1, 0), at(1, 1, 1), at(1, 0, 1))
+    ];
+  }
+  /** A mesh file's triangles, imported as one body. */
+  function meshBody(
+    name: string,
+    triangles: Point[][]
+  ): { document: ProjectDocument; bodyId: BodyId } {
+    return importMeshBody(createProjectDocument('Mesh shells', user), {
+      name,
+      artifactId: `artifact_${name.toLowerCase().replace(/\W+/g, '_')}`,
+      sourceName: `${name}.stl`,
+      triangleCount: triangles.length,
+      vertices: triangles.flat(2),
+      indices: triangles.flatMap((_, index) => [
+        index * 3,
+        index * 3 + 1,
+        index * 3 + 2
+      ])
+    });
+  }
+  const WARNING = (format: 'STEP' | 'IGES', name: string) =>
+    `"${name}" was written to the ${format} file with an outer surface in separate parts that share no edge, where an exact ${format} solid is expected to hold one connected shell. Some programs may repair or reject it.`;
+  const closedShells = (step: string): number =>
+    [...step.matchAll(/=\s*CLOSED_SHELL\s*\(/g)].length;
+
+  // Review round 2: a mesh file with two objects becomes one solid whose
+  // outer shell is two lumps. It is a sound solid and was exported without
+  // a word, as one CLOSED_SHELL in two face sets. It is still written; the
+  // export now names the body.
+  it('writes two lumps in one shell and warns by naming the body', async () => {
+    const { document, bodyId } = meshBody('Twin Cubes', [
+      ...cube([0, 0, 0], 1),
+      ...cube([5, 5, 5], 1)
+    ]);
+    const [body] = await built(document, [bodyId]);
+    expect(body!.volume).toBeCloseTo(2, 6);
+
+    const step = await adapter.exportStepReport(document, [bodyId]);
+    expect(closedShells(step.text)).toBe(1);
+    expect(step.shellWarnings).toEqual([WARNING('STEP', 'Twin Cubes')]);
+    expect(step.warnings).toEqual([]);
+    expect(await adapter.exportStep(document, [bodyId])).toBe(step.text);
+
+    const whole = await adapter.exportStepBodies(document);
+    expect(whole.bodies).toEqual([{ bodyId, solidCount: 1 }]);
+    expect(whole.shellWarnings).toEqual([WARNING('STEP', 'Twin Cubes')]);
+
+    const iges = await adapter.exportIgesReport(document, [bodyId]);
+    expect(iges.text).toMatch(/\b186\b/);
+    expect(iges.shellWarnings).toEqual([WARNING('IGES', 'Twin Cubes')]);
+    expect(await adapter.exportIges(document, [bodyId])).toMatch(/\b186\b/);
+  }, 300_000);
+
+  // Review round 2: a 20 mm cube with one more facet that touches nothing
+  // and faces down. The facet encloses no volume; it was read as a negative
+  // one and the body refused as holding a sealed cavity.
+  it('does not refuse a cube with a loose facet as a sealed cavity', async () => {
+    const { document, bodyId } = meshBody('Scan', [
+      ...cube([0, 0, 0], 20),
+      [
+        [30, 0, 5],
+        [30, 5, 5],
+        [35, 0, 5]
+      ]
+    ]);
+    const derived = await adapter.syncDocument(document);
+    expect(blocking(derived).map((warning) => warning.message)).toEqual([]);
+    expect(derived.bodyRepresentations[bodyId]?.exportableStep).toBe(true);
+
+    const step = await adapter.exportStepReport(document, [bodyId]);
+    expect(closedShells(step.text)).toBe(1);
+    expect(step.shellWarnings).toEqual([WARNING('STEP', 'Scan')]);
+    const iges = await adapter.exportIgesReport(document, [bodyId]);
+    expect(iges.shellWarnings).toEqual([WARNING('IGES', 'Scan')]);
+  }, 300_000);
+
+  it('still refuses a hollow mesh whose void is a closed part of the outer shell', async () => {
+    const inward = cube([5, 5, 5], 10).map(([a, b, c]) => [a!, c!, b!]);
+    const { document, bodyId } = meshBody('Hollow', [
+      ...cube([0, 0, 0], 20),
+      ...inward
+    ]);
+    const [body] = await built(document, [bodyId]);
+    expect(body!.volume).toBeCloseTo(20 ** 3 - 10 ** 3, 6);
+    await expect(adapter.exportStep(document, [bodyId])).rejects.toThrow(
+      'STEP export refused: "Hollow" has a sealed internal cavity that the exact modeling engine recorded as a loose part of the outer surface'
     );
   }, 300_000);
 });

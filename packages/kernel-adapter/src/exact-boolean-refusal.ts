@@ -325,11 +325,17 @@ export function exactBooleanOutcome(
 type CavityDiagnosis = 'sealed_cavity' | 'empty' | null;
 
 /**
- * The largest share of a filled intersection that may lie outside the
- * operands' voids and still count as nothing: both volumes are the kernel's
- * measure of the same faces, so they differ by rounding, not by tessellation.
+ * The least share of a filled intersection that must be measured outside
+ * the operands' voids before the real intersection is said to have material.
+ *
+ * The volumes compared are the kernel's measures of different bodies, each
+ * good to rounding that grows with the body's size and distance from the
+ * origin, so a smaller difference shows nothing either way. It is a bar for
+ * blaming the cavity only. It is never a bar for calling the intersection
+ * empty: a millionth of a 1 m cube is 1,000 mm³, and 975 mm³ of material
+ * outside the void was once reported as bodies that do not overlap.
  */
-const EMPTY_VOLUME_RATIO = 1e-6;
+const MATERIAL_VOLUME_RATIO = 1e-6;
 
 /**
  * Whether the intersection of two filled operands still has material once
@@ -338,44 +344,77 @@ const EMPTY_VOLUME_RATIO = 1e-6;
  * `A ∩ B` is the filled intersection minus both operands' voids, so a tool
  * that sits inside a void intersects the filled body and shares nothing with
  * the real one: the answer is no solid, and a cavity that was never going to
- * be carried is not the cause. A filled intersection larger than every void
- * together cannot be swallowed by them, which settles nearly every pair on
- * two volumes. Otherwise each hollow operand's voids are built as a solid
- * (its filled stand-in minus itself) and the part of the intersection inside
- * them is measured. One operand's voids are disjoint, so their overlap is
- * exact; two operands' voids may overlap each other, so when only their sum
- * covers the intersection nothing is established.
+ * be carried is not the cause.
+ *
+ * - `'empty'` only where the kernel itself finds nothing left: each hollow
+ *   operand's voids are built as a solid (its filled stand-in minus itself)
+ *   and subtracted from the intersection in turn, and the subtraction comes
+ *   back with no faces or as the kernel's own empty result ("target fully
+ *   contained in tool"). That is the exact classifier's answer, not a
+ *   comparison of volumes.
+ * - `'sealed_cavity'` where material is measured beyond
+ *   {@link MATERIAL_VOLUME_RATIO}: a filled intersection larger than every
+ *   void together cannot be swallowed by them, which settles nearly every
+ *   pair on two volumes; otherwise what the subtractions left, or, where one
+ *   of them refused, the intersection less the part measured inside each
+ *   operand's voids. Two operands' voids may overlap each other, so that
+ *   last figure counts the overlap twice and can only understate the
+ *   material.
+ * - null otherwise: nothing is established, and the refusal keeps the words
+ *   it had.
  */
 function intersectionBeyondVoids(
   scratch: RemusKernel,
   common: number,
   operands: readonly (readonly [own: number, filled: number])[]
 ): CavityDiagnosis {
-  if (scratch.getSolidFaces(common).length === 0) return 'empty';
+  const faceCount = (solid: number) => scratch.getSolidFaces(solid).length;
+  if (faceCount(common) === 0) return 'empty';
   const volume = (solid: number) =>
     scratch.volume(solid, MEASUREMENT_DEFLECTION);
   const shared = volume(common);
-  const negligible = shared * EMPTY_VOLUME_RATIO;
+  const measurable = shared * MATERIAL_VOLUME_RATIO;
   const hollow = operands.filter(([own, filled]) => own !== filled);
   const voidVolume = hollow.reduce(
     (total, [own, filled]) => total + volume(filled) - volume(own),
     0
   );
-  if (shared - voidVolume > negligible) return 'sealed_cavity';
-  let inVoids = 0;
+  if (shared - voidVolume > measurable) return 'sealed_cavity';
+
+  const voids: number[] = [];
   for (const [own, filled] of hollow) {
-    const voids = detailedBoolean(scratch, 'cut', filled, own);
-    if (voids.status !== 'ok') return null;
-    const overlap = detailedBoolean(scratch, 'intersect', common, voids.value);
-    if (overlap.status !== 'ok') return null;
-    const inThese =
-      scratch.getSolidFaces(overlap.value).length === 0
-        ? 0
-        : volume(overlap.value);
-    if (shared - inThese <= negligible) return 'empty';
-    inVoids += inThese;
+    const built = detailedBoolean(scratch, 'cut', filled, own);
+    if (built.status !== 'ok') return null;
+    voids.push(built.value);
   }
-  return shared - inVoids > negligible ? 'sealed_cavity' : null;
+  // What is left of the intersection outside the voids taken out so far;
+  // null once a subtraction refused for a reason other than leaving nothing.
+  let outside: number | null = common;
+  for (const cavity of voids) {
+    const cut = detailedBoolean(scratch, 'cut', outside, cavity);
+    if (cut.status === 'ok') {
+      if (faceCount(cut.value) === 0) return 'empty';
+      outside = cut.value;
+      continue;
+    }
+    if (
+      EMPTY_RESULT.test(kernelDetailString(cut.details ?? {}, 'message') ?? '')
+    ) {
+      return 'empty';
+    }
+    outside = null;
+    break;
+  }
+  if (outside !== null) {
+    return volume(outside) > measurable ? 'sealed_cavity' : null;
+  }
+  let inVoids = 0;
+  for (const cavity of voids) {
+    const overlap = detailedBoolean(scratch, 'intersect', common, cavity);
+    if (overlap.status !== 'ok') return null;
+    if (faceCount(overlap.value) > 0) inVoids += volume(overlap.value);
+  }
+  return shared - inVoids > measurable ? 'sealed_cavity' : null;
 }
 
 /**
