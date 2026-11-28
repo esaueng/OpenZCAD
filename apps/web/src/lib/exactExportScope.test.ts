@@ -110,6 +110,27 @@ describe('exact export scope (#2097, #2102)', () => {
     );
   });
 
+  it('refuses, naming the row and its error, when a row it reads failed to build', () => {
+    const exact = exactExportScope(
+      scopeOf(['a', 'm', 'b']),
+      (bodyId) =>
+        bodyId === 'a'
+          ? { buildingRow: 'Tall' }
+          : bodyId === 'm'
+            ? { failedRow: 'Wide', error: 'Sketch “Profile” did not solve.' }
+            : false,
+      name
+    );
+    // A failure outlasts a build still running, so it is said first.
+    expect(exact.unavailableReason).toBe(
+      'STEP and IGES need configuration “Wide”, which could not be built: Sketch “Profile” did not solve.'
+    );
+    expect(exact.note).toBeNull();
+    expect(exactExportControls(exact)?.unavailableReason).toBe(
+      exact.unavailableReason
+    );
+  });
+
   it('hands the controls only what they say', () => {
     expect(exactExportControls(null)).toBeNull();
     expect(

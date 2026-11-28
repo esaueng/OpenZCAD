@@ -32,3 +32,17 @@ returns the body count it wrote, so another row's file is counted as that
 row's. The palette's Export STEP and the compact File rows name the
 references left out before the export. The macOS native File menu has no
 enable mechanism, so its Export STEP… states the same reason when chosen.
+
+Round 4: STEP and IGES now take their scope from the same per-row
+selection the exporter makes. App builds every row an assembly part pins
+(`exactExportRowsToBuild`, the kernel's `assemblyExportRowIds`) in every
+workspace, not only the rows Assemble or a waiting mesh import names, so
+the scope outside Assemble drops what a pinned row hides, as the file
+does. While a pinned row in scope is still building, STEP and IGES wait
+for it and say so; a row that failed to build disables them with the
+row's name and its error, instead of waiting forever. Each configuration
+row's STEP option is now gated like the File menu and palette
+(`exactExportReasonFor`), so an active row that shows no body is off there
+too. The root test covers a scan pinned to one row beside a box pinned to
+a row that hides it, and a failed row; the e2e spec checks that case in
+Assemble and Build, and the active row's selector STEP with no body shown.

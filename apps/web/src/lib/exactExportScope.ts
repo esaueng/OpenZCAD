@@ -1,6 +1,5 @@
 import {
-  findBodyNode,
-  findFeature,
+  assemblyExportRowIds,
   getParameterHiddenBodyIds,
   type AssemblyRowDraw
 } from '@openzcad/document-core';
@@ -12,7 +11,6 @@ import {
 } from './exportScope';
 import {
   NO_ROW_DRAW,
-  exportRowDraw,
   exportScopeBodies,
   exportScopeBodyName
 } from './modelExportScope';
@@ -57,14 +55,24 @@ const MESH_ROUTE = 'as STL from Export mesh… instead';
 
 /**
  * Whether a scoped body is a mesh reference, or the configuration row
- * whose build has to say: an imported mesh no build has read yet may have
- * closed into an exact solid or stayed a reference.
+ * whose build has to say: until a part's pinned row is built, neither what
+ * that row shows of the part nor what it shows it as is known. A row that
+ * could not be built says nothing, and names why.
  */
-export type MeshReferenceRead = boolean | { buildingRow: string };
+export type MeshReferenceRead =
+  boolean | { buildingRow: string } | { failedRow: string; error: string };
 
 /** Why STEP and IGES wait: a row whose build says what they write. */
 export function exactExportBuildingMessage(rowName: string): string {
   return `Building configuration “${rowName}” — try again in a moment.`;
+}
+
+/** Why STEP and IGES cannot start: a row they depend on did not build. */
+export function exactExportRowFailedMessage(
+  rowName: string,
+  error: string
+): string {
+  return `STEP and IGES need configuration “${rowName}”, which could not be built: ${error}`;
 }
 
 function quotedList(names: readonly string[]): string {
@@ -123,18 +131,24 @@ export function exactExportScope(
   const bodyIds: BodyId[] = [];
   const meshReferenceIds: BodyId[] = [];
   let building: string | null = null;
+  let failed: string | null = null;
   for (const bodyId of scope.bodyIds as BodyId[]) {
     const read = isMeshReference(bodyId);
-    if (typeof read === 'object') building ??= read.buildingRow;
-    else (read ? meshReferenceIds : bodyIds).push(bodyId);
+    if (typeof read === 'boolean')
+      (read ? meshReferenceIds : bodyIds).push(bodyId);
+    else if ('failedRow' in read)
+      failed ??= exactExportRowFailedMessage(read.failedRow, read.error);
+    else building ??= exactExportBuildingMessage(read.buildingRow);
   }
-  if (building !== null)
+  // A failed row stays failed until the document changes; a build lands.
+  const waiting = failed ?? building;
+  if (waiting !== null)
     return {
       bodyIds,
       meshReferenceIds,
       meshReferenceNames: meshReferenceIds.map(bodyName),
       note: null,
-      unavailableReason: exactExportBuildingMessage(building),
+      unavailableReason: waiting,
       scopeLabel: null
     };
   const names = meshReferenceIds.map(bodyName);
@@ -168,17 +182,18 @@ export function exactExportControls(
 /**
  * Whether a scoped body is a mesh reference, read from the representation
  * its file would be written from. F06: a body Assemble draws from a part's
- * own row is that row's built body. While that row is not built, any build
- * of the body the part was made from says, since an imported mesh closes
- * into a solid, or does not, alike in every row. Without one (the active
- * row suppresses it and no row is built), its source decides: a body no
- * mesh import made is exact, and a mesh import waits for the row. A pinned
- * exact body stays exact, so the kernel still refuses its export.
+ * own row is that row's built body, read by the same selection the exporter
+ * makes (`assemblyRowDrawnParts`, `exportRowDraw`). While that row is not
+ * built, STEP and IGES wait for it: the row decides whether the part is in
+ * the file at all, not only what it is. A row that could not be built
+ * (`rowError`) is named with its error. A pinned exact body stays exact, so
+ * the kernel still refuses its export.
  */
 export function scopedMeshReference(
   document: ProjectDocument,
   draw: AssemblyRowDraw,
-  rowDocument: (rowId: string) => ProjectDocument | null | undefined
+  rowDocument: (rowId: string) => ProjectDocument | null | undefined,
+  rowError: (rowId: string) => string | null | undefined = () => null
 ): (bodyId: BodyId) => MeshReferenceRead {
   const own = (source: ProjectDocument, bodyId: BodyId) =>
     ownEntry(source.derived.bodyRepresentations, bodyId);
@@ -187,41 +202,25 @@ export function scopedMeshReference(
     if (!part) return own(document, bodyId)?.meshReference === true;
     const row =
       part.pending || part.rowBodyId === null ? null : rowDocument(part.rowId);
-    const shown = row && part.rowBodyId ? own(row, part.rowBodyId) : undefined;
-    if (shown) return shown.meshReference === true;
-    const built = [
-      document,
-      ...(document.configurations?.rows ?? []).map((entry) =>
-        rowDocument(entry.id)
-      )
-    ]
-      .map((source) => (source ? own(source, part.componentBodyId) : undefined))
-      .find((representation) => representation !== undefined);
-    if (built) return built.meshReference === true;
-    const node = findBodyNode(document, part.componentBodyId);
-    const source = node ? findFeature(document, node.featureId) : undefined;
-    return source?.featureKind === 'imported-mesh'
-      ? { buildingRow: part.rowName }
-      : false;
+    if (row && part.rowBodyId)
+      return own(row, part.rowBodyId)?.meshReference === true;
+    const error = rowError(part.rowId);
+    return error
+      ? { failedRow: part.rowName, error }
+      : { buildingRow: part.rowName };
   };
 }
 
 /**
- * F06: the rows whose build STEP and IGES of `document` would wait on
- * (`scopedMeshReference`'s `buildingRow`) while no row is built: a part
- * pinned to another row whose body comes from a mesh import the active row
- * does not build. Nothing else asks for those rows outside Assemble, so
- * App builds them for the export (`useConfigurationRowGeometry`), and the
- * wait ends in the row's answer rather than lasting.
+ * F06: the rows STEP and IGES of `document` read (`scopedMeshReference`):
+ * every row an assembly part pins, other than the active one, in whatever
+ * workspace. Each decides what its part adds to or removes from the file,
+ * as the exporter builds it (`assemblyExportRowIds`), so App builds them
+ * all (`useConfigurationRowGeometry`) and the controls read the selection
+ * the export makes.
  */
 export function exactExportRowsToBuild(document: ProjectDocument): string[] {
-  const draw = exportRowDraw(document, () => null);
-  if (draw.fromRow.size === 0) return [];
-  const read = scopedMeshReference(document, draw, () => null);
-  const rows = new Set<string>();
-  for (const [bodyId, part] of draw.fromRow)
-    if (typeof read(bodyId) === 'object') rows.add(part.rowId);
-  return [...rows].sort();
+  return assemblyExportRowIds(document).sort();
 }
 
 /**

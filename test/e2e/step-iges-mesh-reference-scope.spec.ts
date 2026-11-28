@@ -1,12 +1,15 @@
 import type { Page } from '@playwright/test';
 import {
+  addAssemblyComponents,
   addConfigurationColumn,
   addConfigurationRow,
   addPrimitiveFeature,
   createConfigurations,
   createProjectDocument,
+  findBodyNode,
   importMeshBody,
-  setConfigurationCell
+  setConfigurationCell,
+  updateAssemblyComponent
 } from '@openzcad/document-core';
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
 import { writeAsciiStl } from '@openzcad/io-stl';
@@ -162,7 +165,11 @@ function scanConfigurations(scanInSmall = true) {
 }
 
 /** Opens `document` as a new project and waits for its build. */
-async function openScanRows(page: Page, document: ProjectDocument) {
+async function openScanRows(
+  page: Page,
+  document: ProjectDocument,
+  activeRow = 'Small'
+) {
   await stubApi(page);
   await page.route('**/api/projects', (route) =>
     route.request().method() === 'POST'
@@ -187,7 +194,9 @@ async function openScanRows(page: Page, document: ProjectDocument) {
       .getByRole('group', { name: 'Workspace status' })
       .getByLabel(/ · \d+ features? · \d+ bod(y|ies)\. Sync /)
   ).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByRole('radio', { name: 'Use Small' })).toBeChecked();
+  await expect(
+    page.getByRole('radio', { name: `Use ${activeRow}` })
+  ).toBeChecked();
 }
 
 /**
@@ -283,7 +292,21 @@ test("File STEP and IGES follow View's row when the active row shows no body", a
   await menu.locator('summary').click();
   await expect(step).toBeDisabled();
   await expect(iges).toBeDisabled();
+  await expect(step).toHaveAttribute('title', 'Show a body before exporting.');
   await page.keyboard.press('Escape');
+  // The active row's own export selector gates STEP as File does; Large's,
+  // which shows its plate, stays on.
+  const smallStep = page
+    .getByLabel('Export Small')
+    .locator('option[value="step"]');
+  await expect(smallStep).toBeDisabled();
+  await expect(smallStep).toHaveAttribute(
+    'title',
+    'Show a body before exporting.'
+  );
+  await expect(
+    page.getByLabel('Export Large').locator('option[value="step"]')
+  ).toBeEnabled();
 
   await page
     .getByRole('group', { name: 'Workspace mode' })
@@ -310,3 +333,106 @@ test("File STEP and IGES follow View's row when the active row shows no body", a
   );
   expect(errors).toEqual([]);
 });
+
+/**
+ * F06: STEP and IGES read every row an assembly part pins, in any
+ * workspace, as the exporter does. Narrow (active) shows the block and
+ * suppresses the scan; the scan's part shows Wide (a mesh reference there),
+ * the block's part shows Tall, which hides it. Assemble draws the scan
+ * alone, so STEP and IGES are off there and in Build alike.
+ */
+test(
+  'STEP and IGES read every pinned row, in Assemble and in Build',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(150_000);
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    let document = addPrimitiveFeature(
+      createProjectDocument('Pinned rows', toUserId('user_e2e')),
+      {
+        name: 'Block',
+        bodyName: 'Block',
+        primitiveKind: 'box',
+        dimensions: { width: 20, height: 10, depth: 4 }
+      }
+    );
+    const [block] = document.bodyOrder;
+    const imported = importMeshBody(document, {
+      name: 'Scan',
+      artifactId: 'artifact_pinned_rows',
+      sourceName: 'scan.stl',
+      ...coincidentBoxSoup()
+    });
+    document = imported.document;
+    const suppressed = {
+      kind: 'suppression',
+      featureId: findBodyNode(document, imported.bodyId)!.featureId
+    } as const;
+    const blockShown = { kind: 'body', bodyId: block! } as const;
+    document = createConfigurations(document, {
+      rowId: 'narrow',
+      name: 'Narrow'
+    });
+    for (const column of [suppressed, blockShown])
+      document = addConfigurationColumn(document, { column });
+    document = addConfigurationRow(document, { rowId: 'wide', name: 'Wide' });
+    document = addConfigurationRow(document, { rowId: 'tall', name: 'Tall' });
+    for (const [rowId, column, value] of [
+      ['narrow', suppressed, true],
+      ['wide', suppressed, false],
+      ['tall', blockShown, false]
+    ] as const)
+      document = setConfigurationCell(document, { rowId, column, value });
+    document = addAssemblyComponents(document, {
+      components: [
+        {
+          componentId: 'c_block',
+          name: 'Block',
+          bodyId: block!,
+          grounded: true
+        },
+        {
+          componentId: 'c_scan',
+          name: 'Scan',
+          bodyId: imported.bodyId,
+          grounded: true
+        }
+      ]
+    });
+    document = updateAssemblyComponent(document, {
+      componentId: 'c_scan',
+      configurationId: 'wide'
+    });
+    document = updateAssemblyComponent(document, {
+      componentId: 'c_block',
+      configurationId: 'tall'
+    });
+    await openScanRows(page, document, 'Narrow');
+
+    const only =
+      'STEP and IGES need an exact solid, and “Scan” is a mesh reference. Export it as STL from Export mesh… instead.';
+    const menu = page.locator('details.file-menu');
+    const step = menu.getByRole('button', { name: /^Export STEP/ });
+    const iges = menu.getByRole('button', { name: 'Export IGES' });
+    const workspace = (name: string) =>
+      page
+        .getByRole('group', { name: 'Workspace mode' })
+        .getByRole('button', { name, exact: true })
+        .click();
+    for (const mode of ['Assemble', 'Build']) {
+      await workspace(mode);
+      await expect
+        .poll(async () => {
+          if ((await menu.getAttribute('open')) === null)
+            await menu.locator('summary').click();
+          return step.getAttribute('title');
+        })
+        .toBe(only);
+      await expect(step).toBeDisabled();
+      await expect(iges).toBeDisabled();
+      await page.keyboard.press('Escape');
+    }
+    expect(errors).toEqual([]);
+  }
+);
