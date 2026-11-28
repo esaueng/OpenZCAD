@@ -435,6 +435,44 @@ describe("puts the document's unit after a refused chamfer's sizes", () => {
   });
 });
 
+// Preview check of #2440: an inch view of a millimetre model quoted a
+// fillet's sizes in millimetres on History's card.
+it("writes a refused fillet's sizes in the document's display unit", () => {
+  const message =
+    'Feature "Round corners": Fillet could not be created on 1 selected edge with radius 12.7. Try a smaller radius: radius 6.35 builds here.';
+  const { document, fillet } = plateAndFillet();
+  render(
+    <FeatureHistoryPanel
+      document={{
+        ...document,
+        units: 'mm',
+        displayUnits: 'inch',
+        derived: { ...document.derived, warnings: [message] }
+      }}
+      featureWarnings={[
+        {
+          featureId: fillet.featureId,
+          featureName: 'Round corners',
+          kind: 'build-failed',
+          message,
+          kernelRefusal: {
+            family: 'blend',
+            category: 'quality_refused',
+            code: 'edge_modifier_refused'
+          }
+        }
+      ]}
+      selectedId={fillet.id}
+      failure={null}
+      onSelect={vi.fn()}
+      onDismissFailure={vi.fn()}
+    />
+  );
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'Fillet could not be created on 1 selected edge with radius 0.5 in. Try a smaller radius: radius 0.25 in builds here.'
+  );
+});
+
 // Review of #2405: a chamfer named with quotes and a size of its own kept
 // its name in front of the sentence, and the name's number took the unit.
 it('puts the unit after the refused size, not in a quoted feature name', () => {

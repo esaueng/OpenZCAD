@@ -299,6 +299,8 @@ interface ViewerShellProps {
   onOffsetPreview(offset: number, exactGeometry?: boolean): void;
   /** The viewer's mesh proxy offset as drawn (ModelViewer `onOffsetProxyShown`). */
   onOffsetProxyShown?: (offset: number | null) => void;
+  /** The viewer's cylinder radius proxy as drawn (ModelViewer `onCylinderRadiusProxyShown`). */
+  onCylinderRadiusProxyShown?: ModelViewerProps['onCylinderRadiusProxyShown'];
   onOffsetCommit: ModelViewerProps['onOffsetCommit'];
   onOffsetCancel: ModelViewerProps['onOffsetCancel'];
   offsetPreviewInvalid: boolean;
@@ -598,6 +600,7 @@ export function ViewerShell({
   offsetDragTarget,
   onOffsetPreview,
   onOffsetProxyShown,
+  onCylinderRadiusProxyShown,
   onOffsetCommit,
   onOffsetCancel,
   offsetPreviewInvalid,
@@ -1114,6 +1117,7 @@ export function ViewerShell({
             : onOffsetPreview
         }
         onOffsetProxyShown={onOffsetProxyShown}
+        onCylinderRadiusProxyShown={onCylinderRadiusProxyShown}
         onOffsetCommit={(value, reading) => {
           if (!datumHandle || !onDatumOffsetDrag)
             return onOffsetCommit(value, reading);

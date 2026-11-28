@@ -11,7 +11,7 @@ import {
 const AXES = ['x', 'y', 'z'] as const;
 // Float32 mesh and clipping arithmetic, as in the extrude's section check: a
 // face lying in the cut plane itself is drawn, so it never counts as hidden.
-const FLOAT32_CLIP_SLACK = 16 * 2 ** -23;
+export const FLOAT32_CLIP_SLACK = 16 * 2 ** -23;
 
 /** The note the command bar shows while a section cut hides the offset. */
 export const FACE_OFFSET_SECTION_NOTE = 'Section view hides part of this face';

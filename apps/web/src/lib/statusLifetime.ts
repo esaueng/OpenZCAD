@@ -82,6 +82,17 @@ export function statusExpiresAt(entry: {
   return entry.sticky ? null : entry.at + STATUS_LIFETIME_MS;
 }
 
+/**
+ * Takes a message off the bar at once, but only while the bar still shows
+ * it: one that has turned false (the bodies a notice named as missing are
+ * built again) must not stand, while a newer message set since stays. A
+ * sticky mode line is never withdrawn this way.
+ */
+export function withdrawStatus(entry: StatusEntry, text: string): StatusEntry {
+  if (entry.sticky || entry.text !== text || entry.at === 0) return entry;
+  return { ...entry, at: 0 };
+}
+
 export function retireStatus(entry: StatusEntry, now: number): StatusEntry {
   if (entry.sticky || now - entry.at < STATUS_SETTLE_MS) {
     return entry;

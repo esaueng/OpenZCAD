@@ -17,6 +17,7 @@ import {
   SPLIT_PLANE_TOUCHES,
   SPLIT_SEALED_CAVITY,
   TARGET_BODY_UNAVAILABLE,
+  editOperandMissingNotice,
   editTargetMissingSentence,
   plainRefusal,
   plainRefusalSentence,
@@ -872,11 +873,55 @@ describe('an edit whose target body is not built', () => {
     expect(plainRefusal(sentence!).message).toBe(sentence);
   });
 
+  it("words a Mirror's own missing-source code the same way", () => {
+    expect(
+      editTargetMissingSentence({ code: 'mirror_source_unavailable' }, 'mirror')
+    ).toBe(
+      "This mirror's body isn't built at this point in the history, so there is nothing to pick. Its feature may be suppressed or may have failed: fix or restore that feature in History, or delete this mirror."
+    );
+  });
+
   it('says nothing for another code, or none', () => {
     expect(
-      editTargetMissingSentence({ code: 'mirror_source_unavailable' }, 'fillet')
+      editTargetMissingSentence({ code: 'blend_failed' }, 'fillet')
     ).toBeNull();
     expect(editTargetMissingSentence({}, 'fillet')).toBeNull();
+  });
+});
+
+// A boolean whose operand is not built keeps its re-pick (its list takes
+// another body), but names the body and how to restore it, from the code.
+describe('an edit whose boolean operand is not built', () => {
+  const code = { code: 'target_body_unavailable' };
+
+  it('names one operand, and whether the list is picked again', () => {
+    expect(editOperandMissingNotice(code, 'Subtract 1', ['Peg'], true)).toBe(
+      "Subtract 1: Peg isn't built at this point in the history · restore its feature in History, or pick its bodies again, in order."
+    );
+    expect(editOperandMissingNotice(code, 'Subtract 1', ['Peg'], false)).toBe(
+      "Subtract 1: Peg isn't built at this point in the history · restore its feature in History, or pick another body in its place."
+    );
+  });
+
+  it('names several, and stands in for one with no name', () => {
+    expect(
+      editOperandMissingNotice(code, 'Union 2', ['Block', null, 'Rod'], false)
+    ).toBe(
+      "Union 2: Block, A body and Rod aren't built at this point in the history · restore their features in History, or pick other bodies in their place."
+    );
+  });
+
+  it('says nothing for another code, or with no operand to name', () => {
+    expect(
+      editOperandMissingNotice(
+        { code: 'mirror_source_unavailable' },
+        'Union 2',
+        ['Peg'],
+        true
+      )
+    ).toBeNull();
+    expect(editOperandMissingNotice({}, 'Union 2', ['Peg'], true)).toBeNull();
+    expect(editOperandMissingNotice(code, 'Union 2', [], true)).toBeNull();
   });
 });
 

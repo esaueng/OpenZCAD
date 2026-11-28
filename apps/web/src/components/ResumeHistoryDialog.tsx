@@ -5,6 +5,7 @@ import {
   plainRefusalSentence,
   type RefusalClassification
 } from '../lib/refusalLanguage';
+import type { RefusalSizeUnit } from '../lib/inPlace/sizeRefusal';
 
 export interface ResumeHistoryDialogProps {
   /**
@@ -20,19 +21,23 @@ export interface ResumeHistoryDialogProps {
   /**
    * The resumed features that would not rebuild, each with its reason and,
    * when the rebuild typed it, its record: a typed code is worded from the
-   * code, as the command bar words it.
+   * code, as the command bar words it. `step` is the feature's place in
+   * history, set when another feature shares its name (`withNamesakeSteps`),
+   * so two rows called "Fillet 1" read apart.
    */
   failures: readonly {
     name: string;
+    step?: number;
     reason: string;
     kernelRefusal?: RefusalClassification;
   }[];
   /**
-   * The document's length unit as shown (`displayLengthName`), put after
-   * every size a fillet or chamfer refusal quotes, as the command bar does.
-   * Absent, sizes are shown bare.
+   * How a fillet or chamfer refusal's sizes are shown, as the command bar
+   * shows them: the document (its stored and display units), which writes
+   * each size in the display unit, or a bare unit name. Absent, sizes are
+   * shown bare.
    */
-  unitLabel?: string | null;
+  unitLabel?: RefusalSizeUnit | null;
   /** Keep the rollback, or the row, paused. Nothing changes. */
   onKeep(): void;
   /** Commit the move as one undoable step, failures and all. */
@@ -97,7 +102,8 @@ export function ResumeHistoryDialog({
           <ul className="delete-feature-dependents">
             {named.map((failure, index) => (
               <li key={`${index}-${failure.name}`}>
-                <strong>{failure.name}</strong>:{' '}
+                <strong>{failure.name}</strong>
+                {failure.step !== undefined && ` (step ${failure.step})`}:{' '}
                 {plainRefusalSentence(
                   failure.reason,
                   failure.kernelRefusal,

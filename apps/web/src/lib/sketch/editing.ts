@@ -9,7 +9,7 @@ import type {
   SketchSolveAnchor,
   SketchSolveOutcome
 } from '@openzcad/kernel-adapter/exact';
-import { displayLengthName, ownEntry } from '@openzcad/shared';
+import { ownEntry } from '@openzcad/shared';
 import type {
   EntityId,
   ProjectDocument,
@@ -64,7 +64,7 @@ export async function checkSketchEdit(
         ownEntry(derived.bodyRepresentations, target.resultBodyId)
       ),
       documentMoved: false,
-      unit: displayLengthName(document.units)
+      unit: document
     });
     if (refusal)
       throw new FeatureBuildError(

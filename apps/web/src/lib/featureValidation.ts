@@ -8,7 +8,11 @@ import {
   type CommandDiagnostic
 } from './interaction/machine';
 import { plainRefusal, type RefusalClassification } from './refusalLanguage';
-import { blendSizesWithUnit, withoutFeatureLead } from './inPlace/sizeRefusal';
+import {
+  blendSizesWithUnit,
+  withoutFeatureLead,
+  type RefusalSizeUnit
+} from './inPlace/sizeRefusal';
 
 /**
  * A refusal in the two pieces the card shows: the sentence a person reads,
@@ -92,11 +96,12 @@ export interface ValidatedFeatureVerdictInput {
   bodyPresent: boolean;
   documentMoved: boolean;
   /**
-   * The document's length unit as shown (`displayLengthName`), written
-   * after each size a refused fillet or chamfer quotes, as the command bar,
-   * History's failing step and Resume write it. Absent, sizes stay bare.
+   * How each size a refused fillet or chamfer quotes is written, as the
+   * command bar, History's failing step and Resume write it: the document,
+   * which writes it in its display unit, or a bare unit name after it
+   * (`RefusalSizeUnit`). Absent, sizes stay bare.
    */
-  unit?: string | null;
+  unit?: RefusalSizeUnit | null;
 }
 
 /**

@@ -1062,6 +1062,7 @@ import {
 } from './lib/platformShortcut';
 import {
   retireStatus,
+  withdrawStatus,
   statusEntryTone,
   type StatusEntry
 } from './lib/statusLifetime';
@@ -1074,7 +1075,7 @@ import type {
 } from './components/NumericKeypad';
 import type { DimensionMode } from './lib/keypad';
 import { usePreviewVerdict } from './hooks/usePreviewVerdict';
-import { evaluateKeypadInput } from './lib/keypad';
+import { evaluateEntryWithStored } from './lib/keypad';
 import {
   inPlacePanelSections,
   inPlacePanelState,
@@ -1273,6 +1274,11 @@ import {
   shownFaceOffset
 } from './lib/faceOffsetSectionVisibility';
 import { SectionHidesEditNotice } from './components/SectionHidesEditNotice';
+import {
+  drawnEditPoints,
+  sectionHidesEditPoints
+} from './lib/editSectionVisibility';
+import type { DrawnBounds } from './lib/drawnOffsetReport';
 import type {
   ExtrudeFaceTarget,
   ExtrudeFormValue,
@@ -2314,6 +2320,7 @@ import {
   inPlaceEditOwnRefusal,
   inPlaceEditSeed,
   inPlaceEditSourceSketchIds,
+  inPlaceEditUnbuiltTarget,
   inPlaceFeatureUpdate,
   inPlaceToolForFeature,
   recheckedCurvePicks,
@@ -2324,6 +2331,8 @@ import { PreviewRebuilds } from './lib/previewRebuilds';
 import {
   blendPreviewSelectionKey,
   canReuseBlendPreview,
+  edgeCommitSize,
+  type EdgeCommitSource,
   geometryPreviewSelectionKey,
   newBlendValidationTarget
 } from './lib/interaction/blendPreview';
@@ -2390,6 +2399,7 @@ import {
   rowResumeAlreadyFailing,
   withFeatureAttribution,
   validateHistoryResume,
+  withNamesakeSteps,
   type RollbackMarkerMove,
   type RowResume
 } from './lib/historyResume';
@@ -5328,6 +5338,13 @@ export function App() {
    * viewer reports it (`onOffsetProxyShown`); null while it draws the part.
    */
   const [proxyFaceOffset, setProxyFaceOffset] = useState<number | null>(null);
+  /**
+   * The box the viewer's own radial proxy draws what it moved into for a
+   * cylinder radius drag, as the viewer reports it
+   * (`onCylinderRadiusProxyShown`); null while it draws the part as it is.
+   */
+  const [proxyRadiusBounds, setProxyRadiusBounds] =
+    useState<DrawnBounds | null>(null);
   const submittedOffsetExpression = useRef<{
     document: ProjectDocument;
     key: string;
@@ -14636,13 +14653,25 @@ export function App() {
         ),
       datumAxis: (featureId) => current.derived.datumAxes?.[featureId] ?? null,
       bodyVertices: (bodyId) => representations[bodyId]?.mesh.vertices ?? null,
+      bodyName: (bodyId) => findBodyNode(current, bodyId)?.name ?? null,
       // The feature's own typed refusal in the rebuild `current` carries:
-      // a missing target body leaves its edit nothing to pick.
-      ownRefusal: inPlaceEditOwnRefusal(
-        feature.featureId,
-        current.derived,
-        featureAttribution
-      )
+      // a missing target body leaves its edit nothing to pick. A feature
+      // that is not built itself (suppressed with the feature that makes its
+      // body) has none, so the settled model says whether its body is there.
+      ownRefusal:
+        inPlaceEditOwnRefusal(
+          feature.featureId,
+          current.derived,
+          featureAttribution
+        ) ??
+        (exactGeometryReadyRef.current
+          ? inPlaceEditUnbuiltTarget(
+              feature.data,
+              (bodyId) =>
+                ownEntry(current.derived.bodyRepresentations, bodyId) !==
+                undefined
+            )
+          : null)
     });
   }
 
@@ -31180,7 +31209,9 @@ export function App() {
     },
     publishPreview: setPreviewDoc,
     editRestDocument: inPlaceEditRestDocument,
-    onStatus: setStatus
+    onStatus: setStatus,
+    retireStatus: (message) =>
+      setStatusEntry((current) => withdrawStatus(current, message))
   });
   // A value keypad opens from an armed handle, a running command or a tool
   // card. Load it once one is up, so a keypad that beats the idle warm-up
@@ -31938,12 +31969,20 @@ export function App() {
    * A value typed in the Options panel: a number or an expression, as the
    * keypad takes it, refused (false) where the keypad would refuse it.
    */
-  function commitInPlacePanelValue(valueId: string, text: string): boolean {
+  /**
+   * A value typed into the in-place Options panel. `stored` is a refusal's
+   * proved size behind `text`, committed as it is (`evaluateEntryWithStored`).
+   */
+  function commitInPlacePanelValue(
+    valueId: string,
+    text: string,
+    stored?: number
+  ): boolean {
     const valueSpec = inPlaceSpec?.values.find(
       (candidate) => candidate.id === valueId
     );
     if (!valueSpec) return false;
-    const evaluation = evaluateKeypadInput(
+    const evaluation = evaluateEntryWithStored(
       text,
       // I03: a plain number is read in the display unit, as it was shown.
       valueSpec.unit === 'length'
@@ -31952,7 +31991,8 @@ export function App() {
           ? 'deg'
           : 'count',
       inPlaceUnits,
-      parameterScope.scope
+      parameterScope.scope,
+      stored
     );
     if (!evaluation.ok || evaluation.value === undefined) {
       // Refused, so Done waits: it would take the value held while the
@@ -33635,6 +33675,73 @@ export function App() {
     proxyFaceOffset
   ]);
 
+  // The same for the radial face edits, a cylinder's radius and a fillet's:
+  // read from what the viewer draws for them. Its radial proxy while it
+  // reports one (the box of all it moved: wall, rim rounds, caps), else the
+  // drawn exact frame's new geometry, else the picked face where it is.
+  const radialHiddenBySection = useMemo(() => {
+    if (
+      !offsetSectionView ||
+      interaction.mode !== 'face' ||
+      (interaction.op !== 'resize-cylinder-radius' &&
+        interaction.op !== 'edit-fillet')
+    ) {
+      return false;
+    }
+    const { target } = interaction;
+    return sectionHidesEditPoints(
+      drawnEditPoints({
+        committed: representations,
+        drawn: viewerBodies,
+        faces: [{ bodyId: target.bodyId, topologyId: target.topologyId }],
+        hiddenBodyIds,
+        radialProxy:
+          interaction.op === 'resize-cylinder-radius' ? proxyRadiusBounds : null
+      }),
+      offsetSectionView
+    );
+  }, [
+    offsetSectionView,
+    interaction,
+    representations,
+    viewerBodies,
+    hiddenBodyIds,
+    proxyRadiusBounds
+  ]);
+
+  // The in-place tools that rebuild the faces they are given (Draft, Shell,
+  // Solid offset, Thicken): their command bar says so too when the cut
+  // hides part of the picked faces or of what their drawn preview adds or
+  // moves. A refused value keeps its last preview drawn, which this reads.
+  const inPlaceFaceTool =
+    inPlace.active &&
+    (inPlace.tool === 'draft' ||
+      inPlace.tool === 'shell' ||
+      inPlace.tool === 'solid-offset' ||
+      inPlace.tool === 'thicken');
+  const inPlaceFaces = inPlace.slots.faces;
+  const inPlaceHiddenBySection = useMemo(() => {
+    if (!offsetSectionView || !inPlaceFaceTool || inPlaceFaces.length === 0) {
+      return false;
+    }
+    return sectionHidesEditPoints(
+      drawnEditPoints({
+        committed: representations,
+        drawn: viewerBodies,
+        faces: inPlaceFaces,
+        hiddenBodyIds
+      }),
+      offsetSectionView
+    );
+  }, [
+    offsetSectionView,
+    inPlaceFaceTool,
+    inPlaceFaces,
+    representations,
+    viewerBodies,
+    hiddenBodyIds
+  ]);
+
   // M07: the armed face set's faces, for their direction ticks.
   const offsetSetTarget =
     interaction.mode === 'face' &&
@@ -34682,8 +34789,16 @@ export function App() {
         });
   }
 
-  /** Edge-radius drag released (or exact entry): commit fillet/chamfer. */
-  function handleEdgeCommit(size: number, exact?: ParamValue) {
+  /**
+   * Edge-radius drag released (or exact entry): commit fillet/chamfer.
+   * `source` says whether the size was dragged, typed, or a stored size
+   * (tried or kept), which `edgeCommitSize` commits as it is.
+   */
+  function handleEdgeCommit(
+    size: number,
+    exact?: ParamValue,
+    source: EdgeCommitSource = 'drag'
+  ) {
     if (!requireDisplayedGeometryComplete()) {
       return;
     }
@@ -34694,7 +34809,7 @@ export function App() {
     if (interaction.mode !== 'edges') {
       return;
     }
-    const rounded = Math.round(size * 1000) / 1000;
+    const rounded = edgeCommitSize(size, source);
     if (rounded <= 0) {
       const message =
         interaction.op === 'fillet'
@@ -34803,7 +34918,9 @@ export function App() {
       current
         ? {
             ...current,
-            initial: String(Math.round(size * 100) / 100),
+            // The proved size itself: rounding it to hundredths could
+            // enter one the adapter never built.
+            initial: String(size),
             selectInitial: false,
             // A proved document-unit size, not typed keys (I03).
             initialIsStored: true
@@ -36375,7 +36492,7 @@ export function App() {
                   keepingLastValid: true
                 });
               } else {
-                handleEdgeCommit(keepValue);
+                handleEdgeCommit(keepValue, undefined, 'stored');
               }
             } else {
               handleRegionExtrudeCommit(keepValue);
@@ -41544,7 +41661,7 @@ export function App() {
   // the slot: its last valid preview stays drawn, and the cut can hide it.
   // The compact workspace reads it in its sheet, as it does a refusal.
   const offsetSectionNoteShown =
-    offsetHiddenBySection &&
+    (offsetHiddenBySection || radialHiddenBySection) &&
     !modelingLocked &&
     !savePreviewActive &&
     !liveSessionConnecting;
@@ -43638,6 +43755,7 @@ export function App() {
             }
             onOffsetPreview={handleOffsetPreview}
             onOffsetProxyShown={setProxyFaceOffset}
+            onCylinderRadiusProxyShown={setProxyRadiusBounds}
             onOffsetCommit={(value, reading) => {
               if (interactionRef.current.mode === 'region') {
                 regionDistanceSetter.current?.(Math.round(value * 1000) / 1000);
@@ -44318,6 +44436,17 @@ export function App() {
                       scope={parameterScope.scope}
                       anchorRef={keypadAnchorRef}
                       onDimensionModeChange={setCylinderDimensionMode}
+                      // A phone's sheet covers the guidance row, so the
+                      // section note stands in the sheet instead.
+                      {...(keypad.kind === 'offset' && offsetSectionNoteShown
+                        ? {
+                            sectionNote: (
+                              <SectionHidesEditNotice
+                                onTurnOff={turnSectionViewOff}
+                              />
+                            )
+                          }
+                        : {})}
                       {...(keypad.kind === 'extrude'
                         ? {
                             onEntryError: setRegionExtrudeEntryError,
@@ -44406,7 +44535,7 @@ export function App() {
                           ? shownOffsetLimit(interaction.error).message
                           : null
                       }
-                      onCommit={(value, raw) => {
+                      onCommit={(value, raw, stored) => {
                         const dimensionDraft = sketchDimensionDraft;
                         const editDraft = sketchEditDraft;
                         setKeypad(null);
@@ -44449,7 +44578,8 @@ export function App() {
                         if (keypad.kind === 'edge') {
                           handleEdgeCommit(
                             value,
-                            isExpression ? raw : undefined
+                            isExpression ? raw : undefined,
+                            stored ? 'stored' : 'typed'
                           );
                         } else if (keypad.kind === 'radius') {
                           handleCylinderRadiusCommit(
@@ -45326,7 +45456,7 @@ export function App() {
                         ? refusalReveal.count
                         : 0
                     }
-                    unitLabel={displayLengthName(doc.units)}
+                    unitLabel={doc}
                     onTrySize={tryRefusalSize}
                     onPickAnother={pickAnotherAfterRefusal}
                     pickAnotherLabel={
@@ -45393,7 +45523,12 @@ export function App() {
                   // last request that built stays on screen meanwhile.
                   refusalInput={inPlace.refusalInput}
                   refusalPick={inPlace.refusalPick}
-                  unitLabel={displayLengthName(doc.units)}
+                  notice={
+                    inPlaceHiddenBySection && !savePreviewActive ? (
+                      <SectionHidesEditNotice onTurnOff={turnSectionViewOff} />
+                    ) : null
+                  }
+                  unitLabel={doc}
                   onTrySize={(dimension, size) => {
                     // The proved size is stored-unit; the panel reads a
                     // plain number in the display unit (I03).
@@ -45408,7 +45543,10 @@ export function App() {
                         lengthValue,
                         inPlaceUnits,
                         inPlaceShownUnits
-                      )
+                      ),
+                      // The proved size itself, not its display text read
+                      // back through a conversion.
+                      size
                     );
                   }}
                   canFinish={
@@ -46257,8 +46395,15 @@ export function App() {
             <ResumeHistoryDialog
               action={pendingResume.label}
               {...(pendingResume.row ? { row: pendingResume.row } : {})}
-              failures={pendingResume.failures}
-              unitLabel={doc ? displayLengthName(doc.units) : null}
+              failures={
+                doc
+                  ? withNamesakeSteps(
+                      pendingResume.failures,
+                      listFeaturesInOrder(doc)
+                    )
+                  : pendingResume.failures
+              }
+              unitLabel={doc}
               onKeep={() => {
                 setPendingResume(null);
                 setStatus(

@@ -4,6 +4,7 @@ import {
   collectPreviewTargets,
   type PreviewDeformation
 } from '../render/previewDeformation';
+import { forEachDrawnPoint } from '../render/drawnPoints';
 
 export interface CylinderPreviewProfile {
   axisStart: Vector3;
@@ -16,6 +17,15 @@ export interface CylinderProfilePreview {
   /** False outside the disposable profile's range; exact validation still owns release. */
   apply(delta: number): boolean;
   restore(): void;
+  /**
+   * The box of every drawn point this preview has moved, where it draws
+   * them now (the wall, and any rim or cap that moves with it); null while
+   * it draws nothing moved. Points it leaves where they are, and buffer
+   * slots nothing draws (a hidden batch, an idle batch's zero-filled
+   * capacity), never widen it. Read on demand, never per move. The
+   * radius and height profiles and the bore's report it; others may not.
+   */
+  movedBounds?(): { min: Vector3; max: Vector3 } | null;
   readonly cachedBytes: number;
 }
 
@@ -197,7 +207,10 @@ function createProfilePreview(
     }
     return { attribute, original, velocity };
   });
+  const byAttribute = new Map(entries.map((entry) => [entry.attribute, entry]));
+  let shownDelta = 0;
   function write(delta: number) {
+    shownDelta = delta;
     for (const { attribute, original, velocity } of entries) {
       for (let index = 0; index < attribute.count; index += 1) {
         const offset = index * 3;
@@ -218,6 +231,35 @@ function createProfilePreview(
   }
   return {
     cachedBytes,
+    movedBounds() {
+      if (shownDelta === 0) return null;
+      const min = new THREE.Vector3(Infinity, Infinity, Infinity);
+      const max = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
+      let moved = false;
+      forEachDrawnPoint(object, (attribute, index) => {
+        const entry = byAttribute.get(attribute);
+        if (!entry) return;
+        const offset = index * 3;
+        const vx = entry.velocity[offset]!;
+        const vy = entry.velocity[offset + 1]!;
+        const vz = entry.velocity[offset + 2]!;
+        if (vx === 0 && vy === 0 && vz === 0) return;
+        moved = true;
+        point.set(
+          entry.original[offset]! + shownDelta * vx,
+          entry.original[offset + 1]! + shownDelta * vy,
+          entry.original[offset + 2]! + shownDelta * vz
+        );
+        min.min(point);
+        max.max(point);
+      });
+      return moved
+        ? {
+            min: { x: min.x, y: min.y, z: min.z },
+            max: { x: max.x, y: max.y, z: max.z }
+          }
+        : null;
+    },
     apply(delta) {
       if (!Number.isFinite(delta) || delta <= -span + 1e-6) return false;
       write(delta);
