@@ -373,6 +373,41 @@ interface Session {
    * stands now (its seed said so when armed; an undo may change it).
    */
   reshapedLater?: boolean;
+  /**
+   * The edited feature's missing-target refusal as the model has it now:
+   * its seed's when armed, then each live reseed's, so a body restored
+   * while the edit is open (its feature resumed, the marker moved past it)
+   * unblocks the edit, and one lost blocks it. Null once a reseed found the
+   * body built; absent, the seed's stands.
+   */
+  targetMissing?: InPlaceEditSeed['targetMissing'] | null;
+}
+
+/**
+ * What an edit blocked on its missing body calls its feature ("This
+ * chamfer's body …"): the tool's own name, in lower case, except where that
+ * reads as a verb or a part rather than a feature.
+ */
+const EDIT_TARGET_NOUNS: Partial<Record<InPlaceToolId, string>> = {
+  thicken: 'thickening',
+  'axis-rotate': 'rotation',
+  'gear-teeth': 'gear'
+};
+
+function editTargetNoun(spec: InPlaceToolSpec): string {
+  return (
+    EDIT_TARGET_NOUNS[spec.id] ?? (spec.featureName ?? spec.title).toLowerCase()
+  );
+}
+
+/** The missing-target refusal a session stands under now, if any. */
+function sessionTargetMissing(
+  session: Session | null | undefined
+): InPlaceEditSeed['targetMissing'] | null {
+  if (!session) return null;
+  return session.targetMissing !== undefined
+    ? session.targetMissing
+    : (session.edit?.targetMissing ?? null);
 }
 
 export interface InPlaceCommand {
@@ -720,12 +755,10 @@ export function useInPlaceCommand(
    * this sentence, read from the code, stands in the bar instead of a pick
    * prompt.
    */
+  const targetMissing = sessionTargetMissing(session);
   const targetMissingSentence =
-    editSeed?.targetMissing && spec
-      ? editTargetMissingSentence(
-          editSeed.targetMissing,
-          (spec.featureName ?? spec.title).toLowerCase()
-        )
+    targetMissing && spec
+      ? editTargetMissingSentence(targetMissing, editTargetNoun(spec))
       : null;
   const editRef = useRef(editSeed);
   editRef.current = editSeed;
@@ -1555,6 +1588,7 @@ export function useInPlaceCommand(
       let chosen = current.options;
       let touched = current.touched;
       let reshapedLater = current.reshapedLater;
+      let targetMissing = current.targetMissing;
       // A stored value or option the user has not changed since it was
       // seeded takes the feature's as it is now. One the user changed keeps
       // its old baseline, so it stays theirs even if the feature later comes
@@ -1700,6 +1734,17 @@ export function useInPlaceCommand(
           reshapedLater = reshaped;
           changed = true;
         }
+        // So does whether its target body is built: restored while the edit
+        // is open, the edit unblocks (its picks were taken above), and lost,
+        // it blocks, without reopening either way.
+        const missingNow = live.targetMissing ?? null;
+        if (
+          (missingNow?.code ?? null) !==
+          (sessionTargetMissing(current)?.code ?? null)
+        ) {
+          targetMissing = missingNow;
+          changed = true;
+        }
         seededRef.current = nextBaseline;
       }
       for (const [valueId, raw] of Object.entries(raws)) {
@@ -1723,7 +1768,8 @@ export function useInPlaceCommand(
             values,
             raws,
             touched,
-            ...(reshapedLater !== undefined ? { reshapedLater } : {})
+            ...(reshapedLater !== undefined ? { reshapedLater } : {}),
+            ...(targetMissing !== undefined ? { targetMissing } : {})
           }
         : current;
     });
@@ -2052,7 +2098,7 @@ export function useInPlaceCommand(
   const pickFace = useCallback((face: FacePick) => {
     if (committingRef.current) return false;
     // An edit whose target body is not built has nothing to pick on it.
-    if (sessionRef.current?.edit?.targetMissing) return false;
+    if (sessionTargetMissing(sessionRef.current)) return false;
     const current = sessionRef.current;
     const toolSpec = current ? IN_PLACE_TOOL_SPECS[current.tool] : null;
     const faceMode = inPlaceFaceMode(toolSpec, current?.options);
@@ -2133,7 +2179,7 @@ export function useInPlaceCommand(
 
   const addFaces = useCallback((faces: readonly FacePick[]) => {
     if (committingRef.current) return null;
-    if (sessionRef.current?.edit?.targetMissing) return null;
+    if (sessionTargetMissing(sessionRef.current)) return null;
     const current = sessionRef.current;
     const toolSpec = current ? IN_PLACE_TOOL_SPECS[current.tool] : null;
     // A sweep's faces name no feature, so a feature pattern takes none.
@@ -2152,7 +2198,7 @@ export function useInPlaceCommand(
   const pickBody = useCallback((body: BodyPick) => {
     if (committingRef.current) return false;
     // An edit whose target body is not built has nothing to pick on it.
-    if (sessionRef.current?.edit?.targetMissing) return false;
+    if (sessionTargetMissing(sessionRef.current)) return false;
     const current = sessionRef.current;
     const toolSpec = current ? IN_PLACE_TOOL_SPECS[current.tool] : null;
     const bodyMode = inPlaceBodyMode(
@@ -2189,7 +2235,7 @@ export function useInPlaceCommand(
   const pickEdge = useCallback((edge: EdgePick) => {
     if (committingRef.current) return false;
     // An edit whose target body is not built has nothing to pick on it.
-    if (sessionRef.current?.edit?.targetMissing) return false;
+    if (sessionTargetMissing(sessionRef.current)) return false;
     const current = sessionRef.current;
     const toolSpec = current ? IN_PLACE_TOOL_SPECS[current.tool] : null;
     if (!current || !toolSpec?.edgeMode) return false;
@@ -2213,7 +2259,7 @@ export function useInPlaceCommand(
   const setEdges = useCallback((edges: readonly EdgePick[]) => {
     if (committingRef.current) return false;
     // An edit whose target body is not built has nothing to pick on it.
-    if (sessionRef.current?.edit?.targetMissing) return false;
+    if (sessionTargetMissing(sessionRef.current)) return false;
     const current = sessionRef.current;
     const toolSpec = current ? IN_PLACE_TOOL_SPECS[current.tool] : null;
     if (!current || !toolSpec?.edgeMode) return false;

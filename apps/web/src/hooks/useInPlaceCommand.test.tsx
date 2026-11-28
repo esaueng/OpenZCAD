@@ -1250,46 +1250,49 @@ describe('useInPlaceCommand: thread', () => {
     await waitFor(() => expect(hook.result.current.canFinish).toBe(true));
   });
 
+  const MISSING_BODY = {
+    family: 'reference' as const,
+    category: 'invalid_input',
+    code: 'target_body_unavailable'
+  };
+  const BLOCKED_CHAMFER: InPlaceEditSeed = {
+    featureId: 'feat_c' as FeatureId,
+    nodeId: 'node_c',
+    name: 'Chamfer 1',
+    data: {
+      featureKind: 'chamfer',
+      targetBodyId: 'body_gone' as BodyId,
+      edgeHashes: [4],
+      distance: 1
+    },
+    resultBodyId: 'body_gone' as BodyId,
+    ownBodyIds: [],
+    slots: {
+      profiles: [],
+      axisId: null,
+      path: [],
+      guide: [],
+      faces: [],
+      bodies: [],
+      plane: null,
+      edges: []
+    },
+    values: { distance: 1, angle: 45, distance2: 1 },
+    raws: {},
+    touched: ['distance'],
+    options: { shape: 'equal' },
+    axes: [],
+    choices: {},
+    lockedOptions: [],
+    notice: null,
+    targetMissing: MISSING_BODY
+  };
+
   // A chamfer whose body is not built (its typed `target_body_unavailable`):
   // the edit opened in edge-pick mode over a viewport without that body.
   it('opens a chamfer edit with no body as a typed refusal, picking nothing', async () => {
-    const missing = {
-      family: 'reference' as const,
-      category: 'invalid_input',
-      code: 'target_body_unavailable'
-    };
-    const seed: InPlaceEditSeed = {
-      featureId: 'feat_c' as FeatureId,
-      nodeId: 'node_c',
-      name: 'Chamfer 1',
-      data: {
-        featureKind: 'chamfer',
-        targetBodyId: 'body_gone' as BodyId,
-        edgeHashes: [4],
-        distance: 1
-      },
-      resultBodyId: 'body_gone' as BodyId,
-      ownBodyIds: [],
-      slots: {
-        profiles: [],
-        axisId: null,
-        path: [],
-        guide: [],
-        faces: [],
-        bodies: [],
-        plane: null,
-        edges: []
-      },
-      values: { distance: 1, angle: 45, distance2: 1 },
-      raws: {},
-      touched: ['distance'],
-      options: { shape: 'equal' },
-      axes: [],
-      choices: {},
-      lockedOptions: [],
-      notice: null,
-      targetMissing: missing
-    };
+    const missing = MISSING_BODY;
+    const seed = BLOCKED_CHAMFER;
     const { hook, built } = setup();
     act(() => hook.result.current.edit('chamfer', seed));
     expect(hook.result.current.refusal).toBe(
@@ -1313,6 +1316,61 @@ describe('useInPlaceCommand: thread', () => {
     expect(hook.result.current.slots.edges).toEqual([]);
     expect(hook.result.current.canFinish).toBe(false);
     expect(built).toEqual([]);
+  });
+
+  // A blocked edit followed the seed it was armed with for the rest of its
+  // session: a body restored while it was open (its feature resumed, the
+  // rollback marker moved past it) still showed the refusal until reopened.
+  it('unblocks a chamfer edit once its body is built again, and blocks it once lost', () => {
+    const edge = { bodyId: BODY, hash: 4, topologyId: 'e4' };
+    const restored: InPlaceEditSeed = {
+      ...BLOCKED_CHAMFER,
+      slots: { ...BLOCKED_CHAMFER.slots, edges: [edge] }
+    };
+    delete restored.targetMissing;
+    let live: InPlaceEditSeed = BLOCKED_CHAMFER;
+    const built: InPlaceRequest[] = [];
+    const options: UseInPlaceCommandOptions = {
+      ...setupOptions(built, vi.fn()),
+      baseVersion: 1,
+      geometrySettled: true,
+      reseed: () => ({ tool: 'chamfer', seed: live })
+    };
+    const hook = renderHook(
+      (props: UseInPlaceCommandOptions) => useInPlaceCommand(props),
+      { initialProps: options }
+    );
+    act(() => hook.result.current.edit('chamfer', BLOCKED_CHAMFER));
+    const blocked = editTargetMissingSentence(MISSING_BODY, 'chamfer');
+    expect(hook.result.current.refusal).toBe(blocked);
+
+    // The body's feature is resumed: the model rebuilds with it.
+    live = restored;
+    hook.rerender({ ...options, baseVersion: 2 });
+    expect(hook.result.current.refusal).not.toBe(blocked);
+    // The edit picks again, and takes the stored edge the model resolves.
+    expect(hook.result.current.spec?.edgeMode).toBe('many');
+    expect(hook.result.current.slots.edges).toEqual([edge]);
+    expect(hook.result.current.request).not.toBeNull();
+    // Still the same edit, not a new one.
+    expect(hook.result.current.editing).toBe(BLOCKED_CHAMFER);
+    let taken = false;
+    act(() => {
+      taken = hook.result.current.pickEdge({
+        bodyId: BODY,
+        hash: 7,
+        topologyId: 'e7'
+      });
+    });
+    expect(taken).toBe(true);
+
+    // Suppressed again: the edit blocks once more, without reopening, and
+    // the edge just picked builds nothing.
+    live = BLOCKED_CHAMFER;
+    hook.rerender({ ...options, baseVersion: 3 });
+    expect(hook.result.current.refusal).toBe(blocked);
+    expect(hook.result.current.request).toBeNull();
+    expect(hook.result.current.spec?.edgeMode).toBeUndefined();
   });
 
   /** A stored partial thread, 10 long from 2 up, reopened from History. */

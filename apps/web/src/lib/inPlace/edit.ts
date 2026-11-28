@@ -37,6 +37,7 @@ import type { RevolveAxisCandidate } from './revolve';
 import { threadEditOptions } from './thread';
 import { standardPartEditSeed } from './standardPart';
 import { sheetMetalCleared, sheetMetalEditOptions } from './sheetMetal';
+import { editOperandMissingNotice } from '../refusalLanguage';
 import {
   FILLET_VERTEX_SLOTS,
   IN_PLACE_TOOL_SPECS,
@@ -123,10 +124,13 @@ export interface InPlaceEditContext {
   datumPlaneUsable?(featureId: FeatureId): boolean;
   /** A body's display mesh vertices (x, y, z, …), for its exact box. */
   bodyVertices?(bodyId: BodyId): ArrayLike<number> | null;
+  /** A body's name, for a notice that names a body to restore or replace. */
+  bodyName?(bodyId: BodyId): string | null;
   /**
    * The typed record of the edited feature's own refused rebuild in the
    * model on screen, if it has one: a missing target body
-   * (`target_body_unavailable`) leaves nothing to pick.
+   * (`target_body_unavailable`, or a Mirror's `mirror_source_unavailable`)
+   * leaves nothing to pick.
    */
   ownRefusal?: FeatureWarning['kernelRefusal'] | null;
   /** A datum axis's line, for a turn the model shows already made. */
@@ -186,18 +190,23 @@ export interface InPlaceEditSeed {
   reshapedLater?: true;
   /**
    * The feature's own typed refusal when its target body is not built where
-   * it stands (`target_body_unavailable`) and every pick it takes lies on
-   * that body: the edit takes no picks and builds nothing, and the bar says
-   * why and how to recover (`editTargetMissingSentence`).
+   * it stands (`target_body_unavailable`, or a Mirror's
+   * `mirror_source_unavailable`) and that body is what the feature works
+   * on: the edit takes no picks and builds nothing, and the bar says why and
+   * how to recover (`editTargetMissingSentence`).
    */
   targetMissing?: NonNullable<FeatureWarning['kernelRefusal']>;
 }
 
 /**
- * Commands whose every pick lies on the feature's one target body, edges or
- * faces: with that body not built there is nothing in the viewport to pick.
- * A boolean, a Mirror or a Split names bodies the user may pick again, so
- * those are left to the usual re-pick.
+ * Commands that work on the feature's one target body: every pick lies on
+ * it (a fillet's edges, a hole's face, a thicken's face, a gear's or a
+ * wrap's cylinder) or is it (the body a Mirror, a Split, a Scale, a turn or
+ * a pattern repeats). With that body not built there is nothing in the
+ * viewport to pick, and picking another body would make the feature about
+ * a different body rather than restore it. A boolean names several bodies
+ * in a list the user may pick again, so it keeps the re-pick, naming the
+ * operand that is not built (`editOperandMissingNotice`).
  */
 const TARGET_BODY_PICK_TOOLS: ReadonlySet<InPlaceToolId> = new Set([
   'fillet',
@@ -205,7 +214,27 @@ const TARGET_BODY_PICK_TOOLS: ReadonlySet<InPlaceToolId> = new Set([
   'hole',
   'thread',
   'shell',
-  'draft'
+  'draft',
+  'mirror',
+  'split',
+  'thicken',
+  'solid-offset',
+  'scale',
+  'axis-rotate',
+  'linear-pattern',
+  'circular-pattern',
+  'grid-pattern',
+  'point-pattern',
+  'path-pattern',
+  'mirror-pattern',
+  'gear-teeth',
+  'wrap'
+]);
+
+/** The typed codes that say a feature's target body is not built. */
+const TARGET_BODY_MISSING_CODES: ReadonlySet<string> = new Set([
+  'target_body_unavailable',
+  'mirror_source_unavailable'
 ]);
 
 /**
@@ -377,6 +406,8 @@ export function inPlaceEditSeed(
     if (number !== null) seed.values[id] = number;
   };
   const repick: string[] = [];
+  /** A boolean's operands with no shape to pick, in stored order. */
+  const unbuilt: BodyId[] = [];
   /** An ordered list's resolved entries, as {@link keptInOrder} keeps them. */
   const inOrder = <T>(entries: readonly (T | null)[], what: string): T[] => {
     const { kept, cleared } = keptInOrder(entries);
@@ -888,7 +919,10 @@ export function inPlaceEditSeed(
         ...inOrder(
           data.targetBodyIds.map((bodyId) => {
             const picked = ctx.body(bodyId);
-            if (!picked) missing.push('body');
+            if (!picked) {
+              missing.push('body');
+              unbuilt.push(bodyId);
+            }
             return picked;
           }),
           'bodies'
@@ -1172,15 +1206,33 @@ export function inPlaceEditSeed(
     default:
       return null;
   }
+  const ownCode = ctx.ownRefusal?.code;
   if (
+    ctx.ownRefusal &&
     TARGET_BODY_PICK_TOOLS.has(tool) &&
-    ctx.ownRefusal?.code === 'target_body_unavailable'
+    ownCode !== undefined &&
+    TARGET_BODY_MISSING_CODES.has(ownCode)
   ) {
     // Nothing resolved and nothing can be picked: no slot is held, and no
     // "pick it again" notice asks for a pick on a body that is not there.
     seed.targetMissing = ctx.ownRefusal;
     seed.slots = { ...seed.slots, faces: [], edges: [], bodies: [] };
     return { tool, seed };
+  }
+  if (ctx.ownRefusal && unbuilt.length > 0) {
+    // A boolean whose operand is not built: its list still takes another
+    // body, so the re-pick stays, but it names the body that is missing and
+    // the way to restore it.
+    const named = editOperandMissingNotice(
+      ctx.ownRefusal,
+      feature.name,
+      unbuilt.map((bodyId) => ctx.bodyName?.(bodyId) ?? null),
+      repick.length > 0
+    );
+    if (named) {
+      seed.notice = named;
+      return { tool, seed };
+    }
   }
   if (tool === 'scale' && ctx.laterReshapes) {
     seed.reshapedLater = true;

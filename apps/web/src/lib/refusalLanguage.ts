@@ -177,18 +177,59 @@ export const TARGET_BODY_UNAVAILABLE =
   "A body this feature uses isn't built at this point in the history. It may be suppressed, or its feature may have failed.";
 /**
  * An edit opened on a feature whose own rebuild refused for want of its
- * target body (`target_body_unavailable`), for a feature whose picks all lie
- * on that one body (a fillet's edges, a hole's face): there is nothing in the
- * viewport to pick, so the edit says why and how to recover instead of
- * asking for picks. `what` is the feature's kind in lower case ("chamfer").
- * Null for any other code: the edit opens as usual.
+ * target body (`target_body_unavailable`, or a Mirror's
+ * `mirror_source_unavailable`), for a feature that works on that one body
+ * (a fillet's edges, a hole's face, the body a Mirror reflects or a pattern
+ * repeats): there is nothing in the viewport to pick, so the edit says why
+ * and how to recover instead of asking for picks. `what` is the feature's
+ * kind in lower case ("chamfer"). Null for any other code: the edit opens as
+ * usual.
  */
 export function editTargetMissingSentence(
   typed: Pick<RefusalClassification, 'code'>,
   what: string
 ): string | null {
-  if (typed.code !== 'target_body_unavailable') return null;
+  if (
+    typed.code !== 'target_body_unavailable' &&
+    typed.code !== 'mirror_source_unavailable'
+  )
+    return null;
   return `This ${what}'s body isn't built at this point in the history, so there is nothing to pick. Its feature may be suppressed or may have failed: fix or restore that feature in History, or delete this ${what}.`;
+}
+
+/**
+ * An edit opened on a boolean whose own rebuild refused for want of an
+ * operand (`target_body_unavailable`): its list of bodies still takes
+ * another pick, so the edit keeps the re-pick but names the operands that
+ * are not built (`names`, in stored order; null for one with no name) and
+ * how to restore them. `feature` is the feature's own name; `cleared` says
+ * whether the gap cleared the whole ordered list (a body after it was kept),
+ * so every body is picked again in order rather than only the missing one.
+ * Null for any other code, or with no operand to name: the edit's usual
+ * notice stands.
+ */
+export function editOperandMissingNotice(
+  typed: Pick<RefusalClassification, 'code'>,
+  feature: string,
+  names: readonly (string | null)[],
+  cleared: boolean
+): string | null {
+  if (typed.code !== 'target_body_unavailable' || names.length === 0)
+    return null;
+  const shown = names.map((name) => name ?? 'A body');
+  const list =
+    shown.length === 1
+      ? shown[0]!
+      : `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)!}`;
+  const one = shown.length === 1;
+  const repick = cleared
+    ? 'pick its bodies again, in order'
+    : one
+      ? 'pick another body in its place'
+      : 'pick other bodies in their place';
+  return one
+    ? `${feature}: ${list} isn't built at this point in the history · restore its feature in History, or ${repick}.`
+    : `${feature}: ${list} aren't built at this point in the history · restore their features in History, or ${repick}.`;
 }
 const FILLETS_NOT_REBUILT =
   "The fillets around this wall can't be rebuilt at that diameter. Change or remove those fillets in History, then resize the wall.";

@@ -14493,6 +14493,7 @@ export function App() {
         ),
       datumAxis: (featureId) => current.derived.datumAxes?.[featureId] ?? null,
       bodyVertices: (bodyId) => representations[bodyId]?.mesh.vertices ?? null,
+      bodyName: (bodyId) => findBodyNode(current, bodyId)?.name ?? null,
       // The feature's own typed refusal in the rebuild `current` carries:
       // a missing target body leaves its edit nothing to pick.
       ownRefusal: inPlaceEditOwnRefusal(
