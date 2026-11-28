@@ -76,6 +76,7 @@ import {
   type ReloadPrompt
 } from '../lib/staleChunk';
 import type { UnusedMeshPayloadsProps } from './UnusedMeshPayloads';
+import type { ExactExportControls } from '../lib/exactExportScope';
 
 // Only an end-to-end encrypted project shows the lock, so a plaintext
 // workspace never loads it: it waits in its own chunk, outside the entry
@@ -116,6 +117,23 @@ export interface TopBarProps {
    * failed to rebuild. Shown in the File menu beside the export items.
    */
   exportWithheld?: string | null;
+  /**
+   * #2097, #2102: what STEP and IGES say beside the shared scope. They
+   * leave mesh references out (`note`, `scopeLabel`) and are unavailable
+   * when the scope holds nothing else (`unavailableReason`).
+   */
+  exactExport?: ExactExportControls | null;
+  /**
+   * F06: why STEP and IGES of the row they export (the one View shows, else
+   * the active row) cannot start, or null when they can. Given, it gates
+   * them in place of `canExport`, which counts the active row's bodies.
+   */
+  exactExportDisabledReason?: string | null;
+  /**
+   * #2097, #2102: the File menu opened, so STEP and IGES read the kernel's
+   * plan of their export; the returned function says it closed.
+   */
+  onExactExportShown?(): () => void;
   saveState: WorkspaceSaveState;
   geometryPending?: boolean;
   geometryFailed?: boolean;
@@ -391,6 +409,9 @@ export function TopBar({
   exportScope,
   exportWithheld = null,
   exportUnavailableReason = null,
+  exactExport = null,
+  exactExportDisabledReason,
+  onExactExportShown,
   saveState,
   geometryPending = false,
   geometryFailed = false,
@@ -488,6 +509,10 @@ export function TopBar({
   const refocusProjectTitleRef = useRef(false);
   const fileMenuRef = useRef<HTMLDetailsElement>(null);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  useEffect(
+    () => (fileMenuOpen ? onExactExportShown?.() : undefined),
+    [fileMenuOpen, onExactExportShown]
+  );
   const importInputRef = useRef<HTMLInputElement>(null);
   const insertProjectInputRef = useRef<HTMLInputElement>(null);
   const topbarRef = useRef<HTMLElement>(null);
@@ -632,12 +657,16 @@ export function TopBar({
    * the click looked like it had done nothing, so the menu closes first and
    * the File button keeps focus, as it does for a dialog.
    */
+  // STEP and IGES stay focusable while off (aria-disabled), so their
+  // reason is read: pressing one then does nothing.
   function exportStepFromMenu() {
+    if (!canExportExact) return;
     closeFileMenuForDialog();
     onExportStep();
   }
 
   function exportIgesFromMenu() {
+    if (!canExportExact) return;
     closeFileMenuForDialog();
     onExportIges?.();
   }
@@ -773,6 +802,20 @@ export function TopBar({
       : (exportWithheld ??
         exportUnavailableReason ??
         'Create a body before exporting');
+  // #2097, #2102: STEP and IGES write no mesh reference. They name the ones
+  // they leave out, and are off, saying why, when nothing else is in scope.
+  const exactExportScope = exactExport?.scopeLabel ?? exportScope;
+  const canExportExact =
+    exactExportDisabledReason !== undefined
+      ? exactExportDisabledReason === null
+      : canExport && !exactExport?.unavailableReason;
+  const exactExportTitle = (format: string) =>
+    canExportExact
+      ? `Export ${exactExportScope ?? 'all bodies'} as ${format}${exportWithheld ? `. ${exportWithheld}` : ''}${exactExport?.note ? `. ${exactExport.note}` : ''}`
+      : (exactExportDisabledReason ??
+        (canExport && exactExport?.unavailableReason
+          ? exactExport.unavailableReason
+          : exportTitle(format)));
   // A project that is not in the account has no room to join, so its room
   // status is `offline` — which, beside "Save to my account", read as a
   // connection problem rather than the plain fact that nothing is shared yet.
@@ -884,6 +927,7 @@ export function TopBar({
   }, [workspaceMode, modeOptions.length]);
 
   const reloadDescriptionId = useId();
+  const exactExportReasonId = useId();
   const reloadMessage =
     reloadPrompt === 'update'
       ? NEW_VERSION_MESSAGE
@@ -1370,23 +1414,37 @@ export function TopBar({
               {/* IGES shares STEP's row: a row of its own pushed the File
                   menu past a 900px window's height. */}
               <div className="topbar-menu-item-row">
+                {/* #2097, #2102: off, STEP and IGES stay in the Tab order
+                    and say why (the plan's refusal, or Checking…) as
+                    their description, not only in a tooltip. */}
+                {!canExportExact && (
+                  <span id={exactExportReasonId} className="visually-hidden">
+                    {exactExportTitle('STEP')}
+                  </span>
+                )}
                 <button
                   type="button"
                   className="topbar-menu-item"
-                  disabled={!canExport}
-                  title={exportTitle('STEP')}
+                  aria-disabled={!canExportExact || undefined}
+                  aria-describedby={
+                    canExportExact ? undefined : exactExportReasonId
+                  }
+                  title={exactExportTitle('STEP')}
                   onClick={exportStepFromMenu}
                 >
                   <Download size={13} aria-hidden="true" />
                   <span>Export STEP</span>
-                  <small>{exportScope ?? 'all bodies'}</small>
+                  <small>{exactExportScope ?? 'all bodies'}</small>
                 </button>
                 {onExportIges && (
                   <button
                     type="button"
                     className="topbar-menu-item topbar-menu-item-compact"
-                    disabled={!canExport}
-                    title={exportTitle('IGES')}
+                    aria-disabled={!canExportExact || undefined}
+                    aria-describedby={
+                      canExportExact ? undefined : exactExportReasonId
+                    }
+                    title={exactExportTitle('IGES')}
                     aria-label="Export IGES"
                     onClick={exportIgesFromMenu}
                   >

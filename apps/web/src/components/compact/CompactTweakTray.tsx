@@ -21,6 +21,7 @@ import {
   type TrayItem
 } from './CompactTray';
 import { useMeasurePage, type CompactMeasure } from './CompactViewTray';
+import type { ExactExportControls } from '../../lib/exactExportScope';
 
 /** Every format the Export mesh dialog offers, as Tweak's rail names them. */
 const MESH_FORMATS = '3MF, STL, OBJ, glTF or PLY';
@@ -49,6 +50,12 @@ export interface CompactTweakTrayProps {
   exportScope: string | null;
   exportWithheld?: string | null;
   exportUnavailableReason?: string | null;
+  /**
+   * #2097, #2102: what STEP and IGES say beside the shared scope. They
+   * leave mesh references out (`note`, `scopeLabel`) and are unavailable
+   * when the scope holds nothing else (`unavailableReason`).
+   */
+  exactExport?: ExactExportControls | null;
   onExportStep(): void;
   onOpenMeshExport(): void;
   onViewActivityLog(): void;
@@ -397,10 +404,17 @@ function ExportPage(props: CompactTweakTrayProps) {
     exportScope,
     exportWithheld = null,
     exportUnavailableReason = null,
+    exactExport = null,
     modelError
   } = props;
+  // As TopBar's: STEP leaves mesh references out (#2102), and is off when
+  // the scope holds nothing else (#2097); the note says which.
+  const stepScope = exactExport?.scopeLabel ?? exportScope;
+  const canExportStep = canExport && !exactExport?.unavailableReason;
   const reason = canExport
-    ? exportWithheld
+    ? [exportWithheld, exactExport?.unavailableReason ?? exactExport?.note]
+        .filter((part) => part)
+        .join(' ') || null
     : modelError
       ? 'Enter a valid parameter value before exporting.'
       : (exportWithheld ??
@@ -413,8 +427,8 @@ function ExportPage(props: CompactTweakTrayProps) {
           <button
             type="button"
             className="compact-menu-row"
-            aria-label={`Export STEP — ${exportScope ?? 'all bodies'}`}
-            disabled={!canExport}
+            aria-label={`Export STEP — ${stepScope ?? 'all bodies'}`}
+            disabled={!canExportStep}
             onClick={props.onExportStep}
           >
             <span className="compact-menu-icon" aria-hidden="true">

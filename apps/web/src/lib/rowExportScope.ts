@@ -1,7 +1,12 @@
 import {
   findBodyNode,
-  getParameterHiddenBodyIds
+  getParameterHiddenBodyIds,
+  listNodesByKind
 } from '@openzcad/document-core';
+import type {
+  ExactExportFailureRead,
+  ExactExportFailureReader
+} from '@openzcad/kernel-adapter/exact';
 import type {
   BodyId,
   FeatureWarning,
@@ -11,6 +16,7 @@ import type {
 import {
   omittedExportMessage,
   omittedFailedHistoryBodies,
+  rowFailedExportMessage,
   staleProjectionExportBodies,
   staleProjectionExportMessage
 } from './exportOmissions';
@@ -18,11 +24,12 @@ import {
   failedHistoryExportBodies,
   withheldExportMessage
 } from './failedHistoryExport';
+import { rowFailureReader } from './modelExportScope';
 
 /**
  * What a document's own exact build says of the bodies an export of it
- * writes: the kernel adapter's `ExportBuildReport`, as the worker returns
- * it for a configuration row that is not on screen.
+ * writes: the kernel adapter's `ExportBuildReport`, as an export reads it
+ * inside the build it is written from.
  */
 export interface RowExportBuild {
   /** The bodies the kernel would write, in body order. */
@@ -50,14 +57,124 @@ export interface RowExportScope {
   note: string | null;
 }
 
+const views = new WeakMap<
+  RowExportBuild,
+  { document: ProjectDocument; view: ProjectDocument }
+>();
+
 /**
- * F06, #2254, #2255: the export scope of a configuration row built for the
- * file alone. The model on screen takes its scope from its derived state;
- * another row has none in the app, so the same three guards
- * (`failedHistoryExportBodies`, `omittedFailedHistoryBodies`,
- * `staleProjectionExportBodies`) read the row's own build instead. Without
- * them a row whose shell failed was written as the solid the shell left
- * standing, and one whose extrude failed lost that body without a word.
+ * `document` as the guards read it, over `build`: which bodies stand, which
+ * were consumed, the warning record and the projection states. They read
+ * nothing else of a representation, and a build made for a file has no
+ * display geometry to give.
+ */
+function buildView(
+  document: ProjectDocument,
+  build: RowExportBuild
+): ProjectDocument {
+  const known = views.get(build);
+  if (known && known.document === document) return known.view;
+  const names = new Map(build.bodies.map((body) => [body.bodyId, body.name]));
+  const view: ProjectDocument = {
+    ...document,
+    derived: {
+      ...document.derived,
+      bodyRepresentations: Object.fromEntries(
+        build.built.map(({ bodyId, consumed }) => [
+          bodyId,
+          {
+            bodyId,
+            name:
+              names.get(bodyId) ??
+              findBodyNode(document, bodyId)?.name ??
+              bodyId,
+            consumed
+          }
+        ])
+      ) as unknown as ProjectDocument['derived']['bodyRepresentations'],
+      featureWarnings: [...build.featureWarnings],
+      sketchProjections: { ...build.sketchProjections }
+    }
+  };
+  views.set(build, { document, view });
+  return view;
+}
+
+const notes = (parts: (string | null)[]) =>
+  parts.filter((part) => part !== null).join(' ') || null;
+
+const rowFailureOf = rowFailureReader();
+
+/**
+ * F06, #2254, #2255: what a build's failures keep out of a file written
+ * from it, or mark in it. The model on screen takes its export scope from
+ * its derived state; a file is written from an exact build of its own (of
+ * the model, of another configuration row, of a row a part is pinned to),
+ * so the same three guards (`failedHistoryExportBodies`,
+ * `omittedFailedHistoryBodies`, `staleProjectionExportBodies`) read that
+ * build. The kernel's export plan calls this inside the build it writes
+ * from (`ExactExportPlanOptions.failures`), leaves out what it withholds
+ * and returns its count and note, so the file and what is said of it
+ * cannot differ.
+ */
+export const exportFailureReader: ExactExportFailureReader = {
+  rowFailure: (row, build, component) =>
+    rowFailureOf(buildView(row, build), component),
+  read({ document, build, written, unbuilt, rowFailed }) {
+    const view = buildView(document, build);
+    const bodyName = (bodyId: BodyId) =>
+      view.derived.bodyRepresentations[bodyId]?.name ??
+      findBodyNode(document, bodyId)?.name ??
+      bodyId;
+    const failed = failedHistoryExportBodies(view, build.featureWarnings);
+    const withheld = written.flatMap((bodyId) => {
+      const entry = failed.get(bodyId);
+      return entry ? [entry] : [];
+    });
+    const candidates = new Set(unbuilt);
+    const omitted = omittedFailedHistoryBodies(
+      view,
+      build.featureWarnings
+    ).filter((entry) => candidates.has(entry.bodyId));
+    const kept = new Set(written.filter((bodyId) => !failed.has(bodyId)));
+    const stale = staleProjectionExportBodies(view).filter((entry) =>
+      kept.has(entry.bodyId)
+    );
+    const parts = rowFailed.flatMap((part) =>
+      part.rowFailure
+        ? [
+            {
+              partName: part.componentName,
+              rowName: part.rowName,
+              featureName: part.rowFailure.featureName
+            }
+          ]
+        : []
+    );
+    const heldOutNote = notes([
+      withheldExportMessage(withheld, bodyName),
+      rowFailedExportMessage(parts),
+      omittedExportMessage(omitted)
+    ]);
+    return {
+      withheld: withheld.map((entry) => entry.bodyId),
+      omitted: omitted.map((entry) => entry.bodyId),
+      heldOut: withheld.length + parts.length + omitted.length,
+      stale: stale.length,
+      note: notes([heldOutNote, staleProjectionExportMessage(stale, bodyName)]),
+      heldOutNote
+    } satisfies ExactExportFailureRead;
+  }
+};
+
+/**
+ * F06, #2254, #2255: the export scope of a configuration row built for a
+ * mesh file alone, every body it shows (`exportFailureReader` over the
+ * row's own build). STEP, IGES and the cut layout take theirs from the
+ * kernel's plan; a mesh file has no plan, so the worker reads the row's
+ * build with the same reader before it writes. Without it a row whose
+ * shell failed was written as the solid the shell left standing, and one
+ * whose extrude failed lost that body without a word.
  *
  * Throws, with the note as the reason, when a failure holds back every body
  * the row would write: there is no file to save.
@@ -66,55 +183,26 @@ export function rowExportScope(
   row: ProjectDocument,
   build: RowExportBuild
 ): RowExportScope {
-  const names = new Map(build.bodies.map((body) => [body.bodyId, body.name]));
-  const bodyName = (bodyId: BodyId) =>
-    names.get(bodyId) ?? findBodyNode(row, bodyId)?.name ?? bodyId;
-  // The guards read which bodies stand and which were consumed, nothing
-  // else of a representation; the row has no display geometry to give.
-  const view: ProjectDocument = {
-    ...row,
-    derived: {
-      ...row.derived,
-      bodyRepresentations: Object.fromEntries(
-        build.built.map(({ bodyId, consumed }) => [
-          bodyId,
-          { bodyId, name: bodyName(bodyId), consumed }
-        ])
-      ) as unknown as ProjectDocument['derived']['bodyRepresentations'],
-      sketchProjections: { ...build.sketchProjections }
-    }
-  };
-  const failed = failedHistoryExportBodies(view, build.featureWarnings);
-  const withheld = build.bodies.flatMap((body) => {
-    const entry = failed.get(body.bodyId);
-    return entry ? [entry] : [];
-  });
+  const built = new Set(build.built.map((body) => body.bodyId));
   // A body the row hides was never in its file.
   const hidden = getParameterHiddenBodyIds(row);
-  const omitted = omittedFailedHistoryBodies(
-    view,
-    build.featureWarnings
-  ).filter((entry) => !hidden.has(entry.bodyId));
-  const written = new Set(
-    build.bodies
+  const written = build.bodies.map((body) => body.bodyId);
+  const read = exportFailureReader.read({
+    document: row,
+    build: build as Parameters<ExactExportFailureReader['read']>[0]['build'],
+    written,
+    unbuilt: listNodesByKind(row, 'body')
       .map((body) => body.bodyId)
-      .filter((bodyId) => !failed.has(bodyId))
-  );
-  const stale = staleProjectionExportBodies(view).filter((entry) =>
-    written.has(entry.bodyId)
-  );
-  const notes = (parts: (string | null)[]) =>
-    parts.filter((part) => part !== null).join(' ') || null;
-  const heldOut = notes([
-    withheldExportMessage(withheld, bodyName),
-    omittedExportMessage(omitted)
-  ]);
-  if (written.size === 0 && heldOut) throw new Error(heldOut);
+      .filter((bodyId) => !built.has(bodyId) && !hidden.has(bodyId)),
+    rowFailed: []
+  });
+  const kept = written.length - read.withheld.length;
+  if (kept === 0 && read.heldOutNote) throw new Error(read.heldOutNote);
   return {
-    excludedBodyIds: withheld.map((entry) => entry.bodyId),
-    written: written.size,
-    heldOut: withheld.length + omitted.length,
-    stale: stale.length,
-    note: notes([heldOut, staleProjectionExportMessage(stale, bodyName)])
+    excludedBodyIds: read.withheld,
+    written: kept,
+    heldOut: read.heldOut,
+    stale: read.stale,
+    note: read.note
   };
 }

@@ -34,11 +34,14 @@ export const NO_ROW_DRAW: AssemblyRowDraw = {
  * remakes the body counts too. Null when the row left the part out on
  * purpose, or carries no record.
  */
-function rowFailureReader(): (
+export function rowFailureReader(): (
   built: ProjectDocument,
   component: AssemblyComponent
 ) => AssemblyRowFailure | null {
-  const omittedIn = new Map<ProjectDocument, Map<BodyId, OmittedExportBody>>();
+  const omittedIn = new WeakMap<
+    ProjectDocument,
+    Map<BodyId, OmittedExportBody>
+  >();
   return (built, component) => {
     let omitted = omittedIn.get(built);
     if (!omitted) {

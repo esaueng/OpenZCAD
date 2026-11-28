@@ -169,29 +169,35 @@ describe('exportMesh (I04)', () => {
     );
   });
 
-  it('hands a row’s held-back bodies on to the export', async () => {
-    // The job runner reads another row's scope from its own build and
-    // passes the bodies a failure holds back with the job's options.
+  it('returns a row’s own count and scope with its file', async () => {
+    // The worker reads another row's scope from the row's own build, leaves
+    // out the bodies a failure holds back, and says so with the file: the
+    // job hands that on for the outcome, and tells the worker nothing to
+    // leave out.
     const base = request();
     const { input, jobs, exportModel } = request({
       target: { ...base.input.target, allShownBodies: true }
     });
-    exportMesh(input);
-    const options = {
-      signal: new AbortController().signal,
-      onState: () => {},
-      excludeBodyIds: ['body_failed' as BodyId]
+    const scope = {
+      heldOut: 1,
+      stale: 0,
+      note: 'Stock not exported: “Round” failed to rebuild.'
     };
-    await jobs[0]!.produce(options);
-    expect(exportModel).toHaveBeenCalledWith(
-      'stl-binary',
-      input.target.document,
-      ['body_a'],
-      expect.objectContaining({
-        allShownBodies: true,
-        excludeBodyIds: ['body_failed']
-      })
-    );
+    exportModel.mockResolvedValueOnce({
+      data: new Uint8Array([7]),
+      warnings: [],
+      bodyCount: 1,
+      scope
+    } as never);
+    exportMesh(input);
+    const produced = await jobs[0]!.produce({
+      signal: new AbortController().signal,
+      onState: () => {}
+    });
+    expect(produced).toMatchObject({ bodyCount: 1, scope });
+    const options = (exportModel.mock.calls[0] as unknown[])[3] as object;
+    expect(options).toMatchObject({ allShownBodies: true });
+    expect(options).not.toHaveProperty('excludeBodyIds');
   });
 
   it('names a configuration in the label and the completion status', () => {

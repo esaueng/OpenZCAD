@@ -555,13 +555,17 @@
   font-weight: var(--fw-semibold);
 }
 
+/* A row's detail or reason wraps inside the row: kept to one line, a
+   sentence (a refusal, the mesh references STEP leaves out) set the
+   sheet's min-content width, so the row grew past a phone's screen and the
+   text ran offscreen or was cut short (#2097, #2102). */
 .compact-menu-detail {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 45%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: 50%;
+  /* A wrapped reason keeps clear of the row's edges. */
+  padding-block: var(--sp-1);
+  overflow-wrap: anywhere;
   color: var(--color-text-subtle);
   font-size: 13px;
 }

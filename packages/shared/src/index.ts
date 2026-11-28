@@ -5163,6 +5163,13 @@ export interface FeatureWarning {
      * The limit itself refuses. Absent when the refusal named none.
      */
     limit?: number;
+    /**
+     * A value of the refused parameter that builds with the same inputs,
+     * where the adapter built one while reading the cause and proved no
+     * more: the wall thickness a refused Shell builds at. Not a limit;
+     * values between it and the refused one were not tried.
+     */
+    builds?: number;
   };
   /**
    * What the adapter's size ladder proved about a refused fillet or chamfer.
@@ -5279,6 +5286,13 @@ export interface DerivedState {
    * Unlinked projections and sketches the build did not reach are absent.
    */
   sketchProjections?: Record<string, SketchProjectionState>;
+  /**
+   * I01: per sketch the exact build reached, the bodies a linked projection
+   * of it can follow at its history position — the same lookup that
+   * resolves its linked sources. A sketch the build did not reach (rolled
+   * back, suppressed, paused, or failed before projection) is absent.
+   */
+  sketchProjectionBodies?: Record<SketchId, BodyId[]>;
   /**
    * Session geometry from this exact build, including ordinary entities solved
    * against linked projections. Readers require both source identifiers to

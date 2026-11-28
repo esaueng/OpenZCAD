@@ -84,12 +84,39 @@ export function withoutFeatureLead(
 }
 
 /**
+ * A refused Shell's wall limit ("… Use a wall thinner than 14."), where it
+ * has no unit yet. Anchored to the end of the product's own sentence
+ * (`shellWallFillsSection`), which nothing the user wrote is part of.
+ */
+const BARE_WALL_LIMIT = new RegExp(
+  String.raw`^(This wall fills a round section of the body, so no opening is left through it\. Use a wall thinner than )(${SIZE})\.$`,
+  'u'
+);
+/**
+ * The wall a refused Shell was built at instead ("… A wall of 13.986 builds
+ * with the same openings."), where it has no unit yet. The whole of the
+ * product's own sentence (`shellThinnerWallBuilds`), for the same reason.
+ */
+const BARE_WALL_THAT_BUILDS = new RegExp(
+  String.raw`^(Shell cannot build this wall thickness yet\. A wall of )(${SIZE})( builds with the same openings\.)$`,
+  'u'
+);
+
+/**
  * The document's unit after each size the adapter's blend sentence quotes:
  * the refused one and the one that builds, each on its own, and neither
  * when it already has a unit. Only text that opens with that sentence is
- * changed, so pass the adapter's own text (`withoutFeatureLead`).
+ * changed, so pass the adapter's own text (`withoutFeatureLead`). A refused
+ * Shell's wall limit, and the wall it was built at instead, take the unit
+ * the same way.
  */
 export function blendSizesWithUnit(adapterText: string, unit: string): string {
+  if (BARE_WALL_LIMIT.test(adapterText)) {
+    return adapterText.replace(BARE_WALL_LIMIT, `$1$2 ${unit}.`);
+  }
+  if (BARE_WALL_THAT_BUILDS.test(adapterText)) {
+    return adapterText.replace(BARE_WALL_THAT_BUILDS, `$1$2 ${unit}$3`);
+  }
   if (!ADAPTER_SENTENCE.test(adapterText)) return adapterText;
   return adapterText
     .replace(BARE_REFUSED_SIZE, `$1$3 ${unit}`)

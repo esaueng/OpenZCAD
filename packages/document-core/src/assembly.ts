@@ -981,14 +981,23 @@ export function assemblyExportRowParts(
   draw: AssemblyRowDraw,
   bodyIds?: readonly BodyId[]
 ): AssemblyRowDrawnPart[] {
+  return assemblyExportRowEntries(draw, bodyIds).map(([, part]) => part);
+}
+
+/**
+ * {@link assemblyExportRowParts}, each with the id `assemblyRowDraw` draws
+ * it under, for a caller that also reads what the part's row built there.
+ */
+export function assemblyExportRowEntries(
+  draw: AssemblyRowDraw,
+  bodyIds?: readonly BodyId[]
+): [BodyId, AssemblyRowDrawnPart][] {
   const scope = bodyIds ? new Set(bodyIds) : null;
-  return [...draw.fromRow]
-    .filter(
-      ([bodyId, part]) =>
-        !scope ||
-        scope.has(bodyId) ||
-        scope.has(part.componentBodyId) ||
-        (part.liveBodyId !== null && scope.has(part.liveBodyId))
-    )
-    .map(([, part]) => part);
+  return [...draw.fromRow].filter(
+    ([bodyId, part]) =>
+      !scope ||
+      scope.has(bodyId) ||
+      scope.has(part.componentBodyId) ||
+      (part.liveBodyId !== null && scope.has(part.liveBodyId))
+  );
 }
