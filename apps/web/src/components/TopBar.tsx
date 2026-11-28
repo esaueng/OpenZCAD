@@ -76,6 +76,7 @@ import {
   type ReloadPrompt
 } from '../lib/staleChunk';
 import type { UnusedMeshPayloadsProps } from './UnusedMeshPayloads';
+import type { ExactExportControls } from '../lib/exactExportScope';
 
 // Only an end-to-end encrypted project shows the lock, so a plaintext
 // workspace never loads it: it waits in its own chunk, outside the entry
@@ -116,6 +117,12 @@ export interface TopBarProps {
    * failed to rebuild. Shown in the File menu beside the export items.
    */
   exportWithheld?: string | null;
+  /**
+   * #2097, #2102: what STEP and IGES say beside the shared scope. They
+   * leave mesh references out (`note`, `scopeLabel`) and are unavailable
+   * when the scope holds nothing else (`unavailableReason`).
+   */
+  exactExport?: ExactExportControls | null;
   saveState: WorkspaceSaveState;
   geometryPending?: boolean;
   geometryFailed?: boolean;
@@ -391,6 +398,7 @@ export function TopBar({
   exportScope,
   exportWithheld = null,
   exportUnavailableReason = null,
+  exactExport = null,
   saveState,
   geometryPending = false,
   geometryFailed = false,
@@ -773,6 +781,16 @@ export function TopBar({
       : (exportWithheld ??
         exportUnavailableReason ??
         'Create a body before exporting');
+  // #2097, #2102: STEP and IGES write no mesh reference. They name the ones
+  // they leave out, and are off, saying why, when nothing else is in scope.
+  const exactExportScope = exactExport?.scopeLabel ?? exportScope;
+  const canExportExact = canExport && !exactExport?.unavailableReason;
+  const exactExportTitle = (format: string) =>
+    canExportExact
+      ? `Export ${exactExportScope ?? 'all bodies'} as ${format}${exportWithheld ? `. ${exportWithheld}` : ''}${exactExport?.note ? `. ${exactExport.note}` : ''}`
+      : canExport && exactExport?.unavailableReason
+        ? exactExport.unavailableReason
+        : exportTitle(format);
   // A project that is not in the account has no room to join, so its room
   // status is `offline` — which, beside "Save to my account", read as a
   // connection problem rather than the plain fact that nothing is shared yet.
@@ -1373,20 +1391,20 @@ export function TopBar({
                 <button
                   type="button"
                   className="topbar-menu-item"
-                  disabled={!canExport}
-                  title={exportTitle('STEP')}
+                  disabled={!canExportExact}
+                  title={exactExportTitle('STEP')}
                   onClick={exportStepFromMenu}
                 >
                   <Download size={13} aria-hidden="true" />
                   <span>Export STEP</span>
-                  <small>{exportScope ?? 'all bodies'}</small>
+                  <small>{exactExportScope ?? 'all bodies'}</small>
                 </button>
                 {onExportIges && (
                   <button
                     type="button"
                     className="topbar-menu-item topbar-menu-item-compact"
-                    disabled={!canExport}
-                    title={exportTitle('IGES')}
+                    disabled={!canExportExact}
+                    title={exactExportTitle('IGES')}
                     aria-label="Export IGES"
                     onClick={exportIgesFromMenu}
                   >

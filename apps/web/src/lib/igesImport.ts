@@ -89,6 +89,7 @@ export function exportIges(input: {
     fileName,
     target,
     label: 'IGES',
+    exact: true,
     produce: async (options) => {
       const result = await input.exportModel(
         'iges',
@@ -106,7 +107,10 @@ export function exportIges(input: {
       }
       return {
         save: () => saveCadTextFile(fileName, 'igs', result.text),
-        warnings: result.warnings.length
+        warnings: result.warnings.length,
+        ...(result.omittedMeshReferences
+          ? { omittedMeshReferences: result.omittedMeshReferences }
+          : {})
       };
     }
   });

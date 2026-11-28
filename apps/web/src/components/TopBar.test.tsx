@@ -17,6 +17,7 @@ import {
   IDENTITY_DISCONTINUED_PROBLEM
 } from '../lib/e2ee/encryptionStatus';
 import { CAD_IMPORT_ACCEPT } from '../lib/appleTouch';
+import type { ExactExportControls } from '../lib/exactExportScope';
 
 function renderTopBar(
   options: {
@@ -35,6 +36,7 @@ function renderTopBar(
     canExport?: boolean;
     exportWithheld?: string | null;
     exportUnavailableReason?: string | null;
+    exactExport?: ExactExportControls | null;
     projectName?: string;
     encryption?: EncryptionIndicatorProps | null;
     shareSession?: {
@@ -78,6 +80,7 @@ function renderTopBar(
       exportScope={null}
       exportWithheld={options.exportWithheld ?? null}
       exportUnavailableReason={options.exportUnavailableReason ?? null}
+      exactExport={options.exactExport ?? null}
       saveState={options.saveState ?? 'local'}
       geometryPending={options.geometryPending}
       geometryFailed={options.geometryFailed}
@@ -774,6 +777,55 @@ describe('TopBar File menu', () => {
     expect(exportStep).toHaveAttribute(
       'title',
       `Export all bodies as STEP. ${reason}`
+    );
+  });
+
+  it('disables STEP and IGES, not the mesh export, for mesh references alone (#2097)', () => {
+    const reason =
+      'STEP and IGES need an exact solid, and every body in scope is a mesh reference (“Scan A”, “Scan B”). Export them as STL from Export mesh… instead.';
+    renderTopBar({
+      canExport: true,
+      exactExport: { unavailableReason: reason, note: null, scopeLabel: null }
+    });
+    fileMenu().open = true;
+    for (const name of [/^Export STEP/, /^Export IGES$/]) {
+      const button = screen.getByRole('button', { name });
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute('title', reason);
+    }
+    expect(screen.getByRole('button', { name: /^Export mesh/ })).toBeEnabled();
+  });
+
+  it('names the mesh references STEP and IGES leave out of a mixed scope (#2102)', () => {
+    const note =
+      'Mesh reference “Scan” is left out of STEP and IGES: it has no exact solid. Export it as STL from Export mesh… instead.';
+    renderTopBar({
+      canExport: true,
+      exactExport: {
+        unavailableReason: null,
+        note,
+        scopeLabel: 'exact bodies (3, 1 mesh reference left out)'
+      }
+    });
+    fileMenu().open = true;
+    const step = screen.getByRole('button', { name: /^Export STEP/ });
+    expect(step).toBeEnabled();
+    expect(step).toHaveTextContent(
+      'exact bodies (3, 1 mesh reference left out)'
+    );
+    expect(step).toHaveAttribute(
+      'title',
+      `Export exact bodies (3, 1 mesh reference left out) as STEP. ${note}`
+    );
+    const iges = screen.getByRole('button', { name: 'Export IGES' });
+    expect(iges).toBeEnabled();
+    expect(iges.getAttribute('title')).toContain(note);
+    // The mesh export writes every body, the reference included.
+    expect(
+      screen.getByRole('button', { name: /^Export mesh/ })
+    ).toHaveAttribute(
+      'title',
+      'Export all bodies as 3MF, STL, OBJ, glTF or PLY'
     );
   });
 

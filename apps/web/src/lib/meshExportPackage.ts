@@ -133,10 +133,20 @@ export interface MeshExportJob {
    */
   target: { bodyIds: BodyId[]; allShownBodies: boolean };
   completed?(bodies: string): string;
+  /**
+   * #2097, #2102: an exact (STEP or IGES) job, which writes the scope
+   * without its mesh references and names the ones it leaves out.
+   */
+  exact?: boolean;
   produce(options: {
     signal: AbortSignal;
     onState(state: GeometryWorkerState): void;
-  }): Promise<{ save(): Promise<boolean>; warnings: number }>;
+  }): Promise<{
+    save(): Promise<boolean>;
+    warnings: number;
+    /** A row's mesh references the exact file left out, by name. */
+    omittedMeshReferences?: readonly string[];
+  }>;
 }
 
 /** What the workspace hands over for one mesh export. */

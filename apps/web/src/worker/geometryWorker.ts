@@ -80,6 +80,7 @@ import { resolveExactSourceBytes } from '../lib/exactSourceResolver';
 import { workerRefusalOf, type WorkerRefusal } from '../lib/workerRefusal';
 import { documentFontsArrived, preloadDocumentFonts } from '../lib/textFonts';
 import { KERNEL_BUILD } from '../lib/kernelBuild';
+import { exactRowExportBodies } from '../lib/exactExportScope';
 import {
   kernelSessionIdentity,
   rejectKernelSession,
@@ -520,6 +521,11 @@ export type GeometryExportResult =
       format: 'step' | 'iges' | 'stl' | 'dxf' | 'svg';
       text: string;
       warnings: string[];
+      /**
+       * #2102, 'step'/'iges' of `allShownBodies` only: the names of the
+       * mesh references the file leaves out, which have no exact solid.
+       */
+      omittedMeshReferences?: string[];
     }
   | {
       type: 'export';
@@ -1786,9 +1792,19 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         post(stateFor('ready', request, { stale: false }));
         return;
       }
-      const exportBodyIds = request.allShownBodies
-        ? await exact.documentExportBodyIds(document)
-        : request.bodyIds;
+      const exactFormat =
+        request.format === 'step' || request.format === 'iges';
+      // #2097, #2102: a row's STEP or IGES leaves its mesh references out
+      // and names them, as the active scope's does before it is sent here.
+      const rowExact =
+        request.allShownBodies && exactFormat
+          ? exactRowExportBodies(await exact.documentExportBodies(document))
+          : null;
+      const exportBodyIds = rowExact
+        ? rowExact.bodyIds
+        : request.allShownBodies
+          ? await exact.documentExportBodyIds(document)
+          : request.bodyIds;
       if (
         request.format !== 'step' &&
         request.format !== 'stl' &&
@@ -1852,7 +1868,10 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         requestId: request.requestId,
         format: request.format,
         text,
-        warnings: step ? step.warnings : []
+        warnings: step ? step.warnings : [],
+        ...(rowExact && rowExact.omittedMeshReferences.length > 0
+          ? { omittedMeshReferences: rowExact.omittedMeshReferences }
+          : {})
       };
       post(result);
       post(stateFor('ready', request, { stale: false }));
