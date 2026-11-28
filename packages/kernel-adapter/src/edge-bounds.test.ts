@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { conservativeEdgeBounds, type Box } from './edge-bounds';
+import {
+  conservativeEdgeBounds,
+  type Box,
+  type EdgeBoundsKernel
+} from './edge-bounds';
 import { RemusKernel } from './remus-runtime';
 
 /**
@@ -251,5 +255,155 @@ describe('conservative edge bounds on the pinned kernel', () => {
     expect(box[1]).toBeCloseTo(-4, 10);
     expect(box[4]).toBeCloseTo(6, 10);
     expect(sampled[4]).toBeLessThan(2);
+  });
+});
+
+/**
+ * A rational quadratic piece with weights many orders of magnitude apart
+ * puts its whole bulge within a sliver of the parameter beside one end,
+ * where the power form of the piece cancels: the box must still hold every
+ * point of it, read where the bulge actually is.
+ */
+describe('conservative bounds of a rational quadratic with extreme weights', () => {
+  /** A one-piece quadratic edge as the kernel would report it. */
+  function quadraticEdge(
+    points: readonly (readonly [number, number, number])[],
+    weights: readonly number[]
+  ): EdgeBoundsKernel {
+    return {
+      getEdgeCurveType: () => 'BSPLINE',
+      getEdgeNurbsData: () => ({
+        degree: 2,
+        knots: [0, 0, 0, 1, 1, 1],
+        controlPoints: points.map((point) => [...point]),
+        weights: [...weights]
+      }),
+      getEdgeVertices: () => Float64Array.of(...points[0]!, ...points[2]!),
+      getEdgeParamSpan: () => Float64Array.of(0, 1),
+      evaluateEdgeCurve: () => {
+        throw new Error('A stored curve is read from its control points.');
+      }
+    };
+  }
+  /** The piece's point at `s / u`: the weighted average of its points. */
+  function pointAt(
+    points: readonly (readonly [number, number, number])[],
+    weights: readonly number[],
+    s: number,
+    u: number
+  ): [number, number, number] {
+    const parts = [
+      weights[0]! * u * u,
+      2 * weights[1]! * s * u,
+      weights[2]! * s * s
+    ];
+    const total = parts[0]! + parts[1]! + parts[2]!;
+    return [0, 1, 2].map(
+      (axis) =>
+        (parts[0]! * points[0]![axis]! +
+          parts[1]! * points[1]![axis]! +
+          parts[2]! * points[2]![axis]!) /
+        total
+    ) as [number, number, number];
+  }
+  /**
+   * Parameters packed toward both ends as well as spread across the piece,
+   * as `[s, u]` pairs: every decade of `s / u` from 1e-16 to 1e16.
+   */
+  const PARAMETERS: [number, number][] = [];
+  for (let step = 0; step <= 4000; step += 1) {
+    const r = 10 ** (-16 + (32 * step) / 4000);
+    PARAMETERS.push([r / (1 + r), 1 / (1 + r)]);
+  }
+  for (let step = 0; step <= 2000; step += 1) {
+    PARAMETERS.push([step / 2000, 1 - step / 2000]);
+  }
+  function expectHolds(
+    points: readonly (readonly [number, number, number])[],
+    weights: readonly number[]
+  ): Box {
+    const box = conservativeEdgeBounds(quadraticEdge(points, weights), 0);
+    expect(box).not.toBeNull();
+    for (const [s, u] of PARAMETERS) {
+      const point = pointAt(points, weights, s, u);
+      for (let axis = 0; axis < 3; axis += 1) {
+        if (!(box![axis]! <= point[axis]! && point[axis]! <= box![axis + 3]!)) {
+          throw new Error(
+            `The point at s/u = ${s / u} leaves the box along axis ${axis}: ${point[axis]} outside ${box![axis]}..${box![axis + 3]} (points ${JSON.stringify(points)}, weights ${JSON.stringify(weights)}).`
+          );
+        }
+      }
+    }
+    return box!;
+  }
+
+  it('reaches y = 10 where the weights 1, 1e-6, 1e-12 put the bulge beside the far end', () => {
+    const points = [
+      [0, 0, 0],
+      [5, 20, 0],
+      [10, 0, 0]
+    ] as const;
+    const weights = [1, 1e-6, 1e-12];
+    const box = expectHolds(points, weights);
+    // y = 4e-5 u s / (u² + 2e-6 u s + 1e-12 s²), highest at u / s = 1e-6.
+    expect(box[4]).toBeGreaterThanOrEqual(10);
+    expect(box[4]).toBeLessThan(10 + 1e-9);
+    expect(pointAt(points, weights, 1, 1e-6)[1]).toBeCloseTo(10, 12);
+  });
+
+  it('holds every point of the same piece on the pinned kernel', () => {
+    const kernel = new RemusKernel();
+    try {
+      const edge = kernel.makeNurbsEdge(
+        0,
+        0,
+        0,
+        10,
+        0,
+        0,
+        2,
+        Float64Array.of(0, 0, 0, 1, 1, 1),
+        Float64Array.of(0, 0, 0, 5, 20, 0, 10, 0, 0),
+        Float64Array.of(1, 1e-6, 1e-12)
+      );
+      const box = conservativeEdgeBounds(kernel, edge)!;
+      expect(box).not.toBeNull();
+      let highest = -Infinity;
+      for (let step = 0; step <= 2000; step += 1) {
+        const t = 1 - 10 ** (-12 + (12 * step) / 2000);
+        highest = Math.max(highest, kernel.evaluateEdgeCurve(edge, t)[1]!);
+      }
+      expect(highest).toBeGreaterThan(9.99999);
+      expect(box[4]).toBeGreaterThanOrEqual(highest);
+    } finally {
+      kernel.free();
+    }
+  });
+
+  it('holds every point for random positive weights over 24 decades', () => {
+    // A fixed linear congruential sequence, so a failure reproduces.
+    let seed = 0x2457;
+    const random = (): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 2 ** 32;
+    };
+    const coordinate = () => (random() - 0.5) * 200;
+    for (let trial = 0; trial < 400; trial += 1) {
+      const points = [0, 1, 2].map(
+        () => [coordinate(), coordinate(), coordinate()] as const
+      );
+      const weights = [0, 1, 2].map(() => 10 ** (-12 + 24 * random()));
+      expectHolds(points, weights);
+    }
+  });
+
+  it('falls back to the control points for weights too far apart to read', () => {
+    const points = [
+      [0, 0, 0],
+      [5, 20, 0],
+      [10, 0, 0]
+    ] as const;
+    const box = expectHolds(points, [1, 1e-120, 1e-240]);
+    expect(box[4]).toBeGreaterThanOrEqual(20);
   });
 });

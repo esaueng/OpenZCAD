@@ -730,6 +730,57 @@ describe('Remus modeling operations', () => {
       ).toBe('adjacent_openings');
     });
 
+    it('reads two roof faces a hair off one plane the same in either order', () => {
+      // A 30 mm profile whose roof rises 0.000025 mm over its first 28 mm
+      // and is flat over the last 2, extruded 20 mm. The two roof faces are
+      // within the angle tolerance of parallel, and the flat face's
+      // centroid lies within tolerance of the sloped plane, but the sloped
+      // face's centroid stands 0.0000125 mm off the flat plane: not one
+      // plane, so their shared edge is one the rim has to turn, whichever
+      // face is picked first. Reading only the first face's plane said
+      // nothing for the sloped face first.
+      const rise = 0.000025;
+      const solid = kernel.extrude(
+        kernel.makePolygon(
+          Float64Array.of(
+            0,
+            0,
+            0,
+            30,
+            0,
+            0,
+            30,
+            0,
+            10,
+            28,
+            0,
+            10,
+            0,
+            0,
+            10 - rise
+          )
+        ),
+        0,
+        1,
+        0,
+        20
+      );
+      const roof = Array.from(kernel.getSolidFaces(solid)).filter(
+        (candidate) =>
+          kernel.getSurfaceType(candidate) === 'plane' &&
+          kernel.getFaceNormal(candidate)[2]! > 0.999
+      );
+      expect(roof).toHaveLength(2);
+      const operations = createRemusModelingOperations(kernel);
+      const reasons = [roof, [...roof].reverse()].map(
+        (openingFaces) =>
+          refusal(() =>
+            operations.shell({ targetSolid: solid, thickness: 2, openingFaces })
+          ).kernelReason
+      );
+      expect(reasons).toEqual(['adjacent_openings', 'adjacent_openings']);
+    });
+
     it('says only that a thinner wall builds where the cavity never reaches the round section', () => {
       // The #2240 body with the R14 section cut down to z 18..22, opened
       // through the wide end alone. A 13.986 mm wall builds, but as a blind

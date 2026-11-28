@@ -168,7 +168,14 @@ function planeOf(
   }
 }
 
-/** Whether two planar faces lie in one plane, facing the same way. */
+/**
+ * Whether two planar faces lie in one plane, facing the same way: parallel
+ * normals that agree in sense, and each face's point within `tolerance` of
+ * the other's plane. Both separations are read, so the answer does not
+ * depend on which face is named first: two faces a hair off parallel can
+ * have the first one's point on the second's plane but not the other way
+ * round, and those are not one plane.
+ */
 function coplanar(
   kernel: ShellCauseKernel,
   first: number,
@@ -191,7 +198,8 @@ function coplanar(
   return (
     cross <= ANGLE_TOLERANCE &&
     dot(a.normal, b.normal) > 0 &&
-    Math.abs(dot(offset, a.normal)) <= tolerance
+    Math.abs(dot(offset, a.normal)) <= tolerance &&
+    Math.abs(dot(offset, b.normal)) <= tolerance
   );
 }
 

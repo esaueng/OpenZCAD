@@ -14,9 +14,10 @@
  *   wherever it falls inside the arc's own angular span;
  * - an edge stored as a NURBS curve, from the exact extremes of each
  *   rational quadratic Bézier piece (every conic arc the kernel stores this
- *   way is one), and from its control points otherwise: a curve with
- *   positive weights lies in the convex hull of the control points that act
- *   on its span.
+ *   way is one), and from its control points otherwise, or wherever a
+ *   piece's weights lie too far apart to read its extremes reliably: a
+ *   curve with positive weights lies in the convex hull of the control
+ *   points that act on its span.
  *
  * Anything that cannot be read exactly returns null, and the caller must
  * treat the edge as unbounded.
@@ -62,6 +63,20 @@ const FIT_TOLERANCE = 1e-9;
 const END_TOLERANCE = 1e-7;
 /** Rounding allowance on every bound, relative to its magnitude. */
 const ROUNDING = 1e-12;
+/**
+ * The largest ratio between a Bézier piece's weights whose extremes are
+ * read from the roots; a piece with weights further apart is bounded by its
+ * control points.
+ */
+const WEIGHT_RANGE = 1e100;
+/** The smallest coefficient, beside the largest, still trusted. */
+const UNDERFLOW = 1e-150;
+/**
+ * A discriminant this small beside its terms is read as a double root:
+ * rounding of at most a few units in the last place could move such roots
+ * by more than a part in 1e10.
+ */
+const DOUBLE_ROOT = 1e-6;
 
 export function emptyBox(): Box {
   return [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
@@ -295,9 +310,25 @@ function nurbsCurveOf(data: unknown): NurbsCurve | null {
  * The extremes of one rational quadratic Bézier piece over `[from, to]` of
  * its own parameter (0 to 1), added to `box`.
  *
- * Along an axis the piece is N(s) / W(s), two quadratics, and its
- * derivative's numerator N′W − NW′ is a quadratic too (the cubic terms
- * cancel), so the interior extremes are its roots: exact for every conic.
+ * The piece is read in its homogeneous parameter `r = s / (1 − s)`, where a
+ * point is the weighted average of the control points with weights
+ * `w0 u², 2 w1 s u, w2 s²` (u = 1 − s). All three are positive, so a point
+ * is read without the cancellation the power form suffers near an end of
+ * the piece, where a small end weight puts the whole bulge of the curve
+ * within a millionth of the parameter of that end. Along an axis the
+ * derivative's numerator is, in the same basis,
+ *
+ *   w0 w1 (P1 − P0) u² + w0 w2 (P2 − P0) s u + w1 w2 (P2 − P1) s²,
+ *
+ * a quadratic in r whose coefficients carry no cancellation of their own,
+ * so its positive roots (the interior extremes) are found to a few units in
+ * the last place by the stable quadratic formula: exact for every conic.
+ *
+ * Where the roots cannot be trusted that far (weights further apart than
+ * {@link WEIGHT_RANGE}, coefficients lost to underflow, or two roots so
+ * close that rounding can move them apart) the axis is bounded by the
+ * piece's control points instead, which hold the whole piece for positive
+ * weights: looser, never short.
  */
 function growByQuadraticPiece(
   box: Box,
@@ -306,45 +337,96 @@ function growByQuadraticPiece(
   from: number,
   to: number
 ): void {
-  const [w0, w1, w2] = weights as [number, number, number];
-  const d0 = w0;
-  const d1 = 2 * (w1 - w0);
-  const d2 = w0 - 2 * w1 + w2;
+  const top = Math.max(weights[0]!, weights[1]!, weights[2]!);
+  const w0 = weights[0]! / top;
+  const w1 = weights[1]! / top;
+  const w2 = weights[2]! / top;
+  const extremeWeights = Math.min(w0, w1, w2) < 1 / WEIGHT_RANGE;
+  const reach = (axis: number, value: number): void => {
+    if (value < box[axis]!) box[axis] = value;
+    if (value > box[axis + 3]!) box[axis + 3] = value;
+  };
   for (let axis = 0; axis < 3; axis += 1) {
-    const n0 = w0 * points[0]![axis]!;
-    const middle = w1 * points[1]![axis]!;
-    const n1 = 2 * (middle - n0);
-    const n2 = n0 - 2 * middle + w2 * points[2]![axis]!;
-    const value = (s: number): number =>
-      (n0 + s * (n1 + s * n2)) / (d0 + s * (d1 + s * d2));
-    const candidates = [from, to];
-    const q0 = n1 * d0 - n0 * d1;
-    const q1 = 2 * (n2 * d0 - n0 * d2);
-    const q2 = n2 * d1 - n1 * d2;
-    const scale = Math.max(Math.abs(q0), Math.abs(q1), Math.abs(q2));
-    if (scale > 0) {
-      if (Math.abs(q2) <= 1e-14 * scale) {
-        if (q1 !== 0) candidates.push(-q0 / q1);
-      } else {
-        const discriminant = q1 * q1 - 4 * q2 * q0;
-        if (discriminant >= 0) {
-          // The form that does not cancel, whichever sign q1 has.
-          const root = Math.sqrt(discriminant);
-          const sum = -(q1 + (q1 < 0 ? -root : root)) / 2;
-          candidates.push(sum / q2);
-          if (sum !== 0) candidates.push(q0 / sum);
-        } else if (discriminant >= -1e-12 * scale * scale) {
-          // A double root lost to rounding.
-          candidates.push(-q1 / (2 * q2));
+    const p0 = points[0]![axis]!;
+    const p1 = points[1]![axis]!;
+    const p2 = points[2]![axis]!;
+    const hull = (): void => {
+      reach(axis, p0);
+      reach(axis, p1);
+      reach(axis, p2);
+    };
+    if (extremeWeights) {
+      hull();
+      continue;
+    }
+    /** The point at `s / u`, from two positive parts of the parameter. */
+    const value = (s: number, u: number): number => {
+      const b0 = w0 * u * u;
+      const b1 = 2 * w1 * s * u;
+      const b2 = w2 * s * s;
+      return (b0 * p0 + b1 * p1 + b2 * p2) / (b0 + b1 + b2);
+    };
+    const ends = [from, to].map((s) => value(s, 1 - s));
+    if (!ends.every(Number.isFinite)) {
+      hull();
+      continue;
+    }
+    ends.forEach((end) => reach(axis, end));
+    const near = p1 - p0;
+    const across = p2 - p0;
+    const far = p2 - p1;
+    // a r² + b r + c, with r = s / u.
+    const rawA = w1 * w2 * far;
+    const rawB = w0 * w2 * across;
+    const rawC = w0 * w1 * near;
+    const scale = Math.max(Math.abs(rawA), Math.abs(rawB), Math.abs(rawC));
+    /** A coefficient too small beside the others to keep its digits. */
+    const lost = (coefficient: number, difference: number): boolean =>
+      difference !== 0 && !(Math.abs(coefficient) >= UNDERFLOW * scale);
+    if (scale === 0) {
+      // Constant along this axis, unless underflow emptied every term.
+      if (near !== 0 || across !== 0 || far !== 0) hull();
+      continue;
+    }
+    if (lost(rawA, far) || lost(rawB, across) || lost(rawC, near)) {
+      hull();
+      continue;
+    }
+    const a = rawA / scale;
+    const b = rawB / scale;
+    const c = rawC / scale;
+    const roots: number[] = [];
+    if (a === 0) {
+      if (b !== 0) roots.push(-c / b);
+    } else {
+      const discriminant = b * b - 4 * a * c;
+      if (
+        Math.abs(discriminant) <=
+        DOUBLE_ROOT * (b * b + 4 * Math.abs(a * c))
+      ) {
+        // Two roots rounding cannot tell apart. Where they lie on the piece
+        // the extreme between them is not read: the hull holds it.
+        if (b === 0 || -b / a > 0) {
+          hull();
+          continue;
         }
+      } else if (discriminant > 0) {
+        // The form that does not cancel, whichever sign b has.
+        const root = Math.sqrt(discriminant);
+        const q = -(b + (b < 0 ? -root : root)) / 2;
+        roots.push(q / a, c / q);
       }
     }
-    for (const s of candidates) {
+    for (const r of roots) {
+      if (!(r > 0)) continue;
+      const s = r === Infinity ? 1 : r / (1 + r);
+      const u = r === Infinity ? 0 : 1 / (1 + r);
       if (!(s >= from - PARAMETER_SLACK && s <= to + PARAMETER_SLACK)) continue;
-      const reached = value(Math.min(to, Math.max(from, s)));
-      if (!Number.isFinite(reached)) continue;
-      if (reached < box[axis]!) box[axis] = reached;
-      if (reached > box[axis + 3]!) box[axis + 3] = reached;
+      // Read at the root itself, not clamped to the span: a root just past
+      // an end lies on the curve extended, which only widens the box.
+      const reached = value(s, u);
+      if (Number.isFinite(reached)) reach(axis, reached);
+      else hull();
     }
   }
 }
