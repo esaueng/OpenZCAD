@@ -75,7 +75,12 @@ const CHECK = process.argv.includes('--check');
 // 1,097,106 bytes, 622 under the edge, after the multi-face offset slices
 // already moved their face-set ordering and reproduction recording into
 // lazy modules to fit. The tripwire stays a tripwire.
-const DEFAULT_RAW_BUDGET = (1024 + 72) * 1024;
+//
+// 2026-11-28: raised by 24 KiB at the maintainer's direction. The exact
+// kernel chunk stood at 1,110,476 bytes on main, and the boolean result
+// acceptance gate of #2461 (about 15.7 KB, run on every cut, so it cannot
+// load lazily) takes it to 1,126,182. The tripwire stays a tripwire.
+const DEFAULT_RAW_BUDGET = (1024 + 96) * 1024;
 const APPROVED_LAZY_ASSETS = [
   {
     pattern: /^assets\/three-.*\.js$/,
