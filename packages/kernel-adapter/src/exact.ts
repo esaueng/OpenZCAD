@@ -27,6 +27,7 @@ import {
 } from './exact-idle-lineage-view';
 import type { EditAnalysisRequest } from '@openzcad/shared';
 import {
+  buildRecordIsClean,
   modelPmiName,
   solveAssembly,
   transformStampBodyIds,
@@ -103,6 +104,7 @@ import {
   type AssemblyRowDrawnPart,
   findSketch,
   isLiveAssemblyBody,
+  modelContentHash,
   getParameterScope,
   resolveParamValue,
   getParameterHiddenBodyIds,
@@ -135,12 +137,15 @@ export type {
 import {
   exactBodyClash,
   pairwiseBodyClash,
-  rowMajorMatrix
+  rowMajorMatrix,
+  type PairwiseClashOperand
 } from './exact-body-clash';
 import { analyzeBodySurfaces } from './exact-surface-analysis';
 import type {
+  AssemblyCheckedConfiguration,
   AssemblyInterferenceOperand,
   AssemblyInterferenceReport,
+  BodyClashUnknown,
   AssemblySweepComponent,
   AssemblySweepPosition,
   AssemblySweepWorkerReport,
@@ -1129,6 +1134,11 @@ export interface ExactKernelAdapter {
    * copies are released and the model is untouched. A component whose body
    * has no exact geometry (unknown, consumed or parameter-hidden) is listed
    * in `missing` and joins no pair.
+   *
+   * A part whose own Configuration names another row than the active one is
+   * checked as that row builds it, which is what Assemble draws
+   * (`assemblyRowDrawnParts`); the report's `configurations` names it. Where
+   * that row cannot be built, every pair with the part is unknown.
    */
   assemblyInterference(
     document: ProjectDocument,
@@ -1139,11 +1149,23 @@ export interface ExactKernelAdapter {
    * of a sweep, on one build. Each position poses the components it names by
    * their matrices and checks only its own pairs. A component with no exact
    * geometry is listed in `missing`, and a pair naming one is left out.
+   * Parts in another configuration row are read as `assemblyInterference`
+   * reads them.
+   *
+   * A sweep is several requests (the even positions, then each refinement
+   * round). `sweep` names the one they belong to: the rows its parts name
+   * are built for the first request and reused by the rest. Without it,
+   * each request builds them again. The name only groups requests. A built
+   * row is reused when the model's content is the same as when it was
+   * built, never because the name is: a request with an edited model builds
+   * again. A request of another sweep drops what the last one held before
+   * building, and what is held stays within a byte budget.
    */
   assemblyInterferenceSweep(
     document: ProjectDocument,
     components: AssemblySweepComponent[],
-    positions: AssemblySweepPosition[]
+    positions: AssemblySweepPosition[],
+    sweep?: string
   ): Promise<AssemblySweepWorkerReport>;
   /**
    * M09 analysis overlays: the exact kernel's per-face analysis of each
@@ -1841,6 +1863,171 @@ function documentShownBodies(
       name: names.get(bodyId) ?? bodyId,
       ...(meshes.has(bodyId) ? { meshReference: true as const } : {})
     }));
+}
+
+/**
+ * AS04/F06 (#2388): what an interference check reads for a part Assemble
+ * draws from another configuration row than the model's active one
+ * (`assemblyCheckRowParts`). `solids` are that row's exact solids for the
+ * part, serialized so they outlive the row's build; null when the row shows
+ * no body for it (suppressed, consumed or hidden there). `built` is false
+ * when the row could not be applied or built, which leaves the part's
+ * geometry unknown.
+ */
+interface AssemblyCheckRowPart {
+  rowId: string;
+  rowName: string;
+  componentName: string;
+  built: boolean;
+  solids: Uint8Array | null;
+  /**
+   * The row's build was not clean (`ExportBuildState.clean`), so what it
+   * shows may be a stand-in: a failed feature's pass-through, or no body at
+   * all. A check that reads it is provisional, and the row is never held
+   * for a later request.
+   */
+  provisional: boolean;
+  /** The row's build waited on a font or source (`ExportBuildState`). */
+  waiting: boolean;
+}
+
+/** What an export build tells its operation beyond the build itself. */
+interface ExportBuildState {
+  /**
+   * The build is the document's own geometry, start to end: its complete
+   * feature record, with what a restored checkpoint carried, shows no
+   * failed or refused feature (`buildRecordIsClean`), and no feature it
+   * built waited on a text face or an import source this device may still
+   * provide (`featureAwaitsEnvironment`). Anything else may hold a
+   * stand-in, and nothing read from it may be kept, reused or reported as
+   * the document's.
+   */
+  clean: boolean;
+  /**
+   * A feature this build ran waited on a text face or an import source
+   * still to come. Such a build is never clean; this says the same
+   * document can build clean once it arrives, with nothing changed.
+   */
+  waiting: boolean;
+}
+
+/**
+ * AS04: what a report says of the builds it read, the model's
+ * (`state`) and each pinned row's: `provisional` when any was not clean,
+ * and `unbuilt` when none of them waited on a font or source, so only a
+ * failed or refused feature stands behind it.
+ */
+function checkedBuildsState(
+  state: ExportBuildState,
+  rows: ReadonlyMap<string, AssemblyCheckRowPart>
+): { provisional?: true; unbuilt?: true } {
+  let provisional = !state.clean;
+  let waiting = state.waiting;
+  for (const part of rows.values()) {
+    if (part.provisional) provisional = true;
+    if (part.waiting) waiting = true;
+  }
+  return {
+    ...(provisional ? { provisional: true as const } : {}),
+    ...(provisional && !waiting ? { unbuilt: true as const } : {})
+  };
+}
+
+/** A part that names another configuration row than the active one. */
+type AssemblyRowNamedPart = ReturnType<typeof assemblyRowDrawnParts>[number];
+
+/**
+ * AS04: the serialized row solids one sweep may hold between its requests
+ * (64 MiB). The solids of an assembly's pinned rows are a few megabytes at
+ * most in ordinary models; past this a row is built again per request
+ * instead of being held.
+ */
+const SWEEP_ROW_BYTE_LIMIT = 64 * 1024 * 1024;
+
+/**
+ * AS04: the parts among `componentIds` that name another configuration row
+ * than the active one, by row, in the order the rows are first named; empty
+ * when none does. No row is built to tell: `assemblyRowDrawnParts` with no
+ * row to read is every part that names one.
+ */
+function assemblyCheckNamedRows(
+  document: ProjectDocument,
+  componentIds: ReadonlySet<string>
+): Map<string, AssemblyRowNamedPart[]> {
+  const rows = new Map<string, AssemblyRowNamedPart[]>();
+  for (const part of assemblyRowDrawnParts(
+    document,
+    () => undefined,
+    () => true
+  )) {
+    if (!componentIds.has(part.componentId)) continue;
+    const parts = rows.get(part.rowId) ?? [];
+    parts.push(part);
+    rows.set(part.rowId, parts);
+  }
+  return rows;
+}
+
+/**
+ * AS04: the exact solids an interference check poses for each component, in
+ * the kernel and build of the model's active row. A part `rows` names takes
+ * its row's solids (restored into this kernel and listed in `scratch` for
+ * release); every other part the active build's own. A part with nothing to
+ * check is `missing`; one whose row could not be built is `unknown`, with
+ * the verdict its pairs get.
+ */
+function assemblyCheckSolids(
+  kernel: RemusKernel,
+  build: ExactBuildResult,
+  document: ProjectDocument,
+  components: readonly { componentId: string; bodyId: string }[],
+  rows: ReadonlyMap<string, AssemblyCheckRowPart>,
+  scratch: number[]
+): {
+  solids: Map<string, readonly number[]>;
+  unknown: Map<string, BodyClashUnknown>;
+  missing: string[];
+  configurations: Record<string, AssemblyCheckedConfiguration>;
+} {
+  const hidden = getParameterHiddenBodyIds(document);
+  const solids = new Map<string, readonly number[]>();
+  const unknown = new Map<string, BodyClashUnknown>();
+  const missing: string[] = [];
+  const configurations: Record<string, AssemblyCheckedConfiguration> = {};
+  for (const component of components) {
+    const row = rows.get(component.componentId);
+    if (row) {
+      configurations[component.componentId] = {
+        rowId: row.rowId,
+        rowName: row.rowName
+      };
+      if (!row.built)
+        unknown.set(component.componentId, {
+          kind: 'unknown',
+          reason: 'configuration_unavailable',
+          message: `the ${row.rowName} configuration of ${row.componentName} could not be built`
+        });
+      else if (row.solids === null) missing.push(component.componentId);
+      else {
+        const restored = [...kernel.deserializeSolids(row.solids)];
+        scratch.push(...restored);
+        if (restored.length > 0) solids.set(component.componentId, restored);
+        else missing.push(component.componentId);
+      }
+      continue;
+    }
+    const bodyId = component.bodyId as BodyId;
+    const shape = build.shapes.get(bodyId);
+    if (
+      !shape ||
+      shape.solids.length === 0 ||
+      hidden.has(bodyId) ||
+      build.consumed.has(bodyId)
+    )
+      missing.push(component.componentId);
+    else solids.set(component.componentId, shape.solids);
+  }
+  return { solids, unknown, missing, configurations };
 }
 
 /**
@@ -2880,16 +3067,17 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     const hasText = Object.values(document.nodes).some(
       (node) => node.kind === 'sketch-object' && node.data.objectKind === 'text'
     );
-    const transientFrom = features.findIndex(
-      (feature) =>
-        !isFeatureSuppressed(feature) &&
-        featureAwaitsEnvironment(
-          document,
-          feature,
-          this.unresolvedSources,
-          hasText
-        )
-    );
+    // This build's own misses: a later prefetch starts another set.
+    const unresolvedSources = this.unresolvedSources;
+    const awaitsEnvironment = (feature: (typeof features)[number]) =>
+      !isFeatureSuppressed(feature) &&
+      featureAwaitsEnvironment(document, feature, unresolvedSources, hasText);
+    const transientFrom = features.findIndex(awaitsEnvironment);
+    // Whether a feature this build ran did so without its font or source.
+    // Judged for each feature as it runs and never taken back: a face that
+    // lands while a later feature builds does not rebuild the one that
+    // already ran without it.
+    let waited = false;
     const recycled: RebuildCacheEvent['recycleReason'] =
       this.historyKernel === null
         ? undefined
@@ -3596,6 +3784,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     let nextBuildIndex = startIndex;
     const onFeatureStart = (index: number) => {
       executedFeatures += 1;
+      // Nothing before the first waiting feature waits, and a restored
+      // prefix is not run at all, so neither is asked.
+      if (
+        !waited &&
+        transientFrom >= 0 &&
+        index >= transientFrom &&
+        awaitsEnvironment(features[index]!)
+      )
+        waited = true;
       featureDone = report(
         'feature',
         features[index]!.name,
@@ -3983,7 +4180,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       ...(recycled ? { recycleReason: recycled } : {}),
       strictVerdicts,
       readMemo,
-      transient: transientFrom >= startIndex
+      // Any feature this build ran, not only the first of the document
+      // that waits: one restored from a checkpoint built while its source
+      // was to hand says nothing for a later one this build replayed. Each
+      // was asked as it started (`onFeatureStart`), not here: by now the
+      // face a failed feature ran without may have loaded.
+      transient: waited
     };
   }
 
@@ -5906,6 +6108,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             updatedAt: nowIso(),
             analysis: 'pending' as const,
             ...(deferTopology ? { topology: 'pending' as const } : {}),
+            // Whoever keeps this preview (a configuration row drawn beside
+            // the model) reads a failure in it as one that may yet clear.
+            ...(transient ? { waiting: true as const } : {}),
             // A shown-only build (another configuration row, say) draws its
             // sketches from this build's solve, as an exact rebuild does.
             ...(build.sketchObjectOverrides?.size
@@ -6151,12 +6356,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     operate: (
       kernel: RemusKernel,
       build: ExactBuildResult,
-      /**
-       * The build holds a failure of this device's moment, not of the
-       * document: an import source that could not be read yet, or a text
-       * font still loading (`featureAwaitsEnvironment`).
-       */
-      transient: boolean
+      state: ExportBuildState
     ) => T,
     lineageDemand?: readonly BodyId[]
   ): Promise<T> {
@@ -6170,7 +6370,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     operate: (
       kernel: RemusKernel,
       build: ExactBuildResult,
-      transient: boolean
+      state: ExportBuildState
     ) => T,
     lineageDemand?: readonly BodyId[]
   ): Promise<T> {
@@ -6184,7 +6384,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       lineageDemand
     );
     try {
-      return operate(kernel, build, transient);
+      return operate(kernel, build, {
+        clean: !transient && buildRecordIsClean(build.featureWarnings),
+        waiting: transient
+      });
     } finally {
       const last = this.historyCheckpoints.length - 1;
       if (last >= 0) {
@@ -6236,8 +6439,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       try {
         const read = await this.withExportBuild(
           row,
-          (_kernel, build, transient) => {
-            if (transient) onTransient?.();
+          (_kernel, build, state) => {
+            if (state.waiting) onTransient?.();
             const holds = exportBuiltBody(build);
             const built = new Set([...build.shapes.keys()].filter(holds));
             const meshes = new Set(
@@ -6254,6 +6457,212 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       }
     }
     return rows;
+  }
+
+  /**
+   * AS04/F06 (#2388): the geometry of each of `componentIds` that Assemble
+   * draws from another configuration row than the active one, by component
+   * id; empty when none does, so such a check builds nothing more. Each row
+   * is built exactly on its own, and `assemblyRowDrawnParts` (the one place
+   * that decides what Assemble draws) picks the body its build shows for
+   * each part. The document's own active row is never changed.
+   */
+  private async assemblyCheckRowParts(
+    document: ProjectDocument,
+    componentIds: ReadonlySet<string>
+  ): Promise<Map<string, AssemblyCheckRowPart>> {
+    const out = new Map<string, AssemblyCheckRowPart>();
+    for (const [rowId, parts] of assemblyCheckNamedRows(document, componentIds))
+      for (const [componentId, part] of await this.assemblyCheckRow(
+        document,
+        rowId,
+        parts
+      ))
+        out.set(componentId, part);
+    return out;
+  }
+
+  /**
+   * One row of `assemblyCheckRowParts`: `rowId` built exactly on its own,
+   * and what its build shows for each of `parts`, the components that name
+   * it. Each comes back, built or not.
+   */
+  private async assemblyCheckRow(
+    document: ProjectDocument,
+    rowId: string,
+    parts: readonly AssemblyRowNamedPart[]
+  ): Promise<[string, AssemblyCheckRowPart][]> {
+    const componentIds = new Set(parts.map((part) => part.componentId));
+    const entry = (
+      part: AssemblyRowNamedPart,
+      built: boolean,
+      solids: Uint8Array | null,
+      state: ExportBuildState = { clean: true, waiting: false }
+    ): [string, AssemblyCheckRowPart] => [
+      part.componentId,
+      {
+        rowId,
+        rowName: part.rowName,
+        componentName: part.componentName,
+        built,
+        solids,
+        provisional: !state.clean,
+        waiting: state.waiting
+      }
+    ];
+    let row: ProjectDocument;
+    try {
+      row = documentForConfiguration(document, rowId);
+    } catch {
+      return parts.map((part) => entry(part, false, null));
+    }
+    try {
+      const { drawn, state } = await this.withExportBuild(
+        row,
+        (kernel, build, state) => {
+          const holds = exportBuiltBody(build);
+          const drawn = assemblyRowDrawnParts(
+            document,
+            (id) => (id === rowId ? row : undefined),
+            (built, bodyId) => (built === row ? holds(bodyId) : true)
+          )
+            .filter(
+              (part) =>
+                part.rowId === rowId && componentIds.has(part.componentId)
+            )
+            .map((part) => {
+              const shape =
+                part.rowBodyId === null
+                  ? undefined
+                  : build.shapes.get(part.rowBodyId);
+              return {
+                part,
+                solids:
+                  shape && shape.solids.length > 0
+                    ? kernel.serializeSolids(Uint32Array.from(shape.solids))
+                    : null
+              };
+            });
+          return { drawn, state };
+        },
+        []
+      );
+      return drawn.map(({ part, solids }) => entry(part, true, solids, state));
+    } catch (error) {
+      if (isBuildCancelled(error)) throw error;
+      return parts.map((part) => entry(part, false, null));
+    }
+  }
+
+  /**
+   * The rows built for the sweep in progress, so its refinement requests do
+   * not build each of them again. One sweep at a time: a request of any
+   * other sweep drops these before it builds anything, so two sweeps'
+   * solids are never held at once. It holds serialized solids only, no
+   * kernel handle, so nothing in the kernel outlives a request.
+   *
+   * A row is held under a hash of everything its build reads
+   * (`key`), never under the sweep's name: a row is served only to a
+   * request whose model hashes the same. `bytes` is what the solids weigh,
+   * and stays within `sweepRowByteLimit`.
+   */
+  private sweepRows: {
+    sweep: string;
+    bytes: number;
+    rows: Map<
+      string,
+      { key: string; bytes: number; parts: [string, AssemblyCheckRowPart][] }
+    >;
+  } | null = null;
+
+  /**
+   * The most serialized row solids held between a sweep's requests. A row
+   * that would pass it is checked all the same and not kept: its next
+   * request builds it again.
+   */
+  private sweepRowByteLimit = SWEEP_ROW_BYTE_LIMIT;
+
+  /**
+   * `assemblyCheckRowParts` for one request of the sweep `sweep` names,
+   * with the rows that sweep already built taken from `sweepRows`.
+   *
+   * A held row is used only when its key matches: the hash of the model the
+   * request carries (`modelContentHash`: features, parameters and the
+   * configuration table, whatever the document's version), the row and the
+   * parts that name it. So an edit between two requests, or a caller using
+   * a sweep's name again for another model, builds the row again instead of
+   * checking what it used to be. A row that failed to build is held too (it
+   * weighs nothing), so within one model a pair is never decided at some
+   * positions on geometry it lacked at others.
+   */
+  private async assemblySweepRowParts(
+    document: ProjectDocument,
+    componentIds: ReadonlySet<string>,
+    sweep: string | undefined
+  ): Promise<Map<string, AssemblyCheckRowPart>> {
+    if (sweep === undefined)
+      return this.assemblyCheckRowParts(document, componentIds);
+    // Before any build: the last sweep's solids are not kept through it.
+    if (this.sweepRows?.sweep !== sweep)
+      this.sweepRows = { sweep, bytes: 0, rows: new Map() };
+    const held = this.sweepRows;
+    const named = assemblyCheckNamedRows(document, componentIds);
+    const out = new Map<string, AssemblyCheckRowPart>();
+    if (named.size === 0) {
+      held.rows.clear();
+      held.bytes = 0;
+      return out;
+    }
+    const content = modelContentHash(document);
+    const keyOf = (rowId: string, parts: readonly AssemblyRowNamedPart[]) =>
+      JSON.stringify([
+        document.projectId,
+        content,
+        rowId,
+        parts.map((part) => part.componentId).sort()
+      ]);
+    // What this request cannot use goes first, to make room.
+    for (const [rowId, row] of held.rows) {
+      const parts = named.get(rowId);
+      if (parts && row.key === keyOf(rowId, parts)) continue;
+      held.rows.delete(rowId);
+      held.bytes -= row.bytes;
+    }
+    for (const [rowId, parts] of named) {
+      const key = keyOf(rowId, parts);
+      // Read by its key every time, never by its id alone: an earlier row's
+      // build awaited, and another request of this sweep, for another
+      // model, may have stored this row as that model builds it meanwhile.
+      const found = held.rows.get(rowId);
+      let row = found?.key === key ? found : undefined;
+      if (!row) {
+        const built = await this.assemblyCheckRow(document, rowId, parts);
+        const bytes = built.reduce(
+          (sum, [, part]) => sum + (part.solids?.byteLength ?? 0),
+          0
+        );
+        row = { key, bytes, parts: built };
+        // Kept only within the budget, and only by the sweep still held:
+        // another sweep's request may have replaced it during the build.
+        // A row whose build was not clean is never kept: it may hold a
+        // stand-in, and the same model can build it otherwise later. What
+        // is held is read again after the build's await: a row of this
+        // model stored meanwhile stays, one of another model is replaced.
+        const now = held.rows.get(rowId);
+        if (
+          this.sweepRows === held &&
+          now?.key !== key &&
+          !built.some(([, part]) => part.provisional) &&
+          held.bytes - (now?.bytes ?? 0) + bytes <= this.sweepRowByteLimit
+        ) {
+          if (now) held.bytes -= now.bytes;
+          held.rows.set(rowId, row);
+          held.bytes += bytes;
+        }
+      }
+      for (const [componentId, part] of row.parts) out.set(componentId, part);
+    }
+    return out;
   }
 
   private exportSolidsFor(
@@ -6637,7 +7046,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     }
     const state = { planned: false };
     try {
-      return await this.withExportBuild(document, (kernel, build, held) => {
+      return await this.withExportBuild(document, (kernel, build, built) => {
         const planned = exactExportPlanIn(
           document,
           build,
@@ -6646,7 +7055,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           rowName
         );
         const plan: ExactExportPlan =
-          transient || held ? { ...planned, transient: true } : planned;
+          transient || built.waiting
+            ? { ...planned, transient: true }
+            : planned;
         state.planned = true;
         return operate(plan, document, kernel, build);
       });
@@ -7490,32 +7901,38 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     );
   }
 
-  assemblyInterference(
+  async assemblyInterference(
     document: ProjectDocument,
     operands: AssemblyInterferenceOperand[]
   ): Promise<AssemblyInterferenceReport> {
     const matrices = operands.map((operand) => rowMajorMatrix(operand.matrix));
+    const rows = await this.assemblyCheckRowParts(
+      document,
+      new Set(operands.map((operand) => operand.componentId))
+    );
     return this.withExportBuild(
       document,
-      (kernel, build) => {
-        const hidden = getParameterHiddenBodyIds(document);
-        const missing: string[] = [];
-        const posed: { id: string; solids: number[] }[] = [];
+      (kernel, build, state) => {
         const copies: number[] = [];
         try {
+          const resolved = assemblyCheckSolids(
+            kernel,
+            build,
+            document,
+            operands,
+            rows,
+            copies
+          );
+          const posed: PairwiseClashOperand<string>[] = [];
           operands.forEach((operand, index) => {
-            const bodyId = operand.bodyId as BodyId;
-            const shape = build.shapes.get(bodyId);
-            if (
-              !shape ||
-              shape.solids.length === 0 ||
-              hidden.has(bodyId) ||
-              build.consumed.has(bodyId)
-            ) {
-              missing.push(operand.componentId);
+            const unknown = resolved.unknown.get(operand.componentId);
+            if (unknown) {
+              posed.push({ id: operand.componentId, unknown });
               return;
             }
-            const solids = shape.solids.map((solid) => {
+            const source = resolved.solids.get(operand.componentId);
+            if (!source) return;
+            const solids = source.map((solid) => {
               const copy = kernel.copyAndTransformSolid(
                 solid,
                 matrices[index]!
@@ -7525,7 +7942,14 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             });
             posed.push({ id: operand.componentId, solids });
           });
-          return { pairs: pairwiseBodyClash(kernel, posed), missing };
+          return {
+            pairs: pairwiseBodyClash(kernel, posed),
+            missing: resolved.missing,
+            ...(Object.keys(resolved.configurations).length > 0
+              ? { configurations: resolved.configurations }
+              : {}),
+            ...checkedBuildsState(state, rows)
+          };
         } finally {
           for (const copy of copies) {
             try {
@@ -7540,10 +7964,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     );
   }
 
-  assemblyInterferenceSweep(
+  async assemblyInterferenceSweep(
     document: ProjectDocument,
     components: AssemblySweepComponent[],
-    positions: AssemblySweepPosition[]
+    positions: AssemblySweepPosition[],
+    sweep?: string
   ): Promise<AssemblySweepWorkerReport> {
     // Checked before the build: a malformed pose refuses the whole sweep.
     const posesAt = positions.map((position) =>
@@ -7554,65 +7979,88 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         ])
       )
     );
+    const rows = await this.assemblySweepRowParts(
+      document,
+      new Set(components.map((component) => component.componentId)),
+      sweep
+    );
     return this.withExportBuild(
       document,
-      (kernel, build) => {
-        const hidden = getParameterHiddenBodyIds(document);
-        const missing: string[] = [];
-        const solidsOf = new Map<string, readonly number[]>();
-        for (const component of components) {
-          const bodyId = component.bodyId as BodyId;
-          const shape = build.shapes.get(bodyId);
-          if (
-            !shape ||
-            shape.solids.length === 0 ||
-            hidden.has(bodyId) ||
-            build.consumed.has(bodyId)
-          )
-            missing.push(component.componentId);
-          else solidsOf.set(component.componentId, shape.solids);
-        }
-        const results = positions.map((position, index) => {
-          const copies: number[] = [];
-          try {
-            const posed = new Map<string, number[]>();
-            const poseOf = (id: string): number[] | null => {
-              const existing = posed.get(id);
-              if (existing) return existing;
-              const solids = solidsOf.get(id);
-              const matrix = posesAt[index]![id];
-              if (!solids || !matrix) return null;
-              const placed = solids.map((solid) => {
-                const copy = kernel.copyAndTransformSolid(solid, matrix);
-                copies.push(copy);
-                return copy;
-              });
-              posed.set(id, placed);
-              return placed;
-            };
-            const pairs: AssemblyInterferenceReport['pairs'] = [];
-            for (const [a, b] of position.pairs) {
-              const solidsA = poseOf(a);
-              const solidsB = poseOf(b);
-              if (!solidsA || !solidsB) continue;
-              pairs.push({
-                a,
-                b,
-                verdict: exactBodyClash(kernel, solidsA, solidsB)
-              });
-            }
-            return { at: position.at, pairs };
-          } finally {
-            for (const copy of copies) {
-              try {
-                kernel.deleteSolid(copy);
-              } catch {
-                // The checkpoint restore after this job releases it anyway.
+      (kernel, build, state) => {
+        const restored: number[] = [];
+        try {
+          const resolved = assemblyCheckSolids(
+            kernel,
+            build,
+            document,
+            components,
+            rows,
+            restored
+          );
+          const results = positions.map((position, index) => {
+            const copies: number[] = [];
+            try {
+              const posed = new Map<string, number[]>();
+              const poseOf = (id: string): number[] | null => {
+                const existing = posed.get(id);
+                if (existing) return existing;
+                const solids = resolved.solids.get(id);
+                const matrix = posesAt[index]![id];
+                if (!solids || !matrix) return null;
+                const placed = solids.map((solid) => {
+                  const copy = kernel.copyAndTransformSolid(solid, matrix);
+                  copies.push(copy);
+                  return copy;
+                });
+                posed.set(id, placed);
+                return placed;
+              };
+              const pairs: AssemblyInterferenceReport['pairs'] = [];
+              for (const [a, b] of position.pairs) {
+                // A part whose row could not be built decides no pair.
+                const unknown =
+                  resolved.unknown.get(a) ?? resolved.unknown.get(b);
+                if (unknown) {
+                  pairs.push({ a, b, verdict: unknown });
+                  continue;
+                }
+                const solidsA = poseOf(a);
+                const solidsB = poseOf(b);
+                if (!solidsA || !solidsB) continue;
+                pairs.push({
+                  a,
+                  b,
+                  verdict: exactBodyClash(kernel, solidsA, solidsB)
+                });
+              }
+              return { at: position.at, pairs };
+            } finally {
+              for (const copy of copies) {
+                try {
+                  kernel.deleteSolid(copy);
+                } catch {
+                  // The checkpoint restore after this job releases it anyway.
+                }
               }
             }
+          });
+          return {
+            positions: results,
+            missing: resolved.missing,
+            ...(Object.keys(resolved.configurations).length > 0
+              ? { configurations: resolved.configurations }
+              : {}),
+            ...checkedBuildsState(state, rows)
+          };
+        } finally {
+          for (const solid of restored) {
+            try {
+              kernel.deleteSolid(solid);
+            } catch {
+              // The checkpoint restore after this job releases it anyway.
+            }
           }
-        });
-        return { positions: results, missing };
+        }
       },
       []
     );
@@ -7946,6 +8394,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // Export and solve methods own short-lived kernels, but the history
     // kernel and its checkpoints are adapter-scoped and must be released.
     this.invalidateHistoryCache();
+    this.sweepRows = null;
     this.importedSteps.clear();
     this.edgeSelections.clear();
     this.meshPayloads.clear();

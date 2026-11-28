@@ -44,6 +44,28 @@ afterEach(() => {
 });
 
 describe('useGeometryWorker', () => {
+  it('counts the text faces that land after a preview was built without them', () => {
+    installWorker();
+    const document = createProjectDocument('Rows', toUserId('user'));
+    const manager = { document } as CommandManager;
+    const onDerived = vi.fn();
+    const { result } = renderHook(() =>
+      useGeometryWorker({
+        manager: () => manager,
+        onDerived,
+        onError: vi.fn()
+      })
+    );
+    const worker = FakeWorker.instances[0]!;
+    expect(result.current.fontsArrived).toBe(0);
+    act(() => worker.emit({ type: 'fonts-arrived' }));
+    expect(result.current.fontsArrived).toBe(1);
+    act(() => worker.emit({ type: 'fonts-arrived' }));
+    expect(result.current.fontsArrived).toBe(2);
+    // A signal only: it is no result of the model.
+    expect(onDerived).not.toHaveBeenCalled();
+  });
+
   it.each([
     'commit',
     'archive',

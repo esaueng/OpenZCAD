@@ -78,6 +78,16 @@ const CHECK = process.argv.includes('--check');
 const DEFAULT_RAW_BUDGET = (1024 + 72) * 1024;
 const APPROVED_LAZY_ASSETS = [
   {
+    // 2026-11-28: 24 KiB above the default at the maintainer's direction,
+    // for this chunk alone. It stood at 1,110,476 bytes on main; the boolean
+    // result acceptance gate of #2461 (about 15.7 KB, run synchronously on
+    // every cut) takes it to 1,126,182. The launcher entry chunk and every
+    // other chunk keep the default.
+    pattern: /^assets\/exact-[A-Za-z0-9_-]{8}\.js$/,
+    maxBytes: (1024 + 96) * 1024,
+    reason: 'Exact geometry adapter, loaded behind its lazy boundary'
+  },
+  {
     pattern: /^assets\/three-.*\.js$/,
     maxBytes: 600 * 1024,
     reason: '3D engine, loaded only for a workspace or non-empty thumbnail'

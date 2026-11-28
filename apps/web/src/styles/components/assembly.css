@@ -1103,6 +1103,17 @@
   font-size: var(--fs-mini);
 }
 
+/* A pair's names wrap rather than cut: "Plate (Broken) · Slider" and
+   "· Stop" differ only at the end, beside a long value. */
+.assembly-interference .assembly-row-main {
+  padding-block: 4px;
+}
+
+.assembly-interference .assembly-row-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .assembly-interference-value {
   flex: 0 0 auto;
   font-family: var(--font-mono);
