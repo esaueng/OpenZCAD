@@ -153,6 +153,8 @@ export interface MeshExportJob {
     omittedMeshReferences?: readonly string[];
     /** How many bodies the file writes, as the worker counted them. */
     bodyCount?: number;
+    /** An exact file's bodies written with a shell in separate parts. */
+    shellWarnings?: readonly string[];
   }>;
 }
 

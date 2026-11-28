@@ -2408,6 +2408,7 @@ import {
   stepPmiOmissionClause,
   stepPmiOmissionNote
 } from './lib/pmi/stepPmiDisclosure';
+import { exportShellClause, exportShellNote } from './lib/exportShellWarnings';
 import { PreviewRefusalError, splitRefusal } from './lib/featureValidation';
 import {
   keptOffsetValue,
@@ -23248,6 +23249,12 @@ export function App() {
       omittedMeshReferences?: readonly string[];
       /** How many bodies the file writes, as the worker counted them. */
       bodyCount?: number;
+      /**
+       * STEP and IGES: one sentence per body written with an outer shell in
+       * separate parts, naming it. Said after the outcome, like the PMI
+       * notes, and the card waits to be read.
+       */
+      shellWarnings?: readonly string[];
     }>;
     /** The status once the file is saved, when not the export's own. */
     completed?(bodies: string): string;
@@ -23343,8 +23350,13 @@ export function App() {
           : input.completed
             ? input.completed(bodies)
             : `Exported ${bodies} to ${input.fileName}.`;
+      const shellWarnings = produced.shellWarnings ?? [];
+      const shellNote = exportShellNote(shellWarnings);
+      const shellClause = exportShellClause(shellWarnings);
       const said = [
-        pmiNote ? `${outcome} ${pmiNote}` : outcome,
+        outcome,
+        pmiNote,
+        shellNote,
         exportWithheldMessage,
         meshNote
       ]
@@ -23352,12 +23364,16 @@ export function App() {
         .join(' ');
       setStatus(said);
       const clause = stepPmiOmissionClause(bodies, pmiWarnings);
+      const caveats = [
+        shellClause,
+        meshesLeftOut > 0
+          ? `${countLabel(meshesLeftOut, 'mesh reference', 'mesh references')} not exported`
+          : null
+      ].filter((part) => part);
       sink.finish({
-        tone: pmiNote || meshesLeftOut > 0 ? 'warning' : 'ok',
+        tone: pmiNote || shellNote || meshesLeftOut > 0 ? 'warning' : 'ok',
         message:
-          meshesLeftOut > 0
-            ? `${clause}; ${countLabel(meshesLeftOut, 'mesh reference', 'mesh references')} not exported`
-            : clause,
+          caveats.length > 0 ? `${clause}; ${caveats.join('; ')}` : clause,
         landed: true
       });
     } catch (error) {
@@ -23682,6 +23698,7 @@ export function App() {
           save: () => saveCadTextFile(fileName, 'step', result.text),
           warnings: 0,
           pmiWarnings: result.warnings,
+          shellWarnings: result.shellWarnings ?? [],
           ...(result.bodyCount !== undefined
             ? { bodyCount: result.bodyCount }
             : {}),

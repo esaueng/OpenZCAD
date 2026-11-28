@@ -1956,16 +1956,20 @@ describe('geometry worker rebuild coordination', () => {
     const scan = 'body_scan' as BodyId;
     const exportStepReport = vi.fn(async () => ({
       text: 'ISO-10303-21;',
-      warnings: []
+      warnings: [],
+      shellWarnings: []
     }));
-    const exportIges = vi.fn(async () => 'S      1');
+    const exportIgesReport = vi.fn(async () => ({
+      text: 'S      1',
+      shellWarnings: []
+    }));
     const documentExportBodies = vi.fn(async () => [
       { bodyId: box, name: 'Box' },
       { bodyId: scan, name: 'Scan', meshReference: true as const }
     ]);
     const { scope } = await installWorker(async () => derived('unused'), {
       exportStepReport,
-      exportIges,
+      exportIgesReport,
       documentExportBodies
     });
     const document = createProjectDocument('Row', toUserId('user'));
