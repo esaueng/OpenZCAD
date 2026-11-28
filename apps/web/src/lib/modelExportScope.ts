@@ -108,12 +108,6 @@ export interface ExportTarget {
   allShownBodies: boolean;
   /** The row's name, for another row than the active one. */
   rowName: string | null;
-  /**
-   * #2102, STEP or IGES of the active row: the mesh references the split
-   * that chose `bodyIds` left out, by name. Another row's are the
-   * worker's to find, and its result names them.
-   */
-  omittedMeshReferences?: readonly string[];
 }
 
 /**

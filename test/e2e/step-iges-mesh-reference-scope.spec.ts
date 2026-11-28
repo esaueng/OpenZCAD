@@ -8,7 +8,9 @@ import {
   createProjectDocument,
   findBodyNode,
   importMeshBody,
+  listParameters,
   setConfigurationCell,
+  setParameter,
   updateAssemblyComponent
 } from '@openzcad/document-core';
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
@@ -218,10 +220,12 @@ test(
       'STEP and IGES need an exact solid, and “Scan” is a mesh reference. Export it as STL from Export mesh… instead.';
     const note =
       'Mesh reference “Scan” is left out of STEP and IGES: it has no exact solid. Export it as STL from Export mesh… instead.';
-    // Small shows the reference alone: its STEP is off, saying why.
+    // Small shows the reference alone: opened, its STEP reads the kernel's
+    // plan and is off, saying why.
     const smallStep = page
       .getByLabel('Export Small')
       .locator('option[value="step"]');
+    await page.getByLabel('Export Small').focus();
     await expect(smallStep).toBeDisabled();
     await expect(smallStep).toHaveAttribute('title', only);
     await expect(
@@ -436,3 +440,75 @@ test(
     expect(errors).toEqual([]);
   }
 );
+
+/**
+ * #2097, #2102, P2: the kernel's plan decides, and the exporter writes it.
+ * Narrow (active) has a valid box, pinned to Wide, whose width names a
+ * parameter that does not exist. The exporter drops a pin it cannot apply,
+ * so File writes Narrow's box; Wide's own export is refused with its error.
+ */
+test('STEP of a part pinned to a failing row writes the active box, and the row refuses with its error', async ({
+  page
+}) => {
+  test.setTimeout(150_000);
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  let document = setParameter(
+    createProjectDocument('Failing pin', toUserId('user_e2e')),
+    { name: 'width', expression: '20' }
+  );
+  document = addPrimitiveFeature(document, {
+    name: 'Box',
+    bodyName: 'Box',
+    primitiveKind: 'box',
+    dimensions: { width: 'width', height: 10, depth: 4 }
+  });
+  const [box] = document.bodyOrder;
+  const width = {
+    kind: 'parameter',
+    parameterId: listParameters(document)[0]!.parameterId
+  } as const;
+  document = createConfigurations(document, {
+    rowId: 'narrow',
+    name: 'Narrow'
+  });
+  document = addConfigurationColumn(document, { column: width });
+  document = addConfigurationRow(document, { rowId: 'wide', name: 'Wide' });
+  document = setConfigurationCell(document, {
+    rowId: 'wide',
+    column: width,
+    value: 'nosuch * 2'
+  });
+  document = addAssemblyComponents(document, {
+    components: [
+      { componentId: 'c_box', name: 'Box', bodyId: box!, grounded: true }
+    ]
+  });
+  document = updateAssemblyComponent(document, {
+    componentId: 'c_box',
+    configurationId: 'wide'
+  });
+  await openScanRows(page, document, 'Narrow');
+
+  const menu = page.locator('details.file-menu');
+  const step = menu.getByRole('button', { name: /^Export STEP/ });
+  await menu.locator('summary').click();
+  await expect(step).toBeEnabled();
+  const file = await download(page, () => step.click());
+  expect((await reimportSolids('step', Uint8Array.from(file))).bodyCount).toBe(
+    1
+  );
+  await expect(page.getByRole('contentinfo')).toContainText(
+    /Exported 1 body to .+\.step\./
+  );
+
+  // Wide's own export applies Wide, which fails: refused with its error.
+  const refusal =
+    'Configuration "Wide": Parameter "width": Unknown identifier "nosuch" in expression.';
+  const wide = page.getByLabel('Export Wide');
+  await wide.focus();
+  const wideStep = wide.locator('option[value="step"]');
+  await expect(wideStep).toBeDisabled();
+  await expect(wideStep).toHaveAttribute('title', refusal);
+  expect(errors).toEqual([]);
+});

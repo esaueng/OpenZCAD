@@ -131,26 +131,21 @@ export interface MeshExportJob {
    * configuration row shows, which only the kernel can list. The job is
    * stopped as empty by this, never by the active row's own scope.
    */
-  target: {
-    bodyIds: BodyId[];
-    allShownBodies: boolean;
-    /** STEP or IGES of the active row: the mesh references left out. */
-    omittedMeshReferences?: readonly string[];
-  };
+  target: { bodyIds: BodyId[]; allShownBodies: boolean };
   completed?(bodies: string): string;
-  /**
-   * #2097, #2102: an exact (STEP or IGES) job, which writes the scope
-   * without its mesh references and names the ones it leaves out.
-   */
-  exact?: boolean;
   produce(options: {
     signal: AbortSignal;
     onState(state: GeometryWorkerState): void;
   }): Promise<{
     save(): Promise<boolean>;
     warnings: number;
-    /** A row's mesh references the exact file left out, by name. */
+    /**
+     * #2097, #2102: the mesh references an exact (STEP or IGES) file left
+     * out, by name, and what the export says of them, from the kernel's
+     * plan of the file.
+     */
     omittedMeshReferences?: readonly string[];
+    meshReferenceNote?: string;
     /** How many bodies the file writes, as the worker counted them. */
     bodyCount?: number;
     /** An exact file's bodies written with a shell in separate parts. */

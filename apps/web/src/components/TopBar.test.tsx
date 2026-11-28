@@ -3,6 +3,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within
 } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -38,6 +39,7 @@ function renderTopBar(
     exportUnavailableReason?: string | null;
     exactExport?: ExactExportControls | null;
     exactExportDisabledReason?: string | null;
+    onExactExportShown?: () => () => void;
     projectName?: string;
     encryption?: EncryptionIndicatorProps | null;
     shareSession?: {
@@ -82,6 +84,9 @@ function renderTopBar(
       exportWithheld={options.exportWithheld ?? null}
       exportUnavailableReason={options.exportUnavailableReason ?? null}
       exactExport={options.exactExport ?? null}
+      {...(options.onExactExportShown
+        ? { onExactExportShown: options.onExactExportShown }
+        : {})}
       {...('exactExportDisabledReason' in options
         ? { exactExportDisabledReason: options.exactExportDisabledReason }
         : {})}
@@ -813,8 +818,22 @@ describe('TopBar File menu', () => {
     expect(screen.getByRole('button', { name: /^Export mesh/ })).toBeDisabled();
   });
 
+  it('reads the STEP and IGES plan while the File menu is open, and only then (#2097, #2102)', async () => {
+    const released = vi.fn();
+    const shown = vi.fn(() => released);
+    renderTopBar({ canExport: true, onExactExportShown: shown });
+    expect(shown).not.toHaveBeenCalled();
+    fileMenu().open = true;
+    await waitFor(() => expect(shown).toHaveBeenCalledTimes(1));
+    expect(released).not.toHaveBeenCalled();
+    fileMenu().open = false;
+    await waitFor(() => expect(released).toHaveBeenCalledTimes(1));
+    expect(shown).toHaveBeenCalledTimes(1);
+  });
+
   it('says why STEP and IGES of the row on screen cannot start (F06)', () => {
-    const reason = 'Building configuration “Wide” — try again in a moment.';
+    const reason =
+      'Configuration "Wide": Parameter "width": Unknown identifier "nosuch" in expression.';
     renderTopBar({ canExport: true, exactExportDisabledReason: reason });
     fileMenu().open = true;
     for (const name of [/^Export STEP/, /^Export IGES$/]) {

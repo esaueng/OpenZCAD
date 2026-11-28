@@ -262,4 +262,29 @@ describe('ConfigurationTable', () => {
         .querySelector('option[value="mesh"]')
     ).toBeEnabled();
   });
+
+  it("reads a row's STEP plan while its selector is open, by the row's own id (#2097, #2102)", () => {
+    const released = vi.fn();
+    const shown = vi.fn((_rowId: string) => released);
+    const { unmount } = render(
+      <ConfigurationTable
+        configurations={set}
+        parameters={[width]}
+        features={[lug]}
+        bodies={[lugBody]}
+        onExportRow={vi.fn()}
+        onStepExportShown={shown}
+      />
+    );
+    expect(shown).not.toHaveBeenCalled();
+    const large = screen.getByLabelText('Export Large');
+    fireEvent.focus(large);
+    expect(shown).toHaveBeenCalledWith('large');
+    fireEvent.blur(large);
+    expect(released).toHaveBeenCalledTimes(1);
+    // Still open when the table goes: released then.
+    fireEvent.focus(large);
+    unmount();
+    expect(released).toHaveBeenCalledTimes(2);
+  });
 });

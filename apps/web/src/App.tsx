@@ -151,15 +151,12 @@ import {
   rowDrawnHiddenBodyIds,
   type ExportTarget
 } from './lib/modelExportScope';
+import { exactExportControls } from './lib/exactExportScope';
 import {
-  exactExportControls,
-  exactExportRowsToBuild,
-  exactExportScope,
-  exactRowExportScope,
-  meshReferenceOmissionMessage,
-  scopedMeshReference,
-  type ExactExportScope
-} from './lib/exactExportScope';
+  useExactExportPlans,
+  type ExactExportPlanState,
+  type ExactExportRequest
+} from './hooks/useExactExportPlans';
 import {
   DESKTOP_IMAGE_MAX_PIXELS,
   initialImageSketchId,
@@ -858,6 +855,7 @@ import {
 import { sharedDocumentOnRow } from './lib/sharedConfiguration';
 import {
   currentConfigurationRow,
+  displayedConfigurationRowIds,
   useConfigurationRowGeometry,
   type BuildRowGeometry
 } from './lib/configurationRowGeometry';
@@ -8348,29 +8346,14 @@ export function App() {
       geometryRef.current.previewGeometry(rowDocument, options),
     []
   );
-  // #2097, #2102, F06: every row an assembly part pins. Each decides what
-  // STEP and IGES of the model write of its part, as the exporter reads it,
-  // so they are built in every workspace and the controls read the same
-  // selection the export makes.
-  const exactExportRowIds = useMemo(
-    () => (doc ? exactExportRowsToBuild(doc) : []),
-    [doc]
-  );
-  // Rows named by this view and, in Assemble, by each component, and the
-  // rows the export scope reads.
+  // Rows named by this view and, in Assemble, by each component. STEP and
+  // IGES build no row here: they read the kernel's plan on demand.
   const configurationRows = useConfigurationRowGeometry(
-    viewMode || assembleMode || exactExportRowIds.length > 0
-      ? (doc ?? null)
-      : null,
-    [
-      viewMode ? viewerRowId : null,
-      ...(assembleMode
-        ? (doc?.assembly?.components.map(
-            (component) => component.configurationId
-          ) ?? [])
-        : []),
-      ...exactExportRowIds
-    ],
+    viewMode || assembleMode ? (doc ?? null) : null,
+    displayedConfigurationRowIds(doc ?? null, {
+      viewRowId: viewMode ? viewerRowId : null,
+      assemble: assembleMode
+    }),
     buildConfigurationRowGeometry,
     exactGeometryReady,
     solveConfigurationRowSketch
@@ -11904,35 +11887,6 @@ export function App() {
   // Every control that names why nothing exports names the preview first.
   const emptyExportReason =
     previewLiveOutputRefusal(savePreviewActive, 'export-step') ??
-    emptyExportMessage(exportScopeInfo);
-  // #2097, #2102: STEP and IGES write the scope without its mesh references,
-  // which have no exact solid, and name the ones they leave out. A body
-  // Assemble draws from a part's own row is read from that row's build: a
-  // pinned mesh reference is left out like any, and a pinned exact body is
-  // still the kernel's to refuse. Until that row is built they wait, and a
-  // row that failed to build is named with its error.
-  const exactExport = useMemo(
-    () =>
-      doc && exportScopeInfo
-        ? exactExportScope(
-            exportScopeInfo,
-            scopedMeshReference(
-              doc,
-              exportDraw,
-              (rowId) => currentConfigurationRow(configurationRows, rowId),
-              (rowId) => configurationRows.errors.get(rowId)
-            ),
-            (bodyId) => exportScopeBodyName(doc, exportDraw, bodyId)
-          )
-        : null,
-    [doc, exportScopeInfo, exportDraw, configurationRows]
-  );
-  const exactExportBodyIds = exactExport?.bodyIds ?? exportBodyIds;
-  // Why STEP and IGES write nothing: the preview, then a scope of mesh
-  // references alone (pointing to the mesh export), then an empty scope.
-  const emptyExactExportReason =
-    previewLiveOutputRefusal(savePreviewActive, 'export-step') ??
-    exactExport?.unavailableReason ??
     emptyExportMessage(exportScopeInfo);
 
   /**
@@ -23262,8 +23216,10 @@ export function App() {
        * after the outcome, and the card waits to be read.
        */
       pmiWarnings?: readonly string[];
-      /** A row's mesh references an exact file left out, by name (#2102). */
+      /** The mesh references an exact file left out, by name (#2102). */
       omittedMeshReferences?: readonly string[];
+      /** What the export says of them, from the kernel's plan. */
+      meshReferenceNote?: string;
       /** How many bodies the file writes, as the worker counted them. */
       bodyCount?: number;
       /**
@@ -23279,19 +23235,10 @@ export function App() {
      * What the job writes. Another configuration row's bodies are the
      * kernel's to list, so the active row's own scope never stops its job.
      */
-    target: Pick<
-      ExportTarget,
-      'bodyIds' | 'allShownBodies' | 'omittedMeshReferences'
-    >;
-    /**
-     * #2097, #2102: STEP or IGES, which leave mesh references out and name
-     * them: the active row's from its target, another row's from the
-     * worker's result.
-     */
-    exact?: boolean;
+    target: Pick<ExportTarget, 'bodyIds' | 'allShownBodies'>;
   }) {
     if (!doc || exportTargetEmpty(input.target)) {
-      setStatus(input.exact ? emptyExactExportReason : emptyExportReason);
+      setStatus(emptyExportReason);
       return;
     }
     const sink = createImportProgressSink();
@@ -23352,15 +23299,10 @@ export function App() {
       const bodies = `${countLabel(written, 'body', 'bodies')}${hiddenNote}`;
       const pmiWarnings = produced.pmiWarnings ?? [];
       const pmiNote = stepPmiOmissionNote(pmiWarnings);
-      // #2102: the mesh references an exact file left out, named: the ones
-      // the worker found in another row, or the active target's own.
-      const meshesOmitted = input.exact
-        ? (produced.omittedMeshReferences ??
-          input.target.omittedMeshReferences ??
-          [])
-        : [];
-      const meshesLeftOut = meshesOmitted.length;
-      const meshNote = meshReferenceOmissionMessage(meshesOmitted);
+      // #2102: the mesh references an exact file left out, as the kernel's
+      // plan of that file names them.
+      const meshesLeftOut = produced.omittedMeshReferences?.length ?? 0;
+      const meshNote = produced.meshReferenceNote ?? null;
       const outcome =
         produced.warnings > 0
           ? `Exported ${input.label} with ${countLabel(produced.warnings, 'warning', 'warnings')}.`
@@ -23419,17 +23361,6 @@ export function App() {
       ? viewerRowId
       : null;
 
-  /**
-   * #2097, #2102, F06: what STEP and IGES of `rowId` write, known before the
-   * export from the document that export is built from: the active scope's
-   * split (`exactExport`), another row's own build, or null while that row
-   * is not built (the worker then splits it, and its result says).
-   */
-  function exactExportFor(rowId: string | null): ExactExportScope | null {
-    if (exportsActiveRow(rowId)) return exactExport;
-    const row = currentConfigurationRow(configurationRows, rowId!);
-    return row ? exactRowExportScope(row) : null;
-  }
   /** Whether an export of `rowId` writes the active row's scope. */
   function exportsActiveRow(rowId: string | null): boolean {
     const set = doc?.configurations;
@@ -23441,30 +23372,100 @@ export function App() {
     );
   }
   /**
-   * Why STEP and IGES of `rowId` cannot start: the active row's empty or
-   * mesh-only scope, or a row it waits on; another row's own mesh-only or
-   * empty build. File, the palette, the compact tray and each row's own
-   * export control all read this, so none offers what another refuses.
+   * #2097, #2102, F06: the STEP or IGES export of `rowId` the kernel plans
+   * (`planExactExport`): the active row's scope, or another row whole. The
+   * row id is passed on as it is, never taken apart.
    */
-  function exactExportReasonFor(rowId: string | null): string | null {
-    if (exportsActiveRow(rowId))
-      return exactExportBodyIds.length === 0 || exactExport?.unavailableReason
-        ? emptyExactExportReason
-        : null;
+  function exactExportRequest(rowId: string | null): ExactExportRequest | null {
+    if (!doc) return null;
+    return exportsActiveRow(rowId)
+      ? { document: doc, rowId: null, bodyIds: exportBodyIds }
+      : { document: doc, rowId: rowId!, bodyIds: [] };
+  }
+  /**
+   * Why STEP and IGES of `rowId` cannot start, known without the kernel,
+   * as every export gates it: a saved version is previewed, or the active
+   * row's scope is empty. Null otherwise: the kernel's plan says the rest.
+   */
+  function exactExportSyncReason(rowId: string | null): string | null {
     return (
       previewLiveOutputRefusal(savePreviewActive, 'export-step') ??
-      exactExportFor(rowId)?.unavailableReason ??
-      null
+      (exportsActiveRow(rowId) && exportBodyIds.length === 0
+        ? emptyExportReason
+        : null)
     );
   }
-  // What STEP and IGES of the row on screen write: every control and the
-  // desktop menu export that row (`shownExportRowId`), so they read it.
-  const shownExactExport = exactExportFor(shownExportRowId);
+  // #2097, #2102, F06: the STEP and IGES entry points open now. The File
+  // menu, the compact project sheet and the palette show the row on screen;
+  // a configuration row's export selector its own row. Only these are read,
+  // and only while open: an edit with none open reads no plan, and builds
+  // no row.
+  const [exactExportHolds, setExactExportHolds] = useState<{
+    shown: number;
+    rows: ReadonlyMap<string, number>;
+  }>(() => ({ shown: 0, rows: new Map() }));
+  const holdShownExactExport = useCallback(() => {
+    let held = true;
+    setExactExportHolds((holds) => ({ ...holds, shown: holds.shown + 1 }));
+    return () => {
+      if (!held) return;
+      held = false;
+      setExactExportHolds((holds) => ({ ...holds, shown: holds.shown - 1 }));
+    };
+  }, []);
+  const holdRowExactExport = useCallback((rowId: string) => {
+    let held = true;
+    const count = (by: number) =>
+      setExactExportHolds((holds) => {
+        const rows = new Map(holds.rows);
+        const next = (rows.get(rowId) ?? 0) + by;
+        if (next > 0) rows.set(rowId, next);
+        else rows.delete(rowId);
+        return { ...holds, rows };
+      });
+    count(1);
+    return () => {
+      if (!held) return;
+      held = false;
+      count(-1);
+    };
+  }, []);
+  const exactExportWanted: ExactExportRequest[] = [];
+  for (const rowId of [
+    ...(exactExportHolds.shown > 0 || paletteOpen ? [shownExportRowId] : []),
+    ...exactExportHolds.rows.keys()
+  ]) {
+    const request = exactExportRequest(rowId);
+    if (request && exactExportSyncReason(rowId) === null)
+      exactExportWanted.push(request);
+  }
+  const exactPlans = useExactExportPlans(
+    geometry.planExactExport,
+    exactExportWanted
+  );
+  /**
+   * What the STEP and IGES controls of `rowId` add to the shared scope:
+   * the kernel's plan once an entry point read it, a brief check while it
+   * reads, nothing before (the click reads it).
+   */
+  function exactExportControlsFor(rowId: string | null) {
+    const request = exactExportRequest(rowId);
+    const state: ExactExportPlanState = request
+      ? exactPlans.stateFor(request)
+      : { status: 'unknown' };
+    return exactExportControls(
+      state,
+      request?.rowId === null ? exportScopeInfo : null
+    );
+  }
+  // What the File menu, Tweak's rail, the compact tray and the palette say
+  // of STEP and IGES of the row on screen, which they all export.
+  const shownExactExportControls = exactExportControlsFor(shownExportRowId);
   // Why STEP and IGES of the row on screen cannot start.
-  const shownExactExportReason = exactExportReasonFor(shownExportRowId);
-  // What the File menu, Tweak's rail and the compact tray say of STEP and
-  // IGES beside the scope every other export shares.
-  const shownExactExportControls = exactExportControls(shownExactExport);
+  const shownExactExportReason =
+    exactExportSyncReason(shownExportRowId) ??
+    shownExactExportControls?.unavailableReason ??
+    null;
 
   /**
    * F06: the document an export of what is on screen reads: the row View
@@ -23494,22 +23495,12 @@ export function App() {
     setMeshExportOpen(true);
   }
 
-  /**
-   * F06: what an export of `rowId` writes (`exportTargetFor`). An `exact`
-   * (STEP or IGES) export writes the scope without its mesh references.
-   */
-  function exportTarget(
-    rowId: string | null,
-    exact = false
-  ): ExportTarget | null {
+  /** F06: what an export of `rowId` writes (`exportTargetFor`). */
+  function exportTarget(rowId: string | null): ExportTarget | null {
     if (!doc) return null;
     // Another row's sketches are solved for its values when an export
     // starts (`solvedExportTarget`); this stays synchronous for the checks.
-    return exportTargetFor(
-      doc,
-      rowId,
-      exact ? exactExportBodyIds : exportBodyIds
-    );
+    return exportTargetFor(doc, rowId, exportBodyIds);
   }
 
   /**
@@ -23603,35 +23594,75 @@ export function App() {
    * preview gate), the model is still updating, the
    * configuration cannot be exported, or there is nothing to export.
    */
-  function readyExportTarget(
-    output: PreviewLiveOutput,
-    rowId: string | null,
-    /** STEP or IGES: mesh references are left out (#2097, #2102). */
-    exact = false
-  ) {
+  function readyExportTarget(output: PreviewLiveOutput, rowId: string | null) {
     if (previewBlocksLiveOutput(output) || exportBlockedByUpdate()) {
-      return null;
-    }
-    // #2097, #2102: STEP and IGES of the row the target is built from.
-    const plan = exact ? exactExportFor(rowId) : null;
-    if (plan?.unavailableReason) {
-      setStatus(plan.unavailableReason);
       return null;
     }
     let target: ReturnType<typeof exportTarget>;
     try {
-      target = exportTarget(rowId, exact);
+      target = exportTarget(rowId);
     } catch (error) {
       setStatus(errorMessage(error, 'That configuration cannot be exported.'));
       return null;
     }
     if (!doc || !target || exportTargetEmpty(target)) {
-      setStatus(exact ? emptyExactExportReason : emptyExportReason);
+      setStatus(emptyExportReason);
       return null;
     }
-    return plan && !target.allShownBodies
-      ? { ...target, omittedMeshReferences: plan.meshReferenceNames }
-      : target;
+    return target;
+  }
+
+  /**
+   * #2097, #2102, F06: STEP or IGES of `rowId`, when it can start now: the
+   * preview gate, the update gate and the empty scope, then the kernel's
+   * plan of the export, read at the click (cached when an entry point
+   * already read it). A refusal is said in the status line and nothing is
+   * written; otherwise the worker writes that same plan. Null when it
+   * cannot start.
+   */
+  async function readyExactExport(
+    output: PreviewLiveOutput,
+    rowId: string | null
+  ): Promise<{
+    request: ExactExportRequest;
+    target: ExportTarget;
+  } | null> {
+    if (previewBlocksLiveOutput(output) || exportBlockedByUpdate()) return null;
+    const request = exactExportRequest(rowId);
+    const reason = exactExportSyncReason(rowId);
+    if (!doc || !request || reason !== null) {
+      setStatus(reason ?? emptyExportReason);
+      return null;
+    }
+    const target: ExportTarget =
+      request.rowId === null
+        ? {
+            document: request.document,
+            bodyIds: [...request.bodyIds],
+            allShownBodies: false,
+            rowName: null
+          }
+        : {
+            document: request.document,
+            bodyIds: [],
+            allShownBodies: true,
+            rowName:
+              doc.configurations?.rows.find((row) => row.id === request.rowId)
+                ?.name ?? null
+          };
+    let plan;
+    try {
+      plan = await exactPlans.ensure(request);
+    } catch {
+      // The worker could not read the plan; the export reads it again, and
+      // says what stops it.
+      return { request, target };
+    }
+    if (plan.refusal !== null) {
+      setStatus(plan.refusal);
+      return null;
+    }
+    return { request, target };
   }
 
   /**
@@ -23663,35 +23694,36 @@ export function App() {
   }
 
   /** I06: File › Export IGES, run from its lazy module. */
-  function handleExportIges() {
-    const target = readyExportTarget('export-iges', shownExportRowId, true);
-    if (!target || !doc) return;
-    const source = doc;
+  async function handleExportIges() {
+    const ready = await readyExactExport('export-iges', shownExportRowId);
+    if (!ready || !doc) return;
+    const { request, target } = ready;
     const fileName = `${exportStemFor(target.rowName)}.igs`;
     const { units } = doc;
-    void Promise.all([
-      import('./lib/igesImport'),
-      solvedExportTarget(target, source)
-    ]).then(
-      ([lazy, solved]) =>
+    void import('./lib/igesImport').then(
+      (lazy) =>
         lazy.exportIges({
-          target: solved,
+          target: {
+            document: request.document,
+            bodyIds: target.bodyIds,
+            allShownBodies: target.allShownBodies,
+            rowId: request.rowId
+          },
           fileName,
           units: exportUnitsFor(units),
           runExportJob,
           exportModel: geometry.exportModel
         }),
-      (error: unknown) =>
-        setStatus(errorMessage(error, 'That configuration cannot be exported.'))
+      (error: unknown) => setStatus(errorMessage(error, 'IGES export failed.'))
     );
   }
 
   async function handleExportStep(rowId: string | null = shownExportRowId) {
-    const target = readyExportTarget('export-step', rowId, true);
-    if (!target || !doc) {
+    const ready = await readyExactExport('export-step', rowId);
+    if (!ready || !doc) {
       return;
     }
-    const source = doc;
+    const { request, target } = ready;
     const { bodyIds, allShownBodies, rowName } = target;
     // #2258: a selected body's file leaves the rest of the model's PMI out
     // of scope; a whole-model file names PMI it cannot place.
@@ -23701,7 +23733,6 @@ export function App() {
     await runExportJob({
       fileName,
       target,
-      exact: true,
       label: rowName ? `STEP of ${rowName}` : 'STEP',
       ...(rowName
         ? {
@@ -23709,15 +23740,22 @@ export function App() {
           }
         : {}),
       produce: async (options) => {
-        const { document: exported } = await solvedExportTarget(target, source);
-        const result = await geometry.exportModel('step', exported, bodyIds, {
-          ...options,
-          ...(allShownBodies ? { allShownBodies: true } : {}),
-          ...(bodySelection ? { bodySelection: true } : {}),
-          fileName,
-          units: exportUnitsFor(doc.units),
-          stepProtocol: appSettingsRef.current.files.stepProtocol
-        });
+        // #2097, #2102, F06: the worker applies another row itself and
+        // writes the kernel's plan of the export, the one read above.
+        const result = await geometry.exportModel(
+          'step',
+          request.document,
+          bodyIds,
+          {
+            ...options,
+            ...(allShownBodies ? { allShownBodies: true } : {}),
+            ...(request.rowId !== null ? { rowId: request.rowId } : {}),
+            ...(bodySelection ? { bodySelection: true } : {}),
+            fileName,
+            units: exportUnitsFor(doc.units),
+            stepProtocol: appSettingsRef.current.files.stepProtocol
+          }
+        );
         if (!('text' in result)) {
           throw new Error('The STEP export returned no text.');
         }
@@ -23732,6 +23770,9 @@ export function App() {
             : {}),
           ...(result.omittedMeshReferences
             ? { omittedMeshReferences: result.omittedMeshReferences }
+            : {}),
+          ...(result.meshReferenceNote
+            ? { meshReferenceNote: result.meshReferenceNote }
             : {})
         };
       }
@@ -40706,14 +40747,14 @@ export function App() {
       label: 'Export STEP',
       group: 'File',
       icon: <Download size={16} aria-hidden="true" />,
-      // #2097: a scope of mesh references alone has no exact solid; #2102:
-      // the references it leaves out are named before it runs. Both are
-      // the row on screen's, which the export writes.
+      // #2097, #2102: the kernel's plan of the row on screen's export, read
+      // while the palette is open: its refusal, or the mesh references it
+      // leaves out, named before it runs.
       disabledReason:
         currentGeometrySnapshot !== null
           ? 'Wait for the model to finish updating'
           : shownExactExportReason,
-      note: shownExactExport?.note ?? null,
+      note: shownExactExportControls?.note ?? null,
       run: () => void handleExportStep()
     },
     {
@@ -41833,12 +41874,18 @@ export function App() {
       configurations: configurationView,
       features,
       onExportRow: handleExportConfigurationRow,
-      // #2097, #2102: each row's STEP is gated as File and the palette gate
-      // it (`exactExportReasonFor`), and names what it leaves out.
-      stepExport: (rowId) => ({
-        unavailableReason: exactExportReasonFor(rowId),
-        note: exactExportFor(rowId)?.note ?? null
-      }),
+      // #2097, #2102: each row's STEP reads the kernel's plan of that row's
+      // export once its selector is opened, gated as File and the palette
+      // gate theirs (`exactExportControlsFor`).
+      stepExport: (rowId) => {
+        const controls = exactExportControlsFor(rowId);
+        return {
+          unavailableReason:
+            exactExportSyncReason(rowId) ?? controls?.unavailableReason ?? null,
+          note: controls?.note ?? null
+        };
+      },
+      onStepExportShown: holdRowExactExport,
       ...(editDisabledReason ? {} : { actions: configurationActions })
     },
     onSetPrintClearance: editDisabledReason
@@ -42338,9 +42385,10 @@ export function App() {
           },
           exportIges: {
             disabledReason: compactExportReason,
-            note: shownExactExport?.note ?? null,
+            note: shownExactExportControls?.note ?? null,
             run: () => void handleExportIges()
           },
+          onExactExportShown: holdShownExactExport,
           archiveLocalSources: {
             count: localOnlySources.length,
             disabledReason: session ? null : 'Sign in to archive imports',
@@ -42791,6 +42839,7 @@ export function App() {
           {...(shownExportRowId !== null
             ? { exactExportDisabledReason: compactExportReason }
             : {})}
+          onExactExportShown={holdShownExactExport}
           saveState={presentedSaveState}
           saveToAccount={
             // Not known to be device-only until the account has answered.

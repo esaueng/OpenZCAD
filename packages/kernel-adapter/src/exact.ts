@@ -92,11 +92,15 @@ export type {
 } from './sketch-2d-ops';
 import {
   assemblyComponentBodies,
+  assemblyExportRowEntries,
   assemblyExportRowIds,
   assemblyExportRowParts,
   assemblyRowDraw,
   assemblyRowDrawnParts,
   documentForConfiguration,
+  documentForConfigurationExport,
+  type AssemblyRowDraw,
+  type AssemblyRowDrawnPart,
   findSketch,
   isLiveAssemblyBody,
   getParameterScope,
@@ -372,6 +376,15 @@ export {
   type StepBodySkipReason,
   type StepExportOptions
 } from './step-export-metadata';
+import {
+  EXACT_EXPORT_EMPTY_MESSAGE,
+  exactExportRowRefusal,
+  meshReferenceOmissionMessage,
+  meshReferenceOnlyMessage,
+  type ExactExportPlan,
+  type ExactExportTarget
+} from './exact-export-plan';
+export * from './exact-export-plan';
 export {
   DEFAULT_MESH_ANGULAR_TOLERANCE,
   type ExportUnitOptions,
@@ -975,6 +988,27 @@ export interface ExactKernelAdapter {
    */
   documentExportBodies(document: ProjectDocument): Promise<ExportBodySummary[]>;
   /**
+   * #2097, #2102, F06: what STEP and IGES of `target` write, without
+   * writing them: the bodies, the mesh references left out by name, or why
+   * there is no file. {@link exportExact} writes this same plan, read in
+   * the same build, so a control that reads it agrees with the file.
+   */
+  planExactExport(
+    document: ProjectDocument,
+    target: ExactExportTarget,
+    options?: ExactExportPlanOptions
+  ): Promise<ExactExportPlan>;
+  /**
+   * STEP or IGES of `target` as {@link planExactExport} plans it, with the
+   * plan; a plan's refusal is thrown as the export's error.
+   */
+  exportExact(
+    format: 'step' | 'iges',
+    document: ProjectDocument,
+    target: ExactExportTarget,
+    options?: StepExportOptions & ExactExportPlanOptions
+  ): Promise<ExactExportResult>;
+  /**
    * DXF R12 outline of one PLANAR face, in millimetres (or `options.units`)
    * — the laser-cutting export. Fails closed on non-planar faces and stale
    * face references.
@@ -1576,7 +1610,12 @@ function transformedPoints(
  */
 type AssemblyExportRows = ReadonlyMap<
   string,
-  { document: ProjectDocument; built: ReadonlySet<BodyId> }
+  {
+    document: ProjectDocument;
+    built: ReadonlySet<BodyId>;
+    /** The built bodies that are mesh references (#2102). */
+    meshes: ReadonlySet<BodyId>;
+  }
 >;
 
 /**
@@ -1603,11 +1642,29 @@ function assemblyExportBodyIds(
   wholeModel = false
 ): BodyId[] {
   if (!rows) return [...bodyIds];
+  const draw = assemblyExportDraw(document, build, rows);
+  const parts = assemblyExportRowParts(draw, wholeModel ? undefined : bodyIds);
+  if (parts.length > 0)
+    throw new Error(assemblyExportRowRefusal(document, parts));
+  return bodyIds.filter((bodyId) => !draw.removed.has(bodyId));
+}
+
+/**
+ * F06: what Assemble draws from each part's own row, read over exact
+ * builds of the model and of each row (`assemblyExportRows`). A row that
+ * could not be applied or built is not in `rows`: its part is pending and
+ * left out here, so it is drawn as the model has it, as Assemble shows it.
+ */
+function assemblyExportDraw(
+  document: ProjectDocument,
+  build: ExactBuildResult,
+  rows: AssemblyExportRows
+): AssemblyRowDraw {
   const live = exportBuiltBody(build);
   const builtIn = new Map(
     [...rows.values()].map((row) => [row.document, row.built])
   );
-  const draw = assemblyRowDraw(
+  return assemblyRowDraw(
     assemblyRowDrawnParts(
       document,
       (rowId) => rows.get(rowId)?.document,
@@ -1615,34 +1672,170 @@ function assemblyExportBodyIds(
         built === document
           ? live(bodyId)
           : (builtIn.get(built)?.has(bodyId) ?? false)
-      // A row that could not be built draws nothing of its own: Assemble
-      // shows such a part as the model has it.
     ).filter((part) => !part.pending)
   );
-  const parts = assemblyExportRowParts(draw, wholeModel ? undefined : bodyIds);
-  if (parts.length > 0) {
-    const table = document.configurations!;
-    const active =
-      table.rows.find((row) => row.id === table.activeRowId)?.name ??
-      'the active one';
-    const shown = parts.map(
-      (entry) => `${entry.componentName} in ${entry.rowName}`
-    );
-    const list =
-      shown.length === 1
-        ? shown[0]!
-        : `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)!}`;
-    const names = [...new Set(parts.map((entry) => entry.rowName))];
-    const own = shown.length === 1 ? 'its' : 'their';
-    const fix =
-      names.length === 1
-        ? `Set ${own} Configuration to follow the model, or make ${names[0]!} the active configuration, then export again.`
-        : `Set ${own} Configuration to follow the model, then export again.`;
-    throw new Error(
-      `Export refused: Assemble shows ${list}, but an export writes every part in the active configuration, ${active}. ${fix}`
-    );
+}
+
+/**
+ * Why an export cannot write `parts`, which Assemble draws from another
+ * row than the active one: an export builds the document once, in its
+ * active row, so the file would hold a different part (or none) unsaid.
+ */
+function assemblyExportRowRefusal(
+  document: ProjectDocument,
+  parts: readonly AssemblyRowDrawnPart[]
+): string {
+  const table = document.configurations!;
+  const active =
+    table.rows.find((row) => row.id === table.activeRowId)?.name ??
+    'the active one';
+  const shown = parts.map(
+    (entry) => `${entry.componentName} in ${entry.rowName}`
+  );
+  const list =
+    shown.length === 1
+      ? shown[0]!
+      : `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)!}`;
+  const names = [...new Set(parts.map((entry) => entry.rowName))];
+  const own = shown.length === 1 ? 'its' : 'their';
+  const fix =
+    names.length === 1
+      ? `Set ${own} Configuration to follow the model, or make ${names[0]!} the active configuration, then export again.`
+      : `Set ${own} Configuration to follow the model, then export again.`;
+  return `Export refused: Assemble shows ${list}, but an export writes every part in the active configuration, ${active}. ${fix}`;
+}
+
+/**
+ * #2097, #2102, F06: the one place that decides what STEP and IGES of a
+ * document write, read over the exact builds the file is written from.
+ * Each scoped body is read where the file would take it from:
+ *
+ * - A part Assemble draws from its own row is that row's body. A mesh
+ *   reference there is left out and named; an exact body there refuses
+ *   the file, naming the part (`assemblyExportRowRefusal`). A part whose
+ *   row could not be applied or built is drawn as the model has it.
+ * - A body its part's row does not show, a body a parameter hides, a
+ *   consumed body and a suppressed one are not in the file.
+ * - A mesh reference has no exact solid: left out and named.
+ *
+ * With no exact solid left the plan refuses: for mesh references alone it
+ * names the mesh export, and for nothing at all it asks for a body.
+ */
+function exactExportPlanIn(
+  document: ProjectDocument,
+  build: ExactBuildResult,
+  rows: AssemblyExportRows | null,
+  scope: readonly BodyId[] | undefined,
+  rowName: string | null
+): ExactExportPlan {
+  const refuse = (refusal: string): ExactExportPlan => ({
+    bodyIds: [],
+    meshReferences: [],
+    note: null,
+    refusal,
+    rowName
+  });
+  const draw = rows ? assemblyExportDraw(document, build, rows) : null;
+  const requested = scope
+    ? [...new Set(scope)]
+    : [
+        ...new Set([
+          ...documentShownBodies(document, build).map((body) => body.bodyId),
+          // A whole-model export: a part drawn from its row is in it too.
+          ...(draw ? draw.fromRow.keys() : [])
+        ])
+      ];
+  const bodyNodes = new Map(
+    listNodesByKind(document, 'body').map((body) => [body.bodyId, body])
+  );
+  const featureNodes = new Map(
+    listNodesByKind(document, 'feature').map((feature) => [
+      feature.featureId,
+      feature
+    ])
+  );
+  const nameOf = (bodyId: BodyId, part?: AssemblyRowDrawnPart) =>
+    bodyNodes.get(bodyId)?.name ?? part?.componentName ?? bodyId;
+  // Each scoped body a part draws from its row, by every id it answers to.
+  const fromRow = new Map<BodyId, AssemblyRowDrawnPart>();
+  const exactParts: AssemblyRowDrawnPart[] = [];
+  if (draw && rows)
+    for (const [bodyId, part] of assemblyExportRowEntries(draw, requested)) {
+      const row = rows.get(part.rowId);
+      if (part.rowBodyId === null || !row?.meshes.has(part.rowBodyId)) {
+        exactParts.push(part);
+        continue;
+      }
+      for (const id of [bodyId, part.componentBodyId, part.liveBodyId])
+        if (id !== null) fromRow.set(id, part);
+    }
+  if (exactParts.length > 0)
+    return refuse(assemblyExportRowRefusal(document, exactParts));
+  const hidden = getParameterHiddenBodyIds(document);
+  const bodyIds: BodyId[] = [];
+  const meshReferences: string[] = [];
+  const named = new Set<AssemblyRowDrawnPart>();
+  for (const bodyId of requested) {
+    if (draw?.removed.has(bodyId)) continue;
+    const part = fromRow.get(bodyId);
+    if (part) {
+      if (!named.has(part)) {
+        named.add(part);
+        meshReferences.push(nameOf(bodyId, part));
+      }
+      continue;
+    }
+    if (hidden.has(bodyId) || build.consumed.has(bodyId)) continue;
+    const shape = build.shapes.get(bodyId);
+    if (!shape) {
+      const body = bodyNodes.get(bodyId);
+      const feature = body ? featureNodes.get(body.featureId) : undefined;
+      if (feature && isFeatureSuppressed(feature)) continue;
+      return refuse(`Body ${bodyId} has no exact geometry.`);
+    }
+    if (shape.referenceMesh) meshReferences.push(nameOf(bodyId));
+    else if (shape.solids.length > 0) bodyIds.push(bodyId);
   }
-  return bodyIds.filter((bodyId) => !draw.removed.has(bodyId));
+  if (bodyIds.length === 0)
+    return refuse(
+      meshReferences.length > 0
+        ? meshReferenceOnlyMessage(meshReferences)
+        : EXACT_EXPORT_EMPTY_MESSAGE
+    );
+  return {
+    bodyIds,
+    meshReferences,
+    note: meshReferenceOmissionMessage(meshReferences),
+    refusal: null,
+    rowName
+  };
+}
+
+/**
+ * F06: the bodies `document` itself shows once built, in body order (not
+ * hidden, consumed or suppressed, with solids or a mesh reference's
+ * facets), each named and marked when it is a mesh reference.
+ */
+function documentShownBodies(
+  document: ProjectDocument,
+  build: ExactBuildResult
+): ExportBodySummary[] {
+  const { written, skipped } = shownExportBodies(document, build);
+  const meshes = new Set(
+    skipped
+      .filter((entry) => entry.reason === 'mesh-reference')
+      .map((entry) => entry.bodyId)
+  );
+  const names = new Map(
+    listNodesByKind(document, 'body').map((body) => [body.bodyId, body.name])
+  );
+  return document.bodyOrder
+    .filter((bodyId) => written.includes(bodyId) || meshes.has(bodyId))
+    .map((bodyId) => ({
+      bodyId,
+      name: names.get(bodyId) ?? bodyId,
+      ...(meshes.has(bodyId) ? { meshReference: true as const } : {})
+    }));
 }
 
 /**
@@ -1726,6 +1919,24 @@ export interface IgesExportReport {
   /** As {@link StepExportReport.bodyCount}. */
   bodyCount: number;
 }
+
+/** #2097, #2102: how a planned STEP or IGES export prepares another row. */
+export interface ExactExportPlanOptions {
+  /**
+   * Solves the sketches another row's parameter values drive, from the
+   * open document (`source`) to the row applied to it (`row`), as View
+   * draws that row. Without it the row's stored sketch sizes are written.
+   */
+  prepareRow?(
+    source: ProjectDocument,
+    row: ProjectDocument
+  ): Promise<ProjectDocument>;
+}
+
+/** A planned STEP or IGES file (`exportExact`) and the plan it wrote. */
+export type ExactExportResult =
+  | { format: 'step'; plan: ExactExportPlan; report: StepExportReport }
+  | { format: 'iges'; plan: ExactExportPlan; report: IgesExportReport };
 
 /** {@link StepExportReport.bodyCount} of the bodies an export writes. */
 function writtenBodyCount(bodies: readonly { bodyId: BodyId }[]): number {
@@ -5964,7 +6175,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     if (rowIds.length === 0) return null;
     const rows = new Map<
       string,
-      { document: ProjectDocument; built: ReadonlySet<BodyId> }
+      AssemblyExportRows extends ReadonlyMap<string, infer Row> ? Row : never
     >();
     for (const rowId of rowIds) {
       let row: ProjectDocument;
@@ -5974,11 +6185,17 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         continue;
       }
       try {
-        const built = await this.withExportBuild(row, (_kernel, build) => {
+        const read = await this.withExportBuild(row, (_kernel, build) => {
           const holds = exportBuiltBody(build);
-          return new Set([...build.shapes.keys()].filter(holds));
+          const built = new Set([...build.shapes.keys()].filter(holds));
+          const meshes = new Set(
+            [...built].filter(
+              (bodyId) => build.shapes.get(bodyId)!.referenceMesh
+            )
+          );
+          return { built, meshes };
         });
-        rows.set(rowId, { document: row, built });
+        rows.set(rowId, { document: row, ...read });
       } catch (error) {
         if (isBuildCancelled(error)) throw error;
       }
@@ -6113,43 +6330,56 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     const rows = await this.assemblyExportRows(document, bodyIds);
     const units = options.units ?? 'mm';
     const io = await loadRemusTranslators();
-    return this.withExportBuild(document, (kernel, build) => {
-      // IGES has no product structure: each part is written where it sits.
-      const bodies = this.exportBodySolidsFor(
+    return this.withExportBuild(document, (kernel, build) =>
+      this.writeIgesBodies(
         kernel,
-        build,
+        io,
         document,
-        assemblyExportBodyIds(document, build, rows, bodyIds),
+        // IGES has no product structure: each part is written where it sits.
+        this.exportBodySolidsFor(
+          kernel,
+          build,
+          document,
+          assemblyExportBodyIds(document, build, rows, bodyIds),
+          units,
+          true
+        ),
         units,
-        true
-      );
-      const shellWarnings = inspectExportShells(
-        kernel,
-        'IGES',
-        document,
-        bodies
-      );
-      const unit = { mm: 'MM', cm: 'CM', m: 'M', inch: 'IN' }[units];
-      const stamp = new Date()
-        .toISOString()
-        .replace(/[-:]/g, '')
-        .replace('T', '.')
-        .slice(0, 15);
-      const text = decodeText(
-        io.exportIgesBrep(
-          kernel.serializeSolids(
-            new Uint32Array(bodies.flatMap(({ solids }) => solids))
-          ),
-          JSON.stringify({
-            fileName: options.fileName ?? `${document.name}.igs`,
-            productName: document.name,
-            timestamp: stamp,
-            unit
-          })
-        )
-      );
-      return { text, shellWarnings, bodyCount: writtenBodyCount(bodies) };
-    });
+        options.fileName
+      )
+    );
+  }
+
+  /** IGES 5.3 of `bodies`' solids, already in `units` and posed. */
+  private writeIgesBodies(
+    kernel: RemusKernel,
+    io: RemusIo,
+    document: ProjectDocument,
+    bodies: { bodyId: BodyId; solids: number[] }[],
+    units: UnitSystem,
+    fileName: string | undefined
+  ): IgesExportReport {
+    const shellWarnings = inspectExportShells(kernel, 'IGES', document, bodies);
+    const unit = { mm: 'MM', cm: 'CM', m: 'M', inch: 'IN' }[units];
+    const stamp = new Date()
+      .toISOString()
+      .replace(/[-:]/g, '')
+      .replace('T', '.')
+      .slice(0, 15);
+    const text = decodeText(
+      io.exportIgesBrep(
+        kernel.serializeSolids(
+          new Uint32Array(bodies.flatMap(({ solids }) => solids))
+        ),
+        JSON.stringify({
+          fileName: fileName ?? `${document.name}.igs`,
+          productName: document.name,
+          timestamp: stamp,
+          unit
+        })
+      )
+    );
+    return { text, shellWarnings, bodyCount: writtenBodyCount(bodies) };
   }
 
   async igesAsStep(data: ArrayBuffer): Promise<Uint8Array> {
@@ -6211,27 +6441,154 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
   async documentExportBodies(
     document: ProjectDocument
   ): Promise<ExportBodySummary[]> {
-    return this.withExportBuild(document, (_kernel, build) => {
-      const { written, skipped } = shownExportBodies(document, build);
-      const meshes = new Set(
-        skipped
-          .filter((entry) => entry.reason === 'mesh-reference')
-          .map((entry) => entry.bodyId)
-      );
-      const names = new Map(
-        listNodesByKind(document, 'body').map((body) => [
-          body.bodyId,
-          body.name
-        ])
-      );
-      return document.bodyOrder
-        .filter((bodyId) => written.includes(bodyId) || meshes.has(bodyId))
-        .map((bodyId) => ({
-          bodyId,
-          name: names.get(bodyId) ?? bodyId,
-          ...(meshes.has(bodyId) ? { meshReference: true as const } : {})
-        }));
-    });
+    return this.withExportBuild(document, (_kernel, build) =>
+      documentShownBodies(document, build)
+    );
+  }
+
+  async planExactExport(
+    document: ProjectDocument,
+    target: ExactExportTarget,
+    options: ExactExportPlanOptions = {}
+  ): Promise<ExactExportPlan> {
+    return this.withExactExportPlan(
+      document,
+      target,
+      options,
+      (plan) => plan,
+      (plan) => plan
+    );
+  }
+
+  async exportExact(
+    format: 'step' | 'iges',
+    document: ProjectDocument,
+    target: ExactExportTarget,
+    options: StepExportOptions & ExactExportPlanOptions = {}
+  ): Promise<ExactExportResult> {
+    const units = options.units ?? 'mm';
+    const io = await loadRemusTranslators();
+    return this.withExactExportPlan(
+      document,
+      target,
+      options,
+      (plan, written, kernel, build) => {
+        if (plan.refusal !== null) throw new Error(plan.refusal);
+        if (format === 'step') {
+          const report = writeStepBodies(
+            kernel,
+            io,
+            written,
+            this.exportBodySolidsFor(
+              kernel,
+              build,
+              written,
+              plan.bodyIds,
+              units
+            ),
+            options,
+            build
+          );
+          return { plan, format, report };
+        }
+        return {
+          plan,
+          format,
+          report: this.writeIgesBodies(
+            kernel,
+            io,
+            written,
+            this.exportBodySolidsFor(
+              kernel,
+              build,
+              written,
+              plan.bodyIds,
+              units,
+              true
+            ),
+            units,
+            options.fileName
+          )
+        };
+      },
+      (plan) => {
+        throw new Error(plan.refusal!);
+      }
+    );
+  }
+
+  /**
+   * #2097, #2102, F06: `operate` on the plan of `target` (`exactExportPlanIn`)
+   * inside the one exact build the file is written from, so the plan read
+   * before an export and the export itself cannot differ. Another row is
+   * applied here (`documentForConfigurationExport`), and a row that cannot
+   * be applied or built is a refusal naming it, handed to `refused` as no
+   * build holds it. A cancelled build throws.
+   */
+  private async withExactExportPlan<T>(
+    source: ProjectDocument,
+    target: ExactExportTarget,
+    options: ExactExportPlanOptions,
+    operate: (
+      plan: ExactExportPlan,
+      document: ProjectDocument,
+      kernel: RemusKernel,
+      build: ExactBuildResult
+    ) => T,
+    refused: (plan: ExactExportPlan) => T
+  ): Promise<T> {
+    const table = source.configurations;
+    const row =
+      target.rowId !== null && table && target.rowId !== table.activeRowId
+        ? table.rows.find((entry) => entry.id === target.rowId)
+        : undefined;
+    const rowName = row?.name ?? null;
+    const refuse = (error: unknown): T => {
+      const text = error instanceof Error ? error.message : String(error);
+      return refused({
+        bodyIds: [],
+        meshReferences: [],
+        note: null,
+        refusal: row ? exactExportRowRefusal(row.name, text) : text,
+        rowName
+      });
+    };
+    let document = source;
+    if (row) {
+      try {
+        const applied = documentForConfigurationExport(source, row.id);
+        document = options.prepareRow
+          ? await options.prepareRow(source, applied)
+          : applied;
+      } catch (error) {
+        if (isBuildCancelled(error)) throw error;
+        return refuse(error);
+      }
+    }
+    // Another row writes every body it shows; the active row its scope.
+    const scope = row ? undefined : target.bodyIds;
+    let rows: AssemblyExportRows | null;
+    try {
+      // A pinned row that cannot be applied or built is left out here, and
+      // its part is drawn as the model has it (`assemblyExportRows`).
+      rows = await this.assemblyExportRows(document, scope);
+    } catch (error) {
+      if (isBuildCancelled(error)) throw error;
+      return refuse(error);
+    }
+    const state = { planned: false };
+    try {
+      return await this.withExportBuild(document, (kernel, build) => {
+        const plan = exactExportPlanIn(document, build, rows, scope, rowName);
+        state.planned = true;
+        return operate(plan, document, kernel, build);
+      });
+    } catch (error) {
+      // What `operate` throws is said as it is; a build that failed before
+      // there was a plan is the plan's refusal.
+      if (isBuildCancelled(error) || state.planned) throw error;
+      return refuse(error);
+    }
   }
 
   async exportStepBodies(

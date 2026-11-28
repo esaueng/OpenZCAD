@@ -364,6 +364,11 @@ export interface CompactProjectSheet {
     note?: string | null;
     run(): void;
   } | null;
+  /**
+   * #2097, #2102: the sheet is open, so STEP and IGES read the kernel's
+   * plan of their export; the returned function says it closed.
+   */
+  onExactExportShown?(): () => void;
   /** Imports kept only on this device, to archive to the account. */
   archiveLocalSources: {
     count: number;

@@ -1,24 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { BodyId } from '@openzcad/shared';
+import type { ExactExportPlan } from '@openzcad/kernel-adapter/exact';
 import { exportScope } from './exportScope';
-import {
-  exactExportControls,
-  exactExportScope,
-  exactRowExportBodies,
-  meshReferenceOmissionMessage,
-  meshReferenceOnlyMessage
-} from './exactExportScope';
-
-const id = (value: string) => value as BodyId;
-const names: Record<string, string> = {
-  a: 'Plate',
-  b: 'Rib',
-  m: 'Scan',
-  n: 'Scan 2'
-};
-const name = (bodyId: BodyId) => names[bodyId] ?? bodyId;
-const meshes = new Set(['m', 'n']);
-const isMesh = (bodyId: BodyId) => meshes.has(bodyId);
+import { EXACT_EXPORT_CHECKING, exactExportControls } from './exactExportScope';
 
 function scopeOf(
   ids: string[],
@@ -36,130 +20,85 @@ function scopeOf(
   );
 }
 
-describe('exact export scope (#2097, #2102)', () => {
-  it('leaves mesh references out of a mixed scope and names them', () => {
-    const exact = exactExportScope(scopeOf(['a', 'm', 'b']), isMesh, name);
-    expect(exact.bodyIds).toEqual(['a', 'b']);
-    expect(exact.meshReferenceIds).toEqual(['m']);
-    expect(exact.meshReferenceNames).toEqual(['Scan']);
-    expect(exact.unavailableReason).toBeNull();
-    expect(exact.note).toBe(meshReferenceOmissionMessage(['Scan']));
-    expect(exact.scopeLabel).toBe(
-      'exact bodies (2, 1 mesh reference left out)'
-    );
-  });
+const note =
+  'Mesh reference “Scan” is left out of STEP and IGES: it has no exact solid. Export it as STL from Export mesh… instead.';
 
-  it('counts hidden bodies and several references in the label', () => {
-    const exact = exactExportScope(
-      scopeOf(['a', 'b', 'm', 'n'], null, ['b']),
-      isMesh,
-      name
-    );
-    expect(exact.scopeLabel).toBe(
-      'visible exact bodies (1, 1 hidden, 2 mesh references left out)'
-    );
-    expect(exact.note).toBe(
-      '2 mesh references (“Scan”, “Scan 2”) are left out of STEP and IGES: they have no exact solid. Export them as STL from Export mesh… instead.'
-    );
-  });
+function plan(overrides: Partial<ExactExportPlan>): ExactExportPlan {
+  return {
+    bodyIds: ['a', 'b'] as BodyId[],
+    meshReferences: [],
+    note: null,
+    refusal: null,
+    rowName: null,
+    ...overrides
+  };
+}
 
-  it('is unavailable, with the reason, when every body is a mesh reference', () => {
-    const exact = exactExportScope(scopeOf(['m', 'n']), isMesh, name);
-    expect(exact.bodyIds).toEqual([]);
-    expect(exact.note).toBeNull();
-    expect(exact.scopeLabel).toBeNull();
-    expect(exact.unavailableReason).toBe(
-      meshReferenceOnlyMessage(['Scan', 'Scan 2'])
+describe('STEP and IGES controls read the kernel plan (#2097, #2102)', () => {
+  it('adds nothing before a plan is read, and a brief check while it is', () => {
+    expect(exactExportControls({ status: 'unknown' }, scopeOf(['a']))).toBe(
+      null
     );
-    expect(
-      exactExportScope(scopeOf(['a', 'm'], 'm'), isMesh, name).unavailableReason
-    ).toBe(
-      'STEP and IGES need an exact solid, and “Scan” is a mesh reference. Export it as STL from Export mesh… instead.'
-    );
-  });
-
-  it('changes nothing without mesh references, or for an exact selection', () => {
-    for (const scope of [
-      scopeOf(['a', 'b']),
-      scopeOf(['a', 'm'], 'a'),
-      scopeOf([])
-    ])
-      expect(exactExportScope(scope, isMesh, name)).toEqual({
-        bodyIds: scope.bodyIds,
-        meshReferenceIds: [],
-        meshReferenceNames: [],
+    expect(exactExportControls({ status: 'checking' }, scopeOf(['a']))).toEqual(
+      {
+        unavailableReason: EXACT_EXPORT_CHECKING,
         note: null,
-        unavailableReason: null,
         scopeLabel: null
-      });
-  });
-
-  it('waits, saying so, while a row still has to say what a body is', () => {
-    const exact = exactExportScope(
-      scopeOf(['a', 'm', 'b']),
-      (bodyId) => (bodyId === 'm' ? { buildingRow: 'Wide' } : false),
-      name
-    );
-    expect(exact.unavailableReason).toBe(
-      'Building configuration “Wide” — try again in a moment.'
-    );
-    expect(exact.note).toBeNull();
-    expect(exact.scopeLabel).toBeNull();
-    expect(exactExportControls(exact)?.unavailableReason).toBe(
-      exact.unavailableReason
+      }
     );
   });
 
-  it('refuses, naming the row and its error, when a row it reads failed to build', () => {
-    const exact = exactExportScope(
-      scopeOf(['a', 'm', 'b']),
-      (bodyId) =>
-        bodyId === 'a'
-          ? { buildingRow: 'Tall' }
-          : bodyId === 'm'
-            ? { failedRow: 'Wide', error: 'Sketch “Profile” did not solve.' }
-            : false,
-      name
-    );
-    // A failure outlasts a build still running, so it is said first.
-    expect(exact.unavailableReason).toBe(
-      'STEP and IGES need configuration “Wide”, which could not be built: Sketch “Profile” did not solve.'
-    );
-    expect(exact.note).toBeNull();
-    expect(exactExportControls(exact)?.unavailableReason).toBe(
-      exact.unavailableReason
-    );
-  });
-
-  it('hands the controls only what they say', () => {
-    expect(exactExportControls(null)).toBeNull();
+  it("says the plan's note and counts what it leaves out", () => {
+    const ready = plan({ meshReferences: ['Scan'], note });
     expect(
-      exactExportControls(exactExportScope(scopeOf(['a']), isMesh, name))
-    ).toBeNull();
-    expect(
-      exactExportControls(exactExportScope(scopeOf(['a', 'm']), isMesh, name))
+      exactExportControls(
+        { status: 'ready', plan: ready },
+        scopeOf(['a', 'm', 'b'])
+      )
     ).toEqual({
       unavailableReason: null,
-      note: meshReferenceOmissionMessage(['Scan']),
-      scopeLabel: 'exact bodies (1, 1 mesh reference left out)'
+      note,
+      scopeLabel: 'exact bodies (2, 1 mesh reference left out)'
     });
+    expect(
+      exactExportControls(
+        {
+          status: 'ready',
+          plan: plan({
+            bodyIds: ['a'] as BodyId[],
+            meshReferences: ['Scan', 'Scan 2'],
+            note
+          })
+        },
+        scopeOf(['a', 'b', 'm', 'n'], null, ['b'])
+      )?.scopeLabel
+    ).toBe('visible exact bodies (1, 1 hidden, 2 mesh references left out)');
+    // A selection, or another row, keeps the shared label.
+    expect(
+      exactExportControls(
+        { status: 'ready', plan: ready },
+        scopeOf(['a', 'm'], 'a')
+      )?.scopeLabel
+    ).toBeNull();
+    expect(
+      exactExportControls({ status: 'ready', plan: ready }, null)?.scopeLabel
+    ).toBeNull();
   });
 
-  it("splits a row's kernel-listed bodies the same way", () => {
+  it("is off with the plan's refusal, and quiet for a plain plan", () => {
+    const refusal =
+      'STEP and IGES need an exact solid, and “Scan” is a mesh reference. Export it as STL from Export mesh… instead.';
     expect(
-      exactRowExportBodies([
-        { bodyId: id('a'), name: 'Plate' },
-        { bodyId: id('m'), name: 'Scan', meshReference: true }
-      ])
-    ).toEqual({ bodyIds: ['a'], omittedMeshReferences: ['Scan'] });
-    expect(exactRowExportBodies([])).toEqual({
-      bodyIds: [],
-      omittedMeshReferences: []
-    });
-    expect(() =>
-      exactRowExportBodies([
-        { bodyId: id('m'), name: 'Scan', meshReference: true }
-      ])
-    ).toThrow(meshReferenceOnlyMessage(['Scan']));
+      exactExportControls(
+        {
+          status: 'ready',
+          plan: plan({ bodyIds: [], meshReferences: ['Scan'], refusal })
+        },
+        scopeOf(['m'])
+      )
+    ).toEqual({ unavailableReason: refusal, note: null, scopeLabel: null });
+    expect(
+      exactExportControls({ status: 'ready', plan: plan({}) }, scopeOf(['a']))
+    ).toBeNull();
   });
 });

@@ -25,7 +25,11 @@ export interface ConfigurationRowBuild {
 
 export interface ConfigurationRowGeometry {
   builds: ReadonlyMap<string, ConfigurationRowBuild>;
-  /** Rows that could not be built, with the reason. */
+  /**
+   * Rows that could not be built from the document as it now stands, with
+   * the reason. An error of an earlier state or another project is not
+   * here: the row is built again for this one.
+   */
   errors: ReadonlyMap<string, string>;
   /**
    * `geometryContentKey` of the live document, or '' while no row is named.
@@ -73,6 +77,26 @@ export function configurationRowsToBuild(
     )
       wanted.add(rowId);
   return [...wanted].sort();
+}
+
+/**
+ * F06: the rows the workspace draws from beside the active one: the row
+ * View shows and, in Assemble, each component's own. Nothing else asks for
+ * a row build: STEP and IGES read the kernel's plan on demand
+ * (`useExactExportPlans`), so an edit in any other workspace builds no row.
+ */
+export function displayedConfigurationRowIds(
+  document: ProjectDocument | null,
+  shown: { viewRowId: string | null; assemble: boolean }
+): (string | null | undefined)[] {
+  return [
+    shown.viewRowId,
+    ...(shown.assemble
+      ? (document?.assembly?.components.map(
+          (component) => component.configurationId
+        ) ?? [])
+      : [])
+  ];
 }
 
 /** One row's document with its geometry, or the reason it has none. */
@@ -128,12 +152,20 @@ export function useConfigurationRowGeometry(
    */
   solve?: SolveSketch
 ): ConfigurationRowGeometry {
-  const wanted = configurationRowsToBuild(document, rowIds);
-  const wantedKey = wanted.join('\n');
+  // Row ids are opaque: the list is compared entry by entry, never joined
+  // into one string, so an id holding any character is built as itself.
+  const listed = configurationRowsToBuild(document, rowIds);
+  const wantedRef = useRef<readonly string[]>([]);
+  if (
+    listed.length !== wantedRef.current.length ||
+    listed.some((rowId, i) => rowId !== wantedRef.current[i])
+  )
+    wantedRef.current = listed;
+  const wanted = wantedRef.current;
   // Only paid for while a row is named.
   const contentKey = useMemo(
-    () => (document && wantedKey !== '' ? geometryContentKey(document) : ''),
-    [document, wantedKey]
+    () => (document && wanted.length > 0 ? geometryContentKey(document) : ''),
+    [document, wanted]
   );
   const latest = useRef(document);
   latest.current = document;
@@ -141,20 +173,18 @@ export function useConfigurationRowGeometry(
   solveRef.current = solve;
   const [state, setState] = useState<{
     builds: Map<string, ConfigurationRowBuild>;
-    errors: Map<string, string>;
+    errors: Map<string, { message: string; contentKey: string }>;
   }>(() => ({ builds: new Map(), errors: new Map() }));
   const current = useRef(state);
   current.current = state;
 
   useEffect(() => {
     const document = latest.current;
-    if (!document || !build || !ready || wantedKey === '') return;
+    if (!document || !build || !ready || wanted.length === 0) return;
     // A row already built for this geometry stays as it is.
-    const rows = wantedKey
-      .split('\n')
-      .filter(
-        (rowId) => current.current.builds.get(rowId)?.contentKey !== contentKey
-      );
+    const rows = wanted.filter(
+      (rowId) => current.current.builds.get(rowId)?.contentKey !== contentKey
+    );
     if (rows.length === 0) return;
     const abort = new AbortController();
     void (async () => {
@@ -182,19 +212,20 @@ export function useConfigurationRowGeometry(
             const builds = new Map(current.builds);
             builds.delete(rowId);
             const errors = new Map(current.errors);
-            errors.set(
-              rowId,
-              error instanceof Error
-                ? error.message
-                : 'The configuration could not be built.'
-            );
+            errors.set(rowId, {
+              message:
+                error instanceof Error
+                  ? error.message
+                  : 'The configuration could not be built.',
+              contentKey
+            });
             return { builds, errors };
           });
         }
       }
     })();
     return () => abort.abort();
-  }, [contentKey, build, wantedKey, ready]);
+  }, [contentKey, build, wanted, ready]);
 
   // Rows no longer named, or of another project, are not shown.
   return useMemo(() => {
@@ -205,11 +236,18 @@ export function useConfigurationRowGeometry(
           keep.has(rowId) && entry.document.projectId === document?.projectId
       )
     );
+    // The content key holds the project id, so an error of another state
+    // or project is never this one's.
     const errors = new Map(
-      [...state.errors].filter(([rowId]) => keep.has(rowId))
+      [...state.errors]
+        .filter(
+          ([rowId, entry]) =>
+            keep.has(rowId) &&
+            contentKey !== '' &&
+            entry.contentKey === contentKey
+        )
+        .map(([rowId, entry]) => [rowId, entry.message] as const)
     );
     return { builds, errors, contentKey };
-    // `wanted` is derived from `wantedKey`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state, wantedKey, document?.projectId, contentKey]);
+  }, [state, wanted, document?.projectId, contentKey]);
 }

@@ -252,6 +252,16 @@ describe('the compact project sheet', () => {
     }
   });
 
+  it('reads the STEP and IGES plan while the sheet is open (#2097, #2102)', async () => {
+    const released = vi.fn();
+    const shown = vi.fn(() => released);
+    render(shell(chrome({ project: project({ onExactExportShown: shown }) })));
+    expect(shown).not.toHaveBeenCalled();
+    await openProjectSheet();
+    expect(shown).toHaveBeenCalledTimes(1);
+    expect(released).not.toHaveBeenCalled();
+  });
+
   it('leaves out what the project does not offer', async () => {
     render(
       shell(

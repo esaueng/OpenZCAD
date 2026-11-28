@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
 import {
   MATERIAL_DENSITY_PRESETS,
@@ -54,13 +54,19 @@ export interface ConfigurationTableProps {
    */
   onExportRow?(rowId: string, kind: 'step' | 'mesh'): void;
   /**
-   * #2097, #2102: what a row's STEP writes, as far as is known before the
-   * export: why it has nothing exact to write, or the mesh references it
-   * leaves out. Null when the row is not built yet; the export then says.
+   * #2097, #2102: what a row's STEP writes, from the kernel's plan of that
+   * export: why there is no file, or the mesh references it leaves out.
+   * Null, or nulls, while no plan is read; choosing STEP then reads it.
    */
   stepExport?(
     rowId: string
   ): { unavailableReason: string | null; note: string | null } | null;
+  /**
+   * #2097, #2102: a row's export selector is open (focused), so its STEP
+   * plan is read; the returned function says it closed. The row id is
+   * handed back as it is.
+   */
+  onStepExportShown?(rowId: string): () => void;
 }
 
 function materialValue(selection: MassDensitySelection | undefined): string {
@@ -134,9 +140,23 @@ export function ConfigurationTable({
   bodies,
   actions,
   onExportRow,
-  stepExport
+  stepExport,
+  onStepExportShown
 }: ConfigurationTableProps) {
   const [error, setError] = useState<string | null>(null);
+  // The export selectors open now, by row, each with what closes it.
+  const shownExports = useRef(new Map<string, () => void>());
+  useEffect(() => {
+    const shown = shownExports.current;
+    return () => {
+      for (const release of shown.values()) release();
+      shown.clear();
+    };
+  }, []);
+  const closeExport = (rowId: string) => {
+    shownExports.current.get(rowId)?.();
+    shownExports.current.delete(rowId);
+  };
   const [adding, setAdding] = useState('');
   const readOnly = !actions;
 
@@ -384,6 +404,15 @@ export function ConfigurationTable({
                           className="configuration-export"
                           aria-label={`Export ${row.name}`}
                           value=""
+                          onFocus={() => {
+                            closeExport(row.id);
+                            if (onStepExportShown)
+                              shownExports.current.set(
+                                row.id,
+                                onStepExportShown(row.id)
+                              );
+                          }}
+                          onBlur={() => closeExport(row.id)}
                           onChange={(event) => {
                             const kind = event.target.value;
                             if (kind === 'step' || kind === 'mesh')

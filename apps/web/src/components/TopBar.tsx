@@ -129,6 +129,11 @@ export interface TopBarProps {
    * them in place of `canExport`, which counts the active row's bodies.
    */
   exactExportDisabledReason?: string | null;
+  /**
+   * #2097, #2102: the File menu opened, so STEP and IGES read the kernel's
+   * plan of their export; the returned function says it closed.
+   */
+  onExactExportShown?(): () => void;
   saveState: WorkspaceSaveState;
   geometryPending?: boolean;
   geometryFailed?: boolean;
@@ -406,6 +411,7 @@ export function TopBar({
   exportUnavailableReason = null,
   exactExport = null,
   exactExportDisabledReason,
+  onExactExportShown,
   saveState,
   geometryPending = false,
   geometryFailed = false,
@@ -503,6 +509,10 @@ export function TopBar({
   const refocusProjectTitleRef = useRef(false);
   const fileMenuRef = useRef<HTMLDetailsElement>(null);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  useEffect(
+    () => (fileMenuOpen ? onExactExportShown?.() : undefined),
+    [fileMenuOpen, onExactExportShown]
+  );
   const importInputRef = useRef<HTMLInputElement>(null);
   const insertProjectInputRef = useRef<HTMLInputElement>(null);
   const topbarRef = useRef<HTMLElement>(null);

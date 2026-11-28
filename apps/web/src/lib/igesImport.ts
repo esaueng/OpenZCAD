@@ -77,7 +77,12 @@ export function exportIges(input: {
     document: ProjectDocument;
     bodyIds: BodyId[];
     allShownBodies: boolean;
-    omittedMeshReferences?: readonly string[];
+    /**
+     * #2097, #2102, F06: another configuration row of `document`, which
+     * the worker applies and writes as the kernel plans it; null for the
+     * active row's `bodyIds`.
+     */
+    rowId: string | null;
   };
   fileName: string;
   /** The unit to write. */
@@ -90,7 +95,6 @@ export function exportIges(input: {
     fileName,
     target,
     label: 'IGES',
-    exact: true,
     produce: async (options) => {
       const result = await input.exportModel(
         'iges',
@@ -99,6 +103,7 @@ export function exportIges(input: {
         {
           ...options,
           ...(target.allShownBodies ? { allShownBodies: true } : {}),
+          ...(target.rowId !== null ? { rowId: target.rowId } : {}),
           fileName,
           units: input.units
         }
@@ -115,6 +120,9 @@ export function exportIges(input: {
           : {}),
         ...(result.omittedMeshReferences
           ? { omittedMeshReferences: result.omittedMeshReferences }
+          : {}),
+        ...(result.meshReferenceNote
+          ? { meshReferenceNote: result.meshReferenceNote }
           : {})
       };
     }

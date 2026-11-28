@@ -6,49 +6,31 @@ import {
   addPrimitiveFeature,
   createConfigurations,
   createProjectDocument,
-  documentForConfiguration,
-  documentForConfigurationExport,
   findBodyNode,
-  getParameterHiddenBodyIds,
   importMeshBody,
+  listParameters,
   setConfigurationCell,
+  setParameter,
   updateAssemblyComponent
 } from '@openzcad/document-core';
 import {
   createExactKernelAdapter,
+  type ExactExportTarget,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
-import {
-  ownEntry,
-  toUserId,
-  type BodyId,
-  type ProjectDocument
-} from '@openzcad/shared';
+import { toUserId, type BodyId, type ProjectDocument } from '@openzcad/shared';
 import {
   RemusKernel,
   loadRemusTranslators
 } from '../packages/kernel-adapter/src/remus-runtime';
 import { coincidentBoxSoup } from './support/mesh-import-fixtures';
-import { exportScope } from '../apps/web/src/lib/exportScope';
-import {
-  NO_ROW_DRAW,
-  exportRowDraw,
-  exportScopeBodies,
-  exportScopeBodyName,
-  rowDrawnHiddenBodyIds
-} from '../apps/web/src/lib/modelExportScope';
-import {
-  exactExportRowsToBuild,
-  exactExportScope,
-  exactRowExportBodies,
-  exactRowExportScope,
-  scopedMeshReference
-} from '../apps/web/src/lib/exactExportScope';
 
 /**
- * #2102, #2097: STEP and IGES write every exact solid in scope and leave
- * mesh references out, named; a scope of mesh references alone makes them
- * unavailable, pointing to the mesh export. Mesh exports keep every body.
+ * #2102, #2097, F06: STEP and IGES write every exact solid in scope and
+ * leave mesh references out, named; a scope of mesh references alone has
+ * no file, pointing to the mesh export. One kernel plan decides it
+ * (`planExactExport`), and the exporters write that plan (`exportExact`),
+ * so what the app reads before an export is what the file holds.
  */
 
 const user = toUserId('user_exact_mesh_scope');
@@ -117,9 +99,49 @@ function referencesOnly() {
   };
 }
 
+/**
+ * A box sized by `width` in Narrow (active) and Wide, where `wideWidth`
+ * sets it, and a part for the box that shows `rowId` when given.
+ */
+function pinnedBox(wideWidth: string, rowId = 'wide', pinned = true) {
+  let document = createProjectDocument('Pinned box', user);
+  document = setParameter(document, { name: 'width', expression: '20' });
+  document = addPrimitiveFeature(document, {
+    name: 'Box',
+    primitiveKind: 'box',
+    dimensions: { width: 'width', height: 10, depth: 4 }
+  });
+  const [box] = document.bodyOrder as [BodyId];
+  const width = listParameters(document)[0]!.parameterId;
+  document = createConfigurations(document, {
+    rowId: 'narrow',
+    name: 'Narrow'
+  });
+  document = addConfigurationColumn(document, {
+    column: { kind: 'parameter', parameterId: width }
+  });
+  document = addConfigurationRow(document, { rowId, name: 'Wide' });
+  document = setConfigurationCell(document, {
+    rowId,
+    column: { kind: 'parameter', parameterId: width },
+    value: wideWidth
+  });
+  document = addAssemblyComponents(document, {
+    components: [
+      { componentId: 'c_box', name: 'Box', bodyId: box, grounded: true }
+    ]
+  });
+  if (pinned)
+    document = updateAssemblyComponent(document, {
+      componentId: 'c_box',
+      configurationId: rowId
+    });
+  return { document, box };
+}
+
 describe(
   'STEP and IGES scope with mesh references',
-  { timeout: 90_000 },
+  { timeout: 120_000 },
   () => {
     let adapter: ExactKernelAdapter;
     let kernel: RemusKernel;
@@ -127,36 +149,10 @@ describe(
       adapter = await createExactKernelAdapter();
       kernel = new RemusKernel();
     });
-    afterAll(() => adapter.dispose());
-
-    /** The scope File › Export reads, as App computes it, and its exact part. */
-    async function appScope(
-      document: ProjectDocument,
-      selected: BodyId | null
-    ) {
-      const synced: ProjectDocument = {
-        ...document,
-        derived: await adapter.syncDocument(document)
-      };
-      const hidden = getParameterHiddenBodyIds(synced);
-      const scope = exportScope(
-        exportScopeBodies(
-          synced,
-          NO_ROW_DRAW,
-          (bodyId) => hidden.has(bodyId),
-          () => false
-        ),
-        selected
-      );
-      const exact = exactExportScope(
-        scope,
-        (bodyId) =>
-          ownEntry(synced.derived.bodyRepresentations, bodyId)
-            ?.meshReference === true,
-        (bodyId) => exportScopeBodyName(synced, NO_ROW_DRAW, bodyId)
-      );
-      return { synced, scope, exact };
-    }
+    afterAll(() => {
+      adapter.dispose();
+      kernel.free();
+    });
 
     async function stepSolids(step: string) {
       const io = await loadRemusTranslators();
@@ -173,122 +169,96 @@ describe(
       return [...kernel.deserializeSolids(io.importStep(step))];
     }
 
+    /**
+     * The plan of `target`, and both files written from it: each export
+     * writes the plan it was read with, which must be the one planned.
+     */
+    async function planAndWrite(
+      document: ProjectDocument,
+      target: ExactExportTarget
+    ) {
+      const plan = await adapter.planExactExport(document, target);
+      if (plan.refusal !== null) {
+        for (const format of ['step', 'iges'] as const)
+          await expect(
+            adapter.exportExact(format, document, target)
+          ).rejects.toThrow(plan.refusal);
+        return { plan, step: null, iges: null };
+      }
+      const step = await adapter.exportExact('step', document, target);
+      const iges = await adapter.exportExact('iges', document, target);
+      expect(step.plan).toEqual(plan);
+      expect(iges.plan).toEqual(plan);
+      const stepFile = await stepSolids(step.report.text);
+      const igesFile = await igesSolids(iges.report.text);
+      for (const solid of [...stepFile, ...igesFile])
+        expect(kernel.validateSolid(solid)).toBe(0);
+      expect(step.report.bodyCount).toBe(plan.bodyIds.length);
+      expect(iges.report.bodyCount).toBe(plan.bodyIds.length);
+      return { plan, step: stepFile.length, iges: igesFile.length };
+    }
+
     it('exports the exact solids of a mixed scope and names the mesh reference (#2102)', async () => {
       const { document, spindle, block, reference } = mixedProject();
-      const { synced, scope, exact } = await appScope(document, null);
-      // Every body is in the shared scope: the mesh export writes all three.
-      expect(scope.bodyIds).toEqual([spindle, block, reference]);
-      // The kernel still refuses the whole scope, never dropping a body
-      // unsaid; the app sends it the exact part.
+      // The kernel's explicit-body export still refuses a mesh reference,
+      // never dropping a body unsaid; the plan splits it off and names it.
       await expect(
-        adapter.exportStep(synced, scope.bodyIds as BodyId[])
+        adapter.exportStep(document, [spindle, block, reference])
       ).rejects.toThrow(/mesh reference/);
-      expect(exact.bodyIds).toEqual([spindle, block]);
-      expect(exact.meshReferenceIds).toEqual([reference]);
-      expect(exact.unavailableReason).toBeNull();
-      expect(exact.note).toBe(
-        'Mesh reference “Scan” is left out of STEP and IGES: it has no exact solid. Export it as STL from Export mesh… instead.'
-      );
-      expect(exact.scopeLabel).toBe(
-        'exact bodies (2, 1 mesh reference left out)'
-      );
-
-      const step = await stepSolids(
-        await adapter.exportStep(synced, exact.bodyIds)
-      );
-      expect(step).toHaveLength(2);
-      const iges = await igesSolids(
-        await adapter.exportIges(synced, exact.bodyIds)
-      );
-      expect(iges).toHaveLength(2);
-      for (const solid of [...step, ...iges])
-        expect(kernel.validateSolid(solid)).toBe(0);
+      for (const bodyIds of [[spindle, block, reference], undefined]) {
+        const written = await planAndWrite(document, {
+          rowId: null,
+          ...(bodyIds ? { bodyIds } : {})
+        });
+        expect(written.plan).toEqual({
+          bodyIds: [spindle, block],
+          meshReferences: ['Scan'],
+          note: 'Mesh reference “Scan” is left out of STEP and IGES: it has no exact solid. Export it as STL from Export mesh… instead.',
+          refusal: null,
+          rowName: null
+        });
+        expect(written.step).toBe(2);
+        expect(written.iges).toBe(2);
+      }
     });
 
     it('exports an exact selection while the mesh reference stays visible', async () => {
       const { document, block } = mixedProject();
-      const { synced, exact } = await appScope(document, block);
-      expect(exact).toMatchObject({
-        bodyIds: [block],
-        meshReferenceIds: [],
-        note: null,
-        unavailableReason: null,
-        scopeLabel: null
+      const written = await planAndWrite(document, {
+        rowId: null,
+        bodyIds: [block]
       });
-      expect(
-        await stepSolids(await adapter.exportStep(synced, exact.bodyIds))
-      ).toHaveLength(1);
-      expect(
-        await igesSolids(await adapter.exportIges(synced, exact.bodyIds))
-      ).toHaveLength(1);
+      expect(written.plan).toMatchObject({
+        bodyIds: [block],
+        meshReferences: [],
+        note: null,
+        refusal: null
+      });
+      expect(written.step).toBe(1);
+      expect(written.iges).toBe(1);
     });
 
-    it('makes STEP and IGES unavailable for a project of mesh references alone (#2097)', async () => {
+    it('refuses STEP and IGES of mesh references alone, and of nothing (#2097)', async () => {
       const { document, references } = referencesOnly();
-      const { scope, exact } = await appScope(document, null);
-      // The mesh export still has both references to write.
-      expect(scope.bodyIds).toEqual(references);
-      expect(exact.bodyIds).toEqual([]);
-      expect(exact.note).toBeNull();
-      expect(exact.unavailableReason).toBe(
+      const all = await planAndWrite(document, {
+        rowId: null,
+        bodyIds: references
+      });
+      expect(all.plan.refusal).toBe(
         'STEP and IGES need an exact solid, and every body in scope is a mesh reference (“Scan A”, “Scan B”). Export them as STL from Export mesh… instead.'
       );
-      // A selected reference is refused by name.
-      const selected = await appScope(document, references[1]!);
-      expect(selected.exact.unavailableReason).toBe(
+      const selected = await planAndWrite(document, {
+        rowId: null,
+        bodyIds: [references[1]!]
+      });
+      expect(selected.plan.refusal).toBe(
         'STEP and IGES need an exact solid, and “Scan B” is a mesh reference. Export it as STL from Export mesh… instead.'
       );
+      const empty = await planAndWrite(document, { rowId: null, bodyIds: [] });
+      expect(empty.plan.refusal).toBe('Show a body before exporting.');
     });
 
-    /**
-     * The scope as App computes it, in any workspace: `built` names the
-     * pinned rows built (every one for true), `rowError` the ones that
-     * failed to build.
-     */
-    async function assembleScope(
-      source: ProjectDocument,
-      built: boolean | readonly string[],
-      rowError: (rowId: string) => string | null = () => null
-    ) {
-      const synced: ProjectDocument = {
-        ...source,
-        derived: await adapter.syncDocument(source)
-      };
-      const rows = new Map<string, ProjectDocument>();
-      for (const rowId of exactExportRowsToBuild(synced)) {
-        if (built !== true && (built === false || !built.includes(rowId)))
-          continue;
-        const shown = documentForConfiguration(synced, rowId);
-        rows.set(rowId, {
-          ...shown,
-          derived: await adapter.syncDocument(shown)
-        });
-      }
-      const rowDocument = (rowId: string) => rows.get(rowId) ?? null;
-      const draw = exportRowDraw(synced, rowDocument);
-      const hidden = rowDrawnHiddenBodyIds(
-        getParameterHiddenBodyIds(synced),
-        new Set(),
-        draw
-      );
-      const scope = exportScope(
-        exportScopeBodies(
-          synced,
-          draw,
-          (bodyId) => hidden.has(bodyId),
-          () => false
-        ),
-        null
-      );
-      const exact = exactExportScope(
-        scope,
-        scopedMeshReference(synced, draw, rowDocument, rowError),
-        (bodyId) => exportScopeBodyName(synced, draw, bodyId)
-      );
-      return { synced, scope, exact };
-    }
-
-    it('leaves out a mesh reference Assemble draws from another row, and still refuses a pinned exact body (F06)', async () => {
+    it('leaves out a mesh reference Assemble draws from another row, and refuses a pinned exact body (F06)', async () => {
       const { document: start, spindle, block, reference } = mixedProject();
       let document = createConfigurations(start, {
         rowId: 'narrow',
@@ -320,44 +290,30 @@ describe(
           });
         return next;
       };
-      // Only the reference's part shows Wide: it is a mesh reference there
-      // too, so STEP and IGES leave it out, named, and write the boxes.
-      {
-        const { synced, scope, exact } = await assembleScope(
-          pinned(['c_scan']),
-          true
-        );
-        expect(scope.bodyIds).toEqual([spindle, block, reference]);
-        expect(exact.bodyIds).toEqual([spindle, block]);
-        expect(exact.meshReferenceIds).toEqual([reference]);
-        expect(exact.note).toMatch(/^Mesh reference “Scan” is left out/);
-        expect(
-          await stepSolids(await adapter.exportStep(synced, exact.bodyIds))
-        ).toHaveLength(2);
-        expect(
-          await igesSolids(await adapter.exportIges(synced, exact.bodyIds))
-        ).toHaveLength(2);
-      }
-      // Until Wide is built, what it shows of the part is not known: STEP
-      // and IGES wait for it, as the exporter builds it, and never guess.
-      const unbuilt = await assembleScope(pinned(['c_scan']), false);
-      expect(unbuilt.exact.unavailableReason).toBe(
-        'Building configuration “Wide” — try again in a moment.'
-      );
-      expect(exactExportRowsToBuild(unbuilt.synced)).toEqual(['wide']);
-
-      // An exact body its part shows from Wide is still the guard's to refuse.
-      const { synced, exact } = await assembleScope(
-        pinned(['c_scan', 'c_block']),
-        true
-      );
-      expect(exact.bodyIds).toEqual([spindle, block]);
-      await expect(adapter.exportStep(synced, exact.bodyIds)).rejects.toThrow(
-        /Export refused: Assemble shows Datum block in Wide/
+      const scope = [spindle, block, reference];
+      // Only the reference's part shows Wide: a mesh reference there too,
+      // so it is left out, named, and the boxes are written.
+      const scan = await planAndWrite(pinned(['c_scan']), {
+        rowId: null,
+        bodyIds: scope
+      });
+      expect(scan.plan).toMatchObject({
+        bodyIds: [spindle, block],
+        meshReferences: ['Scan'],
+        refusal: null
+      });
+      expect(scan.step).toBe(2);
+      // An exact body its part shows from Wide refuses the file, naming it.
+      const both = await planAndWrite(pinned(['c_scan', 'c_block']), {
+        rowId: null,
+        bodyIds: scope
+      });
+      expect(both.plan.refusal).toMatch(
+        /^Export refused: Assemble shows Datum block in Wide/
       );
     });
 
-    it('waits for a pinned row before it calls a reference suppressed in the active row exact (F06)', async () => {
+    it('reads a pinned row the active row suppresses the reference in, building it itself (F06)', async () => {
       // Narrow (active) suppresses Scan; its part shows Wide, which does not.
       const mixed = mixedProject();
       const scanFeature = findBodyNode(
@@ -395,45 +351,21 @@ describe(
         componentId: 'c_scan',
         configurationId: 'wide'
       });
-      // Narrow builds no Scan, so nothing says yet whether it converted to
-      // a solid: STEP and IGES wait for Wide rather than guess it exact.
-      const pending = await assembleScope(document, false);
-      expect(
-        ownEntry(pending.synced.derived.bodyRepresentations, mixed.reference)
-      ).toBeUndefined();
-      expect(pending.exact.unavailableReason).toBe(
-        'Building configuration “Wide” — try again in a moment.'
-      );
-      expect(pending.exact.note).toBeNull();
-      // Outside Assemble nothing else asks for Wide, so App builds it for
-      // the export: never requested, the wait would last.
-      expect(exactExportRowsToBuild(pending.synced)).toEqual(['wide']);
-      // Wide's build failed (a sketch its values drive does not solve):
-      // STEP and IGES refuse, naming the row and the error, rather than
-      // wait on a build that will not land until the document changes.
-      const failed = await assembleScope(document, false, (rowId) =>
-        rowId === 'wide' ? 'Sketch “Profile” could not be solved.' : null
-      );
-      expect(failed.exact.unavailableReason).toBe(
-        'STEP and IGES need configuration “Wide”, which could not be built: Sketch “Profile” could not be solved.'
-      );
-      expect(failed.exact.note).toBeNull();
-      expect(failed.exact.scopeLabel).toBeNull();
-      // Built, Wide's Scan is a mesh reference: left out, named, and both
-      // boxes export.
-      const { synced, scope, exact } = await assembleScope(document, true);
-      // Without a pinned part, the export asks for no row.
-      expect(exactExportRowsToBuild(mixed.document)).toEqual([]);
-      expect(scope.bodyIds).toContain(mixed.reference);
-      expect(exact.bodyIds).toEqual([mixed.spindle, mixed.block]);
-      expect(exact.meshReferenceIds).toEqual([mixed.reference]);
-      expect(exact.unavailableReason).toBeNull();
-      expect(
-        await stepSolids(await adapter.exportStep(synced, exact.bodyIds))
-      ).toHaveLength(2);
+      // The app's scope names the part by the body it was made from; Wide's
+      // Scan is a mesh reference, so it is named and the boxes are written.
+      const written = await planAndWrite(document, {
+        rowId: null,
+        bodyIds: [mixed.spindle, mixed.block, mixed.reference]
+      });
+      expect(written.plan).toMatchObject({
+        bodyIds: [mixed.spindle, mixed.block],
+        meshReferences: ['Scan'],
+        refusal: null
+      });
+      expect(written.step).toBe(2);
     });
 
-    it('reads every pinned row the selection depends on, in any workspace (F06)', async () => {
+    it('reads every pinned row the scope depends on, in any workspace (F06)', async () => {
       // Narrow (active) shows Datum block and suppresses Scan. Scan's part
       // shows Wide, where it is a mesh reference; the block's part shows
       // Tall, which hides it. Assemble draws the scan alone.
@@ -487,35 +419,19 @@ describe(
         componentId: 'c_block',
         configurationId: 'tall'
       });
-      // Every pinned row is asked for, not only the one a mesh import
-      // waits on.
-      const all = await assembleScope(document, true);
-      expect(exactExportRowsToBuild(all.synced)).toEqual(['tall', 'wide']);
-      // Built, the scope is the scan alone, as Assemble draws it: STEP and
-      // IGES are off, since the exporter drops the block and has no solid.
-      expect(all.scope.bodyIds).toEqual([mixed.reference]);
-      expect(all.exact.bodyIds).toEqual([]);
-      expect(all.exact.unavailableReason).toBe(
+      // Outside Assemble no row is built for display, so the scope names
+      // both parts; the plan builds Wide and Tall as the exporter does.
+      const written = await planAndWrite(document, {
+        rowId: null,
+        bodyIds: [mixed.block, mixed.reference]
+      });
+      expect(written.plan.refusal).toBe(
         'STEP and IGES need an exact solid, and “Scan” is a mesh reference. Export it as STL from Export mesh… instead.'
-      );
-      const kernel = await adapter
-        .exportStepReport(all.synced, [mixed.block])
-        .then(
-          (report) => report.bodyCount,
-          () => 0
-        );
-      expect(kernel).toBe(0);
-      // Wide alone built, as the request used to be: the block's row still
-      // decides, so STEP and IGES wait for Tall rather than count the block.
-      const wideOnly = await assembleScope(document, ['wide']);
-      expect(wideOnly.scope.bodyIds).toContain(mixed.block);
-      expect(wideOnly.exact.unavailableReason).toBe(
-        'Building configuration “Tall” — try again in a moment.'
       );
     });
 
-    it('counts the bodies the kernel writes, not the ones asked for (#2102)', async () => {
-      // Wide hides the boxes, and the block's part shows Wide: the kernel
+    it('writes the bodies the pinned rows keep, and counts them (#2102)', async () => {
+      // Wide hides the boxes, and the block's part shows Wide: the plan
       // leaves the block out of a file asked for both boxes.
       const mixed = configuredMixed({
         narrow: { boxes: true, scan: true },
@@ -535,101 +451,92 @@ describe(
         componentId: 'c_block',
         configurationId: 'wide'
       });
-      const synced: ProjectDocument = {
-        ...document,
-        derived: await adapter.syncDocument(document)
-      };
-      const both = [mixed.spindle, mixed.block];
-      const step = await adapter.exportStepReport(synced, both);
-      expect(await stepSolids(step.text)).toHaveLength(1);
-      expect(step.bodyCount).toBe(1);
-      const iges = await adapter.exportIgesReport(synced, both);
-      expect(await igesSolids(iges.text)).toHaveLength(1);
-      expect(iges.bodyCount).toBe(1);
-      // Without the part, both boxes are written and counted.
-      const plain = await adapter.exportStepReport(mixed.document, both);
-      expect(await stepSolids(plain.text)).toHaveLength(2);
-      expect(plain.bodyCount).toBe(2);
+      const written = await planAndWrite(document, {
+        rowId: null,
+        bodyIds: [mixed.spindle, mixed.block]
+      });
+      expect(written.plan.bodyIds).toEqual([mixed.spindle]);
+      expect(written.step).toBe(1);
+      expect(written.iges).toBe(1);
     });
 
-    it("says what a built row's STEP and IGES write, as the worker splits that row (F06)", async () => {
-      /** A row as View builds it, and the kernel's split of its export. */
-      async function row(document: ProjectDocument, rowId: string) {
-        const shown = documentForConfiguration(document, rowId);
-        const built: ProjectDocument = {
-          ...shown,
-          derived: await adapter.syncDocument(shown)
-        };
-        const kernel = await adapter.documentExportBodies(
-          documentForConfigurationExport(document, rowId)
-        );
-        return { plan: exactRowExportScope(built), kernel };
-      }
+    it("plans another row's STEP and IGES from that row (F06)", async () => {
       // Narrow (active) shows the reference alone; Wide shows the boxes
       // too. Wide's file writes the boxes and names the reference.
       const mixed = configuredMixed({
         narrow: { boxes: false, scan: true },
         wide: { boxes: true, scan: true }
       });
-      const wide = await row(mixed.document, 'wide');
-      expect(wide.plan.bodyIds).toEqual([mixed.spindle, mixed.block]);
-      expect(wide.plan.meshReferenceIds).toEqual([mixed.reference]);
-      expect(wide.plan.unavailableReason).toBeNull();
-      expect(wide.plan.note).toMatch(/^Mesh reference “Scan” is left out/);
-      expect(exactRowExportBodies(wide.kernel)).toEqual({
-        bodyIds: wide.plan.bodyIds,
-        omittedMeshReferences: ['Scan']
+      const wide = await planAndWrite(mixed.document, { rowId: 'wide' });
+      expect(wide.plan).toMatchObject({
+        bodyIds: [mixed.spindle, mixed.block],
+        meshReferences: ['Scan'],
+        refusal: null,
+        rowName: 'Wide'
       });
-      const narrow = await row(mixed.document, 'narrow');
-      expect(narrow.plan.unavailableReason).toBe(
+      expect(wide.step).toBe(2);
+      const narrow = await planAndWrite(mixed.document, { rowId: 'narrow' });
+      expect(narrow.plan.refusal).toBe(
         'STEP and IGES need an exact solid, and “Scan” is a mesh reference. Export it as STL from Export mesh… instead.'
       );
+      // The active row's id is the document as it stands, its scope read.
+      expect(narrow.plan.rowName).toBeNull();
 
-      // Reversed: Wide shows the reference alone, so its STEP and IGES are
-      // off, saying why, as the worker refuses it.
-      const reversed = configuredMixed({
-        narrow: { boxes: true, scan: false },
-        wide: { boxes: false, scan: true }
-      });
-      const scanOnly = await row(reversed.document, 'wide');
-      expect(scanOnly.plan.bodyIds).toEqual([]);
-      expect(scanOnly.plan.unavailableReason).toBe(
-        narrow.plan.unavailableReason
-      );
-      expect(() => exactRowExportBodies(scanOnly.kernel)).toThrow(
-        scanOnly.plan.unavailableReason!
-      );
-
-      // A row that shows no body has nothing to export: STEP and IGES are
-      // off with the reason every other export gives (desktop File included).
+      // A row that shows no body has nothing to export.
       const empty = configuredMixed({
         narrow: { boxes: true, scan: true },
         wide: { boxes: false, scan: false }
       });
-      const nothing = await row(empty.document, 'wide');
-      expect(nothing.plan.bodyIds).toEqual([]);
-      expect(nothing.plan.meshReferenceIds).toEqual([]);
-      expect(nothing.plan.unavailableReason).toBe(
-        'Show a body before exporting.'
-      );
+      const nothing = await planAndWrite(empty.document, { rowId: 'wide' });
+      expect(nothing.plan.refusal).toBe('Show a body before exporting.');
     });
 
-    it("splits a configuration row's mesh references off its exact export", async () => {
-      const { document, spindle, block } = mixedProject();
-      const row = exactRowExportBodies(
-        await adapter.documentExportBodies(document)
-      );
-      expect(row).toEqual({
-        bodyIds: [spindle, block],
-        omittedMeshReferences: ['Scan']
+    it('drops a pinned row that fails to apply, as the exporter always has, and both write the active box (P2)', async () => {
+      // Narrow (active) has a valid box; its part is pinned to Wide, whose
+      // width references a name that does not exist.
+      const { document, box } = pinnedBox('nosuch * 2');
+      const written = await planAndWrite(document, {
+        rowId: null,
+        bodyIds: [box]
       });
-      expect(
-        await stepSolids(await adapter.exportStep(document, row.bodyIds))
-      ).toHaveLength(2);
-      const only = referencesOnly().document;
-      const bodies = await adapter.documentExportBodies(only);
-      expect(() => exactRowExportBodies(bodies)).toThrow(
-        'STEP and IGES need an exact solid, and every body in scope is a mesh reference (“Scan A”, “Scan B”). Export them as STL from Export mesh… instead.'
+      expect(written.plan).toMatchObject({
+        bodyIds: [box],
+        meshReferences: [],
+        refusal: null
+      });
+      expect(written.step).toBe(1);
+      expect(written.iges).toBe(1);
+    });
+
+    it("refuses a named export of the failed row with that row's error (P2)", async () => {
+      const { document } = pinnedBox('nosuch * 2');
+      const wide = await planAndWrite(document, { rowId: 'wide' });
+      expect(wide.plan).toMatchObject({
+        bodyIds: [],
+        rowName: 'Wide',
+        refusal:
+          'Configuration "Wide": Parameter "width": Unknown identifier "nosuch" in expression.'
+      });
+    });
+
+    it('treats a row id as an opaque value, newline and all (P2)', async () => {
+      const rowId = 'wide\nvariant';
+      const { document, box } = pinnedBox('45', rowId, false);
+      const wide = await planAndWrite(document, { rowId });
+      expect(wide.plan).toMatchObject({
+        bodyIds: [box],
+        refusal: null,
+        rowName: 'Wide'
+      });
+      // Pinned, the part's row is read by that id too: an exact body drawn
+      // from it refuses the active row's file, naming the part.
+      const pinned = pinnedBox('45', rowId);
+      const active = await adapter.planExactExport(pinned.document, {
+        rowId: null,
+        bodyIds: [pinned.box]
+      });
+      expect(active.refusal).toMatch(
+        /^Export refused: Assemble shows Box in Wide/
       );
     });
   }

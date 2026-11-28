@@ -1951,69 +1951,136 @@ describe('geometry worker rebuild coordination', () => {
     ).toBe(false);
   });
 
-  it("returns the bodies an exact file writes and a row's mesh references it leaves out (#2102)", async () => {
+  it('writes STEP and IGES as the kernel plans them, the plan the controls read (#2097, #2102)', async () => {
     const box = 'body_box' as BodyId;
-    const scan = 'body_scan' as BodyId;
-    const exportStepReport = vi.fn(async () => ({
-      text: 'ISO-10303-21;',
-      warnings: [],
-      shellWarnings: [],
-      bodyCount: 1
-    }));
-    // The kernel keeps one of the two bodies asked for (a part's pinned
-    // row hides the other): the file, and so the outcome, holds one.
-    const exportIgesReport = vi.fn(async () => ({
-      text: 'S      1',
-      shellWarnings: [],
-      bodyCount: 1
-    }));
-    const documentExportBodies = vi.fn(async () => [
-      { bodyId: box, name: 'Box' },
-      { bodyId: scan, name: 'Scan', meshReference: true as const }
-    ]);
+    const plan = {
+      bodyIds: [box],
+      meshReferences: ['Scan'],
+      note: 'Mesh reference “Scan” is left out of STEP and IGES: it has no exact solid. Export it as STL from Export mesh… instead.',
+      refusal: null,
+      rowName: 'Wide'
+    };
+    const planExactExport = vi.fn(async () => plan);
+    const exportExact = vi.fn(async (format: 'step' | 'iges') =>
+      format === 'step'
+        ? {
+            format,
+            plan,
+            report: {
+              text: 'ISO-10303-21;',
+              warnings: [],
+              shellWarnings: [],
+              bodyCount: 1
+            }
+          }
+        : {
+            format,
+            plan,
+            report: { text: 'S      1', shellWarnings: [], bodyCount: 1 }
+          }
+    );
+    const exportStepReport = vi.fn();
     const { scope } = await installWorker(async () => derived('unused'), {
-      exportStepReport,
-      exportIgesReport,
-      documentExportBodies
+      planExactExport,
+      exportExact,
+      exportStepReport
     });
     const document = createProjectDocument('Row', toUserId('user'));
-    // Another row's file: the worker lists and splits its bodies.
+    // A row id is passed on as it is, newline and all.
+    const rowId = 'wide\nvariant';
+    post(scope, {
+      type: 'exact-export-plan',
+      requestId: 'plan',
+      document,
+      target: { rowId }
+    });
     post(scope, {
       type: 'export',
       requestId: 'row-step',
       document,
       bodyIds: [],
       allShownBodies: true,
+      rowId,
       format: 'step'
     });
-    // The active row's file: the bodies the app sent, already exact.
     post(scope, {
       type: 'export',
       requestId: 'scoped-iges',
       document,
-      bodyIds: [box, 'body_other' as BodyId],
+      bodyIds: [box],
       format: 'iges'
     });
     await vi.waitFor(() => {
-      expect(scope.postMessage).toHaveBeenCalledWith(
-        expect.objectContaining({
-          type: 'export',
-          ok: true,
-          requestId: 'row-step',
-          bodyCount: 1,
-          omittedMeshReferences: ['Scan']
-        })
-      );
-      expect(scope.postMessage).toHaveBeenCalledWith(
-        expect.objectContaining({
-          type: 'export',
-          ok: true,
-          requestId: 'scoped-iges',
-          bodyCount: 1
-        })
-      );
+      expect(scope.postMessage).toHaveBeenCalledWith({
+        type: 'exact-export-plan',
+        ok: true,
+        requestId: 'plan',
+        plan
+      });
+      for (const requestId of ['row-step', 'scoped-iges'])
+        expect(scope.postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: 'export',
+            ok: true,
+            requestId,
+            bodyCount: 1,
+            omittedMeshReferences: ['Scan'],
+            meshReferenceNote: plan.note
+          })
+        );
     });
-    expect(exportStepReport).toHaveBeenCalledWith(document, [box], {});
+    const withRowPreparer: unknown = expect.objectContaining({
+      prepareRow: expect.any(Function) as unknown
+    });
+    expect(planExactExport).toHaveBeenCalledWith(
+      document,
+      { rowId },
+      withRowPreparer
+    );
+    expect(exportExact).toHaveBeenCalledWith(
+      'step',
+      document,
+      { rowId },
+      withRowPreparer
+    );
+    expect(exportExact).toHaveBeenCalledWith(
+      'iges',
+      document,
+      { rowId: null, bodyIds: [box] },
+      withRowPreparer
+    );
+    // No exporter writes bodies the plan did not choose.
+    expect(exportStepReport).not.toHaveBeenCalled();
+  });
+
+  it("refuses STEP and IGES with the plan's reason", async () => {
+    const refusal =
+      'Configuration "Wide": Parameter "width": Unknown identifier "nosuch" in expression.';
+    const exportExact = vi.fn(async () => {
+      throw new Error(refusal);
+    });
+    const { scope } = await installWorker(async () => derived('unused'), {
+      exportExact
+    });
+    post(scope, {
+      type: 'export',
+      requestId: 'refused',
+      document: createProjectDocument('Row', toUserId('user')),
+      bodyIds: [],
+      allShownBodies: true,
+      rowId: 'wide',
+      format: 'step'
+    });
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'export',
+          ok: false,
+          requestId: 'refused',
+          error: refusal
+        })
+      )
+    );
   });
 
   it('transfers binary mesh exports back with their request id', async () => {
