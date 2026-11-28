@@ -120,16 +120,24 @@ const BARE_WALL_THAT_BUILDS = new RegExp(
 export type RefusalSizeUnit =
   string | Pick<ProjectDocument, 'units' | 'displayUnits'>;
 
-/** A length with `decimals` places at most, without float noise. */
-function fixedText(value: number, decimals: number): string {
-  const number = Number(value.toFixed(decimals));
+/**
+ * `value` as `formatNumber` writes it, with `extra` more digits: the same
+ * notation, so a size keeps its magnitude. A very small or large length
+ * stays in exponent notation with more significant digits (5.0001e-5);
+ * any other gets more decimals (0.50004), without float noise.
+ */
+function preciseNumberText(value: number, extra: number): string {
+  const abs = Math.abs(value);
+  if (abs !== 0 && (abs >= 1e7 || abs < 1e-3))
+    return value.toExponential(3 + extra);
+  const number = Number(value.toFixed(3 + extra));
   return String(Object.is(number, -0) ? 0 : number);
 }
 
 /**
  * One quoted stored-unit size as `unit` shows it, with its unit. `among` is
  * every size the same refusal quotes (`quotedBlendSizes`). A size that
- * differs from one of them is given the decimals that keep the two apart:
+ * differs from one of them is given the digits that keep the two apart:
  * a refusal at 12.701 mm whose retry at 12.699 mm builds reads 0.50004 in
  * and 0.49996 in, not "0.5 in" twice, so the size it offers is never one a
  * user could retype and get the refused size back.
@@ -156,14 +164,18 @@ export function refusalSizeText(
     return text;
   const toShown = (stored: number) => convertLength(stored, unit.units, shown);
   const mine = toShown(value);
-  for (let decimals = 4; decimals <= 12; decimals += 1) {
-    const candidate = fixedText(mine, decimals);
+  for (let extra = 1; extra <= 14; extra += 1) {
+    const candidate = preciseNumberText(mine, extra);
     if (
-      others.every((other) => fixedText(toShown(other), decimals) !== candidate)
+      others.every(
+        (other) => preciseNumberText(toShown(other), extra) !== candidate
+      )
     )
       return `${candidate} ${displayLengthName(shown)}`;
   }
-  return `${fixedText(mine, 12)} ${displayLengthName(shown)}`;
+  // No precision tells them apart in the display unit: the adapter's own
+  // stored-unit digits still do, so the sizes never read alike.
+  return `${size} ${displayLengthName(unit.units)}`;
 }
 
 /**

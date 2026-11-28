@@ -290,3 +290,27 @@ describe('a refused size and the one that builds stay apart', () => {
     expect(refusalSizeText('6.35', inch, ['12.7', '6.35'])).toBe('0.25 in');
   });
 });
+
+// Re-check of #2466: in metres, 0.050001 mm and 0.049999 mm both read
+// "5.000e-5 m", and fixed decimals then turned them into "0.0001 m" and
+// "0 m". More significant digits keep the notation and the magnitude.
+describe('close sizes in exponent notation', () => {
+  const metres = { units: 'mm', displayUnits: 'm' } as const;
+
+  it('adds significant digits and keeps exponent notation', () => {
+    expect(
+      blendSizesWithUnit(
+        'Fillet could not be created on 1 selected edge with radius 0.050001. Try a smaller radius: radius 0.049999 builds here.',
+        metres
+      )
+    ).toBe(
+      'Fillet could not be created on 1 selected edge with radius 5.0001e-5 m. Try a smaller radius: radius 4.9999e-5 m builds here.'
+    );
+  });
+
+  it('tells apart sizes a twelve-place figure would merge', () => {
+    const among = ['1.2004e-7', '1.2e-7'];
+    expect(refusalSizeText('1.2004e-7', metres, among)).toBe('1.2004e-10 m');
+    expect(refusalSizeText('1.2e-7', metres, among)).toBe('1.2000e-10 m');
+  });
+});
