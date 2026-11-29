@@ -98,10 +98,10 @@ export interface ViewProjection {
    * #2439: for each line of `hidden`, the exact curve in space it lies on,
    * as an index into `hiddenCurveShapes`, or -1 when it lies on none the
    * kernel names (a spline, a silhouette). Lines of one curve are the same
-   * place on the paper, whatever the scale, and so are lines of two circles,
-   * or two straight lines, that project onto one curve; lines of two curves
-   * that project apart are
-   * two, however close (`projectedCurveClasses`). Absent on a projection made
+   * place on the paper, whatever the scale, and so are lines of two circles
+   * that project onto one curve; lines of two curves that project apart,
+   * or of two straight lines that are not one line in space, are two,
+   * however close (`projectedCurveClasses`). Absent on a projection made
    * before this was recorded.
    */
   hiddenCurves?: Int32Array;
@@ -113,13 +113,6 @@ export interface ViewProjection {
    * du, dv, 0, 0`.
    */
   hiddenCurveShapes?: Float64Array;
-  /**
-   * #2439: how far apart, in model units, two of the projection's curves
-   * may lie and still be one (`CURVE_SAME_REL` of the model's size). The
-   * sheet compares straight hidden lines on the paper within this, at the
-   * view's scale.
-   */
-  hiddenCurveTolerance?: number;
   /** Extent of everything the view draws, or null for an empty view. */
   bounds: { minU: number; minV: number; maxU: number; maxV: number } | null;
   /**
@@ -1433,8 +1426,9 @@ function endsOnLine(
  * (a spline, a silhouette, an edge given no curve) is in no class: -1. Two
  * curves are one within `CURVE_SAME_REL` of `size`, the model's extent.
  * Two circles whose projections coincide within that, in model units, are
- * then drawn as one class (`sameProjectedCurves`). Straight lines that only
- * meet on the paper are found there, by the sheet (`hiddenLinesDrawnOnce`).
+ * then drawn as one class (`sameProjectedCurves`). Two straight lines are
+ * one only as one line in space: two that merely coincide on the paper are
+ * drawn as given.
  */
 export function projectedCurveClasses(
   lines: readonly {
@@ -1603,8 +1597,8 @@ export function projectedCurveClasses(
  * axis's ends lie within `tolerance` of each other's. So a bore's top and
  * bottom rims seen along its axis are one line, drawn once over the angles
  * either covers, and a Ø50.00 rim and a Ø50.15 one are two, at any scale.
- * Straight lines are left to the sheet, which compares them on the paper
- * (`hiddenLinesDrawnOnce`).
+ * Straight lines are left as they are: they are one only as one line in
+ * space.
  */
 export function sameProjectedCurves(
   shapes: readonly number[],
@@ -1876,7 +1870,6 @@ export function projectView(input: ViewProjectionInput): ViewProjection {
       hiddenSources: new Uint32Array(0),
       hiddenCurves: new Int32Array(0),
       hiddenCurveShapes: new Float64Array(0),
-      hiddenCurveTolerance: CURVE_SAME_REL * Math.max(1, ...scales),
       bounds: null,
       edgeRuns: { visible: [], hidden: [] },
       ...(hatch ? { hatch } : {})
@@ -2110,7 +2103,7 @@ export function projectView(input: ViewProjectionInput): ViewProjection {
     hiddenSources: Uint32Array.from(keptSources),
     hiddenCurves: Int32Array.from(keptCurves),
     hiddenCurveShapes: curves.shapes,
-    hiddenCurveTolerance: CURVE_SAME_REL * Math.max(1, ...scales),
+
     bounds,
     edgeRuns: {
       visible: edgeVisible,

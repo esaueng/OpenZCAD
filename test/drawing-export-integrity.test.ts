@@ -1071,7 +1071,6 @@ describe('hidden edges export as hidden (#2073)', () => {
         hiddenSources: Uint32Array.from(edges, (_, i) => i),
         hiddenCurves: classes.classOf,
         hiddenCurveShapes: classes.shapes,
-        hiddenCurveTolerance: 9e-5,
         bounds
       };
     };
@@ -1097,40 +1096,6 @@ describe('hidden edges export as hidden (#2073)', () => {
       classedPage!.strokes.filter((stroke) => stroke.kind === 'hidden')
     ).toHaveLength(400);
     expect(classedBest).toBeLessThanOrEqual(1.5 * flat.best + 10);
-    // And 2 × 10,000 one-millimetre edges, one band running at θ just over
-    // 0 and one at θ just under π, apart in offset: nothing to join across
-    // the wrap, found without trying every pair. Twice as many edges take
-    // a little over twice as long (n log n), never four times (every
-    // pair).
-    const band = (count: number, y0: number, rise: number) =>
-      Array.from({ length: count }, (_, i) =>
-        Float64Array.from([
-          0,
-          y0 + (0.01 * i * 10000) / count,
-          1,
-          y0 + (0.01 * i * 10000) / count + rise
-        ])
-      );
-    const wrapped = (count: number) => {
-      const wrapLines = [...band(count, -110, 1e-7), ...band(count, 10, -1e-7)];
-      return timed({
-        visible: [],
-        hidden: wrapLines,
-        hiddenSources: Uint32Array.from(wrapLines, (_, i) => i),
-        hiddenCurves: Int32Array.from(wrapLines, (_, i) => i),
-        hiddenCurveShapes: Float64Array.from(
-          wrapLines.flatMap(() => [HIDDEN_CURVE_LINE, 0, 0, 1, 0, 0, 0])
-        ),
-        hiddenCurveTolerance: 1e-3,
-        bounds
-      });
-    };
-    const half = wrapped(5000);
-    const whole = wrapped(10000);
-    expect(
-      whole.page.strokes.filter((stroke) => stroke.kind === 'hidden')
-    ).toHaveLength(20000);
-    expect(whole.best).toBeLessThanOrEqual(3.2 * half.best + 10);
     const pairsVisible = timed({ visible: both, hidden: [], bounds });
     const pairs = timed(asPairs);
     expect(
@@ -1139,10 +1104,11 @@ describe('hidden edges export as hidden (#2073)', () => {
     expect(pairs.best).toBeLessThanOrEqual(1.5 * pairsVisible.best + 10);
   });
 
-  it('draws two straight edges on one line once, over the length either covers (#2439)', () => {
+  it('draws two straight edges at different depths as given: two strokes, nothing lost (#2439)', () => {
     // Two hidden slot edges, 5 apart in depth, seen from the front: on the
-    // paper both run along y = 0, one over 0–100 and one over 2–99. Drawn
-    // twice, the second's dashes fill the first's gaps.
+    // paper both run along y = 0, one over 0–100 and one over 2–99. Two
+    // lines in space, so two strokes, each whole. (Their dashes may print
+    // out of phase: a follow-up, not merged on the paper.)
     const edges = [
       [0, 0, 0, 100, 0, 0],
       [2, 5, 0, 99, 5, 0]
@@ -1152,52 +1118,53 @@ describe('hidden edges export as hidden (#2073)', () => {
       DRAWING_VIEW_FRAMES.front,
       100
     );
-    // Two lines in space; the sheet finds them one on the paper.
     expect([...classOf]).toEqual([0, 1]);
     const front = view(frontId, 'front');
-    const page = (hidden: number[][], curves: Int32Array) =>
-      composeSheetPage(
-        sheetOf([front]),
-        [
-          {
-            view: front,
-            projection: {
-              visible: [],
-              hidden: hidden.map((line) => Float64Array.from(line)),
-              hiddenSources: Uint32Array.from([1, 2]),
-              hiddenCurves: curves,
-              hiddenCurveShapes: shapes,
-              bounds: { minU: 0, minV: -1, maxU: 100, maxV: 1 }
-            }
-          }
-        ],
-        { projectName: 'Slot', units: 'mm' }
-      ).strokes.filter((stroke) => stroke.kind === 'hidden');
-    const once = page(
+    const hidden = composeSheetPage(
+      sheetOf([front]),
       [
-        [0, 0, 100, 0],
-        [2, 0, 99, 0]
+        {
+          view: front,
+          projection: {
+            visible: [],
+            hidden: [
+              Float64Array.from([0, 0, 100, 0]),
+              Float64Array.from([2, 0, 99, 0])
+            ],
+            hiddenSources: Uint32Array.from([1, 2]),
+            hiddenCurves: Int32Array.from(classOf),
+            hiddenCurveShapes: shapes,
+            bounds: { minU: 0, minV: -1, maxU: 100, maxV: 1 }
+          }
+        }
       ],
-      Int32Array.from(classOf)
-    );
-    expect(once).toHaveLength(1);
+      { projectName: 'Slot', units: 'mm' }
+    ).strokes.filter((stroke) => stroke.kind === 'hidden');
+    expect(hidden).toHaveLength(2);
     expect(
-      Math.hypot(
-        once[0]!.points[2]! - once[0]!.points[0]!,
-        once[0]!.points[3]! - once[0]!.points[1]!
-      )
-    ).toBeCloseTo(100, 9);
-    // One reaching past the other carries the line on, drawn once.
-    const longer = page(
+      hidden
+        .map((stroke) =>
+          Math.hypot(
+            stroke.points[2]! - stroke.points[0]!,
+            stroke.points[3]! - stroke.points[1]!
+          )
+        )
+        .sort((a, b) => a - b)
+    ).toEqual([expect.closeTo(97, 9), expect.closeTo(100, 9)]);
+    // Two pieces of one edge in space, one over part of the other, are one
+    // line and drawn once over the length either covers.
+    const one = joinHiddenRuns(
       [
         [0, 0, 60, 0],
         [40, 0, 100, 0]
       ],
-      Int32Array.from(classOf)
+      [1, 1],
+      undefined,
+      { classOf: [0, 0], shapes: [HIDDEN_CURVE_LINE, 0, 0, 1, 0, 0, 0] }
     );
-    expect(longer).toHaveLength(1);
-    // One stroke, end to end, along the line.
-    expect(longer[0]!.points).toHaveLength(4);
+    expect(one).toHaveLength(1);
+    expect(one[0]!.points.slice(0, 2)).toEqual([0, 0]);
+    expect(one[0]!.points.slice(-2)).toEqual([100, 0]);
     // Parallel lines 50 µm apart on the paper are two.
     const apart = projectedCurveClasses(
       [
@@ -1225,40 +1192,6 @@ describe('hidden edges export as hidden (#2073)', () => {
     expect(straight.points.at(-2)).toBeCloseTo(0.075, 12);
   });
 
-  it('draws collinear pieces once whatever bridges them (#2439)', () => {
-    // [0, 10], [30, 40] and [0, 40] on one line, three edges: one run.
-    const pieces = [
-      [0, 0, 10, 0],
-      [30, 0, 40, 0],
-      [0, 0, 40, 0]
-    ];
-    const line = (count: number) => ({
-      classOf: Array.from({ length: count }, (_, i) => i),
-      shapes: Array.from({ length: count }, () => [
-        HIDDEN_CURVE_LINE,
-        0,
-        0,
-        1,
-        0,
-        0,
-        0
-      ]).flat()
-    });
-    for (const order of [
-      [0, 1, 2],
-      [2, 1, 0],
-      [1, 2, 0]
-    ]) {
-      const runs = joinHiddenRuns(
-        order.map((i) => pieces[i]!),
-        order.map((i) => i + 1),
-        undefined,
-        line(3)
-      );
-      expect(runs).toEqual([{ points: [0, 0, 40, 0], closed: false }]);
-    }
-  });
-
   it('closes a gap the drawn parts leave, chord by chord or in one (#2439)', () => {
     // [0, 10] and [10.0015, 20] drawn on one line; a stroke over [9, 11]
     // fills the 1.5 µm between them, in one chord or split at 10.00075.
@@ -1283,112 +1216,6 @@ describe('hidden edges export as hidden (#2073)', () => {
       for (let i = 1; i < xs.length; i += 1)
         expect(xs[i]!).toBeGreaterThan(xs[i - 1]!);
     }
-  });
-
-  /** `joinHiddenRuns` of straight pieces, each a named line of its own. */
-  const straightRuns = (
-    pieces: readonly (readonly number[])[],
-    lineToleranceMm: number,
-    order: readonly number[] = pieces.map((_, i) => i)
-  ) =>
-    joinHiddenRuns(
-      order.map((i) => pieces[i]!),
-      order.map((i) => i + 1),
-      undefined,
-      {
-        classOf: [...order],
-        shapes: pieces.flatMap(([x0, y0, x1, y1]) => [
-          HIDDEN_CURVE_LINE,
-          x0!,
-          y0!,
-          x1! - x0!,
-          y1! - y0!,
-          0,
-          0
-        ]),
-        lineToleranceMm
-      }
-    );
-  /** Every order of `count` things. */
-  const permutations = (count: number): number[][] =>
-    count === 0
-      ? [[]]
-      : permutations(count - 1).flatMap((rest) =>
-          Array.from({ length: count }, (_, at) => [
-            ...rest.slice(0, at),
-            count - 1,
-            ...rest.slice(at)
-          ])
-        );
-
-  it('takes two straight pieces for one only by their own ends, not their lines at the origin (#2439)', () => {
-    // 0.05 mm apart, nearly parallel: their lines meet near the paper's
-    // origin, so their offsets there agree; at 0.1 µm they are two.
-    const pieces = [
-      [100, 50, 100.1, 50],
-      [100, 50.05, 100.1, 50.05005]
-    ];
-    expect(straightRuns(pieces, 1e-4)).toHaveLength(2);
-  });
-
-  it('gives one answer for one set of straight pieces in every order (#2439)', () => {
-    // Two pieces from (20, 50), to (21, 50) and to (120, 50): they tie on
-    // angle, offset and start. With a third, every order of the three.
-    const pieces = [
-      [20, 50, 21, 50],
-      [20, 50, 120, 50],
-      [60, 50.0005, 130, 50.0005]
-    ];
-    const drawn = (order: number[]) =>
-      straightRuns(pieces, 1e-3, order)
-        .map((run) => JSON.stringify(run))
-        .sort();
-    const first = drawn([0, 1, 2]);
-    for (const order of permutations(3)) expect(drawn(order)).toEqual(first);
-    expect(first).toHaveLength(1);
-  });
-
-  it('moves across the wrap only the pieces that meet the line there (#2439)', () => {
-    // At 2 µm: a piece along y = 50 (θ = 0), and two that run back the
-    // other way (θ just under π), 1.8 µm and 3.6 µm above it. The first is
-    // within 2 µm of y = 50 and joins it; the second is not, and stays.
-    const pieces = [
-      [20, 50, 31, 50],
-      [30, 50.00178, 20, 50.0018],
-      [30, 50.00359, 20, 50.0036]
-    ];
-    for (const order of permutations(3)) {
-      const runs = straightRuns(pieces, 0.002, order);
-      expect(runs).toHaveLength(2);
-      const ys = runs.map((run) => run.points[1]!).sort((a, b) => a - b);
-      expect(ys[0]).toBeCloseTo(50, 9);
-      expect(ys[1]).toBeGreaterThan(50.0015);
-      // The one left on its own is drawn whole, 10 long.
-      const alone = runs.find((run) => run.points[1]! > 50.001)!;
-      expect(
-        Math.hypot(
-          alone.points[2]! - alone.points[0]!,
-          alone.points[3]! - alone.points[1]!
-        )
-      ).toBeCloseTo(10, 6);
-    }
-  });
-
-  it('draws a group of straight pieces as one dash run along one line (#2439)', () => {
-    // At 2 µm: (25, 50.0015)–(40, 50.0015), then (20, 50)–(30, 50). One
-    // line, drawn once from 20 to 40.
-    const runs = straightRuns(
-      [
-        [25, 50.0015, 40, 50.0015],
-        [20, 50, 30, 50]
-      ],
-      0.002
-    );
-    expect(runs).toHaveLength(1);
-    const [x0, y0, x1, y1] = runs[0]!.points;
-    expect(Math.min(x0!, x1!)).toBeCloseTo(20, 9);
-    expect(Math.max(x0!, x1!)).toBeCloseTo(40, 9);
-    expect(y0).toBeCloseTo(y1!, 12);
   });
 
   it('draws each angle of two overlapping arcs once, in one dash run (#2439)', () => {
@@ -1895,7 +1722,6 @@ describe('one curve in space is one curve on the paper (#2439)', () => {
             hiddenSources: Uint32Array.from([1, 2]),
             hiddenCurves: classOf,
             hiddenCurveShapes: shapes,
-            hiddenCurveTolerance: 1e-4,
             bounds: { minU: 1e5, minV: -1, maxU: 1e5 + 99, maxV: 1 }
           }
         }
@@ -1905,61 +1731,9 @@ describe('one curve in space is one curve on the paper (#2439)', () => {
     expect(hidden).toHaveLength(2);
   });
 
-  it('groups straight lines on the paper the same in every order (#2439)', () => {
-    // At a 0.1 mm tolerance, lines from the origin to (10, 0), (10, 0.075)
-    // and (10, 0.15): the middle one is the first, 75 µm off at its end;
-    // the outer two, 0.15 apart, are never one.
-    const fan = [
-      [0, 0, 10, 0],
-      [0, 0, 10, 0.075],
-      [0, 0, 10, 0.15]
-    ];
-    const drawn = (order: number[]) =>
-      joinHiddenRuns(
-        order.map((i) => fan[i]!),
-        order.map((i) => i + 1),
-        undefined,
-        {
-          classOf: order,
-          shapes: fan.flatMap(([, , x, y]) => [
-            HIDDEN_CURVE_LINE,
-            0,
-            0,
-            x!,
-            y!,
-            0,
-            0
-          ]),
-          lineToleranceMm: 0.1
-        }
-      )
-        .map((run) => JSON.stringify(run))
-        .sort();
-    const orders = [
-      [0, 1, 2],
-      [0, 2, 1],
-      [1, 0, 2],
-      [1, 2, 0],
-      [2, 0, 1],
-      [2, 1, 0]
-    ];
-    const first = drawn(orders[0]!);
-    for (const order of orders) expect(drawn(order)).toEqual(first);
-    const ends = first.map((run) =>
-      (JSON.parse(run) as { points: number[] }).points.slice(-2)
-    );
-    // The outer line, and the group of the other two, drawn by its longer
-    // piece, within the tolerance of (10, 0).
-    expect(first).toHaveLength(2);
-    const outer = ends.find(([, y]) => Math.abs(y! - 0.15) < 1e-9)!;
-    expect(outer[0]).toBeCloseTo(10, 9);
-    const other = ends.find((end) => end !== outer)!;
-    expect(Math.hypot(other[0]! - 10, other[1]!)).toBeLessThan(0.1);
-  });
-
   it('never takes two crossing edges for one, however short (#2439)', () => {
     // A 0.15 mm horizontal edge and a 0.15 mm vertical one centred on one
-    // point, at a 0.1 mm tolerance: two lines, in space and on the paper.
+    // point: two lines, in space and on the paper.
     const cross = [
       [-0.075, 0, 0, 0.075, 0, 0],
       [0, 0, -0.075, 0, 0, 0.075]
@@ -1979,14 +1753,13 @@ describe('one curve in space is one curve on the paper (#2439)', () => {
         shapes: [
           [HIDDEN_CURVE_LINE, 0, 0, 1, 0, 0, 0],
           [HIDDEN_CURVE_LINE, 0, 0, 0, 1, 0, 0]
-        ].flat(),
-        lineToleranceMm: 0.1
+        ].flat()
       }
     );
     expect(runs).toHaveLength(2);
   });
 
-  it('takes two near-equal straight edges for one, whichever way they lie (#2439)', () => {
+  it('takes two near-equal straight edges for one in space, whichever way they lie (#2439)', () => {
     const lines = (edges: number[][]) => [
       ...projectedCurveClasses(
         edges.map((points) => ({ points, curve: { type: 'LINE' } })),
@@ -1994,24 +1767,6 @@ describe('one curve in space is one curve on the paper (#2439)', () => {
         100
       ).classOf
     ];
-    // Two edges whose directions differ by 0.1 µm in 50, either side of a
-    // diagonal, on the paper at a 0.1 µm tolerance: one line, however a
-    // sign would be chosen for each, in either order.
-    const diagonals = [
-      [0, 0, 50, -49.999995],
-      [0, 0, 50, -50.000005]
-    ];
-    for (const order of [diagonals, [...diagonals].reverse()]) {
-      const runs = joinHiddenRuns(order, [1, 2], undefined, {
-        classOf: [0, 1],
-        shapes: [
-          [HIDDEN_CURVE_LINE, 0, 0, 1, -1, 0, 0],
-          [HIDDEN_CURVE_LINE, 0, 0, 1, -1, 0, 0]
-        ].flat(),
-        lineToleranceMm: 1e-4
-      });
-      expect(runs).toHaveLength(1);
-    }
     // So in space, when they are one edge drawn twice.
     expect(
       lines([
