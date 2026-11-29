@@ -42,10 +42,10 @@ export type SectionOutlineState =
       kind: 'exact';
       regions: ExactSectionRegionDisplay[];
       /**
-       * The cut areas of `regions` added up, in document units squared. It
-       * is the area of material only while one body is cut: bodies that
-       * overlap in the cut each count the shared patch (#2352), and no
-       * exact union of their sections is computed.
+       * The cut areas of `regions` (one per solid) added up, in document
+       * units squared. It is the area of material only while one solid is
+       * cut: solids that overlap in the cut each count the shared patch
+       * (#2352), and no exact union of their sections is computed.
        */
       area: number;
       /**
@@ -455,10 +455,12 @@ export function sectionOutlineExportable(
 }
 
 /**
- * The cut area in words. One body's section is its material. Several
- * bodies' areas are a sum in which an overlap counts once for each body it
- * lies in (#2352: three bodies sharing a 2.17 mm² patch read 13.43 mm² "of
- * material" over 9.10 mm² of plane), so that sum says what it is. No exact
+ * The cut area in words. The kernel sections each SOLID, one region apiece,
+ * and the area is their sum, so a patch two solids share counts twice
+ * whether the solids are two bodies (#2352: three bodies sharing a 2.17 mm²
+ * patch read 13.43 mm² "of material" over 9.10 mm² of plane) or two solids
+ * of one imported body. Only one solid's section is its material; a sum
+ * over several says what it is, true whether or not they overlap. No exact
  * union is computed, so no covered area is claimed.
  */
 function sectionAreaText(
@@ -466,9 +468,9 @@ function sectionAreaText(
   units: string
 ): string {
   const quantity = `${formatMeasuredQuantity(outline.area)} ${units}²`;
-  const bodies = new Set(outline.regions.map((region) => region.bodyId)).size;
-  return bodies > 1
-    ? `${quantity} summed over ${bodies} bodies (overlaps counted once per body)`
+  const solids = outline.regions.length;
+  return solids > 1
+    ? `${quantity} summed over ${solids} solids (overlapping regions count more than once)`
     : `${quantity} of material`;
 }
 

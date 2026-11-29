@@ -596,7 +596,7 @@ describe('what the section rail may offer to export', () => {
         region('body_mirror', 2.6)
       ]);
 
-    it('says the area is a sum over bodies, never material', () => {
+    it('says the area is a sum over solids, never material', () => {
       const state = sectionOutlineFromReport(overlapping());
       // The measured value is kept as it was: the sum of the bodies' areas.
       expect(state).toMatchObject({ kind: 'exact', boundary: 'exact' });
@@ -605,7 +605,7 @@ describe('what the section rail may offer to export', () => {
       expect(status).toEqual({
         kind: 'exact',
         detail:
-          '13.43 mm² summed over 3 bodies (overlaps counted once per body)'
+          '13.43 mm² summed over 3 solids (overlapping regions count more than once)'
       });
       expect(status.detail).not.toMatch(/of material/);
     });
@@ -615,16 +615,34 @@ describe('what the section rail may offer to export', () => {
         report([chorded('body_a', 100), region('body_c', 50)], [missed])
       );
       expect(describeSectionOutline(state, 'mm').detail).toBe(
-        'About 150 mm² summed over 2 bodies (overlaps counted once per body), 1 body is not cut here. Curved edges are cut as straight segments.'
+        'About 150 mm² summed over 2 solids (overlapping regions count more than once), 1 body is not cut here. Curved edges are cut as straight segments.'
       );
     });
 
-    it('keeps one body cut in several regions as its material', () => {
+    it('counts solids, not bodies: a STEP body of two overlapping cubes beside a third', () => {
+      // Review of #2512: two 10 mm cubes offset by 5 mm imported as ONE
+      // body, plus a separate cube. The kernel sections each solid, so the
+      // 50 mm² patch inside the imported body counts twice in 300 mm².
       const state = sectionOutlineFromReport(
-        report([region('body_a', 300), region('body_a', 240)])
+        report([
+          region('body_import', 100),
+          region('body_import', 100),
+          region('body_cube', 100)
+        ])
+      );
+      const detail = describeSectionOutline(state, 'mm').detail;
+      expect(detail).toBe(
+        '300 mm² summed over 3 solids (overlapping regions count more than once)'
+      );
+      expect(detail).not.toMatch(/bodies|of material/);
+    });
+
+    it('never calls one body of two overlapping solids material', () => {
+      const state = sectionOutlineFromReport(
+        report([region('body_import', 100), region('body_import', 100)])
       );
       expect(describeSectionOutline(state, 'mm').detail).toBe(
-        '540 mm² of material'
+        '200 mm² summed over 2 solids (overlapping regions count more than once)'
       );
     });
   });
