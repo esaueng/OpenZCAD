@@ -3,16 +3,17 @@
 The hosted app runs as two Cloudflare Workers that share code but nothing
 else.
 
-| | Beta | Stable (production) |
-| --- | --- | --- |
-| Worker | `openzcad-beta` (`wrangler.jsonc`) | `openzcad-stable` (`wrangler.stable.jsonc`) |
-| Address | `beta.zcad.app` | `zcad.app` (also `stable.zcad.app`) |
-| D1 and R2 | `openzcad-beta`, `openzcad-beta-artifacts` | `openzcad-stable`, `openzcad-stable-artifacts` |
-| Email sender | `noreply@beta.zcad.app` | `noreply@zcad.app` |
-| Deploys from | `main`, on every merge | `stable`, only when promoted |
-| Deploy command (Workers Builds) | `pnpm run deploy:beta` | `pnpm run deploy:stable` |
-| Signed-in API reads | 3,000 per account per minute | 3,000 per account per minute |
-| Previews | `<branch>.dev.zcad.app` on staging data ([previews.md](previews.md)) | none |
+|                                 | Beta                                                                 | Stable (production)                            |
+| ------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------- |
+| Worker                          | `openzcad-beta` (`wrangler.jsonc`)                                   | `openzcad-stable` (`wrangler.stable.jsonc`)    |
+| Address                         | `beta.zcad.app`                                                      | `zcad.app` (also `stable.zcad.app`)            |
+| D1 and R2                       | `openzcad-beta`, `openzcad-beta-artifacts`                           | `openzcad-stable`, `openzcad-stable-artifacts` |
+| Email sender                    | `noreply@beta.zcad.app`                                              | `noreply@zcad.app`                             |
+| Email-code Turnstile widget     | OpenZCAD beta email-code (also used by Previews)                     | OpenZCAD stable email-code                     |
+| Deploys from                    | `main`, on every merge                                               | `stable`, only when promoted                   |
+| Deploy command (Workers Builds) | `pnpm run deploy:beta`                                               | `pnpm run deploy:stable`                       |
+| Signed-in API reads             | 3,000 per account per minute                                         | 3,000 per account per minute                   |
+| Previews                        | `<branch>.dev.zcad.app` on staging data ([previews.md](previews.md)) | none                                           |
 
 Accounts, projects, secrets, sessions, rate-limit budgets and
 collaboration rooms are separate. A user of one channel has no account on
@@ -24,8 +25,8 @@ partitions written by `OpenZCADIngest` (beta) and `OpenZCADStableIngest`
 channel (`--target official` for beta, `--target stable`). It refuses a
 stable config that names a beta resource, shares a rate-limit namespace,
 binds an unexpected service, points Glimpse at the beta entrypoint, defines
-Previews, or uses another
-channel's sender or origin. CI dry-runs both deploys on every PR.
+Previews, or uses another channel's Turnstile site key, sender or origin.
+CI dry-runs both deploys on every PR.
 
 ## The brand's channel tag
 
@@ -83,7 +84,8 @@ The workflow runs in the `stable-promotion` environment and pushes
 it: the stable deploy applies that range's D1 migrations to
 `openzcad-stable` before publishing (including on the daily run), then
 checks `https://zcad.app/api/health` and `build-meta.json` for the
-promoted commit.
+promoted commit. It also checks that both stable hostnames advertise email
+sign-in with the stable Turnstile site key.
 
 Only that workflow can move `stable`:
 

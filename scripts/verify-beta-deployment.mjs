@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import process from 'node:process';
 import { parseFlags } from './cli-flags.mjs';
+import { OFFICIAL_STABLE } from './validate-deployment-config.mjs';
 
 const DEFAULT_ORIGIN = 'https://beta.zcad.app';
 const DEFAULT_ATTEMPTS = 18;
@@ -65,13 +66,31 @@ async function jsonResponse(fetchImpl, url) {
     }
   });
   if (!response.ok) {
-    throw new Error(`${url.pathname} returned HTTP ${response.status}`);
+    throw new Error(
+      `${url.origin}${url.pathname} returned HTTP ${response.status}`
+    );
   }
   return response.json();
 }
 
+async function verifyStableAuthConfig(fetchImpl, origin, cacheBust) {
+  const url = new URL(`/api/auth/config?cb=${cacheBust}`, origin);
+  const config = await jsonResponse(fetchImpl, url);
+  if (config?.mode !== 'email-code' || config.emailCodeEnabled !== true) {
+    throw new Error(`${origin} email-code sign-in is unavailable`);
+  }
+  if (config.turnstileSiteKey !== OFFICIAL_STABLE.turnstileSiteKey) {
+    throw new Error(`${origin} is not serving the stable Turnstile site key`);
+  }
+}
+
 export async function verifyBetaDeployment(options = {}) {
   const origin = options.origin ?? DEFAULT_ORIGIN;
+  const authOrigins = OFFICIAL_STABLE.servedOrigins.includes(
+    new URL(origin).origin
+  )
+    ? OFFICIAL_STABLE.servedOrigins
+    : [];
   const expectedCommit = options.expectedCommit ?? currentCommit();
   const attempts = options.attempts ?? DEFAULT_ATTEMPTS;
   const delayMs = options.delayMs ?? DEFAULT_DELAY_MS;
@@ -90,7 +109,10 @@ export async function verifyBetaDeployment(options = {}) {
       const metadataUrl = new URL(`/build-meta.json?cb=${cacheBust}`, origin);
       const [health, metadata] = await Promise.all([
         jsonResponse(fetchImpl, healthUrl),
-        jsonResponse(fetchImpl, metadataUrl)
+        jsonResponse(fetchImpl, metadataUrl),
+        ...authOrigins.map((authOrigin) =>
+          verifyStableAuthConfig(fetchImpl, authOrigin, cacheBust)
+        )
       ]);
       const errors = betaDeploymentErrors({
         health,
@@ -99,19 +121,19 @@ export async function verifyBetaDeployment(options = {}) {
       });
       if (errors.length > 0) throw new Error(errors.join('; '));
       logger.log(
-        `Verified ${origin}: commit ${expectedCommit} and every beta readiness gate are live.`
+        `Verified ${origin}: commit ${expectedCommit} and deployment readiness.`
       );
       return { health, metadata };
     } catch (error) {
       lastError = error;
       logger.warn(
-        `Beta verification attempt ${attempt}/${attempts} failed: ${error.message}`
+        `Verification attempt ${attempt}/${attempts} failed: ${error.message}`
       );
       if (attempt < attempts) await sleep(delayMs);
     }
   }
   throw new Error(
-    `Beta deployment did not become ready: ${lastError?.message ?? 'unknown error'}`
+    `Deployment did not become ready: ${lastError?.message ?? 'unknown error'}`
   );
 }
 

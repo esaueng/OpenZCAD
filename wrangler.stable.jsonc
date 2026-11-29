@@ -19,6 +19,9 @@
     "command": "pnpm -w run check:release-build"
   },
   "workers_dev": false,
+  "secrets": {
+    "required": ["TURNSTILE_STABLE_SECRET_KEY"]
+  },
   "routes": [
     {
       "pattern": "zcad.app",
@@ -142,7 +145,8 @@
     "PUBLIC_APP_ORIGIN": "https://zcad.app",
     "AUTH_SESSION_DAYS": "30",
     "DESKTOP_AUTH_ENABLED": "true",
-    "TURNSTILE_SITE_KEY": "0x4AAAAAAD_j6Y7NvXKtcxNX",
+    "TURNSTILE_SITE_KEY": "0x4AAAAAAGYAMdFmjaU1xrTh",
+    "TURNSTILE_USE_STABLE_SECRET": "true",
     "AI_PROVIDER": "openrouter",
     "AI_MODEL": "nvidia/nemotron-3.5-super-vl:free",
     "AI_REASONING_EFFORT": "high",

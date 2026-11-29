@@ -23,6 +23,7 @@ export const OFFICIAL_STABLE: Readonly<{
   databaseName: string;
   databaseId: string;
   bucketName: string;
+  turnstileSiteKey: string;
   sender: string;
   publicOrigins: readonly string[];
   servedOrigins: readonly string[];

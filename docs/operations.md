@@ -25,11 +25,11 @@ Email sign-in uses Cloudflare Email Service and Turnstile. Before enabling a
 real login on a channel:
 
 - onboard the `beta.zcad.app` and `zcad.app` sending domains and keep each channel's `EMAIL` binding restricted to its own sender (`noreply@beta.zcad.app` for beta, `noreply@zcad.app` for stable) for sign-in and project invitations;
-- create a managed Turnstile widget allowlisting `zcad.app`, `zcad.esau.app`, `dev.zcad.app` (Worker Previews), `localhost`, and `127.0.0.1`, then bind its site key as `TURNSTILE_SITE_KEY`;
+- use each channel's managed Turnstile widget and bind its public key as `TURNSTILE_SITE_KEY`. The stable widget lists `zcad.app` and `stable.zcad.app`. The beta widget also serves Worker Previews under `dev.zcad.app`. Keep the hostname check in Siteverify tied to the request host;
 - review the pending remote D1 migrations before deploying with `pnpm deploy:beta` (or `pnpm deploy:stable`); that guarded command applies them before publishing the Worker and then verifies the live commit and every required readiness gate;
 - follow the [project cloud-sync release runbook](runbooks/project-cloud-sync-release.md) for the migration gate and authenticated two-device canary;
 - set `AUTH_MODE=email-code`, `ENVIRONMENT=beta`, `AUTH_EMAIL_FROM` and `PROJECT_INVITATION_EMAIL_FROM` to that channel's sender, and the channel's canonical `PUBLIC_APP_ORIGIN` used for invitation links (the checked-in configs also set `PRODUCTION_GUARD`, which makes the worker refuse development auth outright);
-- provide secrets, generated with `openssl rand -base64 32` where appropriate and set via `wrangler secret put`, never committed: `AUTH_OTP_PEPPER`, `TURNSTILE_SECRET_KEY`, `SETTINGS_ENCRYPTION_KEY` (must stay stable across deploys), and `AI_IDENTITY_PEPPER`. The deployment preflight lists these required secret names without reading their values; verify the remote Worker secret list before deploying;
+- provide `AUTH_OTP_PEPPER`, `SETTINGS_ENCRYPTION_KEY` (retain it across deploys), and `AI_IDENTITY_PEPPER` as Worker secrets. Store the beta widget secret in `TURNSTILE_SECRET_KEY` and the dedicated stable widget secret in `TURNSTILE_STABLE_SECRET_KEY`. Stage the stable secret before deploying the matching site key and `TURNSTILE_USE_STABLE_SECRET` setting together. Verify the names with `wrangler secret list` before deploying;
 - AI provider secrets are optional; see [AI assistant configuration](ai-assistant.md#configuration).
 
 `pnpm deploy:beta` and `pnpm deploy:stable` are not validation commands: they

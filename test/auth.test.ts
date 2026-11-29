@@ -385,6 +385,31 @@ describe('worker authentication', () => {
     });
   });
 
+  it('requires the dedicated secret when the stable widget is selected', async () => {
+    const env = {
+      AUTH_MODE: 'email-code' as const,
+      DB: emptyD1(),
+      EMAIL: { send: async () => ({ messageId: 'message-test' }) },
+      AUTH_EMAIL_FROM: 'login@auth.example.com',
+      AUTH_OTP_PEPPER: 'test-pepper',
+      TURNSTILE_SITE_KEY: 'stable-site-key',
+      TURNSTILE_SECRET_KEY: 'default-secret',
+      TURNSTILE_USE_STABLE_SECRET: 'true'
+    };
+    expect(getAuthConfig(env)).toEqual({
+      mode: 'email-code',
+      emailCodeEnabled: false,
+      turnstileSiteKey: 'stable-site-key'
+    });
+    await expect(
+      startEmailLogin(
+        new Request('https://example.com/api/auth/email/start'),
+        { email: 'person@example.com', turnstileToken: 'turnstile-token' },
+        env
+      )
+    ).rejects.toMatchObject({ code: 'AUTH_UNAVAILABLE' });
+  });
+
   it('normalizes email and protects low-entropy codes with an HMAC', async () => {
     expect(normalizeEmail('  Person@Example.COM ')).toBe('person@example.com');
     expect(() => normalizeEmail('not-an-email')).toThrow('valid email');
@@ -415,62 +440,74 @@ describe('worker authentication', () => {
     );
   });
 
-  it('validates Turnstile and sends a single-use code through the email binding', async () => {
-    const fixture = loginStartD1();
-    const send = vi.fn(async (_message: EmailMessageBuilder) => ({
-      messageId: 'message-e2e'
-    }));
-    const turnstile = vi.fn(
-      async (_input: RequestInfo | URL, init?: RequestInit) => {
-        const body = init?.body as URLSearchParams;
-        expect(body.get('secret')).toBe('turnstile-secret');
-        expect(body.get('response')).toBe('turnstile-token');
-        expect(body.get('remoteip')).toBe('203.0.113.42');
-        return Response.json({
-          success: true,
-          action: 'email-code',
-          hostname: 'example.com'
-        });
-      }
-    );
-    vi.stubGlobal('fetch', turnstile);
+  it.each([
+    {
+      channel: 'default',
+      useStableSecret: undefined,
+      secret: 'turnstile-secret'
+    },
+    { channel: 'stable', useStableSecret: 'true', secret: 'stable-secret' }
+  ])(
+    'validates $channel Turnstile and sends a single-use email code',
+    async ({ useStableSecret, secret }) => {
+      const fixture = loginStartD1();
+      const send = vi.fn(async (_message: EmailMessageBuilder) => ({
+        messageId: 'message-e2e'
+      }));
+      const turnstile = vi.fn(
+        async (_input: RequestInfo | URL, init?: RequestInit) => {
+          const body = init?.body as URLSearchParams;
+          expect(body.get('secret')).toBe(secret);
+          expect(body.get('response')).toBe('turnstile-token');
+          expect(body.get('remoteip')).toBe('203.0.113.42');
+          return Response.json({
+            success: true,
+            action: 'email-code',
+            hostname: 'example.com'
+          });
+        }
+      );
+      vi.stubGlobal('fetch', turnstile);
 
-    const result = await startEmailLogin(
-      new Request('https://example.com/api/auth/email/start', {
-        headers: { 'cf-connecting-ip': '203.0.113.42' }
-      }),
-      {
-        email: ' Person@Example.COM ',
-        turnstileToken: 'turnstile-token'
-      },
-      {
-        ENVIRONMENT: 'beta',
-        AUTH_MODE: 'email-code',
-        DB: fixture.db,
-        EMAIL: { send },
-        AUTH_EMAIL_FROM: 'login@auth.example.com',
-        AUTH_OTP_PEPPER: 'test-pepper',
-        TURNSTILE_SITE_KEY: 'site-key',
-        TURNSTILE_SECRET_KEY: 'turnstile-secret'
-      }
-    );
+      const result = await startEmailLogin(
+        new Request('https://example.com/api/auth/email/start', {
+          headers: { 'cf-connecting-ip': '203.0.113.42' }
+        }),
+        {
+          email: ' Person@Example.COM ',
+          turnstileToken: 'turnstile-token'
+        },
+        {
+          ENVIRONMENT: 'beta',
+          AUTH_MODE: 'email-code',
+          DB: fixture.db,
+          EMAIL: { send },
+          AUTH_EMAIL_FROM: 'login@auth.example.com',
+          AUTH_OTP_PEPPER: 'test-pepper',
+          TURNSTILE_SITE_KEY: 'site-key',
+          TURNSTILE_SECRET_KEY: 'turnstile-secret',
+          TURNSTILE_USE_STABLE_SECRET: useStableSecret,
+          TURNSTILE_STABLE_SECRET_KEY: 'stable-secret'
+        }
+      );
 
-    expect(turnstile).toHaveBeenCalledOnce();
-    expect(result.challengeId).toBe(fixture.challenge()?.id);
-    expect(result.expiresInSeconds).toBe(600);
-    expect(fixture.challenge()).toMatchObject({
-      email: 'person@example.com'
-    });
-    expect(fixture.challenge()?.codeHash).not.toMatch(/^\d{6}$/);
-    expect(send).toHaveBeenCalledOnce();
-    expect(send.mock.calls[0]?.[0]).toMatchObject({
-      to: 'person@example.com',
-      from: { email: 'login@auth.example.com', name: 'OpenZCAD' }
-    });
-    expect(send.mock.calls[0]?.[0].subject).toMatch(
-      /^\d{6} is your OpenZCAD sign-in code$/
-    );
-  });
+      expect(turnstile).toHaveBeenCalledOnce();
+      expect(result.challengeId).toBe(fixture.challenge()?.id);
+      expect(result.expiresInSeconds).toBe(600);
+      expect(fixture.challenge()).toMatchObject({
+        email: 'person@example.com'
+      });
+      expect(fixture.challenge()?.codeHash).not.toMatch(/^\d{6}$/);
+      expect(send).toHaveBeenCalledOnce();
+      expect(send.mock.calls[0]?.[0]).toMatchObject({
+        to: 'person@example.com',
+        from: { email: 'login@auth.example.com', name: 'OpenZCAD' }
+      });
+      expect(send.mock.calls[0]?.[0].subject).toMatch(
+        /^\d{6} is your OpenZCAD sign-in code$/
+      );
+    }
+  );
 
   it('reports an unavailable security check when siteverify is not JSON', async () => {
     vi.stubGlobal(
