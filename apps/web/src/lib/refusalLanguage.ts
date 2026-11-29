@@ -512,6 +512,41 @@ interface Translation {
   sentence: string | ((match: RegExpExecArray) => string);
 }
 
+/** A round surface a solid offset shrinks when it faces into the body. */
+type RoundSurface = 'cylinder' | 'sphere' | 'torus';
+
+const ROUND_FACE: Readonly<Record<RoundSurface, string>> = {
+  cylinder: 'A bore or inside round',
+  sphere: 'A spherical pocket',
+  torus: 'A rounded groove or inside round'
+};
+
+/**
+ * Issue #2202: the sentence for an inside round face a solid offset would
+ * close, naming the radius the kernel reported as the offset to stay under.
+ * The number is bare (`blendSizesWithUnit` gives it the unit).
+ */
+export function solidOffsetCollapse(
+  surface: RoundSurface,
+  radius: number
+): string {
+  const limit = Number(radius.toPrecision(9));
+  return `${ROUND_FACE[surface]} of radius ${limit} would close at this offset. Enter an offset below ${limit} to keep it.`;
+}
+
+/** A solid offset the kernel refused for a freeform curved face. */
+export const SOLID_OFFSET_FREEFORM =
+  "Solid offset can't rebuild freeform curved faces, such as spline or ellipsoid faces, yet. Try it on a body without them.";
+
+/**
+ * A solid offset the kernel refused without naming a cause the product
+ * recognises. It claims no face type: the same kernel text (`wire loop
+ * walk`) reaches an all-planar body with a square opening (#2207) and a box
+ * with one fillet.
+ */
+export const SOLID_OFFSET_UNCLASSIFIED =
+  'Solid offset could not rebuild this body exactly. The kernel did not name an unsupported face or a size limit.';
+
 function sentenceOf(translation: Translation, text: string): string {
   if (typeof translation.sentence === 'string') return translation.sentence;
   const match = translation.pattern.exec(text);
@@ -557,6 +592,32 @@ const TRANSLATIONS: readonly Translation[] = [
   {
     pattern: /exact-only policy|approximate fallback/i,
     sentence: 'The exact kernel could not build this result.'
+  },
+  {
+    // Issue #2202. A solid offset grows the body outward, so an inside
+    // round face (a bore, a spherical pocket, a groove) shrinks by the
+    // offset and closes once the offset reaches its radius. The kernel names
+    // the surface and the radius it ran against; that radius is the limit,
+    // quoted as reported (the workspace adds the unit: `blendSizesWithUnit`).
+    // Ahead of the `degenerate` row and the solid offset fallback, which
+    // would say only that the body could not be rebuilt, or blame curvature.
+    pattern:
+      /\b(cylinder|sphere|torus) offset collapses: (?:minor_)?radius (\d+(?:\.\d+)?(?:e[+-]?\d+)?) \+ offset/i,
+    sentence: (match) =>
+      solidOffsetCollapse(
+        match[1]!.toLowerCase() as RoundSurface,
+        Number(match[2])
+      )
+  },
+  {
+    // The one solid offset refusal that is about curvature: the kernel says
+    // it cannot yet intersect a freeform (NURBS) face with its neighbours.
+    // Ahead of the `intersection failed` row, which names no cause. Other
+    // solid offset text (`wire loop walk`, #2207) reaches all-planar bodies
+    // too, so it is left to the fallback, which names no face type.
+    pattern:
+      /^Remus solid offset refused:.*\b(?:NURBS|non-planar|freeform)\b.*\bnot (?:yet )?(?:implemented|supported)/i,
+    sentence: SOLID_OFFSET_FREEFORM
   },
   {
     // Issue #2189. The kernel, and the adapter's own measure of the profile
@@ -997,18 +1058,20 @@ const REMUS_PREFIX = /^Remus ([a-z][a-z -]*?) (?:refused|rejected):\s*/;
 
 /**
  * What to say for a wrapped operation when its kernel text has no table
- * entry: the operation, and the one thing worth trying. Solid offset names
- * its documented subset (docs/capability-matrix.md: "sharp positive-outward
- * solid offset"); QA 2026-11-14 finding #12 met it as "assembly failed: wire
- * loop walk: no unvisited edge from vertex 2685".
+ * entry: the operation, and the one thing worth trying. Solid offset used
+ * to name its documented subset here (flat faces, sharp edges, no curved
+ * faces), but QA 2026-11-14 finding #12's "assembly failed: wire loop walk:
+ * no unvisited edge from vertex 2685" also reaches all-planar bodies (#2207),
+ * and a bore that closes (#2202) and a conical body both contradicted the
+ * curved-face claim. It now says only that the exact rebuild failed; the
+ * causes the kernel names have their own rows above.
  */
 const OPERATION_FALLBACKS: Readonly<Record<string, string>> = {
   draft:
     'The draft could not be built on these faces. Try a smaller angle or fewer faces.',
   shell:
     'The shell could not be built with this wall thickness. Try a thinner wall or different open faces.',
-  'solid offset':
-    'Solid offset could not rebuild this body. It currently works on bodies with flat faces and sharp edges; fillets, shells and curved faces are not supported yet.',
+  'solid offset': SOLID_OFFSET_UNCLASSIFIED,
   thicken:
     'This face could not be thickened by that amount. Try a smaller thickness.',
   mirror: 'The mirror could not be built from this body.'

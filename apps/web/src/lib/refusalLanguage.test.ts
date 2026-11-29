@@ -13,6 +13,8 @@ import {
   SHELL_ADJACENT_OPENINGS,
   SHELL_FILLET_AT_OPENING,
   SHELL_NO_FLAT_RIM,
+  SOLID_OFFSET_FREEFORM,
+  SOLID_OFFSET_UNCLASSIFIED,
   SPLIT_PLANE_MISSES,
   SPLIT_PLANE_ON_EDGE,
   SPLIT_CURVED_SECTION,
@@ -631,7 +633,7 @@ describe('kernel refusals named in the 2026-11-14 production QA', () => {
     ],
     [
       'Remus solid offset refused: assembly failed: wire loop walk: no unvisited edge from vertex 2685 (40 visited, 3 in loop)',
-      'Solid offset could not rebuild this body. It currently works on bodies with flat faces and sharp edges; fillets, shells and curved faces are not supported yet.'
+      'Solid offset could not rebuild this body exactly. The kernel did not name an unsupported face or a size limit.'
     ],
     [
       'Remus shell refused: shell interference: offset faces 4 and 9 cross',
@@ -1380,5 +1382,107 @@ describe('a refused boolean whose cause the adapter established (issues #2333, #
         reason: 'coincident_curved_faces'
       }).message
     ).not.toBe(BOOLEAN_COINCIDENT_FACES);
+  });
+});
+
+/**
+ * Issues #2202 and #2207: a solid offset refusal said the body's curved
+ * faces were unsupported whatever the kernel said. A bore the offset would
+ * close names the bore and the radius the kernel reported; the planar
+ * cut-out's loop failure names no face type; the kernel's own curvature
+ * limit keeps a curved-face sentence. Each kernel text is the pinned Remus
+ * build's, read from the real kernel (`exact-kernel-adapter.test.ts` pins
+ * the bore rows end to end).
+ */
+describe('a refused solid offset, by what the kernel names', () => {
+  const sleeve = (distance: string) =>
+    `Remus solid offset refused: invalid input: invalid input: cylinder offset collapses: radius 2.500000 + offset -${distance} <= 0`;
+
+  it.each(['2.500000', '2.510000', '3.000000'])(
+    'names the bore and the radius Remus reports at %s',
+    (distance) => {
+      const raw = sleeve(distance);
+      expect(plainRefusal(raw)).toEqual({
+        message:
+          'A bore or inside round of radius 2.5 would close at this offset. Enter an offset below 2.5 to keep it.',
+        detail: raw
+      });
+    }
+  );
+
+  it('quotes the radius as reported, not one worked out here', () => {
+    expect(
+      plainRefusal(
+        'Remus solid offset refused: invalid input: cylinder offset collapses: radius 0.312500 + offset -0.400000 <= 0'
+      ).message
+    ).toBe(
+      'A bore or inside round of radius 0.3125 would close at this offset. Enter an offset below 0.3125 to keep it.'
+    );
+  });
+
+  it('names a groove by its minor radius', () => {
+    expect(
+      plainRefusal(
+        'Remus solid offset refused: invalid input: invalid input: torus offset collapses: minor_radius 3.000000 + offset -4.000000 <= 0'
+      ).message
+    ).toBe(
+      'A rounded groove or inside round of radius 3 would close at this offset. Enter an offset below 3 to keep it.'
+    );
+  });
+
+  it.each([
+    ['mm', 'mm'],
+    ['in', 'in']
+  ])('writes %s after both bore figures, once', (unit) => {
+    const once = plainRefusalSentence(
+      `Feature "Offset 1": ${sleeve('2.510000')}`,
+      undefined,
+      unit,
+      'Offset 1'
+    );
+    expect(once).toBe(
+      `A bore or inside round of radius 2.5 ${unit} would close at this offset. Enter an offset below 2.5 ${unit} to keep it.`
+    );
+    expect(plainRefusalSentence(once, undefined, unit)).toBe(once);
+  });
+
+  it('shows the bore limit in the display unit of a millimetre model', () => {
+    expect(
+      plainRefusalSentence(
+        `Feature "Offset 1": ${sleeve('2.510000')}`,
+        undefined,
+        { units: 'mm', displayUnits: 'inch' },
+        'Offset 1'
+      )
+    ).toBe(
+      'A bore or inside round of radius 0.098 in would close at this offset. Enter an offset below 0.098 in to keep it.'
+    );
+  });
+
+  it.each([
+    // #2207: a box with a square through-opening, all faces planar.
+    'Remus solid offset refused: offset: assembly failed: wire loop walk: no unvisited edge from vertex 164 (15 visited, 3 in loop)',
+    'Remus solid offset refused: offset: assembly failed: offset face 20 has no reconstructed wire loops'
+  ])('claims no face type when the kernel names none: %s', (raw) => {
+    const plain = plainRefusal(raw);
+    expect(plain).toEqual({ message: SOLID_OFFSET_UNCLASSIFIED, detail: raw });
+    expect(plain.message).not.toMatch(/curved|fillet|flat faces/i);
+  });
+
+  it("keeps a curved-face sentence for the kernel's own curvature limit", () => {
+    const raw =
+      'Remus solid offset refused: invalid input: intersection failed between faces Id(0) and Id(1): NURBS surface intersection not yet implemented';
+    expect(plainRefusal(raw)).toEqual({
+      message: SOLID_OFFSET_FREEFORM,
+      detail: raw
+    });
+  });
+
+  it('leaves a curvature limit of another operation to its own rows', () => {
+    expect(
+      plainRefusal(
+        'intersection failed between faces Id(0) and Id(1): NURBS surface intersection not yet implemented'
+      ).message
+    ).not.toBe(SOLID_OFFSET_FREEFORM);
   });
 });
