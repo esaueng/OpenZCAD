@@ -84,7 +84,8 @@ The workflow runs in the `stable-promotion` environment and pushes
 it: the stable deploy applies that range's D1 migrations to
 `openzcad-stable` before publishing (including on the daily run), then
 checks `https://zcad.app/api/health` and `build-meta.json` for the
-promoted commit.
+promoted commit. It also checks that both stable hostnames advertise email
+sign-in with the stable Turnstile site key.
 
 Only that workflow can move `stable`:
 
