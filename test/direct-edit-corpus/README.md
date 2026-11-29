@@ -34,11 +34,14 @@ pnpm replay:project part.openzcad \
   take the app's own route (`planFaceOffset`, `cylinderRadiusCommand`): a
   primitive's cap or wall becomes a dimension edit, an extrude's far cap a
   distance edit, and the app's pre-kernel checks (an extrude left with no
-  depth, a radius too small) refuse without a rebuild.
+  depth, a radius too small) refuse without a rebuild. The rebuilt edit is
+  judged as the app commits it (`directEditVerdict`), validating every
+  feature a source edit affects, so a downstream fillet it breaks refuses it.
 - `--export-arena [path]`: writes the pre-edit target body as an exact Remus
   arena document (default `replay-output/body.arena`), only after the edit's
-  face and spec check out. It refuses the project's own path (also through a
-  symlink) and an existing file unless `--force` is given. For the kernel team's
+  face and spec check out. It refuses the project itself (by path, symlink
+  or hard link) even with `--force`, and any other existing file unless
+  `--force` is given. For the kernel team's
   native replay, `cargo run -p remus-io --example replay_edit -- body.arena edit.json`
   in esaueng/remus. See the Remus
   [edit capability program](https://github.com/esaueng/remus/blob/main/docs/roadmap/edit-capability-program.md).

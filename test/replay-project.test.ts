@@ -1,5 +1,6 @@
 import {
   existsSync,
+  linkSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -16,6 +17,7 @@ import {
   addSketchFeature,
   createProjectDocument,
   extrudeSketch,
+  filletEdges,
   findSketch,
   withoutDerivedProjection
 } from '@openzcad/document-core';
@@ -409,5 +411,146 @@ describe('replayProject', () => {
         value: 1
       })
     ).toThrow(/resize-cylinder needs a cylinder face/);
+  }, 300_000);
+
+  it('refuses a cylinder resize that breaks a downstream fillet, as the app does', async () => {
+    // A hash-only (legacy) rim fillet cannot find its edges again once the
+    // radius changes the rims' hashes. The rebuild then stands the bare
+    // cylinder in under the fillet's body id, which the app refuses by
+    // validating every feature the radius edit affects.
+    const post = addPrimitiveFeature(
+      createProjectDocument('Legacy rim', toUserId('user_replay')),
+      {
+        name: 'Cyl',
+        primitiveKind: 'cylinder',
+        dimensions: { radius: 4.6, height: 28 }
+      }
+    );
+    const adapter = await createExactKernelAdapter();
+    let edgeHashes: number[];
+    try {
+      const derived = await adapter.syncDocument(post);
+      edgeHashes = (
+        derived.bodyRepresentations[post.bodyOrder.at(-1)!]?.topology?.edges ??
+        []
+      )
+        .filter((edge) => edge.displayRole !== 'seam')
+        .map((edge) => edge.hash);
+    } finally {
+      adapter.dispose();
+    }
+    const filleted = filletEdges(post, {
+      name: 'Legacy fillet',
+      targetBodyId: post.bodyOrder.at(-1)!,
+      edgeHashes,
+      size: 1
+    });
+    const path = join(directory, 'legacy-rim.openzcad');
+    saveProject(path, filleted.document);
+
+    const report = await replayProject({
+      projectPath: path,
+      edit: {
+        op: 'resize-cylinder',
+        face: { surfaceType: 'cylinder', radius: 4.6 },
+        value: 6.4
+      }
+    });
+    expect(report.edit).toMatchObject({
+      bodyId: filleted.bodyId,
+      route: 'primitive-dimension',
+      outcome: 'refused',
+      refusedBy: 'rebuild'
+    });
+    expect(report.edit!.message).toMatch(/Legacy fillet/);
+  }, 300_000);
+
+  it('never exports over the project through a hard link, even with overwrite', async () => {
+    const original = readFileSync(projectPath);
+    const linked = join(directory, 'linked.arena');
+    linkSync(projectPath, linked);
+    await expect(
+      replayProject({ projectPath, exportArena: linked, overwrite: true })
+    ).rejects.toThrow(/over the project being replayed/);
+    await expect(
+      replayProject({
+        projectPath: linked,
+        exportArena: projectPath,
+        overwrite: true
+      })
+    ).rejects.toThrow(/over the project being replayed/);
+    expect(readFileSync(projectPath)).toEqual(original);
+  }, 300_000);
+
+  it('validates an edit given as null instead of exporting as if none were given', async () => {
+    const fresh = join(directory, 'null-edit.arena');
+    await expect(
+      replayProject({
+        projectPath,
+        edit: null as unknown as ReplayEditSpec,
+        exportArena: fresh
+      })
+    ).rejects.toThrow(/Edit spec: must be a JSON object/);
+    expect(existsSync(fresh)).toBe(false);
+  }, 300_000);
+
+  it('refuses a nearest point too far out to rank faces by', async () => {
+    const far = 1.7e308;
+    await expect(
+      replayProject({
+        projectPath,
+        edit: {
+          op: 'offset-face',
+          face: { surfaceType: 'plane', nearest: { x: far, y: far, z: far } },
+          value: 1
+        }
+      })
+    ).rejects.toThrow(/too far out to rank faces/);
+  }, 300_000);
+
+  it("keeps each concurrent replay's sketch fonts", async () => {
+    const textProject = (name: string, fontFamily: string) => {
+      const sketched = addSketchFeature(
+        createProjectDocument(name, toUserId('user_replay')),
+        {
+          name: `${name} sketch`,
+          planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
+          objects: [
+            {
+              objectKind: 'text',
+              text: 'TEXT',
+              fontFamily,
+              fontStyle: 'regular',
+              size: 20,
+              x: 0,
+              y: 0
+            }
+          ]
+        }
+      );
+      const sketch = findSketch(sketched.document, sketched.sketchId)!;
+      const path = join(directory, `${name}.openzcad`);
+      saveProject(
+        path,
+        extrudeSketch(sketched.document, {
+          name: 'Raised text',
+          sketchId: sketched.sketchId,
+          distance: 5,
+          profiles: [{ all: true, sourceEntityIds: [sketch.objectIds[0]!] }]
+        }).document
+      );
+      return path;
+    };
+    const reports = await Promise.all([
+      replayProject({ projectPath: textProject('sans', 'open-sans') }),
+      replayProject({ projectPath: textProject('serif', 'lora') })
+    ]);
+    for (const report of reports) {
+      const live = report.bodies.filter((body) => !body.consumed);
+      expect(live.reduce((sum, body) => sum + body.volume, 0)).toBeGreaterThan(
+        0
+      );
+      expect(report.warnings.join('\n')).not.toMatch(/font/i);
+    }
   }, 300_000);
 });

@@ -1,0 +1,92 @@
+import { ownEntry } from '@openzcad/shared';
+import type { BodyId, ProjectDocument } from '@openzcad/shared';
+import type { AnyCommand } from '@openzcad/command-system';
+
+import { createdFeatureId, directEditRejection } from './directEdit';
+import {
+  refusingWarningDetail,
+  splitRefusal,
+  validatedFeatureRejection
+} from './featureValidation';
+import type { CommandDiagnostic } from './interaction/machine';
+import type { ValidatedFeatureTarget } from '../hooks/useValidatedFeatureCommit';
+
+export interface DirectEditVerdictInput {
+  command: AnyCommand;
+  targetBodyId: BodyId;
+  /** The candidate's rebuild. */
+  derived: ProjectDocument['derived'];
+  /** The document the edit was applied to; its unit words refusal sizes. */
+  base: ProjectDocument;
+  /** The document changed while the edit validated. */
+  documentMoved: boolean;
+  /**
+   * Every feature the edit can change (a source edit and its downstream
+   * branch, `affectedFeatureTargets`); absent for a plain direct edit,
+   * which is judged by its own label and target body.
+   */
+  validationTargets?: readonly ValidatedFeatureTarget[];
+}
+
+/**
+ * Whether a validated direct edit commits: null when it does, else the
+ * refusal the app shows. The one judgement `useDirectEditCommit` applies to
+ * a rebuilt candidate, shared so headless tools judge an edit as the app
+ * does.
+ */
+export function directEditVerdict(
+  input: DirectEditVerdictInput
+): CommandDiagnostic | null {
+  const { command, targetBodyId, derived, base, documentMoved } = input;
+  let rejection: CommandDiagnostic | null = null;
+  if (input.validationTargets) {
+    for (const target of input.validationTargets) {
+      rejection = validatedFeatureRejection({
+        featureName: target.featureName,
+        ...(target.featureId ? { featureId: target.featureId } : {}),
+        ...(target.dependent ? { dependent: true } : {}),
+        warnings: derived.warnings,
+        ...(derived.featureWarnings
+          ? { featureWarnings: derived.featureWarnings }
+          : {}),
+        bodyPresent: Boolean(
+          ownEntry(derived.bodyRepresentations, target.resultBodyId)
+        ),
+        documentMoved,
+        unit: base
+      });
+      if (rejection) {
+        break;
+      }
+    }
+    if (!rejection && input.validationTargets.length === 0 && documentMoved) {
+      rejection = {
+        message: 'The document changed while the edit was validating.'
+      };
+    }
+    return rejection;
+  }
+  const featureId = createdFeatureId(command);
+  const message = directEditRejection({
+    label: command.label,
+    warnings: derived.warnings,
+    ...(derived.featureWarnings
+      ? { featureWarnings: derived.featureWarnings }
+      : {}),
+    ...(featureId ? { featureId } : {}),
+    bodyPresent: Boolean(ownEntry(derived.bodyRepresentations, targetBodyId)),
+    documentMoved
+  });
+  // Classified exactly as the live preview classifies it
+  // (`offsetPreviewRejection`), so the two cannot word or route the
+  // same refusal differently.
+  const warning = refusingWarningDetail(
+    command.label,
+    derived.warnings,
+    derived.featureWarnings,
+    featureId
+  );
+  return message
+    ? splitRefusal(message, warning?.kernelRefusal ?? warning?.category)
+    : null;
+}
