@@ -556,12 +556,32 @@ export function ExportDialog({
     freshReport.result.bodies.length > 0 &&
     freshReport.result.bodies.every((body) => body.watertight);
   // Acceptance covers the worst known overrun of the files: the one shown.
+  const gatedMeasured = overLimit && worst ? worst.result.maxDeviation : null;
   const accepted =
-    overLimit &&
+    gatedMeasured !== null &&
     acceptance !== null &&
     acceptance.limit === deflection &&
     acceptance.meshDeflection === meshDeflection &&
-    acceptance.measured === worst.result.maxDeviation;
+    acceptance.measured === gatedMeasured;
+  // An acceptance is spent the moment the overrun it covered changes: a file
+  // removed and added back must not bring it back without a fresh accept.
+  useEffect(() => {
+    if (
+      acceptance !== null &&
+      (gatedMeasured === null ||
+        acceptance.measured !== gatedMeasured ||
+        acceptance.limit !== deflection ||
+        acceptance.meshDeflection !== meshDeflection)
+    ) {
+      setAcceptance(null);
+    }
+  }, [acceptance, gatedMeasured, deflection, meshDeflection]);
+  // The units the selection writes now, for a refine still running when it
+  // changes.
+  const checkUnitsRef = useRef(checkUnits);
+  useEffect(() => {
+    checkUnitsRef.current = checkUnits;
+  });
   // The slicer hand-off writes the 3MF alone, in the export unit: it is held
   // on that mesh's check, not on a glTF beside it in the package.
   const slicerCheck = liveSession?.units[exportUnit] ?? null;
@@ -642,8 +662,10 @@ export function ExportDialog({
    * #2080: the mesher takes its chord deviation as a target, not a bound,
    * so a mesh over the limit is remade at a tighter one, a few times at
    * most, until every unit the files use measures within the limit chosen.
-   * A tighter mesh is adopted only once every unit has been checked at it:
-   * a refine that fails part way leaves the last checks standing.
+   * A tighter mesh is adopted only once every unit the selection writes
+   * (as it is when the step lands) has been checked at it: a refine that
+   * fails part way, or one outrun by a format added meanwhile, leaves the
+   * last checks standing.
    */
   async function runRefine() {
     if (!liveSession || !worst || !overLimit || phase !== 'idle') return;
@@ -668,6 +690,9 @@ export function ExportDialog({
             ...(unit === 'mm' ? {} : { units: unit })
           });
         }
+        // A unit added while this step ran was never meshed at `next`: the
+        // files would be written there unchecked. Keep the checks in force.
+        if (!checkUnitsRef.current.every((unit) => results[unit])) break;
         setSession({
           scope: liveSession.scope,
           limit,

@@ -1133,6 +1133,121 @@ describe('ExportDialog', () => {
     expect(screen.getByRole('button', { name: /^Export 3MF/ })).toBeDisabled();
   });
 
+  /**
+   * #2080 review round 3, P1: an acceptance is spent once the overrun it
+   * covered changes, without any re-check. Accepting the glTF's 0.1204 mm,
+   * removing the glTF (0.0991 mm now gates), then adding it back used to
+   * bring the old acceptance back and let the export through.
+   */
+  it('does not bring an acceptance back when the overrun it covered returns', async () => {
+    const user = userEvent.setup();
+    const onCheckQuality = vi.fn<ExportDialogProps['onCheckQuality']>(
+      async (_deflection, options) => ({
+        ...watertight('body_a', 'body_b'),
+        maxDeviation: options?.units === 'cm' ? 0.0991 : 0.1204
+      })
+    );
+    const props = renderDialog({
+      onCheckQuality,
+      exportUnits: 'cm',
+      documentUnits: 'mm',
+      onExportUnitsChange: vi.fn()
+    });
+    const glb = screen.getByRole('checkbox', {
+      name: 'Also export glTF (GLB)'
+    });
+    await user.click(glb);
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await user.click(
+      await screen.findByRole('checkbox', { name: /Accept the 0\.120 mm/ })
+    );
+    const exportButton = screen.getByRole('button', { name: /^Export 3MF/ });
+    expect(exportButton).toBeEnabled();
+
+    await user.click(glb);
+    expect(
+      screen.getByRole('checkbox', { name: /Accept the 0\.099 mm/ })
+    ).not.toBeChecked();
+    expect(exportButton).toBeDisabled();
+
+    await user.click(glb);
+    expect(
+      screen.getByRole('checkbox', { name: /Accept the 0\.120 mm/ })
+    ).not.toBeChecked();
+    expect(exportButton).toBeDisabled();
+    await user.keyboard('{Enter}');
+    expect(props.onExport).not.toHaveBeenCalled();
+    // No re-check ran: the selection alone spent the acceptance.
+    expect(onCheckQuality).toHaveBeenCalledTimes(2);
+  });
+
+  /**
+   * Round 3, P2: a refine adopts a tighter mesh only when every unit the
+   * selection writes was checked at it. A glTF added while the centimetre
+   * 3MF's refine step ran was never meshed at 0.0581 mm, so the dialog
+   * keeps the checks in force and asks for the glTF's.
+   */
+  it('does not adopt a refined mesh a format added during the refine was not checked at', async () => {
+    const user = userEvent.setup();
+    let release!: () => void;
+    const held = new Promise<void>((done) => {
+      release = done;
+    });
+    const onCheckQuality = vi.fn<ExportDialogProps['onCheckQuality']>(
+      async (deflection) => {
+        if (deflection < 0.08) {
+          await held;
+          return { ...watertight('body_a', 'body_b'), maxDeviation: 0.0712 };
+        }
+        return { ...watertight('body_a', 'body_b'), maxDeviation: 0.0991 };
+      }
+    );
+    const props = renderDialog({
+      onCheckQuality,
+      exportUnits: 'cm',
+      documentUnits: 'mm',
+      onExportUnitsChange: vi.fn()
+    });
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await user.click(
+      await screen.findByRole('button', { name: 'Refine mesh' })
+    );
+    await waitFor(() =>
+      expect(onCheckQuality).toHaveBeenLastCalledWith(
+        0.0581,
+        expect.objectContaining({ units: 'cm' })
+      )
+    );
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Also export glTF (GLB)' })
+    );
+    release();
+
+    expect(
+      await screen.findByText(
+        'Not checked yet: glTF (GLB) in millimeters. Re-check to include it.'
+      )
+    ).toBeInTheDocument();
+    // The refine has finished: the check control is live again.
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: /Re-check watertightness/ })
+      ).not.toHaveAttribute('aria-disabled')
+    );
+    expect(screen.getByRole('button', { name: /^Export 3MF/ })).toBeDisabled();
+    expect(screen.getByText('Over tolerance')).toBeInTheDocument();
+    expect(
+      screen.getByText(/measured deviation 0\.099 mm exceeds the 0\.08 mm/)
+    ).toBeInTheDocument();
+    await user.keyboard('{Enter}');
+    expect(props.onExport).not.toHaveBeenCalled();
+    expect(onCheckQuality).toHaveBeenCalledTimes(2);
+  });
+
   it('lets a quality change clear an over-limit verdict as stale', async () => {
     const user = userEvent.setup();
     const props = renderDialog({
