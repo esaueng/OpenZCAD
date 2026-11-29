@@ -695,7 +695,10 @@ import {
   oneTapAppApprovalFromSearch
 } from './lib/appSignInApproval';
 import {
-  clickedMeshExportUnits,
+  meshProducerAtClick,
+  startMeshExportAtClick
+} from './lib/meshExportClick';
+import {
   meshToleranceOverrunClause,
   meshToleranceOverrunNote,
   type MeshToleranceOverrun
@@ -24166,18 +24169,18 @@ export function App() {
     if (!target || !doc) {
       return;
     }
-    // #2080: the unit is read at the click, the one the dialog showed and any
-    // accepted deviation was measured in, never after the solve below.
-    const units = clickedMeshExportUnits(
-      tolerances.overLimit,
-      exportUnitsFor(doc.units)
-    );
     const source = doc;
-    void Promise.all([
-      import('./lib/meshExportPackage'),
-      solvedExportTarget(target, source)
-    ]).then(
-      ([lazy, solved]) =>
+    // #2080: the unit is read at the click, the one the dialog showed and any
+    // accepted deviation was measured in, never after the solve.
+    void startMeshExportAtClick({
+      overLimit: tolerances.overLimit,
+      preferredUnits: () => exportUnitsFor(source.units),
+      solve: () =>
+        Promise.all([
+          import('./lib/meshExportPackage'),
+          solvedExportTarget(target, source)
+        ]),
+      write: ([lazy, solved], units) =>
         lazy.exportMesh({
           format,
           deflection,
@@ -24190,9 +24193,9 @@ export function App() {
           runExportJob,
           exportModel: geometry.exportModel
         }),
-      (error: unknown) =>
+      fail: (error) =>
         setStatus(errorMessage(error, 'That configuration cannot be exported.'))
-    );
+    });
   }
 
   /**
@@ -24213,8 +24216,6 @@ export function App() {
     if (!written || !doc) {
       return;
     }
-    // #2080: read at the click, as the mesh export does.
-    const units = clickedMeshExportUnits(overLimit, exportUnitsFor(doc.units));
     const source = doc;
     const { bodyIds, allShownBodies, rowName } = written;
     const slicer = DESKTOP_SLICERS.find((entry) => entry.id === target);
@@ -24229,34 +24230,36 @@ export function App() {
         slicer
           ? `Opened ${bodies} in ${slicer.label} as ${fileName}.`
           : `Downloaded ${bodies} as ${fileName}. Open it from your browser’s downloads in your slicer.`,
-      produce: async (options) => {
-        const { document: exported } = await solvedExportTarget(
-          written,
-          source
-        );
-        const result = await geometry.exportModel('3mf', exported, bodyIds, {
-          deflection,
-          ...tolerances,
-          ...(allShownBodies ? { allShownBodies: true } : {}),
-          units,
-          ...options
-        });
-        if (!('data' in result)) {
-          throw new Error('The 3MF export returned no file.');
+      // #2080: the unit is read at the click, as the mesh export does.
+      produce: meshProducerAtClick({
+        overLimit,
+        preferredUnits: () => exportUnitsFor(source.units),
+        solve: () => solvedExportTarget(written, source),
+        write: async ({ document: exported }, units, options) => {
+          const result = await geometry.exportModel('3mf', exported, bodyIds, {
+            deflection,
+            ...tolerances,
+            ...(allShownBodies ? { allShownBodies: true } : {}),
+            units,
+            ...options
+          });
+          if (!('data' in result)) {
+            throw new Error('The 3MF export returned no file.');
+          }
+          return {
+            save: () =>
+              slicer
+                ? openInDesktopSlicer(slicer.id, fileName, result.data)
+                : saveCadBinaryFile(fileName, '3mf', result.data),
+            warnings: result.warnings.length,
+            ...(overLimit ? { overLimit } : {}),
+            ...(result.bodyCount !== undefined
+              ? { bodyCount: result.bodyCount }
+              : {}),
+            ...(result.scope ? { scope: result.scope } : {})
+          };
         }
-        return {
-          save: () =>
-            slicer
-              ? openInDesktopSlicer(slicer.id, fileName, result.data)
-              : saveCadBinaryFile(fileName, '3mf', result.data),
-          warnings: result.warnings.length,
-          ...(overLimit ? { overLimit } : {}),
-          ...(result.bodyCount !== undefined
-            ? { bodyCount: result.bodyCount }
-            : {}),
-          ...(result.scope ? { scope: result.scope } : {})
-        };
-      }
+      })
     });
   }
 
