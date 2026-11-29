@@ -104,11 +104,14 @@ describe('EncryptedShareLinks (slice 5-10)', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Create link' }));
     group = screen.getByRole('group', { name: 'Confirm sharing' });
+    await userEvent.type(within(group).getByLabelText('Recovery key'), 'KEY');
     await userEvent.click(
-      within(group).getByRole('button', { name: 'Confirm with passkey' })
+      within(group).getByRole('button', { name: 'Confirm with recovery key' })
     );
     await waitFor(() => expect(client.create).toHaveBeenCalledOnce());
-    expect(client.confirm).toHaveBeenCalledWith('proj_x', 'passkey');
+    expect(client.confirm).toHaveBeenCalledWith('proj_x', {
+      recoveryKey: 'KEY'
+    });
     expect(client.create).toHaveBeenCalledWith('proj_x', 'view');
   });
 
@@ -902,6 +905,13 @@ describe('EncryptedShareLinks speed', () => {
       'canceled or timed out'
     );
     expect(client.create).not.toHaveBeenCalled();
+    // The passkey can still be tried again from the form.
+    expect(group).toHaveTextContent(
+      'To create the link, confirm with your passkey or recovery key.'
+    );
+    expect(
+      within(group).getByRole('button', { name: 'Confirm with passkey' })
+    ).toBeVisible();
     await userEvent.type(within(group).getByLabelText('Recovery key'), 'KEY');
     await userEvent.click(
       within(group).getByRole('button', { name: 'Confirm with recovery key' })
@@ -962,6 +972,8 @@ describe('EncryptedShareLinks speed', () => {
     expect(screen.getByRole('radio', { name: 'Tweak' })).toBeEnabled();
   });
 
+  // `passkey: false` also stands for an account whose passkey this app cannot
+  // prompt for: the desktop and iPhone and iPad apps.
   it('asks for the recovery key without a passkey prompt when the account has none', async () => {
     const client = fakeClient([
       { links: [], retired: [], needsConfirmation: true, passkey: false }
@@ -970,9 +982,14 @@ describe('EncryptedShareLinks speed', () => {
     await userEvent.click(
       await screen.findByRole('button', { name: 'Create link' })
     );
+    const group = screen.getByRole('group', { name: 'Confirm sharing' });
+    expect(group).toHaveTextContent(
+      'To create the link, confirm with your recovery key.'
+    );
+    expect(group).not.toHaveTextContent(/passkey/i);
     expect(
-      screen.getByRole('group', { name: 'Confirm sharing' })
-    ).toBeInTheDocument();
+      within(group).queryByRole('button', { name: 'Confirm with passkey' })
+    ).not.toBeInTheDocument();
     expect(client.confirm).not.toHaveBeenCalled();
   });
 
@@ -1276,6 +1293,10 @@ describe('EncryptedShareLinks one click and confirm by (L11 §4)', () => {
     );
     const group = screen.getByRole('group', { name: 'Confirm sharing' });
     expect(within(group).getByLabelText('Recovery key')).toBeVisible();
+    expect(group).toHaveTextContent('Confirm with your recovery key.');
+    expect(
+      within(group).queryByRole('button', { name: 'Confirm with passkey' })
+    ).not.toBeInTheDocument();
     expect(client.confirm).not.toHaveBeenCalled();
     await userEvent.click(
       within(group).getByRole('button', { name: 'Cancel' })

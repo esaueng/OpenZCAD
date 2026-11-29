@@ -45,7 +45,8 @@ import {
   Settings2,
   ShieldCheck,
   Trash2,
-  UserRound
+  UserRound,
+  X
 } from 'lucide-react';
 import {
   anthropicThinkingOffType,
@@ -192,6 +193,8 @@ interface SettingsPageProps {
   projectInvitationPending?: boolean;
   projectInvitationError?: string | null;
   desktopAuthorizationAttempt?: string | null;
+  /** The iPhone and iPad app's sheet: approve in one tap, no code. */
+  desktopAuthorizationOneTap?: boolean;
   desktopAuthorizationApproved?: boolean;
   desktopAuthorizationCode?: string;
   /**
@@ -800,6 +803,7 @@ export function SettingsPage({
   projectInvitationPending = false,
   projectInvitationError = null,
   desktopAuthorizationAttempt = null,
+  desktopAuthorizationOneTap = false,
   desktopAuthorizationApproved = false,
   desktopAuthorizationCode = '',
   workspaceOpen = true,
@@ -1259,6 +1263,11 @@ export function SettingsPage({
     if (query) changeQuery('');
     contentRef.current?.scrollTo?.({ top: 0 });
   };
+  // The section the nav marks as open. The compact list is a drill-down
+  // whose sections all open one tap away, none of them shown beside it, so
+  // it marks none: a tint left on the last section opened read as a second,
+  // stuck selection beside the row under the finger.
+  const navCurrent = compact ? null : active;
   const activeLabel =
     visibleSections.find((section) => section.id === active)?.label ??
     'Settings';
@@ -1329,12 +1338,12 @@ export function SettingsPage({
                   ))}
                 <button
                   type="button"
-                  className={active === section.id ? 'active' : ''}
+                  className={navCurrent === section.id ? 'active' : ''}
                   // Named outright: the label is a span beside a decorative
                   // icon, and a narrow rail once hid it entirely.
                   aria-label={section.label}
                   data-section={compact ? section.id : undefined}
-                  aria-current={active === section.id ? 'page' : undefined}
+                  aria-current={navCurrent === section.id ? 'page' : undefined}
                   title={section.detail}
                   onClick={() =>
                     compact
@@ -1448,7 +1457,13 @@ export function SettingsPage({
               title={`${backLabel} (Esc)`}
               onClick={close}
             >
-              <ArrowLeft size={14} aria-hidden="true" />
+              {/* On a phone the label is hidden, and a bare arrow here read
+                  as a second Back beside a section's own. */}
+              {compact ? (
+                <X size={20} aria-hidden="true" />
+              ) : (
+                <ArrowLeft size={14} aria-hidden="true" />
+              )}
               {backLabel}
             </button>
           </div>
@@ -2684,7 +2699,23 @@ export function SettingsPage({
                               desktopAuthorizationApproved ? 'success' : 'info'
                             }
                             action={
-                              desktopAuthorizationApproved ? null : (
+                              desktopAuthorizationApproved ? null : desktopAuthorizationOneTap ? (
+                                <span className="settings-button-row">
+                                  <button
+                                    className="primary"
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      void onApproveDesktopLogin().catch(
+                                        () => undefined
+                                      )
+                                    }
+                                  >
+                                    <LogIn size={14} aria-hidden="true" />
+                                    Connect this app
+                                  </button>
+                                </span>
+                              ) : (
                                 <span className="settings-button-row">
                                   <label className="settings-field-inline">
                                     <span>App code</span>
@@ -2723,8 +2754,12 @@ export function SettingsPage({
                             }
                           >
                             {desktopAuthorizationApproved
-                              ? 'The OpenZCAD app is connected. You can return to it.'
-                              : 'Enter the 8-character code shown in the OpenZCAD app before connecting this cloud profile.'}
+                              ? desktopAuthorizationOneTap
+                                ? 'Connected. Returning to the OpenZCAD app…'
+                                : 'The OpenZCAD app is connected. You can return to it.'
+                              : desktopAuthorizationOneTap
+                                ? `Connect the OpenZCAD app on this iPhone or iPad to ${session.email ?? 'your account'}.`
+                                : 'Enter the 8-character code shown in the OpenZCAD app before connecting this cloud profile.'}
                           </Notice>
                         ) : null}
                       </>

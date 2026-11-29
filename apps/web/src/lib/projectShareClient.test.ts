@@ -212,6 +212,33 @@ describe('project share link client', () => {
     });
     expect(() => shareTokenHeaders('  ')).toThrow('Share token is required.');
   });
+
+  it('builds share URLs on the hosted service from the iPhone and iPad and desktop apps', () => {
+    const token = 'a'.repeat(43);
+    type TauriWindow = Window & { __TAURI_INTERNALS__?: unknown };
+    try {
+      vi.stubGlobal('location', {
+        protocol: 'zcad-ipad:',
+        hostname: 'app',
+        href: 'zcad-ipad://app/',
+        origin: 'zcad-ipad://app'
+      });
+      expect(buildShareLinkUrl(token)).toBe(`https://zcad.app/#share=${token}`);
+      vi.stubGlobal('location', {
+        protocol: 'tauri:',
+        hostname: 'localhost',
+        href: 'tauri://localhost/',
+        origin: 'tauri://localhost'
+      });
+      (window as TauriWindow).__TAURI_INTERNALS__ = {};
+      expect(buildShareLinkUrl(token)).toBe(`https://zcad.app/#share=${token}`);
+    } finally {
+      vi.unstubAllGlobals();
+      delete (window as TauriWindow).__TAURI_INTERNALS__;
+    }
+    // A browser page, self-hosted or not, keeps its own origin.
+    expect(buildShareLinkUrl(token)).toBe(`${location.origin}/#share=${token}`);
+  });
 });
 
 describe('share links without history (L08)', () => {

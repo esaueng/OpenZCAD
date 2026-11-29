@@ -125,6 +125,33 @@ describe('compact Settings', () => {
     expect(props.onClose).not.toHaveBeenCalled();
   });
 
+  it('marks no row of the list as selected, before or after a push', () => {
+    // A return visit that last stood in Account still opens on the list.
+    updateSettingsViewState({
+      activeSection: 'account',
+      sectionRequested: false
+    });
+    renderCompact();
+    const sections = within(
+      screen.getByRole('complementary', { name: 'Settings sections' })
+    );
+    const marked = () =>
+      sections
+        .getAllByRole('button')
+        .filter(
+          (row) =>
+            row.classList.contains('active') || row.hasAttribute('aria-current')
+        );
+    expect(page()).toHaveClass('is-compact-list');
+    expect(marked()).toEqual([]);
+    fireEvent.click(sections.getByRole('button', { name: 'Controls' }));
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Back to all settings' })
+    );
+    expect(page()).toHaveClass('is-compact-list');
+    expect(marked()).toEqual([]);
+  });
+
   it('moves focus to a pushed section’s heading, and back to its row', () => {
     renderCompact();
     const row = screen.getByRole('button', { name: 'Appearance' });
@@ -157,6 +184,14 @@ describe('compact Settings', () => {
       'Appearance'
     );
     expect(screen.getByRole('heading', { level: 1 })).toHaveFocus();
+  });
+
+  it('closes with an ×, not an arrow beside a section’s own Back', () => {
+    renderCompact();
+    fireEvent.click(screen.getByRole('button', { name: 'Account' }));
+    const close = screen.getByRole('button', { name: /^Close settings/ });
+    expect(close.querySelector('svg.lucide-x')).not.toBeNull();
+    expect(close.querySelector('svg.lucide-arrow-left')).toBeNull();
   });
 
   it('steps back from a section on Escape before closing', () => {

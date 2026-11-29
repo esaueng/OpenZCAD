@@ -690,6 +690,10 @@ import {
   type DesktopMenuCommand
 } from './lib/desktopBridge';
 import { isIosShell, nativeSignIn, NativeShellError } from './lib/nativeShell';
+import {
+  iosSignInCallbackUrl,
+  oneTapAppApprovalFromSearch
+} from './lib/appSignInApproval';
 import type { MeshExportPackage } from './lib/meshExportPackage';
 import {
   cloudFunctionsAreEnabled,
@@ -3346,6 +3350,12 @@ export function App() {
   const [desktopAuthorizationAttempt] = useState(
     desktopAuthorizationAttemptFromLocation
   );
+  // The iPhone and iPad app's sheet approves in one tap, without a code.
+  const [desktopAuthorizationOneTap] = useState(
+    () =>
+      desktopAuthorizationAttempt !== null &&
+      oneTapAppApprovalFromSearch(globalThis.location.search)
+  );
   const [pendingInvitationToken, setPendingInvitationToken] = useState(() => {
     // An explicit public link supersedes an invitation retained for sign-in.
     if (captureProjectShareRequest() !== null) {
@@ -3933,7 +3943,9 @@ export function App() {
     pendingInvitationToken
       ? 'Sign in to open the shared project automatically.'
       : desktopAuthorizationAttempt
-        ? 'Sign in if needed, then approve the OpenZCAD app.'
+        ? desktopAuthorizationOneTap
+          ? 'Sign in with your email to connect the OpenZCAD app.'
+          : 'Sign in if needed, then approve the OpenZCAD app.'
         : // Settings' own footer says where changes save; the header is
           // for news (an error, a sign-in step), not a second copy of it.
           ''
@@ -17779,6 +17791,21 @@ export function App() {
     setSettingsBusy(true);
     setSettingsMessage('Connecting the OpenZCAD app…');
     try {
+      if (desktopAuthorizationOneTap) {
+        const approval = await api.approveAppLogin(desktopAuthorizationAttempt);
+        const callback = iosSignInCallbackUrl(
+          approval.callbackUrl,
+          desktopAuthorizationAttempt
+        );
+        if (!callback) {
+          throw new Error('The server returned an unexpected app sign-in.');
+        }
+        setDesktopAuthorizationApproved(true);
+        setSettingsMessage('Connected. Returning to the OpenZCAD app…');
+        // The app's sign-in sheet takes this and closes itself.
+        globalThis.location.assign(callback);
+        return;
+      }
       await api.approveDesktopLogin(
         desktopAuthorizationAttempt,
         desktopAuthorizationCode
@@ -40395,6 +40422,7 @@ export function App() {
           projectInvitationPending={pendingInvitationToken !== null}
           projectInvitationError={pendingInvitationError}
           desktopAuthorizationAttempt={desktopAuthorizationAttempt}
+          desktopAuthorizationOneTap={desktopAuthorizationOneTap}
           desktopAuthorizationApproved={desktopAuthorizationApproved}
           desktopAuthorizationCode={desktopAuthorizationCode}
           workspaceOpen={doc !== null}

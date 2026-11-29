@@ -86,8 +86,9 @@ export interface EncryptedShareLinksState {
    */
   readonly confirmedUntil?: number | null;
   /**
-   * The account has a passkey, so Create link confirms with it straight
-   * away; without one it asks for the recovery key.
+   * The account has a passkey and this app can prompt for it, so Create
+   * link confirms with it straight away; otherwise it asks for the
+   * recovery key, and the form offers no passkey.
    */
   readonly passkey?: boolean;
   /** Links turned off because the owner's identity changed. */
@@ -183,10 +184,12 @@ export interface EncryptedShareLinkClient {
 /** The page's client: crypto loads with the first encrypted dialog. */
 export const pageEncryptedShareLinkClient: EncryptedShareLinkClient = {
   async list(projectId, options) {
-    const [{ encryptedShareLinks }, links] = await Promise.all([
-      import('../lib/e2ee/encryptedProjects'),
-      import('../lib/e2ee/shareLinks')
-    ]);
+    const [{ encryptedShareLinks }, links, { passkeysAvailable }] =
+      await Promise.all([
+        import('../lib/e2ee/encryptedProjects'),
+        import('../lib/e2ee/shareLinks'),
+        import('../lib/e2ee/passkeys')
+      ]);
     const { ctx, hasPasskey } = await encryptedShareLinks();
     let upkeepError: string | null = null;
     const upkeep =
@@ -258,7 +261,9 @@ export const pageEncryptedShareLinkClient: EncryptedShareLinkClient = {
         view.isOwner && !links.delegationNeedsConfirming(view.delegation)
           ? (view.delegation.delegation?.expiresAt ?? null)
           : null,
-      passkey: hasPasskey(),
+      // The desktop and iPhone and iPad apps cannot run a passkey prompt
+      // (`passkeysAvailable`), so there the recovery key is the only way.
+      passkey: passkeysAvailable() && hasPasskey(),
       retired: work?.retired ?? [],
       removalNotice: work?.notice ?? null,
       removalLinks: work?.removalLinks ?? [],
@@ -891,9 +896,9 @@ export function EncryptedShareLinks({
           aria-label="Confirm sharing"
         >
           <p className="sharing-tag">
-            {createAfterConfirm
-              ? 'To create the link, confirm with your passkey or recovery key.'
-              : 'Confirm with your passkey or recovery key.'}{' '}
+            {`${createAfterConfirm ? 'To create the link, confirm' : 'Confirm'} with your ${
+              state?.passkey ? 'passkey or recovery key' : 'recovery key'
+            }.`}{' '}
             Visitors trust a link only while you have confirmed it in the last
             30 days.
           </p>
@@ -925,19 +930,21 @@ export function EncryptedShareLinks({
             >
               Confirm with recovery key
             </button>
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() =>
-                void run('confirm', async () => {
-                  await client.confirm(projectId, 'passkey');
-                  setConfirming(false);
-                  await finishConfirm();
-                })
-              }
-            >
-              Confirm with passkey
-            </button>
+            {state?.passkey ? (
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() =>
+                  void run('confirm', async () => {
+                    await client.confirm(projectId, 'passkey');
+                    setConfirming(false);
+                    await finishConfirm();
+                  })
+                }
+              >
+                Confirm with passkey
+              </button>
+            ) : null}
             <button
               type="button"
               disabled={disabled}

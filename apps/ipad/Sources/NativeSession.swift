@@ -154,7 +154,9 @@ final class NativeSession {
         let verifier = Self.randomSecret()
         let state = Self.randomSecret()
         let (data, response) = try await http.postJSON("/api/auth/desktop/start", [
-            "clientId": NativeAPI.clientId, "state": state, "codeChallenge": Self.pkceChallenge(verifier)
+            "clientId": NativeAPI.clientId, "state": state, "codeChallenge": Self.pkceChallenge(verifier),
+            // This build takes the one-tap approval's callback (NativeSignIn).
+            "approval": "callback"
         ])
         guard (200..<300).contains(response.statusCode) else {
             throw NativeHTTP.serverError(data, fallback: "Sign-in is unavailable.")
@@ -171,15 +173,19 @@ final class NativeSession {
     }
 
     /// One exchange attempt: false while the browser has not approved yet,
-    /// true once a new session is installed.
-    func exchange(_ pending: PendingSignIn) async throws -> Bool {
+    /// true once a new session is installed. `proof` is the one-time approval
+    /// proof the sign-in sheet received; an attempt approved in one tap is
+    /// redeemed only with it.
+    func exchange(_ pending: PendingSignIn, proof: String? = nil) async throws -> Bool {
         guard pending.expiresAt > now() else {
             throw NativeSessionError(message: "The sign-in attempt expired. Start again.")
         }
-        let (data, response) = try await http.postJSON("/api/auth/desktop/exchange", [
+        var body = [
             "attemptId": pending.attemptId, "clientId": NativeAPI.clientId,
             "state": pending.state, "verifier": pending.verifier
-        ])
+        ]
+        if let proof { body["proof"] = proof }
+        let (data, response) = try await http.postJSON("/api/auth/desktop/exchange", body)
         if response.statusCode == 202 {
             guard (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["status"] as? String == "pending"
             else { throw NativeSessionError.invalidResponse }

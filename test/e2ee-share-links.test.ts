@@ -521,6 +521,66 @@ describe('creating a link (slice 5-10)', { timeout: 120_000 }, () => {
     expect((await served(srv, 'A'.repeat(43))).status).toBe(404);
   });
 
+  it('builds created and listed links on the hosted service in the shells, and on the page’s origin in a browser', async () => {
+    const { srv, laptop, projectId } = await linkedProject();
+    await delegate(laptop);
+    // The page's own context, as `encryptedShareLinks` makes it: no origin.
+    const { origin: _origin, ...pageContext } = laptop.shareLinks;
+    const stubPage = (origin: string, desktop = false) => {
+      const url = new URL(origin);
+      vi.stubGlobal('location', {
+        protocol: url.protocol,
+        hostname: url.hostname,
+        href: `${origin}/`,
+        origin
+      });
+      if (desktop) vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    };
+    /** The link the dialog copies after the project is opened again. */
+    const reopened = async () =>
+      (await listShareLinks(page(srv, laptop).shareLinks, projectId)).links[0]!
+        .url;
+    try {
+      stubPage('zcad-ipad://app');
+      const created = await createShareLink(pageContext, projectId, 'view');
+      expect(created.url).toMatch(/^https:\/\/zcad\.app\/#share=/);
+      expect((await listShareLinks(pageContext, projectId)).links[0]!.url).toBe(
+        created.url
+      );
+      const { origin: _reloaded, ...reopenedContext } = page(
+        srv,
+        laptop
+      ).shareLinks;
+      expect(
+        (await listShareLinks(reopenedContext, projectId)).links[0]!.url
+      ).toBe(created.url);
+      expect((await visit(srv, created.url)).verified.shareId).toBe(
+        created.shareId
+      );
+
+      vi.unstubAllGlobals();
+      stubPage('tauri://localhost', true);
+      expect(
+        (await listShareLinks(reopenedContext, projectId)).links[0]!.url
+      ).toBe(created.url);
+
+      // A browser page, self-hosted included, keeps its own origin.
+      vi.unstubAllGlobals();
+      stubPage('https://cad.example.com');
+      expect(
+        (await listShareLinks(reopenedContext, projectId)).links[0]!.url
+      ).toBe(
+        created.url.replace('https://zcad.app/', 'https://cad.example.com/')
+      );
+      // A context that names its origin keeps it.
+      expect(await reopened()).toBe(
+        created.url.replace('https://zcad.app/', 'https://app.example/')
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('lets a page save that still names the head the link replaced land on top', async () => {
     const { srv, laptop, projectId } = await linkedProject();
     await delegate(laptop);
