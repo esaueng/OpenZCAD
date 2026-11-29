@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   statSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync
@@ -242,7 +243,9 @@ describe('replayProject', () => {
     });
     expect(first.arena!.path).not.toBe(second.arena!.path);
     for (const report of [first, second]) {
-      expect(report.arena!.path.startsWith(`${output}/body-`)).toBe(true);
+      expect(
+        report.arena!.path.startsWith(join(realpathSync(output), 'body-'))
+      ).toBe(true);
       expect(readFileSync(report.arena!.path).length).toBe(report.arena!.bytes);
     }
   }, 300_000);
@@ -620,6 +623,11 @@ describe('replayProject', () => {
     writeFileSync(other, 'previous arena');
     expect(() => writeArenaFile(other, arena)).toThrow(/already exists/);
     expect(readFileSync(other, 'utf8')).toBe('previous arena');
+
+    // A write that fails after the exclusive create leaves no partial file.
+    const failed = join(directory, 'raced-failed.arena');
+    expect(() => writeArenaFile(failed, 42 as unknown as Uint8Array)).toThrow();
+    expect(existsSync(failed)).toBe(false);
 
     // A fresh path is written completely, with the umask's permissions.
     const fresh = join(directory, 'raced-fresh.arena');

@@ -23,6 +23,7 @@ import {
   openSync,
   readFileSync,
   realpathSync,
+  rmSync,
   statSync,
   writeFileSync
 } from 'node:fs';
@@ -492,10 +493,16 @@ export function writeArenaFile(path: string, bytes: Uint8Array): void {
       throw new Error(existsMessage(path), { cause: error });
     throw error;
   }
+  let written = false;
   try {
     writeFileSync(fd, bytes);
+    written = true;
   } finally {
     closeSync(fd);
+    // A failed write (a full disk) leaves no partial arena behind. The file
+    // is the one this call just created exclusively, so removing it touches
+    // nothing that existed before.
+    if (!written) rmSync(path, { force: true });
   }
 }
 
@@ -511,8 +518,11 @@ function exportArenaFile(
     writeArenaFile(exportArena, bytes);
     return exportArena;
   }
+  // Resolve the directory first, so a symlink followed by `..` names the
+  // directory the filesystem walks to, not the one `join` would spell.
+  const directory = realpathSync(exportArena.directory);
   for (let attempt = 0; ; attempt += 1) {
-    const path = join(exportArena.directory, freshArenaName());
+    const path = join(directory, freshArenaName());
     try {
       writeArenaFile(path, bytes);
       return path;
