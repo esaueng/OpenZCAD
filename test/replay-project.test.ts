@@ -189,26 +189,26 @@ describe('replayProject', () => {
       face: { surfaceType: 'torus', radius: ROOT },
       value: ROOT + 1
     };
+    // The project, and a symlink to it, either way round.
     await expect(
       replayProject({ projectPath, exportArena: projectPath })
-    ).rejects.toThrow(/over the project being replayed/);
-    // Not even with overwrite, and not through a symlink to it.
+    ).rejects.toThrow(/already exists \(it is the project being replayed\)/);
     const alias = join(directory, 'alias.openzcad');
     symlinkSync(projectPath, alias);
     await expect(
-      replayProject({ projectPath, exportArena: alias, overwrite: true })
-    ).rejects.toThrow(/over the project being replayed/);
+      replayProject({ projectPath, exportArena: alias })
+    ).rejects.toThrow(/already exists/);
     await expect(
       replayProject({ projectPath: alias, exportArena: projectPath })
-    ).rejects.toThrow(/over the project being replayed/);
+    ).rejects.toThrow(/already exists/);
     expect(readFileSync(projectPath)).toEqual(original);
 
-    // An existing file stays unless the caller says to replace it.
+    // Any other existing file is refused and left as it was.
     const existing = join(directory, 'existing.arena');
     writeFileSync(existing, 'keep');
     await expect(
       replayProject({ projectPath, edit, exportArena: existing })
-    ).rejects.toThrow(/already exists; pass --force/);
+    ).rejects.toThrow(/already exists; choose a new path or delete/);
     expect(readFileSync(existing, 'utf8')).toBe('keep');
 
     // A selector that picks no face fails before the arena is written.
@@ -222,13 +222,29 @@ describe('replayProject', () => {
     ).rejects.toThrow(/No torus face/);
     expect(existsSync(fresh)).toBe(false);
 
-    const report = await replayProject({
-      projectPath,
-      exportArena: existing,
-      overwrite: true
-    });
+    // A fresh path is written completely.
+    const report = await replayProject({ projectPath, exportArena: fresh });
+    expect(report.arena!.path).toBe(fresh);
     expect(report.arena!.bytes).toBeGreaterThan(0);
-    expect(readFileSync(existing, 'utf8')).not.toBe('keep');
+    expect(readFileSync(fresh).length).toBe(report.arena!.bytes);
+  }, 300_000);
+
+  it('gives every default export a fresh file of its own', async () => {
+    const output = join(directory, 'replay-output');
+    mkdirSync(output);
+    const first = await replayProject({
+      projectPath,
+      exportArena: { directory: output }
+    });
+    const second = await replayProject({
+      projectPath,
+      exportArena: { directory: output }
+    });
+    expect(first.arena!.path).not.toBe(second.arena!.path);
+    for (const report of [first, second]) {
+      expect(report.arena!.path.startsWith(`${output}/body-`)).toBe(true);
+      expect(readFileSync(report.arena!.path).length).toBe(report.arena!.bytes);
+    }
   }, 300_000);
 
   it('refuses an extrude far-cap offset past its depth as the app does, before the kernel', async () => {
@@ -468,20 +484,16 @@ describe('replayProject', () => {
     expect(report.edit!.message).toMatch(/Legacy fillet/);
   }, 300_000);
 
-  it('never exports over the project through a hard link, even with overwrite', async () => {
+  it('never exports over the project through a hard link', async () => {
     const original = readFileSync(projectPath);
     const linked = join(directory, 'linked.arena');
     linkSync(projectPath, linked);
     await expect(
-      replayProject({ projectPath, exportArena: linked, overwrite: true })
-    ).rejects.toThrow(/over the project being replayed/);
+      replayProject({ projectPath, exportArena: linked })
+    ).rejects.toThrow(/already exists/);
     await expect(
-      replayProject({
-        projectPath: linked,
-        exportArena: projectPath,
-        overwrite: true
-      })
-    ).rejects.toThrow(/over the project being replayed/);
+      replayProject({ projectPath: linked, exportArena: projectPath })
+    ).rejects.toThrow(/already exists/);
     expect(readFileSync(projectPath)).toEqual(original);
   }, 300_000);
 
@@ -559,7 +571,7 @@ describe('replayProject', () => {
 
   it('never exports over the project through a symlinked directory and ..', async () => {
     // projects/sub/../part.openzcad is the project; exports/link points at
-    // projects/sub, so exports/link/../part.openzcad opens the project
+    // projects/sub, so exports/link/../part.openzcad names the project
     // while reading lexically as exports/part.openzcad.
     const projects = join(directory, 'projects');
     mkdirSync(join(projects, 'sub'), { recursive: true });
@@ -572,41 +584,53 @@ describe('replayProject', () => {
     await expect(
       replayProject({
         projectPath: project,
-        exportArena: `${exportsDir}/link/../part.openzcad`,
-        overwrite: true
+        exportArena: `${exportsDir}/link/../part.openzcad`
       })
-    ).rejects.toThrow(/over the project being replayed/);
+    ).rejects.toThrow(/already exists/);
     expect(readFileSync(project)).toEqual(original);
   }, 300_000);
 
-  it('decides the export on the file it opened, not on the path checked earlier', () => {
-    // A link to the input appearing at the destination after the path check
-    // (the race), simulated by creating it before the write step.
+  it('creates the arena exclusively, whatever the path check saw', () => {
+    // Links to the input appearing at the destination after the path check
+    // (the race), simulated by calling the write step directly.
     const project = join(directory, 'raced.openzcad');
     writeFileSync(project, readFileSync(projectPath));
-    const stat = statSync(project, { bigint: true });
-    const input = { dev: stat.dev, ino: stat.ino };
     const original = readFileSync(project);
-    const destination = join(directory, 'raced.arena');
-    linkSync(project, destination);
     const arena = Uint8Array.of(1, 2, 3);
-    expect(() =>
-      writeArenaFile(destination, arena, { overwrite: true, input })
-    ).toThrow(/over the project being replayed/);
-    expect(() =>
-      writeArenaFile(destination, arena, { overwrite: false, input })
-    ).toThrow(/already exists/);
-    const symlinked = join(directory, 'raced-symlink.arena');
-    symlinkSync(project, symlinked);
-    expect(() =>
-      writeArenaFile(symlinked, arena, { overwrite: true, input })
-    ).toThrow(/through a symlink|over the project/);
+    const hardLink = join(directory, 'raced-hard.arena');
+    linkSync(project, hardLink);
+    const symlink = join(directory, 'raced-symlink.arena');
+    symlinkSync(project, symlink);
+    const linkDir = join(directory, 'raced-dir');
+    mkdirSync(join(directory, 'raced-sub'));
+    symlinkSync(join(directory, 'raced-sub'), linkDir);
+    for (const destination of [
+      project,
+      hardLink,
+      symlink,
+      `${linkDir}/../raced.openzcad`
+    ])
+      expect(() => writeArenaFile(destination, arena)).toThrow(
+        /already exists; choose a new path or delete the old arena/
+      );
     expect(readFileSync(project)).toEqual(original);
 
-    // An ordinary destination is replaced whole.
+    // An unrelated existing file is left as it was.
     const other = join(directory, 'other.arena');
-    writeFileSync(other, 'a much longer previous arena');
-    writeArenaFile(other, arena, { overwrite: true, input });
-    expect(new Uint8Array(readFileSync(other))).toEqual(arena);
+    writeFileSync(other, 'previous arena');
+    expect(() => writeArenaFile(other, arena)).toThrow(/already exists/);
+    expect(readFileSync(other, 'utf8')).toBe('previous arena');
+
+    // A fresh path is written completely, with the umask's permissions.
+    const fresh = join(directory, 'raced-fresh.arena');
+    writeArenaFile(fresh, arena);
+    expect(new Uint8Array(readFileSync(fresh))).toEqual(arena);
+    let mask: number | null = null;
+    try {
+      mask = process.umask();
+    } catch {
+      // Worker threads cannot read the umask.
+    }
+    if (mask !== null) expect(statSync(fresh).mode & 0o777).toBe(0o666 & ~mask);
   });
 });

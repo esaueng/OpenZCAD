@@ -38,12 +38,12 @@ pnpm replay:project part.openzcad \
   judged as the app commits it (`directEditVerdict`), validating every
   feature a source edit affects, so a downstream fillet it breaks refuses it.
 - `--export-arena [path]`: writes the pre-edit target body as an exact Remus
-  arena document (default `replay-output/body.arena`), only after the edit's
-  face and spec check out. It refuses the project itself (by path, symlink
-  or hard link) even with `--force`, and any other existing file unless
-  `--force` is given. The decision is made on the file actually opened
-  (its device and inode against the project's, before truncating), so no
-  path trick or race can land the arena on the project. For the kernel team's
+  arena document, only after the edit's face and spec check out. Without a
+  path it writes a fresh `replay-output/body-<time>-<random>.arena`; the
+  report's `arena.path` names it. An export only ever creates a new file
+  (an exclusive create): any path that already exists, the project or a
+  link to it included, is refused, so choose a new path or delete the old
+  arena. For the kernel team's
   native replay, `cargo run -p remus-io --example replay_edit -- body.arena edit.json`
   in esaueng/remus. See the Remus
   [edit capability program](https://github.com/esaueng/remus/blob/main/docs/roadmap/edit-capability-program.md).
@@ -64,7 +64,8 @@ time and the body's volume afterwards; and one row per preview value. A
 local kernel build replaces the pinned one with
 `REMUS_WASM_PKG=<remus>/crates/wasm/pkg REMUS_WASM_IO_PKG=<remus>/crates/wasm-io/pkg`.
 The library can be called from a test as
-`replayProject({ projectPath, edit, exportArena, overwrite, previewRadii })`.
+`replayProject({ projectPath, edit, exportArena, previewRadii })`, where
+`exportArena` is a new file's path or `{ directory }` for a fresh name there.
 Documents with sketch text load their fonts from the bundled files before
 the rebuild, as the geometry worker preloads them.
 

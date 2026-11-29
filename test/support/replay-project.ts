@@ -15,12 +15,11 @@
  * the caller.
  */
 
+import { randomBytes } from 'node:crypto';
 import {
   closeSync,
   constants as fsConstants,
   existsSync,
-  fstatSync,
-  ftruncateSync,
   openSync,
   readFileSync,
   realpathSync,
@@ -214,13 +213,12 @@ export interface ReplayOptions {
   projectPath: string;
   edit?: ReplayEditSpec;
   /**
-   * Writes the pre-edit target body's arena document here, once the edit
-   * (when given) has been validated and its face picked. Never the project
-   * itself, and never over an existing file unless `overwrite` is set.
+   * Writes the pre-edit target body's arena document to this new file, or
+   * to a fresh, uniquely named file in `{ directory }`, once the edit (when
+   * given) has been validated and its face picked. An export only ever
+   * creates a file: any existing entry at the path refuses it.
    */
-  exportArena?: string;
-  /** Lets `exportArena` replace an existing file. */
-  overwrite?: boolean;
+  exportArena?: string | { directory: string };
   /** Values for the prepared live-drag path, in order (needs `edit`). */
   previewRadii?: readonly number[];
 }
@@ -367,28 +365,35 @@ function sameFile(a: string, b: string): boolean {
   }
 }
 
+/** The refusal for an export path something already occupies. */
+function existsMessage(path: string, detail = ''): string {
+  return `${path} already exists${detail}; choose a new path or delete the old arena.`;
+}
+
 /**
- * An early, friendlier refusal of an arena path that is the project itself
- * (by path, through a symlink, or as a hard link to the same file),
- * whatever `overwrite` says, and of an existing file the caller did not
- * allow replacing. Not the safety decision: paths are read lexically here
- * and can change before the write, so `writeArenaFile` decides on the file
- * it actually opened.
+ * An early, friendlier refusal of an arena path that already exists, and
+ * of one that is the project itself. Not the safety decision: paths can
+ * alias in ways no path check sees, and can change before the write, so
+ * `writeArenaFile`'s exclusive create is what guarantees an export never
+ * replaces anything.
  */
 function checkExportPath(options: ReplayOptions): void {
-  if (options.exportArena === undefined) return;
+  if (typeof options.exportArena !== 'string') return;
   const target = canonicalPath(options.exportArena);
   if (
     target === canonicalPath(options.projectPath) ||
     sameFile(target, options.projectPath)
   )
     throw new Error(
-      `Refusing to export the arena over the project being replayed (${options.exportArena}).`
+      existsMessage(options.exportArena, ' (it is the project being replayed)')
     );
-  if (existsSync(target) && !options.overwrite)
-    throw new Error(
-      `${options.exportArena} already exists; pass --force (overwrite: true) to replace it.`
-    );
+  if (existsSync(target)) throw new Error(existsMessage(options.exportArena));
+}
+
+/** A fresh arena file name: a timestamp and a random suffix. */
+function freshArenaName(): string {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  return `body-${stamp}-${randomBytes(4).toString('hex')}.arena`;
 }
 
 // ------------------------------------------------------------- kernel
@@ -462,93 +467,72 @@ async function preloadFonts(document: ProjectDocument): Promise<() => void> {
 
 // ------------------------------------------------------------- loading
 
-/** A file's identity: the device and inode a hard link shares. */
-export interface FileIdentity {
-  dev: bigint;
-  ino: bigint;
-}
-
 interface LoadedProject {
   document: ProjectDocument;
   sources: Map<string, Uint8Array>;
-  /** The project file as it was read, for the export's same-file refusal. */
-  identity: FileIdentity;
 }
 
-/** `O_NOFOLLOW` where the platform has it (not on Windows). */
-const NO_FOLLOW = fsConstants.O_NOFOLLOW ?? 0;
-
 /**
- * Writes the arena through a descriptor it opened itself, never onto the
- * project file. Without `overwrite` the destination must not exist
- * (`O_CREAT | O_EXCL`). With it the file is opened without truncating,
- * and only once `fstat` shows the opened file is not the input (whatever
- * link, symlinked directory or race led there) is it truncated and written
- * through that same descriptor. `O_NOFOLLOW` refuses a final symlink.
+ * Creates `path` and writes the arena through the descriptor that created
+ * it. The create is exclusive (`O_CREAT | O_EXCL`), so any existing entry
+ * at the path, whichever view of the filesystem makes it the project or
+ * another file, and a final symlink included, refuses the write without
+ * touching it. The mode leaves permissions to the process umask.
  */
-export function writeArenaFile(
-  path: string,
-  bytes: Uint8Array,
-  options: { overwrite: boolean; input: FileIdentity }
-): void {
-  const flags =
-    fsConstants.O_WRONLY |
-    fsConstants.O_CREAT |
-    NO_FOLLOW |
-    (options.overwrite ? 0 : fsConstants.O_EXCL);
+export function writeArenaFile(path: string, bytes: Uint8Array): void {
   let fd: number;
   try {
-    fd = openSync(path, flags, 0o644);
+    fd = openSync(
+      path,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+      0o666
+    );
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'EEXIST')
-      throw new Error(
-        `${path} already exists; pass --force (overwrite: true) to replace it.`,
-        { cause: error }
-      );
-    if (code === 'ELOOP')
-      throw new Error(
-        `Refusing to export the arena through a symlink (${path}).`,
-        { cause: error }
-      );
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST')
+      throw new Error(existsMessage(path), { cause: error });
     throw error;
   }
   try {
-    const opened = fstatSync(fd, { bigint: true });
-    if (opened.dev === options.input.dev && opened.ino === options.input.ino)
-      throw new Error(
-        `Refusing to export the arena over the project being replayed (${path}).`
-      );
-    ftruncateSync(fd, 0);
     writeFileSync(fd, bytes);
   } finally {
     closeSync(fd);
   }
 }
 
+/**
+ * Writes the arena where `exportArena` says, returning the path written: a
+ * fresh name in a `{ directory }` (retrying the vanishingly unlikely clash).
+ */
+function exportArenaFile(
+  exportArena: string | { directory: string },
+  bytes: Uint8Array
+): string {
+  if (typeof exportArena === 'string') {
+    writeArenaFile(exportArena, bytes);
+    return exportArena;
+  }
+  for (let attempt = 0; ; attempt += 1) {
+    const path = join(exportArena.directory, freshArenaName());
+    try {
+      writeArenaFile(path, bytes);
+      return path;
+    } catch (error) {
+      if (
+        attempt >= 4 ||
+        (error as { cause?: NodeJS.ErrnoException }).cause?.code !== 'EEXIST'
+      )
+        throw error;
+    }
+  }
+}
+
 /** Reads an `.openzcad` backup with the app's own parser and checks. */
 export async function loadProject(path: string): Promise<LoadedProject> {
-  // Read and identified through one descriptor, so the identity is the
-  // file whose bytes were read.
-  const fd = openSync(path, 'r');
-  let text: string;
-  let identity: FileIdentity;
-  try {
-    const stat = fstatSync(fd, { bigint: true });
-    identity = { dev: stat.dev, ino: stat.ino };
-    text = readFileSync(fd, 'utf8');
-  } finally {
-    closeSync(fd);
-  }
-  const backup = await parseProjectBackup(text);
+  const backup = await parseProjectBackup(readFileSync(path, 'utf8'));
   const sources = new Map<string, Uint8Array>();
   for (const source of backup.sources ?? [])
     sources.set(source.sha256, backupFileBytes(source));
-  return {
-    document: normalizeDocument(backup.document),
-    sources,
-    identity
-  };
+  return { document: normalizeDocument(backup.document), sources };
 }
 
 function census(body: BodyRepresentation): Record<string, number> {
@@ -1015,9 +999,7 @@ export async function replayProject(
       : undefined;
   checkExportPath(options);
   const kernelVersion = pinnedKernelVersion();
-  const { document, sources, identity } = await loadProject(
-    options.projectPath
-  );
+  const { document, sources } = await loadProject(options.projectPath);
   const adapter: ExactKernelAdapter = await createExactKernelAdapter({
     resolveSourceBytes: async (ref) => {
       const bytes = sources.get(ref.checksumSha256);
@@ -1068,11 +1050,8 @@ export async function replayProject(
 
     if (options.exportArena && arena) {
       checkExportPath(options);
-      writeArenaFile(options.exportArena, arena, {
-        overwrite: options.overwrite === true,
-        input: identity
-      });
-      report.arena = { path: options.exportArena, bytes: arena.length };
+      const path = exportArenaFile(options.exportArena, arena);
+      report.arena = { path, bytes: arena.length };
     }
     if (!spec || !picked) return report;
 
