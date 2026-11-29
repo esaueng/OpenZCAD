@@ -182,25 +182,25 @@ describe('detachedSupportCarry', () => {
     expect(carry!.carrier).toBe('r6 cylinder through (0, 0, 0)');
   });
 
-  it('catches the pinned kernel carrying the boss with an offset front face', () => {
-    // The kernel half of the report: Remus returns `ok` for this move with
-    // the boss translated 5 mm along with the face. When this stops being
-    // true, the kernel re-solves or refuses the round itself and the guard
-    // is a no-op here; update the pin then.
+  it('the kernel moves the front face and leaves the boss on its axis', () => {
+    // The kernel half of the report. Remus returned `ok` for this move with
+    // the boss translated 5 mm along with the face; it now re-solves the
+    // rounds where the moved face meets the boss (esaueng/remus#2039,
+    // #2042), so the guard has nothing to catch here.
     const kernel = new RemusKernel();
     const source = roundedBoss(kernel);
     expect(bossOrigins(kernel, source)).toEqual([[0, 0, 0]]);
     const front = frontFace(kernel, source);
     const moved = kernel.moveFacesDetailed(source, Uint32Array.of(front), 5);
     expect(moved.status).toBe('ok');
-    expect(bossOrigins(kernel, moved.value!)).toEqual([[0, -5, 0]]);
+    expect(bossOrigins(kernel, moved.value!)).toEqual([[0, 0, 0]]);
     expect(
       detachedSupportCarry(kernel, source, [front], moved.value!, {
         x: 0,
         y: -5,
         z: 0
-      })?.carrier
-    ).toBe('r6 cylinder through (0, 0, 0)');
+      })
+    ).toBeNull();
   });
 
   it('accepts a result that left the boss where it was', () => {
@@ -271,9 +271,13 @@ describe('detachedSupportCarry', () => {
     (radius) => {
       // The bore meets the front face square, so it is no round of that
       // face: its radius, even the boss's own, must not excuse the boss.
+      // The kernel no longer carries the boss, so the carried result is
+      // built here as the earlier kernel returned it: the whole body moved.
       const kernel = new RemusKernel();
       const source = bored(kernel, roundedBoss(kernel), radius);
-      const { front, output } = moveFront(kernel, source, 5);
+      const front = frontFace(kernel, source);
+      const output = kernel.copySolid(source);
+      kernel.transformSolid(output, translation(0, -5, 0));
       expect(bossOrigins(kernel, output)).toEqual([[0, -5, 0]]);
       expect(
         detachedSupportCarry(kernel, source, [front], output, {
@@ -289,12 +293,15 @@ describe('detachedSupportCarry', () => {
     'catches a %s mm carry of a boss 60 km from the origin',
     (offset) => {
       // Tolerances follow the body's size and the move, not its distance
-      // from the origin: here that distance is 60,000,000 mm.
+      // from the origin: here that distance is 60,000,000 mm. The carried
+      // result is built as the earlier kernel returned it.
       const at = 60_000_000;
       const kernel = new RemusKernel();
       const source = roundedBoss(kernel, at);
       expect(bossOrigins(kernel, source, at)).toEqual([[0, 0, 0]]);
-      const { front, output } = moveFront(kernel, source, offset);
+      const front = frontFace(kernel, source);
+      const output = kernel.copySolid(source);
+      kernel.transformSolid(output, translation(0, -offset, 0));
       expect(bossOrigins(kernel, output, at)).toEqual([[0, -offset, 0]]);
       expect(
         detachedSupportCarry(kernel, source, [front], output, {
