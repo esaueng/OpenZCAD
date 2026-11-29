@@ -1235,6 +1235,40 @@ describe('sheet-metal exact build', { timeout: 240_000 }, () => {
     expect(message).not.toMatch(/different settings/);
   });
 
+  it('builds as separate lines a split guide that refuses joined (#2308 review 3)', async () => {
+    // A right-edge notch at y ∈ [27.75, 32.25] reaches the zone's far edge.
+    // Joined, the zone meets two flat regions on that side; apart, each
+    // line's relief at y = 30 frees it, as on main.
+    const edge = 24 + BA90 / 2;
+    const part = sheet(
+      polygon([
+        [0, 0],
+        [48, 0],
+        [48, 27.75],
+        [edge, 27.75],
+        [edge, 32.25],
+        [48, 32.25],
+        [48, 60],
+        [0, 60]
+      ]),
+      [line(24, 0, 24, 30), line(24, 30, 24, 60)],
+      ([a, b], sketchId) => [bend('a', sketchId, a!), bend('b', sketchId, b!)],
+      {
+        relief: { shape: 'rectangular', width: 2, extension: 1 },
+        fixedPoint: [10, 30]
+      },
+      [{ x: 5, y: 5 }]
+    );
+    const derived = await adapter.syncDocument(part.document);
+    expect(refusalCode(derived)).toBeUndefined();
+    expect(Object.keys(derived.bodyRepresentations)).toHaveLength(1);
+    const pattern = await adapter.sheetMetalFlatPattern(
+      part.document,
+      part.featureId
+    );
+    expect(pattern.bends.map((entry) => entry.bendId)).toEqual(['a', 'b']);
+  });
+
   it('never says lines with one setting differ when a join is kept apart (#2308 review 2)', async () => {
     // Three guides on the two-tab fixture: the joint at y = 30 is on the
     // lower tab, the one at y = 50 in air, so all three plan apart as on

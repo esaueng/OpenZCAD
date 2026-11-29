@@ -163,10 +163,12 @@ the first delivery.
      same direction, angle, radius, K-factor, placement and relief are one
      bend along their joined length, under the first one's id (#2308), but
      only where that is one piece of sheet: each line crosses material on its
-     own and every joint lies inside one zone piece. Otherwise, or when the
-     joined plan refuses before those checks pass, the lines are planned
-     apart exactly as separate bends; after they pass, the joined part's own
-     refusal stands. A gap, an angle or a different setting keeps them apart, and the
+     own and every joint lies inside one zone piece; otherwise those lines
+     are planned apart. A joined plan that still refuses is planned again
+     with nothing joined and built that way when it can be, so every part
+     that builds as separate bends still builds. When both refuse, the
+     joined plan's refusal is reported once its joins passed those checks.
+     A gap, an angle or a different setting keeps them apart, and the
      refusal names the line that continues with different settings;
    - the bend graph is a tree (no closed loop of bends): `bend-loop`. One
      bend line may meet the same two regions more than once (a line across a

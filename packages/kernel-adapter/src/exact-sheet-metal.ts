@@ -1652,11 +1652,13 @@ class JoinUncertain extends Error {
 
 /**
  * The plan, with bend lines joined end to end (#2308) only where that is
- * certain. A chain whose rows do not each cross material, or whose joint is
- * not inside one zone piece, is planned again with those rows apart; a plan
- * with any chain that refuses before its chains are confirmed is planned
- * again with none, so every build or refusal that is not certain is exactly
- * that of separate lines. Once confirmed, the joined part's refusal stands.
+ * certain, and never refusing a part that builds as separate lines. A chain
+ * whose rows do not each cross material, or whose joint is not inside one
+ * zone piece, is planned again with those rows apart. A joined plan that
+ * still refuses is planned again with nothing joined, and that plan is used
+ * when it builds. When both refuse, the joined plan's refusal is reported
+ * once its chains passed those checks (it names the joined bend), else the
+ * separate plan's.
  */
 function planSheetMetal(input: PlanInput): SheetMetalPlan {
   const apart = new Set<number>();
@@ -1669,15 +1671,16 @@ function planSheetMetal(input: PlanInput): SheetMetalPlan {
         for (const row of error.rows) apart.add(row);
         continue;
       }
-      if (
-        attempt.joined &&
-        !attempt.verified &&
-        error instanceof KernelRefusal
-      ) {
-        input.data.bends.forEach((_bend, row) => apart.add(row));
-        continue;
+      if (!attempt.joined || !(error instanceof KernelRefusal)) throw error;
+      const separate = new Set(input.data.bends.map((_bend, row) => row));
+      try {
+        return planSettlingSides(input, separate, {
+          joined: false,
+          verified: false
+        });
+      } catch (second) {
+        throw attempt.verified ? error : second;
       }
-      throw error;
     }
   }
 }
