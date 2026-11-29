@@ -224,3 +224,44 @@ describe('a size in a diagnostics row', () => {
     );
   });
 });
+
+// PR #2502 review round 2: a feature name holding quotes defeated the lead
+// pattern, so Diagnostics kept the whole warning as the body and wrote a
+// bore limit as a bare 12.69 in an inch view, where the command bar wrote
+// 0.4996 in. The attributed name is removed as its exact text.
+describe('a size in a diagnostics row, whatever the feature is called', () => {
+  const kernel =
+    'Remus solid offset refused: invalid input: cylinder offset collapses: radius 12.690000 + offset -13.000000 <= 0';
+
+  it.each([
+    'Offset "inside"',
+    'Bore (left) [2]',
+    'Offset * 2 $1',
+    String.raw`Offset ^a+?\d|b{2}.`,
+    'Shim": inner',
+    '"'
+  ])('writes the unit for a feature named %j', (featureName) => {
+    const message = `Feature "${featureName}": ${kernel}`;
+    const [row] = presentedDiagnostics(
+      [message],
+      [{ featureId, featureName, message, kind: 'build-failed' }],
+      { units: 'mm', displayUnits: 'inch' }
+    );
+    expect(row).toMatchObject({
+      featureName,
+      message:
+        'A bore or inside round of radius 0.4996 in would close at this offset. Enter an offset below 0.4996 in to keep it.',
+      detail: kernel
+    });
+  });
+
+  it('leaves the sizes bare where the lead is not the attributed name', () => {
+    const message = `Feature "Offset "inside"": ${kernel}`;
+    const [row] = presentedDiagnostics(
+      [message],
+      [{ featureId, featureName: 'Other', message, kind: 'build-failed' }],
+      { units: 'mm', displayUnits: 'inch' }
+    );
+    expect(row?.message).not.toMatch(/\bin\b/);
+  });
+});

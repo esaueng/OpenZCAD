@@ -110,9 +110,20 @@ export function presentedDiagnostics(
   const rows: DiagnosticRow[] = [];
   for (const warning of warnings) {
     if (suppressed.has(warning)) continue;
-    const match = FEATURE_PREFIX.exec(warning);
-    const featureName = match?.[1] ?? null;
-    const body = (match ? warning.slice(match[0].length) : warning).trim();
+    // The attributed name is removed as its exact text, as the command bar
+    // removes it (`withoutFeatureLead`): a name holding quotes or `": `
+    // defeats the pattern, which left the whole warning as the body and
+    // its sizes without a unit. The pattern reads only a lead the rebuild
+    // did not attribute, and text it leaves is never given units.
+    const attributedName = attributed.get(warning);
+    const lead = withoutFeatureLead(warning, attributedName);
+    const exact =
+      attributedName != null && lead.adapterText && lead.text !== warning;
+    const match = exact ? null : FEATURE_PREFIX.exec(warning);
+    const featureName = exact ? attributedName : (match?.[1] ?? null);
+    const body = (
+      exact ? lead.text : match ? warning.slice(match[0].length) : warning
+    ).trim();
     const refusal = refusals.get(warning);
     const category = refusal?.category;
     const classified = category ? { category } : {};
@@ -128,9 +139,8 @@ export function presentedDiagnostics(
       continue;
     }
     const plain = plainRefusal(body, refusal);
-    const lead = withoutFeatureLead(warning, attributed.get(warning));
     const sized =
-      unit && lead.adapterText && lead.text.trim() === body
+      unit && lead.adapterText
         ? blendSizesWithUnit(plain.message, unit)
         : plain.message;
     const message = sized
