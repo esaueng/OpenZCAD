@@ -212,6 +212,48 @@ describe('ReferenceImageWorkspaceCard', () => {
     expect(screen.getByText(/Height 40 mm/)).toBeTruthy();
   });
 
+  it('reads picks inside the picture border, so the border never scales it (#2339)', async () => {
+    // The issue's 240 × 480 picture, shown 294 × 588 inside a 1 px border:
+    // a 296 × 590 border box. Picks at source (120, 120) and (120, 360) are
+    // 240 px apart; read against the border box they were 239 px and gave
+    // 120.408163 mm for 120 mm.
+    const document = addReferenceImage(
+      createProjectDocument('Images', toUserId('test')),
+      { image: { ...stored, pixelWidth: 240, pixelHeight: 480 } }
+    );
+    setup({ document, image: document.referenceImages!.images[0]! });
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Scale from two points…' })
+    );
+    const picture = await screen.findByRole<HTMLImageElement>('img');
+    picture.style.border = '1px solid black';
+    picture.getBoundingClientRect = () =>
+      ({ left: 20, top: 40, width: 296, height: 590 }) as DOMRect;
+    // Content box from (21, 41): source (120, 120) is 147 CSS px in on
+    // both axes, source (120, 360) 441 px down.
+    fireEvent.click(picture, { clientX: 21 + 147, clientY: 41 + 147 });
+    fireEvent.click(picture, { clientX: 21 + 147, clientY: 41 + 441 });
+    expect(screen.getByText(/Picked 240 px apart/)).toBeTruthy();
+    // The markers sit on the same source pixels, inside the border.
+    const markers = Array.from(
+      window.document.querySelectorAll<HTMLElement>('.reference-image-marker')
+    );
+    expect(markers.map((marker) => marker.style.left)).toEqual([
+      'calc(1px + 50% - 1px)',
+      'calc(1px + 50% - 1px)'
+    ]);
+    expect(markers[1]!.style.top).toBe('calc(1px + 75% - 1.5px)');
+    fireEvent.change(screen.getByLabelText('Known distance (mm)'), {
+      target: { value: '120' }
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Scale image' }));
+    await waitFor(() =>
+      expect(screen.getByLabelText<HTMLInputElement>('Width (mm)').value).toBe(
+        '120'
+      )
+    );
+  });
+
   it('says so when the picture is not on this device, and retries when it is archived', async () => {
     const loadPicture = vi.fn(async (): Promise<Blob | null> => null);
     const props = setup({ loadPicture });

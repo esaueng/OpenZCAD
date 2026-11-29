@@ -17,6 +17,13 @@ import type { ReferenceImageUpdateInput } from '@openzcad/document-core';
 import { CardHeader } from '../CardHeader';
 import { PanelOverflow } from '../PanelOverflow';
 import { PLANE_LABELS } from '../../lib/model';
+import {
+  contentInsetsOf,
+  NO_INSETS,
+  pictureMarkerPosition,
+  picturePointAt,
+  type BoxInsets
+} from '../../lib/referenceImagePick';
 
 /**
  * I05: the card for one reference image — its plane, position, turn, width
@@ -460,6 +467,9 @@ function TwoPointScale({
   const [missing, setMissing] = useState(false);
   const [points, setPoints] = useState<PickedPoint[]>([]);
   const [distance, setDistance] = useState('');
+  // The picture's border and padding when it was last picked, so the
+  // markers sit on the picked source pixels inside them.
+  const [insets, setInsets] = useState<BoxInsets>(NO_INSETS);
   const loadRef = useRef(loadPicture);
   loadRef.current = loadPicture;
 
@@ -537,16 +547,21 @@ function TwoPointScale({
                 alt={`${image.name}: click two points a known distance apart`}
                 draggable={false}
                 onClick={(event) => {
-                  const box = event.currentTarget.getBoundingClientRect();
-                  if (box.width <= 0 || box.height <= 0) return;
-                  const point = {
-                    x:
-                      ((event.clientX - box.left) / box.width) *
-                      image.pixelWidth,
-                    y:
-                      ((event.clientY - box.top) / box.height) *
-                      image.pixelHeight
-                  };
+                  // The content box, not the border box: the border is not
+                  // the picture (#2339).
+                  const picture = event.currentTarget;
+                  const box = picture.getBoundingClientRect();
+                  const edges = contentInsetsOf(picture);
+                  const point = picturePointAt(
+                    box,
+                    edges,
+                    event.clientX,
+                    event.clientY,
+                    image.pixelWidth,
+                    image.pixelHeight
+                  );
+                  if (!point) return;
+                  setInsets(edges);
                   setPoints((current) =>
                     current.length >= 2 ? [point] : [...current, point]
                   );
@@ -562,10 +577,12 @@ function TwoPointScale({
                 key={index}
                 className="reference-image-marker"
                 aria-hidden="true"
-                style={{
-                  left: `${(point.x / image.pixelWidth) * 100}%`,
-                  top: `${(point.y / image.pixelHeight) * 100}%`
-                }}
+                style={pictureMarkerPosition(
+                  point,
+                  insets,
+                  image.pixelWidth,
+                  image.pixelHeight
+                )}
               />
             ))}
           </div>

@@ -93,6 +93,70 @@ describe('interference wording (AS04)', () => {
     });
   });
 
+  describe('an interior witness in a thin overlap (#2293)', () => {
+    // Two 10 × 8 × 6 mm boxes, the second at X = 9.9996: a 0.0004 mm
+    // overlap whose strictly interior X interval is (9.9996, 10).
+    const thin = (at: { x: number; y: number; z: number }) =>
+      describeInterference(
+        {
+          kind: 'interference',
+          volume: 0.0192,
+          proof: 'intersect',
+          point: at,
+          bounds: null,
+          complete: true
+        },
+        'mm'
+      ).detail;
+    /** The coordinates the sentence claims are inside both parts. */
+    const claimed = (detail: string) => {
+      const match = /Inside both at \(([^)]*)\)/.exec(detail);
+      expect(match).not.toBeNull();
+      return match![1]!.split(', ').map(Number);
+    };
+
+    it('never rounds the axis-aligned witness onto the first part face', () => {
+      const x = (9.9996 + 10) / 2;
+      const detail = thin({ x, y: 34, z: 3 });
+      expect(detail).not.toContain('Inside both at (10, 34, 3) mm');
+      const [shownX, shownY, shownZ] = claimed(detail);
+      expect(shownX).toBe(x);
+      expect(shownX).toBeGreaterThan(9.9996);
+      expect(shownX).toBeLessThan(10);
+      expect([shownY, shownZ]).toEqual([34, 3]);
+      // The readable copy stays, marked as approximate.
+      expect(detail).toContain(', about (10, 34, 3) mm.');
+    });
+
+    it('prints a rotated witness as the point that was classified', () => {
+      // The rotated and translated pair: three decimals put the point at
+      // local X ≈ 10.00001285, outside the first box.
+      const at = {
+        x: 93.79712845123409,
+        y: -36.00094213577218,
+        z: 39.40187120931664
+      };
+      const detail = thin(at);
+      expect(claimed(detail)).toEqual([at.x, at.y, at.z]);
+      expect(detail).toContain('about (93.797, -36.001, 39.402) mm.');
+    });
+
+    it('keeps the plain wording where three decimals are the point', () => {
+      expect(thin({ x: 5, y: 34, z: 3 })).toBe(
+        '0.0192 mm³ shared, measured by an exact intersection. Inside both at (5, 34, 3) mm.'
+      );
+      expect(thin({ x: 9.875, y: 34.25, z: -3.125 })).toContain(
+        'Inside both at (9.875, 34.25, -3.125) mm.'
+      );
+    });
+
+    it('keeps a fourth decimal in the claim and rounds only the copy', () => {
+      expect(thin({ x: 9.9998, y: 34.25, z: -3.125 })).toContain(
+        'Inside both at (9.9998, 34.25, -3.125) mm, about (10, 34.25, -3.125) mm.'
+      );
+    });
+  });
+
   it('marks an incomplete volume as a lower bound and an unmeasured one as unmeasured', () => {
     const base = {
       kind: 'interference' as const,

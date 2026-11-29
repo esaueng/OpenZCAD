@@ -41,7 +41,12 @@ export type SectionOutlineState =
        */
       kind: 'exact';
       regions: ExactSectionRegionDisplay[];
-      /** Total cut area, in document units squared. */
+      /**
+       * The cut areas of `regions` (one per solid) added up, in document
+       * units squared. It is the area of material only while one solid is
+       * cut: solids that overlap in the cut each count the shared patch
+       * (#2352), and no exact union of their sections is computed.
+       */
       area: number;
       /**
        * `exact` only when every region's outline is the solid's own curves.
@@ -449,6 +454,26 @@ export function sectionOutlineExportable(
   return outline.kind === 'exact' && outline.unsectioned === 0;
 }
 
+/**
+ * The cut area in words. The kernel sections each SOLID, one region apiece,
+ * and the area is their sum, so a patch two solids share counts twice
+ * whether the solids are two bodies (#2352: three bodies sharing a 2.17 mm²
+ * patch read 13.43 mm² "of material" over 9.10 mm² of plane) or two solids
+ * of one imported body. Only one solid's section is its material; a sum
+ * over several says what it is, true whether or not they overlap. No exact
+ * union is computed, so no covered area is claimed.
+ */
+function sectionAreaText(
+  outline: Extract<SectionOutlineState, { kind: 'exact' }>,
+  units: string
+): string {
+  const quantity = `${formatMeasuredQuantity(outline.area)} ${units}²`;
+  const solids = outline.regions.length;
+  return solids > 1
+    ? `${quantity} summed over ${solids} solids (overlapping regions count more than once)`
+    : `${quantity} of material`;
+}
+
 export function describeSectionOutline(
   outline: SectionOutlineState,
   units: string
@@ -467,7 +492,7 @@ export function describeSectionOutline(
         `${outline.missed} ${outline.missed === 1 ? 'body is' : 'bodies are'} not cut here`
       );
     }
-    const area = `${formatMeasuredQuantity(outline.area)} ${units}² of material`;
+    const area = sectionAreaText(outline, units);
     if (outline.boundary !== 'exact') {
       // The number is a polygon's area, so it is never quoted bare: it is
       // "about", and the sentence after it says why. No tolerance follows —
