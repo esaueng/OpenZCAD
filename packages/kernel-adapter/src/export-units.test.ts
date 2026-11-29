@@ -56,8 +56,32 @@ describe('declareStepLengthUnit', () => {
     expect(inch).toContain(
       '#43 = DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);'
     );
-    // The uncertainty and every other reference to #1 now mean inches.
-    expect(inch).toContain('LENGTH_MEASURE(1.E-07), #1,');
+    // Every reference to #1 now means inches, so the 1e-7 mm uncertainty
+    // is restated as the same length in inches (#2324).
+    expect(inch).toContain('LENGTH_MEASURE(3.937007874015748E-9), #1,');
+  });
+
+  // #2324: the writer's uncertainty is a millimetre length; relabelling its
+  // unit alone made it 10× in centimetres and 1,000× in metres.
+  it('restates the uncertainty as the same length by an exact decimal shift', () => {
+    expect(declareStepLengthUnit(STEP, 'cm')).toContain(
+      'LENGTH_MEASURE(1.E-8), #1,'
+    );
+    expect(declareStepLengthUnit(STEP, 'm')).toContain(
+      'LENGTH_MEASURE(1.E-10), #1,'
+    );
+    const coarse = STEP.replace('1.E-07', '2.5E-6');
+    expect(declareStepLengthUnit(coarse, 'm')).toContain(
+      'LENGTH_MEASURE(2.5E-9), #1,'
+    );
+    expect(
+      declareStepLengthUnit(STEP.replace('1.E-07', '0.5'), 'cm')
+    ).toContain('LENGTH_MEASURE(0.5E-1), #1,');
+    // Only an uncertainty in this unit is restated.
+    const other = STEP.replace('1.E-07), #1,', '1.E-07), #12,');
+    expect(() => declareStepLengthUnit(other, 'm')).toThrow(
+      /uncertainty could not be restated in m/
+    );
   });
 
   // #2085: the ids were once spread into `Math.max`, and a dense B-Rep

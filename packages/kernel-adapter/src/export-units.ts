@@ -85,17 +85,37 @@ export function highestStepEntityId(step: string): number {
  */
 export function declareStepLengthUnit(step: string, units: UnitSystem): string {
   if (units === 'mm') return step;
-  const matches = [...step.matchAll(STEP_MILLIMETRE_UNIT)];
-  if (matches.length !== 1) {
-    throw new Error(
-      `The STEP writer's length unit could not be restated in ${units}; export in millimetres instead.`
+  const refuse = (what: string) =>
+    new Error(
+      `The STEP writer's length ${what} could not be restated in ${units}; export in millimetres instead.`
     );
-  }
+  const matches = [...step.matchAll(STEP_MILLIMETRE_UNIT)];
+  if (matches.length !== 1) throw refuse('unit');
   const [match] = matches;
   const id = match![1]!;
+  // #2324: the writer's uncertainty is a millimetre length too (its floor,
+  // 1.E-7, is 0.1 nm). Restated in the new unit by shifting the decimal
+  // exponent, so 1.E-7 mm is 1.E-8 cm and 1.E-10 m, never binary residue.
+  let uncertainties = 0;
+  const restated = step.replace(
+    new RegExp(
+      `(UNCERTAINTY_MEASURE_WITH_UNIT\\(\\s*LENGTH_MEASURE\\(\\s*)([^\\s)]+)(?=\\s*\\)\\s*,\\s*${id}\\s*,)`,
+      'g'
+    ),
+    (_, open: string, value: string) => {
+      if (!(Number(value) >= 0)) throw refuse('uncertainty');
+      uncertainties++;
+      const [mantissa, exponent = '0'] = (
+        units === 'inch' ? (Number(value) / 25.4).toExponential() : value
+      ).split(/e/i);
+      const shift = units === 'cm' ? 1 : units === 'm' ? 3 : 0;
+      return `${open}${mantissa!.includes('.') ? mantissa : `${mantissa}.`}E${Number(exponent) - shift}`;
+    }
+  );
+  if (uncertainties === 0) throw refuse('uncertainty');
   if (units === 'cm' || units === 'm') {
     const prefix = units === 'cm' ? '.CENTI.' : '$';
-    return step.replace(
+    return restated.replace(
       match![0],
       `${id} = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(${prefix},.METRE.) );`
     );
@@ -104,7 +124,7 @@ export function declareStepLengthUnit(step: string, units: UnitSystem): string {
   const measure = `#${next}`;
   const millimetre = `#${next + 1}`;
   const exponents = `#${next + 2}`;
-  return step.replace(
+  return restated.replace(
     match![0],
     [
       `${id} = ( CONVERSION_BASED_UNIT('INCH',${measure}) LENGTH_UNIT() NAMED_UNIT(${exponents}) );`,
