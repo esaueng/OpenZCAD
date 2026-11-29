@@ -289,14 +289,19 @@ function workspace(
     requestBodies = true,
     requestSection,
     onCommand = vi.fn(() => true),
-    build = rowBodies
+    onStatus = vi.fn(),
+    build = rowBodies,
+    failedFeatures
   }: {
     /** False for none; a function to answer a row's bodies another way. */
     requestBodies?: boolean | NonNullable<Props['requestBodies']>;
     requestSection?: Props['requestSection'];
     onCommand?: Props['onCommand'];
+    onStatus?: Props['onStatus'];
     /** What a row's document builds. */
     build?: Build;
+    /** The features the active build failed, by name. */
+    failedFeatures?: readonly string[];
   } = {}
 ) {
   return (
@@ -305,6 +310,7 @@ function workspace(
       bodies={build(document)}
       geometryPending={false}
       defaultBodyIds={[bodyId]}
+      {...(failedFeatures ? { failedFeatures } : {})}
       requestTessellation={tessellateWith(build)}
       {...(requestSection ? { requestSection } : {})}
       {...(requestBodies
@@ -312,12 +318,13 @@ function workspace(
             requestBodies:
               typeof requestBodies === 'function'
                 ? requestBodies
-                : (row: ProjectDocument) => Promise.resolve(build(row))
+                : (row: ProjectDocument) =>
+                    Promise.resolve({ bodies: build(row) })
           }
         : {})}
       editDisabledReason={null}
       onCommand={onCommand}
-      onStatus={vi.fn()}
+      onStatus={onStatus}
     />
   );
 }
@@ -900,6 +907,8 @@ describe('DrawingWorkspace: pinned rows read, key, fail and keep their own row',
     });
     // The Narrow view says why it is not, by its row.
     await within(canvas).findByText(/Front — Configuration "Narrow"/);
+    // Nor is a sheet whose export that holds back called up to date.
+    expect(screen.queryByText('Drawing up to date')).toBeNull();
     expect(
       within(canvas).queryByRole('button', { name: 'Horizontal dimension 40' })
     ).toBeNull();
@@ -920,7 +929,9 @@ describe('DrawingWorkspace: pinned rows read, key, fail and keep their own row',
     render(
       workspace(
         { ...configured(WIDE), drawings: { sheets: [sheet] } },
-        { requestBodies: (row) => built.then(() => rowBodies(row)) }
+        {
+          requestBodies: (row) => built.then(() => ({ bodies: rowBodies(row) }))
+        }
       )
     );
     // Narrow is still building: nothing of it has been read, so the sheet
@@ -952,7 +963,9 @@ describe('DrawingWorkspace: pinned rows read, key, fail and keep their own row',
         { ...configured(WIDE), drawings: { sheets: [twoFronts()] } },
         {
           requestBodies: (row) =>
-            Promise.resolve({ ...rowBodies(row), body_other: other })
+            Promise.resolve({
+              bodies: { ...rowBodies(row), body_other: other }
+            })
         }
       )
     );
@@ -991,7 +1004,7 @@ describe('DrawingWorkspace: pinned rows read, key, fail and keep their own row',
       });
     };
     const requestBodies = vi.fn((row: ProjectDocument) =>
-      Promise.resolve(rowBodies(row))
+      Promise.resolve({ bodies: rowBodies(row) })
     );
     const builds = (row: string) =>
       requestBodies.mock.calls.filter(
@@ -1172,7 +1185,7 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     // The kept drawing is evicted (a reload does the same).
     resetRetainedProjections();
     const requestBodies = vi.fn((row: ProjectDocument) =>
-      Promise.resolve(sizedBodies(row))
+      Promise.resolve({ bodies: sizedBodies(row) })
     );
     render(
       sizedWorkspace(
@@ -1187,9 +1200,9 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
     });
-    // Nothing is built or drawn from the current rows until an Update.
+    // The current rows are built, to check them (#2439), but nothing is
+    // drawn from them until an Update.
     const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
-    expect(requestBodies).not.toHaveBeenCalled();
     expect(dimension(canvas, 90)).toBeNull();
     expect(
       canvas.querySelectorAll('.drawing-view.is-placeholder')
@@ -1253,20 +1266,302 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       source: { fingerprint: 'v1:any' }
     };
     const requestBodies = vi.fn((row: ProjectDocument) =>
-      Promise.resolve(sizedBodies(row))
+      Promise.resolve({ bodies: sizedBodies(row) })
     );
     render(sizedWorkspace(sized.document, sheet, { requestBodies }));
     await screen.findByText('Model changed');
+    // Its row is built, to check it (#2439), and builds: the Update stays.
+    await waitFor(() => expect(requestBodies).toHaveBeenCalled());
     expect(screen.getByRole('button', { name: 'Update' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Export SVG' })).toBeDisabled();
-    expect(requestBodies).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Each row's build, with Narrow's plate standing in for its third bore
+   * while `fails` says the bore fails there (#2382).
+   */
+  const boreFailsInNarrow =
+    (fails: () => boolean = () => true): NonNullable<Props['requestBodies']> =>
+    (row) =>
+      Promise.resolve({
+        bodies: sizedBodies(row),
+        ...(row.configurations!.activeRowId === NARROW && fails()
+          ? { failedBodies: new Map([[bodyId, { featureName: 'Bore 3' }]]) }
+          : {})
+      });
+  const narrowFailure = (then: string) =>
+    `“Bore 3” failed to rebuild in the configuration “Narrow”, so Plate is not the design there and this sheet would not show it. Fix or suppress the failed feature, or change that configuration’s values, then ${then}.`;
+
+  it('never marks current, exports or keeps a sheet whose pinned row’s feature failed (#2382)', async () => {
+    // Wide is active and builds; the view pinned to Narrow draws a row
+    // whose third bore fails, so its plate is the bore's unfinished input.
+    const sheet = fronts(null, NARROW);
+    const first = render(
+      sizedWorkspace(sized.document, sheet, {
+        requestBodies: boreFailsInNarrow()
+      })
+    );
+    await drawn();
+    const svg = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Export SVG'
+    });
+    await waitFor(() => expect(svg.title).toBe(narrowFailure('export')));
+    expect(svg.disabled).toBe(true);
+    expect(screen.queryByText('Drawing up to date')).toBeNull();
+    expect(screen.getByText(narrowFailure('export'))).toBeTruthy();
+    first.unmount();
+    // Not kept either: once the model moves on there is no drawing of the
+    // failed row to fall back on and export as the earlier design.
+    render(
+      sizedWorkspace(resized(), sheet, { requestBodies: boreFailsInNarrow() })
+    );
+    await screen.findByText('Model changed');
+    const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
+    expect(
+      canvas.querySelectorAll('.drawing-view.is-placeholder')
+    ).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Export SVG' })).toBeDisabled();
+  });
+
+  it('holds the same sheet to nothing once the pinned row builds (#2382)', async () => {
+    render(
+      sizedWorkspace(sized.document, fronts(null, NARROW), {
+        requestBodies: boreFailsInNarrow(() => false)
+      })
+    );
+    await drawn();
+    await screen.findByText('Drawing up to date');
+    expect(
+      screen.getByRole('button', { name: 'Export SVG' })
+    ).not.toBeDisabled();
+  });
+
+  it('holds a sheet back for a pinned row’s feature that failed with no body (#2382)', async () => {
+    // A revolve swept through no angle fails in Narrow and leaves nothing
+    // standing in for it on a view: the row is still not the design.
+    const revolveFailsInNarrow: NonNullable<Props['requestBodies']> = (row) =>
+      Promise.resolve({
+        bodies: sizedBodies(row),
+        ...(row.configurations!.activeRowId === NARROW
+          ? { failedFeatures: ['Revolve 1'] }
+          : {})
+      });
+    const reason = (then: string) =>
+      `The configuration “Narrow” cannot be built, so this sheet would not show it: “Revolve 1” failed to rebuild. Change that configuration’s values, then ${then}.`;
+    const sheet = fronts(null, NARROW);
+    const first = render(
+      sizedWorkspace(sized.document, sheet, {
+        requestBodies: revolveFailsInNarrow
+      })
+    );
+    await drawn();
+    const svg = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Export SVG'
+    });
+    await waitFor(() => expect(svg.title).toBe(reason('export')));
+    expect(svg.disabled).toBe(true);
+    expect(screen.queryByText('Drawing up to date')).toBeNull();
+    first.unmount();
+    // An out-of-date sheet names it and offers no Update (#2439), so no
+    // fence is saved.
+    const onCommand = vi.fn<Props['onCommand']>(() => true);
+    const edited = setConfigurationCell(sized.document, {
+      rowId: NARROW,
+      column: sized.column,
+      value: '45'
+    });
+    render(
+      sizedWorkspace(edited, sheet, {
+        onCommand,
+        requestBodies: revolveFailsInNarrow
+      })
+    );
+    await screen.findByText(reason('Update the sheet to export it'));
+    expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
+    expect(onCommand).not.toHaveBeenCalled();
+    expect(screen.queryByText('Drawing up to date')).toBeNull();
+  });
+
+  it('holds a view pinned to the active row back for a failure with no body, as it would any other row (#2382)', async () => {
+    // A revolve swept through no angle fails in Narrow and leaves no body.
+    const revolveFailsInNarrow: NonNullable<Props['requestBodies']> = (row) =>
+      Promise.resolve({
+        bodies: sizedBodies(row),
+        ...(row.configurations!.activeRowId === NARROW
+          ? { failedFeatures: ['Revolve 1'] }
+          : {})
+      });
+    const sheet = fronts(NARROW);
+    // Wide active: the view's row is built on its own, and held back.
+    const first = render(
+      sizedWorkspace(sized.document, sheet, {
+        requestBodies: revolveFailsInNarrow
+      })
+    );
+    await drawn(1);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Export SVG' })).toBeDisabled()
+    );
+    first.unmount();
+    // Narrow made active: the view draws the active build, whose revolve
+    // fails the same way. The sheet is held back just the same.
+    const narrow = activateConfiguration(sized.document, { rowId: NARROW });
+    const reason = (then: string) =>
+      `“Revolve 1” failed to rebuild, so this sheet would not show the design. Fix or suppress the failed feature in History, then ${then}.`;
+    const onCommand = vi.fn<Props['onCommand']>(() => true);
+    const second = render(
+      sizedWorkspace(narrow, sheet, {
+        onCommand,
+        requestBodies: revolveFailsInNarrow,
+        failedFeatures: ['Revolve 1']
+      })
+    );
+    // Known as soon as the model is: the sheet names it, and offers no
+    // Update that would fence it to that build.
+    await screen.findByText(reason('Update the sheet to export it'));
+    expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
+    expect(screen.queryByText('Drawing up to date')).toBeNull();
+    expect(onCommand).not.toHaveBeenCalled();
+    second.unmount();
+    // And a sheet drawn from it is not exported.
+    const current = fenced(
+      {
+        ...sheet,
+        source: {
+          fingerprint: drawingSourceFingerprint(sizedBodies(narrow), [bodyId])!
+        }
+      },
+      narrow
+    );
+    render(
+      sizedWorkspace(narrow, current, {
+        requestBodies: revolveFailsInNarrow,
+        failedFeatures: ['Revolve 1']
+      })
+    );
+    await drawn(1);
+    const svg = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Export SVG'
+    });
+    await waitFor(() => expect(svg.title).toBe(reason('export')));
+    expect(svg.disabled).toBe(true);
+    expect(screen.queryByText('Drawing up to date')).toBeNull();
+  });
+
+  it('holds a sheet with no view on the active row to none of its failures (#2439)', async () => {
+    // Every view draws Narrow, which builds; Wide is active and a feature
+    // fails there. The sheet draws nothing of Wide's build.
+    const sheet = fronts(NARROW);
+    const first = render(
+      sizedWorkspace(sized.document, sheet, { failedFeatures: ['Edge bore'] })
+    );
+    await drawn(1);
+    await screen.findByText('Drawing up to date');
+    expect(
+      screen.getByRole('button', { name: 'Export SVG' })
+    ).not.toBeDisabled();
+    expect(screen.queryByText(/Edge bore/)).toBeNull();
+    first.unmount();
+    // Out of date, it is offered its Update, which saves.
+    const onCommand = vi.fn<Props['onCommand']>(() => true);
+    const edited = setConfigurationCell(sized.document, {
+      rowId: NARROW,
+      column: sized.column,
+      value: '45'
+    });
+    render(
+      sizedWorkspace(edited, sheet, {
+        onCommand,
+        failedFeatures: ['Edge bore']
+      })
+    );
+    await screen.findByText('Model changed');
+    await userEvent.click(screen.getByRole('button', { name: 'Update' }));
+    await waitFor(() => expect(onCommand).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(/Edge bore/)).toBeNull();
+  });
+
+  it('names a pinned row’s failure on an out-of-date sheet, and offers no Update (#2439)', async () => {
+    // Wide is active and builds; the sheet is out of date and the view
+    // pinned to Narrow draws a row whose bore fails: held back at once, as
+    // it would be with Narrow active.
+    const onCommand = vi.fn<Props['onCommand']>(() => true);
+    render(
+      sizedWorkspace(resized(), fronts(null, NARROW), {
+        onCommand,
+        requestBodies: boreFailsInNarrow()
+      })
+    );
+    await screen.findByText(narrowFailure('Update the sheet to export it'));
+    expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
+    expect(screen.queryByText('Drawing up to date')).toBeNull();
+    expect(onCommand).not.toHaveBeenCalled();
+  });
+
+  it('refuses the Update that would fence a sheet to a pinned row’s failed feature (#2382)', async () => {
+    const sheet = fronts(null, NARROW);
+    const first = render(sizedWorkspace(sized.document, sheet));
+    const before = await drawn();
+    await waitFor(() => expect(dimension(before, 40)).toBeTruthy());
+    first.unmount();
+    // Narrow is edited while Wide stays active, and its bore now fails.
+    const edit = (value: string) =>
+      setConfigurationCell(sized.document, {
+        rowId: NARROW,
+        column: sized.column,
+        value
+      });
+    let fails = true;
+    const onCommand = vi.fn<Props['onCommand']>(() => true);
+    const onStatus = vi.fn<Props['onStatus']>();
+    const options = {
+      onCommand,
+      onStatus,
+      requestBodies: vi.fn(boreFailsInNarrow(() => fails))
+    };
+    const view = render(sizedWorkspace(edit('45'), sheet, options));
+    // The row is built as soon as the sheet is out of date (#2439): it
+    // names the failure, and offers no Update that would fence it.
+    await screen.findByText(narrowFailure('Update the sheet to export it'), {
+      exact: false
+    });
+    expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
+    expect(onCommand).not.toHaveBeenCalled();
+    expect(screen.queryByText('Drawing up to date')).toBeNull();
+    // The drawing of the row as it last built still exports, as drawn.
+    const kept = svgTexts(await exported('SVG'));
+    expect(kept).toContain('40');
+    expect(kept).not.toContain('45');
+    // Once the row builds, the Update is offered again and saves.
+    fails = false;
+    view.rerender(sizedWorkspace(edit('46'), sheet, options));
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Update' })
+    );
+    await waitFor(() => expect(onCommand).toHaveBeenCalledTimes(1));
+    view.rerender(
+      sizedWorkspace(edit('46'), updatedSheet(sheet, onCommand), options)
+    );
+    const canvas = await drawn();
+    await waitFor(() => expect(dimension(canvas, 46)).toBeTruthy());
+    await screen.findByText('Drawing up to date');
+    // Each row was built once: the Update's check is the build it draws.
+    expect(
+      options.requestBodies.mock.calls.filter(
+        ([row]) => getParameterScope(row).scope.width === 46
+      )
+    ).toHaveLength(1);
   });
 
   it('fences a current sheet to the row a view is moved to, in the same step', async () => {
     // One Front on the model's row; it is set to draw Narrow.
     const sheet = fronts(null);
     const onCommand = vi.fn<Props['onCommand']>(() => true);
-    const view = render(sizedWorkspace(sized.document, sheet, { onCommand }));
+    const requestBodies = vi.fn((row: ProjectDocument) =>
+      Promise.resolve({ bodies: sizedBodies(row) })
+    );
+    const options = { onCommand, requestBodies };
+    const view = render(sizedWorkspace(sized.document, sheet, options));
     const canvas = await drawn(1);
     await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
     await userEvent.click(
@@ -1276,6 +1571,8 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       screen.getByLabelText('Configuration'),
       NARROW
     );
+    // Saved once Narrow has built, not before.
+    await waitFor(() => expect(onCommand).toHaveBeenCalledTimes(1));
     // One undoable step: the view's row, and the sheet's fence with it.
     const [edit, rebind] = onCommand.mock.calls
       .at(-1)![0]
@@ -1297,19 +1594,153 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     );
     expect(pinned.source.fingerprint).not.toBe(sheet.source.fingerprint);
     // Still current, and drawn from Narrow.
-    view.rerender(sizedWorkspace(sized.document, pinned, { onCommand }));
+    view.rerender(sizedWorkspace(sized.document, pinned, options));
     await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
     expect(screen.queryByText('Model changed')).toBeNull();
+    // Narrow was built once: the check before the fence is the build drawn.
+    expect(requestBodies).toHaveBeenCalledTimes(1);
     // An edit to Narrow now leaves it stale, as drawn.
     const edited = setConfigurationCell(sized.document, {
       rowId: NARROW,
       column: sized.column,
       value: '45'
     });
-    view.rerender(sizedWorkspace(edited, pinned, { onCommand }));
+    view.rerender(sizedWorkspace(edited, pinned, options));
     await screen.findByText('Model changed');
     expect(dimension(canvas, 40)).toBeTruthy();
     expect(dimension(canvas, 45)).toBeNull();
+  });
+
+  /** `sized` with Narrow's width naming a parameter the model has not got. */
+  const narrowUnbuildable = (): ProjectDocument => {
+    const set = sized.document.configurations!;
+    return {
+      ...sized.document,
+      configurations: {
+        ...set,
+        rows: set.rows.map((row) =>
+          row.id === NARROW
+            ? {
+                ...row,
+                parameters: {
+                  ...row.parameters,
+                  [sized.column.parameterId]: 'deleted_name * 2'
+                }
+              }
+            : row
+        )
+      }
+    };
+  };
+  const narrowUnbuildableReason = (then: string) =>
+    new RegExp(
+      `^The configuration “Narrow” cannot be built, so this sheet would not show it: .*deleted_name.*\\. Change that configuration’s values, then ${then}\\.$`
+    );
+  const statusWith = (
+    onStatus: { mock: { calls: Parameters<Props['onStatus']>[] } },
+    reason: RegExp
+  ) => onStatus.mock.calls.some(([message]) => reason.test(message));
+
+  it('refuses the Update that would fence a sheet to a row the model cannot take', async () => {
+    const sheet = fronts(null, NARROW);
+    const first = render(sizedWorkspace(sized.document, sheet));
+    const before = await drawn();
+    await waitFor(() => expect(dimension(before, 40)).toBeTruthy());
+    first.unmount();
+    // Narrow's width now names a parameter the model no longer has, while
+    // Wide stays active and builds as it did.
+    const onCommand = vi.fn<Props['onCommand']>(() => true);
+    const onStatus = vi.fn<Props['onStatus']>();
+    const options = { onCommand, onStatus };
+    const view = render(sizedWorkspace(narrowUnbuildable(), sheet, options));
+    // Known as soon as the sheet is out of date (#2439), with no Update.
+    const reason = narrowUnbuildableReason('Update the sheet to export it');
+    await screen.findByText(
+      (text) => reason.test(text.replace(/ Export now writes .*$/, '')),
+      { selector: 'p, span, div' }
+    );
+    // No fence is saved: the sheet stays as it was last verified, and its
+    // drawing of the row as it last built still exports, as drawn.
+    expect(onCommand).not.toHaveBeenCalled();
+    expect(screen.queryByText('Drawing up to date')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
+    expect(svgTexts(await exported('SVG'))).toContain('40');
+    // Once the row can be built, the Update is offered again and saves.
+    const mended = setConfigurationCell(sized.document, {
+      rowId: NARROW,
+      column: sized.column,
+      value: '46'
+    });
+    view.rerender(sizedWorkspace(mended, sheet, options));
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Update' })
+    );
+    await waitFor(() => expect(onCommand).toHaveBeenCalledTimes(1));
+    updatedSheet(sheet, onCommand);
+  });
+
+  it('refuses to move a current view to a row whose feature fails, and keeps the sheet as it is', async () => {
+    const sheet = fronts(null);
+    const onCommand = vi.fn<Props['onCommand']>(() => true);
+    const onStatus = vi.fn<Props['onStatus']>();
+    render(
+      sizedWorkspace(sized.document, sheet, {
+        onCommand,
+        onStatus,
+        requestBodies: boreFailsInNarrow()
+      })
+    );
+    const canvas = await drawn(1);
+    await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+    await screen.findByText('Drawing up to date');
+    await userEvent.click(
+      within(canvas).getByRole('button', { name: 'Front view' })
+    );
+    await userEvent.selectOptions(
+      screen.getByLabelText('Configuration'),
+      NARROW
+    );
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(
+        narrowFailure('draw the view from it')
+      )
+    );
+    // Neither the view's row nor a fence to its failed build is saved: the
+    // sheet is still the verified drawing of the model, and still exports.
+    expect(onCommand).not.toHaveBeenCalled();
+    expect(screen.getByText('Drawing up to date')).toBeTruthy();
+    expect(dimension(canvas, 70)).toBeTruthy();
+    expect(svgTexts(await exported('SVG'))).toContain('70');
+  });
+
+  it('refuses to move a current view to a row the model cannot take', async () => {
+    const sheet = fronts(null);
+    const onCommand = vi.fn<Props['onCommand']>(() => true);
+    const onStatus = vi.fn<Props['onStatus']>();
+    const requestBodies = vi.fn((row: ProjectDocument) =>
+      Promise.resolve({ bodies: sizedBodies(row) })
+    );
+    render(
+      sizedWorkspace(narrowUnbuildable(), sheet, {
+        onCommand,
+        onStatus,
+        requestBodies
+      })
+    );
+    const canvas = await drawn(1);
+    await screen.findByText('Drawing up to date');
+    await userEvent.click(
+      within(canvas).getByRole('button', { name: 'Front view' })
+    );
+    await userEvent.selectOptions(
+      screen.getByLabelText('Configuration'),
+      NARROW
+    );
+    const reason = narrowUnbuildableReason('draw the view from it');
+    await waitFor(() => expect(statusWith(onStatus, reason)).toBe(true));
+    expect(onCommand).not.toHaveBeenCalled();
+    expect(requestBodies).not.toHaveBeenCalled();
+    expect(screen.getByText('Drawing up to date')).toBeTruthy();
   });
 
   it('counts a row build that comes in after its sheet left the screen', async () => {
@@ -1338,8 +1769,8 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     });
     const requestBodies = vi.fn((row: ProjectDocument) =>
       row.configurations!.activeRowId === NARROW
-        ? slow.then(() => rowBodies(row))
-        : Promise.resolve(rowBodies(row))
+        ? slow.then(() => ({ bodies: rowBodies(row) }))
+        : Promise.resolve({ bodies: rowBodies(row) })
     );
     render(
       workspace(

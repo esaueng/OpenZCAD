@@ -875,7 +875,17 @@ export function drawingSectionOfShape(
     // D03 (v93): a stepped section draws no line where it steps (the jog
     // faces are seen edge-on): edges lying wholly in a step's plane go.
     ...(steps.length > 0
-      ? { edges: mesh.edges.filter((edge) => !onStep(edge, steps)) }
+      ? (() => {
+          const kept = mesh.edges.map((edge) => !onStep(edge, steps));
+          return {
+            edges: mesh.edges.filter((_, index) => kept[index]),
+            ...(mesh.edgeCurves
+              ? {
+                  edgeCurves: mesh.edgeCurves.filter((_, index) => kept[index])
+                }
+              : {})
+          };
+        })()
       : {}),
     cutFaces,
     edgeTopology: sectionEdgeTopology(kernel, kept.solids, {

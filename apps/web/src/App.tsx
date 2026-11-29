@@ -2371,6 +2371,7 @@ import {
 } from './lib/affectedFeatureTargets';
 import {
   failedHistoryExportBodies,
+  failedHistoryFeatures,
   withheldExportMessage,
   type WithheldExportBody
 } from './lib/failedHistoryExport';
@@ -7683,6 +7684,18 @@ export function App() {
       geometry.prepareFirstStepImport(document, signal) ??
       rebuildInDisposableWorker(document, signal),
     releaseCancellable: (signal) => geometry.releasePreparedImport(signal),
+    // The current model's own failures, once its exact rebuild is the one on
+    // screen: a later feature that already failed does not refuse an edit
+    // ahead of it.
+    priorModel: (document) =>
+      geometry.isReadyFor(document)
+        ? {
+            warnings: document.derived.warnings,
+            ...(featureAttribution?.derived === document.derived
+              ? { featureWarnings: featureAttribution.featureWarnings }
+              : {})
+          }
+        : null,
     commit: (command, derived) => executeCommand(command, derived ?? undefined),
     commitTransaction: (label, commands, derived) =>
       executeTransaction(label, commands, derived ?? undefined),
@@ -11865,6 +11878,17 @@ export function App() {
       doc && featureAttribution?.derived === doc.derived
         ? failedHistoryExportBodies(doc, featureAttribution.featureWarnings)
         : new Map<BodyId, WithheldExportBody>(),
+    [doc, featureAttribution]
+  );
+  // #2382: every feature the active build failed, by name, for drawings: a
+  // sheet of a build with a failure is not the design, body left or not.
+  const failedHistoryFeatureNames = useMemo(
+    () =>
+      doc && featureAttribution?.derived === doc.derived
+        ? failedHistoryFeatures(featureAttribution.featureWarnings).map(
+            (entry) => entry.featureName
+          )
+        : [],
     [doc, featureAttribution]
   );
   // Rows named "needs repair" for failures that leave every body standing,
@@ -23807,10 +23831,12 @@ export function App() {
    * document (`documentForConfiguration`). Its sketches are solved for the
    * row's parameter values against the model they came from, so the view
    * shows the row's sizes. The model itself, or a row whose values drive no
-   * sketch, is drawn as it is.
+   * sketch, is drawn as it is. Once `signal` aborts, no further sketch is
+   * solved (#2439).
    */
   function solvedDrawingSource(
-    source: ProjectDocument
+    source: ProjectDocument,
+    signal?: AbortSignal
   ): Promise<ProjectDocument> {
     const live = managerRef.current?.document;
     if (
@@ -23820,8 +23846,11 @@ export function App() {
       source.configurations?.activeRowId === live.configurations?.activeRowId
     )
       return Promise.resolve(source);
-    return resolvedForDisplay(live, source, (candidate, sketchId) =>
-      geometry.solveSketch(candidate, sketchId)
+    return resolvedForDisplay(
+      live,
+      source,
+      (candidate, sketchId) => geometry.solveSketch(candidate, sketchId),
+      signal
     );
   }
 
@@ -45109,6 +45138,8 @@ export function App() {
                 document={doc}
                 bodies={doc.derived.bodyRepresentations}
                 geometryPending={!geometry.isReadyFor(doc)}
+                failedBodies={failedHistoryBodies}
+                failedFeatures={failedHistoryFeatureNames}
                 rebuildProgress={
                   geometry.state.phase === 'rebuilding' &&
                   geometry.state.progress?.stage === 'feature'
@@ -45117,25 +45148,35 @@ export function App() {
                 }
                 defaultBodyIds={drawingDefaultBodyIds}
                 requestTessellation={(source, bodyIds, signal) =>
-                  solvedDrawingSource(source).then((solved) =>
+                  solvedDrawingSource(source, signal).then((solved) =>
                     geometry.drawingTessellation(solved, bodyIds, { signal })
                   )
                 }
                 requestSection={(source, bodyIds, plane, signal) =>
-                  solvedDrawingSource(source).then((solved) =>
+                  solvedDrawingSource(source, signal).then((solved) =>
                     geometry.drawingSection(solved, bodyIds, plane, {
                       signal
                     })
                   )
                 }
                 requestBodies={(source, signal) =>
-                  solvedDrawingSource(source)
-                    .then((solved) =>
-                      geometry.syncOnce(solved, undefined, undefined, {
-                        signal
-                      })
-                    )
-                    .then((derived) => derived.bodyRepresentations)
+                  solvedDrawingSource(source, signal).then((solved) =>
+                    geometry
+                      .syncOnce(solved, undefined, undefined, { signal })
+                      .then((derived) => ({
+                        bodies: derived.bodyRepresentations,
+                        // #2382: this row's own failed features, as
+                        // `failedHistoryBodies` reads the active row's.
+                        failedBodies: failedHistoryExportBodies(
+                          { ...solved, derived },
+                          derived.featureWarnings
+                        ),
+                        // And every failure, with a stand-in body or not.
+                        failedFeatures: failedHistoryFeatures(
+                          derived.featureWarnings
+                        ).map((entry) => entry.featureName)
+                      }))
+                  )
                 }
                 editDisabledReason={drawingEditDisabledReason}
                 onCommand={(command) => executeCommand(command)}

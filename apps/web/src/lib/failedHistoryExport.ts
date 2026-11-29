@@ -74,6 +74,31 @@ function inputBodyIds(feature: FeatureNode): BodyId[] {
 }
 
 /**
+ * The features a build failed to rebuild (`build-failed`) or refused
+ * (`refusal`), each once, in warning order: what holds a drawing of that
+ * build back whether or not the feature left a body standing in for it. A
+ * revolve swept through no angle fails with nothing on screen to withhold,
+ * yet the build is still not the design (#2382).
+ */
+export function failedHistoryFeatures(
+  featureWarnings: readonly FeatureWarning[] | undefined
+): { featureId: FeatureId; featureName: string }[] {
+  const out = new Map<
+    FeatureId,
+    { featureId: FeatureId; featureName: string }
+  >();
+  for (const warning of featureWarnings ?? []) {
+    if (warning.kind !== 'build-failed' && warning.kind !== 'refusal') continue;
+    if (!out.has(warning.featureId))
+      out.set(warning.featureId, {
+        featureId: warning.featureId,
+        featureName: warning.featureName
+      });
+  }
+  return [...out.values()];
+}
+
+/**
  * Bodies an export must not write, because a feature on their branch failed
  * to rebuild (`build-failed`) or was refused (`refusal`).
  *
@@ -103,12 +128,7 @@ export function failedHistoryExportBodies(
 ): Map<BodyId, WithheldExportBody> {
   const withheld = new Map<BodyId, WithheldExportBody>();
   const failed = new Set(
-    (featureWarnings ?? [])
-      .filter(
-        (warning) =>
-          warning.kind === 'build-failed' || warning.kind === 'refusal'
-      )
-      .map((warning) => warning.featureId)
+    failedHistoryFeatures(featureWarnings).map((entry) => entry.featureId)
   );
   if (failed.size === 0) return withheld;
   for (const feature of listFeaturesInOrder(document)) {

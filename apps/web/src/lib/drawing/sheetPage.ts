@@ -14,10 +14,15 @@ import {
   projectToView,
   type DrawingSheet,
   type DrawingView,
+  type DrawingViewId,
   type DrawingViewOrientation,
   type UnitSystem
 } from '@openzcad/shared';
-import type { ViewProjection } from './projectView';
+import {
+  HIDDEN_CURVE_CIRCLE,
+  HIDDEN_CURVE_STRIDE,
+  type ViewProjection
+} from './projectView';
 import {
   cosmeticThreadStrokes,
   type ViewCosmeticThreads
@@ -97,6 +102,14 @@ export interface SheetPage {
    * kinds (and a page without any) use {@link SHEET_STROKE_WIDTH_MM}.
    */
   strokeWidthsMm?: Partial<Record<SheetStrokeKind, number>>;
+  /**
+   * #2110: the approximate sections whose note found no place by the
+   * section clear of the page's other marks. The page still draws each (the
+   * sheet on screen goes on saying the section is approximate), over
+   * whatever is there; an export of it is refused (`sectionNoteRefusal`).
+   * Absent when every note has a place of its own.
+   */
+  crowdedSectionNotes?: { viewId: DrawingViewId; label: string }[];
 }
 
 /** A page's print weight for `kind`. */
@@ -611,6 +624,57 @@ function insideRect(rect: PaperRect, x: number, y: number): boolean {
   return x >= rect.minX && x <= rect.maxX && y >= rect.minY && y <= rect.maxY;
 }
 
+/**
+ * #2166: the paper as far as a mark may reach and still be on it: the one
+ * edge the off-paper checks (`sheetMarksOnPaper`, `sheetBoxOnPaper`) and the
+ * page (`composeSheetPage`) both read, so a mark the checks pass is never one
+ * the page cuts or drops. It allows the placement tolerance a view's own
+ * check does, for a mark laid out flush with the edge whose arithmetic lands
+ * a hair past it; the page then draws that hair on the edge
+ * (`ontoPaper`), so nothing drawn leaves the paper.
+ */
+function paperEdge(paper: { width: number; height: number }): PaperRect {
+  const e = PLACEMENT_TOLERANCE_MM;
+  return {
+    minX: -e,
+    minY: -e,
+    maxX: paper.width + e,
+    maxY: paper.height + e
+  };
+}
+
+/** Whether a box (a picture, say) lies on the paper, by `paperEdge`. */
+export function sheetBoxOnPaper(
+  box: { x: number; y: number; width: number; height: number },
+  paper: { width: number; height: number }
+): boolean {
+  const edge = paperEdge(paper);
+  return (
+    insideRect(edge, box.x, box.y) &&
+    insideRect(edge, box.x + box.width, box.y + box.height)
+  );
+}
+
+/**
+ * `points` with each one within `paperEdge`'s tolerance of the paper moved
+ * onto it; the same array when none is.
+ */
+function ontoPaper(
+  points: number[],
+  paper: { width: number; height: number }
+): number[] {
+  let moved: number[] | null = null;
+  for (let i = 0; i < points.length; i += 1) {
+    const max = i % 2 === 0 ? paper.width : paper.height;
+    const value = points[i]!;
+    const on = value < 0 ? 0 : value > max ? max : value;
+    if (on === value) continue;
+    moved ??= [...points];
+    moved[i] = on;
+  }
+  return moved ?? points;
+}
+
 /** Liang–Barsky: the part of a segment inside `rect`, or null. */
 function clipSegment(
   rect: PaperRect,
@@ -687,6 +751,1599 @@ function clipStroke(stroke: SheetStroke, rect: PaperRect): SheetStroke[] {
   return runs;
 }
 
+/** Hidden-line ends closer than this on the paper are one point (mm). */
+const HIDDEN_JOIN_MM = 1e-3;
+/**
+ * The most a hidden line may turn where pieces of two different edges are
+ * joined into one run, as the cosine of that angle: the display
+ * tessellation's angular step (`angularDeflection`, 0.24 rad, 13.75
+ * degrees), with room for roundoff. Two edges that carry one smooth curve
+ * on (the halves of a circle split at its seam, a line running into the arc
+ * tangent to it) turn by no more than a curve's own chords do; two that
+ * turn by more meet at a corner. Pieces of one edge are not held to it: a
+ * projection may turn a smooth edge's chords as sharply as it likes (a rim
+ * seen nearly edge-on).
+ */
+const HIDDEN_JOIN_MIN_COS = Math.cos(0.24 + 1e-6);
+
+/**
+ * The display tessellation's angular step (`angularDeflection`), with room
+ * for roundoff: the most one smooth curve's chords turn from one to the next.
+ */
+const HIDDEN_CURVE_STEP = 0.24 + 1e-6;
+/**
+ * The least two chords of one curve agree in direction, as a cosine: each
+ * may lean its own step from the curve.
+ */
+const HIDDEN_SAME_LINE_MIN_COS = Math.cos(2 * HIDDEN_CURVE_STEP);
+/**
+ * How far past a chord's end a point beside it may lie, per unit of its
+ * distance from the chord, and still be beside that chord: where one
+ * curve's chords meet, the wedge outside their corner belongs to both.
+ */
+const HIDDEN_SAME_LINE_WEDGE = Math.tan(HIDDEN_CURVE_STEP / 2);
+/**
+ * How close, on the paper, a hidden line on no curve the kernel names (a
+ * spline, a silhouette) must lie to another line to be the same line (mm):
+ * the kernel's own error on a curve it approximates, scaled, with room for
+ * roundoff. Lines of two named curves are never one, however close; lines
+ * of one are always one (#2439).
+ */
+const HIDDEN_COINCIDENT_MM = 0.01;
+
+/**
+ * The cell of the grid the drawn circles are filed in, for a line on no
+ * named curve to find (mm): wide enough to reach a circle's chords from a
+ * point on the circle however coarse they are, within reason.
+ */
+const HIDDEN_CELL_MM = 2;
+/**
+ * The least cell of the grid the drawn hidden segments are filed in (mm):
+ * a segment within half the pen of a point is filed in that point's cell or
+ * one next to it while a cell is at least as wide as the pen, and a finer
+ * grid holds fewer segments to measure in a dense view.
+ */
+const HIDDEN_NEAR_CELL_MM = 0.5;
+
+/**
+ * A grid cell's bucket: a hash of its integer place, kept a small integer so
+ * maps of them stay fast. Cells that share one are told apart by their
+ * contents, which every lookup measures.
+ */
+function hiddenHash(cx: number, cy: number): number {
+  return (Math.imul(cx, 73856093) ^ Math.imul(cy, 19349663)) & 0x3fffffff;
+}
+
+/** The bucket of the grid cell `(x, y)` lies in, for cells `size` across. */
+function hiddenCell(x: number, y: number, size: number): number {
+  return hiddenHash(Math.floor(x / size), Math.floor(y / size));
+}
+
+/**
+ * #2439: the exact curves a view's hidden lines lie on, on the paper, as
+ * `joinHiddenRuns` takes them: `ViewProjection.hiddenCurves` and
+ * `hiddenCurveShapes`, with each circle's centre and axes carried onto the
+ * paper.
+ */
+export interface HiddenCurvesOnPaper {
+  /** Per line, its curve in `shapes`, or -1 for none the kernel names. */
+  classOf: ArrayLike<number>;
+  /**
+   * Per curve, `HIDDEN_CURVE_STRIDE` numbers: its kind, then a circle's
+   * `cx, cy, ax, ay, bx, by` on the paper, `c + a·cos t + b·sin t`.
+   */
+  shapes: ArrayLike<number>;
+}
+
+/**
+ * A projected circle on the paper, `c + a·cos t + b·sin t`, with what
+ * `hiddenLinesDrawnOnce` asks of it: the angle `t` a point lies at, seen
+ * from the circle's own frame (exact on the curve, and along the chord
+ * between two of its points), and the point at an angle.
+ */
+interface PaperEllipse {
+  c: [number, number];
+  a: [number, number];
+  b: [number, number];
+  /** The inverse of `[a b]`, row by row. */
+  inverse: [number, number, number, number];
+  /** Its semi-axes, larger first. */
+  major: number;
+  minor: number;
+}
+
+function paperEllipse(shapes: ArrayLike<number>, at: number): PaperEllipse {
+  const [cx, cy, ax, ay, bx, by] = [1, 2, 3, 4, 5, 6].map(
+    (k) => shapes[at + k]!
+  ) as [number, number, number, number, number, number];
+  const det = ax * by - ay * bx;
+  const squares = ax * ax + ay * ay + bx * bx + by * by;
+  const major = Math.sqrt(
+    (squares + Math.sqrt(Math.max(0, squares * squares - 4 * det * det))) / 2
+  );
+  return {
+    c: [cx, cy],
+    a: [ax, ay],
+    b: [bx, by],
+    inverse:
+      det !== 0 ? [by / det, -bx / det, -ay / det, ax / det] : [0, 0, 0, 0],
+    major,
+    minor: major > 0 ? Math.abs(det) / major : 0
+  };
+}
+
+function ellipseAngle(e: PaperEllipse, x: number, y: number): number {
+  const [px, py] = [x - e.c[0], y - e.c[1]];
+  const [i0, i1, i2, i3] = e.inverse;
+  return Math.atan2(i2 * px + i3 * py, i0 * px + i1 * py);
+}
+
+function ellipsePoint(e: PaperEllipse, t: number): [number, number] {
+  const [cos, sin] = [Math.cos(t), Math.sin(t)];
+  return [
+    e.c[0] + e.a[0] * cos + e.b[0] * sin,
+    e.c[1] + e.a[1] * cos + e.b[1] * sin
+  ];
+}
+
+const TAU = 2 * Math.PI;
+
+/**
+ * What one named curve has drawn so far, as merged intervals of a parameter
+ * along it: a circle's angle (periodic, within [0, 2π]) or the distance
+ * along a straight line on the paper. Ends within `tolerance` of each other
+ * are taken as one.
+ */
+class Coverage {
+  private readonly spans: number[] = [];
+  constructor(
+    private readonly tolerance: number,
+    private readonly periodic: boolean
+  ) {}
+
+  /**
+   * The parts of [from, to] (from ≤ to) not drawn yet, each longer than
+   * `tolerance`, in order; then all of it is drawn, spans within that same
+   * `tolerance` of each other joined.
+   */
+  take(
+    from: number,
+    to: number,
+    tolerance = this.tolerance
+  ): [number, number][] {
+    const gaps = this.missing(from, to, tolerance);
+    // Recorded as it was read: what `take` calls missing is exactly what
+    // a later `take` at the same tolerance finds drawn.
+    if (!this.periodic) this.add(from, to, tolerance);
+    else {
+      const start = ((from % TAU) + TAU) % TAU;
+      const end = start + (to - from);
+      if (end <= TAU) this.add(start, end, tolerance);
+      else {
+        this.add(start, TAU, tolerance);
+        this.add(0, end - TAU, tolerance);
+      }
+    }
+    return gaps;
+  }
+
+  /** Whether all of a circle is drawn already. */
+  full(): boolean {
+    const { spans, tolerance } = this;
+    return (
+      this.periodic &&
+      spans.length === 2 &&
+      spans[0]! <= tolerance &&
+      spans[1]! >= TAU - tolerance
+    );
+  }
+
+  /** Whether all of [from, to] is drawn. */
+  covers(from: number, to: number): boolean {
+    return this.missing(from, to).length === 0;
+  }
+
+  /** Whether none, all or part of [from, to] is drawn. */
+  state(from: number, to: number): 'none' | 'all' | 'part' {
+    const gaps = this.missing(from, to);
+    if (gaps.length === 0) return 'all';
+    return gaps.length === 1 &&
+      gaps[0]![0] <= from + this.tolerance &&
+      gaps[0]![1] >= to - this.tolerance
+      ? 'none'
+      : 'part';
+  }
+
+  /** The parts of [from, to] not drawn, in order. */
+  private missing(
+    from: number,
+    to: number,
+    tolerance = this.tolerance
+  ): [number, number][] {
+    if (!this.periodic) return this.gaps(from, to, tolerance);
+    const start = ((from % TAU) + TAU) % TAU;
+    const shift = start - from;
+    const end = start + (to - from);
+    const gaps =
+      end <= TAU
+        ? this.gaps(start, end, tolerance)
+        : [
+            ...this.gaps(start, TAU, tolerance),
+            ...this.gaps(0, end - TAU, tolerance).map(
+              ([a, b]) => [a + TAU, b + TAU] as [number, number]
+            )
+          ];
+    // Two gaps that meet at 2π are one.
+    const joined: [number, number][] = [];
+    for (const [a, b] of gaps) {
+      const last = joined.at(-1);
+      if (last && a - last[1] <= tolerance) last[1] = b;
+      else joined.push([a, b]);
+    }
+    return joined.map(([a, b]) => [a - shift, b - shift]);
+  }
+
+  private gaps(
+    low: number,
+    high: number,
+    tolerance: number
+  ): [number, number][] {
+    const { spans } = this;
+    const out: [number, number][] = [];
+    let at = low;
+    for (let i = 0; i < spans.length && spans[i]! <= high; i += 2) {
+      if (spans[i + 1]! < at) continue;
+      if (spans[i]! > at + tolerance) out.push([at, spans[i]!]);
+      at = Math.max(at, spans[i + 1]!);
+    }
+    if (at < high - tolerance) out.push([at, high]);
+    return out;
+  }
+
+  private add(start: number, end: number, tolerance: number): void {
+    const { spans } = this;
+    let [low, high] = [start, end];
+    let at = 0;
+    while (at < spans.length && spans[at + 1]! < low - tolerance) at += 2;
+    let past = at;
+    while (past < spans.length && spans[past]! <= high + tolerance) {
+      low = Math.min(low, spans[past]!);
+      high = Math.max(high, spans[past + 1]!);
+      past += 2;
+    }
+    spans.splice(at, past - at, low, high);
+  }
+}
+
+/**
+ * A named curve as `hiddenLinesDrawnOnce` draws it: by a parameter along
+ * it, the point at a parameter, and how far apart two parameters are taken
+ * as one. A circle that shows as an ellipse is drawn by its angle; a circle
+ * seen edge-on (a line on the paper, its near and far halves over each
+ * other), by the distance along it.
+ */
+interface CurveOnPaper {
+  periodic: boolean;
+  tolerance: number;
+  at(x: number, y: number): number;
+  point(t: number): [number, number];
+  /** The ellipse, for a circle drawn by its angle. */
+  ellipse?: PaperEllipse;
+}
+
+function curveOnPaper(
+  shapes: ArrayLike<number>,
+  curve: number
+): CurveOnPaper | null {
+  const at = curve * HIDDEN_CURVE_STRIDE;
+  const linear = (
+    ox: number,
+    oy: number,
+    dx: number,
+    dy: number
+  ): CurveOnPaper | null => {
+    const length = Math.hypot(dx, dy);
+    if (!(length > 0)) return null;
+    const [ux, uy] = [dx / length, dy / length];
+    return {
+      periodic: false,
+      tolerance: HIDDEN_JOIN_MM,
+      at: (x, y) => (x - ox) * ux + (y - oy) * uy,
+      point: (t) => [ox + ux * t, oy + uy * t]
+    };
+  };
+  if (shapes[at] !== HIDDEN_CURVE_CIRCLE) return null;
+  const e = paperEllipse(shapes, at);
+  if (!(e.major > 0)) return null;
+  if (e.minor <= HIDDEN_COINCIDENT_MM) {
+    // Edge-on: along the major axis, through the centre.
+    const [xx, xy, yy] = [
+      e.a[0] * e.a[0] + e.b[0] * e.b[0],
+      e.a[0] * e.a[1] + e.b[0] * e.b[1],
+      e.a[1] * e.a[1] + e.b[1] * e.b[1]
+    ];
+    const angle = Math.atan2(2 * xy, xx - yy) / 2;
+    return linear(e.c[0], e.c[1], Math.cos(angle), Math.sin(angle));
+  }
+  return {
+    periodic: true,
+    tolerance: HIDDEN_JOIN_MM / e.major,
+    at: (x, y) => ellipseAngle(e, x, y),
+    point: (t) => ellipsePoint(e, t),
+    ellipse: e
+  };
+}
+
+/**
+ * The span of a line along its curve, low to high, when the line runs one
+ * way along it (and, round a circle, no more than once); else null.
+ */
+function spanOf(
+  shape: CurveOnPaper,
+  line: readonly number[]
+): [number, number] | null {
+  if (line.length < 4) return null;
+  if (shape.ellipse) return sweepOfLine(shape.ellipse, line, shape.tolerance);
+  const first = shape.at(line[0]!, line[1]!);
+  let at = first;
+  let previous = first;
+  let way = 0;
+  for (let i = 2; i + 1 < line.length; i += 2) {
+    const t = shape.at(line[i]!, line[i + 1]!);
+    let step = t - previous;
+    if (shape.periodic) {
+      if (step > Math.PI) step -= TAU;
+      else if (step < -Math.PI) step += TAU;
+    }
+    previous = t;
+    if (Math.abs(step) <= shape.tolerance) {
+      at += step;
+      continue;
+    }
+    const sign = Math.sign(step);
+    if (way !== 0 && sign !== way) return null;
+    way = sign;
+    at += step;
+  }
+  if (shape.periodic && Math.abs(at - first) > TAU + shape.tolerance)
+    return null;
+  return at >= first ? [first, at] : [at, first];
+}
+
+/**
+ * `spanOf` round a circle: each step's turn read from the cross and dot
+ * products of its ends in the circle's own frame, so only the two ends
+ * need an angle. Null where it turns back, or by half a turn in one step.
+ */
+function sweepOfLine(
+  e: PaperEllipse,
+  line: readonly number[],
+  tolerance: number
+): [number, number] | null {
+  const [i0, i1, i2, i3] = e.inverse;
+  const [cx, cy] = e.c;
+  let px = i0 * (line[0]! - cx) + i1 * (line[1]! - cy);
+  let py = i2 * (line[0]! - cx) + i3 * (line[1]! - cy);
+  let way = 0;
+  const tolerance2 = tolerance * tolerance;
+  for (let i = 2; i + 1 < line.length; i += 2) {
+    const ux = line[i]! - cx;
+    const uy = line[i + 1]! - cy;
+    const qx = i0 * ux + i1 * uy;
+    const qy = i2 * ux + i3 * uy;
+    const cross = px * qy - py * qx;
+    const dot = px * qx + py * qy;
+    const scale2 = (px * px + py * py) * (qx * qx + qy * qy);
+    px = qx;
+    py = qy;
+    if (cross * cross <= tolerance2 * scale2) {
+      // No turn, or half a turn at once: the angle cannot tell.
+      if (dot < 0) return null;
+      continue;
+    }
+    const sign = cross > 0 ? 1 : -1;
+    if (way !== 0 && sign !== way) return null;
+    way = sign;
+  }
+  if (way === 0) return null;
+  const first = ellipseAngle(e, line[0]!, line[1]!);
+  let sweep = ellipseAngle(e, line.at(-2)!, line.at(-1)!) - first;
+  // Round the way it turns; back where it began, once round.
+  sweep =
+    way > 0 ? ((sweep % TAU) + TAU) % TAU : -(((-sweep % TAU) + TAU) % TAU);
+  if (Math.abs(sweep) <= tolerance) {
+    // Back where it began: once round, if it went anywhere at all.
+    if (line.length < 8) return null;
+    sweep = way * TAU;
+  }
+  return sweep >= 0 ? [first, first + sweep] : [first + sweep, first];
+}
+
+/**
+ * #2439: what a line on a named curve still draws, by unbroken run: a run
+ * the drawn parts left shorter than `HIDDEN_JOIN_MM` on the paper is not
+ * drawn (a sliver at a drawn part's end), unless it is the whole line.
+ * Judged over the run, never chord by chord: a straight run of chords each
+ * shorter than that is still drawn whole. Changes `own` in place.
+ */
+function keepRuns(own: SegmentPart[][]): void {
+  const runs: { at: [number, number][]; length: number }[] = [];
+  let run: [number, number][] = [];
+  let length = 0;
+  let previous = -2;
+  let open = false;
+  own.forEach((segment, s) =>
+    segment.forEach((part, k) => {
+      if (!(
+        run.length > 0 &&
+        open &&
+        part.whole[0] &&
+        k === 0 &&
+        s === previous + 1
+      )) {
+        if (run.length > 0) runs.push({ at: run, length });
+        run = [];
+        length = 0;
+      }
+      run.push([s, k]);
+      length += Math.hypot(part.bx - part.ax, part.by - part.ay);
+      previous = s;
+      open = part.whole[1];
+    })
+  );
+  if (run.length > 0) runs.push({ at: run, length });
+  const whole =
+    runs.length === 1 &&
+    runs[0]!.at.length === own.length &&
+    own.every((segment) => segment.length === 1) &&
+    own[0]![0]!.whole[0] &&
+    own.at(-1)![0]!.whole[1];
+  if (whole) return;
+  const dropped = new Set<string>();
+  for (const { at, length: runLength } of runs)
+    if (runLength < HIDDEN_JOIN_MM)
+      for (const [s, k] of at) dropped.add(`${s}:${k}`);
+  if (dropped.size === 0) return;
+  own.forEach((segment, s) => {
+    own[s] = segment.filter((_, k) => !dropped.has(`${s}:${k}`));
+  });
+}
+
+/** A drawn piece of a segment: its ends, and whether they are the segment's. */
+interface SegmentPart {
+  ax: number;
+  ay: number;
+  bx: number;
+  by: number;
+  /** Starts at the segment's start, and ends at its end. */
+  whole: [boolean, boolean];
+}
+
+/**
+ * #2073, #2439: a view's hidden lines with each place on the paper drawn
+ * once. Two edges often draw one curve — the halves of a circle split at
+ * its seam that the hidden-line removal hands over each in pieces, an edge
+ * two bodies share, a bore's two rims seen along its axis, a radial
+ * port's rim and the saddle it cuts in the
+ * bore, seen along the port — and one edge doubles over itself: a rim or
+ * that saddle seen from the side, out along its near half and back along
+ * its far one. Each pass is sampled at its own points, so no piece of one
+ * repeats a piece of the other and both would be drawn, each with its own
+ * dashes: the dashes of one fill the gaps of the other and the hidden curve
+ * prints solid.
+ *
+ * What is one curve is decided in space, before the paper's scale
+ * (`HiddenCurvesOnPaper`, `projectedCurveClasses`):
+ *
+ * - Lines of one named curve are drawn once by the parameter they cover on
+ *   it (`curveOnPaper`): a circle's angle, or the distance along a circle
+ *   seen edge-on. A chord already drawn over part of its
+ *   span is cut where the drawn part ends, at the curve's own point there,
+ *   so each place on the curve is drawn once and the rest carries on from
+ *   the drawn part's end.
+ * - Lines of two named curves are never one: concentric rims 15 µm apart on
+ *   the paper are two, at any scale, under any pen.
+ * - Straight lines in space never come here: the sheet draws each of their
+ *   pieces as it is, as main does (`composeSheetPage`). Those strokes
+ *   (`straight`) are only filed, never changed: a line on no named curve,
+ *   or a circle seen edge-on, that lies on one within `HIDDEN_COINCIDENT_MM`
+ *   is a repeat of it.
+ * - A line on no named curve (a spline the kernel approximates, a
+ *   silhouette) is a repeat where its segment's ends lie within
+ *   `HIDDEN_COINCIDENT_MM` of a circle already drawn there, its sweep is
+ *   drawn, and it sags from the circle no more than the circle's own chords
+ *   do; or where its ends and middle lie within that of a segment already
+ *   drawn, and run the same way. One edge doubling over itself is held to
+ *   its own chords' allowance instead: a chord's length times the angle the
+ *   line turns at its ends, over four (a turn past the tessellation's step
+ *   is a corner, not a curve). Never more than half the sheet's hidden pen
+ *   (`hiddenPenMm`) apart, so the two print on top of each other. Only the
+ *   named lines whose bounds meet such a line's are looked at for it.
+ *
+ * Beside means abreast of it, not beyond its end (the end being a point
+ * `HIDDEN_JOIN_MM` across): a line that carries on from the end of another
+ * is not a repeat of it, however short its first piece. Lines on named
+ * curves are kept first, then the rest; within each, the longer edge first
+ * (the earlier, of two as long; an edge being all the lines of one curve,
+ * or of one source, or one line on its own), and along a line the earlier
+ * segment. What is left of a line keeps its order, each unbroken stretch a
+ * line of its own. The kernel's points are drawn as they are.
+ */
+function hiddenLinesDrawnOnce(
+  given: readonly (readonly number[])[],
+  givenSources: ArrayLike<number | undefined> | undefined,
+  hiddenPenMm: number,
+  givenCurves: HiddenCurvesOnPaper | undefined,
+  straight: readonly (readonly number[])[] = []
+): {
+  lines: readonly (readonly number[])[];
+  sources: ArrayLike<number | undefined> | undefined;
+} {
+  const [lines, sources, curves] = [given, givenSources, givenCurves];
+  const sameLineMaxMm = hiddenPenMm / 2;
+  const looseMm = Math.min(sameLineMaxMm, HIDDEN_COINCIDENT_MM);
+  const nearCell = Math.max(HIDDEN_NEAR_CELL_MM, hiddenPenMm);
+  // The curves the lines name, on the paper, made once each.
+  const onPaper = new Map<number, CurveOnPaper | null>();
+  const curveOf = (curve: number): CurveOnPaper | null => {
+    let shape = onPaper.get(curve);
+    if (shape === undefined) {
+      shape = curveOnPaper(curves!.shapes, curve);
+      onPaper.set(curve, shape);
+    }
+    return shape;
+  };
+  /** Per line: its curve, or -1 (none, or none drawable on the paper). */
+  const named = lines.map((_, index) => {
+    const curve = curves?.classOf[index];
+    return curve !== undefined && curve >= 0 && curveOf(curve) ? curve : -1;
+  });
+  const anyLoose = named.some((curve) => curve < 0);
+  /** The upright box around a line, grown by `HIDDEN_CELL_MM`. */
+  const boxOf = (line: readonly number[]) => {
+    let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
+    for (let i = 0; i + 1 < line.length; i += 2) {
+      minX = Math.min(minX, line[i]!);
+      maxX = Math.max(maxX, line[i]!);
+      minY = Math.min(minY, line[i + 1]!);
+      maxY = Math.max(maxY, line[i + 1]!);
+    }
+    return [
+      minX - HIDDEN_CELL_MM,
+      minY - HIDDEN_CELL_MM,
+      maxX + HIDDEN_CELL_MM,
+      maxY + HIDDEN_CELL_MM
+    ] as const;
+  };
+  // Per named line, whether a line on no named curve comes near it: only
+  // such a line is looked at, and filed for it to find.
+  const nearLoose: boolean[] = lines.map(() => false);
+  if (anyLoose) {
+    const looseBoxes = lines.flatMap((line, index) =>
+      named[index]! < 0 ? [boxOf(line)] : []
+    );
+    const BOX_CELL_MM = 16;
+    const boxCells = new Map<number, number[]>();
+    looseBoxes.forEach(([minX, minY, maxX, maxY], id) => {
+      for (
+        let cx = Math.floor(minX / BOX_CELL_MM);
+        cx <= Math.floor(maxX / BOX_CELL_MM);
+        cx += 1
+      )
+        for (
+          let cy = Math.floor(minY / BOX_CELL_MM);
+          cy <= Math.floor(maxY / BOX_CELL_MM);
+          cy += 1
+        ) {
+          const key = hiddenHash(cx, cy);
+          const cell = boxCells.get(key);
+          if (cell) cell.push(id);
+          else boxCells.set(key, [id]);
+        }
+    });
+    // A named line's box from its curve, not its points: its circle's,
+    // which holds any arc of it, or its two ends', for a straight line.
+    const namedBox = (index: number, line: readonly number[]) => {
+      const e = curveOf(named[index]!)!.ellipse;
+      if (e) {
+        const rx = Math.hypot(e.a[0], e.b[0]);
+        const ry = Math.hypot(e.a[1], e.b[1]);
+        return [
+          e.c[0] - rx - HIDDEN_CELL_MM,
+          e.c[1] - ry - HIDDEN_CELL_MM,
+          e.c[0] + rx + HIDDEN_CELL_MM,
+          e.c[1] + ry + HIDDEN_CELL_MM
+        ] as const;
+      }
+      return boxOf(line);
+    };
+    lines.forEach((line, index) => {
+      if (named[index]! < 0) return;
+      const [minX, minY, maxX, maxY] = namedBox(index, line);
+      for (
+        let cx = Math.floor(minX / BOX_CELL_MM);
+        cx <= Math.floor(maxX / BOX_CELL_MM) && !nearLoose[index];
+        cx += 1
+      )
+        for (
+          let cy = Math.floor(minY / BOX_CELL_MM);
+          cy <= Math.floor(maxY / BOX_CELL_MM) && !nearLoose[index];
+          cy += 1
+        )
+          for (const id of boxCells.get(hiddenHash(cx, cy)) ?? []) {
+            const box = looseBoxes[id]!;
+            if (
+              box[0] <= maxX &&
+              minX <= box[2] &&
+              box[1] <= maxY &&
+              minY <= box[3]
+            ) {
+              nearLoose[index] = true;
+              break;
+            }
+          }
+    });
+  }
+  // Units: one per curve, then one per source, then one per line alone.
+  const unitOf: number[] = [];
+  const unitCurve: number[] = [];
+  const linesOf: number[][] = [];
+  const unitIds = new Map<number, number>();
+  lines.forEach((_, index) => {
+    const curve = named[index]!;
+    const source = sources?.[index];
+    const key =
+      curve >= 0
+        ? curve * 3
+        : source === undefined
+          ? index * 3 + 2
+          : source * 3 + 1;
+    let unit = unitIds.get(key);
+    if (unit === undefined) {
+      unit = linesOf.length;
+      unitIds.set(key, unit);
+      unitCurve.push(curve);
+      linesOf.push([]);
+    }
+    unitOf.push(unit);
+    linesOf[unit]!.push(index);
+  });
+  // A unit that can repeat nothing is left as it is: one line of a circle
+  // that shows as one passes each place on it once,
+  // and no line on no named curve comes near it. Lines of named curves
+  // never meet another unit's.
+  const active = linesOf.map((list, unit) => {
+    const curve = unitCurve[unit]!;
+    if (curve < 0) return true;
+    // A circle seen edge-on passes each place twice.
+    if (
+      !curveOf(curve)!.periodic &&
+      curves!.shapes[curve * HIDDEN_CURVE_STRIDE] === HIDDEN_CURVE_CIRCLE
+    )
+      return true;
+    return list.length > 1 || list.some((index) => nearLoose[index]);
+  });
+  if (!active.includes(true)) return { lines, sources };
+  // Each line's chords' lengths, and its length, measured when asked.
+  const segmentLengths: (number[] | undefined)[] = [];
+  const lengthsOf = (index: number): number[] => {
+    let own = segmentLengths[index];
+    if (!own) {
+      const line = lines[index]!;
+      own = [];
+      for (let i = 2; i + 1 < line.length; i += 2)
+        own.push(
+          Math.hypot(line[i]! - line[i - 2]!, line[i + 1]! - line[i - 1]!)
+        );
+      segmentLengths[index] = own;
+    }
+    return own;
+  };
+  const lineLengths: number[] = [];
+  const lengthOf = (index: number): number => {
+    let total = lineLengths[index];
+    if (total === undefined) {
+      const line = lines[index]!;
+      total = 0;
+      for (let i = 2; i + 1 < line.length; i += 2) {
+        const dx = line[i]! - line[i - 2]!;
+        const dy = line[i + 1]! - line[i - 1]!;
+        total += Math.sqrt(dx * dx + dy * dy);
+      }
+      lineLengths[index] = total;
+    }
+    return total;
+  };
+  // Named curves never meet each other, so only the units on no named
+  // curve are ordered by length.
+  const unitLength = linesOf.map((list, unit) =>
+    active[unit] && unitCurve[unit]! < 0
+      ? list.reduce((sum, index) => sum + lengthOf(index), 0)
+      : 0
+  );
+
+  /**
+   * What each chord of a line on no named curve may sit from the curve it
+   * samples: one edge over itself keeps its chords' allowance.
+   */
+  const allowance = (index: number): number[] => {
+    const line = lines[index]!;
+    const own = lengthsOf(index);
+    const turn: number[] = [0];
+    for (let i = 2; i + 3 < line.length; i += 2) {
+      const [ax, ay] = [line[i]! - line[i - 2]!, line[i + 1]! - line[i - 1]!];
+      const [bx, by] = [line[i + 2]! - line[i]!, line[i + 3]! - line[i + 1]!];
+      const angle = Math.abs(Math.atan2(ax * by - ay * bx, ax * bx + ay * by));
+      turn.push(angle <= HIDDEN_CURVE_STEP ? angle : 0);
+    }
+    turn.push(0);
+    return own.map(
+      (length, s) => (length * Math.max(turn[s]!, turn[s + 1]!)) / 4
+    );
+  };
+
+  // The segments kept so far that a line on no named curve compares itself
+  // with (two ends, an allowance and the unit each), filed under the cells
+  // they pass through.
+  const kept: number[] = [];
+  const cells = new Map<number, number[]>();
+  const file = (
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+    slack: number,
+    unit: number
+  ) => {
+    const id = kept.length;
+    kept.push(ax, ay, bx, by, slack, unit);
+    const steps = Math.max(
+      1,
+      Math.ceil(Math.hypot(bx - ax, by - ay) / (nearCell / 2))
+    );
+    for (let k = 0; k <= steps; k += 1) {
+      const key = hiddenCell(
+        ax + ((bx - ax) * k) / steps,
+        ay + ((by - ay) * k) / steps,
+        nearCell
+      );
+      const cell = cells.get(key);
+      if (!cell) cells.set(key, [id]);
+      else if (cell.at(-1) !== id) cell.push(id);
+    }
+  };
+  /**
+   * Whether a kept segment runs through (x, y) the way (dx, dy) does: one
+   * of the same unit within both allowances, or of another within
+   * `HIDDEN_COINCIDENT_MM`.
+   */
+  const drawn = (
+    x: number,
+    y: number,
+    dx: number,
+    dy: number,
+    slack: number,
+    unit: number
+  ): boolean => {
+    const cx = Math.floor(x / nearCell);
+    const cy = Math.floor(y / nearCell);
+    for (let i = -1; i <= 1; i += 1)
+      for (let j = -1; j <= 1; j += 1)
+        for (const id of cells.get(hiddenHash(cx + i, cy + j)) ?? []) {
+          const same = kept[id + 5] === unit;
+          const ax = kept[id]!;
+          const ay = kept[id + 1]!;
+          const ex = kept[id + 2]! - ax;
+          const ey = kept[id + 3]! - ay;
+          const length = Math.hypot(ex, ey);
+          if (Math.abs(dx * ex + dy * ey) < HIDDEN_SAME_LINE_MIN_COS * length)
+            continue;
+          const along = ((x - ax) * ex + (y - ay) * ey) / length;
+          const off = Math.abs((x - ax) * ey - (y - ay) * ex) / length;
+          const reach = same
+            ? Math.min(sameLineMaxMm, slack + kept[id + 4]! + HIDDEN_JOIN_MM)
+            : looseMm;
+          if (
+            off <= reach &&
+            Math.max(-along, along - length) <=
+              HIDDEN_JOIN_MM + off * HIDDEN_SAME_LINE_WEDGE
+          )
+            return true;
+        }
+    return false;
+  };
+
+  // The straight strokes, drawn as main draws them before anything here:
+  // filed (never changed) for a line on no named curve, or a circle seen
+  // edge-on, to be found lying on.
+  const edgeOn = (curve: number) =>
+    curve >= 0 && curveOf(curve)!.periodic === false;
+  const straightFiled =
+    straight.length > 0 && (anyLoose || named.some((curve) => edgeOn(curve)));
+  // Their segments, filed on their own: only `onStraightStrokes` reads
+  // them, by what they cover, never by a point or three.
+  const straightKept: number[] = [];
+  const straightCells = new Map<number, number[]>();
+  if (straightFiled)
+    for (const stroke of straight)
+      for (let i = 2; i + 1 < stroke.length; i += 2) {
+        const [ax, ay, bx, by] = [
+          stroke[i - 2]!,
+          stroke[i - 1]!,
+          stroke[i]!,
+          stroke[i + 1]!
+        ];
+        const id = straightKept.length;
+        straightKept.push(ax, ay, bx, by);
+        const steps = Math.max(
+          1,
+          Math.ceil(Math.hypot(bx - ax, by - ay) / (nearCell / 2))
+        );
+        for (let k = 0; k <= steps; k += 1) {
+          const key = hiddenCell(
+            ax + ((bx - ax) * k) / steps,
+            ay + ((by - ay) * k) / steps,
+            nearCell
+          );
+          const cell = straightCells.get(key);
+          if (!cell) straightCells.set(key, [id]);
+          else if (cell.at(-1) !== id) cell.push(id);
+        }
+      }
+  /**
+   * Whether straight strokes drawn already cover all of a segment: the
+   * spans along it of those running its way within `HIDDEN_COINCIDENT_MM`
+   * of it, joined, leave no gap past `HIDDEN_JOIN_MM`. A segment they
+   * cover only in places is not theirs: its other parts would be lost.
+   */
+  const onStraightStrokes = (
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number
+  ): boolean => {
+    const length = Math.hypot(bx - ax, by - ay);
+    if (!(length > 0)) return false;
+    const [ux, uy] = [(bx - ax) / length, (by - ay) / length];
+    const near = new Set<number>();
+    const steps = Math.max(1, Math.ceil(length / (nearCell / 2)));
+    for (let k = 0; k <= steps; k += 1) {
+      const cx = Math.floor((ax + ((bx - ax) * k) / steps) / nearCell);
+      const cy = Math.floor((ay + ((by - ay) * k) / steps) / nearCell);
+      for (let i = -1; i <= 1; i += 1)
+        for (let j = -1; j <= 1; j += 1)
+          for (const id of straightCells.get(hiddenHash(cx + i, cy + j)) ?? [])
+            near.add(id);
+    }
+    const spans: [number, number][] = [];
+    for (const id of near) {
+      const [px, py, qx, qy] = [
+        straightKept[id]!,
+        straightKept[id + 1]!,
+        straightKept[id + 2]!,
+        straightKept[id + 3]!
+      ];
+      const own = Math.hypot(qx - px, qy - py);
+      if (!(own > 0)) continue;
+      if (
+        Math.abs(((qx - px) * ux + (qy - py) * uy) / own) <
+        HIDDEN_SAME_LINE_MIN_COS
+      )
+        continue;
+      // Its ends along the segment and across it.
+      const [t0, t1] = [
+        (px - ax) * ux + (py - ay) * uy,
+        (qx - ax) * ux + (qy - ay) * uy
+      ];
+      const [o0, o1] = [
+        -(px - ax) * uy + (py - ay) * ux,
+        -(qx - ax) * uy + (qy - ay) * ux
+      ];
+      const [low, high] = [
+        Math.max(0, Math.min(t0, t1)),
+        Math.min(length, Math.max(t0, t1))
+      ];
+      if (!(high > low)) continue;
+      // Across the segment at either end of the part they share.
+      const off = (t: number) =>
+        t1 === t0
+          ? Math.abs(o0)
+          : Math.abs(o0 + ((o1 - o0) * (t - t0)) / (t1 - t0));
+      if (off(low) > looseMm || off(high) > looseMm) continue;
+      spans.push([low, high]);
+    }
+    // A chord shorter than the join gap would pass on no span at all.
+    if (spans.length === 0) return false;
+    spans.sort((p, q) => p[0] - q[0]);
+    let reached = 0;
+    for (const [low, high] of spans) {
+      if (low > reached + HIDDEN_JOIN_MM) return false;
+      reached = Math.max(reached, high);
+    }
+    return reached >= length - HIDDEN_JOIN_MM;
+  };
+
+  // Per named curve: what it covers, and, for a circle near a line on no
+  // named curve, the most its kept chords sag from it, and the cells they
+  // pass through.
+  const covers = new Map<number, Coverage>();
+  const coverSag = new Map<number, number>();
+  const circleCells = new Map<number, number[]>();
+  const fileCircle = (
+    curve: number,
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number
+  ) => {
+    const steps = Math.max(
+      1,
+      Math.ceil(Math.hypot(bx - ax, by - ay) / (HIDDEN_CELL_MM / 2))
+    );
+    for (let k = 0; k <= steps; k += 1) {
+      const key = hiddenCell(
+        ax + ((bx - ax) * k) / steps,
+        ay + ((by - ay) * k) / steps,
+        HIDDEN_CELL_MM
+      );
+      const cell = circleCells.get(key);
+      if (!cell) circleCells.set(key, [curve]);
+      else if (!cell.includes(curve)) cell.push(curve);
+    }
+  };
+  /** The sweep, from its first end, of a chord on a circle. */
+  const sweepOf = (
+    e: PaperEllipse,
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number
+  ): [number, number] => {
+    const from = ellipseAngle(e, ax, ay);
+    let turn = ellipseAngle(e, bx, by) - from;
+    if (turn > Math.PI) turn -= TAU;
+    else if (turn < -Math.PI) turn += TAU;
+    return turn >= 0 ? [from, turn] : [from + turn, -turn];
+  };
+  /** How far a chord's middle sits from its circle, over its sweep. */
+  const sagOn = (
+    e: PaperEllipse,
+    [from, sweep]: [number, number],
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number
+  ): number => {
+    const [mx, my] = ellipsePoint(e, from + sweep / 2);
+    return Math.hypot(mx - (ax + bx) / 2, my - (ay + by) / 2);
+  };
+  /** Whether a chord on no named curve is a circle's, drawn already. */
+  const onDrawnCircle = (
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number
+  ): boolean => {
+    const near = new Set<number>();
+    const cx = Math.floor(ax / HIDDEN_CELL_MM);
+    const cy = Math.floor(ay / HIDDEN_CELL_MM);
+    for (let i = -1; i <= 1; i += 1)
+      for (let j = -1; j <= 1; j += 1)
+        for (const curve of circleCells.get(hiddenHash(cx + i, cy + j)) ?? [])
+          near.add(curve);
+    for (const curve of near) {
+      const e = curveOf(curve)!.ellipse!;
+      const sweep = sweepOf(e, ax, ay, bx, by);
+      const [sx, sy] = ellipsePoint(e, ellipseAngle(e, ax, ay));
+      const [tx, ty] = ellipsePoint(e, ellipseAngle(e, bx, by));
+      if (
+        Math.hypot(sx - ax, sy - ay) <= looseMm &&
+        Math.hypot(tx - bx, ty - by) <= looseMm &&
+        sagOn(e, sweep, ax, ay, bx, by) <=
+          coverSag.get(curve)! + HIDDEN_COINCIDENT_MM &&
+        covers.get(curve)!.covers(sweep[0], sweep[0] + sweep[1])
+      )
+        return true;
+    }
+    return false;
+  };
+
+  /**
+   * Each source's length, to keep the longer edge of one curve first: what
+   * its lines in active units draw.
+   */
+  const sourceLength = new Map<number, number>();
+  lines.forEach((_, index) => {
+    const source = sources?.[index];
+    const unit = unitOf[index]!;
+    if (source === undefined || !active[unit] || linesOf[unit]!.length < 2)
+      return;
+    sourceLength.set(source, (sourceLength.get(source) ?? 0) + lengthOf(index));
+  });
+  const edgeLength = (index: number) => {
+    const source = sources?.[index];
+    return source === undefined ? lengthOf(index) : sourceLength.get(source)!;
+  };
+  const order = linesOf
+    .map((_, unit) => unit)
+    .filter((unit) => active[unit])
+    .sort(
+      (a, b) =>
+        Number(unitCurve[b]! >= 0) - Number(unitCurve[a]! >= 0) ||
+        unitLength[b]! - unitLength[a]! ||
+        a - b
+    );
+  for (const unit of order) {
+    const list = linesOf[unit]!;
+    if (list.length > 1)
+      list.sort((a, b) => edgeLength(b) - edgeLength(a) || a - b);
+  }
+  /**
+   * Per line changed, what each of its segments still draws: none at all
+   * for a line drawn already.
+   */
+  const parts: (SegmentPart[][] | undefined)[] = lines.map(() => undefined);
+  let any = false;
+  for (const unit of order)
+    for (const index of linesOf[unit]!) {
+      const line = lines[index]!;
+      const curve = named[index]!;
+      const shape = curve >= 0 ? curveOf(curve)! : null;
+      let cover: Coverage | undefined;
+      if (shape) {
+        cover = covers.get(curve);
+        if (!cover) {
+          cover = new Coverage(shape.tolerance, shape.periodic);
+          covers.set(curve, cover);
+          coverSag.set(curve, 0);
+        }
+      }
+      const looked = nearLoose[index]!;
+      // A line that runs one way along its curve, not near a line on no
+      // named curve, is drawn whole or not at all when its whole span is
+      // either drawn already or not drawn at all: one look, not one per
+      // chord (a bore's second rim over its first).
+      const onStraight = straightFiled && shape !== null && !shape.periodic;
+      if (shape && !looked && !onStraight && cover!.full()) {
+        // All of its circle is drawn: so is every piece of it.
+        parts[index] = [];
+        any = true;
+        continue;
+      }
+      if (shape && !looked && !onStraight) {
+        const span = spanOf(shape, line);
+        if (span) {
+          const state = cover!.state(span[0], span[1]);
+          if (state === 'all') {
+            parts[index] = [];
+            any = true;
+            continue;
+          }
+          if (state === 'none') {
+            cover!.take(span[0], span[1]);
+            continue;
+          }
+        }
+      }
+      const slacks = shape ? undefined : allowance(index);
+      let changed = false;
+      const own = lengthsOf(index).map((length, s): SegmentPart[] => {
+        const [ax, ay] = [line[s * 2]!, line[s * 2 + 1]!];
+        const [bx, by] = [line[s * 2 + 2]!, line[s * 2 + 3]!];
+        const whole: SegmentPart = { ax, ay, bx, by, whole: [true, true] };
+        if (!(length > 0)) return [whole];
+        // A circle seen edge-on that lies on a straight stroke drawn
+        // already is that stroke.
+        if (onStraight) {
+          if (onStraightStrokes(ax, ay, bx, by)) return [];
+        }
+        if (shape) {
+          // Its span on the curve, low to high, and which end is low.
+          let low: number;
+          let high: number;
+          let forward: boolean;
+          if (shape.periodic) {
+            const start = ellipseAngle(shape.ellipse!, ax, ay);
+            let turn = ellipseAngle(shape.ellipse!, bx, by) - start;
+            if (turn > Math.PI) turn -= TAU;
+            else if (turn < -Math.PI) turn += TAU;
+            forward = turn >= 0;
+            low = forward ? start : start + turn;
+            high = low + Math.abs(turn);
+          } else {
+            const [ta, tb] = [shape.at(ax, ay), shape.at(bx, by)];
+            forward = ta <= tb;
+            [low, high] = forward ? [ta, tb] : [tb, ta];
+          }
+          // Exactly what is missing: what is too short to draw is judged
+          // over the whole run it belongs to (`keepRuns`), not chord by
+          // chord.
+          const gaps = cover!.take(low, high, 0);
+          // Where each part ends: the segment's own end, or the curve's
+          // point where the drawn part begins or ends.
+          const end = (
+            t: number,
+            isLow: boolean
+          ): [number, number, boolean] => {
+            const edge = isLow ? low : high;
+            if (Math.abs(t - edge) <= shape.tolerance) {
+              const ownStart = isLow === forward;
+              return ownStart ? [ax, ay, true] : [bx, by, true];
+            }
+            const [x, y] = shape.point(t);
+            return [x, y, false];
+          };
+          const drawnParts = gaps.map(([a, b]): SegmentPart => {
+            const [lx, ly, lowOwn] = end(a, true);
+            const [hx, hy, highOwn] = end(b, false);
+            return forward
+              ? { ax: lx, ay: ly, bx: hx, by: hy, whole: [lowOwn, highOwn] }
+              : { ax: hx, ay: hy, bx: lx, by: ly, whole: [highOwn, lowOwn] };
+          });
+          if (!forward) drawnParts.reverse();
+          return drawnParts;
+        }
+        const [dx, dy] = [(bx - ax) / length, (by - ay) / length];
+        const slack = slacks![s]!;
+        if (
+          (drawn(ax, ay, dx, dy, slack, unit) &&
+            drawn((ax + bx) / 2, (ay + by) / 2, dx, dy, slack, unit) &&
+            drawn(bx, by, dx, dy, slack, unit)) ||
+          (straightFiled && onStraightStrokes(ax, ay, bx, by)) ||
+          (circleCells.size > 0 && onDrawnCircle(ax, ay, bx, by))
+        ) {
+          changed = true;
+          return [];
+        }
+        file(ax, ay, bx, by, slack, unit);
+        return [whole];
+      });
+      if (shape) {
+        keepRuns(own);
+        changed = own.some(
+          (segment) =>
+            segment.length !== 1 ||
+            !segment[0]!.whole[0] ||
+            !segment[0]!.whole[1]
+        );
+        if (looked)
+          for (const segment of own)
+            for (const part of segment) {
+              if (shape.ellipse) {
+                coverSag.set(
+                  curve,
+                  Math.max(
+                    coverSag.get(curve)!,
+                    sagOn(
+                      shape.ellipse,
+                      sweepOf(
+                        shape.ellipse,
+                        part.ax,
+                        part.ay,
+                        part.bx,
+                        part.by
+                      ),
+                      part.ax,
+                      part.ay,
+                      part.bx,
+                      part.by
+                    )
+                  )
+                );
+                fileCircle(curve, part.ax, part.ay, part.bx, part.by);
+              } else file(part.ax, part.ay, part.bx, part.by, 0, unit);
+            }
+      }
+      if (changed) {
+        parts[index] = own;
+        any = true;
+      }
+    }
+  if (!any) return { lines, sources };
+
+  const outLines: (readonly number[])[] = [];
+  const outSources: (number | undefined)[] = [];
+  lines.forEach((line, index) => {
+    const own = parts[index];
+    if (!own) {
+      outLines.push(line);
+      outSources.push(sources?.[index]);
+      return;
+    }
+    let stretch: number[] = [];
+    let open = false;
+    const flush = () => {
+      if (stretch.length >= 4) {
+        outLines.push(stretch);
+        outSources.push(sources?.[index]);
+      }
+      stretch = [];
+      open = false;
+    };
+    for (const segment of own) {
+      if (segment.length === 0) flush();
+      for (const part of segment) {
+        if (!(open && part.whole[0])) {
+          flush();
+          stretch.push(part.ax, part.ay);
+        }
+        stretch.push(part.bx, part.by);
+        open = part.whole[1];
+        if (!open) flush();
+      }
+    }
+    flush();
+  });
+  return { lines: outLines, sources: sources ? outSources : undefined };
+}
+
+/**
+ * #2439: a projection's curves (`ViewProjection.hiddenCurveShapes`) carried
+ * onto the paper by the view's `toPage`, which moves and scales the view
+ * plane and so takes a circle's centre and axes to the paper's.
+ */
+function curvesOnPage(
+  shapes: Float64Array,
+  toPage: (u: number, v: number) => [number, number]
+): Float64Array {
+  const out = new Float64Array(shapes.length);
+  for (
+    let at = 0;
+    at + HIDDEN_CURVE_STRIDE <= shapes.length;
+    at += HIDDEN_CURVE_STRIDE
+  ) {
+    out[at] = shapes[at]!;
+    const [cu, cv] = [shapes[at + 1]!, shapes[at + 2]!];
+    if (shapes[at] !== HIDDEN_CURVE_CIRCLE) continue;
+    const [cx, cy] = toPage(cu, cv);
+    const [ax, ay] = toPage(cu + shapes[at + 3]!, cv + shapes[at + 4]!);
+    const [bx, by] = toPage(cu + shapes[at + 5]!, cv + shapes[at + 6]!);
+    out.set([cx, cy, ax - cx, ay - cy, bx - cx, by - cy], at + 1);
+  }
+  return out;
+}
+
+/**
+ * #2073: a view's hidden lines on the paper as the fewest continuous runs:
+ * every repeated segment once, and pieces that meet end to end, with
+ * nothing else meeting them there, joined into one polyline (closed where
+ * it comes back to its start) when they are pieces of one projected edge,
+ * or carry straight on from one edge to the next (within
+ * `HIDDEN_JOIN_MIN_COS`). Hidden-line removal hands a curved edge over in
+ * many short pieces, often more than once (the edge, the face silhouette
+ * along it); each drawn alone restarts the dash pattern, so pieces shorter
+ * than a dash print solid and a hidden port reads as a visible opening.
+ * Joined, the pattern runs on along the curve, as a plotter would draw it.
+ *
+ * `sources` names the projected edge each line is a piece of
+ * (`ViewProjection.hiddenSources`). Pieces of one edge always join, however
+ * the projection turned them: the direction says nothing about a curve seen
+ * nearly edge-on, whose chords double back at its ends. A line is always
+ * one edge's own, so its segments join each other with or without
+ * `sources`; lines with none are each taken as an edge of their own.
+ *
+ * Two edges that only share a corner stay two runs: joined, the dash that
+ * ends on one puts its gap over the start of the next, and a short edge
+ * after the corner would not print at all. Ends are one point when the
+ * distance between them (not each coordinate's) is within `HIDDEN_JOIN_MM`.
+ * Pure and order-preserving, so the same lines always give the same runs.
+ *
+ * Before any of that, what two edges draw in one place is drawn once
+ * (`hiddenLinesDrawnOnce`): two samplings of one curve share no piece to
+ * be found repeated, and each would carry dashes of its own. `curves`
+ * names the exact curve each line lies on (#2439); within half
+ * `hiddenPenMm`, the sheet's hidden pen, at most.
+ */
+export function joinHiddenRuns(
+  drawnLines: readonly (readonly number[])[],
+  drawnSources?: ArrayLike<number | undefined>,
+  hiddenPenMm: number = SHEET_STROKE_WIDTH_MM.hidden,
+  curves?: HiddenCurvesOnPaper,
+  straight: readonly (readonly number[])[] = []
+): { points: number[]; closed: boolean }[] {
+  const { lines, sources } = hiddenLinesDrawnOnce(
+    drawnLines,
+    drawnSources,
+    hiddenPenMm,
+    curves,
+    straight
+  );
+  const q = HIDDEN_JOIN_MM;
+  // Each line as a chain of its own points, a point within `q` of the one
+  // before it dropped: a piece of no length is none.
+  const chains: (readonly number[])[] = [];
+  const chainSource: (number | undefined)[] = [];
+  lines.forEach((line, index) => {
+    if (line.length < 4) return;
+    let whole = true;
+    for (let i = 2; i + 1 < line.length && whole; i += 2) {
+      const dx = line[i]! - line[i - 2]!;
+      const dy = line[i + 1]! - line[i - 1]!;
+      whole = dx * dx + dy * dy > q * q;
+    }
+    const chain = whole ? line : [line[0]!, line[1]!];
+    if (!whole) {
+      let [lx, ly] = [line[0]!, line[1]!];
+      for (let i = 2; i + 1 < line.length; i += 2) {
+        const x = line[i]!;
+        const y = line[i + 1]!;
+        if ((x - lx) * (x - lx) + (y - ly) * (y - ly) > q * q) {
+          (chain as number[]).push(x, y);
+          lx = x;
+          ly = y;
+        }
+      }
+    }
+    if (chain.length < 4) return;
+    chains.push(chain);
+    chainSource.push(sources?.[index]);
+  });
+  // Their ends welded into points: ends within `q` are one, at the place
+  // the first of them has. Filed in cells twice `q` across, an end within
+  // `q` of another is in its cell or the next one over towards it.
+  const xs: number[] = [];
+  const ys: number[] = [];
+  const cells = new Map<number, number[]>();
+  const size = 2 * q;
+  const point = (x: number, y: number): number => {
+    const fx = x / size;
+    const fy = y / size;
+    const cx = Math.floor(fx);
+    const cy = Math.floor(fy);
+    const nx = fx - cx < 0.5 ? cx - 1 : cx + 1;
+    const ny = fy - cy < 0.5 ? cy - 1 : cy + 1;
+    for (const key of [
+      hiddenHash(cx, cy),
+      hiddenHash(nx, cy),
+      hiddenHash(cx, ny),
+      hiddenHash(nx, ny)
+    ])
+      for (const id of cells.get(key) ?? [])
+        if (Math.hypot(xs[id]! - x, ys[id]! - y) <= q) return id;
+    const id = xs.length;
+    xs.push(x);
+    ys.push(y);
+    const key = hiddenHash(cx, cy);
+    const cell = cells.get(key);
+    if (cell) cell.push(id);
+    else cells.set(key, [id]);
+    return id;
+  };
+  // In the order drawn: where ends weld, the earlier one's place is kept.
+  const from: number[] = [];
+  const to: number[] = [];
+  for (const chain of chains) {
+    from.push(point(chain[0]!, chain[1]!));
+    to.push(point(chain.at(-2)!, chain.at(-1)!));
+  }
+  /** Per point, the chains that end there (one that closes on it, twice). */
+  const incident: number[][] = xs.map(() => []);
+  chains.forEach((_, c) => {
+    incident[from[c]!]!.push(c);
+    incident[to[c]!]!.push(c);
+  });
+  const used = new Uint8Array(chains.length);
+  const other = (c: number, v: number) => (from[c] === v ? to[c]! : from[c]!);
+  /** The point next to a chain's end at `v`, along the chain. */
+  const besideEnd = (c: number, v: number): [number, number] => {
+    const chain = chains[c]!;
+    return from[c] === v
+      ? [chain[2]!, chain[3]!]
+      : [chain.at(-4)!, chain.at(-3)!];
+  };
+  /** A point where exactly two pieces meet and the line carries on. */
+  const joint = (v: number): boolean => {
+    const meeting = incident[v]!;
+    if (meeting.length !== 2) return false;
+    const [first, second] = meeting as [number, number];
+    // One edge's own pieces: its shape on the paper is the edge's.
+    if (first === second) return true;
+    const source = chainSource[first];
+    if (source !== undefined && source === chainSource[second]) return true;
+    const [ax, ay] = besideEnd(first, v);
+    const [bx, by] = besideEnd(second, v);
+    const [ux, uy] = [ax - xs[v]!, ay - ys[v]!];
+    const [wx, wy] = [bx - xs[v]!, by - ys[v]!];
+    // Straight on: the two pieces leave the point in opposite directions.
+    return (
+      -(ux * wx + uy * wy) >=
+      HIDDEN_JOIN_MIN_COS * Math.hypot(ux, uy) * Math.hypot(wx, wy)
+    );
+  };
+  const walk = (start: number, first: number) => {
+    let points = [xs[start]!, ys[start]!];
+    let at = start;
+    let chain = first;
+    let closed = false;
+    for (;;) {
+      used[chain] = 1;
+      const own = chains[chain]!;
+      const forward = from[chain] === at;
+      const n = own.length / 2;
+      // Its points between its two ends, in the direction walked.
+      if (forward && points.length === 2) {
+        points = own.slice(0, -2);
+        points[0] = xs[start]!;
+        points[1] = ys[start]!;
+      } else
+        for (let k = 1; k + 1 < n; k += 1) {
+          const i = forward ? k : n - 1 - k;
+          points.push(own[i * 2]!, own[i * 2 + 1]!);
+        }
+      at = other(chain, at);
+      if (at === start && points.length >= 6) {
+        closed = true;
+        break;
+      }
+      points.push(xs[at]!, ys[at]!);
+      // Only a plain joint carries on; a branch, a corner or an end stops
+      // the run.
+      if (at === start || !joint(at)) break;
+      const next = incident[at]!;
+      const onward = next[0] === chain ? next[1]! : next[0]!;
+      if (used[onward]) break;
+      chain = onward;
+    }
+    return { points, closed };
+  };
+  const runs: { points: number[]; closed: boolean }[] = [];
+  // Open runs from their ends (and branch points and corners) first, then
+  // the loops left over, each from its first piece in input order.
+  for (let c = 0; c < chains.length; c += 1) {
+    if (used[c]) continue;
+    for (const v of [from[c]!, to[c]!]) {
+      if (used[c] || joint(v)) continue;
+      runs.push(walk(v, c));
+    }
+  }
+  for (let c = 0; c < chains.length; c += 1)
+    if (!used[c]) runs.push(walk(from[c]!, c));
+  return runs;
+}
+
+/**
+ * #2166: whether a mark prints whole: every point of its strokes, and the
+ * box of each of its texts (as wide as the writers set it, cap height
+ * tall), on the paper. The page drops or cuts what lies past the edge, so a
+ * mark that fails this would leave the export without some of it — a
+ * dimension's value, or its line — while the sheet still lists it.
+ */
+export function sheetMarksOnPaper(
+  strokes: readonly SheetStroke[],
+  texts: readonly SheetText[],
+  paper: { width: number; height: number }
+): boolean {
+  const edge = paperEdge(paper);
+  const on = (x: number, y: number) => insideRect(edge, x, y);
+  for (const stroke of strokes)
+    for (let i = 0; i + 1 < stroke.points.length; i += 2)
+      if (!on(stroke.points[i]!, stroke.points[i + 1]!)) return false;
+  for (const text of texts)
+    for (const [x, y] of textCorners(text)) if (!on(x, y)) return false;
+  return true;
+}
+
+/**
+ * The corners of a text's box on the paper: as wide as the writers set it,
+ * cap height tall, turned with it. None for an empty text.
+ */
+function textCorners(text: SheetText): [number, number][] {
+  if (!text.text) return [];
+  const width = textWidthMm(text.text, text.sizeMm, text.bold);
+  const shift =
+    text.align === 'middle' ? width / 2 : text.align === 'end' ? width : 0;
+  const radians = ((text.angleDeg ?? 0) * Math.PI) / 180;
+  const [cos, sin] = [Math.cos(radians), Math.sin(radians)];
+  const x0 = text.x - cos * shift;
+  const y0 = text.y - sin * shift;
+  return (
+    [
+      [0, 0],
+      [width, 0],
+      [0, text.sizeMm],
+      [width, text.sizeMm]
+    ] as const
+  ).map(([along, up]) => [
+    x0 + cos * along - sin * up,
+    y0 + sin * along + cos * up
+  ]);
+}
+
+/** The upright box around `points`, or null for none. */
+function boundsOf(
+  points: readonly (readonly [number, number])[]
+): PaperRect | null {
+  if (points.length === 0) return null;
+  const rect = {
+    minX: Infinity,
+    minY: Infinity,
+    maxX: -Infinity,
+    maxY: -Infinity
+  };
+  for (const [x, y] of points) {
+    rect.minX = Math.min(rect.minX, x);
+    rect.minY = Math.min(rect.minY, y);
+    rect.maxX = Math.max(rect.maxX, x);
+    rect.maxY = Math.max(rect.maxY, y);
+  }
+  return rect;
+}
+
+/** Whether two boxes share any area (touching edges do not). */
+function rectsOverlap(a: PaperRect, b: PaperRect): boolean {
+  return (
+    a.minX < b.maxX && b.minX < a.maxX && a.minY < b.maxY && b.minY < a.maxY
+  );
+}
+
+/**
+ * What else a page prints, for a mark still to be placed to keep clear of:
+ * boxes (views, texts, pictures, the title block) and lines (dimensions,
+ * leaders, cutting lines). `add` takes another box. `sides` gives the left
+ * and right sides of every box and line's extent that reaches into the band
+ * from `minY` to `maxY`: where a mark beside them may start or end.
+ */
+interface PageObstacles {
+  crosses(rect: PaperRect): boolean;
+  add(rect: PaperRect): void;
+  sides(minY: number, maxY: number): number[];
+}
+
+function pageObstacles(
+  boxes: readonly PaperRect[],
+  strokes: readonly SheetStroke[]
+): PageObstacles {
+  const rects = [...boxes];
+  const lines = strokes.flatMap((stroke) => {
+    const points: [number, number][] = [];
+    for (let i = 0; i + 1 < stroke.points.length; i += 2)
+      points.push([stroke.points[i]!, stroke.points[i + 1]!]);
+    if (stroke.closed && points.length > 2) points.push(points[0]!);
+    const bounds = boundsOf(points);
+    return bounds ? [{ points, bounds }] : [];
+  });
+  return {
+    add: (rect) => void rects.push(rect),
+    sides: (minY, maxY) =>
+      [...rects, ...lines.map((line) => line.bounds)].flatMap((box) =>
+        box.maxY > minY && box.minY < maxY ? [box.minX, box.maxX] : []
+      ),
+    crosses: (rect) => {
+      if (rects.some((box) => rectsOverlap(box, rect))) return true;
+      // A line along the box's edge only touches it.
+      const inner = {
+        minX: rect.minX + 1e-6,
+        minY: rect.minY + 1e-6,
+        maxX: rect.maxX - 1e-6,
+        maxY: rect.maxY - 1e-6
+      };
+      return lines.some(({ points, bounds }) => {
+        if (
+          bounds.minX > inner.maxX ||
+          bounds.maxX < inner.minX ||
+          bounds.minY > inner.maxY ||
+          bounds.maxY < inner.minY
+        )
+          return false;
+        if (points.length === 1)
+          return insideRect(inner, points[0]![0], points[0]![1]);
+        for (let i = 0; i + 1 < points.length; i += 1)
+          if (
+            clipSegment(
+              inner,
+              points[i]![0],
+              points[i]![1],
+              points[i + 1]![0],
+              points[i + 1]![1]
+            )
+          )
+            return true;
+        return false;
+      });
+    }
+  };
+}
+
 /**
  * The page for a sheet whose views are all projected. Views missing from
  * `views` (stale, refused or still projecting) are simply not drawn; the
@@ -719,6 +2376,9 @@ export function composeSheetPage(
       closed: true
     }
   ];
+  // What two hidden lines may be apart and print as one (#2439).
+  const hiddenPenMm =
+    sheet.format?.lineWidthsMm?.hidden ?? SHEET_STROKE_WIDTH_MM.hidden;
   for (const { view, projection } of views) {
     if (!projection.bounds) continue;
     const toPage = viewPageTransform(
@@ -735,14 +2395,68 @@ export function composeSheetPage(
     for (const [kind, lines] of [
       ['hidden', projection.hidden],
       ['visible', projection.visible]
-    ] as const)
-      for (const line of lines) {
-        const page: [number, number][] = [];
-        for (let i = 0; i + 1 < line.length; i += 2)
-          page.push(toPage(line[i]!, line[i + 1]!));
-        for (const piece of clip ? clipPolylineToCircle(page, clip) : [page])
-          strokes.push({ kind, points: piece.flat() });
-      }
+    ] as const) {
+      const pieces: number[][] = [];
+      // The projected edge each piece is of, for the hidden ones, and the
+      // curve it lies on (#2439).
+      const sources: (number | undefined)[] = [];
+      const curveOf: number[] = [];
+      const hiddenCurves =
+        kind === 'hidden' ? projection.hiddenCurves : undefined;
+      // A hidden piece of a straight line in space is drawn as main draws
+      // every line: as it is, a stroke of its own (#2439).
+      const straight =
+        kind === 'hidden' ? projection.hiddenStraight : undefined;
+      const straightDrawn: number[][] = [];
+      lines.forEach((line, index) => {
+        let drawn: number[][];
+        if (clip) {
+          const page: [number, number][] = [];
+          for (let i = 0; i + 1 < line.length; i += 2)
+            page.push(toPage(line[i]!, line[i + 1]!));
+          drawn = clipPolylineToCircle(page, clip).map((piece) => piece.flat());
+        } else {
+          // Flat from the start: a dense sheet has hundreds of thousands.
+          const flat = new Array<number>(line.length - (line.length % 2));
+          for (let i = 0; i + 1 < line.length; i += 2) {
+            const [x, y] = toPage(line[i]!, line[i + 1]!);
+            flat[i] = x;
+            flat[i + 1] = y;
+          }
+          drawn = [flat];
+        }
+        for (const piece of drawn) {
+          if (straight?.[index]) {
+            strokes.push({ kind, points: piece });
+            straightDrawn.push(piece);
+            continue;
+          }
+          pieces.push(piece);
+          sources.push(projection.hiddenSources?.[index]);
+          curveOf.push(hiddenCurves?.[index] ?? -1);
+        }
+      });
+      // #2073: hidden pieces joined, so the dash runs on along a curve.
+      if (kind === 'hidden')
+        for (const run of joinHiddenRuns(
+          pieces,
+          sources,
+          hiddenPenMm,
+          hiddenCurves && projection.hiddenCurveShapes
+            ? {
+                classOf: curveOf,
+                shapes: curvesOnPage(projection.hiddenCurveShapes, toPage)
+              }
+            : undefined,
+          straightDrawn
+        ))
+          strokes.push({
+            kind,
+            points: run.points,
+            ...(run.closed ? { closed: true } : {})
+          });
+      else for (const points of pieces) strokes.push({ kind, points });
+    }
     // M01: cosmetic threads, drawn by convention over the view's lines.
     const threads = context.cosmeticThreads?.(view);
     for (const stroke of threads
@@ -763,24 +2477,120 @@ export function composeSheetPage(
     }
   }
   const block = titleBlock(sheet, context);
+  // #2110: each approximate section's note, placed last: clear of every
+  // view, text, line and picture the page prints, of the title block, and
+  // of the border's line as it prints, at its pen (#2439).
+  const crowded: NonNullable<SheetPage['crowdedSectionNotes']> = [];
+  if (marks.notes.length > 0) {
+    const pen =
+      (sheet.format?.lineWidthsMm?.border ?? SHEET_STROKE_WIDTH_MM.border) / 2;
+    const [left, bottom, right, top] = [
+      SHEET_MARGIN_MM,
+      SHEET_MARGIN_MM,
+      paper.width - SHEET_MARGIN_MM,
+      paper.height - SHEET_MARGIN_MM
+    ];
+    const borderBands = [
+      {
+        minX: left - pen,
+        minY: bottom - pen,
+        maxX: right + pen,
+        maxY: bottom + pen
+      },
+      { minX: left - pen, minY: top - pen, maxX: right + pen, maxY: top + pen },
+      {
+        minX: left - pen,
+        minY: bottom - pen,
+        maxX: left + pen,
+        maxY: top + pen
+      },
+      {
+        minX: right - pen,
+        minY: bottom - pen,
+        maxX: right + pen,
+        maxY: top + pen
+      }
+    ];
+    /** Inside the border's ink, across the page. */
+    const frame = { minX: left + pen, maxX: right - pen };
+    const boxOf = (box: {
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    }) => ({
+      minX: box.x,
+      minY: box.y,
+      maxX: box.x + box.width,
+      maxY: box.y + box.height
+    });
+    const obstacles = pageObstacles(
+      [
+        ...views.flatMap(({ view, projection }) =>
+          projection.bounds
+            ? [
+                boxOf(
+                  viewPageBox(view, projection.bounds, sheet, context.units)
+                )
+              ]
+            : []
+        ),
+        boxOf(titleBlockBox(sheet)),
+        ...borderBands,
+        ...(annotations?.images ?? []).map(boxOf),
+        ...[
+          ...marks.texts,
+          ...details.texts,
+          ...auxiliaries.texts,
+          ...(annotations?.texts ?? [])
+        ].flatMap((text) => {
+          const box = boundsOf(textCorners(text));
+          return box ? [box] : [];
+        })
+      ],
+      [
+        ...marks.strokes,
+        ...details.strokes,
+        ...auxiliaries.strokes,
+        ...(annotations?.strokes ?? [])
+      ]
+    );
+    for (const note of marks.notes) {
+      const placed = sectionNotePlacement(note, paper, frame, obstacles);
+      marks.texts.push({
+        x: placed.x,
+        y: placed.y,
+        sizeMm: SECTION_NOTE_MM,
+        text: SECTION_APPROXIMATE_NOTE,
+        align: 'middle'
+      });
+      if (placed.crowded)
+        crowded.push({ viewId: note.viewId, label: note.label });
+    }
+  }
   // Views and annotations can be placed past the paper's edge (a smaller
   // paper, a drag); what lies there is not on the page, so it is not drawn.
-  const onPaper: PaperRect = {
-    minX: 0,
-    minY: 0,
-    maxX: paper.width,
-    maxY: paper.height
-  };
+  // #2166: by the edge the off-paper check reads (`paperEdge`).
+  const onPaper = paperEdge(paper);
   const weights = sheet.format?.lineWidthsMm;
   // D02 (v92): a picture is kept whole while any of it is on the paper (the
-  // writers clip to the page); one wholly off it is not drawn.
-  const images = (annotations?.images ?? []).filter(
-    (image) =>
-      image.x < paper.width &&
-      image.y < paper.height &&
-      image.x + image.width > 0 &&
-      image.y + image.height > 0
-  );
+  // writers clip to the page); one wholly off it is not drawn. #2166: by the
+  // same edge as every other mark, so a picture the off-paper check passes
+  // (`sheetBoxOnPaper`) is one the page draws: moved, at its size, by the
+  // hair it lies past the edge, as a stroke's points are (`ontoPaper`).
+  const images = (annotations?.images ?? []).flatMap((image) => {
+    if (
+      image.x > onPaper.maxX ||
+      image.y > onPaper.maxY ||
+      image.x + image.width < onPaper.minX ||
+      image.y + image.height < onPaper.minY
+    )
+      return [];
+    if (!sheetBoxOnPaper(image, paper)) return [image];
+    const x = Math.max(0, Math.min(image.x, paper.width - image.width));
+    const y = Math.max(0, Math.min(image.y, paper.height - image.height));
+    return [x === image.x && y === image.y ? image : { ...image, x, y }];
+  });
   return {
     widthMm: paper.width,
     heightMm: paper.height,
@@ -788,6 +2598,7 @@ export function composeSheetPage(
       ? { strokeWidthsMm: { ...weights } }
       : {}),
     ...(images.length > 0 ? { images } : {}),
+    ...(crowded.length > 0 ? { crowdedSectionNotes: crowded } : {}),
     strokes: [
       ...strokes,
       ...marks.strokes,
@@ -795,14 +2606,24 @@ export function composeSheetPage(
       ...auxiliaries.strokes,
       ...(annotations?.strokes ?? []),
       ...block.strokes
-    ].flatMap((stroke) => clipStroke(stroke, onPaper)),
+    ]
+      .flatMap((stroke) => clipStroke(stroke, onPaper))
+      .map((stroke) => {
+        const points = ontoPaper(stroke.points, paper);
+        return points === stroke.points ? stroke : { ...stroke, points };
+      }),
     texts: [
       ...marks.texts,
       ...details.texts,
       ...auxiliaries.texts,
       ...(annotations?.texts ?? []),
       ...block.texts
-    ].filter((text) => insideRect(onPaper, text.x, text.y))
+    ]
+      .filter((text) => insideRect(onPaper, text.x, text.y))
+      .map((text) => {
+        const [x, y] = ontoPaper([text.x, text.y], paper);
+        return x === text.x && y === text.y ? text : { ...text, x: x!, y: y! };
+      })
   };
 }
 
@@ -827,6 +2648,158 @@ const SECTION_CAPTION_GAP_MM = 7;
 export function sectionCaption(label: string): string {
   // WinAnsi's en dash would print as a hyphen anyway (`sheetSafeText`).
   return `SECTION ${label}-${label}`;
+}
+
+/**
+ * #2110: the note beside the caption of a section cut from the bodies'
+ * tessellation rather than exactly. The drawing's recipient has no
+ * properties panel, so the printed sheet says so itself.
+ */
+export const SECTION_APPROXIMATE_NOTE =
+  'APPROXIMATE: CUT FROM THE TESSELLATION, NOT DIMENSIONABLE';
+const SECTION_NOTE_MM = 2.5;
+/** The least paper left around the note: its comma hangs under the line. */
+const SECTION_NOTE_INSET_MM = 1;
+
+/** How far from where it reads best a note is still tried, in lines. */
+const SECTION_NOTE_ROWS = 8;
+
+/** An approximate section's note, still to be placed on the page. */
+interface SectionNoteRequest {
+  viewId: DrawingViewId;
+  label: string;
+  /** The section view's centre across the page, and its footprint. */
+  centerX: number;
+  box: { y: number; height: number };
+  /** Its caption's baseline, and whether that is under the view. */
+  captionY: number;
+  below: boolean;
+}
+
+/**
+ * #2110: where a section's approximation note prints (the middle of its
+ * baseline), so that all of it is on the paper and none of it over another
+ * mark. The page draws no text whose anchor is off the paper and the writers
+ * cut the rest at the edge, and a section whose note went missing, or sat
+ * unreadable over a neighbouring view or a sheet note, would export as an
+ * exact one.
+ *
+ * Tried in order: beyond the caption, away from the view, where it reads
+ * with the caption; in the gap between the caption and the view; beyond the
+ * view on its other side; then line by line further out on either side, up
+ * to `SECTION_NOTE_ROWS` lines. It is as wide as a small view, so along the
+ * caption it is moved in from the left or right side of the border
+ * (`frame`) by as much as it would overrun, and no further than the paper's
+ * edge where the frame is too narrow for it: across the border's line it
+ * would print over it. The first place on the paper that `obstacles` (the
+ * border's line among them) leaves clear is taken and added to them, for
+ * the next section's note. With none clear along the caption, each of those
+ * lines is tried again further along it, from the nearest out: against
+ * either side of the frame, and just past either side of every mark in its
+ * way, so a neighbouring view does not refuse a note the page has room for
+ * beside it (#2439).
+ *
+ * With none clear the note is `crowded`: it goes where it would have with
+ * nothing else on the page, for the sheet on screen to keep saying so, and
+ * the export is refused (`sectionNoteRefusal`).
+ */
+function sectionNotePlacement(
+  note: SectionNoteRequest,
+  paper: { width: number; height: number },
+  frame: { minX: number; maxX: number },
+  obstacles: PageObstacles
+): { x: number; y: number; crowded: boolean } {
+  const { box, captionY, below } = note;
+  const inset = SECTION_NOTE_INSET_MM;
+  const caption = SECTION_LABEL_MM * 0.7;
+  const candidates = below
+    ? [
+        captionY - SECTION_NOTE_MM - 1.5,
+        captionY + caption + 0.5,
+        box.y + box.height + 1.5
+      ]
+    : [
+        captionY + caption + 1.5,
+        captionY - SECTION_NOTE_MM - 0.5,
+        box.y - SECTION_NOTE_MM - 1.5
+      ];
+  const top = paper.height - inset - SECTION_NOTE_MM;
+  const half = textWidthMm(SECTION_APPROXIMATE_NOTE, SECTION_NOTE_MM) / 2;
+  const within = (low: number, high: number) =>
+    Math.min(Math.max(note.centerX, low), Math.max(high, low));
+  const wide = frame.maxX - frame.minX >= 2 * (half + inset);
+  const x = wide
+    ? within(frame.minX + inset + half, frame.maxX - inset - half)
+    : within(half + inset, paper.width - half - inset);
+  const onPaper = (y: number) => y >= inset && y <= top;
+  const rectAt = (at: number, y: number): PaperRect => ({
+    minX: at - half,
+    minY: y,
+    maxX: at + half,
+    maxY: y + SECTION_NOTE_MM
+  });
+  const line = SECTION_NOTE_MM + 1.5;
+  const away = below ? -1 : 1;
+  const rows = [...candidates];
+  for (let k = 1; k <= SECTION_NOTE_ROWS; k += 1)
+    rows.push(
+      candidates[0]! + away * k * line,
+      candidates[2]! - away * k * line
+    );
+  const clear = rows.find(
+    (y) => onPaper(y) && !obstacles.crosses(rectAt(x, y))
+  );
+  if (clear !== undefined) {
+    obstacles.add(rectAt(x, clear));
+    return { x, y: clear, crowded: false };
+  }
+  // Further along each line: where the note's ends meet the frame, or clear
+  // a mark in its way, nearest first.
+  const [low, high] = wide
+    ? [frame.minX + inset + half, frame.maxX - inset - half]
+    : [half + inset, paper.width - half - inset];
+  for (const y of rows) {
+    if (!onPaper(y)) continue;
+    const along = [
+      low,
+      high,
+      ...obstacles
+        .sides(y - inset, y + SECTION_NOTE_MM + inset)
+        .flatMap((side) => [side + inset + half, side - inset - half])
+    ]
+      .filter((at) => at >= low - 1e-9 && at <= high + 1e-9)
+      .sort((a, b) => Math.abs(a - x) - Math.abs(b - x) || a - b);
+    const at = along.find(
+      (candidate) => !obstacles.crosses(rectAt(candidate, y))
+    );
+    if (at !== undefined) {
+      obstacles.add(rectAt(at, y));
+      return { x: at, y, crowded: false };
+    }
+  }
+  const y =
+    candidates.find(onPaper) ?? Math.min(Math.max(candidates[0]!, inset), top);
+  return { x, y, crowded: true };
+}
+
+/**
+ * #2110: why a page cannot export: an approximate section's note has no
+ * place clear of the page's other marks (`SheetPage.crowdedSectionNotes`),
+ * and printed over one of them the section would pass for an exact one.
+ * Names each section; null for a page that places every note.
+ */
+export function sectionNoteRefusal(
+  page: Pick<SheetPage, 'crowdedSectionNotes'>
+): string | null {
+  const names = (page.crowdedSectionNotes ?? []).map(({ label }) =>
+    sectionCaption(label).replace('SECTION', 'Section')
+  );
+  if (names.length === 0) return null;
+  const one = names.length === 1;
+  const list = one
+    ? names[0]!
+    : `${names.slice(0, -1).join(', ')} and ${names.at(-1)!}`;
+  return `The ${one ? 'note' : 'notes'} that ${list} ${one ? 'is' : 'are'} approximate ${one ? 'has' : 'have'} no clear place by the ${one ? 'section' : 'sections'}: views, annotations or the title block take every one. Move the ${one ? 'section' : 'sections'}, or what is beside ${one ? 'it' : 'them'}, to export.`;
 }
 
 /**
@@ -1053,12 +3026,18 @@ export function sectionLineOnPage(
  * section view itself. A mark is drawn once the view it sits on is.
  */
 export function composeSectionMarks(
-  sheet: Pick<DrawingSheet, 'scale' | 'views'>,
+  sheet: Pick<DrawingSheet, 'paper' | 'scale' | 'views'>,
   views: readonly ComposedView[],
   units: UnitSystem
-): { strokes: SheetStroke[]; texts: SheetText[] } {
+): {
+  strokes: SheetStroke[];
+  texts: SheetText[];
+  /** #2110: the approximate sections' notes, for the page to place. */
+  notes: SectionNoteRequest[];
+} {
   const strokes: SheetStroke[] = [];
   const texts: SheetText[] = [];
+  const notes: SectionNoteRequest[] = [];
   const drawn = new Map(views.map((entry) => [entry.view.viewId, entry]));
   for (const view of sheet.views) {
     if (!view.section) continue;
@@ -1142,22 +3121,32 @@ export function composeSectionMarks(
         drawingViewAlignment(sourceView.orientation, view.orientation) ===
           'column' &&
         view.centerMm.y < sourceView.centerMm.y;
+      const captionY = below
+        ? box.y - SECTION_CAPTION_GAP_MM
+        : box.y + box.height + SECTION_CAPTION_GAP_MM - SECTION_LABEL_MM * 0.7;
       texts.push({
         x: view.centerMm.x,
-        y: below
-          ? box.y - SECTION_CAPTION_GAP_MM
-          : box.y +
-            box.height +
-            SECTION_CAPTION_GAP_MM -
-            SECTION_LABEL_MM * 0.7,
+        y: captionY,
         sizeMm: SECTION_LABEL_MM * 0.7,
         text: sectionCaption(label),
         bold: true,
         align: 'middle'
       });
+      // #2110: on the caption's far side from the view, so it reads with
+      // it, unless that is off the paper or taken: the page places it once
+      // everything else it prints is known (`sectionNotePlacement`).
+      if (own.projection.sectionApproximate)
+        notes.push({
+          viewId: view.viewId,
+          label,
+          centerX: view.centerMm.x,
+          box,
+          captionY,
+          below
+        });
     }
   }
-  return { strokes, texts };
+  return { strokes, texts, notes };
 }
 
 /**

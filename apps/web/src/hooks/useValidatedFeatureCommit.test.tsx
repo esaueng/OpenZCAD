@@ -11,10 +11,19 @@ import {
   createBodyFeatureIds,
   createProjectDocument,
   filletEdges,
+  holeBody,
   listFeaturesInOrder,
   transformBody
 } from '@openzcad/document-core';
-import { toUserId, type BodyId, type ProjectDocument } from '@openzcad/shared';
+import {
+  FEATURE_SUPPRESSED_METADATA_KEY,
+  toUserId,
+  type BodyId,
+  type FeatureNode,
+  type FeatureWarning,
+  type ProjectDocument
+} from '@openzcad/shared';
+import { affectedFeatureTargets } from '../lib/affectedFeatureTargets';
 import {
   useValidatedFeatureCommit,
   VALIDATED_FEATURE_BUSY_STATUS,
@@ -511,6 +520,459 @@ describe('validated feature commit', () => {
     expect(onStatus).toHaveBeenLastCalledWith(
       'Fillet could not be created on 2 selected edges with radius 0.699 in. Try a smaller radius: radius 0.492 in builds here.'
     );
+  });
+});
+
+/**
+ * Re-check of #2439: an edit is refused for a later feature it newly breaks,
+ * not for one that already failed. Since the walk carries a body across a
+ * suppressed step, the feature after that step is validated with the edit;
+ * its standing failure (kept with "Resume anyway") is not the edit's doing.
+ */
+describe('an edit ahead of a feature that already failed', () => {
+  const BORE_FAILURE =
+    'Feature "Bore": Hole could not be created on the selected face.';
+
+  /** A block, moved; a suppressed fillet on it; a bore on its result. */
+  function chain() {
+    const block = addPrimitiveFeature(
+      createProjectDocument('Kept failure', toUserId('user_kept_failure')),
+      {
+        name: 'Block',
+        primitiveKind: 'box',
+        dimensions: { width: 20, height: 10, depth: 10 }
+      }
+    );
+    const blockBodyId = block.bodyOrder[0]!;
+    const moved = transformBody(block, {
+      name: 'Move',
+      targetBodyId: blockBodyId,
+      translation: { x: 5, y: 0, z: 0 }
+    }).document;
+    const rounded = filletEdges(moved, {
+      name: 'Round',
+      targetBodyId: blockBodyId,
+      edgeHashes: [101],
+      size: 1
+    });
+    const bored = holeBody(rounded.document, {
+      name: 'Bore',
+      targetBodyId: rounded.bodyId,
+      faceHash: 5,
+      style: 'simple',
+      diameter: 2,
+      depthMode: 'through',
+      position: { u: 0, v: 0 }
+    });
+    const [, move, round, bore] = listFeaturesInOrder(bored.document);
+    const document: ProjectDocument = {
+      ...bored.document,
+      nodes: {
+        ...bored.document.nodes,
+        [round!.id]: {
+          ...round!,
+          metadata: { [FEATURE_SUPPRESSED_METADATA_KEY]: true }
+        }
+      }
+    };
+    return {
+      document,
+      move: move!,
+      bore: bore!,
+      bodyIds: [blockBodyId, rounded.bodyId, bored.bodyId]
+    };
+  }
+
+  type Chain = ReturnType<typeof chain>;
+  type Prior = {
+    warnings: readonly string[];
+    featureWarnings?: readonly FeatureWarning[];
+  };
+
+  /** The Move renamed, judged against a rebuild that reports `failures`. */
+  async function rename(input: {
+    /** What the candidate's rebuild reports. */
+    failures(built: Chain): FeatureWarning[];
+    /** The current model's own failures, as the host holds them. */
+    prior?(built: Chain): Prior | null;
+    /** The document as edited, from the chain's. */
+    document?(built: Chain): ProjectDocument;
+  }) {
+    const built = chain();
+    const document = input.document?.(built) ?? built.document;
+    const failures = input.failures(built);
+    const manager = new CommandManager(document);
+    const commit = vi.fn(() => true);
+    const onStatus = vi.fn();
+    const { result } = renderHook(() =>
+      useValidatedFeatureCommit({
+        manager: () => manager,
+        derive: async (candidate) => ({
+          bodyRepresentations: Object.fromEntries(
+            built.bodyIds.map((bodyId) => [bodyId, bodyRepresentation(bodyId)])
+          ),
+          exportableBodyIds: built.bodyIds,
+          warnings: failures.map((entry) => entry.message),
+          featureWarnings: failures,
+          updatedAt: candidate.derived.updatedAt
+        }),
+        ...(input.prior ? { priorModel: () => input.prior!(built) } : {}),
+        commit,
+        commitTransaction: () => true,
+        onBusy: vi.fn(),
+        onStatus
+      })
+    );
+    const targets = affectedFeatureTargets(document, built.move.featureId);
+    // The walk reaches the bore across the suppressed fillet.
+    expect(targets.map((target) => target.featureId)).toEqual([
+      built.move.featureId,
+      built.bore.featureId
+    ]);
+    let outcome: ValidatedFeatureOutcome | undefined;
+    await act(async () => {
+      outcome = await result.current.run(
+        commandFactories.updateFeature(
+          { featureId: built.move.featureId, name: 'Shift' },
+          'Rename Move'
+        ),
+        {
+          featureName: 'Shift',
+          featureId: built.move.featureId,
+          resultBodyId: targets[0]!.resultBodyId,
+          targets: targets.map((target, index) =>
+            index === 0 ? { ...target, featureName: 'Shift' } : target
+          ),
+          successMessage: 'Rename Move'
+        }
+      );
+    });
+    return { outcome, commit, onStatus };
+  }
+
+  const boreFailed = ({ bore }: Chain): FeatureWarning => ({
+    featureId: bore.featureId,
+    featureName: 'Bore',
+    message: BORE_FAILURE,
+    kind: 'build-failed'
+  });
+
+  it('commits a rename when the bore after a suppressed step fails as it already did', async () => {
+    const { outcome, commit } = await rename({
+      failures: (built) => [boreFailed(built)],
+      prior: (built) => ({
+        warnings: [BORE_FAILURE],
+        featureWarnings: [boreFailed(built)]
+      })
+    });
+    expect(outcome).toBe('committed');
+    expect(commit).toHaveBeenCalledOnce();
+  });
+
+  it('commits it on the saved warning alone, for a feature no other shares its name with', async () => {
+    const { outcome } = await rename({
+      failures: (built) => [boreFailed(built)],
+      prior: () => ({ warnings: [BORE_FAILURE] })
+    });
+    expect(outcome).toBe('committed');
+  });
+
+  it('refuses the same rename when the bore built before it', async () => {
+    const { outcome, commit, onStatus } = await rename({
+      failures: (built) => [boreFailed(built)],
+      prior: () => ({ warnings: [], featureWarnings: [] })
+    });
+    expect(outcome).toBe('rejected');
+    expect(commit).not.toHaveBeenCalled();
+    expect(onStatus).toHaveBeenLastCalledWith(
+      'Hole could not be created on the selected face.'
+    );
+  });
+
+  it('refuses it when the saved warning could be another feature’s, or is another failure', async () => {
+    // Unattributed, and now a different failure than the one the model had.
+    const other = await rename({
+      failures: (built) => [boreFailed(built)],
+      prior: () => ({
+        warnings: ['Feature "Bore": Hole is deeper than its body.']
+      })
+    });
+    expect(other.outcome).toBe('rejected');
+    // Unattributed, and the block shares the bore's name: whose warning it
+    // was is a guess.
+    const twin = await rename({
+      document: ({ document }) => {
+        const block = listFeaturesInOrder(document)[0]!;
+        return {
+          ...document,
+          nodes: { ...document.nodes, [block.id]: { ...block, name: 'Bore' } }
+        };
+      },
+      failures: (built) => [boreFailed(built)],
+      prior: () => ({ warnings: [BORE_FAILURE] })
+    });
+    expect(twin.outcome).toBe('rejected');
+  });
+
+  it('refuses it as before where the host has no current model to compare with', async () => {
+    const failures = (built: Chain) => [boreFailed(built)];
+    expect((await rename({ failures })).outcome).toBe('rejected');
+    // The current model's rebuild has not landed: nothing says what it had.
+    expect((await rename({ failures, prior: () => null })).outcome).toBe(
+      'rejected'
+    );
+  });
+
+  it('refuses a rename when the bore that already failed now fails another way (#2439)', async () => {
+    // Before: the bore failed on its face. Now: on its depth. A different
+    // failure is the edit's doing, though the bore failed before too.
+    const deeper = 'Feature "Bore": Hole is deeper than its body.';
+    const now = (built: Chain): FeatureWarning => ({
+      ...boreFailed(built),
+      message: deeper
+    });
+    const other = await rename({
+      failures: (built) => [now(built)],
+      prior: (built) => ({
+        warnings: [BORE_FAILURE],
+        featureWarnings: [boreFailed(built)]
+      })
+    });
+    expect(other.outcome).toBe('rejected');
+    expect(other.commit).not.toHaveBeenCalled();
+    expect(other.onStatus).toHaveBeenLastCalledWith(
+      'Hole is deeper than its body.'
+    );
+    // The standing failure plus a new one is refused as well.
+    const added = await rename({
+      failures: (built) => [boreFailed(built), now(built)],
+      prior: (built) => ({
+        warnings: [BORE_FAILURE],
+        featureWarnings: [boreFailed(built)]
+      })
+    });
+    expect(added.outcome).toBe('rejected');
+    // As is the same sentence of another kind: a refusal it now builds
+    // wrongly, where before it built nothing.
+    const kind = await rename({
+      failures: (built) => [{ ...boreFailed(built), kind: 'refusal' }],
+      prior: (built) => ({
+        warnings: [BORE_FAILURE],
+        featureWarnings: [boreFailed(built)]
+      })
+    });
+    expect(kind.outcome).toBe('rejected');
+  });
+
+  it('commits a rename that renames the bore’s standing failure in its sentence (#2439)', async () => {
+    // A path pattern failing for its disconnected curves names the sketch it
+    // runs along: renamed, the sentence changes, the failure does not.
+    const said = (name: string) =>
+      `Feature "Bore": The path's curves do not connect end to end (${name})`;
+    const failed = (built: Chain, name: string): FeatureWarning => ({
+      ...boreFailed(built),
+      message: said(name)
+    });
+    const typed = await rename({
+      failures: (built) => [failed(built, 'Shift')],
+      prior: (built) => ({
+        warnings: [said('Move')],
+        featureWarnings: [failed(built, 'Move')]
+      })
+    });
+    expect(typed.outcome).toBe('committed');
+    // On the saved sentences alone too.
+    const saved = await rename({
+      failures: (built) => [failed(built, 'Shift')],
+      prior: () => ({ warnings: [said('Move')] })
+    });
+    expect(saved.outcome).toBe('committed');
+    // A name that is not an entity's is the sentence's own: another failure.
+    const other = await rename({
+      failures: (built) => [failed(built, 'Rail')],
+      prior: (built) => ({
+        warnings: [said('Move')],
+        featureWarnings: [failed(built, 'Move')]
+      })
+    });
+    expect(other.outcome).toBe('rejected');
+  });
+
+  it('tells a standing kernel refusal by its code, not its sentence (#2439)', async () => {
+    const refused = (
+      built: Chain,
+      message: string,
+      code: string
+    ): FeatureWarning => ({
+      ...boreFailed(built),
+      message,
+      kind: 'refusal',
+      kernelRefusal: {
+        family: 'boolean',
+        operation: 'subtract',
+        category: 'invalid_topology',
+        code
+      }
+    });
+    const prior = (built: Chain) => ({
+      warnings: [BORE_FAILURE],
+      featureWarnings: [refused(built, BORE_FAILURE, 'open_shell')]
+    });
+    // Reworded, the same code: the failure the model had.
+    const reworded = await rename({
+      failures: (built) => [
+        refused(
+          built,
+          'Feature "Bore": The cut left an open shell.',
+          'open_shell'
+        )
+      ],
+      prior
+    });
+    expect(reworded.outcome).toBe('committed');
+    // The same sentence with another code: another failure.
+    const recoded = await rename({
+      failures: (built) => [refused(built, BORE_FAILURE, 'non_manifold')],
+      prior
+    });
+    expect(recoded.outcome).toBe('rejected');
+    // One with a code where the model's had none is not the same either.
+    const coded = await rename({
+      failures: (built) => [
+        { ...refused(built, BORE_FAILURE, 'open_shell'), kind: 'build-failed' }
+      ],
+      prior: (built) => ({
+        warnings: [BORE_FAILURE],
+        featureWarnings: [boreFailed(built)]
+      })
+    });
+    expect(coded.outcome).toBe('rejected');
+  });
+
+  it('refuses an edit that moves a failing fillet’s edge picks, though it failed the same before (#2439)', async () => {
+    // A block, moved, and a fillet on it that already failed for its
+    // radius. The edit renames the move and, with it, re-points the fillet:
+    // its edges are not the ones a smaller radius would have mended.
+    const block = addPrimitiveFeature(
+      createProjectDocument('Moved edges', toUserId('user_moved_edges')),
+      {
+        name: 'Block',
+        primitiveKind: 'box',
+        dimensions: { width: 20, height: 10, depth: 10 }
+      }
+    );
+    const blockBodyId = block.bodyOrder[0]!;
+    const moved = transformBody(block, {
+      name: 'Move',
+      targetBodyId: blockBodyId,
+      translation: { x: 5, y: 0, z: 0 }
+    }).document;
+    const rounded = filletEdges(moved, {
+      name: 'Round',
+      targetBodyId: blockBodyId,
+      edgeHashes: [101],
+      size: 9
+    });
+    const document = rounded.document;
+    const [, move, round] = listFeaturesInOrder(document);
+    const message =
+      'Feature "Round": Fillet could not be created on this edge.';
+    const failed: FeatureWarning = {
+      featureId: round!.featureId,
+      featureName: 'Round',
+      message,
+      kind: 'build-failed'
+    };
+    const bodyIds = [blockBodyId, rounded.bodyId];
+    const attempt = async (repoint: boolean) => {
+      const manager = new CommandManager(document);
+      const commitTransaction = vi.fn(() => true);
+      const { result } = renderHook(() =>
+        useValidatedFeatureCommit({
+          manager: () => manager,
+          derive: async (candidate) => ({
+            bodyRepresentations: Object.fromEntries(
+              bodyIds.map((bodyId) => [bodyId, bodyRepresentation(bodyId)])
+            ),
+            exportableBodyIds: bodyIds,
+            warnings: [message],
+            featureWarnings: [failed],
+            updatedAt: candidate.derived.updatedAt
+          }),
+          priorModel: () => ({
+            warnings: [message],
+            featureWarnings: [failed]
+          }),
+          commit: () => true,
+          commitTransaction,
+          onBusy: vi.fn(),
+          onStatus: vi.fn()
+        })
+      );
+      const targets = affectedFeatureTargets(document, move!.featureId);
+      expect(targets.map((target) => target.featureId)).toEqual([
+        move!.featureId,
+        round!.featureId
+      ]);
+      const data = round!.data as Extract<
+        FeatureNode['data'],
+        { featureKind: 'fillet' }
+      >;
+      let outcome: ValidatedFeatureOutcome | undefined;
+      await act(async () => {
+        outcome = await result.current.runTransaction(
+          [
+            commandFactories.updateFeature(
+              { featureId: move!.featureId, name: 'Shift' },
+              'Rename Move'
+            ),
+            ...(repoint
+              ? [
+                  commandFactories.updateFeature(
+                    {
+                      featureId: round!.featureId,
+                      data: { ...data, edgeHashes: [202] }
+                    },
+                    'Re-point Round'
+                  )
+                ]
+              : [])
+          ],
+          {
+            label: 'Rename Move',
+            targets: targets.map((target, index) =>
+              index === 0 ? { ...target, featureName: 'Shift' } : target
+            ),
+            successMessage: 'Rename Move'
+          }
+        );
+      });
+      return { outcome, commitTransaction };
+    };
+    // Its picks as they were: the standing failure does not refuse.
+    expect((await attempt(false)).outcome).toBe('committed');
+    const repointed = await attempt(true);
+    expect(repointed.outcome).toBe('rejected');
+    expect(repointed.commitTransaction).not.toHaveBeenCalled();
+  });
+
+  it('still refuses the edited feature’s own failure, standing or not', async () => {
+    const message = 'Feature "Shift": Move could not be applied.';
+    const moveFailed = ({ move }: Chain): FeatureWarning => ({
+      featureId: move.featureId,
+      featureName: 'Shift',
+      message,
+      kind: 'build-failed'
+    });
+    const { outcome, commit } = await rename({
+      failures: (built) => [moveFailed(built)],
+      prior: (built) => ({
+        warnings: [message],
+        featureWarnings: [moveFailed(built)]
+      })
+    });
+    expect(outcome).toBe('rejected');
+    expect(commit).not.toHaveBeenCalled();
   });
 });
 

@@ -1,7 +1,12 @@
+import type { EdgeCurve } from '@openzcad/shared';
 import type { RemusKernel } from './remus-runtime';
 import type { ExactShape } from './exact-types';
 import { displayTessellationForExtents } from './display-tessellation';
-import { brepEdgeDisplayRole, brepSmoothEdges } from './exact-brep';
+import {
+  brepEdgeCurve,
+  brepEdgeDisplayRole,
+  brepSmoothEdges
+} from './exact-brep';
 import { edgeToFaceMapOf } from './exact-sync-memo';
 import {
   ownedMeshFaceOffsets,
@@ -33,6 +38,14 @@ export interface DrawingBodyTessellation {
   faces: { triangleStart: number; triangleCount: number }[];
   /** Xyz polylines of the body's physical (non-seam) edges. */
   edges: Float32Array[];
+  /**
+   * #2439: per entry of `edges`, the exact curve it lies on, as the
+   * topology publishes it (`brepEdgeCurve`: its type, and a circle's centre,
+   * axis and radius once checked against the polyline), or null where the
+   * kernel would not say. A drawing draws one curve once by it, whatever
+   * its scale. Absent when the caller gave no curves.
+   */
+  edgeCurves?: (EdgeCurve | null)[];
 }
 
 function compareSequences(a: Float32Array, b: Float32Array): number {
@@ -115,7 +128,8 @@ function canonicalPolyline(points: Float32Array): Float32Array {
  */
 export function canonicalDrawingTessellation(
   faces: readonly Float32Array[],
-  edges: readonly Float32Array[]
+  edges: readonly Float32Array[],
+  edgeCurves?: readonly (EdgeCurve | null)[]
 ): DrawingBodyTessellation {
   const canonicalFaces = faces
     .filter((face) => face.length >= 9)
@@ -141,14 +155,18 @@ export function canonicalDrawingTessellation(
       indices.push(id);
     }
   }
+  // Each edge keeps its curve through the sort.
+  const drawn = edges
+    .map((edge, index) => ({ edge, curve: edgeCurves?.[index] ?? null }))
+    .filter(({ edge }) => edge.length >= 6)
+    .map(({ edge, curve }) => ({ edge: canonicalPolyline(edge), curve }))
+    .sort((a, b) => compareSequences(a.edge, b.edge));
   return {
     vertices: new Float32Array(vertices),
     indices: new Uint32Array(indices),
     faces: ranges,
-    edges: edges
-      .filter((edge) => edge.length >= 6)
-      .map(canonicalPolyline)
-      .sort(compareSequences)
+    edges: drawn.map(({ edge }) => edge),
+    ...(edgeCurves ? { edgeCurves: drawn.map(({ curve }) => curve) } : {})
   };
 }
 
@@ -194,6 +212,7 @@ export function drawingTessellationOfShape(
   if (!shape.solids.length) throw new Error('Exact body contains no solids.');
   const faces: Float32Array[] = [];
   const edges: Float32Array[] = [];
+  const curves: (EdgeCurve | null)[] = [];
   for (const solid of shape.solids) {
     const b = kernel.boundingBox(solid);
     // Nominal, never held: the deflection follows the exact bounds alone.
@@ -247,14 +266,25 @@ export function drawingTessellationOfShape(
             edgeToFaces,
             smoothEdges?.has(edgeHandles[e]!)
           ) !== 'seam'
-        )
-          edges.push(points.slice(offsets[e], offsets[e + 1]));
+        ) {
+          const edge = points.slice(offsets[e], offsets[e + 1]);
+          edges.push(edge);
+          // Checked against the kernel's own samples: float32 points far
+          // from the origin sit further off the circle than it is held to.
+          curves.push(
+            brepEdgeCurve(
+              kernel,
+              edgeHandles[e]!,
+              Array.prototype.slice.call(sampled, offsets[e], offsets[e + 1])
+            ) ?? null
+          );
+        }
       }
     } finally {
       lines.free();
     }
   }
-  return canonicalDrawingTessellation(faces, edges);
+  return canonicalDrawingTessellation(faces, edges, curves);
 }
 
 /** The corners of triangles `indices[start, end)` as nine floats each. */

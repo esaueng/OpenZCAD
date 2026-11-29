@@ -1,5 +1,6 @@
 import {
   DRAWING_VIEW_FRAMES,
+  type EdgeCurve,
   type EdgeTopology,
   type DrawingViewFrame,
   type DrawingViewOrientation
@@ -53,6 +54,13 @@ export interface ProjectionBodyInput {
   /** World-space xyz polylines of the body's physical edges. */
   edges: readonly (Float32Array | Float64Array | readonly number[])[];
   /**
+   * #2439: per entry of `edges`, the exact curve it lies on, as the kernel
+   * publishes it (`EdgeTopology.curve`), or null where it would not say. A
+   * sheet draws one curve once by it (`projectedCurveClasses`). Absent on an
+   * input made without: every hidden edge is then compared on the paper.
+   */
+  edgeCurves?: readonly (EdgeCurve | null | undefined)[];
+  /**
    * D03: indices into `faces` of the faces a section plane cut, which the
    * sheet hatches. Absent on a view that is not a section.
    */
@@ -77,6 +85,38 @@ export interface ViewProjection {
   /** Flat `[u0, v0, u1, v1, …]` polylines in model units. */
   visible: Float64Array[];
   hidden: Float64Array[];
+  /**
+   * #2073: for each line of `hidden`, the projected line it is a piece of:
+   * one physical edge of a body, or one silhouette of a curved face. The
+   * numbers only tell the lines of one projection apart. A sheet joins the
+   * pieces of one line into a single dashed run whatever the projection did
+   * to its shape (`joinHiddenRuns`). Absent on a projection made before
+   * this was recorded: each hidden line is then taken as its own.
+   */
+  hiddenSources?: Uint32Array;
+  /**
+   * #2439: for each line of `hidden`, the circle in space it lies on, as an
+   * index into `hiddenCurveShapes`, or -1 when it lies on none the kernel
+   * names (a straight line, a spline, a silhouette). Lines of one circle
+   * are the same place on the paper, whatever the scale, and so are lines
+   * of two circles that project onto one curve; lines of two circles that
+   * project apart are two, however close (`projectedCurveClasses`). Absent
+   * on a projection made before this was recorded.
+   */
+  hiddenCurves?: Int32Array;
+  /**
+   * Per curve `hiddenCurves` names, `HIDDEN_CURVE_STRIDE` numbers: its kind
+   * (`HIDDEN_CURVE_CIRCLE`), then its projection `c + a·cos t + b·sin t` in
+   * model units as `cu, cv, au, av, bu, bv`.
+   */
+  hiddenCurveShapes?: Float64Array;
+  /**
+   * #2439: for each line of `hidden`, 1 when it is a piece of a straight
+   * edge (one the kernel calls `LINE`), else 0.
+   * A sheet draws such a piece as it is, as every hidden line was drawn
+   * before #2073. Absent on a projection made before this was recorded.
+   */
+  hiddenStraight?: Uint8Array;
   /** Extent of everything the view draws, or null for an empty view. */
   bounds: { minU: number; minV: number; maxU: number; maxV: number } | null;
   /**
@@ -122,7 +162,11 @@ export function projectionBuffers(
     ...projection.hidden,
     ...(projection.edgeRuns?.visible ?? []),
     ...(projection.edgeRuns?.hidden ?? []),
-    ...(projection.hatch ? [projection.hatch] : [])
+    ...(projection.hatch ? [projection.hatch] : []),
+    ...(projection.hiddenSources ? [projection.hiddenSources] : []),
+    ...(projection.hiddenCurves ? [projection.hiddenCurves] : []),
+    ...(projection.hiddenCurveShapes ? [projection.hiddenCurveShapes] : []),
+    ...(projection.hiddenStraight ? [projection.hiddenStraight] : [])
   ])
     buffers.add(line.buffer);
   return [...buffers];
@@ -1031,6 +1075,109 @@ export function triangleSag(
 }
 
 /**
+ * #2073: the faces a view sees edge-on, one flag per face: those whose
+ * projection is a curve, not a region. A wall seen along its axis (a bore, a
+ * radial port, the side of an extrusion) has no outline of its own; it draws
+ * as its end edges. Its tessellation is only that flat to within its own
+ * tolerance, though: where an end is a curve the kernel approximates (the
+ * saddle a port cuts in a bore), the small facets along it lean either way,
+ * a few degrees and more, and a silhouette read off their normals wanders
+ * all over the wall in hundreds of pieces that pile up on the end edges.
+ *
+ * A face is edge-on when none of its triangles shows more width in the view
+ * (its least projected altitude) than the face's tessellation may sit from
+ * the surface it stands for (the largest `triangleSag` on the face), and
+ * every one of its facets is turned square to the view to within the angle
+ * its facets turn from one to the next (the face's facet deviation). That
+ * is judged per face, not per facet: a single thin facet says nothing (a
+ * fine mesh is made of them), and a face that shows more than its own
+ * tolerance anywhere keeps every facet's own facing, so a wall with real
+ * draft, or a cylinder tilted enough to show, outlines as before. Width
+ * alone is not enough: a short band of a large cylinder seen from the side
+ * (R 100, 0.5 long, 30 facets) shows less than its facets' 1.1 mm sag, yet
+ * faces the view and has real outlines at its ends (#2439). A planar face
+ * has no sag, so it is edge-on only when it shows nothing at all.
+ * Triangles of no face are never flagged.
+ */
+function edgeOnFaces(
+  body: ProjectionBodyInput,
+  frame: DrawingViewFrame,
+  mesh: MeshAnalysis,
+  sag: Float64Array
+): Uint8Array {
+  const faceCount = body.faces?.length ?? 0;
+  const edgeOn = new Uint8Array(faceCount);
+  if (faceCount === 0) return edgeOn;
+  const shown = new Float64Array(faceCount);
+  const allowed = new Float64Array(faceCount);
+  const seen = new Uint8Array(faceCount);
+  /** The most a facet faces the view or away (|cos| to the direction). */
+  const facing = new Float64Array(faceCount);
+  /** The face's facet deviation: the most its normal turns across an edge. */
+  const turn = new Float64Array(faceCount);
+  const { positions, welded, normals } = mesh;
+  for (const list of mesh.edgeTriangles.values()) {
+    if (list.length !== 2) continue;
+    const [p, q] = list as [number, number];
+    const face = mesh.faceOf[p]!;
+    if (face < 0 || mesh.faceOf[q] !== face) continue;
+    const cosine =
+      normals[p * 3]! * normals[q * 3]! +
+      normals[p * 3 + 1]! * normals[q * 3 + 1]! +
+      normals[p * 3 + 2]! * normals[q * 3 + 2]!;
+    turn[face] = Math.max(
+      turn[face]!,
+      Math.acos(Math.min(1, Math.max(-1, cosine)))
+    );
+  }
+  const u = [0, 0, 0];
+  const v = [0, 0, 0];
+  for (let t = 0; t < mesh.faceOf.length; t += 1) {
+    const face = mesh.faceOf[t]!;
+    if (face < 0) continue;
+    seen[face] = 1;
+    for (let k = 0; k < 3; k += 1) {
+      const i = welded[body.indices[t * 3 + k]!]! * 3;
+      const [x, y, z] = [positions[i]!, positions[i + 1]!, positions[i + 2]!];
+      u[k] = dot(frame.x, x, y, z);
+      v[k] = dot(frame.up, x, y, z);
+    }
+    const area = Math.abs(
+      (u[1]! - u[0]!) * (v[2]! - v[0]!) - (u[2]! - u[0]!) * (v[1]! - v[0]!)
+    );
+    const longest = Math.max(
+      Math.hypot(u[1]! - u[0]!, v[1]! - v[0]!),
+      Math.hypot(u[2]! - u[1]!, v[2]! - v[1]!),
+      Math.hypot(u[0]! - u[2]!, v[0]! - v[2]!)
+    );
+    if (longest > 0) shown[face] = Math.max(shown[face]!, area / longest);
+    allowed[face] = Math.max(allowed[face]!, sag[t] ?? 0);
+    facing[face] = Math.max(
+      facing[face]!,
+      Math.abs(
+        dot(
+          frame.direction,
+          normals[t * 3]!,
+          normals[t * 3 + 1]!,
+          normals[t * 3 + 2]!
+        )
+      )
+    );
+  }
+  for (let face = 0; face < faceCount; face += 1)
+    edgeOn[face] =
+      seen[face] &&
+      shown[face]! <= allowed[face]! &&
+      // Square to the view to within the facet deviation (the sine of the
+      // angle a normal leans out of the view plane is its cosine to the
+      // view direction), with a hair for the arithmetic.
+      facing[face]! <= Math.sin(Math.min(turn[face]!, Math.PI / 2)) + 1e-9
+        ? 1
+        : 0;
+  return edgeOn;
+}
+
+/**
  * The silhouette polylines of one body's curved surfaces, as world points.
  * Exported for tests.
  */
@@ -1038,16 +1185,22 @@ export function bodySilhouettes(
   body: ProjectionBodyInput,
   frame: DrawingViewFrame,
   weldQuantum: number,
-  mesh: MeshAnalysis = analyzeMesh(body, weldQuantum)
+  mesh: MeshAnalysis = analyzeMesh(body, weldQuantum),
+  sag: Float64Array = triangleSag(body, mesh)
 ): Polyline3[] {
   const triangleCount = mesh.faceOf.length;
+  const edgeOn = edgeOnFaces(body, frame, mesh, sag);
   const facing = new Int8Array(triangleCount);
   for (let t = 0; t < triangleCount; t += 1) {
     // A facet seen exactly edge-on counts as facing away. A cylinder whose
     // silhouette falls mid-facet then outlines at that facet's front edge,
     // half a facet off the true curve; a wall seen along its axis (all of it
     // edge-on) meets its caps at sharp creases, which are never silhouettes.
+    // So does every facet of a face seen edge-on as a whole (`edgeOnFaces`),
+    // whichever way its tessellation happens to lean.
+    const face = mesh.faceOf[t]!;
     facing[t] =
+      !(face >= 0 && edgeOn[face]) &&
       dot(
         frame.direction,
         mesh.normals[t * 3]!,
@@ -1187,6 +1340,252 @@ function bodyDiagonal(body: ProjectionBodyInput): number {
   );
 }
 
+/** Numbers per curve in `ViewProjection.hiddenCurveShapes`. */
+export const HIDDEN_CURVE_STRIDE = 7;
+/** A circle in space: an ellipse on the paper, or a line seen edge-on. */
+export const HIDDEN_CURVE_CIRCLE = 1;
+
+/**
+ * How far apart, relative to the model's size, two of the kernel's curves
+ * may lie and still be one: its modelling tolerance, with room for float32
+ * edge points. The two halves of a circle split at a seam, or the edge two
+ * bodies share, agree far closer; two different curves differ by what the
+ * design says (a Ø50.00 rim and a Ø50.15 one by 0.075 in radius).
+ */
+const CURVE_SAME_REL = 1e-6;
+
+/**
+ * The cells, at `quantum`, a value tuple must be looked for in: its own, and
+ * along each coordinate the next one over where it lies within `tolerance`
+ * of that cell's edge, so two tuples within `tolerance` always meet.
+ */
+function nearCells(
+  values: readonly number[],
+  quantum: number,
+  tolerance: number
+): string[] {
+  let keys = [''];
+  for (const value of values) {
+    const scaled = value / quantum;
+    const cell = Math.floor(scaled);
+    const options = [cell];
+    if ((scaled - cell) * quantum <= tolerance) options.push(cell - 1);
+    if ((cell + 1 - scaled) * quantum <= tolerance) options.push(cell + 1);
+    keys = keys.flatMap((key) => options.map((option) => `${key}${option},`));
+  }
+  return keys;
+}
+
+/** A unit direction, signed so that its largest component is positive. */
+function canonicalAxis(
+  x: number,
+  y: number,
+  z: number
+): [number, number, number] {
+  const length = Math.hypot(x, y, z);
+  const [ux, uy, uz] = [x / length, y / length, z / length];
+  const [ax, ay, az] = [Math.abs(ux), Math.abs(uy), Math.abs(uz)];
+  const lead =
+    ax >= ay - 1e-9 && ax >= az - 1e-9 ? ux : ay >= az - 1e-9 ? uy : uz;
+  return lead < 0 ? [-ux, -uy, -uz] : [ux, uy, uz];
+}
+
+/**
+ * #2439: the circle in space each of `lines` lies on, one class per
+ * circle, and each class's shape in the view. The two halves of a circle
+ * split at its seam, or the edge two bodies share, are one class; two
+ * circles of different centre, axis or radius are two, however close they
+ * come on the paper. A circle is one the kernel proves (`EdgeCurve.circle`).
+ * Anything else (a straight line, a spline, a silhouette, an edge given no
+ * curve) is in no class: -1. Two circles are one within `CURVE_SAME_REL` of
+ * `size`, the model's extent. Two circles whose projections coincide within
+ * that, in model units, are then drawn as one class
+ * (`sameProjectedCurves`).
+ */
+export function projectedCurveClasses(
+  lines: readonly {
+    points: ArrayLike<number>;
+    curve?: EdgeCurve | null;
+  }[],
+  frame: DrawingViewFrame,
+  size: number
+): { classOf: Int32Array; shapes: Float64Array } {
+  const tolerance = CURVE_SAME_REL * Math.max(1, size);
+  const quantum = 1e3 * tolerance;
+  const classOf = new Int32Array(lines.length).fill(-1);
+  const shapes: number[] = [];
+  /** Each class's kind, place and direction, to compare against. */
+  const known: number[][] = [];
+  const filed = new Map<string, number[]>();
+  const classFor = (
+    kind: number,
+    place: readonly number[],
+    direction: readonly number[],
+    shape: readonly number[]
+  ): number => {
+    for (const cell of nearCells(place, quantum, tolerance))
+      for (const id of filed.get(`${kind}:${cell}`) ?? []) {
+        const other = known[id]!;
+        let same = true;
+        for (let i = 0; i < place.length && same; i += 1)
+          same = Math.abs(other[i]! - place[i]!) <= tolerance;
+        // Directions agree either way round: a sign chosen from their
+        // components could part two that differ by a hair.
+        let along = 0;
+        for (let i = 0; i < direction.length; i += 1)
+          along += other[place.length + i]! * direction[i]!;
+        same &&= 1 - Math.abs(along) <= (CURVE_SAME_REL * CURVE_SAME_REL) / 2;
+        if (same) return id;
+      }
+    const id = known.length;
+    known.push([...place, ...direction]);
+    // Filed in its own cell alone: a later curve looks in each it is near.
+    const own = `${kind}:${place.map((value) => `${Math.floor(value / quantum)},`).join('')}`;
+    const list = filed.get(own);
+    if (list) list.push(id);
+    else filed.set(own, [id]);
+    shapes.push(kind, ...shape);
+    return id;
+  };
+  lines.forEach(({ curve }, index) => {
+    if (!curve) return;
+    if (curve.type === 'CIRCLE' && curve.circle) {
+      const { center: c, axis, radius } = curve.circle;
+      if (!(radius > 0)) return;
+      const [nx, ny, nz] = canonicalAxis(axis.x, axis.y, axis.z);
+      if (![nx, ny, nz, c.x, c.y, c.z].every(Number.isFinite)) return;
+      // Two directions square to the axis and to each other: the circle is
+      // c + r·(e1·cos t + e2·sin t), whichever two they are.
+      const [hx, hy, hz] = Math.abs(nx) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+      let [e1x, e1y, e1z] = [
+        hy * nz - hz * ny,
+        hz * nx - hx * nz,
+        hx * ny - hy * nx
+      ];
+      const l1 = Math.hypot(e1x, e1y, e1z);
+      [e1x, e1y, e1z] = [e1x / l1, e1y / l1, e1z / l1];
+      const [e2x, e2y, e2z] = [
+        ny * e1z - nz * e1y,
+        nz * e1x - nx * e1z,
+        nx * e1y - ny * e1x
+      ];
+      classOf[index] = classFor(
+        HIDDEN_CURVE_CIRCLE,
+        [radius, c.x, c.y, c.z],
+        [nx, ny, nz],
+        [
+          dot(frame.x, c.x, c.y, c.z),
+          dot(frame.up, c.x, c.y, c.z),
+          radius * dot(frame.x, e1x, e1y, e1z),
+          radius * dot(frame.up, e1x, e1y, e1z),
+          radius * dot(frame.x, e2x, e2y, e2z),
+          radius * dot(frame.up, e2x, e2y, e2z)
+        ]
+      );
+      return;
+    }
+  });
+  // Two circles that project onto one curve (a bore's two rims seen along
+  // its axis) are drawn as one: the later's lines are the earlier's.
+  const drawnAs = sameProjectedCurves(shapes, tolerance);
+  for (let index = 0; index < classOf.length; index += 1)
+    if (classOf[index]! >= 0) classOf[index] = drawnAs[classOf[index]!]!;
+  return { classOf, shapes: Float64Array.from(shapes) };
+}
+
+/**
+ * #2439: for each class of `shapes` (`HIDDEN_CURVE_STRIDE` numbers each),
+ * the first class it is drawn as: a curve whose projection is an earlier
+ * one's of its kind, within `tolerance` in model units, is drawn as that
+ * one, and every other class as itself.
+ *
+ * Two circles' projections are one when they share a centre, semi-axes
+ * and, unless both are round, the direction of the major axis: their major
+ * axis's ends lie within `tolerance` of each other's. So a bore's top and
+ * bottom rims seen along its axis are one line, drawn once over the angles
+ * either covers, and a Ø50.00 rim and a Ø50.15 one are two, at any scale.
+ */
+export function sameProjectedCurves(
+  shapes: readonly number[],
+  tolerance: number
+): number[] {
+  const count = Math.floor(shapes.length / HIDDEN_CURVE_STRIDE);
+  const drawnAs = Array.from({ length: count }, (_, id) => id);
+  const quantum = 1e3 * tolerance;
+  /** Each circle's centre, semi-axes and major axis end, by class. */
+  const known = new Map<number, number[]>();
+  const filed = new Map<string, number[]>();
+  for (let id = 0; id < count; id += 1) {
+    const at = id * HIDDEN_CURVE_STRIDE;
+    if (shapes[at] !== HIDDEN_CURVE_CIRCLE) continue;
+    const [cu, cv, au, av, bu, bv] = shapes.slice(at + 1, at + 7) as [
+      number,
+      number,
+      number,
+      number,
+      number,
+      number
+    ];
+    // Semi-axes from [a b]: the square roots of the eigenvalues of
+    // a·aᵀ + b·bᵀ, the major one along its leading eigenvector.
+    const [xx, xy, yy] = [
+      au * au + bu * bu,
+      au * av + bu * bv,
+      av * av + bv * bv
+    ];
+    const mean = (xx + yy) / 2;
+    const spread = Math.hypot((xx - yy) / 2, xy);
+    const major = Math.sqrt(mean + spread);
+    const minor = Math.sqrt(Math.max(0, mean - spread));
+    const angle = Math.atan2(2 * xy, xx - yy) / 2;
+    const own = [
+      cu,
+      cv,
+      major,
+      minor,
+      major * Math.cos(angle),
+      major * Math.sin(angle)
+    ];
+    const place = own.slice(0, 4);
+    let found = -1;
+    for (const cell of nearCells(place, quantum, tolerance)) {
+      for (const other of filed.get(cell) ?? []) {
+        const them = known.get(other)!;
+        if (!place.every((value, i) => Math.abs(value - them[i]!) <= tolerance))
+          continue;
+        // Both round, neither has a major axis to agree on; else the
+        // ends agree either way round. Asked of both, so the answer does
+        // not hang on which came first.
+        const round =
+          major - minor <= tolerance && them[2]! - them[3]! <= tolerance;
+        const [ex, ey] = [own[4]!, own[5]!];
+        const [fx, fy] = [them[4]!, them[5]!];
+        if (
+          round ||
+          Math.hypot(ex - fx, ey - fy) <= tolerance ||
+          Math.hypot(ex + fx, ey + fy) <= tolerance
+        ) {
+          found = other;
+          break;
+        }
+      }
+      if (found >= 0) break;
+    }
+    if (found >= 0) {
+      drawnAs[id] = found;
+      continue;
+    }
+    known.set(id, own);
+    const key = place
+      .map((value) => `${Math.floor(value / quantum)},`)
+      .join('');
+    const list = filed.get(key);
+    if (list) list.push(id);
+    else filed.set(key, [id]);
+  }
+  return drawnAs;
+}
+
 /** Projects the bodies of one view into visible and hidden polylines. */
 export function projectView(input: ViewProjectionInput): ViewProjection {
   const frame = input.frame ?? DRAWING_VIEW_FRAMES[input.orientation];
@@ -1220,9 +1619,12 @@ export function projectView(input: ViewProjectionInput): ViewProjection {
   const meshes = bodies.map((body, bodyIndex) =>
     analyzeMesh(body, welds[bodyIndex]!)
   );
+  const sags = bodies.map((body, bodyIndex) =>
+    triangleSag(body, meshes[bodyIndex])
+  );
   bodies.forEach((body, bodyIndex) => {
     const { vertices, indices } = body;
-    const sag = triangleSag(body, meshes[bodyIndex]);
+    const sag = sags[bodyIndex]!;
     const triangles: Triangle[] = [];
     bodyTriangles.push(triangles);
     for (let t = 0; t + 2 < indices.length; t += 3) {
@@ -1316,12 +1718,26 @@ export function projectView(input: ViewProjectionInput): ViewProjection {
 
   // Each line keeps its body's scale: a cutoff for degenerate or sliver
   // output must not grow with empty paper between bodies far apart.
-  const lines: { points: number[]; scale: number; silhouette: boolean }[] = [];
+  const lines: {
+    points: number[];
+    scale: number;
+    silhouette: boolean;
+    curve?: EdgeCurve | null;
+  }[] = [];
   bodies.forEach((body, bodyIndex) => {
     const scale = scales[bodyIndex]!;
-    for (const edge of body.edges)
-      lines.push({ points: Array.from(edge), scale, silhouette: false });
     const source = input.bodies[bodyIndex]!;
+    // A body cut here keeps each edge's curve where its piece still lies on
+    // it (`clipBodyToSection`); its cut's own edges have none.
+    const curves = body.edgeCurves;
+    body.edges.forEach((edge, edgeIndex) =>
+      lines.push({
+        points: Array.from(edge),
+        scale,
+        silhouette: false,
+        curve: curves?.[edgeIndex] ?? null
+      })
+    );
     if (source.clip) {
       const { normal: n, depth } = source.clip;
       const distance = (p: readonly [number, number, number]) =>
@@ -1339,7 +1755,8 @@ export function projectView(input: ViewProjectionInput): ViewProjection {
       body,
       frame,
       welds[bodyIndex]!,
-      meshes[bodyIndex]
+      meshes[bodyIndex],
+      sags[bodyIndex]
     ))
       lines.push({ points: silhouette.points, scale, silhouette: true });
   });
@@ -1356,6 +1773,10 @@ export function projectView(input: ViewProjectionInput): ViewProjection {
     return {
       visible: [],
       hidden: [],
+      hiddenSources: new Uint32Array(0),
+      hiddenCurves: new Int32Array(0),
+      hiddenCurveShapes: new Float64Array(0),
+      hiddenStraight: new Uint8Array(0),
       bounds: null,
       edgeRuns: { visible: [], hidden: [] },
       ...(hatch ? { hatch } : {})
@@ -1377,6 +1798,9 @@ export function projectView(input: ViewProjectionInput): ViewProjection {
   const hidden: Float64Array[] = [];
   const edgeVisible: Float64Array[] = [];
   const edgeHidden: Float64Array[] = [];
+  /** The entry of `lines` each line of `hidden` is a piece of. */
+  const hiddenLine: number[] = [];
+  let lineIndex = 0;
   let fromSilhouette = false;
   const emit = (points: number[], isHidden: boolean, scale: number) => {
     if (points.length < 6) return;
@@ -1400,6 +1824,7 @@ export function projectView(input: ViewProjectionInput): ViewProjection {
     // An edge running along the view direction projects to a point.
     if (drawn <= scale * 1e-9) return;
     (isHidden ? hidden : visible).push(flat);
+    if (isHidden) hiddenLine.push(lineIndex);
     if (!fromSilhouette) (isHidden ? edgeHidden : edgeVisible).push(flat);
   };
 
@@ -1407,7 +1832,8 @@ export function projectView(input: ViewProjectionInput): ViewProjection {
   // neighbours' state: where an edge meets a face's plane at its own end,
   // the occlusion tolerance leaves a sliver that is neither clearly in front
   // nor behind, and no drawing wants it. The cutoff is the line's own body's.
-  for (const { points: line, scale, silhouette } of lines) {
+  for (const [index, { points: line, scale, silhouette }] of lines.entries()) {
+    lineIndex = index;
     fromSilhouette = silhouette;
     const minPiece = scale * 1e-4;
     const count = Math.floor(line.length / 3);
@@ -1565,9 +1991,34 @@ export function projectView(input: ViewProjectionInput): ViewProjection {
     }
     return pieces;
   };
+  // Each kept piece of a hidden line is still a piece of that line's edge,
+  // and lies on that edge's curve.
+  const curves = projectedCurveClasses(lines, frame, Math.max(...scales));
+  // Only an edge the kernel calls straight is a straight line in space; a
+  // silhouette, or any other line, is drawn as a curve.
+  const lineStraight = lines.map(({ curve }) =>
+    curve?.type === 'LINE' ? 1 : 0
+  );
+  const keptHidden: Float64Array[] = [];
+  const keptSources: number[] = [];
+  const keptCurves: number[] = [];
+  const keptStraight: number[] = [];
+  hidden.forEach((line, index) => {
+    for (const piece of keptOf(line)) {
+      keptHidden.push(piece);
+      keptSources.push(hiddenLine[index]!);
+      keptCurves.push(curves.classOf[hiddenLine[index]!]!);
+      keptStraight.push(lineStraight[hiddenLine[index]!]!);
+    }
+  });
   return {
     visible,
-    hidden: hidden.flatMap(keptOf),
+    hidden: keptHidden,
+    hiddenSources: Uint32Array.from(keptSources),
+    hiddenCurves: Int32Array.from(keptCurves),
+    hiddenCurveShapes: curves.shapes,
+    hiddenStraight: Uint8Array.from(keptStraight),
+
     bounds,
     edgeRuns: {
       visible: edgeVisible,
