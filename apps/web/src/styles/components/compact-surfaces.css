@@ -701,6 +701,11 @@
   min-height: var(--compact-target, 44px);
   justify-content: center;
   margin-right: min(0px, env(safe-area-inset-right, 0px) - 12px);
+  /* The × alone at every width: its label (still its accessible name)
+     showed beside it on a phone on its side, next to a section's Back. */
+  padding: 0;
+  font-size: 0;
+  gap: 0;
 }
 
 /* Both sit on the screen's edge, where an outside ring would be cut off. */

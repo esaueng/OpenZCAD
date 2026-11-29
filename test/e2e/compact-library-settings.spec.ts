@@ -913,6 +913,12 @@ test('settings in landscape behind a notch: every control inside the safe inset,
   expect(
     await settingsLeftEdges(page, ['.settings-section > header p'])
   ).toEqual([inset]);
+  // The × alone, as in portrait: its label showed beside Back on its side.
+  const close = settings.getByRole('button', { name: /^Close settings/ });
+  await expect(close).toHaveCSS('font-size', '0px');
+  const closeBox = (await close.boundingBox())!;
+  expect(Math.round(closeBox.width)).toBe(44);
+  expect(Math.round(closeBox.x + closeBox.width)).toBe(width - inset);
 });
 
 // PR #2219 review: a search left in Settings, then Settings closed, hid the
