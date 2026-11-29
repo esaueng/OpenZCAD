@@ -1209,12 +1209,6 @@ function keepRuns(own: SegmentPart[][]): void {
   });
 }
 
-/**
- * The unit the straight strokes are filed under in `hiddenLinesDrawnOnce`:
- * no line's own (theirs count up from 0).
- */
-const STRAIGHT_UNIT = -1;
-
 /** A drawn piece of a segment: its ends, and whether they are the segment's. */
 interface SegmentPart {
   ax: number;
@@ -1529,15 +1523,13 @@ function hiddenLinesDrawnOnce(
     dx: number,
     dy: number,
     slack: number,
-    unit: number,
-    only?: number
+    unit: number
   ): boolean => {
     const cx = Math.floor(x / nearCell);
     const cy = Math.floor(y / nearCell);
     for (let i = -1; i <= 1; i += 1)
       for (let j = -1; j <= 1; j += 1)
         for (const id of cells.get(hiddenHash(cx + i, cy + j)) ?? []) {
-          if (only !== undefined && kept[id + 5] !== only) continue;
           const same = kept[id + 5] === unit;
           const ax = kept[id]!;
           const ay = kept[id + 1]!;
@@ -1568,17 +1560,106 @@ function hiddenLinesDrawnOnce(
     curve >= 0 && curveOf(curve)!.periodic === false;
   const straightFiled =
     straight.length > 0 && (anyLoose || named.some((curve) => edgeOn(curve)));
+  // Their segments, filed on their own: only `onStraightStrokes` reads
+  // them, by what they cover, never by a point or three.
+  const straightKept: number[] = [];
+  const straightCells = new Map<number, number[]>();
   if (straightFiled)
     for (const stroke of straight)
-      for (let i = 2; i + 1 < stroke.length; i += 2)
-        file(
+      for (let i = 2; i + 1 < stroke.length; i += 2) {
+        const [ax, ay, bx, by] = [
           stroke[i - 2]!,
           stroke[i - 1]!,
           stroke[i]!,
-          stroke[i + 1]!,
-          0,
-          STRAIGHT_UNIT
+          stroke[i + 1]!
+        ];
+        const id = straightKept.length;
+        straightKept.push(ax, ay, bx, by);
+        const steps = Math.max(
+          1,
+          Math.ceil(Math.hypot(bx - ax, by - ay) / (nearCell / 2))
         );
+        for (let k = 0; k <= steps; k += 1) {
+          const key = hiddenCell(
+            ax + ((bx - ax) * k) / steps,
+            ay + ((by - ay) * k) / steps,
+            nearCell
+          );
+          const cell = straightCells.get(key);
+          if (!cell) straightCells.set(key, [id]);
+          else if (cell.at(-1) !== id) cell.push(id);
+        }
+      }
+  /**
+   * Whether straight strokes drawn already cover all of a segment: the
+   * spans along it of those running its way within `HIDDEN_COINCIDENT_MM`
+   * of it, joined, leave no gap past `HIDDEN_JOIN_MM`. A segment they
+   * cover only in places is not theirs: its other parts would be lost.
+   */
+  const onStraightStrokes = (
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number
+  ): boolean => {
+    const length = Math.hypot(bx - ax, by - ay);
+    if (!(length > 0)) return false;
+    const [ux, uy] = [(bx - ax) / length, (by - ay) / length];
+    const near = new Set<number>();
+    const steps = Math.max(1, Math.ceil(length / (nearCell / 2)));
+    for (let k = 0; k <= steps; k += 1) {
+      const cx = Math.floor((ax + ((bx - ax) * k) / steps) / nearCell);
+      const cy = Math.floor((ay + ((by - ay) * k) / steps) / nearCell);
+      for (let i = -1; i <= 1; i += 1)
+        for (let j = -1; j <= 1; j += 1)
+          for (const id of straightCells.get(hiddenHash(cx + i, cy + j)) ?? [])
+            near.add(id);
+    }
+    const spans: [number, number][] = [];
+    for (const id of near) {
+      const [px, py, qx, qy] = [
+        straightKept[id]!,
+        straightKept[id + 1]!,
+        straightKept[id + 2]!,
+        straightKept[id + 3]!
+      ];
+      const own = Math.hypot(qx - px, qy - py);
+      if (!(own > 0)) continue;
+      if (
+        Math.abs(((qx - px) * ux + (qy - py) * uy) / own) <
+        HIDDEN_SAME_LINE_MIN_COS
+      )
+        continue;
+      // Its ends along the segment and across it.
+      const [t0, t1] = [
+        (px - ax) * ux + (py - ay) * uy,
+        (qx - ax) * ux + (qy - ay) * uy
+      ];
+      const [o0, o1] = [
+        -(px - ax) * uy + (py - ay) * ux,
+        -(qx - ax) * uy + (qy - ay) * ux
+      ];
+      const [low, high] = [
+        Math.max(0, Math.min(t0, t1)),
+        Math.min(length, Math.max(t0, t1))
+      ];
+      if (!(high > low)) continue;
+      // Across the segment at either end of the part they share.
+      const off = (t: number) =>
+        t1 === t0
+          ? Math.abs(o0)
+          : Math.abs(o0 + ((o1 - o0) * (t - t0)) / (t1 - t0));
+      if (off(low) > looseMm || off(high) > looseMm) continue;
+      spans.push([low, high]);
+    }
+    spans.sort((p, q) => p[0] - q[0]);
+    let reached = 0;
+    for (const [low, high] of spans) {
+      if (low > reached + HIDDEN_JOIN_MM) return false;
+      reached = Math.max(reached, high);
+    }
+    return reached >= length - HIDDEN_JOIN_MM;
+  };
 
   // Per named curve: what it covers, and, for a circle near a line on no
   // named curve, the most its kept chords sag from it, and the cells they
@@ -1752,21 +1833,7 @@ function hiddenLinesDrawnOnce(
         // A circle seen edge-on that lies on a straight stroke drawn
         // already is that stroke.
         if (onStraight) {
-          const [dx, dy] = [(bx - ax) / length, (by - ay) / length];
-          if (
-            drawn(ax, ay, dx, dy, 0, unit, STRAIGHT_UNIT) &&
-            drawn(
-              (ax + bx) / 2,
-              (ay + by) / 2,
-              dx,
-              dy,
-              0,
-              unit,
-              STRAIGHT_UNIT
-            ) &&
-            drawn(bx, by, dx, dy, 0, unit, STRAIGHT_UNIT)
-          )
-            return [];
+          if (onStraightStrokes(ax, ay, bx, by)) return [];
         }
         if (shape) {
           // Its span on the curve, low to high, and which end is low.
@@ -1820,6 +1887,7 @@ function hiddenLinesDrawnOnce(
           (drawn(ax, ay, dx, dy, slack, unit) &&
             drawn((ax + bx) / 2, (ay + by) / 2, dx, dy, slack, unit) &&
             drawn(bx, by, dx, dy, slack, unit)) ||
+          (straightFiled && onStraightStrokes(ax, ay, bx, by)) ||
           (circleCells.size > 0 && onDrawnCircle(ax, ay, bx, by))
         ) {
           changed = true;

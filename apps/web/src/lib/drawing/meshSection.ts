@@ -1,5 +1,5 @@
 import { ShapeUtils, Vector2 } from 'three';
-import type { DrawingViewFrame } from '@openzcad/shared';
+import type { DrawingViewFrame, EdgeCurve } from '@openzcad/shared';
 
 /**
  * D03's fallback section: a body cut by a half-space from its drawing
@@ -28,6 +28,8 @@ export interface ClippableBody {
   indices: ArrayLike<number>;
   faces?: readonly { triangleStart: number; triangleCount: number }[];
   edges: readonly ArrayLike<number>[];
+  /** Per edge, its kernel curve (#2439). */
+  edgeCurves?: readonly (EdgeCurve | null | undefined)[];
 }
 
 export interface ClippedBody {
@@ -35,6 +37,11 @@ export interface ClippedBody {
   indices: Uint32Array;
   faces: { triangleStart: number; triangleCount: number }[];
   edges: Float64Array[];
+  /**
+   * Per edge, the curve it still lies on: a straight edge's for each of its
+   * pieces, any edge's when it survives whole; none for the cut's own.
+   */
+  edgeCurves?: (EdgeCurve | null)[];
   /** The rebuilt cut face, last in `faces`, when one closed. */
   cutFaces: number[];
 }
@@ -243,7 +250,21 @@ export function clipBodyToSection(
     const count = indices.length / 3 - start;
     faces.push({ triangleStart: start, triangleCount: count });
   }
-  const edges = body.edges.flatMap((edge) => clipPolyline(edge, distance));
+  // #2439: each piece keeps its edge's curve where it still lies on it: a
+  // straight edge's pieces are on its line, and any edge left whole is
+  // itself. The cut's own edges have none.
+  const edgeCurves: (EdgeCurve | null)[] = [];
+  const edges = body.edges.flatMap((edge, index) => {
+    const pieces = clipPolyline(edge, distance);
+    const curve = body.edgeCurves?.[index] ?? null;
+    for (const piece of pieces)
+      edgeCurves.push(
+        curve && (curve.type === 'LINE' || piece.length === edge.length)
+          ? curve
+          : null
+      );
+    return pieces;
+  });
   // The cut face: closed loops nested by containment, even depths material.
   const loops = chainLoops(segments)
     .filter((chain) => chain.closed && chain.ids.length >= 3)
@@ -256,8 +277,10 @@ export function clipBodyToSection(
       frame.x.z * p.x + frame.up.z * p.y + n.z * d
     ];
   };
-  for (const loop of loops)
+  for (const loop of loops) {
     edges.push(Float64Array.from([...loop, loop[0]!].flatMap((p) => lift(p))));
+    edgeCurves.push(null);
+  }
   const depthOf = loops.map(
     (loop, i) =>
       loops.filter((other, j) => j !== i && contains(other, loop[0]!)).length
@@ -289,6 +312,7 @@ export function clipBodyToSection(
     indices: Uint32Array.from(indices),
     faces,
     edges,
+    ...(body.edgeCurves ? { edgeCurves } : {}),
     cutFaces
   };
 }

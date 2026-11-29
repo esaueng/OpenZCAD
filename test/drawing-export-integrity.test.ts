@@ -1776,6 +1776,122 @@ describe('straight and curved hidden lines together (#2439)', () => {
       expect(straight).toBe(kind === 'line' ? 1 : 0);
   });
 
+  it('keeps a curve that straight strokes cover only in places (#2439)', () => {
+    // A hidden arc seen edge-on draws a 9 mm chord; straight edges cover
+    // 0–1, 4–5 and 8–9 of it. Its ends and middle all lie on one, but most
+    // of it does not: it is drawn, whether named or not.
+    const front = view(frontId, 'front');
+    const pieces = [
+      [0, 0, 1, 0],
+      [4, 0, 5, 0],
+      [8, 0, 9, 0],
+      [0, 0, 9, 0]
+    ].map((line) => Float64Array.from(line));
+    for (const named of [true, false]) {
+      const hidden = composeSheetPage(
+        sheetOf([front]),
+        [
+          {
+            view: front,
+            projection: {
+              visible: [],
+              hidden: pieces,
+              hiddenSources: Uint32Array.from([1, 2, 3, 4]),
+              hiddenCurves: Int32Array.from([-1, -1, -1, named ? 0 : -1]),
+              hiddenCurveShapes: Float64Array.from([
+                HIDDEN_CURVE_CIRCLE,
+                4.5,
+                0,
+                4.5,
+                0,
+                0,
+                0
+              ]),
+              hiddenStraight: Uint8Array.from([1, 1, 1, 0]),
+              bounds: { minU: 0, minV: -1, maxU: 9, maxV: 1 }
+            }
+          }
+        ],
+        { projectName: 'Rail', units: 'mm' }
+      ).strokes.filter((stroke) => stroke.kind === 'hidden');
+      expect(hidden).toHaveLength(4);
+      expect(
+        hidden.some(
+          (stroke) =>
+            Math.abs(
+              Math.hypot(
+                stroke.points.at(-2)! - stroke.points[0]!,
+                stroke.points.at(-1)! - stroke.points[1]!
+              ) - 9
+            ) < 1e-9
+        )
+      ).toBe(true);
+    }
+  });
+
+  it('draws straight edges as main does on the approximate-section path (#2439)', () => {
+    // Two adjacent hidden 4 mm straight edges of a body the section cuts
+    // from its mesh (the plane passes behind them, so both survive whole):
+    // each is still a straight edge, drawn as it is, its own stroke.
+    const { x, up, direction: d } = DRAWING_VIEW_FRAMES.front;
+    const at = (u: number, v: number, w: number) => [
+      u * x.x + v * up.x + w * d.x,
+      u * x.y + v * up.y + w * d.y,
+      u * x.z + v * up.z + w * d.z
+    ];
+    const quad = (w: number) => [
+      ...at(-10, -10, w),
+      ...at(10, -10, w),
+      ...at(10, 10, w),
+      ...at(-10, 10, w)
+    ];
+    const body = {
+      vertices: Float64Array.from([...quad(-5), ...quad(5)]),
+      indices: Uint32Array.from([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]),
+      faces: [
+        { triangleStart: 0, triangleCount: 2 },
+        { triangleStart: 2, triangleCount: 2 }
+      ],
+      edges: [
+        Float64Array.from([...at(-4, 0, 0), ...at(0, 0, 0)]),
+        Float64Array.from([...at(0, 0, 0), ...at(4, 0, 0)])
+      ],
+      edgeCurves: [{ type: 'LINE' }, { type: 'LINE' }]
+    };
+    const projection = projectView({
+      orientation: 'front',
+      hiddenLines: true,
+      bodies: [
+        {
+          ...body,
+          clip: { normal: d, depth: -1000 }
+        }
+      ]
+    });
+    expect(projection.hidden.length).toBeGreaterThanOrEqual(2);
+    expect([...projection.hiddenStraight!].every((flag) => flag === 1)).toBe(
+      true
+    );
+    const front = view(frontId, 'front');
+    const sheet = sheetOf([front]);
+    const hidden = composeSheetPage(sheet, [{ view: front, projection }], {
+      projectName: 'Section',
+      units: 'mm'
+    })
+      .strokes.filter((stroke) => stroke.kind === 'hidden')
+      .map((stroke) => stroke.points);
+    // Main's loop as the oracle: each piece through the view's transform.
+    const toPage = viewPageTransform(front, projection.bounds!, sheet, 'mm');
+    expect(hidden).toEqual(
+      projection.hidden.map((line) => {
+        const page: [number, number][] = [];
+        for (let i = 0; i + 1 < line.length; i += 2)
+          page.push(toPage(line[i]!, line[i + 1]!));
+        return page.flat();
+      })
+    );
+  });
+
   it('takes a curve on a straight stroke drawn already for a repeat of it', () => {
     // A hidden 9 mm straight edge, and a spline bowing 2 mm in depth that
     // projects onto the same span the other way: the straight edge is drawn

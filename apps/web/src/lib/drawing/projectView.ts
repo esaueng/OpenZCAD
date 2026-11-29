@@ -1727,8 +1727,9 @@ export function projectView(input: ViewProjectionInput): ViewProjection {
   bodies.forEach((body, bodyIndex) => {
     const scale = scales[bodyIndex]!;
     const source = input.bodies[bodyIndex]!;
-    // A body cut here has edges of its own making: no curve is known.
-    const curves = source.clip ? undefined : source.edgeCurves;
+    // A body cut here keeps each edge's curve where its piece still lies on
+    // it (`clipBodyToSection`); its cut's own edges have none.
+    const curves = body.edgeCurves;
     body.edges.forEach((edge, edgeIndex) =>
       lines.push({
         points: Array.from(edge),
