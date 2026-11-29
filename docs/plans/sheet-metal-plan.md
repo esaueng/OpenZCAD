@@ -161,9 +161,12 @@ the first delivery.
      nothing beyond it on one side is `bend-line-outside`. Bend lines that
      continue each other end to end, within the length tolerance, with the
      same direction, angle, radius, K-factor, placement and relief are one
-     bend along their joined length, under the first one's id (#2308); a
-     gap, an angle or a different setting keeps them apart, and the refusal
-     names the line that continues with different settings;
+     bend along their joined length, under the first one's id (#2308), but
+     only where that is one piece of sheet: each line crosses material on its
+     own and every joint lies inside one zone piece. Otherwise, or when the
+     joined plan refuses, the lines are planned apart exactly as separate
+     bends. A gap, an angle or a different setting keeps them apart, and the
+     refusal names the line that continues with different settings;
    - the bend graph is a tree (no closed loop of bends): `bend-loop`. One
      bend line may meet the same two regions more than once (a line across a
      window); that is one bend in several pieces, not a loop;
