@@ -25,7 +25,6 @@ import {
 import {
   bodySilhouettes,
   HIDDEN_CURVE_CIRCLE,
-  HIDDEN_CURVE_LINE,
   projectedCurveClasses,
   sameProjectedCurves,
   triangleSag,
@@ -46,6 +45,7 @@ import {
   textWidthMm,
   titleBlockBox,
   viewPageBox,
+  viewPageTransform,
   viewPlacementIssue,
   type ComposedView,
   type HiddenCurvesOnPaper,
@@ -1071,6 +1071,7 @@ describe('hidden edges export as hidden (#2073)', () => {
         hiddenSources: Uint32Array.from(edges, (_, i) => i),
         hiddenCurves: classes.classOf,
         hiddenCurveShapes: classes.shapes,
+        hiddenStraight: new Uint8Array(edges.length).fill(1),
         bounds
       };
     };
@@ -1102,254 +1103,6 @@ describe('hidden edges export as hidden (#2073)', () => {
       pairs.page.strokes.filter((stroke) => stroke.kind === 'hidden')
     ).toHaveLength(1200);
     expect(pairs.best).toBeLessThanOrEqual(1.5 * pairsVisible.best + 10);
-  });
-
-  it('draws two straight edges at different depths as given: two strokes, nothing lost (#2439)', () => {
-    // Two hidden slot edges, 5 apart in depth, seen from the front: on the
-    // paper both run along y = 0, one over 0–100 and one over 2–99. Two
-    // lines in space, so two strokes, each whole. (Their dashes may print
-    // out of phase: a follow-up, not merged on the paper.)
-    const edges = [
-      [0, 0, 0, 100, 0, 0],
-      [2, 5, 0, 99, 5, 0]
-    ];
-    const { classOf, shapes } = projectedCurveClasses(
-      edges.map((points) => ({ points, curve: { type: 'LINE' } })),
-      DRAWING_VIEW_FRAMES.front,
-      100
-    );
-    expect([...classOf]).toEqual([0, 1]);
-    const front = view(frontId, 'front');
-    const hidden = composeSheetPage(
-      sheetOf([front]),
-      [
-        {
-          view: front,
-          projection: {
-            visible: [],
-            hidden: [
-              Float64Array.from([0, 0, 100, 0]),
-              Float64Array.from([2, 0, 99, 0])
-            ],
-            hiddenSources: Uint32Array.from([1, 2]),
-            hiddenCurves: Int32Array.from(classOf),
-            hiddenCurveShapes: shapes,
-            bounds: { minU: 0, minV: -1, maxU: 100, maxV: 1 }
-          }
-        }
-      ],
-      { projectName: 'Slot', units: 'mm' }
-    ).strokes.filter((stroke) => stroke.kind === 'hidden');
-    expect(hidden).toHaveLength(2);
-    expect(
-      hidden
-        .map((stroke) =>
-          Math.hypot(
-            stroke.points[2]! - stroke.points[0]!,
-            stroke.points[3]! - stroke.points[1]!
-          )
-        )
-        .sort((a, b) => a - b)
-    ).toEqual([expect.closeTo(97, 9), expect.closeTo(100, 9)]);
-    // Two pieces of one edge in space, one over part of the other, are one
-    // line and drawn once over the length either covers.
-    const one = joinHiddenRuns(
-      [
-        [0, 0, 60, 0],
-        [40, 0, 100, 0]
-      ],
-      [1, 1],
-      undefined,
-      { classOf: [0, 0], shapes: [HIDDEN_CURVE_LINE, 0, 0, 1, 0, 0, 0] }
-    );
-    expect(one).toHaveLength(1);
-    expect(one[0]!.points.slice(0, 2)).toEqual([0, 0]);
-    expect(one[0]!.points.slice(-2)).toEqual([100, 0]);
-    // Parallel lines 50 µm apart on the paper are two.
-    const apart = projectedCurveClasses(
-      [
-        [0, 0, 0, 100, 0, 0],
-        [2, 5, 0.05, 99, 5, 0.05]
-      ].map((points) => ({ points, curve: { type: 'LINE' } })),
-      DRAWING_VIEW_FRAMES.front,
-      100
-    );
-    expect([...apart.classOf]).toEqual([0, 1]);
-  });
-
-  it('draws overlapping pieces of one straight line as one stroke, whatever meets them (#2439)', () => {
-    // Two pieces of one line in space over 0–2.5 and 1.5–4 mm on the paper,
-    // and another edge meeting them at 2.5: the line is one 4 mm stroke, its
-    // dashes running on past the junction.
-    const runs = joinHiddenRuns(
-      [
-        [0, 0, 2.5, 0],
-        [1.5, 0, 4, 0],
-        [2.5, 0, 2.5, 3]
-      ],
-      [1, 2, 3],
-      undefined,
-      {
-        classOf: [0, 0, 1],
-        shapes: [
-          [HIDDEN_CURVE_LINE, 0, 0, 1, 0, 0, 0],
-          [HIDDEN_CURVE_LINE, 2.5, 0, 0, 1, 0, 0]
-        ].flat()
-      }
-    );
-    expect(runs).toHaveLength(2);
-    expect(runs).toContainEqual({ points: [0, 0, 4, 0], closed: false });
-  });
-
-  it('runs a merged straight stroke the way its first piece runs (#2439)', () => {
-    // Two pieces of one line in space, 9 → 4.5 and 4.5 → 0, over an edge
-    // at another depth running 1.5 → 10.5 on the same paper line. The
-    // merged stroke runs 9 → 0 as its pieces did, so its dashes keep the
-    // phase they had and do not fill the other edge's gaps.
-    const runs = joinHiddenRuns(
-      [
-        [9, 0, 4.5, 0],
-        [4.5, 0, 0, 0],
-        [1.5, 0, 10.5, 0]
-      ],
-      [1, 2, 3],
-      undefined,
-      {
-        classOf: [0, 0, 1],
-        shapes: [
-          [HIDDEN_CURVE_LINE, 0, 0, 1, 0, 0, 0],
-          [HIDDEN_CURVE_LINE, 0, 0, 1, 0, 0, 0]
-        ].flat()
-      }
-    );
-    expect(runs).toContainEqual({ points: [9, 0, 0, 0], closed: false });
-    expect(runs).toContainEqual({ points: [1.5, 0, 10.5, 0], closed: false });
-    expect(runs).toHaveLength(2);
-  });
-
-  it('draws merged straight strokes where their pieces are, never on the line’s axis (#2439)', () => {
-    // One line in space by its tolerance (10:1, a 2 m model), holding two
-    // parallel edges 15 µm apart on the paper at y = 0.015 and y = 0.03,
-    // its axis at y = 0; and a silhouette at y = −0.005. Drawn where they
-    // are, the edges are two strokes, 20 µm and more from the silhouette,
-    // which stays.
-    const runs = joinHiddenRuns(
-      [
-        [0, 0.015, 6, 0.015],
-        [4, 0.015, 10, 0.015],
-        [0, 0.03, 10, 0.03],
-        [0, -0.005, 10, -0.005]
-      ],
-      [1, 2, 3, 4],
-      undefined,
-      {
-        classOf: [0, 0, 0, -1],
-        shapes: [HIDDEN_CURVE_LINE, 0, 0, 1, 0, 0, 0]
-      }
-    );
-    expect(runs).toHaveLength(3);
-    expect(runs).toContainEqual({
-      points: [0, 0.015, 10, 0.015],
-      closed: false
-    });
-    expect(runs).toContainEqual({ points: [0, 0.03, 10, 0.03], closed: false });
-    expect(runs).toContainEqual({
-      points: [0, -0.005, 10, -0.005],
-      closed: false
-    });
-  });
-
-  it('draws dense pieces of one straight line in n log n, as fast as drawing them (#2439)', () => {
-    // 20,000 pieces of one line in space, 10 µm long with 0.98 µm between
-    // them on the paper, handed over in two alternating batches: one
-    // stroke, at the cost of drawing them as plain strokes.
-    const front = view(frontId, 'front');
-    const count = 20000;
-    const pitch = 0.01098;
-    const piece = (i: number) =>
-      Float64Array.from([i * pitch, 0, i * pitch + 0.01, 0]);
-    const order = [
-      ...Array.from({ length: count / 2 }, (_, k) => 2 * k),
-      ...Array.from({ length: count / 2 }, (_, k) => 2 * k + 1)
-    ];
-    const pieces = order.map(piece);
-    const bounds = { minU: 0, minV: -1, maxU: count * pitch, maxV: 1 };
-    const timed = (projection: ViewProjection) => {
-      let best = Infinity;
-      let page: SheetPage | undefined;
-      for (let run = 0; run < 9; run += 1) {
-        const start = performance.now();
-        page = composeSheetPage(
-          sheetOf([front]),
-          [{ view: front, projection }],
-          { projectName: 'Rail', units: 'mm' }
-        );
-        best = Math.min(best, performance.now() - start);
-      }
-      return { best, page: page! };
-    };
-    const plain = timed({ visible: pieces, hidden: [], bounds });
-    const drawn = timed({
-      visible: [],
-      hidden: pieces,
-      hiddenSources: Uint32Array.from(pieces, (_, i) => i),
-      hiddenCurves: new Int32Array(count),
-      hiddenCurveShapes: Float64Array.from([
-        HIDDEN_CURVE_LINE,
-        0,
-        0,
-        1,
-        0,
-        0,
-        0
-      ]),
-      bounds
-    });
-    expect(
-      drawn.page.strokes.filter((stroke) => stroke.kind === 'hidden')
-    ).toHaveLength(1);
-    expect(drawn.best).toBeLessThanOrEqual(1.5 * plain.best + 10);
-  });
-
-  it('keeps a named run of chords shorter than a join whole beside a silhouette (#2439)', () => {
-    // A straight hidden run in 100 chords of 0.75 µm, on a named line, and
-    // an unrelated silhouette 1 mm off whose padded bounds meet it.
-    const run = Array.from({ length: 101 }, (_, k) => [k * 7.5e-4, 0]).flat();
-    const silhouette = [0, 1, 1, 1];
-    const runs = joinHiddenRuns([run, silhouette], [1, 2], undefined, {
-      classOf: [0, -1],
-      shapes: [HIDDEN_CURVE_LINE, 0, 0, 1, 0, 0, 0]
-    });
-    expect(runs).toHaveLength(2);
-    const straight = runs.find((drawn) => drawn.points[1] === 0)!;
-    expect(straight.points[0]).toBe(0);
-    expect(straight.points.at(-2)).toBeCloseTo(0.075, 12);
-  });
-
-  it('closes a gap the drawn parts leave, chord by chord or in one (#2439)', () => {
-    // [0, 10] and [10.0015, 20] drawn on one line; a stroke over [9, 11]
-    // fills the 1.5 µm between them, in one chord or split at 10.00075.
-    const one = {
-      classOf: [0, 0, 0],
-      shapes: [HIDDEN_CURVE_LINE, 0, 0, 1, 0, 0, 0]
-    };
-    for (const stroke of [
-      [9, 0, 11, 0],
-      [9, 0, 10.00075, 0, 11, 0]
-    ]) {
-      const runs = joinHiddenRuns(
-        [[0, 0, 10, 0], [10.0015, 0, 20, 0], stroke],
-        [1, 2, 3],
-        undefined,
-        one
-      );
-      expect(runs).toHaveLength(1);
-      expect(runs[0]!.points.slice(0, 2)).toEqual([0, 0]);
-      expect(runs[0]!.points.slice(-2)).toEqual([20, 0]);
-      const xs = runs[0]!.points.filter((_, i) => i % 2 === 0);
-      for (let i = 1; i < xs.length; i += 1)
-        expect(xs[i]!).toBeGreaterThan(xs[i - 1]!);
-    }
   });
 
   it('draws each angle of two overlapping arcs once, in one dash run (#2439)', () => {
@@ -1707,10 +1460,6 @@ describe('one curve in space is one curve on the paper (#2439)', () => {
     center = { x: 0, y: 0, z: 0 },
     axis = { x: 0, y: 0, z: 1 }
   ): EdgeCurve => ({ type: 'CIRCLE', circle: { center, axis, radius } });
-  const line = (points: number[], type = 'LINE') => ({
-    points,
-    curve: { type }
-  });
 
   it('names a circle by its centre, axis and radius, whatever its pieces', () => {
     const lines = [
@@ -1818,118 +1567,6 @@ describe('one curve in space is one curve on the paper (#2439)', () => {
       )
     ).toEqual([0, 0]);
   });
-
-  it('takes two straight edges for one only where their pieces coincide (#2439)', () => {
-    // A 100 mm part 100 m along x, seen from the front (u = x, v = z, y
-    // into the paper). An edge along v = 0, and one 5 behind it rising from
-    // v = 0.05 at a slope that would meet v = 0 at the origin: 50 µm apart
-    // over the whole of their span, so two.
-    const lines = (edges: number[][]) => [
-      ...projectedCurveClasses(
-        edges.map((points) => ({ points, curve: { type: 'LINE' } })),
-        DRAWING_VIEW_FRAMES.front,
-        100
-      ).classOf
-    ];
-    const far = [
-      [1e5, 0, 0, 1e5 + 99, 0, 0],
-      [1e5, 5, 0.05, 1e5 + 99, 5, 0.05 + 99 * 5e-7]
-    ];
-    expect(lines(far)).toEqual([0, 1]);
-    // And on the page, where the view brings the part to the sheet: two.
-    const { classOf, shapes } = projectedCurveClasses(
-      far.map((points) => ({ points, curve: { type: 'LINE' } })),
-      DRAWING_VIEW_FRAMES.front,
-      100
-    );
-    const front = view(frontId, 'front');
-    const hidden = composeSheetPage(
-      sheetOf([front]),
-      [
-        {
-          view: front,
-          projection: {
-            visible: [],
-            hidden: far.map(([u0, , v0, u1, , v1]) =>
-              Float64Array.from([u0!, v0!, u1!, v1!])
-            ),
-            hiddenSources: Uint32Array.from([1, 2]),
-            hiddenCurves: classOf,
-            hiddenCurveShapes: shapes,
-            bounds: { minU: 1e5, minV: -1, maxU: 1e5 + 99, maxV: 1 }
-          }
-        }
-      ],
-      { projectName: 'Far', units: 'mm' }
-    ).strokes.filter((stroke) => stroke.kind === 'hidden');
-    expect(hidden).toHaveLength(2);
-  });
-
-  it('never takes two crossing edges for one, however short (#2439)', () => {
-    // A 0.15 mm horizontal edge and a 0.15 mm vertical one centred on one
-    // point: two lines, in space and on the paper.
-    const cross = [
-      [-0.075, 0, 0, 0.075, 0, 0],
-      [0, 0, -0.075, 0, 0, 0.075]
-    ];
-    const { classOf } = projectedCurveClasses(
-      cross.map((points) => ({ points, curve: { type: 'LINE' } })),
-      DRAWING_VIEW_FRAMES.front,
-      1e5
-    );
-    expect(new Set(classOf).size).toBe(2);
-    const runs = joinHiddenRuns(
-      cross.map(([u0, , v0, u1, , v1]) => [u0!, v0!, u1!, v1!]),
-      [1, 2],
-      undefined,
-      {
-        classOf: [0, 1],
-        shapes: [
-          [HIDDEN_CURVE_LINE, 0, 0, 1, 0, 0, 0],
-          [HIDDEN_CURVE_LINE, 0, 0, 0, 1, 0, 0]
-        ].flat()
-      }
-    );
-    expect(runs).toHaveLength(2);
-  });
-
-  it('takes two near-equal straight edges for one in space, whichever way they lie (#2439)', () => {
-    const lines = (edges: number[][]) => [
-      ...projectedCurveClasses(
-        edges.map((points) => ({ points, curve: { type: 'LINE' } })),
-        DRAWING_VIEW_FRAMES.front,
-        100
-      ).classOf
-    ];
-    // So in space, when they are one edge drawn twice.
-    expect(
-      lines([
-        [0, 0, 0, 50, 0, -49.999995],
-        [0, 0, 0, 50, 0, -50.000005]
-      ])
-    ).toEqual([0, 0]);
-  });
-
-  it('names a straight edge by the line it lies on', () => {
-    const { classOf, shapes } = projectedCurveClasses(
-      [
-        line([0, 0, 0, 10, 0, 0]),
-        // Further along the same line, the other way: the same line.
-        line([20, 0, 0, 5, 0, 0]),
-        // 1 µm beside it on the paper, and an edge called straight that is
-        // not.
-        line([0, 0, 1e-3, 10, 0, 1e-3]),
-        line([0, 0, 0, 5, 1, 0, 10, 0, 0]),
-        // 1 µm behind it: another line in space (the sheet finds the two
-        // one on the paper).
-        line([0, 1e-3, 0, 10, 1e-3, 0])
-      ],
-      DRAWING_VIEW_FRAMES.front,
-      20
-    );
-    expect([...classOf]).toEqual([0, 0, 1, -1, 2]);
-    expect(shapes[0]).toBe(HIDDEN_CURVE_LINE);
-  });
 });
 
 describe('a blind bore seen from its closed side prints one dashed loop (#2439)', () => {
@@ -2002,6 +1639,65 @@ describe('a blind bore seen from its closed side prints one dashed loop (#2439)'
         0
       );
     }
+  });
+});
+
+describe('straight hidden lines are drawn as main draws them (#2439)', () => {
+  it('draws each piece of a straight line in space as it is, as main does', async () => {
+    // The blind-bore plate from the front: the bore's walls outline as
+    // straight hidden lines (silhouettes along them), its floor rim edge-on.
+    const document = normalizeDocument(
+      (
+        JSON.parse(
+          readFileSync(
+            new URL('./fixtures/drawing/blind-bore.openzcad', import.meta.url),
+            'utf8'
+          )
+        ) as { document: ProjectDocument }
+      ).document
+    );
+    const bodyId = document.bodyOrder.at(-1)!;
+    const synced = await adapter.syncDocument(document);
+    const projection = projectView({
+      orientation: 'front',
+      hiddenLines: true,
+      bodies: [projectionBodyInput(synced.bodyRepresentations[bodyId]!)!]
+    });
+    const straight = projection.hidden.filter(
+      (_, index) => projection.hiddenStraight![index] === 1
+    );
+    expect(straight.length).toBeGreaterThan(0);
+    const front = view(frontId, 'front', {
+      bodyIds: [bodyId]
+    });
+    const sheet = sheetOf([front]);
+    const hidden = composeSheetPage(sheet, [{ view: front, projection }], {
+      projectName: 'Blind bore',
+      units: 'mm'
+    })
+      .strokes.filter((stroke) => stroke.kind === 'hidden')
+      .map((stroke) => stroke.points);
+    // Main's loop, the oracle: every hidden piece through the view's
+    // transform, a stroke of its own, nothing joined or dropped.
+    const toPage = viewPageTransform(front, projection.bounds!, sheet, 'mm');
+    const mainDrew = straight.map((line) => {
+      const page: [number, number][] = [];
+      for (let i = 0; i + 1 < line.length; i += 2)
+        page.push(toPage(line[i]!, line[i + 1]!));
+      return page.flat();
+    });
+    for (const stroke of mainDrew) expect(hidden).toContainEqual(stroke);
+    // Each once, as main drew it.
+    for (const stroke of mainDrew)
+      expect(
+        hidden.filter(
+          (drawn) => JSON.stringify(drawn) === JSON.stringify(stroke)
+        )
+      ).toHaveLength(
+        mainDrew.filter(
+          (other) => JSON.stringify(other) === JSON.stringify(stroke)
+        ).length
+      );
   });
 });
 

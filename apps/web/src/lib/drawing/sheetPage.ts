@@ -20,7 +20,6 @@ import {
 } from '@openzcad/shared';
 import {
   HIDDEN_CURVE_CIRCLE,
-  HIDDEN_CURVE_LINE,
   HIDDEN_CURVE_STRIDE,
   type ViewProjection
 } from './projectView';
@@ -831,8 +830,7 @@ export interface HiddenCurvesOnPaper {
   classOf: ArrayLike<number>;
   /**
    * Per curve, `HIDDEN_CURVE_STRIDE` numbers: its kind, then a circle's
-   * `cx, cy, ax, ay, bx, by` on the paper, `c + a·cos t + b·sin t`, or a
-   * line's `px, py, dx, dy`, a point on it and its direction.
+   * `cx, cy, ax, ay, bx, by` on the paper, `c + a·cos t + b·sin t`.
    */
   shapes: ArrayLike<number>;
 }
@@ -1020,9 +1018,9 @@ class Coverage {
 /**
  * A named curve as `hiddenLinesDrawnOnce` draws it: by a parameter along
  * it, the point at a parameter, and how far apart two parameters are taken
- * as one. A circle that shows as an ellipse is drawn by its angle; a
- * straight line, or a circle seen edge-on (a line on the paper, its near
- * and far halves over each other), by the distance along it.
+ * as one. A circle that shows as an ellipse is drawn by its angle; a circle
+ * seen edge-on (a line on the paper, its near and far halves over each
+ * other), by the distance along it.
  */
 interface CurveOnPaper {
   periodic: boolean;
@@ -1054,13 +1052,6 @@ function curveOnPaper(
       point: (t) => [ox + ux * t, oy + uy * t]
     };
   };
-  if (shapes[at] === HIDDEN_CURVE_LINE)
-    return linear(
-      shapes[at + 1]!,
-      shapes[at + 2]!,
-      shapes[at + 3]!,
-      shapes[at + 4]!
-    );
   if (shapes[at] !== HIDDEN_CURVE_CIRCLE) return null;
   const e = paperEllipse(shapes, at);
   if (!(e.major > 0)) return null;
@@ -1218,169 +1209,6 @@ function keepRuns(own: SegmentPart[][]): void {
   });
 }
 
-/**
- * #2439: the pieces of each named straight line (one line in space,
- * `HIDDEN_CURVE_LINE`) drawn once. Pieces that lie on one another (within
- * `HIDDEN_JOIN_MM` across, of their row's first) are sorted along the line
- * once and merged where they overlap or touch (within `HIDDEN_JOIN_MM`),
- * each stretch one stroke, in place of the first of its line's pieces. A
- * stroke runs from its own pieces' extreme points, as given, never moved
- * onto the line's axis, and in the direction the first of its pieces (as
- * given) runs, so its dashes keep that phase. One stroke, so its dashes run
- * on whatever else meets it part-way; one sort, so dense coverage costs
- * n log n. A stretch of one piece is that piece as given; a line of one
- * piece, and every other line, is left as it is. Each stroke carries the
- * source of its first piece.
- */
-function straightLinesOnce(
-  lines: readonly (readonly number[])[],
-  sources: ArrayLike<number | undefined> | undefined,
-  curves: HiddenCurvesOnPaper | undefined
-): {
-  lines: readonly (readonly number[])[];
-  sources: ArrayLike<number | undefined> | undefined;
-  curves: HiddenCurvesOnPaper | undefined;
-} {
-  if (!curves) return { lines, sources, curves };
-  const piecesOf = new Map<number, number[]>();
-  lines.forEach((line, index) => {
-    const curve = curves.classOf[index];
-    if (
-      curve === undefined ||
-      curve < 0 ||
-      curves.shapes[curve * HIDDEN_CURVE_STRIDE] !== HIDDEN_CURVE_LINE ||
-      line.length < 4
-    )
-      return;
-    const list = piecesOf.get(curve);
-    if (list) list.push(index);
-    else piecesOf.set(curve, [index]);
-  });
-  /** Per first piece of a line drawn anew, its strokes; per other, none. */
-  const replaced = new Map<
-    number,
-    { points: readonly number[]; source?: number }[]
-  >();
-  for (const [curve, pieces] of piecesOf) {
-    if (pieces.length < 2) continue;
-    const shape = curveOnPaper(curves.shapes, curve);
-    if (!shape) continue;
-    // Across the line: how far each piece sits from its axis, at its
-    // middle. Only pieces that lie on one another are merged.
-    const [ux, uy] = (() => {
-      const [x0, y0] = shape.point(0);
-      const [x1, y1] = shape.point(1);
-      return [x1 - x0, y1 - y0];
-    })();
-    const [ox, oy] = shape.point(0);
-    const across = (x: number, y: number) => -uy * (x - ox) + ux * (y - oy);
-    interface Span {
-      index: number;
-      low: number;
-      high: number;
-      /** The piece's own points at either extreme along the line. */
-      lowAt: [number, number];
-      highAt: [number, number];
-      /** Whether it runs from low to high, as given. */
-      forward: boolean;
-      offset: number;
-    }
-    const spans: Span[] = pieces.map((index) => {
-      const line = lines[index]!;
-      let [low, high] = [Infinity, -Infinity];
-      let lowAt: [number, number] = [0, 0];
-      let highAt: [number, number] = [0, 0];
-      for (let i = 0; i + 1 < line.length; i += 2) {
-        const t = shape.at(line[i]!, line[i + 1]!);
-        if (t < low) [low, lowAt] = [t, [line[i]!, line[i + 1]!]];
-        if (t > high) [high, highAt] = [t, [line[i]!, line[i + 1]!]];
-      }
-      const first = shape.at(line[0]!, line[1]!);
-      const last = shape.at(line.at(-2)!, line.at(-1)!);
-      const [mx, my] = [(lowAt[0] + highAt[0]) / 2, (lowAt[1] + highAt[1]) / 2];
-      return {
-        index,
-        low,
-        high,
-        lowAt,
-        highAt,
-        forward: first <= last,
-        offset: across(mx, my)
-      };
-    });
-    // Rows of pieces that lie on one another: within the weld tolerance
-    // across of the row's first, sorted, so rows cannot creep.
-    spans.sort((a, b) => a.offset - b.offset || a.index - b.index);
-    const rows: Span[][] = [];
-    for (const span of spans) {
-      const row = rows.at(-1);
-      if (row && span.offset - row[0]!.offset <= HIDDEN_JOIN_MM) row.push(span);
-      else rows.push([span]);
-    }
-    const strokes: { points: readonly number[]; source?: number }[] = [];
-    for (const row of rows) {
-      row.sort((a, b) => a.low - b.low || a.high - b.high || a.index - b.index);
-      let stretch: Span[] = [];
-      let high = -Infinity;
-      const flush = () => {
-        if (stretch.length === 0) return;
-        // One piece is drawn as it was given.
-        const lead = stretch.reduce((p, q) => (q.index < p.index ? q : p));
-        const source = sources?.[lead.index];
-        if (stretch.length === 1)
-          strokes.push({
-            points: lines[lead.index]!,
-            ...(source !== undefined ? { source } : {})
-          });
-        else {
-          // From its own pieces' extreme points, in the direction its
-          // first piece (as given) runs, so its dashes keep that phase.
-          const lowest = stretch.reduce((p, q) => (q.low < p.low ? q : p));
-          const highest = stretch.reduce((p, q) => (q.high > p.high ? q : p));
-          const [a, b] = lead.forward
-            ? [lowest.lowAt, highest.highAt]
-            : [highest.highAt, lowest.lowAt];
-          strokes.push({
-            points: [a[0], a[1], b[0], b[1]],
-            ...(source !== undefined ? { source } : {})
-          });
-        }
-        stretch = [];
-      };
-      for (const span of row) {
-        if (stretch.length > 0 && span.low > high + HIDDEN_JOIN_MM) flush();
-        stretch.push(span);
-        high = stretch.length === 1 ? span.high : Math.max(high, span.high);
-      }
-      flush();
-    }
-    pieces.forEach((index, at) => replaced.set(index, at === 0 ? strokes : []));
-  }
-  if (replaced.size === 0) return { lines, sources, curves };
-  const outLines: (readonly number[])[] = [];
-  const outSources: (number | undefined)[] = [];
-  const outClass: number[] = [];
-  lines.forEach((line, index) => {
-    const strokes = replaced.get(index);
-    if (!strokes) {
-      outLines.push(line);
-      outSources.push(sources?.[index]);
-      outClass.push(curves.classOf[index] ?? -1);
-      return;
-    }
-    for (const stroke of strokes) {
-      outLines.push(stroke.points);
-      outSources.push(stroke.source);
-      outClass.push(curves.classOf[index]!);
-    }
-  });
-  return {
-    lines: outLines,
-    sources: sources ? outSources : undefined,
-    curves: { ...curves, classOf: outClass }
-  };
-}
-
 /** A drawn piece of a segment: its ends, and whether they are the segment's. */
 interface SegmentPart {
   ax: number;
@@ -1408,14 +1236,15 @@ interface SegmentPart {
  * (`HiddenCurvesOnPaper`, `projectedCurveClasses`):
  *
  * - Lines of one named curve are drawn once by the parameter they cover on
- *   it (`curveOnPaper`): a circle's angle, or the distance along a straight
- *   line or a circle seen edge-on. A chord already drawn over part of its
+ *   it (`curveOnPaper`): a circle's angle, or the distance along a circle
+ *   seen edge-on. A chord already drawn over part of its
  *   span is cut where the drawn part ends, at the curve's own point there,
  *   so each place on the curve is drawn once and the rest carries on from
  *   the drawn part's end.
  * - Lines of two named curves are never one: concentric rims 15 µm apart on
- *   the paper are two, at any scale, under any pen; so are two straight
- *   edges at different depths that only coincide on the paper.
+ *   the paper are two, at any scale, under any pen.
+ * - Straight lines in space never come here: the sheet draws each of their
+ *   pieces as it is, as main does (`composeSheetPage`).
  * - A line on no named curve (a spline the kernel approximates, a
  *   silhouette) is a repeat where its segment's ends lie within
  *   `HIDDEN_COINCIDENT_MM` of a circle already drawn there, its sweep is
@@ -1446,11 +1275,7 @@ function hiddenLinesDrawnOnce(
   lines: readonly (readonly number[])[];
   sources: ArrayLike<number | undefined> | undefined;
 } {
-  const { lines, sources, curves } = straightLinesOnce(
-    given,
-    givenSources,
-    givenCurves
-  );
+  const [lines, sources, curves] = [given, givenSources, givenCurves];
   const sameLineMaxMm = hiddenPenMm / 2;
   const looseMm = Math.min(sameLineMaxMm, HIDDEN_COINCIDENT_MM);
   const nearCell = Math.max(HIDDEN_NEAR_CELL_MM, hiddenPenMm);
@@ -1470,9 +1295,6 @@ function hiddenLinesDrawnOnce(
     return curve !== undefined && curve >= 0 && curveOf(curve) ? curve : -1;
   });
   const anyLoose = named.some((curve) => curve < 0);
-  /** Whether a named curve is a straight line. */
-  const isStraight = (curve: number) =>
-    curves!.shapes[curve * HIDDEN_CURVE_STRIDE] === HIDDEN_CURVE_LINE;
   /** The upright box around a line, grown by `HIDDEN_CELL_MM`. */
   const boxOf = (line: readonly number[]) => {
     let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
@@ -1566,10 +1388,8 @@ function hiddenLinesDrawnOnce(
   lines.forEach((_, index) => {
     const curve = named[index]!;
     const source = sources?.[index];
-    // A straight line's pieces are drawn once already
-    // (`straightLinesOnce`): each is a unit of its own.
     const key =
-      curve >= 0 && !isStraight(curve)
+      curve >= 0
         ? curve * 3
         : source === undefined
           ? index * 3 + 2
@@ -1585,7 +1405,7 @@ function hiddenLinesDrawnOnce(
     linesOf[unit]!.push(index);
   });
   // A unit that can repeat nothing is left as it is: one line of a circle
-  // that shows as one, or of a straight line, passes each place on it once,
+  // that shows as one passes each place on it once,
   // and no line on no named curve comes near it. Lines of named curves
   // never meet another unit's.
   const active = linesOf.map((list, unit) => {
@@ -1854,21 +1674,6 @@ function hiddenLinesDrawnOnce(
     for (const index of linesOf[unit]!) {
       const line = lines[index]!;
       const curve = named[index]!;
-      if (curve >= 0 && isStraight(curve)) {
-        // Drawn once already: only filed, for a line on no named curve
-        // to find.
-        if (nearLoose[index])
-          for (let i = 2; i + 1 < line.length; i += 2)
-            file(
-              line[i - 2]!,
-              line[i - 1]!,
-              line[i]!,
-              line[i + 1]!,
-              0,
-              unitOf[index]!
-            );
-        continue;
-      }
       const shape = curve >= 0 ? curveOf(curve)! : null;
       let cover: Coverage | undefined;
       if (shape) {
@@ -2068,12 +1873,6 @@ function curvesOnPage(
   ) {
     out[at] = shapes[at]!;
     const [cu, cv] = [shapes[at + 1]!, shapes[at + 2]!];
-    if (shapes[at] === HIDDEN_CURVE_LINE) {
-      const [px, py] = toPage(cu, cv);
-      const [qx, qy] = toPage(cu + shapes[at + 3]!, cv + shapes[at + 4]!);
-      out.set([px, py, qx - px, qy - py, 0, 0], at + 1);
-      continue;
-    }
     if (shapes[at] !== HIDDEN_CURVE_CIRCLE) continue;
     const [cx, cy] = toPage(cu, cv);
     const [ax, ay] = toPage(cu + shapes[at + 3]!, cv + shapes[at + 4]!);
@@ -2481,6 +2280,10 @@ export function composeSheetPage(
       const curveOf: number[] = [];
       const hiddenCurves =
         kind === 'hidden' ? projection.hiddenCurves : undefined;
+      // A hidden piece of a straight line in space is drawn as main draws
+      // every line: as it is, a stroke of its own (#2439).
+      const straight =
+        kind === 'hidden' ? projection.hiddenStraight : undefined;
       lines.forEach((line, index) => {
         let drawn: number[][];
         if (clip) {
@@ -2499,6 +2302,10 @@ export function composeSheetPage(
           drawn = [flat];
         }
         for (const piece of drawn) {
+          if (straight?.[index]) {
+            strokes.push({ kind, points: piece });
+            continue;
+          }
           pieces.push(piece);
           sources.push(projection.hiddenSources?.[index]);
           curveOf.push(hiddenCurves?.[index] ?? -1);

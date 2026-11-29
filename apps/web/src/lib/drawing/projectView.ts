@@ -95,24 +95,28 @@ export interface ViewProjection {
    */
   hiddenSources?: Uint32Array;
   /**
-   * #2439: for each line of `hidden`, the exact curve in space it lies on,
-   * as an index into `hiddenCurveShapes`, or -1 when it lies on none the
-   * kernel names (a spline, a silhouette). Lines of one curve are the same
-   * place on the paper, whatever the scale, and so are lines of two circles
-   * that project onto one curve; lines of two curves that project apart,
-   * or of two straight lines that are not one line in space, are two,
-   * however close (`projectedCurveClasses`). Absent on a projection made
-   * before this was recorded.
+   * #2439: for each line of `hidden`, the circle in space it lies on, as an
+   * index into `hiddenCurveShapes`, or -1 when it lies on none the kernel
+   * names (a straight line, a spline, a silhouette). Lines of one circle
+   * are the same place on the paper, whatever the scale, and so are lines
+   * of two circles that project onto one curve; lines of two circles that
+   * project apart are two, however close (`projectedCurveClasses`). Absent
+   * on a projection made before this was recorded.
    */
   hiddenCurves?: Int32Array;
   /**
    * Per curve `hiddenCurves` names, `HIDDEN_CURVE_STRIDE` numbers: its kind
-   * (`HIDDEN_CURVE_LINE` or `HIDDEN_CURVE_CIRCLE`), then, for a circle, its
-   * projection `c + a·cos t + b·sin t` in model units as `cu, cv, au, av,
-   * bu, bv`; for a line, a point's projection and its direction's, `pu, pv,
-   * du, dv, 0, 0`.
+   * (`HIDDEN_CURVE_CIRCLE`), then its projection `c + a·cos t + b·sin t` in
+   * model units as `cu, cv, au, av, bu, bv`.
    */
   hiddenCurveShapes?: Float64Array;
+  /**
+   * #2439: for each line of `hidden`, 1 when it is a piece of a straight
+   * line in space (a straight edge, or a silhouette along one), else 0.
+   * A sheet draws such a piece as it is, as every hidden line was drawn
+   * before #2073. Absent on a projection made before this was recorded.
+   */
+  hiddenStraight?: Uint8Array;
   /** Extent of everything the view draws, or null for an empty view. */
   bounds: { minU: number; minV: number; maxU: number; maxV: number } | null;
   /**
@@ -161,7 +165,8 @@ export function projectionBuffers(
     ...(projection.hatch ? [projection.hatch] : []),
     ...(projection.hiddenSources ? [projection.hiddenSources] : []),
     ...(projection.hiddenCurves ? [projection.hiddenCurves] : []),
-    ...(projection.hiddenCurveShapes ? [projection.hiddenCurveShapes] : [])
+    ...(projection.hiddenCurveShapes ? [projection.hiddenCurveShapes] : []),
+    ...(projection.hiddenStraight ? [projection.hiddenStraight] : [])
   ])
     buffers.add(line.buffer);
   return [...buffers];
@@ -1337,8 +1342,6 @@ function bodyDiagonal(body: ProjectionBodyInput): number {
 
 /** Numbers per curve in `ViewProjection.hiddenCurveShapes`. */
 export const HIDDEN_CURVE_STRIDE = 7;
-/** A straight line in space. */
-export const HIDDEN_CURVE_LINE = 0;
 /** A circle in space: an ellipse on the paper, or a line seen edge-on. */
 export const HIDDEN_CURVE_CIRCLE = 1;
 
@@ -1388,47 +1391,51 @@ function canonicalAxis(
 }
 
 /**
- * Whether both ends `a` (two xyz points, or two uv points for `dims` 2) lie
- * within `tolerance` of the line through the ends `b`.
+ * #2439: whether xyz `points` all lie within `tolerance` of the line
+ * through the first and the last: a straight line in space.
  */
-function endsOnLine(
-  a: readonly number[],
-  b: readonly number[],
-  tolerance: number,
-  dims = 3
+function straightInSpace(
+  points: ArrayLike<number>,
+  tolerance: number
 ): boolean {
-  const d = Array.from({ length: dims }, (_, i) => b[dims + i]! - b[i]!);
-  const length = Math.hypot(...d);
+  const count = Math.floor(points.length / 3);
+  if (count < 2) return false;
+  const last = (count - 1) * 3;
+  const [px, py, pz] = [points[0]!, points[1]!, points[2]!];
+  const [dx, dy, dz] = [
+    points[last]! - px,
+    points[last + 1]! - py,
+    points[last + 2]! - pz
+  ];
+  const length = Math.hypot(dx, dy, dz);
   if (!(length > 0)) return false;
-  for (let end = 0; end < 2; end += 1) {
-    const q = Array.from(
-      { length: dims },
-      (_, i) => a[end * dims + i]! - b[i]!
-    );
-    let along = 0;
-    for (let i = 0; i < dims; i += 1) along += (q[i]! * d[i]!) / length;
-    let off = 0;
-    for (let i = 0; i < dims; i += 1)
-      off += (q[i]! - (along * d[i]!) / length) ** 2;
-    if (Math.sqrt(off) > tolerance) return false;
+  const [ux, uy, uz] = [dx / length, dy / length, dz / length];
+  for (let i = 3; i < last; i += 3) {
+    const [qx, qy, qz] = [
+      points[i]! - px,
+      points[i + 1]! - py,
+      points[i + 2]! - pz
+    ];
+    const along = qx * ux + qy * uy + qz * uz;
+    if (
+      Math.hypot(qx - along * ux, qy - along * uy, qz - along * uz) > tolerance
+    )
+      return false;
   }
   return true;
 }
 
 /**
- * #2439: the exact curve in space each of `lines` lies on, one class per
- * curve, and each class's shape in the view. The two halves of a circle
+ * #2439: the circle in space each of `lines` lies on, one class per
+ * circle, and each class's shape in the view. The two halves of a circle
  * split at its seam, or the edge two bodies share, are one class; two
- * circles of different centre, axis or radius, or two lines that are not
- * one line, are two, however close they come on the paper. A circle is one
- * the kernel proves (`EdgeCurve.circle`); a line, an edge the kernel calls
- * `LINE` whose points all lie on the line through its ends. Anything else
- * (a spline, a silhouette, an edge given no curve) is in no class: -1. Two
- * curves are one within `CURVE_SAME_REL` of `size`, the model's extent.
- * Two circles whose projections coincide within that, in model units, are
- * then drawn as one class (`sameProjectedCurves`). Two straight lines are
- * one only as one line in space: two that merely coincide on the paper are
- * drawn as given.
+ * circles of different centre, axis or radius are two, however close they
+ * come on the paper. A circle is one the kernel proves (`EdgeCurve.circle`).
+ * Anything else (a straight line, a spline, a silhouette, an edge given no
+ * curve) is in no class: -1. Two circles are one within `CURVE_SAME_REL` of
+ * `size`, the model's extent. Two circles whose projections coincide within
+ * that, in model units, are then drawn as one class
+ * (`sameProjectedCurves`).
  */
 export function projectedCurveClasses(
   lines: readonly {
@@ -1444,15 +1451,12 @@ export function projectedCurveClasses(
   const shapes: number[] = [];
   /** Each class's kind, place and direction, to compare against. */
   const known: number[][] = [];
-  /** Each straight class's first edge's ends, in space. */
-  const lineEnds = new Map<number, number[]>();
   const filed = new Map<string, number[]>();
   const classFor = (
     kind: number,
     place: readonly number[],
     direction: readonly number[],
-    shape: readonly number[],
-    accept: (id: number) => boolean = () => true
+    shape: readonly number[]
   ): number => {
     for (const cell of nearCells(place, quantum, tolerance))
       for (const id of filed.get(`${kind}:${cell}`) ?? []) {
@@ -1466,7 +1470,7 @@ export function projectedCurveClasses(
         for (let i = 0; i < direction.length; i += 1)
           along += other[place.length + i]! * direction[i]!;
         same &&= 1 - Math.abs(along) <= (CURVE_SAME_REL * CURVE_SAME_REL) / 2;
-        if (same && accept(id)) return id;
+        if (same) return id;
       }
     const id = known.length;
     known.push([...place, ...direction]);
@@ -1478,7 +1482,7 @@ export function projectedCurveClasses(
     shapes.push(kind, ...shape);
     return id;
   };
-  lines.forEach(({ points, curve }, index) => {
+  lines.forEach(({ curve }, index) => {
     if (!curve) return;
     if (curve.type === 'CIRCLE' && curve.circle) {
       const { center: c, axis, radius } = curve.circle;
@@ -1515,68 +1519,6 @@ export function projectedCurveClasses(
       );
       return;
     }
-    if (curve.type !== 'LINE') return;
-    const count = Math.floor(points.length / 3);
-    if (count < 2) return;
-    const [px, py, pz] = [points[0]!, points[1]!, points[2]!];
-    const last = (count - 1) * 3;
-    const [dx, dy, dz] = [
-      points[last]! - px,
-      points[last + 1]! - py,
-      points[last + 2]! - pz
-    ];
-    if (!(Math.hypot(dx, dy, dz) > tolerance)) return;
-    const [ux, uy, uz] = canonicalAxis(dx, dy, dz);
-    // Every point on the line through the ends, or it is not one line.
-    for (let i = 3; i < last; i += 3) {
-      const [qx, qy, qz] = [
-        points[i]! - px,
-        points[i + 1]! - py,
-        points[i + 2]! - pz
-      ];
-      const along = qx * ux + qy * uy + qz * uz;
-      if (
-        Math.hypot(qx - along * ux, qy - along * uy, qz - along * uz) >
-        tolerance
-      )
-        return;
-    }
-    // Filed by its point nearest the origin, and one only where each edge's
-    // ends lie within the tolerance of the other's line, measured from the
-    // edges themselves: two lines far from the origin that cross it close
-    // together are not one for that.
-    const foot = px * ux + py * uy + pz * uz;
-    const [fx, fy, fz] = [px - foot * ux, py - foot * uy, pz - foot * uz];
-    const ends = [
-      px,
-      py,
-      pz,
-      points[last]!,
-      points[last + 1]!,
-      points[last + 2]!
-    ];
-    const id = classFor(
-      HIDDEN_CURVE_LINE,
-      [fx, fy, fz],
-      [ux, uy, uz],
-      [
-        dot(frame.x, fx, fy, fz),
-        dot(frame.up, fx, fy, fz),
-        dot(frame.x, ux, uy, uz),
-        dot(frame.up, ux, uy, uz),
-        0,
-        0
-      ],
-      (other) => {
-        const theirs = lineEnds.get(other)!;
-        return (
-          endsOnLine(ends, theirs, tolerance) &&
-          endsOnLine(theirs, ends, tolerance)
-        );
-      }
-    );
-    if (!lineEnds.has(id)) lineEnds.set(id, ends);
-    classOf[index] = id;
   });
   // Two circles that project onto one curve (a bore's two rims seen along
   // its axis) are drawn as one: the later's lines are the earlier's.
@@ -1597,8 +1539,6 @@ export function projectedCurveClasses(
  * axis's ends lie within `tolerance` of each other's. So a bore's top and
  * bottom rims seen along its axis are one line, drawn once over the angles
  * either covers, and a Ø50.00 rim and a Ø50.15 one are two, at any scale.
- * Straight lines are left as they are: they are one only as one line in
- * space.
  */
 export function sameProjectedCurves(
   shapes: readonly number[],
@@ -1870,6 +1810,7 @@ export function projectView(input: ViewProjectionInput): ViewProjection {
       hiddenSources: new Uint32Array(0),
       hiddenCurves: new Int32Array(0),
       hiddenCurveShapes: new Float64Array(0),
+      hiddenStraight: new Uint8Array(0),
       bounds: null,
       edgeRuns: { visible: [], hidden: [] },
       ...(hatch ? { hatch } : {})
@@ -2087,14 +2028,22 @@ export function projectView(input: ViewProjectionInput): ViewProjection {
   // Each kept piece of a hidden line is still a piece of that line's edge,
   // and lies on that edge's curve.
   const curves = projectedCurveClasses(lines, frame, Math.max(...scales));
+  const straightTolerance = CURVE_SAME_REL * Math.max(1, ...scales);
+  const lineStraight = lines.map(({ points }, index) =>
+    curves.classOf[index]! < 0 && straightInSpace(points, straightTolerance)
+      ? 1
+      : 0
+  );
   const keptHidden: Float64Array[] = [];
   const keptSources: number[] = [];
   const keptCurves: number[] = [];
+  const keptStraight: number[] = [];
   hidden.forEach((line, index) => {
     for (const piece of keptOf(line)) {
       keptHidden.push(piece);
       keptSources.push(hiddenLine[index]!);
       keptCurves.push(curves.classOf[hiddenLine[index]!]!);
+      keptStraight.push(lineStraight[hiddenLine[index]!]!);
     }
   });
   return {
@@ -2103,6 +2052,7 @@ export function projectView(input: ViewProjectionInput): ViewProjection {
     hiddenSources: Uint32Array.from(keptSources),
     hiddenCurves: Int32Array.from(keptCurves),
     hiddenCurveShapes: curves.shapes,
+    hiddenStraight: Uint8Array.from(keptStraight),
 
     bounds,
     edgeRuns: {
