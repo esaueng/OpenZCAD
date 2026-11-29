@@ -192,6 +192,8 @@ interface SettingsPageProps {
   projectInvitationPending?: boolean;
   projectInvitationError?: string | null;
   desktopAuthorizationAttempt?: string | null;
+  /** The iPhone and iPad app's sheet: approve in one tap, no code. */
+  desktopAuthorizationOneTap?: boolean;
   desktopAuthorizationApproved?: boolean;
   desktopAuthorizationCode?: string;
   /**
@@ -800,6 +802,7 @@ export function SettingsPage({
   projectInvitationPending = false,
   projectInvitationError = null,
   desktopAuthorizationAttempt = null,
+  desktopAuthorizationOneTap = false,
   desktopAuthorizationApproved = false,
   desktopAuthorizationCode = '',
   workspaceOpen = true,
@@ -2684,7 +2687,23 @@ export function SettingsPage({
                               desktopAuthorizationApproved ? 'success' : 'info'
                             }
                             action={
-                              desktopAuthorizationApproved ? null : (
+                              desktopAuthorizationApproved ? null : desktopAuthorizationOneTap ? (
+                                <span className="settings-button-row">
+                                  <button
+                                    className="primary"
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      void onApproveDesktopLogin().catch(
+                                        () => undefined
+                                      )
+                                    }
+                                  >
+                                    <LogIn size={14} aria-hidden="true" />
+                                    Connect this app
+                                  </button>
+                                </span>
+                              ) : (
                                 <span className="settings-button-row">
                                   <label className="settings-field-inline">
                                     <span>App code</span>
@@ -2723,8 +2742,12 @@ export function SettingsPage({
                             }
                           >
                             {desktopAuthorizationApproved
-                              ? 'The OpenZCAD app is connected. You can return to it.'
-                              : 'Enter the 8-character code shown in the OpenZCAD app before connecting this cloud profile.'}
+                              ? desktopAuthorizationOneTap
+                                ? 'Connected. Returning to the OpenZCAD app…'
+                                : 'The OpenZCAD app is connected. You can return to it.'
+                              : desktopAuthorizationOneTap
+                                ? `Connect the OpenZCAD app on this iPhone or iPad to ${session.email ?? 'your account'}.`
+                                : 'Enter the 8-character code shown in the OpenZCAD app before connecting this cloud profile.'}
                           </Notice>
                         ) : null}
                       </>

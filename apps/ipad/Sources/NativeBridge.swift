@@ -100,62 +100,104 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     }
 }
 
-/// Runs one sign-in: shows the code, opens the approval page in a private
-/// `ASWebAuthenticationSession` sheet, and redeems the attempt with its PKCE
-/// verifier while the sheet is open. No callback URL carries anything.
+/// Runs one sign-in in the app's private `ASWebAuthenticationSession`
+/// sheet: the person signs in with their email there and taps Connect. The
+/// page then hands the server's one-time approval proof back through
+/// `openzcad-ios-sign-in://approved`, which only this sheet receives (the app
+/// registers no URL scheme), and Swift redeems the attempt with that proof
+/// and its PKCE verifier. No code is typed and nothing secret is in the URL
+/// without the verifier, which never leaves the process.
 @MainActor
 final class NativeSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
+    nonisolated static let callbackScheme = "openzcad-ios-sign-in"
+
     weak var presenter: UIViewController?
     private var running = false
+    /// Held while the sheet is up; ASWebAuthenticationSession is not retained by the system.
+    private var sheet: ASWebAuthenticationSession?
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         presenter?.view.window ?? ASPresentationAnchor()
     }
 
-    /// True once signed in; false when the person cancelled.
+    /// True once signed in; false when the person closed the sheet.
     func run(session: NativeSession) async throws -> Bool {
-        guard !running, let presenter else {
+        guard !running, presenter != nil else {
             throw NativeSessionError(message: "A sign-in is already in progress.")
         }
         running = true
-        defer { running = false }
+        defer { running = false; sheet = nil }
         let pending = try await session.start()
-        guard await confirmCode(pending.userCode, on: presenter) else { return false }
-        // A sheet that has to stay open while the exchange is polled.
-        var sheetClosed = false
-        let sheet = ASWebAuthenticationSession(url: pending.browserURL,
-                                               callbackURLScheme: "openzcad-ios-sign-in-unused") { _, _ in
-            sheetClosed = true
+        guard Self.isOneTapPage(pending.browserURL) else {
+            throw NativeSessionError(message: "Sign-in needs a newer OpenZCAD server. Try again later.")
         }
-        sheet.prefersEphemeralWebBrowserSession = true
-        sheet.presentationContextProvider = self
-        guard sheet.start() else { throw NativeSessionError(message: "The sign-in page could not be opened.") }
-        defer { sheet.cancel() }
-        while Date().timeIntervalSince1970 < pending.expiresAt {
-            try await Task.sleep(nanoseconds: 1_000_000_000)
-            if try await session.exchange(pending) { return true }
-            // Closing the sheet after approving still signs in on this last try.
-            if sheetClosed { return try await session.exchange(pending) }
+        let callback: URL? = try await withCheckedThrowingContinuation { continuation in
+            // The completion handler and a failed `start()` can both report
+            // the same failure, and Apple does not say which thread the
+            // handler runs on: the continuation resumes once, under a lock.
+            let once = ResumeOnce()
+            let finish: @Sendable (Result<URL?, Error>) -> Void = { result in
+                if once.claim() { continuation.resume(with: result) }
+            }
+            let sheet = ASWebAuthenticationSession(url: pending.browserURL,
+                                                   callbackURLScheme: Self.callbackScheme) { @Sendable url, error in
+                if let url {
+                    finish(.success(url))
+                } else if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
+                    finish(.success(nil))
+                } else {
+                    finish(.failure(error ?? NativeSessionError(message: "Sign-in failed.")))
+                }
+            }
+            sheet.prefersEphemeralWebBrowserSession = true
+            sheet.presentationContextProvider = self
+            self.sheet = sheet
+            if !sheet.start() {
+                finish(.failure(NativeSessionError(message: "The sign-in page could not be opened.")))
+            }
         }
-        throw NativeSessionError(message: "The sign-in attempt expired. Start again.")
+        guard let callback else { return false }
+        guard let proof = Self.approvalProof(callback, attemptId: pending.attemptId) else {
+            throw NativeSessionError.invalidResponse
+        }
+        guard try await session.exchange(pending, proof: proof) else {
+            throw NativeSessionError(message: "Sign-in did not finish. Start again.")
+        }
+        return true
     }
 
-    /// Shows the 8-character code before the page asks for it. Continuing
-    /// copies it to this device's pasteboard for ten minutes.
-    private func confirmCode(_ code: String, on presenter: UIViewController) async -> Bool {
-        let display = code.count == 8 ? "\(code.prefix(4)) \(code.suffix(4))" : code
-        return await withCheckedContinuation { continuation in
-            let alert = UIAlertController(
-                title: "Your sign-in code",
-                message: "\(display)\n\nSign in with your email on the next page, then enter this code to connect the app.",
-                preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in continuation.resume(returning: false) })
-            alert.addAction(UIAlertAction(title: "Copy Code and Continue", style: .default) { _ in
-                UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: code]], options: [
-                    .localOnly: true, .expirationDate: Date().addingTimeInterval(600)])
-                continuation.resume(returning: true)
-            })
-            presenter.present(alert, animated: true)
-        }
+    /// The approval page the server returned offers the one-tap form.
+    nonisolated static func isOneTapPage(_ url: URL) -> Bool {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+            .contains(where: { $0.name == "nativeApp" && $0.value == "ios" }) == true
+    }
+
+    /// The proof from exactly `openzcad-ios-sign-in://approved?attempt=<this attempt>&proof=<43 base64url>`.
+    nonisolated static func approvalProof(_ url: URL, attemptId: String) -> String? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme == callbackScheme, components.host == "approved",
+              components.path.isEmpty || components.path == "/", components.fragment == nil,
+              components.user == nil, components.password == nil, components.port == nil,
+              let items = components.queryItems, items.count == 2,
+              items.contains(where: { $0.name == "attempt" && $0.value == attemptId }),
+              let proof = items.first(where: { $0.name == "proof" })?.value,
+              proof.count == 43,
+              proof.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
+        else { return nil }
+        return proof
+    }
+}
+
+/// True for the first `claim()` only, from any thread.
+final class ResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !claimed else { return false }
+        claimed = true
+        return true
     }
 }

@@ -2140,6 +2140,35 @@ describe('settings desktop account section', () => {
     ).toBeDisabled();
     expect(onApproveDesktopLogin).not.toHaveBeenCalled();
   });
+
+  it('connects the iPhone and iPad app in one tap, without a code', () => {
+    const onApproveDesktopLogin = vi.fn().mockResolvedValue(undefined);
+
+    renderSettings(null, {
+      initialSection: 'account',
+      session: {
+        userId: toUserId('user_ios'),
+        displayName: 'person',
+        email: 'person@example.com',
+        mode: 'email-code'
+      },
+      desktopAuthorizationAttempt: 'attempt-1234567890',
+      desktopAuthorizationOneTap: true,
+      onDesktopAuthorizationCodeChange: vi.fn(),
+      onApproveDesktopLogin
+    });
+
+    expect(
+      screen.getByText(
+        'Connect the OpenZCAD app on this iPhone or iPad to person@example.com.'
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText('App code')).toBeNull();
+    // Nothing connects until the person taps.
+    expect(onApproveDesktopLogin).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Connect this app' }));
+    expect(onApproveDesktopLogin).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('settings privacy and data section', () => {

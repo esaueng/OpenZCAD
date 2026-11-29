@@ -36,6 +36,57 @@ final class NativeSessionTests: XCTestCase {
         }
     }
 
+    func testOneTapCallbackYieldsOnlyThisAttemptsProof() {
+        let attempt = "0b9f0d7e-2c55-4a2d-9b8c-3f5f1e3f9a10"
+        let proof = String(repeating: "A", count: 42) + "_"
+        let good = URL(string: "openzcad-ios-sign-in://approved?attempt=\(attempt)&proof=\(proof)")!
+        XCTAssertEqual(NativeSignIn.approvalProof(good, attemptId: attempt), proof)
+        for value in [
+            "https://zcad.app/approved?attempt=\(attempt)&proof=\(proof)",
+            "openzcad-ios-sign-in://elsewhere?attempt=\(attempt)&proof=\(proof)",
+            "openzcad-ios-sign-in://approved?attempt=other&proof=\(proof)",
+            "openzcad-ios-sign-in://approved?attempt=\(attempt)&proof=short",
+            "openzcad-ios-sign-in://approved?attempt=\(attempt)&proof=\(String(repeating: "%", count: 43))",
+            "openzcad-ios-sign-in://approved?attempt=\(attempt)&proof=\(proof)&extra=1",
+            "openzcad-ios-sign-in://approved/path?attempt=\(attempt)&proof=\(proof)",
+            "openzcad-ios-sign-in://approved?attempt=\(attempt)&proof=\(proof)#x"
+        ] {
+            XCTAssertNil(URL(string: value).flatMap { NativeSignIn.approvalProof($0, attemptId: attempt) }, value)
+        }
+        XCTAssertTrue(NativeSignIn.isOneTapPage(URL(string: "https://zcad.app/?desktopAuth=\(attempt)&nativeApp=ios")!))
+        XCTAssertFalse(NativeSignIn.isOneTapPage(URL(string: "https://zcad.app/?desktopAuth=\(attempt)")!))
+    }
+
+    func testSignInSheetResumesOnceFromAnyThread() {
+        let once = ResumeOnce()
+        let claims = ManagedAtomicCounter()
+        DispatchQueue.concurrentPerform(iterations: 64) { _ in
+            if once.claim() { claims.increment() }
+        }
+        XCTAssertEqual(claims.value, 1)
+        XCTAssertFalse(once.claim())
+    }
+
+    @MainActor
+    func testOneTapExchangeSendsTheProof() async throws {
+        let attempt = "0b9f0d7e-2c55-4a2d-9b8c-3f5f1e3f9a10"
+        StubCloud.respond("/api/auth/desktop/start", 201, """
+            {"attemptId":"\(attempt)","browserUrl":"https://zcad.app/?desktopAuth=\(attempt)&nativeApp=ios","expiresInSeconds":600,"userCode":"ABCD1234"}
+            """)
+        StubCloud.respond("/api/auth/desktop/exchange", 200, Self.tokens("a"))
+        let store = MemoryRefreshTokenStore()
+        let session = session(store: store)
+        let pending = try await session.start()
+        XCTAssertTrue(NativeSignIn.isOneTapPage(pending.browserURL))
+        XCTAssertEqual(StubCloud.bodies.first?["approval"], "callback")
+        let proof = String(repeating: "p", count: 43)
+        let exchanged = try await session.exchange(pending, proof: proof)
+        XCTAssertTrue(exchanged)
+        XCTAssertEqual(StubCloud.bodies.last?["proof"], proof)
+        XCTAssertEqual(StubCloud.bodies.last?["verifier"], pending.verifier)
+        XCTAssertTrue(session.signedIn)
+    }
+
     // MARK: Proxy destinations
 
     func testLifecycleRoutesAreNativeOnlyEvenWhenEncoded() {
@@ -464,4 +515,12 @@ final class ApiProxyIntegrationTests: XCTestCase {
 private final class LoadWait: NSObject, WKNavigationDelegate {
     var loaded: XCTestExpectation?
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded?.fulfill() }
+}
+
+/// A thread-safe counter for the concurrency test above.
+final class ManagedAtomicCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+    func increment() { lock.lock(); count += 1; lock.unlock() }
 }

@@ -61,6 +61,22 @@ const DESKTOP_AUTH_ATTEMPT_TTL_SECONDS = 10 * 60;
 const DESKTOP_AUTH_USER_CODE_LENGTH = 8;
 const DESKTOP_ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
 const DESKTOP_AUTH_IP_RATE_LIMIT = 20;
+/**
+ * The iPhone and iPad app is approved without a typed code. Its approval
+ * page hands a one-time proof to this scheme, which only the app's own
+ * `ASWebAuthenticationSession` receives (the app registers no URL scheme,
+ * so a link opened in Safari delivers it nowhere). The exchange then needs
+ * that proof beside the PKCE verifier, so approving an attempt someone else
+ * started, from a link they sent, signs nobody in.
+ */
+const IOS_CLIENT_ID = 'openzcad-ios';
+const IOS_SIGN_IN_CALLBACK_SCHEME = 'openzcad-ios-sign-in';
+/**
+ * A code-less approval stores the proof's hash in `user_code_hash` with this
+ * prefix. The typed code can no longer match it, and the exchange knows the
+ * attempt needs the proof, without a schema change.
+ */
+const APPROVAL_PROOF_HASH_PREFIX = 'proof:';
 const encoder = new TextEncoder();
 
 type AuthenticationFailure = 'missing' | 'invalid' | 'configuration';
@@ -117,6 +133,7 @@ interface DesktopAuthAttemptRow {
   expires_at: number;
   approved_at: number | null;
   exchanged_at: number | null;
+  user_code_hash: string | null;
 }
 
 interface DesktopTokenRow extends SessionRow {
@@ -1394,6 +1411,8 @@ export async function startDesktopAuthorization(
     clientId: unknown;
     state: unknown;
     codeChallenge: unknown;
+    /** `'callback'`: an iOS build that takes the one-tap approval's callback. */
+    approval?: unknown;
   },
   env: CloudflareEnv
 ): Promise<{
@@ -1446,6 +1465,13 @@ export async function startDesktopAuthorization(
 
   const browserUrl = new URL('/', request.url);
   browserUrl.searchParams.set('desktopAuth', attemptId);
+  // Tells the page to offer the one-tap approval, only to an iOS build that
+  // asked for it: an older build shows a code and polls without a proof.
+  // The flag only picks the page's form; the server decides from the
+  // attempt's own client which approval counts.
+  if (clientId === IOS_CLIENT_ID && input.approval === 'callback') {
+    browserUrl.searchParams.set('nativeApp', 'ios');
+  }
   return {
     attemptId,
     browserUrl: browserUrl.toString(),
@@ -1458,9 +1484,12 @@ export async function approveDesktopAuthorization(
   input: { attemptId: unknown; userCode: unknown },
   session: AuthSession,
   env: CloudflareEnv
-): Promise<{ ok: true }> {
+): Promise<{ ok: true; callbackUrl?: string }> {
   const db = await requireDesktopAuth(env);
   const attemptId = parseDesktopAttemptId(input.attemptId);
+  if (input.userCode === undefined || input.userCode === null) {
+    return approveIosAuthorization(db, attemptId, session);
+  }
   const userCode = normalizeDesktopUserCode(input.userCode);
   const timestamp = nowSeconds();
   const result = await db
@@ -1492,6 +1521,55 @@ export async function approveDesktopAuthorization(
   return { ok: true };
 }
 
+/**
+ * The iPhone and iPad app's approval: no typed code, a one-time proof sent
+ * back to the app's sign-in sheet instead. An attempt is approved once, by
+ * one account, and its proof never changes afterwards.
+ *
+ * It sets `user_id` and the proof's hash but leaves `approved_at` empty, so
+ * a Worker from before this flow (a rollback) sees the attempt as still
+ * pending and can never redeem it without the proof. The exchange below
+ * treats a proof-marked attempt with a `user_id` as approved.
+ */
+async function approveIosAuthorization(
+  db: D1Database,
+  attemptId: string,
+  session: AuthSession
+): Promise<{ ok: true; callbackUrl: string }> {
+  const timestamp = nowSeconds();
+  const proof = randomToken();
+  const result = await db
+    .prepare(
+      `UPDATE desktop_auth_attempts
+       SET user_id = ?, user_code_hash = ?
+       WHERE id = ?
+         AND client_id = ?
+         AND expires_at >= ?
+         AND exchanged_at IS NULL
+         AND approved_at IS NULL
+         AND user_id IS NULL`
+    )
+    .bind(
+      session.userId,
+      APPROVAL_PROOF_HASH_PREFIX + (await sha256(proof)),
+      attemptId,
+      IOS_CLIENT_ID,
+      timestamp
+    )
+    .run();
+  if (result.meta?.changes !== 1) {
+    throw new AuthFlowError(
+      400,
+      'DESKTOP_AUTH_INVALID',
+      'The app sign-in attempt is invalid or expired. Start again in the app.'
+    );
+  }
+  const callback = new URL(`${IOS_SIGN_IN_CALLBACK_SCHEME}://approved`);
+  callback.searchParams.set('attempt', attemptId);
+  callback.searchParams.set('proof', proof);
+  return { ok: true, callbackUrl: callback.toString() };
+}
+
 function issueDesktopTokens(
   row: { user_id: string; email: string },
   env: CloudflareEnv,
@@ -1515,6 +1593,7 @@ export async function exchangeDesktopAuthorization(
     clientId: unknown;
     state: unknown;
     verifier: unknown;
+    proof?: unknown;
   },
   env: CloudflareEnv
 ): Promise<{ status: 'pending' } | DesktopAuthTokenResponse> {
@@ -1523,11 +1602,16 @@ export async function exchangeDesktopAuthorization(
   const clientId = parseDesktopClientId(input.clientId);
   const state = parseBase64Url(input.state, 'state', 43);
   const verifier = parseBase64Url(input.verifier, 'PKCE verifier', 43, 128);
+  const proof =
+    input.proof === undefined || input.proof === null
+      ? null
+      : parseBase64Url(input.proof, 'approval proof', 43);
   const timestamp = nowSeconds();
   const row = await db
     .prepare(
       `SELECT a.id, a.state_hash, a.code_challenge, a.client_id, a.user_id,
-              u.email, a.expires_at, a.approved_at, a.exchanged_at
+              u.email, a.expires_at, a.approved_at, a.exchanged_at,
+              a.user_code_hash
        FROM desktop_auth_attempts a
        LEFT JOIN users u ON u.id = a.user_id
        WHERE a.id = ?`
@@ -1553,8 +1637,32 @@ export async function exchangeDesktopAuthorization(
       'The desktop sign-in attempt expired. Start again.'
     );
   }
-  if (!row.approved_at || !row.user_id || !row.email) {
+  const needsProof =
+    row.user_code_hash?.startsWith(APPROVAL_PROOF_HASH_PREFIX) === true;
+  // A one-tap approval leaves `approved_at` empty (see
+  // `approveIosAuthorization`); its `user_id` is the approval.
+  const approved = needsProof ? row.user_id !== null : row.approved_at !== null;
+  if (!approved || !row.user_id || !row.email) {
     return { status: 'pending' };
+  }
+  if (needsProof && proof === null) {
+    // Approved on a page the app's sheet did not see: whoever polls without
+    // the proof learns nothing more than that the attempt is still waiting.
+    return { status: 'pending' };
+  }
+  if (
+    proof !== null &&
+    (!needsProof ||
+      !constantTimeEqual(
+        row.user_code_hash!,
+        APPROVAL_PROOF_HASH_PREFIX + (await sha256(proof))
+      ))
+  ) {
+    throw new AuthFlowError(
+      400,
+      'DESKTOP_AUTH_INVALID',
+      'The desktop sign-in attempt is invalid.'
+    );
   }
   if (row.exchanged_at !== null) {
     throw new AuthFlowError(
@@ -1576,9 +1684,12 @@ export async function exchangeDesktopAuthorization(
       .prepare(
         `UPDATE desktop_auth_attempts
          SET exchanged_at = ?
-         WHERE id = ? AND exchanged_at IS NULL AND approved_at IS NOT NULL`
+         WHERE id = ? AND exchanged_at IS NULL
+           AND user_id = ? AND user_code_hash IS ?
+           AND (approved_at IS NOT NULL OR user_code_hash LIKE 'proof:%')`
       )
-      .bind(timestamp, attemptId),
+      // Consumes only the approval this exchange checked.
+      .bind(timestamp, attemptId, row.user_id, row.user_code_hash),
     db
       .prepare(
         `INSERT INTO desktop_access_tokens
