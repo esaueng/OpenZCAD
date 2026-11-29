@@ -202,17 +202,19 @@ export type HoleCalloutLookup = ((
   /**
    * Whether hole `featureId` drilled body `bodyId` as the history leaves it
    * (the hole's result, carried on by later features: `bodyPiecesAfter`),
-   * and where its one bore stands in that body's final placement: its
+   * and each place its one bore stands in that body's final placement: its
    * entry point and the direction into the body, as the build places it
    * from the face it was drilled into, carried through the in-place Moves
    * after it. A body a Mirror or a Move's copy made of an owning body owns
    * its holes too, placed through that reflection or copy (round-4
-   * review); `mirrored` says an odd number of mirrors made it, so a thread
-   * in it turns the other way. `axis` is null where that is not known here
-   * (a hole on sketch points, a face the build no longer has, a Move about
-   * a datum, a mirror in a datum plane). A hole table tells modeled
-   * threads apart by it, and never takes a callout from a hole of another
-   * body (round-3 review).
+   * review), so one body can hold a hole's bore more than once (a union of
+   * a plate and its mirror). Each place says whether an odd number of
+   * mirrors made it (`mirrored`), so a thread there turns the other way
+   * (round-5 review). `axis` is null where that is not known here (a hole
+   * on sketch points, a face the build no longer has, a Move about a datum,
+   * a mirror in a datum plane). A hole table tells modeled threads apart
+   * by it, and never takes a callout from a hole of another body (round-3
+   * review).
    */
   holePlacement?: (
     featureId: FeatureId,
@@ -224,8 +226,14 @@ export type HoleCalloutLookup = ((
 /** See {@link HoleCalloutLookup.holePlacement}. */
 export interface HolePlacement {
   owned: boolean;
+  bores: HoleBorePlacement[];
+}
+
+/** One place a hole's bore stands in a body (see {@link HolePlacement}). */
+export interface HoleBorePlacement {
   axis: { point: Vector3; direction: Vector3 } | null;
-  mirrored?: boolean;
+  /** An odd number of mirrors made it: a thread there turns the other way. */
+  mirrored: boolean;
 }
 
 /**
@@ -450,17 +458,22 @@ function documentHolePlacements(
     depth: number
   ) => {
     const pieces = piecesOf(document, origin).filter((piece) => piece.live);
-    for (const bodyId of new Set(pieces.map((piece) => piece.bodyId))) {
-      const here = pieces.filter((piece) => piece.bodyId === bodyId);
-      const chain = [...before, ...matricesOf(here[0]!)];
-      let axis: HolePlacement['axis'] = null;
-      // Pieces of it moved apart (a Split, each half moved its own way)
-      // have no one placement.
+    for (const piece of pieces) {
+      const bodyId = piece.bodyId;
+      // Pieces moved alike stand in one place.
       if (
-        drilled &&
-        chain.every((m) => m !== null) &&
-        here.every((piece) => movesOf(piece) === movesOf(here[0]!))
-      ) {
+        pieces.some(
+          (other) =>
+            other !== piece &&
+            pieces.indexOf(other) < pieces.indexOf(piece) &&
+            other.bodyId === bodyId &&
+            movesOf(other) === movesOf(piece)
+        )
+      )
+        continue;
+      const chain = [...before, ...matricesOf(piece)];
+      let axis: HoleBorePlacement['axis'] = null;
+      if (drilled && chain.every((m) => m !== null)) {
         let { point, direction } = drilled;
         for (const m of chain) {
           const linear = (v: Vector3): Vector3 => ({
@@ -473,13 +486,9 @@ function documentHolePlacements(
         }
         axis = { point, direction };
       }
-      const known = placements.get(bodyId);
-      placements.set(
-        bodyId,
-        known
-          ? { owned: true, axis: null, mirrored: known.mirrored }
-          : { owned: true, axis, mirrored }
-      );
+      const known = placements.get(bodyId) ?? { owned: true, bores: [] };
+      known.bores.push({ axis, mirrored });
+      placements.set(bodyId, known);
     }
     if (depth >= 4) return;
     // A Mirror or a Move's copy of a body that holds it then.
@@ -498,8 +507,20 @@ function documentHolePlacements(
         isFeatureRollbackSuppressed(copy)
       )
         continue;
+      // The history up to it: its earlier features alone (a feature left
+      // out of the order would still be read, after the rest: round 5).
+      const earlier = new Set(order.slice(0, index));
       const source = piecesOf(
-        { ...document, featureOrder: order.slice(0, index) },
+        {
+          ...document,
+          featureOrder: order.slice(0, index),
+          nodes: Object.fromEntries(
+            Object.entries(document.nodes).filter(
+              ([, entry]) =>
+                entry.kind !== 'feature' || earlier.has(entry.featureId)
+            )
+          )
+        },
         origin
       ).find((piece) => piece.live && piece.bodyId === data.targetBodyId);
       if (!source) continue;
@@ -523,7 +544,7 @@ function documentHolePlacements(
 }
 
 /** Not a hole of the body asked about. */
-const NOT_HERE: HolePlacement = { owned: false, axis: null };
+const NOT_HERE: HolePlacement = { owned: false, bores: [] };
 
 /** The holes of `document`, in history order. */
 function documentHoleIds(document: ProjectDocument): FeatureId[] {
@@ -5093,19 +5114,27 @@ function holeTable(
             view.viewId
           );
           if (!placement?.owned) return [];
-          // A thread a mirror made turns the other way.
+          // Each place its bore stands, a thread a mirror made turned the
+          // other way (round-5 review): one hole can stand right- and
+          // left-handed in one body.
           const thread = match.callout.thread;
-          const callout: HoleCallout =
-            placement.mirrored && thread
-              ? {
-                  ...match.callout,
-                  thread: {
-                    ...thread,
-                    hand: thread.hand === 'left' ? 'right' : 'left'
+          return placement.bores.map(({ axis, mirrored }) => ({
+            ...match,
+            callout:
+              mirrored && thread
+                ? {
+                    ...match.callout,
+                    thread: {
+                      ...thread,
+                      hand:
+                        thread.hand === 'left'
+                          ? ('right' as const)
+                          : ('left' as const)
+                    }
                   }
-                }
-              : match.callout;
-          return [{ ...match, callout, axis: placement.axis }];
+                : match.callout,
+            axis
+          }));
         });
         const located = own.filter(({ axis }) => {
           if (!axis) return false;

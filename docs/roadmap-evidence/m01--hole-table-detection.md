@@ -67,3 +67,9 @@ reads `Ø6 × 8 DEEP`; a body a Mirror or a Move's copy makes of a body that
 owns a hole owns it too, placed through that reflection or copy, so a
 copied plate keeps `1/4-20 UNC × 5 DEEP, Ø5.11 THRU` and a mirrored one
 reads it `LH`, its thread turned by the mirror.
+Review round 5: each place a hole's bore stands in a body carries its own
+thread hand, so a plate joined to its mirror holds each tap right-handed
+on one side and `LH` on the other, every bore held to its place by axis;
+where no axis holds a bore, right- and left-handed callouts are told apart
+and the bore is unread rather than guessed. The copy walk now reads the
+history up to each Mirror or copy alone.

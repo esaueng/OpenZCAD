@@ -1149,7 +1149,7 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
     const blind = holeCalloutLookup(document);
     expect(
       blind.holePlacement?.(lastFeature(document), last(document))
-    ).toEqual({ owned: true, axis: null, mirrored: false });
+    ).toEqual({ owned: true, bores: [{ axis: null, mirrored: false }] });
     expect(
       resolveTop(document, derived.bodyRepresentations, blind)
     ).toMatchObject({ ok: false, reason: 'holes-unread' });
@@ -1472,6 +1472,80 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
         rows: [['A1', '45', '22', '1/4-20 UNC LH × 5 DEEP, Ø5.11 THRU']]
       }
     });
+  }, 180_000);
+  it('keeps each bore’s thread hand where a plate and its mirror are joined (round 5)', async () => {
+    // Two 1/4-20 taps through a 12 plate, threaded 5 deep at x 15 and 8
+    // deep at x 40; the plate mirrored in x = 55, so the two overlap from
+    // x 50 to 60, and joined to its mirror, every bore clear of the join.
+    const tap = (length: number): Partial<HoleInput> => ({
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: { length }
+    });
+    let document = await drill(plateOf(12), 15, 22, tap(5));
+    document = await drill(document, 40, 22, tap(8));
+    const plate = last(document);
+    document = mirrorBody(document, {
+      name: 'Mirror',
+      targetBodyId: plate,
+      plane: {
+        origin: { x: 55, y: 0, z: 0 },
+        normal: { x: 1, y: 0, z: 0 }
+      }
+    }).document;
+    document = booleanBodies(document, {
+      name: 'Join',
+      operation: 'union',
+      targetBodyIds: [plate, last(document)]
+    }).document;
+    const joined = last(document);
+    const derived = await adapter.syncDocument(document);
+    expect(derived.bodyRepresentations[joined]?.consumed).toBe(false);
+    const holes = calloutsOf(document, derived);
+    // The table holds them by axis: each bore its own hole, its own hand.
+    const resolved = resolveDrawingAnnotation(
+      table(TOP),
+      view(TOP, joined),
+      derived.bodyRepresentations,
+      'mm',
+      holes
+    );
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok || resolved.resolved.kind !== 'hole-table') return;
+    expect(
+      resolved.resolved.rows
+        .map((row) => [row[1], row[3]])
+        .sort((a, b) => Number(a[0]) - Number(b[0]))
+    ).toEqual([
+      ['15', '1/4-20 UNC × 5 DEEP, Ø5.11 THRU'],
+      ['40', '1/4-20 UNC × 8 DEEP, Ø5.11 THRU'],
+      ['70', '1/4-20 UNC LH × 8 DEEP, Ø5.11 THRU'],
+      ['95', '1/4-20 UNC LH × 5 DEEP, Ø5.11 THRU']
+    ]);
+    expect(resolved.resolved.unread).toBeUndefined();
+    // With no axis to hold them by, right and left hands are two callouts:
+    // every bore is unread, none guessed.
+    const unplaced: HoleCalloutLookup = Object.assign(
+      (id: FeatureId) => holes(id),
+      {
+        holeIds: holes.holeIds,
+        holePlacement: (id: FeatureId, bodyId: BodyId) => {
+          const placement = holes.holePlacement!(id, bodyId);
+          return {
+            ...placement,
+            bores: placement.bores.map((bore) => ({ ...bore, axis: null }))
+          };
+        }
+      }
+    );
+    expect(
+      resolveDrawingAnnotation(
+        table(TOP),
+        view(TOP, joined),
+        derived.bodyRepresentations,
+        'mm',
+        unplaced
+      )
+    ).toMatchObject({ ok: false, reason: 'holes-unread' });
   }, 180_000);
 });
 
