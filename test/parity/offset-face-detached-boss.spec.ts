@@ -216,6 +216,21 @@ describe('offset face beside a filleted boss', { timeout: 180_000 }, () => {
       }
       const body = committed!.bodyRepresentations[bodyId]!;
       expect(bossAxisFoot(body)).toEqual([0, 0, 0]);
+      // The drag shows the moved body, not the one it started from: its
+      // mesh has the block's front corner at the new plane and none at the
+      // old one.
+      const cornerAt = (rep: GeometryBodyRepresentation, y: number) => {
+        const p = rep.mesh.vertices;
+        for (let i = 0; i < p.length; i += 3) {
+          if (near(p[i]!, 30) && Math.abs(p[i + 1]! - y) < 1e-4) return true;
+        }
+        return false;
+      };
+      const shown = preview!.bodyRepresentations[bodyId]!;
+      expect(cornerAt(shown, -offset), 'preview corner moved').toBe(true);
+      expect(cornerAt(shown, 0), 'no preview corner at the old plane').toBe(
+        false
+      );
       expect(
         body.topology!.faces.some(
           (face) =>

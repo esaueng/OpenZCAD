@@ -903,10 +903,23 @@ export const CHAIN_REFUSAL_PINS: readonly ChainRefusalPin[] = [
     messages: [
       'A selected face no longer exists. Re-select the face(s) and re-create this feature.'
     ],
-    at: ['A/seed-2/20#10', 'B/seed-1/20#14'],
+    at: ['B/seed-1/20#14'],
     owner: 'K05',
     reason:
       'Observation O4: changing an earlier value removes the face a later edit picked, and the later edit refuses. The chain requires that typed re-pick refusal, never an edit of a different face.'
+  },
+  {
+    id: 'earlier-edit-stale-hash',
+    family: 'reference',
+    category: 'invalid_input',
+    code: 'reference_missing',
+    messages: [
+      'A selected face no longer exists. Re-select the face(s) and re-create this feature.'
+    ],
+    at: ['A/seed-2/20#10'],
+    owner: 'K05',
+    reason:
+      'Changing the earlier back-face offset (-1 to -0.5 mm) keeps the picked left wall on x = 0 but re-trims it, so its hash changes; the later offset carries only that hash and refuses, typed, as hash-only resolution must.'
   },
   {
     id: 'post-resize-after-offset',
@@ -916,7 +929,12 @@ export const CHAIN_REFUSAL_PINS: readonly ChainRefusalPin[] = [
     messages: [
       'The exact kernel does not support this combination of shapes yet.'
     ],
-    at: ['A/seed-1/20#18', 'A/seed-1/20#19', 'A/seed-2/20#14', 'A/seed-3/20#19'],
+    at: [
+      'A/seed-1/20#18',
+      'A/seed-1/20#19',
+      'A/seed-2/20#14',
+      'A/seed-3/20#19'
+    ],
     owner: 'K10',
     reason:
       "Once the plate's front or left face is offset beside part A's corner post (which the kernel now builds, re-solving the junction rounds: esaueng/remus#2039, #2042), that face meets the post wall off its axis. The exact partial-wall resize takes only sides on planes through the axis, so resizing the post then refuses, typed. Before, the offset itself refused (offset_face_carried_detached_support) and the resize ran on the unmoved plate."

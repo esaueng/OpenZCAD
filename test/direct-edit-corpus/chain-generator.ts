@@ -393,6 +393,7 @@ function faceSignature(body: BodyRepresentation): string[] {
 const VOLUME_ROUNDING = 1e-12;
 
 function sameVolume(left: number, right: number): boolean {
+  if (!Number.isFinite(left) || !Number.isFinite(right)) return false;
   return (
     left === right ||
     Math.abs(left - right) <= VOLUME_ROUNDING * Math.max(1, Math.abs(left))
@@ -1838,13 +1839,18 @@ export async function runChainDetailed(
         )
           ? [RECORDED_BOTTOM_CHAIN_PIN]
           : CHAIN_REFUSAL_PINS;
-        const pin = pins.find(
-          (entry) =>
-            entry.family === kr.family &&
-            entry.category === kr.category &&
-            entry.code === kr.code &&
-            entry.messages.includes(rejection.message)
-        );
+        // Two pins can share a taxonomy and sentence for different causes
+        // (a removed face, a re-trimmed face's stale hash); the one that
+        // names this site wins, else the first that matches.
+        const matches = (entry: (typeof pins)[number]) =>
+          entry.family === kr.family &&
+          entry.category === kr.category &&
+          entry.code === kr.code &&
+          entry.messages.includes(rejection.message);
+        const site = `${cell.id}#${stepIndex}`;
+        const pin =
+          pins.find((entry) => matches(entry) && entry.at.includes(site)) ??
+          pins.find(matches);
         if (!pin) {
           summary.elapsedMs = Date.now() - startMs;
           return makeFailureResult(
