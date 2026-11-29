@@ -41,7 +41,9 @@ pnpm replay:project part.openzcad \
   arena document (default `replay-output/body.arena`), only after the edit's
   face and spec check out. It refuses the project itself (by path, symlink
   or hard link) even with `--force`, and any other existing file unless
-  `--force` is given. For the kernel team's
+  `--force` is given. The decision is made on the file actually opened
+  (its device and inode against the project's, before truncating), so no
+  path trick or race can land the arena on the project. For the kernel team's
   native replay, `cargo run -p remus-io --example replay_edit -- body.arena edit.json`
   in esaueng/remus. See the Remus
   [edit capability program](https://github.com/esaueng/remus/blob/main/docs/roadmap/edit-capability-program.md).

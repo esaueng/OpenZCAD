@@ -1,7 +1,9 @@
 import {
   existsSync,
   linkSync,
+  mkdirSync,
   mkdtempSync,
+  statSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -34,6 +36,7 @@ import type { Session } from './support/combination-matrix';
 import {
   replayProject,
   validateReplayEditSpec,
+  writeArenaFile,
   type ReplayEditSpec
 } from './support/replay-project';
 
@@ -553,4 +556,57 @@ describe('replayProject', () => {
       expect(report.warnings.join('\n')).not.toMatch(/font/i);
     }
   }, 300_000);
+
+  it('never exports over the project through a symlinked directory and ..', async () => {
+    // projects/sub/../part.openzcad is the project; exports/link points at
+    // projects/sub, so exports/link/../part.openzcad opens the project
+    // while reading lexically as exports/part.openzcad.
+    const projects = join(directory, 'projects');
+    mkdirSync(join(projects, 'sub'), { recursive: true });
+    const project = join(projects, 'part.openzcad');
+    writeFileSync(project, readFileSync(projectPath));
+    const exportsDir = join(directory, 'exports');
+    mkdirSync(exportsDir);
+    symlinkSync(join(projects, 'sub'), join(exportsDir, 'link'));
+    const original = readFileSync(project);
+    await expect(
+      replayProject({
+        projectPath: project,
+        exportArena: `${exportsDir}/link/../part.openzcad`,
+        overwrite: true
+      })
+    ).rejects.toThrow(/over the project being replayed/);
+    expect(readFileSync(project)).toEqual(original);
+  }, 300_000);
+
+  it('decides the export on the file it opened, not on the path checked earlier', () => {
+    // A link to the input appearing at the destination after the path check
+    // (the race), simulated by creating it before the write step.
+    const project = join(directory, 'raced.openzcad');
+    writeFileSync(project, readFileSync(projectPath));
+    const stat = statSync(project, { bigint: true });
+    const input = { dev: stat.dev, ino: stat.ino };
+    const original = readFileSync(project);
+    const destination = join(directory, 'raced.arena');
+    linkSync(project, destination);
+    const arena = Uint8Array.of(1, 2, 3);
+    expect(() =>
+      writeArenaFile(destination, arena, { overwrite: true, input })
+    ).toThrow(/over the project being replayed/);
+    expect(() =>
+      writeArenaFile(destination, arena, { overwrite: false, input })
+    ).toThrow(/already exists/);
+    const symlinked = join(directory, 'raced-symlink.arena');
+    symlinkSync(project, symlinked);
+    expect(() =>
+      writeArenaFile(symlinked, arena, { overwrite: true, input })
+    ).toThrow(/through a symlink|over the project/);
+    expect(readFileSync(project)).toEqual(original);
+
+    // An ordinary destination is replaced whole.
+    const other = join(directory, 'other.arena');
+    writeFileSync(other, 'a much longer previous arena');
+    writeArenaFile(other, arena, { overwrite: true, input });
+    expect(new Uint8Array(readFileSync(other))).toEqual(arena);
+  });
 });
