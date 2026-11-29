@@ -33,6 +33,10 @@
  * solids, and a loose open face (a stray facet in a mesh file) encloses
  * nothing, so neither is a cavity. The file still holds one shell that is
  * not connected, which the person exporting it is told.
+ *
+ * The same goes for a cavity shell in separate parts: separate sealed
+ * cavities the kernel filed as one inner shell ({@link cavityShellsInParts}).
+ * Each part faces into its own void, so the body is written and named.
  */
 import type { RemusKernel } from './remus-runtime';
 
@@ -168,39 +172,16 @@ export function readOuterShell(
   kernel: RemusKernel,
   solid: number
 ): OuterShellReading {
-  const shells = kernel.getSolidShells(solid);
-  const faces = kernel.getSolidFaces(solid);
-  if (shells.length === 0 || faces.length === 0) return CONNECTED;
+  return outerShellOf(kernel, solid, readFaceSets(kernel, solid));
+}
 
-  const ordinalOf = new Map<number, number>();
-  faces.forEach((face, ordinal) => ordinalOf.set(face, ordinal));
-  const parent = Int32Array.from(faces, (_, ordinal) => ordinal);
-  const root = (ordinal: number): number => {
-    let at = ordinal;
-    while (parent[at] !== at) {
-      parent[at] = parent[parent[at]!]!;
-      at = parent[at]!;
-    }
-    return at;
-  };
-  let sets = faces.length;
-  const sharing = Object.values(
-    JSON.parse(kernel.edgeToFaceMap(solid)) as Record<string, number[]>
-  );
-  for (const edgeFaces of sharing) {
-    const first = ordinalOf.get(edgeFaces[0]!);
-    if (first === undefined) continue;
-    for (let index = 1; index < edgeFaces.length; index += 1) {
-      const next = ordinalOf.get(edgeFaces[index]!);
-      if (next === undefined) continue;
-      const a = root(first);
-      const b = root(next);
-      if (a === b) continue;
-      parent[a] = b;
-      sets -= 1;
-    }
-  }
-  if (sets <= shells.length) return CONNECTED;
+function outerShellOf(
+  kernel: RemusKernel,
+  solid: number,
+  read: FaceSets | null
+): OuterShellReading {
+  if (!read) return CONNECTED;
+  const { shells, ordinalOf, root, sharing } = read;
 
   const outerFaces = kernel.getShellFaces(shells[0]!);
   const outerSets = new Set<number>();
@@ -253,6 +234,102 @@ export function readOuterShell(
   return { faceSets: outerSets.size, misfiledCavities };
 }
 
+/**
+ * How many of `solid`'s cavity (inner) shells are in separate parts that
+ * share no edge.
+ *
+ * Measured on the pin: a Subtract whose tool lies wholly inside the target
+ * and is itself one shell in two lumps (a box and a cylinder the bare
+ * kernel united while they stood apart) builds both cavities as ONE inner
+ * shell, 9 faces in two sets, where two shells of 6 and 3 faces are the
+ * sound form. The material is right and the kernel validates it, but STEP
+ * then lists one void `CLOSED_SHELL` that is not connected, which ISO
+ * 10303-42 does not allow. Each part faces into its own void, so a reader
+ * that accepts the shell reads the right body; this is a warning, as for an
+ * outer shell in separate lumps, not a refusal.
+ *
+ * Zero where the sets cannot be read: the check reports what it has shown.
+ */
+export function cavityShellsInParts(
+  kernel: RemusKernel,
+  solid: number
+): number {
+  return cavityShellsInPartsOf(kernel, readFaceSets(kernel, solid));
+}
+
+function cavityShellsInPartsOf(
+  kernel: RemusKernel,
+  read: FaceSets | null
+): number {
+  if (!read) return 0;
+  const { shells, ordinalOf, root } = read;
+  let inParts = 0;
+  for (const shell of Array.from(shells).slice(1)) {
+    const sets = new Set<number>();
+    for (const face of kernel.getShellFaces(shell)) {
+      const ordinal = ordinalOf.get(face);
+      if (ordinal === undefined) {
+        sets.clear();
+        break;
+      }
+      sets.add(root(ordinal));
+    }
+    if (sets.size > 1) inParts += 1;
+  }
+  return inParts;
+}
+
+interface FaceSets {
+  shells: Uint32Array;
+  ordinalOf: Map<number, number>;
+  /** The set a face (by ordinal in the solid's face list) belongs to. */
+  root: (ordinal: number) => number;
+  /** The faces each edge borders, from the kernel's edge adjacency. */
+  sharing: number[][];
+}
+
+/**
+ * The faces of `solid` grouped into sets joined by shared edges, or null
+ * where the solid has a connected set per shell (nearly every body, settled
+ * by one adjacency read) or no shells or faces to read.
+ */
+function readFaceSets(kernel: RemusKernel, solid: number): FaceSets | null {
+  const shells = kernel.getSolidShells(solid);
+  const faces = kernel.getSolidFaces(solid);
+  if (shells.length === 0 || faces.length === 0) return null;
+
+  const ordinalOf = new Map<number, number>();
+  faces.forEach((face, ordinal) => ordinalOf.set(face, ordinal));
+  const parent = Int32Array.from(faces, (_, ordinal) => ordinal);
+  const root = (ordinal: number): number => {
+    let at = ordinal;
+    while (parent[at] !== at) {
+      parent[at] = parent[parent[at]!]!;
+      at = parent[at]!;
+    }
+    return at;
+  };
+  let sets = faces.length;
+  const sharing = Object.values(
+    JSON.parse(kernel.edgeToFaceMap(solid)) as Record<string, number[]>
+  );
+  for (const edgeFaces of sharing) {
+    const first = ordinalOf.get(edgeFaces[0]!);
+    if (first === undefined) continue;
+    for (let index = 1; index < edgeFaces.length; index += 1) {
+      const next = ordinalOf.get(edgeFaces[index]!);
+      if (next === undefined) continue;
+      const a = root(first);
+      const b = root(next);
+      if (a === b) continue;
+      parent[a] = b;
+      sets -= 1;
+    }
+  }
+  if (sets <= shells.length) return null;
+  return { shells, ordinalOf, root, sharing };
+}
+
 /** How many of `solid`'s sealed cavities are filed in its outer shell. */
 export function misfiledCavityCount(
   kernel: RemusKernel,
@@ -261,26 +338,39 @@ export function misfiledCavityCount(
   return readOuterShell(kernel, solid).misfiledCavities;
 }
 
+/** Which of a body's shells an exact export found in separate parts. */
+export type DisconnectedSurface = 'outer' | 'cavity' | 'outer and cavity';
+
 /**
- * What an exact export says of a body whose outer shell is in separate
- * parts, none of them a misfiled cavity. The whole sentence a person reads.
+ * What an exact export says of a body with a shell in separate parts, none
+ * of them a misfiled cavity: its outer shell (`'outer'`, the default), a
+ * cavity shell holding more than one void (`'cavity'`), or both. The whole
+ * sentence a person reads.
  */
 export function disconnectedShellWarning(
   format: ExactShellFormat,
-  bodyName: string
+  bodyName: string,
+  surface: DisconnectedSurface = 'outer'
 ): string {
   const subject = bodyName.trim().length > 0 ? `"${bodyName}"` : 'A body';
-  return `${subject} was written to the ${format} file with an outer surface in separate parts that share no edge, where an exact ${format} solid is expected to hold one connected shell. Some programs may repair or reject it.`;
+  switch (surface) {
+    case 'outer':
+      return `${subject} was written to the ${format} file with an outer surface in separate parts that share no edge, where an exact ${format} solid is expected to hold one connected shell. Some programs may repair or reject it.`;
+    case 'cavity':
+      return `${subject} was written to the ${format} file with separate internal cavities recorded as one inner surface whose parts share no edge, where an exact ${format} solid is expected to hold one connected shell per cavity. Some programs may repair or reject it.`;
+    case 'outer and cavity':
+      return `${subject} was written to the ${format} file with an outer surface in separate parts and separate internal cavities recorded as one inner surface, where an exact ${format} solid is expected to hold each shell connected. Some programs may repair or reject it.`;
+  }
 }
 
 /**
- * Check the outer shells an exact export is about to write. Reads the
- * solids only.
+ * Check the shells an exact export is about to write. Reads the solids only.
  *
  * Refuses the export where a body holds a misfiled cavity, naming every
  * such body. Returns one {@link disconnectedShellWarning} for each other
- * body whose outer shell is in separate parts, in file order; empty for the
- * bodies nearly every export holds.
+ * body with a shell in separate parts (its outer shell, or a cavity shell
+ * that holds more than one void: {@link cavityShellsInParts}), in file
+ * order; empty for the bodies nearly every export holds.
  */
 export function inspectExactShellExport(
   kernel: RemusKernel,
@@ -290,11 +380,27 @@ export function inspectExactShellExport(
   const refused: string[] = [];
   const warnings: string[] = [];
   for (const body of bodies) {
-    const shells = body.solids.map((solid) => readOuterShell(kernel, solid));
-    if (shells.some((shell) => shell.misfiledCavities > 0)) {
+    const shells = body.solids.map((solid) => {
+      const read = readFaceSets(kernel, solid);
+      return {
+        outer: outerShellOf(kernel, solid, read),
+        cavitiesInParts: cavityShellsInPartsOf(kernel, read)
+      };
+    });
+    if (shells.some((shell) => shell.outer.misfiledCavities > 0)) {
       refused.push(body.name);
-    } else if (shells.some((shell) => shell.faceSets > 1)) {
-      warnings.push(disconnectedShellWarning(format, body.name));
+      continue;
+    }
+    const outer = shells.some((shell) => shell.outer.faceSets > 1);
+    const cavity = shells.some((shell) => shell.cavitiesInParts > 0);
+    if (outer || cavity) {
+      warnings.push(
+        disconnectedShellWarning(
+          format,
+          body.name,
+          outer && cavity ? 'outer and cavity' : outer ? 'outer' : 'cavity'
+        )
+      );
     }
   }
   if (refused.length > 0) {

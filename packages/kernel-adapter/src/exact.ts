@@ -2262,10 +2262,11 @@ export interface StepExportReport {
    */
   warnings: string[];
   /**
-   * One sentence per written body whose outer shell is in separate parts
-   * that share no edge (two lumps in one solid, a stray facet from a mesh
-   * file), naming the body; empty when none. A body whose separate part is
-   * a sealed cavity is refused instead (`misfiled-cavity-export.ts`).
+   * One sentence per written body with a shell in separate parts that share
+   * no edge (an outer shell in two lumps or with a stray facet from a mesh
+   * file, or separate cavities filed as one inner shell), naming the body;
+   * empty when none. A body whose outer shell holds a sealed cavity is
+   * refused instead (`misfiled-cavity-export.ts`).
    */
   shellWarnings: string[];
   /**
@@ -2468,9 +2469,9 @@ function stepPmiEntries(
 /**
  * Refuse an exact file that would hold a sealed cavity the kernel filed in a
  * body's outer shell (`misfiled-cavity-export.ts`), naming each such body as
- * the document does, and return the warnings for the other bodies whose
- * outer shell is in separate parts. Run on the solids as they are about to
- * be written.
+ * the document does, and return the warnings for the other bodies with a
+ * shell in separate parts. Run on the solids as they are about to be
+ * written.
  */
 function inspectExportShells(
   kernel: RemusKernel,

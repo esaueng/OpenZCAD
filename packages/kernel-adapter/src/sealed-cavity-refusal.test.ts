@@ -23,6 +23,7 @@ import {
 import { importMeshSolid } from './exact-shape-utils';
 import {
   MisfiledCavityExportError,
+  cavityShellsInParts,
   disconnectedShellWarning,
   inspectExactShellExport,
   misfiledCavityCount,
@@ -989,6 +990,122 @@ describe('sealed internal cavities on the exact kernel', () => {
       ).toThrow(
         'IGES export refused: "Hollow" has a sealed internal cavity that the exact modeling engine recorded as a loose part of the outer surface'
       );
+    });
+  });
+
+  describe('separate cavities filed as one inner shell', () => {
+    /** A box and a second shape united by the bare kernel while apart. */
+    const lumps = (other: () => number): number => {
+      const united = kernel.fuseDetailed(rect(), other());
+      expect(united.status).toBe('ok');
+      return united.status === 'ok' ? united.value : -1;
+    };
+    /** A 5 × 5 × 4 box from (50, 18, 6), clear of `rect`. */
+    const small = () => box(5, 5, 4, 50, 18, 6);
+    const WARNING = (format: 'STEP' | 'IGES', subject: string) =>
+      `${subject} was written to the ${format} file with separate internal cavities recorded as one inner surface whose parts share no edge, where an exact ${format} solid is expected to hold one connected shell per cavity. Some programs may repair or reject it.`;
+
+    // Measured on the pin: the cut keeps both cavities, at the right
+    // volume and with no validation error, but as ONE inner shell of 9
+    // faces in two sets where [6, 6, 3] is the sound form. STEP wrote it as
+    // one void CLOSED_SHELL that is not connected, and nothing was said.
+    // Each part faces into its own void, so the file is written and the
+    // export names the body. Until the kernel files one shell per cavity.
+    it('warns for a box and a cylinder cut as one tool', () => {
+      const tool = lumps(cylinder);
+      expect(read(kernel, tool).shells).toEqual([9]);
+      const solid = exactCut(kernel, stock(), tool);
+      expect(read(kernel, solid)).toMatchObject({
+        shells: [6, 9],
+        validationErrors: 0
+      });
+      expect(kernel.volume(solid, DEFLECTION)).toBeCloseTo(
+        STOCK - RECT - CYLINDER,
+        3
+      );
+      expect(cavityShellsInParts(kernel, solid)).toBe(1);
+      // The outer shell is whole and holds no cavity: nothing to refuse.
+      expect(readOuterShell(kernel, solid)).toEqual({
+        faceSets: 1,
+        misfiledCavities: 0
+      });
+      for (const format of ['STEP', 'IGES'] as const) {
+        expect(
+          inspectExactShellExport(kernel, format, [
+            { name: 'Stock', solids: [stock()] },
+            { name: 'Housing', solids: [solid] },
+            { name: '', solids: [solid] }
+          ])
+        ).toEqual([WARNING(format, '"Housing"'), WARNING(format, 'A body')]);
+      }
+      expect(disconnectedShellWarning('STEP', 'Housing', 'cavity')).toBe(
+        WARNING('STEP', '"Housing"')
+      );
+    });
+
+    it('warns the same for two planar cavities cut as one tool', () => {
+      const solid = exactCut(kernel, stock(), lumps(small));
+      expect(read(kernel, solid).shells).toEqual([6, 12]);
+      expect(cavityShellsInParts(kernel, solid)).toBe(1);
+      expect(
+        inspectExactShellExport(kernel, 'STEP', [
+          { name: 'Pocketed', solids: [solid] }
+        ])
+      ).toEqual([WARNING('STEP', '"Pocketed"')]);
+    });
+
+    it('says nothing of cavities cut one at a time, each its own shell', () => {
+      const apart = exactCut(kernel, pocketed(), small());
+      expect(read(kernel, apart).shells).toEqual([6, 6, 6]);
+      for (const solid of [stock(), housing(), pocketed(), apart]) {
+        expect(cavityShellsInParts(kernel, solid)).toBe(0);
+      }
+      expect(
+        inspectExactShellExport(kernel, 'STEP', [
+          { name: 'Housing', solids: [housing(), apart] }
+        ])
+      ).toEqual([]);
+    });
+
+    it('still refuses a body whose cavity is filed in the outer shell', () => {
+      // The drilled housing: the cavity is a loose part of the outer shell,
+      // not a split inner shell, and stays refused rather than warned of.
+      const drilled = exactCut(
+        kernel,
+        housing(),
+        kernel.copyAndTransformSolid(
+          kernel.makeCylinder(2, 30),
+          translation(10, 10, -5)
+        )
+      );
+      expect(cavityShellsInParts(kernel, drilled)).toBe(0);
+      expect(() =>
+        inspectExactShellExport(kernel, 'STEP', [
+          { name: 'Housing', solids: [drilled] },
+          {
+            name: 'Pocketed',
+            solids: [exactCut(kernel, stock(), lumps(small))]
+          }
+        ])
+      ).toThrow(MisfiledCavityExportError);
+    });
+
+    it('names both when a body has lumps and a split cavity shell', () => {
+      const solid = exactCut(kernel, stock(), lumps(small));
+      const apart = kernel.fuseDetailed(
+        box(1, 1, 1, 100, 100, 100),
+        box(1, 1, 1, 105, 100, 100)
+      );
+      expect(apart.status).toBe('ok');
+      if (apart.status !== 'ok') return;
+      expect(readOuterShell(kernel, apart.value).faceSets).toBe(2);
+      expect(
+        inspectExactShellExport(kernel, 'IGES', [
+          { name: 'Pair', solids: [solid, apart.value] }
+        ])
+      ).toEqual([
+        '"Pair" was written to the IGES file with an outer surface in separate parts and separate internal cavities recorded as one inner surface, where an exact IGES solid is expected to hold each shell connected. Some programs may repair or reject it.'
+      ]);
     });
   });
 
