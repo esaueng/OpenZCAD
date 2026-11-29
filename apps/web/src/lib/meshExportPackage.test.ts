@@ -5,16 +5,43 @@ import type { BodyId, ProjectDocument } from '@openzcad/shared';
 import { saveCadBinaryFile } from './desktopBridge';
 import {
   exportMesh,
+  MAX_PACKAGE_ENTRY_NAME_BYTES,
   packageMeshExport,
   type MeshExportRequest
 } from './meshExportPackage';
+import { exportFileStem } from './model';
+import { saveFile } from './saveFile';
 
 vi.mock('./desktopBridge', () => ({
   saveCadBinaryFile: vi.fn(() => Promise.resolve(true)),
   saveCadTextFile: vi.fn(() => Promise.resolve(true))
 }));
+vi.mock('./saveFile', () => ({
+  saveFile: vi.fn(() => Promise.resolve('saved'))
+}));
 
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+const bytesOf = (name: string) => new TextEncoder().encode(name).length;
+/** How Windows and macOS compare names when the ZIP is extracted. */
+const folded = (name: string) => name.normalize('NFC').toLowerCase();
+
+/** The entry names of a package of `stems`, one body each, in `formats`. */
+async function packageNames(
+  stems: string[],
+  formats: Parameters<typeof packageMeshExport>[0]['formats'] = [
+    '3mf',
+    'stl-binary'
+  ]
+) {
+  const result = await packageMeshExport({
+    formats,
+    scopes: stems.map((stem, index) => ({ bodyIds: [`b${index}`], stem })),
+    objMaterials: false,
+    write: async () => ({ data: new Uint8Array([1]), warnings: [] })
+  });
+  expect(Object.keys(unzipSync(result.zip))).toEqual(result.names);
+  return result.names;
+}
 
 describe('packageMeshExport (I04)', () => {
   it('gives same-named bodies distinct stems, each OBJ naming its own MTL', async () => {
@@ -89,6 +116,81 @@ describe('packageMeshExport (I04)', () => {
         ''
       ].join('\n')
     );
+  });
+
+  /**
+   * #2368: Windows and macOS fold case, so two bodies whose names differ
+   * only there would extract over each other. The first keeps its name.
+   */
+  it('gives stems that differ only by case distinct names', async () => {
+    expect(await packageNames(['Package-Layer-X', 'Package-layer-x'])).toEqual([
+      'Package-Layer-X.3mf',
+      'Package-Layer-X.stl',
+      'Package-layer-x 2.3mf',
+      'Package-layer-x 2.stl'
+    ]);
+  });
+
+  it('folds Unicode case and normalization as an extracting disk does', async () => {
+    const decomposed = 'O\u0308lfilter';
+    expect(
+      await packageNames(['Ölfilter', 'ölfilter', decomposed], ['stl-binary'])
+    ).toEqual(['Ölfilter.stl', 'ölfilter 2.stl', `${decomposed} 3.stl`]);
+  });
+
+  it('keeps names that do not collide as they are', async () => {
+    expect(
+      await packageNames(['Package', 'Stem-A', 'StemA'], ['stl-binary', 'obj'])
+    ).toEqual([
+      'Package.stl',
+      'Package.obj',
+      'Stem-A.stl',
+      'Stem-A.obj',
+      'StemA.stl',
+      'StemA.obj'
+    ]);
+  });
+
+  /**
+   * #2370: an entry name is bounded in bytes, keeping its extension and its
+   * copy number, so two long names cut to one prefix stay apart.
+   */
+  it('bounds long entry names and keeps them unique', async () => {
+    const long = 'P'.repeat(200);
+    const names = await packageNames(
+      [`${long}-Box`, `${long}-Pin`, 'é'.repeat(200)],
+      ['stl', '3mf']
+    );
+    expect(names).toHaveLength(6);
+    expect(new Set(names.map(folded)).size).toBe(6);
+    for (const name of names) {
+      expect(bytesOf(name)).toBeLessThanOrEqual(MAX_PACKAGE_ENTRY_NAME_BYTES);
+      expect(name).toMatch(/\.(ascii\.stl|3mf)$/);
+    }
+    const [box, box3mf, pin, pin3mf, accented] = names;
+    expect(box).toMatch(/^P+\.ascii\.stl$/);
+    expect(pin).toMatch(/^P+ 2\.ascii\.stl$/);
+    // One stem for a body in every format.
+    expect(box3mf).toBe(box!.replace('.ascii.stl', '.3mf'));
+    expect(pin3mf).toBe(pin!.replace('.ascii.stl', '.3mf'));
+    // Cut between characters, never inside one.
+    expect(accented).toMatch(/^é+\.ascii\.stl$/);
+  });
+
+  /**
+   * #2368: a stem is free only when every file it names is. `Pin.ASCII.stl`
+   * is `Pin.ascii.stl` on a case-insensitive disk, so the second body moves
+   * to a new stem in every format, each keeping its own extension.
+   */
+  it('takes a stem only when all of its files are free', async () => {
+    expect(
+      await packageNames(['P-Pin.ASCII', 'P-Pin'], ['stl-binary', 'stl'])
+    ).toEqual([
+      'P-Pin.ASCII.stl',
+      'P-Pin.ASCII.ascii.stl',
+      'P-Pin 2.stl',
+      'P-Pin 2.ascii.stl'
+    ]);
   });
 });
 
@@ -268,6 +370,125 @@ describe('exportMesh (I04)', () => {
     for (const call of exportModel.mock.calls as unknown[][]) {
       expect(call[3]).not.toHaveProperty('overLimit');
     }
+  });
+
+  /** A document of named bodies, as the package reads their names. */
+  function documentOf(bodies: Record<string, string>) {
+    return {
+      nodes: Object.fromEntries(
+        Object.entries(bodies).map(([bodyId, name]) => [
+          `node_${bodyId}`,
+          { kind: 'body', bodyId, name }
+        ])
+      )
+    } as unknown as ProjectDocument;
+  }
+
+  /** The workspace's own stem: the project, and a row not on screen. */
+  const stemOf = (project: string) => (name: string | null) =>
+    exportFileStem(name ? `${project} ${name}` : project);
+
+  /** A package request of `bodies` in `project`, and its ZIP's entries. */
+  async function packageOf(
+    project: string,
+    bodies: Record<string, string>,
+    options: MeshExportRequest['options']
+  ) {
+    const base = request();
+    const { input, jobs } = request({
+      options,
+      stemOf: stemOf(project),
+      target: {
+        ...base.input.target,
+        document: documentOf(bodies),
+        bodyIds: Object.keys(bodies) as BodyId[]
+      }
+    });
+    exportMesh(input);
+    const produced = await jobs[0]!.produce({
+      signal: new AbortController().signal,
+      onState: () => {}
+    });
+    vi.mocked(saveFile).mockClear();
+    await produced.save();
+    const [fileName, blob] = vi.mocked(saveFile).mock.calls[0]!;
+    const zip = new Uint8Array(await blob.arrayBuffer());
+    return {
+      fileName,
+      names: Object.keys(unzipSync(zip)).filter((name) => name !== 'units.txt')
+    };
+  }
+
+  /** #2370: the project names each per-body file once, never twice. */
+  it('names the project once in each per-body file', async () => {
+    const { fileName, names } = await packageOf(
+      'Package',
+      { body_a: 'Box', body_b: 'Pin Ø4' },
+      { perBody: true, extraFormats: ['3mf'] }
+    );
+    expect(fileName).toBe('Package.zip');
+    expect(names).toEqual([
+      'Package-Box.stl',
+      'Package-Box.3mf',
+      'Package-Pin-4.stl',
+      'Package-Pin-4.3mf'
+    ]);
+  });
+
+  it('keeps a long project’s per-body names within the bound', async () => {
+    const project = 'A'.repeat(130);
+    const { names } = await packageOf(
+      project,
+      {
+        body_a: 'Bracket',
+        body_b: 'Bracket',
+        body_c: 'B'.repeat(80),
+        body_d: 'B'.repeat(80)
+      },
+      { perBody: true, extraFormats: ['stl'] }
+    );
+    expect(names.slice(0, 4)).toEqual([
+      `${project}-Bracket.stl`,
+      `${project}-Bracket.ascii.stl`,
+      `${project}-Bracket 2.stl`,
+      `${project}-Bracket 2.ascii.stl`
+    ]);
+    expect(names).toHaveLength(8);
+    expect(new Set(names.map(folded)).size).toBe(8);
+    for (const name of names) {
+      expect(bytesOf(name)).toBeLessThanOrEqual(MAX_PACKAGE_ENTRY_NAME_BYTES);
+      expect(name.startsWith(`${project}-A`)).toBe(false);
+    }
+  });
+
+  /** Whole-selection packages and one-file exports keep their names. */
+  it('keeps the names of exports that are not split by body', async () => {
+    const single = request({ stemOf: stemOf('Package') });
+    exportMesh(single.input);
+    expect(single.jobs[0]!.fileName).toBe('Package.stl');
+
+    const { fileName, names } = await packageOf(
+      'Package',
+      { body_a: 'Box', body_b: 'Pin' },
+      { extraFormats: ['3mf', 'obj'] }
+    );
+    expect(fileName).toBe('Package.zip');
+    expect(names).toEqual(['Package.stl', 'Package.3mf', 'Package.obj']);
+  });
+
+  /**
+   * #2370: the bound leaves room for the extensions the package writes,
+   * not for every format's, so a name that fits is never cut.
+   */
+  it('keeps a long name that fits the formats chosen', async () => {
+    const project = 'A'.repeat(151);
+    const { names } = await packageOf(
+      project,
+      { body_a: 'Box', body_b: 'Pin' },
+      { extraFormats: ['3mf'] }
+    );
+    expect(names).toEqual([`${project}.stl`, `${project}.3mf`]);
+    expect(bytesOf(names[0]!)).toBe(155);
   });
 
   it('refuses one file per body of a configuration not on screen', () => {

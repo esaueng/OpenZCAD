@@ -9,6 +9,7 @@ import {
   saveCadTextFile,
   type CadBinaryExportFormat
 } from './desktopBridge';
+import { exportFileStem } from './model';
 import { saveFile } from './saveFile';
 import {
   MESH_PACKAGE_UNITS_MANIFEST,
@@ -41,6 +42,44 @@ const EXTENSIONS: Record<MeshExportDialogFormat, string> = {
   ply: 'ply'
 };
 
+/**
+ * #2370: the longest name of a package entry, in UTF-8 bytes, extension and
+ * copy number included. The same bound the desktop save dialog puts on one
+ * export's name, well inside the 255 bytes a filesystem allows.
+ */
+export const MAX_PACKAGE_ENTRY_NAME_BYTES = 160;
+
+function utf8Bytes(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+/**
+ * #2368: how an extracting filesystem tells names apart. Windows and macOS
+ * fold case and macOS folds normalization, so two names that differ only
+ * there land on one file.
+ */
+function entryKey(name: string): string {
+  return name.normalize('NFC').toLowerCase();
+}
+
+/**
+ * `stem` cut so it and `suffix` fit in `bytes`, by whole code points, so
+ * the copy number and the extension always survive.
+ */
+function fitStem(stem: string, suffix: string, bytes: number): string {
+  const room = bytes - utf8Bytes(suffix);
+  if (utf8Bytes(stem) <= room) return `${stem}${suffix}`;
+  let cut = '';
+  let used = 0;
+  for (const char of stem) {
+    const size = utf8Bytes(char);
+    if (used + size > room) break;
+    cut += char;
+    used += size;
+  }
+  return `${cut.replace(/[-. ]+$/, '') || cut}${suffix}`;
+}
+
 export interface MeshPackageResult {
   zip: Uint8Array;
   /** Every entry's name, in the order written. */
@@ -70,24 +109,43 @@ export async function packageMeshExport<Id>(input: {
   const names: string[] = [];
   const meshFiles: { name: string; format: MeshExportDialogFormat }[] = [];
   let warnings = 0;
+  const entryKeys = new Set<string>();
   const add = (name: string, data: Uint8Array) => {
     let unique = name;
-    for (let copy = 2; unique in entries; copy += 1) {
+    for (let copy = 2; entryKeys.has(entryKey(unique)); copy += 1) {
       unique = name.replace(/(\.[^.]+)$/, ` ${copy}$1`);
     }
+    entryKeys.add(entryKey(unique));
     entries[unique] = data;
     names.push(unique);
     return unique;
   };
   const formats = [...new Set(input.formats)];
+  // Every file one scope writes, by extension: each format's, and an OBJ's
+  // MTL beside it.
+  const extensions = formats.flatMap((format) =>
+    format === 'obj' && input.objMaterials
+      ? ['.obj', '.mtl']
+      : [`.${EXTENSIONS[format]}`]
+  );
+  // A stem's share of an entry name: what the longest of those leaves.
+  const stemBytes =
+    MAX_PACKAGE_ENTRY_NAME_BYTES -
+    Math.max(0, ...extensions.map((extension) => utf8Bytes(extension)));
   // Unique stems before anything is written: an OBJ names its MTL by stem,
   // so renaming a file after the fact would point it at another's library.
+  // A stem is taken only when every file it names is free, compared as an
+  // extracting filesystem compares them (#2368): `Pin.ASCII.stl` is
+  // another body's `Pin.ascii.stl` there. Within the length one allows
+  // (#2370), so each body keeps one stem in every format and companion file.
   const taken = new Set<string>();
+  const filesOf = (stem: string) =>
+    extensions.map((extension) => entryKey(`${stem}${extension}`));
   const scopes = input.scopes.map((scope) => {
-    let stem = scope.stem;
-    for (let copy = 2; taken.has(stem); copy += 1)
-      stem = `${scope.stem} ${copy}`;
-    taken.add(stem);
+    let stem = fitStem(scope.stem, '', stemBytes);
+    for (let copy = 2; filesOf(stem).some((file) => taken.has(file)); copy += 1)
+      stem = fitStem(scope.stem, ` ${copy}`, stemBytes);
+    for (const file of filesOf(stem)) taken.add(file);
     return { ...scope, stem };
   });
   for (const scope of scopes) {
@@ -298,7 +356,9 @@ function exportMeshPackage(input: MeshExportRequest): void {
         scopes: perBody
           ? target.bodyIds.map((bodyId) => ({
               bodyIds: [bodyId],
-              stem: `${stem}-${input.stemOf(names.get(bodyId) ?? bodyId)}`
+              // `stem` already names the project: the body's name is
+              // cleaned on its own and joined to it once (#2370).
+              stem: `${stem}-${exportFileStem(names.get(bodyId) ?? bodyId)}`
             }))
           : [{ bodyIds: target.bodyIds, stem }],
         objMaterials: Boolean(objMaterials),

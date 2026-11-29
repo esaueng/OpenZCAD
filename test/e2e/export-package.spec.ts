@@ -59,6 +59,11 @@ test(
     expect(names.filter((name) => name.endsWith('.obj'))).toHaveLength(2);
     expect(names.filter((name) => name.endsWith('.mtl'))).toHaveLength(2);
     expect(names.filter((name) => name.endsWith('.stl'))).toHaveLength(2);
+    // #2370: each per-body file names the project once.
+    for (const name of names.filter((entry) => entry !== 'units.txt')) {
+      expect(name).toMatch(/^Package-/);
+      expect(name).not.toMatch(/^Package-Package-/);
+    }
     const obj = names.find((name) => name.endsWith('.obj'))!;
     expect(entries[obj]).toMatch(/^mtllib .+\.mtl$/m);
     expect(entries[obj]).toMatch(/^usemtl color_[0-9a-f]{6}$/m);
