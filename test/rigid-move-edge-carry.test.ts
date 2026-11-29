@@ -633,6 +633,134 @@ describe(
       await expectAsMain(adapter, part);
     });
 
+    it('names nothing when a consumed copy stamp missing from the body order links the history (review)', async () => {
+      // The cut block, copied twice by one linked copy; its second stamp is
+      // cut again by a two-operand Subtract, turned by a Move about its own
+      // centre, and broken by a hash-only chamfer. A backup may list the
+      // consumed stamp nowhere but in the copy's own data and its body node.
+      let document = addPrimitiveFeature(
+        createProjectDocument('Stamped block', user),
+        {
+          name: 'Block',
+          primitiveKind: 'box',
+          dimensions: { width: 30, height: 20, depth: 10 }
+        }
+      );
+      const block = document.bodyOrder.at(-1)!;
+      const bores: BodyId[] = [];
+      for (const x of [10, 20]) {
+        document = addPrimitiveFeature(document, {
+          name: 'Bore',
+          primitiveKind: 'cylinder',
+          dimensions: { radius: 2, height: 20 }
+        });
+        const placed = transformBody(document, {
+          name: 'Place',
+          targetBodyId: document.bodyOrder.at(-1)!,
+          translation: { x, y: 10, z: -5 }
+        });
+        document = placed.document;
+        bores.push(placed.bodyId);
+      }
+      const cut = booleanBodies(document, {
+        name: 'Drill',
+        operation: 'subtract',
+        targetBodyIds: [block, ...bores]
+      });
+      const copies = transformBody(cut.document, {
+        name: 'Copies',
+        targetBodyId: cut.bodyId,
+        translation: { x: 0, y: 40, z: 0 },
+        copy: true,
+        stamps: 2
+      });
+      const copyData = listFeaturesInOrder(copies.document).find(
+        (feature) => feature.name === 'Copies'
+      )!.data as Extract<FeatureData, { featureKind: 'transform' }>;
+      const stamp = copyData.stampBodyIds![0]!;
+      document = addPrimitiveFeature(copies.document, {
+        name: 'Centre bore',
+        primitiveKind: 'cylinder',
+        dimensions: { radius: 1, height: 20 }
+      });
+      const centre = transformBody(document, {
+        name: 'Place centre',
+        targetBodyId: document.bodyOrder.at(-1)!,
+        translation: { x: 15, y: 90, z: -5 }
+      });
+      const second = booleanBodies(centre.document, {
+        name: 'Drill stamp',
+        operation: 'subtract',
+        targetBodyIds: [stamp, centre.bodyId]
+      });
+      const moved = transformBody(second.document, {
+        name: 'Move',
+        targetBodyId: second.bodyId,
+        translation: { x: 0, y: 0, z: 0 },
+        pivot: { x: 15, y: 90, z: 0 }
+      });
+      const built = await adapter.syncDocument(moved.document);
+      expect(built.featureWarnings ?? []).toEqual([]);
+      const [edge, ...others] = edgesOf(built, moved.bodyId).filter((entry) => {
+        const p = Array.from(entry.points as ArrayLike<number>);
+        return (
+          entry.curve?.type === 'LINE' &&
+          p.every((value, index) =>
+            index % 3 === 0
+              ? Math.abs(value - 30) < 1e-6
+              : index % 3 === 2
+                ? Math.abs(value - 10) < 1e-6
+                : true
+          )
+        );
+      });
+      expect(others).toEqual([]);
+      expect(edge!.reference).toBeDefined();
+      const chamfer = chamferEdges(moved.document, {
+        name: 'Chamfer',
+        targetBodyId: moved.bodyId,
+        edgeHashes: [edge!.hash],
+        size: 1
+      });
+      const settled = await adapter.syncDocument(chamfer.document);
+      expect(settled.featureWarnings ?? []).toEqual([]);
+      const original = chamferFaces(settled, chamfer.bodyId);
+      expect(original).toEqual(['(29.50,90.00,9.50)']);
+      const listed = {
+        ...chamfer.document,
+        bodyOrder: chamfer.document.bodyOrder.filter((id) => id !== stamp)
+      };
+      const part = {
+        document: listed,
+        bodyId: chamfer.bodyId,
+        moveId: listFeaturesInOrder(listed).find(
+          (feature) => feature.name === 'Move'
+        )!.featureId,
+        chamferId: listFeaturesInOrder(listed).find(
+          (feature) => feature.name === 'Chamfer'
+        )!.featureId
+      };
+      const edited = turned(part, 180);
+      const cold = await createExactKernelAdapter();
+      try {
+        const reopened = await cold.syncDocument(edited);
+        expect(
+          (reopened.referenceRepairs ?? []).filter(
+            (repair) => repair.featureId === part.chamferId
+          )
+        ).toEqual([]);
+        const repair = topologyReferenceRepairCommand(edited, reopened);
+        expect(repair).toBeNull();
+        const kept = repair ? repair.apply(edited) : edited;
+        const back = await cold.syncDocument(
+          turned({ ...part, document: kept }, 0)
+        );
+        expect(chamferFaces(back, part.bodyId)).toEqual(original);
+      } finally {
+        cold.dispose();
+      }
+    });
+
     it('names nothing when a later two-operand Subtract republishes the names (review)', async () => {
       // A cold reopen at 180°, any offered repair applied, then the Move set
       // back to 0°: the chamfer must stand where it was picked, at x = 30.

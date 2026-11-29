@@ -115,4 +115,50 @@ describe('legacy repair guard', () => {
     });
     expect(guarded(union.document, union.bodyId)).toBe(false);
   });
+
+  it('follows a linked copy stamp that the body order no longer lists (review)', () => {
+    const cut = multiToolCut();
+    const copies = transformBody(cut.document, {
+      name: 'Copies',
+      targetBodyId: cut.bodyId,
+      translation: { x: 20, y: 0, z: 0 },
+      copy: true,
+      stamps: 2
+    });
+    const copy = Object.values(copies.document.nodes).find(
+      (node) => node.kind === 'feature' && node.name === 'Copies'
+    ) as { data: { stampBodyIds?: BodyId[] } };
+    const stamp = copy.data.stampBodyIds![0]!;
+    const tool = box(copies.document, 'Tool');
+    const second = booleanBodies(tool.document, {
+      name: 'Second',
+      operation: 'subtract',
+      targetBodyIds: [stamp, tool.bodyId]
+    });
+    const listed = {
+      ...second.document,
+      bodyOrder: second.document.bodyOrder.filter((id) => id !== stamp)
+    };
+    expect(guarded(listed, second.bodyId)).toBe(true);
+  });
+
+  it('holds when a body in the history has no declared origin', () => {
+    const plate = box(createProjectDocument('Orphan', user), 'Plate');
+    const tool = box(plate.document, 'Tool');
+    const cut = booleanBodies(tool.document, {
+      name: 'Pairwise',
+      operation: 'subtract',
+      targetBodyIds: [plate.bodyId, tool.bodyId]
+    });
+    expect(guarded(cut.document, cut.bodyId)).toBe(false);
+    // The tool's primitive is gone from the history: nothing says where the
+    // tool came from.
+    const orphaned = structuredClone(cut.document);
+    for (const [id, node] of Object.entries(orphaned.nodes)) {
+      if (node.kind === 'feature' && node.name === 'Tool') {
+        delete orphaned.nodes[id];
+      }
+    }
+    expect(guarded(orphaned, cut.bodyId)).toBe(true);
+  });
 });
