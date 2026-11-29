@@ -1,0 +1,246 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { CommandManager, commandFactories } from '@openzcad/command-system';
+import {
+  addPrimitiveFeature,
+  createProjectDocument
+} from '@openzcad/document-core';
+import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
+import {
+  toUserId,
+  type BodyId,
+  type DrawingAnnotation,
+  type DrawingAnnotationId,
+  type DrawingEdgeRef,
+  type DrawingSheet,
+  type DrawingSheetId,
+  type DrawingViewId,
+  type ProjectDocument
+} from '@openzcad/shared';
+import { resolveDrawingAnnotation } from '../apps/web/src/lib/drawing/annotations';
+import {
+  repairNotice,
+  repairRefusal,
+  repairedAnnotation,
+  startAnnotationTool
+} from '../apps/web/src/lib/drawing/annotationPicking';
+
+/**
+ * #2163: re-picking a dimension's reference keeps every format field the
+ * person set, its ISO 286 fit and thread class included, and says so when
+ * the new edge cannot carry one instead of dropping it.
+ */
+
+type Adapter = Awaited<ReturnType<typeof createExactKernelAdapter>>;
+let adapter: Adapter;
+
+beforeAll(async () => {
+  adapter = await createExactKernelAdapter();
+});
+afterAll(() => adapter.dispose());
+
+const sheetId = 'dsht_repick' as DrawingSheetId;
+const topId = 'dvw_top' as DrawingViewId;
+const annotationId = 'dann_bore' as DrawingAnnotationId;
+
+const topView = (bodyId: BodyId) => ({
+  viewId: topId,
+  orientation: 'top' as const,
+  bodyIds: [bodyId],
+  centerMm: { x: 120, y: 150 },
+  hiddenLines: false
+});
+
+function sheetOf(
+  bodyId: BodyId,
+  annotations: DrawingAnnotation[]
+): DrawingSheet {
+  return {
+    sheetId,
+    name: 'Sheet 1',
+    paper: { size: 'A3', orientation: 'landscape' },
+    scale: { numerator: 1, denominator: 1 },
+    projectionAngle: 'first',
+    titleBlock: {},
+    source: { fingerprint: 'v1:test' },
+    views: [topView(bodyId)],
+    annotations
+  };
+}
+
+/** A pin of `radius`, and its top rim seen face-on from above. */
+async function pin(radius: number) {
+  const document = addPrimitiveFeature(
+    createProjectDocument('Pin', toUserId('test')),
+    {
+      name: 'Pin',
+      primitiveKind: 'cylinder',
+      dimensions: { radius, height: 12 }
+    }
+  );
+  const bodies = (await adapter.syncDocument(document)).bodyRepresentations;
+  const bodyId = document.bodyOrder.at(-1)!;
+  const rim = bodies[bodyId]!.topology!.edges.find(
+    (edge) => edge.curve?.circle && edge.curve.circle.center.z > 6
+  )!;
+  const edge: DrawingEdgeRef = {
+    bodyId,
+    hash: rim.hash,
+    ...(rim.reference ? { reference: rim.reference } : {})
+  };
+  return { document, bodies, bodyId, edge };
+}
+
+function diameter(
+  edge: DrawingEdgeRef,
+  extra: Partial<Record<string, unknown>>
+): DrawingAnnotation {
+  return {
+    annotationId,
+    kind: 'diameter',
+    viewId: topId,
+    edge,
+    placementMm: { x: 20, y: 20 },
+    ...extra
+  };
+}
+
+/** A Diameter re-pick of `previous` onto `edge`. */
+const repick = (previous: DrawingAnnotation, edge: DrawingEdgeRef) => ({
+  ...startAnnotationTool('diameter', previous.annotationId, topId),
+  edges: [edge]
+});
+
+function label(
+  annotation: DrawingAnnotation,
+  model: Awaited<ReturnType<typeof pin>>
+) {
+  const resolved = resolveDrawingAnnotation(
+    annotation,
+    topView(model.bodyId),
+    model.bodies,
+    'mm'
+  );
+  return resolved.ok ? resolved.resolved.label : resolved.message;
+}
+
+describe('#2163 a re-pick keeps the format the person set', () => {
+  it('keeps an H7 fit across an ISO 286 size band, reads its new limits, and undoes and redoes with it', async () => {
+    // Ø7.4 is in 6–10 mm (IT7 15 µm); the resized Ø10.4 in 10–18 (18 µm).
+    const before = await pin(3.7);
+    const after = await pin(5.2);
+    const previous = diameter(before.edge, {
+      fit: 'H7',
+      decimals: 1,
+      prefix: 'BORE',
+      suffix: 'TYP'
+    });
+    expect(label(previous, before)).toBe('BORE Ø7.4 H7 +0.015/0 TYP');
+
+    const repaired = repairedAnnotation(previous, repick(previous, after.edge));
+    expect(repaired).toEqual({ ...previous, edge: after.edge });
+    expect(
+      repairRefusal(repaired!, topView(after.bodyId), after.bodies, 'mm')
+    ).toBeNull();
+    expect(repairNotice(previous, repaired!)).toBeNull();
+    expect(label(repaired!, after)).toBe('BORE Ø10.4 H7 +0.018/0 TYP');
+
+    // Stored as the workspace's re-pick stores it: one undoable update.
+    const manager = new CommandManager(after.document);
+    manager.execute(
+      commandFactories.addDrawingSheet({
+        sheet: sheetOf(after.bodyId, [previous])
+      })
+    );
+    const stored = (document: ProjectDocument) =>
+      document.drawings!.sheets[0]!.annotations![0]!;
+    manager.execute(
+      commandFactories.updateDrawingAnnotation(
+        { sheetId, annotation: repaired! },
+        'Re-pick dimension'
+      )
+    );
+    expect(stored(manager.document)).toEqual(repaired);
+    manager.undo();
+    expect(stored(manager.document)).toEqual(previous);
+    manager.redo();
+    expect(stored(manager.document)).toEqual(repaired);
+    expect(stored(manager.document)).toMatchObject({ fit: 'H7' });
+  }, 180_000);
+
+  it('keeps every other authored format field of a re-picked diameter', async () => {
+    const before = await pin(3);
+    const after = await pin(4);
+    const tolerance = {
+      kind: 'deviation',
+      upper: 0.02,
+      lower: -0.01,
+      units: 'mm'
+    } as const;
+    for (const extra of [
+      { decimals: 3, count: 4, prefix: '4×', suffix: 'THRU', tolerance },
+      { reference: true, decimals: 0 },
+      { threadClass: '6H' }
+    ]) {
+      const previous = diameter(before.edge, extra);
+      expect(
+        repairedAnnotation(previous, repick(previous, after.edge))
+      ).toEqual({ ...previous, edge: after.edge });
+    }
+  }, 180_000);
+
+  it('refuses, naming the fit or thread class, when the new edge cannot carry it', async () => {
+    const huge = await pin(260);
+    const fitted = diameter((await pin(4)).edge, { fit: 'H7' });
+    const overTables = repairedAnnotation(fitted, repick(fitted, huge.edge))!;
+    expect(overTables).toMatchObject({ fit: 'H7', edge: huge.edge });
+    expect(
+      repairRefusal(overTables, topView(huge.bodyId), huge.bodies, 'mm')
+    ).toBe(
+      'This diameter is outside the ISO 286 fit tables (over 0 up to 500 mm), so its fit has no stated limits. The re-pick keeps its fit H7: clear it in Properties to re-pick this edge, or pick another.'
+    );
+
+    // A plain pin's rim is no tapped bore: its thread class has no thread.
+    const plain = await pin(3);
+    const classed = diameter(plain.edge, { threadClass: '6H' });
+    const unthreaded = repairedAnnotation(
+      classed,
+      repick(classed, plain.edge)
+    )!;
+    expect(
+      repairRefusal(unthreaded, topView(plain.bodyId), plain.bodies, 'mm')
+    ).toMatch(/no thread to class\. The re-pick keeps its thread class 6H:/);
+  }, 180_000);
+
+  it("says when a distance's circle side goes because the new targets hold no circle", () => {
+    const bodyId = 'body_plate' as BodyId;
+    const circle = { circle: { bodyId, hash: 1 } };
+    const line = { line: { bodyId, hash: 2 } };
+    const previous = {
+      annotationId,
+      kind: 'distance',
+      viewId: topId,
+      from: circle,
+      to: line,
+      placementMm: { x: 0, y: 0 },
+      extent: 'max',
+      decimals: 2
+    } as unknown as DrawingAnnotation;
+    const tool = {
+      ...startAnnotationTool('distance', annotationId, topId),
+      targets: [line, { line: { bodyId, hash: 3 } }]
+    } as unknown as Parameters<typeof repairedAnnotation>[1];
+    const repaired = repairedAnnotation(previous, tool)!;
+    expect(repaired).not.toHaveProperty('extent');
+    expect(repaired).toMatchObject({ decimals: 2 });
+    expect(repairNotice(previous, repaired)).toBe(
+      'Re-picked. "Measure circles to far sides" was removed: the new targets hold no circle.'
+    );
+    // Onto a circle again, it keeps its side and has nothing to say.
+    const kept = repairedAnnotation(previous, {
+      ...tool,
+      targets: [circle, line]
+    })!;
+    expect(kept).toMatchObject({ extent: 'max' });
+    expect(repairNotice(previous, kept)).toBeNull();
+  });
+});

@@ -33,7 +33,8 @@ import {
   type SheetBom,
   type AnnotationBodies,
   type HoleCalloutLookup,
-  type MarkLookup
+  type MarkLookup,
+  type AnnotationBreak
 } from './annotations';
 import {
   clipPolylineToCircle,
@@ -1588,6 +1589,25 @@ export function nextDatumLetter(used: Iterable<string>): string {
 }
 
 /**
+ * The authored format a re-picked dimension keeps. A re-pick never changes
+ * a dimension's kind, so each field still belongs to it; what it points at
+ * may still refuse one (a fit beyond the ISO 286 tables, a thread class on
+ * a bore that is not tapped), which `repairRefusal` says rather than drop.
+ */
+const REPAIR_KEPT_FIELDS = [
+  'decimals',
+  'count',
+  'diameter',
+  'reference',
+  'tolerance',
+  'prefix',
+  'suffix',
+  'extent',
+  'fit',
+  'threadClass'
+] as const;
+
+/**
  * `previous` with the references a re-pick chose, its placement, text and
  * format kept. Null when the tool does not match its kind.
  */
@@ -1629,21 +1649,13 @@ export function repairedAnnotation(
         : { leader: draft.leader! })
     };
   }
-  // A re-pick keeps the format (decimals, count, Ø, reference, and v68's
-  // tolerance, prefix and suffix) but makes the
-  // dimension the person's own: it no longer carries generated provenance.
+  // A re-pick keeps the format (decimals, count, Ø, reference, v68's
+  // tolerance, prefix and suffix, and v105's fit and thread class, #2163)
+  // but makes the dimension the person's own: it no longer carries
+  // generated provenance.
   const format = previous as unknown as Record<string, unknown>;
   const kept: Record<string, unknown> = {};
-  for (const key of [
-    'decimals',
-    'count',
-    'diameter',
-    'reference',
-    'tolerance',
-    'prefix',
-    'suffix',
-    'extent'
-  ])
+  for (const key of REPAIR_KEPT_FIELDS)
     if (format[key] !== undefined) kept[key] = format[key];
   // A circle's side means nothing once the re-picked targets hold no circle.
   if (
@@ -1652,6 +1664,64 @@ export function repairedAnnotation(
   )
     delete kept.extent;
   return { ...draft, ...kept };
+}
+
+/**
+ * #2163: what a successful re-pick of `previous` left out of `repaired`
+ * that the person had set, and why, or null when it kept everything. Only
+ * a distance's circle side goes, when its new targets hold no circle.
+ */
+export function repairNotice(
+  previous: DrawingAnnotation,
+  repaired: DrawingAnnotation
+): string | null {
+  if (
+    previous.kind === 'distance' &&
+    previous.extent !== undefined &&
+    repaired.kind === 'distance' &&
+    repaired.extent === undefined
+  )
+    return `Re-picked. "Measure circles to ${previous.extent === 'min' ? 'near sides' : 'far sides'}" was removed: the new targets hold no circle.`;
+  return null;
+}
+
+/**
+ * #2163: why `repaired` cannot be placed, or null. When the edge refuses
+ * a fit or thread class the re-pick kept, says which and how to go on,
+ * since the re-pick never drops what the person set.
+ */
+export function repairRefusal(
+  repaired: DrawingAnnotation,
+  view: DrawingView | undefined,
+  bodies: AnnotationBodies,
+  units: UnitSystem,
+  marks?: MarkLookup,
+  bom?: SheetBom,
+  holes?: HoleCalloutLookup
+): string | null {
+  const resolution = placedResolution(
+    repaired,
+    view,
+    bodies,
+    units,
+    marks,
+    bom,
+    holes
+  );
+  if (resolution.ok) return null;
+  const field =
+    repaired.kind !== 'diameter'
+      ? null
+      : resolution.reason === 'fit-out-of-range' && repaired.fit
+        ? `fit ${repaired.fit}`
+        : (resolution.reason === 'not-threaded' ||
+              resolution.reason === 'thread-class-mismatch') &&
+            repaired.threadClass
+          ? `thread class ${repaired.threadClass}`
+          : null;
+  return field
+    ? `${resolution.message} The re-pick keeps its ${field}: clear it in Properties to re-pick this edge, or pick another.`
+    : resolution.message;
 }
 
 /** Which annotation tool re-picks `annotation`'s references. */
@@ -1677,10 +1747,32 @@ export function draftRefusal(
   /** M01: the holes' callouts, which a hole table lists (review). */
   holes?: HoleCalloutLookup
 ): string | null {
+  const resolution = placedResolution(
+    annotation,
+    view,
+    bodies,
+    units,
+    marks,
+    bom,
+    holes
+  );
+  return resolution.ok ? null : resolution.message;
+}
+
+/** How a finished tool's annotation resolves where it would be placed. */
+function placedResolution(
+  annotation: DrawingAnnotation,
+  view: DrawingView | undefined,
+  bodies: AnnotationBodies,
+  units: UnitSystem,
+  marks?: MarkLookup,
+  bom?: SheetBom,
+  holes?: HoleCalloutLookup
+): { ok: true } | { ok: false; reason: AnnotationBreak; message: string } {
   // v92: an image measures nothing; its picture was chosen from the
   // project's own, so there is nothing to refuse.
-  if (annotation.kind === 'image') return null;
-  const resolution = resolveDrawingAnnotation(
+  if (annotation.kind === 'image') return { ok: true };
+  return resolveDrawingAnnotation(
     annotation,
     view,
     bodies,
@@ -1690,7 +1782,6 @@ export function draftRefusal(
     marks,
     bom
   );
-  return resolution.ok ? null : resolution.message;
 }
 
 /**

@@ -4450,6 +4450,87 @@ describe('DrawingWorkspace geometry annotations (D02 v73)', () => {
   });
 });
 
+describe('DrawingWorkspace re-pick status (#2163)', () => {
+  /**
+   * A broken distance to a circle's far side, re-picked between the
+   * straight cube's top and bottom edges, which hold no circle; the update
+   * is stored, or refused by the command guard (another tab took over).
+   */
+  async function repickWithoutCircle(stored: boolean) {
+    resetRetainedProjections();
+    const sheet = starter(
+      drawingSourceFingerprint({ [bodyId]: straightCube() }, [bodyId])!
+    );
+    const front = sheet.views.find((view) => view.orientation === 'front')!;
+    sheet.annotations = [
+      {
+        annotationId: 'dann_gap' as DrawingAnnotationId,
+        kind: 'distance',
+        viewId: front.viewId,
+        from: { circle: { bodyId, hash: 999_998 } },
+        to: { line: { bodyId, hash: 999_999 } },
+        extent: 'max',
+        placementMm: { x: 0, y: -30 }
+      }
+    ];
+    const { onCommand, onStatus } = setup({ sheet, straightEdges: true });
+    onCommand.mockImplementation(() => stored);
+    const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
+    await waitFor(() =>
+      expect(
+        canvas.querySelectorAll('.drawing-view.is-placeholder')
+      ).toHaveLength(0)
+    );
+    Object.defineProperty(canvas, 'getScreenCTM', {
+      configurable: true,
+      value: () => ({
+        a: 1,
+        b: 0,
+        c: 0,
+        d: 1,
+        e: 0,
+        f: 0,
+        inverse: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 })
+      })
+    });
+    await userEvent.click(
+      screen.getByRole('option', { name: /Distance.*\(broken\)/ })
+    );
+    await userEvent.click(screen.getByRole('button', { name: /Re-pick/ }));
+    const surface = canvas.querySelector('.drawing-pick-surface')!;
+    const k = drawingPaperPerModelUnit(sheet.scale, 'mm');
+    const client = (u: number, v: number) => ({
+      clientX: front.centerMm.x + (u - 5) * k,
+      clientY: 297 - (front.centerMm.y + (v - 5) * k),
+      button: 0,
+      pointerId: 1
+    });
+    onStatus.mockClear();
+    fireEvent.pointerDown(surface, client(5, 10));
+    fireEvent.pointerDown(surface, client(5, 0));
+    const repicks = onCommand.mock.calls
+      .map(([command]) => command)
+      .filter((command) => command.label === 'Re-pick dimension');
+    expect(repicks).toHaveLength(1);
+    expect(
+      (repicks[0]!.payload as { annotation: DrawingAnnotation }).annotation
+    ).not.toHaveProperty('extent');
+    return onStatus;
+  }
+
+  it('says a stored re-pick removed the circle side', async () => {
+    const onStatus = await repickWithoutCircle(true);
+    expect(onStatus).toHaveBeenCalledWith(
+      'Re-picked. "Measure circles to far sides" was removed: the new targets hold no circle.'
+    );
+  });
+
+  it('claims nothing when the update is refused, leaving its refusal shown', async () => {
+    const onStatus = await repickWithoutCircle(false);
+    expect(onStatus).not.toHaveBeenCalled();
+  });
+});
+
 describe('DrawingWorkspace touch placement (U12 slice 9)', () => {
   /** A horizontal dimension picked by touch, waiting for its place. */
   async function pickedHorizontal() {
