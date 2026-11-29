@@ -3359,6 +3359,292 @@ describe('DrawingWorkspace section views (D03)', () => {
     ).toBe(true);
   });
 
+  it('refuses a step onto another visibly, and adds none past the end of the line (#2227, #2229)', async () => {
+    resetRetainedProjections();
+    const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
+      bodyId
+    ])!;
+    const plain = withSection(fingerprint);
+    const sheet: DrawingSheet = {
+      ...plain,
+      views: plain.views.map((view) =>
+        view.section
+          ? {
+              ...view,
+              section: {
+                ...view.section,
+                // The cube runs 0 to 10 along the line: the last step is
+                // at its end.
+                steps: [
+                  { at: 3, depth: -7 },
+                  { at: 10, depth: -8 }
+                ]
+              }
+            }
+          : view
+      )
+    };
+    const { onCommand } = renderSheet(sheet, () =>
+      Promise.resolve({ [bodyId]: halfCube() })
+    );
+    await userEvent.click(
+      within(
+        screen.getByRole('listbox', { name: 'Views on this sheet' })
+      ).getByRole('option', { name: 'Section A-A' })
+    );
+    const panel = screen.getByRole('complementary', {
+      name: 'Drawing properties'
+    });
+    const add = within(panel).getByRole<HTMLButtonElement>('button', {
+      name: 'Add step'
+    });
+    await waitFor(() =>
+      expect(within(panel).getByText(/No room for another step/)).toBeTruthy()
+    );
+    expect(add.disabled).toBe(true);
+    onCommand.mockClear();
+    const second =
+      within(panel).getByLabelText<HTMLInputElement>('Step 2 at (mm)');
+    await userEvent.clear(second);
+    await userEvent.type(second, '3{Enter}');
+    expect(onCommand).not.toHaveBeenCalled();
+    expect(within(panel).getByRole('alert').textContent).toBe(
+      'Each step needs its own position along the line: step 1 is already at 3 mm.'
+    );
+    expect(Number(second.value)).toBe(10);
+  });
+
+  it('commits a value typed for one section to it when the canvas selects another first (review of #2462)', async () => {
+    resetRetainedProjections();
+    const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
+      bodyId
+    ])!;
+    const plain = withSection(fingerprint);
+    const a = plain.views.find((view) => view.section)!;
+    const sheet: DrawingSheet = {
+      ...plain,
+      views: [
+        ...plain.views.map((view) =>
+          view.section
+            ? { ...view, section: { ...view.section, depth: -3.96 } }
+            : view
+        ),
+        {
+          ...a,
+          viewId: 'dvw_section_b' as DrawingSheet['views'][number]['viewId'],
+          centerMm: { x: a.centerMm.x - 60, y: a.centerMm.y },
+          section: { ...a.section!, label: 'B', depth: -8 }
+        }
+      ]
+    };
+    const base = createProjectDocument('Bracket', toUserId('test'));
+    const document: ProjectDocument = {
+      ...base,
+      bodyOrder: [bodyId],
+      drawings: { sheets: [sheet] }
+    };
+    const bodies = { [bodyId]: cube() };
+    const onCommand = vi.fn((_command: AnyCommand) => true);
+    render(
+      <DrawingWorkspace
+        document={document}
+        bodies={bodies}
+        geometryPending={false}
+        defaultBodyIds={[bodyId]}
+        requestTessellation={displayTessellation(bodies)}
+        requestSection={() => Promise.resolve({ [bodyId]: halfCube() })}
+        editDisabledReason={null}
+        onCommand={onCommand}
+        onStatus={vi.fn()}
+      />
+    );
+    await userEvent.click(
+      within(
+        screen.getByRole('listbox', { name: 'Views on this sheet' })
+      ).getByRole('option', { name: 'Section A-A' })
+    );
+    const panel = screen.getByRole('complementary', {
+      name: 'Drawing properties'
+    });
+    const cutOfA =
+      within(panel).getByLabelText<HTMLInputElement>('Cut at X (mm)');
+    expect(cutOfA.value).toBe('3.96');
+    await userEvent.clear(cutOfA);
+    await userEvent.type(cutOfA, '6');
+    onCommand.mockClear();
+    // The canvas selects B on pointer-down, before the field's blur.
+    const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
+    fireEvent.pointerDown(
+      within(canvas).getByRole('button', { name: 'Section B-B view' }),
+      { button: 0, clientX: 100, clientY: 100 }
+    );
+    fireEvent.blur(cutOfA);
+    await waitFor(() => expect(onCommand).toHaveBeenCalledTimes(1));
+    const after = onCommand.mock.calls[0]![0].apply(document);
+    const depths = Object.fromEntries(
+      after.drawings!.sheets[0]!.views.flatMap((view) =>
+        view.section ? [[view.viewId, view.section.depth]] : []
+      )
+    );
+    expect(depths).toEqual({ [a.viewId]: -6, dvw_section_b: -8 });
+    // B's field shows B's own cut, not the value typed for A.
+    expect(
+      within(panel).getByLabelText<HTMLInputElement>('Cut at X (mm)').value
+    ).toBe('8');
+  });
+
+  it('drops a value typed for a section when an undo takes the section away (review of #2462)', async () => {
+    resetRetainedProjections();
+    const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
+      bodyId
+    ])!;
+    const sheet = withSection(fingerprint);
+    const base = createProjectDocument('Bracket', toUserId('test'));
+    const document: ProjectDocument = {
+      ...base,
+      bodyOrder: [bodyId],
+      drawings: { sheets: [sheet] }
+    };
+    // The section's creation undone: the sheet as it was before it.
+    const undone: ProjectDocument = {
+      ...document,
+      drawings: {
+        sheets: [
+          { ...sheet, views: sheet.views.filter((view) => !view.section) }
+        ]
+      }
+    };
+    const bodies = { [bodyId]: cube() };
+    const onCommand = vi.fn((_command: AnyCommand) => true);
+    const onStatus = vi.fn();
+    const workspace = (current: ProjectDocument) => (
+      <DrawingWorkspace
+        document={current}
+        bodies={bodies}
+        geometryPending={false}
+        defaultBodyIds={[bodyId]}
+        requestTessellation={displayTessellation(bodies)}
+        requestSection={() => Promise.resolve({ [bodyId]: halfCube() })}
+        editDisabledReason={null}
+        onCommand={onCommand}
+        onStatus={onStatus}
+      />
+    );
+    const { rerender } = render(workspace(document));
+    await userEvent.click(
+      within(
+        screen.getByRole('listbox', { name: 'Views on this sheet' })
+      ).getByRole('option', { name: 'Section A-A' })
+    );
+    const panel = screen.getByRole('complementary', {
+      name: 'Drawing properties'
+    });
+    const cut = within(panel).getByLabelText<HTMLInputElement>('Cut at X (mm)');
+    await userEvent.clear(cut);
+    await userEvent.type(cut, '6');
+    onCommand.mockClear();
+    onStatus.mockClear();
+    // Undo from the desktop Edit menu, the value still typed.
+    rerender(workspace(undone));
+    await act(async () => {});
+    expect(
+      within(panel).queryByLabelText('Cut at X (mm)')
+    ).not.toBeInTheDocument();
+    expect(onCommand).not.toHaveBeenCalled();
+    expect(onStatus).not.toHaveBeenCalledWith(
+      expect.stringMatching(/not found/)
+    );
+  });
+
+  it('drops a value typed for a step when a redo deletes that step, leaving the next step as it was (review of #2462)', async () => {
+    resetRetainedProjections();
+    const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
+      bodyId
+    ])!;
+    const plain = withSection(fingerprint);
+    const withSteps = (steps: { at: number; depth: number }[]) => ({
+      ...plain,
+      views: plain.views.map((view) =>
+        view.section ? { ...view, section: { ...view.section, steps } } : view
+      )
+    });
+    const base = createProjectDocument('Bracket', toUserId('test'));
+    const document: ProjectDocument = {
+      ...base,
+      bodyOrder: [bodyId],
+      drawings: {
+        sheets: [
+          withSteps([
+            { at: 10, depth: -7 },
+            { at: 20, depth: -5 }
+          ])
+        ]
+      }
+    };
+    // The step at X = 10's deletion redone: the X = 20 step, as a copy.
+    const redone: ProjectDocument = {
+      ...document,
+      drawings: { sheets: [withSteps([{ at: 20, depth: -5 }])] }
+    };
+    const bodies = { [bodyId]: cube() };
+    const onCommand = vi.fn((_command: AnyCommand) => true);
+    const workspace = (current: ProjectDocument) => (
+      <DrawingWorkspace
+        document={current}
+        bodies={bodies}
+        geometryPending={false}
+        defaultBodyIds={[bodyId]}
+        requestTessellation={displayTessellation(bodies)}
+        requestSection={() => Promise.resolve({ [bodyId]: halfCube() })}
+        editDisabledReason={null}
+        onCommand={onCommand}
+        onStatus={vi.fn()}
+      />
+    );
+    const { rerender } = render(workspace(document));
+    await userEvent.click(
+      within(
+        screen.getByRole('listbox', { name: 'Views on this sheet' })
+      ).getByRole('option', { name: 'Section A-A' })
+    );
+    const panel = screen.getByRole('complementary', {
+      name: 'Drawing properties'
+    });
+    const typed = within(panel).getByLabelText<HTMLInputElement>(
+      'Step 1 cut at X (mm)'
+    );
+    expect(typed.value).toBe('7');
+    await userEvent.clear(typed);
+    await userEvent.type(typed, '8');
+    onCommand.mockClear();
+    // Redo from the desktop Edit menu, the value still typed; then the
+    // field blurs.
+    rerender(workspace(redone));
+    await act(async () => {});
+    fireEvent.blur(typed);
+    const next = within(panel).getByLabelText<HTMLInputElement>(
+      'Step 1 cut at X (mm)'
+    );
+    fireEvent.blur(next);
+    await act(async () => {});
+    expect(onCommand).not.toHaveBeenCalled();
+    // The X = 20 step shows its own cut, not the value typed for X = 10.
+    expect(next).not.toBe(typed);
+    expect(next.value).toBe('5');
+    expect(
+      within(panel).getByLabelText<HTMLInputElement>('Step 1 at (mm)').value
+    ).toBe('20');
+    // A value typed for it afterwards commits to it.
+    await userEvent.clear(next);
+    await userEvent.type(next, '6{Enter}');
+    await waitFor(() => expect(onCommand).toHaveBeenCalledTimes(1));
+    const after = onCommand.mock.calls[0]![0].apply(redone);
+    expect(
+      after.drawings!.sheets[0]!.views.find((view) => view.section)!.section!
+        .steps
+    ).toEqual([{ at: 20, depth: -6 }]);
+  });
+
   it('shows a refused section on its view and refuses export, without retrying', async () => {
     resetRetainedProjections();
     const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [

@@ -1,4 +1,4 @@
-import { millimetresPerUnit } from './index';
+import { MODEL_LENGTH_TOLERANCE, millimetresPerUnit } from './index';
 import type { BodyId, Brand, UnitSystem, Vector3 } from './index';
 import {
   drawingAnnotationError,
@@ -531,9 +531,36 @@ export function drawingSectionStepAxis(
 }
 
 /**
+ * D03: a stepped section's steps that change its depth. A step to the depth
+ * the line already runs at (within {@link MODEL_LENGTH_TOLERANCE}, so a
+ * depth typed in another unit and converted back is still that depth)
+ * changes no plane, so it is dropped: the cut, its named edges and its line
+ * are those of the same section without it. The step stays in the document,
+ * editable to another depth later.
+ */
+export function drawingEffectiveSectionSteps<T extends DrawingSectionStep>(
+  depth: number,
+  steps: readonly T[]
+): T[] {
+  const out: T[] = [];
+  let current = depth;
+  for (const step of steps) {
+    if (Math.abs(step.depth - current) <= MODEL_LENGTH_TOLERANCE) continue;
+    out.push(step);
+    current = step.depth;
+  }
+  return out;
+}
+
+/**
  * A section view's whole cut for the geometry worker: its plane, and
  * (v93) its steps with the axis they are measured along. `source` is the
  * view it is cut from (its orientation places the steps).
+ *
+ * The steps go as declared, a step to the depth the line already runs at
+ * among them: the worker cuts without it but numbers the line's segments
+ * over every declared step, so the spans after it keep their names. A
+ * section whose every step is such a step goes plain.
  */
 export function drawingSectionCut(
   view: Pick<DrawingView, 'orientation'> & {
@@ -546,7 +573,11 @@ export function drawingSectionCut(
   steps?: { along: Vector3; at: number; depth: number }[];
 } {
   const plane = drawingSectionPlane(view);
-  const steps = view.section.steps ?? [];
+  const declared = view.section.steps ?? [];
+  const steps =
+    drawingEffectiveSectionSteps(view.section.depth, declared).length > 0
+      ? declared
+      : [];
   const along =
     steps.length > 0 && source && !view.section.frame
       ? drawingSectionStepAxis(source, view.orientation)

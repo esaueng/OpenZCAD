@@ -141,7 +141,7 @@ test(
     const panel = drawings.getByRole('complementary', {
       name: 'Drawing properties'
     });
-    await expect(panel.getByLabel('Cut at Z (mm)')).toHaveValue('15.0');
+    await expect(panel.getByLabel('Cut at Z (mm)')).toHaveValue('15');
     await expect(panel).toContainText("The cut is the kernel's exact boolean");
 
     // A dimension on the section's own edge: the bore, cut square to its

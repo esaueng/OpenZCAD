@@ -131,6 +131,41 @@ test(
       canvas.locator('.drawing-strokes.is-hatch polyline')
     ).not.toHaveCount(0);
 
+    // Focus alone, or a cleared entry, leaves the cut where it is (#2215,
+    // #2224): the line keeps its points.
+    const linePoints = await chain.getAttribute('points');
+    const cut = panel.getByLabel('Cut at Z (mm)', { exact: true });
+    const cutValue = await cut.inputValue();
+    await cut.focus();
+    await cut.press('Tab');
+    await cut.fill('');
+    await cut.press('Tab');
+    await expect(cut).toHaveValue(cutValue);
+    expect(await chain.getAttribute('points')).toBe(linePoints);
+
+    // A second step inherits the first's depth and changes no plane: the
+    // section still draws, and the line is unchanged (#2226).
+    await panel.getByRole('button', { name: 'Add step' }).click();
+    await expect(panel.getByLabel('Step 2 at (mm)')).toBeVisible();
+    await expect(
+      canvas.locator('[data-view="section-A"]:not(.is-placeholder)')
+    ).toHaveCount(1, { timeout: 30_000 });
+    await expect(
+      canvas.locator('.drawing-strokes.is-hatch polyline')
+    ).not.toHaveCount(0);
+    await expect.poll(() => chain.getAttribute('points')).toBe(linePoints);
+    // ...and a step moved onto another is refused where it is typed (#2227).
+    const second = panel.getByLabel('Step 2 at (mm)');
+    const secondValue = await second.inputValue();
+    await second.fill(await panel.getByLabel('Step 1 at (mm)').inputValue());
+    await second.press('Enter');
+    await expect(panel.getByRole('alert')).toContainText(
+      'Each step needs its own position along the line'
+    );
+    await expect(second).toHaveValue(secondValue);
+    await panel.getByRole('button', { name: 'Remove step 2' }).click();
+    await expect(panel.getByLabel('Step 2 at (mm)')).toHaveCount(0);
+
     // Placed clear of the front view, it may run past the border.
     await drawings.getByRole('button', { name: 'Fit views to sheet' }).click();
     const downloadPromise = page.waitForEvent('download');
