@@ -1,0 +1,268 @@
+/* The first-visit welcome card and About OpenZCAD (AboutDialog.tsx). Both
+   open over the Start screen and About over Settings too, which sit above
+   --z-modal, so the backdrop takes the confirm layer. */
+.modal-backdrop.about-backdrop {
+  z-index: var(--z-confirm);
+}
+
+.about-dialog {
+  width: min(520px, 100%);
+  max-height: calc(100dvh - 12vh - 32px);
+  display: flex;
+  flex-direction: column;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-3);
+  overflow: hidden;
+}
+
+/* The welcome is a card to read and leave; About holds a table too. After
+   .about-dialog, so these widths win at the same specificity. */
+.welcome-dialog {
+  width: min(480px, 100%);
+}
+
+.about-panel {
+  width: min(560px, 100%);
+}
+
+.about-header {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-3) 0 var(--sp-4);
+}
+
+.about-header h2 {
+  flex: 1;
+  margin: 0;
+  font-size: var(--fs-lg);
+}
+
+.about-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--color-text-muted);
+  border-radius: var(--radius-md);
+}
+
+.about-close:hover {
+  color: var(--color-text);
+  background: var(--color-surface-hover);
+}
+
+.about-body {
+  padding: var(--sp-3) var(--sp-4);
+  overflow-y: auto;
+}
+
+.about-overview {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.about-lead {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--fs-md);
+  line-height: 1.45;
+}
+
+.about-highlights {
+  display: grid;
+  gap: var(--sp-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.about-highlights li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: var(--sp-3);
+  align-items: start;
+}
+
+.about-highlights li > svg {
+  margin-top: 2px;
+  color: var(--color-accent);
+}
+
+.about-highlights li > div {
+  display: grid;
+  gap: 2px;
+}
+
+.about-highlights strong {
+  font-size: var(--fs-base);
+}
+
+.about-highlights span {
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+
+.about-note {
+  margin: 0;
+  color: var(--color-text-subtle);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+}
+
+.about-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border-top: var(--border-thin);
+}
+
+.about-hint,
+.about-build {
+  margin-right: auto;
+  color: var(--color-text-subtle);
+  font-size: var(--fs-xs);
+}
+
+.about-links a {
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
+}
+
+.about-links a:hover {
+  color: var(--color-text);
+}
+
+.about-welcome-again {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.about-tabs {
+  display: flex;
+  gap: 2px;
+  padding: var(--sp-2) var(--sp-4) 0;
+}
+
+.about-tabs button {
+  min-height: 28px;
+  padding: 0 var(--sp-3);
+  color: var(--color-text-muted);
+  border-radius: var(--radius-md);
+  font-size: var(--fs-base);
+}
+
+.about-tabs button:hover:not(.is-active) {
+  color: var(--color-text);
+  background: var(--color-surface-hover);
+}
+
+.about-tabs button.is-active {
+  color: var(--color-text);
+  background: var(--color-accent-dim);
+}
+
+.about-plans {
+  display: grid;
+  gap: var(--sp-3);
+  justify-items: start;
+}
+
+.about-plans-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-sm);
+}
+
+.about-plans-table th,
+.about-plans-table td {
+  padding: 6px var(--sp-2);
+  text-align: left;
+  vertical-align: top;
+  border-bottom: var(--border-thin);
+}
+
+.about-plans-table thead th {
+  color: var(--color-text);
+  font-weight: 600;
+}
+
+.about-plans-table tbody th {
+  color: var(--color-text-muted);
+  font-weight: 400;
+}
+
+.about-plans-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.about-upgrade:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* The Start screen column's foot: About, under the account readout. */
+.start-about-button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 28px;
+  padding: 0 8px;
+  color: var(--color-text-muted);
+  border-radius: var(--radius-md);
+  font-size: var(--fs-sm);
+  text-align: left;
+}
+
+.start-about-button:hover {
+  color: var(--color-text);
+  background: var(--color-surface-hover);
+}
+
+/* Just after the welcome closes: where its content now lives. */
+.start-about-button.is-pointed {
+  color: var(--color-text);
+  background: var(--color-accent-dim);
+}
+
+.start-about-pointer {
+  margin-left: auto;
+  color: var(--color-accent);
+  font-size: var(--fs-xs);
+}
+
+.start-screen[data-shell='compact'] .start-about-button {
+  min-height: var(--compact-target);
+}
+
+@media (max-width: 480px) {
+  /* A phone gives the card the screen's height, not the 12vh drop. */
+  .modal-backdrop.about-backdrop {
+    padding-top: 16px;
+  }
+
+  .about-dialog {
+    max-height: calc(100dvh - 32px);
+  }
+
+  .about-plans-table th,
+  .about-plans-table td {
+    padding: 6px 4px;
+  }
+
+  /* The hint takes its own line, so the two answers stay side by side. */
+  .about-hint {
+    flex-basis: 100%;
+  }
+}

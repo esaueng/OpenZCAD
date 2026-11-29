@@ -9,6 +9,11 @@ import {
 import { compactSplineStatus } from './lib/compactTray';
 import { documentRevision } from './lib/documentRevision';
 import { registerOfflineShell } from './lib/offlineShell';
+import {
+  canShowWelcome,
+  shouldOfferWelcome,
+  welcomeContextFromPage
+} from './lib/welcome';
 import { spaceMouse } from './lib/spaceMouse';
 import {
   dispatchEmulatedKey,
@@ -3702,6 +3707,14 @@ export function App() {
   // U12 slice 2: the compact workspace, where this device's layout
   // preference puts it in force (Settings › Appearance › Layout).
   const compactShell = useWorkspaceShell().shell === 'compact';
+  // The first-visit welcome, read once per visit. The fragment it checks is
+  // the one the page loaded with (lib/welcome.ts): invitation and share
+  // links are taken off the address bar earlier in this render.
+  const [welcomeContext] = useState(() =>
+    welcomeContextFromPage(window, import.meta.env.VITE_E2E === '1')
+  );
+  const offerWelcome = shouldOfferWelcome(welcomeContext);
+  const welcomeAvailable = canShowWelcome(welcomeContext);
   // U12 slice 5: the compact workspace's panel sheet, which panel it shows
   // (null while shut) and the one shown last, for Ctrl+\ to bring back.
   // Never stored: it is where this visit is, not the device's layout.
@@ -40308,6 +40321,11 @@ export function App() {
       <>
         <StartScreen
           compact={compactShell}
+          offerWelcome={offerWelcome}
+          welcomeAvailable={welcomeAvailable}
+          // Settings or a shared invitation on top, opened before the card
+          // or after it (a same-tab invite link): the card waits under them.
+          welcomeHeld={settingsOpen || Boolean(sharedInvitation)}
           onImportProject={(file) => void handleImportProject(file)}
           onImportFiles={(files, units) =>
             void handleStartScreenFiles(files, units)

@@ -57,6 +57,12 @@ import {
 } from 'lucide-react';
 import { isLibraryModeStatus } from '../lib/libraryStatus';
 import {
+  hasSeenWelcome,
+  markWelcomeSeen,
+  resetWelcomeSeen
+} from '../lib/welcome';
+import type { AboutTab } from './AboutDialog';
+import {
   lazyWithStaleChunkNotice,
   STALE_CHUNK_MESSAGE
 } from '../lib/staleChunk';
@@ -138,6 +144,13 @@ const FileDropTarget = lazyWithStaleChunkNotice(async () => ({
 }));
 const FolderCoverDialog = lazyWithStaleChunkNotice(async () => ({
   default: (await import('./FolderCoverDialog')).FolderCoverDialog
+}));
+/** The first-visit welcome card and About, apart from the library's chunk. */
+const WelcomeDialog = lazyWithStaleChunkNotice(async () => ({
+  default: (await import('./AboutDialog')).WelcomeDialog
+}));
+const AboutDialog = lazyWithStaleChunkNotice(async () => ({
+  default: (await import('./AboutDialog')).AboutDialog
 }));
 /**
  * The bar that acts on several selected projects. Only a multi-select draws
@@ -305,6 +318,25 @@ interface StartScreenProps {
    * for a phone, with a head of its own and swipe actions on its rows.
    */
   compact?: boolean;
+  /**
+   * The page may show the first-visit welcome card (`shouldOfferWelcome`):
+   * a browser tab with no link to follow, on a device that has not seen it.
+   * The card waits for the library to load and shows only to a device with
+   * no projects of its own.
+   */
+  offerWelcome?: boolean;
+  /**
+   * The page can show the card at all (`canShowWelcome`): About offers Show
+   * welcome again only then, never in the native shells, an installed app
+   * or an E2E build that did not ask for it.
+   */
+  welcomeAvailable?: boolean;
+  /**
+   * Something the app put over the library (Settings, a shared
+   * invitation): the card is neither offered nor drawn meanwhile, and comes
+   * back, still unseen, once it is gone.
+   */
+  welcomeHeld?: boolean;
 }
 
 const LOADING_PROJECT_TILES = 10;
@@ -826,7 +858,10 @@ export function StartScreen({
   publishThumbnail,
   loadStorageUsage,
   onOpenAccountSettings,
-  compact = false
+  compact = false,
+  offerWelcome = false,
+  welcomeAvailable = false,
+  welcomeHeld = false
 }: StartScreenProps) {
   const projects = scopePending ? NO_PROJECTS : discoveredProjects;
   const settingsKey = useKeymap().label('app-settings');
@@ -1142,6 +1177,37 @@ export function StartScreen({
   );
   const shelves = bucketProjectsByShelf(userProjects);
   const shelfProjects = shelves[shelf];
+
+  // The first-visit welcome, decided once the library has loaded: a device
+  // that already holds projects of its own is no first visit, and is never
+  // offered it later either.
+  const [welcomeOpen, setWelcomeOpen] = useState(false);
+  const [aboutTab, setAboutTab] = useState<AboutTab | null>(null);
+  // Just after the card closes, About says where its content went.
+  const [aboutPointed, setAboutPointed] = useState(false);
+  const welcomeDecided = useRef(false);
+  const libraryReady = !busy && !loading && !welcomeHeld;
+  const ownProjectCount = userProjects.length;
+  useEffect(() => {
+    if (welcomeDecided.current || !offerWelcome || !libraryReady) return;
+    welcomeDecided.current = true;
+    // The page's offer is read once per visit; the Start screen mounts again
+    // each time a project (a demo too) closes, and by then the card may
+    // have been seen.
+    if (hasSeenWelcome()) return;
+    if (ownProjectCount === 0) setWelcomeOpen(true);
+    else markWelcomeSeen();
+  }, [offerWelcome, libraryReady, ownProjectCount]);
+  useEffect(() => {
+    if (!aboutPointed) return;
+    const timer = window.setTimeout(() => setAboutPointed(false), 6_000);
+    return () => window.clearTimeout(timer);
+  }, [aboutPointed]);
+  const closeWelcome = () => {
+    markWelcomeSeen();
+    setWelcomeOpen(false);
+    setAboutPointed(true);
+  };
   const activeProjectIds = new Set<string>(
     shelves.active.map((project) => project.projectId)
   );
@@ -1849,6 +1915,8 @@ export function StartScreen({
         // An open dialog takes its own Escape.
         !propertiesProject &&
         !coverFolderId &&
+        !aboutTab &&
+        !welcomeOpen &&
         !inField
       ) {
         event.stopPropagation();
@@ -1870,7 +1938,9 @@ export function StartScreen({
         event.key.toLowerCase() === 'a' &&
         !inField &&
         !propertiesProject &&
-        !coverFolderId
+        !coverFolderId &&
+        !aboutTab &&
+        !welcomeOpen
       ) {
         const ids = visibleProjectIds();
         if (ids.length === 0) return;
@@ -4769,8 +4839,59 @@ export function StartScreen({
             </Suspense>
           )}
         </aside>
+        <button
+          type="button"
+          className={`start-about-button${aboutPointed ? ' is-pointed' : ''}`}
+          aria-haspopup="dialog"
+          onClick={() => {
+            setAboutPointed(false);
+            setAboutTab('overview');
+          }}
+        >
+          <Info size={14} aria-hidden="true" />
+          About OpenZCAD
+          {aboutPointed && (
+            // Visual only: the card itself said where it would be, and the
+            // button's name stays "About OpenZCAD".
+            <span className="start-about-pointer" aria-hidden="true">
+              The welcome is here
+            </span>
+          )}
+        </button>
       </section>
 
+      {welcomeOpen && !welcomeHeld && (
+        <Suspense fallback={null}>
+          <WelcomeDialog
+            onClose={closeWelcome}
+            onGetStarted={() => {
+              closeWelcome();
+              // After the dialog hands focus back to where it was.
+              window.requestAnimationFrame(() => nameInputRef.current?.focus());
+            }}
+            onShowPlans={() => {
+              markWelcomeSeen();
+              setWelcomeOpen(false);
+              setAboutTab('plans');
+            }}
+          />
+        </Suspense>
+      )}
+      {aboutTab && (
+        <Suspense fallback={null}>
+          <AboutDialog
+            initialTab={aboutTab}
+            onClose={() => setAboutTab(null)}
+            {...(welcomeAvailable && {
+              onShowWelcomeAgain: () => {
+                resetWelcomeSeen();
+                setAboutTab(null);
+                setWelcomeOpen(true);
+              }
+            })}
+          />
+        </Suspense>
+      )}
       {coverFolderId && folderById.get(coverFolderId) && (
         <Suspense fallback={null}>
           <FolderCoverDialog

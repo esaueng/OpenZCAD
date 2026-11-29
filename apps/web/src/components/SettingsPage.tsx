@@ -31,6 +31,7 @@ import {
   ExternalLink,
   HardDrive,
   ImageUp,
+  Info,
   LockKeyhole,
   LogIn,
   LogOut,
@@ -253,6 +254,13 @@ interface SettingsPageProps {
 const LOGIN_CODE_RESEND_DELAY_MS = 30_000;
 
 export type AuthConfigStatus = 'loading' | 'ready' | 'unavailable';
+
+/** About OpenZCAD: the overview and plans the Start screen's About shows. */
+const AboutDialog = lazyWithStaleChunkNotice(() =>
+  import('./AboutDialog').then((module) => ({
+    default: module.AboutDialog
+  }))
+);
 
 /**
  * End-to-end encryption keys load with their crypto only when the section
@@ -836,6 +844,7 @@ export function SettingsPage({
   const saveChord = resolveKeymap(settings.keymap.overrides).label('file-save');
   const saveKeyCopy = saveChord ? ` (${platformShortcutLabel(saveChord)})` : '';
   const [initialViewState] = useState(loadSettingsViewState);
+  const [aboutOpen, setAboutOpen] = useState(false);
   const [active, setActive] = useState<SectionId>(
     initialSection ?? initialViewState.activeSection
   );
@@ -3363,6 +3372,20 @@ export function SettingsPage({
                 </SettingRow>
               </Group>
               <Group title="About this build">
+                <SettingRow
+                  title="About OpenZCAD"
+                  hint="What OpenZCAD is, the Free and Premium plans, and the source code."
+                >
+                  <button
+                    className="secondary"
+                    type="button"
+                    aria-haspopup="dialog"
+                    onClick={() => setAboutOpen(true)}
+                  >
+                    <Info size={14} aria-hidden="true" />
+                    About
+                  </button>
+                </SettingRow>
                 <SettingRow compact title="App version">
                   <Status title={appBuildDetail(APP_BUILD)}>
                     {appBuildLabel(APP_BUILD)}
@@ -3443,6 +3466,11 @@ export function SettingsPage({
           }}
         />
       ) : null}
+      {aboutOpen && (
+        <Suspense fallback={null}>
+          <AboutDialog onClose={() => setAboutOpen(false)} />
+        </Suspense>
+      )}
     </div>
   );
 }
