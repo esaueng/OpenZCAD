@@ -188,6 +188,34 @@ export function refusalSizeText(
 }
 
 /**
+ * A limit to stay under ("below 2.5 mm", "thinner than 14 mm") as `unit`
+ * shows it, never written above the stored limit. Rounded to the nearest
+ * display digit a converted limit can read above it: a 12.69 mm bore is
+ * 0.49961 in, which `formatNumber` writes as 0.5 in, and 0.4999 in still
+ * closes it. A figure that would round up is given more digits until it
+ * does not (0.4996 in). Shown in its own unit, the adapter's digits stay.
+ */
+export function refusalLimitText(size: string, unit: RefusalSizeUnit): string {
+  if (typeof unit === 'string') return `${size} ${unit}`;
+  const shown = documentDisplayUnits(unit);
+  if (shown === unit.units) return `${size} ${displayLengthName(shown)}`;
+  const limit = convertLength(Number(size), unit.units, shown);
+  const name = displayLengthName(shown);
+  // Above it by no more than float noise in the conversion is not above it:
+  // 4.7675999999999994 mm is 0.0047676 m.
+  const under = (written: string) =>
+    Number(written) - limit <= Math.abs(limit) * 1e-12;
+  const plain = formatNumber(limit);
+  if (under(plain)) return `${plain} ${name}`;
+  for (let extra = 1; extra <= 14; extra += 1) {
+    const written = preciseNumberText(limit, extra);
+    if (under(written)) return `${written} ${name}`;
+  }
+  // No display figure stays under it: the adapter's stored-unit digits do.
+  return `${size} ${displayLengthName(unit.units)}`;
+}
+
+/**
  * The bare sizes a blend refusal's adapter sentence quotes, in order: the
  * refused one and the one that builds. Empty for any other text.
  */
@@ -216,7 +244,7 @@ export function blendSizesWithUnit(
     return adapterText.replace(
       BARE_WALL_LIMIT,
       (_, lead: string, size: string) =>
-        `${lead}${refusalSizeText(size, unit)}.`
+        `${lead}${refusalLimitText(size, unit)}.`
     );
   }
   if (BARE_ROUND_COLLAPSE.test(adapterText)) {
@@ -230,7 +258,8 @@ export function blendSizesWithUnit(
         limit: string,
         tail: string
       ) =>
-        `${lead}${refusalSizeText(radius, unit)}${middle}${refusalSizeText(limit, unit)}${tail}`
+        // The radius is the limit, so both read as the same safe figure.
+        `${lead}${refusalLimitText(radius, unit)}${middle}${refusalLimitText(limit, unit)}${tail}`
     );
   }
   if (BARE_WALL_THAT_BUILDS.test(adapterText)) {

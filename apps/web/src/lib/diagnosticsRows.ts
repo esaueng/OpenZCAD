@@ -1,4 +1,9 @@
 import type { FeatureWarning } from '@openzcad/shared';
+import {
+  blendSizesWithUnit,
+  withoutFeatureLead,
+  type RefusalSizeUnit
+} from './inPlace/sizeRefusal';
 import { plainRefusal } from './refusalLanguage';
 
 export interface DiagnosticRow {
@@ -70,10 +75,17 @@ export function shownFeatureWarnings<D extends object>(
  * is a state the history row already shows, so it is dropped here rather than
  * counted; the rest keeps the feature name and gets the same plain sentence
  * the tool card would show, with the original text kept as detail.
+ *
+ * `unit` is the document on screen (or a bare unit name): a size the
+ * sentence quotes is then written in its display unit with the unit after
+ * it, as the command bar and History write it (`blendSizesWithUnit`). As
+ * there, only the adapter's own words get units: a lead that is not the
+ * attributed feature name, removed exactly, leaves the sizes bare.
  */
 export function presentedDiagnostics(
   warnings: readonly string[],
-  featureWarnings?: readonly FeatureWarning[]
+  featureWarnings?: readonly FeatureWarning[],
+  unit?: RefusalSizeUnit | null
 ): DiagnosticRow[] {
   const suppressed = new Set(
     (featureWarnings ?? [])
@@ -88,6 +100,11 @@ export function presentedDiagnostics(
   const refusals = new Map(
     (featureWarnings ?? []).flatMap((entry) =>
       entry.kernelRefusal ? [[entry.message, entry.kernelRefusal] as const] : []
+    )
+  );
+  const attributed = new Map(
+    (featureWarnings ?? []).map(
+      (entry) => [entry.message, entry.featureName] as const
     )
   );
   const rows: DiagnosticRow[] = [];
@@ -111,7 +128,12 @@ export function presentedDiagnostics(
       continue;
     }
     const plain = plainRefusal(body, refusal);
-    const message = plain.message
+    const lead = withoutFeatureLead(warning, attributed.get(warning));
+    const sized =
+      unit && lead.adapterText && lead.text.trim() === body
+        ? blendSizesWithUnit(plain.message, unit)
+        : plain.message;
+    const message = sized
       .replace(INTERNAL_ID, '')
       .replace(/\s{2,}/g, ' ')
       .trim();

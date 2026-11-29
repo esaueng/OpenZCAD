@@ -182,3 +182,45 @@ describe('presented diagnostics carry the kernel category', () => {
     );
   });
 });
+
+// PR #2502 review: Diagnostics read a bore limit as a bare "12.69" in an
+// inch view of a millimetre model, where the command bar wrote the unit.
+describe('a size in a diagnostics row', () => {
+  const message =
+    'Feature "Offset 1": Remus solid offset refused: invalid input: cylinder offset collapses: radius 12.690000 + offset -13.000000 <= 0';
+  const attributed: FeatureWarning[] = [
+    {
+      featureId,
+      featureName: 'Offset 1',
+      message,
+      kind: 'build-failed'
+    }
+  ];
+
+  it('writes it in the display unit, as the command bar does', () => {
+    const [row] = presentedDiagnostics([message], attributed, {
+      units: 'mm',
+      displayUnits: 'inch'
+    });
+    expect(row?.message).toBe(
+      'A bore or inside round of radius 0.4996 in would close at this offset. Enter an offset below 0.4996 in to keep it.'
+    );
+    const [inMillimetres] = presentedDiagnostics([message], attributed, {
+      units: 'mm'
+    });
+    expect(inMillimetres?.message).toBe(
+      'A bore or inside round of radius 12.69 mm would close at this offset. Enter an offset below 12.69 mm to keep it.'
+    );
+  });
+
+  it('leaves it bare without a document, or where the lead is not the attributed name', () => {
+    expect(presentedDiagnostics([message], attributed)[0]?.message).toBe(
+      'A bore or inside round of radius 12.69 would close at this offset. Enter an offset below 12.69 to keep it.'
+    );
+    expect(
+      presentedDiagnostics([message], undefined, { units: 'mm' })[0]?.message
+    ).toBe(
+      'A bore or inside round of radius 12.69 would close at this offset. Enter an offset below 12.69 to keep it.'
+    );
+  });
+});

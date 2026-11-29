@@ -11163,7 +11163,8 @@ export function App() {
       [...warnings, ...faceting.map((advisory) => advisory.message)],
       faceting.length
         ? [...(featureWarnings ?? []), ...faceting]
-        : featureWarnings
+        : featureWarnings,
+      shown ?? null
     );
   }, [
     warnings,

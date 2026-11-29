@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { convertLength } from '@openzcad/shared';
 import {
   blendRefusalText,
   blendSizesWithUnit,
   quotedBlendSizes,
+  refusalLimitText,
   refusalSizeText,
   smallerSizeIn,
   withoutFeatureLead
@@ -328,4 +330,56 @@ describe('sizes that differ only in notation', () => {
     expect(proven).toBe('9.99999e-4 m');
     expect(Number.parseFloat(refused)).not.toBe(Number.parseFloat(proven));
   });
+});
+
+// PR #2502 review: a limit to stay under, converted and rounded to the
+// nearest display digit, read above itself. A 12.69 mm bore in an inch view
+// said "below 0.5 in", and 0.4999 in still closes it.
+describe('a limit to stay under, in the display unit', () => {
+  const inches = { units: 'mm', displayUnits: 'inch' } as const;
+  const bore = (radius: string) =>
+    `A bore or inside round of radius ${radius} would close at this offset. Enter an offset below ${radius} to keep it.`;
+
+  it('never writes a bore limit above the radius', () => {
+    expect(blendSizesWithUnit(bore('12.69'), inches)).toBe(
+      'A bore or inside round of radius 0.4996 in would close at this offset. Enter an offset below 0.4996 in to keep it.'
+    );
+  });
+
+  it('never writes a Shell wall limit above the limit', () => {
+    expect(
+      blendSizesWithUnit(
+        'This wall fills a round section of the body, so no opening is left through it. Use a wall thinner than 12.69.',
+        inches
+      )
+    ).toBe(
+      'This wall fills a round section of the body, so no opening is left through it. Use a wall thinner than 0.4996 in.'
+    );
+  });
+
+  it('keeps the plain figure where it does not round up', () => {
+    expect(refusalLimitText('2.5', inches)).toBe('0.098 in');
+    expect(refusalLimitText('25.4', inches)).toBe('1 in');
+    expect(refusalLimitText('12.69', { units: 'mm' })).toBe('12.69 mm');
+  });
+
+  it.each([
+    ['mm', 'inch'],
+    ['inch', 'mm'],
+    ['mm', 'm']
+  ] as const)(
+    'holds every %s limit shown in %s at or under the stored one',
+    (units, displayUnits) => {
+      for (let index = 1; index <= 2_000; index += 1) {
+        const stored = index * 0.0137;
+        const text = refusalLimitText(String(stored), { units, displayUnits });
+        const [written, name] = text.split(' ');
+        const limit = convertLength(stored, units, displayUnits);
+        expect(name, text).toBe(displayUnits === 'inch' ? 'in' : displayUnits);
+        // Within float noise of the conversion, never a display digit over.
+        expect(Number(written), text).toBeLessThanOrEqual(limit * (1 + 1e-12));
+        expect(Number(written), text).toBeGreaterThan(0);
+      }
+    }
+  );
 });

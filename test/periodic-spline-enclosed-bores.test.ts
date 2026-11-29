@@ -15,6 +15,7 @@ import { compileHistoryEdit, printHistory } from '@openzcad/scripting';
 import {
   toUserId,
   type BodyId,
+  type BodyRepresentation,
   type DerivedState,
   type ProjectDocument,
   type SketchObjectData
@@ -31,8 +32,15 @@ import {
  * controls in History as text. On Remus 2026.1.171 the edit was refused at
  * the downstream Cut ("could not measure extrusion overlap"); from Remus
  * bae4544 both edits (degree 3 kept, and degree 2) rebuild, and the result
- * round-trips as one STEP solid with both bore cylinders. The single-bore
- * pad the issue used as its control is pinned beside them.
+ * round-trips as one STEP solid with both bores. The single-bore pad the
+ * issue used as its control is pinned beside them.
+ *
+ * Each body is held to the volume of its own outline, sampled here from the
+ * periodic uniform B-spline its controls define, less its bores. The four-
+ * and three-control pads differ by far more than that tolerance, so a
+ * rebuild that kept the old solid under the new controls fails. The bores
+ * are read from the reimported solid's cylindrical faces by axis and
+ * radius, so one bore split across two faces still counts once.
  *
  * Every edit goes the way Apply takes it: the compiled proposal passes
  * exact preflight and commits as one step.
@@ -181,11 +189,129 @@ function storedSpline(document: ProjectDocument) {
 }
 
 /**
- * Export `bodyId` as STEP and read what the file declares: its solids, and
- * the radius of each cylindrical surface. Then import it and build it, so
- * the file is held to the same exact, closed body.
+ * The area inside a closed control spline: the periodic uniform B-spline of
+ * `degree` over `controls` (wrapped), sampled by de Boor's algorithm and
+ * summed by the shoelace formula. A uniform periodic curve is the same
+ * whatever knot it starts on, so the knots here are 0, 1, 2, ….
  */
-async function stepOf(document: ProjectDocument, bodyId: BodyId) {
+function periodicSplineArea(
+  controls: readonly [number, number][],
+  degree: number,
+  samplesPerSpan = 20_000
+): number {
+  const wrapped = [...controls, ...controls.slice(0, degree)];
+  const spans = controls.length;
+  const at = (u: number): [number, number] => {
+    // u runs over [degree, degree + spans); span k holds u in [k, k + 1).
+    const k = Math.min(Math.floor(u), degree + spans - 1);
+    const d = Array.from({ length: degree + 1 }, (_, j) => [
+      ...wrapped[j + k - degree]!
+    ]);
+    for (let r = 1; r <= degree; r += 1) {
+      for (let j = degree; j >= r; j -= 1) {
+        const i = j + k - degree;
+        const alpha = (u - i) / (degree + 1 - r);
+        d[j] = [
+          (1 - alpha) * d[j - 1]![0]! + alpha * d[j]![0]!,
+          (1 - alpha) * d[j - 1]![1]! + alpha * d[j]![1]!
+        ];
+      }
+    }
+    return [d[degree]![0]!, d[degree]![1]!];
+  };
+  const total = spans * samplesPerSpan;
+  let twice = 0;
+  let previous = at(degree);
+  for (let index = 1; index <= total; index += 1) {
+    const next = at(degree + (index / total) * spans);
+    twice += previous[0] * next[1] - next[0] * previous[1];
+    previous = next;
+  }
+  return Math.abs(twice) / 2;
+}
+
+/**
+ * The pad's exact volume: its outline's area, less the bores, by 8 mm. The
+ * outline is built at the requested degree, lowered to one under the
+ * control count (`controlSpline`): three controls at degree 3 build the
+ * quadratic, while the stored degree stays 3.
+ */
+function padVolume(
+  controls: readonly [number, number][],
+  requested: number,
+  bores: number
+): number {
+  const degree = Math.min(requested, controls.length - 1);
+  return (
+    (periodicSplineArea(controls, degree) -
+      bores * Math.PI * BORE_RADIUS ** 2) *
+    8
+  );
+}
+
+interface Bore {
+  x: number;
+  y: number;
+  radius: number;
+  bottom: number;
+  top: number;
+}
+
+/**
+ * The through-bores of `body`: its cylindrical faces grouped by axis and
+ * radius, each group read as one bore with the span its faces cover. Every
+ * axis must run along Z.
+ */
+function boresOf(body: BodyRepresentation): Bore[] {
+  const groups = new Map<string, Bore>();
+  for (const face of body.topology?.faces ?? []) {
+    const geometry = face.geometry;
+    if (geometry?.surfaceType !== 'cylinder') continue;
+    const { axisStart, axisEnd, radius } = geometry;
+    if (!axisStart || !axisEnd || radius === undefined) {
+      throw new Error('A cylindrical face without a measured axis.');
+    }
+    expect(
+      Math.hypot(axisEnd.x - axisStart.x, axisEnd.y - axisStart.y),
+      'axis along Z'
+    ).toBeLessThan(1e-6);
+    const key = [axisStart.x, axisStart.y, radius]
+      .map((value) => value.toFixed(4))
+      .join(',');
+    const low = Math.min(axisStart.z, axisEnd.z);
+    const high = Math.max(axisStart.z, axisEnd.z);
+    const known = groups.get(key);
+    groups.set(
+      key,
+      known
+        ? {
+            ...known,
+            bottom: Math.min(known.bottom, low),
+            top: Math.max(known.top, high)
+          }
+        : { x: axisStart.x, y: axisStart.y, radius, bottom: low, top: high }
+    );
+  }
+  return [...groups.values()].sort((a, b) => a.x - b.x || a.y - b.y);
+}
+
+/** The bores found, as cut: R4 at `centres`, through all 8 mm of the pad. */
+function expectBores(found: Bore[], centres: { x: number; y: number }[]) {
+  expect(found).toHaveLength(centres.length);
+  found.forEach((bore, index) => {
+    expect(bore.x).toBeCloseTo(centres[index]!.x, 6);
+    expect(bore.y).toBeCloseTo(centres[index]!.y, 6);
+    expect(bore.radius).toBeCloseTo(BORE_RADIUS, 6);
+    expect(bore.bottom).toBeCloseTo(0, 6);
+    expect(bore.top).toBeCloseTo(8, 6);
+  });
+}
+
+/**
+ * Export `bodyId` as STEP, import the file into a new document and build
+ * it: the solids the file declares, and the body it builds there.
+ */
+async function roundTrip(document: ProjectDocument, bodyId: BodyId) {
   const stepText = await adapter.exportStep(document, [bodyId]);
   const imported = importStepBody(createProjectDocument('Round trip', user), {
     name: 'Round trip',
@@ -193,19 +319,36 @@ async function stepOf(document: ProjectDocument, bodyId: BodyId) {
     sourceName: 'round-trip.step',
     stepText
   });
-  await synced(imported.document, imported.bodyId);
+  const built = await synced(imported.document, imported.bodyId);
   return {
     solids: [...stepText.matchAll(/=\s*MANIFOLD_SOLID_BREP\s*\(/g)].length,
     withVoids: [...stepText.matchAll(/=\s*BREP_WITH_VOIDS\s*\(/g)].length,
-    cylinders: [
-      ...stepText.matchAll(
-        /=\s*CYLINDRICAL_SURFACE\s*\([^;]*,\s*([-\d.eE+]+)\s*\)\s*;/g
-      )
-    ].map((match) => Number(match[1]))
+    body: built.derived.bodyRepresentations[imported.bodyId]!
   };
 }
 
-const TWO_BORES = { solids: 1, withVoids: 0, cylinders: [4, 4] };
+/**
+ * Hold `bodyId` as `document` holds it, and its STEP round trip, to
+ * `volume` and to R4 through-bores at `centres`.
+ */
+async function expectPad(
+  document: ProjectDocument,
+  bodyId: BodyId,
+  volume: number,
+  centres: { x: number; y: number }[]
+) {
+  const body = document.derived.bodyRepresentations[bodyId]!;
+  expect(body.volume / volume - 1, 'volume').toBeCloseTo(0, 4);
+  const again = await roundTrip(document, bodyId);
+  expect({ solids: again.solids, withVoids: again.withVoids }).toEqual({
+    solids: 1,
+    withVoids: 0
+  });
+  expect(again.body.volume / volume - 1, 'round-trip volume').toBeCloseTo(0, 4);
+  expectBores(boresOf(again.body), centres);
+}
+
+const BOTH = [LEFT, RIGHT];
 
 describe('#2372: enclosed bores in a periodic spline pad cut to three controls', () => {
   it('builds the four-control cubic pad with both bores, the starting model', async () => {
@@ -214,7 +357,7 @@ describe('#2372: enclosed bores in a periodic spline pad cut to three controls',
       bore(RIGHT)
     ]);
     const built = await synced(document, cutId);
-    expect(await stepOf(built, cutId)).toEqual(TWO_BORES);
+    await expectPad(built, cutId, padVolume(FOUR_CONTROLS, 3, 2), BOTH);
   }, 300_000);
 
   it.each([
@@ -235,6 +378,16 @@ describe('#2372: enclosed bores in a periodic spline pad cut to three controls',
         bore(RIGHT)
       ]);
       const before = await synced(document, cutId);
+      const fourControls = padVolume(FOUR_CONTROLS, 3, 2);
+      const threeControls = padVolume(FOUR_CONTROLS.slice(0, 3), requested, 2);
+      // The edit moves the body measurably, so keeping the old solid fails.
+      expect(before.derived.bodyRepresentations[cutId]!.volume).toBeCloseTo(
+        fourControls,
+        0
+      );
+      expect(Math.abs(fourControls - threeControls)).toBeGreaterThan(
+        0.05 * fourControls
+      );
       const after = await applyText(before, (text) =>
         degree(withoutFourthControl(text))
       );
@@ -242,8 +395,10 @@ describe('#2372: enclosed bores in a periodic spline pad cut to three controls',
         degree: requested,
         points: FOUR_CONTROLS.slice(0, 3)
       });
+      // The state Apply committed, and a fresh rebuild of that document.
+      await expectPad(after, cutId, threeControls, BOTH);
       const rebuilt = await synced(after, cutId);
-      expect(await stepOf(rebuilt, cutId)).toEqual(TWO_BORES);
+      await expectPad(rebuilt, cutId, threeControls, BOTH);
     },
     300_000
   );
@@ -254,10 +409,8 @@ describe('#2372: enclosed bores in a periodic spline pad cut to three controls',
       [bore(LEFT)]
     );
     const built = await synced(document, cutId);
-    expect(await stepOf(built, cutId)).toEqual({
-      solids: 1,
-      withVoids: 0,
-      cylinders: [4]
-    });
+    await expectPad(built, cutId, padVolume(FOUR_CONTROLS.slice(0, 3), 2, 1), [
+      LEFT
+    ]);
   }, 300_000);
 });
