@@ -59,6 +59,28 @@ async function openCompactLibrary(
   await expect(page.locator('html')).toHaveAttribute('data-shell', 'compact');
 }
 
+/**
+ * Where each element's first line of text starts (its box, for the search
+ * field and an icon), rounded to the pixel: Settings' one left edge.
+ */
+function settingsLeftEdges(page: Page, selectors: string[]) {
+  return page.evaluate(
+    (list) =>
+      list.map((selector) => {
+        const element = document.querySelector(selector)!;
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const text = [...range.getClientRects()].find((r) => r.width > 0);
+        return Math.round(
+          selector === '.settings-search' || element instanceof SVGElement
+            ? element.getBoundingClientRect().left
+            : (text ?? element.getBoundingClientRect()).left
+        );
+      }),
+    selectors
+  );
+}
+
 /** From the compact library: a new project, open in the compact workspace. */
 async function newProject(page: Page, name: string) {
   await page.getByLabel('Project name').first().fill(name);
@@ -475,21 +497,7 @@ for (const size of SIZES) {
     // labels, the rows' icons and (below) a section's text. They sat at 24,
     // 24, 20, 13 and 12.
     const leftEdges = (selectors: string[]) =>
-      page.evaluate(
-        (list) =>
-          list.map((selector) => {
-            const element = document.querySelector(selector)!;
-            const range = document.createRange();
-            range.selectNodeContents(element);
-            const text = [...range.getClientRects()].find((r) => r.width > 0);
-            return Math.round(
-              selector === '.settings-search' || element instanceof SVGElement
-                ? element.getBoundingClientRect().left
-                : (text ?? element.getBoundingClientRect()).left
-            );
-          }),
-        selectors
-      );
+      settingsLeftEdges(page, selectors);
     expect(
       await leftEdges([
         '.settings-head-title',
@@ -840,6 +848,71 @@ test(`settings at ${PHONE.width}×${PHONE.height}: Test connection's error is sh
   await expect(dialog).toMatchAriaSnapshot(
     '- text: /The provider refused the API key/'
   );
+});
+
+// PR #2484 review: on a phone on its side, a notch's safe inset holds the
+// page's edge, and no control (a row's tint, Back, the ×) reaches past it.
+test('settings in landscape behind a notch: every control inside the safe inset, one left edge', async ({
+  page,
+  browserName
+}) => {
+  test.skip(
+    browserName !== 'chromium',
+    'safe-area insets are emulated over CDP'
+  );
+  const width = 844;
+  const inset = 47;
+  await page.setViewportSize({ width, height: 390 });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setSafeAreaInsetsOverride', {
+    insets: { left: inset, right: inset, top: 0, bottom: 21 }
+  });
+  await openCompactLibrary(page);
+  await page
+    .locator('.compact-library-head')
+    .getByRole('button', { name: 'Open settings', exact: true })
+    .tap();
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
+  await expect(
+    settings.getByRole('button', { name: 'Account', exact: true })
+  ).toBeVisible();
+  const outside = () =>
+    page.evaluate(
+      ({ width, inset }) =>
+        [
+          ...document.querySelectorAll<HTMLElement>(
+            '.settings-head button, .settings-nav nav button'
+          )
+        ]
+          .map((button) => ({ button, box: button.getBoundingClientRect() }))
+          .filter(({ box }) => box.width > 0)
+          .filter(
+            ({ box }) =>
+              box.left < inset - 0.5 || box.right > width - inset + 0.5
+          )
+          .map(
+            ({ button, box }) =>
+              `${button.getAttribute('aria-label') ?? button.className} ${Math.round(box.left)}–${Math.round(box.right)}`
+          ),
+      { width, inset }
+    );
+  expect(await outside(), 'controls past the safe inset').toEqual([]);
+  expect(
+    await settingsLeftEdges(page, [
+      '.settings-head-title',
+      '.settings-search',
+      '.settings-nav-group',
+      '.settings-nav nav button > svg'
+    ])
+  ).toEqual([inset, inset, inset, inset]);
+  await settings.getByRole('button', { name: 'Account', exact: true }).tap();
+  await expect(
+    settings.getByRole('heading', { level: 1, name: 'Account' })
+  ).toBeVisible();
+  expect(await outside(), 'controls past the safe inset').toEqual([]);
+  expect(
+    await settingsLeftEdges(page, ['.settings-section > header p'])
+  ).toEqual([inset]);
 });
 
 // PR #2219 review: a search left in Settings, then Settings closed, hid the
