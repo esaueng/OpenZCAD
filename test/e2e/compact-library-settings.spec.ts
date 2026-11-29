@@ -508,6 +508,28 @@ for (const size of SIZES) {
         .getByRole('button', { name: 'Back to all settings' })
         .tap();
       await expect(row).toBeFocused();
+      // Back on the list, no row stays tinted: not the section just left
+      // (a selected look), and not one under a pointer. iOS leaves :hover
+      // on the last row a finger touched and drags it along a scroll; a
+      // Playwright tap does not, so the pointer is put on the row here.
+      expect(
+        await page.evaluate(() => matchMedia('(hover: none)').matches),
+        'the touch screen reports no hover'
+      ).toBe(true);
+      await row.hover();
+      expect(
+        await settings
+          .locator('.settings-nav nav button')
+          .evaluateAll((rows) =>
+            rows
+              .filter(
+                (row) =>
+                  getComputedStyle(row).backgroundColor !== 'rgba(0, 0, 0, 0)'
+              )
+              .map((row) => row.getAttribute('aria-label'))
+          ),
+        `rows tinted after Back from ${section}`
+      ).toEqual([]);
     }
     await settings.getByLabel('Find a setting').fill('Theme');
     await settings

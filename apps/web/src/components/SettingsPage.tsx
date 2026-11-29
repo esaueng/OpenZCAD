@@ -1262,6 +1262,11 @@ export function SettingsPage({
     if (query) changeQuery('');
     contentRef.current?.scrollTo?.({ top: 0 });
   };
+  // The section the nav marks as open. The compact list is a drill-down
+  // whose sections all open one tap away, none of them shown beside it, so
+  // it marks none: a tint left on the last section opened read as a second,
+  // stuck selection beside the row under the finger.
+  const navCurrent = compact ? null : active;
   const activeLabel =
     visibleSections.find((section) => section.id === active)?.label ??
     'Settings';
@@ -1332,12 +1337,12 @@ export function SettingsPage({
                   ))}
                 <button
                   type="button"
-                  className={active === section.id ? 'active' : ''}
+                  className={navCurrent === section.id ? 'active' : ''}
                   // Named outright: the label is a span beside a decorative
                   // icon, and a narrow rail once hid it entirely.
                   aria-label={section.label}
                   data-section={compact ? section.id : undefined}
-                  aria-current={active === section.id ? 'page' : undefined}
+                  aria-current={navCurrent === section.id ? 'page' : undefined}
                   title={section.detail}
                   onClick={() =>
                     compact
