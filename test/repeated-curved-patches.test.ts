@@ -646,6 +646,9 @@ describe('partial-turn repeated patches', { timeout: 120_000 }, () => {
   });
   afterAll(() => adapter.dispose());
 
+  // The ribbed plate's patch resize used to refuse too (`topology_change`).
+  // Since esaueng/remus#2053 the kernel builds it once an independent boolean
+  // construction agrees exactly; see the test below.
   it.each([
     [
       'trough',
@@ -653,8 +656,7 @@ describe('partial-turn repeated patches', { timeout: 120_000 }, () => {
       5,
       'hole',
       { reason: 'partial_reversed_wall' }
-    ],
-    ['ribs', ribbedPlate, 10, 'boss', { code: 'topology_change' }]
+    ]
   ] as const)(
     'refuses a %s patch resize with a typed reason and leaves every patch in place',
     async (_label, make, radius, concavity, pinned) => {
@@ -705,4 +707,35 @@ describe('partial-turn repeated patches', { timeout: 120_000 }, () => {
       expect(shown.message).not.toMatch(/Id\(|move-face|Some\(/);
     }
   );
+
+  it('builds a ribs patch resize exactly and leaves the sibling patches in place', async () => {
+    const { document, bodyId } = ribbedPlate();
+    const before = await adapter.syncDocument(document);
+    expect(before.warnings).toEqual([]);
+    const body = before.bodyRepresentations[bodyId]!;
+    const edited = directEditBody(document, {
+      name: 'Resize patch B',
+      targetBodyId: bodyId,
+      operation: resize(
+        patch(body, 'B'),
+        9.5,
+        'resize-cylindrical-face',
+        'boss'
+      )
+    }).document;
+    const after = await adapter.syncDocument(edited);
+    expect(blocking(after)).toEqual([]);
+    const result = after.bodyRepresentations[bodyId]!;
+    expect(layout(result)).toEqual([
+      '[0, 9] r10',
+      '[11, 19] r9.5',
+      '[21, 30] r10'
+    ]);
+    // The 30 × 10 × 30 plate plus three half-turn ribs, B now r9.5.
+    const expected =
+      30 * 10 * 30 + (Math.PI / 2) * (10 ** 2 * 9 + 9.5 ** 2 * 8 + 10 ** 2 * 9);
+    expect(result.volume).toBeCloseTo(expected, 6);
+    expect(result.topology!.faces).toHaveLength(body.topology!.faces.length);
+    await expectClosedValid(adapter, edited, result, bodyId);
+  });
 });
