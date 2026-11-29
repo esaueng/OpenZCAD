@@ -835,6 +835,133 @@ export interface HiddenCurvesOnPaper {
    * line's `px, py, dx, dy`, a point on it and its direction.
    */
   shapes: ArrayLike<number>;
+  /**
+   * How far apart two straight hidden lines on named lines may lie on the
+   * paper and still be one (mm): the model's tolerance at the view's scale
+   * (`ViewProjection.hiddenCurveTolerance`), at least `HIDDEN_PAPER_FLOOR_MM`.
+   * Absent, `HIDDEN_JOIN_MM`.
+   */
+  lineToleranceMm?: number;
+}
+
+/** The least two straight lines on the paper are compared within (mm). */
+const HIDDEN_PAPER_FLOOR_MM = 1e-6;
+/**
+ * The most two straight lines may turn from each other and still be one,
+ * whatever their tolerance and length: a short line is no direction.
+ */
+const HIDDEN_LINE_MAX_TURN = 0.05;
+
+/**
+ * #2439: the straight lines a view's hidden pieces lie on, on the paper.
+ * Each piece on a named straight line (`HIDDEN_CURVE_LINE`) is read as its
+ * undirected angle θ in [0, π), its signed offset d from the paper's origin
+ * along its normal, and its span along its direction; the paper is bounded
+ * by the sheet, so the offset is safe to compare. Sorted by (θ, d, start,
+ * index), so the answer never hangs on the order they came in, they are
+ * swept once: a piece joins the first earlier group whose FIRST piece turns
+ * from it by no more than `tolerance` over the longer of the two (and never
+ * more than `HIDDEN_LINE_MAX_TURN`) and lies within `tolerance` of it in d,
+ * else starts one of its own. Measured against the first piece, groups
+ * cannot creep; perpendicular pieces never meet; and two lines at θ near 0
+ * and near π are tried against each other with d negated. Each group is
+ * then one line, drawn along its first piece's carrier. Returns, per line,
+ * its group or -1, and each group's carrier as `[ox, oy, ux, uy]`.
+ */
+function straightLineGroups(
+  lines: readonly (readonly number[])[],
+  isStraight: (index: number) => boolean,
+  tolerance: number
+): { groupOf: Int32Array; carriers: number[][] } {
+  const groupOf = new Int32Array(lines.length).fill(-1);
+  const pieces: {
+    index: number;
+    theta: number;
+    d: number;
+    start: number;
+    length: number;
+  }[] = [];
+  lines.forEach((line, index) => {
+    if (!isStraight(index) || line.length < 4) return;
+    const [ax, ay] = [line[0]!, line[1]!];
+    const [bx, by] = [line.at(-2)!, line.at(-1)!];
+    const length = Math.hypot(bx - ax, by - ay);
+    if (!(length > 0)) return;
+    let theta = Math.atan2(by - ay, bx - ax);
+    if (theta < 0) theta += Math.PI;
+    if (theta >= Math.PI) theta -= Math.PI;
+    const [ux, uy] = [Math.cos(theta), Math.sin(theta)];
+    const d = -uy * ax + ux * ay;
+    const start = Math.min(ux * ax + uy * ay, ux * bx + uy * by);
+    pieces.push({ index, theta, d, start, length });
+  });
+  pieces.sort(
+    (a, b) =>
+      a.theta - b.theta || a.d - b.d || a.start - b.start || a.index - b.index
+  );
+  const turn = (a: number, b: number) =>
+    Math.min(HIDDEN_LINE_MAX_TURN, tolerance / Math.max(a, b));
+  const groups: { theta: number; d: number; length: number }[] = [];
+  /** The groups still within reach of the sweep, by offset cell. */
+  const open = new Map<number, number[]>();
+  const cellOf = (d: number) => Math.floor(d / tolerance);
+  for (const piece of pieces) {
+    let found = -1;
+    const cell = cellOf(piece.d);
+    for (let k = cell - 1; k <= cell + 1; k += 1) {
+      const list = open.get(k);
+      if (!list) continue;
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const id = list[i]!;
+        const group = groups[id]!;
+        // Out of reach for good: the sweep's angle only grows.
+        if (piece.theta - group.theta > turn(group.length, 0)) {
+          list.splice(i, 1);
+          continue;
+        }
+        if (
+          piece.theta - group.theta <= turn(group.length, piece.length) &&
+          Math.abs(piece.d - group.d) <= tolerance &&
+          (found < 0 || id < found)
+        )
+          found = id;
+      }
+    }
+    if (found < 0) {
+      found = groups.length;
+      groups.push({ theta: piece.theta, d: piece.d, length: piece.length });
+      const list = open.get(cell);
+      if (list) list.push(found);
+      else open.set(cell, [found]);
+    }
+    groupOf[piece.index] = found;
+  }
+  // Across the wrap: a group near π against one near 0, d negated.
+  const drawnAs = groups.map((_, id) => id);
+  const nearZero = groups
+    .map((group, id) => ({ group, id }))
+    .filter(({ group }) => group.theta <= HIDDEN_LINE_MAX_TURN);
+  groups.forEach((group, id) => {
+    if (Math.PI - group.theta > HIDDEN_LINE_MAX_TURN) return;
+    for (const { group: other, id: to } of nearZero) {
+      if (to >= id) continue;
+      if (
+        Math.abs(group.theta - Math.PI - other.theta) <=
+          turn(group.length, other.length) &&
+        Math.abs(-group.d - other.d) <= tolerance
+      ) {
+        drawnAs[id] = drawnAs[to]!;
+        break;
+      }
+    }
+  });
+  for (let index = 0; index < groupOf.length; index += 1)
+    if (groupOf[index]! >= 0) groupOf[index] = drawnAs[groupOf[index]!]!;
+  const carriers = groups.map(({ theta, d }) => {
+    const [ux, uy] = [Math.cos(theta), Math.sin(theta)];
+    return [-uy * d, ux * d, ux, uy];
+  });
+  return { groupOf, carriers };
 }
 
 /**
@@ -905,7 +1032,8 @@ class Coverage {
 
   /**
    * The parts of [from, to] (from ≤ to) not drawn yet, each longer than
-   * the tolerance, in order; then all of it is drawn.
+   * `tolerance`, in order; then all of it is drawn, spans within that same
+   * `tolerance` of each other joined.
    */
   take(
     from: number,
@@ -913,17 +1041,30 @@ class Coverage {
     tolerance = this.tolerance
   ): [number, number][] {
     const gaps = this.missing(from, to, tolerance);
-    if (!this.periodic) this.add(from, to);
+    // Recorded as it was read: what `take` calls missing is exactly what
+    // a later `take` at the same tolerance finds drawn.
+    if (!this.periodic) this.add(from, to, tolerance);
     else {
       const start = ((from % TAU) + TAU) % TAU;
       const end = start + (to - from);
-      if (end <= TAU) this.add(start, end);
+      if (end <= TAU) this.add(start, end, tolerance);
       else {
-        this.add(start, TAU);
-        this.add(0, end - TAU);
+        this.add(start, TAU, tolerance);
+        this.add(0, end - TAU, tolerance);
       }
     }
     return gaps;
+  }
+
+  /** Whether all of a circle is drawn already. */
+  full(): boolean {
+    const { spans, tolerance } = this;
+    return (
+      this.periodic &&
+      spans.length === 2 &&
+      spans[0]! <= tolerance &&
+      spans[1]! >= TAU - tolerance
+    );
   }
 
   /** Whether all of [from, to] is drawn. */
@@ -988,8 +1129,8 @@ class Coverage {
     return out;
   }
 
-  private add(start: number, end: number): void {
-    const { spans, tolerance } = this;
+  private add(start: number, end: number, tolerance: number): void {
+    const { spans } = this;
     let [low, high] = [start, end];
     let at = 0;
     while (at < spans.length && spans[at + 1]! < low - tolerance) at += 2;
@@ -1286,6 +1427,31 @@ function hiddenLinesDrawnOnce(
     const curve = curves?.classOf[index];
     return curve !== undefined && curve >= 0 && curveOf(curve) ? curve : -1;
   });
+  // Pieces on named straight lines are drawn by the line they lie on on
+  // the paper (`straightLineGroups`), as curves of their own past the
+  // projection's.
+  if (curves && named.some((curve) => curve >= 0)) {
+    const shapes = curves.shapes;
+    const { groupOf, carriers } = straightLineGroups(
+      lines,
+      (index) =>
+        named[index]! >= 0 &&
+        shapes[named[index]! * HIDDEN_CURVE_STRIDE] === HIDDEN_CURVE_LINE,
+      Math.max(HIDDEN_PAPER_FLOOR_MM, curves.lineToleranceMm ?? HIDDEN_JOIN_MM)
+    );
+    const past = Math.floor(shapes.length / HIDDEN_CURVE_STRIDE);
+    carriers.forEach(([ox, oy, ux, uy], group) => {
+      onPaper.set(past + group, {
+        periodic: false,
+        tolerance: HIDDEN_JOIN_MM,
+        at: (x, y) => (x - ox!) * ux! + (y - oy!) * uy!,
+        point: (t) => [ox! + ux! * t, oy! + uy! * t]
+      });
+    });
+    groupOf.forEach((group, index) => {
+      if (group >= 0) named[index] = past + group;
+    });
+  }
   const anyLoose = named.some((curve) => curve < 0);
   /** The upright box around a line, grown by `HIDDEN_CELL_MM`. */
   const boxOf = (line: readonly number[]) => {
@@ -1329,9 +1495,25 @@ function hiddenLinesDrawnOnce(
           else boxCells.set(key, [id]);
         }
     });
+    // A named line's box from its curve, not its points: its circle's,
+    // which holds any arc of it, or its two ends', for a straight line.
+    const namedBox = (index: number, line: readonly number[]) => {
+      const e = curveOf(named[index]!)!.ellipse;
+      if (e) {
+        const rx = Math.hypot(e.a[0], e.b[0]);
+        const ry = Math.hypot(e.a[1], e.b[1]);
+        return [
+          e.c[0] - rx - HIDDEN_CELL_MM,
+          e.c[1] - ry - HIDDEN_CELL_MM,
+          e.c[0] + rx + HIDDEN_CELL_MM,
+          e.c[1] + ry + HIDDEN_CELL_MM
+        ] as const;
+      }
+      return boxOf(line);
+    };
     lines.forEach((line, index) => {
       if (named[index]! < 0) return;
-      const [minX, minY, maxX, maxY] = boxOf(line);
+      const [minX, minY, maxX, maxY] = namedBox(index, line);
       for (
         let cx = Math.floor(minX / BOX_CELL_MM);
         cx <= Math.floor(maxX / BOX_CELL_MM) && !nearLoose[index];
@@ -1665,6 +1847,12 @@ function hiddenLinesDrawnOnce(
       // named curve, is drawn whole or not at all when its whole span is
       // either drawn already or not drawn at all: one look, not one per
       // chord (a bore's second rim over its first).
+      if (shape && !looked && cover!.full()) {
+        // All of its circle is drawn: so is every piece of it.
+        parts[index] = [];
+        any = true;
+        continue;
+      }
       if (shape && !looked) {
         const span = spanOf(shape, line);
         if (span) {
@@ -1824,6 +2012,15 @@ function hiddenLinesDrawnOnce(
     flush();
   });
   return { lines: outLines, sources: sources ? outSources : undefined };
+}
+
+/** How far a unit step along the view's u (or v) moves on the paper. */
+function pageScale(
+  toPage: (u: number, v: number) => [number, number]
+): [number, number] {
+  const [ox, oy] = toPage(0, 0);
+  const [ux, uy] = toPage(1, 0);
+  return [ux - ox, uy - oy];
 }
 
 /**
@@ -2288,7 +2485,14 @@ export function composeSheetPage(
           hiddenCurves && projection.hiddenCurveShapes
             ? {
                 classOf: curveOf,
-                shapes: curvesOnPage(projection.hiddenCurveShapes, toPage)
+                shapes: curvesOnPage(projection.hiddenCurveShapes, toPage),
+                ...(projection.hiddenCurveTolerance !== undefined
+                  ? {
+                      lineToleranceMm:
+                        projection.hiddenCurveTolerance *
+                        Math.hypot(...pageScale(toPage))
+                    }
+                  : {})
               }
             : undefined
         ))
