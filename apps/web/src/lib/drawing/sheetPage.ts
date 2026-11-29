@@ -6,6 +6,7 @@ import {
   drawingPaperMm,
   drawingPaperPerModelUnit,
   drawingFreeSectionLine,
+  drawingEffectiveSectionSteps,
   drawingSectionLine,
   drawingViewAlignment,
   drawingViewFrame,
@@ -2330,7 +2331,11 @@ export function sectionLineOnPage(
   if (!line) return null;
   const toPage = viewPageTransform(source.view, bounds, sheet, units);
   const overrun = SECTION_LINE_OVERRUN_MM;
-  const steps = section.section.steps ?? [];
+  // A step to the depth the line already runs at draws no jog.
+  const steps = drawingEffectiveSectionSteps(
+    section.section.depth,
+    section.section.steps ?? []
+  );
   if (steps.length > 0) {
     // D03 (v93): the line runs at each segment's depth and jogs at each
     // step, on the source at ±depth (one sign for every segment).

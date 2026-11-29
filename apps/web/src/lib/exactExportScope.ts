@@ -91,6 +91,21 @@ export function exactExportControls(
 }
 
 /**
+ * #2254, #2255: what a read plan says of the bodies a failed feature keeps
+ * out of the file and the ones written from retained sketch geometry: its
+ * note, or null when it owes none. Undefined while no plan says (none read
+ * yet, a refusal, a failed read): the caller then says what the model on
+ * screen shows, which is all it has. A row that is not on screen, or a part
+ * pinned to one, is built by the plan alone, so only the plan can name what
+ * that build left out.
+ */
+export function exactExportFailureNote(
+  state: ExactExportPlanState
+): string | null | undefined {
+  return state.status === 'ready' ? state.plan.failures?.note : undefined;
+}
+
+/**
  * #2097, #2102, F06: what one STEP or IGES click is for, read at the click
  * and again after each await of it: the workspace (its command manager),
  * the project, the document's content, its active row, the row and scope
@@ -106,7 +121,11 @@ export interface ExportClickToken {
   activeRowId: string | null;
   /** The row the click writes: another row's id, or null for the active one. */
   rowId: string | null;
-  /** The active row's scope the click writes; empty for another row. */
+  /**
+   * The active row's scope the click asks for (the bodies to write and the
+   * ones a failed feature keeps out, which the plan names); empty for
+   * another row.
+   */
   bodyIds: readonly string[];
   /** Whether that scope is the user's body selection (#2258). */
   selection: boolean;

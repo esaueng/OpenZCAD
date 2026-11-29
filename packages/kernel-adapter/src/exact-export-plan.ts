@@ -46,12 +46,36 @@ export interface ExactExportPlan {
   /** The exported row's name, for another row than the active one. */
   rowName: string | null;
   /**
+   * #2254, #2255: what the failures of the build the file is written from
+   * keep out of it or mark in it, read by the caller's
+   * `ExactExportPlanOptions.failures`. Absent without a reader, and on a
+   * refusal.
+   */
+  failures?: ExactExportFailures;
+  /**
    * Set when a build behind the plan held a failure of this device's
    * moment rather than of the document: an import source that could not
    * be read yet (offline, a stalled download) or a text font still
    * loading. The plan holds for this read only; a cache must not keep it.
    */
   transient?: true;
+}
+
+/**
+ * #2254, #2255: what an export owes a note for beyond its bodies, counted
+ * over the exact build the file is written from.
+ */
+export interface ExactExportFailures {
+  /**
+   * Bodies in scope a failed feature keeps out of the file: one standing in
+   * for a failed step, one a failed feature built nothing for, and an
+   * assembly part its own configuration row failed to build.
+   */
+  heldOut: number;
+  /** Written bodies built from last-valid sketch geometry. */
+  stale: number;
+  /** What the export says of both, before and after it runs; null for none. */
+  note: string | null;
 }
 
 const MESH_ROUTE = 'as STL from Export mesh… instead';

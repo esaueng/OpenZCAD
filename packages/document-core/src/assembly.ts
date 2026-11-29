@@ -28,6 +28,7 @@ import {
   type AssemblyPlacement,
   type AssemblySet,
   type BodyId,
+  type FeatureId,
   type ProjectDocument,
   type Vector3
 } from '@openzcad/shared';
@@ -766,6 +767,20 @@ export interface AssemblyRowDrawnPart {
    * the part as the model has it until the row lands.
    */
   pending: boolean;
+  /**
+   * Why the built row shows no body for the part, when the reason is a
+   * feature that failed to rebuild there and built nothing: the row did not
+   * suppress, consume or hide the part, so an export says it is missing
+   * rather than counting it as hidden. Absent when the row shows a body,
+   * leaves the part out on purpose, or gave no reason.
+   */
+  rowFailure?: AssemblyRowFailure;
+}
+
+/** The feature whose failure in a part's own row left the part unbuilt. */
+export interface AssemblyRowFailure {
+  featureId: FeatureId;
+  featureName: string;
 }
 
 /**
@@ -777,7 +792,10 @@ export interface AssemblyRowDrawnPart {
  * `rowDocument` gives a named row built on its own (the document with that
  * row active and the bodies it builds), or nothing while it is not built.
  * `isLive` says whether a document's build shows a body (built and not
- * consumed); a row's own hidden bodies are read from the row.
+ * consumed); a row's own hidden bodies are read from the row. `rowFailure`
+ * gives, for a built row that shows nothing for a part, the feature whose
+ * failure there left the part's body unbuilt (or null): only the caller
+ * holds the row build's warning record.
  */
 export function assemblyRowDrawnParts(
   document: ProjectDocument,
@@ -788,7 +806,11 @@ export function assemblyRowDrawnParts(
   ) => {
     const body = ownEntry(built.derived.bodyRepresentations, bodyId);
     return Boolean(body && !body.consumed);
-  }
+  },
+  rowFailure?: (
+    built: ProjectDocument,
+    component: AssemblyComponent
+  ) => AssemblyRowFailure | null
 ): AssemblyRowDrawnPart[] {
   const set = document.assembly;
   const table = document.configurations;
@@ -803,11 +825,13 @@ export function assemblyRowDrawnParts(
     isLive(document, bodyId)
   );
   const shownIn = new Map<string, Map<string, BodyId | null> | null>();
+  const builtRows = new Map<string, ProjectDocument>();
   const shown = (rowId: string) => {
     if (!shownIn.has(rowId)) {
       const built = rowDocument(rowId);
       if (!built) shownIn.set(rowId, null);
       else {
+        builtRows.set(rowId, built);
         // Membership is the current assembly's; the row lends its geometry.
         const bodies = assemblyComponentBodies(
           { ...built, assembly: set },
@@ -824,6 +848,10 @@ export function assemblyRowDrawnParts(
   return pinned.map((c) => {
     const row = rows.get(c.configurationId!)!;
     const bodies = shown(row.id);
+    const rowBodyId = bodies?.get(c.id) ?? null;
+    const built = builtRows.get(row.id);
+    const failure =
+      built && rowBodyId === null ? (rowFailure?.(built, c) ?? null) : null;
     return {
       componentId: c.id,
       componentName: c.name,
@@ -831,8 +859,9 @@ export function assemblyRowDrawnParts(
       rowName: row.name,
       componentBodyId: c.bodyId,
       liveBodyId: live.get(c.id) ?? null,
-      rowBodyId: bodies?.get(c.id) ?? null,
-      pending: bodies === null
+      rowBodyId,
+      pending: bodies === null,
+      ...(failure ? { rowFailure: failure } : {})
     };
   });
 }
@@ -881,6 +910,13 @@ export interface AssemblyRowDraw {
    * stands for them shows a row without them. An export leaves them out.
    */
   removed: Set<BodyId>;
+  /**
+   * The `removed` bodies whose part's row shows nothing because a feature
+   * failed to rebuild there (`AssemblyRowDrawnPart.rowFailure`), by the
+   * part. Assemble draws nothing for them either, but they are missing, not
+   * hidden: an export reports each as left out by that failure.
+   */
+  failed: Map<BodyId, AssemblyRowDrawnPart>;
 }
 
 /**
@@ -895,11 +931,20 @@ export function assemblyRowDraw(
 ): AssemblyRowDraw {
   const fromRow = new Map<BodyId, AssemblyRowDrawnPart>();
   const removed = new Set<BodyId>();
+  const failed = new Map<BodyId, AssemblyRowDrawnPart>();
   // Re-inserted, so the map stays in the deciding parts' display order.
   const draw = (bodyId: BodyId, part: AssemblyRowDrawnPart) => {
     fromRow.delete(bodyId);
     fromRow.set(bodyId, part);
     removed.delete(bodyId);
+    failed.delete(bodyId);
+  };
+  // The deciding part's reason stands: a later part that leaves the body
+  // out on purpose clears an earlier part's failure.
+  const remove = (bodyId: BodyId, part: AssemblyRowDrawnPart) => {
+    removed.add(bodyId);
+    failed.delete(bodyId);
+    if (part.rowFailure) failed.set(bodyId, part);
   };
   for (const part of parts) {
     if (part.pending) draw(part.liveBodyId ?? part.componentBodyId, part);
@@ -907,7 +952,7 @@ export function assemblyRowDraw(
       if (part.rowBodyId !== null) draw(part.liveBodyId, part);
       else {
         fromRow.delete(part.liveBodyId);
-        removed.add(part.liveBodyId);
+        remove(part.liveBodyId, part);
       }
     } else if (part.rowBodyId !== null) draw(part.rowBodyId, part);
   }
@@ -920,8 +965,8 @@ export function assemblyRowDraw(
       part.rowBodyId === null &&
       !fromRow.has(part.componentBodyId)
     )
-      removed.add(part.componentBodyId);
-  return { fromRow, removed };
+      remove(part.componentBodyId, part);
+  return { fromRow, removed, failed };
 }
 
 /**

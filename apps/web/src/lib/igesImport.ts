@@ -123,7 +123,8 @@ export function exportIges(input: {
           : {}),
         ...(result.meshReferenceNote
           ? { meshReferenceNote: result.meshReferenceNote }
-          : {})
+          : {}),
+        ...(result.scope ? { scope: result.scope } : {})
       };
     }
   });

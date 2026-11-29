@@ -127,9 +127,19 @@ import { featureHistory, relatedFeatureIds } from './lib/featureHistory';
 import {
   emptyExportMessage,
   exportScope,
+  exportScopeHeldOut,
   exportScopeLabel,
+  unavailableExportMessage,
   type ExportScope
 } from './lib/exportScope';
+import {
+  omittedExportMessage,
+  omittedFailedHistoryBodies,
+  rowFailedExportMessage,
+  staleProjectionExportBodies,
+  staleProjectionExportMessage,
+  type OmittedExportBody
+} from './lib/exportOmissions';
 import {
   SAVE_PREVIEW_MEASURE_REASON,
   previewLiveOutputRefusal,
@@ -143,6 +153,7 @@ import {
 } from './lib/saveStatePreview';
 import {
   NO_ROW_DRAW,
+  exportHiddenBodyIds,
   exportRowDraw,
   exportScopeBodies,
   exportScopeBodyName,
@@ -153,6 +164,7 @@ import {
 } from './lib/modelExportScope';
 import {
   exactExportControls,
+  exactExportFailureNote,
   runExactExportClick,
   exportClickMindsSelection,
   type ExportClickToken
@@ -347,6 +359,7 @@ import {
   type Vec2
 } from '@openzcad/geometry';
 import type {
+  ExactExportFailures,
   ExportBodySummary,
   SketchSolveOutcome,
   UnitsConversionPreparation
@@ -11878,6 +11891,21 @@ export function App() {
         : new Set<FeatureId>(),
     [doc, featureAttribution]
   );
+  // #2254: saved bodies a failed feature built nothing for. Nothing of them
+  // is on screen, so the export names them instead of leaving them out unsaid.
+  const omittedHistoryBodies = useMemo(
+    () =>
+      doc && featureAttribution?.derived === doc.derived
+        ? omittedFailedHistoryBodies(doc, featureAttribution.featureWarnings)
+        : ([] as OmittedExportBody[]),
+    [doc, featureAttribution]
+  );
+  // #2255: bodies built from a sketch whose linked projection is broken, and
+  // so from its last valid geometry. They export, and the export says so.
+  const staleProjectionBodies = useMemo(
+    () => (doc ? staleProjectionExportBodies(doc) : []),
+    [doc]
+  );
   /**
    * F06: what Assemble draws from other configuration rows, as an export of
    * the model reads it: the answer the viewport draws from
@@ -11894,9 +11922,28 @@ export function App() {
         : NO_ROW_DRAW,
     [doc, configurationRows]
   );
-  const { exportBodyIds, exportWithheldMessage, exportScopeInfo } = useMemo<{
+  const {
+    exportBodyIds,
+    exportRequestBodyIds,
+    exportWithheldMessage,
+    exportHeldOutMessage,
+    exportStaleCount,
+    exportScopeInfo
+  } = useMemo<{
     exportBodyIds: BodyId[];
+    /**
+     * The scope as STEP, IGES and the cut layout are asked for it: the
+     * bodies above, then the ones a failed feature keeps out of them. The
+     * kernel's plan of the export decides which are written and names the
+     * rest from the build it writes, so the file and its note agree.
+     */
+    exportRequestBodyIds: BodyId[];
+    /** Every note an export of this scope owes: held out, then stale. */
     exportWithheldMessage: string | null;
+    /** The bodies a failed feature keeps out of the file, and why. */
+    exportHeldOutMessage: string | null;
+    /** Exported bodies built from last-valid sketch geometry (#2255). */
+    exportStaleCount: number;
     exportScopeInfo: ExportScope | null;
   }>(() => {
     if (
@@ -11910,14 +11957,18 @@ export function App() {
     ) {
       return {
         exportBodyIds: [],
+        exportRequestBodyIds: [],
         exportWithheldMessage: null,
+        exportHeldOutMessage: null,
+        exportStaleCount: 0,
         exportScopeInfo: null
       };
     }
     const bodyName = (bodyId: BodyId) =>
       exportScopeBodyName(doc, exportDraw, bodyId);
-    // What Assemble leaves out is not in a file, and what it draws is.
-    const hidden = rowDrawnHiddenBodyIds(
+    // What Assemble leaves out is not in a file, and what it draws is. A
+    // part its own row failed to build is missing rather than hidden.
+    const hidden = exportHiddenBodyIds(
       hiddenBodyIds,
       localHiddenBodyIds,
       exportDraw
@@ -11935,13 +11986,60 @@ export function App() {
       const entry = failedHistoryBodies.get(bodyId as BodyId);
       return entry ? [entry] : [];
     });
+    // F06: parts Assemble draws from a row that failed to build them.
+    const rowFailed = scope.withheldIds.flatMap((bodyId) => {
+      const part = exportDraw.failed.get(bodyId as BodyId);
+      return part?.rowFailure
+        ? [
+            {
+              partName: part.componentName,
+              rowName: part.rowName,
+              featureName: part.rowFailure.featureName
+            }
+          ]
+        : [];
+    });
+    // A selection writes only itself, and a hidden body or one Assemble
+    // draws from another row was never in the file: neither is owed a note.
+    const omitted = scope.selection
+      ? []
+      : omittedHistoryBodies.filter(
+          (entry) =>
+            !hidden.has(entry.bodyId) && !exportDraw.fromRow.has(entry.bodyId)
+        );
+    const exported = new Set(scope.bodyIds);
+    const stale = staleProjectionBodies.filter((entry) =>
+      exported.has(entry.bodyId)
+    );
+    const notes = (parts: (string | null)[]) =>
+      parts.filter((part) => part !== null).join(' ') || null;
+    const heldOut = notes([
+      withheldExportMessage(withheld, bodyName),
+      rowFailedExportMessage(rowFailed),
+      omittedExportMessage(omitted)
+    ]);
     return {
       exportBodyIds: scope.bodyIds as BodyId[],
-      exportWithheldMessage: withheldExportMessage(withheld, bodyName),
-      exportScopeInfo: scope
+      exportRequestBodyIds: [
+        ...scope.bodyIds,
+        ...scope.withheldIds,
+        ...omitted.map((entry) => entry.bodyId)
+      ] as BodyId[],
+      exportWithheldMessage: notes([
+        heldOut,
+        staleProjectionExportMessage(stale, bodyName)
+      ]),
+      exportHeldOutMessage: heldOut,
+      exportStaleCount: stale.length,
+      exportScopeInfo:
+        omitted.length > 0
+          ? { ...scope, omittedIds: omitted.map((entry) => entry.bodyId) }
+          : scope
     };
   }, [
     failedHistoryBodies,
+    omittedHistoryBodies,
+    staleProjectionBodies,
     doc,
     selectedBody,
     hiddenBodyIds,
@@ -11954,17 +12052,21 @@ export function App() {
     currentFaceGeometryPreview
   ]);
   // What the one-click STEP controls name: the selected body, or the
-  // visible-body scope whenever hidden bodies are left out of it.
+  // visible-body scope whenever hidden bodies are left out of it, or the
+  // counted scope whenever a failed feature keeps a body out (#2254).
   const exportControlScope =
     exportScopeInfo?.selection && selectedBody
       ? selectedBody.name
-      : exportScopeInfo && exportScopeInfo.hiddenExcluded > 0
+      : exportScopeInfo &&
+          (exportScopeInfo.hiddenExcluded > 0 ||
+            exportScopeHeldOut(exportScopeInfo) > 0)
         ? exportScopeLabel(exportScopeInfo)
         : null;
-  // Every control that names why nothing exports names the preview first.
+  // Every control that names why nothing exports names the preview first,
+  // then the failed feature that holds every body back (#2205).
   const emptyExportReason =
     previewLiveOutputRefusal(savePreviewActive, 'export-step') ??
-    emptyExportMessage(exportScopeInfo);
+    unavailableExportMessage(exportScopeInfo, exportHeldOutMessage);
 
   /**
    * What the current selection is, and the figure that goes with it.
@@ -23316,6 +23418,13 @@ export function App() {
       /** How many bodies the file writes, as the worker counted them. */
       bodyCount?: number;
       /**
+       * #2254, #2255: what the failures of the build the file was written
+       * from keep out of it or mark in it, as the export itself counted
+       * and named them (the kernel's plan of a STEP or IGES, a row's own
+       * build for its mesh file).
+       */
+      scope?: ExactExportFailures;
+      /**
        * STEP and IGES: one sentence per body written with an outer shell in
        * separate parts, naming it. Said after the outcome, like the PMI
        * notes, and the card waits to be read.
@@ -23378,17 +23487,16 @@ export function App() {
       }
       trackUsage('export_completed');
       // The active scope's hidden bodies; another row writes all it shows.
+      const scoped = !input.target.allShownBodies;
       const hiddenNote =
-        !input.target.allShownBodies && exportScopeInfo?.hiddenExcluded
+        scoped && exportScopeInfo?.hiddenExcluded
           ? ` (${exportScopeInfo.hiddenExcluded} hidden left out)`
           : '';
       // #2102: what the file holds, as the worker wrote it, never the
       // active row's count for another row's file.
       const written =
         produced.bodyCount ??
-        (input.target.allShownBodies
-          ? exportBodyIds.length
-          : input.target.bodyIds.length);
+        (scoped ? input.target.bodyIds.length : exportBodyIds.length);
       const bodies = `${countLabel(written, 'body', 'bodies')}${hiddenNote}`;
       const pmiWarnings = produced.pmiWarnings ?? [];
       const pmiNote = stepPmiOmissionNote(pmiWarnings);
@@ -23396,6 +23504,25 @@ export function App() {
       // plan of that file names them.
       const meshesLeftOut = produced.omittedMeshReferences?.length ?? 0;
       const meshNote = produced.meshReferenceNote ?? null;
+      // #2254, #2255: the bodies a failed feature keeps out and the ones
+      // written from retained sketch geometry, as the export itself read
+      // them from the build it wrote (`produced.scope`): never a scope the
+      // app held when the click came, which a row still building, or one
+      // that is not on screen at all, makes stale. Only a mesh file of the
+      // model has none of its own, and is read from the scope on screen.
+      const failures: ExactExportFailures | null =
+        produced.scope ??
+        (scoped
+          ? {
+              heldOut: exportScopeInfo
+                ? exportScopeHeldOut(exportScopeInfo)
+                : 0,
+              stale: exportStaleCount,
+              note: exportWithheldMessage
+            }
+          : null);
+      const heldOut = failures?.heldOut ?? 0;
+      const stale = failures?.stale ?? 0;
       const outcome =
         produced.warnings > 0
           ? `Exported ${input.label} with ${countLabel(produced.warnings, 'warning', 'warnings')}.`
@@ -23409,21 +23536,30 @@ export function App() {
         outcome,
         pmiNote,
         shellNote,
-        exportWithheldMessage,
+        failures?.note ?? null,
         meshNote
       ]
         .filter((part) => part)
         .join(' ');
       setStatus(said);
       const clause = stepPmiOmissionClause(bodies, pmiWarnings);
+      // The activity card says the file is partial or built from retained
+      // geometry, not a plain success; the status names which.
       const caveats = [
         shellClause,
         meshesLeftOut > 0
           ? `${countLabel(meshesLeftOut, 'mesh reference', 'mesh references')} not exported`
-          : null
+          : null,
+        [
+          ...(heldOut > 0 ? [`${heldOut} not exported`] : []),
+          ...(stale > 0 ? [`${stale} from last valid sketch geometry`] : [])
+        ].join(', ')
       ].filter((part) => part);
       sink.finish({
-        tone: pmiNote || shellNote || meshesLeftOut > 0 ? 'warning' : 'ok',
+        tone:
+          pmiNote || shellNote || meshesLeftOut > 0 || heldOut > 0 || stale > 0
+            ? 'warning'
+            : 'ok',
         message:
           caveats.length > 0 ? `${clause}; ${caveats.join('; ')}` : clause,
         landed: true
@@ -23472,7 +23608,7 @@ export function App() {
   function exactExportRequest(rowId: string | null): ExactExportRequest | null {
     if (!doc) return null;
     return exportsActiveRow(rowId)
-      ? { document: doc, rowId: null, bodyIds: exportBodyIds }
+      ? { document: doc, rowId: null, bodyIds: exportRequestBodyIds }
       : { document: doc, rowId: rowId!, bodyIds: [] };
   }
   /**
@@ -23585,9 +23721,27 @@ export function App() {
       request?.rowId === null ? exportScopeInfo : null
     );
   }
+  /**
+   * #2254, #2255: what the export controls of `rowId` say of the bodies a
+   * failed feature keeps out and the ones written from retained sketch
+   * geometry. Once the kernel's plan of that export is read it is the
+   * plan's note: the plan builds the row, and each row a part is pinned
+   * to, so it names what no build on screen shows. Before that it is the
+   * note of the model on screen, for the active row alone; another row has
+   * none until its plan is read.
+   */
+  function exportFailureNoteFor(rowId: string | null): string | null {
+    const request = exactExportRequest(rowId);
+    const planned = request
+      ? exactExportFailureNote(exactPlans.stateFor(request))
+      : undefined;
+    if (planned !== undefined) return planned;
+    return exportsActiveRow(rowId) ? exportWithheldMessage : null;
+  }
   // What the File menu, Tweak's rail, the compact tray and the palette say
   // of STEP and IGES of the row on screen, which they all export.
   const shownExactExportControls = exactExportControlsFor(shownExportRowId);
+  const shownExportFailureNote = exportFailureNoteFor(shownExportRowId);
   // Why STEP and IGES of the row on screen cannot start.
   const shownExactExportReason =
     exactExportSyncReason(shownExportRowId) ??
@@ -23812,29 +23966,46 @@ export function App() {
 
   /**
    * L09: File › CNC cut layout, run from its lazy module: the export
-   * scope's bodies laid flat as one layered DXF.
+   * scope's bodies laid flat as one layered DXF. F06, #2254, #2255: scoped
+   * as STEP and IGES are, by the kernel's plan of the same request, which
+   * the worker lays out: another row is applied there, and the bodies a
+   * failed feature keeps out come back with the file.
    */
   function handleExportCncLayout() {
-    const target = readyExportTarget('export-cnc-layout', shownExportRowId);
-    if (!target || !doc) return;
-    const source = doc;
-    const stem = exportStemFor(target.rowName);
+    if (previewBlocksLiveOutput('export-cnc-layout') || exportBlockedByUpdate())
+      return;
+    const request = exactExportRequest(shownExportRowId);
+    if (
+      !doc ||
+      !request ||
+      (request.rowId === null && exportBodyIds.length === 0)
+    ) {
+      setStatus(emptyExportReason);
+      return;
+    }
+    const rowName =
+      request.rowId === null
+        ? null
+        : (doc.configurations?.rows.find((row) => row.id === request.rowId)
+            ?.name ?? null);
+    const stem = exportStemFor(rowName);
     const units = exportUnitsFor(doc.units);
-    void Promise.all([
-      import('./lib/cncLayoutDxf'),
-      solvedExportTarget(target, source)
-    ]).then(
-      ([lazy, solved]) =>
+    void import('./lib/cncLayoutDxf').then(
+      (lazy) =>
         lazy.writeCncLayoutDxf({
           geometry,
-          target: solved,
+          target: {
+            document: request.document,
+            bodyIds: [...request.bodyIds],
+            rowId: request.rowId
+          },
           units,
           stem,
           save: saveCadTextFile,
           announce: setStatus
         }),
       (error: unknown) =>
-        setStatus(errorMessage(error, 'That configuration cannot be exported.'))
+        setStatus(errorMessage(error, 'CNC layout export failed.'))
     );
   }
 
@@ -23930,7 +24101,8 @@ export function App() {
             : {}),
           ...(result.meshReferenceNote
             ? { meshReferenceNote: result.meshReferenceNote }
-            : {})
+            : {}),
+          ...(result.scope ? { scope: result.scope } : {})
         };
       }
     });
@@ -24023,7 +24195,11 @@ export function App() {
             slicer
               ? openInDesktopSlicer(slicer.id, fileName, result.data)
               : saveCadBinaryFile(fileName, '3mf', result.data),
-          warnings: result.warnings.length
+          warnings: result.warnings.length,
+          ...(result.bodyCount !== undefined
+            ? { bodyCount: result.bodyCount }
+            : {}),
+          ...(result.scope ? { scope: result.scope } : {})
         };
       }
     });
@@ -42151,7 +42327,15 @@ export function App() {
         return {
           unavailableReason:
             exactExportSyncReason(rowId) ?? controls?.unavailableReason ?? null,
-          note: controls?.note ?? null
+          // The mesh references the row's file leaves out, then the bodies
+          // a failure in that row keeps out of it (#2254, #2255).
+          note:
+            [
+              controls?.note,
+              exportsActiveRow(rowId) ? null : exportFailureNoteFor(rowId)
+            ]
+              .filter((part) => part)
+              .join(' ') || null
         };
       },
       onStepExportShown: holdRowExactExport,
@@ -42844,7 +43028,7 @@ export function App() {
               !parameterModelError
             }
             exportScope={exportControlScope}
-            exportWithheld={exportWithheldMessage}
+            exportWithheld={shownExportFailureNote}
             exportUnavailableReason={emptyExportReason}
             exactExport={shownExactExportControls}
             onExportStep={() => void handleExportStep()}
@@ -43104,7 +43288,7 @@ export function App() {
             !parameterDraftActive
           }
           exportScope={exportControlScope}
-          exportWithheld={exportWithheldMessage}
+          exportWithheld={shownExportFailureNote}
           exportUnavailableReason={emptyExportReason}
           exactExport={shownExactExportControls}
           // F06: STEP and IGES of the row View shows are gated by that row;
@@ -43280,7 +43464,7 @@ export function App() {
               !parameterModelError
             }
             exportScope={exportControlScope}
-            exportWithheld={exportWithheldMessage}
+            exportWithheld={shownExportFailureNote}
             exportUnavailableReason={emptyExportReason}
             exactExport={shownExactExportControls}
             onPreviewParameter={handlePreviewParameter}

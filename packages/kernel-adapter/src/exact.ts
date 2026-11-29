@@ -25,7 +25,12 @@ import {
   supportsIdleLineageView,
   type IdleLineageView
 } from './exact-idle-lineage-view';
-import type { EditAnalysisRequest } from '@openzcad/shared';
+import type {
+  AssemblyComponent,
+  EditAnalysisRequest,
+  FeatureWarning,
+  SketchProjectionState
+} from '@openzcad/shared';
 import {
   buildRecordIsClean,
   modelPmiName,
@@ -102,6 +107,7 @@ import {
   documentForConfigurationExport,
   type AssemblyRowDraw,
   type AssemblyRowDrawnPart,
+  type AssemblyRowFailure,
   findSketch,
   isLiveAssemblyBody,
   modelContentHash,
@@ -386,6 +392,7 @@ import {
   exactExportRowRefusal,
   meshReferenceOmissionMessage,
   meshReferenceOnlyMessage,
+  type ExactExportFailures,
   type ExactExportPlan,
   type ExactExportTarget
 } from './exact-export-plan';
@@ -998,6 +1005,14 @@ export interface ExactKernelAdapter {
    */
   documentExportBodies(document: ProjectDocument): Promise<ExportBodySummary[]>;
   /**
+   * F06: those bodies together with what the document's own build says of
+   * them (which steps failed, which projections broke, which bodies stand),
+   * so an export of a configuration that is not shown can hold back and
+   * name what a failure leaves out, as an export of the model on screen
+   * does from its derived state.
+   */
+  documentExportBuild(document: ProjectDocument): Promise<ExportBuildReport>;
+  /**
    * #2097, #2102, F06: what STEP and IGES of `target` write, without
    * writing them: the bodies, the mesh references left out by name, or why
    * there is no file. {@link exportExact} writes this same plan, read in
@@ -1041,6 +1056,18 @@ export interface ExactKernelAdapter {
     bodyIds: BodyId[],
     options?: ExportUnitOptions & { gapMm?: number }
   ): Promise<CncLayoutExport>;
+  /**
+   * L09, F06: that layout of `target`, scoped as STEP and IGES of it are
+   * (`planExactExport`): another row is applied here, a part Assemble draws
+   * from its own row refuses the layout by name, and with a failure reader
+   * (`options.failures`) the bodies a failed feature keeps out are left
+   * out and reported with the layout.
+   */
+  exportCncLayout(
+    document: ProjectDocument,
+    target: ExactExportTarget,
+    options?: ExportUnitOptions & { gapMm?: number } & ExactExportPlanOptions
+  ): Promise<PlannedCncLayoutExport>;
   /**
    * M16: the flat pattern of a sheet-metal feature — the flat sheet's
    * outline loops and its bend centre lines in the blank's sketch
@@ -1642,6 +1669,8 @@ type AssemblyExportRows = ReadonlyMap<
     built: ReadonlySet<BodyId>;
     /** The built bodies that are mesh references (#2102). */
     meshes: ReadonlySet<BodyId>;
+    /** What the row's build says of itself, for a failure reader. */
+    report?: ExportBuildReport;
   }
 >;
 
@@ -1685,12 +1714,15 @@ function assemblyExportBodyIds(
 function assemblyExportDraw(
   document: ProjectDocument,
   build: ExactBuildResult,
-  rows: AssemblyExportRows
+  rows: AssemblyExportRows,
+  /**
+   * #2254: says which feature's failure in a part's own row left the part
+   * unbuilt (`AssemblyRowDraw.failed`), from that row's build report.
+   */
+  failures?: ExactExportFailureReader
 ): AssemblyRowDraw {
   const live = exportBuiltBody(build);
-  const builtIn = new Map(
-    [...rows.values()].map((row) => [row.document, row.built])
-  );
+  const rowOf = new Map([...rows.values()].map((row) => [row.document, row]));
   return assemblyRowDraw(
     assemblyRowDrawnParts(
       document,
@@ -1698,7 +1730,15 @@ function assemblyExportDraw(
       (built, bodyId) =>
         built === document
           ? live(bodyId)
-          : (builtIn.get(built)?.has(bodyId) ?? false)
+          : (rowOf.get(built)?.built.has(bodyId) ?? false),
+      failures
+        ? (built, component) => {
+            const report = rowOf.get(built)?.report;
+            return report
+              ? failures.rowFailure(built, report, component)
+              : null;
+          }
+        : undefined
     ).filter((part) => !part.pending)
   );
 }
@@ -1733,9 +1773,35 @@ function assemblyExportRowRefusal(
 }
 
 /**
- * #2097, #2102, F06: the one place that decides what STEP and IGES of a
- * document write, read over the exact builds the file is written from.
- * Each scoped body is read where the file would take it from:
+ * What an export of a scope takes from the builds it is written from,
+ * before a writer makes it a file (`exactExportSelectionIn`).
+ */
+interface ExactExportSelection {
+  /** The exact bodies a file holds, in scope order. */
+  bodyIds: BodyId[];
+  /** The mesh references in scope, in scope order. */
+  meshes: { bodyId: BodyId; name: string }[];
+  /** Why no writer has a file to write, or null. */
+  refusal: string | null;
+  /** A scoped body the build holds nothing for, and no failure explains. */
+  unbuilt: BodyId | null;
+  /** What the build's failures keep out or mark, with a reader. */
+  failures?: ExactExportFailures;
+  /** The bodies a failure keeps out, said alone: why nothing is left. */
+  heldOutNote: string | null;
+  /**
+   * The failures again for a writer that holds fewer bodies than
+   * `bodyIds` (the cut layout, which lays out the flat ones): a body it
+   * leaves out is not said to be exported from stale geometry.
+   */
+  failuresOf?(written: readonly BodyId[]): ExactExportFailures;
+}
+
+/**
+ * #2097, #2102, F06: the one place that decides what STEP, IGES and the
+ * cut layout of a document write, read over the exact builds the file is
+ * written from. Each scoped body is read where the file would take it
+ * from:
  *
  * - A part Assemble draws from its own row is that row's body. A mesh
  *   reference there is left out and named; an exact body there refuses
@@ -1744,32 +1810,37 @@ function assemblyExportRowRefusal(
  * - A body its part's row does not show, a body a parameter hides, a
  *   consumed body and a suppressed one are not in the file.
  * - A mesh reference has no exact solid: left out and named.
- *
- * With no exact solid left the plan refuses: for mesh references alone it
- * names the mesh export, and for nothing at all it asks for a body.
+ * - #2254, #2255, with a reader of the build's failures (`failures`): a
+ *   body standing in for a step that failed to rebuild is left out, and
+ *   it, a body a failed feature built nothing for, and a part its own row
+ *   failed to build are counted and named; a written body built from
+ *   last-valid sketch geometry is counted and named too.
  */
-function exactExportPlanIn(
+function exactExportSelectionIn(
   document: ProjectDocument,
   build: ExactBuildResult,
   rows: AssemblyExportRows | null,
   scope: readonly BodyId[] | undefined,
-  rowName: string | null
-): ExactExportPlan {
-  const refuse = (refusal: string): ExactExportPlan => ({
+  failures: ExactExportFailureReader | undefined
+): ExactExportSelection {
+  const refuse = (refusal: string): ExactExportSelection => ({
     bodyIds: [],
-    meshReferences: [],
-    note: null,
+    meshes: [],
     refusal,
-    rowName
+    unbuilt: null,
+    heldOutNote: null
   });
-  const draw = rows ? assemblyExportDraw(document, build, rows) : null;
+  const draw = rows
+    ? assemblyExportDraw(document, build, rows, failures)
+    : null;
   const requested = scope
     ? [...new Set(scope)]
     : [
         ...new Set([
           ...documentShownBodies(document, build).map((body) => body.bodyId),
-          // A whole-model export: a part drawn from its row is in it too.
-          ...(draw ? draw.fromRow.keys() : [])
+          // A whole-model export: a part drawn from its row is in it too,
+          // and so is one its row failed to build, to be named.
+          ...(draw ? [...draw.fromRow.keys(), ...draw.failed.keys()] : [])
         ])
       ];
   const bodyNodes = new Map(
@@ -1799,42 +1870,143 @@ function exactExportPlanIn(
   if (exactParts.length > 0)
     return refuse(assemblyExportRowRefusal(document, exactParts));
   const hidden = getParameterHiddenBodyIds(document);
-  const bodyIds: BodyId[] = [];
-  const meshReferences: string[] = [];
+  const suppressed = (bodyId: BodyId) => {
+    const body = bodyNodes.get(bodyId);
+    const feature = body ? featureNodes.get(body.featureId) : undefined;
+    return Boolean(feature && isFeatureSuppressed(feature));
+  };
+  const exact: BodyId[] = [];
+  const meshes: ExactExportSelection['meshes'] = [];
   const named = new Set<AssemblyRowDrawnPart>();
+  // Scoped bodies the build holds nothing for, and parts their own row
+  // failed to build: a reader says which a failed feature explains.
+  const unbuilt: BodyId[] = [];
+  const rowFailed: AssemblyRowDrawnPart[] = [];
   for (const bodyId of requested) {
-    if (draw?.removed.has(bodyId)) continue;
+    if (draw?.removed.has(bodyId)) {
+      const part = draw.failed.get(bodyId);
+      if (part && !rowFailed.includes(part)) rowFailed.push(part);
+      continue;
+    }
     const part = fromRow.get(bodyId);
     if (part) {
       if (!named.has(part)) {
         named.add(part);
-        meshReferences.push(nameOf(bodyId, part));
+        meshes.push({ bodyId, name: nameOf(bodyId, part) });
       }
       continue;
     }
     if (hidden.has(bodyId) || build.consumed.has(bodyId)) continue;
     const shape = build.shapes.get(bodyId);
     if (!shape) {
-      const body = bodyNodes.get(bodyId);
-      const feature = body ? featureNodes.get(body.featureId) : undefined;
-      if (feature && isFeatureSuppressed(feature)) continue;
-      return refuse(`Body ${bodyId} has no exact geometry.`);
+      if (!suppressed(bodyId)) unbuilt.push(bodyId);
+      continue;
     }
-    if (shape.referenceMesh) meshReferences.push(nameOf(bodyId));
-    else if (shape.solids.length > 0) bodyIds.push(bodyId);
+    if (shape.referenceMesh) meshes.push({ bodyId, name: nameOf(bodyId) });
+    else if (shape.solids.length > 0) exact.push(bodyId);
   }
-  if (bodyIds.length === 0)
+  if (!failures)
+    return {
+      bodyIds: exact,
+      meshes,
+      refusal: null,
+      unbuilt: unbuilt[0] ?? null,
+      heldOutNote: null
+    };
+  // A whole-model export owes a note for every body the document records
+  // that nothing built, whether or not a list named it.
+  const candidates = scope
+    ? unbuilt
+    : [
+        ...new Set([
+          ...unbuilt,
+          ...[...bodyNodes.keys()].filter(
+            (bodyId) =>
+              !build.shapes.has(bodyId) &&
+              !hidden.has(bodyId) &&
+              !draw?.removed.has(bodyId) &&
+              !fromRow.has(bodyId) &&
+              !suppressed(bodyId)
+          )
+        ])
+      ];
+  const report = exportBuildReport(document, build);
+  const read = (written: readonly BodyId[]) =>
+    failures.read({
+      document,
+      build: report,
+      written,
+      unbuilt: candidates,
+      rowFailed
+    });
+  const first = read(exact);
+  const withheld = new Set(first.withheld);
+  const omitted = new Set(first.omitted);
+  const kept = exact.filter((bodyId) => !withheld.has(bodyId));
+  const said = ({
+    heldOut,
+    stale,
+    note
+  }: ExactExportFailureRead): ExactExportFailures => ({
+    heldOut,
+    stale,
+    note
+  });
+  return {
+    bodyIds: kept,
+    meshes,
+    refusal: null,
+    unbuilt: unbuilt.find((bodyId) => !omitted.has(bodyId)) ?? null,
+    failures: said(first),
+    heldOutNote: first.heldOutNote,
+    failuresOf: (written) => {
+      const held = new Set(written);
+      return said(
+        read([...first.withheld, ...kept.filter((bodyId) => held.has(bodyId))])
+      );
+    }
+  };
+}
+
+/**
+ * #2097, #2102, F06: what STEP and IGES of a selection write
+ * (`exactExportSelectionIn`), as the plan the controls read. With no exact
+ * solid left the plan refuses: for mesh references it names the mesh
+ * export, for bodies a failure holds back it names them and the failure
+ * (after the mesh references, when the scope holds both: the mesh export
+ * is not why a failed body is missing), and for nothing at all it asks for
+ * a body.
+ */
+function exactExportPlanOf(
+  selection: ExactExportSelection,
+  rowName: string | null
+): ExactExportPlan {
+  const refuse = (refusal: string): ExactExportPlan => ({
+    bodyIds: [],
+    meshReferences: [],
+    note: null,
+    refusal,
+    rowName
+  });
+  if (selection.refusal !== null) return refuse(selection.refusal);
+  if (selection.unbuilt !== null)
+    return refuse(`Body ${selection.unbuilt} has no exact geometry.`);
+  const meshReferences = selection.meshes.map((mesh) => mesh.name);
+  if (selection.bodyIds.length === 0)
     return refuse(
       meshReferences.length > 0
-        ? meshReferenceOnlyMessage(meshReferences)
-        : EXACT_EXPORT_EMPTY_MESSAGE
+        ? [meshReferenceOnlyMessage(meshReferences), selection.heldOutNote]
+            .filter((part) => part !== null)
+            .join(' ')
+        : (selection.heldOutNote ?? EXACT_EXPORT_EMPTY_MESSAGE)
     );
   return {
-    bodyIds,
+    bodyIds: selection.bodyIds,
     meshReferences,
     note: meshReferenceOmissionMessage(meshReferences),
     refusal: null,
-    rowName
+    rowName,
+    ...(selection.failures ? { failures: selection.failures } : {})
   };
 }
 
@@ -2123,6 +2295,65 @@ export interface ExactExportPlanOptions {
     source: ProjectDocument,
     row: ProjectDocument
   ): Promise<ProjectDocument>;
+  /**
+   * #2254, #2255: reads what the failures of the build a file is written
+   * from keep out of it or mark in it. The plan leaves out and counts what
+   * it says (`ExactExportPlan.failures`), and the exporter writes that
+   * plan. Without it a failed step's stand-in is written like any body.
+   */
+  failures?: ExactExportFailureReader;
+}
+
+/**
+ * #2254, #2255: how a plan reads a build's failed steps and broken sketch
+ * projections. The attribution (which body a failure stands in for, which
+ * it left unbuilt, which a broken projection feeds) is the caller's: it is
+ * the one the model on screen is read by, so a file and the screen agree.
+ */
+export interface ExactExportFailureReader {
+  /**
+   * The feature whose failure in `row`'s own build left `component`
+   * without a body there, or null when the row leaves the part out on
+   * purpose.
+   */
+  rowFailure(
+    row: ProjectDocument,
+    build: ExportBuildReport,
+    component: AssemblyComponent
+  ): AssemblyRowFailure | null;
+  /** What `build`'s failures mean for a file of `written`. */
+  read(input: {
+    /** The document the file is built from: a named row, applied. */
+    document: ProjectDocument;
+    build: ExportBuildReport;
+    /** The bodies the file would hold, in order, failures aside. */
+    written: readonly BodyId[];
+    /** Bodies in scope the build holds nothing for. */
+    unbuilt: readonly BodyId[];
+    /** Assembly parts in scope their own row failed to build. */
+    rowFailed: readonly AssemblyRowDrawnPart[];
+  }): ExactExportFailureRead;
+}
+
+/** What {@link ExactExportFailureReader.read} says of one build. */
+export interface ExactExportFailureRead extends ExactExportFailures {
+  /** `written` bodies standing in for a failed step: left out. */
+  withheld: BodyId[];
+  /** `unbuilt` bodies a failed feature built nothing for: named. */
+  omitted: BodyId[];
+  /** The bodies a failure keeps out, said alone, or null for none. */
+  heldOutNote: string | null;
+}
+
+/** A cut layout written as its scope was planned (`exportCncLayout`). */
+export interface PlannedCncLayoutExport extends CncLayoutExport {
+  /** The exported row's name, for another row than the active one. */
+  rowName: string | null;
+  /**
+   * What the build's failures keep out of the layout or mark in it, read
+   * over the bodies it holds; absent without a reader.
+   */
+  failures?: ExactExportFailures;
 }
 
 /** A planned STEP or IGES file (`exportExact`) and the plan it wrote. */
@@ -6421,7 +6652,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
   private async assemblyExportRows(
     document: ProjectDocument,
     bodyIds?: readonly BodyId[],
-    onTransient?: () => void
+    onTransient?: () => void,
+    /** Keep each row build's report, for a failure reader. */
+    withReport = false
   ): Promise<AssemblyExportRows | null> {
     const rowIds = assemblyExportRowIds(document, bodyIds);
     if (rowIds.length === 0) return null;
@@ -6448,7 +6681,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
                 (bodyId) => build.shapes.get(bodyId)!.referenceMesh
               )
             );
-            return { built, meshes };
+            return {
+              built,
+              meshes,
+              ...(withReport ? { report: exportBuildReport(row, build) } : {})
+            };
           }
         );
         rows.set(rowId, { document: row, ...read });
@@ -6908,6 +7145,14 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     );
   }
 
+  async documentExportBuild(
+    document: ProjectDocument
+  ): Promise<ExportBuildReport> {
+    return this.withExportBuild(document, (_kernel, build) =>
+      exportBuildReport(document, build)
+    );
+  }
+
   async planExactExport(
     document: ProjectDocument,
     target: ExactExportTarget,
@@ -6980,14 +7225,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
   }
 
   /**
-   * #2097, #2102, F06: `operate` on the plan of `target` (`exactExportPlanIn`)
-   * inside the one exact build the file is written from, so the plan read
-   * before an export and the export itself cannot differ. Another row is
-   * applied here (`documentForConfigurationExport`), and a row that cannot
-   * be applied or built is a refusal naming it, handed to `refused` as no
-   * build holds it. A cancelled build throws.
+   * #2097, #2102, F06: `operate` on the plan of `target`
+   * (`exactExportPlanOf` its selection) inside the one exact build the
+   * file is written from, so the plan read before an export and the export
+   * itself cannot differ. A row that cannot be applied or built is a
+   * refusal naming it, handed to `refused` as no build holds it.
    */
-  private async withExactExportPlan<T>(
+  private withExactExportPlan<T>(
     source: ProjectDocument,
     target: ExactExportTarget,
     options: ExactExportPlanOptions,
@@ -6999,6 +7243,55 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     ) => T,
     refused: (plan: ExactExportPlan) => T
   ): Promise<T> {
+    return this.withExactExportSelection(
+      source,
+      target,
+      options,
+      (selection, { rowName, transient, document, kernel, build }) => {
+        const planned = exactExportPlanOf(selection, rowName);
+        return operate(
+          transient ? { ...planned, transient: true } : planned,
+          document,
+          kernel,
+          build
+        );
+      },
+      (refusal, rowName) =>
+        refused({
+          bodyIds: [],
+          meshReferences: [],
+          note: null,
+          refusal,
+          rowName
+        })
+    );
+  }
+
+  /**
+   * #2097, #2102, F06: `operate` on what an export of `target` takes from
+   * its builds (`exactExportSelectionIn`), inside the one exact build the
+   * file is written from. Another row is applied here
+   * (`documentForConfigurationExport`), and a row that cannot be applied
+   * or built is a refusal naming it, handed to `refused` as no build holds
+   * it. A cancelled build throws.
+   */
+  private async withExactExportSelection<T>(
+    source: ProjectDocument,
+    target: ExactExportTarget,
+    options: ExactExportPlanOptions,
+    operate: (
+      selection: ExactExportSelection,
+      context: {
+        rowName: string | null;
+        /** A build behind the selection held a failure of the moment. */
+        transient: boolean;
+        document: ProjectDocument;
+        kernel: RemusKernel;
+        build: ExactBuildResult;
+      }
+    ) => T,
+    refused: (refusal: string, rowName: string | null) => T
+  ): Promise<T> {
     const table = source.configurations;
     const row =
       target.rowId !== null && table && target.rowId !== table.activeRowId
@@ -7007,13 +7300,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     const rowName = row?.name ?? null;
     const refuse = (error: unknown): T => {
       const text = error instanceof Error ? error.message : String(error);
-      return refused({
-        bodyIds: [],
-        meshReferences: [],
-        note: null,
-        refusal: row ? exactExportRowRefusal(row.name, text) : text,
+      return refused(
+        row ? exactExportRowRefusal(row.name, text) : text,
         rowName
-      });
+      );
     };
     let document = source;
     if (row) {
@@ -7037,9 +7327,14 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     try {
       // A pinned row that cannot be applied or built is left out here, and
       // its part is drawn as the model has it (`assemblyExportRows`).
-      rows = await this.assemblyExportRows(document, scope, () => {
-        transient = true;
-      });
+      rows = await this.assemblyExportRows(
+        document,
+        scope,
+        () => {
+          transient = true;
+        },
+        options.failures !== undefined
+      );
     } catch (error) {
       if (isBuildCancelled(error)) throw error;
       return refuse(error);
@@ -7047,23 +7342,25 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     const state = { planned: false };
     try {
       return await this.withExportBuild(document, (kernel, build, built) => {
-        const planned = exactExportPlanIn(
+        const selection = exactExportSelectionIn(
           document,
           build,
           rows,
           scope,
-          rowName
+          options.failures
         );
-        const plan: ExactExportPlan =
-          transient || built.waiting
-            ? { ...planned, transient: true }
-            : planned;
         state.planned = true;
-        return operate(plan, document, kernel, build);
+        return operate(selection, {
+          rowName,
+          transient: transient || built.waiting,
+          document,
+          kernel,
+          build
+        });
       });
     } catch (error) {
       // What `operate` throws is said as it is; a build that failed before
-      // there was a plan is the plan's refusal.
+      // there was a selection is the refusal.
       if (isBuildCancelled(error) || state.planned) throw error;
       return refuse(error);
     }
@@ -7234,57 +7531,95 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     bodyIds: BodyId[],
     options: ExportUnitOptions & { gapMm?: number } = {}
   ): Promise<CncLayoutExport> {
+    const { text, placements, refused, warnings } = await this.exportCncLayout(
+      document,
+      { rowId: null, ...(bodyIds.length > 0 ? { bodyIds } : {}) },
+      options
+    );
+    return { text, placements, refused, warnings };
+  }
+
+  async exportCncLayout(
+    source: ProjectDocument,
+    target: ExactExportTarget,
+    options: ExportUnitOptions & {
+      gapMm?: number;
+    } & ExactExportPlanOptions = {}
+  ): Promise<PlannedCncLayoutExport> {
     const units = options.units ?? 'mm';
-    const requested =
-      bodyIds.length > 0 ? bodyIds : await this.documentExportBodyIds(document);
-    return this.withExportBuild(document, (kernel, build) => {
-      const hidden = getParameterHiddenBodyIds(document);
-      const parts: CncLayoutPart[] = [];
-      const refused: CncLayoutRefusal[] = [];
-      for (const bodyId of requested) {
-        if (hidden.has(bodyId) || build.consumed.has(bodyId)) continue;
-        const shape = build.shapes.get(bodyId);
-        if (!shape) continue;
-        const name = bodyName(document, bodyId);
-        if (shape.referenceMesh) {
-          refused.push({ bodyId, name, reason: 'mesh-reference' });
-          continue;
+    return this.withExactExportSelection(
+      source,
+      target,
+      options,
+      (selection, { rowName, document, kernel, build }) => {
+        // F06: a part Assemble draws from its own row is not the body this
+        // build holds, so the layout is refused by name, as STEP is.
+        if (selection.refusal !== null) throw new Error(selection.refusal);
+        const parts: CncLayoutPart[] = [];
+        const refused: CncLayoutRefusal[] = selection.meshes.map(
+          ({ bodyId, name }) => ({ bodyId, name, reason: 'mesh-reference' })
+        );
+        for (const bodyId of selection.bodyIds) {
+          const shape = build.shapes.get(bodyId)!;
+          const name = bodyName(document, bodyId);
+          shape.solids.forEach((solid, index) =>
+            parts.push({
+              bodyId,
+              name:
+                shape.solids.length > 1
+                  ? `${name} (${index + 1} of ${shape.solids.length})`
+                  : name,
+              solid
+            })
+          );
         }
-        shape.solids.forEach((solid, index) =>
-          parts.push({
-            bodyId,
-            name:
-              shape.solids.length > 1
-                ? `${name} (${index + 1} of ${shape.solids.length})`
-                : name,
-            solid
-          })
+        if (parts.length === 0 && refused.length === 0) {
+          // #2254: bodies a failed feature holds back are why, when they are.
+          throw new Error(
+            selection.heldOutNote ?? 'Select at least one body to export.'
+          );
+        }
+        // The solids are read where the build left them; uniform unit scaling
+        // commutes with projection, so the 2D output is scaled instead.
+        const { layout, refused: unflat } = cncLayout(kernel, parts, {
+          scale: exportLengthScale(document.units, units),
+          modelUnitMm: millimetresPerUnit(document.units),
+          outputUnitMm: millimetresPerUnit(units),
+          ...(options.gapMm !== undefined ? { gapMm: options.gapMm } : {})
+        });
+        refused.push(...unflat);
+        if (!layout) {
+          // #2254: with the bodies a failed feature holds back, which no
+          // refusal above names.
+          throw new Error(
+            [
+              `Nothing to lay out: ${refused.map(cncRefusalText).join('; ')}.`,
+              selection.heldOutNote
+            ]
+              .filter((part) => part !== null)
+              .join(' ')
+          );
+        }
+        // A body the layout leaves out is named once, as left out: the
+        // failures are read again over the bodies it holds, so none of
+        // them is also said to be exported from stale geometry.
+        const laid = new Set(layout.placements.map((entry) => entry.bodyId));
+        const failures = selection.failuresOf?.(
+          selection.bodyIds.filter((bodyId) => laid.has(bodyId))
         );
+        return {
+          text: writeDxf(layout.entities, { units, layers: layout.layers }),
+          placements: layout.placements,
+          refused,
+          warnings: refused.map(cncRefusalText),
+          rowName,
+          ...(failures ? { failures } : {})
+        };
+      },
+      (refusal) => {
+        throw new Error(refusal);
       }
-      if (parts.length === 0 && refused.length === 0) {
-        throw new Error('Select at least one body to export.');
-      }
-      // The solids are read where the build left them; uniform unit scaling
-      // commutes with projection, so the 2D output is scaled instead.
-      const { layout, refused: unflat } = cncLayout(kernel, parts, {
-        scale: exportLengthScale(document.units, units),
-        modelUnitMm: millimetresPerUnit(document.units),
-        outputUnitMm: millimetresPerUnit(units),
-        ...(options.gapMm !== undefined ? { gapMm: options.gapMm } : {})
-      });
-      refused.push(...unflat);
-      if (!layout) {
-        throw new Error(
-          `Nothing to lay out: ${refused.map(cncRefusalText).join('; ')}.`
-        );
-      }
-      return {
-        text: writeDxf(layout.entities, { units, layers: layout.layers }),
-        placements: layout.placements,
-        refused,
-        warnings: refused.map(cncRefusalText)
-      };
-    });
+    );
   }
 
   /**
@@ -8626,6 +8961,43 @@ export interface ExportBodySummary {
   bodyId: BodyId;
   name: string;
   meshReference?: true;
+}
+
+/**
+ * F06: what a document's own build says of the bodies an export of it
+ * writes (`documentExportBuild`).
+ */
+export interface ExportBuildReport {
+  /** The bodies an export writes (`documentExportBodies`). */
+  bodies: ExportBodySummary[];
+  /**
+   * Every body the build holds geometry for, and whether a later step
+   * consumed it. A body the document records that is absent here was built
+   * by nothing.
+   */
+  built: { bodyId: BodyId; consumed: boolean }[];
+  /** The build's typed feature-warning record. */
+  featureWarnings: FeatureWarning[];
+  /** Each linked sketch projection's state, by object id. */
+  sketchProjections: Record<string, SketchProjectionState>;
+}
+
+/** What `build` of `document` says of an export of it. */
+function exportBuildReport(
+  document: ProjectDocument,
+  build: ExactBuildResult
+): ExportBuildReport {
+  return {
+    bodies: documentShownBodies(document, build),
+    built: [...build.shapes.keys()].map((bodyId) => ({
+      bodyId,
+      consumed: build.consumed.has(bodyId)
+    })),
+    featureWarnings: structuredClone(build.featureWarnings),
+    sketchProjections: structuredClone(
+      Object.fromEntries(build.sketchProjections ?? [])
+    )
+  };
 }
 
 function shownExportBodies(

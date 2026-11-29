@@ -194,6 +194,12 @@ function rowDocument(
       bodyRepresentations:
         ready.bodyRepresentations as ProjectDocument['derived']['bodyRepresentations'],
       warnings: ready.warnings,
+      // The row's own attribution: Assemble's export scope reads which
+      // feature left a part unbuilt in its row (`exportRowDraw`). Session
+      // advice, as on the model: `attachDerivedState` would strip it.
+      ...(ready.featureWarnings
+        ? { featureWarnings: ready.featureWarnings }
+        : {}),
       // The build's own solve: sketches tied to a linked projection are
       // solved against the row's re-projected edge only here, so the
       // overlays (`resolvedSketchDocument`) draw them where the solids are.

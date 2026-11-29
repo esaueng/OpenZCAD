@@ -8,6 +8,7 @@ import type {
   BodyRepresentation,
   BodyId,
   EdgeTopology,
+  EdgeTopologyReferenceV5,
   FaceTopology,
   FaceTopologyReferenceV5,
   FeatureId
@@ -52,7 +53,11 @@ function bodyWith(
     bodyId: 'body_1' as BodyId,
     name: 'Part',
     source: 'primitive',
-    mesh: { kind: 'mesh', vertices: Float32Array.from([]), indices: Uint32Array.from([]) },
+    mesh: {
+      kind: 'mesh',
+      vertices: Float32Array.from([]),
+      indices: Uint32Array.from([])
+    },
     faceCount: faces.length,
     color: '#888888',
     exportableStep: true,
@@ -76,6 +81,26 @@ function lineage(name: string): FaceTopologyReferenceV5 {
       centroid: [0, 0, 0],
       analytic: { kind: 'none' },
       closure: { u: 'open', v: 'open' }
+    }
+  };
+}
+
+function sectionEdge(name: string, hash: number): EdgeTopologyReferenceV5 {
+  return {
+    kind: 'edge',
+    producingFeatureId: 'feature_1' as FeatureId,
+    lineageName: name,
+    currentHash: hash,
+    witnessVersion: 1,
+    witness: {
+      curveType: 'line',
+      length: 1,
+      closed: false,
+      endpoints: [
+        [0, 0, 0],
+        [1, 0, 0]
+      ],
+      midpoint: [0, 0, 0]
     }
   };
 }
@@ -151,6 +176,35 @@ describe('fail-closed topology resolution', () => {
     const twins = bodyWith([], [edge(3), edge(3)]);
     const found = resolveEdge(twins, { hash: 3 });
     expect(!found.ok && found.reason).toBe('ambiguous');
+  });
+
+  it('keeps a section cut edge on its name when another edge carries its old hash (review of #2462)', () => {
+    // A dimension on a 15 mm section edge whose jog moved (its hash is now
+    // 150): a 25 mm edge happens to carry the hash it was saved with. The
+    // name answers, as for any reference: the dimension stays on its edge.
+    const named = (hash: number, name: string): EdgeTopology => ({
+      ...edge(hash),
+      reference: sectionEdge(name, hash)
+    });
+    const body = bodyWith(
+      [],
+      [
+        named(150, 'section.edge.box.front@1'),
+        named(11, 'section.edge.box.front@2')
+      ]
+    );
+    const found = resolveEdge(body, {
+      hash: 11,
+      reference: sectionEdge('section.edge.box.front@1', 11)
+    });
+    expect(found.ok && found.index).toBe(0);
+    expect(found.ok && found.via).toBe('lineage');
+    // A name no edge carries any more: the hash answers.
+    const gone = resolveEdge(body, {
+      hash: 11,
+      reference: sectionEdge('section.edge.box.front@7', 11)
+    });
+    expect(gone.ok && gone.index).toBe(1);
   });
 
   it('has a plain-words message for every reason', () => {

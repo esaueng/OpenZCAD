@@ -1,7 +1,7 @@
 import {
   featureReplacedInputBody,
-  findSketch,
-  listFeaturesInOrder
+  listFeaturesInOrder,
+  listNodesByKind
 } from '@openzcad/document-core';
 import {
   transformStampBodyIds,
@@ -28,13 +28,38 @@ import {
   type FeatureKind,
   type FeatureWarning,
   type ProjectDocument,
-  type SketchId
+  type SketchId,
+  type SketchNode
 } from '@openzcad/shared';
 import {
   FeatureBuildError,
   featureFailedBefore,
   validatedFeatureRejection
 } from './featureValidation';
+import {
+  featureReadsStaleSketch,
+  sketchEntitiesFollowing
+} from './sketchReadProvenance';
+
+/**
+ * Every sketch id named anywhere in `data` (a record's `sketchId`): the
+ * only sketches the feature can read, since a reference to a sketch always
+ * names it.
+ */
+function namedSketchIds(data: FeatureData): Set<SketchId> {
+  const ids = new Set<SketchId>();
+  const visit = (value: unknown) => {
+    if (Array.isArray(value)) value.forEach(visit);
+    else if (value && typeof value === 'object') {
+      const record = value as Record<string, unknown>;
+      if (typeof record.sketchId === 'string')
+        ids.add(record.sketchId as SketchId);
+      Object.values(record).forEach(visit);
+    }
+  };
+  visit(data);
+  return ids;
+}
 
 // Every FeatureKind must be handled in the downstream walk below. The check is
 // structural (not behavioral): hole was once missing here, so downstream hole
@@ -99,7 +124,8 @@ export interface AffectedFeatureTarget {
  * Result features whose exact geometry depends on one edited source feature.
  *
  * Body dependencies are walked forward through history, including in-place
- * transforms/direct edits and sketches attached to an affected face. This is
+ * transforms/direct edits, sketches attached to an affected face, and what
+ * is built from a sketch's linked projection of an affected body. This is
  * intentionally document/history logic: the kernel still rebuilds the whole
  * candidate, while the UI uses this set to reject warnings only from the
  * branch the edit can actually change.
@@ -178,6 +204,24 @@ export function affectedFeatureTargets(
   const affectedDatums = new Set<FeatureId>(
     sourceDatumId ? [sourceDatumId] : []
   );
+  // Sketches that hold a linked projection of an affected body's edge, with
+  // the entities that follow it. Unlike a sketch on an affected plane, only
+  // what reads one of those entities is affected: a profile drawn on its
+  // own beside the projection does not move with the body.
+  // Keyed by id with the sketch itself, so a later feature reads only the
+  // sketches it names, each looked up once: the walk stays linear in the
+  // history however many sketches project an affected body (#2445).
+  const projectingSketches = new Map<
+    SketchId,
+    { sketch: SketchNode; following: ReadonlySet<string> }
+  >();
+  // Every sketch, indexed once per walk rather than found by a scan of the
+  // whole document for each sketch feature. The first node of an id wins,
+  // as `findSketch` (and so the kernel) reads it.
+  const sketches = new Map<SketchId, SketchNode>();
+  for (const sketch of listNodesByKind(document, 'sketch')) {
+    if (!sketches.has(sketch.sketchId)) sketches.set(sketch.sketchId, sketch);
+  }
   const planeAffected = (plane: DatumPlaneSource) =>
     plane.type === 'datum' || plane.type === 'datum-csys'
       ? affectedDatums.has(plane.datumFeatureId)
@@ -236,12 +280,24 @@ export function affectedFeatureTargets(
     assertAllFeatureKindsHandled(data.featureKind);
     switch (data.featureKind) {
       case 'sketch': {
-        const planeRef = findSketch(document, data.sketchId)?.planeRef;
+        const sketch = sketches.get(data.sketchId);
+        const planeRef = sketch?.planeRef;
         if (
           (planeRef?.type === 'face' || planeRef?.type === 'datum') &&
           planeAffected(planeRef as DatumPlaneSource)
         ) {
           affectedSketches.add(data.sketchId);
+        } else if (sketch) {
+          // A linked projection follows its source body: where that body
+          // stands in for a failed step, so does the edge the sketch reads,
+          // though the projection itself resolves.
+          const following = sketchEntitiesFollowing(
+            document,
+            sketch,
+            (bodyId) => affectedBodies.has(bodyId)
+          );
+          if (following.size > 0)
+            projectingSketches.set(data.sketchId, { sketch, following });
         }
         continue;
       }
@@ -411,6 +467,23 @@ export function affectedFeatureTargets(
         break;
     }
 
+    if (!affected && projectingSketches.size > 0) {
+      for (const sketchId of namedSketchIds(data)) {
+        const projecting = projectingSketches.get(sketchId);
+        if (
+          projecting &&
+          featureReadsStaleSketch(
+            document,
+            feature,
+            projecting.sketch,
+            projecting.following
+          )
+        ) {
+          affected = true;
+          break;
+        }
+      }
+    }
     if (!affected) {
       continue;
     }

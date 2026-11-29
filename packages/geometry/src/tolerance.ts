@@ -1,5 +1,7 @@
+import { MODEL_LENGTH_TOLERANCE } from '@openzcad/shared';
+
 /** Smallest linear tolerance used by geometry classification and healing. */
-export const GEOMETRY_LINEAR_TOLERANCE = 1e-6;
+export const GEOMETRY_LINEAR_TOLERANCE = MODEL_LENGTH_TOLERANCE;
 
 /** Relative component keeps comparisons useful for very large coordinates. */
 export const GEOMETRY_RELATIVE_TOLERANCE = 1e-10;

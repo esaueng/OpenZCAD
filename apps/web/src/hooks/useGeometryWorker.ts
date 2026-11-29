@@ -343,9 +343,9 @@ export interface GeometryWorkerApi {
       /** F06: write every body the document shows, ignoring `bodyIds`. */
       allShownBodies?: boolean;
       /**
-       * #2097, #2102, F06, 'step' and 'iges': another configuration row of
-       * `document`, which the worker applies and writes as the kernel plans
-       * it (`planExactExport`).
+       * #2097, #2102, F06, 'step', 'iges' and the cut layout: another
+       * configuration row of `document`, which the worker applies and
+       * writes as the kernel plans it (`planExactExport`).
        */
       rowId?: string;
       signal?: AbortSignal;

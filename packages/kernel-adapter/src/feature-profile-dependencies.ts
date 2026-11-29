@@ -4,11 +4,13 @@ import {
   resolveFontStyle,
   textFontProvider
 } from '@openzcad/geometry';
-import type {
-  FeatureNode,
-  ProjectDocument,
-  SketchNode,
-  SketchProfileReference
+import {
+  featureReadsDefaultProfile,
+  sketchDefaultProfile,
+  type FeatureNode,
+  type ProjectDocument,
+  type SketchNode,
+  type SketchProfileReference
 } from '@openzcad/shared';
 import { resolveRegionProfiles } from './region-profile';
 
@@ -53,6 +55,11 @@ export function featureProfileUsesObjects(
   objectIds: ReadonlySet<string>
 ): boolean {
   const { data } = feature;
+  if (featureReadsDefaultProfile(feature, sketch.sketchId))
+    return (
+      sketchDefaultProfile(sketch)?.entityIds.some((id) => objectIds.has(id)) ??
+      false
+    );
   let references: SketchProfileReference[];
   switch (data.featureKind) {
     case 'extrude':
@@ -62,15 +69,11 @@ export function featureProfileUsesObjects(
         : data.profile
           ? [data.profile]
           : [];
-      if (references.length) break;
-      return objectIds.has(sketch.objectIds[0] ?? '');
+      break;
     case 'revolve':
       if (data.sketchId !== sketch.sketchId) return false;
-      if (data.profile) {
-        references = [data.profile];
-        break;
-      }
-      return objectIds.has(sketch.objectIds[0] ?? '');
+      references = data.profile ? [data.profile] : [];
+      break;
     case 'loft':
       references = data.sections
         .filter((section) => section.sketchId === sketch.sketchId)

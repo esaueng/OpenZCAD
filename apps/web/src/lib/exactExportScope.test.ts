@@ -5,6 +5,7 @@ import { exportScope } from './exportScope';
 import {
   EXACT_EXPORT_CHECKING,
   exactExportControls,
+  exactExportFailureNote,
   readExactExportPlanAtClick,
   runExactExportClick,
   sameExportClickToken,
@@ -123,6 +124,39 @@ describe('STEP and IGES controls read the kernel plan (#2097, #2102)', () => {
       note: null,
       scopeLabel: null
     });
+  });
+});
+
+describe('the failure note a plan owes (#2254, #2255)', () => {
+  it('is the plan’s once one is read, and nobody’s before', () => {
+    const owed =
+      'Pad Body not exported: “Pad” failed to rebuild, so it has no geometry to write.';
+    // Nothing read, being read, refused or unreadable: the caller says what
+    // the model on screen shows.
+    expect(exactExportFailureNote({ status: 'unknown' })).toBeUndefined();
+    expect(exactExportFailureNote({ status: 'checking' })).toBeUndefined();
+    expect(
+      exactExportFailureNote({ status: 'failed', error: 'gone' })
+    ).toBeUndefined();
+    expect(
+      exactExportFailureNote({
+        status: 'ready',
+        plan: plan({ bodyIds: [], refusal: owed })
+      })
+    ).toBeUndefined();
+    // A plan that read its build: its note, or that it owes none.
+    expect(
+      exactExportFailureNote({
+        status: 'ready',
+        plan: plan({ failures: { heldOut: 1, stale: 0, note: owed } })
+      })
+    ).toBe(owed);
+    expect(
+      exactExportFailureNote({
+        status: 'ready',
+        plan: plan({ failures: { heldOut: 0, stale: 0, note: null } })
+      })
+    ).toBeNull();
   });
 });
 

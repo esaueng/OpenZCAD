@@ -169,6 +169,37 @@ describe('exportMesh (I04)', () => {
     );
   });
 
+  it('returns a row’s own count and scope with its file', async () => {
+    // The worker reads another row's scope from the row's own build, leaves
+    // out the bodies a failure holds back, and says so with the file: the
+    // job hands that on for the outcome, and tells the worker nothing to
+    // leave out.
+    const base = request();
+    const { input, jobs, exportModel } = request({
+      target: { ...base.input.target, allShownBodies: true }
+    });
+    const scope = {
+      heldOut: 1,
+      stale: 0,
+      note: 'Stock not exported: “Round” failed to rebuild.'
+    };
+    exportModel.mockResolvedValueOnce({
+      data: new Uint8Array([7]),
+      warnings: [],
+      bodyCount: 1,
+      scope
+    } as never);
+    exportMesh(input);
+    const produced = await jobs[0]!.produce({
+      signal: new AbortController().signal,
+      onState: () => {}
+    });
+    expect(produced).toMatchObject({ bodyCount: 1, scope });
+    const options = (exportModel.mock.calls[0] as unknown[])[3] as object;
+    expect(options).toMatchObject({ allShownBodies: true });
+    expect(options).not.toHaveProperty('excludeBodyIds');
+  });
+
   it('names a configuration in the label and the completion status', () => {
     const { input, jobs } = request({}, 'Wide');
     exportMesh(input);
