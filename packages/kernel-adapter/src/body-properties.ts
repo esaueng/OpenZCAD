@@ -33,6 +33,28 @@ function finiteNumbers(value: unknown, length: number): number[] | null {
   return numbers;
 }
 
+/**
+ * The kernel's `[Ixx, Iyy, Izz, Pxy, Pxz, Pyz]` as tensor entries.
+ *
+ * Remus stores PRODUCTS of inertia, `Pxy = +∫xy dm`, and negates them only
+ * when it builds its own matrix (`GProps::matrix_of_inertia`), which is the
+ * matrix its principal moments and axes are eigenpairs of. The app publishes
+ * that tensor, `Ixy = −∫xy dm` (#2353), so the three products flip sign here
+ * and nowhere else. The diagonal, moments and axes are unaffected.
+ */
+function inertiaTensorFromProducts(
+  values: readonly number[]
+): BodyMassProperties['inertia'] {
+  return [
+    values[0]!,
+    values[1]!,
+    values[2]!,
+    -values[3]!,
+    -values[4]!,
+    -values[5]!
+  ];
+}
+
 function vectorAt(values: readonly number[], at: number): Vector3 {
   return { x: values[at]!, y: values[at + 1]!, z: values[at + 2]! };
 }
@@ -85,14 +107,7 @@ export function readBodyMassProperties(
 
   return {
     centerOfMass: vectorAt(centerOfMass, 0),
-    inertia: [
-      inertia[0]!,
-      inertia[1]!,
-      inertia[2]!,
-      inertia[3]!,
-      inertia[4]!,
-      inertia[5]!
-    ],
+    inertia: inertiaTensorFromProducts(inertia),
     principalMoments: [
       principalMoments[0]!,
       principalMoments[1]!,

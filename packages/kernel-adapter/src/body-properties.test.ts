@@ -53,6 +53,17 @@ describe('reading mass properties', () => {
     ]);
   });
 
+  it('publishes tensor entries, flipping the kernel products (#2353)', () => {
+    // Remus hands over products of inertia (+∫xy dm); the published tensor
+    // is −∫xy dm. The diagonal, moments and axes pass through untouched.
+    const found = readBodyMassProperties(
+      stub(JSON.stringify({ ...COMPLETE, inertia: [7, 8, 9, 4, -5, 6] })),
+      1
+    );
+    expect(found?.inertia).toEqual([7, 8, 9, -4, 5, -6]);
+    expect(found?.principalMoments).toEqual([1, 2, 3]);
+  });
+
   it('accepts an already-parsed object, in case the binding changes', () => {
     expect(readBodyMassProperties(stub(COMPLETE), 1)).not.toBeNull();
   });

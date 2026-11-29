@@ -1,7 +1,8 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   addPrimitiveFeature,
-  createProjectDocument
+  createProjectDocument,
+  transformBody
 } from '@openzcad/document-core';
 import { toUserId, type UnitSystem } from '@openzcad/shared';
 import type { BodyMassProperties, ProjectDocument } from '@openzcad/shared';
@@ -221,4 +222,211 @@ describe('tensor, moments and axes agree', () => {
       expectEigenConsistent(await massOf(document));
     }
   }, 180_000);
+});
+
+/**
+ * #2353: a rotated body's products against the closed form R·D·Rᵀ.
+ *
+ * Every body above sits on the model axes, so its products are zero and a
+ * reversed sign is invisible. Here the primitive is turned about two axes, so
+ * all three products are large, and each is checked against the rotated
+ * body-frame tensor written out from the geometry. `inertia` is the TENSOR
+ * (`Ixy = −∫xy dm`), the matrix the panel prints and whose eigenpairs are the
+ * published moments and axes; R·D·Rᵀ is exactly that matrix.
+ *
+ * R is built here as Rz·Ry·Rx from the three elementary turns, the order a
+ * Move composes (`transformMatrix`). The centroid is checked against the same
+ * R about an off-body pivot first, so a wrong R fails as a wrong centroid
+ * rather than passing as a wrong tensor.
+ */
+type Matrix3 = [
+  [number, number, number],
+  [number, number, number],
+  [number, number, number]
+];
+
+function multiply(left: Matrix3, right: Matrix3): Matrix3 {
+  const out: Matrix3 = [
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0]
+  ];
+  for (let row = 0; row < 3; row += 1) {
+    for (let column = 0; column < 3; column += 1) {
+      for (let k = 0; k < 3; k += 1) {
+        out[row]![column]! += left[row]![k]! * right[k]![column]!;
+      }
+    }
+  }
+  return out;
+}
+
+function eulerRotation(degrees: { x: number; y: number; z: number }): Matrix3 {
+  const [a, b, c] = [degrees.x, degrees.y, degrees.z].map(
+    (value) => (value * Math.PI) / 180
+  ) as [number, number, number];
+  const rx: Matrix3 = [
+    [1, 0, 0],
+    [0, Math.cos(a), -Math.sin(a)],
+    [0, Math.sin(a), Math.cos(a)]
+  ];
+  const ry: Matrix3 = [
+    [Math.cos(b), 0, Math.sin(b)],
+    [0, 1, 0],
+    [-Math.sin(b), 0, Math.cos(b)]
+  ];
+  const rz: Matrix3 = [
+    [Math.cos(c), -Math.sin(c), 0],
+    [Math.sin(c), Math.cos(c), 0],
+    [0, 0, 1]
+  ];
+  return multiply(rz, multiply(ry, rx));
+}
+
+/** R·diag(d)·Rᵀ: the body-frame principal tensor on model axes. */
+function rotatedTensor(
+  rotation: Matrix3,
+  diagonal: readonly [number, number, number]
+): Matrix3 {
+  const scaled: Matrix3 = rotation.map((row) =>
+    row.map((value, column) => value * diagonal[column]!)
+  ) as Matrix3;
+  const transposed = [0, 1, 2].map((row) =>
+    [0, 1, 2].map((column) => rotation[column]![row]!)
+  ) as Matrix3;
+  return multiply(scaled, transposed);
+}
+
+const PIVOT = { x: 5, y: -4, z: 3 };
+
+function placed(
+  document: ProjectDocument,
+  rotationDeg: { x: number; y: number; z: number }
+): ProjectDocument {
+  return transformBody(document, {
+    name: 'Turn',
+    targetBodyId: document.bodyOrder.at(-1)!,
+    translation: { x: 0, y: 0, z: 0 },
+    rotationDeg,
+    pivot: PIVOT
+  }).document;
+}
+
+/**
+ * Pins the centroid at p + R·(c₀ − p), then all six tensor entries against
+ * R·D·Rᵀ. Products are compared to the trace so each tolerance means the
+ * same thing, and each is first required to be large enough that a reversed
+ * sign could not hide inside that tolerance.
+ */
+function expectRotatedTensor(
+  mass: BodyMassProperties,
+  rotationDeg: { x: number; y: number; z: number },
+  localCenter: readonly [number, number, number],
+  diagonal: readonly [number, number, number]
+): void {
+  const rotation = eulerRotation(rotationDeg);
+  const pivot = [PIVOT.x, PIVOT.y, PIVOT.z];
+  const center = [0, 1, 2].map(
+    (row) =>
+      pivot[row]! +
+      [0, 1, 2].reduce(
+        (sum, k) => sum + rotation[row]![k]! * (localCenter[k]! - pivot[k]!),
+        0
+      )
+  );
+  expect(mass.centerOfMass.x).toBeCloseTo(center[0]!, 9);
+  expect(mass.centerOfMass.y).toBeCloseTo(center[1]!, 9);
+  expect(mass.centerOfMass.z).toBeCloseTo(center[2]!, 9);
+
+  const expected = rotatedTensor(rotation, diagonal);
+  const trace = diagonal[0] + diagonal[1] + diagonal[2];
+  const [iXX, iYY, iZZ, iXY, iXZ, iYZ] = mass.inertia;
+  for (const [label, published, closed] of [
+    ['Ixx', iXX, expected[0][0]],
+    ['Iyy', iYY, expected[1][1]],
+    ['Izz', iZZ, expected[2][2]]
+  ] as const) {
+    expect(Math.abs(published - closed) / trace, label).toBeLessThan(1e-9);
+  }
+  for (const [label, published, closed] of [
+    ['Ixy', iXY, expected[0][1]],
+    ['Ixz', iXZ, expected[0][2]],
+    ['Iyz', iYZ, expected[1][2]]
+  ] as const) {
+    expect(Math.abs(closed) / trace, `${label} is large`).toBeGreaterThan(0.01);
+    expect(Math.abs(published - closed) / trace, label).toBeLessThan(1e-9);
+  }
+}
+
+describe('a rotated tensor (#2353)', () => {
+  // The issue's cylinder: r = 2.5, h = 7, standing on Z from the origin.
+  const radius = 2.5;
+  const height = 7;
+  const cylinderVolume = Math.PI * radius ** 2 * height;
+  const axial = (cylinderVolume * radius ** 2) / 2;
+  const transverse = (cylinderVolume * (3 * radius ** 2 + height ** 2)) / 12;
+  const cylinderCenter = [0, 0, height / 2] as const;
+  const cylinderDiagonal = [transverse, transverse, axial] as const;
+
+  // The issue's 4 × 6 × 2 box, its corner on the origin.
+  const boxVolume = 4 * 6 * 2;
+  const boxCenter = [2, 3, 1] as const;
+  const boxDiagonal = [
+    (boxVolume * (6 ** 2 + 2 ** 2)) / 12,
+    (boxVolume * (4 ** 2 + 2 ** 2)) / 12,
+    (boxVolume * (4 ** 2 + 6 ** 2)) / 12
+  ] as const;
+
+  it('has zero products when the turn is zero (control)', async () => {
+    const none = { x: 0, y: 0, z: 0 };
+    for (const [document, center, diagonal] of [
+      [
+        placed(primitive('cylinder', { radius, height }), none),
+        cylinderCenter,
+        cylinderDiagonal
+      ],
+      [
+        placed(primitive('box', { width: 4, height: 6, depth: 2 }), none),
+        boxCenter,
+        boxDiagonal
+      ]
+    ] as const) {
+      const mass = await massOf(document);
+      const trace = diagonal[0] + diagonal[1] + diagonal[2];
+      expect(mass.centerOfMass.x).toBeCloseTo(center[0], 9);
+      expect(mass.centerOfMass.y).toBeCloseTo(center[1], 9);
+      expect(mass.centerOfMass.z).toBeCloseTo(center[2], 9);
+      for (const [index, moment] of diagonal.entries()) {
+        expect(near(mass.inertia[index]!, moment)).toBeLessThan(1e-9);
+      }
+      for (const product of mass.inertia.slice(3)) {
+        expect(Math.abs(product) / trace).toBeLessThan(1e-9);
+      }
+    }
+  }, 120_000);
+
+  it('matches R·D·Rᵀ for a cylinder turned about X and Y', async () => {
+    const turn = { x: 35, y: -50, z: 0 };
+    const mass = await massOf(
+      placed(primitive('cylinder', { radius, height }), turn)
+    );
+    expectRotatedTensor(mass, turn, cylinderCenter, cylinderDiagonal);
+    // The axial moment is the smallest here (h > r·√3), and it belongs to
+    // the turned cylinder axis R·ẑ.
+    const axis = eulerRotation(turn).map((row) => row[2]);
+    const first = mass.principalAxes[0];
+    expect(
+      Math.abs(first.x * axis[0]! + first.y * axis[1]! + first.z * axis[2]!)
+    ).toBeCloseTo(1, 9);
+    expectEigenConsistent(mass);
+  }, 120_000);
+
+  it('matches R·D·Rᵀ for a box turned about X and Z', async () => {
+    const turn = { x: 25, y: 0, z: 40 };
+    const mass = await massOf(
+      placed(primitive('box', { width: 4, height: 6, depth: 2 }), turn)
+    );
+    expectRotatedTensor(mass, turn, boxCenter, boxDiagonal);
+    expectEigenConsistent(mass);
+  }, 120_000);
 });
