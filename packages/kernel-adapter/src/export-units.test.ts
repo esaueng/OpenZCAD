@@ -103,6 +103,24 @@ describe('declareStepLengthUnit', () => {
     );
   });
 
+  // #2511 review: a HEADER file name may spell an uncertainty entity; only
+  // DATA entity instances are restated.
+  it.each([
+    'UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-07), #1, example).step',
+    'UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(unknown), #1, example).step'
+  ])('leaves a HEADER file name %s as it is', (name) => {
+    const header = `ISO-10303-21;
+HEADER;
+FILE_NAME('${name}', '', (''), (''), 'remus', 'remus', '');
+ENDSEC;
+`;
+    const metre = declareStepLengthUnit(header + STEP, 'm');
+    expect(metre.startsWith(header)).toBe(true);
+    expect(metre).toContain(
+      '#4 = UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-10), #1,'
+    );
+  });
+
   it('refuses a writer whose unit it does not recognise, rather than mislabel', () => {
     const changed = STEP.replace('.MILLI.', '.MICRO.');
     expect(() => declareStepLengthUnit(changed, 'inch')).toThrow(

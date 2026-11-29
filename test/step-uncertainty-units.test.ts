@@ -106,3 +106,23 @@ it.each<[UnitSystem, string | null]>([
   },
   60_000
 );
+
+// #2511 review: a file name that spells an uncertainty entity reaches the
+// STEP HEADER verbatim; only the DATA section's uncertainty is restated.
+it.each([
+  'UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-07), #1, example).step',
+  'UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(unknown), #1, example).step'
+])(
+  'keeps the file name %s in a metre STEP header',
+  async (fileName) => {
+    const document = shimDocument();
+    const step = await kernel.exportStep(document, [...document.bodyOrder], {
+      units: 'm',
+      fileName
+    });
+    const header = step.slice(0, step.search(/^DATA;\s*$/m));
+    expect(header).toContain(`FILE_NAME('${fileName}',`);
+    expect(globalUncertainty(step).literal).toBe('1.E-10');
+  },
+  60_000
+);
