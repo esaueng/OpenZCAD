@@ -2800,7 +2800,7 @@ export function SettingsPage({
                             </strong>
                             <small>
                               {iosApp
-                                ? 'A private sign-in page asks for your email code, then the code the app shows. This device keeps only a rotating sign-in credential, in its Keychain.'
+                                ? 'A private sign-in page asks for your email code, then you tap Connect this app. This device keeps only a rotating sign-in credential, in its Keychain.'
                                 : 'The security check and email code stay in your browser. macOS stores only the rotating refresh credential in Keychain.'}
                             </small>
                           </span>
