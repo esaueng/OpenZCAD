@@ -25,6 +25,7 @@
 @import './components/start-screen.css';
 @import './components/share-page.css';
 @import './components/modals.css';
+@import './components/about.css';
 @import './components/responsive.css';
 @import './components/viewport-overlays.css';
 @import './components/motion.css';

@@ -426,6 +426,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'Frame rate overlay',
       'Export diagnostics',
       'Export interaction log',
+      'About OpenZCAD',
       'App version',
       'Geometry kernel',
       'Kernel version',
@@ -456,7 +457,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'release',
       'build',
       'reset settings',
-      'restore defaults'
+      'restore defaults',
+      'about',
+      'plans',
+      'pricing',
+      'premium',
+      'free plan',
+      'welcome'
     ]
   }
 ];
