@@ -11,6 +11,7 @@ import {
   importStepBody,
   listFeaturesInOrder,
   patternBody,
+  transformBody,
   type HoleInput
 } from '@openzcad/document-core';
 import {
@@ -22,6 +23,7 @@ import {
   drawingAnnotationError,
   toUserId,
   type BodyId,
+  type DerivedState,
   type DrawingAnnotation,
   type DrawingAnnotationId,
   type DrawingView,
@@ -37,6 +39,7 @@ import {
   resolveDrawingAnnotation,
   type AnnotationBodies
 } from '../apps/web/src/lib/drawing/annotations';
+import { holePositionAxes } from '../apps/web/src/lib/holePositionAxes';
 import {
   applyAnnotationPick,
   draftAnnotation,
@@ -684,31 +687,41 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
     adapter = await createExactKernelAdapter();
   });
 
-  /** The face of the last body facing up at its top. */
-  async function topFace(document: ProjectDocument) {
+  /** The face of the last body facing out at its top, or its bottom. */
+  async function endFace(
+    document: ProjectDocument,
+    side: 'top' | 'bottom' = 'top'
+  ) {
     const derived = await adapter.syncDocument(document);
     const body = derived.bodyRepresentations[last(document)]!;
+    const sign = side === 'top' ? 1 : -1;
     return body.topology!.faces.find(
       (candidate) =>
         candidate.geometry?.surfaceType === 'plane' &&
-        (candidate.geometry.normal?.z ?? 0) > 0.999 &&
+        sign * (candidate.geometry.normal?.z ?? 0) > 0.999 &&
         Math.abs(
           (candidate.geometry.centroid ?? candidate.geometry.center).z -
-            body.bbox.max.z
+            (side === 'top' ? body.bbox.max.z : body.bbox.min.z)
         ) < 1e-6
     )!;
   }
 
-  /** A hole down from the top at world (x, y). */
+  /** A hole into the top (or the bottom) at world (x, y). */
   async function drill(
     document: ProjectDocument,
     x: number,
     y: number,
-    input: Partial<HoleInput>
+    input: Partial<HoleInput>,
+    side: 'top' | 'bottom' = 'top'
   ): Promise<ProjectDocument> {
-    const face = await topFace(document);
-    // From the outer boundary's centroid, which no hole moves.
+    const face = await endFace(document, side);
+    // From the outer boundary's centroid, which no hole moves, along the
+    // face's own U and V.
     const centre = face.geometry!.outerCentroid!;
+    const axes = holePositionAxes(face.geometry!.normal!)!;
+    const off = { x: x - centre.x, y: y - centre.y, z: 0 };
+    const along = (axis: { x: number; y: number; z: number }) =>
+      off.x * axis.x + off.y * axis.y;
     return holeBody(document, {
       name: 'Hole',
       targetBodyId: last(document),
@@ -717,12 +730,48 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
       style: 'simple',
       diameter: 8,
       depthMode: 'through',
-      // The face's u runs along −y.
-      position: { u: centre.y - y, v: x - centre.x },
+      position: { u: along(axes.u), v: along(axes.v) },
       positionAnchor: 'outer-centroid',
       ...input
     }).document;
   }
+
+  /** `document` exported to STEP and imported into a project of its own. */
+  async function roundTrip(document: ProjectDocument) {
+    const built = await adapter.syncDocument(document);
+    expect(built.warnings).toEqual([]);
+    const stepText = await adapter.exportStep({ ...document, derived: built }, [
+      last(document)
+    ]);
+    const imported = importStepBody(
+      createProjectDocument('Imported', toUserId('user_m01')),
+      {
+        name: 'Imported',
+        artifactId: 'artifact_imported',
+        sourceName: 'imported.step',
+        stepText
+      }
+    ).document;
+    const derived = await adapter.syncDocument(imported);
+    expect(derived.warnings).toEqual([]);
+    return { document: imported, derived };
+  }
+
+  /** A 60 × 40 plate `depth` thick, its corner at the origin. */
+  function plateOf(depth: number) {
+    return addPrimitiveFeature(
+      createProjectDocument('Plate', toUserId('user_m01')),
+      {
+        name: 'Plate',
+        primitiveKind: 'box',
+        dimensions: { width: 60, height: 40, depth }
+      }
+    );
+  }
+
+  /** The callouts of `document` as built into `derived`. */
+  const calloutsOf = (document: ProjectDocument, derived: DerivedState) =>
+    holeCalloutLookup({ ...document, derived });
 
   const resolveTop = (
     document: ProjectDocument,
@@ -996,6 +1045,153 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
         holeCalloutLookup(imported)
       )
     ).toMatchObject({ ok: false, reason: 'no-holes' });
+  }, 180_000);
+  it('lists two blind bores that meet nowhere as the one the view looks into (round 2)', async () => {
+    // A 12 plate, Ø6 coaxial bores 3 deep from the top and 4 from the
+    // bottom, 5 of solid between them.
+    let source = plateOf(12);
+    source = await drill(source, 20, 20, {
+      diameter: 6,
+      depthMode: 'blind',
+      depth: 3
+    });
+    source = await drill(
+      source,
+      20,
+      20,
+      { diameter: 6, depthMode: 'blind', depth: 4 },
+      'bottom'
+    );
+    const { document, derived } = await roundTrip(source);
+    expect(resolveTop(document, derived.bodyRepresentations)).toMatchObject({
+      ok: true,
+      resolved: { rows: [['A1', '20', '20', 'Ø6 × 3 DEEP']] }
+    });
+    // From below, the other one.
+    const bottom: DrawingView = {
+      ...view(TOP, last(document)),
+      orientation: 'bottom'
+    };
+    expect(
+      sizes(
+        resolveDrawingAnnotation(
+          table(TOP),
+          bottom,
+          derived.bodyRepresentations,
+          'mm'
+        )
+      )
+    ).toEqual(['Ø6 × 4 DEEP']);
+  }, 180_000);
+
+  it('reads a through bore through by its own body, not a plate behind it (round 2)', async () => {
+    const { document, derived } = await roundTrip(
+      await drill(plateOf(12), 20, 20, { diameter: 6 })
+    );
+    const plate = last(document);
+    // A separate plate 1 below it, in the same view.
+    let backed = addPrimitiveFeature(document, {
+      name: 'Backing',
+      primitiveKind: 'box',
+      dimensions: { width: 60, height: 40, depth: 2 }
+    });
+    backed = transformBody(backed, {
+      name: 'Lower',
+      targetBodyId: last(backed),
+      translation: { x: 0, y: 0, z: -3 }
+    }).document;
+    const both = await adapter.syncDocument(backed);
+    expect(both.warnings).toEqual([]);
+    const top: DrawingView = {
+      ...view(TOP, plate),
+      bodyIds: [plate, last(backed)]
+    };
+    const read = (bodies: AnnotationBodies) =>
+      sizes(resolveDrawingAnnotation(table(TOP), top, bodies, 'mm'));
+    expect(read(derived.bodyRepresentations)).toEqual(['Ø6 THRU']);
+    expect(read(both.bodyRepresentations)).toEqual(['Ø6 THRU']);
+  }, 180_000);
+
+  it('tells modeled threads of one size apart by their own hole (round 2)', async () => {
+    // Two 1/4-20 taps through a 12 plate, threaded 5 and 8 deep.
+    let document = plateOf(12);
+    const tap = (length: number): Partial<HoleInput> => ({
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: { length }
+    });
+    document = await drill(document, 15, 22, tap(5));
+    document = await drill(document, 38, 13, tap(8));
+    const derived = await adapter.syncDocument(document);
+    const body = derived.bodyRepresentations[last(document)]!;
+    // Neither bore names its hole.
+    expect(
+      body.topology!.faces.some((face) =>
+        /hole\.face\.bore$/.test(face.reference?.lineageName ?? '')
+      )
+    ).toBe(false);
+    const resolved = resolveTop(
+      document,
+      derived.bodyRepresentations,
+      calloutsOf(document, derived)
+    );
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok || resolved.resolved.kind !== 'hole-table') return;
+    expect(resolved.resolved.rows.map((row) => row.slice(1)).sort()).toEqual([
+      ['15', '22', '1/4-20 UNC × 5 DEEP, Ø5.11 THRU'],
+      ['38', '13', '1/4-20 UNC × 8 DEEP, Ø5.11 THRU']
+    ]);
+    expect(resolved.resolved.unread).toBeUndefined();
+    // Where it cannot tell whose axis is whose, it lists neither as a bare
+    // drill: both are unread.
+    const blind = holeCalloutLookup(document);
+    expect(blind.holeAxis?.(lastFeature(document))).toBeNull();
+    expect(
+      resolveTop(document, derived.bodyRepresentations, blind)
+    ).toMatchObject({ ok: false, reason: 'holes-unread' });
+  }, 180_000);
+
+  it('reads a stepped blind hole’s depth from its entry, and draws it whole (round 2)', async () => {
+    let source = plateOf(12);
+    source = await drill(source, 15, 20, {
+      style: 'counterbore',
+      diameter: 6,
+      depthMode: 'blind',
+      depth: 9,
+      counterboreDiameter: 10,
+      counterboreDepth: 3
+    });
+    source = await drill(source, 45, 20, {
+      style: 'countersink',
+      diameter: 6,
+      depthMode: 'blind',
+      depth: 7,
+      countersinkDiameter: 12,
+      countersinkAngleDeg: 90
+    });
+    const built = await adapter.syncDocument(source);
+    // The model's own table: depth from the entry face.
+    expect(sizes(resolveTop(source, built.bodyRepresentations))).toEqual([
+      'Ø6 × 7 DEEP',
+      'Ø6 × 9 DEEP'
+    ]);
+    const { document, derived } = await roundTrip(source);
+    const resolved = resolveTop(document, derived.bodyRepresentations);
+    expect(sizes(resolved)).toEqual([
+      'Ø6 × 9 DEEP, CBORE Ø10 × 3 DEEP',
+      'Ø6 × 7 DEEP, CSK Ø12 × 90°'
+    ]);
+    // Drawn on the sheet as it reads: no size cut short.
+    if (!resolved.ok) return;
+    const laid = layoutAnnotation(
+      resolved.resolved,
+      (u, v) => [u, v],
+      1,
+      [100, 100]
+    );
+    const drawn = laid.texts.map((text) => text.text);
+    expect(drawn).toContain('Ø6 × 9 DEEP, CBORE Ø10 × 3 DEEP');
+    expect(drawn).toContain('Ø6 × 7 DEEP, CSK Ø12 × 90°');
+    expect(drawn.some((text) => text.endsWith('...'))).toBe(false);
   }, 180_000);
 });
 

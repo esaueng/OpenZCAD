@@ -6,7 +6,8 @@ import {
   type AssemblyBomTable,
   getParameterScope,
   holeCallout,
-  holeOfBoreFace
+  holeOfBoreFace,
+  resolveParamValue
 } from '@openzcad/document-core';
 import {
   drawingViewFrame,
@@ -64,6 +65,11 @@ import {
   resolveFace,
   topologyResolutionMessage
 } from '../topologyResolution';
+import {
+  holeAnchorPoint,
+  holePositionAxes,
+  savedHoleAnchor
+} from '../holePositionAxes';
 import {
   viewPaperPerModelUnit,
   clipPolylineToCircle,
@@ -186,7 +192,81 @@ export type HoleCalloutLookup = ((
    * thread's bore matches, whose faces name no hole (#2170). Absent, none.
    */
   holeIds?: (viewId?: DrawingViewId) => readonly FeatureId[];
+  /**
+   * Where hole `featureId` drills its one bore, on its entry face and into
+   * the body, as the build places it from the face it was drilled into;
+   * null where that is not known here (a hole on sketch points, a face the
+   * build no longer has). A hole table tells modeled threads of one size
+   * apart by it (round-2 review).
+   */
+  holeAxis?: (
+    featureId: FeatureId,
+    viewId?: DrawingViewId
+  ) => { point: Vector3; direction: Vector3 } | null;
 };
+
+/**
+ * Where hole `featureId` of `document` drills its one bore, read from the
+ * entry face of its target body in the document's build as the hole
+ * builder places it (`holeWorldPosition`); null where that cannot be read.
+ */
+function documentHoleAxis(
+  document: ProjectDocument,
+  featureId: FeatureId,
+  scope: Record<string, number>
+): { point: Vector3; direction: Vector3 } | null {
+  const node = Object.values(document.nodes).find(
+    (candidate) =>
+      candidate.kind === 'feature' && candidate.featureId === featureId
+  );
+  const data =
+    node?.kind === 'feature' && node.data.featureKind === 'hole'
+      ? node.data
+      : null;
+  if (!data || data.points) return null;
+  const faces =
+    document.derived?.bodyRepresentations?.[data.targetBodyId]?.topology
+      ?.faces ?? [];
+  const reference = data.faceReference;
+  const face =
+    (reference
+      ? faces.find(
+          (candidate) =>
+            candidate.reference?.producingFeatureId ===
+              reference.producingFeatureId &&
+            candidate.reference.lineageName === reference.lineageName
+        )
+      : undefined) ??
+    faces.find((candidate) => candidate.hash === data.faceHash);
+  const normal = face?.geometry?.normal;
+  if (!face?.geometry || !normal) return null;
+  const anchor = holeAnchorPoint(
+    face.geometry,
+    savedHoleAnchor(data.positionAnchor)
+  );
+  const axes = holePositionAxes(normal);
+  if (!anchor || !axes) return null;
+  try {
+    const u = resolveParamValue(
+      data.position.u,
+      scope,
+      'hole position',
+      document.units
+    );
+    const v = resolveParamValue(
+      data.position.v,
+      scope,
+      'hole position',
+      document.units
+    );
+    return {
+      point: add(anchor, add(scale(axes.u, u), scale(axes.v, v))),
+      direction: scale(normal, -1)
+    };
+  } catch {
+    return null;
+  }
+}
 
 /** The holes of `document`, in history order. */
 function documentHoleIds(document: ProjectDocument): FeatureId[] {
@@ -208,6 +288,10 @@ export function holeCalloutLookup(
   const scope = getParameterScope(document).scope;
   const read = new Map<FeatureId, HoleCallout | null>();
   const holeIds = documentHoleIds(document);
+  const axes = new Map<
+    FeatureId,
+    { point: Vector3; direction: Vector3 } | null
+  >();
   const lookup: HoleCalloutLookup = (featureId) => {
     if (!read.has(featureId)) {
       read.set(featureId, holeCallout(document, featureId, scope));
@@ -215,6 +299,11 @@ export function holeCalloutLookup(
     return read.get(featureId)!;
   };
   lookup.holeIds = () => holeIds;
+  lookup.holeAxis = (featureId) => {
+    if (!axes.has(featureId))
+      axes.set(featureId, documentHoleAxis(document, featureId, scope));
+    return axes.get(featureId)!;
+  };
   return lookup;
 }
 
@@ -228,11 +317,18 @@ export function holeCalloutSnapshot(
 ): HoleCalloutLookup {
   const scope = getParameterScope(document).scope;
   const read = new Map<FeatureId, HoleCallout | null>();
-  for (const featureId of documentHoleIds(document))
+  const axes = new Map<
+    FeatureId,
+    { point: Vector3; direction: Vector3 } | null
+  >();
+  for (const featureId of documentHoleIds(document)) {
     read.set(featureId, holeCallout(document, featureId, scope));
+    axes.set(featureId, documentHoleAxis(document, featureId, scope));
+  }
   const holeIds = [...read.keys()];
   const lookup: HoleCalloutLookup = (featureId) => read.get(featureId) ?? null;
   lookup.holeIds = () => holeIds;
+  lookup.holeAxis = (featureId) => axes.get(featureId) ?? null;
   return lookup;
 }
 
@@ -256,6 +352,10 @@ export function viewHoleCallouts(
     viewId === undefined || !rows.has(viewId)
       ? (active.holeIds?.() ?? [])
       : (rows.get(viewId)?.holeIds?.() ?? []);
+  lookup.holeAxis = (featureId, viewId) =>
+    viewId === undefined || !rows.has(viewId)
+      ? (active.holeAxis?.(featureId) ?? null)
+      : (rows.get(viewId)?.holeAxis?.(featureId) ?? null);
   return lookup;
 }
 
@@ -4075,7 +4175,7 @@ function coveredFromEye(
 
 /**
  * The hole a face of a hole names by any of its roles (its bore,
- * counterbore, shoulder or floor), through feature-pattern copies as
+ * counterbore, countersink, shoulder or floor), through feature-pattern copies as
  * {@link tableHoleOf} reads a bore's.
  */
 function holeOfHoleFace(reference: {
@@ -4085,27 +4185,34 @@ function holeOfHoleFace(reference: {
   return tableHoleOf({
     ...reference,
     lineageName: reference.lineageName.replace(
-      /\.(?:counterbore|shoulder|floor)$/,
+      /\.(?:counterbore|countersink|shoulder|floor)$/,
       '.bore'
     )
   });
 }
 
 /**
- * The widest share of a turn round its axis that the concave cylinders
- * about one axis may leave out and still be a bore, which a hole table
- * lists; leaving out half a turn or more they are a blend, a slot's end or
- * a notch, which it does not.
+ * The widest share of a turn round its axis that the concave cylinders of
+ * one hole may leave out and still be a bore, which a hole table lists;
+ * leaving out half a turn or more they are a blend, a slot's end or a
+ * notch, which it does not.
  */
 const BORE_GAP_LISTED = Math.PI / 2;
 const BORE_GAP_NOT_A_HOLE = Math.PI;
 
-/** One cylinder down a view's axis that no hole's bore names. */
+/**
+ * One cylinder or cone down a view's axis that no hole's bore names: a
+ * piece of a hole read from its geometry.
+ */
 interface LoosePiece {
+  kind: 'cylinder' | 'cone';
   face: FaceTopology;
   u: number;
   v: number;
+  /** A cylinder's radius; a cone's widest, its rim's. */
   radius: number;
+  /** A cone's half angle, in radians. */
+  halfAngle?: number;
   /** Its ends along the view's direction, the nearer the eye first. */
   near: number;
   far: number;
@@ -4116,20 +4223,28 @@ interface LoosePiece {
 }
 
 /**
- * A cylinder's sense and its corners' angles round its axis, from its
- * triangles: a bore's outward normals point into its axis, a boss's out of
- * it. A face the mesh does not show is a bore only where the kernel proved
- * it a through hole.
+ * A face's sense and its corners round the axis through `center` along the
+ * view, from its triangles: a bore's outward normals point into its axis,
+ * a boss's out of it. With the corners' extent along the view and their
+ * widest distance from the axis. A face the mesh does not show is a bore
+ * only where the kernel proved it a through hole.
  */
 function readLoosePiece(
   mesh: { vertices: Float32Array; indices: Uint32Array } | undefined,
   face: FaceTopology,
   center: Vector3,
   frame: ReturnType<typeof drawingViewFrame>
-): Pick<LoosePiece, 'sense' | 'angles'> {
+): Pick<LoosePiece, 'sense' | 'angles'> & {
+  near: number;
+  far: number;
+  rim: number;
+} {
   const angles: number[] = [];
   let inward = 0;
   let outward = 0;
+  let near = Infinity;
+  let far = -Infinity;
+  let rim = 0;
   const p = mesh?.vertices;
   const indices = mesh?.indices;
   if (p && indices) {
@@ -4154,7 +4269,13 @@ function readLoosePiece(
       else outward += facing;
       for (const corner of corners) {
         const r = sub(corner, center);
-        angles.push(Math.atan2(dot(r, frame.up), dot(r, frame.x)));
+        const x = dot(r, frame.x);
+        const y = dot(r, frame.up);
+        angles.push(Math.atan2(y, x));
+        rim = Math.max(rim, Math.hypot(x, y));
+        const t = dot(corner, frame.direction);
+        near = Math.min(near, t);
+        far = Math.max(far, t);
       }
     }
   }
@@ -4166,7 +4287,7 @@ function readLoosePiece(
         : face.geometry?.featureType === 'through-hole'
           ? 'bore'
           : 'unknown';
-  return { sense, angles };
+  return { sense, angles, near, far, rim };
 }
 
 /** The widest share of a turn `angles` leave out, from 0 to 2π. */
@@ -4191,19 +4312,26 @@ const measuredKey = (n: number) => Number(n.toPrecision(9));
  *
  * A bore whose face's lineage names its hole (the hole's own, at sketch
  * points, or an M02 pattern copy's) is sized by the hole's callout, written
- * once per bore. Any other bore is read from its geometry (#2092, #2081):
- * the concave cylinders about one axis of one body that go round it as a
- * bore does are one hole, sized by the narrowest of them, THRU unless
- * something closes its far end, with a counterbore where one wider
- * cylinder opens onto it. A bore a modeled thread cut (#2170) is such
- * cylinders, the thread's crests and roots, none of which names its hole:
- * it takes the callout of the hole another face of it still names, else of
- * the modeled tapped hole its sizes match, when every such hole calls it
- * out alike. A cylinder that faces out of its axis (a boss), or cylinders
- * that leave half a turn of it or more (a blend, a slot's end), are no
- * hole. A bore the table still cannot read (most of a turn, or one whose
- * sense the mesh cannot tell) is counted in `unread`, never left out
- * unsaid; with none it can read, the table breaks with that count.
+ * once per bore. Any other bore is read from its geometry (#2092, #2081).
+ * The concave cylinders and cones about one axis of one body that follow
+ * on from each other along it, with no material between, are one hole
+ * (two blind bores that meet nowhere are two, round-2 review). It opens
+ * where nothing of its own body closes its end within a radius of it, THRU
+ * where it opens at both. It is sized by its narrowest cylinder, its depth
+ * read from the entry, as a hole's callout reads it (round-2 review): with
+ * `CBORE Ø × depth DEEP` where one wider cylinder opens onto it, and `CSK
+ * Ø × angle` where a cone opens onto it. A bore a modeled thread cut
+ * (#2170) is such cylinders, the thread's crests and roots, none of which
+ * names its hole: it takes the callout of the hole another face of it
+ * still names, else of the modeled tapped hole of its sizes whose axis is
+ * its own (round-2 review), else of the modeled tapped holes of its sizes
+ * when they all call it out alike; tapped holes of its sizes it cannot
+ * tell apart leave it unread. A cylinder that faces out of its axis (a
+ * boss), or cylinders that leave half a turn of it or more (a blend, a
+ * slot's end), are no hole. A bore the table cannot read (most of a turn,
+ * one whose sense the mesh cannot tell, or a thread it cannot tell between
+ * holes) is counted in `unread`, never left out unsaid; with none it can
+ * read, the table breaks with that count.
  *
  * Only the bores the view shows (review): one whose opening the bodies
  * cover is left out unless the view draws hidden lines, and a detail lists
@@ -4238,6 +4366,14 @@ function holeTable(
     /** Empty for a bore read from its geometry alone. */
     holeId: string;
   }[] = [];
+  /** Where named bores run along the view, so their other pieces join them. */
+  const named: {
+    bodyId: string;
+    u: number;
+    v: number;
+    near: number;
+    far: number;
+  }[] = [];
   let unread = 0;
   const meshes = view.bodyIds
     .map((bodyId) => annotationBody(bodies, view, bodyId)?.mesh)
@@ -4249,6 +4385,8 @@ function holeTable(
   ) =>
     Math.hypot(a.u - b.u, a.v - b.v) <=
     HOLE_TABLE_TOLERANCE * Math.max(1, Math.abs(b.u), Math.abs(b.v));
+  const tolerance = (n: number) =>
+    HOLE_TABLE_TOLERANCE * Math.max(1, Math.abs(n));
   // Covered only where its whole opening is: the centre and a ring just
   // inside the rim (re-check: a strip across the middle hides the centre,
   // not the bore).
@@ -4327,11 +4465,44 @@ function holeTable(
     const loose: LoosePiece[] = [];
     for (const face of body.topology?.faces ?? []) {
       const geometry = face.geometry;
+      const type = geometry?.surfaceType.toLowerCase();
       if (
-        geometry?.surfaceType.toLowerCase() !== 'cylinder' ||
-        !geometry.axisStart ||
-        !geometry.axisEnd
-      )
+        geometry &&
+        type === 'cone' &&
+        geometry.apex &&
+        geometry.axis &&
+        geometry.halfAngle !== undefined &&
+        Math.abs(
+          Math.abs(dot(geometry.axis, frame.direction)) /
+            Math.max(norm(geometry.axis), 1e-12) -
+            1
+        ) <= HOLE_TABLE_TOLERANCE
+      ) {
+        // A cone opening onto a bore (a countersink, a drill point).
+        const at = projectToView(frame, geometry.apex);
+        if (
+          view.detail &&
+          Math.hypot(at.u - view.detail.center.u, at.v - view.detail.center.v) >
+            view.detail.radius
+        )
+          continue;
+        const read = readLoosePiece(body.mesh, face, geometry.apex, frame);
+        if (read.near > read.far) continue;
+        loose.push({
+          kind: 'cone',
+          face,
+          u: at.u,
+          v: at.v,
+          radius: read.rim,
+          halfAngle: geometry.halfAngle,
+          near: read.near,
+          far: read.far,
+          sense: read.sense,
+          angles: read.angles
+        });
+        continue;
+      }
+      if (type !== 'cylinder' || !geometry?.axisStart || !geometry.axisEnd)
         continue;
       const axis = sub(geometry.axisEnd, geometry.axisStart);
       const span = norm(axis);
@@ -4349,6 +4520,7 @@ function holeTable(
       // there, the view does not show its opening.
       const startsNearer = along(geometry.axisStart) <= along(geometry.axisEnd);
       const mouth = startsNearer ? geometry.axisStart : geometry.axisEnd;
+      const end = startsNearer ? geometry.axisEnd : geometry.axisStart;
       const holeId = face.reference ? tableHoleOf(face.reference) : null;
       const callout = holeId ? (holes?.(holeId, view.viewId) ?? null) : null;
       if (
@@ -4363,18 +4535,27 @@ function holeTable(
         // from its geometry below.
         if (geometry.featureType === 'blend' || geometry.radius === undefined)
           continue;
-        const end = startsNearer ? geometry.axisEnd : geometry.axisStart;
+        const read = readLoosePiece(body.mesh, face, geometry.axisStart, frame);
         loose.push({
+          kind: 'cylinder',
           face,
           u: at.u,
           v: at.v,
           radius: geometry.radius,
           near: along(mouth),
           far: along(end),
-          ...readLoosePiece(body.mesh, face, geometry.axisStart, frame)
+          sense: read.sense,
+          angles: read.angles
         });
         continue;
       }
+      named.push({
+        bodyId,
+        u: at.u,
+        v: at.v,
+        near: along(mouth),
+        far: along(end)
+      });
       const radius =
         callout?.diameter !== undefined
           ? callout.diameter / 2
@@ -4385,7 +4566,8 @@ function holeTable(
       if (!callout) return 'hole-unnamed';
       listHole(bodyId, holeId!, callout, at);
     }
-    // The rest, one hole per axis: its concave cylinders.
+    // The rest: per axis, the pieces that follow on from each other along
+    // it are one hole; pieces with material between them are two.
     const places: LoosePiece[][] = [];
     for (const piece of loose) {
       if (piece.sense === 'boss') continue;
@@ -4393,17 +4575,46 @@ function holeTable(
       if (place) place.push(piece);
       else places.push([piece]);
     }
-    for (const pieces of places) {
-      const at = pieces[0]!;
+    const holesHere: LoosePiece[][] = [];
+    for (const place of places) {
+      const sorted = [...place].sort((a, b) => a.near - b.near);
+      let run: LoosePiece[] = [];
+      let reach = -Infinity;
+      for (const piece of sorted) {
+        if (run.length > 0 && piece.near > reach + tolerance(reach)) {
+          holesHere.push(run);
+          run = [];
+        }
+        run.push(piece);
+        reach = Math.max(reach, piece.far);
+      }
+      if (run.length > 0) holesHere.push(run);
+    }
+    const ownMesh = body.mesh ? [body.mesh] : [];
+    for (const pieces of holesHere) {
+      const cylinders = pieces.filter((piece) => piece.kind === 'cylinder');
+      // A cone alone (a chamfer round a boss's foot, a dimple) is no hole.
+      if (cylinders.length === 0) continue;
+      const at = cylinders[0]!;
+      const first = Math.min(...pieces.map((piece) => piece.near));
+      const last = Math.max(...pieces.map((piece) => piece.far));
       // Part of a hole a name lists already (its counterbore, say).
-      if (bores.some((bore) => bore.bodyId === bodyId && samePlace(bore, at)))
+      if (
+        named.some(
+          (bore) =>
+            bore.bodyId === bodyId &&
+            samePlace(bore, at) &&
+            bore.near <= last + tolerance(last) &&
+            bore.far >= first - tolerance(first)
+        )
+      )
         continue;
-      const proven = pieces.some(
+      const proven = cylinders.some(
         (piece) => piece.face.geometry?.featureType === 'through-hole'
       );
-      const gap = widestGap(pieces.flatMap((piece) => piece.angles));
+      const gap = widestGap(cylinders.flatMap((piece) => piece.angles));
       if (!proven) {
-        if (pieces.some((piece) => piece.sense === 'unknown')) {
+        if (cylinders.some((piece) => piece.sense === 'unknown')) {
           unread += 1;
           continue;
         }
@@ -4413,52 +4624,72 @@ function holeTable(
           continue;
         }
       }
-      const tolerance = (n: number) =>
-        HOLE_TABLE_TOLERANCE * Math.max(1, Math.abs(n));
-      const radius = Math.min(...pieces.map((piece) => piece.radius));
-      const core = pieces.filter(
-        (piece) => piece.radius - radius <= tolerance(radius)
-      );
-      const wider = pieces.filter((piece) => !core.includes(piece));
-      const near = Math.min(...core.map((piece) => piece.near));
-      const far = Math.max(...core.map((piece) => piece.far));
-      // Wider pieces along the narrowest are a modeled thread's roots;
-      // wider pieces before it, its counterbore.
-      const threaded = wider.some(
-        (piece) =>
-          piece.far > near + tolerance(near) &&
-          piece.near < far - tolerance(far)
-      );
-      const opening = Math.min(near, ...wider.map((piece) => piece.near));
+      const radius = Math.min(...cylinders.map((piece) => piece.radius));
       const origin = at.face.geometry!.axisStart!;
       const onAxis = (t: number) =>
         add(origin, scale(frame.direction, t - along(origin)));
-      if (hidden(onAxis(opening), radius)) continue;
-      // Blind where something closes its far end within a radius of it (a
-      // flat floor, or a drill point's cone).
+      // An end is open where nothing of this body closes it within a
+      // radius (a flat floor, or a drill point's cone): another body
+      // beyond it is no floor (round-2 review).
       const inside = 1e-3 * Math.max(1, radius);
-      const through = !(
-        rayHit(meshes, onAxis(far - inside), frame.direction, 0) <=
-        inside + radius
+      const openAt = (t: number, outward: 1 | -1) =>
+        !(
+          rayHit(
+            ownMesh,
+            onAxis(t - outward * inside),
+            scale(frame.direction, outward),
+            0
+          ) <=
+          inside + radius
+        );
+      // Read at its cylinders' ends: past them a countersink opens, and a
+      // drill point closes.
+      const nearOpen = openAt(Math.min(...cylinders.map((p) => p.near)), -1);
+      const farOpen = openAt(Math.max(...cylinders.map((p) => p.far)), 1);
+      // Closed at both ends: a void inside the body, no hole.
+      if (!nearOpen && !farOpen) continue;
+      if (hidden(onAxis(first), radius)) continue;
+      const through = nearOpen && farOpen;
+      // Along the hole from its entry: the end it opens at, the nearer the
+      // eye where it opens at both.
+      const entry = nearOpen ? first : last;
+      const inward = nearOpen ? 1 : -1;
+      const from = (piece: LoosePiece) => {
+        const a = (piece.near - entry) * inward;
+        const b = (piece.far - entry) * inward;
+        return { start: Math.min(a, b), end: Math.max(a, b) };
+      };
+      const core = cylinders.filter(
+        (piece) => piece.radius - radius <= tolerance(radius)
+      );
+      const wider = cylinders.filter((piece) => !core.includes(piece));
+      const coreStart = Math.min(...core.map((piece) => from(piece).start));
+      const coreEnd = Math.max(...core.map((piece) => from(piece).end));
+      // Wider cylinders along the narrowest are a modeled thread's roots.
+      const threaded = wider.some(
+        (piece) =>
+          from(piece).end > coreStart + tolerance(coreStart) &&
+          from(piece).start < coreEnd - tolerance(coreEnd)
       );
       const fits = (callout: HoleCallout | null): callout is HoleCallout =>
         callout !== null &&
         Math.abs(callout.diameter / 2 - radius) <= tolerance(radius) &&
         (callout.depth === null) === through;
       let owner: { holeId: FeatureId; callout: HoleCallout } | null = null;
-      const named = pieces
+      const nameOf = pieces
         .map((piece) =>
           piece.face.reference ? holeOfHoleFace(piece.face.reference) : null
         )
         .find((id): id is FeatureId => id !== null);
-      const namedCallout = named ? (holes?.(named, view.viewId) ?? null) : null;
-      if (named && fits(namedCallout))
-        owner = { holeId: named, callout: namedCallout };
+      const nameCallout = nameOf
+        ? (holes?.(nameOf, view.viewId) ?? null)
+        : null;
+      if (nameOf && fits(nameCallout))
+        owner = { holeId: nameOf, callout: nameCallout };
       if (!owner && threaded && holes) {
-        // A modeled thread names no hole: the modeled tapped hole whose
-        // drill and thread its crests and roots are, when every such hole
-        // calls it out alike.
-        const matches = (holes.holeIds?.(view.viewId) ?? []).flatMap(
+        // A modeled thread names no hole: the modeled tapped holes whose
+        // drill and thread its crests and roots are.
+        const tapped = (holes.holeIds?.(view.viewId) ?? []).flatMap(
           (holeId) => {
             const callout = holes(holeId, view.viewId);
             const thread = callout?.thread;
@@ -4475,29 +4706,63 @@ function holeTable(
               : [];
           }
         );
+        // The one whose axis is this bore's; else, where none is (a copy,
+        // a moved body), any of them when they all call it out alike.
+        const axisPoint = onAxis(entry);
+        const own = tapped.filter((match) => {
+          const line = holes.holeAxis?.(match.holeId, view.viewId);
+          if (!line) return false;
+          const direction = scale(line.direction, 1 / norm(line.direction));
+          if (Math.abs(Math.abs(dot(direction, frame.direction)) - 1) > 1e-6)
+            return false;
+          const off = sub(axisPoint, line.point);
+          const across = sub(off, scale(direction, dot(off, direction)));
+          return norm(across) <= tolerance(norm(axisPoint));
+        });
+        const choices = own.length > 0 ? own : tapped;
         const labels = new Set(
-          matches.map((match) =>
+          choices.map((match) =>
             holeCalloutLabel({ ...match.callout, count: 1 }, length)
           )
         );
-        if (labels.size === 1) owner = matches[0]!;
+        if (labels.size === 1) owner = choices[0]!;
+        else if (labels.size > 1) {
+          // Tapped holes of its sizes it cannot tell apart: never one
+          // guessed, nor a bare drill in their place.
+          unread += 1;
+          continue;
+        }
       }
       if (owner) {
         listHole(bodyId, owner.holeId, owner.callout, at);
         continue;
       }
-      // Its geometry alone: a counterbore is one wider cylinder, all of it
-      // before the narrowest.
+      // Its geometry alone. A counterbore is one wider cylinder, all of it
+      // before the narrowest; a countersink a cone opening at the entry.
       const widths = [...new Set(wider.map((piece) => piece.radius))];
       const counterbore =
         !threaded &&
         widths.length === 1 &&
-        opening < near - tolerance(near) &&
-        wider.every((piece) => piece.far <= near + tolerance(near))
-          ? { radius: widths[0]!, depth: near - opening }
+        coreStart > tolerance(coreStart) &&
+        wider.every(
+          (piece) => from(piece).end <= coreStart + tolerance(coreStart)
+        )
+          ? { radius: widths[0]!, depth: coreStart }
           : null;
-      const depth = through ? null : far - near;
+      const countersink = pieces.find(
+        (piece) =>
+          piece.kind === 'cone' &&
+          from(piece).start <= tolerance(entry) &&
+          from(piece).end <= coreStart + tolerance(coreStart)
+      );
+      // From the entry to the narrowest bore's floor, as a hole's callout
+      // reads its depth.
+      const depth = through ? null : coreEnd;
       const diameter = measuredKey(2 * radius);
+      const cskAngle =
+        countersink?.halfAngle !== undefined
+          ? (2 * countersink.halfAngle * 180) / Math.PI
+          : null;
       bores.push({
         u: at.u,
         v: at.v,
@@ -4509,6 +4774,9 @@ function holeTable(
           ) +
           (counterbore
             ? `, CBORE Ø${length(2 * counterbore.radius)} × ${length(counterbore.depth)} DEEP`
+            : '') +
+          (countersink && cskAngle !== null
+            ? `, CSK Ø${length(2 * countersink.radius)} × ${writeNumber(cskAngle, format.angleDecimals, 'angle', format, true)}`
             : ''),
         group: canonicalJson({
           measured: diameter,
@@ -4517,6 +4785,12 @@ function holeTable(
             ? {
                 counterbore: measuredKey(2 * counterbore.radius),
                 counterboreDepth: measuredKey(counterbore.depth)
+              }
+            : {}),
+          ...(countersink && cskAngle !== null
+            ? {
+                countersink: measuredKey(2 * countersink.radius),
+                countersinkAngle: measuredKey(cskAngle)
               }
             : {})
         }),
@@ -4569,7 +4843,11 @@ export const DEFAULT_BOM_COLUMNS: readonly DrawingBomColumnKey[] = [
 ];
 const BOM_ROW_MM = 6;
 const BOM_PAD_MM = 1.5;
-/** The longest cell a parts list prints before it is cut with "...". */
+/**
+ * The longest cell a parts list prints before it is cut with "...". A hole
+ * table's cells are never cut: a size cut short calls out another hole
+ * (round-2 review).
+ */
 const BOM_MAX_CELL_MM = 70;
 
 /**
@@ -4587,7 +4865,9 @@ function bomTableLayout(
   const size = ANNOTATION_TEXT_MM;
   const cells = [resolved.header, ...resolved.rows].map((row, index) =>
     row.map((cell) =>
-      fitText(sheetSafeText(cell), size, BOM_MAX_CELL_MM, index === 0)
+      resolved.kind === 'hole-table'
+        ? sheetSafeText(cell)
+        : fitText(sheetSafeText(cell), size, BOM_MAX_CELL_MM, index === 0)
     )
   );
   const widths = resolved.header.map(

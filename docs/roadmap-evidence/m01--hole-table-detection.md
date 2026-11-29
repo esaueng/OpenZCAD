@@ -37,3 +37,17 @@ re-imported, read as A1 `Ø4.8 × 4 DEEP`, B1/B2 `Ø6.6 THRU` and C1
 synthetic meshes for a boss, a quarter-turn blend and a two-thirds-turn
 bore, which is counted, named at placement, and breaks a table with
 nothing else to list. All five fail on the previous detection.
+Review round 2: coaxial pieces are one hole only where they follow on from
+each other along the axis, so two blind bores with solid between them are
+two (a 12 plate's Ø6 × 3 from the top reads `Ø6 × 3 DEEP` from the top and
+`Ø6 × 4 DEEP` from below); an end is open where nothing of the bore's own
+body closes it, so a separate plate behind a through bore no longer makes
+it blind; a geometric hole's depth runs from its entry face, as a hole's
+callout reads it (`Ø6 × 9 DEEP, CBORE Ø10 × 3 DEEP`), and a cone opening
+at the entry is called out `CSK Ø12 × 90°`; a modeled thread takes the
+callout of the tapped hole whose axis (`HoleCalloutLookup.holeAxis`, read
+from the entry face as the builder places it) is its own, so 1/4-20 taps
+threaded 5 and 8 deep keep their own lengths, and taps it cannot tell
+apart leave the bore unread rather than a bare drill; a hole table's cells
+are never cut short on the sheet. Each case fails on the round-1 head
+(`test/hole-tables.test.ts`, the drawn text read from the table's layout).
