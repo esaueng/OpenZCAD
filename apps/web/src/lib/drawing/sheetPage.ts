@@ -1652,6 +1652,8 @@ function hiddenLinesDrawnOnce(
       if (off(low) > looseMm || off(high) > looseMm) continue;
       spans.push([low, high]);
     }
+    // A chord shorter than the join gap would pass on no span at all.
+    if (spans.length === 0) return false;
     spans.sort((p, q) => p[0] - q[0]);
     let reached = 0;
     for (const [low, high] of spans) {

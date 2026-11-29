@@ -1829,6 +1829,61 @@ describe('straight and curved hidden lines together (#2439)', () => {
     }
   });
 
+  it('keeps a named hidden arc with short chords away from straight strokes (#2439)', () => {
+    // A 5 mm hidden arc seen edge-on, four 0.0008 mm chords in its middle,
+    // and one straight edge far from it: no straight stroke covers any of
+    // the arc, so it is drawn whole, one stroke.
+    const front = view(frontId, 'front');
+    const { x, up, direction } = DRAWING_VIEW_FRAMES.front;
+    const at = (u: number, v: number, w: number) => [
+      u * x.x + v * up.x + w * direction.x,
+      u * x.y + v * up.y + w * direction.y,
+      u * x.z + v * up.z + w * direction.z
+    ];
+    const arcU = [0, 2.4984, 2.4992, 2.5, 2.5008, 2.5016, 5];
+    const projection = projectView({
+      orientation: 'front',
+      hiddenLines: true,
+      bodies: [
+        {
+          vertices: Float64Array.from([
+            ...at(-10, -10, -15),
+            ...at(10, -10, -15),
+            ...at(10, 10, -15),
+            ...at(-10, 10, -15)
+          ]),
+          indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+          faces: [{ triangleStart: 0, triangleCount: 2 }],
+          edges: [
+            Float64Array.from([...at(-9, 3, 0), ...at(-8, 3, 0)]),
+            Float64Array.from(
+              arcU.flatMap((s) => at(s, 0, Math.sqrt(100 - s * s)))
+            )
+          ],
+          edgeCurves: [
+            { type: 'LINE' },
+            {
+              type: 'CIRCLE',
+              circle: { center: { x: 0, y: 0, z: 0 }, axis: up, radius: 10 }
+            }
+          ]
+        }
+      ]
+    });
+    expect(Array.from(projection.hiddenStraight!)).toEqual([1, 0]);
+    expect(Array.from(projection.hiddenCurves!)).toEqual([-1, 0]);
+    expect(projection.hiddenCurveShapes?.[0]).toBe(HIDDEN_CURVE_CIRCLE);
+    const hidden = composeSheetPage(
+      sheetOf([front]),
+      [{ view: front, projection }],
+      { projectName: 'Rail', units: 'mm' }
+    ).strokes.filter((stroke) => stroke.kind === 'hidden');
+    expect(hidden.map(({ points }) => [points[0], points.at(-2)])).toEqual([
+      [111, 112],
+      [120, 125]
+    ]);
+  });
+
   it('draws straight edges as main does on the approximate-section path (#2439)', () => {
     // Two adjacent hidden 4 mm straight edges of a body the section cuts
     // from its mesh (the plane passes behind them, so both survive whole):
