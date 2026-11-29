@@ -1235,6 +1235,99 @@ describe('sheet-metal exact build', { timeout: 240_000 }, () => {
     expect(message).not.toMatch(/different settings/);
   });
 
+  it('builds as separate lines a split guide whose joined fold refuses (#2308 review 4)', async () => {
+    // Joining A and B drops their reliefs at y = 30, which clear C's
+    // flange; folded joined, C's flange runs into the plate. Apart, it
+    // builds as on main.
+    const part = sheet(
+      polygon([
+        [0, 0],
+        [48, 0],
+        [48, 60],
+        [0, 60],
+        [0, 31.8],
+        [19, 31.8],
+        [19, 30.2],
+        [0, 30.2],
+        [0, 29.98],
+        [18, 29.98],
+        [18, 29.75],
+        [4.5, 29.75],
+        [4.5, 28.3],
+        [18, 28.3],
+        [18, 28],
+        [0, 28]
+      ]),
+      [
+        line(24, 0, 24, 30),
+        line(24, 30, 24, 60),
+        line(13.5, 28.3, 13.5, 29.75)
+      ],
+      ([a, b, c], sketchId) => {
+        const relief = {
+          shape: 'rectangular' as const,
+          width: 2,
+          extension: 8
+        };
+        return [
+          bend('A', sketchId, a!, { angleDeg: 135, relief }),
+          bend('B', sketchId, b!, { angleDeg: 135, relief }),
+          bend('C', sketchId, c!, { angleDeg: 135, relief: { shape: 'none' } })
+        ];
+      },
+      { fixedPoint: [19, 10] },
+      [{ x: 19, y: 8 }]
+    );
+    const derived = await adapter.syncDocument(part.document);
+    expect(refusalCode(derived)).toBeUndefined();
+    const body = derived.bodyRepresentations[part.bodyId]!;
+    const pattern = await adapter.sheetMetalFlatPattern(
+      part.document,
+      part.featureId
+    );
+    const preview = await adapter.sheetMetalFoldPreview(
+      part.document,
+      part.featureId,
+      1
+    );
+    // Values from origin/main (6b354fac8), which builds the lines apart.
+    expect(body.volume).toBeCloseTo(5601.72783278754, 6);
+    expect(body.bbox.max.x).toBeCloseTo(24.607079934123025, 9);
+    expect(body.bbox.max.y).toBeCloseTo(60, 9);
+    expect(body.bbox.max.z).toBeCloseTo(21.39983308661781, 9);
+    expect(preview.volume).toBeCloseTo(body.volume, 9);
+    expect(pattern.loops.map((loop) => loop.entities.length)).toEqual([28]);
+    // Three bend rows; A and B keep their reliefs at y = 28–32.
+    expect(
+      pattern.bends.map((entry) => [
+        entry.bendId,
+        entry.segment.map(([x, y]) => [x, Number(y.toFixed(9))])
+      ])
+    ).toEqual([
+      [
+        'A',
+        [
+          [24, 0],
+          [24, 28]
+        ]
+      ],
+      [
+        'B',
+        [
+          [24, 32],
+          [24, 60]
+        ]
+      ],
+      [
+        'C',
+        [
+          [13.5, 28.3],
+          [13.5, 29.75]
+        ]
+      ]
+    ]);
+  });
+
   it('builds as separate lines a split guide that refuses joined (#2308 review 3)', async () => {
     // A right-edge notch at y ∈ [27.75, 32.25] reaches the zone's far edge.
     // Joined, the zone meets two flat regions on that side; apart, each

@@ -165,8 +165,10 @@ the first delivery.
      only where that is one piece of sheet: each line crosses material on its
      own and every joint lies inside one zone piece; otherwise those lines
      are planned apart. A joined plan that still refuses is planned again
-     with nothing joined and built that way when it can be, so every part
-     that builds as separate bends still builds. When both refuse, the
+     with nothing joined and built that way when it can be, and so is a joined
+     plan whose fold refuses; the build, flat pattern and fold preview all
+     use the plan chosen, so every part that builds as separate bends still
+     builds. When both refuse, the
      joined plan's refusal is reported once its joins passed those checks.
      A gap, an angle or a different setting keeps them apart, and the
      refusal names the line that continues with different settings;

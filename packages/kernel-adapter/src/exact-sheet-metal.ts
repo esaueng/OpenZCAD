@@ -1672,15 +1672,50 @@ function planSheetMetal(input: PlanInput): SheetMetalPlan {
         continue;
       }
       if (!attempt.joined || !(error instanceof KernelRefusal)) throw error;
-      const separate = new Set(input.data.bends.map((_bend, row) => row));
       try {
-        return planSettlingSides(input, separate, {
-          joined: false,
-          verified: false
-        });
+        return planApart(input);
       } catch (second) {
         throw attempt.verified ? error : second;
       }
+    }
+  }
+}
+
+/** The plan with every bend-table row on its own line, as before #2308. */
+function planApart(input: PlanInput): SheetMetalPlan {
+  return planSettlingSides(
+    input,
+    new Set(input.data.bends.map((_bend, row) => row)),
+    { joined: false, verified: false }
+  );
+}
+
+/**
+ * The plan the part is built from, with its full fold when the plan joins
+ * lines (#2308). A joined plan whose fold refuses, for any reason, is
+ * replaced by the plan with nothing joined when that one folds, so every
+ * part that builds as separate lines still builds. When both refuse, the
+ * joined fold's refusal stands: its chains passed the material checks.
+ *
+ * The build, the flat pattern and the fold preview all start here, so they
+ * always describe the same plan.
+ */
+function buildPlan(input: PlanInput): {
+  plan: SheetMetalPlan;
+  fold: FoldResult | null;
+} {
+  const plan = planSheetMetal(input);
+  if (!plan.bends.some((bend) => bend.spans.length > 1)) {
+    return { plan, fold: null };
+  }
+  try {
+    return { plan, fold: foldSheetMetal(plan, 1, true) };
+  } catch (error) {
+    try {
+      const apart = planApart(input);
+      return { plan: apart, fold: foldSheetMetal(apart, 1, true) };
+    } catch {
+      throw error;
     }
   }
 }
@@ -2773,7 +2808,7 @@ export function buildSheetMetalFeature(
     throw new Error('Sheet metal has no result body.');
   }
   const { kernel, document, scope, result } = ctx;
-  const plan = planSheetMetal({
+  const selected = buildPlan({
     kernel,
     document,
     scope,
@@ -2781,7 +2816,8 @@ export function buildSheetMetalFeature(
     feature,
     data
   });
-  const fold = foldSheetMetal(plan, 1, true);
+  const { plan } = selected;
+  const fold = selected.fold ?? foldSheetMetal(plan, 1, true);
   const names = sheetFaceNames(plan, fold);
   kernel.transformSolid(fold.solid, affineMatrix([...plan.frame.toWorld]));
   for (const advisory of plan.advisories) {
@@ -2913,7 +2949,7 @@ export function sheetMetalFlatPattern(
 ): SheetMetalFlatPattern {
   const input = rebuildInput(kernel, document, scope, build, featureId);
   const { feature } = input;
-  const plan = planSheetMetal(input);
+  const { plan } = buildPlan(input);
   const scaledBy = sheetScalesAfter(document, scope, feature, history);
   const s = scaledBy.reduce((product, entry) => product * entry.factor, 1);
   const top = Array.from(kernel.getSolidFaces(plan.flat)).find((face) => {
@@ -3023,7 +3059,7 @@ export function foldSheetMetalAt(
   if (!Number.isFinite(fraction) || fraction < 0 || fraction > 1) {
     throw new RangeError('Fold fraction must be between 0 and 1.');
   }
-  const plan = planSheetMetal(
+  const { plan } = buildPlan(
     rebuildInput(kernel, document, scope, build, featureId)
   );
   const solid =
