@@ -1,0 +1,39 @@
+---
+row: M01
+---
+
+Hole tables list every bore the view sees (#2092, #2170, #2081). A table
+used to list only cylinders whose face lineage named a native Hole, and
+dropped every other bore without saying so. It now keeps that path, the
+hole's callout and its row format, for bores a hole's name proves, and
+reads every other cylinder down the view's axis from its geometry: the
+concave cylinders about one axis of one body (their triangles face into
+the axis, or the kernel proved a through hole) that go round at least
+three quarters of a turn are one hole. Such a hole is sized by its
+narrowest cylinder, `THRU` unless something closes its far end within a
+radius of it (`Ø4.8 × 4 DEEP`), with `CBORE Ø × depth DEEP` where one wider
+cylinder opens onto it, as the Diameter tool writes a counterbore. Bosses,
+blends and slot ends (less than half a turn) are not holes. A modeled
+thread's crests and roots, which name no hole, are one bore. It takes the
+callout of the hole another of its faces still names, or else of the
+modeled tapped hole whose drill and major diameter it matches, when every
+such hole calls it out alike. A cosmetic and a modeled thread of one size
+share a letter. A bore the table still cannot read (between half and three
+quarters of a turn, or one whose sense the mesh cannot show) is counted:
+placing the table says how many it leaves out, and a table that can read
+none breaks with a reason that says another view will not help, not with
+the advice to look into the holes. Read with no callout lookup, as
+Auto-dimension and the assistant read a sheet, native bores are measured
+too. Evidence: `test/hole-tables.test.ts`, on the pinned kernel: a
+cylinder flange with six Ø7.4 cut-extruded bores repeated by a circular
+feature pattern and a native Ø5 hole, read as A1 `Ø5 THRU` and B1–B6
+`Ø7.4 THRU` with the flange's outside left out; a 54 × 36 × 8 plate with a
+Ø4 hole and two cosmetic 1/4-20 taps, whose X15 Y22 hole is switched to a
+modeled thread, still reading A1 31/27 `Ø4 THRU`, B1 15/22 and B2 38/13
+`1/4-20 UNC THRU`, with no refusal for a fresh table; a STEP export of a
+plate with two Ø6.6 holes, a Ø4.8 blind hole and a counterbored Ø8,
+re-imported, read as A1 `Ø4.8 × 4 DEEP`, B1/B2 `Ø6.6 THRU` and C1
+`Ø8 THRU, CBORE Ø14 × 3 DEEP`, and broken as before in the front view;
+synthetic meshes for a boss, a quarter-turn blend and a two-thirds-turn
+bore, which is counted, named at placement, and breaks a table with
+nothing else to list. All five fail on the previous detection.

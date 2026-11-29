@@ -1692,3 +1692,32 @@ export function draftRefusal(
   );
   return resolution.ok ? null : resolution.message;
 }
+
+/**
+ * M01: what placing `annotation` should add to its status, beyond that it
+ * was added: for a hole table that cannot read every bore its view sees,
+ * how many it leaves out (#2092). Null when there is nothing to add.
+ */
+export function draftNotice(
+  annotation: DrawingAnnotation,
+  view: DrawingView | undefined,
+  bodies: AnnotationBodies,
+  units: UnitSystem,
+  holes?: HoleCalloutLookup
+): string | null {
+  if (annotation.kind !== 'hole-table') return null;
+  const resolution = resolveDrawingAnnotation(
+    annotation,
+    view,
+    bodies,
+    units,
+    holes
+  );
+  const unread =
+    resolution.ok && resolution.resolved.kind === 'hole-table'
+      ? (resolution.resolved.unread ?? 0)
+      : 0;
+  return unread === 0
+    ? null
+    : `It leaves out ${unread === 1 ? '1 hole' : `${unread} holes`} this view sees that it cannot read: ${unread === 1 ? 'its cylinder goes' : 'their cylinders go'} only part way round, or the model does not show which way ${unread === 1 ? 'it faces' : 'they face'}.`;
+}
