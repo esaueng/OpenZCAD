@@ -450,6 +450,21 @@ describe('sketchEntityEditCommands keeps every requested value (#2173)', () => {
     );
   });
 
+  it('does not print a requested value that rounds to the kept one', async () => {
+    const { document, sketchId, splineId } = fixture();
+    await expect(
+      sketchEntityEditCommands(
+        document,
+        sketchId,
+        splineId,
+        withPoint(SPLINE, 0, { x: 80, y: 30.00001 }),
+        lockedEndpointSolve()
+      )
+    ).rejects.toThrow(
+      'A constraint controls Point 1 Y: the requested value was not kept. Edit or remove that constraint; no change was saved.'
+    );
+  });
+
   it('applies a free interior point edit after one solve', async () => {
     const { document, sketchId, splineId } = fixture();
     const solve = lockedEndpointSolve();

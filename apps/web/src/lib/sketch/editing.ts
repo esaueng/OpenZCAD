@@ -216,10 +216,18 @@ function unkeptRequestMessage(
     return 'A constraint controls a value you changed. Edit its dimension below or remove that constraint; no change was saved.';
   }
   const requested = formatDocumentLength(document, miss.requested);
-  const where =
+  const landed =
     miss.actual === undefined
+      ? undefined
+      : formatDocumentLength(document, miss.actual);
+  // Two values that print alike would read as a contradiction: name the
+  // point and axis without the pair.
+  const where =
+    landed === undefined
       ? `${requested} was not kept`
-      : `it stays at ${formatDocumentLength(document, miss.actual)}, not the requested ${requested}`;
+      : landed === requested
+        ? 'the requested value was not kept'
+        : `it stays at ${landed}, not the requested ${requested}`;
   return `A constraint controls ${miss.label}: ${where}. Edit or remove that constraint; no change was saved.`;
 }
 
