@@ -1202,6 +1202,74 @@ describe('sheet-metal exact build', { timeout: 240_000 }, () => {
     expect(refusalCode(joined)).toBeUndefined();
   });
 
+  it('keeps a joined guide’s own touching-zone refusal (#2308 review 2)', async () => {
+    const touching = 24 + BA90;
+    const continuous = await adapter.syncDocument(
+      sheet(
+        [rectangle(0, 0, 48, 60)],
+        [line(24, 0, 24, 60), line(touching, 0, touching, 60)],
+        ([a, b], sketchId) => [bend('a', sketchId, a!), bend('b', sketchId, b!)]
+      ).document
+    );
+    expect(refusalCode(continuous)).toBe('sheet-metal:bends-overlap');
+    // The same zones with the first guide split at y = 30.
+    const split = await adapter.syncDocument(
+      sheet(
+        [rectangle(0, 0, 48, 60)],
+        [
+          line(24, 0, 24, 30),
+          line(24, 30, 24, 60),
+          line(touching, 0, touching, 60)
+        ],
+        ([a, a2, b], sketchId) => [
+          bend('a', sketchId, a!),
+          bend('a2', sketchId, a2!),
+          bend('b', sketchId, b!)
+        ]
+      ).document
+    );
+    expect(refusalCode(split)).toBe('sheet-metal:bends-overlap');
+    const message = split.warnings.join('\n');
+    expect(message).toMatch(/bend 1 \(joined with bend 2\) and bend 3/);
+    expect(message).toMatch(/no flat/);
+    expect(message).not.toMatch(/different settings/);
+  });
+
+  it('never says lines with one setting differ when a join is kept apart (#2308 review 2)', async () => {
+    // Three guides on the two-tab fixture: the joint at y = 30 is on the
+    // lower tab, the one at y = 50 in air, so all three plan apart as on
+    // main and the first still runs on into the tab past its end.
+    const blank = polygon([
+      [0, 0],
+      [30, 0],
+      [30, 20],
+      [70, 20],
+      [70, 40],
+      [30, 40],
+      [30, 60],
+      [70, 60],
+      [70, 80],
+      [30, 80],
+      [30, 100],
+      [0, 100]
+    ]);
+    const derived = await adapter.syncDocument(
+      sheet(
+        blank,
+        [line(45, 20, 45, 30), line(45, 30, 45, 50), line(45, 50, 45, 80)],
+        ([a, b, c], sketchId) => [
+          bend('a', sketchId, a!),
+          bend('b', sketchId, b!),
+          bend('c', sketchId, c!)
+        ],
+        {},
+        [{ x: 5, y: 5 }]
+      ).document
+    );
+    expect(refusalCode(derived)).toBe('sheet-metal:bend-not-separating');
+    expect(derived.warnings.join('\n')).not.toMatch(/different settings/);
+  });
+
   it('names a touching bend only where both zones carry material (#2323 review)', async () => {
     // A web x ∈ [0, 30], y ∈ [0, 60]. A lower tab at y ∈ [0, 20] ends on the
     // far edge of its bend's zone; an upper tab at y ∈ [40, 60] has a guide

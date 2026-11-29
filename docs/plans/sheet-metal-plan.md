@@ -164,8 +164,9 @@ the first delivery.
      bend along their joined length, under the first one's id (#2308), but
      only where that is one piece of sheet: each line crosses material on its
      own and every joint lies inside one zone piece. Otherwise, or when the
-     joined plan refuses, the lines are planned apart exactly as separate
-     bends. A gap, an angle or a different setting keeps them apart, and the
+     joined plan refuses before those checks pass, the lines are planned
+     apart exactly as separate bends; after they pass, the joined part's own
+     refusal stands. A gap, an angle or a different setting keeps them apart, and the
      refusal names the line that continues with different settings;
    - the bend graph is a tree (no closed loop of bends): `bend-loop`. One
      bend line may meet the same two regions more than once (a line across a

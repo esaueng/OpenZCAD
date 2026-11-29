@@ -667,6 +667,8 @@ function joinCollinearBends(
   for (const bend of joined) {
     for (const other of joined) {
       if (other === bend) continue;
+      // Lines that fold alike but were kept apart get the plain message.
+      if (foldAlike(bend, other)) continue;
       const join = lineJoin(bend, other, tolerance);
       if (join) {
         bend.continuedBy.push({
@@ -1652,13 +1654,14 @@ class JoinUncertain extends Error {
  * The plan, with bend lines joined end to end (#2308) only where that is
  * certain. A chain whose rows do not each cross material, or whose joint is
  * not inside one zone piece, is planned again with those rows apart; a plan
- * with any chain that refuses is planned again with none, so the refusal and
- * every build that is not certain are exactly those of separate lines.
+ * with any chain that refuses before its chains are confirmed is planned
+ * again with none, so every build or refusal that is not certain is exactly
+ * that of separate lines. Once confirmed, the joined part's refusal stands.
  */
 function planSheetMetal(input: PlanInput): SheetMetalPlan {
   const apart = new Set<number>();
   for (;;) {
-    const attempt = { joined: false };
+    const attempt = { joined: false, verified: false };
     try {
       return planSettlingSides(input, apart, attempt);
     } catch (error) {
@@ -1666,7 +1669,11 @@ function planSheetMetal(input: PlanInput): SheetMetalPlan {
         for (const row of error.rows) apart.add(row);
         continue;
       }
-      if (attempt.joined && error instanceof KernelRefusal) {
+      if (
+        attempt.joined &&
+        !attempt.verified &&
+        error instanceof KernelRefusal
+      ) {
         input.data.bends.forEach((_bend, row) => apart.add(row));
         continue;
       }
@@ -1678,7 +1685,7 @@ function planSheetMetal(input: PlanInput): SheetMetalPlan {
 function planSettlingSides(
   input: PlanInput,
   apart: ReadonlySet<number>,
-  attempt: { joined: boolean }
+  attempt: { joined: boolean; verified: boolean }
 ): SheetMetalPlan {
   try {
     return planWithSides(input, null, apart, attempt);
@@ -1700,7 +1707,7 @@ function planWithSides(
   input: PlanInput,
   knownSides: Map<number, 1 | -1> | null,
   apart: ReadonlySet<number>,
-  attempt: { joined: boolean }
+  attempt: { joined: boolean; verified: boolean }
 ): SheetMetalPlan {
   const { kernel, document, scope, data, sketchBases } = input;
   const resolve = (value: ParamValue, label: string) =>
@@ -1744,7 +1751,8 @@ function planWithSides(
     tolerance,
     apart
   );
-  if (bends.some((bend) => bend.spans.length > 1)) attempt.joined = true;
+  attempt.joined = bends.some((bend) => bend.spans.length > 1);
+  attempt.verified = false;
   const advisories: string[] = [];
   const material =
     data.materialPresetId === undefined
@@ -1834,6 +1842,9 @@ function planWithSides(
       throw new JoinUncertain(bend.spans.map((span) => span.index));
     }
   });
+  // Every chain is one piece of sheet: a refusal from here on is the
+  // joined part's own, not a doubt about the join.
+  attempt.verified = true;
 
   let regionSolids: number[];
   try {
