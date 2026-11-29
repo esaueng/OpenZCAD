@@ -760,6 +760,7 @@ export const CHAIN_REFUSAL_PINS: readonly ChainRefusalPin[] = [
     at: [
       'A/seed-1/20#1',
       'A/seed-1/20#8',
+      'A/seed-2/20#11',
       'A/seed-3/20#13',
       'B/seed-1/20#11',
       'B/seed-1/20#12',
@@ -787,6 +788,7 @@ export const CHAIN_REFUSAL_PINS: readonly ChainRefusalPin[] = [
       'A/seed-2/20#3',
       'A/seed-2/20#7',
       'A/seed-2/20#13',
+      'A/seed-2/20#16',
       'A/seed-3/20#0',
       'A/seed-3/20#1',
       'A/seed-3/20#3',
@@ -804,10 +806,16 @@ export const CHAIN_REFUSAL_PINS: readonly ChainRefusalPin[] = [
     messages: [
       'Choose whether this rim should move as a chamfer or extend as a draft.'
     ],
-    at: ['A/seed-2/20#11'],
+    at: [
+      'A/seed-1/20#14',
+      'A/seed-1/20#16',
+      'A/seed-2/20#4',
+      'A/seed-2/20#8',
+      'A/seed-2/20#15'
+    ],
     owner: 'K10',
     reason:
-      'After the cylinder resize and five wall edits, the rebuilt band has no surviving chamfer provenance. The unchosen offset must leave geometry and history intact.'
+      "After direct edits rebuild part A's bottom band (now including the plate-face offsets beside the post, which build since esaueng/remus#2039 and #2042), the band has no surviving chamfer provenance. The unchosen offset must leave geometry and history intact."
   },
   {
     id: 'chamfered-wall-collapse',
@@ -895,23 +903,23 @@ export const CHAIN_REFUSAL_PINS: readonly ChainRefusalPin[] = [
     messages: [
       'A selected face no longer exists. Re-select the face(s) and re-create this feature.'
     ],
-    at: ['B/seed-1/20#14'],
+    at: ['A/seed-2/20#10', 'B/seed-1/20#14'],
     owner: 'K05',
     reason:
       'Observation O4: changing an earlier value removes the face a later edit picked, and the later edit refuses. The chain requires that typed re-pick refusal, never an edit of a different face.'
   },
   {
-    id: 'offset-carries-post',
+    id: 'post-resize-after-offset',
     family: 'direct-edit',
     category: 'unsupported',
-    code: 'offset_face_carried_detached_support',
+    code: 'unsupported_move_face',
     messages: [
-      'Offsetting this face would also move a separate curved feature joined to it by a fillet (such as a boss), so the offset was not applied. The exact kernel cannot yet rebuild the fillet between them for this offset.'
+      'The exact kernel does not support this combination of shapes yet.'
     ],
-    at: ['A/seed-1/20#13', 'A/seed-2/20#2', 'A/seed-2/20#5', 'A/seed-3/20#18'],
+    at: ['A/seed-1/20#18', 'A/seed-1/20#19', 'A/seed-2/20#14', 'A/seed-3/20#19'],
     owner: 'K10',
     reason:
-      "Part A's corner junction rounds make the plate's front and left faces one tangent chain with the post. The pinned kernel offsets either face by translating the post with it (the post's axis left the origin), which these chains used to commit; the adapter now refuses it."
+      "Once the plate's front or left face is offset beside part A's corner post (which the kernel now builds, re-solving the junction rounds: esaueng/remus#2039, #2042), that face meets the post wall off its axis. The exact partial-wall resize takes only sides on planes through the axis, so resizing the post then refuses, typed. Before, the offset itself refused (offset_face_carried_detached_support) and the resize ran on the unmoved plate."
   }
 ];
 
