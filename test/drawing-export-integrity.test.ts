@@ -1177,6 +1177,82 @@ describe('hidden edges export as hidden (#2073)', () => {
     expect([...apart.classOf]).toEqual([0, 1]);
   });
 
+  it('draws overlapping pieces of one straight line as one stroke, whatever meets them (#2439)', () => {
+    // Two pieces of one line in space over 0–2.5 and 1.5–4 mm on the paper,
+    // and another edge meeting them at 2.5: the line is one 4 mm stroke, its
+    // dashes running on past the junction.
+    const runs = joinHiddenRuns(
+      [
+        [0, 0, 2.5, 0],
+        [1.5, 0, 4, 0],
+        [2.5, 0, 2.5, 3]
+      ],
+      [1, 2, 3],
+      undefined,
+      {
+        classOf: [0, 0, 1],
+        shapes: [
+          [HIDDEN_CURVE_LINE, 0, 0, 1, 0, 0, 0],
+          [HIDDEN_CURVE_LINE, 2.5, 0, 0, 1, 0, 0]
+        ].flat()
+      }
+    );
+    expect(runs).toHaveLength(2);
+    expect(runs).toContainEqual({ points: [0, 0, 4, 0], closed: false });
+  });
+
+  it('draws dense pieces of one straight line in n log n, as fast as drawing them (#2439)', () => {
+    // 20,000 pieces of one line in space, 10 µm long with 0.98 µm between
+    // them on the paper, handed over in two alternating batches: one
+    // stroke, at the cost of drawing them as plain strokes.
+    const front = view(frontId, 'front');
+    const count = 20000;
+    const pitch = 0.01098;
+    const piece = (i: number) =>
+      Float64Array.from([i * pitch, 0, i * pitch + 0.01, 0]);
+    const order = [
+      ...Array.from({ length: count / 2 }, (_, k) => 2 * k),
+      ...Array.from({ length: count / 2 }, (_, k) => 2 * k + 1)
+    ];
+    const pieces = order.map(piece);
+    const bounds = { minU: 0, minV: -1, maxU: count * pitch, maxV: 1 };
+    const timed = (projection: ViewProjection) => {
+      let best = Infinity;
+      let page: SheetPage | undefined;
+      for (let run = 0; run < 9; run += 1) {
+        const start = performance.now();
+        page = composeSheetPage(
+          sheetOf([front]),
+          [{ view: front, projection }],
+          { projectName: 'Rail', units: 'mm' }
+        );
+        best = Math.min(best, performance.now() - start);
+      }
+      return { best, page: page! };
+    };
+    const plain = timed({ visible: pieces, hidden: [], bounds });
+    const drawn = timed({
+      visible: [],
+      hidden: pieces,
+      hiddenSources: Uint32Array.from(pieces, (_, i) => i),
+      hiddenCurves: new Int32Array(count),
+      hiddenCurveShapes: Float64Array.from([
+        HIDDEN_CURVE_LINE,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0
+      ]),
+      bounds
+    });
+    expect(
+      drawn.page.strokes.filter((stroke) => stroke.kind === 'hidden')
+    ).toHaveLength(1);
+    expect(drawn.best).toBeLessThanOrEqual(1.5 * plain.best + 10);
+  });
+
   it('keeps a named run of chords shorter than a join whole beside a silhouette (#2439)', () => {
     // A straight hidden run in 100 chords of 0.75 µm, on a named line, and
     // an unrelated silhouette 1 mm off whose padded bounds meet it.

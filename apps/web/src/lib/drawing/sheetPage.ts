@@ -1218,6 +1218,104 @@ function keepRuns(own: SegmentPart[][]): void {
   });
 }
 
+/**
+ * #2439: the pieces of each named straight line (one line in space,
+ * `HIDDEN_CURVE_LINE`) drawn once: their spans along it sorted once and
+ * merged into the stretches they cover (gaps within `HIDDEN_JOIN_MM`
+ * closed), each stretch one stroke along the line, in place of the first
+ * of its line's pieces. One stroke, so its dashes run on along the whole
+ * of it, whatever else meets it part-way; one sort, so dense coverage costs
+ * n log n. A line drawn by one piece is left as it is; so is every other
+ * line. Each stroke carries the source of the piece its stretch starts
+ * with.
+ */
+function straightLinesOnce(
+  lines: readonly (readonly number[])[],
+  sources: ArrayLike<number | undefined> | undefined,
+  curves: HiddenCurvesOnPaper | undefined
+): {
+  lines: readonly (readonly number[])[];
+  sources: ArrayLike<number | undefined> | undefined;
+  curves: HiddenCurvesOnPaper | undefined;
+} {
+  if (!curves) return { lines, sources, curves };
+  const piecesOf = new Map<number, number[]>();
+  lines.forEach((line, index) => {
+    const curve = curves.classOf[index];
+    if (
+      curve === undefined ||
+      curve < 0 ||
+      curves.shapes[curve * HIDDEN_CURVE_STRIDE] !== HIDDEN_CURVE_LINE ||
+      line.length < 4
+    )
+      return;
+    const list = piecesOf.get(curve);
+    if (list) list.push(index);
+    else piecesOf.set(curve, [index]);
+  });
+  /** Per first piece of a line drawn anew, its strokes; per other, none. */
+  const replaced = new Map<number, { points: number[]; source?: number }[]>();
+  for (const [curve, pieces] of piecesOf) {
+    if (pieces.length < 2) continue;
+    const shape = curveOnPaper(curves.shapes, curve);
+    if (!shape) continue;
+    const spans: [number, number, number][] = pieces.map((index) => {
+      const line = lines[index]!;
+      let [low, high] = [Infinity, -Infinity];
+      for (let i = 0; i + 1 < line.length; i += 2) {
+        const t = shape.at(line[i]!, line[i + 1]!);
+        low = Math.min(low, t);
+        high = Math.max(high, t);
+      }
+      return [low, high, index];
+    });
+    spans.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+    const strokes: { points: number[]; source?: number }[] = [];
+    let [low, high, from] = spans[0]!;
+    const flush = () => {
+      const [ax, ay] = shape.point(low);
+      const [bx, by] = shape.point(high);
+      const source = sources?.[from];
+      strokes.push({
+        points: [ax, ay, bx, by],
+        ...(source !== undefined ? { source } : {})
+      });
+    };
+    for (const [a, b, index] of spans.slice(1)) {
+      if (a <= high + HIDDEN_JOIN_MM) high = Math.max(high, b);
+      else {
+        flush();
+        [low, high, from] = [a, b, index];
+      }
+    }
+    flush();
+    pieces.forEach((index, at) => replaced.set(index, at === 0 ? strokes : []));
+  }
+  if (replaced.size === 0) return { lines, sources, curves };
+  const outLines: (readonly number[])[] = [];
+  const outSources: (number | undefined)[] = [];
+  const outClass: number[] = [];
+  lines.forEach((line, index) => {
+    const strokes = replaced.get(index);
+    if (!strokes) {
+      outLines.push(line);
+      outSources.push(sources?.[index]);
+      outClass.push(curves.classOf[index] ?? -1);
+      return;
+    }
+    for (const stroke of strokes) {
+      outLines.push(stroke.points);
+      outSources.push(stroke.source);
+      outClass.push(curves.classOf[index]!);
+    }
+  });
+  return {
+    lines: outLines,
+    sources: sources ? outSources : undefined,
+    curves: { ...curves, classOf: outClass }
+  };
+}
+
 /** A drawn piece of a segment: its ends, and whether they are the segment's. */
 interface SegmentPart {
   ax: number;
@@ -1275,14 +1373,19 @@ interface SegmentPart {
  * line of its own. The kernel's points are drawn as they are.
  */
 function hiddenLinesDrawnOnce(
-  lines: readonly (readonly number[])[],
-  sources: ArrayLike<number | undefined> | undefined,
+  given: readonly (readonly number[])[],
+  givenSources: ArrayLike<number | undefined> | undefined,
   hiddenPenMm: number,
-  curves: HiddenCurvesOnPaper | undefined
+  givenCurves: HiddenCurvesOnPaper | undefined
 ): {
   lines: readonly (readonly number[])[];
   sources: ArrayLike<number | undefined> | undefined;
 } {
+  const { lines, sources, curves } = straightLinesOnce(
+    given,
+    givenSources,
+    givenCurves
+  );
   const sameLineMaxMm = hiddenPenMm / 2;
   const looseMm = Math.min(sameLineMaxMm, HIDDEN_COINCIDENT_MM);
   const nearCell = Math.max(HIDDEN_NEAR_CELL_MM, hiddenPenMm);
