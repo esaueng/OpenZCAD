@@ -53,3 +53,6 @@ openzcad-backup*.sql
 
 # Screenshots e2e specs write while debugging (cloud-sync.spec.ts).
 output/playwright
+
+# Headless project replays (pnpm replay:project): user data, never commit.
+replay-output/

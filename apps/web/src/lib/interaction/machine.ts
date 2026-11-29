@@ -1635,7 +1635,9 @@ export type CommandId =
  * distinguishes them — "Resize Cylinder" is true of both, where "Resize Boss"
  * would be wrong half the time.
  */
-export function radialFaceOperationName(target: FaceTarget): string {
+export function radialFaceOperationName(
+  target: Pick<FaceTarget, 'featureType' | 'concavity'>
+): string {
   return target.featureType === 'through-hole' || target.concavity === 'hole'
     ? 'Resize Hole'
     : 'Resize Cylinder';

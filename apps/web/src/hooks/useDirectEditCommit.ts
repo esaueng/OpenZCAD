@@ -1,16 +1,11 @@
 import { useRef } from 'react';
 import { refusalOfWorkerError } from '../lib/workerRefusal';
-import { ownEntry } from '@openzcad/shared';
 import type { BodyId, ProjectDocument } from '@openzcad/shared';
 import type { AnyCommand, CommandManager } from '@openzcad/command-system';
-import { createdFeatureId, directEditRejection } from '../lib/directEdit';
+import { directEditVerdict } from '../lib/directEditVerdict';
 import { errorMessage } from '../lib/errors';
 import type { CommandDiagnostic } from '../lib/interaction/machine';
-import {
-  refusingWarningDetail,
-  splitRefusal,
-  validatedFeatureRejection
-} from '../lib/featureValidation';
+import { splitRefusal } from '../lib/featureValidation';
 import type { ValidatedFeatureTarget } from './useValidatedFeatureCommit';
 import { faceDragTraceEnabled, traceFaceDrag } from '../lib/faceDragTrace';
 
@@ -242,59 +237,14 @@ export function useDirectEditCommit(
           live !== manager ||
           manager.document.projectId !== current.projectId ||
           manager.document.version !== current.version;
-        let rejection: CommandDiagnostic | null = null;
-        if (validationTargets) {
-          for (const target of validationTargets) {
-            rejection = validatedFeatureRejection({
-              featureName: target.featureName,
-              ...(target.featureId ? { featureId: target.featureId } : {}),
-              ...(target.dependent ? { dependent: true } : {}),
-              warnings: derived.warnings,
-              ...(derived.featureWarnings
-                ? { featureWarnings: derived.featureWarnings }
-                : {}),
-              bodyPresent: Boolean(
-                ownEntry(derived.bodyRepresentations, target.resultBodyId)
-              ),
-              documentMoved,
-              unit: current
-            });
-            if (rejection) {
-              break;
-            }
-          }
-          if (!rejection && validationTargets.length === 0 && documentMoved) {
-            rejection = {
-              message: 'The document changed while the edit was validating.'
-            };
-          }
-        } else {
-          const featureId = createdFeatureId(command);
-          const message = directEditRejection({
-            label: command.label,
-            warnings: derived.warnings,
-            ...(derived.featureWarnings
-              ? { featureWarnings: derived.featureWarnings }
-              : {}),
-            ...(featureId ? { featureId } : {}),
-            bodyPresent: Boolean(
-              ownEntry(derived.bodyRepresentations, targetBodyId)
-            ),
-            documentMoved
-          });
-          // Classified exactly as the live preview classifies it
-          // (`offsetPreviewRejection`), so the two cannot word or route the
-          // same refusal differently.
-          const warning = refusingWarningDetail(
-            command.label,
-            derived.warnings,
-            derived.featureWarnings,
-            featureId
-          );
-          rejection = message
-            ? splitRefusal(message, warning?.kernelRefusal ?? warning?.category)
-            : null;
-        }
+        const rejection = directEditVerdict({
+          command,
+          targetBodyId,
+          derived,
+          base: current,
+          documentMoved,
+          ...(validationTargets ? { validationTargets } : {})
+        });
         // Reported rather than thrown: a refusal is an answer, and rebuilding
         // it from an Error's message would drop the feature it names — which
         // is the part the user can act on.

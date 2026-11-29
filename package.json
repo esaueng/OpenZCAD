@@ -30,6 +30,7 @@
     "test:web": "pnpm --filter @openzcad/web test",
     "test:parity-corpus": "vitest run --config test/parity/vitest.corpus.config.ts",
     "test:e2e": "playwright test",
+    "replay:project": "node scripts/replay-project.mjs",
     "test:e2e:full": "playwright test --config playwright.full.config.ts",
     "lint": "node --max-old-space-size=6144 node_modules/eslint/bin/eslint.js apps packages test types --ext .ts,.tsx",
     "lint:paths": "node --max-old-space-size=6144 node_modules/eslint/bin/eslint.js --ext .ts,.tsx",
