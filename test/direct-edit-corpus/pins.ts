@@ -922,22 +922,17 @@ export const CHAIN_REFUSAL_PINS: readonly ChainRefusalPin[] = [
       'Changing the earlier back-face offset (-1 to -0.5 mm) keeps the picked left wall on x = 0 but re-trims it, so its hash changes; the later offset carries only that hash and refuses, typed, as hash-only resolution must.'
   },
   {
-    id: 'post-resize-after-offset',
+    id: 'post-resize-reblend',
     family: 'direct-edit',
-    category: 'unsupported',
-    code: 'unsupported_move_face',
+    category: 'internal',
+    code: 'cylinder-diameter-unbuildable',
     messages: [
-      'The exact kernel does not support this combination of shapes yet.'
+      "The fillets around this wall can't be rebuilt at that diameter. Change or remove those fillets in History, then resize the wall."
     ],
-    at: [
-      'A/seed-1/20#18',
-      'A/seed-1/20#19',
-      'A/seed-2/20#14',
-      'A/seed-3/20#19'
-    ],
+    at: ['A/seed-2/20#14'],
     owner: 'K10',
     reason:
-      "Once the plate's front or left face is offset beside part A's corner post (which the kernel now builds, re-solving the junction rounds: esaueng/remus#2039, #2042), that face meets the post wall off its axis. The exact partial-wall resize takes only sides on planes through the axis, so resizing the post then refuses, typed. Before, the offset itself refused (offset_face_carried_detached_support) and the resize ran on the unmoved plate."
+      "The kernel now resizes a partial post wall whose side lies on a plane off its axis (esaueng/remus#2044), so this resize gets past the sharp wall and stops at re-filleting the post's round group. The kernel reports it as group_reblend_failed. Before, the sharp resize itself refused with unsupported_move_face, here and at A/seed-1/20#18, #19 and A/seed-3/20#19, which now build."
   }
 ];
 
