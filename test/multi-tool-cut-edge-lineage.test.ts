@@ -558,3 +558,112 @@ describe(
     });
   }
 );
+
+/**
+ * Review of #2504, documented rather than changed: a Subtract names its
+ * target's edges by role (operand 0), not by which body fills it, and has
+ * since before this PR. On main a two-operand cut whose target is swapped
+ * for a 50 mm box already rebuilds a named chamfer on that box's front edge.
+ * The multi-tool chain publishes the same two-operand name, so it behaves the
+ * same; it adds no retargeting of its own.
+ */
+describe(
+  'replacing a Subtract’s target (pre-existing role naming)',
+  { timeout: 120_000 },
+  () => {
+    it('follows the target role in a two-operand cut, and the chain does the same', async () => {
+      let document = addPrimitiveFeature(
+        createProjectDocument('Retarget', user),
+        {
+          name: 'Small',
+          primitiveKind: 'box',
+          dimensions: { width: 30, height: 20, depth: 10 }
+        }
+      );
+      const small = document.bodyOrder.at(-1)!;
+      document = addPrimitiveFeature(document, {
+        name: 'Large',
+        primitiveKind: 'box',
+        dimensions: { width: 50, height: 20, depth: 10 }
+      });
+      const large = document.bodyOrder.at(-1)!;
+      const tools: BodyId[] = [];
+      for (const x of [10, 20]) {
+        document = addPrimitiveFeature(document, {
+          name: 'Bore',
+          primitiveKind: 'cylinder',
+          dimensions: { radius: 2, height: 20 }
+        });
+        const placed = transformBody(document, {
+          name: 'Place',
+          targetBodyId: document.bodyOrder.at(-1)!,
+          translation: { x, y: 10, z: -5 }
+        });
+        document = placed.document;
+        tools.push(placed.bodyId);
+      }
+      const cut = booleanBodies(document, {
+        name: 'Drill',
+        operation: 'subtract',
+        targetBodyIds: [small, tools[0]!]
+      });
+      const built = await adapter.syncDocument(cut.document);
+      const front = edgesOf(built, cut.bodyId).filter((edge) => {
+        const p = Array.from(edge.points as ArrayLike<number>);
+        return (
+          edge.curve?.type === 'LINE' &&
+          p.every((value, index) =>
+            index % 3 === 1
+              ? Math.abs(value) < 1e-6
+              : index % 3 === 2
+                ? Math.abs(value - 10) < 1e-6
+                : true
+          )
+        );
+      });
+      expect(front).toHaveLength(1);
+      expect(front[0]!.length).toBeCloseTo(30, 6);
+      const chamfered = chamferEdges(cut.document, {
+        name: 'Front break',
+        targetBodyId: cut.bodyId,
+        edgeHashes: [front[0]!.hash],
+        edgeReferences: [front[0]!.reference!],
+        size: 1
+      });
+      const centre = (derived: DerivedState) =>
+        derived.bodyRepresentations[chamfered.bodyId]!.topology!.faces.flatMap(
+          (face) => {
+            const g = face.geometry;
+            return g?.surfaceType === 'plane' &&
+              g.normal &&
+              Math.abs(Math.abs(g.normal.z) - Math.SQRT1_2) < 1e-6
+              ? [g.center.x.toFixed(2)]
+              : [];
+          }
+        );
+      expect(centre(await adapter.syncDocument(chamfered.document))).toEqual([
+        '15.00'
+      ]);
+      const drill = listFeaturesInOrder(chamfered.document).find(
+        (feature) => feature.name === 'Drill'
+      )!;
+      for (const targetBodyIds of [
+        [large, tools[0]!],
+        [large, tools[0]!, tools[1]!]
+      ]) {
+        const derived = await adapter.syncDocument(
+          updateFeature(chamfered.document, {
+            featureId: drill.featureId,
+            data: { targetBodyIds }
+          })
+        );
+        expect(derived.featureWarnings ?? []).toEqual([]);
+        // On the replacement box's 50 mm front edge, as main rebuilds the
+        // two-operand cut.
+        expect(centre(derived), `${targetBodyIds.length} operands`).toEqual([
+          '25.00'
+        ]);
+      }
+    });
+  }
+);

@@ -23,7 +23,11 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { transformMatrix } from '../packages/kernel-adapter/src/exact-math';
-import { carriedSelectionCommands } from '../apps/web/src/lib/topologyReferenceRepairs';
+import {
+  carriedSelectionCommands,
+  topologyReferenceRepairCommand
+} from '../apps/web/src/lib/topologyReferenceRepairs';
+import type { EdgeSelectionMemory } from '../packages/kernel-adapter/src/exact-edge-selection-transport';
 
 /**
  * #2274: a rigid Move upstream of a hash-only chamfer pick lost it. The pick
@@ -518,6 +522,88 @@ describe(
         again.featureWarnings?.find((entry) => entry.featureName === 'Chamfer')
           ?.kernelRefusal
       ).toMatchObject({ reason: 'carry_rigid_mismatch' });
+    });
+
+    /** Chamfer faces by where they stand: their centres, rounded. */
+    function chamferFaces(derived: DerivedState, bodyId: BodyId): string[] {
+      return (
+        derived.bodyRepresentations[bodyId]?.topology?.faces ?? []
+      ).flatMap((face) => {
+        const g = face.geometry;
+        if (g?.surfaceType !== 'plane' || !g.normal) return [];
+        if (Math.abs(Math.abs(g.normal.z) - Math.SQRT1_2) > 1e-6) return [];
+        return [
+          `(${g.center.x.toFixed(2)},${g.center.y.toFixed(2)},${g.center.z.toFixed(2)})`
+        ];
+      });
+    }
+
+    /**
+     * Without this session's record of the pre-edit build nothing shows that
+     * the Move turned the part, so the edit's check and every later build
+     * read the stored hash by place, exactly as main does: the chamfer stays
+     * at x = 30. What must not happen is a name: the repair would store the
+     * edge now at x = 30 (the block's x-min edge) for the original x-max
+     * pick, and later edits would follow it (review).
+     */
+    async function expectAsMain(
+      check: ExactKernelAdapter,
+      part: Awaited<ReturnType<typeof symmetricPart>>
+    ) {
+      const edited = turned(part, 180);
+      const result = await check.syncDocument(
+        edited,
+        undefined,
+        undefined,
+        undefined,
+        { proposeCarry: true }
+      );
+      expect(
+        result.featureWarnings?.filter((entry) => entry.kind !== 'advisory') ??
+          []
+      ).toEqual([]);
+      expect(chamferFaces(result, part.bodyId)).toEqual(
+        chamferFaces(part.document.derived, part.bodyId)
+      );
+      expect(result.edgeHashRepairs ?? []).toEqual([]);
+      expect(
+        (result.referenceRepairs ?? []).filter(
+          (repair) => repair.featureId === part.chamferId
+        )
+      ).toEqual([]);
+      expect(topologyReferenceRepairCommand(edited, result)).toBeNull();
+      // A cold reopen of the edited part names nothing either.
+      const reopen = await createExactKernelAdapter();
+      try {
+        const reopened = await reopen.syncDocument(edited);
+        expect(
+          (reopened.referenceRepairs ?? []).filter(
+            (repair) => repair.featureId === part.chamferId
+          )
+        ).toEqual([]);
+        expect(topologyReferenceRepairCommand(edited, reopened)).toBeNull();
+      } finally {
+        reopen.dispose();
+      }
+    }
+
+    it('names nothing on a cold adapter, which cannot see the turn (review)', async () => {
+      const part = await symmetricPart();
+      const cold = await createExactKernelAdapter();
+      try {
+        await expectAsMain(cold, part);
+      } finally {
+        cold.dispose();
+      }
+    });
+
+    it('names nothing once the pre-edit record is gone (review)', async () => {
+      const part = await symmetricPart();
+      // The bounded selection memory dropped this feature's records.
+      (
+        adapter as unknown as { edgeSelections: EdgeSelectionMemory }
+      ).edgeSelections.clear();
+      await expectAsMain(adapter, part);
     });
 
     it('still carries a turn that brings no other edge to the pick’s place', async () => {

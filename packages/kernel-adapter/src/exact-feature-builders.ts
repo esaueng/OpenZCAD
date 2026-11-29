@@ -42,6 +42,7 @@ import {
   booleanConsumedBodyIds,
   documentPrintClearance,
   featureReadsPrintClearance,
+  findFeature,
   findSketch,
   listFeaturesInOrder,
   resolveParamValue,
@@ -3726,6 +3727,28 @@ function combineBooleanOperands(
 }
 
 /**
+ * Whether `featureId` is a Subtract of several tools, whose edge names come
+ * from the chained probe (#2282). A legacy hash-only pick is never upgraded
+ * from such a name (review): the repair takes the edge its stored hash
+ * resolves to now, and a re-placed Move can bring another edge under that
+ * hash, which only this session's records of the pre-edit build can rule
+ * out (`directPicksAcrossRigidMove`). Without them the pick stays hash-only,
+ * as it was before these edges had names. A pick made on the named edge
+ * stores its name directly and never needs the repair.
+ */
+function namedByToolChain(
+  document: FeatureBuildContext['document'],
+  featureId: FeatureNode['featureId']
+): boolean {
+  const data = findFeature(document, featureId)?.data;
+  return (
+    data?.featureKind === 'boolean' &&
+    data.operation === 'subtract' &&
+    data.targetBodyIds.length > 2
+  );
+}
+
+/**
  * A multi-tool cut's carrier lineage with the edges its chained probe named.
  * The carrier rule names no edges, so nothing is replaced; a handle it did
  * name differently would publish neither name.
@@ -4100,7 +4123,12 @@ function buildEdgeModifierFeature(
   // Only a feature that actually rebuilt earns a repair: a thrown
   // modifier above skips this, and the legacy selection stays as it
   // was for the user to fix.
-  if (repairedReferences) {
+  if (
+    repairedReferences &&
+    !repairedReferences.some((reference) =>
+      namedByToolChain(document, reference.producingFeatureId)
+    )
+  ) {
     result.referenceRepairs.push({
       featureId: feature.featureId,
       edgeReferences: repairedReferences
