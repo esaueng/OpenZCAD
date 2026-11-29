@@ -176,6 +176,22 @@ describe('packageMeshExport (I04)', () => {
     // Cut between characters, never inside one.
     expect(accented).toMatch(/^é+\.ascii\.stl$/);
   });
+
+  /**
+   * #2368: a stem is free only when every file it names is. `Pin.ASCII.stl`
+   * is `Pin.ascii.stl` on a case-insensitive disk, so the second body moves
+   * to a new stem in every format, each keeping its own extension.
+   */
+  it('takes a stem only when all of its files are free', async () => {
+    expect(
+      await packageNames(['P-Pin.ASCII', 'P-Pin'], ['stl-binary', 'stl'])
+    ).toEqual([
+      'P-Pin.ASCII.stl',
+      'P-Pin.ASCII.ascii.stl',
+      'P-Pin 2.stl',
+      'P-Pin 2.ascii.stl'
+    ]);
+  });
 });
 
 describe('exportMesh (I04)', () => {
@@ -458,6 +474,21 @@ describe('exportMesh (I04)', () => {
     );
     expect(fileName).toBe('Package.zip');
     expect(names).toEqual(['Package.stl', 'Package.3mf', 'Package.obj']);
+  });
+
+  /**
+   * #2370: the bound leaves room for the extensions the package writes,
+   * not for every format's, so a name that fits is never cut.
+   */
+  it('keeps a long name that fits the formats chosen', async () => {
+    const project = 'A'.repeat(151);
+    const { names } = await packageOf(
+      project,
+      { body_a: 'Box', body_b: 'Pin' },
+      { extraFormats: ['3mf'] }
+    );
+    expect(names).toEqual([`${project}.stl`, `${project}.3mf`]);
+    expect(bytesOf(names[0]!)).toBe(155);
   });
 
   it('refuses one file per body of a configuration not on screen', () => {

@@ -49,11 +49,6 @@ const EXTENSIONS: Record<MeshExportDialogFormat, string> = {
  */
 export const MAX_PACKAGE_ENTRY_NAME_BYTES = 160;
 
-/** Room every stem leaves for the longest extension of any format. */
-const STEM_BYTES =
-  MAX_PACKAGE_ENTRY_NAME_BYTES -
-  Math.max(...Object.values(EXTENSIONS).map((ext) => utf8Bytes(`.${ext}`)));
-
 function utf8Bytes(text: string): number {
   return new TextEncoder().encode(text).length;
 }
@@ -68,11 +63,11 @@ function entryKey(name: string): string {
 }
 
 /**
- * `stem` cut to fit `suffix` within the stem's share of an entry name, by
- * whole code points, so the copy number and the extension always survive.
+ * `stem` cut so it and `suffix` fit in `bytes`, by whole code points, so
+ * the copy number and the extension always survive.
  */
-function fitStem(stem: string, suffix: string): string {
-  const room = STEM_BYTES - utf8Bytes(suffix);
+function fitStem(stem: string, suffix: string, bytes: number): string {
+  const room = bytes - utf8Bytes(suffix);
   if (utf8Bytes(stem) <= room) return `${stem}${suffix}`;
   let cut = '';
   let used = 0;
@@ -126,17 +121,31 @@ export async function packageMeshExport<Id>(input: {
     return unique;
   };
   const formats = [...new Set(input.formats)];
+  // Every file one scope writes, by extension: each format's, and an OBJ's
+  // MTL beside it.
+  const extensions = formats.flatMap((format) =>
+    format === 'obj' && input.objMaterials
+      ? ['.obj', '.mtl']
+      : [`.${EXTENSIONS[format]}`]
+  );
+  // A stem's share of an entry name: what the longest of those leaves.
+  const stemBytes =
+    MAX_PACKAGE_ENTRY_NAME_BYTES -
+    Math.max(0, ...extensions.map((extension) => utf8Bytes(extension)));
   // Unique stems before anything is written: an OBJ names its MTL by stem,
   // so renaming a file after the fact would point it at another's library.
-  // Unique as an extracting filesystem compares them (#2368), and within
-  // the length one allows (#2370), so each body keeps one stem in every
-  // format and companion file.
+  // A stem is taken only when every file it names is free, compared as an
+  // extracting filesystem compares them (#2368): `Pin.ASCII.stl` is
+  // another body's `Pin.ascii.stl` there. Within the length one allows
+  // (#2370), so each body keeps one stem in every format and companion file.
   const taken = new Set<string>();
+  const filesOf = (stem: string) =>
+    extensions.map((extension) => entryKey(`${stem}${extension}`));
   const scopes = input.scopes.map((scope) => {
-    let stem = fitStem(scope.stem, '');
-    for (let copy = 2; taken.has(entryKey(stem)); copy += 1)
-      stem = fitStem(scope.stem, ` ${copy}`);
-    taken.add(entryKey(stem));
+    let stem = fitStem(scope.stem, '', stemBytes);
+    for (let copy = 2; filesOf(stem).some((file) => taken.has(file)); copy += 1)
+      stem = fitStem(scope.stem, ` ${copy}`, stemBytes);
+    for (const file of filesOf(stem)) taken.add(file);
     return { ...scope, stem };
   });
   for (const scope of scopes) {
