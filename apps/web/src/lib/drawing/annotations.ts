@@ -6,8 +6,10 @@ import {
   type AssemblyBomTable,
   getParameterScope,
   holeCallout,
+  bodyPiecesAfter,
   holeOfBoreFace,
-  resolveParamValue
+  resolveParamValue,
+  type BodyPiece
 } from '@openzcad/document-core';
 import {
   drawingViewFrame,
@@ -15,7 +17,10 @@ import {
   drawingPaperPerModelUnit,
   holeCalloutLabel,
   projectToView,
+  isInPlaceTransform,
   type BodyId,
+  type FeatureData,
+  type FeatureNode,
   type FeatureId,
   type HoleCallout,
   type DrawingAnnotationId,
@@ -193,17 +198,28 @@ export type HoleCalloutLookup = ((
    */
   holeIds?: (viewId?: DrawingViewId) => readonly FeatureId[];
   /**
-   * Where hole `featureId` drills its one bore, on its entry face and into
-   * the body, as the build places it from the face it was drilled into;
-   * null where that is not known here (a hole on sketch points, a face the
-   * build no longer has). A hole table tells modeled threads of one size
-   * apart by it (round-2 review).
+   * Whether hole `featureId` drilled body `bodyId` as the history leaves it
+   * (the hole's result, carried on by later features: `bodyPiecesAfter`),
+   * and where its one bore stands in that body's final placement: its
+   * entry point and the direction into the body, as the build places it
+   * from the face it was drilled into, carried through the in-place Moves
+   * after it. `axis` is null where that is not known here (a hole on
+   * sketch points, a face the build no longer has, a Move about a datum).
+   * A hole table tells modeled threads apart by it, and never takes a
+   * callout from a hole of another body (round-3 review).
    */
-  holeAxis?: (
+  holePlacement?: (
     featureId: FeatureId,
+    bodyId: BodyId,
     viewId?: DrawingViewId
-  ) => { point: Vector3; direction: Vector3 } | null;
+  ) => HolePlacement;
 };
+
+/** See {@link HoleCalloutLookup.holePlacement}. */
+export interface HolePlacement {
+  owned: boolean;
+  axis: { point: Vector3; direction: Vector3 } | null;
+}
 
 /**
  * Where hole `featureId` of `document` drills its one bore, read from the
@@ -212,18 +228,10 @@ export type HoleCalloutLookup = ((
  */
 function documentHoleAxis(
   document: ProjectDocument,
-  featureId: FeatureId,
+  data: Extract<FeatureData, { featureKind: 'hole' }>,
   scope: Record<string, number>
 ): { point: Vector3; direction: Vector3 } | null {
-  const node = Object.values(document.nodes).find(
-    (candidate) =>
-      candidate.kind === 'feature' && candidate.featureId === featureId
-  );
-  const data =
-    node?.kind === 'feature' && node.data.featureKind === 'hole'
-      ? node.data
-      : null;
-  if (!data || data.points) return null;
+  if (data.points) return null;
   const faces =
     document.derived?.bodyRepresentations?.[data.targetBodyId]?.topology
       ?.faces ?? [];
@@ -268,6 +276,155 @@ function documentHoleAxis(
   }
 }
 
+/**
+ * An in-place Move's matrix, row-major 3 × 4, as the build composes it
+ * (`transformMatrix` in the kernel adapter: ZYX Euler, uniform scale,
+ * about the pivot); null for one this cannot follow (about a datum axis,
+ * aligned to a coordinate system, or a value that does not resolve).
+ */
+function moveMatrix(
+  document: ProjectDocument,
+  data: FeatureData,
+  scope: Record<string, number>
+): number[] | null {
+  if (!isInPlaceTransform(data) || data.axisRotation || data.csysAlign)
+    return null;
+  try {
+    const value = (stored: Parameters<typeof resolveParamValue>[0]) =>
+      resolveParamValue(stored, scope, 'move', document.units);
+    const { translation, rotationDeg, pivot } = data.transform;
+    const k =
+      data.transform.scale === undefined ? 1 : value(data.transform.scale);
+    const [rx, ry, rz] = [rotationDeg.x, rotationDeg.y, rotationDeg.z].map(
+      (deg) => (value(deg) * Math.PI) / 180
+    ) as [number, number, number];
+    const [ca, sa, cb, sb, cc, sc] = [
+      Math.cos(rx),
+      Math.sin(rx),
+      Math.cos(ry),
+      Math.sin(ry),
+      Math.cos(rz),
+      Math.sin(rz)
+    ];
+    const l = [
+      k * cc * cb,
+      k * (cc * sb * sa - sc * ca),
+      k * (cc * sb * ca + sc * sa),
+      k * sc * cb,
+      k * (sc * sb * sa + cc * ca),
+      k * (sc * sb * ca - cc * sa),
+      k * -sb,
+      k * cb * sa,
+      k * cb * ca
+    ];
+    const t = [
+      value(translation.x),
+      value(translation.y),
+      value(translation.z)
+    ];
+    const p = pivot
+      ? [value(pivot.x), value(pivot.y), value(pivot.z)]
+      : [0, 0, 0];
+    const rows: number[] = [];
+    for (let r = 0; r < 3; r += 1)
+      rows.push(
+        l[3 * r]!,
+        l[3 * r + 1]!,
+        l[3 * r + 2]!,
+        t[r]! +
+          p[r]! -
+          (l[3 * r]! * p[0]! + l[3 * r + 1]! * p[1]! + l[3 * r + 2]! * p[2]!)
+      );
+    return rows.every(Number.isFinite) ? rows : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Where hole `featureId` of `document` ends up: its placement per body. */
+function documentHolePlacements(
+  document: ProjectDocument,
+  featureId: FeatureId,
+  scope: Record<string, number>
+): ReadonlyMap<BodyId, HolePlacement> {
+  const placements = new Map<BodyId, HolePlacement>();
+  const node = Object.values(document.nodes).find(
+    (candidate): candidate is FeatureNode =>
+      candidate.kind === 'feature' && candidate.featureId === featureId
+  );
+  if (!node || node.data.featureKind !== 'hole') return placements;
+  let pieces: BodyPiece[];
+  try {
+    pieces = bodyPiecesAfter(document, node, {
+      failed: () => false,
+      inactive: (later) => {
+        if (
+          later.data.featureKind !== 'boolean' ||
+          later.data.activeWhen === undefined
+        )
+          return false;
+        try {
+          return (
+            resolveParamValue(
+              later.data.activeWhen,
+              scope,
+              'boolean activation',
+              document.units
+            ) === 0
+          );
+        } catch {
+          return false;
+        }
+      }
+    });
+  } catch {
+    return placements;
+  }
+  const drilled = documentHoleAxis(document, node.data, scope);
+  const movesOf = (piece: BodyPiece) =>
+    piece.transforms.map((move) => move.featureId).join();
+  for (const bodyId of new Set(
+    pieces.filter((piece) => piece.live).map((piece) => piece.bodyId)
+  )) {
+    const here = pieces.filter(
+      (piece) => piece.live && piece.bodyId === bodyId
+    );
+    // Pieces of it moved apart (a Split, each half moved its own way) have
+    // no one placement.
+    if (
+      !drilled ||
+      here.some((piece) => movesOf(piece) !== movesOf(here[0]!))
+    ) {
+      placements.set(bodyId, { owned: true, axis: null });
+      continue;
+    }
+    let { point, direction } = drilled;
+    let followed = true;
+    for (const move of here[0]!.transforms) {
+      const m = moveMatrix(document, move.data, scope);
+      if (!m) {
+        followed = false;
+        break;
+      }
+      const linear = (v: Vector3): Vector3 => ({
+        x: m[0]! * v.x + m[1]! * v.y + m[2]! * v.z,
+        y: m[4]! * v.x + m[5]! * v.y + m[6]! * v.z,
+        z: m[8]! * v.x + m[9]! * v.y + m[10]! * v.z
+      });
+      point = add(linear(point), { x: m[3]!, y: m[7]!, z: m[11]! });
+      direction = linear(direction);
+    }
+    placements.set(bodyId, {
+      owned: true,
+      axis: followed ? { point, direction } : null
+    });
+  }
+  return placements;
+}
+
+/** Not a hole of the body asked about. */
+const NOT_HERE: HolePlacement = { owned: false, axis: null };
+
 /** The holes of `document`, in history order. */
 function documentHoleIds(document: ProjectDocument): FeatureId[] {
   const holes = new Set<FeatureId>();
@@ -288,10 +445,6 @@ export function holeCalloutLookup(
   const scope = getParameterScope(document).scope;
   const read = new Map<FeatureId, HoleCallout | null>();
   const holeIds = documentHoleIds(document);
-  const axes = new Map<
-    FeatureId,
-    { point: Vector3; direction: Vector3 } | null
-  >();
   const lookup: HoleCalloutLookup = (featureId) => {
     if (!read.has(featureId)) {
       read.set(featureId, holeCallout(document, featureId, scope));
@@ -299,10 +452,11 @@ export function holeCalloutLookup(
     return read.get(featureId)!;
   };
   lookup.holeIds = () => holeIds;
-  lookup.holeAxis = (featureId) => {
-    if (!axes.has(featureId))
-      axes.set(featureId, documentHoleAxis(document, featureId, scope));
-    return axes.get(featureId)!;
+  const placed = new Map<FeatureId, ReadonlyMap<BodyId, HolePlacement>>();
+  lookup.holePlacement = (featureId, bodyId) => {
+    if (!placed.has(featureId))
+      placed.set(featureId, documentHolePlacements(document, featureId, scope));
+    return placed.get(featureId)!.get(bodyId) ?? NOT_HERE;
   };
   return lookup;
 }
@@ -317,18 +471,16 @@ export function holeCalloutSnapshot(
 ): HoleCalloutLookup {
   const scope = getParameterScope(document).scope;
   const read = new Map<FeatureId, HoleCallout | null>();
-  const axes = new Map<
-    FeatureId,
-    { point: Vector3; direction: Vector3 } | null
-  >();
-  for (const featureId of documentHoleIds(document)) {
+  const holeIds = documentHoleIds(document);
+  const placed = new Map<FeatureId, ReadonlyMap<BodyId, HolePlacement>>();
+  for (const featureId of holeIds) {
     read.set(featureId, holeCallout(document, featureId, scope));
-    axes.set(featureId, documentHoleAxis(document, featureId, scope));
+    placed.set(featureId, documentHolePlacements(document, featureId, scope));
   }
-  const holeIds = [...read.keys()];
   const lookup: HoleCalloutLookup = (featureId) => read.get(featureId) ?? null;
   lookup.holeIds = () => holeIds;
-  lookup.holeAxis = (featureId) => axes.get(featureId) ?? null;
+  lookup.holePlacement = (featureId, bodyId) =>
+    placed.get(featureId)?.get(bodyId) ?? NOT_HERE;
   return lookup;
 }
 
@@ -352,10 +504,10 @@ export function viewHoleCallouts(
     viewId === undefined || !rows.has(viewId)
       ? (active.holeIds?.() ?? [])
       : (rows.get(viewId)?.holeIds?.() ?? []);
-  lookup.holeAxis = (featureId, viewId) =>
-    viewId === undefined || !rows.has(viewId)
-      ? (active.holeAxis?.(featureId) ?? null)
-      : (rows.get(viewId)?.holeAxis?.(featureId) ?? null);
+  lookup.holePlacement = (featureId, bodyId, viewId) =>
+    (viewId === undefined || !rows.has(viewId)
+      ? active.holePlacement?.(featureId, bodyId)
+      : rows.get(viewId)?.holePlacement?.(featureId, bodyId)) ?? NOT_HERE;
   return lookup;
 }
 
@@ -4316,17 +4468,19 @@ const measuredKey = (n: number) => Number(n.toPrecision(9));
  * The concave cylinders and cones about one axis of one body that follow
  * on from each other along it, with no material between, are one hole
  * (two blind bores that meet nowhere are two, round-2 review). It opens
- * where nothing of its own body closes its end within a radius of it, THRU
- * where it opens at both. It is sized by its narrowest cylinder, its depth
+ * at an end unless a face of its own that meets its rim there turns back
+ * into it (a floor, a drill point: round-3 review), THRU where it opens at
+ * both. It is sized by its narrowest cylinder, its depth
  * read from the entry, as a hole's callout reads it (round-2 review): with
  * `CBORE Ø × depth DEEP` where one wider cylinder opens onto it, and `CSK
  * Ø × angle` where a cone opens onto it. A bore a modeled thread cut
  * (#2170) is such cylinders, the thread's crests and roots, none of which
  * names its hole: it takes the callout of the hole another face of it
- * still names, else of the modeled tapped hole of its sizes whose axis is
- * its own (round-2 review), else of the modeled tapped holes of its sizes
+ * still names, else of the modeled tapped hole of its sizes, of its own
+ * body, whose axis where that body's Moves put it is its own (round-2 and
+ * round-3 review), else of its body's modeled tapped holes of its sizes
  * when they all call it out alike; tapped holes of its sizes it cannot
- * tell apart leave it unread. A cylinder that faces out of its axis (a
+ * tell apart, or none of its own body, leave it unread. A cylinder that faces out of its axis (a
  * boss), or cylinders that leave half a turn of it or more (a blend, a
  * slot's end), are no hole. A bore the table cannot read (most of a turn,
  * one whose sense the mesh cannot tell, or a thread it cannot tell between
@@ -4591,6 +4745,10 @@ function holeTable(
       if (run.length > 0) holesHere.push(run);
     }
     const ownMesh = body.mesh ? [body.mesh] : [];
+    const bodyEdges = body.topology?.edges ?? [];
+    const faceByHash = new Map(
+      (body.topology?.faces ?? []).map((face) => [face.hash, face])
+    );
     for (const pieces of holesHere) {
       const cylinders = pieces.filter((piece) => piece.kind === 'cylinder');
       // A cone alone (a chamfer round a boss's foot, a dimple) is no hole.
@@ -4628,20 +4786,82 @@ function holeTable(
       const origin = at.face.geometry!.axisStart!;
       const onAxis = (t: number) =>
         add(origin, scale(frame.direction, t - along(origin)));
-      // An end is open where nothing of this body closes it within a
-      // radius (a flat floor, or a drill point's cone): another body
-      // beyond it is no floor (round-2 review).
+      // An end is open unless a face of the bore's own that meets its rim
+      // there turns back into it (round-3 review): a flat or sloped floor,
+      // a drill point's cone, any surface facing back up the bore. Read
+      // from the topology, so neither another body beyond it (round 2) nor
+      // this body's own material across a gap (an overhang) is a floor.
+      const cylinderHashes = new Set(cylinders.map((piece) => piece.face.hash));
+      const facesBack = (face: FaceTopology, t: number, out: Vector3) => {
+        const g = face.geometry;
+        if (g?.normal && g.surfaceType.toLowerCase() === 'plane')
+          return dot(g.normal, out) < -1e-6;
+        if (g?.apex && g.surfaceType.toLowerCase() === 'cone')
+          return dot(sub(g.apex, onAxis(t)), out) > tolerance(radius);
+        // Any other surface: which way its triangles face, by area.
+        let facing = 0;
+        const p = body.mesh?.vertices;
+        const indices = body.mesh?.indices;
+        if (p && indices)
+          for (
+            let tri = Math.max(0, face.triangleStart);
+            tri < face.triangleStart + face.triangleCount &&
+            3 * tri + 2 < indices.length;
+            tri += 1
+          ) {
+            const [a, b, c] = [0, 1, 2].map((k) => {
+              const i = indices[3 * tri + k]! * 3;
+              return { x: p[i]!, y: p[i + 1]!, z: p[i + 2]! };
+            }) as [Vector3, Vector3, Vector3];
+            facing += dot(cross(sub(b, a), sub(c, a)), out);
+          }
+        return facing < 0;
+      };
       const inside = 1e-3 * Math.max(1, radius);
-      const openAt = (t: number, outward: 1 | -1) =>
-        !(
-          rayHit(
-            ownMesh,
-            onAxis(t - outward * inside),
-            scale(frame.direction, outward),
-            0
-          ) <=
-          inside + radius
+      const openAt = (t: number, outward: 1 | -1) => {
+        const out = scale(frame.direction, outward);
+        const ending = new Set(
+          cylinders
+            .filter(
+              (piece) =>
+                Math.abs((outward > 0 ? piece.far : piece.near) - t) <=
+                tolerance(t)
+            )
+            .map((piece) => piece.face.hash)
         );
+        let rims = 0;
+        let closed = false;
+        for (const edge of bodyEdges) {
+          const circle = edge.curve?.circle;
+          const faces = edge.adjacentFaceHashes ?? [];
+          if (
+            !circle ||
+            !faces.some((hash) => ending.has(hash)) ||
+            Math.abs(
+              Math.abs(dot(circle.axis, frame.direction)) /
+                Math.max(norm(circle.axis), 1e-12) -
+                1
+            ) > 1e-6 ||
+            Math.abs(along(circle.center) - t) >
+              tolerance(Math.max(Math.abs(t), radius)) ||
+            !samePlace(projectToView(frame, circle.center), at)
+          )
+            continue;
+          rims += 1;
+          for (const hash of faces) {
+            if (cylinderHashes.has(hash)) continue;
+            const face = faceByHash.get(hash);
+            if (face && facesBack(face, t, out)) closed = true;
+          }
+        }
+        if (rims > 0) return !closed;
+        // No rim in the topology: only material touching the end is a
+        // floor, never something across a gap.
+        return !(
+          rayHit(ownMesh, onAxis(t - outward * inside), out, 0) <=
+          2 * inside
+        );
+      };
       // Read at its cylinders' ends: past them a countersink opens, and a
       // drill point closes.
       const nearOpen = openAt(Math.min(...cylinders.map((p) => p.near)), -1);
@@ -4706,29 +4926,39 @@ function holeTable(
               : [];
           }
         );
-        // The one whose axis is this bore's; else, where none is (a copy,
-        // a moved body), any of them when they all call it out alike.
+        // Only this body's holes (round-3 review): the one whose axis,
+        // where the body's later Moves put it, is this bore's; else, where
+        // none is (a feature pattern's copy, a Move it cannot follow), its
+        // holes of these sizes when they all call it out alike. A bore no
+        // hole of its body explains takes no other body's callout.
         const axisPoint = onAxis(entry);
-        const own = tapped.filter((match) => {
-          const line = holes.holeAxis?.(match.holeId, view.viewId);
-          if (!line) return false;
-          const direction = scale(line.direction, 1 / norm(line.direction));
+        const own = tapped.flatMap((match) => {
+          const placement = holes.holePlacement?.(
+            match.holeId,
+            bodyId,
+            view.viewId
+          );
+          return placement?.owned ? [{ ...match, axis: placement.axis }] : [];
+        });
+        const located = own.filter(({ axis }) => {
+          if (!axis) return false;
+          const direction = scale(axis.direction, 1 / norm(axis.direction));
           if (Math.abs(Math.abs(dot(direction, frame.direction)) - 1) > 1e-6)
             return false;
-          const off = sub(axisPoint, line.point);
+          const off = sub(axisPoint, axis.point);
           const across = sub(off, scale(direction, dot(off, direction)));
           return norm(across) <= tolerance(norm(axisPoint));
         });
-        const choices = own.length > 0 ? own : tapped;
+        const choices = located.length > 0 ? located : own;
         const labels = new Set(
           choices.map((match) =>
             holeCalloutLabel({ ...match.callout, count: 1 }, length)
           )
         );
         if (labels.size === 1) owner = choices[0]!;
-        else if (labels.size > 1) {
-          // Tapped holes of its sizes it cannot tell apart: never one
-          // guessed, nor a bare drill in their place.
+        else if (tapped.length > 0) {
+          // Tapped holes of its sizes it cannot tell apart, or none of its
+          // own body: never one guessed, nor a bare drill in their place.
           unread += 1;
           continue;
         }

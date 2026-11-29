@@ -3,6 +3,7 @@ import {
   addPrimitiveFeature,
   addSketchFeature,
   assertDocumentContentSchema,
+  booleanBodies,
   createProjectDocument,
   extrudeSketch,
   findSketch,
@@ -36,6 +37,7 @@ import {
   drawingNumberFormat,
   holeCalloutLookup,
   layoutAnnotation,
+  type HoleCalloutLookup,
   resolveDrawingAnnotation,
   type AnnotationBodies
 } from '../apps/web/src/lib/drawing/annotations';
@@ -1144,7 +1146,9 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
     // Where it cannot tell whose axis is whose, it lists neither as a bare
     // drill: both are unread.
     const blind = holeCalloutLookup(document);
-    expect(blind.holeAxis?.(lastFeature(document))).toBeNull();
+    expect(
+      blind.holePlacement?.(lastFeature(document), last(document))
+    ).toEqual({ owned: true, axis: null });
     expect(
       resolveTop(document, derived.bodyRepresentations, blind)
     ).toMatchObject({ ok: false, reason: 'holes-unread' });
@@ -1192,6 +1196,131 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
     expect(drawn).toContain('Ø6 × 9 DEEP, CBORE Ø10 × 3 DEEP');
     expect(drawn).toContain('Ø6 × 7 DEEP, CSK Ø12 × 90°');
     expect(drawn.some((text) => text.endsWith('...'))).toBe(false);
+  }, 180_000);
+  it('reads a through bore under an overhang of its own body as through (round 3)', async () => {
+    // A bracket: a 12 lower flange, a 1 air gap, a 4 upper flange, joined
+    // at one end; a Ø6 bore through the lower flange alone, from below.
+    let source = addPrimitiveFeature(
+      createProjectDocument('Bracket', toUserId('user_m01')),
+      {
+        name: 'Block',
+        primitiveKind: 'box',
+        dimensions: { width: 60, height: 40, depth: 17 }
+      }
+    );
+    const block = last(source);
+    source = addPrimitiveFeature(source, {
+      name: 'Gap',
+      primitiveKind: 'box',
+      dimensions: { width: 60, height: 42, depth: 1 }
+    });
+    const gap = last(source);
+    source = transformBody(source, {
+      name: 'Place gap',
+      targetBodyId: gap,
+      translation: { x: 5, y: -1, z: 12 }
+    }).document;
+    source = booleanBodies(source, {
+      name: 'Bracket',
+      operation: 'subtract',
+      targetBodyIds: [block, gap]
+    }).document;
+    source = await drill(
+      source,
+      30,
+      20,
+      { diameter: 6, depthMode: 'blind', depth: 12.5 },
+      'bottom'
+    );
+    const { document, derived } = await roundTrip(source);
+    const seen: DrawingView = {
+      ...view(TOP, last(document)),
+      hiddenLines: true
+    };
+    expect(
+      sizes(
+        resolveDrawingAnnotation(
+          table(TOP),
+          seen,
+          derived.bodyRepresentations,
+          'mm'
+        )
+      )
+    ).toEqual(['Ø6 THRU']);
+  }, 180_000);
+
+  it('takes a moved tap’s callout from its own body’s hole (round 3)', async () => {
+    const tap = (length: number): Partial<HoleInput> => ({
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: { length }
+    });
+    // The lower 12 plate, tapped 5 deep at (15, 20).
+    let document = plateOf(12);
+    document = await drill(document, 15, 20, tap(5));
+    const lower = last(document);
+    // The upper one, 13 up, tapped 8 deep at (30, 20).
+    document = addPrimitiveFeature(document, {
+      name: 'Upper',
+      primitiveKind: 'box',
+      dimensions: { width: 60, height: 40, depth: 12 }
+    });
+    document = transformBody(document, {
+      name: 'Raise',
+      targetBodyId: last(document),
+      translation: { x: 0, y: 0, z: 13 }
+    }).document;
+    document = await drill(document, 30, 20, tap(8));
+    const upper = last(document);
+    // The lower plate moved 15 along X: its tap now under the upper's.
+    document = transformBody(document, {
+      name: 'Slide',
+      targetBodyId: lower,
+      translation: { x: 15, y: 0, z: 0 }
+    }).document;
+    // Modeled threads raise print advice only.
+    const derived = await adapter.syncDocument(document);
+    expect(
+      derived.warnings.every((warning) =>
+        /Printed upright|crest flat/.test(warning)
+      )
+    ).toBe(true);
+    const seen: DrawingView = {
+      ...view(TOP, upper),
+      bodyIds: [upper, lower],
+      hiddenLines: true
+    };
+    const holes = calloutsOf(document, derived);
+    const listed = sizes(
+      resolveDrawingAnnotation(
+        table(TOP),
+        seen,
+        derived.bodyRepresentations,
+        'mm',
+        holes
+      )
+    );
+    expect(Array.isArray(listed) ? [...listed].sort() : listed).toEqual([
+      '1/4-20 UNC × 5 DEEP, Ø5.11 THRU',
+      '1/4-20 UNC × 8 DEEP, Ø5.11 THRU'
+    ]);
+    // A bore no hole of its own body explains takes no other body's
+    // callout: the lower plate's, read with the upper plate's hole only.
+    const upperOnly: HoleCalloutLookup = Object.assign(
+      (id: FeatureId) => holes(id),
+      {
+        holeIds: () => (holes.holeIds?.() ?? []).slice(-1),
+        holePlacement: holes.holePlacement
+      }
+    );
+    expect(
+      resolveDrawingAnnotation(
+        table(TOP),
+        { ...seen, bodyIds: [lower] },
+        derived.bodyRepresentations,
+        'mm',
+        upperOnly
+      )
+    ).toMatchObject({ ok: false, reason: 'holes-unread' });
   }, 180_000);
 });
 

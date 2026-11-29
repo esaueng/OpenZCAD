@@ -51,3 +51,11 @@ threaded 5 and 8 deep keep their own lengths, and taps it cannot tell
 apart leave the bore unread rather than a bare drill; a hole table's cells
 are never cut short on the sheet. Each case fails on the round-1 head
 (`test/hole-tables.test.ts`, the drawn text read from the table's layout).
+Review round 3: an end of a geometric bore is closed only by a face of its
+own that meets its rim there and turns back into it (a floor, a drill
+point), read from the topology, so a Ø6 bore through a bracket's lower
+flange under a 1 mm air gap reads `Ø6 THRU`; a modeled thread takes only a
+hole of the body that owns it (`bodyPiecesAfter`), its axis carried
+through that body's later in-place Moves (`HoleCalloutLookup.holePlacement`),
+so a tap moved under another plate's keeps its own `× 5 DEEP`, and a bore
+no hole of its own body explains is unread, never another body's callout.
