@@ -423,23 +423,24 @@ export function deriveChainedBooleanEdgeLineage(input: {
   }
   let accumulator: RemusBooleanOperand = operands[0]!;
   for (const [index, step] of steps.entries()) {
-    if (step.declined !== null) {
-      return decline(`step ${index + 1} of ${steps.length}: ${step.declined}`);
-    }
     const last = index === steps.length - 1;
     const shipped = last ? input.shipped : step.result;
     const pair = [accumulator, operands[index + 1]!];
-    const evidence = probeBooleanEntityEvolution({
-      kernel,
-      operation: input.operation,
-      a: step.a,
-      b: step.b,
-      shipped,
-      // An intermediate result is consumed raw by the next step.
-      unify: last ? input.unify : (solid) => solid,
-      operands: pair
-    });
-    if (evidence.declined !== null || !evidence.evolution) {
+    const evidence =
+      step.declined === null
+        ? probeBooleanEntityEvolution({
+            kernel,
+            operation: input.operation,
+            a: step.a,
+            b: step.b,
+            shipped,
+            // An intermediate result is consumed raw by the next step.
+            unify: last ? input.unify : (solid) => solid,
+            operands: pair
+          })
+        : declinedBooleanEvidence(step.declined);
+    // A probe hands back a payload exactly when it declines nothing.
+    if (!evidence.evolution) {
       return decline(
         `step ${index + 1} of ${steps.length}: ${evidence.declined ?? 'no payload.'}`
       );
@@ -461,20 +462,20 @@ export function deriveChainedBooleanEdgeLineage(input: {
     )
   );
   const chained = TARGET_EDGE_PREFIX.repeat(steps.length);
-  const named = new Map<string, number[]>();
-  for (const [handle, reference] of accumulator.lineage!.edgeReferences) {
-    if (!reference.lineageName.startsWith(chained)) continue;
-    const source = reference.lineageName.slice(chained.length);
-    if (!targetNames.has(source)) continue;
-    named.set(source, [...(named.get(source) ?? []), handle]);
+  // Target name → its one descendant's handle, or null for several.
+  const named = new Map<string, number | null>();
+  const references = accumulator.lineage!.edgeReferences;
+  for (const [handle, { lineageName }] of references) {
+    const source = lineageName.slice(chained.length);
+    if (lineageName.startsWith(chained) && targetNames.has(source)) {
+      named.set(source, named.has(source) ? null : handle);
+    }
   }
-  for (const [source, handles] of named) {
-    // One descendant per target edge, or none is named.
-    if (handles.length !== 1) continue;
-    const reference = accumulator.lineage!.edgeReferences.get(handles[0]!)!;
-    edges.edgeReferences.set(handles[0]!, {
-      ...reference,
-      lineageName: `${TARGET_EDGE_PREFIX}${source}`
+  for (const [source, handle] of named) {
+    if (handle === null) continue;
+    edges.edgeReferences.set(handle, {
+      ...references.get(handle)!,
+      lineageName: TARGET_EDGE_PREFIX + source
     });
   }
   return edges;

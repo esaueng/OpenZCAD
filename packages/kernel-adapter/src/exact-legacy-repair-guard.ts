@@ -45,63 +45,22 @@ function isMultiToolSubtract(feature: FeatureNode): boolean {
 /** A data key that holds body ids: `targetBodyId`, `stampBodyIds`, … */
 const BODY_KEY = /bodyids?$/i;
 
-/** Every string the value holds under a body-id key, at any depth. */
-function declaredBodies(
-  value: unknown,
-  into: Set<string>,
-  keyed = false
-): void {
-  if (typeof value === 'string') {
-    if (keyed) into.add(value);
-    return;
-  }
-  if (Array.isArray(value)) {
-    for (const entry of value) declaredBodies(entry, into, keyed);
-    return;
-  }
-  if (value && typeof value === 'object') {
-    for (const [key, entry] of Object.entries(value)) {
-      declaredBodies(entry, into, keyed || BODY_KEY.test(key));
-    }
-  }
-}
-
 /**
- * The bodies a feature publishes, from its own data: its result, a split's
- * second half, every stamp of a linked copy, and any body node it owns.
+ * Every string the value holds, at any depth, into `all`; those under a
+ * body-id key into `keyed` too.
  */
-function outputsOf(
-  feature: FeatureNode,
-  ownedByNode: ReadonlyMap<string, readonly BodyId[]>
-): BodyId[] {
-  const outputs: BodyId[] = [];
-  if (feature.bodyId !== undefined) outputs.push(feature.bodyId);
-  const data = feature.data;
-  if (data.featureKind === 'split' && data.secondBodyId !== undefined) {
-    outputs.push(data.secondBodyId);
-  }
-  outputs.push(...transformStampBodyIds(data));
-  outputs.push(...(ownedByNode.get(feature.featureId) ?? []));
-  return outputs;
-}
-
-/** Every known body id the value mentions, at any depth. */
-function mentionedBodies(
+function stringsOf(
   value: unknown,
-  known: ReadonlySet<string>,
-  into: Set<BodyId>
+  all: Set<string>,
+  keyed: Set<string>,
+  underKey = false
 ): void {
   if (typeof value === 'string') {
-    if (known.has(value)) into.add(value as BodyId);
-    return;
-  }
-  if (Array.isArray(value)) {
-    for (const entry of value) mentionedBodies(entry, known, into);
-    return;
-  }
-  if (value && typeof value === 'object') {
-    for (const entry of Object.values(value)) {
-      mentionedBodies(entry, known, into);
+    all.add(value);
+    if (underKey) keyed.add(value);
+  } else if (value && typeof value === 'object') {
+    for (const [key, entry] of Object.entries(value)) {
+      stringsOf(entry, all, keyed, underKey || BODY_KEY.test(key));
     }
   }
 }
@@ -122,36 +81,46 @@ export function descendsFromMultiToolSubtract(
     (feature) => feature.featureId === featureId
   );
   if (index < 0) return true;
-  const ownedByNode = new Map<string, BodyId[]>();
+  // The bodies a feature publishes, from its own data: its result, a split's
+  // second half, every stamp of a linked copy, and any body node it owns.
+  const outputs = new Map<string, BodyId[]>();
+  const publish = (feature: string, ...bodies: (BodyId | undefined)[]) => {
+    const list = outputs.get(feature) ?? [];
+    for (const body of bodies) if (body !== undefined) list.push(body);
+    outputs.set(feature, list);
+  };
   for (const node of Object.values(document.nodes)) {
-    if (node.kind !== 'body') continue;
-    ownedByNode.set(node.featureId, [
-      ...(ownedByNode.get(node.featureId) ?? []),
-      node.bodyId
-    ]);
+    if (node.kind === 'body') publish(node.featureId, node.bodyId);
   }
   const known = new Set<string>([bodyId, ...document.bodyOrder]);
-  for (const owned of ownedByNode.values()) {
-    for (const id of owned) known.add(id);
-  }
-  for (const feature of features) {
-    for (const id of outputsOf(feature, ownedByNode)) known.add(id);
-    declaredBodies(feature.data, known);
-  }
-  const lineage = new Set<BodyId>([bodyId]);
-  const published = new Set<BodyId>();
+  const strings = features.map((feature) => {
+    const data = feature.data;
+    publish(
+      feature.featureId,
+      feature.bodyId,
+      data.featureKind === 'split' ? data.secondBodyId : undefined,
+      ...transformStampBodyIds(data)
+    );
+    const all = new Set<string>();
+    stringsOf(data, all, known);
+    return all;
+  });
+  for (const list of outputs.values()) for (const id of list) known.add(id);
+  const lineage = new Set<string>([bodyId]);
+  const published = new Set<string>();
   for (let earlier = index - 1; earlier >= 0; earlier -= 1) {
     const feature = features[earlier]!;
-    const outputs = outputsOf(feature, ownedByNode);
-    const mentioned = new Set<BodyId>(outputs);
-    mentionedBodies(feature.data, known, mentioned);
+    const own = outputs.get(feature.featureId)!;
+    const mentioned = [
+      ...own,
+      ...[...strings[earlier]!].filter((value) => known.has(value))
+    ];
     // A feature contributes when it publishes a body in the history: its
     // own result, a split's second half, a copy's stamps, or the body an
     // in-place feature rewrites. Every body it mentions is then an input.
-    const contributes = [...mentioned].some((id) => lineage.has(id));
-    if (!contributes) continue;
+    if (!mentioned.some((id) => lineage.has(id))) continue;
     if (isMultiToolSubtract(feature)) return true;
-    for (const id of outputs) published.add(id);
+    for (const id of own) published.add(id);
     for (const id of mentioned) lineage.add(id);
   }
   // A body in the history no earlier feature declares has an unknown origin.

@@ -65,6 +65,7 @@ import {
 } from '@openzcad/shared';
 import type { ExactBuildResult } from './exact-types';
 import { composeAffine, transformMatrix } from './exact-math';
+import { matrixIsRigid } from './remus-lineage';
 
 /** What the features up to an edge modifier were, for one build. */
 export interface UpstreamSnapshot {
@@ -522,10 +523,6 @@ export function onlyDimensionEdits(
   }
   return true;
 }
-
-/** Below this a delta's linear block reads as orthonormal. */
-const RIGID_EPSILON = 1e-9;
-
 /**
  * The world matrix one in-place Move applies, as the build resolves it
  * (`resolveTransformFeature`), or null when it is not a plain authored
@@ -552,40 +549,36 @@ function plainMoveMatrix(
     );
   try {
     const factor = scale === undefined ? 1 : value(scale);
-    if (!Number.isFinite(factor) || factor <= 0) return null;
+    if (!(factor > 0)) return null;
     const vector = (input: typeof translation) => ({
       x: value(input.x),
       y: value(input.y),
       z: value(input.z)
     });
-    const matrix = transformMatrix(
+    // A non-finite value fails the rigid check on the delta.
+    return transformMatrix(
       vector(translation),
       vector(rotationDeg),
       factor,
       pivot && vector(pivot)
     );
-    return matrix.every(Number.isFinite) ? matrix : null;
   } catch {
     return null;
   }
 }
 
-/** `matrix⁻¹` for an affine matrix whose linear block is `s · R`. */
+/**
+ * `matrix⁻¹` for an affine matrix whose linear block is `s · R`: the block's
+ * transpose over s², then the translation taken back through it.
+ */
 function invertSimilarity(matrix: Float64Array): Float64Array | null {
-  const scale = Math.cbrt(
-    matrix[0]! * (matrix[5]! * matrix[10]! - matrix[6]! * matrix[9]!) -
-      matrix[1]! * (matrix[4]! * matrix[10]! - matrix[6]! * matrix[8]!) +
-      matrix[2]! * (matrix[4]! * matrix[9]! - matrix[5]! * matrix[8]!)
-  );
-  if (!(scale > 0)) return null;
+  const squared = matrix[0]! ** 2 + matrix[4]! ** 2 + matrix[8]! ** 2;
+  if (!(squared > 0)) return null;
   const inverse = new Float64Array(16);
-  const factor = 1 / (scale * scale);
   for (let row = 0; row < 3; row += 1) {
     for (let column = 0; column < 3; column += 1) {
-      inverse[row * 4 + column] = matrix[column * 4 + row]! * factor;
+      inverse[row * 4 + column] = matrix[column * 4 + row]! / squared;
     }
-  }
-  for (let row = 0; row < 3; row += 1) {
     inverse[row * 4 + 3] = -(
       inverse[row * 4]! * matrix[3]! +
       inverse[row * 4 + 1]! * matrix[7]! +
@@ -596,27 +589,13 @@ function invertSimilarity(matrix: Float64Array): Float64Array | null {
   return inverse;
 }
 
-/** Whether the linear block is a proper rotation: orthonormal, det +1. */
-function isProperRotation(matrix: Float64Array): boolean {
-  for (let row = 0; row < 3; row += 1) {
-    for (let other = row; other < 3; other += 1) {
-      let dot = 0;
-      for (let k = 0; k < 3; k += 1) {
-        dot += matrix[row * 4 + k]! * matrix[other * 4 + k]!;
-      }
-      if (Math.abs(dot - (row === other ? 1 : 0)) > RIGID_EPSILON) return false;
-    }
-  }
-  const determinant =
-    matrix[0]! * (matrix[5]! * matrix[10]! - matrix[6]! * matrix[9]!) -
-    matrix[1]! * (matrix[4]! * matrix[10]! - matrix[6]! * matrix[8]!) +
-    matrix[2]! * (matrix[4]! * matrix[9]! - matrix[5]! * matrix[8]!);
+/** Units, resolved frames, parameters, sizes and sketches all unchanged. */
+function sameContext(before: UpstreamSnapshot, after: UpstreamSnapshot) {
   return (
-    Math.abs(determinant - 1) <= RIGID_EPSILON &&
-    matrix[12] === 0 &&
-    matrix[13] === 0 &&
-    matrix[14] === 0 &&
-    matrix[15] === 1
+    before.units === after.units &&
+    before.resolved === after.resolved &&
+    canonical([before.scope, before.sizes, before.sketches]) ===
+      canonical([after.scope, after.sizes, after.sketches])
   );
 }
 
@@ -636,15 +615,14 @@ export function rigidMoveEditDelta(
   before: UpstreamSnapshot,
   after: UpstreamSnapshot
 ): Float64Array | null {
-  if (before.units !== after.units) return null;
-  if (before.resolved !== after.resolved) return null;
-  if (canonical(before.scope) !== canonical(after.scope)) return null;
-  if (canonical(before.sizes) !== canonical(after.sizes)) return null;
-  if (canonical(before.sketches) !== canonical(after.sketches)) return null;
-  if (before.features.length !== after.features.length) return null;
+  if (
+    !sameContext(before, after) ||
+    before.features.length !== after.features.length
+  ) {
+    return null;
+  }
   let moved: number | null = null;
-  for (let index = 0; index < before.features.length; index += 1) {
-    const was = before.features[index]!;
+  for (const [index, was] of before.features.entries()) {
     const now = after.features[index]!;
     if (
       was.featureId !== now.featureId ||
@@ -676,7 +654,8 @@ export function rigidMoveEditDelta(
   const inverse = from && invertSimilarity(from);
   if (!to || !inverse) return null;
   const delta = composeAffine(to, inverse);
-  return isProperRotation(delta) ? delta : null;
+  // A proper rotation and a translation: orthonormal, right-handed.
+  return matrixIsRigid(Array.from(delta)) ? delta : null;
 }
 
 /** Whether two snapshots describe exactly the same features up to the modifier. */
@@ -685,11 +664,7 @@ export function sameUpstream(
   after: UpstreamSnapshot
 ): boolean {
   return (
-    before.units === after.units &&
-    before.resolved === after.resolved &&
-    canonical(before.scope) === canonical(after.scope) &&
-    canonical(before.sizes) === canonical(after.sizes) &&
-    canonical(before.sketches) === canonical(after.sketches) &&
+    sameContext(before, after) &&
     canonical(before.features) === canonical(after.features)
   );
 }

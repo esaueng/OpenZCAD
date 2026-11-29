@@ -791,16 +791,26 @@ export function carryEdgeSelection(
       return refuse('carry_provenance_changed');
     }
   }
+  const provenance = provenanceRefusal(record, layout, carried, identity);
+  return provenance ? refuse(provenance) : { carried };
+}
+
+/** Each carried edge reads as its picked edge did, from the same faces. */
+function provenanceRefusal(
+  record: SelectionRecord,
+  layout: EdgeTopologyLayout,
+  carried: ReadonlyMap<number, number>,
+  identity: FaceIdentity
+): CarryRefusalReason | null {
   for (const [hash, target] of carried) {
     const recorded = record.provenance.get(hash);
     const current = edgeProvenance(layout, target, identity);
     if (recorded === undefined || current === null) {
-      return refuse('carry_provenance_unavailable');
+      return 'carry_provenance_unavailable';
     }
-    if (recorded !== current) return refuse('carry_provenance_changed');
+    if (recorded !== current) return 'carry_provenance_changed';
   }
-
-  return { carried };
+  return null;
 }
 
 /**
@@ -847,47 +857,41 @@ function carryAcrossRigidMove(
   const found = rigidMoveRecord(memory, key, upstream);
   if (!found) return null;
   const { record, witnesses: recorded, matrix } = found;
-  const refuse = (reason: CarryRefusalReason): CarryResult => ({
-    refused: reason
-  });
-  const moved = rigidEdgeImages(recorded.edges, edges, matrix);
-  if (moved.refused !== undefined) return refuse(moved.refused);
-
-  // The recorded edge a stored hash resolved to on the recording build. That
-  // build may itself have carried it, so its own hash need not be this one.
-  const recordedIndex = (hash: number): number | null => {
-    const index = recorded.picked.get(hash);
-    return index === undefined || index < 0 ? null : index;
-  };
-  for (const { storedHash, handle } of direct) {
-    const index = recordedIndex(storedHash);
-    if (index === null) return refuse('carry_ambiguous');
-    if (moved.images[index] !== handle) return refuse('carry_rigid_mismatch');
-  }
-  const carried = new Map<number, number>();
-  for (const hash of missing) {
-    const index = recordedIndex(hash);
-    if (index === null) return refuse('carry_ambiguous');
-    carried.set(hash, moved.images[index]!);
-  }
-  // The carry is a proposal to store each target's own hash, which must name
-  // exactly that edge.
-  const unique = uniqueHashes(edges);
-  const ownHash = new Map(edges.map((edge) => [edge.handle, edge.hash]));
-  for (const target of carried.values()) {
-    if (unique.get(ownHash.get(target)!) !== target) {
-      return refuse('carry_hash_not_unique');
+  const refusal = ((): CarryRefusalReason | Map<number, number> => {
+    const moved = rigidEdgeImages(recorded.edges, edges, matrix);
+    if (moved.refused !== undefined) return moved.refused;
+    // The recorded edge a stored hash resolved to on the recording build.
+    // That build may itself have carried it, so its own hash need not be
+    // this one.
+    const imageOf = (hash: number) => {
+      const index = recorded.picked.get(hash) ?? -1;
+      return index < 0 ? undefined : moved.images[index];
+    };
+    for (const { storedHash, handle } of direct) {
+      const image = imageOf(storedHash);
+      if (image === undefined) return 'carry_ambiguous';
+      if (image !== handle) return 'carry_rigid_mismatch';
     }
-  }
-  for (const [hash, target] of carried) {
-    const provenance = record.provenance.get(hash);
-    const current = edgeProvenance(layout, target, identity);
-    if (provenance === undefined || current === null) {
-      return refuse('carry_provenance_unavailable');
+    const carried = new Map<number, number>();
+    for (const hash of missing) {
+      const image = imageOf(hash);
+      if (image === undefined) return 'carry_ambiguous';
+      carried.set(hash, image);
     }
-    if (provenance !== current) return refuse('carry_provenance_changed');
-  }
-  return { carried };
+    // The carry is a proposal to store each target's own hash, which must
+    // name exactly that edge.
+    const unique = uniqueHashes(edges);
+    const ownHash = new Map(edges.map((edge) => [edge.handle, edge.hash]));
+    for (const target of carried.values()) {
+      if (unique.get(ownHash.get(target)!) !== target) {
+        return 'carry_hash_not_unique';
+      }
+    }
+    return provenanceRefusal(record, layout, carried, identity) ?? carried;
+  })();
+  return typeof refusal === 'string'
+    ? { refused: refusal }
+    : { carried: refusal };
 }
 
 /**

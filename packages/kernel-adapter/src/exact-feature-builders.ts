@@ -43,7 +43,6 @@ import {
   booleanConsumedBodyIds,
   documentPrintClearance,
   featureReadsPrintClearance,
-  findFeature,
   findSketch,
   listFeaturesInOrder,
   resolveParamValue,
@@ -1468,9 +1467,7 @@ function buildExtrudeFeature(
       target.solids.length === 1 && combined.tool.solids.length === 1;
     const evidence =
       coaxial !== null
-        ? declinedBooleanEvidence(
-            'The cut was taken by the exact coaxial cylinder path, which publishes no evolution record.'
-          )
+        ? declinedBooleanEvidence(COAXIAL_CUT_DECLINED)
         : pairwise
           ? probeBooleanEntityEvolution({
               kernel,
@@ -3521,17 +3518,13 @@ function combineBooleanOperands(
           a: target,
           b: tool,
           result: solid,
-          declined:
-            coaxial === null
-              ? null
-              : 'The cut was taken by the exact coaxial cylinder path, which publishes no evolution record.'
+          declined: coaxial === null ? null : COAXIAL_CUT_DECLINED
         });
       }
       if (!pairwiseOperands) {
         probeDeclined = `The ${data.operation} reduced ${operands.length} operands in sequence; the entity-evolution entry points are pairwise.`;
       } else if (coaxial !== null) {
-        probeDeclined =
-          'The cut was taken by the exact coaxial cylinder path, which publishes no evolution record.';
+        probeDeclined = COAXIAL_CUT_DECLINED;
       } else {
         evolutionProbe = {
           operation: subtracting ? 'cut' : 'intersect',
@@ -3727,27 +3720,9 @@ function combineBooleanOperands(
   }
 }
 
-/**
- * Whether `featureId` is a Subtract of several tools, whose edge names come
- * from the chained probe (#2282). A legacy hash-only pick is never upgraded
- * from such a name (review): the repair takes the edge its stored hash
- * resolves to now, and a re-placed Move can bring another edge under that
- * hash, which only this session's records of the pre-edit build can rule
- * out (`directPicksAcrossRigidMove`). Without them the pick stays hash-only,
- * as it was before these edges had names. A pick made on the named edge
- * stores its name directly and never needs the repair.
- */
-function namedByToolChain(
-  document: FeatureBuildContext['document'],
-  featureId: FeatureNode['featureId']
-): boolean {
-  const data = findFeature(document, featureId)?.data;
-  return (
-    data?.featureKind === 'boolean' &&
-    data.operation === 'subtract' &&
-    data.targetBodyIds.length > 2
-  );
-}
+/** Why a cut the coaxial-cylinder path took has no evolution evidence. */
+const COAXIAL_CUT_DECLINED =
+  'The cut was taken by the exact coaxial cylinder path, which publishes no evolution record.';
 
 /**
  * A multi-tool cut's carrier lineage with the edges its chained probe named.
@@ -3760,15 +3735,13 @@ function withChainedEdges(
 ): RemusLineageState {
   const edgeReferences = new Map(carrier.edgeReferences);
   for (const [handle, reference] of chained.edgeReferences) {
-    const named = carrier.edgeReferences.get(handle);
-    if (named && named.lineageName !== reference.lineageName) {
-      edgeReferences.delete(handle);
-      continue;
-    }
-    edgeReferences.set(handle, reference);
+    const name = edgeReferences.get(handle)?.lineageName;
+    if (name === undefined || name === reference.lineageName) {
+      edgeReferences.set(handle, reference);
+    } else edgeReferences.delete(handle);
   }
   return {
-    faceReferences: new Map(carrier.faceReferences),
+    ...carrier,
     edgeReferences,
     diagnostics: [...carrier.diagnostics, ...chained.diagnostics]
   };
@@ -4134,14 +4107,7 @@ function buildEdgeModifierFeature(
   // Only a feature that actually rebuilt earns a repair: a thrown
   // modifier above skips this, and the legacy selection stays as it
   // was for the user to fix.
-  if (
-    repairedReferences &&
-    offerRepair &&
-    // A second check on the names themselves.
-    !repairedReferences.some((reference) =>
-      namedByToolChain(document, reference.producingFeatureId)
-    )
-  ) {
+  if (repairedReferences && offerRepair) {
     result.referenceRepairs.push({
       featureId: feature.featureId,
       edgeReferences: repairedReferences

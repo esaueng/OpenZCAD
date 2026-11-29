@@ -1757,7 +1757,7 @@ export function createRemusModifierEvolutionLineage(input: {
   return state;
 }
 
-function matrixIsRigid(matrix: readonly number[]): boolean {
+export function matrixIsRigid(matrix: readonly number[]): boolean {
   if (
     matrix.length !== 16 ||
     matrix.some((value) => !Number.isFinite(value)) ||
