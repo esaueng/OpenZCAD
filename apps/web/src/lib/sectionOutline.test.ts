@@ -585,6 +585,50 @@ describe('what the section rail may offer to export', () => {
     );
   });
 
+  describe('bodies that overlap in the cut (#2352)', () => {
+    // The issue's cut: three bodies whose rectangular sections at
+    // Z = 17.5 mm share a 2.166667 mm² patch. Their areas add up to
+    // 13.433333 mm², while the plane they cover is 9.10 mm².
+    const overlapping = () =>
+      report([
+        region('body_union', 8.666667),
+        region('body_split', 2.166667),
+        region('body_mirror', 2.6)
+      ]);
+
+    it('says the area is a sum over bodies, never material', () => {
+      const state = sectionOutlineFromReport(overlapping());
+      // The measured value is kept as it was: the sum of the bodies' areas.
+      expect(state).toMatchObject({ kind: 'exact', boundary: 'exact' });
+      expect(state.kind === 'exact' && state.area).toBeCloseTo(13.433334, 6);
+      const status = describeSectionOutline(state, 'mm');
+      expect(status).toEqual({
+        kind: 'exact',
+        detail:
+          '13.43 mm² summed over 3 bodies (overlaps counted once per body)'
+      });
+      expect(status.detail).not.toMatch(/of material/);
+    });
+
+    it('says so beside the notes and in an approximate section', () => {
+      const state = sectionOutlineFromReport(
+        report([chorded('body_a', 100), region('body_c', 50)], [missed])
+      );
+      expect(describeSectionOutline(state, 'mm').detail).toBe(
+        'About 150 mm² summed over 2 bodies (overlaps counted once per body), 1 body is not cut here. Curved edges are cut as straight segments.'
+      );
+    });
+
+    it('keeps one body cut in several regions as its material', () => {
+      const state = sectionOutlineFromReport(
+        report([region('body_a', 300), region('body_a', 240)])
+      );
+      expect(describeSectionOutline(state, 'mm').detail).toBe(
+        '540 mm² of material'
+      );
+    });
+  });
+
   it('counts a plane that misses a body apart from one it cannot section', () => {
     const state = sectionOutlineFromReport(
       report([region('body_a', 540)], [missed, mismatch])

@@ -17,6 +17,25 @@ function point(p: Vector3, unit: string): string {
 }
 
 /**
+ * The interior witness, as a claim that holds as printed. The kernel
+ * classified exactly this point strictly inside both parts, and nothing
+ * carries how far inside, so a rounded copy is no such point: in a 0.0004 mm
+ * overlap X = 9.9998 printed as 10, the first part's face (#2293). Where the
+ * usual three decimals give back the same number, they are printed alone;
+ * otherwise the claim is made of the shortest decimal that reads back as
+ * the classified point, with the rounded copy beside it marked as about.
+ */
+function witness(p: Vector3, unit: string): string {
+  const coordinates = [p.x, p.y, p.z];
+  const rounded = point(p, unit);
+  if (coordinates.every((value) => Number(formatNumber(value)) === value)) {
+    return `Inside both at ${rounded}.`;
+  }
+  const exact = coordinates.map((value) => String(value)).join(', ');
+  return `Inside both at (${exact}) ${unit}, about ${rounded}.`;
+}
+
+/**
  * AS04 wording for one pair's exact verdict. Every figure says where it came
  * from: an exact intersection, an exact difference, or a certified distance,
  * and an unmeasured value is never shown as zero.
@@ -59,7 +78,7 @@ export function describeInterference(
       );
     }
     if (verdict.point) {
-      parts.push(`Inside both at ${point(verdict.point, length)}.`);
+      parts.push(witness(verdict.point, length));
     }
     return { tone: 'interference', value, detail: parts.join(' ') };
   }
