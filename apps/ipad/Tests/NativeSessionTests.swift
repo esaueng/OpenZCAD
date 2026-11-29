@@ -57,6 +57,16 @@ final class NativeSessionTests: XCTestCase {
         XCTAssertFalse(NativeSignIn.isOneTapPage(URL(string: "https://zcad.app/?desktopAuth=\(attempt)")!))
     }
 
+    func testSignInSheetResumesOnceFromAnyThread() {
+        let once = ResumeOnce()
+        let claims = ManagedAtomicCounter()
+        DispatchQueue.concurrentPerform(iterations: 64) { _ in
+            if once.claim() { claims.increment() }
+        }
+        XCTAssertEqual(claims.value, 1)
+        XCTAssertFalse(once.claim())
+    }
+
     @MainActor
     func testOneTapExchangeSendsTheProof() async throws {
         let attempt = "0b9f0d7e-2c55-4a2d-9b8c-3f5f1e3f9a10"
@@ -505,4 +515,12 @@ final class ApiProxyIntegrationTests: XCTestCase {
 private final class LoadWait: NSObject, WKNavigationDelegate {
     var loaded: XCTestExpectation?
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded?.fulfill() }
+}
+
+/// A thread-safe counter for the concurrency test above.
+final class ManagedAtomicCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+    func increment() { lock.lock(); count += 1; lock.unlock() }
 }

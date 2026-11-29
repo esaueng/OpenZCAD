@@ -133,24 +133,20 @@ final class NativeSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
         }
         let callback: URL? = try await withCheckedThrowingContinuation { continuation in
             // The completion handler and a failed `start()` can both report
-            // the same failure; the continuation resumes once.
-            var finished = false
-            let finish: (Result<URL?, Error>) -> Void = { result in
-                guard !finished else { return }
-                finished = true
-                continuation.resume(with: result)
+            // the same failure, and Apple does not say which thread the
+            // handler runs on: the continuation resumes once, under a lock.
+            let once = ResumeOnce()
+            let finish: @Sendable (Result<URL?, Error>) -> Void = { result in
+                if once.claim() { continuation.resume(with: result) }
             }
             let sheet = ASWebAuthenticationSession(url: pending.browserURL,
                                                    callbackURLScheme: Self.callbackScheme) { url, error in
-                // Delivered on the main queue, like `start()` below.
-                MainActor.assumeIsolated {
-                    if let url {
-                        finish(.success(url))
-                    } else if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
-                        finish(.success(nil))
-                    } else {
-                        finish(.failure(error ?? NativeSessionError(message: "Sign-in failed.")))
-                    }
+                if let url {
+                    finish(.success(url))
+                } else if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
+                    finish(.success(nil))
+                } else {
+                    finish(.failure(error ?? NativeSessionError(message: "Sign-in failed.")))
                 }
             }
             sheet.prefersEphemeralWebBrowserSession = true
@@ -189,5 +185,19 @@ final class NativeSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
               proof.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
         else { return nil }
         return proof
+    }
+}
+
+/// True for the first `claim()` only, from any thread.
+final class ResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !claimed else { return false }
+        claimed = true
+        return true
     }
 }
