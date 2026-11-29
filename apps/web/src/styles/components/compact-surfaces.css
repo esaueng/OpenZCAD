@@ -700,12 +700,19 @@
   min-width: var(--compact-target, 44px);
   min-height: var(--compact-target, 44px);
   justify-content: center;
-  margin-right: -12px;
+  margin-right: min(0px, env(safe-area-inset-right, 0px) - 12px);
+}
+
+/* Both sit on the screen's edge, where an outside ring would be cut off. */
+.settings-page[data-shell='compact']
+  :is(.settings-close, .settings-compact-back):focus-visible {
+  outline-offset: -2px;
 }
 
 .settings-compact-back {
-  /* Its chevron, not its 44px target, on the page's edge. */
-  margin-left: -11px;
+  /* Its chevron, not its 44px target, on the page's edge; never past a
+     notch's safe inset, which already holds the head off the edge. */
+  margin-left: min(0px, env(safe-area-inset-left, 0px) - 11px);
   display: grid;
   place-items: center;
   width: var(--compact-target, 44px);
@@ -728,9 +735,10 @@
   grid-column: 1;
   grid-row: 2;
   margin: 0;
-  /* A row's tint stays 4px off the screen's edge, its icon on the page's. */
-  padding: var(--sp-2) max(4px, env(safe-area-inset-right))
-    env(safe-area-inset-bottom) max(4px, env(safe-area-inset-left));
+  /* A row's tint stays 4px off the screen's edge, its icon on the page's:
+     a notch's inset less the row's own 8px. */
+  padding: var(--sp-2) max(4px, env(safe-area-inset-right, 0px) - 8px)
+    env(safe-area-inset-bottom) max(4px, env(safe-area-inset-left, 0px) - 8px);
   border: 0;
   border-radius: 0;
   box-shadow: none;
@@ -746,7 +754,8 @@
   place-items: center start;
   gap: var(--sp-3);
   min-height: 48px;
-  padding: 0 var(--sp-2);
+  /* 7px inside its 1px border: the icon on the same 8px as the labels. */
+  padding: 0 7px;
   text-align: left;
 }
 

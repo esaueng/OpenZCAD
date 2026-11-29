@@ -472,7 +472,8 @@ for (const size of SIZES) {
     ).toBeVisible();
     await expectTouchSized(page, '.settings-nav');
     // One left edge, the library's: the title, the search, the group
-    // labels and (below) a section's text. They sat at 24, 24, 20 and 12.
+    // labels, the rows' icons and (below) a section's text. They sat at 24,
+    // 24, 20, 13 and 12.
     const leftEdges = (selectors: string[]) =>
       page.evaluate(
         (list) =>
@@ -482,7 +483,7 @@ for (const size of SIZES) {
             range.selectNodeContents(element);
             const text = [...range.getClientRects()].find((r) => r.width > 0);
             return Math.round(
-              selector === '.settings-search'
+              selector === '.settings-search' || element instanceof SVGElement
                 ? element.getBoundingClientRect().left
                 : (text ?? element.getBoundingClientRect()).left
             );
@@ -493,9 +494,10 @@ for (const size of SIZES) {
       await leftEdges([
         '.settings-head-title',
         '.settings-search',
-        '.settings-nav-group'
+        '.settings-nav-group',
+        '.settings-nav nav button > svg'
       ])
-    ).toEqual([12, 12, 12]);
+    ).toEqual([12, 12, 12, 12]);
     // A section's switches, segmented choices and toggle buttons take a
     // finger. Opening one puts focus on its heading, and Back on its row.
     for (const section of ['Appearance', 'Controls', 'Sketching']) {
