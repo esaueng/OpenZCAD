@@ -4634,7 +4634,10 @@ export interface BodyMassProperties {
   centerOfMass: Vector3;
   /**
    * `[Ixx, Iyy, Izz, Ixy, Ixz, Iyz]` about the centre of mass, on global axes.
-   * The three products vanish when the body is symmetric about those axes.
+   * These are inertia TENSOR entries, `Ixy = −∫xy dm`: the symmetric matrix
+   * whose eigenpairs are `principalMoments` and `principalAxes`. The kernel's
+   * products of inertia (`+∫xy dm`) are converted at the adapter (#2353).
+   * The three off-diagonals vanish when the body is symmetric about those axes.
    */
   inertia: readonly [number, number, number, number, number, number];
   /** Principal moments, ascending. */
