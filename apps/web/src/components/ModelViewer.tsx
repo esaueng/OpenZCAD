@@ -1,5 +1,13 @@
 import { denseBodyNeedsPreparation } from './viewer/bodyPreparationPolicy';
-import { drawnOffsetReporter } from '../lib/drawnOffsetReport';
+import {
+  cylinderRadiusProxyBounds,
+  type RadiusProxyBoundsState
+} from './viewer/radiusProxyBounds';
+import {
+  drawnBoundsReporter,
+  drawnOffsetReporter,
+  type DrawnBounds
+} from '../lib/drawnOffsetReport';
 import type * as AnalysisOverlayTypes from '@openzcad/viewport/analysis-overlay';
 import type { ParameterVisualPreview } from '../lib/parameterVisualPreview';
 import {
@@ -1518,6 +1526,14 @@ export interface ModelViewerProps {
    */
   onOffsetProxyShown?: (offset: number | null) => void;
   /**
+   * Where the viewer's own radial mesh proxy draws what it moved for a
+   * cylinder radius drag (the wall, and any rim round or cap that moves
+   * with it), as a world box, whenever that changes; null once it draws
+   * the part as it is (restored, discarded for exact bodies, or a profile
+   * the proxy could not follow).
+   */
+  onCylinderRadiusProxyShown?: (bounds: DrawnBounds | null) => void;
+  /**
    * Fired when an offset-handle drag releases with a non-zero offset.
    * `reading.total`: the Total the chip showed at release, when it read one.
    */
@@ -2868,6 +2884,7 @@ export function ModelViewer({
   offsetDragTarget,
   onOffsetPreview,
   onOffsetProxyShown,
+  onCylinderRadiusProxyShown,
   onOffsetCommit,
   onOffsetCancel,
   offsetPreviewInvalid,
@@ -3249,6 +3266,8 @@ export function ModelViewer({
   onOffsetPreviewRef.current = onOffsetPreview;
   const onOffsetProxyShownRef = useRef(onOffsetProxyShown);
   onOffsetProxyShownRef.current = onOffsetProxyShown;
+  const onCylinderRadiusProxyShownRef = useRef(onCylinderRadiusProxyShown);
+  onCylinderRadiusProxyShownRef.current = onCylinderRadiusProxyShown;
   const onOffsetCancelRef = useRef(onOffsetCancel);
   onOffsetCancelRef.current = onOffsetCancel;
   const offsetPreviewInvalidRef = useRef(offsetPreviewInvalid);
@@ -3657,6 +3676,8 @@ export function ModelViewer({
   const cylinderRadiusProxyControllerRef = useRef<VisualProxyController | null>(
     null
   );
+  /** Reports the radius proxy's drawn box again (a section view change). */
+  const cylinderRadiusProxyReportRef = useRef<(() => void) | null>(null);
   const resetBodyPickingRef = useRef<(() => void) | null>(null);
   /** Drops the pointer's hover highlight and the dwell waiting on one. */
   const clearPointerHoverRef = useRef<(() => void) | null>(null);
@@ -4605,6 +4626,33 @@ export function ModelViewer({
      * events only replace `pendingRadius`; the render loop applies the newest
      * value once per frame, so a fast drag cannot queue stale geometry work.
      */
+    const reportCylinderRadiusProxyShown = drawnBoundsReporter((bounds) =>
+      onCylinderRadiusProxyShownRef.current?.(bounds)
+    );
+    /**
+     * What the radius proxy moved, read only while a section view is on:
+     * that box is for the section note alone, and a whole-part proxy is
+     * read vertex by vertex.
+     */
+    function shownCylinderRadiusProxyBounds(
+      proxy: RadiusProxyBoundsState,
+      radius: number
+    ): DrawnBounds | null {
+      if (!sectionViewRef.current) return null;
+      return cylinderRadiusProxyBounds(proxy, radius);
+    }
+    /**
+     * Reports the proxy as it is drawn again: a section view turned on or
+     * moved while a drag holds the proxy still has nothing new to flush,
+     * and the note must not wait for the next move.
+     */
+    cylinderRadiusProxyReportRef.current = () => {
+      const proxy = cylinderRadiusProxy;
+      if (!proxy || proxy.shownRadius === undefined) return;
+      reportCylinderRadiusProxyShown(
+        shownCylinderRadiusProxyBounds(proxy, proxy.shownRadius)
+      );
+    };
     let cylinderRadiusProxy: {
       object: THREE.Object3D;
       originalMatrix: THREE.Matrix4;
@@ -4615,6 +4663,8 @@ export function ModelViewer({
       profile?: CylinderProfilePreview;
       pendingRadius: number | null;
       requestedAt: number;
+      /** The radius the proxy draws now; unset until its first frame. */
+      shownRadius?: number;
     } | null = null;
 
     /**
@@ -4645,6 +4695,7 @@ export function ModelViewer({
       if (!proxy) {
         updateCylinderRadiusLabels(null);
         delete renderer.domElement.dataset.e2eCylinderProxyRadius;
+        reportCylinderRadiusProxyShown(null);
         return;
       }
       proxy.profile?.restore();
@@ -4656,6 +4707,7 @@ export function ModelViewer({
       cylinderRadiusLabelSetterRef.current?.(null);
       delete renderer.domElement.dataset.e2eCylinderProxyRadius;
       cylinderRadiusProxy = null;
+      reportCylinderRadiusProxyShown(null);
       refreshShadowMap();
       requestRender();
     }
@@ -4747,6 +4799,10 @@ export function ModelViewer({
           return null;
         }
         renderer.domElement.dataset.e2eCylinderProxyRadius = String(radius);
+        proxy.shownRadius = radius;
+        reportCylinderRadiusProxyShown(
+          shownCylinderRadiusProxyBounds(proxy, radius)
+        );
         return { radius, requestedAt: proxy.requestedAt };
       }
       const previewMatrix = cylinderRadiusPreviewMatrix(
@@ -4763,6 +4819,10 @@ export function ModelViewer({
       proxy.object.matrixWorldNeedsUpdate = true;
       proxy.object.updateMatrixWorld(true);
       renderer.domElement.dataset.e2eCylinderProxyRadius = String(radius);
+      proxy.shownRadius = radius;
+      reportCylinderRadiusProxyShown(
+        shownCylinderRadiusProxyBounds(proxy, radius)
+      );
       return { radius, requestedAt: proxy.requestedAt };
     }
 
@@ -15524,9 +15584,11 @@ export function ModelViewer({
       cancelDirectManipulationRef.current = null;
       openExactEntryRef.current = null;
       cylinderRadiusProxyControllerRef.current = null;
+      cylinderRadiusProxyReportRef.current = null;
       offsetBodyProxyControllerRef.current = null;
       // The scene and its proxy go with this effect: nothing is drawn moved.
       onOffsetProxyShownRef.current?.(null);
+      onCylinderRadiusProxyShownRef.current?.(null);
       resetBodyPickingRef.current = null;
       retireOffsetDragRef.current = null;
       offsetGhostClearRef.current?.();
@@ -19587,6 +19649,8 @@ export function ModelViewer({
     // The frozen ground shadow must follow the cut, not the uncut silhouette.
     context.refreshShadowMap();
     context.requestRender();
+    // A radius proxy held through the change: say again what it draws.
+    cylinderRadiusProxyReportRef.current?.();
   }, [settings.sectionView, exactSection]);
 
   useEffect(() => {

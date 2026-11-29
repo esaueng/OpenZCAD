@@ -3,6 +3,7 @@ import {
   statusEntryTone,
   advanceStatusClock,
   retireStatus,
+  withdrawStatus,
   STATUS_CLOCK_STEP_MS,
   statusExpiresAt,
   STATUS_LIFETIME_MS,
@@ -71,5 +72,23 @@ describe('status tone', () => {
       'warning'
     );
     expect(statusEntryTone({ text: 'Added box.' })).toBe('ready');
+  });
+});
+
+describe('withdrawStatus', () => {
+  it('takes a message off at once, only while the bar still shows it', () => {
+    const shown = {
+      text: 'Union: Block and Peg aren’t built.',
+      at: 1000,
+      sticky: false
+    };
+    expect(withdrawStatus(shown, shown.text)).toEqual({ ...shown, at: 0 });
+    // A newer message stands.
+    expect(withdrawStatus(shown, 'Something else.')).toBe(shown);
+    // A mode line is never withdrawn, and a retired one is left as it is.
+    const mode = { ...shown, sticky: true };
+    expect(withdrawStatus(mode, mode.text)).toBe(mode);
+    const retired = { ...shown, at: 0 };
+    expect(withdrawStatus(retired, retired.text)).toBe(retired);
   });
 });

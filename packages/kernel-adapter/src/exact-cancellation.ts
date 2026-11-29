@@ -26,7 +26,7 @@ import {
   ExactBooleanRefusal,
   exactBooleanOutcome,
   refuseEmptyIntersection,
-  withSealedCavityCause,
+  withEstablishedCause,
   type ExactBooleanOperation,
   type ExactBooleanOutcome
 } from './exact-boolean-refusal';
@@ -252,7 +252,7 @@ export function exactCutWithCancellation(
     operands
   );
   if (outcome.status === 'refused') {
-    throw withSealedCavityCause(kernel, outcome.refusal, target, tool);
+    throw withEstablishedCause(kernel, outcome.refusal, target, tool);
   }
   return outcome.solid;
 }
@@ -274,7 +274,7 @@ export function exactFuseWithCancellation(
     operands
   );
   if (outcome.status === 'refused') {
-    throw withSealedCavityCause(kernel, outcome.refusal, a, b);
+    throw withEstablishedCause(kernel, outcome.refusal, a, b);
   }
   return outcome.solid;
 }
@@ -296,7 +296,7 @@ export function exactIntersectWithCancellation(
     operands
   );
   if (outcome.status === 'refused') {
-    throw withSealedCavityCause(kernel, outcome.refusal, target, tool);
+    throw withEstablishedCause(kernel, outcome.refusal, target, tool);
   }
   return refuseEmptyIntersection(kernel, outcome.solid, operands);
 }

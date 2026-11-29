@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  BOOLEAN_COINCIDENT_FACES,
+  BOOLEAN_CREATES_SEALED_CAVITY,
+  BOOLEAN_FREEFORM_FACE_CROSSED,
   BOOLEAN_SEALED_CAVITY,
   DRAFT_SEALED_CAVITY,
   FACE_SWEEP_BLOCKED,
@@ -17,6 +20,7 @@ import {
   SPLIT_PLANE_TOUCHES,
   SPLIT_SEALED_CAVITY,
   TARGET_BODY_UNAVAILABLE,
+  editOperandMissingNotice,
   editTargetMissingSentence,
   plainRefusal,
   plainRefusalSentence,
@@ -872,11 +876,55 @@ describe('an edit whose target body is not built', () => {
     expect(plainRefusal(sentence!).message).toBe(sentence);
   });
 
+  it("words a Mirror's own missing-source code the same way", () => {
+    expect(
+      editTargetMissingSentence({ code: 'mirror_source_unavailable' }, 'mirror')
+    ).toBe(
+      "This mirror's body isn't built at this point in the history, so there is nothing to pick. Its feature may be suppressed or may have failed: fix or restore that feature in History, or delete this mirror."
+    );
+  });
+
   it('says nothing for another code, or none', () => {
     expect(
-      editTargetMissingSentence({ code: 'mirror_source_unavailable' }, 'fillet')
+      editTargetMissingSentence({ code: 'blend_failed' }, 'fillet')
     ).toBeNull();
     expect(editTargetMissingSentence({}, 'fillet')).toBeNull();
+  });
+});
+
+// A boolean whose operand is not built keeps its re-pick (its list takes
+// another body), but names the body and how to restore it, from the code.
+describe('an edit whose boolean operand is not built', () => {
+  const code = { code: 'target_body_unavailable' };
+
+  it('names one operand, and whether the list is picked again', () => {
+    expect(editOperandMissingNotice(code, 'Subtract 1', ['Peg'], true)).toBe(
+      "Subtract 1: Peg isn't built at this point in the history · restore its feature in History, or pick its bodies again, in order."
+    );
+    expect(editOperandMissingNotice(code, 'Subtract 1', ['Peg'], false)).toBe(
+      "Subtract 1: Peg isn't built at this point in the history · restore its feature in History, or pick another body in its place."
+    );
+  });
+
+  it('names several, and stands in for one with no name', () => {
+    expect(
+      editOperandMissingNotice(code, 'Union 2', ['Block', null, 'Rod'], false)
+    ).toBe(
+      "Union 2: Block, A body and Rod aren't built at this point in the history · restore their features in History, or pick other bodies in their place."
+    );
+  });
+
+  it('says nothing for another code, or with no operand to name', () => {
+    expect(
+      editOperandMissingNotice(
+        { code: 'mirror_source_unavailable' },
+        'Union 2',
+        ['Peg'],
+        true
+      )
+    ).toBeNull();
+    expect(editOperandMissingNotice({}, 'Union 2', ['Peg'], true)).toBeNull();
+    expect(editOperandMissingNotice(code, 'Union 2', [], true)).toBeNull();
   });
 });
 
@@ -1259,5 +1307,78 @@ describe('a refusal for a sealed internal cavity', () => {
     ).toBe(
       'The exact kernel could not build this exactly, and an approximate result was declined.'
     );
+  });
+});
+
+describe('a refused boolean whose cause the adapter established (issues #2333, #2161, #2175)', () => {
+  const KERNEL_NOTATION =
+    /Remus|Some\(|Id\(|\b[a-z]+_[a-z_]+\b|\b(?:face|edge|vertex|wire|corner|shell) \d/;
+  const TAIL =
+    '\nKernel refusal exact_only_unattainable (quality_refused): exact-only policy: the exact boolean pipeline could not produce this result and the approximate fallback was declined';
+  const typed = (reason?: string) => ({
+    category: 'quality_refused',
+    code: 'exact_only_unattainable',
+    ...(reason ? { reason } : {})
+  });
+  const cases: Array<[string, string, string]> = [
+    [
+      'creates_sealed_cavity',
+      `Subtract refused: "Outer Body" and "Inner Body" could not be cut exactly because the tool lies entirely inside the body, so the cut would leave a sealed internal cavity. The exact modeling engine cannot build this enclosed void yet.${TAIL}`,
+      BOOLEAN_CREATES_SEALED_CAVITY
+    ],
+    [
+      'coincident_curved_faces',
+      `Subtract refused: "Pad Body" and "Cut" could not be cut exactly because a cylindrical face of one lies exactly on a cylindrical face of the other. The exact modeling engine cannot work along faces that coincide. A different radius or position sometimes clears it.${TAIL}`,
+      BOOLEAN_COINCIDENT_FACES
+    ],
+    [
+      'freeform_face_crossed',
+      `Subtract refused: "Pad Body" and "Cut" could not be cut exactly where one passes through a free-form (spline) face of the other. The exact modeling engine cannot always split a spline face. Moving the overlap clear of that face avoids it.${TAIL}`,
+      BOOLEAN_FREEFORM_FACE_CROSSED
+    ]
+  ];
+
+  it.each(cases)('names the cause for %s', (reason, raw, sentence) => {
+    const plain = plainRefusal(raw, typed(reason));
+    expect(plain).toEqual({
+      message: sentence,
+      detail: raw,
+      category: 'quality_refused',
+      code: 'exact_only_unattainable'
+    });
+    expect(plain.message).not.toMatch(KERNEL_NOTATION);
+    // The category sentence it replaces named nothing a person can change.
+    expect(plain.message).not.toMatch(/approximate result was declined/);
+    expect(
+      plainRefusalSentence(`Feature "Cut": ${raw}`, typed(reason), 'mm', 'Cut')
+    ).toBe(sentence);
+  });
+
+  it('offers no move for a cavity that is the body asked for', () => {
+    expect(BOOLEAN_CREATES_SEALED_CAVITY).toMatch(/sealed internal cavity/);
+    expect(BOOLEAN_CREATES_SEALED_CAVITY).not.toMatch(
+      /reposition|move|resize/i
+    );
+  });
+
+  it('keeps the category sentence for a cause it has no words for', () => {
+    expect(plainRefusal(cases[0]![1], typed('not_a_cause')).message).toBe(
+      'The exact kernel could not build this exactly, and an approximate result was declined.'
+    );
+    // `sealed_cavity` keeps its own sentence beside the new ones.
+    expect(plainRefusal(cases[0]![1], typed('sealed_cavity')).message).toBe(
+      BOOLEAN_SEALED_CAVITY
+    );
+  });
+
+  it('reads a cause only from a boolean the exact kernel refused', () => {
+    // The same reason on another code is not this table's to answer.
+    expect(
+      plainRefusal('Split refused.', {
+        category: 'unsupported',
+        code: 'split_refused',
+        reason: 'coincident_curved_faces'
+      }).message
+    ).not.toBe(BOOLEAN_COINCIDENT_FACES);
   });
 });

@@ -35,6 +35,7 @@ import {
   inPlaceEditOperandRefusal,
   inPlaceEditRestDocument,
   inPlaceEditSeed,
+  inPlaceEditUnbuiltTarget,
   inPlaceEditSourceSketchIds,
   inPlaceFeatureUpdate,
   inPlaceToolForFeature,
@@ -2335,6 +2336,354 @@ describe('an untouched edit writes the feature back as stored', () => {
       expect(armed.seed.slots.faces).toEqual([]);
       expect(armed.seed.slots.edges).toEqual([]);
       expect(armed.seed.notice).toBeNull();
+    });
+
+    // The features that work on one body they do not make: the body is the
+    // pick (a Mirror's, a Split's, a Scale's, a pattern's) or carries every
+    // pick (a thicken's face, a gear's or a wrap's cylinder). Picking another
+    // body would make the feature about that body, not restore this one.
+    const zero = { x: 0, y: 0, z: 0 };
+    it.each<[string, FeatureData, string]>([
+      [
+        'mirror',
+        {
+          featureKind: 'mirror',
+          targetBodyId: BODY,
+          plane: { origin: zero, normal: { x: 1, y: 0, z: 0 } }
+        },
+        // A Mirror types its own absence.
+        'mirror_source_unavailable'
+      ],
+      [
+        'split',
+        {
+          featureKind: 'split',
+          targetBodyId: BODY,
+          plane: { origin: zero, normal: { x: 1, y: 0, z: 0 } },
+          secondBodyId: 'body_back' as BodyId
+        },
+        'target_body_unavailable'
+      ],
+      [
+        'thicken',
+        {
+          featureKind: 'thicken',
+          targetBodyId: BODY,
+          faceHash: 11,
+          thickness: 1
+        },
+        'target_body_unavailable'
+      ],
+      [
+        'solid-offset',
+        { featureKind: 'solid-offset', targetBodyId: BODY, distance: 1 },
+        'target_body_unavailable'
+      ],
+      [
+        'scale',
+        {
+          featureKind: 'transform',
+          targetBodyId: BODY,
+          transform: { translation: zero, rotationDeg: zero, scale: 2 }
+        },
+        'target_body_unavailable'
+      ],
+      [
+        'axis-rotate',
+        {
+          featureKind: 'transform',
+          targetBodyId: BODY,
+          transform: { translation: zero, rotationDeg: zero },
+          axisRotation: {
+            axis: { type: 'datum-axis', datumFeatureId: 'axis_1' as FeatureId },
+            angleDeg: 30
+          }
+        },
+        'target_body_unavailable'
+      ],
+      [
+        'linear-pattern',
+        {
+          featureKind: 'pattern',
+          targetBodyId: BODY,
+          patternKind: 'linear',
+          count: 3,
+          axis: 'x',
+          spacing: 12,
+          angleDeg: 0
+        },
+        'target_body_unavailable'
+      ],
+      [
+        'circular-pattern',
+        {
+          featureKind: 'pattern',
+          targetBodyId: BODY,
+          patternKind: 'circular',
+          count: 4,
+          axis: 'z',
+          spacing: 0,
+          angleDeg: 360
+        },
+        'target_body_unavailable'
+      ],
+      [
+        'gear-teeth',
+        {
+          featureKind: 'gear',
+          gearType: 'external',
+          sizing: 'module',
+          pitch: 1,
+          teeth: 20,
+          targetBodyId: BODY,
+          faceHash: 11
+        },
+        'target_body_unavailable'
+      ],
+      [
+        'wrap',
+        {
+          featureKind: 'wrap',
+          targetBodyId: BODY,
+          faceReference: { currentHash: 11 } as never,
+          sketchId: 'sketch_w' as SketchId,
+          profiles: [{ regionFingerprint: 7 } as never],
+          depth: 0.5,
+          mode: 'emboss'
+        },
+        'target_body_unavailable'
+      ]
+    ])('%s: is blocked on its typed missing body', (tool, data, code) => {
+      const refusal = { ...missing, code };
+      const armed = inPlaceEditSeed(feature(data, 'body_out' as BodyId), {
+        ...gone,
+        ownRefusal: refusal
+      })!;
+      expect(armed.tool).toBe(tool);
+      expect(armed.seed.targetMissing).toEqual(refusal);
+      // No placeholder for the body, so nothing stands for it in the slot.
+      expect(armed.seed.slots.bodies).toEqual([]);
+      expect(armed.seed.slots.faces).toEqual([]);
+      expect(armed.seed.notice).toBeNull();
+      // Without the typed record the edit opens as it did.
+      const live = inPlaceEditSeed(feature(data, 'body_out' as BodyId), {
+        ...EDIT_CTX,
+        ownRefusal: null
+      })!;
+      expect(live.seed.targetMissing).toBeUndefined();
+      expect(
+        live.seed.slots.bodies.length + live.seed.slots.faces.length
+      ).toBeGreaterThan(0);
+    });
+
+    it('a feature pattern of a missing body is blocked too', () => {
+      const armed = inPlaceEditSeed(
+        feature(
+          {
+            featureKind: 'pattern',
+            targetBodyId: BODY,
+            patternKind: 'linear',
+            count: 3,
+            axis: 'x',
+            spacing: 12,
+            angleDeg: 0,
+            sourceFeatureIds: ['feat_boss' as FeatureId]
+          },
+          'body_out' as BodyId
+        ),
+        { ...gone, featureFace: () => null }
+      )!;
+      expect(armed.seed.targetMissing).toEqual(missing);
+      expect(armed.seed.slots.faces).toEqual([]);
+    });
+
+    it("mirror's code blocks only a feature that works on one body", () => {
+      // A boolean's operand is typed `target_body_unavailable`; Mirror's
+      // own code never stands for it, so the re-pick stays as it was.
+      const armed = inPlaceEditSeed(
+        feature(
+          {
+            featureKind: 'boolean',
+            operation: 'union',
+            targetBodyIds: [BODY, 'body_b' as BodyId]
+          },
+          'body_r' as BodyId
+        ),
+        {
+          ...EDIT_CTX,
+          body: (bodyId) => (bodyId === BODY ? null : EDIT_CTX.body(bodyId)),
+          bodyName: () => 'Block',
+          ownRefusal: { ...missing, code: 'mirror_source_unavailable' }
+        }
+      )!;
+      expect(armed.seed.targetMissing).toBeUndefined();
+      expect(armed.seed.notice).toMatch(/no longer resolves/);
+    });
+
+    // A feature suppressed together with the feature that makes its body
+    // never rebuilt, so it has no typed record: the model says the body is
+    // not there, under the code the adapter would give.
+    describe('read from the model for a feature that is not built', () => {
+      const built = (bodyId: BodyId) => bodyId !== BODY;
+
+      it('types a missing target body, and a Mirror its own code', () => {
+        expect(
+          inPlaceEditUnbuiltTarget(
+            {
+              featureKind: 'chamfer',
+              targetBodyId: BODY,
+              edgeHashes: [21],
+              distance: 1
+            },
+            built
+          )
+        ).toEqual(missing);
+        expect(
+          inPlaceEditUnbuiltTarget(
+            {
+              featureKind: 'mirror',
+              targetBodyId: BODY,
+              plane: { origin: zero, normal: { x: 1, y: 0, z: 0 } }
+            },
+            built
+          )?.code
+        ).toBe('mirror_source_unavailable');
+      });
+
+      it('types a boolean with any operand not built', () => {
+        const union = (ids: BodyId[]): FeatureData => ({
+          featureKind: 'boolean',
+          operation: 'union',
+          targetBodyIds: ids
+        });
+        expect(
+          inPlaceEditUnbuiltTarget(union(['body_b' as BodyId, BODY]), built)
+        ).toEqual(missing);
+        expect(
+          inPlaceEditUnbuiltTarget(
+            union(['body_b' as BodyId, 'body_c' as BodyId]),
+            built
+          )
+        ).toBeNull();
+      });
+
+      it('says nothing when the body is built, or for a feature on none', () => {
+        expect(
+          inPlaceEditUnbuiltTarget(
+            {
+              featureKind: 'chamfer',
+              targetBodyId: 'body_b' as BodyId,
+              edgeHashes: [21],
+              distance: 1
+            },
+            built
+          )
+        ).toBeNull();
+        // A standalone gear makes its own body.
+        expect(
+          inPlaceEditUnbuiltTarget(
+            {
+              featureKind: 'gear',
+              gearType: 'external',
+              sizing: 'module',
+              pitch: 1,
+              teeth: 20
+            },
+            () => false
+          )
+        ).toBeNull();
+      });
+
+      it('blocks a chamfer seeded from it, as from the adapter', () => {
+        const chamferData: FeatureData = {
+          featureKind: 'chamfer',
+          targetBodyId: BODY,
+          edgeHashes: [21],
+          distance: 1
+        };
+        const armed = inPlaceEditSeed(feature(chamferData, BODY), {
+          ...gone,
+          ownRefusal: inPlaceEditUnbuiltTarget(chamferData, built)
+        })!;
+        expect(armed.seed.targetMissing).toEqual(missing);
+        expect(armed.seed.notice).toBeNull();
+      });
+    });
+
+    describe('boolean: an operand that is not built', () => {
+      const data: FeatureData = {
+        featureKind: 'boolean',
+        operation: 'subtract',
+        targetBodyIds: [BODY, 'body_b' as BodyId, 'body_c' as BodyId]
+      };
+      const names: Record<string, string> = {
+        [BODY]: 'Block',
+        body_b: 'Peg',
+        body_c: 'Rod'
+      };
+
+      it('keeps the re-pick, naming the body that is missing', () => {
+        const armed = inPlaceEditSeed(feature(data, 'body_r' as BodyId), {
+          ...EDIT_CTX,
+          body: (bodyId) =>
+            bodyId === 'body_b' ? null : EDIT_CTX.body(bodyId),
+          bodyName: (bodyId) => names[bodyId] ?? null,
+          ownRefusal: missing
+        })!;
+        // The list still takes bodies: nothing is blocked.
+        expect(armed.seed.targetMissing).toBeUndefined();
+        expect(armed.tool).toBe('subtract');
+        expect(armed.seed.notice).toBe(
+          "Stored: Peg isn't built at this point in the history · restore its feature in History, or pick its bodies again, in order."
+        );
+        // So a reseed that finds them later names them too.
+        expect(armed.seed.missingOperands).toEqual(['body_b']);
+      });
+
+      it('names every missing operand, in stored order', () => {
+        const armed = inPlaceEditSeed(feature(data, 'body_r' as BodyId), {
+          ...EDIT_CTX,
+          body: (bodyId) =>
+            bodyId === 'body_b' ? EDIT_CTX.body(bodyId) : null,
+          bodyName: (bodyId) => names[bodyId] ?? null,
+          ownRefusal: missing
+        })!;
+        expect(armed.seed.notice).toBe(
+          "Stored: Block and Rod aren't built at this point in the history · restore their features in History, or pick its bodies again, in order."
+        );
+      });
+
+      it('a missing last operand is replaced alone', () => {
+        const armed = inPlaceEditSeed(feature(data, 'body_r' as BodyId), {
+          ...EDIT_CTX,
+          body: (bodyId) =>
+            bodyId === 'body_c' ? null : EDIT_CTX.body(bodyId),
+          bodyName: (bodyId) => names[bodyId] ?? null,
+          ownRefusal: missing
+        })!;
+        // The bodies before it stay picked.
+        expect(armed.seed.slots.bodies.map((body) => body.bodyId)).toEqual([
+          BODY,
+          'body_b'
+        ]);
+        expect(armed.seed.notice).toBe(
+          "Stored: Rod isn't built at this point in the history · restore its feature in History, or pick another body in its place."
+        );
+      });
+
+      it('with no typed record, asks for the bodies as before', () => {
+        const armed = inPlaceEditSeed(feature(data, 'body_r' as BodyId), {
+          ...EDIT_CTX,
+          body: (bodyId) =>
+            bodyId === 'body_b' ? null : EDIT_CTX.body(bodyId),
+          bodyName: (bodyId) => names[bodyId] ?? null,
+          ownRefusal: null
+        })!;
+        expect(armed.seed.notice).toMatch(
+          /saved body no longer resolves · pick its bodies again, in order/
+        );
+        expect(armed.seed.missingOperands).toBeUndefined();
+      });
     });
 
     it('chamfer: another refusal code edits as before', () => {

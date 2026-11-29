@@ -5166,6 +5166,14 @@ button.model-panel-grip[aria-expanded='true'] {
   overflow-y: auto;
 }
 
+/* A note about what is on screen (a section view hiding part of the edit):
+   its own full row, under the hint, beside a refusal as much as a preview. */
+.in-place-command-notice {
+  order: 2;
+  flex: 1 0 100%;
+  min-width: 0;
+}
+
 .in-place-command-more {
   flex: none;
   align-self: center;
@@ -5295,6 +5303,11 @@ button.model-panel-grip[aria-expanded='true'] {
     > .in-place-command-recovery {
     grid-column: 1 / -1;
     grid-row: 5;
+  }
+
+  .in-place-command > .in-place-command-notice {
+    grid-column: 1 / -1;
+    grid-row: 6;
   }
 
   .in-place-command

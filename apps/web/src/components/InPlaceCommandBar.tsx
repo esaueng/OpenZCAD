@@ -157,6 +157,13 @@ export interface InPlaceCommandBarProps {
    * offers it as one press: "Use 6.25 mm".
    */
   onTrySize?(dimension: SmallerSize['dimension'], size: number): void;
+  /**
+   * A note about what is on screen rather than about the request (a
+   * section view hiding part of the edit), read on its own row under the
+   * bar's controls. It stands beside a refusal: a refused value keeps its
+   * last preview drawn.
+   */
+  notice?: ReactNode;
   /** Guidance and a secondary action for an accepted preview. */
   recovery?: {
     hint: ReactNode;
@@ -259,6 +266,7 @@ export function InPlaceCommandBar({
   unitLabel = null,
   refusalFeatureName = null,
   onTrySize,
+  notice = null,
   recovery,
   options = [],
   onOption,
@@ -844,6 +852,7 @@ export function InPlaceCommandBar({
       ) : null}
       {tray ? null : cancelButton}
       {tray ? null : doneButton}
+      {notice ? <div className="in-place-command-notice">{notice}</div> : null}
       {aside}
     </div>
   );

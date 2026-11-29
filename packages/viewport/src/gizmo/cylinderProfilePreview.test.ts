@@ -298,6 +298,36 @@ describe('linear profile preview', () => {
   );
 });
 
+describe('profile preview moved bounds', () => {
+  it('leaves out what is not drawn: a hidden batch, an idle zero-filled one', () => {
+    // The rounded cylinder 100 mm out along -X. Review of #2469: zero-filled
+    // buffers that draw nothing were read as points at the origin, which
+    // the radial move carried to x ≈ 2 and a cut at x = -60 then "hid".
+    const far = {
+      axisStart: { x: -100, y: 0, z: 2 },
+      axisEnd: { x: -100, y: 0, z: 20 },
+      radius: 28,
+      coreRadius: 26
+    };
+    const group = new THREE.Group();
+    group.add(
+      objectAtPoints(
+        points.map((value, index) => (index % 3 === 0 ? value - 100 : value))
+      )
+    );
+    const idle = objectAtPoints(new Array<number>(12).fill(0));
+    idle.visible = false;
+    group.add(idle);
+    const preview = createCylinderProfilePreview(group, far, 'radius')!;
+    expect(preview.apply(2)).toBe(true);
+    const moved = preview.movedBounds!()!;
+    expect(moved.max.x).toBeCloseTo(-70, 4);
+    // The cap's interior moves in proportion inside the core: 13 → 14.
+    expect(moved.min.x).toBeCloseTo(-86, 4);
+    preview.restore();
+  });
+});
+
 describe('bore profile preview', () => {
   // A 10 mm bore through z 0..20, with a 1 mm round where it opens on the top
   // cap (z 20..21), inside a body whose outer wall sits at radius 30.
@@ -373,6 +403,24 @@ describe('bore profile preview', () => {
     }
     preview.restore();
     expect(coordinates(object)).toEqual(original);
+  });
+
+  it('reports the box of what it moved, rim round included', () => {
+    // The rim's outer edge stands at 11; a 2 mm drag draws it at 13, past
+    // the wall's 12 (review of #2469: the wall alone missed it).
+    const object = objectAtPoints(borePoints);
+    const preview = createBoreProfilePreview(object, bore)!;
+    expect(preview.movedBounds?.()).toBeNull();
+    expect(preview.apply(2)).toBe(true);
+    const moved = preview.movedBounds!()!;
+    expect(moved.max.x).toBeCloseTo(13, 5);
+    expect(moved.max.y).toBeCloseTo(12, 5);
+    expect(moved.max.z).toBeCloseTo(21, 5);
+    expect(moved.min.z).toBeCloseTo(0, 5);
+    // The cap interior and the outer wall stay put, so never widen it.
+    expect(moved.max.x).toBeLessThan(20);
+    preview.restore();
+    expect(preview.movedBounds!()).toBeNull();
   });
 
   it('refuses a radius at or below zero and a body with no bore points', () => {

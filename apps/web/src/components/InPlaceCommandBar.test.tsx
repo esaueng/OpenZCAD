@@ -11,6 +11,7 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { InPlaceCommandBar } from './InPlaceCommandBar';
+import { SectionHidesEditNotice } from './SectionHidesEditNotice';
 import { previewExpression } from '../lib/model';
 import { SPLIT_EDGE_PLANE_SENTENCES } from '../lib/refusalLanguage';
 import {
@@ -19,6 +20,34 @@ import {
 } from './forms/parameterDefinition';
 
 describe('InPlaceCommandBar', () => {
+  it('reads a notice on its own row, beside a refusal as well as a preview', () => {
+    const turnOff = vi.fn();
+    const notice = <SectionHidesEditNotice onTurnOff={turnOff} />;
+    const command = (refusal: string | null, shown: boolean) => (
+      <InPlaceCommandBar
+        title="Shell"
+        hint="1 open · drag the wall"
+        canFinish={refusal === null}
+        refusal={refusal}
+        notice={shown ? notice : null}
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    const { container, rerender } = render(command(null, false));
+    expect(container.querySelector('.in-place-command-notice')).toBeNull();
+    rerender(command(null, true));
+    const bar = screen.getByRole('group', { name: 'Shell command' });
+    const row = bar.querySelector('.in-place-command-notice');
+    expect(row).toHaveTextContent('Section view hides part of this face');
+    rerender(command('The wall is too thick for this body.', true));
+    expect(bar).toHaveClass('refused');
+    fireEvent.click(
+      within(bar).getByRole('button', { name: 'Turn off section' })
+    );
+    expect(turnOff).toHaveBeenCalledOnce();
+  });
+
   it('lists Boolean operands by role and removes the named tool pick', () => {
     const base = {
       bodyId: toBodyId('base'),
