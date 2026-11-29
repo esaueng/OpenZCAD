@@ -907,8 +907,12 @@ class Coverage {
    * The parts of [from, to] (from ≤ to) not drawn yet, each longer than
    * the tolerance, in order; then all of it is drawn.
    */
-  take(from: number, to: number): [number, number][] {
-    const gaps = this.missing(from, to);
+  take(
+    from: number,
+    to: number,
+    tolerance = this.tolerance
+  ): [number, number][] {
+    const gaps = this.missing(from, to, tolerance);
     if (!this.periodic) this.add(from, to);
     else {
       const start = ((from % TAU) + TAU) % TAU;
@@ -939,17 +943,21 @@ class Coverage {
   }
 
   /** The parts of [from, to] not drawn, in order. */
-  private missing(from: number, to: number): [number, number][] {
-    if (!this.periodic) return this.gaps(from, to);
+  private missing(
+    from: number,
+    to: number,
+    tolerance = this.tolerance
+  ): [number, number][] {
+    if (!this.periodic) return this.gaps(from, to, tolerance);
     const start = ((from % TAU) + TAU) % TAU;
     const shift = start - from;
     const end = start + (to - from);
     const gaps =
       end <= TAU
-        ? this.gaps(start, end)
+        ? this.gaps(start, end, tolerance)
         : [
-            ...this.gaps(start, TAU),
-            ...this.gaps(0, end - TAU).map(
+            ...this.gaps(start, TAU, tolerance),
+            ...this.gaps(0, end - TAU, tolerance).map(
               ([a, b]) => [a + TAU, b + TAU] as [number, number]
             )
           ];
@@ -957,14 +965,18 @@ class Coverage {
     const joined: [number, number][] = [];
     for (const [a, b] of gaps) {
       const last = joined.at(-1);
-      if (last && a - last[1] <= this.tolerance) last[1] = b;
+      if (last && a - last[1] <= tolerance) last[1] = b;
       else joined.push([a, b]);
     }
     return joined.map(([a, b]) => [a - shift, b - shift]);
   }
 
-  private gaps(low: number, high: number): [number, number][] {
-    const { spans, tolerance } = this;
+  private gaps(
+    low: number,
+    high: number,
+    tolerance: number
+  ): [number, number][] {
+    const { spans } = this;
     const out: [number, number][] = [];
     let at = low;
     for (let i = 0; i < spans.length && spans[i]! <= high; i += 2) {
@@ -1140,6 +1152,56 @@ function sweepOfLine(
     sweep = way * TAU;
   }
   return sweep >= 0 ? [first, first + sweep] : [first + sweep, first];
+}
+
+/**
+ * #2439: what a line on a named curve still draws, by unbroken run: a run
+ * the drawn parts left shorter than `HIDDEN_JOIN_MM` on the paper is not
+ * drawn (a sliver at a drawn part's end), unless it is the whole line.
+ * Judged over the run, never chord by chord: a straight run of chords each
+ * shorter than that is still drawn whole. Changes `own` in place.
+ */
+function keepRuns(own: SegmentPart[][]): void {
+  const runs: { at: [number, number][]; length: number }[] = [];
+  let run: [number, number][] = [];
+  let length = 0;
+  let previous = -2;
+  let open = false;
+  own.forEach((segment, s) =>
+    segment.forEach((part, k) => {
+      if (!(
+        run.length > 0 &&
+        open &&
+        part.whole[0] &&
+        k === 0 &&
+        s === previous + 1
+      )) {
+        if (run.length > 0) runs.push({ at: run, length });
+        run = [];
+        length = 0;
+      }
+      run.push([s, k]);
+      length += Math.hypot(part.bx - part.ax, part.by - part.ay);
+      previous = s;
+      open = part.whole[1];
+    })
+  );
+  if (run.length > 0) runs.push({ at: run, length });
+  const whole =
+    runs.length === 1 &&
+    runs[0]!.at.length === own.length &&
+    own.every((segment) => segment.length === 1) &&
+    own[0]![0]!.whole[0] &&
+    own.at(-1)![0]!.whole[1];
+  if (whole) return;
+  const dropped = new Set<string>();
+  for (const { at, length: runLength } of runs)
+    if (runLength < HIDDEN_JOIN_MM)
+      for (const [s, k] of at) dropped.add(`${s}:${k}`);
+  if (dropped.size === 0) return;
+  own.forEach((segment, s) => {
+    own[s] = segment.filter((_, k) => !dropped.has(`${s}:${k}`));
+  });
 }
 
 /** A drawn piece of a segment: its ends, and whether they are the segment's. */
@@ -1643,7 +1705,10 @@ function hiddenLinesDrawnOnce(
             forward = ta <= tb;
             [low, high] = forward ? [ta, tb] : [tb, ta];
           }
-          const gaps = cover!.take(low, high);
+          // Exactly what is missing: what is too short to draw is judged
+          // over the whole run it belongs to (`keepRuns`), not chord by
+          // chord.
+          const gaps = cover!.take(low, high, 0);
           // Where each part ends: the segment's own end, or the curve's
           // point where the drawn part begins or ends.
           const end = (
@@ -1666,14 +1731,33 @@ function hiddenLinesDrawnOnce(
               : { ax: hx, ay: hy, bx: lx, by: ly, whole: [highOwn, lowOwn] };
           });
           if (!forward) drawnParts.reverse();
-          if (
-            drawnParts.length !== 1 ||
-            !drawnParts[0]!.whole[0] ||
-            !drawnParts[0]!.whole[1]
-          )
-            changed = true;
-          if (looked)
-            for (const part of drawnParts) {
+          return drawnParts;
+        }
+        const [dx, dy] = [(bx - ax) / length, (by - ay) / length];
+        const slack = slacks![s]!;
+        if (
+          (drawn(ax, ay, dx, dy, slack, unit) &&
+            drawn((ax + bx) / 2, (ay + by) / 2, dx, dy, slack, unit) &&
+            drawn(bx, by, dx, dy, slack, unit)) ||
+          (circleCells.size > 0 && onDrawnCircle(ax, ay, bx, by))
+        ) {
+          changed = true;
+          return [];
+        }
+        file(ax, ay, bx, by, slack, unit);
+        return [whole];
+      });
+      if (shape) {
+        keepRuns(own);
+        changed = own.some(
+          (segment) =>
+            segment.length !== 1 ||
+            !segment[0]!.whole[0] ||
+            !segment[0]!.whole[1]
+        );
+        if (looked)
+          for (const segment of own)
+            for (const part of segment) {
               if (shape.ellipse) {
                 coverSag.set(
                   curve,
@@ -1698,22 +1782,7 @@ function hiddenLinesDrawnOnce(
                 fileCircle(curve, part.ax, part.ay, part.bx, part.by);
               } else file(part.ax, part.ay, part.bx, part.by, 0, unit);
             }
-          return drawnParts;
-        }
-        const [dx, dy] = [(bx - ax) / length, (by - ay) / length];
-        const slack = slacks![s]!;
-        if (
-          (drawn(ax, ay, dx, dy, slack, unit) &&
-            drawn((ax + bx) / 2, (ay + by) / 2, dx, dy, slack, unit) &&
-            drawn(bx, by, dx, dy, slack, unit)) ||
-          (circleCells.size > 0 && onDrawnCircle(ax, ay, bx, by))
-        ) {
-          changed = true;
-          return [];
-        }
-        file(ax, ay, bx, by, slack, unit);
-        return [whole];
-      });
+      }
       if (changed) {
         parts[index] = own;
         any = true;

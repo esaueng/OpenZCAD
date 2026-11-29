@@ -1124,6 +1124,21 @@ describe('hidden edges export as hidden (#2073)', () => {
     expect([...apart.classOf]).toEqual([0, 1]);
   });
 
+  it('keeps a named run of chords shorter than a join whole beside a silhouette (#2439)', () => {
+    // A straight hidden run in 100 chords of 0.75 µm, on a named line, and
+    // an unrelated silhouette 1 mm off whose padded bounds meet it.
+    const run = Array.from({ length: 101 }, (_, k) => [k * 7.5e-4, 0]).flat();
+    const silhouette = [0, 1, 1, 1];
+    const runs = joinHiddenRuns([run, silhouette], [1, 2], undefined, {
+      classOf: [0, -1],
+      shapes: [HIDDEN_CURVE_LINE, 0, 0, 1, 0, 0, 0]
+    });
+    expect(runs).toHaveLength(2);
+    const straight = runs.find((drawn) => drawn.points[1] === 0)!;
+    expect(straight.points[0]).toBe(0);
+    expect(straight.points.at(-2)).toBeCloseTo(0.075, 12);
+  });
+
   it('draws each angle of two overlapping arcs once, in one dash run (#2439)', () => {
     // On a 40 mm paper radius, arcs sampled every 10°, over 0–60° and
     // 45–85°: the 55–65° chord of the second is half drawn already. It is
@@ -1588,6 +1603,52 @@ describe('one curve in space is one curve on the paper (#2439)', () => {
         ].flat(),
         1e-3
       )
+    ).toEqual([0, 0]);
+  });
+
+  it('takes two straight edges for one only where their pieces coincide (#2439)', () => {
+    // A 100 mm part 100 m along x, seen from the front (u = x, v = z, y
+    // into the paper). An edge along v = 0, and one 5 behind it rising from
+    // v = 0.05 at a slope that would meet v = 0 at the origin: 50 µm apart
+    // over the whole of their span, so two.
+    const lines = (edges: number[][]) => [
+      ...projectedCurveClasses(
+        edges.map((points) => ({ points, curve: { type: 'LINE' } })),
+        DRAWING_VIEW_FRAMES.front,
+        100
+      ).classOf
+    ];
+    expect(
+      lines([
+        [1e5, 0, 0, 1e5 + 99, 0, 0],
+        [1e5, 5, 0.05, 1e5 + 99, 5, 0.05 + 99 * 5e-7]
+      ])
+    ).toEqual([0, 1]);
+  });
+
+  it('takes two near-equal straight edges for one, whichever way they lie (#2439)', () => {
+    const lines = (edges: number[][]) => [
+      ...projectedCurveClasses(
+        edges.map((points) => ({ points, curve: { type: 'LINE' } })),
+        DRAWING_VIEW_FRAMES.front,
+        100
+      ).classOf
+    ];
+    // Two edges 5 apart in depth whose directions differ by 0.1 µm in 50,
+    // either side of a diagonal: one line on the paper, however a sign
+    // would be chosen for each.
+    expect(
+      lines([
+        [0, 0, 0, 50, 0, -49.999995],
+        [0, 5, 0, 50, 5, -50.000005]
+      ])
+    ).toEqual([0, 0]);
+    // So in space, when they are one edge drawn twice.
+    expect(
+      lines([
+        [0, 0, 0, 50, 0, -49.999995],
+        [0, 0, 0, 50, 0, -50.000005]
+      ])
     ).toEqual([0, 0]);
   });
 

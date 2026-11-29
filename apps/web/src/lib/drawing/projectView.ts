@@ -1388,6 +1388,34 @@ function canonicalAxis(
 }
 
 /**
+ * Whether both ends `a` (two xyz points, or two uv points for `dims` 2) lie
+ * within `tolerance` of the line through the ends `b`.
+ */
+function endsOnLine(
+  a: readonly number[],
+  b: readonly number[],
+  tolerance: number,
+  dims = 3
+): boolean {
+  const d = Array.from({ length: dims }, (_, i) => b[dims + i]! - b[i]!);
+  const length = Math.hypot(...d);
+  if (!(length > 0)) return false;
+  for (let end = 0; end < 2; end += 1) {
+    const q = Array.from(
+      { length: dims },
+      (_, i) => a[end * dims + i]! - b[i]!
+    );
+    let along = 0;
+    for (let i = 0; i < dims; i += 1) along += (q[i]! * d[i]!) / length;
+    let off = 0;
+    for (let i = 0; i < dims; i += 1)
+      off += (q[i]! - (along * d[i]!) / length) ** 2;
+    if (Math.sqrt(off) > tolerance) return false;
+  }
+  return true;
+}
+
+/**
  * #2439: the exact curve in space each of `lines` lies on, one class per
  * curve, and each class's shape in the view. The two halves of a circle
  * split at its seam, or the edge two bodies share, are one class; two
@@ -1415,12 +1443,17 @@ export function projectedCurveClasses(
   const shapes: number[] = [];
   /** Each class's kind, place and direction, to compare against. */
   const known: number[][] = [];
+  /** Each straight class's first edge's ends, in space. */
+  const lineEnds = new Map<number, number[]>();
+  /** Each straight class's ends on the paper, farthest apart. */
+  const spans = new Map<number, number[]>();
   const filed = new Map<string, number[]>();
   const classFor = (
     kind: number,
     place: readonly number[],
     direction: readonly number[],
-    shape: readonly number[]
+    shape: readonly number[],
+    accept: (id: number) => boolean = () => true
   ): number => {
     for (const cell of nearCells(place, quantum, tolerance))
       for (const id of filed.get(`${kind}:${cell}`) ?? []) {
@@ -1428,11 +1461,13 @@ export function projectedCurveClasses(
         let same = true;
         for (let i = 0; i < place.length && same; i += 1)
           same = Math.abs(other[i]! - place[i]!) <= tolerance;
-        for (let i = 0; i < direction.length && same; i += 1)
-          same =
-            Math.abs(other[place.length + i]! - direction[i]!) <=
-            CURVE_SAME_REL;
-        if (same) return id;
+        // Directions agree either way round: a sign chosen from their
+        // components could part two that differ by a hair.
+        let along = 0;
+        for (let i = 0; i < direction.length; i += 1)
+          along += other[place.length + i]! * direction[i]!;
+        same &&= 1 - Math.abs(along) <= (CURVE_SAME_REL * CURVE_SAME_REL) / 2;
+        if (same && accept(id)) return id;
       }
     const id = known.length;
     known.push([...place, ...direction]);
@@ -1507,11 +1542,21 @@ export function projectedCurveClasses(
       )
         return;
     }
-    // Named by its point nearest the origin, and its direction; drawn
-    // through that point's projection along its direction's.
+    // Filed by its point nearest the origin, and one only where each edge's
+    // ends lie within the tolerance of the other's line, measured from the
+    // edges themselves: two lines far from the origin that cross it close
+    // together are not one for that.
     const foot = px * ux + py * uy + pz * uz;
     const [fx, fy, fz] = [px - foot * ux, py - foot * uy, pz - foot * uz];
-    classOf[index] = classFor(
+    const ends = [
+      px,
+      py,
+      pz,
+      points[last]!,
+      points[last + 1]!,
+      points[last + 2]!
+    ];
+    const id = classFor(
       HIDDEN_CURVE_LINE,
       [fx, fy, fz],
       [ux, uy, uz],
@@ -1522,12 +1567,41 @@ export function projectedCurveClasses(
         dot(frame.up, ux, uy, uz),
         0,
         0
-      ]
+      ],
+      (other) => {
+        const theirs = lineEnds.get(other)!;
+        return (
+          endsOnLine(ends, theirs, tolerance) &&
+          endsOnLine(theirs, ends, tolerance)
+        );
+      }
     );
+    if (!lineEnds.has(id)) lineEnds.set(id, ends);
+    classOf[index] = id;
+    // Its ends on the paper, the class's farthest apart kept.
+    const [au, av] = [dot(frame.x, px, py, pz), dot(frame.up, px, py, pz)];
+    const [bu, bv] = [
+      dot(frame.x, ends[3]!, ends[4]!, ends[5]!),
+      dot(frame.up, ends[3]!, ends[4]!, ends[5]!)
+    ];
+    const span = spans.get(id);
+    if (!span) spans.set(id, [au, av, bu, bv]);
+    else {
+      const [du, dv] = [span[2]! - span[0]!, span[3]! - span[1]!];
+      const t = (u: number, v: number) =>
+        (u - span[0]!) * du + (v - span[1]!) * dv;
+      const points2 = [
+        [span[0]!, span[1]!],
+        [span[2]!, span[3]!],
+        [au, av],
+        [bu, bv]
+      ].sort((m, n) => t(m[0]!, m[1]!) - t(n[0]!, n[1]!));
+      spans.set(id, [...points2[0]!, ...points2[3]!]);
+    }
   });
   // Two circles that project onto one curve (a bore's two rims seen along
   // its axis) are drawn as one: the later's lines are the earlier's.
-  const drawnAs = sameProjectedCurves(shapes, tolerance);
+  const drawnAs = sameProjectedCurves(shapes, tolerance, spans);
   for (let index = 0; index < classOf.length; index += 1)
     if (classOf[index]! >= 0) classOf[index] = drawnAs[classOf[index]!]!;
   return { classOf, shapes: Float64Array.from(shapes) };
@@ -1544,65 +1618,77 @@ export function projectedCurveClasses(
  * axis's ends lie within `tolerance` of each other's. So a bore's top and
  * bottom rims seen along its axis are one line, drawn once over the angles
  * either covers, and a Ø50.00 rim and a Ø50.15 one are two, at any scale.
- * Two straight lines' projections are one when they run the same way (to
- * within `tolerance` over the model's extent) on one line (to within
- * `tolerance` of it): two slot edges, one over the other, are drawn once
- * over the length either covers. A line seen end-on is left as it is.
+ * Two straight lines' projections are one when each one's ends on the
+ * paper (`spans`, the class's farthest apart) lie within `tolerance` of the
+ * other's line, measured from the pieces themselves, never from the
+ * origin, and either way round: two slot edges, one over the other, are
+ * drawn once over the length either covers, and two edges that only meet
+ * the same line far off are two. A line seen end-on is left as it is.
  */
 export function sameProjectedCurves(
   shapes: readonly number[],
-  tolerance: number
+  tolerance: number,
+  spans: ReadonlyMap<number, readonly number[]> = new Map()
 ): number[] {
   const count = Math.floor(shapes.length / HIDDEN_CURVE_STRIDE);
   const drawnAs = Array.from({ length: count }, (_, id) => id);
   const quantum = 1e3 * tolerance;
-  /** How far a unit direction's components weigh, as lengths. */
-  const reach = tolerance / CURVE_SAME_REL;
   /** Each circle's centre, semi-axes and major axis end, by class. */
   const known = new Map<number, number[]>();
   const filed = new Map<string, number[]>();
-  /** Each line's offset and weighted direction, by class. */
-  const lineKnown = new Map<number, number[]>();
-  const lineFiled = new Map<string, number[]>();
+  // Straight lines: filed under the cells along their spans on the paper,
+  // a hundredth of the model across, each looked for in the cells about it.
+  const cell = 1e4 * tolerance;
+  const lineCells = new Map<string, number[]>();
+  const along = (span: readonly number[]): [number, number][] => {
+    const length = Math.hypot(span[2]! - span[0]!, span[3]! - span[1]!);
+    const steps = Math.min(4096, Math.max(1, Math.ceil(length / (cell / 2))));
+    return Array.from({ length: steps + 1 }, (_, k) => [
+      Math.floor((span[0]! + ((span[2]! - span[0]!) * k) / steps) / cell),
+      Math.floor((span[1]! + ((span[3]! - span[1]!) * k) / steps) / cell)
+    ]);
+  };
   for (let id = 0; id < count; id += 1) {
     const at = id * HIDDEN_CURVE_STRIDE;
     if (shapes[at] === HIDDEN_CURVE_LINE) {
-      const [pu, pv, du, dv] = shapes.slice(at + 1, at + 5) as [
-        number,
-        number,
-        number,
-        number
-      ];
-      const length = Math.hypot(du, dv);
-      if (!(length > CURVE_SAME_REL)) continue;
-      const sign =
-        Math.abs(du) >= Math.abs(dv) - 1e-9 ? Math.sign(du) : Math.sign(dv);
-      const [ux, uy] = [(sign * du) / length, (sign * dv) / length];
-      const place = [pv * ux - pu * uy, ux * reach, uy * reach];
+      const span = spans.get(id);
+      if (
+        !span ||
+        !(Math.hypot(span[2]! - span[0]!, span[3]! - span[1]!) > tolerance)
+      )
+        continue;
+      const cells = along(span);
       let found = -1;
-      for (const cell of nearCells(place, quantum, tolerance)) {
-        for (const other of lineFiled.get(cell) ?? []) {
-          const them = lineKnown.get(other)!;
-          if (
-            place.every((value, i) => Math.abs(value - them[i]!) <= tolerance)
-          ) {
-            found = other;
-            break;
-          }
-        }
+      const tried = new Set<number>();
+      for (const [cx, cy] of cells) {
+        for (let i = -1; i <= 1 && found < 0; i += 1)
+          for (let j = -1; j <= 1 && found < 0; j += 1)
+            for (const other of lineCells.get(`${cx + i},${cy + j}`) ?? []) {
+              if (tried.has(other)) continue;
+              tried.add(other);
+              // One line on the paper: each piece's ends within the
+              // tolerance of the other's line, measured from the pieces.
+              const theirs = spans.get(other)!;
+              if (
+                endsOnLine(span, theirs, tolerance, 2) &&
+                endsOnLine(theirs, span, tolerance, 2)
+              ) {
+                found = other;
+                break;
+              }
+            }
         if (found >= 0) break;
       }
       if (found >= 0) {
-        drawnAs[id] = found;
+        drawnAs[id] = drawnAs[found]!;
         continue;
       }
-      lineKnown.set(id, place);
-      const key = place
-        .map((value) => `${Math.floor(value / quantum)},`)
-        .join('');
-      const list = lineFiled.get(key);
-      if (list) list.push(id);
-      else lineFiled.set(key, [id]);
+      for (const [cx, cy] of cells) {
+        const key = `${cx},${cy}`;
+        const list = lineCells.get(key);
+        if (!list) lineCells.set(key, [id]);
+        else if (list.at(-1) !== id) list.push(id);
+      }
       continue;
     }
     if (shapes[at] !== HIDDEN_CURVE_CIRCLE) continue;
