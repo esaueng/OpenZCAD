@@ -152,11 +152,18 @@ the first delivery.
 5. Checks, each a named refusal (`sheet-metal:<reason>`):
    - every zone piece is a full rectangular prism across the zone (no hole,
      notch or angled edge inside a bend zone): `bend-zone-not-clear`;
-   - zones of different bends do not overlap: `bends-overlap`;
+   - zones of different bends do not overlap: `bends-overlap`. Zones that
+     touch, leaving no flat between them, refuse the same way and name both
+     bends (#2323), rather than reading as a zone at the sheet's edge;
    - each zone piece touches exactly one region on each side, and nothing
      past the ends of its line: `bend-not-separating` (the flange is still
      attached beside the bend; extend the line or add relief). A zone with
-     nothing beyond it on one side is `bend-line-outside`;
+     nothing beyond it on one side is `bend-line-outside`. Bend lines that
+     continue each other end to end, within the length tolerance, with the
+     same direction, angle, radius, K-factor, placement and relief are one
+     bend along their joined length, under the first one's id (#2308); a
+     gap, an angle or a different setting keeps them apart, and the refusal
+     names the line that continues with different settings;
    - the bend graph is a tree (no closed loop of bends): `bend-loop`. One
      bend line may meet the same two regions more than once (a line across a
      window); that is one bend in several pieces, not a loop;

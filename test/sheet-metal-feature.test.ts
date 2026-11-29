@@ -26,7 +26,8 @@ import {
 } from '@openzcad/geometry';
 import {
   createExactKernelAdapter,
-  type ExactKernelAdapter
+  type ExactKernelAdapter,
+  type SheetMetalFlatPattern
 } from '@openzcad/kernel-adapter/exact';
 import {
   bendZoneStart,
@@ -914,6 +915,185 @@ describe('sheet-metal exact build', { timeout: 240_000 }, () => {
       ).document
     );
     expect(refusalCode(derived)).toBe('sheet-metal:bends-overlap');
+  });
+
+  it('names both bends when their zones touch with no flat between them (#2323)', async () => {
+    // The issue's fixture: 40° down at X24 and 50° up beside it, R 2.5, K 0.4.
+    const settings = { radius: 2.5, kFactor: 0.4 };
+    const first = sheetMetalBendMetrics(40 * DEG, 2.5, T, 0.4);
+    const second = sheetMetalBendMetrics(50 * DEG, 2.5, T, 0.4);
+    const touching = 26.59181393921158;
+    expect(touching).toBeCloseTo(
+      24 + first.bendAllowance / 2 + second.bendAllowance / 2,
+      12
+    );
+    const pair = (x: number) =>
+      adapter.syncDocument(
+        sheet(
+          [rectangle(0, 0, 40, 60)],
+          [line(24, 0, 24, 60), line(x, 0, x, 60)],
+          ([a, b], sketchId) => [
+            bend('a', sketchId, a!, {
+              ...settings,
+              angleDeg: 40,
+              direction: 'down'
+            }),
+            bend('b', sketchId, b!, { ...settings, angleDeg: 50 })
+          ]
+        ).document
+      );
+
+    // Only the short-flange advisories: the part builds.
+    const separated = await pair(26.65);
+    expect(refusalCode(separated)).toBeUndefined();
+    expect(Object.keys(separated.bodyRepresentations)).toHaveLength(1);
+
+    const met = await pair(touching);
+    expect(refusalCode(met)).toBe('sheet-metal:bends-overlap');
+    const message = met.warnings.join('\n');
+    expect(message).toMatch(/bend 1 and bend 2/);
+    expect(message).toMatch(/no flat/);
+    expect(message).not.toMatch(/edge of the sheet/);
+
+    const overlapping = await pair(26.55);
+    expect(refusalCode(overlapping)).toBe('sheet-metal:bends-overlap');
+    expect(overlapping.warnings.join('\n')).toMatch(/overlap in the flat/);
+
+    // A zone that ends on the blank's own edge keeps the perimeter message.
+    const atEdge = await adapter.syncDocument(
+      sheet(
+        [rectangle(0, 0, 40, 60)],
+        [line(BA90 / 2, 0, BA90 / 2, 60)],
+        ([lineId], sketchId) => [bend('b1', sketchId, lineId!)]
+      ).document
+    );
+    expect(refusalCode(atEdge)).toBe('sheet-metal:bend-line-outside');
+    expect(atEdge.warnings.join('\n')).toMatch(/edge of the sheet/);
+  });
+
+  it('folds touching collinear guides with one setting as one bend (#2308)', async () => {
+    const blank = [rectangle(0, 0, 48, 60)];
+    const build = async (
+      lines: SketchObjectData[],
+      overrides: Partial<SheetMetalInput> = {}
+    ) => {
+      const part = sheet(
+        blank,
+        lines,
+        (ids, sketchId) =>
+          ids.map((id, index) => bend(`g${index}`, sketchId, id)),
+        overrides
+      );
+      return {
+        part,
+        derived: await adapter.syncDocument(part.document),
+        pattern: await adapter.sheetMetalFlatPattern(
+          part.document,
+          part.featureId
+        )
+      };
+    };
+    // The outline's straight edges, whichever way round each is listed.
+    const outline = (pattern: SheetMetalFlatPattern) =>
+      pattern.loops
+        .flatMap((loop) => loop.entities)
+        .map((entity) => {
+          if (entity.kind !== 'line') return entity.kind;
+          const ends = [entity.start, entity.end]
+            .map((point) =>
+              point.map((value) => Math.round(value * 1e9) / 1e9 + 0).join()
+            )
+            .sort();
+          return ends.join(' ');
+        })
+        .sort();
+    for (const overrides of [
+      {},
+      { relief: { shape: 'rectangular' as const } }
+    ]) {
+      const single = await build([line(24, 0, 24, 60)], overrides);
+      expect(single.derived.warnings).toEqual([]);
+      const singleBody =
+        single.derived.bodyRepresentations[single.part.bodyId]!;
+      for (const lines of [
+        [line(24, 0, 24, 30), line(24, 30, 24, 60)],
+        // Drawn the other way round, and listed second span first.
+        [line(24, 60, 24, 30), line(24, 30, 24, 0)]
+      ]) {
+        const joined = await build(lines, overrides);
+        expect(joined.derived.warnings).toEqual([]);
+        const body = joined.derived.bodyRepresentations[joined.part.bodyId]!;
+        expect(body.volume).toBeCloseTo(singleBody.volume, 6);
+        for (const axis of ['x', 'y', 'z'] as const) {
+          expect(body.bbox.min[axis]).toBeCloseTo(singleBody.bbox.min[axis], 9);
+          expect(body.bbox.max[axis]).toBeCloseTo(singleBody.bbox.max[axis], 9);
+        }
+        // One bend, named by the first guide of the chain, and no relief at
+        // the joint: the flat outline is the continuous line's.
+        const names = (entry: typeof single) =>
+          faceNames(entry.derived, entry.part.bodyId).map((name) =>
+            name.replace(entry.part.objectIds[0]!, 'blank')
+          );
+        expect(names(joined)).toEqual(names(single));
+        expect(outline(joined.pattern)).toEqual(outline(single.pattern));
+        expect(joined.pattern.bends).toHaveLength(1);
+        const [chain] = joined.pattern.bends;
+        const [whole] = single.pattern.bends;
+        expect(chain!.bendId).toBe('g0');
+        expect(chain!.lineLength).toBeCloseTo(60, 9);
+        expect(chain!.bendAllowance).toBe(whole!.bendAllowance);
+        expect(chain!.kFactor).toBe(whole!.kFactor);
+        const ends = (segment: [[number, number], [number, number]]) =>
+          [...segment].sort((p, q) => p[1] - q[1]).flat();
+        ends(chain!.segment).forEach((value, index) =>
+          expect(value).toBeCloseTo(ends(whole!.segment)[index]!, 9)
+        );
+      }
+    }
+  });
+
+  it('keeps collinear guides apart across a gap, an angle or different settings (#2308)', async () => {
+    const blank = [rectangle(0, 0, 48, 60)];
+    const gap = await adapter.syncDocument(
+      sheet(
+        blank,
+        [line(24, 0, 24, 29.9), line(24, 30, 24, 60)],
+        ([a, b], sketchId) => [bend('a', sketchId, a!), bend('b', sketchId, b!)]
+      ).document
+    );
+    expect(refusalCode(gap)).toBe('sheet-metal:bend-not-separating');
+
+    const angled = await adapter.syncDocument(
+      sheet(
+        blank,
+        [line(24, 0, 24, 30), line(24, 30, 25, 60)],
+        ([a, b], sketchId) => [bend('a', sketchId, a!), bend('b', sketchId, b!)]
+      ).document
+    );
+    expect(refusalCode(angled)).toBeDefined();
+
+    for (const other of [
+      { angleDeg: 80 },
+      { direction: 'down' as const },
+      { radius: 3 },
+      { kFactor: 0.4 }
+    ]) {
+      const differing = await adapter.syncDocument(
+        sheet(
+          blank,
+          [line(24, 0, 24, 30), line(24, 30, 24, 60)],
+          ([a, b], sketchId) => [
+            bend('a', sketchId, a!),
+            bend('b', sketchId, b!, other)
+          ]
+        ).document
+      );
+      expect(refusalCode(differing)).toBe('sheet-metal:bend-not-separating');
+      const message = differing.warnings.join('\n');
+      expect(message).toMatch(/bend 1/);
+      expect(message).toMatch(/bend 2 continues its line/);
+      expect(message).toMatch(/different settings/);
+    }
   });
 
   it('folds one line across a window, and refuses two bends that close a loop', async () => {

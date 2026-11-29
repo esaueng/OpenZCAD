@@ -221,6 +221,11 @@ interface ResolvedBend {
   metrics: SheetMetalBendMetrics;
   position: SheetMetalBendPosition;
   relief: ResolvedRelief;
+  /**
+   * Bends whose lines continue this one's end to end but fold differently,
+   * so they stay separate bends: `at` is the shared end along the line.
+   */
+  continuedBy: { at: number; label: string }[];
 }
 
 /** A bend's zone in the flat for a chosen moving side. */
@@ -533,9 +538,110 @@ function resolveBends(
         thickness,
         resolve,
         `${label} relief`
-      )
+      ),
+      continuedBy: []
     };
   });
+}
+
+/** Whether two bends fold alike, so lines that join make one bend. */
+function foldAlike(a: ResolvedBend, b: ResolvedBend): boolean {
+  return (
+    a.bend.direction === b.bend.direction &&
+    a.position === b.position &&
+    a.metrics.angle === b.metrics.angle &&
+    a.metrics.insideRadius === b.metrics.insideRadius &&
+    a.metrics.kFactor === b.metrics.kFactor &&
+    a.relief.shape === b.relief.shape &&
+    (a.relief.shape === 'none' ||
+      (a.relief.width === b.relief.width &&
+        a.relief.extension === b.relief.extension))
+  );
+}
+
+/**
+ * Where `b`'s line meets `a`'s end to end: `'end'` when it runs on past
+ * `a`'s second end, `'start'` past its first, with `b`'s far end along `a`;
+ * null unless `b` lies on `a`'s line and shares exactly one end with it.
+ */
+function lineJoin(
+  a: ResolvedBend,
+  b: ResolvedBend,
+  tolerance: number
+): { at: 'start' | 'end'; reach: number } | null {
+  if (
+    Math.abs(a.along[0] * b.along[1] - a.along[1] * b.along[0]) >
+    DIRECTION_TOLERANCE
+  ) {
+    return null;
+  }
+  const first = bendCoordinates(a, b.p0);
+  const second = bendCoordinates(a, bendPoint(b, b.length, 0));
+  if (Math.abs(first[1]) > tolerance || Math.abs(second[1]) > tolerance) {
+    return null;
+  }
+  const from = Math.min(first[0], second[0]);
+  const to = Math.max(first[0], second[0]);
+  if (Math.abs(from - a.length) <= tolerance) return { at: 'end', reach: to };
+  if (Math.abs(to) <= tolerance) return { at: 'start', reach: from };
+  return null;
+}
+
+/**
+ * #2308: bend lines that continue each other end to end and fold alike are
+ * one bend along their joined length, kept under the first one's id (so it
+ * has one zone, one bend-table row and reliefs only at the chain's ends). A
+ * gap, an angle or a different setting keeps them apart; a line that
+ * continues another but folds differently is recorded, so the refusal it
+ * meets can say why.
+ */
+function joinCollinearBends(
+  bends: readonly ResolvedBend[],
+  tolerance: number
+): ResolvedBend[] {
+  const chains = bends.map((bend, index) => ({ bend, members: [index + 1] }));
+  for (let a = 0; a < chains.length; a += 1) {
+    for (let b = a + 1; b < chains.length; b += 1) {
+      const chain = chains[a]!;
+      const other = chains[b]!;
+      if (!foldAlike(chain.bend, other.bend)) continue;
+      const join = lineJoin(chain.bend, other.bend, tolerance);
+      if (!join) continue;
+      const from = join.at === 'start' ? join.reach : 0;
+      const to = join.at === 'end' ? join.reach : chain.bend.length;
+      chain.bend = {
+        ...chain.bend,
+        p0: bendPoint(chain.bend, from, 0),
+        length: to - from
+      };
+      chain.members.push(...other.members);
+      chains.splice(b, 1);
+      // The longer line may now meet a chain already passed over.
+      b = a;
+    }
+  }
+  const joined = chains.map(({ bend, members }) => {
+    if (members.length === 1) return bend;
+    const rest = members.slice(1).sort((left, right) => left - right);
+    const others =
+      rest.length === 1
+        ? `bend ${rest[0]}`
+        : `bends ${rest.slice(0, -1).join(', ')} and ${rest.at(-1)}`;
+    return { ...bend, label: `${bend.label} (joined with ${others})` };
+  });
+  for (const bend of joined) {
+    for (const other of joined) {
+      if (other === bend) continue;
+      const join = lineJoin(bend, other, tolerance);
+      if (join) {
+        bend.continuedBy.push({
+          at: join.at === 'start' ? 0 : bend.length,
+          label: other.label
+        });
+      }
+    }
+  }
+  return joined;
 }
 
 function zoneOf(bend: ResolvedBend, side: 1 | -1, centered: boolean): Zone {
@@ -1028,9 +1134,15 @@ function zonePieces(
       continue;
     }
     if (from < -tolerance || to > bend.length + tolerance) {
+      const at = from < -tolerance ? 0 : bend.length;
+      const next = bend.continuedBy.find(
+        (entry) => Math.abs(entry.at - at) <= tolerance
+      );
       refuse(
         'bend-not-separating',
-        `The sheet is still attached beside ${bend.label}, past an end of its line. Extend the line across the flange, or add relief at that end.`
+        next
+          ? `The sheet is still attached beside ${bend.label}, past an end of its line, where ${next.label} continues its line with different settings. Give both the same direction, angle, radius, K-factor, placement and relief to fold them as one bend, or add relief at that end.`
+          : `The sheet is still attached beside ${bend.label}, past an end of its line. Extend the line across the flange, or add relief at that end.`
       );
     }
     const last = pieces[pieces.length - 1];
@@ -1149,6 +1261,55 @@ function zoneContacts(
     }
   });
   return contacts;
+}
+
+/**
+ * #2323: the bend whose zone lies against side `side` of a piece's zone,
+ * over some of the piece's stretch, or null. Such a piece has no region on
+ * that side because the zones meet, not because the sheet ends there.
+ */
+function abuttingBend(
+  bends: readonly ResolvedBend[],
+  zones: readonly Zone[],
+  piece: ZonePiece,
+  side: 'lo' | 'hi',
+  tolerance: number
+): number | null {
+  const bend = bends[piece.bend]!;
+  const zone = zones[piece.bend]!;
+  const edge = side === 'lo' ? zone.lo : zone.hi;
+  for (let index = 0; index < bends.length; index += 1) {
+    if (index === piece.bend) continue;
+    const other = bends[index]!;
+    const otherZone = zones[index]!;
+    if (
+      Math.abs(
+        bend.along[0] * other.along[1] - bend.along[1] * other.along[0]
+      ) > DIRECTION_TOLERANCE
+    ) {
+      continue;
+    }
+    // The other zone's edges and line ends in this bend's coordinates.
+    const corners = [
+      bendPoint(other, 0, otherZone.lo),
+      bendPoint(other, other.length, otherZone.hi)
+    ].map((point) => bendCoordinates(bend, point));
+    const across = corners.map(([, value]) => value);
+    const along = corners.map(([value]) => value);
+    const meets =
+      side === 'lo'
+        ? Math.abs(Math.max(...across) - edge) <= tolerance
+        : Math.abs(Math.min(...across) - edge) <= tolerance;
+    if (
+      meets &&
+      Math.min(Math.max(...along), piece.to) -
+        Math.max(Math.min(...along), piece.from) >
+        tolerance
+    ) {
+      return index;
+    }
+  }
+  return null;
 }
 
 function regionsOf(kernel: RemusKernel, solids: readonly number[]): Region[] {
@@ -1501,12 +1662,8 @@ function planWithSides(
   const tolerance =
     LENGTH_TOLERANCE_RATIO *
     Math.max(Math.hypot(box[3]! - box[0]!, box[4]! - box[1]!, thickness), 1e-6);
-  const bends = resolveBends(
-    input,
-    frame,
-    thickness,
-    defaultRadius,
-    defaultK,
+  const bends = joinCollinearBends(
+    resolveBends(input, frame, thickness, defaultRadius, defaultK, tolerance),
     tolerance
   );
   const advisories: string[] = [];
@@ -1630,6 +1787,20 @@ function planWithSides(
     const lo = touching('lo');
     const hi = touching('hi');
     if (lo.length === 0 || hi.length === 0) {
+      const neighbour = abuttingBend(
+        bends,
+        zones,
+        piece,
+        lo.length === 0 ? 'lo' : 'hi',
+        tolerance
+      );
+      if (neighbour !== null) {
+        const [first, second] = [piece.bend, neighbour].sort((a, b) => a - b);
+        refuse(
+          'bends-overlap',
+          `The zones of ${bends[first!]!.label} and ${bends[second!]!.label} meet with no flat between them, so the bend between them has no flange to fold. Move the lines apart to leave a flat between the zones, or reduce a radius or an angle.`
+        );
+      }
       refuse(
         'bend-line-outside',
         `The zone of ${bend.label} reaches the edge of the sheet, so nothing lies beyond it to fold. Move the line inward or change where the bend sits on it.`
