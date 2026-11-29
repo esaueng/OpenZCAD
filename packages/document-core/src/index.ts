@@ -1924,9 +1924,9 @@ export function updateSketch(
       objectNode.id,
       input.object
     );
+    objectNode.name = keptSketchObjectName(objectNode, input.object.objectKind);
     objectNode.objectKind = input.object.objectKind;
     objectNode.data = input.object;
-    objectNode.name = `${input.object.objectKind} profile`;
   }
   assertSketchBoundaryTopologyPreserved(document, next);
   next.version += 1;
@@ -2094,6 +2094,22 @@ export function addSketchObjects(
   return { document: next, objectNodeIds };
 }
 
+/**
+ * #2126: the name a sketch object keeps when its geometry changes. A name
+ * the person gave it (rename) is theirs and survives any edit of its values
+ * (History text, the solver, the inspector); only the default
+ * `${objectKind} profile` follows a change of kind. A geometry update
+ * carries no name, so nothing but a rename sets one.
+ */
+function keptSketchObjectName(
+  node: SketchObjectNode,
+  nextKind: SketchObjectData['objectKind']
+): string {
+  return node.name === '' || node.name === `${node.objectKind} profile`
+    ? `${nextKind} profile`
+    : node.name;
+}
+
 function requireSketchObject(
   document: ProjectDocument,
   sketchId: SketchId,
@@ -2139,9 +2155,9 @@ export function updateSketchObject(
     input.objectId,
     input.data
   );
+  objectNode.name = keptSketchObjectName(objectNode, input.data.objectKind);
   objectNode.objectKind = input.data.objectKind;
   objectNode.data = input.data;
-  objectNode.name = `${input.data.objectKind} profile`;
   assertSketchBoundaryTopologyPreserved(document, next);
   next.version += 1;
   return next;

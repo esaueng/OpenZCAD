@@ -282,6 +282,8 @@ import {
   pickableFaces,
   pickedEnough,
   repairedAnnotation,
+  repairNotice,
+  repairRefusal,
   repairToolKind,
   startAnnotationTool,
   type AnnotationTool,
@@ -7149,7 +7151,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       return;
     }
     const view = sheet.views.find((entry) => entry.viewId === repaired.viewId);
-    const refusal = draftRefusal(
+    // #2163: a fit or thread class the new edge cannot carry refuses the
+    // re-pick with what to clear, never drops silently.
+    const refusal = repairRefusal(
       repaired,
       view,
       drawBodies,
@@ -7168,6 +7172,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         repaired.kind === 'note' ? 'Re-pick note leader' : 'Re-pick dimension'
       )
     );
+    const notice = repairNotice(previous, repaired);
+    if (notice) props.onStatus(notice);
   };
   const onPickPointerMove = (event: ReactPointerEvent<SVGRectElement>) => {
     const at = paperPoint(event);
