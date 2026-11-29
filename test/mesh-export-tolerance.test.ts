@@ -13,7 +13,8 @@ import {
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
 import {
   exceedsTolerance,
-  tighterMeshDeflection
+  tighterMeshDeflection,
+  worstMeshCheck
 } from '../apps/web/src/lib/meshTolerance';
 
 /**
@@ -378,3 +379,45 @@ describe(
     });
   }
 );
+
+/**
+ * #2080 review round 1: a package of a glTF (meshed in millimetres) and an
+ * STL in centimetres is two meshes, and they need not agree. On the far,
+ * tilted plate the float32 corners round on a different grid in each unit:
+ * at a 0.010 mm limit the glTF's mesh fits and the STL's does not, so the
+ * check must measure both and hold the package on the worse.
+ */
+describe('a package meshed in two units (#2080)', { timeout: 60_000 }, () => {
+  it('measures each unit, and the worse one decides', async () => {
+    const adapter = await createExactKernelAdapter();
+    let far = addPrimitiveFeature(
+      createProjectDocument('Far plate', toUserId('user_tolerance')),
+      {
+        name: 'Plate',
+        primitiveKind: 'box',
+        dimensions: { width: 20, height: 10, depth: 5 }
+      }
+    );
+    far = transformBody(far, {
+      name: 'Tilt and send far away',
+      targetBodyId: far.bodyOrder.at(-1)!,
+      rotationDeg: { x: 31, y: 17, z: 23 },
+      translation: { x: 250_000, y: -180_000, z: 90_000 }
+    }).document;
+    far = { ...far, derived: await adapter.syncDocument(far) };
+    const ids = [...far.derived.exportableBodyIds];
+    const LIMIT = 0.01;
+    const mm = await adapter.meshQuality(far, ids, LIMIT);
+    const cm = await adapter.meshQuality(far, ids, LIMIT, { units: 'cm' });
+    expect(mm.watertight && cm.watertight).toBe(true);
+    expect(exceedsTolerance(mm.maxDeviation, LIMIT)).toBe(false);
+    expect(exceedsTolerance(cm.maxDeviation, LIMIT)).toBe(true);
+    const { result, worstUnits } = worstMeshCheck([
+      { units: 'mm', result: mm },
+      { units: 'cm', result: cm }
+    ]);
+    expect(worstUnits).toBe('cm');
+    expect(exceedsTolerance(result.maxDeviation, LIMIT)).toBe(true);
+    adapter.dispose();
+  });
+});

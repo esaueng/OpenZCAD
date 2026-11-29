@@ -33,7 +33,9 @@ import {
   MESH_DEFLECTION_MIN,
   MESH_REFINE_ATTEMPTS,
   tighterMeshDeflection,
-  type MeshToleranceOverrun
+  worstMeshCheck,
+  type MeshToleranceOverrun,
+  type UnitMeshCheck
 } from '../lib/meshTolerance';
 
 /** Worker export formats this dialog can request; `stl` is ASCII. */
@@ -276,9 +278,55 @@ interface CheckedMesh {
   /** Whether a refine made this mesh, and whether it brought it in. */
   refined: 'no' | 'within' | 'still-over';
   angle: AngleOption;
-  units: UnitSystem;
+  /**
+   * Every unit the package meshes in, as one key ("cm,mm"): a glTF beside
+   * an STL in centimetres is two tessellations, and each is checked.
+   */
+  units: string;
   scope: string;
+  /** The worst unit's result, every unit's watertightness folded in. */
   result: MeshQualityReport;
+  /**
+   * Which files measured worst, when the package meshes in more than one
+   * unit ("STL (binary) in centimeters"); null when there is one mesh.
+   */
+  where: string | null;
+}
+
+/** The units each format of a package tessellates in, sorted and unique. */
+function tessellationUnitsOf(
+  formats: readonly MeshExportDialogFormat[],
+  exportUnit: UnitSystem
+): UnitSystem[] {
+  return [
+    ...new Set(
+      formats.map((format) =>
+        UNIT_FREE_FORMATS.has(format) ? 'mm' : exportUnit
+      )
+    )
+  ].sort();
+}
+
+/** The formats of a package meshed in `units`, named for a sentence. */
+function filesIn(
+  formats: readonly MeshExportDialogFormat[],
+  exportUnit: UnitSystem,
+  units: UnitSystem
+): string {
+  const names = formats
+    .filter(
+      (format) => (UNIT_FREE_FORMATS.has(format) ? 'mm' : exportUnit) === units
+    )
+    .map(
+      (format) =>
+        FORMAT_OPTIONS.find((option) => option.format === format)?.label ??
+        format
+    );
+  const list =
+    names.length <= 1
+      ? (names[0] ?? '')
+      : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+  return `${list} in ${MESH_EXPORT_UNIT_NAMES[units]}`;
 }
 
 /**
@@ -288,7 +336,7 @@ interface CheckedMesh {
 function measureSentence(checked: CheckedMesh, overLimit: boolean): string {
   const { result, deflection } = checked;
   const triangles = `${result.triangleCount.toLocaleString('en-US')} ${result.triangleCount === 1 ? 'triangle' : 'triangles'}`;
-  const sampled = result.sampled ? ' (sampled)' : '';
+  const sampled = `${result.sampled ? ' (sampled)' : ''}${checked.where ? `, worst in the ${checked.where}` : ''}`;
   return overLimit
     ? `${triangles} · measured deviation ${formatDeviationOver(result.maxDeviation, deflection)} mm exceeds the ${deflection} mm allowed${sampled}`
     : `${triangles} · measured deviation ${formatDeviation(result.maxDeviation)} mm of ${deflection} mm allowed${sampled}`;
@@ -316,10 +364,15 @@ function toleranceDetail(checked: CheckedMesh, overLimit: boolean): string {
   return `${measured} mm measured, ${deflection} mm allowed${meshedAt}`;
 }
 
-function overrunOf(checked: CheckedMesh): MeshToleranceOverrun {
+function overrunOf(
+  checked: CheckedMesh,
+  units: UnitSystem
+): MeshToleranceOverrun {
   return {
     measured: checked.result.maxDeviation,
-    limit: checked.deflection
+    limit: checked.deflection,
+    units,
+    ...(checked.where ? { where: checked.where } : {})
   };
 }
 
@@ -428,11 +481,18 @@ export function ExportDialog({
         : null
       : presetDeflection!;
 
-  // The space the chosen writer tessellates in: glTF's root node scales a
-  // millimetre mesh, every other format meshes in the export unit itself.
-  const tessellationUnits: UnitSystem = UNIT_FREE_FORMATS.has(format)
-    ? 'mm'
-    : resolveExportUnits(exportUnits, documentUnits);
+  // Every format the export writes, the extras included: the Units choice
+  // and the scope line describe the whole package, not only its main file
+  // (#2095, #2369).
+  const packageFormats = stlOnly
+    ? [format]
+    : [format, ...extraFormats.filter((entry) => entry !== format)];
+  const exportUnit = resolveExportUnits(exportUnits, documentUnits);
+  // The spaces the package's writers tessellate in: glTF's root node scales
+  // a millimetre mesh, every other format meshes in the export unit itself.
+  // A package of both is two meshes, and the check measures each (#2080).
+  const checkUnits = tessellationUnitsOf(packageFormats, exportUnit);
+  const checkUnitsKey = checkUnits.join(',');
   const bodyName = (bodyId: string) =>
     bodies.find((body) => body.bodyId === bodyId)?.name ?? bodyId;
   const staleReason =
@@ -442,7 +502,7 @@ export function ExportDialog({
         ? 'scope'
         : report.deflection !== deflection ||
             report.angle !== angle ||
-            report.units !== tessellationUnits
+            report.units !== checkUnitsKey
           ? 'quality'
           : null;
   const staleReport = staleReason !== null;
@@ -464,9 +524,11 @@ export function ExportDialog({
 
   /**
    * One check of the mesh made at `meshDeflection`, recorded against the
-   * limit asked for. Bound to what was asked, not what is current when the
-   * answer lands: a verdict that arrives after the scope moved reads as
-   * stale. Null when the check failed, which it says.
+   * limit asked for, in every unit the package meshes in. Bound to what was
+   * asked, not what is current when the answer lands: a verdict that
+   * arrives after the scope moved reads as stale. Null when the check
+   * failed, which it says; the last verdict then stands, so a failed
+   * re-check never lifts the hold an over-limit mesh put on the export.
    */
   async function checkMesh(
     limit: number,
@@ -475,28 +537,39 @@ export function ExportDialog({
   ): Promise<CheckedMesh | null> {
     const checkedScope = scope;
     const checkedAngle = angle;
-    const checkedUnits = tessellationUnits;
+    const checkedUnits = checkUnits;
+    const checkedKey = checkUnitsKey;
+    const checkedFormats = packageFormats;
+    const checkedExportUnit = exportUnit;
     const angularTolerance = angularToleranceFor(checkedAngle);
     setProgress('preparing');
     try {
-      const result = await onCheckQuality(meshDeflection, {
-        onProgress: setProgress,
-        ...(angularTolerance === undefined ? {} : { angularTolerance }),
-        ...(checkedUnits === 'mm' ? {} : { units: checkedUnits })
-      });
+      const checks: UnitMeshCheck[] = [];
+      for (const units of checkedUnits) {
+        const result = await onCheckQuality(meshDeflection, {
+          onProgress: setProgress,
+          ...(angularTolerance === undefined ? {} : { angularTolerance }),
+          ...(units === 'mm' ? {} : { units })
+        });
+        checks.push({ units, result });
+      }
+      const { result, worstUnits } = worstMeshCheck(checks);
       const checked: CheckedMesh = {
         deflection: limit,
         meshDeflection,
         refined,
         angle: checkedAngle,
-        units: checkedUnits,
+        units: checkedKey,
         scope: checkedScope,
-        result
+        result,
+        where:
+          checkedUnits.length > 1
+            ? filesIn(checkedFormats, checkedExportUnit, worstUnits)
+            : null
       };
       setReport(checked);
       return checked;
     } catch (checkError) {
-      setReport(null);
       setError(
         describeFailure(checkError, {
           fallback:
@@ -514,6 +587,8 @@ export function ExportDialog({
     }
     setPhase('checking');
     setError(null);
+    // A new check asks again: an acceptance belongs to the mesh it saw.
+    setAcceptedReport(null);
     try {
       await checkMesh(deflection, deflection, 'no');
     } finally {
@@ -532,6 +607,7 @@ export function ExportDialog({
     if (!freshReport || !overLimit || phase !== 'idle') return;
     setPhase('refining');
     setError(null);
+    setAcceptedReport(null);
     try {
       let current: CheckedMesh = freshReport;
       for (let attempt = 0; attempt < MESH_REFINE_ATTEMPTS; attempt += 1) {
@@ -576,7 +652,9 @@ export function ExportDialog({
     const angularTolerance = angularToleranceFor(angle);
     const options = {
       ...(angularTolerance === undefined ? {} : { angularTolerance }),
-      ...(overLimit && freshReport ? { overLimit: overrunOf(freshReport) } : {})
+      ...(overLimit && freshReport
+        ? { overLimit: overrunOf(freshReport, exportUnit) }
+        : {})
     };
     if (Object.keys(options).length === 0)
       onOpenInSlicer(slicerTarget.id, meshDeflection);
@@ -605,7 +683,9 @@ export function ExportDialog({
     const options: MeshExportDialogOptions = {
       ...(angularTolerance === undefined ? {} : { angularTolerance }),
       ...packaging,
-      ...(overLimit && freshReport ? { overLimit: overrunOf(freshReport) } : {})
+      ...(overLimit && freshReport
+        ? { overLimit: overrunOf(freshReport, exportUnit) }
+        : {})
     };
     if (Object.keys(options).length === 0) onExport(format, meshDeflection);
     else onExport(format, meshDeflection, options);
@@ -620,18 +700,12 @@ export function ExportDialog({
     extraFormats.some((entry) => entry !== format) ||
     (objMaterials && (format === 'obj' || extraFormats.includes('obj')));
 
-  // Every format the export writes, the extras included: the Units choice
-  // and the scope line describe the whole package, not only its main file
-  // (#2095, #2369).
-  const packageFormats = stlOnly
-    ? [format]
-    : [format, ...extraFormats.filter((entry) => entry !== format)];
   // A mesh the check found open or over its limit is not "ready for
   // slicing", whatever the unit (#2080).
   const scopeSentence = meshExportUnitsSentence(
     scopeLabel,
     packageFormats,
-    resolveExportUnits(exportUnits, documentUnits),
+    exportUnit,
     { readyForSlicing: !freshReport || (allWatertight && !overLimit) }
   );
 

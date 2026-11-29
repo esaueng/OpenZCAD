@@ -695,6 +695,7 @@ import {
   oneTapAppApprovalFromSearch
 } from './lib/appSignInApproval';
 import {
+  clickedMeshExportUnits,
   meshToleranceOverrunClause,
   meshToleranceOverrunNote,
   type MeshToleranceOverrun
@@ -24165,7 +24166,12 @@ export function App() {
     if (!target || !doc) {
       return;
     }
-    const { units } = doc;
+    // #2080: the unit is read at the click, the one the dialog showed and any
+    // accepted deviation was measured in, never after the solve below.
+    const units = clickedMeshExportUnits(
+      tolerances.overLimit,
+      exportUnitsFor(doc.units)
+    );
     const source = doc;
     void Promise.all([
       import('./lib/meshExportPackage'),
@@ -24178,7 +24184,7 @@ export function App() {
           options: tolerances,
           target: solved,
           info: MESH_EXPORT_FILE_INFO[format],
-          units: exportUnitsFor(units),
+          units,
           stemOf: exportStemFor,
           setStatus,
           runExportJob,
@@ -24207,6 +24213,8 @@ export function App() {
     if (!written || !doc) {
       return;
     }
+    // #2080: read at the click, as the mesh export does.
+    const units = clickedMeshExportUnits(overLimit, exportUnitsFor(doc.units));
     const source = doc;
     const { bodyIds, allShownBodies, rowName } = written;
     const slicer = DESKTOP_SLICERS.find((entry) => entry.id === target);
@@ -24230,7 +24238,7 @@ export function App() {
           deflection,
           ...tolerances,
           ...(allShownBodies ? { allShownBodies: true } : {}),
-          units: exportUnitsFor(doc.units),
+          units,
           ...options
         });
         if (!('data' in result)) {

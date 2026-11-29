@@ -5,12 +5,25 @@
  * printability check's measurement are both stated in.
  */
 
+import type { MeshQualityReport } from '@openzcad/kernel-adapter/exact';
+import type { UnitSystem } from '@openzcad/shared';
+
 /** A checked mesh over its limit that the user chose to export anyway. */
 export interface MeshToleranceOverrun {
   /** The largest measured deviation, mm. */
   measured: number;
   /** The chord deviation the export was asked to stay within, mm. */
   limit: number;
+  /**
+   * The export unit the user approved the overrun in. The write uses this,
+   * not whatever the preference reads by the time the file is built.
+   */
+  units?: UnitSystem;
+  /**
+   * Which files measured worst, when a package meshes in more than one
+   * unit: "STL (binary) in centimeters".
+   */
+  where?: string;
 }
 
 /** The smallest chord deviation the dialog will mesh at, mm. */
@@ -76,15 +89,76 @@ export function tighterMeshDeflection(
 /** The export status's sentence on a mesh exported over its limit. */
 export function meshToleranceOverrunNote({
   measured,
-  limit
+  limit,
+  where
 }: MeshToleranceOverrun): string {
-  return `Its measured deviation, ${formatDeviationOver(measured, limit)} mm, exceeds the ${limit} mm allowed; you accepted it before exporting.`;
+  const files = where ? ` (${where})` : '';
+  return `Its measured deviation, ${formatDeviationOver(measured, limit)} mm${files}, exceeds the ${limit} mm allowed; you accepted it before exporting.`;
 }
 
 /** The activity card's clause for the same mesh. */
 export function meshToleranceOverrunClause({
   measured,
-  limit
+  limit,
+  where
 }: MeshToleranceOverrun): string {
-  return `deviation ${formatDeviationOver(measured, limit)} mm over the ${limit} mm allowed`;
+  const files = where ? ` (${where})` : '';
+  return `deviation ${formatDeviationOver(measured, limit)} mm${files} over the ${limit} mm allowed`;
+}
+
+/** One unit's check of a package's mesh. */
+export interface UnitMeshCheck {
+  units: UnitSystem;
+  result: MeshQualityReport;
+}
+
+/**
+ * #2080: a package whose files mesh in more than one unit (glTF in
+ * millimetres beside an STL in centimetres) is as good as its worst file.
+ * The deviation, and the triangles and bodies shown with it, are the worst
+ * unit's; a body is watertight only if it is in every unit, and the check is
+ * sampled if any unit's was.
+ */
+export function worstMeshCheck(checks: readonly UnitMeshCheck[]): {
+  result: MeshQualityReport;
+  worstUnits: UnitSystem;
+} {
+  if (checks.length === 0) throw new Error('No mesh check to combine.');
+  let worst = checks[0]!;
+  for (const check of checks) {
+    if (check.result.maxDeviation > worst.result.maxDeviation) worst = check;
+  }
+  const bodies = worst.result.bodies.map((body) => {
+    const same = checks.flatMap((check) =>
+      check.result.bodies.filter((other) => other.bodyId === body.bodyId)
+    );
+    return {
+      ...body,
+      watertight: same.every((other) => other.watertight),
+      boundaryEdges: Math.max(...same.map((other) => other.boundaryEdges)),
+      nonManifoldEdges: Math.max(...same.map((other) => other.nonManifoldEdges))
+    };
+  });
+  return {
+    result: {
+      ...worst.result,
+      bodies,
+      watertight: checks.every((check) => check.result.watertight),
+      sampled: checks.some((check) => check.result.sampled)
+    },
+    worstUnits: worst.units
+  };
+}
+
+/**
+ * The unit a mesh export writes, fixed at the click: the one an accepted
+ * overrun was measured and approved in, else the preference as it reads at
+ * that moment. Read later (after the export's target solves) a change made
+ * meanwhile would write a file in a unit nobody checked.
+ */
+export function clickedMeshExportUnits(
+  overLimit: MeshToleranceOverrun | undefined,
+  current: UnitSystem
+): UnitSystem {
+  return overLimit?.units ?? current;
 }
