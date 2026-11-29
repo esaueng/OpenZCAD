@@ -17,7 +17,9 @@ import {
   drawingPaperPerModelUnit,
   holeCalloutLabel,
   projectToView,
-  isInPlaceTransform,
+  isDatumPlaneRef,
+  isFeatureManuallySuppressed,
+  isFeatureRollbackSuppressed,
   type BodyId,
   type FeatureData,
   type FeatureNode,
@@ -203,10 +205,14 @@ export type HoleCalloutLookup = ((
    * and where its one bore stands in that body's final placement: its
    * entry point and the direction into the body, as the build places it
    * from the face it was drilled into, carried through the in-place Moves
-   * after it. `axis` is null where that is not known here (a hole on
-   * sketch points, a face the build no longer has, a Move about a datum).
-   * A hole table tells modeled threads apart by it, and never takes a
-   * callout from a hole of another body (round-3 review).
+   * after it. A body a Mirror or a Move's copy made of an owning body owns
+   * its holes too, placed through that reflection or copy (round-4
+   * review); `mirrored` says an odd number of mirrors made it, so a thread
+   * in it turns the other way. `axis` is null where that is not known here
+   * (a hole on sketch points, a face the build no longer has, a Move about
+   * a datum, a mirror in a datum plane). A hole table tells modeled
+   * threads apart by it, and never takes a callout from a hole of another
+   * body (round-3 review).
    */
   holePlacement?: (
     featureId: FeatureId,
@@ -219,6 +225,7 @@ export type HoleCalloutLookup = ((
 export interface HolePlacement {
   owned: boolean;
   axis: { point: Vector3; direction: Vector3 } | null;
+  mirrored?: boolean;
 }
 
 /**
@@ -277,17 +284,18 @@ function documentHoleAxis(
 }
 
 /**
- * An in-place Move's matrix, row-major 3 × 4, as the build composes it
- * (`transformMatrix` in the kernel adapter: ZYX Euler, uniform scale,
- * about the pivot); null for one this cannot follow (about a datum axis,
- * aligned to a coordinate system, or a value that does not resolve).
+ * A Move's matrix (in place, or the copy it adds), row-major 3 × 4, as the
+ * build composes it (`transformMatrix` in the kernel adapter: ZYX Euler,
+ * uniform scale, about the pivot); null for one this cannot follow (about
+ * a datum axis, aligned to a coordinate system, or a value that does not
+ * resolve).
  */
 function moveMatrix(
   document: ProjectDocument,
   data: FeatureData,
   scope: Record<string, number>
 ): number[] | null {
-  if (!isInPlaceTransform(data) || data.axisRotation || data.csysAlign)
+  if (data.featureKind !== 'transform' || data.axisRotation || data.csysAlign)
     return null;
   try {
     const value = (stored: Parameters<typeof resolveParamValue>[0]) =>
@@ -341,6 +349,45 @@ function moveMatrix(
   }
 }
 
+/**
+ * A Mirror's reflection in its plane, row-major 3 × 4: x ↦ x − 2n(n·(x − p));
+ * null for a mirror in a datum plane or one whose plane does not resolve.
+ */
+function mirrorMatrix(
+  document: ProjectDocument,
+  data: FeatureData,
+  scope: Record<string, number>
+): number[] | null {
+  if (data.featureKind !== 'mirror' || isDatumPlaneRef(data.plane)) return null;
+  try {
+    const value = (stored: Parameters<typeof resolveParamValue>[0]) =>
+      resolveParamValue(stored, scope, 'mirror plane', document.units);
+    const { origin, normal } = data.plane;
+    const n = {
+      x: value(normal.x),
+      y: value(normal.y),
+      z: value(normal.z)
+    };
+    const length = norm(n);
+    if (!(length > 0)) return null;
+    const u = scale(n, 1 / length);
+    const o = { x: value(origin.x), y: value(origin.y), z: value(origin.z) };
+    const d = 2 * dot(u, o);
+    const c = [u.x, u.y, u.z];
+    const rows: number[] = [];
+    for (let r = 0; r < 3; r += 1)
+      rows.push(
+        (r === 0 ? 1 : 0) - 2 * c[r]! * c[0]!,
+        (r === 1 ? 1 : 0) - 2 * c[r]! * c[1]!,
+        (r === 2 ? 1 : 0) - 2 * c[r]! * c[2]!,
+        d * c[r]!
+      );
+    return rows.every(Number.isFinite) ? rows : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Where hole `featureId` of `document` ends up: its placement per body. */
 function documentHolePlacements(
   document: ProjectDocument,
@@ -353,72 +400,125 @@ function documentHolePlacements(
       candidate.kind === 'feature' && candidate.featureId === featureId
   );
   if (!node || node.data.featureKind !== 'hole') return placements;
-  let pieces: BodyPiece[];
-  try {
-    pieces = bodyPiecesAfter(document, node, {
-      failed: () => false,
-      inactive: (later) => {
-        if (
-          later.data.featureKind !== 'boolean' ||
-          later.data.activeWhen === undefined
-        )
-          return false;
-        try {
-          return (
-            resolveParamValue(
-              later.data.activeWhen,
-              scope,
-              'boolean activation',
-              document.units
-            ) === 0
-          );
-        } catch {
-          return false;
-        }
+  const outcomes = {
+    failed: () => false,
+    inactive: (later: FeatureNode) => {
+      if (
+        later.data.featureKind !== 'boolean' ||
+        later.data.activeWhen === undefined
+      )
+        return false;
+      try {
+        return (
+          resolveParamValue(
+            later.data.activeWhen,
+            scope,
+            'boolean activation',
+            document.units
+          ) === 0
+        );
+      } catch {
+        return false;
       }
-    });
-  } catch {
-    return placements;
-  }
+    }
+  };
+  const piecesOf = (from: ProjectDocument, origin: FeatureNode) => {
+    try {
+      return bodyPiecesAfter(from, origin, outcomes);
+    } catch {
+      return [];
+    }
+  };
   const drilled = documentHoleAxis(document, node.data, scope);
+  const order = document.featureOrder;
+  const features = Object.values(document.nodes).filter(
+    (candidate): candidate is FeatureNode => candidate.kind === 'feature'
+  );
   const movesOf = (piece: BodyPiece) =>
     piece.transforms.map((move) => move.featureId).join();
-  for (const bodyId of new Set(
-    pieces.filter((piece) => piece.live).map((piece) => piece.bodyId)
-  )) {
-    const here = pieces.filter(
-      (piece) => piece.live && piece.bodyId === bodyId
-    );
-    // Pieces of it moved apart (a Split, each half moved its own way) have
-    // no one placement.
-    if (
-      !drilled ||
-      here.some((piece) => movesOf(piece) !== movesOf(here[0]!))
-    ) {
-      placements.set(bodyId, { owned: true, axis: null });
-      continue;
-    }
-    let { point, direction } = drilled;
-    let followed = true;
-    for (const move of here[0]!.transforms) {
-      const m = moveMatrix(document, move.data, scope);
-      if (!m) {
-        followed = false;
-        break;
+  const matricesOf = (piece: BodyPiece) =>
+    piece.transforms.map((move) => moveMatrix(document, move.data, scope));
+  /**
+   * The material `origin` made, followed to the end: through the history
+   * after it (`bodyPiecesAfter`), and on into the bodies a Mirror or a
+   * Move's copy makes of it, each with the matrices that placed it there.
+   */
+  const follow = (
+    origin: FeatureNode,
+    before: (number[] | null)[],
+    mirrored: boolean,
+    depth: number
+  ) => {
+    const pieces = piecesOf(document, origin).filter((piece) => piece.live);
+    for (const bodyId of new Set(pieces.map((piece) => piece.bodyId))) {
+      const here = pieces.filter((piece) => piece.bodyId === bodyId);
+      const chain = [...before, ...matricesOf(here[0]!)];
+      let axis: HolePlacement['axis'] = null;
+      // Pieces of it moved apart (a Split, each half moved its own way)
+      // have no one placement.
+      if (
+        drilled &&
+        chain.every((m) => m !== null) &&
+        here.every((piece) => movesOf(piece) === movesOf(here[0]!))
+      ) {
+        let { point, direction } = drilled;
+        for (const m of chain) {
+          const linear = (v: Vector3): Vector3 => ({
+            x: m[0]! * v.x + m[1]! * v.y + m[2]! * v.z,
+            y: m[4]! * v.x + m[5]! * v.y + m[6]! * v.z,
+            z: m[8]! * v.x + m[9]! * v.y + m[10]! * v.z
+          });
+          point = add(linear(point), { x: m[3]!, y: m[7]!, z: m[11]! });
+          direction = linear(direction);
+        }
+        axis = { point, direction };
       }
-      const linear = (v: Vector3): Vector3 => ({
-        x: m[0]! * v.x + m[1]! * v.y + m[2]! * v.z,
-        y: m[4]! * v.x + m[5]! * v.y + m[6]! * v.z,
-        z: m[8]! * v.x + m[9]! * v.y + m[10]! * v.z
-      });
-      point = add(linear(point), { x: m[3]!, y: m[7]!, z: m[11]! });
-      direction = linear(direction);
+      const known = placements.get(bodyId);
+      placements.set(
+        bodyId,
+        known
+          ? { owned: true, axis: null, mirrored: known.mirrored }
+          : { owned: true, axis, mirrored }
+      );
     }
-    placements.set(bodyId, {
-      owned: true,
-      axis: followed ? { point, direction } : null
-    });
-  }
+    if (depth >= 4) return;
+    // A Mirror or a Move's copy of a body that holds it then.
+    const at = order.indexOf(origin.featureId);
+    for (const copy of features) {
+      const index = order.indexOf(copy.featureId);
+      const data = copy.data;
+      if (
+        index <= at ||
+        !copy.bodyId ||
+        !(
+          data.featureKind === 'mirror' ||
+          (data.featureKind === 'transform' && data.copy === true)
+        ) ||
+        isFeatureManuallySuppressed(copy) ||
+        isFeatureRollbackSuppressed(copy)
+      )
+        continue;
+      const source = piecesOf(
+        { ...document, featureOrder: order.slice(0, index) },
+        origin
+      ).find((piece) => piece.live && piece.bodyId === data.targetBodyId);
+      if (!source) continue;
+      const mirror = data.featureKind === 'mirror';
+      follow(
+        copy,
+        [
+          ...before,
+          ...matricesOf(source),
+          mirror
+            ? mirrorMatrix(document, data, scope)
+            : moveMatrix(document, data, scope)
+        ],
+        mirror ? !mirrored : mirrored,
+        depth + 1
+      );
+    }
+  };
+  follow(node, [], false, 0);
   return placements;
 }
 
@@ -4792,12 +4892,66 @@ function holeTable(
       // from the topology, so neither another body beyond it (round 2) nor
       // this body's own material across a gap (an overhang) is a floor.
       const cylinderHashes = new Set(cylinders.map((piece) => piece.face.hash));
-      const facesBack = (face: FaceTopology, t: number, out: Vector3) => {
+      // A cone narrowing past the end closes it only where the face runs
+      // to its apex (a drill point); cut off short (round-4 review), it
+      // closes it only where what it opens onto does.
+      const conePoint = (face: FaceTopology) => {
+        const p = body.mesh?.vertices;
+        const indices = body.mesh?.indices;
+        if (!p || !indices || face.triangleCount <= 0) return true;
+        const origin = at.face.geometry!.axisStart!;
+        let nearest = Infinity;
+        for (
+          let k = 3 * Math.max(0, face.triangleStart);
+          k < 3 * (face.triangleStart + face.triangleCount) &&
+          k < indices.length;
+          k += 1
+        ) {
+          const i = indices[k]! * 3;
+          const off = sub({ x: p[i]!, y: p[i + 1]!, z: p[i + 2]! }, origin);
+          nearest = Math.min(
+            nearest,
+            norm(sub(off, scale(frame.direction, dot(off, frame.direction))))
+          );
+        }
+        return nearest <= 0.05 * radius;
+      };
+      const facesBack = (
+        face: FaceTopology,
+        t: number,
+        out: Vector3,
+        depth = 0
+      ): boolean => {
         const g = face.geometry;
         if (g?.normal && g.surfaceType.toLowerCase() === 'plane')
           return dot(g.normal, out) < -1e-6;
-        if (g?.apex && g.surfaceType.toLowerCase() === 'cone')
-          return dot(sub(g.apex, onAxis(t)), out) > tolerance(radius);
+        if (g?.apex && g.surfaceType.toLowerCase() === 'cone') {
+          if (!(dot(sub(g.apex, onAxis(t)), out) > tolerance(radius)))
+            return false;
+          if (conePoint(face)) return true;
+          if (depth >= 3) return false;
+          // Its other rim, further on: what it opens onto there.
+          return bodyEdges.some((edge) => {
+            const circle = edge.curve?.circle;
+            const faces = edge.adjacentFaceHashes ?? [];
+            const rimT = circle ? along(circle.center) : 0;
+            return (
+              circle !== undefined &&
+              faces.includes(face.hash) &&
+              (rimT - t) * dot(frame.direction, out) > tolerance(rimT) &&
+              samePlace(projectToView(frame, circle.center), at) &&
+              faces.some((hash) => {
+                const other = hash === face.hash ? null : faceByHash.get(hash);
+                return (
+                  other !== null &&
+                  other !== undefined &&
+                  !cylinderHashes.has(hash) &&
+                  facesBack(other, rimT, out, depth + 1)
+                );
+              })
+            );
+          });
+        }
         // Any other surface: which way its triangles face, by area.
         let facing = 0;
         const p = body.mesh?.vertices;
@@ -4938,7 +5092,20 @@ function holeTable(
             bodyId,
             view.viewId
           );
-          return placement?.owned ? [{ ...match, axis: placement.axis }] : [];
+          if (!placement?.owned) return [];
+          // A thread a mirror made turns the other way.
+          const thread = match.callout.thread;
+          const callout: HoleCallout =
+            placement.mirrored && thread
+              ? {
+                  ...match.callout,
+                  thread: {
+                    ...thread,
+                    hand: thread.hand === 'left' ? 'right' : 'left'
+                  }
+                }
+              : match.callout;
+          return [{ ...match, callout, axis: placement.axis }];
         });
         const located = own.filter(({ axis }) => {
           if (!axis) return false;

@@ -11,6 +11,7 @@ import {
   holeBody,
   importStepBody,
   listFeaturesInOrder,
+  mirrorBody,
   patternBody,
   transformBody,
   type HoleInput
@@ -1148,7 +1149,7 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
     const blind = holeCalloutLookup(document);
     expect(
       blind.holePlacement?.(lastFeature(document), last(document))
-    ).toEqual({ owned: true, axis: null });
+    ).toEqual({ owned: true, axis: null, mirrored: false });
     expect(
       resolveTop(document, derived.bodyRepresentations, blind)
     ).toMatchObject({ ok: false, reason: 'holes-unread' });
@@ -1321,6 +1322,156 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
         upperOnly
       )
     ).toMatchObject({ ok: false, reason: 'holes-unread' });
+  }, 180_000);
+  /** `document` with a primitive added, its box's lower centre at `at`. */
+  async function placedPrimitive(
+    document: ProjectDocument,
+    primitive: Parameters<typeof addPrimitiveFeature>[1],
+    at: { x: number; y: number; z: number }
+  ): Promise<ProjectDocument> {
+    let next = addPrimitiveFeature(document, primitive);
+    const bodyId = last(next);
+    const box = (await adapter.syncDocument(next)).bodyRepresentations[bodyId]!
+      .bbox;
+    next = transformBody(next, {
+      name: `Place ${primitive.name}`,
+      targetBodyId: bodyId,
+      translation: {
+        x: at.x - (box.min.x + box.max.x) / 2,
+        y: at.y - (box.min.y + box.max.y) / 2,
+        z: at.z - box.min.z
+      }
+    }).document;
+    return next;
+  }
+
+  /** A 60 × 40 × 12 plate with `tools`, joined into one, cut from it. */
+  async function cutPlate(
+    tools: {
+      primitive: Parameters<typeof addPrimitiveFeature>[1];
+      at: { x: number; y: number; z: number };
+    }[]
+  ): Promise<ProjectDocument> {
+    let document = plateOf(12);
+    const plate = last(document);
+    const cut: BodyId[] = [];
+    for (const tool of tools) {
+      document = await placedPrimitive(document, tool.primitive, tool.at);
+      cut.push(last(document));
+    }
+    let tool = cut[0]!;
+    if (cut.length > 1) {
+      document = booleanBodies(document, {
+        name: 'Tool',
+        operation: 'union',
+        targetBodyIds: cut
+      }).document;
+      tool = last(document);
+    }
+    return booleanBodies(document, {
+      name: 'Cut',
+      operation: 'subtract',
+      targetBodyIds: [plate, tool]
+    }).document;
+  }
+
+  it('reads a drill point that breaks through as through, one inside as blind (round 4)', async () => {
+    const bore = (from: number) => ({
+      primitive: {
+        name: 'Bore',
+        primitiveKind: 'cylinder' as const,
+        dimensions: { radius: 3, height: 13 - from }
+      },
+      at: { x: 20, y: 20, z: from }
+    });
+    // A Ø6 bore tapering over its last 0.6 to an open Ø4 exit.
+    const broken = await roundTrip(
+      await cutPlate([
+        bore(0.6),
+        {
+          primitive: {
+            name: 'Taper',
+            primitiveKind: 'cone',
+            dimensions: { bottomRadius: 1.5, topRadius: 3, height: 0.9 }
+          },
+          at: { x: 20, y: 20, z: -0.3 }
+        }
+      ])
+    );
+    expect(
+      sizes(resolveTop(broken.document, broken.derived.bodyRepresentations))
+    ).toEqual(['Ø6 THRU']);
+    // A Ø6 bore 8 deep whose drill point ends inside the plate.
+    const pointed = await roundTrip(
+      await cutPlate([
+        bore(4),
+        {
+          primitive: {
+            name: 'Point',
+            primitiveKind: 'cone',
+            dimensions: { bottomRadius: 0, topRadius: 3, height: 1.8 }
+          },
+          at: { x: 20, y: 20, z: 2.2 }
+        }
+      ])
+    );
+    expect(
+      sizes(resolveTop(pointed.document, pointed.derived.bodyRepresentations))
+    ).toEqual(['Ø6 × 8 DEEP']);
+  }, 180_000);
+
+  it('keeps a modeled tap’s callout in a mirrored or copied plate (round 4)', async () => {
+    let document = await drill(plateOf(12), 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: { length: 5 }
+    });
+    const plate = last(document);
+    document = transformBody(document, {
+      name: 'Copy',
+      targetBodyId: plate,
+      translation: { x: 0, y: 60, z: 0 },
+      copy: true
+    }).document;
+    const copied = last(document);
+    document = mirrorBody(document, {
+      name: 'Mirror',
+      targetBodyId: plate,
+      plane: {
+        origin: { x: 70, y: 0, z: 0 },
+        normal: { x: 1, y: 0, z: 0 }
+      }
+    }).document;
+    const mirrored = last(document);
+    const derived = await adapter.syncDocument(document);
+    const holes = calloutsOf(document, derived);
+    const read = (bodyId: BodyId) =>
+      resolveDrawingAnnotation(
+        table(TOP),
+        view(TOP, bodyId),
+        derived.bodyRepresentations,
+        'mm',
+        holes
+      );
+    expect(read(plate)).toMatchObject({
+      ok: true,
+      resolved: {
+        rows: [['A1', '15', '22', '1/4-20 UNC × 5 DEEP, Ø5.11 THRU']]
+      }
+    });
+    expect(read(copied)).toMatchObject({
+      ok: true,
+      resolved: {
+        rows: [['A1', '15', '22', '1/4-20 UNC × 5 DEEP, Ø5.11 THRU']]
+      }
+    });
+    // Mirrored, the same tap 15 in from the mirrored plate's far side; a
+    // mirror's thread turns the other way.
+    expect(read(mirrored)).toMatchObject({
+      ok: true,
+      resolved: {
+        rows: [['A1', '45', '22', '1/4-20 UNC LH × 5 DEEP, Ø5.11 THRU']]
+      }
+    });
   }, 180_000);
 });
 

@@ -59,3 +59,11 @@ hole of the body that owns it (`bodyPiecesAfter`), its axis carried
 through that body's later in-place Moves (`HoleCalloutLookup.holePlacement`),
 so a tap moved under another plate's keeps its own `× 5 DEEP`, and a bore
 no hole of its own body explains is unread, never another body's callout.
+Review round 4: a cone past a bore's end closes it only where the face runs
+to its apex (a drill point); a cone cut off short closes it only where
+what it opens onto turns back into the bore, so a Ø6 bore tapering to an
+open Ø4 exit reads `Ø6 THRU` and a drill point inside the plate still
+reads `Ø6 × 8 DEEP`; a body a Mirror or a Move's copy makes of a body that
+owns a hole owns it too, placed through that reflection or copy, so a
+copied plate keeps `1/4-20 UNC × 5 DEEP, Ø5.11 THRU` and a mirrored one
+reads it `LH`, its thread turned by the mirror.
