@@ -5,8 +5,11 @@ import {
   edgeHeading,
   edgeProvenance,
   EdgeSelectionMemory,
-  type EdgeTopologyLayout
+  rigidEdgeImages,
+  type EdgeTopologyLayout,
+  type LayoutEdge
 } from './exact-edge-selection-transport';
+import { transformMatrix } from './exact-math';
 
 describe('edge selection transport labels', () => {
   it('signs an unoriented direction by its rounded components', () => {
@@ -157,5 +160,90 @@ describe('edge selection memory', () => {
     expect(memory.size).toBe(0);
     expect(memory.lookup('feature', 'layout')).toBeUndefined();
     expect(memory.latestRecord('feature')).toBeUndefined();
+  });
+});
+
+describe('rigid edge images (#2274)', () => {
+  const line = (
+    start: [number, number, number],
+    end: [number, number, number]
+  ): EdgeWitnessV1 => ({
+    curveType: 'LINE',
+    length: Math.round(
+      Math.hypot(end[0] - start[0], end[1] - start[1], end[2] - start[2])
+    ),
+    closed: false,
+    endpoints: [start, end],
+    midpoint: [
+      (start[0] + end[0]) / 2,
+      (start[1] + end[1]) / 2,
+      (start[2] + end[2]) / 2
+    ]
+  });
+  const MM = 1_000_000;
+  const recorded = [
+    line([0, 0, 0], [10 * MM, 0, 0]),
+    line([0, 0, 0], [0, 4 * MM, 0])
+  ];
+  const shift = Array.from(
+    transformMatrix({ x: 5, y: 0, z: 0 }, { x: 0, y: 0, z: 0 })
+  );
+  const moved = (handle: number, witness: EdgeWitnessV1): LayoutEdge => ({
+    handle,
+    witness,
+    hash: handle
+  });
+
+  it('maps each recorded edge onto the one edge the motion takes it to', () => {
+    const result = rigidEdgeImages(
+      recorded,
+      [
+        moved(8, line([5 * MM, 0, 0], [5 * MM, 4 * MM, 0])),
+        moved(7, line([5 * MM, 0, 0], [15 * MM, 0, 0]))
+      ],
+      shift
+    );
+    expect(result.images).toEqual([7, 8]);
+  });
+
+  it('refuses when two edges match one recorded edge', () => {
+    // Two edges at the image: the motion cannot say which is the pick.
+    const image = line([5 * MM, 0, 0], [15 * MM, 0, 0]);
+    expect(
+      rigidEdgeImages(
+        recorded.slice(0, 1).concat(recorded[0]!),
+        [moved(7, image), moved(9, image)],
+        shift
+      ).refused
+    ).toBe('carry_ambiguous');
+    // One edge claimed by two recorded ones.
+    expect(
+      rigidEdgeImages(
+        [recorded[0]!, recorded[0]!],
+        [moved(7, image), moved(8, line([0, 0, 0], [1, 1, 1]))],
+        shift
+      ).refused
+    ).toBe('carry_ambiguous');
+  });
+
+  it('refuses when a recorded edge has no image, or the count differs', () => {
+    // The second edge stayed where it was.
+    expect(
+      rigidEdgeImages(
+        recorded,
+        [
+          moved(7, line([5 * MM, 0, 0], [15 * MM, 0, 0])),
+          moved(8, recorded[1]!)
+        ],
+        shift
+      ).refused
+    ).toBe('carry_rigid_mismatch');
+    expect(
+      rigidEdgeImages(
+        recorded,
+        [moved(7, line([5 * MM, 0, 0], [15 * MM, 0, 0]))],
+        shift
+      ).refused
+    ).toBe('carry_rigid_mismatch');
   });
 });

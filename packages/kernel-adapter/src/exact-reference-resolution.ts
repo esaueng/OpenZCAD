@@ -22,6 +22,7 @@ import {
 } from './topology-lineage';
 import {
   carryEdgeSelection,
+  directPicksAcrossRigidMove,
   edgeTopologyLayout,
   rememberEdgeSelection,
   type EdgeSelectionMemory,
@@ -51,7 +52,11 @@ export function resolveFeatureFaces(
   const solid = shape.solids[0]!;
   const handles = Array.from(kernel.getSolidFaces(solid));
   const candidates = handles.map((handle) =>
-    faceResolutionCandidate(kernel, handle, shape.lineage?.faceReferences.get(handle))
+    faceResolutionCandidate(
+      kernel,
+      handle,
+      shape.lineage?.faceReferences.get(handle)
+    )
   );
   const referenceByHash = new Map(
     references?.map((reference) => [reference.currentHash, reference]) ?? []
@@ -131,9 +136,11 @@ export function resolveEdgeModifierEdges(
    * recorded, which changes no output. Only with `propose` (an edit's
    * preview or validation build) may a stored hash that no longer resolves
    * be carried, and the carry is reported for the app to store; otherwise it
-   * refuses exactly as it always did, so a plain build of a document is the
-   * same on every adapter. `upstream` is the features before this one, for
-   * the dimension-edit gate.
+   * refuses exactly as it always did, so a plain build of a document builds
+   * the same on every adapter. The one exception is advice: where the records
+   * show that a stored hash now resolves to an edge a re-placed Move did not
+   * take the pick to, a plain build offers no lineage repair for it.
+   * `upstream` is the features before this one, for the edit gates.
    */
   carry?: {
     memory: EdgeSelectionMemory;
@@ -142,13 +149,19 @@ export function resolveEdgeModifierEdges(
     upstream: () => UpstreamSnapshot | null;
   },
   /**
-   * Told whenever a stored hash-only pick no longer resolves as stored, the
-   * one place a carry-proposing build can diverge from a plain build of the
-   * same document (it carries where the plain build refuses). The history
+   * Told whenever a stored hash-only pick no longer resolves as stored, or
+   * resolves to an edge the records contradict after a re-placed Move: the
+   * places a carry-proposing build can diverge from a plain build of the
+   * same document (it carries or refuses where the plain build does not). The history
    * cache reads it to decide whether the two builds' checkpoints are
    * interchangeable. Called before the refusal or carry; changes nothing.
    */
-  onUnresolvedHash?: () => void
+  onUnresolvedHash?: () => void,
+  /**
+   * False when the legacy hash→name repair must not be computed for this
+   * selection at all (`exact-legacy-repair-guard.ts`).
+   */
+  offerRepair = true
 ): {
   handles: number[];
   /**
@@ -166,9 +179,10 @@ export function resolveEdgeModifierEdges(
   repairedReferences: EdgeTopologyReferenceV5[] | null;
 } {
   const handles = Array.from(kernel.getSolidEdges(solid));
-  const legacyHandles = references === undefined
-    ? edgeHandlesByFingerprint(kernel, solid)
-    : undefined;
+  const legacyHandles =
+    references === undefined
+      ? edgeHandlesByFingerprint(kernel, solid)
+      : undefined;
   const requested = [...new Set(hashes)];
 
   // Collapsing a multi-solid body can fuse and post-process its topology. The
@@ -218,25 +232,25 @@ export function resolveEdgeModifierEdges(
   );
   const candidates: TopologyResolutionCandidate[] = measured.map(
     ({ handle, witness, hash }) => {
-    const lineageReference = lineage?.edgeReferences.get(handle);
-    return {
-      kind: 'edge',
-      currentHash: hash,
-      witnessVersion: 1,
-      witness,
-      ...(lineageReference
-        ? {
-            lineage: {
-              source: 'semantic' as const,
-              identity: {
-                producingFeatureId: lineageReference.producingFeatureId,
-                lineageName: lineageReference.lineageName
+      const lineageReference = lineage?.edgeReferences.get(handle);
+      return {
+        kind: 'edge',
+        currentHash: hash,
+        witnessVersion: 1,
+        witness,
+        ...(lineageReference
+          ? {
+              lineage: {
+                source: 'semantic' as const,
+                identity: {
+                  producingFeatureId: lineageReference.producingFeatureId,
+                  lineageName: lineageReference.lineageName
+                }
               }
             }
-          }
-        : {}),
-      value: handle
-    };
+          : {}),
+        value: handle
+      };
     }
   );
   const requestedSet = new Set(requested);
@@ -316,7 +330,9 @@ export function resolveEdgeModifierEdges(
     const handle = matches[0]!;
     direct.push({ storedHash: hash, handle });
     repairCandidates.push(
-      edgeReferenceRepairCandidate(kernel, shape, handle, hash)
+      offerRepair
+        ? edgeReferenceRepairCandidate(kernel, shape, handle, hash)
+        : null
     );
     return handle;
   });
@@ -348,6 +364,41 @@ export function resolveEdgeModifierEdges(
     }
     carried = result.carried;
   }
+  // A stored hash names a place, and re-placing a Move can bring another
+  // edge to it: a symmetric part turned 180° puts the opposite edge where
+  // the pick was, under its hash (#2274, review). When this session recorded
+  // the pick before such an edit, each pick that still resolves must be the
+  // edge the Move took the picked one to. An edit's validation refuses
+  // otherwise; a plain build keeps building as stored, but offers no lineage
+  // repair from that resolution, does not record it, and is not reusable by
+  // a validation (it reports `onUnresolvedHash`).
+  let unconfirmed = false;
+  if (
+    carry &&
+    references === undefined &&
+    missing.length === 0 &&
+    direct.length > 0
+  ) {
+    const reason = directPicksAcrossRigidMove(
+      carry.memory,
+      carry.key,
+      measured,
+      direct,
+      upstreamOnce()
+    );
+    if (reason !== null) {
+      onUnresolvedHash?.();
+      if (carry.propose) {
+        throw unresolvedReferenceError(
+          'edge',
+          direct[0]!.storedHash,
+          handles.length,
+          reason
+        );
+      }
+      unconfirmed = true;
+    }
+  }
   const handlesResolved = resolved.map(
     (handle, index) => handle ?? carried!.get(requested[index]!)!
   );
@@ -356,17 +407,19 @@ export function resolveEdgeModifierEdges(
   for (let index = 0; index < resolved.length; index += 1) {
     if (resolved[index] !== null) continue;
     const handle = handlesResolved[index]!;
-    repairCandidates[index] = edgeReferenceRepairCandidate(
-      kernel,
-      shape,
-      handle,
-      hashOfHandle.get(handle)!
-    );
+    repairCandidates[index] = offerRepair
+      ? edgeReferenceRepairCandidate(
+          kernel,
+          shape,
+          handle,
+          hashOfHandle.get(handle)!
+        )
+      : null;
   }
   if (new Set(handlesResolved).size !== handlesResolved.length) {
     throw new Error('Edge modifier edges do not resolve to a unique set.');
   }
-  if (carry && references === undefined) {
+  if (carry && references === undefined && !unconfirmed) {
     rememberEdgeSelection(
       carry.memory,
       carry.key,
@@ -397,6 +450,8 @@ export function resolveEdgeModifierEdges(
   );
   const repairedReferences =
     references === undefined &&
+    offerRepair &&
+    !unconfirmed &&
     verified.length === requested.length &&
     new Set(
       verified.map(

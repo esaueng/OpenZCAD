@@ -15,8 +15,10 @@ import { toUserId, type ProjectDocument } from '@openzcad/shared';
 import {
   onlyDimensionEdits,
   referencedSketchIds,
+  rigidMoveEditDelta,
   upstreamSnapshot
 } from './exact-carry-edit-gate';
+import { transformMatrix } from './exact-math';
 
 /**
  * The carry's edit gate is an explicit allow-list: dimension edits pass,
@@ -103,7 +105,13 @@ describe('carry edit gate', () => {
       { ...turn.data.transform, translation: { x: 1, y: 0, z: 0 } }
     ]) {
       expect(
-        judged(part, updateFeature(part, { featureId: turn.featureId, data: { transform } }))
+        judged(
+          part,
+          updateFeature(part, {
+            featureId: turn.featureId,
+            data: { transform }
+          })
+        )
       ).toBe(false);
     }
   });
@@ -136,15 +144,15 @@ describe('carry edit gate', () => {
   it('refuses a size that changes sign or reaches zero', () => {
     const part = turnedPart();
     // A negative size mirrors what it builds; zero builds nothing.
-    expect(judged(part, resized(part, { width: -30, height: 18, depth: 24 }))).toBe(
-      false
-    );
-    expect(judged(part, resized(part, { width: 0, height: 18, depth: 24 }))).toBe(
-      false
-    );
-    expect(judged(part, resized(part, { width: 12, height: 18, depth: 24 }))).toBe(
-      true
-    );
+    expect(
+      judged(part, resized(part, { width: -30, height: 18, depth: 24 }))
+    ).toBe(false);
+    expect(
+      judged(part, resized(part, { width: 0, height: 18, depth: 24 }))
+    ).toBe(false);
+    expect(
+      judged(part, resized(part, { width: 12, height: 18, depth: 24 }))
+    ).toBe(true);
   });
 
   it('refuses an extrude distance that turns negative, which mirrors it', () => {
@@ -152,7 +160,13 @@ describe('carry edit gate', () => {
       name: 'Profile',
       planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
       objects: [
-        { objectKind: 'rectangle', width: 20, height: 10, centerX: 10, centerY: 5 }
+        {
+          objectKind: 'rectangle',
+          width: 20,
+          height: 10,
+          centerX: 10,
+          centerY: 5
+        }
       ]
     });
     const extruded = extrudeSketch(sketched.document, {
@@ -193,11 +207,19 @@ describe('carry edit gate', () => {
     const axis = (direction: number) => ({
       ...nothingResolved(),
       datumAxes: new Map([
-        ['feat_axis', { origin: { x: 0, y: 0, z: 10 }, direction: { x: 0, y: 0, z: direction } }]
+        [
+          'feat_axis',
+          {
+            origin: { x: 0, y: 0, z: 10 },
+            direction: { x: 0, y: 0, z: direction }
+          }
+        ]
       ])
     });
     expect(judged(part, wider, { before: axis(1), after: axis(1) })).toBe(true);
-    expect(judged(part, wider, { before: axis(1), after: axis(-1) })).toBe(false);
+    expect(judged(part, wider, { before: axis(1), after: axis(-1) })).toBe(
+      false
+    );
     // No build state at all proves nothing.
     const modifier = named(part, 'Break').featureId;
     expect(
@@ -273,4 +295,91 @@ describe('carry edit gate', () => {
       expect(onlyDimensionEdits(snapshot(before), snapshot(after))).toBe(false);
     }
   );
+});
+
+describe('rigid Move edit delta (#2274)', () => {
+  function delta(before: ProjectDocument, after: ProjectDocument) {
+    const modifier = named(before, 'Break').featureId;
+    return rigidMoveEditDelta(
+      upstreamSnapshot(before, modifier, nothingResolved())!,
+      upstreamSnapshot(after, modifier, nothingResolved())!
+    );
+  }
+  function moved(part: ProjectDocument, transform: Record<string, unknown>) {
+    const turn = named(part, 'Turn');
+    if (turn.data.featureKind !== 'transform') throw new Error('no turn');
+    return updateFeature(part, {
+      featureId: turn.featureId,
+      data: { transform: { ...turn.data.transform, ...transform } }
+    });
+  }
+
+  it('is the motion from the old placement to the new one', () => {
+    const part = turnedPart({ turn: 30 });
+    const edited = moved(part, {
+      translation: { x: 80, y: -33, z: 9 },
+      rotationDeg: { x: 0, y: 0, z: 135 }
+    });
+    const found = delta(part, edited)!;
+    expect(found).not.toBeNull();
+    // Applied to where the old placement put a point, it lands where the
+    // new placement puts it.
+    const before = transformMatrix({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 30 });
+    const after = transformMatrix(
+      { x: 80, y: -33, z: 9 },
+      { x: 0, y: 0, z: 135 }
+    );
+    const apply = (m: Float64Array, p: number[]) =>
+      [0, 1, 2].map(
+        (row) =>
+          m[row * 4]! * p[0]! +
+          m[row * 4 + 1]! * p[1]! +
+          m[row * 4 + 2]! * p[2]! +
+          m[row * 4 + 3]!
+      );
+    for (const point of [
+      [0, 0, 0],
+      [30, 18, 24],
+      [-7, 4, 11]
+    ]) {
+      const expected = apply(after, point);
+      apply(found, apply(before, point)).forEach((value, index) =>
+        expect(value).toBeCloseTo(expected[index]!, 9)
+      );
+    }
+    expect(delta(part, part)).toBeNull();
+  });
+
+  it('refuses anything but a new placement of one plain Move', () => {
+    const part = turnedPart();
+    const turn = { rotationDeg: { x: 0, y: 0, z: 90 } };
+    // A Move edited with anything else, a new scale, a parameter.
+    expect(
+      delta(
+        part,
+        updateFeature(moved(part, turn), {
+          featureId: named(part, 'Box').featureId,
+          data: { dimensions: { width: 31, height: 18, depth: 24 } }
+        })
+      )
+    ).toBeNull();
+    expect(delta(part, moved(part, { ...turn, scale: 2 }))).toBeNull();
+    expect(
+      delta(
+        part,
+        setParameter(moved(part, turn), { name: 'w', expression: '31' })
+      )
+    ).toBeNull();
+    // A frame the build resolved that moved.
+    const modifier = named(part, 'Break').featureId;
+    expect(
+      rigidMoveEditDelta(
+        upstreamSnapshot(part, modifier, nothingResolved())!,
+        upstreamSnapshot(moved(part, turn), modifier, {
+          ...nothingResolved(),
+          datumFrames: new Map([['plane', { origin: [0, 0, 1] }]])
+        } as never)!
+      )
+    ).toBeNull();
+  });
 });

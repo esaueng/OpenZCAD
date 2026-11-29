@@ -669,7 +669,10 @@ describe('Cells 3–4: an offset of a wall a Subtract generated, then an upstrea
     expect(plusY(after)).toEqual(['+y@(16.5,5,5)', '+y@(6.5,10,5)']);
   });
 
-  it('edge lineage: two operands name every result edge, three name none (K05 limit)', async () => {
+  it('edge lineage: two operands name every result edge, three only the target’s own (K05 limit, #2282)', async () => {
+    // A chain of tools names the edges of its target it carried through,
+    // never an edge a tool made: the chain tells tools apart only by their
+    // place in the sequence, which a reorder changes.
     for (const [core, named] of [
       [undefined, true],
       ['corner', false]
@@ -690,11 +693,22 @@ describe('Cells 3–4: an offset of a wall a Subtract generated, then an upstrea
       );
       const edges = built.bodyRepresentations[cut.bodyId]!.topology!.edges;
       expect(edges.length).toBeGreaterThan(0);
-      expect(
-        edges.filter((edge) => edge.reference?.lineageName !== undefined)
-          .length,
-        `${core ?? 'two operands'}`
-      ).toBe(named ? edges.length : 0);
+      const names = edges.flatMap((edge) =>
+        edge.reference ? [edge.reference.lineageName] : []
+      );
+      if (named) {
+        expect(names.length, 'two operands').toBe(edges.length);
+        continue;
+      }
+      // The Block's untouched edges, named as a two-operand cut names them.
+      expect(names.length).toBeGreaterThan(0);
+      expect(names.length).toBeLessThan(edges.length);
+      for (const name of names) {
+        expect(name).toMatch(
+          /^boolean\.edge\.operand\.0\.primitive\.box\.edge\.[^.]+\.[^.]+\.[^.]+$/
+        );
+      }
+      expect(new Set(names).size).toBe(names.length);
     }
   });
 

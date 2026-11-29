@@ -346,6 +346,141 @@ export function deriveBooleanLineage(input: {
   return reconcileRemusBooleanLineage(carrier, carried);
 }
 
+/** One pairwise kernel call of a boolean that reduces its tools in sequence. */
+export interface BooleanChainStep {
+  /** The accumulator the step consumed: the target, or the previous result. */
+  readonly a: number;
+  readonly b: number;
+  /** The step's own result, before any post-processing. */
+  readonly result: number;
+  /**
+   * Why this step cannot be probed (it was not taken by an entry point the
+   * evolution call repeats), or null.
+   */
+  readonly declined: string | null;
+}
+
+/**
+ * The name the two-operand evolution gives an edge of its target, operand 0,
+ * that it carried through: `boolean.edge.operand.0.<the target's name>`.
+ */
+const TARGET_EDGE_PREFIX = 'boolean.edge.operand.0.';
+
+/**
+ * Edge lineage for a boolean that reduced several tools in sequence (#2282),
+ * read by probing each pairwise step exactly as a separate two-operand
+ * boolean feature would be probed.
+ *
+ * Every step is checked on its own: its evolution call runs on copies of that
+ * step's operands and must reproduce that step's result before its payload is
+ * believed, and the next step's operand lineage is the previous step's
+ * derived lineage. If any step cannot be verified, nothing is named: a later
+ * step can only nest names an earlier one proved.
+ *
+ * Only the target's own edges are named, and only those every step carried
+ * through as the one descendant of the target edge: the chain then reads
+ * `boolean.edge.operand.0.` once per tool before the target's name, and the
+ * edge is published under that prefix once, as a two-operand cut names it.
+ * That name says nothing about which tools there are, in what order, or how
+ * many, so reordering, adding or removing a tool keeps it on the same target
+ * edge, or drops it when a tool split or consumed that edge. A tool's edges,
+ * and edges a tool split or generated, are not named: the chain could only
+ * tell tools apart by their place in the sequence, and a saved name built
+ * from that would follow a reorder onto another tool's edge (review).
+ *
+ * Only EDGE references are returned. The feature's face references stay the
+ * analytic-carrier names it has always published, so a saved face reference
+ * into a multi-tool cut binds exactly as before.
+ */
+export function deriveChainedBooleanEdgeLineage(input: {
+  readonly kernel: RemusKernel;
+  readonly operation: BooleanEvolutionOperation;
+  readonly steps: readonly BooleanChainStep[];
+  /** The body the feature ships: the last step's result, post-processed. */
+  readonly shipped: number;
+  /** The post-processing applied to the last step's result. */
+  readonly unify: (solid: number) => number;
+  readonly producingFeatureId: FeatureId;
+  /** Operand lineage for the ORIGINAL operands: the target, then each tool. */
+  readonly operands: readonly RemusBooleanOperand[];
+}): RemusLineageState {
+  const { kernel, steps, operands } = input;
+  const edges: RemusLineageState = {
+    faceReferences: new Map(),
+    edgeReferences: new Map(),
+    diagnostics: []
+  };
+  const decline = (message: string): RemusLineageState => {
+    edges.diagnostics.push({
+      code: 'hash-only',
+      operation: 'boolean',
+      message: `Boolean chain evolution was not consumed: ${message}`
+    });
+    return edges;
+  };
+  if (steps.length === 0 || operands.length !== steps.length + 1) {
+    return decline('the steps do not match the operands.');
+  }
+  let accumulator: RemusBooleanOperand = operands[0]!;
+  for (const [index, step] of steps.entries()) {
+    const last = index === steps.length - 1;
+    const shipped = last ? input.shipped : step.result;
+    const pair = [accumulator, operands[index + 1]!];
+    const evidence =
+      step.declined === null
+        ? probeBooleanEntityEvolution({
+            kernel,
+            operation: input.operation,
+            a: step.a,
+            b: step.b,
+            shipped,
+            // An intermediate result is consumed raw by the next step.
+            unify: last ? input.unify : (solid) => solid,
+            operands: pair
+          })
+        : declinedBooleanEvidence(step.declined);
+    // A probe hands back a payload exactly when it declines nothing.
+    if (!evidence.evolution) {
+      return decline(
+        `step ${index + 1} of ${steps.length}: ${evidence.declined ?? 'no payload.'}`
+      );
+    }
+    const resultCandidates = topologyCandidatesForSolid(kernel, shipped);
+    accumulator = {
+      lineage: deriveBooleanLineage({
+        evidence,
+        producingFeatureId: input.producingFeatureId,
+        operands: pair,
+        resultCandidates
+      }),
+      candidates: resultCandidates
+    };
+  }
+  const targetNames = new Set(
+    [...(operands[0]!.lineage?.edgeReferences.values() ?? [])].map(
+      (reference) => reference.lineageName
+    )
+  );
+  const chained = TARGET_EDGE_PREFIX.repeat(steps.length);
+  // Target name → its one descendant's handle, or null for several.
+  const named = new Map<string, number | null>();
+  const references = accumulator.lineage!.edgeReferences;
+  for (const [handle, { lineageName }] of references) {
+    const source = lineageName.slice(chained.length);
+    if (lineageName.startsWith(chained) && targetNames.has(source)) {
+      named.set(source, named.has(source) ? null : handle);
+    }
+  }
+  for (const [source, handle] of named) {
+    if (handle === null) continue;
+    edges.edgeReferences.set(handle, {
+      ...references.get(handle)!,
+      lineageName: TARGET_EDGE_PREFIX + source
+    });
+  }
+  return edges;
+}
+
 /**
  * Why a skipped probe was skipped, published through the usual
  * `Boolean kernel evolution was not consumed` diagnostic by

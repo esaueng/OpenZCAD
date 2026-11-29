@@ -19,6 +19,7 @@ import {
 import { drillFeatureBores } from './exact-point-hole-cuts';
 import { splitRefusalReason } from './exact-split-contact';
 import { requireValidSolid } from './kernel-validation';
+import { descendsFromMultiToolSubtract } from './exact-legacy-repair-guard';
 import {
   cutGainedMaterialRefusalFor,
   cutKeptToolMaterialMeshRefusal,
@@ -258,7 +259,9 @@ import {
   booleanEvolutionProbeNeeded,
   declinedBooleanEvidence,
   deriveBooleanLineage,
+  deriveChainedBooleanEdgeLineage,
   probeBooleanEntityEvolution,
+  type BooleanChainStep,
   type BooleanEvolutionOperation
 } from './exact-boolean-evolution';
 import {
@@ -1464,9 +1467,7 @@ function buildExtrudeFeature(
       target.solids.length === 1 && combined.tool.solids.length === 1;
     const evidence =
       coaxial !== null
-        ? declinedBooleanEvidence(
-            'The cut was taken by the exact coaxial cylinder path, which publishes no evolution record.'
-          )
+        ? declinedBooleanEvidence(COAXIAL_CUT_DECLINED)
         : pairwise
           ? probeBooleanEntityEvolution({
               kernel,
@@ -3200,10 +3201,12 @@ function combineBooleanOperands(
    * the lineage is derived at the end.
    *
    * The kernel's entity-evolution entry points are pairwise, so they cover a
-   * boolean of exactly two single-solid operands. A union of three bodies, a
-   * chain of subtract tools, or an operand that had to be collapsed keeps
-   * carrier lineage and says so: a chained evolution would need its own
-   * measured intermediate at every step and nothing has proved that chain.
+   * boolean of exactly two single-solid operands. A union of three bodies, an
+   * intersect of several, or an operand that had to be collapsed keeps
+   * carrier lineage and says so. A subtract of several single-solid tools
+   * keeps carrier lineage for its faces too, and takes its edge names from
+   * `chainSteps` below: each pairwise cut probed on its own measured
+   * intermediate (#2282).
    */
   let evolutionProbe: {
     readonly operation: BooleanEvolutionOperation;
@@ -3212,6 +3215,15 @@ function combineBooleanOperands(
   } | null = null;
   let probeDeclined =
     'The boolean did not reach a pairwise entity-evolution entry point.';
+  /**
+   * A subtract of several tools, one pairwise cut per tool (#2282). Each
+   * step is probed as a two-operand cut would be, for its edge lineage only.
+   */
+  const chainSteps: BooleanChainStep[] = [];
+  const chainable =
+    data.operation === 'subtract' &&
+    operands.length > 2 &&
+    operands.every((shape) => shape.solids.length === 1);
   const pairwiseOperands =
     operands.length === 2 &&
     operands.every((shape) => shape.solids.length === 1);
@@ -3501,11 +3513,18 @@ function combineBooleanOperands(
           ]);
         }
       }
+      if (chainable) {
+        chainSteps.push({
+          a: target,
+          b: tool,
+          result: solid,
+          declined: coaxial === null ? null : COAXIAL_CUT_DECLINED
+        });
+      }
       if (!pairwiseOperands) {
         probeDeclined = `The ${data.operation} reduced ${operands.length} operands in sequence; the entity-evolution entry points are pairwise.`;
       } else if (coaxial !== null) {
-        probeDeclined =
-          'The cut was taken by the exact coaxial cylinder path, which publishes no evolution record.';
+        probeDeclined = COAXIAL_CUT_DECLINED;
       } else {
         evolutionProbe = {
           operation: subtracting ? 'cut' : 'intersect',
@@ -3654,12 +3673,36 @@ function combineBooleanOperands(
             : BOOLEAN_EVOLUTION_SKIPPED_NO_REFERENCE
         );
   const resultCandidates = topologyCandidatesForSolid(kernel, solid);
-  const lineage = deriveBooleanLineage({
-    evidence,
+  const chainProbed =
+    chainable && chainSteps.length === operands.length - 1 && probeSelected;
+  const carrierLineage = deriveBooleanLineage({
+    evidence: chainable
+      ? declinedBooleanEvidence(
+          chainProbed
+            ? `${probeDeclined} Its edges follow the evolution of each pairwise cut.`
+            : BOOLEAN_EVOLUTION_SKIPPED_NO_REFERENCE
+        )
+      : evidence,
     producingFeatureId: feature.featureId,
     operands: operandLineage,
     resultCandidates
   });
+  // The faces keep the carrier names they have always had; only edges, which
+  // the carrier rule never names, are added from the chain.
+  const lineage = chainProbed
+    ? withChainedEdges(
+        carrierLineage,
+        deriveChainedBooleanEdgeLineage({
+          kernel,
+          operation: 'cut',
+          steps: chainSteps,
+          shipped: solid,
+          unify: (candidate) => unifyBooleanFaces(kernel, candidate),
+          producingFeatureId: feature.featureId,
+          operands: operandLineage
+        })
+      )
+    : carrierLineage;
   result.shapes.set(bodyId, { solids: [solid], lineage });
   try {
     ctx.idleLineageView?.boolean({
@@ -3669,12 +3712,39 @@ function combineBooleanOperands(
       resultCandidates,
       selected: lineage,
       probeSelected,
-      probeAvailable: evolutionProbe !== null,
+      probeAvailable: evolutionProbe !== null || chainable,
       declined: probeDeclined
     });
   } catch {
     ctx.idleLineageView?.abandon();
   }
+}
+
+/** Why a cut the coaxial-cylinder path took has no evolution evidence. */
+const COAXIAL_CUT_DECLINED =
+  'The cut was taken by the exact coaxial cylinder path, which publishes no evolution record.';
+
+/**
+ * A multi-tool cut's carrier lineage with the edges its chained probe named.
+ * The carrier rule names no edges, so nothing is replaced; a handle it did
+ * name differently would publish neither name.
+ */
+function withChainedEdges(
+  carrier: RemusLineageState,
+  chained: RemusLineageState
+): RemusLineageState {
+  const edgeReferences = new Map(carrier.edgeReferences);
+  for (const [handle, reference] of chained.edgeReferences) {
+    const name = edgeReferences.get(handle)?.lineageName;
+    if (name === undefined || name === reference.lineageName) {
+      edgeReferences.set(handle, reference);
+    } else edgeReferences.delete(handle);
+  }
+  return {
+    ...carrier,
+    edgeReferences,
+    diagnostics: [...carrier.diagnostics, ...chained.diagnostics]
+  };
 }
 
 /**
@@ -3819,6 +3889,15 @@ function buildEdgeModifierFeature(
     throw targetBodyUnavailable('Edge modifier target is unavailable.');
   }
   const target = collapseShape(kernel, storedTarget);
+  // The owner's coarse guard (review): no legacy hash→name repair for a pick
+  // on a body with a multi-tool Subtract anywhere in its history.
+  const offerRepair =
+    data.edgeReferences !== undefined ||
+    !descendsFromMultiToolSubtract(
+      document,
+      feature.featureId,
+      data.targetBodyId
+    );
   const {
     handles: selected,
     repairedReferences,
@@ -3839,7 +3918,8 @@ function buildEdgeModifierFeature(
             upstreamSnapshot(document, feature.featureId, ctx.result)
         }
       : undefined,
-    ctx.onUnresolvedEdgeHash
+    ctx.onUnresolvedEdgeHash,
+    offerRepair
   );
   const settings = edgeModifierSettings(ctx, data);
   const { size, chamferAngleRadians, chamferSecondDistance } = settings;
@@ -4027,7 +4107,7 @@ function buildEdgeModifierFeature(
   // Only a feature that actually rebuilt earns a repair: a thrown
   // modifier above skips this, and the legacy selection stays as it
   // was for the user to fix.
-  if (repairedReferences) {
+  if (repairedReferences && offerRepair) {
     result.referenceRepairs.push({
       featureId: feature.featureId,
       edgeReferences: repairedReferences
