@@ -389,7 +389,14 @@ describe(
   () => {
     const CENTRE = { x: 15, y: 10, z: 0 };
 
-    async function symmetricPart() {
+    async function symmetricPart(
+      options: {
+        /** Bore centres along y = 10 cut by the first Subtract. */
+        bores?: readonly number[];
+        /** A centred bore cut by a second, two-operand Subtract. */
+        secondCut?: boolean;
+      } = {}
+    ) {
       let document = addPrimitiveFeature(
         createProjectDocument('Symmetric block', user),
         {
@@ -400,7 +407,7 @@ describe(
       );
       const block = document.bodyOrder.at(-1)!;
       const bores: BodyId[] = [];
-      for (const x of [10, 20]) {
+      for (const x of options.bores ?? [10, 20]) {
         document = addPrimitiveFeature(document, {
           name: 'Bore',
           primitiveKind: 'cylinder',
@@ -414,11 +421,31 @@ describe(
         document = placed.document;
         bores.push(placed.bodyId);
       }
-      const cut = booleanBodies(document, {
+      let cut = booleanBodies(document, {
         name: 'Drill',
         operation: 'subtract',
         targetBodyIds: [block, ...bores]
       });
+      if (options.secondCut) {
+        // The second Subtract republishes the first one's edge names under
+        // its own feature id (review).
+        let next = addPrimitiveFeature(cut.document, {
+          name: 'Centre bore',
+          primitiveKind: 'cylinder',
+          dimensions: { radius: 1, height: 20 }
+        });
+        const placed = transformBody(next, {
+          name: 'Place centre',
+          targetBodyId: next.bodyOrder.at(-1)!,
+          translation: { x: CENTRE.x, y: CENTRE.y, z: -5 }
+        });
+        next = placed.document;
+        cut = booleanBodies(next, {
+          name: 'Drill centre',
+          operation: 'subtract',
+          targetBodyIds: [cut.bodyId, placed.bodyId]
+        });
+      }
       const moved = transformBody(cut.document, {
         name: 'Move',
         targetBodyId: cut.bodyId,
@@ -604,6 +631,54 @@ describe(
         adapter as unknown as { edgeSelections: EdgeSelectionMemory }
       ).edgeSelections.clear();
       await expectAsMain(adapter, part);
+    });
+
+    it('names nothing when a later two-operand Subtract republishes the names (review)', async () => {
+      // A cold reopen at 180°, any offered repair applied, then the Move set
+      // back to 0°: the chamfer must stand where it was picked, at x = 30.
+      const part = await symmetricPart({ secondCut: true });
+      const original = chamferFaces(part.document.derived, part.bodyId);
+      expect(original).toEqual(['(29.50,10.00,9.50)']);
+      const edited = turned(part, 180);
+      const cold = await createExactKernelAdapter();
+      try {
+        const reopened = await cold.syncDocument(edited);
+        expect(
+          (reopened.referenceRepairs ?? []).filter(
+            (repair) => repair.featureId === part.chamferId
+          )
+        ).toEqual([]);
+        const repair = topologyReferenceRepairCommand(edited, reopened);
+        expect(repair).toBeNull();
+        const settledThere = repair ? repair.apply(edited) : edited;
+        const back = await cold.syncDocument(
+          turned({ ...part, document: settledThere }, 0)
+        );
+        expect(chamferFaces(back, part.bodyId)).toEqual(original);
+      } finally {
+        cold.dispose();
+      }
+    });
+
+    it('still upgrades a pick on a body with no multi-tool Subtract, as main does', async () => {
+      // One centred bore: a two-operand Subtract, which named its edges
+      // before this PR, keeps the legacy repair exactly as it was.
+      const part = await symmetricPart({ bores: [15] });
+      const cold = await createExactKernelAdapter();
+      try {
+        const reopened = await cold.syncDocument(part.document);
+        expect(reopened.featureWarnings ?? []).toEqual([]);
+        expect(
+          (reopened.referenceRepairs ?? []).filter(
+            (repair) => repair.featureId === part.chamferId
+          )
+        ).toHaveLength(1);
+        expect(
+          topologyReferenceRepairCommand(part.document, reopened)
+        ).not.toBeNull();
+      } finally {
+        cold.dispose();
+      }
     });
 
     it('still carries a turn that brings no other edge to the pick’s place', async () => {

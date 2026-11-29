@@ -156,7 +156,12 @@ export function resolveEdgeModifierEdges(
    * cache reads it to decide whether the two builds' checkpoints are
    * interchangeable. Called before the refusal or carry; changes nothing.
    */
-  onUnresolvedHash?: () => void
+  onUnresolvedHash?: () => void,
+  /**
+   * False when the legacy hash→name repair must not be computed for this
+   * selection at all (`exact-legacy-repair-guard.ts`).
+   */
+  offerRepair = true
 ): {
   handles: number[];
   /**
@@ -325,7 +330,9 @@ export function resolveEdgeModifierEdges(
     const handle = matches[0]!;
     direct.push({ storedHash: hash, handle });
     repairCandidates.push(
-      edgeReferenceRepairCandidate(kernel, shape, handle, hash)
+      offerRepair
+        ? edgeReferenceRepairCandidate(kernel, shape, handle, hash)
+        : null
     );
     return handle;
   });
@@ -400,12 +407,14 @@ export function resolveEdgeModifierEdges(
   for (let index = 0; index < resolved.length; index += 1) {
     if (resolved[index] !== null) continue;
     const handle = handlesResolved[index]!;
-    repairCandidates[index] = edgeReferenceRepairCandidate(
-      kernel,
-      shape,
-      handle,
-      hashOfHandle.get(handle)!
-    );
+    repairCandidates[index] = offerRepair
+      ? edgeReferenceRepairCandidate(
+          kernel,
+          shape,
+          handle,
+          hashOfHandle.get(handle)!
+        )
+      : null;
   }
   if (new Set(handlesResolved).size !== handlesResolved.length) {
     throw new Error('Edge modifier edges do not resolve to a unique set.');
@@ -441,6 +450,7 @@ export function resolveEdgeModifierEdges(
   );
   const repairedReferences =
     references === undefined &&
+    offerRepair &&
     !unconfirmed &&
     verified.length === requested.length &&
     new Set(

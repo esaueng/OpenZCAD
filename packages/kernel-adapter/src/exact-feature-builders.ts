@@ -19,6 +19,7 @@ import {
 import { drillFeatureBores } from './exact-point-hole-cuts';
 import { splitRefusalReason } from './exact-split-contact';
 import { requireValidSolid } from './kernel-validation';
+import { descendsFromMultiToolSubtract } from './exact-legacy-repair-guard';
 import {
   cutGainedMaterialRefusalFor,
   cutKeptToolMaterialMeshRefusal,
@@ -3915,6 +3916,15 @@ function buildEdgeModifierFeature(
     throw targetBodyUnavailable('Edge modifier target is unavailable.');
   }
   const target = collapseShape(kernel, storedTarget);
+  // The owner's coarse guard (review): no legacy hash→name repair for a pick
+  // on a body with a multi-tool Subtract anywhere in its history.
+  const offerRepair =
+    data.edgeReferences !== undefined ||
+    !descendsFromMultiToolSubtract(
+      document,
+      feature.featureId,
+      data.targetBodyId
+    );
   const {
     handles: selected,
     repairedReferences,
@@ -3935,7 +3945,8 @@ function buildEdgeModifierFeature(
             upstreamSnapshot(document, feature.featureId, ctx.result)
         }
       : undefined,
-    ctx.onUnresolvedEdgeHash
+    ctx.onUnresolvedEdgeHash,
+    offerRepair
   );
   const settings = edgeModifierSettings(ctx, data);
   const { size, chamferAngleRadians, chamferSecondDistance } = settings;
@@ -4125,6 +4136,8 @@ function buildEdgeModifierFeature(
   // was for the user to fix.
   if (
     repairedReferences &&
+    offerRepair &&
+    // A second check on the names themselves.
     !repairedReferences.some((reference) =>
       namedByToolChain(document, reference.producingFeatureId)
     )
