@@ -112,7 +112,7 @@ export interface ViewProjection {
   hiddenCurveShapes?: Float64Array;
   /**
    * #2439: for each line of `hidden`, 1 when it is a piece of a straight
-   * line in space (a straight edge, or a silhouette along one), else 0.
+   * edge (one the kernel calls `LINE`), else 0.
    * A sheet draws such a piece as it is, as every hidden line was drawn
    * before #2073. Absent on a projection made before this was recorded.
    */
@@ -1391,41 +1391,6 @@ function canonicalAxis(
 }
 
 /**
- * #2439: whether xyz `points` all lie within `tolerance` of the line
- * through the first and the last: a straight line in space.
- */
-function straightInSpace(
-  points: ArrayLike<number>,
-  tolerance: number
-): boolean {
-  const count = Math.floor(points.length / 3);
-  if (count < 2) return false;
-  const last = (count - 1) * 3;
-  const [px, py, pz] = [points[0]!, points[1]!, points[2]!];
-  const [dx, dy, dz] = [
-    points[last]! - px,
-    points[last + 1]! - py,
-    points[last + 2]! - pz
-  ];
-  const length = Math.hypot(dx, dy, dz);
-  if (!(length > 0)) return false;
-  const [ux, uy, uz] = [dx / length, dy / length, dz / length];
-  for (let i = 3; i < last; i += 3) {
-    const [qx, qy, qz] = [
-      points[i]! - px,
-      points[i + 1]! - py,
-      points[i + 2]! - pz
-    ];
-    const along = qx * ux + qy * uy + qz * uz;
-    if (
-      Math.hypot(qx - along * ux, qy - along * uy, qz - along * uz) > tolerance
-    )
-      return false;
-  }
-  return true;
-}
-
-/**
  * #2439: the circle in space each of `lines` lies on, one class per
  * circle, and each class's shape in the view. The two halves of a circle
  * split at its seam, or the edge two bodies share, are one class; two
@@ -2028,11 +1993,10 @@ export function projectView(input: ViewProjectionInput): ViewProjection {
   // Each kept piece of a hidden line is still a piece of that line's edge,
   // and lies on that edge's curve.
   const curves = projectedCurveClasses(lines, frame, Math.max(...scales));
-  const straightTolerance = CURVE_SAME_REL * Math.max(1, ...scales);
-  const lineStraight = lines.map(({ points }, index) =>
-    curves.classOf[index]! < 0 && straightInSpace(points, straightTolerance)
-      ? 1
-      : 0
+  // Only an edge the kernel calls straight is a straight line in space; a
+  // silhouette, or any other line, is drawn as a curve.
+  const lineStraight = lines.map(({ curve }) =>
+    curve?.type === 'LINE' ? 1 : 0
   );
   const keptHidden: Float64Array[] = [];
   const keptSources: number[] = [];

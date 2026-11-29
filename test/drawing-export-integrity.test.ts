@@ -32,7 +32,10 @@ import {
   type ProjectionBodyInput,
   type ViewProjection
 } from '../apps/web/src/lib/drawing/projectView';
-import { projectionBodyInput } from '../apps/web/src/lib/drawing/sheetSources';
+import {
+  placedProjectionInput,
+  projectionBodyInput
+} from '../apps/web/src/lib/drawing/sheetSources';
 import {
   composeSheetPage,
   joinHiddenRuns,
@@ -1644,8 +1647,9 @@ describe('a blind bore seen from its closed side prints one dashed loop (#2439)'
 
 describe('straight hidden lines are drawn as main draws them (#2439)', () => {
   it('draws each piece of a straight line in space as it is, as main does', async () => {
-    // The blind-bore plate from the front: the bore's walls outline as
-    // straight hidden lines (silhouettes along them), its floor rim edge-on.
+    // The blind-bore plate from the front, and copies of it set 100 in
+    // front and 100 behind, a little to the side: the one behind has its
+    // straight edges hidden by the others.
     const document = normalizeDocument(
       (
         JSON.parse(
@@ -1658,10 +1662,31 @@ describe('straight hidden lines are drawn as main draws them (#2439)', () => {
     );
     const bodyId = document.bodyOrder.at(-1)!;
     const synced = await adapter.syncDocument(document);
+    const input = projectionBodyInput(synced.bodyRepresentations[bodyId]!)!;
+    const { x, direction: d } = DRAWING_VIEW_FRAMES.front;
+    const moved = (depth: number) =>
+      placedProjectionInput(input, [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        3 * x.x + depth * d.x,
+        3 * x.y + depth * d.y,
+        3 * x.z + depth * d.z,
+        1
+      ]);
     const projection = projectView({
       orientation: 'front',
       hiddenLines: true,
-      bodies: [projectionBodyInput(synced.bodyRepresentations[bodyId]!)!]
+      bodies: [input, moved(100), moved(-100)]
     });
     const straight = projection.hidden.filter(
       (_, index) => projection.hiddenStraight![index] === 1
@@ -1698,6 +1723,119 @@ describe('straight hidden lines are drawn as main draws them (#2439)', () => {
           (other) => JSON.stringify(other) === JSON.stringify(stroke)
         ).length
       );
+  });
+});
+
+describe('straight and curved hidden lines together (#2439)', () => {
+  it('marks only straight edges straight, however large the rest of the view', () => {
+    // Two quads, one either side of a pair of edges at depth 0 in the
+    // front view, hide them: a straight edge, and the shallow half of an
+    // ellipse seen edge-on (bowing 1 µm over 9 mm, a spline to the kernel).
+    // A 2 m body elsewhere in the view widens its tolerance past that bow.
+    const { x, up, direction: d } = DRAWING_VIEW_FRAMES.front;
+    const at = (u: number, v: number, w: number) => [
+      u * x.x + v * up.x + w * d.x,
+      u * x.y + v * up.y + w * d.y,
+      u * x.z + v * up.z + w * d.z
+    ];
+    const quad = (w: number, size: number, u0 = 0) => ({
+      vertices: Float64Array.from([
+        ...at(u0 - size, -size, w),
+        ...at(u0 + size, -size, w),
+        ...at(u0 + size, size, w),
+        ...at(u0 - size, size, w)
+      ]),
+      indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+      faces: [{ triangleStart: 0, triangleCount: 2 }],
+      edges: []
+    });
+    const bowed = Array.from({ length: 9 }, (_, k) => {
+      const u = -4.5 + (9 * k) / 8;
+      return at(u, 1 + 1e-3 * (1 - (u / 4.5) ** 2), 0);
+    }).flat();
+    const edges = {
+      vertices: new Float64Array(0),
+      indices: new Uint32Array(0),
+      edges: [
+        Float64Array.from([...at(-4.5, -1, 0), ...at(4.5, -1, 0)]),
+        Float64Array.from(bowed)
+      ],
+      edgeCurves: [{ type: 'LINE' }, { type: 'BSPLINE_CURVE' }]
+    };
+    const projection = projectView({
+      orientation: 'front',
+      hiddenLines: true,
+      bodies: [quad(-5, 10), quad(5, 10), edges, quad(0, 1000, 3000)]
+    });
+    const kinds = projection.hidden.map((line, index) => [
+      Math.abs(line[1]! + 1) < 1e-9 ? 'line' : 'curve',
+      projection.hiddenStraight![index]
+    ]);
+    expect(kinds.length).toBeGreaterThan(1);
+    for (const [kind, straight] of kinds)
+      expect(straight).toBe(kind === 'line' ? 1 : 0);
+  });
+
+  it('takes a curve on a straight stroke drawn already for a repeat of it', () => {
+    // A hidden 9 mm straight edge, and a spline bowing 2 mm in depth that
+    // projects onto the same span the other way: the straight edge is drawn
+    // as it is, and the spline lying on it is not drawn again.
+    const front = view(frontId, 'front');
+    const straightEdge = Float64Array.from([0, 0, 9, 0]);
+    const spline = Float64Array.from(
+      Array.from({ length: 13 }, (_, k) => [9 - (9 * k) / 12, 0]).flat()
+    );
+    const page = (straight: number[]) =>
+      composeSheetPage(
+        sheetOf([front]),
+        [
+          {
+            view: front,
+            projection: {
+              visible: [],
+              hidden: [straightEdge, spline],
+              hiddenSources: Uint32Array.from([1, 2]),
+              hiddenCurves: Int32Array.from([-1, -1]),
+              hiddenCurveShapes: new Float64Array(0),
+              hiddenStraight: Uint8Array.from(straight),
+              bounds: { minU: 0, minV: -1, maxU: 9, maxV: 1 }
+            }
+          }
+        ],
+        { projectName: 'Rail', units: 'mm' }
+      ).strokes.filter((stroke) => stroke.kind === 'hidden');
+    const hidden = page([1, 0]);
+    expect(hidden).toHaveLength(1);
+    // The straight stroke exactly as main draws it.
+    expect(hidden[0]!.points).toEqual([120 - 4.5, 150, 120 + 4.5, 150]);
+    // And a circle seen edge-on along it is taken for it too.
+    const rim = composeSheetPage(
+      sheetOf([front]),
+      [
+        {
+          view: front,
+          projection: {
+            visible: [],
+            hidden: [straightEdge, spline],
+            hiddenSources: Uint32Array.from([1, 2]),
+            hiddenCurves: Int32Array.from([-1, 0]),
+            hiddenCurveShapes: Float64Array.from([
+              HIDDEN_CURVE_CIRCLE,
+              4.5,
+              0,
+              4.5,
+              0,
+              0,
+              0
+            ]),
+            hiddenStraight: Uint8Array.from([1, 0]),
+            bounds: { minU: 0, minV: -1, maxU: 9, maxV: 1 }
+          }
+        }
+      ],
+      { projectName: 'Rail', units: 'mm' }
+    ).strokes.filter((stroke) => stroke.kind === 'hidden');
+    expect(rim).toHaveLength(1);
   });
 });
 

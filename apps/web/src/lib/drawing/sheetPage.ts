@@ -1209,6 +1209,12 @@ function keepRuns(own: SegmentPart[][]): void {
   });
 }
 
+/**
+ * The unit the straight strokes are filed under in `hiddenLinesDrawnOnce`:
+ * no line's own (theirs count up from 0).
+ */
+const STRAIGHT_UNIT = -1;
+
 /** A drawn piece of a segment: its ends, and whether they are the segment's. */
 interface SegmentPart {
   ax: number;
@@ -1244,7 +1250,10 @@ interface SegmentPart {
  * - Lines of two named curves are never one: concentric rims 15 µm apart on
  *   the paper are two, at any scale, under any pen.
  * - Straight lines in space never come here: the sheet draws each of their
- *   pieces as it is, as main does (`composeSheetPage`).
+ *   pieces as it is, as main does (`composeSheetPage`). Those strokes
+ *   (`straight`) are only filed, never changed: a line on no named curve,
+ *   or a circle seen edge-on, that lies on one within `HIDDEN_COINCIDENT_MM`
+ *   is a repeat of it.
  * - A line on no named curve (a spline the kernel approximates, a
  *   silhouette) is a repeat where its segment's ends lie within
  *   `HIDDEN_COINCIDENT_MM` of a circle already drawn there, its sweep is
@@ -1270,7 +1279,8 @@ function hiddenLinesDrawnOnce(
   given: readonly (readonly number[])[],
   givenSources: ArrayLike<number | undefined> | undefined,
   hiddenPenMm: number,
-  givenCurves: HiddenCurvesOnPaper | undefined
+  givenCurves: HiddenCurvesOnPaper | undefined,
+  straight: readonly (readonly number[])[] = []
 ): {
   lines: readonly (readonly number[])[];
   sources: ArrayLike<number | undefined> | undefined;
@@ -1519,13 +1529,15 @@ function hiddenLinesDrawnOnce(
     dx: number,
     dy: number,
     slack: number,
-    unit: number
+    unit: number,
+    only?: number
   ): boolean => {
     const cx = Math.floor(x / nearCell);
     const cy = Math.floor(y / nearCell);
     for (let i = -1; i <= 1; i += 1)
       for (let j = -1; j <= 1; j += 1)
         for (const id of cells.get(hiddenHash(cx + i, cy + j)) ?? []) {
+          if (only !== undefined && kept[id + 5] !== only) continue;
           const same = kept[id + 5] === unit;
           const ax = kept[id]!;
           const ay = kept[id + 1]!;
@@ -1548,6 +1560,25 @@ function hiddenLinesDrawnOnce(
         }
     return false;
   };
+
+  // The straight strokes, drawn as main draws them before anything here:
+  // filed (never changed) for a line on no named curve, or a circle seen
+  // edge-on, to be found lying on.
+  const edgeOn = (curve: number) =>
+    curve >= 0 && curveOf(curve)!.periodic === false;
+  const straightFiled =
+    straight.length > 0 && (anyLoose || named.some((curve) => edgeOn(curve)));
+  if (straightFiled)
+    for (const stroke of straight)
+      for (let i = 2; i + 1 < stroke.length; i += 2)
+        file(
+          stroke[i - 2]!,
+          stroke[i - 1]!,
+          stroke[i]!,
+          stroke[i + 1]!,
+          0,
+          STRAIGHT_UNIT
+        );
 
   // Per named curve: what it covers, and, for a circle near a line on no
   // named curve, the most its kept chords sag from it, and the cells they
@@ -1689,13 +1720,14 @@ function hiddenLinesDrawnOnce(
       // named curve, is drawn whole or not at all when its whole span is
       // either drawn already or not drawn at all: one look, not one per
       // chord (a bore's second rim over its first).
-      if (shape && !looked && cover!.full()) {
+      const onStraight = straightFiled && shape !== null && !shape.periodic;
+      if (shape && !looked && !onStraight && cover!.full()) {
         // All of its circle is drawn: so is every piece of it.
         parts[index] = [];
         any = true;
         continue;
       }
-      if (shape && !looked) {
+      if (shape && !looked && !onStraight) {
         const span = spanOf(shape, line);
         if (span) {
           const state = cover!.state(span[0], span[1]);
@@ -1717,6 +1749,25 @@ function hiddenLinesDrawnOnce(
         const [bx, by] = [line[s * 2 + 2]!, line[s * 2 + 3]!];
         const whole: SegmentPart = { ax, ay, bx, by, whole: [true, true] };
         if (!(length > 0)) return [whole];
+        // A circle seen edge-on that lies on a straight stroke drawn
+        // already is that stroke.
+        if (onStraight) {
+          const [dx, dy] = [(bx - ax) / length, (by - ay) / length];
+          if (
+            drawn(ax, ay, dx, dy, 0, unit, STRAIGHT_UNIT) &&
+            drawn(
+              (ax + bx) / 2,
+              (ay + by) / 2,
+              dx,
+              dy,
+              0,
+              unit,
+              STRAIGHT_UNIT
+            ) &&
+            drawn(bx, by, dx, dy, 0, unit, STRAIGHT_UNIT)
+          )
+            return [];
+        }
         if (shape) {
           // Its span on the curve, low to high, and which end is low.
           let low: number;
@@ -1917,13 +1968,15 @@ export function joinHiddenRuns(
   drawnLines: readonly (readonly number[])[],
   drawnSources?: ArrayLike<number | undefined>,
   hiddenPenMm: number = SHEET_STROKE_WIDTH_MM.hidden,
-  curves?: HiddenCurvesOnPaper
+  curves?: HiddenCurvesOnPaper,
+  straight: readonly (readonly number[])[] = []
 ): { points: number[]; closed: boolean }[] {
   const { lines, sources } = hiddenLinesDrawnOnce(
     drawnLines,
     drawnSources,
     hiddenPenMm,
-    curves
+    curves,
+    straight
   );
   const q = HIDDEN_JOIN_MM;
   // Each line as a chain of its own points, a point within `q` of the one
@@ -2284,6 +2337,7 @@ export function composeSheetPage(
       // every line: as it is, a stroke of its own (#2439).
       const straight =
         kind === 'hidden' ? projection.hiddenStraight : undefined;
+      const straightDrawn: number[][] = [];
       lines.forEach((line, index) => {
         let drawn: number[][];
         if (clip) {
@@ -2304,6 +2358,7 @@ export function composeSheetPage(
         for (const piece of drawn) {
           if (straight?.[index]) {
             strokes.push({ kind, points: piece });
+            straightDrawn.push(piece);
             continue;
           }
           pieces.push(piece);
@@ -2322,7 +2377,8 @@ export function composeSheetPage(
                 classOf: curveOf,
                 shapes: curvesOnPage(projection.hiddenCurveShapes, toPage)
               }
-            : undefined
+            : undefined,
+          straightDrawn
         ))
           strokes.push({
             kind,
