@@ -1000,7 +1000,7 @@ describe('hidden edges export as hidden (#2073)', () => {
     const timed = (projection: ViewProjection) => {
       let best = Infinity;
       let page: SheetPage | undefined;
-      for (let run = 0; run < 5; run += 1) {
+      for (let run = 0; run < 9; run += 1) {
         const start = performance.now();
         page = composeSheetPage(plate, [{ view: front, projection }], {
           projectName: 'Plate',
@@ -1084,7 +1084,7 @@ describe('hidden edges export as hidden (#2073)', () => {
     });
     let classedBest = Infinity;
     let classedPage: SheetPage | undefined;
-    for (let run = 0; run < 5; run += 1) {
+    for (let run = 0; run < 9; run += 1) {
       const start = performance.now();
       classedPage = composeSheetPage(
         plate,
@@ -1097,6 +1097,40 @@ describe('hidden edges export as hidden (#2073)', () => {
       classedPage!.strokes.filter((stroke) => stroke.kind === 'hidden')
     ).toHaveLength(400);
     expect(classedBest).toBeLessThanOrEqual(1.5 * flat.best + 10);
+    // And 2 × 10,000 one-millimetre edges, one band running at θ just over
+    // 0 and one at θ just under π, apart in offset: nothing to join across
+    // the wrap, found without trying every pair. Twice as many edges take
+    // a little over twice as long (n log n), never four times (every
+    // pair).
+    const band = (count: number, y0: number, rise: number) =>
+      Array.from({ length: count }, (_, i) =>
+        Float64Array.from([
+          0,
+          y0 + (0.01 * i * 10000) / count,
+          1,
+          y0 + (0.01 * i * 10000) / count + rise
+        ])
+      );
+    const wrapped = (count: number) => {
+      const wrapLines = [...band(count, -110, 1e-7), ...band(count, 10, -1e-7)];
+      return timed({
+        visible: [],
+        hidden: wrapLines,
+        hiddenSources: Uint32Array.from(wrapLines, (_, i) => i),
+        hiddenCurves: Int32Array.from(wrapLines, (_, i) => i),
+        hiddenCurveShapes: Float64Array.from(
+          wrapLines.flatMap(() => [HIDDEN_CURVE_LINE, 0, 0, 1, 0, 0, 0])
+        ),
+        hiddenCurveTolerance: 1e-3,
+        bounds
+      });
+    };
+    const half = wrapped(5000);
+    const whole = wrapped(10000);
+    expect(
+      whole.page.strokes.filter((stroke) => stroke.kind === 'hidden')
+    ).toHaveLength(20000);
+    expect(whole.best).toBeLessThanOrEqual(3.2 * half.best + 10);
     const pairsVisible = timed({ visible: both, hidden: [], bounds });
     const pairs = timed(asPairs);
     expect(
@@ -1162,7 +1196,8 @@ describe('hidden edges export as hidden (#2073)', () => {
       Int32Array.from(classOf)
     );
     expect(longer).toHaveLength(1);
-    expect(longer[0]!.points).toHaveLength(6);
+    // One stroke, end to end, along the line.
+    expect(longer[0]!.points).toHaveLength(4);
     // Parallel lines 50 µm apart on the paper are two.
     const apart = projectedCurveClasses(
       [
@@ -1248,6 +1283,112 @@ describe('hidden edges export as hidden (#2073)', () => {
       for (let i = 1; i < xs.length; i += 1)
         expect(xs[i]!).toBeGreaterThan(xs[i - 1]!);
     }
+  });
+
+  /** `joinHiddenRuns` of straight pieces, each a named line of its own. */
+  const straightRuns = (
+    pieces: readonly (readonly number[])[],
+    lineToleranceMm: number,
+    order: readonly number[] = pieces.map((_, i) => i)
+  ) =>
+    joinHiddenRuns(
+      order.map((i) => pieces[i]!),
+      order.map((i) => i + 1),
+      undefined,
+      {
+        classOf: [...order],
+        shapes: pieces.flatMap(([x0, y0, x1, y1]) => [
+          HIDDEN_CURVE_LINE,
+          x0!,
+          y0!,
+          x1! - x0!,
+          y1! - y0!,
+          0,
+          0
+        ]),
+        lineToleranceMm
+      }
+    );
+  /** Every order of `count` things. */
+  const permutations = (count: number): number[][] =>
+    count === 0
+      ? [[]]
+      : permutations(count - 1).flatMap((rest) =>
+          Array.from({ length: count }, (_, at) => [
+            ...rest.slice(0, at),
+            count - 1,
+            ...rest.slice(at)
+          ])
+        );
+
+  it('takes two straight pieces for one only by their own ends, not their lines at the origin (#2439)', () => {
+    // 0.05 mm apart, nearly parallel: their lines meet near the paper's
+    // origin, so their offsets there agree; at 0.1 µm they are two.
+    const pieces = [
+      [100, 50, 100.1, 50],
+      [100, 50.05, 100.1, 50.05005]
+    ];
+    expect(straightRuns(pieces, 1e-4)).toHaveLength(2);
+  });
+
+  it('gives one answer for one set of straight pieces in every order (#2439)', () => {
+    // Two pieces from (20, 50), to (21, 50) and to (120, 50): they tie on
+    // angle, offset and start. With a third, every order of the three.
+    const pieces = [
+      [20, 50, 21, 50],
+      [20, 50, 120, 50],
+      [60, 50.0005, 130, 50.0005]
+    ];
+    const drawn = (order: number[]) =>
+      straightRuns(pieces, 1e-3, order)
+        .map((run) => JSON.stringify(run))
+        .sort();
+    const first = drawn([0, 1, 2]);
+    for (const order of permutations(3)) expect(drawn(order)).toEqual(first);
+    expect(first).toHaveLength(1);
+  });
+
+  it('moves across the wrap only the pieces that meet the line there (#2439)', () => {
+    // At 2 µm: a piece along y = 50 (θ = 0), and two that run back the
+    // other way (θ just under π), 1.8 µm and 3.6 µm above it. The first is
+    // within 2 µm of y = 50 and joins it; the second is not, and stays.
+    const pieces = [
+      [20, 50, 31, 50],
+      [30, 50.00178, 20, 50.0018],
+      [30, 50.00359, 20, 50.0036]
+    ];
+    for (const order of permutations(3)) {
+      const runs = straightRuns(pieces, 0.002, order);
+      expect(runs).toHaveLength(2);
+      const ys = runs.map((run) => run.points[1]!).sort((a, b) => a - b);
+      expect(ys[0]).toBeCloseTo(50, 9);
+      expect(ys[1]).toBeGreaterThan(50.0015);
+      // The one left on its own is drawn whole, 10 long.
+      const alone = runs.find((run) => run.points[1]! > 50.001)!;
+      expect(
+        Math.hypot(
+          alone.points[2]! - alone.points[0]!,
+          alone.points[3]! - alone.points[1]!
+        )
+      ).toBeCloseTo(10, 6);
+    }
+  });
+
+  it('draws a group of straight pieces as one dash run along one line (#2439)', () => {
+    // At 2 µm: (25, 50.0015)–(40, 50.0015), then (20, 50)–(30, 50). One
+    // line, drawn once from 20 to 40.
+    const runs = straightRuns(
+      [
+        [25, 50.0015, 40, 50.0015],
+        [20, 50, 30, 50]
+      ],
+      0.002
+    );
+    expect(runs).toHaveLength(1);
+    const [x0, y0, x1, y1] = runs[0]!.points;
+    expect(Math.min(x0!, x1!)).toBeCloseTo(20, 9);
+    expect(Math.max(x0!, x1!)).toBeCloseTo(40, 9);
+    expect(y0).toBeCloseTo(y1!, 12);
   });
 
   it('draws each angle of two overlapping arcs once, in one dash run (#2439)', () => {
@@ -1810,10 +1951,10 @@ describe('one curve in space is one curve on the paper (#2439)', () => {
     // The outer line, and the group of the other two, drawn by its longer
     // piece, within the tolerance of (10, 0).
     expect(first).toHaveLength(2);
-    expect(ends).toContainEqual([10, 0.15]);
-    const other = ends.find(([, y]) => y !== 0.15)!;
-    expect(other[0]).toBe(10);
-    expect(Math.abs(other[1]!)).toBeLessThan(0.1);
+    const outer = ends.find(([, y]) => Math.abs(y! - 0.15) < 1e-9)!;
+    expect(outer[0]).toBeCloseTo(10, 9);
+    const other = ends.find((end) => end !== outer)!;
+    expect(Math.hypot(other[0]! - 10, other[1]!)).toBeLessThan(0.1);
   });
 
   it('never takes two crossing edges for one, however short (#2439)', () => {

@@ -844,6 +844,12 @@ export interface HiddenCurvesOnPaper {
   lineToleranceMm?: number;
 }
 
+/**
+ * The most offset cells a straight piece's search looks in before it reads
+ * every open group instead (`straightLineStrokes`).
+ */
+const HIDDEN_LINE_MAX_CELLS = 64;
+
 /** The least two straight lines on the paper are compared within (mm). */
 const HIDDEN_PAPER_FLOOR_MM = 1e-6;
 /**
@@ -853,115 +859,307 @@ const HIDDEN_PAPER_FLOOR_MM = 1e-6;
 const HIDDEN_LINE_MAX_TURN = 0.05;
 
 /**
- * #2439: the straight lines a view's hidden pieces lie on, on the paper.
- * Each piece on a named straight line (`HIDDEN_CURVE_LINE`) is read as its
- * undirected angle θ in [0, π), its signed offset d from the paper's origin
- * along its normal, and its span along its direction; the paper is bounded
- * by the sheet, so the offset is safe to compare. Sorted by (θ, d, start,
- * index), so the answer never hangs on the order they came in, they are
- * swept once: a piece joins the first earlier group whose FIRST piece turns
- * from it by no more than `tolerance` over the longer of the two (and never
- * more than `HIDDEN_LINE_MAX_TURN`) and lies within `tolerance` of it in d,
- * else starts one of its own. Measured against the first piece, groups
- * cannot creep; perpendicular pieces never meet; and two lines at θ near 0
- * and near π are tried against each other with d negated. Each group is
- * then one line, drawn along its first piece's carrier. Returns, per line,
- * its group or -1, and each group's carrier as `[ox, oy, ux, uy]`.
+ * #2439: the straight lines a view's hidden pieces lie on, on the paper,
+ * each drawn once. Each piece on a named straight line (`HIDDEN_CURVE_LINE`)
+ * is read as its undirected angle θ in [0, π), its signed offset d from the
+ * paper's origin along its normal, and its span along its direction.
+ *
+ * Sorted by (θ, d, start, length, end, then its ends' coordinates), a key
+ * of the geometry alone, so no input order changes the answer, the pieces
+ * are swept once. A piece joins the earliest open group whose FIRST piece
+ * (its leader) turns from it by no more than `tolerance` over the longer of
+ * the two (never more than `HIDDEN_LINE_MAX_TURN`) and whose line passes
+ * within `tolerance` of both of the piece's ends; else it leads a group of
+ * its own. Measured from the pieces' own ends against the leader, never by
+ * the offset from the origin, which only orders them and narrows the
+ * search: two pieces far out whose lines meet near the origin are two, and
+ * groups cannot creep. Perpendicular pieces never meet. After the sweep,
+ * each piece in a group led near θ = π is tried, on its own, against the
+ * groups led near θ = 0 (its d negated), found by a search on their d; the
+ * pieces that pass move, the rest stay.
+ *
+ * Each group is then drawn as one: along its leader's line, over the union
+ * of its pieces' spans projected onto that line, a stroke per unbroken
+ * stretch (gaps within `HIDDEN_JOIN_MM` closed), so its dashes run on along
+ * the whole of it. Each stroke carries its leader's source; a group of one
+ * piece is left as it is. Returns which lines were drawn so, and the
+ * strokes, in the groups' order.
  */
-function straightLineGroups(
+function straightLineStrokes(
   lines: readonly (readonly number[])[],
+  sources: ArrayLike<number | undefined> | undefined,
   isStraight: (index: number) => boolean,
   tolerance: number
-): { groupOf: Int32Array; carriers: number[][] } {
-  const groupOf = new Int32Array(lines.length).fill(-1);
-  const pieces: {
-    index: number;
-    theta: number;
-    d: number;
-    start: number;
-    length: number;
-  }[] = [];
-  lines.forEach((line, index) => {
-    if (!isStraight(index) || line.length < 4) return;
-    const [ax, ay] = [line[0]!, line[1]!];
-    const [bx, by] = [line.at(-2)!, line.at(-1)!];
-    const length = Math.hypot(bx - ax, by - ay);
-    if (!(length > 0)) return;
-    let theta = Math.atan2(by - ay, bx - ax);
-    if (theta < 0) theta += Math.PI;
-    if (theta >= Math.PI) theta -= Math.PI;
-    const [ux, uy] = [Math.cos(theta), Math.sin(theta)];
-    const d = -uy * ax + ux * ay;
-    const start = Math.min(ux * ax + uy * ay, ux * bx + uy * by);
-    pieces.push({ index, theta, d, start, length });
+): {
+  consumed: Uint8Array;
+  strokes: {
+    points: number[];
+    source: number | undefined;
+    carrier: [number, number, number, number];
+  }[];
+} {
+  const consumed = new Uint8Array(lines.length);
+  // Each piece's numbers, by its place in `index` (the input line).
+  const index: number[] = [];
+  lines.forEach((line, at) => {
+    if (!isStraight(at) || line.length < 4) return;
+    const dx = line.at(-2)! - line[0]!;
+    const dy = line.at(-1)! - line[1]!;
+    if (dx !== 0 || dy !== 0) index.push(at);
   });
-  pieces.sort(
-    (a, b) =>
-      a.theta - b.theta || a.d - b.d || a.start - b.start || a.index - b.index
+  const count = index.length;
+  const numbers = () => new Float64Array(count);
+  const [ax, ay, bx, by, theta, ds] = [
+    numbers(),
+    numbers(),
+    numbers(),
+    numbers(),
+    numbers(),
+    numbers()
+  ];
+  const [start, end, length, reach, cos, sin] = [
+    numbers(),
+    numbers(),
+    numbers(),
+    numbers(),
+    numbers(),
+    numbers()
+  ];
+  for (let k = 0; k < count; k += 1) {
+    const line = lines[index[k]!]!;
+    const x0 = line[0]!;
+    const y0 = line[1]!;
+    const x1 = line[line.length - 2]!;
+    const y1 = line[line.length - 1]!;
+    const size = Math.sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
+    // Its direction turned into the upper half: θ in [0, π).
+    let ux = (x1 - x0) / size;
+    let uy = (y1 - y0) / size;
+    if (uy < 0 || (uy === 0 && ux < 0)) {
+      ux = -ux;
+      uy = -uy;
+    }
+    const t = Math.atan2(uy, ux);
+    const s0 = ux * x0 + uy * y0;
+    const s1 = ux * x1 + uy * y1;
+    // Its ends in the order its direction runs.
+    const forward = s0 <= s1;
+    ax[k] = forward ? x0 : x1;
+    ay[k] = forward ? y0 : y1;
+    bx[k] = forward ? x1 : x0;
+    by[k] = forward ? y1 : y0;
+    theta[k] = t >= Math.PI ? 0 : t;
+    cos[k] = ux;
+    sin[k] = uy;
+    ds[k] = -uy * ax[k]! + ux * ay[k]!;
+    start[k] = forward ? s0 : s1;
+    end[k] = forward ? s1 : s0;
+    length[k] = size;
+    reach[k] = Math.sqrt(Math.max(x0 * x0 + y0 * y0, x1 * x1 + y1 * y1));
+  }
+  const order = Array.from({ length: count }, (_, k) => k);
+  order.sort(
+    (p, q) =>
+      theta[p]! - theta[q]! ||
+      ds[p]! - ds[q]! ||
+      start[p]! - start[q]! ||
+      length[p]! - length[q]! ||
+      end[p]! - end[q]! ||
+      ax[p]! - ax[q]! ||
+      ay[p]! - ay[q]! ||
+      bx[p]! - bx[q]! ||
+      by[p]! - by[q]! ||
+      index[p]! - index[q]!
   );
   const turn = (a: number, b: number) =>
     Math.min(HIDDEN_LINE_MAX_TURN, tolerance / Math.max(a, b));
-  const groups: { theta: number; d: number; length: number }[] = [];
-  /** The groups still within reach of the sweep, by offset cell. */
-  const open = new Map<number, number[]>();
+  // Each group's leader (a piece), and each piece's group.
+  const leaders: number[] = [];
+  const groupOf = new Int32Array(count).fill(-1);
+  /** Whether both of piece `k`'s ends lie within the tolerance of a line. */
+  const onLine = (k: number, leader: number): boolean => {
+    const [nx, ny] = [-sin[leader]!, cos[leader]!];
+    const at = nx * ax[leader]! + ny * ay[leader]!;
+    return (
+      Math.abs(nx * ax[k]! + ny * ay[k]! - at) <= tolerance &&
+      Math.abs(nx * bx[k]! + ny * by[k]! - at) <= tolerance
+    );
+  };
+  /**
+   * How far piece `k`'s d may lie from a leader's whose line its ends are
+   * within the tolerance of: the tolerance, and the most they turn from
+   * each other (`spread`) times how far out the piece is.
+   */
+  const window = (k: number, spread: number) =>
+    tolerance + Math.min(spread, turn(length[k]!, 0)) * reach[k]!;
+  /** The first position in `ids` (groups, by their leaders' d) at or past `d`. */
+  const lowerBound = (ids: readonly number[], d: number): number => {
+    let [low, high] = [0, ids.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (ds[leaders[ids[middle]!]!]! < d) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  };
+  // The groups the sweep can still reach, filed by their leaders' d in
+  // cells `tolerance` across; past `HIDDEN_LINE_MAX_CELLS` cells a search
+  // reads every open group instead.
+  const cells = new Map<number, number[]>();
+  const openIds: number[] = [];
   const cellOf = (d: number) => Math.floor(d / tolerance);
-  for (const piece of pieces) {
+  const gone = new Uint8Array(count);
+  // The earliest group not yet out of reach: none open turns further from
+  // the sweep than it (one behind it that stays in reach longer only
+  // widens the search), so it bounds how far their d can differ.
+  let oldest = 0;
+  /** How many groups in `openIds` are out of reach. */
+  let stale = 0;
+  for (const k of order) {
+    while (oldest < leaders.length) {
+      const leader = leaders[oldest]!;
+      if (
+        !gone[oldest] &&
+        theta[k]! - theta[leader]! <= turn(length[leader]!, 0)
+      )
+        break;
+      if (!gone[oldest]) {
+        gone[oldest] = 1;
+        stale += 1;
+      }
+      oldest += 1;
+    }
+    // Out-of-reach groups leave the search in bulk once they are half of
+    // it, so the sweep never takes them out one by one.
+    if (stale > 0 && stale * 2 > openIds.length) {
+      let kept = 0;
+      for (const id of openIds) if (!gone[id]) openIds[kept++] = id;
+      openIds.length = kept;
+      for (const [key, list] of cells) {
+        let left = 0;
+        for (const id of list) if (!gone[id]) list[left++] = id;
+        list.length = left;
+        if (left === 0) cells.delete(key);
+      }
+      stale = 0;
+    }
+    const spread =
+      oldest < leaders.length ? theta[k]! - theta[leaders[oldest]!]! : 0;
+    const reachK = window(k, spread);
     let found = -1;
-    const cell = cellOf(piece.d);
-    for (let k = cell - 1; k <= cell + 1; k += 1) {
-      const list = open.get(k);
-      if (!list) continue;
-      for (let i = list.length - 1; i >= 0; i -= 1) {
-        const id = list[i]!;
-        const group = groups[id]!;
-        // Out of reach for good: the sweep's angle only grows.
-        if (piece.theta - group.theta > turn(group.length, 0)) {
-          list.splice(i, 1);
-          continue;
-        }
+    const consider = (id: number) => {
+      if (gone[id] || !(found < 0 || id < found)) return;
+      const leader = leaders[id]!;
+      if (Math.abs(ds[leader]! - ds[k]!) > reachK) return;
+      if (
+        theta[k]! - theta[leader]! <= turn(length[leader]!, length[k]!) &&
+        onLine(k, leader)
+      )
+        found = id;
+    };
+    const [low, high] = [cellOf(ds[k]! - reachK), cellOf(ds[k]! + reachK)];
+    if (high - low > HIDDEN_LINE_MAX_CELLS)
+      for (const id of openIds) consider(id);
+    else
+      for (let cell = low; cell <= high; cell += 1)
+        for (const id of cells.get(cell) ?? []) consider(id);
+    if (found < 0) {
+      found = leaders.length;
+      leaders.push(k);
+      openIds.push(found);
+      const cell = cellOf(ds[k]!);
+      const list = cells.get(cell);
+      if (list) list.push(found);
+      else cells.set(cell, [found]);
+    }
+    groupOf[k] = found;
+  }
+  // Across the wrap: each piece of a group led near π against the groups
+  // led near 0, its line turned back half a turn (θ − π, and d negated).
+  const nearZero = leaders
+    .map((_, id) => id)
+    .filter((id) => theta[leaders[id]!]! <= HIDDEN_LINE_MAX_TURN)
+    .sort((p, q) => ds[leaders[p]!]! - ds[leaders[q]!]! || p - q);
+  const nearZeroTop = nearZero.reduce(
+    (top, id) => Math.max(top, theta[leaders[id]!]!),
+    0
+  );
+  if (nearZero.length > 0)
+    for (const k of order) {
+      if (Math.PI - theta[leaders[groupOf[k]!]!]! > HIDDEN_LINE_MAX_TURN)
+        continue;
+      const [turned, d] = [theta[k]! - Math.PI, -ds[k]!];
+      const reachK = window(k, nearZeroTop - turned);
+      let found = -1;
+      for (
+        let i = lowerBound(nearZero, d - reachK);
+        i < nearZero.length;
+        i += 1
+      ) {
+        const id = nearZero[i]!;
+        const leader = leaders[id]!;
+        if (ds[leader]! > d + reachK) break;
         if (
-          piece.theta - group.theta <= turn(group.length, piece.length) &&
-          Math.abs(piece.d - group.d) <= tolerance &&
-          (found < 0 || id < found)
+          (found < 0 || id < found) &&
+          Math.abs(turned - theta[leader]!) <=
+            turn(length[leader]!, length[k]!) &&
+          onLine(k, leader)
         )
           found = id;
       }
+      if (found >= 0) groupOf[k] = found;
     }
-    if (found < 0) {
-      found = groups.length;
-      groups.push({ theta: piece.theta, d: piece.d, length: piece.length });
-      const list = open.get(cell);
-      if (list) list.push(found);
-      else open.set(cell, [found]);
-    }
-    groupOf[piece.index] = found;
+  // Each group's spans along its leader's line, joined, as strokes. A
+  // group of one piece is that piece, drawn as it is.
+  const members = new Int32Array(leaders.length);
+  for (let k = 0; k < count; k += 1)
+    members[groupOf[k]!] = members[groupOf[k]!]! + 1;
+  const spans = new Map<number, [number, number][]>();
+  for (const k of order) {
+    const group = groupOf[k]!;
+    if (members[group] === 1) continue;
+    consumed[index[k]!] = 1;
+    const leader = leaders[group]!;
+    const [s0, s1] = [
+      cos[leader]! * ax[k]! + sin[leader]! * ay[k]!,
+      cos[leader]! * bx[k]! + sin[leader]! * by[k]!
+    ];
+    const list = spans.get(group);
+    const span: [number, number] = [Math.min(s0, s1), Math.max(s0, s1)];
+    if (list) list.push(span);
+    else spans.set(group, [span]);
   }
-  // Across the wrap: a group near π against one near 0, d negated.
-  const drawnAs = groups.map((_, id) => id);
-  const nearZero = groups
-    .map((group, id) => ({ group, id }))
-    .filter(({ group }) => group.theta <= HIDDEN_LINE_MAX_TURN);
-  groups.forEach((group, id) => {
-    if (Math.PI - group.theta > HIDDEN_LINE_MAX_TURN) return;
-    for (const { group: other, id: to } of nearZero) {
-      if (to >= id) continue;
-      if (
-        Math.abs(group.theta - Math.PI - other.theta) <=
-          turn(group.length, other.length) &&
-        Math.abs(-group.d - other.d) <= tolerance
-      ) {
-        drawnAs[id] = drawnAs[to]!;
-        break;
+  const strokes: {
+    points: number[];
+    source: number | undefined;
+    carrier: [number, number, number, number];
+  }[] = [];
+  for (const group of [...spans.keys()].sort((p, q) => p - q)) {
+    const list = spans.get(group)!;
+    const leader = leaders[group]!;
+    const [ux, uy] = [cos[leader]!, sin[leader]!];
+    const [nx, ny] = [-uy, ux];
+    const offset = nx * ax[leader]! + ny * ay[leader]!;
+    const [ox, oy] = [nx * offset, ny * offset];
+    const carrier: [number, number, number, number] = [ox, oy, ux, uy];
+    list.sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+    let [low, high] = list[0]!;
+    const flush = () =>
+      strokes.push({
+        points: [ox + ux * low, oy + uy * low, ox + ux * high, oy + uy * high],
+        source: sources?.[index[leader]!],
+        carrier
+      });
+    for (const [a, b] of list.slice(1)) {
+      if (a <= high + HIDDEN_JOIN_MM) high = Math.max(high, b);
+      else {
+        flush();
+        [low, high] = [a, b];
       }
     }
-  });
-  for (let index = 0; index < groupOf.length; index += 1)
-    if (groupOf[index]! >= 0) groupOf[index] = drawnAs[groupOf[index]!]!;
-  const carriers = groups.map(({ theta, d }) => {
-    const [ux, uy] = [Math.cos(theta), Math.sin(theta)];
-    return [-uy * d, ux * d, ux, uy];
-  });
-  return { groupOf, carriers };
+    flush();
+  }
+  return { consumed, strokes };
 }
 
 /**
@@ -1401,14 +1599,75 @@ interface SegmentPart {
  * line of its own. The kernel's points are drawn as they are.
  */
 function hiddenLinesDrawnOnce(
-  lines: readonly (readonly number[])[],
-  sources: ArrayLike<number | undefined> | undefined,
+  given: readonly (readonly number[])[],
+  givenSources: ArrayLike<number | undefined> | undefined,
   hiddenPenMm: number,
-  curves: HiddenCurvesOnPaper | undefined
+  givenCurves: HiddenCurvesOnPaper | undefined
 ): {
   lines: readonly (readonly number[])[];
   sources: ArrayLike<number | undefined> | undefined;
 } {
+  // Pieces on named straight lines are drawn by the line they lie on on
+  // the paper first (`straightLineStrokes`): a stroke per group, on a
+  // straight curve of its own past the projection's, ahead of the rest.
+  let lines = given;
+  let sources = givenSources;
+  let curves = givenCurves;
+  if (givenCurves) {
+    const shapes = givenCurves.shapes;
+    const classOf = givenCurves.classOf;
+    const straight = (index: number) => {
+      const curve = classOf[index];
+      return (
+        curve !== undefined &&
+        curve >= 0 &&
+        shapes[curve * HIDDEN_CURVE_STRIDE] === HIDDEN_CURVE_LINE
+      );
+    };
+    if (given.some((_, index) => straight(index))) {
+      const { consumed, strokes } = straightLineStrokes(
+        given,
+        givenSources,
+        straight,
+        Math.max(
+          HIDDEN_PAPER_FLOOR_MM,
+          givenCurves.lineToleranceMm ?? HIDDEN_JOIN_MM
+        )
+      );
+      if (strokes.length > 0) {
+        const past = Math.floor(shapes.length / HIDDEN_CURVE_STRIDE);
+        const carriers = new Map<readonly number[], number>();
+        const extra: number[] = [];
+        const nextLines: (readonly number[])[] = [];
+        const nextSources: (number | undefined)[] = [];
+        const nextClass: number[] = [];
+        for (const { points, source, carrier } of strokes) {
+          let id = carriers.get(carrier);
+          if (id === undefined) {
+            id = past + carriers.size;
+            carriers.set(carrier, id);
+            extra.push(HIDDEN_CURVE_LINE, ...carrier, 0, 0);
+          }
+          nextLines.push(points);
+          nextSources.push(source);
+          nextClass.push(id);
+        }
+        given.forEach((line, index) => {
+          if (consumed[index]) return;
+          nextLines.push(line);
+          nextSources.push(givenSources?.[index]);
+          nextClass.push(classOf[index] ?? -1);
+        });
+        lines = nextLines;
+        sources = givenSources ? nextSources : undefined;
+        curves = {
+          ...givenCurves,
+          classOf: nextClass,
+          shapes: [...Array.from(shapes), ...extra]
+        };
+      }
+    }
+  }
   const sameLineMaxMm = hiddenPenMm / 2;
   const looseMm = Math.min(sameLineMaxMm, HIDDEN_COINCIDENT_MM);
   const nearCell = Math.max(HIDDEN_NEAR_CELL_MM, hiddenPenMm);
@@ -1425,33 +1684,16 @@ function hiddenLinesDrawnOnce(
   /** Per line: its curve, or -1 (none, or none drawable on the paper). */
   const named = lines.map((_, index) => {
     const curve = curves?.classOf[index];
-    return curve !== undefined && curve >= 0 && curveOf(curve) ? curve : -1;
+    if (curve === undefined || curve < 0) return -1;
+    // A straight line is drawable whenever it has a direction: no need to
+    // make its curve to know.
+    const at = curve * HIDDEN_CURVE_STRIDE;
+    if (curves!.shapes[at] === HIDDEN_CURVE_LINE)
+      return curves!.shapes[at + 3] !== 0 || curves!.shapes[at + 4] !== 0
+        ? curve
+        : -1;
+    return curveOf(curve) ? curve : -1;
   });
-  // Pieces on named straight lines are drawn by the line they lie on on
-  // the paper (`straightLineGroups`), as curves of their own past the
-  // projection's.
-  if (curves && named.some((curve) => curve >= 0)) {
-    const shapes = curves.shapes;
-    const { groupOf, carriers } = straightLineGroups(
-      lines,
-      (index) =>
-        named[index]! >= 0 &&
-        shapes[named[index]! * HIDDEN_CURVE_STRIDE] === HIDDEN_CURVE_LINE,
-      Math.max(HIDDEN_PAPER_FLOOR_MM, curves.lineToleranceMm ?? HIDDEN_JOIN_MM)
-    );
-    const past = Math.floor(shapes.length / HIDDEN_CURVE_STRIDE);
-    carriers.forEach(([ox, oy, ux, uy], group) => {
-      onPaper.set(past + group, {
-        periodic: false,
-        tolerance: HIDDEN_JOIN_MM,
-        at: (x, y) => (x - ox!) * ux! + (y - oy!) * uy!,
-        point: (t) => [ox! + ux! * t, oy! + uy! * t]
-      });
-    });
-    groupOf.forEach((group, index) => {
-      if (group >= 0) named[index] = past + group;
-    });
-  }
   const anyLoose = named.some((curve) => curve < 0);
   /** The upright box around a line, grown by `HIDDEN_CELL_MM`. */
   const boxOf = (line: readonly number[]) => {
@@ -1537,6 +1779,27 @@ function hiddenLinesDrawnOnce(
             }
           }
     });
+  }
+  // Nothing to compare when every line is the one line of its named curve
+  // and no curve passes a place twice (a circle seen edge-on).
+  if (!anyLoose && curves) {
+    const seen = new Uint8Array(
+      Math.floor(curves.shapes.length / HIDDEN_CURVE_STRIDE)
+    );
+    let alone = true;
+    for (const curve of named) {
+      if (seen[curve]) {
+        alone = false;
+        break;
+      }
+      seen[curve] = 1;
+      const shape = curves.shapes[curve * HIDDEN_CURVE_STRIDE];
+      if (shape === HIDDEN_CURVE_CIRCLE && !curveOf(curve)!.periodic) {
+        alone = false;
+        break;
+      }
+    }
+    if (alone) return { lines, sources };
   }
   // Units: one per curve, then one per source, then one per line alone.
   const unitOf: number[] = [];
@@ -2032,25 +2295,29 @@ function curvesOnPage(
   shapes: Float64Array,
   toPage: (u: number, v: number) => [number, number]
 ): Float64Array {
+  // `toPage` moves and scales: read it once as an affine map.
+  const [ox, oy] = toPage(0, 0);
+  const [ux, uy] = toPage(1, 0);
+  const [vx, vy] = toPage(0, 1);
+  const [xu, yu, xv, yv] = [ux - ox, uy - oy, vx - ox, vy - oy];
   const out = new Float64Array(shapes.length);
   for (
     let at = 0;
     at + HIDDEN_CURVE_STRIDE <= shapes.length;
     at += HIDDEN_CURVE_STRIDE
   ) {
-    out[at] = shapes[at]!;
+    const kind = shapes[at]!;
+    out[at] = kind;
+    if (kind !== HIDDEN_CURVE_LINE && kind !== HIDDEN_CURVE_CIRCLE) continue;
     const [cu, cv] = [shapes[at + 1]!, shapes[at + 2]!];
-    if (shapes[at] === HIDDEN_CURVE_LINE) {
-      const [px, py] = toPage(cu, cv);
-      const [qx, qy] = toPage(cu + shapes[at + 3]!, cv + shapes[at + 4]!);
-      out.set([px, py, qx - px, qy - py, 0, 0], at + 1);
-      continue;
+    out[at + 1] = ox + xu * cu + xv * cv;
+    out[at + 2] = oy + yu * cu + yv * cv;
+    // Directions (a line's, a circle's axes) move without the offset.
+    for (const k of kind === HIDDEN_CURVE_LINE ? [3] : [3, 5]) {
+      const [du, dv] = [shapes[at + k]!, shapes[at + k + 1]!];
+      out[at + k] = xu * du + xv * dv;
+      out[at + k + 1] = yu * du + yv * dv;
     }
-    if (shapes[at] !== HIDDEN_CURVE_CIRCLE) continue;
-    const [cx, cy] = toPage(cu, cv);
-    const [ax, ay] = toPage(cu + shapes[at + 3]!, cv + shapes[at + 4]!);
-    const [bx, by] = toPage(cu + shapes[at + 5]!, cv + shapes[at + 6]!);
-    out.set([cx, cy, ax - cx, ay - cy, bx - cx, by - cy], at + 1);
   }
   return out;
 }
@@ -2133,7 +2400,18 @@ export function joinHiddenRuns(
   // `q` of another is in its cell or the next one over towards it.
   const xs: number[] = [];
   const ys: number[] = [];
-  const cells = new Map<number, number[]>();
+  // Each cell's points as a list threaded through `nextInCell`, its first
+  // in an open-addressed table of cells: no array or map entry per cell.
+  const slots = 1 << Math.max(4, Math.ceil(Math.log2(4 * chains.length + 1)));
+  const slotKey = new Int32Array(slots);
+  const slotHead = new Int32Array(slots).fill(-1);
+  const slotOf = (key: number): number => {
+    let slot = key & (slots - 1);
+    while (slotHead[slot] !== -1 && slotKey[slot] !== key)
+      slot = (slot + 1) & (slots - 1);
+    return slot;
+  };
+  const nextInCell: number[] = [];
   const size = 2 * q;
   const point = (x: number, y: number): number => {
     const fx = x / size;
@@ -2142,21 +2420,22 @@ export function joinHiddenRuns(
     const cy = Math.floor(fy);
     const nx = fx - cx < 0.5 ? cx - 1 : cx + 1;
     const ny = fy - cy < 0.5 ? cy - 1 : cy + 1;
-    for (const key of [
-      hiddenHash(cx, cy),
-      hiddenHash(nx, cy),
-      hiddenHash(cx, ny),
-      hiddenHash(nx, ny)
-    ])
-      for (const id of cells.get(key) ?? [])
-        if (Math.hypot(xs[id]! - x, ys[id]! - y) <= q) return id;
+    for (let k = 0; k < 4; k += 1) {
+      let id = slotHead[slotOf(hiddenHash(k & 1 ? nx : cx, k & 2 ? ny : cy))]!;
+      while (id >= 0) {
+        const dx = xs[id]! - x;
+        const dy = ys[id]! - y;
+        if (dx * dx + dy * dy <= q * q) return id;
+        id = nextInCell[id]!;
+      }
+    }
     const id = xs.length;
     xs.push(x);
     ys.push(y);
-    const key = hiddenHash(cx, cy);
-    const cell = cells.get(key);
-    if (cell) cell.push(id);
-    else cells.set(key, [id]);
+    const slot = slotOf(hiddenHash(cx, cy));
+    slotKey[slot] = hiddenHash(cx, cy);
+    nextInCell.push(slotHead[slot]!);
+    slotHead[slot] = id;
     return id;
   };
   // In the order drawn: where ends weld, the earlier one's place is kept.
@@ -2166,11 +2445,21 @@ export function joinHiddenRuns(
     from.push(point(chain[0]!, chain[1]!));
     to.push(point(chain.at(-2)!, chain.at(-1)!));
   }
-  /** Per point, the chains that end there (one that closes on it, twice). */
-  const incident: number[][] = xs.map(() => []);
+  /**
+   * Per point, how many chain ends meet there (one that closes on it,
+   * twice), and the first two.
+   */
+  const meets = new Int32Array(xs.length);
+  const firstEnd = new Int32Array(xs.length).fill(-1);
+  const secondEnd = new Int32Array(xs.length).fill(-1);
+  const meet = (v: number, c: number) => {
+    if (meets[v] === 0) firstEnd[v] = c;
+    else if (meets[v] === 1) secondEnd[v] = c;
+    meets[v] = meets[v]! + 1;
+  };
   chains.forEach((_, c) => {
-    incident[from[c]!]!.push(c);
-    incident[to[c]!]!.push(c);
+    meet(from[c]!, c);
+    meet(to[c]!, c);
   });
   const used = new Uint8Array(chains.length);
   const other = (c: number, v: number) => (from[c] === v ? to[c]! : from[c]!);
@@ -2183,9 +2472,8 @@ export function joinHiddenRuns(
   };
   /** A point where exactly two pieces meet and the line carries on. */
   const joint = (v: number): boolean => {
-    const meeting = incident[v]!;
-    if (meeting.length !== 2) return false;
-    const [first, second] = meeting as [number, number];
+    if (meets[v] !== 2) return false;
+    const [first, second] = [firstEnd[v]!, secondEnd[v]!];
     // One edge's own pieces: its shape on the paper is the edge's.
     if (first === second) return true;
     const source = chainSource[first];
@@ -2229,8 +2517,7 @@ export function joinHiddenRuns(
       // Only a plain joint carries on; a branch, a corner or an end stops
       // the run.
       if (at === start || !joint(at)) break;
-      const next = incident[at]!;
-      const onward = next[0] === chain ? next[1]! : next[0]!;
+      const onward = firstEnd[at] === chain ? secondEnd[at]! : firstEnd[at]!;
       if (used[onward]) break;
       chain = onward;
     }
