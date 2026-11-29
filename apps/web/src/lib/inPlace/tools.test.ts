@@ -3254,6 +3254,18 @@ describe('fillet and chamfer run in place', () => {
       });
       const { reference: _named, ...unnamed } = A;
       expect(spec.ready({ ...EMPTY, edges: [unnamed] }, along)).toBe(false);
+      // The station mode explains itself and offers the mode that needs no
+      // name, not the corner mode's advice (#2282).
+      const hint = spec.hint({ ...EMPTY, edges: [unnamed] }, along);
+      expect(hint).toMatch(/^Along the edge needs an edge the body names/);
+      expect(hint).toMatch(/choose Start and end/);
+      expect(hint).not.toMatch(/Each corner/);
+      expect(
+        spec.ready(
+          { ...EMPTY, edges: [unnamed] },
+          { law: 'scurve', radiusAt: 'ends' }
+        )
+      ).toBe(true);
     });
 
     it('keys each corner value by its body and where its corner stands (review)', () => {

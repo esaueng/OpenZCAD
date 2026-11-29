@@ -674,19 +674,23 @@ describe(
       expect(derived.edgeHashRepairs ?? []).toEqual([]);
     }
 
-    /** The long front (−Y) bottom edge, saved by hash alone. */
+    /**
+     * The long front (−Y) bottom edge, saved by hash alone. `side` names the
+     * face it borders once a turn has carried the front somewhere else.
+     */
     function frontBottomChamfer(
       document: ProjectDocument,
       derived: ProjectDocument['derived'],
       bodyId: BodyId,
-      length: number
+      length: number,
+      side: readonly ['x' | 'y', 1 | -1] = ['y', -1]
     ) {
       const body = derived.bodyRepresentations[bodyId]!;
       const front = body.topology!.edges.filter((edge) => {
         const faces = adjacentFaces(body, edge);
         return (
           faces.some((face) => isPlane(face, 'z', -1)) &&
-          faces.some((face) => isPlane(face, 'y', -1))
+          faces.some((face) => isPlane(face, side[0], side[1]))
         );
       });
       expect(front).toHaveLength(1);
@@ -729,31 +733,42 @@ describe(
       });
     }
 
+    /** The centred-post part with its Turn at `degrees`, front edge picked. */
+    async function turnedPostPart(
+      degrees: number,
+      pivot: { x: number; y: number; z: number } | undefined,
+      side?: readonly ['x' | 'y', 1 | -1]
+    ) {
+      const joined = boxWithCentredPost();
+      const turned = transformBody(joined.document, {
+        name: 'Turn',
+        targetBodyId: joined.bodyId,
+        translation: { x: 0, y: 0, z: 0 },
+        rotationDeg: { x: 0, y: 0, z: degrees },
+        ...(pivot ? { pivot } : {})
+      }).document;
+      const base = await adapter.syncDocument(turned);
+      expect(base.warnings).toEqual([]);
+      return settled({
+        document: frontBottomChamfer(turned, base, joined.bodyId, 30, side)
+          .document,
+        bodyId: joined.bodyId
+      });
+    }
+
     it.each([
       ['about the origin', undefined],
       // The post's rim stays where it was, so the frame looks fixed by its
-      // anchors alone; the x and y planes moving together refuses it.
+      // anchors alone; the x and y planes moving together.
       ['about the post', { x: 15, y: 9, z: 0 }]
     ] as const)(
-      'refuses to carry a hash-only pick through a 90° turn %s',
+      'carries a hash-only pick through a 90° turn %s onto the edge that turned (#2274)',
       async (_, pivot) => {
-        const joined = boxWithCentredPost();
-        const turned = transformBody(joined.document, {
-          name: 'Turn',
-          targetBodyId: joined.bodyId,
-          translation: { x: 0, y: 0, z: 0 },
-          rotationDeg: { x: 0, y: 0, z: 0 },
-          ...(pivot ? { pivot } : {})
-        }).document;
-        const base = await adapter.syncDocument(turned);
-        expect(base.warnings).toEqual([]);
-        const model = await settled({
-          document: frontBottomChamfer(turned, base, joined.bodyId, 30)
-            .document,
-          bodyId: joined.bodyId
-        });
+        const model = await turnedPostPart(0, pivot);
         // The same labels in the same multiset after a quarter turn: the
-        // old short 18 mm edge now sits at −Y and would read as the pick.
+        // old short 18 mm edge now sits at −Y and would read as the pick by
+        // structure alone. The Turn's own motion says where the pick went:
+        // the 30 mm edge now on the +X side.
         const turn = feature(model.document, 'Turn');
         if (turn.data.featureKind !== 'transform') throw new Error('no turn');
         const edited = updateFeature(model.document, {
@@ -769,8 +784,20 @@ describe(
           deferTopology: true,
           proposeCarry: true
         });
-        expect(preview.warnings.length).toBeGreaterThan(0);
-        expectRefused(await validate(edited), 'Front break');
+        expect(preview.warnings).toEqual([]);
+        const commit = await validate(edited);
+        expect(commit.warnings).toEqual([]);
+        const { persisted, reopened } = await persistedAndReopened(
+          edited,
+          commit
+        );
+        expectSameAsFreshPick(
+          persisted,
+          reopened,
+          model.bodyId,
+          await turnedPostPart(90, pivot, ['x', 1]),
+          ['Front break']
+        );
       }
     );
 
@@ -1352,6 +1379,8 @@ describe(
         boss: { width: number; height: number };
         at: { x: number; y: number };
         edge: { x: number; y: number };
+        /** The Turn's angle about z when the edge is picked. */
+        turn?: number;
       }) {
         const disk = addPrimitiveFeature(
           createProjectDocument('Disk with boss', user),
@@ -1380,7 +1409,7 @@ describe(
           name: 'Turn',
           targetBodyId: joined.bodyId,
           translation: { x: 0, y: 0, z: 0 },
-          rotationDeg: { x: 0, y: 0, z: 0 }
+          rotationDeg: { x: 0, y: 0, z: options.turn ?? 0 }
         }).document;
         const base = await adapter.syncDocument(turned);
         expect(base.warnings).toEqual([]);
@@ -1423,27 +1452,70 @@ describe(
         });
       }
 
-      it('refuses to carry through a 180° turn that looks like a move', async () => {
+      /**
+       * The pick carried across the Turn's edit is the edge the Turn took it
+       * to, never the edge that came to sit where it was.
+       */
+      async function expectCarriedTo(
+        model: Model,
+        degrees: number,
+        reference: Model
+      ) {
+        const candidate = turnedTo(model, degrees);
+        const commit = await validate(candidate);
+        expect(commit.warnings).toEqual([]);
+        const { persisted, reopened } = await persistedAndReopened(
+          candidate,
+          commit
+        );
+        expectSameAsFreshPick(persisted, reopened, model.bodyId, reference, [
+          'Boss break'
+        ]);
+      }
+
+      it('carries through a 180° turn that looks like a move, onto the edge that turned (#2274)', async () => {
         // The boss goes from x∈[3,7] to x∈[−7,−3]: only the x planes move,
         // and the rims stay put. The turned edge is at (−7, −2); the edge
-        // where the old one sat is at (−3, 2). Only the edit tells them apart.
+        // where the old one sat is at (−3, 2). Only the edit tells them
+        // apart, and the Turn's motion takes the pick to (−7, −2).
+        const boss = { width: 4, height: 4 };
         const model = await diskWithBoss({
-          boss: { width: 4, height: 4 },
+          boss,
           at: { x: 3, y: -2 },
           edge: { x: 7, y: 2 }
         });
-        expectRefused(await validate(turnedTo(model, 180)), 'Boss break');
+        await expectCarriedTo(
+          model,
+          180,
+          await diskWithBoss({
+            boss,
+            at: { x: 3, y: -2 },
+            edge: { x: -7, y: -2 },
+            turn: 180
+          })
+        );
       });
 
-      it('refuses to carry through a 90° turn of a boss centred off-axis', async () => {
+      it('carries through a 90° turn of a boss centred off-axis, onto the edge that turned (#2274)', async () => {
         // The boss at x∈[3,7], y∈[3,7] turns to x∈[−7,−3], y∈[3,7]: the y
         // planes stay, the x planes move along one line, the rims anchor.
+        // The edge at (7, 7) turns to (−7, 7).
+        const boss = { width: 4, height: 4 };
         const model = await diskWithBoss({
-          boss: { width: 4, height: 4 },
+          boss,
           at: { x: 3, y: 3 },
           edge: { x: 7, y: 7 }
         });
-        expectRefused(await validate(turnedTo(model, 90)), 'Boss break');
+        await expectCarriedTo(
+          model,
+          90,
+          await diskWithBoss({
+            boss,
+            at: { x: 3, y: 3 },
+            edge: { x: -7, y: 7 },
+            turn: 90
+          })
+        );
       });
 
       it('carries a boss width edit to the edge a fresh pick takes', async () => {
@@ -1679,7 +1751,12 @@ describe(
     describe('a part with equal sides', () => {
       const square = { width: 20, height: 20, depth: 24 };
 
-      async function squarePart(dimensions = square, turn = true) {
+      async function squarePart(
+        dimensions = square,
+        turn = true,
+        degrees = 0,
+        side?: readonly ['x' | 'y', 1 | -1]
+      ) {
         // The post stays where the square part centres it.
         const joined = boxWithCentredPost(dimensions, { x: 10, y: 10 });
         const turned = turn
@@ -1687,7 +1764,7 @@ describe(
               name: 'Turn',
               targetBodyId: joined.bodyId,
               translation: { x: 0, y: 0, z: 0 },
-              rotationDeg: { x: 0, y: 0, z: 0 }
+              rotationDeg: { x: 0, y: 0, z: degrees }
             }).document
           : joined.document;
         const base = await adapter.syncDocument(turned);
@@ -1697,7 +1774,8 @@ describe(
             turned,
             base,
             joined.bodyId,
-            dimensions.width
+            dimensions.width,
+            side
           ).document,
           bodyId: joined.bodyId
         });
@@ -1718,11 +1796,23 @@ describe(
         });
       }
 
-      it('refuses a quarter turn about the origin', async () => {
+      it('carries a quarter turn about the origin onto the edge that turned (#2274)', async () => {
+        // About the origin the square part moves off itself: the front
+        // bottom edge turns onto the +X side.
         const model = await squarePart();
-        expectRefused(
-          await validate(turnedBy(model, 90)),
-          'Front break'
+        const candidate = turnedBy(model, 90);
+        const commit = await validate(candidate);
+        expect(commit.warnings).toEqual([]);
+        const { persisted, reopened } = await persistedAndReopened(
+          candidate,
+          commit
+        );
+        expectSameAsFreshPick(
+          persisted,
+          reopened,
+          model.bodyId,
+          await squarePart(square, true, 90, ['x', 1]),
+          ['Front break']
         );
       });
 

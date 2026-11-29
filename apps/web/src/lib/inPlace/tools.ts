@@ -7858,6 +7858,10 @@ const fillet: InPlaceToolSpec = {
       slots.edges.length > 0
     ) {
       const vertices = filletSelectionVertices(slots.edges);
+      // A station is placed from the edge's named end, so an edge the body
+      // does not name cannot hold one; Start and end needs no name (#2282).
+      if (!vertices && alongEdge(options))
+        return 'Along the edge needs an edge the body names, to measure the station from; choose Start and end for this edge.';
       if (!vertices)
         return 'Each corner needs edges the body names; pick them again on the rebuilt body.';
       if (vertices.length > FILLET_VERTEX_SLOTS)

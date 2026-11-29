@@ -54,6 +54,23 @@
  *    face with neither its own name nor a named neighbour is no evidence,
  *    and refuses.
  *
+ * A rigid Move is the one other edit that may carry (#2274). When the only
+ * upstream difference is the placement of one in-place Move
+ * (`rigidMoveEditDelta`), the motion it applied is known exactly, so no
+ * structural comparison is needed to say where an edge went. The carry then
+ * requires, against the most recent record that admits that delta:
+ *
+ * a. The whole input moved with it. Every recorded edge, moved by the delta,
+ *    matches exactly one edge of the new input by exact witness, no two
+ *    recorded edges claim the same one, and the new input has no other
+ *    edges. A later feature that combined the moved body with one that
+ *    stayed fails this, since the edges that stayed do not follow the delta.
+ * b. Each picked edge, moved by the delta, matches exactly one edge; none,
+ *    or two, refuses. A pick whose stored hash still resolves must resolve
+ *    to the edge the delta takes it to.
+ * c. 5 and 6 above: the target's own hash names it alone, and it reads as
+ *    the picked edge did, from the same named faces.
+ *
  * Anything else — no record for this input, a changed structure, a stored
  * hash that resolves to an edge whose label disagrees with the record —
  * refuses exactly as before. Every refusal names its
@@ -73,8 +90,11 @@ import type { RemusKernel } from './remus-runtime';
 import { faceWitnessOf } from './exact-witnesses';
 import {
   onlyDimensionEdits,
+  rigidMoveEditDelta,
   type UpstreamSnapshot
 } from './exact-carry-edit-gate';
+import { transformRemusWitness } from './remus-lineage';
+import { topologyWitnessesNearlyEqual } from './topology-lineage';
 
 /** Refinement rounds: enough to separate a part's sides by what they meet. */
 const ROUNDS = 6;
@@ -113,6 +133,9 @@ export interface LayoutEdge {
  * - `carry_provenance_changed`: the edge in the picked edge's role comes
  *   from a different upstream feature than the one picked, or a named face
  *   changed producer.
+ * - `carry_rigid_mismatch`: the edit was a rigid Move, but the input did not
+ *   follow it as a whole: a recorded edge has no image, or a stored hash
+ *   that still resolves names an edge the Move did not take it to.
  */
 export type CarryRefusalReason =
   | 'carry_no_record'
@@ -123,7 +146,8 @@ export type CarryRefusalReason =
   | 'carry_frame_moved'
   | 'carry_multi_axis'
   | 'carry_provenance_unavailable'
-  | 'carry_provenance_changed';
+  | 'carry_provenance_changed'
+  | 'carry_rigid_mismatch';
 
 export type CarryResult =
   | { carried: Map<number, number>; refused?: undefined }
@@ -172,6 +196,13 @@ export interface SelectionRecord {
   selection: string;
   /** The features up to the modifier on the build that recorded this. */
   upstream: UpstreamSnapshot;
+  /**
+   * Every edge's witness on that build, and which of them each stored hash
+   * resolved to there, for a rigid Move's carry (#2274). Absent on a record
+   * restored from a session saved before it was kept, which a rigid carry
+   * then refuses.
+   */
+  witnesses?: { edges: EdgeWitnessV1[]; picked: Map<number, number> };
 }
 
 /** {@link EdgeSelectionMemory.exportProject}: key, layouts, latest layout. */
@@ -576,7 +607,14 @@ export function rememberEdgeSelection(
   }
   const current = layout ?? edgeTopologyLayout(kernel, solid, edges);
   const previous = memory.lookup(key, current.signature);
-  if (previous) {
+  // Labels read directions, so a rigid Move turns them: after one (the build
+  // a rigid carry made, #2274) a same-structure record may label the moved
+  // pick differently without saying anything about whom it names.
+  const turned = (record: SelectionRecord) => {
+    const now = upstream();
+    return now !== null && rigidMoveEditDelta(record.upstream, now) !== null;
+  };
+  if (previous && !turned(previous)) {
     for (const { storedHash, handle } of selected) {
       const recorded = previous.selected.get(storedHash);
       if (recorded !== undefined && recorded !== current.labels.get(handle)) {
@@ -630,7 +668,16 @@ export function rememberEdgeSelection(
     planes: current.planes,
     hashSet,
     selection,
-    upstream: snapshot
+    upstream: snapshot,
+    witnesses: {
+      edges: edges.map((edge) => edge.witness),
+      picked: new Map(
+        selected.map(({ storedHash, handle }) => [
+          storedHash,
+          edges.findIndex((edge) => edge.handle === handle)
+        ])
+      )
+    }
   });
 }
 
@@ -656,11 +703,23 @@ export function carryEdgeSelection(
     refused: reason
   });
   const record = memory.lookup(key, layout.signature);
-  if (!record || !upstream) return refuse('carry_no_record');
+  if (!upstream) return refuse('carry_no_record');
   // Only a dimension edit may be carried across: a turn or a mirror can
   // leave a solid no comparison tells from a resize (`exact-carry-edit-gate`).
-  if (!onlyDimensionEdits(record.upstream, upstream)) {
-    return refuse('carry_not_dimension_edit');
+  // A rigid Move is the exception, because its motion is known exactly.
+  if (!record || !onlyDimensionEdits(record.upstream, upstream)) {
+    return (
+      carryAcrossRigidMove(
+        memory,
+        key,
+        layout,
+        edges,
+        direct,
+        missing,
+        upstream,
+        identity
+      ) ?? refuse(record ? 'carry_not_dimension_edit' : 'carry_no_record')
+    );
   }
 
   for (const { storedHash, handle } of direct) {
@@ -739,4 +798,111 @@ export function carryEdgeSelection(
   }
 
   return { carried };
+}
+
+/**
+ * The carry across a rigid Move (conditions a–c in the module comment), or
+ * null when no record of this feature admits one, so the caller refuses as
+ * it did before.
+ */
+function carryAcrossRigidMove(
+  memory: EdgeSelectionMemory,
+  key: string,
+  layout: EdgeTopologyLayout,
+  edges: readonly LayoutEdge[],
+  direct: readonly { storedHash: number; handle: number }[],
+  missing: readonly number[],
+  upstream: UpstreamSnapshot,
+  identity: FaceIdentity
+): CarryResult | null {
+  let record: SelectionRecord | undefined;
+  let delta: Float64Array | null = null;
+  for (const candidate of memory.recordsFor(key).reverse()) {
+    if (!candidate.witnesses) continue;
+    delta = rigidMoveEditDelta(candidate.upstream, upstream);
+    if (delta) {
+      record = candidate;
+      break;
+    }
+  }
+  if (!record?.witnesses || !delta) return null;
+  const recorded = record.witnesses;
+  const refuse = (reason: CarryRefusalReason): CarryResult => ({
+    refused: reason
+  });
+  const moved = rigidEdgeImages(recorded.edges, edges, Array.from(delta));
+  if (moved.refused !== undefined) return refuse(moved.refused);
+
+  // The recorded edge a stored hash resolved to on the recording build. That
+  // build may itself have carried it, so its own hash need not be this one.
+  const recordedIndex = (hash: number): number | null => {
+    const index = recorded.picked.get(hash);
+    return index === undefined || index < 0 ? null : index;
+  };
+  for (const { storedHash, handle } of direct) {
+    const index = recordedIndex(storedHash);
+    if (index === null) return refuse('carry_ambiguous');
+    if (moved.images[index] !== handle) return refuse('carry_rigid_mismatch');
+  }
+  const carried = new Map<number, number>();
+  for (const hash of missing) {
+    const index = recordedIndex(hash);
+    if (index === null) return refuse('carry_ambiguous');
+    carried.set(hash, moved.images[index]!);
+  }
+  // The carry is a proposal to store each target's own hash, which must name
+  // exactly that edge.
+  const unique = uniqueHashes(edges);
+  const ownHash = new Map(edges.map((edge) => [edge.handle, edge.hash]));
+  for (const target of carried.values()) {
+    if (unique.get(ownHash.get(target)!) !== target) {
+      return refuse('carry_hash_not_unique');
+    }
+  }
+  for (const [hash, target] of carried) {
+    const provenance = record.provenance.get(hash);
+    const current = edgeProvenance(layout, target, identity);
+    if (provenance === undefined || current === null) {
+      return refuse('carry_provenance_unavailable');
+    }
+    if (provenance !== current) return refuse('carry_provenance_changed');
+  }
+  return { carried };
+}
+
+/**
+ * Where a rigid motion took each recorded edge: the one edge of the new
+ * input whose exact witness matches the recorded witness moved by
+ * `matrix`, by the same near-equality the transform lineage uses
+ * (`propagateRemusRigidTransformLineage`). Refuses unless that is a
+ * one-to-one correspondence onto every edge of the new input: two edges
+ * matching one recorded edge, or one edge claimed twice, is ambiguous; a
+ * recorded edge with no match, or a count that differs, is not this motion.
+ */
+export function rigidEdgeImages(
+  recorded: readonly EdgeWitnessV1[],
+  edges: readonly LayoutEdge[],
+  matrix: readonly number[]
+):
+  | { images: number[]; refused?: undefined }
+  | { images?: undefined; refused: CarryRefusalReason } {
+  if (recorded.length !== edges.length) {
+    return { refused: 'carry_rigid_mismatch' };
+  }
+  const images: number[] = [];
+  const claimed = new Set<number>();
+  for (const witness of recorded) {
+    const expected = transformRemusWitness('edge', witness, matrix);
+    if (!expected) return { refused: 'carry_rigid_mismatch' };
+    const matches = edges.filter((edge) =>
+      topologyWitnessesNearlyEqual('edge', expected, edge.witness)
+    );
+    if (matches.length > 1) return { refused: 'carry_ambiguous' };
+    if (matches.length === 0) return { refused: 'carry_rigid_mismatch' };
+    const handle = matches[0]!.handle;
+    if (claimed.has(handle)) return { refused: 'carry_ambiguous' };
+    claimed.add(handle);
+    images.push(handle);
+  }
+  return { images };
 }

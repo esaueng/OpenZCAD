@@ -28,7 +28,9 @@
  * removed, reordered or suppressed, a sketch plane, a constraint added, or
  * a line or arc redrawn. A refusal is what the build did before carrying
  * existed, so an edit missing from the list costs a re-pick, never a wrong
- * edge.
+ * edge. A new placement of one plain Move is judged separately by
+ * {@link rigidMoveEditDelta}: there the motion itself is known, and the carry
+ * follows it rather than comparing structure (#2274).
  *
  * Two further rules close what the document alone cannot show:
  *
@@ -62,6 +64,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import type { ExactBuildResult } from './exact-types';
+import { composeAffine, transformMatrix } from './exact-math';
 
 /** What the features up to an edge modifier were, for one build. */
 export interface UpstreamSnapshot {
@@ -387,8 +390,14 @@ export function upstreamSnapshot(
       }
     }
     for (const constraint of node.constraints ?? []) {
-      const data = constraint.data as { constraintKind: string; value?: ParamValue };
-      if (LENGTH_CONSTRAINTS.has(data.constraintKind) && data.value !== undefined)
+      const data = constraint.data as {
+        constraintKind: string;
+        value?: ParamValue;
+      };
+      if (
+        LENGTH_CONSTRAINTS.has(data.constraintKind) &&
+        data.value !== undefined
+      )
         sizes.set(
           `${constraint.constraintId}:value`,
           resolveSize(data.value, scope, document.units)
@@ -468,7 +477,9 @@ export function onlyDimensionEdits(
   for (const [sketchId, was] of before.sketches) {
     const now = after.sketches.get(sketchId);
     if (!now) return false;
-    if (canonical(sketchResidue(was.node)) !== canonical(sketchResidue(now.node)))
+    if (
+      canonical(sketchResidue(was.node)) !== canonical(sketchResidue(now.node))
+    )
       return false;
     if (was.objects.size !== now.objects.size) return false;
     for (const [objectId, object] of was.objects) {
@@ -510,4 +521,160 @@ export function onlyDimensionEdits(
     if (residues.some((residue) => use.test(residue))) return false;
   }
   return true;
+}
+
+/** Below this a delta's linear block reads as orthonormal. */
+const RIGID_EPSILON = 1e-9;
+
+/**
+ * The world matrix one in-place Move applies, as the build resolves it
+ * (`resolveTransformFeature`), or null when it is not a plain authored
+ * placement: a copy, a turn about a datum axis or a coordinate-system
+ * alignment reads geometry the edit may also have moved.
+ */
+function plainMoveMatrix(
+  data: unknown,
+  scope: Readonly<Record<string, number>>,
+  units: string
+): Float64Array | null {
+  const move = data as Extract<
+    FeatureNode['data'],
+    { featureKind: 'transform' }
+  >;
+  if (move.copy || move.axisRotation || move.csysAlign) return null;
+  const { translation, rotationDeg, scale, pivot } = move.transform;
+  const value = (parameter: ParamValue) =>
+    resolveParamValue(
+      parameter,
+      scope,
+      'transform',
+      units as ProjectDocument['units']
+    );
+  try {
+    const factor = scale === undefined ? 1 : value(scale);
+    if (!Number.isFinite(factor) || factor <= 0) return null;
+    const vector = (input: typeof translation) => ({
+      x: value(input.x),
+      y: value(input.y),
+      z: value(input.z)
+    });
+    const matrix = transformMatrix(
+      vector(translation),
+      vector(rotationDeg),
+      factor,
+      pivot && vector(pivot)
+    );
+    return matrix.every(Number.isFinite) ? matrix : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `matrix⁻¹` for an affine matrix whose linear block is `s · R`. */
+function invertSimilarity(matrix: Float64Array): Float64Array | null {
+  const scale = Math.cbrt(
+    matrix[0]! * (matrix[5]! * matrix[10]! - matrix[6]! * matrix[9]!) -
+      matrix[1]! * (matrix[4]! * matrix[10]! - matrix[6]! * matrix[8]!) +
+      matrix[2]! * (matrix[4]! * matrix[9]! - matrix[5]! * matrix[8]!)
+  );
+  if (!(scale > 0)) return null;
+  const inverse = new Float64Array(16);
+  const factor = 1 / (scale * scale);
+  for (let row = 0; row < 3; row += 1) {
+    for (let column = 0; column < 3; column += 1) {
+      inverse[row * 4 + column] = matrix[column * 4 + row]! * factor;
+    }
+  }
+  for (let row = 0; row < 3; row += 1) {
+    inverse[row * 4 + 3] = -(
+      inverse[row * 4]! * matrix[3]! +
+      inverse[row * 4 + 1]! * matrix[7]! +
+      inverse[row * 4 + 2]! * matrix[11]!
+    );
+  }
+  inverse[15] = 1;
+  return inverse;
+}
+
+/** Whether the linear block is a proper rotation: orthonormal, det +1. */
+function isProperRotation(matrix: Float64Array): boolean {
+  for (let row = 0; row < 3; row += 1) {
+    for (let other = row; other < 3; other += 1) {
+      let dot = 0;
+      for (let k = 0; k < 3; k += 1) {
+        dot += matrix[row * 4 + k]! * matrix[other * 4 + k]!;
+      }
+      if (Math.abs(dot - (row === other ? 1 : 0)) > RIGID_EPSILON) return false;
+    }
+  }
+  const determinant =
+    matrix[0]! * (matrix[5]! * matrix[10]! - matrix[6]! * matrix[9]!) -
+    matrix[1]! * (matrix[4]! * matrix[10]! - matrix[6]! * matrix[8]!) +
+    matrix[2]! * (matrix[4]! * matrix[9]! - matrix[5]! * matrix[8]!);
+  return (
+    Math.abs(determinant - 1) <= RIGID_EPSILON &&
+    matrix[12] === 0 &&
+    matrix[13] === 0 &&
+    matrix[14] === 0 &&
+    matrix[15] === 1
+  );
+}
+
+/**
+ * The rigid motion an upstream edit applied, when the edit is nothing but a
+ * new placement of one in-place Move (#2274): its translation, rotation or
+ * pivot. Every other feature, sketch, parameter and resolved frame up to the
+ * modifier must be exactly as it was, and the Move must be a plain authored
+ * placement with the same scale. Returns `after · before⁻¹` as a row-major
+ * 4×4 matrix, or null for any other edit.
+ *
+ * The delta is what the Move did to its own target. It says nothing yet
+ * about the modifier's input: a later feature may combine the moved body
+ * with one that stayed. The carry proves that separately, edge by edge.
+ */
+export function rigidMoveEditDelta(
+  before: UpstreamSnapshot,
+  after: UpstreamSnapshot
+): Float64Array | null {
+  if (before.units !== after.units) return null;
+  if (before.resolved !== after.resolved) return null;
+  if (canonical(before.scope) !== canonical(after.scope)) return null;
+  if (canonical(before.sizes) !== canonical(after.sizes)) return null;
+  if (canonical(before.sketches) !== canonical(after.sketches)) return null;
+  if (before.features.length !== after.features.length) return null;
+  let moved: number | null = null;
+  for (let index = 0; index < before.features.length; index += 1) {
+    const was = before.features[index]!;
+    const now = after.features[index]!;
+    if (
+      was.featureId !== now.featureId ||
+      was.featureKind !== now.featureKind ||
+      was.suppressed !== now.suppressed
+    ) {
+      return null;
+    }
+    if (canonical(was.data) === canonical(now.data)) continue;
+    if (moved !== null || was.featureKind !== 'transform' || was.suppressed)
+      return null;
+    moved = index;
+  }
+  if (moved === null) return null;
+  const was = before.features[moved]!.data as Extract<
+    FeatureNode['data'],
+    { featureKind: 'transform' }
+  >;
+  const now = after.features[moved]!.data as typeof was;
+  // Only the placement changed: the target, the scale and the wiring stayed.
+  const residue = (data: typeof was) =>
+    canonical({
+      ...data,
+      transform: { ...data.transform, translation: 0, rotationDeg: 0, pivot: 0 }
+    });
+  if (residue(was) !== residue(now)) return null;
+  const from = plainMoveMatrix(was, before.scope, before.units);
+  const to = plainMoveMatrix(now, after.scope, after.units);
+  const inverse = from && invertSimilarity(from);
+  if (!to || !inverse) return null;
+  const delta = composeAffine(to, inverse);
+  return isProperRotation(delta) ? delta : null;
 }
