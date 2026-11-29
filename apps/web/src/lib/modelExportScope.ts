@@ -1,29 +1,85 @@
 import {
+  assemblyComponentBodies,
   assemblyRowDraw,
   assemblyRowDrawnParts,
   documentForConfigurationExport,
-  type AssemblyRowDraw
+  type AssemblyRowDraw,
+  type AssemblyRowFailure
 } from '@openzcad/document-core';
-import { ownEntry, type BodyId, type ProjectDocument } from '@openzcad/shared';
+import {
+  ownEntry,
+  type AssemblyComponent,
+  type BodyId,
+  type ProjectDocument
+} from '@openzcad/shared';
+import {
+  omittedFailedHistoryBodies,
+  type OmittedExportBody
+} from './exportOmissions';
 import type { ExportScopeBody } from './exportScope';
 
 /** No part shows another configuration. */
 export const NO_ROW_DRAW: AssemblyRowDraw = {
   fromRow: new Map(),
-  removed: new Set()
+  removed: new Set(),
+  failed: new Map()
 };
+
+/**
+ * For `assemblyRowDrawnParts`: the feature whose failure in a part's own
+ * row left the part without a body, read from that row build's warning
+ * record (`omittedFailedHistoryBodies`: a body the row records, on a failed
+ * feature's branch, that nothing was built for). The part follows its body
+ * as `assemblyComponentBodies` does, so a failure of a later step that
+ * remakes the body counts too. Null when the row left the part out on
+ * purpose, or carries no record.
+ */
+export function rowFailureReader(): (
+  built: ProjectDocument,
+  component: AssemblyComponent
+) => AssemblyRowFailure | null {
+  const omittedIn = new WeakMap<
+    ProjectDocument,
+    Map<BodyId, OmittedExportBody>
+  >();
+  return (built, component) => {
+    let omitted = omittedIn.get(built);
+    if (!omitted) {
+      omitted = new Map(
+        omittedFailedHistoryBodies(built).map((entry) => [entry.bodyId, entry])
+      );
+      omittedIn.set(built, omitted);
+    }
+    if (omitted.size === 0 || !built.assembly) return null;
+    const bodyId = assemblyComponentBodies(
+      { ...built, assembly: { ...built.assembly, components: [component] } },
+      (candidate) => omitted.has(candidate)
+    ).get(component.id);
+    const entry = bodyId ? omitted.get(bodyId) : undefined;
+    return entry
+      ? { featureId: entry.featureId, featureName: entry.featureName }
+      : null;
+  };
+}
 
 /**
  * F06: what Assemble draws from other configuration rows, as an export of
  * the model reads it. `rowDocument` gives a row built from the document as
  * it now stands; a part whose row is not built (outside Assemble, or while
- * it rebuilds) counts as drawn from it, and the exact export decides.
+ * it rebuilds) counts as drawn from it, and the exact export decides. A
+ * part whose built row failed to make its body is in `failed`, with the
+ * failed feature, when the row's document carries its warning record.
  */
 export function exportRowDraw(
   document: ProjectDocument,
   rowDocument: (rowId: string) => ProjectDocument | null | undefined
 ): AssemblyRowDraw {
-  const parts = assemblyRowDrawnParts(document, rowDocument);
+  const parts = assemblyRowDrawnParts(
+    document,
+    rowDocument,
+    undefined,
+    rowFailureReader()
+  );
   return parts.length === 0 ? NO_ROW_DRAW : assemblyRowDraw(parts);
 }
 
@@ -48,13 +104,36 @@ export function rowDrawnHiddenBodyIds(
 }
 
 /**
+ * The bodies an export counts as hidden: `rowDrawnHiddenBodyIds`, without
+ * a body Assemble leaves undrawn only because its part's own row failed to
+ * build it (`draw.failed`). That body is missing from the file, not hidden,
+ * and `exportScopeBodies` holds it out as a failed one; a hide in this
+ * browser (`local`) still hides it like any body.
+ */
+export function exportHiddenBodyIds(
+  base: ReadonlySet<string>,
+  local: ReadonlySet<string>,
+  draw: AssemblyRowDraw
+): ReadonlySet<string> {
+  const hidden = rowDrawnHiddenBodyIds(base, local, draw);
+  if (draw.failed.size === 0) return hidden;
+  const counted = new Set(hidden);
+  for (const bodyId of draw.failed.keys())
+    if (!local.has(bodyId)) counted.delete(bodyId);
+  return counted;
+}
+
+/**
  * The bodies `exportScope` chooses from for File › Export, the palette and
  * the desktop menu: every body the model builds, and (F06) each body
  * Assemble draws from a part's own configuration row (`draw`), whether or
  * not the active row builds or shows one for it. Such a body is in the
  * scope like any shown body, so its export reaches the kernel's refusal
- * naming the part rather than leaving it out unsaid. `isHidden` is
- * `rowDrawnHiddenBodyIds`: what Assemble does not draw is not in a file.
+ * naming the part rather than leaving it out unsaid. A body its part's own
+ * row failed to build (`draw.failed`) is in the scope too, held out like a
+ * body a failed feature stands in for, so the scope counts it as left out
+ * by a failure. `isHidden` is `exportHiddenBodyIds`: what Assemble does not
+ * draw is not in a file.
  */
 export function exportScopeBodies(
   document: ProjectDocument,
@@ -69,17 +148,18 @@ export function exportScopeBodies(
       exportable:
         ((body.exportableStep || body.meshReference === true) &&
           !body.consumed) ||
-        draw.fromRow.has(body.bodyId),
+        draw.fromRow.has(body.bodyId) ||
+        draw.failed.has(body.bodyId),
       hidden: isHidden(body.bodyId),
-      withheld: isWithheld(body.bodyId)
+      withheld: isWithheld(body.bodyId) || draw.failed.has(body.bodyId)
     });
-  for (const bodyId of draw.fromRow.keys())
+  for (const bodyId of [...draw.fromRow.keys(), ...draw.failed.keys()])
     if (!bodies.has(bodyId))
       bodies.set(bodyId, {
         bodyId,
         exportable: true,
         hidden: isHidden(bodyId),
-        withheld: false
+        withheld: draw.failed.has(bodyId)
       });
   return [...bodies.values()];
 }
@@ -96,6 +176,7 @@ export function exportScopeBodyName(
   return (
     ownEntry(document.derived.bodyRepresentations, bodyId)?.name ??
     draw.fromRow.get(bodyId)?.componentName ??
+    draw.failed.get(bodyId)?.componentName ??
     bodyId
   );
 }

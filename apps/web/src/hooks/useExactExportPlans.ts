@@ -14,7 +14,11 @@ export interface ExactExportRequest {
   document: ProjectDocument;
   /** Another configuration row, as an opaque id; null for the active row. */
   rowId: string | null;
-  /** The active row's scope (`exportBodyIds`); empty for another row. */
+  /**
+   * The active row's scope as it is asked for (`exportRequestBodyIds`): the
+   * bodies to write, then the ones a failed feature keeps out, which the
+   * plan leaves out and names. Empty for another row.
+   */
   bodyIds: readonly BodyId[];
 }
 

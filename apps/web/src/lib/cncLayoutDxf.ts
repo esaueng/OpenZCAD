@@ -8,13 +8,23 @@ import type { GeometryWorkerApi } from '../hooks/useGeometryWorker';
  * workspace's entry chunk carries none of it. Parts that cannot lie flat
  * are named in the status; with none left the adapter refuses by name and
  * that refusal is the status.
+ *
+ * The layout is an export of the same scope as STEP, so the worker scopes
+ * it the same way, from the kernel's plan of `target`: another
+ * configuration row (`rowId`) is applied there, a part Assemble draws from
+ * its own row refuses the layout by name, and the bodies a failed feature
+ * keeps out are left out. What the layout owes a note for (#2254, #2255)
+ * comes back with the file (`scope`), read over the bodies it laid out, so
+ * a body left out as unable to lie flat is never also said to be exported.
  */
 export async function writeCncLayoutDxf(input: {
   geometry: Pick<GeometryWorkerApi, 'exportModel'>;
   target: {
     document: ProjectDocument;
+    /** The active row's scope, as asked for; ignored for another row. */
     bodyIds: BodyId[];
-    allShownBodies: boolean;
+    /** Another configuration row of `document`, or null for the model. */
+    rowId: string | null;
   };
   units: UnitSystem;
   stem: string;
@@ -31,7 +41,7 @@ export async function writeCncLayoutDxf(input: {
       {
         units: input.units,
         cncLayout: {},
-        ...(input.target.allShownBodies ? { allShownBodies: true } : {})
+        ...(input.target.rowId !== null ? { rowId: input.target.rowId } : {})
       }
     );
     if (!('text' in result)) {
@@ -45,8 +55,9 @@ export async function writeCncLayoutDxf(input: {
     const leftOut = result.warnings.length
       ? ` Left out: ${result.warnings.join('; ')}.`
       : '';
+    const note = result.scope?.note ?? null;
     input.announce(
-      `Exported the CNC cut layout to ${fileName}, one layer per face height.${leftOut}`
+      `Exported the CNC cut layout to ${fileName}, one layer per face height.${leftOut}${note ? ` ${note}` : ''}`
     );
   } catch (error) {
     input.announce(

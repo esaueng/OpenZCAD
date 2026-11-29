@@ -71,6 +71,216 @@ describe('affected feature targets', () => {
     ]);
   });
 
+  it('follows a linked projection of an affected body to what reads it (#2254)', () => {
+    const block = addPrimitiveFeature(
+      createProjectDocument('Projected', toUserId('user_affected')),
+      {
+        name: 'Block',
+        primitiveKind: 'box',
+        dimensions: { width: 20, height: 10, depth: 5 }
+      }
+    );
+    const blockId = block.bodyOrder[0]!;
+    const scaled = transformBody(block, {
+      name: 'Scale',
+      targetBodyId: blockId,
+      translation: { x: 0, y: 0, z: 0 },
+      scale: 2
+    }).document;
+    const line = (x1: number, y1: number, x2: number, y2: number) => ({
+      objectKind: 'line' as const,
+      x1,
+      y1,
+      x2,
+      y2
+    });
+    // Marks stored sketch objects as linked projections of `bodyId`'s
+    // edges. The walk reads the link alone; which edge is the build's.
+    const project = (
+      document: ProjectDocument,
+      objectIds: readonly string[],
+      bodyId: BodyId
+    ): ProjectDocument => {
+      const next = structuredClone(document);
+      for (const objectId of objectIds) {
+        const node = next.nodes[objectId];
+        if (node?.kind !== 'sketch-object')
+          throw new Error('Not a sketch object.');
+        (node.data as { projection?: unknown }).projection = {
+          mode: 'linked',
+          source: { bodyId, edgeReference: {} }
+        };
+      }
+      return next;
+    };
+    // Four lines projected from the Block's top edges, and beside them a
+    // rectangle drawn on its own. The sketch is on a fixed plane, so only
+    // the projections tie it to the Block.
+    const sketched = addSketchFeature(scaled, {
+      name: 'Outline',
+      planeRef: { type: 'canonical', plane: 'XY', offset: 8 },
+      objects: [
+        line(-10, -5, 10, -5),
+        line(10, -5, 10, 5),
+        line(10, 5, -10, 5),
+        line(-10, 5, -10, -5),
+        {
+          objectKind: 'rectangle',
+          width: 4,
+          height: 4,
+          centerX: 40,
+          centerY: 40
+        }
+      ]
+    });
+    const objectIds = findSketch(sketched.document, sketched.sketchId)!
+      .objectIds as string[];
+    const plate = extrudeSketch(sketched.document, {
+      name: 'Plate',
+      sketchId: sketched.sketchId,
+      distance: 3,
+      profiles: [{ all: true, sourceEntityIds: objectIds.slice(0, 4) }]
+    });
+    const pad = extrudeSketch(plate.document, {
+      name: 'Pad',
+      sketchId: sketched.sketchId,
+      distance: 2,
+      profiles: [{ all: true, sourceEntityIds: objectIds.slice(4) }]
+    });
+    const scale = listFeaturesInOrder(pad.document).find(
+      (feature) => feature.name === 'Scale'
+    )!;
+    const names = (document: ProjectDocument) =>
+      affectedFeatureTargets(document, scale.featureId).map(
+        ({ featureName, resultBodyId }) => [featureName, resultBodyId]
+      );
+    // Unprojected, the sketch on a fixed plane has nothing of the Block's.
+    expect(names(pad.document)).toEqual([['Scale', blockId]]);
+    // The Plate is built from the Block's edges, so from whatever stands
+    // under the Block's id; the Pad's own rectangle follows nothing.
+    const projected = project(pad.document, objectIds.slice(0, 4), blockId);
+    expect(names(projected)).toEqual([
+      ['Scale', blockId],
+      ['Plate', plate.bodyId]
+    ]);
+    // A saved document with a second, independent sketch node under the
+    // same id: the kernel reads the first (`findSketch`), so the walk must
+    // too, and still carries the Plate.
+    const duplicated = structuredClone(projected);
+    const [key, original] = Object.entries(duplicated.nodes).find(
+      ([, node]) =>
+        node.kind === 'sketch' &&
+        (node as { sketchId?: string }).sketchId === sketched.sketchId
+    )!;
+    duplicated.nodes[`${key}_twin`] = {
+      ...structuredClone(original),
+      objectIds: []
+    } as (typeof duplicated.nodes)[string];
+    expect(names(duplicated)).toEqual([
+      ['Scale', blockId],
+      ['Plate', plate.bodyId]
+    ]);
+    // A further sketch projecting the Plate carries it on, for the feature
+    // that reads that projection and not for one that reads the other line.
+    const rim = addSketchFeature(projected, {
+      name: 'Rim',
+      planeRef: { type: 'canonical', plane: 'XY', offset: 13 },
+      objects: [line(-10, -5, 10, -5), line(30, 30, 40, 30)]
+    });
+    const [rimEdge, rimLine] = findSketch(rim.document, rim.sketchId)!
+      .objectIds as string[] as [string, string];
+    const cap = extrudeSketch(rim.document, {
+      name: 'Cap',
+      sketchId: rim.sketchId,
+      distance: 1,
+      profiles: [{ all: true, sourceEntityIds: [rimEdge] }]
+    });
+    const post = extrudeSketch(cap.document, {
+      name: 'Post',
+      sketchId: rim.sketchId,
+      distance: 1,
+      profiles: [{ all: true, sourceEntityIds: [rimLine] }]
+    });
+    expect(names(project(post.document, [rimEdge], plate.bodyId))).toEqual([
+      ['Scale', blockId],
+      ['Plate', plate.bodyId],
+      ['Cap', cap.bodyId]
+    ]);
+  });
+
+  it('reads a sweep saved without a profile as the kernel builds it: from the first object (#2445)', () => {
+    const block = addPrimitiveFeature(
+      createProjectDocument('Default profile', toUserId('user_affected')),
+      {
+        name: 'Block',
+        primitiveKind: 'cylinder',
+        dimensions: { radius: 3, height: 5 }
+      }
+    );
+    const blockId = block.bodyOrder[0]!;
+    const scaled = transformBody(block, {
+      name: 'Scale',
+      targetBodyId: blockId,
+      translation: { x: 0, y: 0, z: 0 },
+      scale: 2
+    }).document;
+    const rectangle = {
+      objectKind: 'rectangle' as const,
+      width: 4,
+      height: 4,
+      centerX: 40,
+      centerY: 40
+    };
+    const circle = (construction: boolean) => ({
+      objectKind: 'circle' as const,
+      radius: 3,
+      centerX: 0,
+      centerY: 0,
+      construction
+    });
+    // An Extrude saved with no `profile` or `profiles` of a sketch whose
+    // objects are `objects`, the circle a linked projection of the Block's
+    // rim.
+    const padOf = (objects: object[]) => {
+      const sketched = addSketchFeature(scaled, {
+        name: 'Outline',
+        planeRef: { type: 'canonical', plane: 'XY', offset: 8 },
+        objects: objects as never
+      });
+      const next = structuredClone(
+        extrudeSketch(sketched.document, {
+          name: 'Pad',
+          sketchId: sketched.sketchId,
+          distance: 2
+        }).document
+      );
+      const node = findSketch(next, sketched.sketchId)!
+        .objectIds.map((id) => next.nodes[id])
+        .find(
+          (entry) =>
+            entry?.kind === 'sketch-object' &&
+            entry.data.objectKind === 'circle'
+        );
+      if (node?.kind !== 'sketch-object') throw new Error('No circle.');
+      (node.data as { projection?: unknown }).projection = {
+        mode: 'linked',
+        source: { bodyId: blockId, edgeReference: {} }
+      };
+      const scale = listFeaturesInOrder(next).find(
+        (feature) => feature.name === 'Scale'
+      )!;
+      return affectedFeatureTargets(next, scale.featureId).map(
+        (target) => target.featureName
+      );
+    };
+    // (a) The kernel extrudes the rectangle drawn first, on its own: the
+    // linked circle after it is not read.
+    expect(padOf([rectangle, circle(false)])).toEqual(['Scale']);
+    // (b) The linked circle is first: the kernel extrudes it, construction
+    // or not, so the Pad follows the Block.
+    expect(padOf([circle(true), rectangle])).toEqual(['Scale', 'Pad']);
+  });
+
   it('walks only the downstream body ancestry of the edited primitive', () => {
     const cylinder = addPrimitiveFeature(
       createProjectDocument('Affected branch', toUserId('user_affected')),

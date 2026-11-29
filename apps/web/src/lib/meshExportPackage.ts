@@ -16,6 +16,7 @@ import {
 } from './meshExportUnits';
 
 import type { BodyId, ProjectDocument, UnitSystem } from '@openzcad/shared';
+import type { ExactExportFailures } from '@openzcad/kernel-adapter/exact';
 import type { MeshExportDialogFormat } from '../components/ExportDialog';
 import type { GeometryWorkerApi } from '../hooks/useGeometryWorker';
 import type { GeometryWorkerState } from '../worker/geometryWorker';
@@ -148,9 +149,31 @@ export interface MeshExportJob {
     meshReferenceNote?: string;
     /** How many bodies the file writes, as the worker counted them. */
     bodyCount?: number;
+    /**
+     * #2254, #2255: what the failures of the build the file was written
+     * from keep out of it or mark in it, as the worker read them: an exact
+     * file's from the kernel's plan, a configuration row's mesh file from
+     * that row's own build.
+     */
+    scope?: ExactExportFailures;
     /** An exact file's bodies written with a shell in separate parts. */
     shellWarnings?: readonly string[];
   }>;
+}
+
+/**
+ * What a worker export says of its own file beyond the bytes: how many
+ * bodies it holds and what its build's failures keep out of it, for a
+ * configuration row built for the file alone.
+ */
+function fileScope(result: {
+  bodyCount?: number;
+  scope?: ExactExportFailures;
+}): { bodyCount?: number; scope?: ExactExportFailures } {
+  return {
+    ...(result.bodyCount !== undefined ? { bodyCount: result.bodyCount } : {}),
+    ...(result.scope ? { scope: result.scope } : {})
+  };
 }
 
 /** What the workspace hands over for one mesh export. */
@@ -219,11 +242,13 @@ export function exportMesh(input: MeshExportRequest): void {
         ? {
             save: () =>
               saveCadBinaryFile(fileName, info.binaryFormat, result.data),
-            warnings: result.warnings.length
+            warnings: result.warnings.length,
+            ...fileScope(result)
           }
         : {
             save: () => saveCadTextFile(fileName, 'stl', result.text),
-            warnings: result.warnings.length
+            warnings: result.warnings.length,
+            ...fileScope(result)
           };
     }
   });
@@ -252,6 +277,8 @@ function exportMeshPackage(input: MeshExportRequest): void {
     target: input.target,
     label: 'Mesh package',
     produce: async (jobOptions) => {
+      // Every file of a row's package is the same row: the first says it.
+      let scope: ReturnType<typeof fileScope> | null = null;
       const files = await packageMeshExport({
         formats: [input.format, ...(extraFormats ?? [])],
         scopes: perBody
@@ -262,20 +289,24 @@ function exportMeshPackage(input: MeshExportRequest): void {
           : [{ bodyIds: target.bodyIds, stem }],
         objMaterials: Boolean(objMaterials),
         units: input.units,
-        write: (format, ids, extra) =>
-          input.exportModel(format, target.document, ids, {
+        write: async (format, ids, extra) => {
+          const result = await input.exportModel(format, target.document, ids, {
             deflection: input.deflection,
             ...tolerances,
             ...(target.allShownBodies ? { allShownBodies: true } : {}),
             units: input.units,
             ...extra,
             ...jobOptions
-          })
+          });
+          if (target.allShownBodies) scope ??= fileScope(result);
+          return result;
+        }
       });
       const body = new Blob([files.zip.slice()], { type: 'application/zip' });
       return {
         save: async () => (await saveFile(`${stem}.zip`, body)) !== 'cancelled',
-        warnings: files.warnings
+        warnings: files.warnings,
+        ...(scope ?? {})
       };
     }
   });

@@ -43,6 +43,7 @@ import type {
   MeshQualityReport,
   MassPropertiesRead,
   ExportBodySummary,
+  ExactExportFailures,
   ExactExportPlan,
   ExactExportTarget,
   PersistedHistorySession,
@@ -83,6 +84,7 @@ import { workerRefusalOf, type WorkerRefusal } from '../lib/workerRefusal';
 import { documentFontsArrived, preloadDocumentFonts } from '../lib/textFonts';
 import { KERNEL_BUILD } from '../lib/kernelBuild';
 import { resolvedForDisplay } from '../lib/sketch/parameterResolve';
+import { exportFailureReader, rowExportScope } from '../lib/rowExportScope';
 import {
   kernelSessionIdentity,
   rejectKernelSession,
@@ -238,6 +240,8 @@ export type GeometryWorkerRequest =
       /**
        * L09, the fourth 'dxf' source: the CNC-cut layout of `bodyIds` (every
        * shown body when empty or `allShownBodies`), with its part gap in mm.
+       * Scoped as STEP and IGES are: the kernel's plan of `rowId` or of the
+       * bodies (`exportCncLayout`).
        */
       cncLayout?: { gapMm?: number };
       /** 'svg' only: false paints a white background behind the curves. */
@@ -260,10 +264,11 @@ export type GeometryWorkerRequest =
        */
       allShownBodies?: boolean;
       /**
-       * #2097, #2102, F06, 'step' and 'iges': another configuration row of
-       * `document` to write, applied and solved here, as an opaque id. The
-       * file is the kernel's plan of it (`exportExact`), as
-       * 'exact-export-plan' reads it before the export.
+       * #2097, #2102, F06, 'step', 'iges' and the cut layout: another
+       * configuration row of `document` to write, applied and solved here,
+       * as an opaque id. The file is the kernel's plan of it (`exportExact`,
+       * `exportCncLayout`), as 'exact-export-plan' reads it before the
+       * export.
        */
       rowId?: string;
     }
@@ -561,6 +566,14 @@ export type GeometryExportResult =
        * `warnings`, which a STEP reads as its model PMI notes.
        */
       shellWarnings?: string[];
+      /**
+       * #2254, #2255: what the failures of the build this file was written
+       * from keep out of it or mark in it, counted and said by the export
+       * itself: STEP, IGES and the cut layout from the kernel's plan, a
+       * configuration row's STL from that row's build. The outcome reads
+       * this, never a scope the app held when the export began.
+       */
+      scope?: ExactExportFailures;
     }
   | {
       type: 'export';
@@ -570,6 +583,10 @@ export type GeometryExportResult =
       /** Transferred, not copied — a fine mesh export can be tens of MB. */
       data: Uint8Array<ArrayBuffer>;
       warnings: string[];
+      /** A configuration row's file: how many bodies it holds. */
+      bodyCount?: number;
+      /** A configuration row's file: as for a text export's `scope`. */
+      scope?: ExactExportFailures;
     }
   | {
       type: 'export';
@@ -867,14 +884,18 @@ type ExactKernel = Awaited<ReturnType<typeof createExactKernelAdapter>>;
 /**
  * F06: another row's STEP and IGES are written with the sketches its
  * parameter values drive solved again, as View draws that row, so a plan
- * and its export read the same row geometry.
+ * and its export read the same row geometry. #2254, #2255: the plan reads
+ * its builds' failures as the model on screen is read
+ * (`exportFailureReader`), so the plan a control shows and the file both
+ * leave out, count and name the same bodies.
  */
 function exactExportRowPreparer(exact: ExactKernel) {
   return {
     prepareRow: (source: ProjectDocument, row: ProjectDocument) =>
       resolvedForDisplay(source, row, (candidate, sketchId) =>
         exact.solveSketch(candidate, sketchId)
-      )
+      ),
+    failures: exportFailureReader
   };
 }
 let exactKernelStatus: 'idle' | 'loading' | 'ready' | 'failed' = 'idle';
@@ -1829,10 +1850,19 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         return;
       }
       if (request.format === 'dxf' && request.cncLayout) {
-        const layout = await exact.exportCncLayoutDxf(
+        // F06, #2254, #2255: the layout is scoped as STEP and IGES are, by
+        // the kernel's plan of the same target: another row applied here, a
+        // part pinned to another row refused by name, failed bodies left out.
+        const layout = await exact.exportCncLayout(
           document,
-          request.allShownBodies ? [] : request.bodyIds,
           {
+            rowId: request.rowId ?? null,
+            ...(request.allShownBodies || request.bodyIds.length === 0
+              ? {}
+              : { bodyIds: request.bodyIds })
+          },
+          {
+            ...exactExportRowPreparer(exact),
             ...(request.units ? { units: request.units } : {}),
             ...(request.cncLayout.gapMm !== undefined
               ? { gapMm: request.cncLayout.gapMm }
@@ -1846,7 +1876,8 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
           format: 'dxf',
           text: layout.text,
           // One warning per part left out, named as the status reads it.
-          warnings: [...layout.warnings]
+          warnings: [...layout.warnings],
+          ...(layout.failures ? { scope: layout.failures } : {})
         });
         post(stateFor('ready', request, { stale: false }));
         return;
@@ -1942,6 +1973,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
             ? { omittedMeshReferences: plan.meshReferences }
             : {}),
           ...(plan.note ? { meshReferenceNote: plan.note } : {}),
+          ...(plan.failures ? { scope: plan.failures } : {}),
           ...(report.shellWarnings.length > 0
             ? { shellWarnings: report.shellWarnings }
             : {})
@@ -1950,9 +1982,30 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         post(stateFor('ready', request, { stale: false }));
         return;
       }
-      const exportBodyIds = request.allShownBodies
-        ? await exact.documentExportBodyIds(document)
-        : request.bodyIds;
+      // F06, #2254, #2255: a configuration row's mesh file is every body the
+      // row shows, less the ones its own build holds back: read from that
+      // build here, with the reader the exact plan uses, and returned with
+      // the file. A row a failure leaves nothing of is refused, by reason.
+      const row = request.allShownBodies
+        ? await exact.documentExportBuild(document)
+        : null;
+      const rowScope = row ? rowExportScope(document, row) : null;
+      const exportBodyIds =
+        row && rowScope
+          ? row.bodies
+              .map((body) => body.bodyId)
+              .filter((bodyId) => !rowScope.excludedBodyIds.includes(bodyId))
+          : request.bodyIds;
+      const rowResult = rowScope
+        ? {
+            bodyCount: rowScope.written,
+            scope: {
+              heldOut: rowScope.heldOut,
+              stale: rowScope.stale,
+              note: rowScope.note
+            }
+          }
+        : {};
       if (request.format !== 'stl') {
         const data = await exact.exportMesh(document, exportBodyIds, {
           format: request.format,
@@ -1972,7 +2025,8 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
             requestId: request.requestId,
             format: request.format,
             data,
-            warnings: []
+            warnings: [],
+            ...rowResult
           },
           [data.buffer]
         );
@@ -1996,7 +2050,8 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         requestId: request.requestId,
         format: request.format,
         text,
-        warnings: []
+        warnings: [],
+        ...rowResult
       };
       post(result);
       post(stateFor('ready', request, { stale: false }));

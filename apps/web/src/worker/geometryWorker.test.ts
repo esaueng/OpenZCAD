@@ -3,6 +3,7 @@ import {
   addPrimitiveFeature,
   addSketchFeature,
   createProjectDocument,
+  filletEdges,
   importStepBody,
   listFeaturesInOrder,
   updateFeature
@@ -2138,6 +2139,185 @@ describe('geometry worker rebuild coordination', () => {
         })
       )
     );
+  });
+
+  it('returns the scope each export read from the build it wrote, and lays a cut layout out as the kernel plans it (#2254, #2255)', async () => {
+    const box = 'body_box' as BodyId;
+    const failures = {
+      heldOut: 1,
+      stale: 0,
+      note: 'Pad Body not exported: “Pad” failed to rebuild, so it has no geometry to write. Fix or suppress the failed feature in History to export it.'
+    };
+    const plan = {
+      bodyIds: [box],
+      meshReferences: [],
+      note: null,
+      refusal: null,
+      rowName: null,
+      failures
+    };
+    const exportExact = vi.fn(async () => ({
+      format: 'step' as const,
+      plan,
+      report: {
+        text: 'ISO-10303-21;',
+        warnings: [],
+        shellWarnings: [],
+        bodyCount: 1
+      }
+    }));
+    const exportCncLayout = vi.fn(async () => ({
+      text: 'DXF',
+      placements: [],
+      refused: [],
+      warnings: ['Ball has no flat face to lay it on'],
+      rowName: 'Wide',
+      failures
+    }));
+    const exportCncLayoutDxf = vi.fn();
+    // A row whose Round failed: the unrounded Stock stands under its id.
+    let row = addPrimitiveFeature(
+      createProjectDocument('Row', toUserId('user')),
+      {
+        name: 'Base',
+        primitiveKind: 'box',
+        dimensions: { width: 6, height: 6, depth: 6 }
+      }
+    );
+    const base = row.bodyOrder.at(-1)!;
+    row = addPrimitiveFeature(row, {
+      name: 'Stock',
+      primitiveKind: 'box',
+      dimensions: { width: 20, height: 10, depth: 5 }
+    });
+    const rounded = filletEdges(row, {
+      name: 'Round',
+      targetBodyId: row.bodyOrder.at(-1)!,
+      edgeHashes: [1],
+      size: 100
+    });
+    const round = listFeaturesInOrder(rounded.document).find(
+      (feature) => feature.name === 'Round'
+    )!;
+    const documentExportBuild = vi.fn(async () => ({
+      bodies: [
+        { bodyId: base, name: 'Base' },
+        { bodyId: rounded.bodyId, name: 'Stock' }
+      ],
+      built: [
+        { bodyId: base, consumed: false },
+        { bodyId: rounded.bodyId, consumed: false }
+      ],
+      featureWarnings: [
+        {
+          featureId: round.featureId,
+          featureName: 'Round',
+          kind: 'build-failed' as const,
+          message: 'failed'
+        }
+      ],
+      sketchProjections: {}
+    }));
+    const exportMesh = vi.fn(async () => new Uint8Array([80, 75, 3, 4]));
+    const { scope } = await installWorker(async () => derived('unused'), {
+      exportExact,
+      exportCncLayout,
+      exportCncLayoutDxf,
+      documentExportBuild,
+      exportMesh
+    });
+    const document = createProjectDocument('Model', toUserId('user'));
+    post(scope, {
+      type: 'export',
+      requestId: 'scoped-step',
+      document,
+      bodyIds: [box],
+      format: 'step'
+    });
+    // The cut layout of a row: the open document and the row's id, as STEP.
+    post(scope, {
+      type: 'export',
+      requestId: 'row-layout',
+      document,
+      bodyIds: [box],
+      rowId: 'wide',
+      format: 'dxf',
+      cncLayout: { gapMm: 4 }
+    });
+    post(scope, {
+      type: 'export',
+      requestId: 'scoped-layout',
+      document,
+      bodyIds: [box],
+      format: 'dxf',
+      cncLayout: {}
+    });
+    // A row's mesh file: every body the row shows, which only a build lists.
+    post(scope, {
+      type: 'export',
+      requestId: 'row-mesh',
+      document: rounded.document,
+      bodyIds: [],
+      allShownBodies: true,
+      format: '3mf',
+      deflection: 0.05
+    });
+    await vi.waitFor(() => {
+      for (const requestId of ['scoped-step', 'row-layout', 'scoped-layout'])
+        expect(scope.postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: 'export',
+            ok: true,
+            requestId,
+            scope: failures
+          })
+        );
+      expect(scope.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'export',
+          ok: true,
+          requestId: 'row-mesh',
+          bodyCount: 1,
+          scope: {
+            heldOut: 1,
+            stale: 0,
+            note: 'Stock not exported: “Round” failed to rebuild, so it does not match the design. Fix or suppress the failed feature in History to export it.'
+          }
+        }),
+        expect.objectContaining({ transfer: [expect.any(ArrayBuffer)] })
+      );
+    });
+    // Each plan reads its builds' failures with the one reader, and the cut
+    // layout takes the target STEP takes.
+    const withReader: unknown = expect.objectContaining({
+      prepareRow: expect.any(Function) as unknown,
+      failures: expect.objectContaining({
+        read: expect.any(Function) as unknown,
+        rowFailure: expect.any(Function) as unknown
+      }) as unknown
+    });
+    expect(exportExact).toHaveBeenCalledWith(
+      'step',
+      document,
+      { rowId: null, bodyIds: [box] },
+      withReader
+    );
+    expect(exportCncLayout).toHaveBeenCalledWith(
+      document,
+      { rowId: 'wide', bodyIds: [box] },
+      expect.objectContaining({ gapMm: 4 })
+    );
+    expect(exportCncLayout).toHaveBeenCalledWith(
+      document,
+      { rowId: null, bodyIds: [box] },
+      withReader
+    );
+    expect(exportCncLayoutDxf).not.toHaveBeenCalled();
+    // The row's failed stand-in is not in its mesh file.
+    expect(exportMesh).toHaveBeenCalledWith(rounded.document, [base], {
+      format: '3mf',
+      deflection: 0.05
+    });
   });
 
   it('transfers binary mesh exports back with their request id', async () => {

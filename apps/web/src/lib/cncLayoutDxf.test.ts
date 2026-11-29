@@ -9,7 +9,7 @@ const plate = 'body_plate' as BodyId;
 function run(
   exportModel: ReturnType<typeof vi.fn>,
   save = vi.fn(async () => true),
-  allShownBodies = false
+  rowId: string | null = null
 ) {
   const announce = vi.fn();
   return {
@@ -17,7 +17,7 @@ function run(
     save,
     done: writeCncLayoutDxf({
       geometry: { exportModel } as never,
-      target: { document, bodyIds: [plate], allShownBodies },
+      target: { document, bodyIds: [plate], rowId },
       units: 'inch',
       stem: 'Parts',
       save,
@@ -44,18 +44,20 @@ describe('writeCncLayoutDxf', () => {
     );
   });
 
-  it('passes a configuration export through as every shown body', async () => {
+  it('hands another configuration row to the worker to plan, as STEP does', async () => {
+    // The open document and the row's id: the worker applies the row and
+    // the kernel plans its layout, so nothing is built or scoped here.
     const exportModel = vi.fn(async () => ({ text: 'DXF', warnings: [] }));
     const { announce, done } = run(
       exportModel,
       vi.fn(async () => true),
-      true
+      'wide'
     );
     await done;
     expect(exportModel).toHaveBeenCalledWith('dxf', document, [plate], {
       units: 'inch',
       cncLayout: {},
-      allShownBodies: true
+      rowId: 'wide'
     });
     expect(announce).toHaveBeenLastCalledWith(
       'Exported the CNC cut layout to Parts-cnc.dxf, one layer per face height.'
@@ -82,6 +84,42 @@ describe('writeCncLayoutDxf', () => {
     expect(refused.save).not.toHaveBeenCalled();
     expect(refused.announce).toHaveBeenLastCalledWith(
       'Nothing to lay out: Ball has no flat face to lay it on.'
+    );
+  });
+
+  it('says the notes the layout came back with, for the model and for a row', async () => {
+    const note =
+      'Pad Body not exported: “Pad” failed to rebuild, so it has no geometry to write. Fix or suppress the failed feature in History to export it.';
+    for (const rowId of [null, 'broken']) {
+      const { announce, done } = run(
+        vi.fn(async () => ({
+          text: 'DXF',
+          warnings: ['Ball has no flat face'],
+          scope: { heldOut: 1, stale: 0, note }
+        })),
+        vi.fn(async () => true),
+        rowId
+      );
+      await done;
+      expect(announce).toHaveBeenLastCalledWith(
+        `Exported the CNC cut layout to Parts-cnc.dxf, one layer per face height. Left out: Ball has no flat face. ${note}`
+      );
+    }
+  });
+
+  it('says nothing more than the layout’s own scope says (P3)', async () => {
+    // The kernel reads the stale bodies over the ones it laid out: a body
+    // it left out comes back in `warnings` alone, and is said once.
+    const { announce, done } = run(
+      vi.fn(async () => ({
+        text: 'DXF',
+        warnings: ['Knob has no flat face to lay it on'],
+        scope: { heldOut: 0, stale: 0, note: null }
+      }))
+    );
+    await done;
+    expect(announce).toHaveBeenLastCalledWith(
+      'Exported the CNC cut layout to Parts-cnc.dxf, one layer per face height. Left out: Knob has no flat face to lay it on.'
     );
   });
 });
