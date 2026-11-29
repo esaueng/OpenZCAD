@@ -132,28 +132,20 @@ function desktopAuthD1(user: AuthSession) {
           changes = 1;
         } else if (
           query.includes('UPDATE desktop_auth_attempts') &&
-          query.includes('approved_at = ?, user_code_hash = ?')
+          query.includes('SET user_id = ?, user_code_hash = ?')
         ) {
           // The iPhone and iPad app's one-tap approval.
-          const [
-            userId,
-            approvedAt,
-            proofHash,
-            id,
-            clientId,
-            timestamp,
-            expectedUserId
-          ] = values;
+          const [userId, proofHash, id, clientId, timestamp] = values;
           const row = attempts.get(String(id));
           if (
             row &&
             row.client_id === String(clientId) &&
             row.expires_at >= Number(timestamp) &&
             row.exchanged_at === null &&
-            (row.user_id === null || row.user_id === String(expectedUserId))
+            row.approved_at === null &&
+            row.user_id === null
           ) {
             row.user_id = String(userId);
-            row.approved_at = Number(approvedAt);
             row.user_code_hash = String(proofHash);
             changes = 1;
           }
@@ -185,9 +177,16 @@ function desktopAuthD1(user: AuthSession) {
           query.includes('UPDATE desktop_auth_attempts') &&
           query.includes('SET exchanged_at')
         ) {
-          const [exchangedAt, id] = values;
+          const [exchangedAt, id, userId, userCodeHash] = values;
           const row = attempts.get(String(id));
-          if (row && row.exchanged_at === null && row.approved_at !== null) {
+          if (
+            row &&
+            row.exchanged_at === null &&
+            row.user_id === userId &&
+            row.user_code_hash === userCodeHash &&
+            (row.approved_at !== null ||
+              String(row.user_code_hash).startsWith('proof:'))
+          ) {
             row.exchanged_at = Number(exchangedAt);
             changes = 1;
           }
@@ -720,16 +719,21 @@ describe('desktop authorization', () => {
     const env = desktopAuthEnv(fixture.db);
     const state = 's'.repeat(43);
     const verifier = 'v'.repeat(43);
-    const start = (clientId: string) =>
+    const start = (clientId: string, approval?: string) =>
       codeChallenge(verifier).then((challenge) =>
         startDesktopAuthorization(
           new Request('https://zcad.app/api/auth/desktop/start'),
-          { clientId, state, codeChallenge: challenge },
+          { clientId, state, codeChallenge: challenge, approval },
           env
         )
       );
 
-    const started = await start('openzcad-ios');
+    // A build from before one-tap shows its code and polls without a proof,
+    // so its page keeps the code form.
+    const older = await start('openzcad-ios');
+    expect(new URL(older.browserUrl).searchParams.has('nativeApp')).toBe(false);
+
+    const started = await start('openzcad-ios', 'callback');
     const page = new URL(started.browserUrl);
     expect(page.searchParams.get('desktopAuth')).toBe(started.attemptId);
     expect(page.searchParams.get('nativeApp')).toBe('ios');
@@ -746,6 +750,21 @@ describe('desktop authorization', () => {
     expect(callback.searchParams.get('attempt')).toBe(started.attemptId);
     const proof = callback.searchParams.get('proof')!;
     expect(proof).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    // `approved_at` stays empty, so a Worker from before this flow (a
+    // rollback) reads the attempt as pending and cannot redeem it without
+    // the proof.
+    expect(fixture.attempts.get(started.attemptId)?.approved_at).toBeNull();
+    expect(fixture.attempts.get(started.attemptId)?.user_id).toBe(
+      session.userId
+    );
+    // Approved once: a second tap cannot swap the proof.
+    await expect(
+      approveDesktopAuthorization(
+        { attemptId: started.attemptId, userCode: undefined },
+        session,
+        env
+      )
+    ).rejects.toMatchObject({ code: 'DESKTOP_AUTH_INVALID' });
     // Only a hash is kept, and the typed code no longer approves it.
     expect(
       fixture.attempts.get(started.attemptId)?.user_code_hash
@@ -811,7 +830,10 @@ describe('desktop authorization', () => {
     const other: AuthSession = { ...session, userId: toUserId('user_other') };
     await expect(
       approveDesktopAuthorization(
-        { attemptId: (await start('openzcad-ios')).attemptId, userCode: null },
+        {
+          attemptId: (await start('openzcad-ios', 'callback')).attemptId,
+          userCode: null
+        },
         session,
         env
       ).then((first) =>

@@ -1656,7 +1656,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         {
           clientId: input.clientId,
           state: input.state,
-          codeChallenge: input.codeChallenge
+          codeChallenge: input.codeChallenge,
+          approval: input.approval
         },
         env
       ),

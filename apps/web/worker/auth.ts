@@ -1411,6 +1411,8 @@ export async function startDesktopAuthorization(
     clientId: unknown;
     state: unknown;
     codeChallenge: unknown;
+    /** `'callback'`: an iOS build that takes the one-tap approval's callback. */
+    approval?: unknown;
   },
   env: CloudflareEnv
 ): Promise<{
@@ -1463,10 +1465,13 @@ export async function startDesktopAuthorization(
 
   const browserUrl = new URL('/', request.url);
   browserUrl.searchParams.set('desktopAuth', attemptId);
-  // Tells the page to offer the one-tap approval. It only picks the form:
-  // the server decides from the attempt's own client which approval counts.
-  if (clientId === IOS_CLIENT_ID)
+  // Tells the page to offer the one-tap approval, only to an iOS build that
+  // asked for it: an older build shows a code and polls without a proof.
+  // The flag only picks the page's form; the server decides from the
+  // attempt's own client which approval counts.
+  if (clientId === IOS_CLIENT_ID && input.approval === 'callback') {
     browserUrl.searchParams.set('nativeApp', 'ios');
+  }
   return {
     attemptId,
     browserUrl: browserUrl.toString(),
@@ -1518,8 +1523,13 @@ export async function approveDesktopAuthorization(
 
 /**
  * The iPhone and iPad app's approval: no typed code, a one-time proof sent
- * back to the app's sign-in sheet instead. Approving again (a second tap)
- * replaces the proof, and only this account may approve the attempt.
+ * back to the app's sign-in sheet instead. An attempt is approved once, by
+ * one account, and its proof never changes afterwards.
+ *
+ * It sets `user_id` and the proof's hash but leaves `approved_at` empty, so
+ * a Worker from before this flow (a rollback) sees the attempt as still
+ * pending and can never redeem it without the proof. The exchange below
+ * treats a proof-marked attempt with a `user_id` as approved.
  */
 async function approveIosAuthorization(
   db: D1Database,
@@ -1531,21 +1541,20 @@ async function approveIosAuthorization(
   const result = await db
     .prepare(
       `UPDATE desktop_auth_attempts
-       SET user_id = ?, approved_at = ?, user_code_hash = ?
+       SET user_id = ?, user_code_hash = ?
        WHERE id = ?
          AND client_id = ?
          AND expires_at >= ?
          AND exchanged_at IS NULL
-         AND (user_id IS NULL OR user_id = ?)`
+         AND approved_at IS NULL
+         AND user_id IS NULL`
     )
     .bind(
       session.userId,
-      timestamp,
       APPROVAL_PROOF_HASH_PREFIX + (await sha256(proof)),
       attemptId,
       IOS_CLIENT_ID,
-      timestamp,
-      session.userId
+      timestamp
     )
     .run();
   if (result.meta?.changes !== 1) {
@@ -1628,11 +1637,14 @@ export async function exchangeDesktopAuthorization(
       'The desktop sign-in attempt expired. Start again.'
     );
   }
-  if (!row.approved_at || !row.user_id || !row.email) {
-    return { status: 'pending' };
-  }
   const needsProof =
     row.user_code_hash?.startsWith(APPROVAL_PROOF_HASH_PREFIX) === true;
+  // A one-tap approval leaves `approved_at` empty (see
+  // `approveIosAuthorization`); its `user_id` is the approval.
+  const approved = needsProof ? row.user_id !== null : row.approved_at !== null;
+  if (!approved || !row.user_id || !row.email) {
+    return { status: 'pending' };
+  }
   if (needsProof && proof === null) {
     // Approved on a page the app's sheet did not see: whoever polls without
     // the proof learns nothing more than that the attempt is still waiting.
@@ -1672,9 +1684,12 @@ export async function exchangeDesktopAuthorization(
       .prepare(
         `UPDATE desktop_auth_attempts
          SET exchanged_at = ?
-         WHERE id = ? AND exchanged_at IS NULL AND approved_at IS NOT NULL`
+         WHERE id = ? AND exchanged_at IS NULL
+           AND user_id = ? AND user_code_hash IS ?
+           AND (approved_at IS NOT NULL OR user_code_hash LIKE 'proof:%')`
       )
-      .bind(timestamp, attemptId),
+      // Consumes only the approval this exchange checked.
+      .bind(timestamp, attemptId, row.user_id, row.user_code_hash),
     db
       .prepare(
         `INSERT INTO desktop_access_tokens

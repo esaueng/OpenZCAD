@@ -68,6 +68,7 @@ final class NativeSessionTests: XCTestCase {
         let session = session(store: store)
         let pending = try await session.start()
         XCTAssertTrue(NativeSignIn.isOneTapPage(pending.browserURL))
+        XCTAssertEqual(StubCloud.bodies.first?["approval"], "callback")
         let proof = String(repeating: "p", count: 43)
         let exchanged = try await session.exchange(pending, proof: proof)
         XCTAssertTrue(exchanged)

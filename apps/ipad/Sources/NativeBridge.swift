@@ -132,21 +132,32 @@ final class NativeSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
             throw NativeSessionError(message: "Sign-in needs a newer OpenZCAD server. Try again later.")
         }
         let callback: URL? = try await withCheckedThrowingContinuation { continuation in
+            // The completion handler and a failed `start()` can both report
+            // the same failure; the continuation resumes once.
+            var finished = false
+            let finish: (Result<URL?, Error>) -> Void = { result in
+                guard !finished else { return }
+                finished = true
+                continuation.resume(with: result)
+            }
             let sheet = ASWebAuthenticationSession(url: pending.browserURL,
                                                    callbackURLScheme: Self.callbackScheme) { url, error in
-                if let url {
-                    continuation.resume(returning: url)
-                } else if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
-                    continuation.resume(returning: nil)
-                } else {
-                    continuation.resume(throwing: error ?? NativeSessionError(message: "Sign-in failed."))
+                // Delivered on the main queue, like `start()` below.
+                MainActor.assumeIsolated {
+                    if let url {
+                        finish(.success(url))
+                    } else if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
+                        finish(.success(nil))
+                    } else {
+                        finish(.failure(error ?? NativeSessionError(message: "Sign-in failed.")))
+                    }
                 }
             }
             sheet.prefersEphemeralWebBrowserSession = true
             sheet.presentationContextProvider = self
             self.sheet = sheet
             if !sheet.start() {
-                continuation.resume(throwing: NativeSessionError(message: "The sign-in page could not be opened."))
+                finish(.failure(NativeSessionError(message: "The sign-in page could not be opened.")))
             }
         }
         guard let callback else { return false }

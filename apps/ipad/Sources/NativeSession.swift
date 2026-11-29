@@ -154,7 +154,9 @@ final class NativeSession {
         let verifier = Self.randomSecret()
         let state = Self.randomSecret()
         let (data, response) = try await http.postJSON("/api/auth/desktop/start", [
-            "clientId": NativeAPI.clientId, "state": state, "codeChallenge": Self.pkceChallenge(verifier)
+            "clientId": NativeAPI.clientId, "state": state, "codeChallenge": Self.pkceChallenge(verifier),
+            // This build takes the one-tap approval's callback (NativeSignIn).
+            "approval": "callback"
         ])
         guard (200..<300).contains(response.statusCode) else {
             throw NativeHTTP.serverError(data, fallback: "Sign-in is unavailable.")
