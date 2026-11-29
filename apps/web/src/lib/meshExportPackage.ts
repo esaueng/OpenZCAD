@@ -9,6 +9,7 @@ import {
   saveCadTextFile,
   type CadBinaryExportFormat
 } from './desktopBridge';
+import { exportFileStem } from './model';
 import { saveFile } from './saveFile';
 import {
   MESH_PACKAGE_UNITS_MANIFEST,
@@ -41,6 +42,49 @@ const EXTENSIONS: Record<MeshExportDialogFormat, string> = {
   ply: 'ply'
 };
 
+/**
+ * #2370: the longest name of a package entry, in UTF-8 bytes, extension and
+ * copy number included. The same bound the desktop save dialog puts on one
+ * export's name, well inside the 255 bytes a filesystem allows.
+ */
+export const MAX_PACKAGE_ENTRY_NAME_BYTES = 160;
+
+/** Room every stem leaves for the longest extension of any format. */
+const STEM_BYTES =
+  MAX_PACKAGE_ENTRY_NAME_BYTES -
+  Math.max(...Object.values(EXTENSIONS).map((ext) => utf8Bytes(`.${ext}`)));
+
+function utf8Bytes(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+/**
+ * #2368: how an extracting filesystem tells names apart. Windows and macOS
+ * fold case and macOS folds normalization, so two names that differ only
+ * there land on one file.
+ */
+function entryKey(name: string): string {
+  return name.normalize('NFC').toLowerCase();
+}
+
+/**
+ * `stem` cut to fit `suffix` within the stem's share of an entry name, by
+ * whole code points, so the copy number and the extension always survive.
+ */
+function fitStem(stem: string, suffix: string): string {
+  const room = STEM_BYTES - utf8Bytes(suffix);
+  if (utf8Bytes(stem) <= room) return `${stem}${suffix}`;
+  let cut = '';
+  let used = 0;
+  for (const char of stem) {
+    const size = utf8Bytes(char);
+    if (used + size > room) break;
+    cut += char;
+    used += size;
+  }
+  return `${cut.replace(/[-. ]+$/, '') || cut}${suffix}`;
+}
+
 export interface MeshPackageResult {
   zip: Uint8Array;
   /** Every entry's name, in the order written. */
@@ -70,11 +114,13 @@ export async function packageMeshExport<Id>(input: {
   const names: string[] = [];
   const meshFiles: { name: string; format: MeshExportDialogFormat }[] = [];
   let warnings = 0;
+  const entryKeys = new Set<string>();
   const add = (name: string, data: Uint8Array) => {
     let unique = name;
-    for (let copy = 2; unique in entries; copy += 1) {
+    for (let copy = 2; entryKeys.has(entryKey(unique)); copy += 1) {
       unique = name.replace(/(\.[^.]+)$/, ` ${copy}$1`);
     }
+    entryKeys.add(entryKey(unique));
     entries[unique] = data;
     names.push(unique);
     return unique;
@@ -82,12 +128,15 @@ export async function packageMeshExport<Id>(input: {
   const formats = [...new Set(input.formats)];
   // Unique stems before anything is written: an OBJ names its MTL by stem,
   // so renaming a file after the fact would point it at another's library.
+  // Unique as an extracting filesystem compares them (#2368), and within
+  // the length one allows (#2370), so each body keeps one stem in every
+  // format and companion file.
   const taken = new Set<string>();
   const scopes = input.scopes.map((scope) => {
-    let stem = scope.stem;
-    for (let copy = 2; taken.has(stem); copy += 1)
-      stem = `${scope.stem} ${copy}`;
-    taken.add(stem);
+    let stem = fitStem(scope.stem, '');
+    for (let copy = 2; taken.has(entryKey(stem)); copy += 1)
+      stem = fitStem(scope.stem, ` ${copy}`);
+    taken.add(entryKey(stem));
     return { ...scope, stem };
   });
   for (const scope of scopes) {
@@ -298,7 +347,9 @@ function exportMeshPackage(input: MeshExportRequest): void {
         scopes: perBody
           ? target.bodyIds.map((bodyId) => ({
               bodyIds: [bodyId],
-              stem: `${stem}-${input.stemOf(names.get(bodyId) ?? bodyId)}`
+              // `stem` already names the project: the body's name is
+              // cleaned on its own and joined to it once (#2370).
+              stem: `${stem}-${exportFileStem(names.get(bodyId) ?? bodyId)}`
             }))
           : [{ bodyIds: target.bodyIds, stem }],
         objMaterials: Boolean(objMaterials),
