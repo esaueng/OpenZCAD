@@ -1,4 +1,10 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MeshQualityReport } from '@openzcad/kernel-adapter/exact';
@@ -450,16 +456,80 @@ describe('ExportDialog', () => {
   });
 
   /**
-   * #2080: watertight is not within tolerance. A mesh whose measured
-   * deviation is over the chosen limit says so before it is exported.
+   * #2080: watertight is not within tolerance. The pump housing of the
+   * issue checked watertight at 10,136 triangles but measured 0.099 mm
+   * against the 0.08 mm allowed, and the dialog still said "ready for
+   * slicing" and exported as an ordinary success. The two are separate
+   * results, and an over-limit mesh exports only once it is accepted.
    */
-  it('says when the measured deviation exceeds the allowed limit', async () => {
+  it('reports an over-limit mesh apart from its watertightness and holds the export until accepted', async () => {
     const user = userEvent.setup();
-    renderDialog({
+    const props = renderDialog({
+      bodies: [{ bodyId: 'body_a', name: 'Housing' }],
+      scopeLabel: 'Housing',
       onCheckQuality: vi.fn(async (): Promise<MeshQualityReport> => ({
-        ...watertight('body_a', 'body_b'),
+        ...watertight('body_a'),
         triangleCount: 10_136,
         maxDeviation: 0.0991
+      }))
+    });
+    expect(
+      screen.getByText('Exports Housing in millimeters, ready for slicing.')
+    ).toBeVisible();
+
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+
+    expect(
+      await screen.findByText(
+        '10,136 triangles · measured deviation 0.099 mm exceeds the 0.08 mm allowed'
+      )
+    ).toBeInTheDocument();
+    const results = within(screen.getByRole('list', { name: 'Check results' }));
+    expect(results.getByText('Watertight')).toBeInTheDocument();
+    expect(
+      results.getByText('no open or non-manifold edges')
+    ).toBeInTheDocument();
+    expect(results.getByText('Over tolerance')).toBeInTheDocument();
+    expect(
+      results.getByText('0.099 mm measured, 0.08 mm allowed')
+    ).toBeInTheDocument();
+    // Not "ready for slicing" while the mesh is over its limit.
+    expect(screen.queryByText(/ready for slicing/)).toBeNull();
+    expect(
+      screen.getByText('Exports Housing in millimeters.')
+    ).toBeInTheDocument();
+
+    const exportButton = screen.getByRole('button', { name: /^Export 3MF/ });
+    expect(exportButton).toBeDisabled();
+    await user.click(exportButton);
+    expect(props.onExport).not.toHaveBeenCalled();
+
+    await user.click(
+      screen.getByRole('checkbox', {
+        name: 'Accept the 0.099 mm deviation and export'
+      })
+    );
+    expect(exportButton).toBeEnabled();
+    await user.click(exportButton);
+    // At the deflection chosen, with the accepted overrun for the summary.
+    expect(props.onExport).toHaveBeenCalledWith('3mf', 0.08, {
+      overLimit: { measured: 0.0991, limit: 0.08 }
+    });
+    expect(props.onClose).toHaveBeenCalledOnce();
+  });
+
+  /** A within-limit, watertight mesh reads and exports as it always has. */
+  it('leaves a watertight mesh within its limit exactly as before', async () => {
+    const user = userEvent.setup();
+    const props = renderDialog({
+      bodies: [{ bodyId: 'body_a', name: 'Housing' }],
+      scopeLabel: 'Housing',
+      onCheckQuality: vi.fn(async (): Promise<MeshQualityReport> => ({
+        ...watertight('body_a'),
+        triangleCount: 34_766,
+        maxDeviation: 0.0712
       }))
     });
 
@@ -469,10 +539,204 @@ describe('ExportDialog', () => {
 
     expect(
       await screen.findByText(
-        '10,136 triangles · measured deviation 0.099 mm exceeds the 0.08 mm allowed. Choose a finer quality and re-check, or export to accept it.'
+        '34,766 triangles · measured deviation 0.071 mm of 0.08 mm allowed'
       )
     ).toBeInTheDocument();
+    const results = within(screen.getByRole('list', { name: 'Check results' }));
+    expect(results.getByText('Watertight')).toBeInTheDocument();
+    expect(results.getByText('Within tolerance')).toBeInTheDocument();
+    expect(
+      results.getByText('0.071 mm measured, 0.08 mm allowed')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Exports Housing in millimeters, ready for slicing.')
+    ).toBeVisible();
+    expect(screen.queryByRole('checkbox', { name: /Accept/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Refine mesh' })).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: /^Export 3MF/ }));
+    expect(props.onExport).toHaveBeenCalledWith('3mf', 0.08);
+  });
+
+  it('does not call an open mesh ready for slicing either', async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    const results = within(
+      await screen.findByRole('list', { name: 'Check results' })
+    );
+    expect(results.getByText('Not watertight')).toBeInTheDocument();
+    expect(
+      results.getByText('1 of 2 bodies with open or non-manifold edges')
+    ).toBeInTheDocument();
+    // Within its limit, so the tolerance verdict and the export stand.
+    expect(results.getByText('Within tolerance')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Export 3MF/ })).toBeEnabled();
+    expect(screen.queryByText(/ready for slicing/)).toBeNull();
+  });
+
+  /**
+   * #2080: the mesher takes its chord deviation as a target, so Refine
+   * remakes the mesh tighter until it measures within the limit chosen,
+   * and the export writes that mesh, with no overrun to report.
+   */
+  it('refines an over-limit mesh until it fits and exports the mesh it checked', async () => {
+    const user = userEvent.setup();
+    const onCheckQuality = vi.fn(
+      async (deflection: number): Promise<MeshQualityReport> => ({
+        ...watertight('body_a', 'body_b'),
+        triangleCount: deflection >= 0.08 ? 10_136 : 14_020,
+        maxDeviation: deflection >= 0.08 ? 0.0991 : 0.0712
+      })
+    );
+    const props = renderDialog({ onCheckQuality });
+
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await user.click(
+      await screen.findByRole('button', { name: 'Refine mesh' })
+    );
+
+    expect(
+      await screen.findByText(
+        '14,020 triangles · measured deviation 0.071 mm of 0.08 mm allowed'
+      )
+    ).toBeInTheDocument();
+    // 0.08 × 0.9 × 0.08 / 0.0991, to three significant digits.
+    expect(onCheckQuality).toHaveBeenLastCalledWith(0.0581, exportOptions());
+    expect(onCheckQuality).toHaveBeenCalledTimes(2);
+    expect(
+      screen.getByText(
+        '0.071 mm measured, 0.08 mm allowed, meshed at 0.0581 mm'
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: /Accept/ })).toBeNull();
+    const exportButton = screen.getByRole('button', { name: /^Export 3MF/ });
+    expect(exportButton).toBeEnabled();
+    // The Refine control left with the warning; focus went on to Export.
+    expect(exportButton).toHaveFocus();
+
+    await user.click(exportButton);
+    expect(props.onExport).toHaveBeenCalledWith('3mf', 0.0581);
+  });
+
+  it('says when refining could not bring the mesh within its limit', async () => {
+    const user = userEvent.setup();
+    const onCheckQuality = vi.fn<ExportDialogProps['onCheckQuality']>(
+      async () => ({
+        ...watertight('body_a', 'body_b'),
+        maxDeviation: 0.0991
+      })
+    );
+    const props = renderDialog({ onCheckQuality });
+
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await user.click(
+      await screen.findByRole('button', { name: 'Refine mesh' })
+    );
+
+    expect(
+      await screen.findByText(
+        /it still measures over the 0\.08 mm allowed\. Choose a finer quality, or accept the deviation to export\./
+      )
+    ).toBeInTheDocument();
+    // The first check, then at most three tighter meshes.
+    expect(onCheckQuality).toHaveBeenCalledTimes(4);
+    const exportButton = screen.getByRole('button', { name: /^Export 3MF/ });
+    expect(exportButton).toBeDisabled();
+
+    await user.click(
+      screen.getByRole('checkbox', {
+        name: 'Accept the 0.099 mm deviation and export'
+      })
+    );
+    await user.click(exportButton);
+    const tightest = onCheckQuality.mock.calls.at(-1)![0];
+    expect(tightest).toBeLessThan(0.08);
+    expect(props.onExport).toHaveBeenCalledWith('3mf', tightest, {
+      overLimit: { measured: 0.0991, limit: 0.08 }
+    });
+  });
+
+  it('asks again for a mesh it has not accepted', async () => {
+    const user = userEvent.setup();
+    renderDialog({
+      onCheckQuality: vi.fn(async (): Promise<MeshQualityReport> => ({
+        ...watertight('body_a', 'body_b'),
+        maxDeviation: 0.0991
+      }))
+    });
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await user.click(
+      await screen.findByRole('checkbox', { name: /Accept the 0\.099 mm/ })
+    );
+    expect(screen.getByRole('button', { name: /^Export 3MF/ })).toBeEnabled();
+
+    await user.click(
+      screen.getByRole('button', { name: /Re-check watertightness/ })
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole('checkbox', { name: /Accept the 0\.099 mm/ })
+      ).not.toBeChecked()
+    );
+    expect(screen.getByRole('button', { name: /^Export 3MF/ })).toBeDisabled();
+  });
+
+  it('holds the slicer hand-off of an over-limit mesh until it is accepted', async () => {
+    const user = userEvent.setup();
+    const onOpenInSlicer = vi.fn();
+    renderDialog({
+      slicerTargets: [
+        { id: 'download', label: 'Download for slicer', hint: 'Downloads.' }
+      ],
+      onOpenInSlicer,
+      onCheckQuality: vi.fn(async (): Promise<MeshQualityReport> => ({
+        ...watertight('body_a', 'body_b'),
+        maxDeviation: 0.0991
+      }))
+    });
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    const handOff = await screen.findByRole('button', {
+      name: 'Download for slicer'
+    });
+    expect(handOff).toBeDisabled();
+
+    await user.click(
+      screen.getByRole('checkbox', { name: /Accept the 0\.099 mm/ })
+    );
+    await user.click(handOff);
+    expect(onOpenInSlicer).toHaveBeenCalledWith('download', 0.08, {
+      overLimit: { measured: 0.0991, limit: 0.08 }
+    });
+  });
+
+  it('lets a quality change clear an over-limit verdict as stale', async () => {
+    const user = userEvent.setup();
+    const props = renderDialog({
+      onCheckQuality: vi.fn(async (): Promise<MeshQualityReport> => ({
+        ...watertight('body_a', 'body_b'),
+        maxDeviation: 0.0991
+      }))
+    });
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await screen.findByText(/exceeds the 0\.08 mm allowed/);
+
+    await user.click(screen.getByRole('button', { name: /Draft/ }));
+    expect(screen.queryByText(/exceeds/)).toBeNull();
+    await user.click(screen.getByRole('button', { name: /^Export 3MF/ }));
+    expect(props.onExport).toHaveBeenCalledWith('3mf', 0.2);
   });
 
   /**
@@ -493,8 +757,13 @@ describe('ExportDialog', () => {
     );
     expect(
       await screen.findByText(
-        '24 triangles · measured deviation 0.0804 mm exceeds the 0.08 mm allowed. Choose a finer quality and re-check, or export to accept it.'
+        '24 triangles · measured deviation 0.0804 mm exceeds the 0.08 mm allowed'
       )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('checkbox', {
+        name: 'Accept the 0.0804 mm deviation and export'
+      })
     ).toBeInTheDocument();
   });
 
@@ -511,7 +780,7 @@ describe('ExportDialog', () => {
     );
     expect(
       await screen.findByText(
-        /measured deviation 0\.08000004 mm exceeds the 0\.08 mm allowed\./
+        /measured deviation 0\.08000004 mm exceeds the 0\.08 mm allowed$/
       )
     ).toBeInTheDocument();
   });
@@ -532,6 +801,8 @@ describe('ExportDialog', () => {
         '24 triangles · measured deviation 0.080 mm of 0.08 mm allowed'
       )
     ).toBeInTheDocument();
+    expect(screen.getByText('Within tolerance')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Export 3MF/ })).toBeEnabled();
   });
 
   it('says a failed check left the export alone, with the kernel text under Details', async () => {

@@ -694,7 +694,11 @@ import {
   iosSignInCallbackUrl,
   oneTapAppApprovalFromSearch
 } from './lib/appSignInApproval';
-import type { MeshExportPackage } from './lib/meshExportPackage';
+import {
+  meshToleranceOverrunClause,
+  meshToleranceOverrunNote,
+  type MeshToleranceOverrun
+} from './lib/meshTolerance';
 import {
   cloudFunctionsAreEnabled,
   setCloudFunctionsEnabled
@@ -887,6 +891,7 @@ import { interferenceRows } from './lib/assembly/interferenceRows';
 import type {
   ExportProgress,
   MeshExportDialogFormat,
+  MeshExportDialogOptions,
   SlicerTarget
 } from './components/ExportDialog';
 import type {
@@ -23437,6 +23442,12 @@ export function App() {
       pmiWarnings?: readonly string[];
       /** The mesh references an exact file left out, by name (#2102). */
       omittedMeshReferences?: readonly string[];
+      /**
+       * #2080: a mesh measured over the limit chosen, exported because the
+       * user accepted it in the dialog. Said after the outcome, and the
+       * card reads as a warning rather than a plain success.
+       */
+      overLimit?: MeshToleranceOverrun;
       /** What the export says of them, from the kernel's plan. */
       meshReferenceNote?: string;
       /** How many bodies the file writes, as the worker counted them. */
@@ -23528,6 +23539,7 @@ export function App() {
       // plan of that file names them.
       const meshesLeftOut = produced.omittedMeshReferences?.length ?? 0;
       const meshNote = produced.meshReferenceNote ?? null;
+      const overLimit = produced.overLimit ?? null;
       // #2254, #2255: the bodies a failed feature keeps out and the ones
       // written from retained sketch geometry, as the export itself read
       // them from the build it wrote (`produced.scope`): never a scope the
@@ -23561,7 +23573,8 @@ export function App() {
         pmiNote,
         shellNote,
         failures?.note ?? null,
-        meshNote
+        meshNote,
+        overLimit ? meshToleranceOverrunNote(overLimit) : null
       ]
         .filter((part) => part)
         .join(' ');
@@ -23577,11 +23590,17 @@ export function App() {
         [
           ...(heldOut > 0 ? [`${heldOut} not exported`] : []),
           ...(stale > 0 ? [`${stale} from last valid sketch geometry`] : [])
-        ].join(', ')
+        ].join(', '),
+        overLimit ? meshToleranceOverrunClause(overLimit) : null
       ].filter((part) => part);
       sink.finish({
         tone:
-          pmiNote || shellNote || meshesLeftOut > 0 || heldOut > 0 || stale > 0
+          pmiNote ||
+          shellNote ||
+          meshesLeftOut > 0 ||
+          heldOut > 0 ||
+          stale > 0 ||
+          overLimit
             ? 'warning'
             : 'ok',
         message:
@@ -24140,7 +24159,7 @@ export function App() {
   function handleExportMesh(
     format: MeshExportDialogFormat,
     deflection: number,
-    tolerances: { angularTolerance?: number } & MeshExportPackage = {}
+    tolerances: MeshExportDialogOptions = {}
   ) {
     const target = readyExportTarget('export-mesh', exportRowId);
     if (!target || !doc) {
@@ -24179,7 +24198,10 @@ export function App() {
   function handleOpenInSlicer(
     target: string,
     deflection: number,
-    tolerances: { angularTolerance?: number } = {}
+    {
+      overLimit,
+      ...tolerances
+    }: { angularTolerance?: number; overLimit?: MeshToleranceOverrun } = {}
   ) {
     const written = readyExportTarget('open-in-slicer', exportRowId);
     if (!written || !doc) {
@@ -24220,6 +24242,7 @@ export function App() {
               ? openInDesktopSlicer(slicer.id, fileName, result.data)
               : saveCadBinaryFile(fileName, '3mf', result.data),
           warnings: result.warnings.length,
+          ...(overLimit ? { overLimit } : {}),
           ...(result.bodyCount !== undefined
             ? { bodyCount: result.bodyCount }
             : {}),

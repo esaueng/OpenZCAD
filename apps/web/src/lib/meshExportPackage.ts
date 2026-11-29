@@ -18,6 +18,7 @@ import {
 import type { BodyId, ProjectDocument, UnitSystem } from '@openzcad/shared';
 import type { ExactExportFailures } from '@openzcad/kernel-adapter/exact';
 import type { MeshExportDialogFormat } from '../components/ExportDialog';
+import type { MeshToleranceOverrun } from './meshTolerance';
 import type { GeometryWorkerApi } from '../hooks/useGeometryWorker';
 import type { GeometryWorkerState } from '../worker/geometryWorker';
 
@@ -141,6 +142,11 @@ export interface MeshExportJob {
     save(): Promise<boolean>;
     warnings: number;
     /**
+     * #2080: the mesh's measured deviation over the limit chosen, which the
+     * user accepted in the dialog before exporting. Said after the outcome.
+     */
+    overLimit?: MeshToleranceOverrun;
+    /**
      * #2097, #2102: the mesh references an exact (STEP or IGES) file left
      * out, by name, and what the export says of them, from the kernel's
      * plan of the file.
@@ -180,7 +186,11 @@ function fileScope(result: {
 export interface MeshExportRequest {
   format: MeshExportDialogFormat;
   deflection: number;
-  options: { angularTolerance?: number } & MeshExportPackage;
+  options: {
+    angularTolerance?: number;
+    /** #2080: the accepted over-limit deviation, for the summary only. */
+    overLimit?: MeshToleranceOverrun;
+  } & MeshExportPackage;
   target: {
     document: ProjectDocument;
     bodyIds: BodyId[];
@@ -207,7 +217,7 @@ export interface MeshExportRequest {
  * as one ZIP.
  */
 export function exportMesh(input: MeshExportRequest): void {
-  const { perBody, extraFormats, objMaterials, angularTolerance } =
+  const { perBody, extraFormats, objMaterials, angularTolerance, overLimit } =
     input.options;
   if (perBody || extraFormats || objMaterials) {
     exportMeshPackage(input);
@@ -243,12 +253,14 @@ export function exportMesh(input: MeshExportRequest): void {
             save: () =>
               saveCadBinaryFile(fileName, info.binaryFormat, result.data),
             warnings: result.warnings.length,
-            ...fileScope(result)
+            ...fileScope(result),
+            ...(overLimit ? { overLimit } : {})
           }
         : {
             save: () => saveCadTextFile(fileName, 'stl', result.text),
             warnings: result.warnings.length,
-            ...fileScope(result)
+            ...fileScope(result),
+            ...(overLimit ? { overLimit } : {})
           };
     }
   });
@@ -261,7 +273,9 @@ export function exportMesh(input: MeshExportRequest): void {
  * are only known once it is built, so splitting one is refused.
  */
 function exportMeshPackage(input: MeshExportRequest): void {
-  const { perBody, extraFormats, objMaterials, ...tolerances } = input.options;
+  // `overLimit` is the dialog's note for the summary, never a writer option.
+  const { perBody, extraFormats, objMaterials, overLimit, ...tolerances } =
+    input.options;
   const { target } = input;
   if (perBody && target.allShownBodies) {
     input.setStatus('Show this configuration to export one file per body.');
@@ -306,7 +320,8 @@ function exportMeshPackage(input: MeshExportRequest): void {
       return {
         save: async () => (await saveFile(`${stem}.zip`, body)) !== 'cancelled',
         warnings: files.warnings,
-        ...(scope ?? {})
+        ...(scope ?? {}),
+        ...(overLimit ? { overLimit } : {})
       };
     }
   });
