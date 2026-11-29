@@ -1,11 +1,26 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { withoutDerivedProjection } from '@openzcad/document-core';
+import {
+  addPrimitiveFeature,
+  addSketchFeature,
+  createProjectDocument,
+  extrudeSketch,
+  findSketch,
+  withoutDerivedProjection
+} from '@openzcad/document-core';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
+import { toUserId, type ProjectDocument } from '@openzcad/shared';
 
 import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
 import {
@@ -14,7 +29,26 @@ import {
   ROOT
 } from './direct-edit-corpus/reference-parts';
 import type { Session } from './support/combination-matrix';
-import { replayProject, type ReplayEditSpec } from './support/replay-project';
+import {
+  replayProject,
+  validateReplayEditSpec,
+  type ReplayEditSpec
+} from './support/replay-project';
+
+/** Saves `document` as an `.openzcad` backup the way the app writes one. */
+function saveProject(path: string, document: ProjectDocument): void {
+  writeFileSync(
+    path,
+    JSON.stringify({
+      format: 'openzcad-project',
+      version: 1,
+      document: withoutDerivedProjection(document),
+      files: []
+    })
+  );
+}
+
+const UP = { x: 0, y: 0, z: 1 };
 
 /**
  * The replay tool on an authored part (reference part C: a plate with a
@@ -37,15 +71,7 @@ describe('replayProject', () => {
       bodyId = part.bodyId;
       directory = mkdtempSync(join(tmpdir(), 'openzcad-replay-'));
       projectPath = join(directory, 'part-c.openzcad');
-      writeFileSync(
-        projectPath,
-        JSON.stringify({
-          format: 'openzcad-project',
-          version: 1,
-          document: withoutDerivedProjection(part.document),
-          files: []
-        })
-      );
+      saveProject(projectPath, part.document);
     } finally {
       adapter.dispose();
     }
@@ -149,5 +175,239 @@ describe('replayProject', () => {
         }
       })
     ).rejects.toThrow(/No cylinder face/);
+  }, 300_000);
+
+  it('never exports the arena over the project or an existing file', async () => {
+    const original = readFileSync(projectPath);
+    const edit: ReplayEditSpec = {
+      op: 'resize-blend',
+      face: { surfaceType: 'torus', radius: ROOT },
+      value: ROOT + 1
+    };
+    await expect(
+      replayProject({ projectPath, exportArena: projectPath })
+    ).rejects.toThrow(/over the project being replayed/);
+    // Not even with overwrite, and not through a symlink to it.
+    const alias = join(directory, 'alias.openzcad');
+    symlinkSync(projectPath, alias);
+    await expect(
+      replayProject({ projectPath, exportArena: alias, overwrite: true })
+    ).rejects.toThrow(/over the project being replayed/);
+    await expect(
+      replayProject({ projectPath: alias, exportArena: projectPath })
+    ).rejects.toThrow(/over the project being replayed/);
+    expect(readFileSync(projectPath)).toEqual(original);
+
+    // An existing file stays unless the caller says to replace it.
+    const existing = join(directory, 'existing.arena');
+    writeFileSync(existing, 'keep');
+    await expect(
+      replayProject({ projectPath, edit, exportArena: existing })
+    ).rejects.toThrow(/already exists; pass --force/);
+    expect(readFileSync(existing, 'utf8')).toBe('keep');
+
+    // A selector that picks no face fails before the arena is written.
+    const fresh = join(directory, 'fresh.arena');
+    await expect(
+      replayProject({
+        projectPath,
+        edit: { ...edit, face: { surfaceType: 'torus', radius: 99 } },
+        exportArena: fresh
+      })
+    ).rejects.toThrow(/No torus face/);
+    expect(existsSync(fresh)).toBe(false);
+
+    const report = await replayProject({
+      projectPath,
+      exportArena: existing,
+      overwrite: true
+    });
+    expect(report.arena!.bytes).toBeGreaterThan(0);
+    expect(readFileSync(existing, 'utf8')).not.toBe('keep');
+  }, 300_000);
+
+  it('refuses an extrude far-cap offset past its depth as the app does, before the kernel', async () => {
+    const sketched = addSketchFeature(
+      createProjectDocument('Pad', toUserId('user_replay')),
+      {
+        name: 'Pad sketch',
+        planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
+        objects: [
+          {
+            objectKind: 'rectangle',
+            width: 20,
+            height: 10,
+            centerX: 0,
+            centerY: 0
+          }
+        ]
+      }
+    );
+    const sketch = findSketch(sketched.document, sketched.sketchId)!;
+    const pad = extrudeSketch(sketched.document, {
+      name: 'Pad',
+      sketchId: sketched.sketchId,
+      distance: 8,
+      profiles: [{ all: true, sourceEntityIds: [sketch.objectIds[0]!] }]
+    });
+    const path = join(directory, 'pad.openzcad');
+    saveProject(path, pad.document);
+    const farCap = { surfaceType: 'plane', normal: UP };
+
+    const refused = await replayProject({
+      projectPath: path,
+      edit: { op: 'offset-face', face: farCap, value: -9 }
+    });
+    expect(refused.edit).toMatchObject({
+      route: 'extrude-distance',
+      outcome: 'refused',
+      refusedBy: 'app-preflight',
+      message: 'That distance would leave the extrusion with no depth.',
+      kernelRefusal: null,
+      volumeAfter: null
+    });
+
+    const built = await replayProject({
+      projectPath: path,
+      edit: { op: 'offset-face', face: farCap, value: -3 }
+    });
+    expect(built.edit).toMatchObject({
+      route: 'extrude-distance',
+      outcome: 'built',
+      refusedBy: null,
+      message: null
+    });
+    expect(built.edit!.volumeAfter!).toBeCloseTo(20 * 10 * 5, 3);
+  }, 300_000);
+
+  it("resizes a primitive cylinder through its radius, with the app's own checks", async () => {
+    const path = join(directory, 'post.openzcad');
+    saveProject(
+      path,
+      addPrimitiveFeature(
+        createProjectDocument('Post', toUserId('user_replay')),
+        {
+          name: 'Post',
+          primitiveKind: 'cylinder',
+          dimensions: { radius: 5, height: 10 }
+        }
+      )
+    );
+    const wall = { surfaceType: 'cylinder', radius: 5 };
+
+    const built = await replayProject({
+      projectPath: path,
+      edit: { op: 'resize-cylinder', face: wall, value: 6 }
+    });
+    expect(built.edit).toMatchObject({
+      route: 'primitive-dimension',
+      command: { label: 'Resize Cylinder' },
+      outcome: 'built',
+      refusedBy: null
+    });
+    expect(built.edit!.command.kind).not.toBe('feature.direct-edit');
+    expect(built.edit!.volumeAfter!).toBeCloseTo(Math.PI * 36 * 10, 1);
+
+    const tooSmall = await replayProject({
+      projectPath: path,
+      edit: { op: 'resize-cylinder', face: wall, value: 0 }
+    });
+    expect(tooSmall.edit).toMatchObject({
+      outcome: 'refused',
+      refusedBy: 'app-preflight',
+      message: 'Radius is too small to form valid geometry at this scale.',
+      kernelRefusal: null
+    });
+
+    const same = await replayProject({
+      projectPath: path,
+      edit: { op: 'resize-cylinder', face: wall, value: 5 }
+    });
+    expect(same.edit).toMatchObject({
+      outcome: 'unchanged',
+      refusedBy: null,
+      message: null
+    });
+  }, 300_000);
+
+  it('loads the fonts sketch text names before rebuilding', async () => {
+    const sketched = addSketchFeature(
+      createProjectDocument('Label', toUserId('user_replay')),
+      {
+        name: 'Label sketch',
+        planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
+        objects: [
+          {
+            objectKind: 'text',
+            text: 'TEXT',
+            fontFamily: 'open-sans',
+            fontStyle: 'regular',
+            size: 20,
+            x: 0,
+            y: 0
+          }
+        ]
+      }
+    );
+    const sketch = findSketch(sketched.document, sketched.sketchId)!;
+    const label = extrudeSketch(sketched.document, {
+      name: 'Raised text',
+      sketchId: sketched.sketchId,
+      distance: 5,
+      profiles: [{ all: true, sourceEntityIds: [sketch.objectIds[0]!] }]
+    });
+    const path = join(directory, 'label.openzcad');
+    saveProject(path, label.document);
+    const report = await replayProject({ projectPath: path });
+    const live = report.bodies.filter((body) => !body.consumed);
+    expect(live.length).toBeGreaterThan(0);
+    expect(live.reduce((sum, body) => sum + body.volume, 0)).toBeGreaterThan(0);
+    expect(report.warnings.join('\n')).not.toMatch(/font provider/i);
+  }, 300_000);
+
+  it('rejects a malformed edit spec before rebuilding', async () => {
+    const malformed = (face: unknown, extra: Record<string, unknown> = {}) =>
+      ({ op: 'offset-face', face, value: 1, ...extra }) as ReplayEditSpec;
+    await expect(
+      replayProject({
+        projectPath,
+        edit: malformed({ surfaceType: 'plane', nearest: { x: 5, y: 3 } })
+      })
+    ).rejects.toThrow(/"face\.nearest\.z" must be a finite number/);
+    expect(() =>
+      validateReplayEditSpec(
+        malformed({ surfaceType: 'plane', normal: { x: 0, y: 0, z: NaN } })
+      )
+    ).toThrow(/"face\.normal\.z" must be a finite number/);
+    expect(() =>
+      validateReplayEditSpec(malformed({ surfaceType: 'planar' }))
+    ).toThrow(/"face\.surfaceType" must be one of/);
+    expect(() =>
+      validateReplayEditSpec(
+        malformed({ surfaceType: 'plane', nearst: { x: 0, y: 0, z: 0 } })
+      )
+    ).toThrow(/unknown face key\(s\) nearst/);
+    expect(() =>
+      validateReplayEditSpec(
+        malformed({ surfaceType: 'plane' }, { op: 'move' })
+      )
+    ).toThrow(/"op" must be one of/);
+    expect(() =>
+      validateReplayEditSpec(
+        malformed({ surfaceType: 'plane' }, { value: Number.POSITIVE_INFINITY })
+      )
+    ).toThrow(/"value" must be a finite number/);
+    expect(() =>
+      validateReplayEditSpec(
+        malformed({ surfaceType: 'plane' }, { value: undefined })
+      )
+    ).toThrow(/"value" must be a finite number/);
+    expect(() =>
+      validateReplayEditSpec({
+        op: 'resize-cylinder',
+        face: { surfaceType: 'plane' },
+        value: 1
+      })
+    ).toThrow(/resize-cylinder needs a cylinder face/);
   }, 300_000);
 });

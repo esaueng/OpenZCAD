@@ -15,7 +15,9 @@
  * the caller.
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   CommandManager,
@@ -23,6 +25,7 @@ import {
   type AnyCommand
 } from '@openzcad/command-system';
 import { normalizeDocument } from '@openzcad/document-core';
+import { setTextFontProvider } from '@openzcad/geometry';
 import {
   createExactKernelAdapter,
   type ExactKernelAdapter
@@ -42,11 +45,23 @@ import {
   directEditRejection
 } from '../../apps/web/src/lib/directEdit';
 import { validatedFeatureRejection } from '../../apps/web/src/lib/featureValidation';
+import {
+  isUnchangedCylinderRadius,
+  isValidCylinderRadius
+} from '../../apps/web/src/lib/interaction/cylinderRadius';
+import {
+  CYLINDER_RADIUS_TOO_SMALL,
+  cylinderRadiusCommand
+} from '../../apps/web/src/lib/interaction/cylinderRadiusCommand';
 import { planFaceOffset } from '../../apps/web/src/lib/interaction/faceOffsetPlan';
+import { sampledShoulderMove } from '../../apps/web/src/lib/interaction/sampledShoulderMove';
 import {
   backupFileBytes,
   parseProjectBackup
 } from '../../apps/web/src/lib/projectBackup';
+import { documentFontFaces } from '../../apps/web/src/lib/textFonts';
+import { FontLibrary } from '../../packages/geometry/src/text/loader';
+import { nodeFontDataSource } from '../../packages/geometry/src/text/nodeFontSource';
 import { resolveFaceByFingerprint } from '../../packages/kernel-adapter/src/exact-direct-edit-ops';
 import { blendCarrierSnapshot } from '../../packages/kernel-adapter/src/exact-measure';
 import { RemusKernel } from '../../packages/kernel-adapter/src/remus-runtime';
@@ -115,6 +130,9 @@ export interface ReplayRefusal {
   neighborSurfaceType?: string;
 }
 
+export type ReplayEditRoute =
+  'primitive-dimension' | 'extrude-distance' | 'gear-width' | 'direct-edit';
+
 export interface ReplayEditReport {
   spec: ReplayEditSpec;
   bodyId: string;
@@ -124,7 +142,23 @@ export interface ReplayEditReport {
   >;
   /** The command the app's route produced (`feature.direct-edit`, ...). */
   command: { kind: string; label: string };
-  outcome: 'built' | 'refused';
+  /**
+   * Which of the app's routes the edit took: `primitive-dimension` (a
+   * source primitive's parameter), `extrude-distance`, `gear-width`, or
+   * `direct-edit` (a local exact edit of the body).
+   */
+  route: ReplayEditRoute;
+  /**
+   * `unchanged` is a value the app treats as no edit (it closes the handle
+   * quietly and commits nothing).
+   */
+  outcome: 'built' | 'refused' | 'unchanged';
+  /**
+   * Who refused: the app's own check before any rebuild (`app-preflight`;
+   * the kernel never saw the edit), or the rebuild (`rebuild`). Null when
+   * nothing refused.
+   */
+  refusedBy: 'app-preflight' | 'rebuild' | null;
   /** The sentence the app shows for a refusal; null when it built. */
   message: string | null;
   kernelRefusal: ReplayRefusal | null;
@@ -153,6 +187,8 @@ export interface ReplayPreviewReport {
 }
 
 export interface ReplayReport {
+  /** The pinned kernel package version the app's version gates read. */
+  kernelVersion: string;
   rebuildMs: number;
   bodies: ReplayBodyReport[];
   /** Rebuild warnings, verbatim. */
@@ -165,10 +201,208 @@ export interface ReplayReport {
 export interface ReplayOptions {
   projectPath: string;
   edit?: ReplayEditSpec;
-  /** Writes the pre-edit target body's arena document here. */
+  /**
+   * Writes the pre-edit target body's arena document here, once the edit
+   * (when given) has been validated and its face picked. Never the project
+   * itself, and never over an existing file unless `overwrite` is set.
+   */
   exportArena?: string;
+  /** Lets `exportArena` replace an existing file. */
+  overwrite?: boolean;
   /** Values for the prepared live-drag path, in order (needs `edit`). */
   previewRadii?: readonly number[];
+}
+
+// ------------------------------------------------------------- validation
+
+const EDIT_OPS: readonly ReplayEditOp[] = [
+  'resize-cylinder',
+  'offset-face',
+  'resize-blend'
+];
+/** The surface types a rebuilt body's face census names. */
+const SURFACE_TYPES = [
+  'plane',
+  'cylinder',
+  'cone',
+  'sphere',
+  'torus',
+  'bspline'
+];
+const SPEC_KEYS = ['op', 'bodyId', 'face', 'value', 'concavity'];
+const SELECTOR_KEYS = ['surfaceType', 'radius', 'normal', 'center', 'nearest'];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function finite(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value))
+    throw new Error(
+      `Edit spec: "${field}" must be a finite number, got ${JSON.stringify(value)}.`
+    );
+  return value;
+}
+
+function vector(value: unknown, field: string): Vector3 {
+  if (!isRecord(value))
+    throw new Error(
+      `Edit spec: "${field}" must be an {x, y, z} vector, got ${JSON.stringify(value)}.`
+    );
+  const extra = Object.keys(value).filter(
+    (key) => !['x', 'y', 'z'].includes(key)
+  );
+  if (extra.length)
+    throw new Error(
+      `Edit spec: "${field}" has unknown keys ${extra.join(', ')}.`
+    );
+  return {
+    x: finite(value.x, `${field}.x`),
+    y: finite(value.y, `${field}.y`),
+    z: finite(value.z, `${field}.z`)
+  };
+}
+
+function unknownKeys(
+  value: Record<string, unknown>,
+  allowed: readonly string[],
+  field: string
+): void {
+  const extra = Object.keys(value).filter((key) => !allowed.includes(key));
+  if (extra.length)
+    throw new Error(
+      `Edit spec: unknown ${field} key(s) ${extra.join(', ')}; allowed: ${allowed.join(', ')}.`
+    );
+}
+
+/**
+ * Checks a whole edit spec before anything is loaded or written: a known
+ * `op` and surface type, finite numbers, complete vectors, and only the
+ * fields each op reads. A malformed selector must fail here rather than
+ * rank faces by NaN and pick one.
+ */
+export function validateReplayEditSpec(spec: unknown): ReplayEditSpec {
+  if (!isRecord(spec)) throw new Error('Edit spec: must be a JSON object.');
+  unknownKeys(spec, SPEC_KEYS, 'edit');
+  const op = spec.op;
+  if (typeof op !== 'string' || !EDIT_OPS.includes(op as ReplayEditOp))
+    throw new Error(
+      `Edit spec: "op" must be one of ${EDIT_OPS.join(', ')}, got ${JSON.stringify(op)}.`
+    );
+  if (spec.bodyId !== undefined && typeof spec.bodyId !== 'string')
+    throw new Error('Edit spec: "bodyId" must be a string.');
+  const value = finite(spec.value, 'value');
+  if (spec.concavity !== undefined) {
+    if (op !== 'resize-cylinder')
+      throw new Error(
+        'Edit spec: "concavity" applies to resize-cylinder only.'
+      );
+    if (spec.concavity !== 'hole' && spec.concavity !== 'boss')
+      throw new Error('Edit spec: "concavity" must be "hole" or "boss".');
+  }
+  const face = spec.face;
+  if (!isRecord(face))
+    throw new Error('Edit spec: "face" must be a face selector object.');
+  unknownKeys(face, SELECTOR_KEYS, 'face');
+  if (
+    typeof face.surfaceType !== 'string' ||
+    !SURFACE_TYPES.includes(face.surfaceType)
+  )
+    throw new Error(
+      `Edit spec: "face.surfaceType" must be one of ${SURFACE_TYPES.join(', ')}, got ${JSON.stringify(face.surfaceType)}.`
+    );
+  const selector: ReplayFaceSelector = { surfaceType: face.surfaceType };
+  if (face.radius !== undefined)
+    selector.radius = finite(face.radius, 'face.radius');
+  if (face.normal !== undefined)
+    selector.normal = vector(face.normal, 'face.normal');
+  if (face.center !== undefined)
+    selector.center = vector(face.center, 'face.center');
+  if (face.nearest !== undefined)
+    selector.nearest = vector(face.nearest, 'face.nearest');
+  if (op === 'resize-cylinder' && selector.surfaceType !== 'cylinder')
+    throw new Error('Edit spec: resize-cylinder needs a cylinder face.');
+  if (op === 'offset-face' && selector.surfaceType !== 'plane')
+    throw new Error('Edit spec: offset-face needs a plane face.');
+  return {
+    op: op as ReplayEditOp,
+    ...(spec.bodyId !== undefined ? { bodyId: spec.bodyId } : {}),
+    face: selector,
+    value,
+    ...(spec.concavity !== undefined ? { concavity: spec.concavity } : {})
+  };
+}
+
+/** The real path `path` names, following symlinks (its directory's, when absent). */
+function canonicalPath(path: string): string {
+  const absolute = resolve(path);
+  if (existsSync(absolute)) return realpathSync(absolute);
+  try {
+    return join(realpathSync(dirname(absolute)), basename(absolute));
+  } catch {
+    return absolute;
+  }
+}
+
+/**
+ * Refuses an arena path that is the project itself (directly or through a
+ * symlink) or an existing file the caller did not allow replacing.
+ */
+function checkExportPath(options: ReplayOptions): void {
+  if (!options.exportArena) return;
+  const target = canonicalPath(options.exportArena);
+  if (target === canonicalPath(options.projectPath))
+    throw new Error(
+      `Refusing to export the arena over the project being replayed (${options.exportArena}).`
+    );
+  if (existsSync(target) && !options.overwrite)
+    throw new Error(
+      `${options.exportArena} already exists; pass --force (overwrite: true) to replace it.`
+    );
+}
+
+// ------------------------------------------------------------- kernel
+
+/**
+ * The pinned `remus-wasm` package version, as the app's build reads it
+ * (`OZ_REMUS_VERSION` in apps/web/vite.config.ts), or the local overlay's
+ * when `REMUS_WASM_PKG` points the run at one. The app's kernel version
+ * gates (`supportsBlendGroupEdits`, ...) read this.
+ */
+export function pinnedKernelVersion(): string {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const overlay = process.env.REMUS_WASM_PKG;
+  const path = overlay
+    ? join(resolve(root, overlay), 'package.json')
+    : join(
+        root,
+        'packages/kernel-adapter/node_modules/remus-wasm/package.json'
+      );
+  const version = (
+    JSON.parse(readFileSync(path, 'utf8')) as { version?: unknown }
+  ).version;
+  if (typeof version !== 'string')
+    throw new Error(`No kernel version in ${path}.`);
+  return version;
+}
+
+/**
+ * Installs a text font provider and loads every face the document names,
+ * as the geometry worker does before each rebuild (`preloadDocumentFonts`):
+ * without it every text profile rebuilds to nothing. Fonts come from the
+ * bundled files rather than the network. Returns the uninstall.
+ */
+async function preloadFonts(document: ProjectDocument): Promise<() => void> {
+  const faces = documentFontFaces(document);
+  if (faces.length === 0) return () => undefined;
+  const library = new FontLibrary(nodeFontDataSource());
+  setTextFontProvider((family, style) => library.peek(family, style));
+  await Promise.all(
+    faces.map(({ family, style }) =>
+      library.load(family, style).catch(() => undefined)
+    )
+  );
+  return () => setTextFontProvider(null);
 }
 
 // ------------------------------------------------------------- loading
@@ -379,13 +613,25 @@ function inferConcavity(
   );
 }
 
-function editCommand(
+/** The app's decision for an edit: the command, and any pre-kernel verdict. */
+interface EditPlan {
+  command: AnyCommand;
+  route: ReplayEditRoute;
+  /** Set when the app stops before the rebuild. */
+  preflight?:
+    { outcome: 'refused'; message: string } | { outcome: 'unchanged' };
+}
+
+const vec3 = (v: Vector3): [number, number, number] => [v.x, v.y, v.z];
+
+function editPlan(
   document: ProjectDocument,
   bodyId: BodyId,
   face: FaceTopology,
   spec: ReplayEditSpec,
-  live: ReturnType<typeof liveBodySolid>
-): AnyCommand {
+  live: ReturnType<typeof liveBodySolid>,
+  kernelVersion: string
+): EditPlan {
   const g = face.geometry!;
   const identity = {
     faceHash: face.hash,
@@ -408,50 +654,93 @@ function editCommand(
                   'No exact solid to infer concavity from; give "concavity".'
                 );
               })());
-      return commandFactories.directEditBody({
-        name: 'Resize cylindrical face',
-        targetBodyId: bodyId,
-        operation: {
-          kind: 'resize-cylindrical-face',
-          ...identity,
-          sourceRadius: g.radius,
-          sourceAxisStart: g.axisStart,
-          sourceAxisEnd: g.axisEnd,
+      // The app's own decision (`buildCylinderRadiusCommand`): a through
+      // hole, the source primitive's radius, or a local wall resize.
+      const plan = cylinderRadiusCommand(
+        document,
+        {
+          bodyId,
+          hash: face.hash,
+          ...(face.reference ? { reference: face.reference } : {}),
+          radius: g.radius,
+          axisStart: vec3(g.axisStart),
+          axisEnd: vec3(g.axisEnd),
           concavity,
-          radius: spec.value
-        }
-      });
+          ...(g.featureType ? { featureType: g.featureType } : {}),
+          ...(g.diameter !== undefined ? { diameter: g.diameter } : {})
+        },
+        spec.value,
+        kernelVersion
+      );
+      if (!plan) throw new Error('The app would not resize this wall.');
+      const route: ReplayEditRoute =
+        plan.edit === 'primitive-parameter'
+          ? 'primitive-dimension'
+          : 'direct-edit';
+      // The commit's checks before the kernel (`handleCylinderRadiusCommit`).
+      if (isUnchangedCylinderRadius(spec.value, g.radius, plan.edit))
+        return {
+          command: plan.command,
+          route,
+          preflight: { outcome: 'unchanged' }
+        };
+      if (!isValidCylinderRadius(spec.value, g.radius))
+        return {
+          command: plan.command,
+          route,
+          preflight: { outcome: 'refused', message: CYLINDER_RADIUS_TOO_SMALL }
+        };
+      return { command: plan.command, route };
     }
     case 'resize-blend': {
       const carrier = blendCarrierSnapshot(g);
       if (!carrier)
         throw new Error('The picked face is not a recognized analytic blend.');
-      return commandFactories.directEditBody({
-        name: spec.value <= 1e-9 ? 'Remove Blend' : 'Resize Blend',
-        targetBodyId: bodyId,
-        operation: {
-          kind: 'resize-blend',
-          ...identity,
-          surfaceClass: carrier.surfaceClass,
-          recordedRadius: carrier.radius,
-          recordedCenter: carrier.center,
-          recordedAxis: carrier.axis,
-          newRadius: spec.value
-        }
-      });
+      return {
+        route: 'direct-edit',
+        command: commandFactories.directEditBody({
+          name: spec.value <= 1e-9 ? 'Remove Blend' : 'Resize Blend',
+          targetBodyId: bodyId,
+          operation: {
+            kind: 'resize-blend',
+            ...identity,
+            surfaceClass: carrier.surfaceClass,
+            recordedRadius: carrier.radius,
+            recordedCenter: carrier.center,
+            recordedAxis: carrier.axis,
+            newRadius: spec.value
+          }
+        })
+      };
     }
     case 'offset-face': {
-      // The app's own planner: a primitive's cap becomes a dimension edit,
+      // The app's own planner (`buildOffsetEditPlan`): a primitive's cap
+      // becomes a dimension edit, an extrude's far cap a distance edit,
       // anything else a direct `offset-face`.
+      const sampledShoulder = sampledShoulderMove(
+        document.derived.bodyRepresentations[bodyId]?.topology,
+        face,
+        spec.value,
+        kernelVersion
+      );
       const plan = planFaceOffset({
         document,
         bodyId,
         face,
         faceHash: face.hash,
-        offset: spec.value
+        offset: spec.value,
+        localOnly: sampledShoulder
       });
       if (!plan) throw new Error('The app would not offset this face.');
-      return plan.command;
+      // The app reports this sentence and never rebuilds
+      // (`handleViewerOffsetCommit`).
+      if (plan.kind !== 'direct-edit' && plan.preflightRejection)
+        return {
+          command: plan.command,
+          route: plan.kind,
+          preflight: { outcome: 'refused', message: plan.preflightRejection }
+        };
+      return { command: plan.command, route: plan.kind };
     }
   }
 }
@@ -546,6 +835,13 @@ export async function replayProject(
 ): Promise<ReplayReport> {
   if (options.previewRadii?.length && !options.edit)
     throw new Error('Previews need an edit to say which face to drag.');
+  for (const value of options.previewRadii ?? [])
+    finite(value, 'preview value');
+  // Everything the caller gave is checked before anything is read or
+  // written: a bad spec or export path must not cost a rebuild, or a file.
+  const spec = options.edit ? validateReplayEditSpec(options.edit) : undefined;
+  checkExportPath(options);
+  const kernelVersion = pinnedKernelVersion();
   const { document, sources } = await loadProject(options.projectPath);
   const adapter: ExactKernelAdapter = await createExactKernelAdapter({
     resolveSourceBytes: async (ref) => {
@@ -557,104 +853,146 @@ export async function replayProject(
       return bytes;
     }
   });
+  const uninstallFonts = await preloadFonts(document);
   try {
     const t0 = performance.now();
     const before = await adapter.syncDocument(document);
     const report: ReplayReport = {
+      kernelVersion,
       rebuildMs: Math.round(performance.now() - t0),
       bodies: bodyReports(before),
       warnings: [...before.warnings]
     };
-    const wantsBody =
-      options.edit !== undefined || options.exportArena !== undefined;
+    const wantsBody = spec !== undefined || options.exportArena !== undefined;
     if (!wantsBody) return report;
 
-    const bodyId = targetBody(document, before, options.edit?.bodyId);
+    // The document the app edits carries the rebuilt projection, which its
+    // planners read (lineage, face topology).
+    const base: ProjectDocument = { ...document, derived: before };
+    const bodyId = targetBody(document, before, spec?.bodyId);
     // Read the handles now: the edit's sync retires them.
     const live = liveBodySolid(adapter, bodyId);
     const arena =
       live && (options.exportArena || options.previewRadii?.length)
         ? live.kernel.serializeSolids(Uint32Array.of(live.solid)).slice()
         : null;
-    if (options.exportArena) {
-      if (!arena)
-        throw new Error(`Body ${bodyId} has no single exact solid to export.`);
-      writeFileSync(options.exportArena, arena);
+    if (options.exportArena && !arena)
+      throw new Error(`Body ${bodyId} has no single exact solid to export.`);
+
+    // Pick the face and plan the edit before writing anything.
+    const picked = spec
+      ? (() => {
+          const body = before.bodyRepresentations[bodyId]!;
+          const face = resolveReplayFace(body, spec.face);
+          return {
+            face,
+            plan: editPlan(base, bodyId, face, spec, live, kernelVersion)
+          };
+        })()
+      : null;
+
+    if (options.exportArena && arena) {
+      checkExportPath(options);
+      // `wx` fails rather than replace a file that appeared meanwhile.
+      writeFileSync(options.exportArena, arena, {
+        flag: options.overwrite ? 'w' : 'wx'
+      });
       report.arena = { path: options.exportArena, bytes: arena.length };
     }
-    if (!options.edit) return report;
+    if (!spec || !picked) return report;
 
-    const spec = options.edit;
-    const body = before.bodyRepresentations[bodyId]!;
-    const face = resolveReplayFace(body, spec.face);
-    const command = editCommand(document, bodyId, face, spec, live);
+    const { face, plan } = picked;
+    const command = plan.command;
     const label = command.label;
-    const featureId = createdFeatureId(command);
-    const manager = new CommandManager(document);
-    manager.execute(command);
-    const t1 = performance.now();
-    // The app's edit check: lineage for the edited body, carry proposed.
-    const after = await adapter.syncDocument(
-      manager.document,
-      undefined,
-      undefined,
-      undefined,
-      { lineageDemand: [bodyId], proposeCarry: true }
-    );
-    const ms = Math.round(performance.now() - t1);
-    const bodyPresent = after.bodyRepresentations[bodyId] !== undefined;
-    const rejection =
-      directEditRejection({
-        label,
-        warnings: after.warnings,
-        ...(after.featureWarnings
-          ? { featureWarnings: after.featureWarnings }
-          : {}),
-        ...(featureId ? { featureId } : {}),
-        bodyPresent,
-        documentMoved: false
-      }) ?? null;
-    const own = (after.featureWarnings ?? []).filter((warning) =>
-      featureId
-        ? warning.featureId === featureId
-        : warning.featureName === label
-    );
-    const refusing = own.find(
-      (warning) => warning.kind === 'build-failed' || warning.kind === 'refusal'
-    );
-    const worded = rejection
-      ? (validatedFeatureRejection({
-          featureName: label,
-          ...(featureId ? { featureId } : {}),
+    const faceReport: ReplayEditReport['face'] = {
+      hash: face.hash,
+      surfaceType: face.geometry!.surfaceType,
+      ...(face.geometry?.radius !== undefined
+        ? { radius: face.geometry.radius }
+        : {}),
+      ...(face.geometry?.blendRadius !== undefined
+        ? { blendRadius: face.geometry.blendRadius }
+        : {})
+    };
+    if (plan.preflight) {
+      report.edit = {
+        spec,
+        bodyId,
+        face: faceReport,
+        command: { kind: command.kind, label },
+        route: plan.route,
+        outcome: plan.preflight.outcome,
+        refusedBy:
+          plan.preflight.outcome === 'refused' ? 'app-preflight' : null,
+        message:
+          plan.preflight.outcome === 'refused' ? plan.preflight.message : null,
+        kernelRefusal: null,
+        featureWarnings: [],
+        ms: 0,
+        volumeAfter: null
+      };
+    } else {
+      const featureId = createdFeatureId(command);
+      const manager = new CommandManager(base);
+      manager.execute(command);
+      const t1 = performance.now();
+      // The app's edit check: lineage for the edited body, carry proposed.
+      const after = await adapter.syncDocument(
+        manager.document,
+        undefined,
+        undefined,
+        undefined,
+        { lineageDemand: [bodyId], proposeCarry: true }
+      );
+      const ms = Math.round(performance.now() - t1);
+      const bodyPresent = after.bodyRepresentations[bodyId] !== undefined;
+      const rejection =
+        directEditRejection({
+          label,
           warnings: after.warnings,
           ...(after.featureWarnings
             ? { featureWarnings: after.featureWarnings }
             : {}),
+          ...(featureId ? { featureId } : {}),
           bodyPresent,
           documentMoved: false
-        })?.message ?? rejection)
-      : null;
-    report.edit = {
-      spec,
-      bodyId,
-      face: {
-        hash: face.hash,
-        surfaceType: face.geometry!.surfaceType,
-        ...(face.geometry?.radius !== undefined
-          ? { radius: face.geometry.radius }
-          : {}),
-        ...(face.geometry?.blendRadius !== undefined
-          ? { blendRadius: face.geometry.blendRadius }
-          : {})
-      },
-      command: { kind: command.kind, label },
-      outcome: rejection ? 'refused' : 'built',
-      message: worded,
-      kernelRefusal: refusalRecord(refusing?.kernelRefusal),
-      featureWarnings: own.map(({ kind, message }) => ({ kind, message })),
-      ms,
-      volumeAfter: after.bodyRepresentations[bodyId]?.volume ?? null
-    };
+        }) ?? null;
+      const own = (after.featureWarnings ?? []).filter((warning) =>
+        featureId
+          ? warning.featureId === featureId
+          : warning.featureName === label
+      );
+      const refusing = own.find(
+        (warning) =>
+          warning.kind === 'build-failed' || warning.kind === 'refusal'
+      );
+      const worded = rejection
+        ? (validatedFeatureRejection({
+            featureName: label,
+            ...(featureId ? { featureId } : {}),
+            warnings: after.warnings,
+            ...(after.featureWarnings
+              ? { featureWarnings: after.featureWarnings }
+              : {}),
+            bodyPresent,
+            documentMoved: false
+          })?.message ?? rejection)
+        : null;
+      report.edit = {
+        spec,
+        bodyId,
+        face: faceReport,
+        command: { kind: command.kind, label },
+        route: plan.route,
+        outcome: rejection ? 'refused' : 'built',
+        refusedBy: rejection ? 'rebuild' : null,
+        message: worded,
+        kernelRefusal: refusalRecord(refusing?.kernelRefusal),
+        featureWarnings: own.map(({ kind, message }) => ({ kind, message })),
+        ms,
+        volumeAfter: after.bodyRepresentations[bodyId]?.volume ?? null
+      };
+    }
 
     if (options.previewRadii?.length) {
       if (!arena)
@@ -669,6 +1007,7 @@ export async function replayProject(
     }
     return report;
   } finally {
+    uninstallFonts();
     adapter.dispose();
   }
 }

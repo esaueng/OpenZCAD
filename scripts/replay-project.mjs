@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
  * Replays a saved `.openzcad` project headlessly and prints a JSON report.
  *
  *   pnpm replay:project <file.openzcad> [--edit edit.json | --edit '{...}']
- *     [--export-arena [out.arena]] [--preview 30,28,27]
+ *     [--export-arena [out.arena]] [--force] [--preview 30,28,27]
  *
  * A thin wrapper: the replay itself (`test/support/replay-project.ts`) needs
  * the workspace aliases only Vitest resolves, so this runs
@@ -20,7 +20,9 @@ import { fileURLToPath } from 'node:url';
  * any Vitest run.
  *
  * Projects and arena files are user data. `--export-arena` without a path
- * writes `replay-output/body.arena`, a gitignored directory. See
+ * writes `replay-output/body.arena`, a gitignored directory. The arena is
+ * never written over the project itself, and never over an existing file
+ * without `--force`. See
  * "Replaying a saved project" in test/direct-edit-corpus/README.md.
  */
 
@@ -32,7 +34,7 @@ function usage(message) {
   if (message) process.stderr.write(`${message}\n`);
   process.stderr.write(
     'Usage: pnpm replay:project <file.openzcad> [--edit edit.json] ' +
-      '[--export-arena [out.arena]] [--preview 30,28,27]\n'
+      '[--export-arena [out.arena]] [--force] [--preview 30,28,27]\n'
   );
   process.exit(2);
 }
@@ -58,6 +60,8 @@ function parse(argv) {
         mkdirSync(OUTPUT, { recursive: true });
         options.exportArena = join(OUTPUT, 'body.arena');
       }
+    } else if (arg === '--force') {
+      options.overwrite = true;
     } else if (arg === '--preview') {
       if (!next) usage('--preview needs comma-separated values.');
       options.previewRadii = next.split(',').map((value) => {

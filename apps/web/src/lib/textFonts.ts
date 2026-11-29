@@ -110,7 +110,8 @@ export function loadedFontStyle(family: string, style: FontStyle): FontStyle {
   return resolveFontStyle(family, style) ?? style;
 }
 
-function documentFaces(
+/** Every face (family and the style it draws with) the document's text names. */
+export function documentFontFaces(
   document: ProjectDocument
 ): { family: string; style: FontStyle }[] {
   const wanted = new Map<string, { family: string; style: FontStyle }>();
@@ -128,7 +129,7 @@ function documentFaces(
 export async function preloadDocumentFonts(
   document: ProjectDocument
 ): Promise<void> {
-  const wanted = documentFaces(document);
+  const wanted = documentFontFaces(document);
   // A document with no text never pays for the font parser at all.
   if (wanted.length === 0) {
     return;
@@ -157,7 +158,7 @@ export async function preloadDocumentFonts(
 export async function documentFontsArrived(
   document: ProjectDocument
 ): Promise<boolean> {
-  const wanted = documentFaces(document);
+  const wanted = documentFontFaces(document);
   if (wanted.length === 0) {
     return false;
   }

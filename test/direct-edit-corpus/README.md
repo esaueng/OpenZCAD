@@ -26,12 +26,19 @@ pnpm replay:project part.openzcad \
   signed offset along the face's outward normal. Every given face field must
   match and exactly one face may remain; otherwise the replay fails and lists
   the candidates. `bodyId` is needed only when several bodies are live, and
-  `concavity` only when the replay cannot classify the wall. The edit goes
+  `concavity` only when the replay cannot classify the wall. The whole spec
+  is checked before the project loads (known `op` and `surfaceType`, finite
+  numbers, complete `{x, y, z}` vectors, no unknown keys). The edit goes
   through `CommandManager.execute`, so in a document rolled back in History it
-  lands at the rollback marker, as in the app; offsets go through the app's
-  own planner (a primitive's cap becomes a dimension edit).
+  lands at the rollback marker, as in the app. Offsets and cylinder resizes
+  take the app's own route (`planFaceOffset`, `cylinderRadiusCommand`): a
+  primitive's cap or wall becomes a dimension edit, an extrude's far cap a
+  distance edit, and the app's pre-kernel checks (an extrude left with no
+  depth, a radius too small) refuse without a rebuild.
 - `--export-arena [path]`: writes the pre-edit target body as an exact Remus
-  arena document (default `replay-output/body.arena`) for the kernel team's
+  arena document (default `replay-output/body.arena`), only after the edit's
+  face and spec check out. It refuses the project's own path (also through a
+  symlink) and an existing file unless `--force` is given. For the kernel team's
   native replay, `cargo run -p remus-io --example replay_edit -- body.arena edit.json`
   in esaueng/remus. See the Remus
   [edit capability program](https://github.com/esaueng/remus/blob/main/docs/roadmap/edit-capability-program.md).
@@ -41,15 +48,20 @@ pnpm replay:project part.openzcad \
 
 The report (`ReplayReport` in `test/support/replay-project.ts`) carries the
 rebuild time and warnings; each body's id, name, `consumed` flag, volume and
-face census by surface type; for an edit, the outcome (`built` / `refused`),
-the sentence the app shows (`directEditRejection` / `validatedFeatureRejection`),
+face census by surface type; the pinned `kernelVersion` the app's version
+gates read; for an edit, the `route` (`primitive-dimension`,
+`extrude-distance`, `gear-width` or `direct-edit`), the outcome (`built` /
+`refused` / `unchanged`), `refusedBy` (`app-preflight` when the app stops
+before the kernel, `rebuild` otherwise), the sentence the app shows (`directEditRejection` / `validatedFeatureRejection`),
 the `kernelRefusal` record (`category`, `code`, `reason`, and `refusalKind` /
 `cause` when the kernel sends them), the edit's own feature warnings, its
 time and the body's volume afterwards; and one row per preview value. A
 local kernel build replaces the pinned one with
 `REMUS_WASM_PKG=<remus>/crates/wasm/pkg REMUS_WASM_IO_PKG=<remus>/crates/wasm-io/pkg`.
 The library can be called from a test as
-`replayProject({ projectPath, edit, exportArena, previewRadii })`.
+`replayProject({ projectPath, edit, exportArena, overwrite, previewRadii })`.
+Documents with sketch text load their fonts from the bundled files before
+the rebuild, as the geometry worker preloads them.
 
 **Privacy.** A saved project and an arena file are the user's data: their
 models, names and history. Keep them outside the repository or in the
