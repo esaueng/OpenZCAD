@@ -78,4 +78,7 @@ describe('a sketch’s default profile (#2445)', () => {
       entityIds: ['ent_e0', 'ent_e1', 'ent_e2', 'ent_e3', 'ent_source']
     });
   });
+  it('reads an empty first object id as no object, as the builder always did', () => {
+    expect(sketchDefaultProfile(sketch(['']))).toBeNull();
+  });
 });

@@ -163,6 +163,23 @@ describe('affected feature targets', () => {
       ['Scale', blockId],
       ['Plate', plate.bodyId]
     ]);
+    // A saved document with a second, independent sketch node under the
+    // same id: the kernel reads the first (`findSketch`), so the walk must
+    // too, and still carries the Plate.
+    const duplicated = structuredClone(projected);
+    const [key, original] = Object.entries(duplicated.nodes).find(
+      ([, node]) =>
+        node.kind === 'sketch' &&
+        (node as { sketchId?: string }).sketchId === sketched.sketchId
+    )!;
+    duplicated.nodes[`${key}_twin`] = {
+      ...structuredClone(original),
+      objectIds: []
+    } as (typeof duplicated.nodes)[string];
+    expect(names(duplicated)).toEqual([
+      ['Scale', blockId],
+      ['Plate', plate.bodyId]
+    ]);
     // A further sketch projecting the Plate carries it on, for the feature
     // that reads that projection and not for one that reads the other line.
     const rim = addSketchFeature(projected, {

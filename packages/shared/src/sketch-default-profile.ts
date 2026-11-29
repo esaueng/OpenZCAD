@@ -46,7 +46,8 @@ export function sketchDefaultProfile(
   sketch: SketchNode
 ): SketchDefaultProfile | null {
   const objectId = sketch.objectIds[0];
-  if (objectId === undefined) return null;
+  // An empty id names no object, as the builder always read it.
+  if (!objectId) return null;
   const promotion = sketch.promotions?.find(
     (candidate) => candidate.edgeIds[0] === objectId
   );

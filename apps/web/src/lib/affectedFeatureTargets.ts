@@ -216,13 +216,12 @@ export function affectedFeatureTargets(
     { sketch: SketchNode; following: ReadonlySet<string> }
   >();
   // Every sketch, indexed once per walk rather than found by a scan of the
-  // whole document for each sketch feature.
-  const sketches = new Map<SketchId, SketchNode>(
-    listNodesByKind(document, 'sketch').map((sketch) => [
-      sketch.sketchId,
-      sketch
-    ])
-  );
+  // whole document for each sketch feature. The first node of an id wins,
+  // as `findSketch` (and so the kernel) reads it.
+  const sketches = new Map<SketchId, SketchNode>();
+  for (const sketch of listNodesByKind(document, 'sketch')) {
+    if (!sketches.has(sketch.sketchId)) sketches.set(sketch.sketchId, sketch);
+  }
   const planeAffected = (plane: DatumPlaneSource) =>
     plane.type === 'datum' || plane.type === 'datum-csys'
       ? affectedDatums.has(plane.datumFeatureId)
