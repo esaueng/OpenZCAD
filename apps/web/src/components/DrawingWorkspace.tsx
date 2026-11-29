@@ -268,6 +268,7 @@ import {
   annotationToolHint,
   applyAnnotationPick,
   draftAnnotation,
+  draftNotice,
   draftRefusal,
   isGeometryTool,
   isToleranceTool,
@@ -7092,12 +7093,25 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                 ? 'Feature control frame added. Choose its characteristic, tolerance and datums in Properties.'
                 : finished.kind === 'datum-feature'
                   ? `Datum ${annotation.kind === 'datum-feature' ? annotation.letter : ''} added.`
-                  : isGeometryTool(finished.kind) ||
-                      finished.kind === 'balloon' ||
-                      finished.kind === 'parts-list' ||
-                      finished.kind === 'hole-table'
-                    ? `${ANNOTATION_TOOL_LABELS[finished.kind]} added.`
-                    : `${ANNOTATION_TOOL_LABELS[finished.kind]} dimension added.`,
+                  : finished.kind === 'hole-table'
+                    ? [
+                        `${ANNOTATION_TOOL_LABELS[finished.kind]} added.`,
+                        // M01: never a partial table unsaid (#2092).
+                        draftNotice(
+                          annotation,
+                          view,
+                          drawBodies,
+                          document.units,
+                          holeCallouts
+                        )
+                      ]
+                        .filter(Boolean)
+                        .join(' ')
+                    : isGeometryTool(finished.kind) ||
+                        finished.kind === 'balloon' ||
+                        finished.kind === 'parts-list'
+                      ? `${ANNOTATION_TOOL_LABELS[finished.kind]} added.`
+                      : `${ANNOTATION_TOOL_LABELS[finished.kind]} dimension added.`,
         { immediate: true }
       );
       // A note is placed and then typed; dimensions keep their tool for the
