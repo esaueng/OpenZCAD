@@ -4,14 +4,19 @@ import {
   snapshotProblem
 } from './EncryptedShareLinks';
 
-const { createShareLink } = vi.hoisted(() => ({ createShareLink: vi.fn() }));
+const { createShareLink, hasPasskey, passkeysAvailable } = vi.hoisted(() => ({
+  createShareLink: vi.fn(),
+  hasPasskey: vi.fn(() => false),
+  passkeysAvailable: vi.fn(() => true)
+}));
 
 vi.mock('../lib/e2ee/encryptedProjects', () => ({
   encryptedShareLinks: async () => ({
     ctx: { groups: { account: { userId: 'owner' } } },
-    hasPasskey: () => false
+    hasPasskey
   })
 }));
+vi.mock('../lib/e2ee/passkeys', () => ({ passkeysAvailable }));
 vi.mock('../lib/e2ee/shareLinks', () => ({
   createShareLink,
   maintainShareLinks: async () => {
@@ -98,6 +103,29 @@ it('returns the share view and warning when upkeep and journal reads are unavail
     problem: 'Share work unavailable'
   });
 });
+
+// The desktop and iPhone and iPad apps cannot prompt for a passkey
+// (`passkeysAvailable` is false there), so an account's passkey must not send
+// Create link or the "Confirm by" chip to a prompt that can only fail.
+it.each([
+  { hasOne: true, available: true, passkey: true },
+  { hasOne: true, available: false, passkey: false },
+  { hasOne: false, available: true, passkey: false }
+])(
+  'offers a passkey only where the account has one and the app can prompt for it ($hasOne, $available)',
+  async ({ hasOne, available, passkey }) => {
+    hasPasskey.mockReturnValue(hasOne);
+    passkeysAvailable.mockReturnValue(available);
+    try {
+      await expect(
+        pageEncryptedShareLinkClient.list('project', { upkeep: false })
+      ).resolves.toMatchObject({ passkey });
+    } finally {
+      hasPasskey.mockReturnValue(false);
+      passkeysAvailable.mockReturnValue(true);
+    }
+  }
+);
 
 it('reports a link snapshot the upkeep could not publish until one is published', () => {
   const none = { published: [], failed: [] };

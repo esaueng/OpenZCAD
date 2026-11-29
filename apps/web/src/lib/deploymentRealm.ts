@@ -1,3 +1,5 @@
+import { IOS_SHELL_PROTOCOL } from './nativeShell';
+
 /**
  * Which hosted deployment this page belongs to (docs/release-channels.md).
  *
@@ -12,6 +14,8 @@
  *
  * The realm comes from the page's own hostname, which no server response
  * can change, and the desktop app's from the hosted API it is built to call.
+ * The iPhone and iPad app's device lists take the realm of the hosted API
+ * it is built to call too (`deviceListRealmForPage`).
  * The table must follow every change to the Workers' routes;
  * `test/release-channels.test.ts` ties it to both configs.
  *
@@ -38,6 +42,12 @@ export const HOSTED_REALMS: Readonly<Record<string, DeploymentRealm>> =
 /** The hostname the desktop app's hosted API lives at (`CLOUD_API_ORIGIN`). */
 export const DESKTOP_API_HOSTNAME = 'zcad.app';
 
+/**
+ * The hostname the iPhone and iPad app's native proxy calls
+ * (`NativeAPI.origin` in apps/ipad/Sources/NativeSession.swift).
+ */
+export const IOS_SHELL_API_HOSTNAME = 'zcad.app';
+
 /** Realms whose local state keeps the names it had before realms existed. */
 const UNLABELLED_REALMS: ReadonlySet<DeploymentRealm | null> = new Set([
   null,
@@ -56,25 +66,49 @@ export function realmForPage(page: {
     : null;
 }
 
-function currentRealm(): DeploymentRealm | null {
+/**
+ * The realm this page's device lists belong to: its own realm, or for the
+ * iPhone and iPad app, whose private origin (`zcad-ipad://app`) names no
+ * channel, the realm of the hosted API its native proxy calls. Without one,
+ * a list the app made first would be bound to no realm, and every realm
+ * would accept it for good; the app would also skip the check on lists it
+ * reads.
+ *
+ * Only the lists take that realm. The app's origin has storage of its own
+ * that has only ever held that API's state, under the unlabelled names, so
+ * its local state keeps them (`DEPLOYMENT_REALM` stays null there).
+ */
+export function deviceListRealmForPage(page: {
+  readonly hostname: string;
+  readonly desktop: boolean;
+  readonly iosShell: boolean;
+}): DeploymentRealm | null {
+  if (page.iosShell) return HOSTED_REALMS[IOS_SHELL_API_HOSTNAME]!;
+  return realmForPage(page);
+}
+
+function currentPage() {
   const hostname = globalThis.location?.hostname;
-  return realmForPage({
+  return {
     hostname: typeof hostname === 'string' ? hostname : '',
     // The same check as `isDesktopApp` (desktopBridge.ts), inlined so the
     // storage modules that read the realm do not load the bridge.
-    desktop: typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
-  });
+    desktop: typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window,
+    // `isIosShell` (nativeShell.ts).
+    iosShell: globalThis.location?.protocol === IOS_SHELL_PROTOCOL
+  };
 }
 
 /** This page's realm; null outside the hosted channels. */
-export const DEPLOYMENT_REALM: DeploymentRealm | null = currentRealm();
+export const DEPLOYMENT_REALM: DeploymentRealm | null =
+  realmForPage(currentPage());
 
 /**
  * The realm new device lists are bound to and existing ones are checked
  * against, as `verifyDeviceList` and `DeviceListEntry` take it.
  */
 export const DEVICE_LIST_REALM: string | undefined =
-  DEPLOYMENT_REALM ?? undefined;
+  deviceListRealmForPage(currentPage()) ?? undefined;
 
 /** `verifyDeviceList` options with this page's realm added, when it has one. */
 export function inDeviceListRealm<T extends object>(

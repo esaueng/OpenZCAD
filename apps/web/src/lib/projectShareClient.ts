@@ -12,6 +12,7 @@ import {
   UnstorableDocumentError
 } from '@openzcad/document-core';
 import { desktopFetch } from './desktopBridge';
+import { publicAppOrigin } from './publicOrigin';
 import { ProjectSharingApiError } from './projectSharing';
 
 export type {
@@ -83,9 +84,12 @@ async function responseError(
   return new ProjectSharingApiError(response.status, code, message);
 }
 
-/** The fragment form the workspace reads back out on load. */
+/**
+ * The fragment form the workspace reads back out on load, on this app's
+ * public origin (`publicAppOrigin`).
+ */
 export function buildShareLinkUrl(token: string): string {
-  return `${location.origin}/#share=${encodeURIComponent(token)}`;
+  return `${publicAppOrigin()}/#share=${encodeURIComponent(token)}`;
 }
 
 /**

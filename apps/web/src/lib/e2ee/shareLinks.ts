@@ -150,6 +150,7 @@ import {
   type ShareRemovalNotice
 } from './shareWorkStore';
 import { getKeySessionRevision } from './keySession';
+import { publicAppOrigin } from '../publicOrigin';
 import { openShareComments, signLinkCommentGrant } from './shareComments';
 import {
   shareLinkToken,
@@ -217,7 +218,7 @@ export interface ShareLinksContext {
   readonly api: E2eeShareLinksApi;
   /** Content blob references, for snapshots of documents with imports. */
   readonly blobReferences?: BlobReferenceRegistry;
-  /** The app origin links are built on. */
+  /** The app origin links are built on; `publicAppOrigin()` without one. */
   readonly origin?: string;
   readonly now?: () => number;
   readonly random?: (length: number) => Uint8Array;
@@ -1737,10 +1738,7 @@ async function createStoredShareLink(
   return {
     shareId,
     mode,
-    url: shareLinkUrl(
-      ctx.origin ?? globalThis.location?.origin ?? '',
-      fragment
-    ),
+    url: shareLinkUrl(ctx.origin ?? publicAppOrigin(), fragment),
     fragment,
     pending,
     needsConfirmation: stated.needsConfirmation.includes(shareId),
@@ -1998,7 +1996,7 @@ export async function listShareLinks(
           record,
           Math.max(...record.keys.map((k) => k.keyEpoch))
         );
-        url = shareLinkUrl(ctx.origin ?? globalThis.location?.origin ?? '', {
+        url = shareLinkUrl(ctx.origin ?? publicAppOrigin(), {
           token: await shareLinkToken(key),
           shareKey: key,
           ownerIdentityHash: ownerList.identityKeyHash
