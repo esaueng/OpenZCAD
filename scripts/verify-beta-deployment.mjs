@@ -86,7 +86,9 @@ async function verifyStableAuthConfig(fetchImpl, origin, cacheBust) {
 
 export async function verifyBetaDeployment(options = {}) {
   const origin = options.origin ?? DEFAULT_ORIGIN;
-  const authOrigins = OFFICIAL_STABLE.servedOrigins.includes(origin)
+  const authOrigins = OFFICIAL_STABLE.servedOrigins.includes(
+    new URL(origin).origin
+  )
     ? OFFICIAL_STABLE.servedOrigins
     : [];
   const expectedCommit = options.expectedCommit ?? currentCommit();

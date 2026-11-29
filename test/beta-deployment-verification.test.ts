@@ -62,15 +62,16 @@ describe('stable deployment email-code verification', () => {
     turnstileSiteKey: OFFICIAL_STABLE.turnstileSiteKey
   };
 
-  async function verify(aliasResponse: Response) {
+  async function verify(aliasResponse: Response, origin = 'https://zcad.app') {
     const authOrigins = new Set<string>();
     await verifyBetaDeployment({
-      origin: 'https://zcad.app',
+      origin,
       expectedCommit: COMMIT,
       attempts: 1,
       logger: { log() {}, warn() {} },
-      fetchImpl: async (input) => {
-        const url = new URL(String(input));
+      fetchImpl: async (url) => {
+        if (!(url instanceof URL))
+          throw new Error('Expected a verification URL');
         switch (url.pathname) {
           case '/api/health':
             return Response.json(REQUIRED_BETA_HEALTH);
@@ -95,6 +96,14 @@ describe('stable deployment email-code verification', () => {
   it('checks the widget advertised by both stable hostnames', async () => {
     expect(await verify(Response.json(ready))).toEqual(
       new Set(OFFICIAL_STABLE.servedOrigins)
+    );
+  });
+
+  it('checks stable auth when the supplied hostname is uppercase', async () => {
+    await expect(
+      verify(Response.json({}, { status: 503 }), 'https://ZCAD.APP')
+    ).rejects.toThrow(
+      'https://stable.zcad.app/api/auth/config returned HTTP 503'
     );
   });
 
