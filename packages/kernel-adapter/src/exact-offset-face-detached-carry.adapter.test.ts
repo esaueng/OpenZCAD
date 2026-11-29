@@ -28,7 +28,6 @@ import {
 
 import { RemusKernelAdapter } from './exact';
 import type * as FaceDistance from './exact-face-distance';
-import { OFFSET_FACE_CARRIED_DETACHED_SUPPORT } from './exact-offset-face-detached-carry';
 
 /** Whether the face move should hand back a rigidly carried body. */
 const carry = vi.hoisted(() => ({ on: false }));
@@ -120,9 +119,18 @@ describe('offset face guard in the adapter', { timeout: 180_000 }, () => {
     });
     document = rounded.document;
     bodyId = rounded.bodyId;
-    const body = (await adapter.syncDocument(document)).bodyRepresentations[
-      bodyId
-    ]!;
+    const derived = await adapter.syncDocument(document);
+    // The fixture must really carry the r1 round: a failed fillet passes the
+    // unrounded union through, and the guard would then be tested on that.
+    expect(derived.featureWarnings ?? []).toEqual([]);
+    const body = derived.bodyRepresentations[bodyId]!;
+    expect(
+      body.topology!.faces.some((face) => {
+        const analytic = face.reference?.witness.analytic;
+        return analytic?.kind === 'cylinder' && analytic.radius === 1_000_000;
+      }),
+      'the r1 seam round'
+    ).toBe(true);
     expect(bossAxisFoot(body)).toEqual([0, 0, 0]);
     front = body
       .topology!.faces.filter(
@@ -170,7 +178,7 @@ describe('offset face guard in the adapter', { timeout: 180_000 }, () => {
         expect(refusal?.kernelRefusal).toMatchObject({
           family: 'direct-edit',
           category: 'unsupported',
-          code: OFFSET_FACE_CARRIED_DETACHED_SUPPORT
+          code: 'offset_face_carried_detached_support'
         });
       }
       // Nothing carried was committed: the body keeps its boss on its axis.
