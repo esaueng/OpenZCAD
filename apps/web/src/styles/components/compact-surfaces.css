@@ -472,6 +472,21 @@
   overflow: visible;
 }
 
+/* The examples' note is a sentence under its heading on a phone, not the
+   desktop column's mono annotation: the page's type, a capital first. */
+.start-screen[data-shell='compact'] .start-learn-head .start-section-note {
+  flex: 1 0 100%;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+.start-screen[data-shell='compact']
+  .start-learn-head
+  .start-section-note::first-letter {
+  text-transform: uppercase;
+}
+
 .start-screen[data-shell='compact'] :is(.start-learn-toggle, .demo-action) {
   min-height: var(--compact-target);
   min-width: var(--compact-target);
@@ -618,6 +633,10 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
+  /* The page's one left edge, the library's: the title, the search, the
+     list's icons and labels, and a section's text and cards all start
+     12px in. The desktop head's island margin would add its own. */
+  margin: 0;
   padding: calc(env(safe-area-inset-top) + var(--sp-2))
     max(var(--sp-3), env(safe-area-inset-right)) var(--sp-2)
     max(var(--sp-3), env(safe-area-inset-left));
@@ -681,9 +700,12 @@
   min-width: var(--compact-target, 44px);
   min-height: var(--compact-target, 44px);
   justify-content: center;
+  margin-right: -12px;
 }
 
 .settings-compact-back {
+  /* Its chevron, not its 44px target, on the page's edge. */
+  margin-left: -11px;
   display: grid;
   place-items: center;
   width: var(--compact-target, 44px);
@@ -706,8 +728,9 @@
   grid-column: 1;
   grid-row: 2;
   margin: 0;
-  padding: 0 max(var(--sp-2), env(safe-area-inset-right))
-    env(safe-area-inset-bottom) max(var(--sp-2), env(safe-area-inset-left));
+  /* A row's tint stays 4px off the screen's edge, its icon on the page's. */
+  padding: var(--sp-2) max(4px, env(safe-area-inset-right))
+    env(safe-area-inset-bottom) max(4px, env(safe-area-inset-left));
   border: 0;
   border-radius: 0;
   box-shadow: none;
@@ -723,7 +746,7 @@
   place-items: center start;
   gap: var(--sp-3);
   min-height: 48px;
-  padding: 0 var(--sp-3);
+  padding: 0 var(--sp-2);
   text-align: left;
 }
 
@@ -737,7 +760,7 @@
 
 .settings-page[data-shell='compact'] .settings-nav-group {
   display: block;
-  padding-inline: var(--sp-3);
+  padding-inline: var(--sp-2);
   font-family: inherit;
   font-size: 13px;
   letter-spacing: normal;
@@ -754,7 +777,7 @@
 .settings-page[data-shell='compact'] .settings-content {
   grid-column: 1;
   grid-row: 2;
-  padding: var(--sp-2) max(var(--sp-3), env(safe-area-inset-right))
+  padding: var(--sp-3) max(var(--sp-3), env(safe-area-inset-right))
     calc(var(--sp-5) + env(safe-area-inset-bottom))
     max(var(--sp-3), env(safe-area-inset-left));
   scrollbar-gutter: auto;

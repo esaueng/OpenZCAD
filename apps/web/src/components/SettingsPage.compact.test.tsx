@@ -159,6 +159,14 @@ describe('compact Settings', () => {
     expect(screen.getByRole('heading', { level: 1 })).toHaveFocus();
   });
 
+  it('closes with an ×, not an arrow beside a section’s own Back', () => {
+    renderCompact();
+    fireEvent.click(screen.getByRole('button', { name: 'Account' }));
+    const close = screen.getByRole('button', { name: /^Close settings/ });
+    expect(close.querySelector('svg.lucide-x')).not.toBeNull();
+    expect(close.querySelector('svg.lucide-arrow-left')).toBeNull();
+  });
+
   it('steps back from a section on Escape before closing', () => {
     const { props } = renderCompact();
     fireEvent.click(screen.getByRole('button', { name: 'Viewport' }));

@@ -471,6 +471,31 @@ for (const size of SIZES) {
       settings.getByRole('button', { name: 'Appearance', exact: true })
     ).toBeVisible();
     await expectTouchSized(page, '.settings-nav');
+    // One left edge, the library's: the title, the search, the group
+    // labels and (below) a section's text. They sat at 24, 24, 20 and 12.
+    const leftEdges = (selectors: string[]) =>
+      page.evaluate(
+        (list) =>
+          list.map((selector) => {
+            const element = document.querySelector(selector)!;
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            const text = [...range.getClientRects()].find((r) => r.width > 0);
+            return Math.round(
+              selector === '.settings-search'
+                ? element.getBoundingClientRect().left
+                : (text ?? element.getBoundingClientRect()).left
+            );
+          }),
+        selectors
+      );
+    expect(
+      await leftEdges([
+        '.settings-head-title',
+        '.settings-search',
+        '.settings-nav-group'
+      ])
+    ).toEqual([12, 12, 12]);
     // A section's switches, segmented choices and toggle buttons take a
     // finger. Opening one puts focus on its heading, and Back on its row.
     for (const section of ['Appearance', 'Controls', 'Sketching']) {
@@ -482,6 +507,10 @@ for (const size of SIZES) {
       });
       await expect(heading).toBeFocused();
       await settled(page);
+      expect(
+        await leftEdges(['.settings-section > header p']),
+        `${section}'s text on the page's edge`
+      ).toEqual([12]);
       expect(
         await settings
           .locator(
