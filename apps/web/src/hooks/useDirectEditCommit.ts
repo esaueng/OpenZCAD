@@ -9,6 +9,15 @@ import { splitRefusal } from '../lib/featureValidation';
 import type { ValidatedFeatureTarget } from './useValidatedFeatureCommit';
 import { faceDragTraceEnabled, traceFaceDrag } from '../lib/faceDragTrace';
 
+/**
+ * A release while another edit's exact check still runs. Picking another
+ * face during that check leaves the first edit validating; a release on the
+ * new pick used to be dropped without a word, its handle snapping back as if
+ * the drag had never happened.
+ */
+export const DIRECT_EDIT_BUSY =
+  'Another edit is still being checked, so this one was not applied. Try again when it finishes.';
+
 export interface DirectEditCommitOptions {
   manager(): CommandManager | null;
   /** Rebuilds a candidate document against the exact kernel. */
@@ -174,9 +183,15 @@ export function useDirectEditCommit(
     ) {
       const host = optionsRef.current;
       const manager = host.manager();
-      if (!manager || inFlight.current || committing.current) {
+      if (!manager) {
         // No document left to commit a set-aside edit to: it is dropped.
-        if (!manager) discard();
+        discard();
+        return false;
+      }
+      if (inFlight.current || committing.current) {
+        // One edit at a time, but never silently: the hand let go expecting
+        // this edit, and the one still validating is usually on another pick.
+        host.onStatus(DIRECT_EDIT_BUSY, { tone: 'warning' });
         return false;
       }
       // Takes over the busy flag a set-aside edit kept raised.
