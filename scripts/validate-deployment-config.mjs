@@ -11,6 +11,8 @@ const D1_DATABASE_ID =
 const ACCOUNT_ID = /^[0-9a-f]{32}$/i;
 export const UPLOAD_CLEANUP_CRON = '17 * * * *';
 
+const STABLE_TURNSTILE_SECRET = 'TURNSTILE_STABLE_SECRET_KEY';
+
 export const REQUIRED_SECRETS = [
   'AUTH_OTP_PEPPER',
   'TURNSTILE_SECRET_KEY',
@@ -38,8 +40,7 @@ export const OFFICIAL = Object.freeze({
 
 /**
  * The stable (production) channel, wrangler.stable.jsonc: its own Worker,
- * database and bucket, deployed from the `stable` branch. Everything not
- * listed here (asset binding, Turnstile key, bindings) matches OFFICIAL.
+ * database, bucket and Turnstile widget, deployed from the `stable` branch.
  * It serves zcad.app (and stable.zcad.app); beta serves beta.zcad.app
  * (docs/release-channels.md).
  */
@@ -51,6 +52,7 @@ export const OFFICIAL_STABLE = Object.freeze({
   databaseName: 'openzcad-stable',
   databaseId: '3b5fb65e-0af0-46a8-a50c-b7b5bd69c56b',
   bucketName: 'openzcad-stable-artifacts',
+  turnstileSiteKey: '0x4AAAAAAGYAMdFmjaU1xrTh',
   sender: 'noreply@zcad.app',
   // The one origin stable's invitation links may use, and every address it
   // serves: Previews, dev and self-host configs must not send links to any.
@@ -334,7 +336,7 @@ function validateCommon(config, { allowPlaceholders }) {
     errors.push('vars.PRODUCTION_GUARD must be enabled');
   }
 
-  for (const secret of REQUIRED_SECRETS) {
+  for (const secret of [...REQUIRED_SECRETS, STABLE_TURNSTILE_SECRET]) {
     if (Object.hasOwn(config.vars ?? {}, secret)) {
       errors.push(
         `vars.${secret} must not contain a secret; set it with wrangler secret put`
@@ -475,12 +477,15 @@ function validateOfficialPreviews(config) {
       errors.push(`previews.vars.${flag} must be off`);
     }
   }
-  for (const secret of REQUIRED_SECRETS) {
+  for (const secret of [...REQUIRED_SECRETS, STABLE_TURNSTILE_SECRET]) {
     if (Object.hasOwn(vars, secret)) {
       errors.push(
         `previews.vars.${secret} must not contain a secret; set it with wrangler preview base-config secret put`
       );
     }
+  }
+  if (Object.hasOwn(vars, 'TURNSTILE_USE_STABLE_SECRET')) {
+    errors.push('previews.vars.TURNSTILE_USE_STABLE_SECRET belongs to stable');
   }
   errors.push(
     ...validateE2eeFlags({ vars }, { canaryAllowed: true }).map((error) =>
@@ -531,6 +536,7 @@ export function validateDeploymentConfig(
       OFFICIAL.publicOrigin,
       ...OFFICIAL_STABLE.servedOrigins,
       OFFICIAL.turnstileSiteKey,
+      OFFICIAL_STABLE.turnstileSiteKey,
       OFFICIAL.sender,
       OFFICIAL_STABLE.sender,
       LEGACY_SENDER
@@ -563,6 +569,12 @@ export function validateDeploymentConfig(
   const room = (config.durable_objects?.bindings ?? []).find(
     (item) => item?.name === 'PROJECT_ROOM'
   );
+  if (
+    target !== 'stable' &&
+    Object.hasOwn(config.vars ?? {}, 'TURNSTILE_USE_STABLE_SECRET')
+  ) {
+    errors.push('vars.TURNSTILE_USE_STABLE_SECRET belongs to stable');
+  }
 
   if (target === 'official' || target === 'stable') {
     const stable = target === 'stable';
@@ -580,7 +592,7 @@ export function validateDeploymentConfig(
       [room?.name, OFFICIAL.durableObjectBinding, 'Durable Object binding'],
       [
         config.vars?.TURNSTILE_SITE_KEY,
-        OFFICIAL.turnstileSiteKey,
+        resources.turnstileSiteKey,
         'Turnstile site key'
       ],
       ...(stable
@@ -628,6 +640,14 @@ export function validateDeploymentConfig(
       );
     }
     if (stable) {
+      if (config.vars?.TURNSTILE_USE_STABLE_SECRET !== 'true') {
+        errors.push('stable must enable vars.TURNSTILE_USE_STABLE_SECRET');
+      }
+      if (!config.secrets?.required?.includes(STABLE_TURNSTILE_SECRET)) {
+        errors.push(
+          `stable must declare ${STABLE_TURNSTILE_SECRET} as required`
+        );
+      }
       if (
         !OFFICIAL_STABLE.publicOrigins.includes(config.vars?.PUBLIC_APP_ORIGIN)
       ) {
@@ -724,6 +744,7 @@ export function validateDeploymentConfig(
       [db?.database_id, OFFICIAL.databaseId],
       [bucket?.bucket_name, OFFICIAL.bucketName],
       [config.vars?.TURNSTILE_SITE_KEY, OFFICIAL.turnstileSiteKey],
+      [config.vars?.TURNSTILE_SITE_KEY, OFFICIAL_STABLE.turnstileSiteKey],
       [config.vars?.PUBLIC_APP_ORIGIN, OFFICIAL.publicOrigin],
       ...OFFICIAL_STABLE.servedOrigins.map((origin) => [
         config.vars?.PUBLIC_APP_ORIGIN,
@@ -801,8 +822,13 @@ if (process.argv[1]?.endsWith('validate-deployment-config.mjs')) {
       process.exit(1);
     }
     console.log(`${configPath} is valid for ${target} deployment.`);
+    const requiredSecrets = REQUIRED_SECRETS.map((name) =>
+      target === 'stable' && name === 'TURNSTILE_SECRET_KEY'
+        ? STABLE_TURNSTILE_SECRET
+        : name
+    );
     console.log(
-      `Required Worker secrets: ${REQUIRED_SECRETS.join(', ')}. Verify them with wrangler secret list before deployment.`
+      `Required Worker secrets: ${requiredSecrets.join(', ')}. Verify them with wrangler secret list before deployment.`
     );
   } catch (error) {
     console.error(error.message);

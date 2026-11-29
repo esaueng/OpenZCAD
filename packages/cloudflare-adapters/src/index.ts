@@ -313,6 +313,8 @@ export interface CloudflareEnv {
   DESKTOP_AUTH_ENABLED?: string;
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;
+  TURNSTILE_USE_STABLE_SECRET?: string;
+  TURNSTILE_STABLE_SECRET_KEY?: string;
   /** Temporary beta QA capability: JSON { token, issuedAt, expiresAt }; never a public var. */
   QA_TURNSTILE_BYPASS?: string;
   EMAIL?: SendEmail;

@@ -13,6 +13,8 @@ import { gitAt, planPromotion, promote } from '../scripts/promote-stable.mjs';
 import { migrationTarget } from '../scripts/apply-beta-migrations.mjs';
 import { verificationOrigin } from '../scripts/verify-beta-deployment.mjs';
 
+const stableTurnstileSecret = 'TURNSTILE_STABLE_SECRET_KEY';
+
 interface RateLimit {
   name: string;
   namespace_id: string;
@@ -66,6 +68,7 @@ describe('stable channel configuration', () => {
       const copy = structuredClone(config);
       for (const key of [
         'name',
+        'secrets',
         'routes',
         'previews',
         'services',
@@ -79,6 +82,8 @@ describe('stable channel configuration', () => {
         'GLIMPSE_BASIC_ENABLED',
         'GLIMPSE_USAGE_ENABLED',
         'PUBLIC_APP_ORIGIN',
+        'TURNSTILE_SITE_KEY',
+        'TURNSTILE_USE_STABLE_SECRET',
         'AUTH_EMAIL_FROM',
         'PROJECT_INVITATION_EMAIL_FROM'
       ])
@@ -93,6 +98,31 @@ describe('stable channel configuration', () => {
         ?.simple
     ).toEqual({ limit: 3000, period: 60 });
     expect(limits(stable)).toEqual(limits(beta));
+  });
+
+  it('pairs the stable widget with its required verification secret', () => {
+    const beta = read('wrangler.jsonc');
+    const stable = read('wrangler.stable.jsonc');
+    expect(stable.vars.TURNSTILE_SITE_KEY).not.toBe(
+      beta.vars.TURNSTILE_SITE_KEY
+    );
+    expect(beta.previews?.vars).toMatchObject({
+      TURNSTILE_SITE_KEY: beta.vars.TURNSTILE_SITE_KEY
+    });
+    expect(stable.secrets).toEqual({ required: [stableTurnstileSecret] });
+
+    stable.vars.TURNSTILE_SITE_KEY = beta.vars.TURNSTILE_SITE_KEY!;
+    delete stable.vars.TURNSTILE_USE_STABLE_SECRET;
+    delete stable.secrets;
+    expect(validateDeploymentConfig(stable, options)).toEqual([
+      'Turnstile site key changed from the official deployment value',
+      'stable must enable vars.TURNSTILE_USE_STABLE_SECRET',
+      `stable must declare ${stableTurnstileSecret} as required`
+    ]);
+    beta.vars.TURNSTILE_USE_STABLE_SECRET = 'true';
+    expect(
+      validateDeploymentConfig(beta, { ...options, target: 'official' })
+    ).toContain('vars.TURNSTILE_USE_STABLE_SECRET belongs to stable');
   });
 
   it('mails sign-in codes and invitations from each channel’s own domain', () => {
@@ -214,6 +244,13 @@ describe('stable channel configuration', () => {
     dev.d1_databases[0]!.database_id = OFFICIAL_STABLE.databaseId;
     expect(validateDeploymentConfig(dev, { target: 'dev' })).toContain(
       'Development configuration references an official resource.'
+    );
+    const selfhost = read('wrangler.selfhost.example.jsonc');
+    selfhost.vars.TURNSTILE_SITE_KEY = OFFICIAL_STABLE.turnstileSiteKey;
+    expect(
+      validateDeploymentConfig(selfhost, { target: 'selfhost' })
+    ).toContain(
+      `self-hosting configuration still references ${OFFICIAL_STABLE.turnstileSiteKey}`
     );
   });
 

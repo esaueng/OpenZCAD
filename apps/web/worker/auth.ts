@@ -423,6 +423,12 @@ export function clearSessionCookie(): string {
   return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
 }
 
+function turnstileSecret(env: CloudflareEnv): string | undefined {
+  return env.TURNSTILE_USE_STABLE_SECRET === 'true'
+    ? env.TURNSTILE_STABLE_SECRET_KEY
+    : env.TURNSTILE_SECRET_KEY;
+}
+
 function emailAuthConfigured(env: CloudflareEnv): boolean {
   return Boolean(
     env.AUTH_MODE === 'email-code' &&
@@ -431,7 +437,7 @@ function emailAuthConfigured(env: CloudflareEnv): boolean {
     env.AUTH_OTP_PEPPER?.trim() &&
     env.AUTH_EMAIL_FROM?.trim() &&
     env.TURNSTILE_SITE_KEY?.trim() &&
-    env.TURNSTILE_SECRET_KEY?.trim()
+    turnstileSecret(env)?.trim()
   );
 }
 
@@ -586,8 +592,6 @@ function requireEmailAuth(env: CloudflareEnv): asserts env is CloudflareEnv & {
   EMAIL: SendEmail;
   AUTH_OTP_PEPPER: string;
   AUTH_EMAIL_FROM: string;
-  TURNSTILE_SITE_KEY: string;
-  TURNSTILE_SECRET_KEY: string;
 } {
   if (!emailAuthConfigured(env)) {
     throw new AuthFlowError(
@@ -602,7 +606,7 @@ async function verifyTurnstile(
   request: Request,
   token: string,
   challengeId: string,
-  env: CloudflareEnv & { TURNSTILE_SECRET_KEY: string }
+  env: CloudflareEnv
 ): Promise<void> {
   if (!token || token.length > 2048) {
     throw new AuthFlowError(
@@ -611,8 +615,16 @@ async function verifyTurnstile(
       'Complete the security check.'
     );
   }
+  const secret = turnstileSecret(env);
+  if (!secret?.trim()) {
+    throw new AuthFlowError(
+      503,
+      'AUTH_UNAVAILABLE',
+      'Email sign-in is not configured.'
+    );
+  }
   const body = new URLSearchParams({
-    secret: env.TURNSTILE_SECRET_KEY,
+    secret,
     response: token,
     idempotency_key: challengeId
   });

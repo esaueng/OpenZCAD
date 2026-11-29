@@ -35,7 +35,7 @@ in a Preview first.
 
 Previews do not see production secrets. The Preview base config holds its own
 `AUTH_OTP_PEPPER`, `SETTINGS_ENCRYPTION_KEY`, `AI_IDENTITY_PEPPER` (random,
-staging-only), `TURNSTILE_SECRET_KEY` (the production widget's secret) and
+staging-only), `TURNSTILE_SECRET_KEY` (the beta widget's secret) and
 `OPENROUTER_API_KEY` for the built-in assistant.
 The Worker checks the Turnstile hostname against the request's own host, so
 the widget lists `dev.zcad.app` among its hostnames to accept Preview hosts.
