@@ -16,6 +16,7 @@
  * Loaded by the entry chunk: no crypto here.
  */
 import { fragmentLink } from './fragmentLink';
+import { publicAppOrigin } from '../publicOrigin';
 
 export const DEVICE_APPROVAL_SESSION_KEY =
   'openzcad:pending-device-approval:v1';
@@ -34,10 +35,14 @@ const link = fragmentLink(
   normalize
 );
 
-/** The approval link for a scan code such as `OZD1:…`, on this origin. */
+/**
+ * The approval link for a scan code such as `OZD1:…`, on this app's public
+ * origin: the page's own in a browser, the hosted service's in the desktop
+ * and iPhone and iPad apps, whose private origins a camera cannot open.
+ */
 export function deviceApprovalLink(
   scanCode: string,
-  origin: string = globalThis.location.origin
+  origin: string = publicAppOrigin()
 ): string {
   return `${origin}/#${KEY}=${normalize(scanCode)}`;
 }

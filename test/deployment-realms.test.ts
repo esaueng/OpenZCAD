@@ -7,6 +7,7 @@ import {
 } from '../scripts/validate-deployment-config.mjs';
 import {
   HOSTED_REALMS,
+  IOS_SHELL_API_HOSTNAME,
   realmForPage,
   type DeploymentRealm
 } from '../apps/web/src/lib/deploymentRealm';
@@ -71,5 +72,15 @@ describe('deployment realms follow the Workers’ routes', () => {
       expect(page(route.pattern)).toBeNull();
       expect(page(`feature-x.${route.pattern}`)).toBeNull();
     }
+  });
+
+  it('binds the iPhone and iPad app’s lists to the host its native proxy calls', () => {
+    const swift = readFileSync('apps/ipad/Sources/NativeSession.swift', 'utf8');
+    const origin = /static let origin = URL\(string: "([^"]+)"\)!/.exec(
+      swift
+    )?.[1];
+    expect(origin).toBeDefined();
+    expect(new URL(origin!).hostname).toBe(IOS_SHELL_API_HOSTNAME);
+    expect(page(IOS_SHELL_API_HOSTNAME)).toBe('stable');
   });
 });
