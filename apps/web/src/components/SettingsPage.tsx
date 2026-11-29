@@ -45,7 +45,8 @@ import {
   Settings2,
   ShieldCheck,
   Trash2,
-  UserRound
+  UserRound,
+  X
 } from 'lucide-react';
 import {
   anthropicThinkingOffType,
@@ -1456,7 +1457,13 @@ export function SettingsPage({
               title={`${backLabel} (Esc)`}
               onClick={close}
             >
-              <ArrowLeft size={14} aria-hidden="true" />
+              {/* On a phone the label is hidden, and a bare arrow here read
+                  as a second Back beside a section's own. */}
+              {compact ? (
+                <X size={20} aria-hidden="true" />
+              ) : (
+                <ArrowLeft size={14} aria-hidden="true" />
+              )}
               {backLabel}
             </button>
           </div>
