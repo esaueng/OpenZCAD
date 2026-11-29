@@ -18,11 +18,15 @@ import {
   type DrawingSheetId,
   type DrawingView,
   type DrawingViewId,
+  type EdgeCurve,
   type EdgeTopology,
   type ProjectDocument
 } from '@openzcad/shared';
 import {
   bodySilhouettes,
+  HIDDEN_CURVE_CIRCLE,
+  HIDDEN_CURVE_LINE,
+  projectedCurveClasses,
   triangleSag,
   projectView,
   type ViewProjection
@@ -42,6 +46,7 @@ import {
   viewPageBox,
   viewPlacementIssue,
   type ComposedView,
+  type HiddenCurvesOnPaper,
   type SheetPage
 } from '../apps/web/src/lib/drawing/sheetPage';
 import {
@@ -625,24 +630,42 @@ describe('hidden edges export as hidden (#2073)', () => {
     expect(runLength(runs[0]!)).toBeCloseTo(20 * 1.75, 1);
   });
 
-  /**
-   * Whether a closed run is a ring of this radius about the origin: every
-   * point on it, every chord within the sheet's 10 µm sag of it.
-   */
+  /** Whether a closed run is a ring of this radius about the origin. */
   function isRing(run: { points: number[]; closed: boolean }, radius: number) {
     const { points } = run;
-    for (let i = 0; i + 1 < points.length; i += 2) {
-      const [ax, ay] = [points[i]!, points[i + 1]!];
-      const [bx, by] = [
-        points[(i + 2) % points.length]!,
-        points[(i + 3) % points.length]!
-      ];
-      if (Math.abs(Math.hypot(ax, ay) - radius) > 1e-4) return false;
-      const middle = Math.hypot((ax + bx) / 2, (ay + by) / 2);
-      if (Math.abs(middle - radius) > 0.01) return false;
-    }
+    for (let i = 0; i + 1 < points.length; i += 2)
+      if (Math.abs(Math.hypot(points[i]!, points[i + 1]!) - radius) > 1e-4)
+        return false;
     return run.closed;
   }
+
+  /**
+   * The curves of `joinHiddenRuns`: each line's, by index into `circles`,
+   * each a circle `c + a·cos t + b·sin t` on the paper, about the origin
+   * unless said.
+   */
+  function onCircles(
+    classOf: number[],
+    circles: {
+      a: [number, number];
+      b: [number, number];
+      c?: [number, number];
+    }[]
+  ): HiddenCurvesOnPaper {
+    return {
+      classOf,
+      shapes: circles.flatMap(({ a, b, c = [0, 0] }) => [
+        HIDDEN_CURVE_CIRCLE,
+        ...c,
+        ...a,
+        ...b
+      ])
+    };
+  }
+  const round = (radius: number) => ({
+    a: [radius, 0] as [number, number],
+    b: [0, radius] as [number, number]
+  });
 
   it('keeps two curves a visible distance apart, however coarsely sampled', () => {
     // The inner and outer wall of a tube, half a millimetre apart on the
@@ -650,30 +673,34 @@ describe('hidden edges export as hidden (#2073)', () => {
     // circle, more than the walls are apart.
     const outer = arc(42, 0, 2 * Math.PI, 30);
     const inner = arc(41.5, 0.1, 0.1 + 2 * Math.PI, 30);
-    const runs = joinHiddenRuns([outer, inner], [1, 2]);
-    expect(runs).toHaveLength(2);
-    // Each drawn whole, finer than its chords, through the points it had.
-    expect(isRing(runs[0]!, 42)).toBe(true);
-    expect(isRing(runs[1]!, 41.5)).toBe(true);
-    expect(runs[0]!.points.slice(0, 2)).toEqual(outer.slice(0, 2));
-    expect(runs.map((run) => run.points.length % 60)).toEqual([0, 0]);
+    for (const curves of [
+      undefined,
+      onCircles([0, 1], [round(42), round(41.5)])
+    ]) {
+      const runs = joinHiddenRuns([outer, inner], [1, 2], undefined, curves);
+      expect(runs).toHaveLength(2);
+      // Each drawn whole, through the points the kernel gave it.
+      expect(isRing(runs[0]!, 42)).toBe(true);
+      expect(isRing(runs[1]!, 41.5)).toBe(true);
+      expect(runs[0]!.points).toEqual(outer.slice(0, -2));
+    }
   });
 
-  it('draws a curve the sheet enlarges in chords within 10 µm of it (#2439)', () => {
-    // A Ø80 circle on the paper in 105 chords, as a Ø8 port at 10:1: its
-    // chords sit 18 µm inside it. A straight line keeps its two points.
-    const [ring] = joinHiddenRuns([arc(40, 0, 2 * Math.PI, 105)], [1]);
-    expect(40 * (1 - Math.cos(Math.PI / 105))).toBeGreaterThan(0.017);
-    expect(isRing(ring!, 40)).toBe(true);
-    expect(ring!.points.length).toBe(2 * 2 * 105);
+  it('draws the kernel’s own points, at any scale (#2439)', () => {
+    // A Ø80 circle on the paper in 105 chords, as a Ø8 port at 10:1, and a
+    // straight line: each drawn as sampled.
+    const ring = arc(40, 0, 2 * Math.PI, 105);
+    const [drawn] = joinHiddenRuns(
+      [ring],
+      [1],
+      undefined,
+      onCircles([0], [round(40)])
+    );
+    expect(isRing(drawn!, 40)).toBe(true);
+    expect(drawn!.points).toEqual(ring.slice(0, -2));
     expect(joinHiddenRuns([[0, 0, 50, 0]], [1])).toEqual([
       { points: [0, 0, 50, 0], closed: false }
     ]);
-    // However large, at most 4096 chords: 200 that sit 12 mm inside a
-    // circle 200 m across would take 7200.
-    const [huge] = joinHiddenRuns([arc(1e5, 0, 2 * Math.PI, 200)], [1]);
-    expect(huge!.points.length / 2).toBeLessThanOrEqual(4096);
-    expect(huge!.points.length / 2).toBeGreaterThan(3000);
   });
 
   it('keeps concentric rings apart that the hidden pen would print as two (#2439)', () => {
@@ -687,14 +714,19 @@ describe('hidden edges export as hidden (#2073)', () => {
     expect(isRing(runs[0]!, 10.1)).toBe(true);
     expect(isRing(runs[1]!, 10)).toBe(true);
     // Ø20.0 and Ø20.1, 0.05 mm apart, in 27 chords 0.067 mm inside them:
-    // drawn within 10 µm of their circles, still two.
+    // still two, whether or not their circles are known.
     const wide = arc(10.05, 0, 2 * Math.PI, 27);
     const narrow = arc(10, 0, 2 * Math.PI, 27);
     expect(10 * (1 - Math.cos(Math.PI / 27))).toBeGreaterThan(0.05);
-    const rings = joinHiddenRuns([wide, narrow], [1, 2]);
-    expect(rings).toHaveLength(2);
-    expect(isRing(rings[0]!, 10.05)).toBe(true);
-    expect(isRing(rings[1]!, 10)).toBe(true);
+    for (const curves of [
+      undefined,
+      onCircles([0, 1], [round(10.05), round(10)])
+    ]) {
+      const rings = joinHiddenRuns([wide, narrow], [1, 2], undefined, curves);
+      expect(rings).toHaveLength(2);
+      expect(isRing(rings[0]!, 10.05)).toBe(true);
+      expect(isRing(rings[1]!, 10)).toBe(true);
+    }
     // So on a 10:1 sheet of Ø2.0 and Ø2.01 rings, sampled as the kernel
     // samples them in the model.
     const front = view(frontId, 'front');
@@ -746,21 +778,79 @@ describe('hidden edges export as hidden (#2073)', () => {
     expect(hidden).toHaveLength(2);
   });
 
-  it('takes two edges for one line only where they coincide, as finely as the paper shows (#2439)', () => {
+  it('keeps concentric rims of two circles apart at 1:5, 15 µm apart on the paper (#2439)', () => {
+    // Ø50.00 and Ø50.15 rims at 1:5: Ø10 and Ø10.03 on the paper, 15 µm
+    // apart, in 27 aligned chords that sit 67 µm inside them, under the
+    // default 0.25 mm pen. Two circles in space: two loops.
+    const front = view(frontId, 'front');
+    const rims = [25, 25.075];
+    const projection: ViewProjection = {
+      visible: [],
+      hidden: rims.map((radius) =>
+        Float64Array.from(arc(radius, 0, 2 * Math.PI, 27))
+      ),
+      hiddenSources: Uint32Array.from([1, 2]),
+      hiddenCurves: Int32Array.from([0, 1]),
+      hiddenCurveShapes: Float64Array.from(
+        rims.flatMap((radius) => [
+          HIDDEN_CURVE_CIRCLE,
+          0,
+          0,
+          radius,
+          0,
+          0,
+          radius
+        ])
+      ),
+      bounds: { minU: -26, minV: -26, maxU: 26, maxV: 26 }
+    };
+    const sheet: DrawingSheet = {
+      ...sheetOf([front]),
+      scale: { numerator: 1, denominator: 5 }
+    };
+    const hidden = composeSheetPage(sheet, [{ view: front, projection }], {
+      projectName: 'Rims',
+      units: 'mm'
+    }).strokes.filter((stroke) => stroke.kind === 'hidden');
+    expect(hidden).toHaveLength(2);
+    expect(hidden.every((stroke) => stroke.closed)).toBe(true);
+    const radii = hidden.map((stroke) =>
+      Math.hypot(stroke.points[0]! - 120, stroke.points[1]! - 150)
+    );
+    expect(radii[0]).toBeCloseTo(5, 6);
+    expect(radii[1]).toBeCloseTo(5.015, 6);
+  });
+
+  it('draws one circle once by the curve it lies on, at any scale (#2439)', () => {
     // One Ø40 circle sampled by two edges in 30 chords half a chord out of
-    // step: each passes 0.11 mm from the other's chords. Drawn within
-    // 10 µm of their curve, they are the one circle, once.
+    // step: each passes 0.11 mm from the other's chords. Known to be one
+    // circle, it is drawn once.
     const step = Math.PI / 15;
     const first = arc(20, 0, 2 * Math.PI, 30);
     const second = arc(20, step / 2, step / 2 + 2 * Math.PI, 30);
-    const once = joinHiddenRuns([first, second], [1, 2]);
+    const once = joinHiddenRuns(
+      [first, second],
+      [1, 2],
+      undefined,
+      onCircles([0, 0], [round(20)])
+    );
     expect(once).toHaveLength(1);
     expect(isRing(once[0]!, 20)).toBe(true);
-    // 0.05 mm out, though, the second is a ring of its own.
+    expect(once[0]!.points).toEqual(first.slice(0, -2));
+    // With nothing known of them, 0.11 mm apart is two lines, not two
+    // samplings of one place; and so is a second circle 0.05 mm out.
+    expect(joinHiddenRuns([first, second], [1, 2])).toHaveLength(2);
     const out = arc(20.05, step / 2, step / 2 + 2 * Math.PI, 30);
-    expect(joinHiddenRuns([first, out], [1, 2])).toHaveLength(2);
-    // 8 µm apart they coincide, unless the sheet's hidden pen is finer than
-    // twice that, when they are two lines on the paper.
+    expect(
+      joinHiddenRuns(
+        [first, out],
+        [1, 2],
+        undefined,
+        onCircles([0, 1], [round(20), round(20.05)])
+      )
+    ).toHaveLength(2);
+    // 8 µm apart, lines on no known curve coincide, unless the sheet's
+    // hidden pen is finer than twice that, when they are two on the paper.
     const near = [
       [0, 0, 10, 0],
       [0, 0.008, 10, 0.008]
@@ -786,6 +876,133 @@ describe('hidden edges export as hidden (#2073)', () => {
       format: { lineWidthsMm: { hidden: 0.015 } }
     };
     expect(hiddenOf(thin)).toHaveLength(2);
+  });
+
+  it('draws two samplings of one projected ellipse as one loop, with no fragment (#2439)', () => {
+    // An 80 × 16 mm ellipse on the paper (a Ø80 rim seen steeply), sampled
+    // by two edges in 55 chords each, half a chord out of step. Near its
+    // ends the two sets of chords lie far apart; they are still one curve.
+    const ellipse = (from: number, count: number) =>
+      Array.from({ length: count + 1 }, (_, k) => {
+        const t = from + (2 * Math.PI * k) / count;
+        return [120 + 40 * Math.cos(t), 150 + 8 * Math.sin(t)];
+      }).flat();
+    const step = (2 * Math.PI) / 55;
+    const first = ellipse(0, 55);
+    const second = ellipse(step / 2, 55);
+    const curves = onCircles(
+      [0, 0],
+      [{ c: [120, 150], a: [40, 0], b: [0, 8] }]
+    );
+    const runs = joinHiddenRuns([first, second], [1, 2], undefined, curves);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.closed).toBe(true);
+    expect(runs[0]!.points).toEqual(first.slice(0, -2));
+    // So on the page, from the projection's own record of the curve.
+    const front = view(frontId, 'front');
+    const projection: ViewProjection = {
+      visible: [],
+      hidden: [first, second].map((line) =>
+        Float64Array.from(line, (value, i) => value - (i % 2 ? 150 : 120))
+      ),
+      hiddenSources: Uint32Array.from([1, 2]),
+      hiddenCurves: Int32Array.from([0, 0]),
+      hiddenCurveShapes: Float64Array.from([
+        HIDDEN_CURVE_CIRCLE,
+        0,
+        0,
+        40,
+        0,
+        0,
+        8
+      ]),
+      bounds: { minU: -40, minV: -8, maxU: 40, maxV: 8 }
+    };
+    const hidden = composeSheetPage(
+      sheetOf([front]),
+      [{ view: front, projection }],
+      { projectName: 'Ellipse', units: 'mm' }
+    ).strokes.filter((stroke) => stroke.kind === 'hidden');
+    expect(hidden).toHaveLength(1);
+    expect(hidden[0]!.closed).toBe(true);
+  });
+
+  it('draws a rim seen edge-on once, its near half over its far one (#2439)', () => {
+    // A Ø20 rim seen edge-on: a 20 mm line, out along its near half and
+    // back along its far one in chords at their own points.
+    const near = arc(10, 0, Math.PI, 20).map((value, i) => (i % 2 ? 0 : value));
+    const far = arc(10, Math.PI, 2 * Math.PI, 17).map((value, i) =>
+      i % 2 ? 0 : value
+    );
+    const runs = joinHiddenRuns(
+      [near, far],
+      [1, 2],
+      undefined,
+      onCircles([0, 0], [{ a: [10, 0], b: [0, 0] }])
+    );
+    expect(runs).toHaveLength(1);
+    expect(runLength(runs[0]!)).toBeCloseTo(20, 6);
+  });
+
+  it('composes a dense hole pattern’s hidden lines as fast as its visible ones (#2439)', () => {
+    // An A3 sheet of a plate with a 20 × 20 pattern of stepped bores, three
+    // hidden rims each (Ø10, Ø7 and Ø4), in the chords the kernel gives a
+    // display mesh (0.24 rad, finer on the larger rims), each a circle of
+    // its own. Drawn hidden they must cost no more than the same lines
+    // drawn as plain visible strokes, as every sheet drew them before.
+    const front = view(frontId, 'front');
+    const hidden: Float64Array[] = [];
+    const shapes: number[] = [];
+    for (let i = 0; i < 20; i += 1)
+      for (let j = 0; j < 20; j += 1)
+        for (const [radius, chords] of [
+          [5, 106],
+          [3.5, 90],
+          [2, 64]
+        ] as const) {
+          const [cx, cy] = [-114 + 12 * i, -114 + 12 * j];
+          hidden.push(
+            Float64Array.from(
+              arc(radius, 0, 2 * Math.PI, chords).map(
+                (value, k) => value + (k % 2 ? cy : cx)
+              )
+            )
+          );
+          shapes.push(HIDDEN_CURVE_CIRCLE, cx, cy, radius, 0, 0, radius);
+        }
+    const bounds = { minU: -125, minV: -125, maxU: 125, maxV: 125 };
+    const asHidden: ViewProjection = {
+      visible: [],
+      hidden,
+      hiddenSources: Uint32Array.from(hidden, (_, index) => index),
+      hiddenCurves: Int32Array.from(hidden, (_, index) => index),
+      hiddenCurveShapes: Float64Array.from(shapes),
+      bounds
+    };
+    const plate: DrawingSheet = {
+      ...sheetOf([front]),
+      scale: { numerator: 1, denominator: 2 }
+    };
+    const asVisible: ViewProjection = { visible: hidden, hidden: [], bounds };
+    const timed = (projection: ViewProjection) => {
+      let best = Infinity;
+      let page: SheetPage | undefined;
+      for (let run = 0; run < 5; run += 1) {
+        const start = performance.now();
+        page = composeSheetPage(plate, [{ view: front, projection }], {
+          projectName: 'Plate',
+          units: 'mm'
+        });
+        best = Math.min(best, performance.now() - start);
+      }
+      return { best, page: page! };
+    };
+    const visible = timed(asVisible);
+    const drawn = timed(asHidden);
+    expect(
+      drawn.page.strokes.filter((stroke) => stroke.kind === 'hidden')
+    ).toHaveLength(1200);
+    expect(drawn.best).toBeLessThanOrEqual(1.5 * visible.best + 10);
   });
 
   it('takes two straight lines for one only where they are one', () => {
@@ -1013,6 +1230,69 @@ describe('a hidden radial port prints dashed on the kernel’s own geometry (#20
     }
   );
 
+  it('draws the port once at 10:1 from the curves the drawing tessellation names (#2439)', async () => {
+    // What a sheet projects: the geometry worker's drawing tessellation,
+    // its edges each with the kernel's own curve. The rim is a circle; the
+    // saddle, a spline the kernel approximates, is drawn once over it.
+    const document = normalizeDocument(
+      (
+        JSON.parse(
+          readFileSync(
+            new URL('./fixtures/drawing/port-block.openzcad', import.meta.url),
+            'utf8'
+          )
+        ) as { document: ProjectDocument }
+      ).document
+    );
+    const tessellated = await adapter.drawingTessellation(document, [
+      bodyId as DrawingView['bodyIds'][number]
+    ]);
+    const input = tessellated[bodyId as keyof typeof tessellated]!;
+    expect(input.edgeCurves).toHaveLength(input.edges.length);
+    const circles = input.edgeCurves!.filter((curve) => curve?.circle);
+    // The port's rim and the far bore's, Ø8; the main bore's two, Ø16.
+    const radii = circles
+      .map((curve) => curve!.circle!.radius)
+      .sort((a, b) => a - b);
+    expect(radii).toHaveLength(5);
+    [4, 4, 4, 8, 8].forEach((radius, index) =>
+      expect(radii[index]).toBeCloseTo(radius, 6)
+    );
+    const projection = projectView({
+      orientation: 'left',
+      hiddenLines: true,
+      bodies: [input]
+    });
+    expect([...projection.hiddenCurves!].some((curve) => curve >= 0)).toBe(
+      true
+    );
+    const middle = { x: 210, y: 148 };
+    const drawn = view(frontId, 'left', {
+      bodyIds: [bodyId as DrawingView['bodyIds'][number]],
+      centerMm: middle
+    });
+    const sheet: DrawingSheet = {
+      ...sheetOf([drawn]),
+      scale: { numerator: 10, denominator: 1 },
+      projectionAngle: 'first'
+    };
+    const hidden = composeSheetPage(sheet, [{ view: drawn, projection }], {
+      projectName: 'Port block',
+      units: 'mm'
+    }).strokes.filter((stroke) => stroke.kind === 'hidden');
+    const port = hidden.filter((stroke) =>
+      strokePoints(stroke).every(
+        ([x, y]) => Math.abs(Math.hypot(x - middle.x, y - middle.y) - 40) < 0.2
+      )
+    );
+    expect(port).toHaveLength(1);
+    expect(port[0]!.closed).toBe(true);
+    expect(strokeLength(port[0]!)).toBeCloseTo(2 * Math.PI * 40, 0);
+    expect(
+      hidden.every((stroke) => strokeLength(stroke) > SHEET_HIDDEN_DASH_MM[0])
+    ).toBe(true);
+  });
+
   it('draws the saddle once where it doubles back, seen from the side', () => {
     // From the front the saddle runs out along its near half and back
     // along its far one, over the same curve: 8.4 mm above the port's axis
@@ -1036,6 +1316,64 @@ describe('a hidden radial port prints dashed on the kernel’s own geometry (#20
     const drawn = saddle.reduce((sum, stroke) => sum + strokeLength(stroke), 0);
     expect(drawn).toBeGreaterThan(16.5);
     expect(drawn).toBeLessThan(17.2);
+  });
+});
+
+describe('one curve in space is one curve on the paper (#2439)', () => {
+  const circle = (
+    radius: number,
+    center = { x: 0, y: 0, z: 0 },
+    axis = { x: 0, y: 0, z: 1 }
+  ): EdgeCurve => ({ type: 'CIRCLE', circle: { center, axis, radius } });
+  const line = (points: number[], type = 'LINE') => ({
+    points,
+    curve: { type }
+  });
+
+  it('names a circle by its centre, axis and radius, whatever its pieces', () => {
+    const { classOf, shapes } = projectedCurveClasses(
+      [
+        // The halves of a Ø50 rim, split at its seam, the second with its
+        // axis the other way round.
+        { points: [], curve: circle(25) },
+        { points: [], curve: circle(25, undefined, { x: 0, y: 0, z: -1 }) },
+        // A Ø50.15 rim about the same axis, and a Ø50 one 1 µm further on.
+        { points: [], curve: circle(25.075) },
+        { points: [], curve: circle(25, { x: 0, y: 0, z: 1e-3 }) },
+        // A circle the kernel would not prove, a spline and an edge with no
+        // curve: on none.
+        { points: [], curve: { type: 'CIRCLE' } },
+        { points: [0, 0, 0, 1, 1, 0], curve: { type: 'BSPLINE_CURVE' } },
+        { points: [0, 0, 0, 1, 1, 0], curve: null }
+      ],
+      DRAWING_VIEW_FRAMES.top,
+      60
+    );
+    expect([...classOf]).toEqual([0, 0, 1, 2, -1, -1, -1]);
+    // Seen along its axis, a circle of its own radius about its centre.
+    const [kind, cu, cv, au, av, bu, bv] = shapes.slice(0, 7);
+    expect(kind).toBe(HIDDEN_CURVE_CIRCLE);
+    expect([cu, cv]).toEqual([0, 0]);
+    expect(Math.hypot(au!, av!)).toBeCloseTo(25, 12);
+    expect(Math.hypot(bu!, bv!)).toBeCloseTo(25, 12);
+    expect(au! * bu! + av! * bv!).toBeCloseTo(0, 12);
+  });
+
+  it('names a straight edge by the line it lies on', () => {
+    const { classOf, shapes } = projectedCurveClasses(
+      [
+        line([0, 0, 0, 10, 0, 0]),
+        // Further along the same line, the other way: the same line.
+        line([20, 0, 0, 5, 0, 0]),
+        // 1 µm beside it, and an edge called straight that is not.
+        line([0, 1e-3, 0, 10, 1e-3, 0]),
+        line([0, 0, 0, 5, 1, 0, 10, 0, 0])
+      ],
+      DRAWING_VIEW_FRAMES.front,
+      20
+    );
+    expect([...classOf]).toEqual([0, 0, 1, -1]);
+    expect(shapes[0]).toBe(HIDDEN_CURVE_LINE);
   });
 });
 

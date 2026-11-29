@@ -13,6 +13,7 @@ import {
   type DrawingSheet,
   type DrawingView,
   type DrawingViewOrientation,
+  type EdgeCurve,
   type EdgeTopology,
   type GeometryBodyRepresentation,
   type UnitSystem
@@ -34,6 +35,9 @@ export function projectionBodyInput(
   body: SourceBody
 ): ProjectionBodyInput | null {
   if (body.mesh.indices.length === 0) return null;
+  const edges = (body.topology?.edges ?? []).filter(
+    (edge) => edge.displayRole !== 'seam' && edge.points.length >= 6
+  );
   return {
     vertices: body.mesh.vertices,
     indices: body.mesh.indices,
@@ -41,9 +45,8 @@ export function projectionBodyInput(
       triangleStart: face.triangleStart,
       triangleCount: face.triangleCount
     })),
-    edges: (body.topology?.edges ?? [])
-      .filter((edge) => edge.displayRole !== 'seam' && edge.points.length >= 6)
-      .map((edge) => edge.points)
+    edges: edges.map((edge) => edge.points),
+    edgeCurves: edges.map((edge) => edge.curve ?? null)
   };
 }
 
@@ -64,10 +67,36 @@ function placedPoints(
   return out;
 }
 
+/** An edge's curve moved rigidly by a column-major 4×4 matrix (#2439). */
+function placedCurve(
+  curve: EdgeCurve | null | undefined,
+  m: readonly number[]
+): EdgeCurve | null {
+  if (!curve) return null;
+  if (!curve.circle) return curve;
+  const { center: c, axis: n, radius } = curve.circle;
+  return {
+    ...curve,
+    circle: {
+      center: {
+        x: m[0]! * c.x + m[4]! * c.y + m[8]! * c.z + m[12]!,
+        y: m[1]! * c.x + m[5]! * c.y + m[9]! * c.z + m[13]!,
+        z: m[2]! * c.x + m[6]! * c.y + m[10]! * c.z + m[14]!
+      },
+      axis: {
+        x: m[0]! * n.x + m[4]! * n.y + m[8]! * n.z,
+        y: m[1]! * n.x + m[5]! * n.y + m[9]! * n.z,
+        z: m[2]! * n.x + m[6]! * n.y + m[10]! * n.z
+      },
+      radius
+    }
+  };
+}
+
 /**
  * AS03 (v114): one body's projection input placed where an exploded view
- * draws it (`assemblyExplodedMatrices`): its mesh and edge polylines moved
- * rigidly; face ranges are unchanged.
+ * draws it (`assemblyExplodedMatrices`): its mesh, edge polylines and edge
+ * curves moved rigidly; face ranges are unchanged.
  */
 export function placedProjectionInput(
   input: ProjectionBodyInput,
@@ -76,7 +105,14 @@ export function placedProjectionInput(
   return {
     ...input,
     vertices: placedPoints(input.vertices, matrix),
-    edges: input.edges.map((edge) => placedPoints(edge, matrix))
+    edges: input.edges.map((edge) => placedPoints(edge, matrix)),
+    ...(input.edgeCurves
+      ? {
+          edgeCurves: input.edgeCurves.map((curve) =>
+            placedCurve(curve, matrix)
+          )
+        }
+      : {})
   };
 }
 

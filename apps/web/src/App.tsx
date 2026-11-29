@@ -23653,10 +23653,12 @@ export function App() {
    * document (`documentForConfiguration`). Its sketches are solved for the
    * row's parameter values against the model they came from, so the view
    * shows the row's sizes. The model itself, or a row whose values drive no
-   * sketch, is drawn as it is.
+   * sketch, is drawn as it is. Once `signal` aborts, no further sketch is
+   * solved (#2439).
    */
   function solvedDrawingSource(
-    source: ProjectDocument
+    source: ProjectDocument,
+    signal?: AbortSignal
   ): Promise<ProjectDocument> {
     const live = managerRef.current?.document;
     if (
@@ -23666,8 +23668,11 @@ export function App() {
       source.configurations?.activeRowId === live.configurations?.activeRowId
     )
       return Promise.resolve(source);
-    return resolvedForDisplay(live, source, (candidate, sketchId) =>
-      geometry.solveSketch(candidate, sketchId)
+    return resolvedForDisplay(
+      live,
+      source,
+      (candidate, sketchId) => geometry.solveSketch(candidate, sketchId),
+      signal
     );
   }
 
@@ -45085,19 +45090,19 @@ export function App() {
                 }
                 defaultBodyIds={drawingDefaultBodyIds}
                 requestTessellation={(source, bodyIds, signal) =>
-                  solvedDrawingSource(source).then((solved) =>
+                  solvedDrawingSource(source, signal).then((solved) =>
                     geometry.drawingTessellation(solved, bodyIds, { signal })
                   )
                 }
                 requestSection={(source, bodyIds, plane, signal) =>
-                  solvedDrawingSource(source).then((solved) =>
+                  solvedDrawingSource(source, signal).then((solved) =>
                     geometry.drawingSection(solved, bodyIds, plane, {
                       signal
                     })
                   )
                 }
                 requestBodies={(source, signal) =>
-                  solvedDrawingSource(source).then((solved) =>
+                  solvedDrawingSource(source, signal).then((solved) =>
                     geometry
                       .syncOnce(solved, undefined, undefined, { signal })
                       .then((derived) => ({

@@ -119,6 +119,7 @@ export async function resolveSketchesForValueChange(
   let document = after;
   const commands: AnyCommand[] = [];
   for (const sketch of sketchesDrivenByValueChange(before, after)) {
+    if (!isCurrent()) return null;
     const outcome = await solve(document, sketch.sketchId);
     if (!isCurrent()) return null;
     if (!outcome.converged || outcome.rolledBack) {
@@ -146,15 +147,29 @@ export async function resolveSketchesForValueChange(
 /**
  * The same, for a document that is only shown or exported (another row's
  * build): its geometry is solved but nothing is recorded, and a sketch that
- * does not settle refuses the build with the reason.
+ * does not settle refuses the build with the reason. Once `signal` aborts,
+ * no further sketch is solved: the build rejects with an `AbortError`
+ * before the next one, so a caller that left (a drawing closed while its
+ * pinned rows were prepared) frees the geometry worker at once.
  */
 export async function resolvedForDisplay(
   before: ProjectDocument,
   after: ProjectDocument,
-  solve: SolveSketch
+  solve: SolveSketch,
+  signal?: AbortSignal
 ): Promise<ProjectDocument> {
   if (after === before) return after;
-  const outcome = await resolveSketchesForValueChange(before, after, solve);
+  const outcome = await resolveSketchesForValueChange(
+    before,
+    after,
+    solve,
+    () => !signal?.aborted
+  );
+  if (signal?.aborted) {
+    const aborted = new Error('The build was cancelled.');
+    aborted.name = 'AbortError';
+    throw aborted;
+  }
   if (!outcome) return after;
   if (!outcome.ok) throw new Error(outcome.reason);
   return outcome.document;

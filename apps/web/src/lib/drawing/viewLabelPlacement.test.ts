@@ -59,6 +59,31 @@ describe('a view’s name on screen, clear of an approximation note (#2439)', ()
     expect(baseline([], 297)).toBe(box.y + box.height + 3);
   });
 
+  it('keeps it off every note of the sheet, not only the approximation (#2439)', () => {
+    // An inspection note under the view, where the name would go once the
+    // approximation note leaves no room over it.
+    const inspection: SheetText = {
+      x: 80,
+      y: 161,
+      sizeMm: 2.5,
+      text: 'INSPECT 100%'
+    };
+    const overInspection = (at: number) =>
+      inspection.x < box.x + widthMm &&
+      box.x < inspection.x + textWidthMm(inspection.text, inspection.sizeMm) &&
+      inspection.y - 0.25 * inspection.sizeMm < at + 0.8 * sizeMm &&
+      at - 0.25 * sizeMm < inspection.y + inspection.sizeMm;
+    expect(overInspection(baseline([note]))).toBe(true);
+    const at = baseline([note, inspection]);
+    expect(overNote(at)).toBe(false);
+    expect(overInspection(at)).toBe(false);
+    expect(at - 0.25 * sizeMm).toBeGreaterThanOrEqual(0);
+    // And over the view, clear of a dimension's value there.
+    const value: SheetText = { x: 90, y: 192, sizeMm: 3.5, text: '30' };
+    const over = baseline([value], 297);
+    expect(over).toBeGreaterThan(value.y + value.sizeMm);
+  });
+
   it('holds a name with no note to the paper as it always was', () => {
     // A view against the top: the name is drawn 2 mm under it.
     expect(baseline([], 195)).toBeCloseTo(195 - sizeMm - 2);

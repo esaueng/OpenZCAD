@@ -8090,6 +8090,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
                 indices: body.indices,
                 faces: body.faces,
                 edges: body.edges,
+                ...(body.edgeCurves ? { edgeCurves: body.edgeCurves } : {}),
                 cutFaces: body.cutFaces,
                 edgeTopology: body.edgeTopology,
                 ...(body.approximate ? { approximate: body.approximate } : {})

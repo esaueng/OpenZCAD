@@ -376,6 +376,48 @@ describe('a parameter value changed outside the Parameters table', () => {
       expect(unchanged).toBe(base);
     }
   );
+
+  it(
+    'stops solving a display build’s sketches once its caller aborts (#2439)',
+    { timeout: 120_000 },
+    async () => {
+      // Both sketches are driven; the caller (a drawing preparing a pinned
+      // row) leaves while the first one solves. The second is never asked
+      // for, and the build says it was cancelled.
+      const f = await fixture();
+      const base = f.manager.document;
+      const both = setConfigurationCell(
+        setConfigurationCell(base, {
+          rowId: 'row_small',
+          column: f.columnOf('gap'),
+          value: '40 mm'
+        }),
+        { rowId: 'row_small', column: f.columnOf('pitch'), value: '20 mm' }
+      );
+      const all: string[] = [];
+      await resolvedForDisplay(base, both, (candidate, sketchId) => {
+        all.push(sketchId);
+        return solve(candidate, sketchId);
+      });
+      expect(all).toHaveLength(2);
+      const controller = new AbortController();
+      const asked: string[] = [];
+      await expect(
+        resolvedForDisplay(
+          base,
+          both,
+          async (candidate, sketchId) => {
+            asked.push(sketchId);
+            const outcome = await solve(candidate, sketchId);
+            controller.abort();
+            return outcome;
+          },
+          controller.signal
+        )
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(asked).toEqual(all.slice(0, 1));
+    }
+  );
 });
 
 /**

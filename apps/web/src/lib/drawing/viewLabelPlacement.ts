@@ -1,28 +1,26 @@
-import {
-  SECTION_APPROXIMATE_NOTE,
-  textWidthMm,
-  type SheetText
-} from './sheetPage';
+import { textWidthMm, type SheetText } from './sheetPage';
 
-/** How far a view's on-screen name sits over a note it would cover (mm). */
+/** How far a view's on-screen name sits from a text it would cover (mm). */
 const VIEW_LABEL_NOTE_GAP_MM = 0.5;
 /** The least room between the top of a view's name and the paper's (mm). */
 const VIEW_LABEL_TOP_MM = 2;
 
 /**
  * #2439: the baseline, on the paper (y up), of a view's name in the editor
- * ("Section A-A"): `pad` over the view's box, or else over every
- * approximate-section note it would cover there. The name is drawn on
- * screen only, at a size that follows the zoom, while the note is printed
- * where the export prints it (`composeSheetPage`); so the name, not the
- * note, gives way, and the sheet on screen keeps showing the note where the
- * file has it. `widthMm` and `sizeMm`: the name's, at the zoom on screen.
+ * ("Section A-A"): `pad` over the view's box, or else over every text of
+ * the sheet it would cover there (`texts`: an approximate section's note,
+ * an inspection note, a dimension's value, the title block). The name is
+ * drawn on screen only, at a size that follows the zoom, while the texts
+ * are printed where the export prints them (`composeSheetPage`); so the
+ * name, not the text, gives way, and the sheet on screen keeps showing each
+ * where the file has it. `widthMm` and `sizeMm`: the name's, at the zoom on
+ * screen.
  *
  * The name stays on the paper: its baseline at most `sizeMm` plus
  * `VIEW_LABEL_TOP_MM` under the paper's top (`paperHeightMm`), which is
  * where the editor draws it, so the place chosen is the place drawn. Where
- * that edge would push it back over a note, it goes under the view instead,
- * likewise clear of the notes there, and over the note only when neither
+ * that edge would push it back over a text, it goes under the view instead,
+ * likewise clear of the texts there, and over a text only when neither
  * side has room.
  */
 export function viewLabelBaselineMm(input: {
@@ -38,7 +36,7 @@ export function viewLabelBaselineMm(input: {
   const descent = 0.25 * sizeMm;
   const ascent = 0.8 * sizeMm;
   const notes = input.texts.flatMap((text) => {
-    if (text.text !== SECTION_APPROXIMATE_NOTE) return [];
+    if (text.text.length === 0) return [];
     const width = textWidthMm(text.text, text.sizeMm, text.bold);
     const minX =
       text.x -

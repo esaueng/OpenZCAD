@@ -17,7 +17,11 @@ import {
   type DrawingViewOrientation,
   type UnitSystem
 } from '@openzcad/shared';
-import type { ViewProjection } from './projectView';
+import {
+  HIDDEN_CURVE_CIRCLE,
+  HIDDEN_CURVE_STRIDE,
+  type ViewProjection
+} from './projectView';
 import {
   cosmeticThreadStrokes,
   type ViewCosmeticThreads
@@ -778,265 +782,296 @@ const HIDDEN_SAME_LINE_MIN_COS = Math.cos(2 * HIDDEN_CURVE_STEP);
  */
 const HIDDEN_SAME_LINE_WEDGE = Math.tan(HIDDEN_CURVE_STEP / 2);
 /**
- * How close two hidden lines of different edges must lie, on the paper, to
- * be one line (mm), beyond what their chords sit from their curves: the
- * same curve sampled twice, with room for the kernel's own error on the
- * curve and roundoff. Two curves further apart are two (#2439).
+ * How close, on the paper, a hidden line on no curve the kernel names (a
+ * spline, a silhouette) must lie to another line to be the same line (mm):
+ * the kernel's own error on a curve it approximates, scaled, with room for
+ * roundoff. Lines of two named curves are never one, however close; lines
+ * of one are always one (#2439).
  */
 const HIDDEN_COINCIDENT_MM = 0.01;
 
 /**
- * The most a hidden curve's chords may sit from it on the paper (mm). The
- * kernel samples a curve for the screen, in model units, so the sheet's
- * scale enlarges its chords' sag: at 10:1 a Ø8 port's sit 18 µm inside its
- * circle. A sheet draws each curve finer than this, wherever it is coarser
- * (`hiddenLinesSampled`), so two samplings of one curve lie within this of
- * each other, and of the curve, at any scale (#2439).
+ * The cell of the grid the drawn circles are filed in, for a line on no
+ * named curve to find (mm): wide enough to reach a circle's chords from a
+ * point on the circle however coarse they are, within reason.
  */
-const HIDDEN_SAG_MM = 0.01;
+const HIDDEN_CELL_MM = 2;
 /**
- * The most chords a sheet draws one hidden line in, however long and curved,
- * so a line costs at most this many segments to draw and compare: 4096, as
- * many as a circle 68 m across on the paper needs within `HIDDEN_SAG_MM`.
- * Past it, the line's chords are split evenly fewer times, and sit further
- * from it: two edges are then one line within what those chords actually
- * sag. With `HIDDEN_MAX_SPLIT`, neither binds on any paper: a kernel chord
- * that turns the whole of its 0.24 rad step needs 64 pieces only on a curve
- * 11 m across on the paper.
+ * The least cell of the grid the drawn hidden segments are filed in (mm):
+ * a segment within half the pen of a point is filed in that point's cell or
+ * one next to it while a cell is at least as wide as the pen, and a finer
+ * grid holds fewer segments to measure in a dense view.
  */
-const HIDDEN_MAX_SEGMENTS = 4096;
-/**
- * The most a curve's chords turn, on the paper, from one to the next: the
- * kernel's step (`HIDDEN_CURVE_STEP`) in space, and up to three times that
- * where the projection flattens a circle to an ellipse a third as wide. A
- * line that turns more has a corner there (`hiddenLinesSampled`).
- */
-const HIDDEN_SMOOTH_TURN = Math.PI / 4;
-/** The most pieces one of the kernel's chords is split into. */
-const HIDDEN_MAX_SPLIT = 64;
+const HIDDEN_NEAR_CELL_MM = 0.5;
 
 /**
- * #2439: hidden lines on the paper, each drawn in chords that sit no more
- * than `HIDDEN_SAG_MM` from its curve, and what each chord sits from it.
- *
- * A line is the kernel's sampling of a curve: its points are on the curve,
- * its chords inside it. Between two points the curve is the cubic that
- * leaves and arrives along its tangents there, each halfway between the
- * chords that meet at the point. A circle sampled at even steps is one such
- * curve to within its chords' sag times their turn; so is a piece of one
- * that hidden-line removal cut short, whose part-chords keep their chords'
- * direction. Where a line turns more than `HIDDEN_SMOOTH_TURN`, it has a
- * corner (an edge seen edge-on turns back on itself), and at its ends no
- * neighbour: the tangent there is taken as the chord's other end has it,
- * as the circle through the chord's three points would. A chord is split
- * evenly into as many pieces as bring each piece's sag (its curvature times
- * its length squared, over eight) under `HIDDEN_SAG_MM`, at most
- * `HIDDEN_MAX_SPLIT`, and a line into at most `HIDDEN_MAX_SEGMENTS`; a
- * straight line is left as it is. The points the kernel gave are kept.
- *
- * `sag` holds, per line, what each drawn chord sits from the curve;
- * `parent` the chord of the given line each one is a piece of.
+ * A grid cell's bucket: a hash of its integer place, kept a small integer so
+ * maps of them stay fast. Cells that share one are told apart by their
+ * contents, which every lookup measures.
  */
-function hiddenLinesSampled(lines: readonly (readonly number[])[]): {
-  lines: (readonly number[])[];
-  sag: number[][];
-  parent: number[][];
-} {
-  const outLines: (readonly number[])[] = [];
-  const outSag: number[][] = [];
-  const outParent: number[][] = [];
-  for (const line of lines) {
-    const count = Math.floor(line.length / 2) - 1;
-    const length: number[] = [];
-    for (let s = 0; s < count; s += 1)
-      length.push(
-        Math.hypot(
-          line[s * 2 + 2]! - line[s * 2]!,
-          line[s * 2 + 3]! - line[s * 2 + 1]!
-        )
-      );
-    // The signed turn at each point between two chords, or NaN at a corner
-    // or where a chord has no length.
-    const turn: number[] = [NaN];
-    for (let s = 1; s < count; s += 1) {
-      const [ax, ay] = [
-        line[s * 2]! - line[s * 2 - 2]!,
-        line[s * 2 + 1]! - line[s * 2 - 1]!
-      ];
-      const [bx, by] = [
-        line[s * 2 + 2]! - line[s * 2]!,
-        line[s * 2 + 3]! - line[s * 2 + 1]!
-      ];
-      const angle = Math.atan2(ax * by - ay * bx, ax * bx + ay * by);
-      turn.push(
-        length[s - 1]! > 0 &&
-          length[s]! > 0 &&
-          Math.abs(angle) <= HIDDEN_SMOOTH_TURN
-          ? angle
-          : NaN
-      );
-    }
-    turn.push(NaN);
-    // Per chord: how far its tangents lean from it at either end, to the
-    // left, its curvature and how many pieces it is drawn in.
-    const lean: [number, number][] = [];
-    const curvature: number[] = [];
-    const split: number[] = [];
-    let total = 0;
-    for (let s = 0; s < count; s += 1) {
-      const L = length[s]!;
-      const atStart = turn[s]!;
-      const atEnd = turn[s + 1]!;
-      // The tangent at the chord's start, turned from it (clockwise for a
-      // curve turning left), and at its end, past it.
-      let a = -atStart / 2;
-      let b = atEnd / 2;
-      if (Number.isNaN(a)) a = Number.isNaN(b) ? 0 : -b;
-      if (Number.isNaN(b)) b = -a;
-      lean.push([a, b]);
-      // The cubic's offset is L·(a·t(1−t)² − b·t²(1−t)): its second
-      // derivative, per unit length squared, is largest at an end.
-      const k =
-        L > 0
-          ? Math.max(Math.abs(4 * a + 2 * b), Math.abs(4 * b + 2 * a)) / L
-          : 0;
-      curvature.push(k);
-      const pieces =
-        k > 0
-          ? Math.min(
-              HIDDEN_MAX_SPLIT,
-              Math.max(1, Math.ceil(L * Math.sqrt(k / (8 * HIDDEN_SAG_MM))))
-            )
-          : 1;
-      split.push(pieces);
-      total += pieces;
-    }
-    if (total > HIDDEN_MAX_SEGMENTS) {
-      const share = HIDDEN_MAX_SEGMENTS / total;
-      for (let s = 0; s < count; s += 1)
-        split[s] = Math.max(1, Math.floor(split[s]! * share));
-    }
-    const points: number[] = count >= 0 ? [line[0]!, line[1]!] : [];
-    const sag: number[] = [];
-    const parent: number[] = [];
-    for (let s = 0; s < count; s += 1) {
-      const [ax, ay] = [line[s * 2]!, line[s * 2 + 1]!];
-      const [bx, by] = [line[s * 2 + 2]!, line[s * 2 + 3]!];
-      const L = length[s]!;
-      const pieces = split[s]!;
-      const [a, b] = lean[s]!;
-      // Along the chord, and to its left. The tangents' length is the one
-      // that puts the cubic on a circular arc's middle.
-      const [ux, uy] = L > 0 ? [(bx - ax) / L, (by - ay) / L] : [0, 0];
-      const reach = L / Math.cos((Math.abs(a) + Math.abs(b)) / 4) ** 2;
-      for (let k = 1; k < pieces; k += 1) {
-        const t = k / pieces;
-        const start = t * (1 - t) ** 2;
-        const end = -t * t * (1 - t);
-        const along =
-          L * t * t * (3 - 2 * t) +
-          reach * (start * Math.cos(a) + end * Math.cos(b));
-        const off = reach * (start * Math.sin(a) + end * Math.sin(b));
-        points.push(ax + ux * along - uy * off, ay + uy * along + ux * off);
-      }
-      points.push(bx, by);
-      const piece = L / pieces;
-      for (let k = 0; k < pieces; k += 1) {
-        sag.push((curvature[s]! * piece * piece) / 8);
-        parent.push(s);
-      }
-    }
-    outLines.push(points);
-    outSag.push(sag);
-    outParent.push(parent);
-  }
-  return { lines: outLines, sag: outSag, parent: outParent };
+function hiddenHash(cx: number, cy: number): number {
+  return (Math.imul(cx, 73856093) ^ Math.imul(cy, 19349663)) & 0x3fffffff;
 }
 
-/** The cell of the grid the drawn hidden segments are filed in (mm). */
-const HIDDEN_CELL_MM = 2;
+/** The bucket of the grid cell `(x, y)` lies in, for cells `size` across. */
+function hiddenCell(x: number, y: number, size: number): number {
+  return hiddenHash(Math.floor(x / size), Math.floor(y / size));
+}
 
 /**
- * #2073: a view's hidden lines with each place on the paper drawn once.
- * Two edges often project onto one curve — a radial port's rim and the
- * saddle it cuts in the bore, seen along the port — and one edge onto
- * itself: that saddle seen from the side, out along its near half and back
- * along its far one. Each pass is sampled at its own points, so no piece
- * of one repeats a piece of the other and both would be drawn, each with
- * its own dashes: the dashes of one fill the gaps of the other and the
- * hidden curve prints solid.
+ * #2439: the exact curves a view's hidden lines lie on, on the paper, as
+ * `joinHiddenRuns` takes them: `ViewProjection.hiddenCurves` and
+ * `hiddenCurveShapes`, with each circle's centre and axes carried onto the
+ * paper.
+ */
+export interface HiddenCurvesOnPaper {
+  /** Per line, its curve in `shapes`, or -1 for none the kernel names. */
+  classOf: ArrayLike<number>;
+  /**
+   * Per curve, `HIDDEN_CURVE_STRIDE` numbers: its kind, then a circle's
+   * `cx, cy, ax, ay, bx, by` on the paper, `c + a·cos t + b·sin t`.
+   */
+  shapes: ArrayLike<number>;
+}
+
+/**
+ * A projected circle on the paper, `c + a·cos t + b·sin t`, with what
+ * `hiddenLinesDrawnOnce` asks of it: the angle `t` a point lies at, seen
+ * from the circle's own frame (exact on the curve, and along the chord
+ * between two of its points), and the point at an angle.
+ */
+interface PaperEllipse {
+  c: [number, number];
+  a: [number, number];
+  b: [number, number];
+  /** The inverse of `[a b]`, row by row. */
+  inverse: [number, number, number, number];
+  /** Its semi-axes, larger first. */
+  major: number;
+  minor: number;
+}
+
+function paperEllipse(shapes: ArrayLike<number>, at: number): PaperEllipse {
+  const [cx, cy, ax, ay, bx, by] = [1, 2, 3, 4, 5, 6].map(
+    (k) => shapes[at + k]!
+  ) as [number, number, number, number, number, number];
+  const det = ax * by - ay * bx;
+  const squares = ax * ax + ay * ay + bx * bx + by * by;
+  const major = Math.sqrt(
+    (squares + Math.sqrt(Math.max(0, squares * squares - 4 * det * det))) / 2
+  );
+  return {
+    c: [cx, cy],
+    a: [ax, ay],
+    b: [bx, by],
+    inverse:
+      det !== 0 ? [by / det, -bx / det, -ay / det, ax / det] : [0, 0, 0, 0],
+    major,
+    minor: major > 0 ? Math.abs(det) / major : 0
+  };
+}
+
+function ellipseAngle(e: PaperEllipse, x: number, y: number): number {
+  const [px, py] = [x - e.c[0], y - e.c[1]];
+  const [i0, i1, i2, i3] = e.inverse;
+  return Math.atan2(i2 * px + i3 * py, i0 * px + i1 * py);
+}
+
+function ellipsePoint(e: PaperEllipse, t: number): [number, number] {
+  const [cos, sin] = [Math.cos(t), Math.sin(t)];
+  return [
+    e.c[0] + e.a[0] * cos + e.b[0] * sin,
+    e.c[1] + e.a[1] * cos + e.b[1] * sin
+  ];
+}
+
+const TAU = 2 * Math.PI;
+
+/**
+ * The angles of one circle drawn so far, as merged intervals within
+ * [0, 2π], ends within `tolerance` of each other taken as one.
+ */
+class AngleCover {
+  private readonly spans: number[] = [];
+  constructor(private readonly tolerance: number) {}
+
+  /** Whether [from, from + sweep] is drawn already (sweep ≥ 0). */
+  covers(from: number, sweep: number): boolean {
+    const start = ((from % TAU) + TAU) % TAU;
+    const end = start + sweep;
+    if (end <= TAU) return this.coversPart(start, end);
+    return this.coversPart(start, TAU) && this.coversPart(0, end - TAU);
+  }
+
+  add(from: number, sweep: number): void {
+    const start = ((from % TAU) + TAU) % TAU;
+    const end = start + sweep;
+    if (end <= TAU) this.addPart(start, end);
+    else {
+      this.addPart(start, TAU);
+      this.addPart(0, end - TAU);
+    }
+  }
+
+  private coversPart(start: number, end: number): boolean {
+    const { spans, tolerance } = this;
+    for (let i = 0; i < spans.length; i += 2)
+      if (spans[i]! <= start + tolerance && spans[i + 1]! >= end - tolerance)
+        return true;
+    return false;
+  }
+
+  private addPart(start: number, end: number): void {
+    const { spans, tolerance } = this;
+    let [low, high] = [start, end];
+    let at = 0;
+    while (at < spans.length && spans[at + 1]! < low - tolerance) at += 2;
+    let past = at;
+    while (past < spans.length && spans[past]! <= high + tolerance) {
+      low = Math.min(low, spans[past]!);
+      high = Math.max(high, spans[past + 1]!);
+      past += 2;
+    }
+    spans.splice(at, past - at, low, high);
+  }
+}
+
+/**
+ * #2073, #2439: a view's hidden lines with each place on the paper drawn
+ * once. Two edges often draw one curve — the halves of a circle split at
+ * its seam that the hidden-line removal hands over each in pieces, an edge
+ * two bodies share, a radial port's rim and the saddle it cuts in the bore,
+ * seen along the port — and one edge doubles over itself: a rim or that
+ * saddle seen from the side, out along its near half and back along its
+ * far one. Each pass is sampled at its own points, so no piece of one
+ * repeats a piece of the other and both would be drawn, each with its own
+ * dashes: the dashes of one fill the gaps of the other and the hidden curve
+ * prints solid.
  *
- * A segment is dropped when its ends and middle each lie beside a segment
- * already kept that runs the same way (within `HIDDEN_SAME_LINE_MIN_COS`),
- * close enough to be the same place on the paper, and never more than half
- * the sheet's hidden pen (`hiddenPenMm`), so the two print on top of each
- * other. One edge passing over itself is held to both passes' allowances,
- * plus `HIDDEN_JOIN_MM`: what a chord may sit from its curve is its length
- * times the angle the line turns at its ends, over four (a chord's sagitta
- * doubled, as `triangleSag` has it; a turn past the tessellation's step is
- * a corner, not a curve). Two edges are one only where they coincide: each
- * is first drawn finer than `HIDDEN_SAG_MM` (`hiddenLinesSampled`), so two
- * samplings of one curve lie within that of each other at any scale, and
- * two edges are one line within what the coarser of their drawn chords sags,
- * plus `HIDDEN_COINCIDENT_MM`. Never by the kernel's chords' sag, which the
- * sheet's scale enlarges: concentric rings 0.05 mm apart on the paper, in
- * chords that sit 0.1 mm inside them, stay two (#2439). Beside means
- * abreast of it, not beyond its end (the end being a point `HIDDEN_JOIN_MM`
- * across): a line that carries on from the end of another is not a repeat
- * of it, however short its first piece.
+ * What is one curve is decided in space, not on the paper, so no scale or
+ * pen changes it (`HiddenCurvesOnPaper`, `projectedCurveClasses`):
  *
- * An edge is all the lines of one source (`sources`), or one line without.
- * The longer edge is kept first (the earlier, of two as long), and along a
- * line the earlier segment. What is left of a line keeps its order, each
- * unbroken stretch a line of its own.
+ * - Lines of one circle are drawn once by the angles they cover on it: a
+ *   piece is dropped when its whole sweep is drawn already. Seen edge-on
+ *   (a circle whose minor axis is within `HIDDEN_COINCIDENT_MM`), a circle
+ *   is drawn once like a line, its near and far halves over each other.
+ * - Lines of one straight line are one where they lie over each other.
+ * - Lines of two named curves are never one: concentric rims 15 µm apart on
+ *   the paper are two, at any scale, under any pen.
+ * - A line on no named curve (a spline the kernel approximates, a
+ *   silhouette) is a repeat where its segment's ends lie within
+ *   `HIDDEN_COINCIDENT_MM` of a circle already drawn there, its sweep is
+ *   drawn, and it sags from the circle no more than the circle's own chords
+ *   do; or where its ends and middle lie within that of a line already
+ *   drawn, and run the same way. A curve doubling over itself is held to
+ *   its own chords' allowance instead: a chord's length times the angle the
+ *   line turns at its ends, over four (a turn past the tessellation's step
+ *   is a corner, not a curve). Never more than half the sheet's hidden pen
+ *   (`hiddenPenMm`) apart, so the two print on top of each other.
+ *
+ * Beside means abreast of it, not beyond its end (the end being a point
+ * `HIDDEN_JOIN_MM` across): a line that carries on from the end of another
+ * is not a repeat of it, however short its first piece. Lines on named
+ * curves are kept first, then the rest; within each, the longer edge first
+ * (the earlier, of two as long; an edge being all the lines of one curve,
+ * or of one source, or one line on its own), and along a line the earlier
+ * segment. What is left of a line keeps its order, each unbroken stretch a
+ * line of its own. The kernel's points are drawn as they are.
  */
 function hiddenLinesDrawnOnce(
-  given: readonly (readonly number[])[],
+  lines: readonly (readonly number[])[],
   sources: ArrayLike<number | undefined> | undefined,
-  hiddenPenMm: number
+  hiddenPenMm: number,
+  curves: HiddenCurvesOnPaper | undefined
 ): {
   lines: readonly (readonly number[])[];
   sources: ArrayLike<number | undefined> | undefined;
 } {
-  const { lines, sag, parent } = hiddenLinesSampled(given);
+  const sameLineMaxMm = hiddenPenMm / 2;
+  const looseMm = Math.min(sameLineMaxMm, HIDDEN_COINCIDENT_MM);
+  const nearCell = Math.max(HIDDEN_NEAR_CELL_MM, hiddenPenMm);
+  // The curves the lines name, on the paper, made once each.
+  const ellipses = new Map<number, PaperEllipse | null>();
+  const ellipseOf = (curve: number): PaperEllipse | null => {
+    let e = ellipses.get(curve);
+    if (e === undefined) {
+      const at = curve * HIDDEN_CURVE_STRIDE;
+      e =
+        curves!.shapes[at] === HIDDEN_CURVE_CIRCLE
+          ? paperEllipse(curves!.shapes, at)
+          : null;
+      ellipses.set(curve, e);
+    }
+    return e;
+  };
+  /** Per line: its curve, or -1. */
+  const curveOf = lines.map((_, index) => {
+    const curve = curves?.classOf[index];
+    return curve !== undefined && curve >= 0 ? curve : -1;
+  });
+  const anyLoose = curveOf.some((curve) => curve < 0);
+  // Units: one per curve, then one per source, then one per line alone.
   const unitOf: number[] = [];
-  const unitLength: number[] = [];
-  const unitIds = new Map<string, number>();
-  const lengths: number[][] = [];
-  lines.forEach((line, index) => {
+  const unitCurve: number[] = [];
+  const linesOf: number[][] = [];
+  const unitIds = new Map<number, number>();
+  lines.forEach((_, index) => {
+    const curve = curveOf[index]!;
     const source = sources?.[index];
-    const key = source === undefined ? `l${index}` : `e${source}`;
+    const key =
+      curve >= 0
+        ? curve * 3
+        : source === undefined
+          ? index * 3 + 2
+          : source * 3 + 1;
     let unit = unitIds.get(key);
     if (unit === undefined) {
-      unit = unitLength.length;
+      unit = linesOf.length;
       unitIds.set(key, unit);
-      unitLength.push(0);
+      unitCurve.push(curve);
+      linesOf.push([]);
     }
     unitOf.push(unit);
-    const own: number[] = [];
-    for (let i = 2; i + 1 < line.length; i += 2) {
-      const length = Math.hypot(
-        line[i]! - line[i - 2]!,
-        line[i + 1]! - line[i - 1]!
-      );
-      own.push(length);
-      unitLength[unit]! += length;
+    linesOf[unit]!.push(index);
+  });
+  // A unit that can repeat nothing is left as it is: one line of a circle
+  // or of a straight line sweeps each place on it once, and no line on no
+  // named curve looks for it. Lines of named curves never meet another
+  // unit's, so only a unit on no named curve waits on any other.
+  const active = linesOf.map((list, unit) => {
+    const curve = unitCurve[unit]!;
+    if (curve < 0) return true;
+    const ellipse = ellipseOf(curve);
+    if (ellipse && ellipse.minor <= HIDDEN_COINCIDENT_MM) return true;
+    return list.length > 1 || anyLoose;
+  });
+  if (!active.includes(true)) return { lines, sources };
+  const lengths: number[][] = lines.map(() => []);
+  const unitLength = linesOf.map((list, unit) => {
+    if (!active[unit]) return 0;
+    let total = 0;
+    for (const index of list) {
+      const line = lines[index]!;
+      const own = lengths[index]!;
+      for (let i = 2; i + 1 < line.length; i += 2) {
+        const length = Math.hypot(
+          line[i]! - line[i - 2]!,
+          line[i + 1]! - line[i - 1]!
+        );
+        own.push(length);
+        total += length;
+      }
     }
-    lengths.push(own);
+    return total;
   });
 
   /**
-   * What each of the kernel's chords may sit from the curve it samples,
-   * for each drawn piece of it: one edge over itself keeps its kernel
-   * chords' allowance, however finely they are drawn.
+   * What each chord of a line on no named curve may sit from the curve it
+   * samples: one edge over itself keeps its chords' allowance.
    */
   const allowance = (index: number): number[] => {
-    const line = given[index]!;
-    const own: number[] = [];
-    for (let i = 2; i + 1 < line.length; i += 2)
-      own.push(
-        Math.hypot(line[i]! - line[i - 2]!, line[i + 1]! - line[i - 1]!)
-      );
+    const line = lines[index]!;
+    const own = lengths[index]!;
     const turn: number[] = [0];
     for (let i = 2; i + 3 < line.length; i += 2) {
       const [ax, ay] = [line[i]! - line[i - 2]!, line[i + 1]! - line[i - 1]!];
@@ -1045,42 +1080,45 @@ function hiddenLinesDrawnOnce(
       turn.push(angle <= HIDDEN_CURVE_STEP ? angle : 0);
     }
     turn.push(0);
-    const chord = own.map(
+    return own.map(
       (length, s) => (length * Math.max(turn[s]!, turn[s + 1]!)) / 4
     );
-    return parent[index]!.map((s) => chord[s]!);
   };
 
-  const sameLineMaxMm = hiddenPenMm / 2;
-  // The segments kept so far (two ends, an allowance, the edge and the
-  // drawn chord's sag each), filed under the cells they pass through.
+  // The segments kept so far that lie on a line (two ends, an allowance and
+  // the unit each), filed under the cells they pass through.
   const kept: number[] = [];
-  const cells = new Map<string, number[]>();
+  const cells = new Map<number, number[]>();
   const file = (
     ax: number,
     ay: number,
     bx: number,
     by: number,
     slack: number,
-    unit: number,
-    sagMm: number
+    unit: number
   ) => {
     const id = kept.length;
-    kept.push(ax, ay, bx, by, slack, unit, sagMm);
+    kept.push(ax, ay, bx, by, slack, unit);
     const steps = Math.max(
       1,
-      Math.ceil(Math.hypot(bx - ax, by - ay) / (HIDDEN_CELL_MM / 2))
+      Math.ceil(Math.hypot(bx - ax, by - ay) / (nearCell / 2))
     );
     for (let k = 0; k <= steps; k += 1) {
-      const x = ax + ((bx - ax) * k) / steps;
-      const y = ay + ((by - ay) * k) / steps;
-      const key = `${Math.floor(x / HIDDEN_CELL_MM)},${Math.floor(y / HIDDEN_CELL_MM)}`;
+      const key = hiddenCell(
+        ax + ((bx - ax) * k) / steps,
+        ay + ((by - ay) * k) / steps,
+        nearCell
+      );
       const cell = cells.get(key);
       if (!cell) cells.set(key, [id]);
       else if (cell.at(-1) !== id) cell.push(id);
     }
   };
-  /** Whether a kept segment runs through (x, y) the way (dx, dy) does. */
+  /**
+   * Whether a kept segment runs through (x, y) the way (dx, dy) does: one
+   * of the same unit within both allowances, or, for a line on no named
+   * curve (`loose`), any within `HIDDEN_COINCIDENT_MM`.
+   */
   const drawn = (
     x: number,
     y: number,
@@ -1088,13 +1126,15 @@ function hiddenLinesDrawnOnce(
     dy: number,
     slack: number,
     unit: number,
-    sagMm: number
+    loose: boolean
   ): boolean => {
-    const cx = Math.floor(x / HIDDEN_CELL_MM);
-    const cy = Math.floor(y / HIDDEN_CELL_MM);
+    const cx = Math.floor(x / nearCell);
+    const cy = Math.floor(y / nearCell);
     for (let i = -1; i <= 1; i += 1)
       for (let j = -1; j <= 1; j += 1)
-        for (const id of cells.get(`${cx + i},${cy + j}`) ?? []) {
+        for (const id of cells.get(hiddenHash(cx + i, cy + j)) ?? []) {
+          const same = kept[id + 5] === unit;
+          if (!same && !loose) continue;
           const ax = kept[id]!;
           const ay = kept[id + 1]!;
           const ex = kept[id + 2]! - ax;
@@ -1104,12 +1144,11 @@ function hiddenLinesDrawnOnce(
             continue;
           const along = ((x - ax) * ex + (y - ay) * ey) / length;
           const off = Math.abs((x - ax) * ey - (y - ay) * ex) / length;
-          const reach =
-            kept[id + 5] === unit
-              ? slack + kept[id + 4]! + HIDDEN_JOIN_MM
-              : Math.max(sagMm, kept[id + 6]!) + HIDDEN_COINCIDENT_MM;
+          const reach = same
+            ? Math.min(sameLineMaxMm, slack + kept[id + 4]! + HIDDEN_JOIN_MM)
+            : looseMm;
           if (
-            off <= Math.min(sameLineMaxMm, reach) &&
+            off <= reach &&
             Math.max(-along, along - length) <=
               HIDDEN_JOIN_MM + off * HIDDEN_SAME_LINE_WEDGE
           )
@@ -1118,33 +1157,175 @@ function hiddenLinesDrawnOnce(
     return false;
   };
 
-  const order = unitLength
+  // Per circle drawn by its angles: what it covers, and the most its kept
+  // chords sag from it. And, once a line on no named curve needs them, the
+  // circles filed under the cells their kept chords pass through.
+  const covers = new Map<number, AngleCover>();
+  const coverSag = new Map<number, number>();
+  const circleCells = new Map<number, number[]>();
+  const fileCircle = (
+    curve: number,
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number
+  ) => {
+    const steps = Math.max(
+      1,
+      Math.ceil(Math.hypot(bx - ax, by - ay) / (HIDDEN_CELL_MM / 2))
+    );
+    for (let k = 0; k <= steps; k += 1) {
+      const key = hiddenCell(
+        ax + ((bx - ax) * k) / steps,
+        ay + ((by - ay) * k) / steps,
+        HIDDEN_CELL_MM
+      );
+      const cell = circleCells.get(key);
+      if (!cell) circleCells.set(key, [curve]);
+      else if (!cell.includes(curve)) cell.push(curve);
+    }
+  };
+  /** The sweep, from its first end, of a chord on a circle. */
+  const sweepOf = (
+    e: PaperEllipse,
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number
+  ): [number, number] => {
+    const from = ellipseAngle(e, ax, ay);
+    let turn = ellipseAngle(e, bx, by) - from;
+    if (turn > Math.PI) turn -= TAU;
+    else if (turn < -Math.PI) turn += TAU;
+    return turn >= 0 ? [from, turn] : [from + turn, -turn];
+  };
+  /** How far a chord's middle sits from its circle, over its sweep. */
+  const sagOn = (
+    e: PaperEllipse,
+    [from, sweep]: [number, number],
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number
+  ): number => {
+    const [mx, my] = ellipsePoint(e, from + sweep / 2);
+    return Math.hypot(mx - (ax + bx) / 2, my - (ay + by) / 2);
+  };
+  /** Whether a chord on no named curve is a circle's, drawn already. */
+  const onDrawnCircle = (
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number
+  ): boolean => {
+    const near = new Set<number>();
+    const cx = Math.floor(ax / HIDDEN_CELL_MM);
+    const cy = Math.floor(ay / HIDDEN_CELL_MM);
+    for (let i = -1; i <= 1; i += 1)
+      for (let j = -1; j <= 1; j += 1)
+        for (const curve of circleCells.get(hiddenHash(cx + i, cy + j)) ?? [])
+          near.add(curve);
+    for (const curve of near) {
+      const e = ellipseOf(curve)!;
+      const sweep = sweepOf(e, ax, ay, bx, by);
+      const [sx, sy] = ellipsePoint(e, ellipseAngle(e, ax, ay));
+      const [tx, ty] = ellipsePoint(e, ellipseAngle(e, bx, by));
+      if (
+        Math.hypot(sx - ax, sy - ay) <= looseMm &&
+        Math.hypot(tx - bx, ty - by) <= looseMm &&
+        sagOn(e, sweep, ax, ay, bx, by) <=
+          coverSag.get(curve)! + HIDDEN_COINCIDENT_MM &&
+        covers.get(curve)!.covers(sweep[0], sweep[1])
+      )
+        return true;
+    }
+    return false;
+  };
+
+  /**
+   * Each source's length, to keep the longer edge of one curve first: what
+   * its lines in active units draw.
+   */
+  const sourceLength = new Map<number, number>();
+  lines.forEach((_, index) => {
+    const source = sources?.[index];
+    if (source === undefined || !active[unitOf[index]!]) return;
+    const total = lengths[index]!.reduce((sum, length) => sum + length, 0);
+    sourceLength.set(source, (sourceLength.get(source) ?? 0) + total);
+  });
+  const edgeLength = (index: number) => {
+    const source = sources?.[index];
+    return source === undefined
+      ? lengths[index]!.reduce((sum, length) => sum + length, 0)
+      : sourceLength.get(source)!;
+  };
+  const order = linesOf
     .map((_, unit) => unit)
-    .sort((a, b) => unitLength[b]! - unitLength[a]! || a - b);
-  const linesOf: number[][] = unitLength.map(() => []);
-  unitOf.forEach((unit, index) => linesOf[unit]!.push(index));
+    .filter((unit) => active[unit])
+    .sort(
+      (a, b) =>
+        Number(unitCurve[b]! >= 0) - Number(unitCurve[a]! >= 0) ||
+        unitLength[b]! - unitLength[a]! ||
+        a - b
+    );
+  for (const unit of order) {
+    const list = linesOf[unit]!;
+    if (list.length > 1)
+      list.sort((a, b) => edgeLength(b) - edgeLength(a) || a - b);
+  }
   /** Per line, whether each of its segments is drawn already. */
   const dropped: (boolean[] | undefined)[] = lines.map(() => undefined);
   let any = false;
   for (const unit of order)
     for (const index of linesOf[unit]!) {
       const line = lines[index]!;
-      const slacks = allowance(index);
-      const sags = sag[index]!;
+      const curve = curveOf[index]!;
+      const ellipse = curve >= 0 ? ellipseOf(curve) : null;
+      // A circle seen edge-on is drawn once like a line, within its width.
+      const byAngle = ellipse !== null && ellipse.minor > HIDDEN_COINCIDENT_MM;
+      const loose = curve < 0;
+      const slacks = loose ? allowance(index) : undefined;
+      const slack = ellipse && !byAngle ? ellipse.minor : 0;
+      let cover: AngleCover | undefined;
+      if (byAngle) {
+        cover = covers.get(curve);
+        if (!cover) {
+          cover = new AngleCover(HIDDEN_JOIN_MM / ellipse.major);
+          covers.set(curve, cover);
+          coverSag.set(curve, 0);
+        }
+      }
       const flags = lengths[index]!.map((length, s) => {
         if (!(length > 0)) return false;
         const [ax, ay] = [line[s * 2]!, line[s * 2 + 1]!];
         const [bx, by] = [line[s * 2 + 2]!, line[s * 2 + 3]!];
+        if (cover) {
+          const sweep = sweepOf(ellipse!, ax, ay, bx, by);
+          if (cover.covers(sweep[0], sweep[1])) return true;
+          cover.add(sweep[0], sweep[1]);
+          // What a line on no named curve is held to: only one asks.
+          if (anyLoose) {
+            coverSag.set(
+              curve,
+              Math.max(
+                coverSag.get(curve)!,
+                sagOn(ellipse!, sweep, ax, ay, bx, by)
+              )
+            );
+            fileCircle(curve, ax, ay, bx, by);
+          }
+          return false;
+        }
         const [dx, dy] = [(bx - ax) / length, (by - ay) / length];
-        const slack = slacks[s]!;
-        const own = sags[s]!;
+        const own = slacks ? slacks[s]! : slack;
         if (
-          drawn(ax, ay, dx, dy, slack, unit, own) &&
-          drawn((ax + bx) / 2, (ay + by) / 2, dx, dy, slack, unit, own) &&
-          drawn(bx, by, dx, dy, slack, unit, own)
+          (drawn(ax, ay, dx, dy, own, unit, loose) &&
+            drawn((ax + bx) / 2, (ay + by) / 2, dx, dy, own, unit, loose) &&
+            drawn(bx, by, dx, dy, own, unit, loose)) ||
+          (loose && circleCells.size > 0 && onDrawnCircle(ax, ay, bx, by))
         )
           return true;
-        file(ax, ay, bx, by, slack, unit, own);
+        file(ax, ay, bx, by, own, unit);
         return false;
       });
       if (flags.includes(true)) {
@@ -1182,6 +1363,32 @@ function hiddenLinesDrawnOnce(
 }
 
 /**
+ * #2439: a projection's curves (`ViewProjection.hiddenCurveShapes`) carried
+ * onto the paper by the view's `toPage`, which moves and scales the view
+ * plane and so takes a circle's centre and axes to the paper's.
+ */
+function curvesOnPage(
+  shapes: Float64Array,
+  toPage: (u: number, v: number) => [number, number]
+): Float64Array {
+  const out = new Float64Array(shapes.length);
+  for (
+    let at = 0;
+    at + HIDDEN_CURVE_STRIDE <= shapes.length;
+    at += HIDDEN_CURVE_STRIDE
+  ) {
+    out[at] = shapes[at]!;
+    if (shapes[at] !== HIDDEN_CURVE_CIRCLE) continue;
+    const [cu, cv] = [shapes[at + 1]!, shapes[at + 2]!];
+    const [cx, cy] = toPage(cu, cv);
+    const [ax, ay] = toPage(cu + shapes[at + 3]!, cv + shapes[at + 4]!);
+    const [bx, by] = toPage(cu + shapes[at + 5]!, cv + shapes[at + 6]!);
+    out.set([cx, cy, ax - cx, ay - cy, bx - cx, by - cy], at + 1);
+  }
+  return out;
+}
+
+/**
  * #2073: a view's hidden lines on the paper as the fewest continuous runs:
  * every repeated segment once, and pieces that meet end to end, with
  * nothing else meeting them there, joined into one polyline (closed where
@@ -1208,130 +1415,172 @@ function hiddenLinesDrawnOnce(
  *
  * Before any of that, what two edges draw in one place is drawn once
  * (`hiddenLinesDrawnOnce`): two samplings of one curve share no piece to
- * be found repeated, and each would carry dashes of its own. Within half
+ * be found repeated, and each would carry dashes of its own. `curves`
+ * names the exact curve each line lies on (#2439); within half
  * `hiddenPenMm`, the sheet's hidden pen, at most.
  */
 export function joinHiddenRuns(
   drawnLines: readonly (readonly number[])[],
   drawnSources?: ArrayLike<number | undefined>,
-  hiddenPenMm: number = SHEET_STROKE_WIDTH_MM.hidden
+  hiddenPenMm: number = SHEET_STROKE_WIDTH_MM.hidden,
+  curves?: HiddenCurvesOnPaper
 ): { points: number[]; closed: boolean }[] {
   const { lines, sources } = hiddenLinesDrawnOnce(
     drawnLines,
     drawnSources,
-    hiddenPenMm
+    hiddenPenMm,
+    curves
   );
   const q = HIDDEN_JOIN_MM;
+  // Each line as a chain of its own points, a point within `q` of the one
+  // before it dropped: a piece of no length is none.
+  const chains: (readonly number[])[] = [];
+  const chainSource: (number | undefined)[] = [];
+  lines.forEach((line, index) => {
+    if (line.length < 4) return;
+    let whole = true;
+    for (let i = 2; i + 1 < line.length && whole; i += 2) {
+      const dx = line[i]! - line[i - 2]!;
+      const dy = line[i + 1]! - line[i - 1]!;
+      whole = dx * dx + dy * dy > q * q;
+    }
+    const chain = whole ? line : [line[0]!, line[1]!];
+    if (!whole) {
+      let [lx, ly] = [line[0]!, line[1]!];
+      for (let i = 2; i + 1 < line.length; i += 2) {
+        const x = line[i]!;
+        const y = line[i + 1]!;
+        if ((x - lx) * (x - lx) + (y - ly) * (y - ly) > q * q) {
+          (chain as number[]).push(x, y);
+          lx = x;
+          ly = y;
+        }
+      }
+    }
+    if (chain.length < 4) return;
+    chains.push(chain);
+    chainSource.push(sources?.[index]);
+  });
+  // Their ends welded into points: ends within `q` are one, at the place
+  // the first of them has. Filed in cells twice `q` across, an end within
+  // `q` of another is in its cell or the next one over towards it.
   const xs: number[] = [];
   const ys: number[] = [];
-  const cells = new Map<string, number[]>();
-  const vertex = (x: number, y: number): number => {
-    const cx = Math.round(x / q);
-    const cy = Math.round(y / q);
-    for (let dx = -1; dx <= 1; dx += 1)
-      for (let dy = -1; dy <= 1; dy += 1)
-        for (const id of cells.get(`${cx + dx},${cy + dy}`) ?? [])
-          if (Math.hypot(xs[id]! - x, ys[id]! - y) <= q) return id;
+  const cells = new Map<number, number[]>();
+  const size = 2 * q;
+  const point = (x: number, y: number): number => {
+    const fx = x / size;
+    const fy = y / size;
+    const cx = Math.floor(fx);
+    const cy = Math.floor(fy);
+    const nx = fx - cx < 0.5 ? cx - 1 : cx + 1;
+    const ny = fy - cy < 0.5 ? cy - 1 : cy + 1;
+    for (const key of [
+      hiddenHash(cx, cy),
+      hiddenHash(nx, cy),
+      hiddenHash(cx, ny),
+      hiddenHash(nx, ny)
+    ])
+      for (const id of cells.get(key) ?? [])
+        if (Math.hypot(xs[id]! - x, ys[id]! - y) <= q) return id;
     const id = xs.length;
     xs.push(x);
     ys.push(y);
-    const key = `${cx},${cy}`;
+    const key = hiddenHash(cx, cy);
     const cell = cells.get(key);
     if (cell) cell.push(id);
     else cells.set(key, [id]);
     return id;
   };
+  // In the order drawn: where ends weld, the earlier one's place is kept.
   const from: number[] = [];
   const to: number[] = [];
-  /**
-   * The edges each segment is a piece of: the line that drew it, and the
-   * projected edge that line came from. A segment drawn more than once (the
-   * edge, and the silhouette along it) is a piece of each.
-   */
-  const edges: string[][] = [];
-  const seen = new Map<string, number>();
-  lines.forEach((line, index) => {
-    const source = sources?.[index];
-    const own =
-      source === undefined ? [`l${index}`] : [`l${index}`, `e${source}`];
-    let last = -1;
-    for (let i = 0; i + 1 < line.length; i += 2) {
-      const id = vertex(line[i]!, line[i + 1]!);
-      if (last >= 0 && id !== last) {
-        const key = last < id ? `${last}:${id}` : `${id}:${last}`;
-        const drawn = seen.get(key);
-        if (drawn === undefined) {
-          seen.set(key, from.length);
-          from.push(last);
-          to.push(id);
-          edges.push([...own]);
-        } else
-          for (const edge of own)
-            if (!edges[drawn]!.includes(edge)) edges[drawn]!.push(edge);
-      }
-      last = id;
-    }
+  for (const chain of chains) {
+    from.push(point(chain[0]!, chain[1]!));
+    to.push(point(chain.at(-2)!, chain.at(-1)!));
+  }
+  /** Per point, the chains that end there (one that closes on it, twice). */
+  const incident: number[][] = xs.map(() => []);
+  chains.forEach((_, c) => {
+    incident[from[c]!]!.push(c);
+    incident[to[c]!]!.push(c);
   });
-  const incident = new Map<number, number[]>();
-  for (let s = 0; s < from.length; s += 1)
-    for (const v of [from[s]!, to[s]!]) {
-      const list = incident.get(v);
-      if (list) list.push(s);
-      else incident.set(v, [s]);
-    }
-  const used = new Uint8Array(from.length);
-  const other = (s: number, v: number) => (from[s] === v ? to[s]! : from[s]!);
+  const used = new Uint8Array(chains.length);
+  const other = (c: number, v: number) => (from[c] === v ? to[c]! : from[c]!);
+  /** The point next to a chain's end at `v`, along the chain. */
+  const besideEnd = (c: number, v: number): [number, number] => {
+    const chain = chains[c]!;
+    return from[c] === v
+      ? [chain[2]!, chain[3]!]
+      : [chain.at(-4)!, chain.at(-3)!];
+  };
   /** A point where exactly two pieces meet and the line carries on. */
   const joint = (v: number): boolean => {
-    const meeting = incident.get(v)!;
+    const meeting = incident[v]!;
     if (meeting.length !== 2) return false;
+    const [first, second] = meeting as [number, number];
     // One edge's own pieces: its shape on the paper is the edge's.
-    const second = edges[meeting[1]!]!;
-    if (edges[meeting[0]!]!.some((edge) => second.includes(edge))) return true;
-    const [a, b] = [other(meeting[0]!, v), other(meeting[1]!, v)];
-    const [ax, ay] = [xs[a]! - xs[v]!, ys[a]! - ys[v]!];
-    const [bx, by] = [xs[b]! - xs[v]!, ys[b]! - ys[v]!];
+    if (first === second) return true;
+    const source = chainSource[first];
+    if (source !== undefined && source === chainSource[second]) return true;
+    const [ax, ay] = besideEnd(first, v);
+    const [bx, by] = besideEnd(second, v);
+    const [ux, uy] = [ax - xs[v]!, ay - ys[v]!];
+    const [wx, wy] = [bx - xs[v]!, by - ys[v]!];
     // Straight on: the two pieces leave the point in opposite directions.
     return (
-      -(ax * bx + ay * by) >=
-      HIDDEN_JOIN_MIN_COS * Math.hypot(ax, ay) * Math.hypot(bx, by)
+      -(ux * wx + uy * wy) >=
+      HIDDEN_JOIN_MIN_COS * Math.hypot(ux, uy) * Math.hypot(wx, wy)
     );
   };
   const walk = (start: number, first: number) => {
-    const ids = [start];
+    let points = [xs[start]!, ys[start]!];
     let at = start;
-    let segment = first;
+    let chain = first;
+    let closed = false;
     for (;;) {
-      used[segment] = 1;
-      at = other(segment, at);
-      ids.push(at);
+      used[chain] = 1;
+      const own = chains[chain]!;
+      const forward = from[chain] === at;
+      const n = own.length / 2;
+      // Its points between its two ends, in the direction walked.
+      if (forward && points.length === 2) {
+        points = own.slice(0, -2);
+        points[0] = xs[start]!;
+        points[1] = ys[start]!;
+      } else
+        for (let k = 1; k + 1 < n; k += 1) {
+          const i = forward ? k : n - 1 - k;
+          points.push(own[i * 2]!, own[i * 2 + 1]!);
+        }
+      at = other(chain, at);
+      if (at === start && points.length >= 6) {
+        closed = true;
+        break;
+      }
+      points.push(xs[at]!, ys[at]!);
       // Only a plain joint carries on; a branch, a corner or an end stops
       // the run.
       if (at === start || !joint(at)) break;
-      const next = incident.get(at)!;
-      const onward = next[0] === segment ? next[1]! : next[0]!;
+      const next = incident[at]!;
+      const onward = next[0] === chain ? next[1]! : next[0]!;
       if (used[onward]) break;
-      segment = onward;
+      chain = onward;
     }
-    const closed = ids.length > 3 && ids[0] === ids.at(-1);
-    if (closed) ids.pop();
-    return {
-      points: ids.flatMap((id) => [xs[id]!, ys[id]!]),
-      closed
-    };
+    return { points, closed };
   };
   const runs: { points: number[]; closed: boolean }[] = [];
   // Open runs from their ends (and branch points and corners) first, then
-  // the loops left over, each from its first segment in input order.
-  for (let s = 0; s < from.length; s += 1) {
-    if (used[s]) continue;
-    for (const v of [from[s]!, to[s]!]) {
-      if (used[s] || joint(v)) continue;
-      runs.push(walk(v, s));
+  // the loops left over, each from its first piece in input order.
+  for (let c = 0; c < chains.length; c += 1) {
+    if (used[c]) continue;
+    for (const v of [from[c]!, to[c]!]) {
+      if (used[c] || joint(v)) continue;
+      runs.push(walk(v, c));
     }
   }
-  for (let s = 0; s < from.length; s += 1)
-    if (!used[s]) runs.push(walk(from[s]!, s));
+  for (let c = 0; c < chains.length; c += 1)
+    if (!used[c]) runs.push(walk(from[c]!, c));
   return runs;
 }
 
@@ -1531,20 +1780,48 @@ export function composeSheetPage(
       ['visible', projection.visible]
     ] as const) {
       const pieces: number[][] = [];
-      // The projected edge each piece is of, for the hidden ones.
+      // The projected edge each piece is of, for the hidden ones, and the
+      // curve it lies on (#2439).
       const sources: (number | undefined)[] = [];
+      const curveOf: number[] = [];
+      const hiddenCurves =
+        kind === 'hidden' ? projection.hiddenCurves : undefined;
       lines.forEach((line, index) => {
-        const page: [number, number][] = [];
-        for (let i = 0; i + 1 < line.length; i += 2)
-          page.push(toPage(line[i]!, line[i + 1]!));
-        for (const piece of clip ? clipPolylineToCircle(page, clip) : [page]) {
-          pieces.push(piece.flat());
+        let drawn: number[][];
+        if (clip) {
+          const page: [number, number][] = [];
+          for (let i = 0; i + 1 < line.length; i += 2)
+            page.push(toPage(line[i]!, line[i + 1]!));
+          drawn = clipPolylineToCircle(page, clip).map((piece) => piece.flat());
+        } else {
+          // Flat from the start: a dense sheet has hundreds of thousands.
+          const flat = new Array<number>(line.length - (line.length % 2));
+          for (let i = 0; i + 1 < line.length; i += 2) {
+            const [x, y] = toPage(line[i]!, line[i + 1]!);
+            flat[i] = x;
+            flat[i + 1] = y;
+          }
+          drawn = [flat];
+        }
+        for (const piece of drawn) {
+          pieces.push(piece);
           sources.push(projection.hiddenSources?.[index]);
+          curveOf.push(hiddenCurves?.[index] ?? -1);
         }
       });
       // #2073: hidden pieces joined, so the dash runs on along a curve.
       if (kind === 'hidden')
-        for (const run of joinHiddenRuns(pieces, sources, hiddenPenMm))
+        for (const run of joinHiddenRuns(
+          pieces,
+          sources,
+          hiddenPenMm,
+          hiddenCurves && projection.hiddenCurveShapes
+            ? {
+                classOf: curveOf,
+                shapes: curvesOnPage(projection.hiddenCurveShapes, toPage)
+              }
+            : undefined
+        ))
           strokes.push({
             kind,
             points: run.points,

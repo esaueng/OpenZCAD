@@ -15,10 +15,11 @@ past the paper's edge refuses the export by name instead of printing cut or
 missing, by the one edge rule the page draws with, pictures included
 (#2166); a view's hidden pieces are deduplicated and joined where they are
 pieces of one projected edge (recorded by the projection) or the line
-carries straight on from one edge to the next, each curve drawn in chords
-within 0.01 mm of it at the sheet's scale so two samplings of one curve are
-one line at 10:1 as at 2:1, so the dash runs on along a
-curve and a hidden port no longer prints solid, while edges that meet at a
+carries straight on from one edge to the next, and one curve is drawn once
+by its identity in space (the kernel's circle or line for each edge, so the
+halves of a seam-split rim are one curve and two concentric rims are two at
+any scale), splines held to it within 0.01 mm on the paper, so the dash runs
+on along a curve and a hidden port no longer prints solid, while edges that meet at a
 corner stay separate runs (#2073); a section cut from the tessellation
 carries an approximation note beside its caption in SVG, PDF and DXF, placed
 on the paper clear of the page's other marks, or the export is refused by
