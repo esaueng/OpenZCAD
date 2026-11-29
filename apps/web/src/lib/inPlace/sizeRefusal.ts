@@ -112,6 +112,18 @@ const BARE_WALL_THAT_BUILDS = new RegExp(
 );
 
 /**
+ * A solid offset's inside round limit ("A bore or inside round of radius
+ * 2.5 would close at this offset. Enter an offset below 2.5 to keep it."),
+ * where it has no unit yet. The whole of the product's own sentence
+ * (`solidOffsetCollapse`), for the same reason; both figures are the radius
+ * the kernel reported.
+ */
+const BARE_ROUND_COLLAPSE = new RegExp(
+  String.raw`^(A (?:bore or inside round|spherical pocket|rounded groove or inside round) of radius )(${SIZE})( would close at this offset\. Enter an offset below )(${SIZE})( to keep it\.)$`,
+  'u'
+);
+
+/**
  * How a refusal's sizes are shown. The adapter quotes them in the
  * document's stored unit. A document writes each in its display unit
  * (`documentDisplayUnits`), converted with `formatShownLength`, so an inch
@@ -205,6 +217,20 @@ export function blendSizesWithUnit(
       BARE_WALL_LIMIT,
       (_, lead: string, size: string) =>
         `${lead}${refusalSizeText(size, unit)}.`
+    );
+  }
+  if (BARE_ROUND_COLLAPSE.test(adapterText)) {
+    return adapterText.replace(
+      BARE_ROUND_COLLAPSE,
+      (
+        _,
+        lead: string,
+        radius: string,
+        middle: string,
+        limit: string,
+        tail: string
+      ) =>
+        `${lead}${refusalSizeText(radius, unit)}${middle}${refusalSizeText(limit, unit)}${tail}`
     );
   }
   if (BARE_WALL_THAT_BUILDS.test(adapterText)) {
