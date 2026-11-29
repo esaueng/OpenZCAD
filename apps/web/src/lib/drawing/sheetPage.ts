@@ -1220,14 +1220,17 @@ function keepRuns(own: SegmentPart[][]): void {
 
 /**
  * #2439: the pieces of each named straight line (one line in space,
- * `HIDDEN_CURVE_LINE`) drawn once: their spans along it sorted once and
- * merged into the stretches they cover (gaps within `HIDDEN_JOIN_MM`
- * closed), each stretch one stroke along the line, in place of the first
- * of its line's pieces. One stroke, so its dashes run on along the whole
- * of it, whatever else meets it part-way; one sort, so dense coverage costs
- * n log n. A line drawn by one piece is left as it is; so is every other
- * line. Each stroke carries the source of the piece its stretch starts
- * with.
+ * `HIDDEN_CURVE_LINE`) drawn once. Pieces that lie on one another (within
+ * `HIDDEN_JOIN_MM` across, of their row's first) are sorted along the line
+ * once and merged where they overlap or touch (within `HIDDEN_JOIN_MM`),
+ * each stretch one stroke, in place of the first of its line's pieces. A
+ * stroke runs from its own pieces' extreme points, as given, never moved
+ * onto the line's axis, and in the direction the first of its pieces (as
+ * given) runs, so its dashes keep that phase. One stroke, so its dashes run
+ * on whatever else meets it part-way; one sort, so dense coverage costs
+ * n log n. A stretch of one piece is that piece as given; a line of one
+ * piece, and every other line, is left as it is. Each stroke carries the
+ * source of its first piece.
  */
 function straightLinesOnce(
   lines: readonly (readonly number[])[],
@@ -1254,41 +1257,103 @@ function straightLinesOnce(
     else piecesOf.set(curve, [index]);
   });
   /** Per first piece of a line drawn anew, its strokes; per other, none. */
-  const replaced = new Map<number, { points: number[]; source?: number }[]>();
+  const replaced = new Map<
+    number,
+    { points: readonly number[]; source?: number }[]
+  >();
   for (const [curve, pieces] of piecesOf) {
     if (pieces.length < 2) continue;
     const shape = curveOnPaper(curves.shapes, curve);
     if (!shape) continue;
-    const spans: [number, number, number][] = pieces.map((index) => {
+    // Across the line: how far each piece sits from its axis, at its
+    // middle. Only pieces that lie on one another are merged.
+    const [ux, uy] = (() => {
+      const [x0, y0] = shape.point(0);
+      const [x1, y1] = shape.point(1);
+      return [x1 - x0, y1 - y0];
+    })();
+    const [ox, oy] = shape.point(0);
+    const across = (x: number, y: number) => -uy * (x - ox) + ux * (y - oy);
+    interface Span {
+      index: number;
+      low: number;
+      high: number;
+      /** The piece's own points at either extreme along the line. */
+      lowAt: [number, number];
+      highAt: [number, number];
+      /** Whether it runs from low to high, as given. */
+      forward: boolean;
+      offset: number;
+    }
+    const spans: Span[] = pieces.map((index) => {
       const line = lines[index]!;
       let [low, high] = [Infinity, -Infinity];
+      let lowAt: [number, number] = [0, 0];
+      let highAt: [number, number] = [0, 0];
       for (let i = 0; i + 1 < line.length; i += 2) {
         const t = shape.at(line[i]!, line[i + 1]!);
-        low = Math.min(low, t);
-        high = Math.max(high, t);
+        if (t < low) [low, lowAt] = [t, [line[i]!, line[i + 1]!]];
+        if (t > high) [high, highAt] = [t, [line[i]!, line[i + 1]!]];
       }
-      return [low, high, index];
+      const first = shape.at(line[0]!, line[1]!);
+      const last = shape.at(line.at(-2)!, line.at(-1)!);
+      const [mx, my] = [(lowAt[0] + highAt[0]) / 2, (lowAt[1] + highAt[1]) / 2];
+      return {
+        index,
+        low,
+        high,
+        lowAt,
+        highAt,
+        forward: first <= last,
+        offset: across(mx, my)
+      };
     });
-    spans.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
-    const strokes: { points: number[]; source?: number }[] = [];
-    let [low, high, from] = spans[0]!;
-    const flush = () => {
-      const [ax, ay] = shape.point(low);
-      const [bx, by] = shape.point(high);
-      const source = sources?.[from];
-      strokes.push({
-        points: [ax, ay, bx, by],
-        ...(source !== undefined ? { source } : {})
-      });
-    };
-    for (const [a, b, index] of spans.slice(1)) {
-      if (a <= high + HIDDEN_JOIN_MM) high = Math.max(high, b);
-      else {
-        flush();
-        [low, high, from] = [a, b, index];
-      }
+    // Rows of pieces that lie on one another: within the weld tolerance
+    // across of the row's first, sorted, so rows cannot creep.
+    spans.sort((a, b) => a.offset - b.offset || a.index - b.index);
+    const rows: Span[][] = [];
+    for (const span of spans) {
+      const row = rows.at(-1);
+      if (row && span.offset - row[0]!.offset <= HIDDEN_JOIN_MM) row.push(span);
+      else rows.push([span]);
     }
-    flush();
+    const strokes: { points: readonly number[]; source?: number }[] = [];
+    for (const row of rows) {
+      row.sort((a, b) => a.low - b.low || a.high - b.high || a.index - b.index);
+      let stretch: Span[] = [];
+      let high = -Infinity;
+      const flush = () => {
+        if (stretch.length === 0) return;
+        // One piece is drawn as it was given.
+        const lead = stretch.reduce((p, q) => (q.index < p.index ? q : p));
+        const source = sources?.[lead.index];
+        if (stretch.length === 1)
+          strokes.push({
+            points: lines[lead.index]!,
+            ...(source !== undefined ? { source } : {})
+          });
+        else {
+          // From its own pieces' extreme points, in the direction its
+          // first piece (as given) runs, so its dashes keep that phase.
+          const lowest = stretch.reduce((p, q) => (q.low < p.low ? q : p));
+          const highest = stretch.reduce((p, q) => (q.high > p.high ? q : p));
+          const [a, b] = lead.forward
+            ? [lowest.lowAt, highest.highAt]
+            : [highest.highAt, lowest.lowAt];
+          strokes.push({
+            points: [a[0], a[1], b[0], b[1]],
+            ...(source !== undefined ? { source } : {})
+          });
+        }
+        stretch = [];
+      };
+      for (const span of row) {
+        if (stretch.length > 0 && span.low > high + HIDDEN_JOIN_MM) flush();
+        stretch.push(span);
+        high = stretch.length === 1 ? span.high : Math.max(high, span.high);
+      }
+      flush();
+    }
     pieces.forEach((index, at) => replaced.set(index, at === 0 ? strokes : []));
   }
   if (replaced.size === 0) return { lines, sources, curves };
@@ -1405,6 +1470,9 @@ function hiddenLinesDrawnOnce(
     return curve !== undefined && curve >= 0 && curveOf(curve) ? curve : -1;
   });
   const anyLoose = named.some((curve) => curve < 0);
+  /** Whether a named curve is a straight line. */
+  const isStraight = (curve: number) =>
+    curves!.shapes[curve * HIDDEN_CURVE_STRIDE] === HIDDEN_CURVE_LINE;
   /** The upright box around a line, grown by `HIDDEN_CELL_MM`. */
   const boxOf = (line: readonly number[]) => {
     let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
@@ -1498,8 +1566,10 @@ function hiddenLinesDrawnOnce(
   lines.forEach((_, index) => {
     const curve = named[index]!;
     const source = sources?.[index];
+    // A straight line's pieces are drawn once already
+    // (`straightLinesOnce`): each is a unit of its own.
     const key =
-      curve >= 0
+      curve >= 0 && !isStraight(curve)
         ? curve * 3
         : source === undefined
           ? index * 3 + 2
@@ -1784,6 +1854,21 @@ function hiddenLinesDrawnOnce(
     for (const index of linesOf[unit]!) {
       const line = lines[index]!;
       const curve = named[index]!;
+      if (curve >= 0 && isStraight(curve)) {
+        // Drawn once already: only filed, for a line on no named curve
+        // to find.
+        if (nearLoose[index])
+          for (let i = 2; i + 1 < line.length; i += 2)
+            file(
+              line[i - 2]!,
+              line[i - 1]!,
+              line[i]!,
+              line[i + 1]!,
+              0,
+              unitOf[index]!
+            );
+        continue;
+      }
       const shape = curve >= 0 ? curveOf(curve)! : null;
       let cover: Coverage | undefined;
       if (shape) {

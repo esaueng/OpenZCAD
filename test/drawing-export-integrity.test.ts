@@ -1201,6 +1201,64 @@ describe('hidden edges export as hidden (#2073)', () => {
     expect(runs).toContainEqual({ points: [0, 0, 4, 0], closed: false });
   });
 
+  it('runs a merged straight stroke the way its first piece runs (#2439)', () => {
+    // Two pieces of one line in space, 9 → 4.5 and 4.5 → 0, over an edge
+    // at another depth running 1.5 → 10.5 on the same paper line. The
+    // merged stroke runs 9 → 0 as its pieces did, so its dashes keep the
+    // phase they had and do not fill the other edge's gaps.
+    const runs = joinHiddenRuns(
+      [
+        [9, 0, 4.5, 0],
+        [4.5, 0, 0, 0],
+        [1.5, 0, 10.5, 0]
+      ],
+      [1, 2, 3],
+      undefined,
+      {
+        classOf: [0, 0, 1],
+        shapes: [
+          [HIDDEN_CURVE_LINE, 0, 0, 1, 0, 0, 0],
+          [HIDDEN_CURVE_LINE, 0, 0, 1, 0, 0, 0]
+        ].flat()
+      }
+    );
+    expect(runs).toContainEqual({ points: [9, 0, 0, 0], closed: false });
+    expect(runs).toContainEqual({ points: [1.5, 0, 10.5, 0], closed: false });
+    expect(runs).toHaveLength(2);
+  });
+
+  it('draws merged straight strokes where their pieces are, never on the line’s axis (#2439)', () => {
+    // One line in space by its tolerance (10:1, a 2 m model), holding two
+    // parallel edges 15 µm apart on the paper at y = 0.015 and y = 0.03,
+    // its axis at y = 0; and a silhouette at y = −0.005. Drawn where they
+    // are, the edges are two strokes, 20 µm and more from the silhouette,
+    // which stays.
+    const runs = joinHiddenRuns(
+      [
+        [0, 0.015, 6, 0.015],
+        [4, 0.015, 10, 0.015],
+        [0, 0.03, 10, 0.03],
+        [0, -0.005, 10, -0.005]
+      ],
+      [1, 2, 3, 4],
+      undefined,
+      {
+        classOf: [0, 0, 0, -1],
+        shapes: [HIDDEN_CURVE_LINE, 0, 0, 1, 0, 0, 0]
+      }
+    );
+    expect(runs).toHaveLength(3);
+    expect(runs).toContainEqual({
+      points: [0, 0.015, 10, 0.015],
+      closed: false
+    });
+    expect(runs).toContainEqual({ points: [0, 0.03, 10, 0.03], closed: false });
+    expect(runs).toContainEqual({
+      points: [0, -0.005, 10, -0.005],
+      closed: false
+    });
+  });
+
   it('draws dense pieces of one straight line in n log n, as fast as drawing them (#2439)', () => {
     // 20,000 pieces of one line in space, 10 µm long with 0.98 µm between
     // them on the paper, handed over in two alternating batches: one
