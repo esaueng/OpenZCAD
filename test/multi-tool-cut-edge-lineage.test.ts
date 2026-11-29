@@ -2,10 +2,12 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   addPrimitiveFeature,
   booleanBodies,
+  chamferEdges,
   createProjectDocument,
   filletEdges,
   listFeaturesInOrder,
-  transformBody
+  transformBody,
+  updateFeature
 } from '@openzcad/document-core';
 import {
   createExactKernelAdapter,
@@ -19,6 +21,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
+import { topologyReferenceRepairCommand } from '../apps/web/src/lib/topologyReferenceRepairs';
 
 /**
  * #2282: one Subtract with several tools reduces them one pairwise cut at a
@@ -174,11 +177,14 @@ function runOf(edge: EdgeTopology): boolean {
   return near(1) < near(0);
 }
 
+/** The Top · Front edge's name as a two-operand cut of the box names it. */
+const TOP_FRONT = 'boolean.edge.operand.0.primitive.box.edge.x.y-min.z-max';
+
 describe(
   'multi-tool Subtract edge lineage (#2282)',
   { timeout: 120_000 },
   () => {
-    it('names the edges one Subtract leaves exactly as successive cuts do', async () => {
+    it('names the box edges one Subtract leaves as a two-operand cut does', async () => {
       const combined = housing(BORES, 'one-subtract');
       const successive = housing(BORES, 'successive');
       const one = await adapter.syncDocument(combined.document);
@@ -187,27 +193,32 @@ describe(
       expect(two.featureWarnings ?? []).toEqual([]);
       const oneEdges = edgesOf(one, combined.bodyId);
       const named = oneEdges.filter((edge) => edge.reference);
-      // The box's twelve edges survive the bores and are named; the bore rims
-      // are new edges neither path names.
+      // The box's twelve edges survive the bores and are named; the bore
+      // rims are new edges neither path names.
       expect(named).toHaveLength(12);
-      expect(namesByPlace(oneEdges)).toEqual(
-        namesByPlace(edgesOf(two, successive.bodyId))
-      );
+      // The same edges successive cuts name, each under the name one cut of
+      // the box gives it: no trace of how many tools there are or their order.
+      const placed = (edges: readonly EdgeTopology[]) =>
+        [...namesByPlace(edges)]
+          .filter(([, name]) => name !== '-')
+          .map(([place]) => place)
+          .sort();
+      expect(placed(oneEdges)).toEqual(placed(edgesOf(two, successive.bodyId)));
+      const producer = listFeaturesInOrder(combined.document).find(
+        (feature) => feature.bodyId === combined.bodyId
+      )?.featureId;
       for (const edge of named) {
         expect(edge.reference!.currentHash).toBe(edge.hash);
-        expect(edge.reference!.producingFeatureId).toBe(
-          listFeaturesInOrder(combined.document).find(
-            (feature) => feature.bodyId === combined.bodyId
-          )?.featureId
+        expect(edge.reference!.producingFeatureId).toBe(producer);
+        expect(edge.reference!.lineageName).toMatch(
+          /^boolean\.edge\.operand\.0\.primitive\.box\.edge\.[^.]+\.[^.]+\.[^.]+$/
         );
       }
       expect(
         new Set(named.map((edge) => edge.reference!.lineageName)).size
       ).toBe(12);
       const [edge] = topFront(oneEdges);
-      expect(edge?.reference?.lineageName).toBe(
-        'boolean.edge.operand.0.boolean.edge.operand.0.primitive.box.edge.x.y-min.z-max'
-      );
+      expect(edge?.reference?.lineageName).toBe(TOP_FRONT);
     });
 
     it('keeps the face names the carrier rule has always published', async () => {
@@ -216,8 +227,8 @@ describe(
       const faces =
         derived.bodyRepresentations[combined.bodyId]!.topology!.faces;
       // Single-level carrier names from each operand slot, as before: the
-      // box's six faces and each bore's wall. Successive cuts nest these, but
-      // a saved reference into this feature binds to the names below.
+      // box's six faces and each bore's wall. A saved reference into this
+      // feature binds to the names below.
       expect(
         faces
           .map((face) => face.reference?.lineageName)
@@ -261,58 +272,69 @@ describe(
       );
     });
 
-    it('names the two pieces of a split edge apart, and neither as the whole', async () => {
-      const tools = [BORES[0]!, SLOT];
-      const combined = housing(tools, 'one-subtract');
-      const successive = housing(tools, 'successive');
+    it('names neither piece of an edge a tool split, nor the whole', async () => {
+      const combined = housing([BORES[0]!, SLOT], 'one-subtract');
       const one = await adapter.syncDocument(combined.document);
-      const two = await adapter.syncDocument(successive.document);
       expect(one.featureWarnings ?? []).toEqual([]);
-      const pieces = topFront(edgesOf(one, combined.bodyId));
+      const edges = edgesOf(one, combined.bodyId);
+      const pieces = topFront(edges);
       expect(pieces).toHaveLength(2);
-      const whole =
-        'boolean.edge.operand.0.boolean.edge.operand.0.primitive.box.edge.x.y-min.z-max';
+      expect(pieces.map((piece) => piece.reference)).toEqual([
+        undefined,
+        undefined
+      ]);
       expect(
-        pieces.map((piece) => piece.reference?.lineageName).sort()
-      ).toEqual([`${whole}.piece.0.of.2`, `${whole}.piece.1.of.2`]);
-      expect(
-        edgesOf(one, combined.bodyId).some(
-          (candidate) => candidate.reference?.lineageName === whole
+        edges.some(
+          (candidate) => candidate.reference?.lineageName === TOP_FRONT
         )
       ).toBe(false);
-      expect(namesByPlace(edgesOf(one, combined.bodyId))).toEqual(
-        namesByPlace(edgesOf(two, successive.bodyId))
-      );
+      // The box edges the slot left whole are still named.
+      expect(edges.filter((edge) => edge.reference)).toHaveLength(11);
     });
 
-    it('names no edge when a step’s evolution cannot be read', async () => {
-      const combined = housing(BORES, 'one-subtract');
-      const original = RemusKernel.prototype.cutWithEntityEvolution;
-      let calls = 0;
-      const spy = vi
-        .spyOn(RemusKernel.prototype, 'cutWithEntityEvolution')
-        .mockImplementation(function (this: RemusKernel, a: number, b: number) {
-          calls += 1;
-          if (calls === 2) throw new Error('evolution unavailable');
-          return original.call(this, a, b);
-        });
-      try {
-        const derived = await adapter.syncDocument(combined.document);
-        expect(calls).toBe(2);
-        expect(derived.featureWarnings ?? []).toEqual([]);
-        const edges = edgesOf(derived, combined.bodyId);
-        // The second cut is unverified, so nothing the first proved is
-        // trusted past it: no edge is named, as before this change.
-        expect(edges.filter((edge) => edge.reference)).toEqual([]);
-        expect(
-          derived.bodyRepresentations[combined.bodyId]!.topology!.faces.filter(
-            (face) => face.reference
-          )
-        ).toHaveLength(8);
-      } finally {
-        spy.mockRestore();
+    it.each([
+      ['the first', 1],
+      ['the last', 2]
+    ] as const)(
+      'names no edge when %s step’s evolution cannot be read',
+      async (_, failing) => {
+        const combined = housing(BORES, 'one-subtract');
+        const original = RemusKernel.prototype.cutWithEntityEvolution;
+        let calls = 0;
+        const spy = vi
+          .spyOn(RemusKernel.prototype, 'cutWithEntityEvolution')
+          .mockImplementation(function (
+            this: RemusKernel,
+            a: number,
+            b: number
+          ) {
+            calls += 1;
+            if (calls === failing) throw new Error('evolution unavailable');
+            return original.call(this, a, b);
+          });
+        try {
+          const fresh = await createExactKernelAdapter();
+          try {
+            const derived = await fresh.syncDocument(combined.document);
+            // A failed step stops the chain: nothing after it is probed.
+            expect(calls).toBe(failing);
+            expect(derived.featureWarnings ?? []).toEqual([]);
+            expect(
+              edgesOf(derived, combined.bodyId).filter((edge) => edge.reference)
+            ).toEqual([]);
+            expect(
+              derived.bodyRepresentations[
+                combined.bodyId
+              ]!.topology!.faces.filter((face) => face.reference)
+            ).toHaveLength(8);
+          } finally {
+            fresh.dispose();
+          }
+        } finally {
+          spy.mockRestore();
+        }
       }
-    });
+    );
 
     it('skips the probes on an idle build that nothing downstream reads', async () => {
       const combined = housing(BORES, 'one-subtract');
@@ -337,6 +359,201 @@ describe(
         }
       } finally {
         spy.mockRestore();
+      }
+    });
+  }
+);
+
+/**
+ * Review of #2504: congruent tools in one Subtract. Two identical square
+ * holes through a 30 × 10 × 10 block at x = 5 and x = 20, and a third at
+ * x = 12.5 kept aside. A name built from a tool's place in the cut sequence
+ * would follow a reorder onto the other hole; every edit here must leave a
+ * chamfer on its own edge, or refuse it.
+ */
+describe(
+  'congruent tools in one Subtract (review)',
+  { timeout: 180_000 },
+  () => {
+    const CENTRES = [5, 20, 12.5] as const;
+
+    /** The block, three hole tools, and a Subtract of the block by `uses`. */
+    function holedBlock(uses: readonly number[]) {
+      let document = addPrimitiveFeature(
+        createProjectDocument('Congruent holes', user),
+        {
+          name: 'Block',
+          primitiveKind: 'box',
+          dimensions: { width: 30, height: 10, depth: 10 }
+        }
+      );
+      const block = document.bodyOrder.at(-1)!;
+      const holes: BodyId[] = [];
+      for (const centre of CENTRES) {
+        document = addPrimitiveFeature(document, {
+          name: 'Hole',
+          primitiveKind: 'box',
+          dimensions: { width: 3, height: 3, depth: 20 }
+        });
+        const placed = transformBody(document, {
+          name: 'Place',
+          targetBodyId: document.bodyOrder.at(-1)!,
+          translation: { x: centre - 1.5, y: 3.5, z: -5 }
+        });
+        document = placed.document;
+        holes.push(placed.bodyId);
+      }
+      const cut = booleanBodies(document, {
+        name: 'Drill',
+        operation: 'subtract',
+        targetBodyIds: [block, ...uses.map((index) => holes[index]!)]
+      });
+      return { ...cut, block, holes };
+    }
+
+    function drilledWith(
+      document: ProjectDocument,
+      block: BodyId,
+      holes: readonly BodyId[],
+      uses: readonly number[]
+    ) {
+      const drill = listFeaturesInOrder(document).find(
+        (feature) => feature.name === 'Drill'
+      )!;
+      return updateFeature(document, {
+        featureId: drill.featureId,
+        data: { targetBodyIds: [block, ...uses.map((index) => holes[index]!)] }
+      });
+    }
+
+    /** Where each chamfer face stands: its tilted normal's axis and centre. */
+    function chamfers(derived: DerivedState, bodyId: BodyId): string[] {
+      return derived.bodyRepresentations[bodyId]!.topology!.faces.flatMap(
+        (face) => {
+          const g = face.geometry;
+          if (g?.surfaceType !== 'plane' || !g.normal) return [];
+          const n = g.normal;
+          if (Math.abs(Math.abs(n.z) - Math.SQRT1_2) > 1e-6) return [];
+          const r = (value: number) =>
+            (Math.round(value * 100) / 100).toFixed(2);
+          return [`(${r(g.center.x)},${r(g.center.y)},${r(g.center.z)})`];
+        }
+      );
+    }
+
+    /** The hole's +X rim on the top face: along Y at x = centre + 1.5. */
+    function rimOf(derived: DerivedState, bodyId: BodyId, centre: number) {
+      const rims = edgesOf(derived, bodyId).filter((edge) => {
+        const p = Array.from(edge.points as ArrayLike<number>);
+        return (
+          edge.curve?.type === 'LINE' &&
+          p.every((value, index) =>
+            index % 3 === 0
+              ? Math.abs(value - (centre + 1.5)) < 1e-6
+              : index % 3 === 2
+                ? Math.abs(value - 10) < 1e-6
+                : value > 3.5 - 1e-6 && value < 6.5 + 1e-6
+          )
+        );
+      });
+      expect(rims).toHaveLength(1);
+      return rims[0]!;
+    }
+
+    const validate = (document: ProjectDocument) =>
+      adapter.syncDocument(document, undefined, undefined, undefined, {
+        proposeCarry: true
+      });
+
+    const EDITS = [
+      ['reversed', [1, 0]],
+      ['with a hole inserted between', [0, 2, 1]],
+      ['with the other hole removed', [0]]
+    ] as const;
+
+    it('keeps a hash-only rim chamfer on its hole, or refuses it, whatever the tools', async () => {
+      const part = holedBlock([0, 1]);
+      const built = await adapter.syncDocument(part.document);
+      expect(built.featureWarnings ?? []).toEqual([]);
+      const rim = rimOf(built, part.bodyId, 5);
+      // A rim a tool made has no name the reorder could not change.
+      expect(rim.reference).toBeUndefined();
+      const chamfered = chamferEdges(part.document, {
+        name: 'Rim break',
+        targetBodyId: part.bodyId,
+        edgeHashes: [rim.hash],
+        size: 0.5
+      });
+      const settled = await adapter.syncDocument(chamfered.document);
+      expect(settled.featureWarnings ?? []).toEqual([]);
+      const original = chamfers(settled, chamfered.bodyId);
+      expect(original).toHaveLength(1);
+      // No name to add, so the repair leaves the pick as its hash.
+      const repair = topologyReferenceRepairCommand(
+        chamfered.document,
+        settled
+      );
+      const document = repair
+        ? repair.apply(chamfered.document)
+        : chamfered.document;
+      expect(repair).toBeNull();
+      for (const [edit, uses] of EDITS) {
+        const edited = drilledWith(document, part.block, part.holes, uses);
+        for (const derived of [
+          await validate(edited),
+          await adapter.syncDocument(edited)
+        ]) {
+          const refused = derived.featureWarnings?.find(
+            (warning) => warning.featureName === 'Rim break'
+          );
+          if (refused) {
+            expect(refused.kernelRefusal, edit).toMatchObject({
+              code: 'reference_missing'
+            });
+            continue;
+          }
+          expect(chamfers(derived, chamfered.bodyId), edit).toEqual(original);
+        }
+      }
+    });
+
+    it('keeps a named block-edge chamfer on its edge whatever the tools', async () => {
+      const part = holedBlock([0, 1]);
+      const built = await adapter.syncDocument(part.document);
+      const front = edgesOf(built, part.bodyId).filter((edge) => {
+        const p = Array.from(edge.points as ArrayLike<number>);
+        return (
+          edge.curve?.type === 'LINE' &&
+          p.every((value, index) =>
+            index % 3 === 1
+              ? Math.abs(value) < 1e-6
+              : index % 3 === 2
+                ? Math.abs(value - 10) < 1e-6
+                : true
+          )
+        );
+      });
+      expect(front).toHaveLength(1);
+      expect(front[0]!.reference?.lineageName).toBe(
+        'boolean.edge.operand.0.primitive.box.edge.x.y-min.z-max'
+      );
+      const chamfered = chamferEdges(part.document, {
+        name: 'Front break',
+        targetBodyId: part.bodyId,
+        edgeHashes: [front[0]!.hash],
+        edgeReferences: [front[0]!.reference!],
+        size: 0.5
+      });
+      const settled = await adapter.syncDocument(chamfered.document);
+      expect(settled.featureWarnings ?? []).toEqual([]);
+      const original = chamfers(settled, chamfered.bodyId);
+      expect(original).toEqual(['(15.00,0.25,9.75)']);
+      for (const [edit, uses] of EDITS) {
+        const derived = await adapter.syncDocument(
+          drilledWith(chamfered.document, part.block, part.holes, uses)
+        );
+        expect(derived.featureWarnings ?? [], edit).toEqual([]);
+        expect(chamfers(derived, chamfered.bodyId), edit).toEqual(original);
       }
     });
   }

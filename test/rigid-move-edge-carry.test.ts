@@ -368,3 +368,166 @@ describe(
     });
   }
 );
+
+/**
+ * Review of #2504: a symmetric part. A 30 × 20 × 10 block with equal bores
+ * at (10, 10) and (20, 10), cut in one Subtract, then a Move about the
+ * block's centre. Turned 180°, the picked top edge at x = 30 goes to x = 0,
+ * and the opposite edge comes to x = 30 under the same hash. The stored hash
+ * still resolves, to the wrong edge: the edit's check must refuse rather
+ * than build there or name that edge.
+ */
+describe(
+  'a hash-only pick under a Move that brings another edge to its place (review)',
+  {
+    timeout: 180_000
+  },
+  () => {
+    const CENTRE = { x: 15, y: 10, z: 0 };
+
+    async function symmetricPart() {
+      let document = addPrimitiveFeature(
+        createProjectDocument('Symmetric block', user),
+        {
+          name: 'Block',
+          primitiveKind: 'box',
+          dimensions: { width: 30, height: 20, depth: 10 }
+        }
+      );
+      const block = document.bodyOrder.at(-1)!;
+      const bores: BodyId[] = [];
+      for (const x of [10, 20]) {
+        document = addPrimitiveFeature(document, {
+          name: 'Bore',
+          primitiveKind: 'cylinder',
+          dimensions: { radius: 2, height: 20 }
+        });
+        const placed = transformBody(document, {
+          name: 'Place',
+          targetBodyId: document.bodyOrder.at(-1)!,
+          translation: { x, y: 10, z: -5 }
+        });
+        document = placed.document;
+        bores.push(placed.bodyId);
+      }
+      const cut = booleanBodies(document, {
+        name: 'Drill',
+        operation: 'subtract',
+        targetBodyIds: [block, ...bores]
+      });
+      const moved = transformBody(cut.document, {
+        name: 'Move',
+        targetBodyId: cut.bodyId,
+        translation: { x: 0, y: 0, z: 0 },
+        pivot: CENTRE
+      });
+      const built = await adapter.syncDocument(moved.document);
+      expect(built.featureWarnings ?? []).toEqual([]);
+      // The top edge along Y at x = 30.
+      const edges = edgesOf(built, moved.bodyId).filter((edge) => {
+        const p = Array.from(edge.points as ArrayLike<number>);
+        return (
+          edge.curve?.type === 'LINE' &&
+          p.every((value, index) =>
+            index % 3 === 0
+              ? Math.abs(value - 30) < 1e-6
+              : index % 3 === 2
+                ? Math.abs(value - 10) < 1e-6
+                : true
+          )
+        );
+      });
+      expect(edges).toHaveLength(1);
+      expect(edges[0]!.reference).toBeDefined();
+      const chamfer = chamferEdges(moved.document, {
+        name: 'Chamfer',
+        targetBodyId: moved.bodyId,
+        // Saved before the cut named its edges.
+        edgeHashes: [edges[0]!.hash],
+        size: 1
+      });
+      const settled = await adapter.syncDocument(chamfer.document);
+      expect(settled.featureWarnings ?? []).toEqual([]);
+      const moveId = listFeaturesInOrder(chamfer.document).find(
+        (feature) => feature.name === 'Move'
+      )!.featureId;
+      const chamferId = listFeaturesInOrder(chamfer.document).find(
+        (feature) => feature.name === 'Chamfer'
+      )!.featureId;
+      return {
+        document: { ...chamfer.document, derived: settled },
+        bodyId: chamfer.bodyId,
+        moveId,
+        chamferId
+      };
+    }
+
+    function turned(
+      part: Awaited<ReturnType<typeof symmetricPart>>,
+      degrees: number
+    ) {
+      const data = findFeature(part.document, part.moveId)!.data as Extract<
+        FeatureData,
+        { featureKind: 'transform' }
+      >;
+      return updateFeature(part.document, {
+        featureId: part.moveId,
+        data: {
+          transform: {
+            ...data.transform,
+            rotationDeg: { x: 0, y: 0, z: degrees }
+          }
+        }
+      });
+    }
+
+    it('refuses a 180° turn whose stored hash now names the opposite edge, and names nothing', async () => {
+      const part = await symmetricPart();
+      const edited = turned(part, 180);
+      const preview = await adapter.previewGeometry(edited, {
+        deferTopology: true,
+        proposeCarry: true
+      });
+      expect(preview.warnings.length).toBeGreaterThan(0);
+      const result = await validate(edited);
+      expect(
+        result.featureWarnings?.find((entry) => entry.featureName === 'Chamfer')
+          ?.kernelRefusal
+      ).toMatchObject({
+        code: 'reference_missing',
+        reason: 'carry_rigid_mismatch'
+      });
+      expect(result.edgeHashRepairs ?? []).toEqual([]);
+      expect(
+        (result.referenceRepairs ?? []).filter(
+          (repair) => repair.featureId === part.chamferId
+        )
+      ).toEqual([]);
+      expect(carriedSelectionCommands(edited, result).commands).toEqual([]);
+      // A plain build on this session still builds the stored hash, as every
+      // plain build does, but proposes no name for the edge it resolved to.
+      const plain = await adapter.syncDocument(edited);
+      expect(
+        (plain.referenceRepairs ?? []).filter(
+          (repair) => repair.featureId === part.chamferId
+        )
+      ).toEqual([]);
+      // And it does not stand in for the edit's check afterwards.
+      const again = await validate(edited);
+      expect(
+        again.featureWarnings?.find((entry) => entry.featureName === 'Chamfer')
+          ?.kernelRefusal
+      ).toMatchObject({ reason: 'carry_rigid_mismatch' });
+    });
+
+    it('still carries a turn that brings no other edge to the pick’s place', async () => {
+      // A quarter turn moves the block off its footprint: the stored hash
+      // resolves nowhere, and the pick follows the Move to its image.
+      const part = await symmetricPart();
+      const edited = turned(part, 90);
+      const result = await validate(edited);
+      expect(result.featureWarnings ?? []).toEqual([]);
+      expect(result.edgeHashRepairs).toHaveLength(1);
+    });
+  }
+);

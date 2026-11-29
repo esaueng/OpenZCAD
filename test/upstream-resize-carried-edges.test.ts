@@ -1816,19 +1816,29 @@ describe(
         );
       });
 
-      it('leaves a turn onto itself to the stored hash, carrying nothing', async () => {
+      it('refuses a turn onto itself that brings another edge under the stored hash (#2274)', async () => {
         // A quarter turn about the centre maps the part onto itself, so the
-        // stored hash still names the edge at −Y, as it always has.
+        // stored hash still names the edge at −Y. That is the edge that was
+        // at −X: the picked one turned to +X. Building at −Y, or naming the
+        // edge there, would move the pick, so the edit's check refuses.
         const model = await squarePart();
-        const derived = await validate(
-          turnedBy(model, 90, { x: 10, y: 10, z: 0 })
-        );
-        expect(derived.warnings).toEqual([]);
+        const edited = turnedBy(model, 90, { x: 10, y: 10, z: 0 });
+        const derived = await validate(edited);
+        expect(
+          derived.featureWarnings?.find(
+            (warning) => warning.featureName === 'Front break'
+          )?.kernelRefusal
+        ).toMatchObject({
+          code: 'reference_missing',
+          reason: 'carry_rigid_mismatch'
+        });
         expect(derived.edgeHashRepairs ?? []).toEqual([]);
-        expect(derived.bodyRepresentations[model.bodyId]!.volume).toBeCloseTo(
-          model.body.volume,
-          6
-        );
+        expect(derived.referenceRepairs ?? []).toEqual([]);
+        // A plain build still builds the stored hash, and offers no name
+        // for the edge it resolved to.
+        const plain = await adapter.syncDocument(edited);
+        expect(plain.warnings).toEqual([]);
+        expect(plain.referenceRepairs ?? []).toEqual([]);
       });
 
       it('carries a resize to the edge a fresh pick takes', async () => {

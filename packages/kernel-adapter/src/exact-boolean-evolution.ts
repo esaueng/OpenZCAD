@@ -361,6 +361,12 @@ export interface BooleanChainStep {
 }
 
 /**
+ * The name the two-operand evolution gives an edge of its target, operand 0,
+ * that it carried through: `boolean.edge.operand.0.<the target's name>`.
+ */
+const TARGET_EDGE_PREFIX = 'boolean.edge.operand.0.';
+
+/**
  * Edge lineage for a boolean that reduced several tools in sequence (#2282),
  * read by probing each pairwise step exactly as a separate two-operand
  * boolean feature would be probed.
@@ -368,16 +374,23 @@ export interface BooleanChainStep {
  * Every step is checked on its own: its evolution call runs on copies of that
  * step's operands and must reproduce that step's result before its payload is
  * believed, and the next step's operand lineage is the previous step's
- * derived lineage, so a name carries through the chain only along steps that
- * each proved it. A step that declines keeps only its carrier lineage, which
- * names no edge, so every edge name the steps before it published is dropped
- * there; a payload that names a result edge ambiguously names nothing there.
+ * derived lineage. If any step cannot be verified, nothing is named: a later
+ * step can only nest names an earlier one proved.
  *
- * Only the EDGE references are returned. The feature's face references stay
- * the analytic-carrier names it has always published, so a saved face
- * reference into a multi-tool cut binds exactly as before. The chain names
- * edges as successive cuts would (each step nests its operand's name), which
- * never collides with a carrier face name.
+ * Only the target's own edges are named, and only those every step carried
+ * through as the one descendant of the target edge: the chain then reads
+ * `boolean.edge.operand.0.` once per tool before the target's name, and the
+ * edge is published under that prefix once, as a two-operand cut names it.
+ * That name says nothing about which tools there are, in what order, or how
+ * many, so reordering, adding or removing a tool keeps it on the same target
+ * edge, or drops it when a tool split or consumed that edge. A tool's edges,
+ * and edges a tool split or generated, are not named: the chain could only
+ * tell tools apart by their place in the sequence, and a saved name built
+ * from that would follow a reorder onto another tool's edge (review).
+ *
+ * Only EDGE references are returned. The feature's face references stay the
+ * analytic-carrier names it has always published, so a saved face reference
+ * into a multi-tool cut binds exactly as before.
  */
 export function deriveChainedBooleanEdgeLineage(input: {
   readonly kernel: RemusKernel;
@@ -397,52 +410,72 @@ export function deriveChainedBooleanEdgeLineage(input: {
     edgeReferences: new Map(),
     diagnostics: []
   };
-  if (steps.length === 0 || operands.length !== steps.length + 1) {
+  const decline = (message: string): RemusLineageState => {
     edges.diagnostics.push({
       code: 'hash-only',
       operation: 'boolean',
-      message:
-        'Boolean chain evolution was not consumed: the steps do not match the operands.'
+      message: `Boolean chain evolution was not consumed: ${message}`
     });
     return edges;
+  };
+  if (steps.length === 0 || operands.length !== steps.length + 1) {
+    return decline('the steps do not match the operands.');
   }
   let accumulator: RemusBooleanOperand = operands[0]!;
-  let lineage: RemusLineageState | undefined;
   for (const [index, step] of steps.entries()) {
+    if (step.declined !== null) {
+      return decline(`step ${index + 1} of ${steps.length}: ${step.declined}`);
+    }
     const last = index === steps.length - 1;
     const shipped = last ? input.shipped : step.result;
     const pair = [accumulator, operands[index + 1]!];
-    const evidence =
-      step.declined !== null
-        ? declinedBooleanEvidence(step.declined)
-        : probeBooleanEntityEvolution({
-            kernel,
-            operation: input.operation,
-            a: step.a,
-            b: step.b,
-            shipped,
-            // An intermediate result is consumed raw by the next step.
-            unify: last ? input.unify : (solid) => solid,
-            operands: pair
-          });
-    const resultCandidates = topologyCandidatesForSolid(kernel, shipped);
-    lineage = deriveBooleanLineage({
-      evidence,
-      producingFeatureId: input.producingFeatureId,
-      operands: pair,
-      resultCandidates
+    const evidence = probeBooleanEntityEvolution({
+      kernel,
+      operation: input.operation,
+      a: step.a,
+      b: step.b,
+      shipped,
+      // An intermediate result is consumed raw by the next step.
+      unify: last ? input.unify : (solid) => solid,
+      operands: pair
     });
-    if (evidence.declined) {
-      edges.diagnostics.push({
-        code: 'hash-only',
-        operation: 'boolean',
-        message: `Boolean chain step ${index + 1} of ${steps.length} kept the edges named before it: ${evidence.declined}`
-      });
+    if (evidence.declined !== null || !evidence.evolution) {
+      return decline(
+        `step ${index + 1} of ${steps.length}: ${evidence.declined ?? 'no payload.'}`
+      );
     }
-    accumulator = { lineage, candidates: resultCandidates };
+    const resultCandidates = topologyCandidatesForSolid(kernel, shipped);
+    accumulator = {
+      lineage: deriveBooleanLineage({
+        evidence,
+        producingFeatureId: input.producingFeatureId,
+        operands: pair,
+        resultCandidates
+      }),
+      candidates: resultCandidates
+    };
   }
-  for (const [handle, reference] of lineage!.edgeReferences) {
-    edges.edgeReferences.set(handle, reference);
+  const targetNames = new Set(
+    [...(operands[0]!.lineage?.edgeReferences.values() ?? [])].map(
+      (reference) => reference.lineageName
+    )
+  );
+  const chained = TARGET_EDGE_PREFIX.repeat(steps.length);
+  const named = new Map<string, number[]>();
+  for (const [handle, reference] of accumulator.lineage!.edgeReferences) {
+    if (!reference.lineageName.startsWith(chained)) continue;
+    const source = reference.lineageName.slice(chained.length);
+    if (!targetNames.has(source)) continue;
+    named.set(source, [...(named.get(source) ?? []), handle]);
+  }
+  for (const [source, handles] of named) {
+    // One descendant per target edge, or none is named.
+    if (handles.length !== 1) continue;
+    const reference = accumulator.lineage!.edgeReferences.get(handles[0]!)!;
+    edges.edgeReferences.set(handles[0]!, {
+      ...reference,
+      lineageName: `${TARGET_EDGE_PREFIX}${source}`
+    });
   }
   return edges;
 }

@@ -678,3 +678,18 @@ export function rigidMoveEditDelta(
   const delta = composeAffine(to, inverse);
   return isProperRotation(delta) ? delta : null;
 }
+
+/** Whether two snapshots describe exactly the same features up to the modifier. */
+export function sameUpstream(
+  before: UpstreamSnapshot,
+  after: UpstreamSnapshot
+): boolean {
+  return (
+    before.units === after.units &&
+    before.resolved === after.resolved &&
+    canonical(before.scope) === canonical(after.scope) &&
+    canonical(before.sizes) === canonical(after.sizes) &&
+    canonical(before.sketches) === canonical(after.sketches) &&
+    canonical(before.features) === canonical(after.features)
+  );
+}

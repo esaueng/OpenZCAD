@@ -669,11 +669,14 @@ describe('Cells 3–4: an offset of a wall a Subtract generated, then an upstrea
     expect(plusY(after)).toEqual(['+y@(16.5,5,5)', '+y@(6.5,10,5)']);
   });
 
-  it('edge lineage: two operands and three each name every result edge (#2282)', async () => {
-    // Three operands used to name none (the K05 limit): the pairwise
-    // evolution entry points did not cover a chain of tools. Each cut of
-    // the chain is now probed on its own.
-    for (const core of [undefined, 'corner'] as const) {
+  it('edge lineage: two operands name every result edge, three only the target’s own (K05 limit, #2282)', async () => {
+    // A chain of tools names the edges of its target it carried through,
+    // never an edge a tool made: the chain tells tools apart only by their
+    // place in the sequence, which a reorder changes.
+    for (const [core, named] of [
+      [undefined, true],
+      ['corner', false]
+    ] as const) {
       const fixture = fixtureB(core);
       const cut = booleanBodies(fixture.document, {
         name: 'Subtract',
@@ -690,18 +693,28 @@ describe('Cells 3–4: an offset of a wall a Subtract generated, then an upstrea
       );
       const edges = built.bodyRepresentations[cut.bodyId]!.topology!.edges;
       expect(edges.length).toBeGreaterThan(0);
-      expect(
-        edges.filter((edge) => edge.reference?.lineageName !== undefined)
-          .length,
-        `${core ?? 'two operands'}`
-      ).toBe(edges.length);
+      const names = edges.flatMap((edge) =>
+        edge.reference ? [edge.reference.lineageName] : []
+      );
+      if (named) {
+        expect(names.length, 'two operands').toBe(edges.length);
+        continue;
+      }
+      // The Block's untouched edges, named as a two-operand cut names them.
+      expect(names.length).toBeGreaterThan(0);
+      expect(names.length).toBeLessThan(edges.length);
+      for (const name of names) {
+        expect(name).toMatch(
+          /^boolean\.edge\.operand\.0\.primitive\.box\.edge\.[^.]+\.[^.]+\.[^.]+$/
+        );
+      }
+      expect(new Set(names).size).toBe(names.length);
     }
   });
 
-  it('three operands: a legacy hash-only chamfer on a generated rim edge stops with a typed refusal after the upstream edit, never on another edge', async () => {
-    // A pick saved before the three-operand cut named its edges (#2282)
-    // holds a hash only, and Post's move changes that hash. A plain build
-    // never carries it.
+  it('three operands: a chamfer on a generated rim edge stops with a typed refusal after the upstream edit, never on another edge', async () => {
+    // Recorded as the multi-operand limit, not a bug: with no edge lineage
+    // the chamfer holds a hash only, and Post's move changes that hash.
     const fixture = fixtureB('corner');
     const cut = booleanBodies(fixture.document, {
       name: 'Subtract',
@@ -710,7 +723,7 @@ describe('Cells 3–4: an offset of a wall a Subtract generated, then an upstrea
     });
     const built = expectBuilt(await outcome(cut.document, [cut.bodyId]), 'cut');
     const rim = rimEdge(built.bodyRepresentations[cut.bodyId]!, 15);
-    expect(rim.reference?.kind).toBe('edge');
+    expect(rim.reference).toBeUndefined();
     const chamfered = chamferEdges(cut.document, {
       name: 'Chamfer',
       targetBodyId: cut.bodyId,
@@ -752,51 +765,37 @@ describe('Cells 3–4: an offset of a wall a Subtract generated, then an upstrea
     );
   });
 
-  it.each([
-    ['two operands', undefined],
-    ['three operands (#2282)', 'corner']
-  ] as const)(
-    '%s: the same chamfer follows the rim to x = 13',
-    async (_, core) => {
-      const fixture = fixtureB(core);
-      const cut = booleanBodies(fixture.document, {
-        name: 'Subtract',
-        operation: 'subtract',
-        targetBodyIds: [
-          fixture.block,
-          fixture.post,
-          ...(fixture.core ? [fixture.core] : [])
-        ]
-      });
-      const built = expectBuilt(
-        await outcome(cut.document, [cut.bodyId]),
-        'cut'
-      );
-      const rim = rimEdge(built.bodyRepresentations[cut.bodyId]!, 15);
-      expect(rim.reference?.kind).toBe('edge');
-      const chamfered = chamferEdges(cut.document, {
-        name: 'Chamfer',
-        targetBodyId: cut.bodyId,
-        edgeHashes: [rim.hash],
-        edgeReferences: [rim.reference as never],
-        size: 1
-      });
-      const moved = movePost(chamfered.document, 13);
-      const after = expectBuilt(
-        await outcome(moved, [chamfered.bodyId]),
-        'moved'
-      );
-      near(
-        after.bodyRepresentations[chamfered.bodyId]?.volume,
-        // The corner core takes its own 250 as it did before the move.
-        BLOCK - 7 * 5 * 10 - (core ? 250 : 0) - 2.5,
-        'moved'
-      );
-      expect(
-        chamferFaces(after.bodyRepresentations[chamfered.bodyId]!)
-      ).toEqual(['12.5']);
-    }
-  );
+  it('two operands: the same chamfer follows the rim to x = 13', async () => {
+    const fixture = fixtureB();
+    const cut = booleanBodies(fixture.document, {
+      name: 'Subtract',
+      operation: 'subtract',
+      targetBodyIds: [fixture.block, fixture.post]
+    });
+    const built = expectBuilt(await outcome(cut.document, [cut.bodyId]), 'cut');
+    const rim = rimEdge(built.bodyRepresentations[cut.bodyId]!, 15);
+    expect(rim.reference?.kind).toBe('edge');
+    const chamfered = chamferEdges(cut.document, {
+      name: 'Chamfer',
+      targetBodyId: cut.bodyId,
+      edgeHashes: [rim.hash],
+      edgeReferences: [rim.reference as never],
+      size: 1
+    });
+    const moved = movePost(chamfered.document, 13);
+    const after = expectBuilt(
+      await outcome(moved, [chamfered.bodyId]),
+      'moved'
+    );
+    near(
+      after.bodyRepresentations[chamfered.bodyId]?.volume,
+      BLOCK - 7 * 5 * 10 - 2.5,
+      'moved'
+    );
+    expect(chamferFaces(after.bodyRepresentations[chamfered.bodyId]!)).toEqual([
+      '12.5'
+    ]);
+  });
 });
 
 /**
