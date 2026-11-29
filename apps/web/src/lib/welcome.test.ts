@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  canShowWelcome,
   hasSeenWelcome,
   markWelcomeSeen,
   resetWelcomeSeen,
   shouldOfferWelcome,
+  welcomeContextFromPage,
   WELCOME_SEEN_STORAGE_KEY,
   type WelcomeContext
 } from './welcome';
@@ -45,6 +47,32 @@ describe('shouldOfferWelcome', () => {
     expect(
       shouldOfferWelcome({ ...firstVisit, e2eBuild: true, e2eRequested: true })
     ).toBe(true);
+  });
+});
+
+describe('canShowWelcome', () => {
+  it('lets a seen device or a link replay the card, but never a native shell, an installed app or an unrequested E2E build', () => {
+    expect(
+      canShowWelcome({ ...firstVisit, seen: true, hash: '#invite=abc' })
+    ).toBe(true);
+    for (const context of [
+      { ...firstVisit, desktopApp: true },
+      { ...firstVisit, iosShell: true },
+      { ...firstVisit, standalone: true },
+      { ...firstVisit, e2eBuild: true }
+    ]) {
+      expect(canShowWelcome(context)).toBe(false);
+    }
+  });
+});
+
+describe('welcomeContextFromPage', () => {
+  it('reads the fragment the page loaded with, not the address bar after a link is taken off it', () => {
+    // App's first render scrubs #invite= and #share= before any later hook.
+    window.history.replaceState(null, '', '/');
+    const context = welcomeContextFromPage(window, false, '#invite=abc');
+    expect(context.hash).toBe('#invite=abc');
+    expect(shouldOfferWelcome(context)).toBe(false);
   });
 });
 

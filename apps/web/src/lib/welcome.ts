@@ -71,26 +71,48 @@ export interface WelcomeContext {
 }
 
 /**
- * Whether the Start screen may offer the welcome card. The native shells and
- * an installed app are people who already chose the app; a link that opens
- * something specific goes straight to it. E2E builds keep it off so every
- * spec starting on a fresh profile is not stopped by it; the welcome spec
- * sets `window.__ozWelcome = true` before the app loads.
+ * Whether this page can show the welcome card at all, on its own or from
+ * About › Show welcome again. The native shells and an installed app are
+ * people who already chose the app. E2E builds keep it off so every spec
+ * starting on a fresh profile is not stopped by it; the welcome spec sets
+ * `window.__ozWelcome = true` before the app loads.
  */
-export function shouldOfferWelcome(context: WelcomeContext): boolean {
-  if (context.seen) return false;
+export function canShowWelcome(context: WelcomeContext): boolean {
   if (context.desktopApp || context.iosShell || context.standalone) {
     return false;
   }
-  if (context.hash.length > 1) return false;
-  if (context.e2eBuild && !context.e2eRequested) return false;
-  return true;
+  return !(context.e2eBuild && !context.e2eRequested);
 }
+
+/**
+ * Whether the Start screen offers the card by itself: a page that can show
+ * it, on a device that has not seen it, opened without a link to follow (a
+ * link that opens something specific goes straight to it).
+ */
+export function shouldOfferWelcome(context: WelcomeContext): boolean {
+  return canShowWelcome(context) && !context.seen && context.hash.length <= 1;
+}
+
+/**
+ * The address's fragment as the page loaded, read when this module is first
+ * evaluated. App's first render takes invitation and share links off the
+ * address bar (`captureProjectInvitationLink`, `captureProjectShareRequest`)
+ * before any later hook could see them, and React may run an initializer
+ * twice; a module-load read sees the link exactly as it arrived.
+ */
+const BOOT_HASH = (() => {
+  try {
+    return globalThis.location?.hash ?? '';
+  } catch {
+    return '';
+  }
+})();
 
 /** The page's own answer, read once as the app boots. */
 export function welcomeContextFromPage(
   win: Window & { __ozWelcome?: unknown; __TAURI_INTERNALS__?: unknown },
-  e2eBuild: boolean
+  e2eBuild: boolean,
+  bootHash: string = BOOT_HASH
 ): WelcomeContext {
   const standalone =
     win.matchMedia?.('(display-mode: standalone)').matches === true ||
@@ -99,7 +121,7 @@ export function welcomeContextFromPage(
     desktopApp: '__TAURI_INTERNALS__' in win,
     iosShell: win.location.protocol === IOS_SHELL_PROTOCOL,
     standalone,
-    hash: win.location.hash,
+    hash: bootHash,
     e2eBuild,
     e2eRequested: win.__ozWelcome === true,
     seen: hasSeenWelcome(() => win.localStorage)

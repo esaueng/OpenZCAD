@@ -7,9 +7,12 @@ import {
 } from '@testing-library/react';
 import { toProjectId, type ProjectSummary } from '@openzcad/shared';
 import type { ComponentProps } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { StartScreen } from './StartScreen';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { LibrarySelectionBar, StartScreen } from './StartScreen';
 import { WELCOME_SEEN_STORAGE_KEY } from '../lib/welcome';
+
+// The selection bar loads on demand; load it so a pick draws it at once.
+beforeAll(() => LibrarySelectionBar.preload());
 
 vi.mock('./assistant/AssistantConsentSummary', () => ({
   AssistantConsentSummary: () => 'Checked elsewhere'
@@ -142,7 +145,9 @@ describe('StartScreen welcome and About', () => {
   });
 
   it('See plans opens About on Plans, and Show welcome again brings the card back', async () => {
-    render(<StartScreen {...props({ offerWelcome: true })} />);
+    render(
+      <StartScreen {...props({ offerWelcome: true, welcomeAvailable: true })} />
+    );
     fireEvent.click(await screen.findByRole('button', { name: 'See plans' }));
     await screen.findByRole('dialog', { name: 'About OpenZCAD' });
     expect(screen.getByRole('tab', { name: 'Plans' })).toHaveAttribute(
@@ -155,6 +160,36 @@ describe('StartScreen welcome and About', () => {
     expect(localStorage.getItem(WELCOME_SEEN_STORAGE_KEY)).toBeNull();
     await screen.findByRole('dialog', { name: 'Welcome to OpenZCAD' });
     expect(screen.queryByRole('dialog', { name: 'About OpenZCAD' })).toBeNull();
+  });
+
+  it('offers no replay where the page cannot show the card', async () => {
+    render(<StartScreen {...props()} />);
+    fireEvent.click(screen.getByRole('button', { name: /About OpenZCAD/ }));
+    await screen.findByRole('dialog', { name: 'About OpenZCAD' });
+    expect(
+      screen.queryByRole('button', { name: 'Show welcome again' })
+    ).toBeNull();
+  });
+
+  it('Escape in About closes About and keeps the library selection', async () => {
+    render(<StartScreen {...props({ projects: [ownProject] })} />);
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: `Select ${ownProject.name}` })
+    );
+    await screen.findByRole('toolbar', { name: /selected/ });
+    fireEvent.click(screen.getByRole('button', { name: /About OpenZCAD/ }));
+    const about = await screen.findByRole('dialog', {
+      name: 'About OpenZCAD'
+    });
+    fireEvent.keyDown(about, { key: 'Escape' });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'About OpenZCAD' })
+      ).toBeNull()
+    );
+    expect(
+      screen.getByRole('toolbar', { name: /selected/ })
+    ).toBeInTheDocument();
   });
 
   it('Get started puts the caret in the new project name', async () => {

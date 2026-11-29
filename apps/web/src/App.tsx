@@ -9,7 +9,11 @@ import {
 import { compactSplineStatus } from './lib/compactTray';
 import { documentRevision } from './lib/documentRevision';
 import { registerOfflineShell } from './lib/offlineShell';
-import { shouldOfferWelcome, welcomeContextFromPage } from './lib/welcome';
+import {
+  canShowWelcome,
+  shouldOfferWelcome,
+  welcomeContextFromPage
+} from './lib/welcome';
 import { spaceMouse } from './lib/spaceMouse';
 import {
   dispatchEmulatedKey,
@@ -3703,13 +3707,14 @@ export function App() {
   // U12 slice 2: the compact workspace, where this device's layout
   // preference puts it in force (Settings › Appearance › Layout).
   const compactShell = useWorkspaceShell().shell === 'compact';
-  // Read once, on the first render: an invitation or device-approval link's
-  // fragment is consumed (and cleared) by the effects that open it.
-  const [offerWelcome] = useState(() =>
-    shouldOfferWelcome(
-      welcomeContextFromPage(window, import.meta.env.VITE_E2E === '1')
-    )
+  // The first-visit welcome, read once per visit. The fragment it checks is
+  // the one the page loaded with (lib/welcome.ts): invitation and share
+  // links are taken off the address bar earlier in this render.
+  const [welcomeContext] = useState(() =>
+    welcomeContextFromPage(window, import.meta.env.VITE_E2E === '1')
   );
+  const offerWelcome = shouldOfferWelcome(welcomeContext);
+  const welcomeAvailable = canShowWelcome(welcomeContext);
   // U12 slice 5: the compact workspace's panel sheet, which panel it shows
   // (null while shut) and the one shown last, for Ctrl+\ to bring back.
   // Never stored: it is where this visit is, not the device's layout.
@@ -40316,7 +40321,10 @@ export function App() {
       <>
         <StartScreen
           compact={compactShell}
-          offerWelcome={offerWelcome}
+          // Held while Settings or a shared invitation is up: the card waits
+          // for the library to be what is on screen.
+          offerWelcome={offerWelcome && !settingsOpen && !sharedInvitation}
+          welcomeAvailable={welcomeAvailable}
           onImportProject={(file) => void handleImportProject(file)}
           onImportFiles={(files, units) =>
             void handleStartScreenFiles(files, units)

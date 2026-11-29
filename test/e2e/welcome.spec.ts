@@ -48,13 +48,24 @@ test(
   }
 );
 
-test('a link that opens something of its own is not covered by the welcome', async ({
+test('an invitation link is not covered by the welcome, even after Settings closes', async ({
   page
 }) => {
   await stubApi(page);
   await requestWelcome(page);
-  await page.goto('/#invite=not-a-real-token');
-  await expect(page.getByLabel('Project name')).toBeVisible({
+  // A well-formed token: the invitation is taken off the address bar on the
+  // app's first render and Settings opens on Account for it.
+  await page.goto(`/#invite=${'i'.repeat(43)}`);
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  await expect(settings).toBeVisible({ timeout: 30_000 });
+  await expect(welcomeDialog(page)).toHaveCount(0);
+  await page
+    .getByRole('button', { name: 'Close settings and go back to projects' })
+    .click();
+  await expect(settings).toHaveCount(0);
+  // The library has loaded (its empty state is drawn) before the absence
+  // is checked, so the card had every chance to appear.
+  await expect(page.getByText('No projects yet')).toBeVisible({
     timeout: 30_000
   });
   await expect(welcomeDialog(page)).toHaveCount(0);

@@ -325,6 +325,12 @@ interface StartScreenProps {
    * no projects of its own.
    */
   offerWelcome?: boolean;
+  /**
+   * The page can show the card at all (`canShowWelcome`): About offers Show
+   * welcome again only then, never in the native shells, an installed app
+   * or an E2E build that did not ask for it.
+   */
+  welcomeAvailable?: boolean;
 }
 
 const LOADING_PROJECT_TILES = 10;
@@ -847,7 +853,8 @@ export function StartScreen({
   loadStorageUsage,
   onOpenAccountSettings,
   compact = false,
-  offerWelcome = false
+  offerWelcome = false,
+  welcomeAvailable = false
 }: StartScreenProps) {
   const projects = scopePending ? NO_PROJECTS : discoveredProjects;
   const settingsKey = useKeymap().label('app-settings');
@@ -1901,6 +1908,8 @@ export function StartScreen({
         // An open dialog takes its own Escape.
         !propertiesProject &&
         !coverFolderId &&
+        !aboutTab &&
+        !welcomeOpen &&
         !inField
       ) {
         event.stopPropagation();
@@ -1922,7 +1931,9 @@ export function StartScreen({
         event.key.toLowerCase() === 'a' &&
         !inField &&
         !propertiesProject &&
-        !coverFolderId
+        !coverFolderId &&
+        !aboutTab &&
+        !welcomeOpen
       ) {
         const ids = visibleProjectIds();
         if (ids.length === 0) return;
@@ -4864,11 +4875,13 @@ export function StartScreen({
           <AboutDialog
             initialTab={aboutTab}
             onClose={() => setAboutTab(null)}
-            onShowWelcomeAgain={() => {
-              resetWelcomeSeen();
-              setAboutTab(null);
-              setWelcomeOpen(true);
-            }}
+            {...(welcomeAvailable && {
+              onShowWelcomeAgain: () => {
+                resetWelcomeSeen();
+                setAboutTab(null);
+                setWelcomeOpen(true);
+              }
+            })}
           />
         </Suspense>
       )}
