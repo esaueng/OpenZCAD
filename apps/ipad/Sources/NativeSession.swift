@@ -171,15 +171,19 @@ final class NativeSession {
     }
 
     /// One exchange attempt: false while the browser has not approved yet,
-    /// true once a new session is installed.
-    func exchange(_ pending: PendingSignIn) async throws -> Bool {
+    /// true once a new session is installed. `proof` is the one-time approval
+    /// proof the sign-in sheet received; an attempt approved in one tap is
+    /// redeemed only with it.
+    func exchange(_ pending: PendingSignIn, proof: String? = nil) async throws -> Bool {
         guard pending.expiresAt > now() else {
             throw NativeSessionError(message: "The sign-in attempt expired. Start again.")
         }
-        let (data, response) = try await http.postJSON("/api/auth/desktop/exchange", [
+        var body = [
             "attemptId": pending.attemptId, "clientId": NativeAPI.clientId,
             "state": pending.state, "verifier": pending.verifier
-        ])
+        ]
+        if let proof { body["proof"] = proof }
+        let (data, response) = try await http.postJSON("/api/auth/desktop/exchange", body)
         if response.statusCode == 202 {
             guard (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["status"] as? String == "pending"
             else { throw NativeSessionError.invalidResponse }

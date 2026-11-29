@@ -1697,7 +1697,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         attemptId: input.attemptId,
         clientId: input.clientId,
         state: input.state,
-        verifier: input.verifier
+        verifier: input.verifier,
+        proof: input.proof
       },
       env
     );

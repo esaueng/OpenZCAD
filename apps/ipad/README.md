@@ -111,12 +111,17 @@ Sign-in follows ADR-026 (proposed in PR #2182): the app reuses the macOS
 app's PKCE device authorization at `/api/auth/desktop/*` as client
 `openzcad-ios`, against `https://zcad.app` only.
 
-- **Signing in.** Settings › Account › Sign in shows an 8-character code
-  (copied to this device's pasteboard for ten minutes), then opens the
-  approval page in a private `ASWebAuthenticationSession` sheet. After the
-  email code and the app code there, Swift redeems the attempt with its PKCE
-  verifier and closes the sheet (`NativeSignIn` in
-  `Sources/NativeBridge.swift`).
+- **Signing in.** Settings › Account › Sign in opens the approval page in a
+  private `ASWebAuthenticationSession` sheet. The person signs in with their
+  email code there (iOS offers the code from Mail above the keyboard) and
+  taps **Connect this app**. No app code is typed: the page hands the
+  server's one-time approval proof back through
+  `openzcad-ios-sign-in://approved`, which only that sheet receives because
+  the app registers no URL scheme. Swift redeems the attempt with the proof
+  and its PKCE verifier and the sheet closes (`NativeSignIn` in
+  `Sources/NativeBridge.swift`). An attempt approved this way is never
+  redeemed without the proof, so approving a link someone else sent signs
+  nobody in. The Mac app keeps its typed code.
 - **Where the session lives.** The refresh token is a Keychain item
   (`ios-refresh`, after first unlock, this device only); the access token is
   in memory. Neither enters the WebView (`Sources/NativeSession.swift`).
@@ -150,7 +155,7 @@ in a signed build, so simulator runs are signed to run locally.
   `passkey.*` operations and the associated-domains entitlement (ADR-026,
   step 4). Until then `capabilities` reports passkeys unsupported, and the
   recovery key or another device unlocks.
-- **Sign-in on a real device.** Simulator tests stub the cloud; the
-  `openzcad-ios` client is admitted by the Worker in PR #2442.
+- **Sign-in on a real device.** Simulator tests stub the cloud. Internal
+  TestFlight builds exercise it against `zcad.app`.
 - **Real-iPhone memory and GPU budgets.** Device evidence under W01; the
   simulator cannot show them.

@@ -132,6 +132,33 @@ function desktopAuthD1(user: AuthSession) {
           changes = 1;
         } else if (
           query.includes('UPDATE desktop_auth_attempts') &&
+          query.includes('approved_at = ?, user_code_hash = ?')
+        ) {
+          // The iPhone and iPad app's one-tap approval.
+          const [
+            userId,
+            approvedAt,
+            proofHash,
+            id,
+            clientId,
+            timestamp,
+            expectedUserId
+          ] = values;
+          const row = attempts.get(String(id));
+          if (
+            row &&
+            row.client_id === String(clientId) &&
+            row.expires_at >= Number(timestamp) &&
+            row.exchanged_at === null &&
+            (row.user_id === null || row.user_id === String(expectedUserId))
+          ) {
+            row.user_id = String(userId);
+            row.approved_at = Number(approvedAt);
+            row.user_code_hash = String(proofHash);
+            changes = 1;
+          }
+        } else if (
+          query.includes('UPDATE desktop_auth_attempts') &&
           query.includes('SET user_id')
         ) {
           const [
@@ -680,6 +707,124 @@ describe('desktop authorization', () => {
       )
     ).rejects.toThrow('expired');
     expect((await bearer(rotated.accessToken)).status).toBe(401);
+  });
+
+  it('approves the iPhone and iPad app in one tap, redeemable only with the proof its sheet receives', async () => {
+    const session: AuthSession = {
+      userId: toUserId('user_ios_one_tap'),
+      displayName: 'person',
+      email: 'person@example.com',
+      mode: 'email-code'
+    };
+    const fixture = desktopAuthD1(session);
+    const env = desktopAuthEnv(fixture.db);
+    const state = 's'.repeat(43);
+    const verifier = 'v'.repeat(43);
+    const start = (clientId: string) =>
+      codeChallenge(verifier).then((challenge) =>
+        startDesktopAuthorization(
+          new Request('https://zcad.app/api/auth/desktop/start'),
+          { clientId, state, codeChallenge: challenge },
+          env
+        )
+      );
+
+    const started = await start('openzcad-ios');
+    const page = new URL(started.browserUrl);
+    expect(page.searchParams.get('desktopAuth')).toBe(started.attemptId);
+    expect(page.searchParams.get('nativeApp')).toBe('ios');
+    expect(page.searchParams.has('code')).toBe(false);
+
+    const approval = await approveDesktopAuthorization(
+      { attemptId: started.attemptId, userCode: undefined },
+      session,
+      env
+    );
+    const callback = new URL(approval.callbackUrl!);
+    expect(callback.protocol).toBe('openzcad-ios-sign-in:');
+    expect(callback.host).toBe('approved');
+    expect(callback.searchParams.get('attempt')).toBe(started.attemptId);
+    const proof = callback.searchParams.get('proof')!;
+    expect(proof).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    // Only a hash is kept, and the typed code no longer approves it.
+    expect(
+      fixture.attempts.get(started.attemptId)?.user_code_hash
+    ).not.toContain(proof);
+    await expect(
+      approveDesktopAuthorization(started, session, env)
+    ).rejects.toMatchObject({ code: 'DESKTOP_AUTH_INVALID' });
+
+    // Whoever started the attempt and sent the link has no proof: approved
+    // on someone else's page, it stays pending for them and issues nothing.
+    const exchange = (extra: Record<string, unknown>) =>
+      exchangeDesktopAuthorization(
+        {
+          attemptId: started.attemptId,
+          clientId: 'openzcad-ios',
+          state,
+          verifier,
+          ...extra
+        },
+        env
+      );
+    await expect(exchange({})).resolves.toEqual({ status: 'pending' });
+    await expect(exchange({ proof: 'x'.repeat(43) })).rejects.toMatchObject({
+      code: 'DESKTOP_AUTH_INVALID'
+    });
+    expect(fixture.access.size).toBe(0);
+
+    const issued = await exchange({ proof });
+    expect(issued.status).toBe('authorized');
+    expect([...fixture.access.values()].map((row) => row.client_id)).toEqual([
+      'openzcad-ios'
+    ]);
+    await expect(exchange({ proof })).rejects.toMatchObject({
+      code: 'DESKTOP_AUTH_CONSUMED'
+    });
+
+    // The Mac app keeps its typed code: no one-tap page, no code-less approval.
+    const mac = await start('openzcad-macos');
+    expect(new URL(mac.browserUrl).searchParams.has('nativeApp')).toBe(false);
+    await expect(
+      approveDesktopAuthorization(
+        { attemptId: mac.attemptId, userCode: undefined },
+        session,
+        env
+      )
+    ).rejects.toMatchObject({ code: 'DESKTOP_AUTH_INVALID' });
+    // A proof is never accepted for an attempt approved by code.
+    await approveDesktopAuthorization(mac, session, env);
+    await expect(
+      exchangeDesktopAuthorization(
+        {
+          attemptId: mac.attemptId,
+          clientId: 'openzcad-macos',
+          state,
+          verifier,
+          proof
+        },
+        env
+      )
+    ).rejects.toMatchObject({ code: 'DESKTOP_AUTH_INVALID' });
+
+    // Another account cannot take over an attempt this one approved.
+    const other: AuthSession = { ...session, userId: toUserId('user_other') };
+    await expect(
+      approveDesktopAuthorization(
+        { attemptId: (await start('openzcad-ios')).attemptId, userCode: null },
+        session,
+        env
+      ).then((first) =>
+        approveDesktopAuthorization(
+          {
+            attemptId: new URL(first.callbackUrl!).searchParams.get('attempt'),
+            userCode: undefined
+          },
+          other,
+          env
+        )
+      )
+    ).rejects.toMatchObject({ code: 'DESKTOP_AUTH_INVALID' });
   });
 
   it('refuses a client id outside the native allowlist at every layer', async () => {

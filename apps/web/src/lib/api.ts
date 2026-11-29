@@ -1746,6 +1746,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ attemptId, userCode })
     }),
+  /** The iPhone and iPad app's one-tap approval: no code, a callback back. */
+  approveAppLogin: (attemptId: string) =>
+    requestJson<{ ok: true; callbackUrl?: unknown }>(
+      '/api/auth/desktop/approve',
+      { method: 'POST', body: JSON.stringify({ attemptId }) }
+    ),
   logout: () =>
     requestJson<{ ok: true }>('/api/auth/logout', {
       method: 'POST',
