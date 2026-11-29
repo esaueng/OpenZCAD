@@ -13,10 +13,11 @@
  * Saved models recorded the boss's axis at y = 4 while its Cylinder feature
  * still placed it on the origin.
  *
- * The adapter now refuses that result, typed, through both the drag preview
- * and the commit rebuild, and the boss stays on the origin. When the kernel
- * re-solves the round instead of carrying the boss, the offsets here build
- * and this spec should assert the boss's axis instead of the refusal.
+ * The adapter refused that result (`offset_face_carried_detached_support`).
+ * The kernel now re-solves the rounds instead (esaueng/remus#2039, #2042):
+ * the face moves, the boss keeps its axis, and the rounds are rolled again
+ * where the face meets it, through both the drag preview and the commit
+ * rebuild.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -202,7 +203,7 @@ describe('offset face beside a filleted boss', { timeout: 180_000 }, () => {
   }
 
   for (const offset of [5, -3]) {
-    it(`refuses ${offset} rather than carrying the boss with the face`, async () => {
+    it(`builds ${offset} with the boss on its axis`, async () => {
       const candidate = offsetBy(offset);
       const [preview, committed] = await builds(candidate);
       for (const built of [preview!, committed!]) {
@@ -211,17 +212,34 @@ describe('offset face beside a filleted boss', { timeout: 180_000 }, () => {
             warning.featureName === 'Offset Face' &&
             (warning.kind === 'build-failed' || warning.kind === 'refusal')
         );
-        expect(refusal, 'the offset is refused').toBeDefined();
-        expect(refusal!.kernelRefusal).toMatchObject({
-          family: 'direct-edit',
-          category: 'unsupported',
-          code: 'offset_face_carried_detached_support'
-        });
-        expect(refusal!.message).toContain('separate curved feature');
+        expect(refusal, 'the offset builds').toBeUndefined();
       }
-      // Whatever the rebuild keeps, the boss is still on the origin.
-      const body = committed!.bodyRepresentations[bodyId];
-      if (body?.topology) expect(bossAxisFoot(body)).toEqual([0, 0, 0]);
+      const body = committed!.bodyRepresentations[bodyId]!;
+      expect(bossAxisFoot(body)).toEqual([0, 0, 0]);
+      // The drag shows the moved body, not the one it started from: its
+      // mesh has the block's front corner at the new plane and none at the
+      // old one.
+      const cornerAt = (rep: GeometryBodyRepresentation, y: number) => {
+        const p = rep.mesh.vertices;
+        for (let i = 0; i < p.length; i += 3) {
+          if (near(p[i]!, 30) && Math.abs(p[i + 1]! - y) < 1e-4) return true;
+        }
+        return false;
+      };
+      const shown = preview!.bodyRepresentations[bodyId]!;
+      expect(cornerAt(shown, -offset), 'preview corner moved').toBe(true);
+      expect(cornerAt(shown, 0), 'no preview corner at the old plane').toBe(
+        false
+      );
+      expect(
+        body.topology!.faces.some(
+          (face) =>
+            face.geometry?.surfaceType === 'plane' &&
+            face.geometry.normal!.y < -0.999 &&
+            near(face.geometry.center.y, -offset)
+        ),
+        'the front face on its new plane'
+      ).toBe(true);
     });
   }
 });
