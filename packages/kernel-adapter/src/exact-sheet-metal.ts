@@ -221,6 +221,17 @@ interface ResolvedBend {
   metrics: SheetMetalBendMetrics;
   position: SheetMetalBendPosition;
   relief: ResolvedRelief;
+  /**
+   * Bends whose lines continue this one's end to end but fold differently,
+   * so they stay separate bends: `at` is the shared end along the line.
+   */
+  continuedBy: { at: number; label: string }[];
+  /**
+   * The bend-table rows this bend folds, by index, and the stretch of its
+   * line each one's own line covers, in order along the line: one row for
+   * most bends, several for lines joined end to end (#2308).
+   */
+  spans: { index: number; from: number; to: number }[];
 }
 
 /** A bend's zone in the flat for a chosen moving side. */
@@ -533,9 +544,141 @@ function resolveBends(
         thickness,
         resolve,
         `${label} relief`
-      )
+      ),
+      continuedBy: [],
+      spans: [{ index, from: 0, to: length }]
     };
   });
+}
+
+/** Whether two bends fold alike, so lines that join make one bend. */
+function foldAlike(a: ResolvedBend, b: ResolvedBend): boolean {
+  return (
+    a.bend.direction === b.bend.direction &&
+    a.position === b.position &&
+    a.metrics.angle === b.metrics.angle &&
+    a.metrics.insideRadius === b.metrics.insideRadius &&
+    a.metrics.kFactor === b.metrics.kFactor &&
+    a.relief.shape === b.relief.shape &&
+    (a.relief.shape === 'none' ||
+      (a.relief.width === b.relief.width &&
+        a.relief.extension === b.relief.extension))
+  );
+}
+
+/**
+ * Where `b`'s line meets `a`'s end to end: `'end'` when it runs on past
+ * `a`'s second end, `'start'` past its first, with `b`'s far end along `a`;
+ * null unless `b` lies on `a`'s line and one of its ends is within
+ * `tolerance` of one of `a`'s.
+ */
+function lineJoin(
+  a: ResolvedBend,
+  b: ResolvedBend,
+  tolerance: number
+): { at: 'start' | 'end'; reach: number } | null {
+  if (
+    Math.abs(a.along[0] * b.along[1] - a.along[1] * b.along[0]) >
+    DIRECTION_TOLERANCE
+  ) {
+    return null;
+  }
+  const ends: P2[] = [b.p0, bendPoint(b, b.length, 0)];
+  for (const at of ['start', 'end'] as const) {
+    const end = bendPoint(a, at === 'start' ? 0 : a.length, 0);
+    for (let near = 0; near < 2; near += 1) {
+      const [x, y] = ends[near]!;
+      if (Math.hypot(x - end[0], y - end[1]) > tolerance) continue;
+      const [reach, across] = bendCoordinates(a, ends[1 - near]!);
+      if (Math.abs(across) > tolerance) return null;
+      if (at === 'end' ? reach > a.length + tolerance : reach < -tolerance) {
+        return { at, reach };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * #2308: bend lines that continue each other end to end and fold alike are
+ * one bend along their joined length, kept under the first one's id (so it
+ * has one zone, one bend-table row and reliefs only at the chain's ends). A
+ * gap, an angle or a different setting keeps them apart, as do the rows in
+ * `apart` (a join the plan found was not one piece of sheet); a line that
+ * continues another but folds differently is recorded, so the refusal it
+ * meets can say why.
+ */
+function joinCollinearBends(
+  bends: readonly ResolvedBend[],
+  tolerance: number,
+  apart: ReadonlySet<number>
+): ResolvedBend[] {
+  const chains = [...bends];
+  for (let a = 0; a < chains.length; a += 1) {
+    for (let b = a + 1; b < chains.length; b += 1) {
+      const chain = chains[a]!;
+      const other = chains[b]!;
+      if (
+        [...chain.spans, ...other.spans].some((span) => apart.has(span.index))
+      ) {
+        continue;
+      }
+      if (!foldAlike(chain, other)) continue;
+      const join = lineJoin(chain, other, tolerance);
+      if (!join) continue;
+      const from = join.at === 'start' ? join.reach : 0;
+      const to = join.at === 'end' ? join.reach : chain.length;
+      const merged: ResolvedBend = {
+        ...chain,
+        p0: bendPoint(chain, from, 0),
+        length: to - from
+      };
+      const along = (owner: ResolvedBend, at: number) =>
+        bendCoordinates(merged, bendPoint(owner, at, 0))[0];
+      merged.spans = [chain, other]
+        .flatMap((owner) =>
+          owner.spans.map(({ index, from: start, to: end }) => {
+            const [lo, hi] = [along(owner, start), along(owner, end)].sort(
+              (left, right) => left - right
+            );
+            return { index, from: lo!, to: hi! };
+          })
+        )
+        .sort((left, right) => left.from - right.from);
+      chains[a] = merged;
+      chains.splice(b, 1);
+      // The longer line may now meet a chain already passed over.
+      b = a;
+    }
+  }
+  const joined = chains.map((bend) => {
+    if (bend.spans.length === 1) return bend;
+    // The chain keeps its first table row's id and label.
+    const rest = bend.spans
+      .map((span) => span.index + 1)
+      .sort((left, right) => left - right)
+      .slice(1);
+    const others =
+      rest.length === 1
+        ? `bend ${rest[0]}`
+        : `bends ${rest.slice(0, -1).join(', ')} and ${rest.at(-1)}`;
+    return { ...bend, label: `${bend.label} (joined with ${others})` };
+  });
+  for (const bend of joined) {
+    for (const other of joined) {
+      if (other === bend) continue;
+      // Lines that fold alike but were kept apart get the plain message.
+      if (foldAlike(bend, other)) continue;
+      const join = lineJoin(bend, other, tolerance);
+      if (join) {
+        bend.continuedBy.push({
+          at: join.at === 'start' ? 0 : bend.length,
+          label: other.label
+        });
+      }
+    }
+  }
+  return joined;
 }
 
 function zoneOf(bend: ResolvedBend, side: 1 | -1, centered: boolean): Zone {
@@ -1028,9 +1171,15 @@ function zonePieces(
       continue;
     }
     if (from < -tolerance || to > bend.length + tolerance) {
+      const at = from < -tolerance ? 0 : bend.length;
+      const next = bend.continuedBy.find(
+        (entry) => Math.abs(entry.at - at) <= tolerance
+      );
       refuse(
         'bend-not-separating',
-        `The sheet is still attached beside ${bend.label}, past an end of its line. Extend the line across the flange, or add relief at that end.`
+        next
+          ? `The sheet is still attached beside ${bend.label}, past an end of its line, where ${next.label} continues its line with different settings. Give both the same direction, angle, radius, K-factor, placement and relief to fold them as one bend, or add relief at that end.`
+          : `The sheet is still attached beside ${bend.label}, past an end of its line. Extend the line across the flange, or add relief at that end.`
       );
     }
     const last = pieces[pieces.length - 1];
@@ -1149,6 +1298,57 @@ function zoneContacts(
     }
   });
   return contacts;
+}
+
+/**
+ * #2323: the bend whose zone piece lies against side `side` of `piece`,
+ * over some of its stretch, or null. Such a piece has no region on that side
+ * because the zones meet, not because the sheet ends there. Only pieces are
+ * compared, so a stretch of a line over air touches nothing.
+ */
+function abuttingBend(
+  bends: readonly ResolvedBend[],
+  zones: readonly Zone[],
+  pieces: readonly ZonePiece[],
+  piece: ZonePiece,
+  side: 'lo' | 'hi',
+  tolerance: number
+): number | null {
+  const bend = bends[piece.bend]!;
+  const zone = zones[piece.bend]!;
+  const edge = side === 'lo' ? zone.lo : zone.hi;
+  for (const other of pieces) {
+    if (other.bend === piece.bend) continue;
+    const otherBend = bends[other.bend]!;
+    const otherZone = zones[other.bend]!;
+    if (
+      Math.abs(
+        bend.along[0] * otherBend.along[1] - bend.along[1] * otherBend.along[0]
+      ) > DIRECTION_TOLERANCE
+    ) {
+      continue;
+    }
+    // The other piece's corners in this bend's coordinates.
+    const corners = [
+      bendPoint(otherBend, other.from, otherZone.lo),
+      bendPoint(otherBend, other.to, otherZone.hi)
+    ].map((point) => bendCoordinates(bend, point));
+    const across = corners.map(([, value]) => value);
+    const along = corners.map(([value]) => value);
+    const meets =
+      side === 'lo'
+        ? Math.abs(Math.max(...across) - edge) <= tolerance
+        : Math.abs(Math.min(...across) - edge) <= tolerance;
+    if (
+      meets &&
+      Math.min(Math.max(...along), piece.to) -
+        Math.max(Math.min(...along), piece.from) >
+        tolerance
+    ) {
+      return other.bend;
+    }
+  }
+  return null;
 }
 
 function regionsOf(kernel: RemusKernel, solids: readonly number[]): Region[] {
@@ -1443,13 +1643,94 @@ class MovingSidesChanged extends Error {
   }
 }
 
+/** Bend-table rows whose joined lines were not one piece of sheet. */
+class JoinUncertain extends Error {
+  constructor(readonly rows: readonly number[]) {
+    super('Sheet metal bend lines joined across a break.');
+  }
+}
+
+/**
+ * The plan, with bend lines joined end to end (#2308) only where that is
+ * certain, and never refusing a part that builds as separate lines. A chain
+ * whose rows do not each cross material, or whose joint is not inside one
+ * zone piece, is planned again with those rows apart. A joined plan that
+ * still refuses is planned again with nothing joined, and that plan is used
+ * when it builds. When both refuse, the joined plan's refusal is reported
+ * once its chains passed those checks (it names the joined bend), else the
+ * separate plan's.
+ */
 function planSheetMetal(input: PlanInput): SheetMetalPlan {
+  const apart = new Set<number>();
+  for (;;) {
+    const attempt = { joined: false, verified: false };
+    try {
+      return planSettlingSides(input, apart, attempt);
+    } catch (error) {
+      if (error instanceof JoinUncertain) {
+        for (const row of error.rows) apart.add(row);
+        continue;
+      }
+      if (!attempt.joined || !(error instanceof KernelRefusal)) throw error;
+      try {
+        return planApart(input);
+      } catch (second) {
+        throw attempt.verified ? error : second;
+      }
+    }
+  }
+}
+
+/** The plan with every bend-table row on its own line, as before #2308. */
+function planApart(input: PlanInput): SheetMetalPlan {
+  return planSettlingSides(
+    input,
+    new Set(input.data.bends.map((_bend, row) => row)),
+    { joined: false, verified: false }
+  );
+}
+
+/**
+ * The plan the part is built from, with its full fold when the plan joins
+ * lines (#2308). A joined plan whose fold refuses, for any reason, is
+ * replaced by the plan with nothing joined when that one folds, so every
+ * part that builds as separate lines still builds. When both refuse, the
+ * joined fold's refusal stands: its chains passed the material checks.
+ *
+ * The build, the flat pattern and the fold preview all start here, so they
+ * always describe the same plan.
+ */
+function buildPlan(input: PlanInput): {
+  plan: SheetMetalPlan;
+  fold: FoldResult | null;
+} {
+  const plan = planSheetMetal(input);
+  if (!plan.bends.some((bend) => bend.spans.length > 1)) {
+    return { plan, fold: null };
+  }
   try {
-    return planWithSides(input, null);
+    return { plan, fold: foldSheetMetal(plan, 1, true) };
+  } catch (error) {
+    try {
+      const apart = planApart(input);
+      return { plan: apart, fold: foldSheetMetal(apart, 1, true) };
+    } catch {
+      throw error;
+    }
+  }
+}
+
+function planSettlingSides(
+  input: PlanInput,
+  apart: ReadonlySet<number>,
+  attempt: { joined: boolean; verified: boolean }
+): SheetMetalPlan {
+  try {
+    return planWithSides(input, null, apart, attempt);
   } catch (error) {
     if (!(error instanceof MovingSidesChanged)) throw error;
     try {
-      return planWithSides(input, error.sides);
+      return planWithSides(input, error.sides, apart, attempt);
     } catch (second) {
       if (!(second instanceof MovingSidesChanged)) throw second;
       return refuse(
@@ -1462,7 +1743,9 @@ function planSheetMetal(input: PlanInput): SheetMetalPlan {
 
 function planWithSides(
   input: PlanInput,
-  knownSides: Map<number, 1 | -1> | null
+  knownSides: Map<number, 1 | -1> | null,
+  apart: ReadonlySet<number>,
+  attempt: { joined: boolean; verified: boolean }
 ): SheetMetalPlan {
   const { kernel, document, scope, data, sketchBases } = input;
   const resolve = (value: ParamValue, label: string) =>
@@ -1501,14 +1784,13 @@ function planWithSides(
   const tolerance =
     LENGTH_TOLERANCE_RATIO *
     Math.max(Math.hypot(box[3]! - box[0]!, box[4]! - box[1]!, thickness), 1e-6);
-  const bends = resolveBends(
-    input,
-    frame,
-    thickness,
-    defaultRadius,
-    defaultK,
-    tolerance
+  const bends = joinCollinearBends(
+    resolveBends(input, frame, thickness, defaultRadius, defaultK, tolerance),
+    tolerance,
+    apart
   );
+  attempt.joined = bends.some((bend) => bend.spans.length > 1);
+  attempt.verified = false;
   const advisories: string[] = [];
   const material =
     data.materialPresetId === undefined
@@ -1577,6 +1859,30 @@ function planWithSides(
         })
     );
   });
+  // A joined line is one bend only where it is one piece of sheet: each
+  // row's own line crosses material, and each joint lies inside a piece.
+  bends.forEach((bend, index) => {
+    if (bend.spans.length < 2) return;
+    const own = pieces.filter((piece) => piece.bend === index);
+    const crosses = ({ from, to }: { from: number; to: number }) =>
+      own.some(
+        (piece) =>
+          Math.min(piece.to, to) - Math.max(piece.from, from) > tolerance
+      );
+    const holds = (at: number) =>
+      own.some(
+        (piece) => piece.from < at - tolerance && piece.to > at + tolerance
+      );
+    if (
+      !bend.spans.every(crosses) ||
+      !bend.spans.slice(0, -1).every((span) => holds(span.to))
+    ) {
+      throw new JoinUncertain(bend.spans.map((span) => span.index));
+    }
+  });
+  // Every chain is one piece of sheet: a refusal from here on is the
+  // joined part's own, not a doubt about the join.
+  attempt.verified = true;
 
   let regionSolids: number[];
   try {
@@ -1630,6 +1936,21 @@ function planWithSides(
     const lo = touching('lo');
     const hi = touching('hi');
     if (lo.length === 0 || hi.length === 0) {
+      const neighbour = abuttingBend(
+        bends,
+        zones,
+        pieces,
+        piece,
+        lo.length === 0 ? 'lo' : 'hi',
+        tolerance
+      );
+      if (neighbour !== null) {
+        const [first, second] = [piece.bend, neighbour].sort((a, b) => a - b);
+        refuse(
+          'bends-overlap',
+          `The zones of ${bends[first!]!.label} and ${bends[second!]!.label} meet with no flat between them, so the bend between them has no flange to fold. Move the lines apart to leave a flat between the zones, or reduce a radius or an angle.`
+        );
+      }
       refuse(
         'bend-line-outside',
         `The zone of ${bend.label} reaches the edge of the sheet, so nothing lies beyond it to fold. Move the line inward or change where the bend sits on it.`
@@ -2487,7 +2808,7 @@ export function buildSheetMetalFeature(
     throw new Error('Sheet metal has no result body.');
   }
   const { kernel, document, scope, result } = ctx;
-  const plan = planSheetMetal({
+  const selected = buildPlan({
     kernel,
     document,
     scope,
@@ -2495,7 +2816,8 @@ export function buildSheetMetalFeature(
     feature,
     data
   });
-  const fold = foldSheetMetal(plan, 1, true);
+  const { plan } = selected;
+  const fold = selected.fold ?? foldSheetMetal(plan, 1, true);
   const names = sheetFaceNames(plan, fold);
   kernel.transformSolid(fold.solid, affineMatrix([...plan.frame.toWorld]));
   for (const advisory of plan.advisories) {
@@ -2627,7 +2949,7 @@ export function sheetMetalFlatPattern(
 ): SheetMetalFlatPattern {
   const input = rebuildInput(kernel, document, scope, build, featureId);
   const { feature } = input;
-  const plan = planSheetMetal(input);
+  const { plan } = buildPlan(input);
   const scaledBy = sheetScalesAfter(document, scope, feature, history);
   const s = scaledBy.reduce((product, entry) => product * entry.factor, 1);
   const top = Array.from(kernel.getSolidFaces(plan.flat)).find((face) => {
@@ -2737,7 +3059,7 @@ export function foldSheetMetalAt(
   if (!Number.isFinite(fraction) || fraction < 0 || fraction > 1) {
     throw new RangeError('Fold fraction must be between 0 and 1.');
   }
-  const plan = planSheetMetal(
+  const { plan } = buildPlan(
     rebuildInput(kernel, document, scope, build, featureId)
   );
   const solid =

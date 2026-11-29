@@ -1000,6 +1000,11 @@ describe('hidden edges export as hidden (#2073)', () => {
       scale: { numerator: 1, denominator: 2 }
     };
     const asVisible: ViewProjection = { visible: hidden, hidden: [], bounds };
+    // Hidden lines may cost a constant factor over drawing the same lines
+    // visible, never a growth with their count: 2x and 20 ms leaves room for
+    // a loaded CI runner (1.5x and 10 ms flaked there, 1.6-1.7x).
+    const withinBudget = (hiddenMs: number, visibleMs: number) =>
+      expect(hiddenMs).toBeLessThanOrEqual(2 * visibleMs + 20);
     const timed = (projection: ViewProjection) => {
       let best = Infinity;
       let page: SheetPage | undefined;
@@ -1018,12 +1023,12 @@ describe('hidden edges export as hidden (#2073)', () => {
     expect(
       drawn.page.strokes.filter((stroke) => stroke.kind === 'hidden')
     ).toHaveLength(1200);
-    expect(drawn.best).toBeLessThanOrEqual(1.5 * visible.best + 10);
+    withinBudget(drawn.best, visible.best);
     const beside = timed(withSilhouette);
     expect(
       beside.page.strokes.filter((stroke) => stroke.kind === 'hidden')
     ).toHaveLength(1201);
-    expect(beside.best).toBeLessThanOrEqual(1.5 * visible.best + 10);
+    withinBudget(beside.best, visible.best);
     // And with each rim twice, a bore's two ends one over the other on one
     // drawn circle, its second sampling half a chord on: each drawn once.
     const rims: readonly (readonly [number, number])[] = [
@@ -1099,13 +1104,13 @@ describe('hidden edges export as hidden (#2073)', () => {
     expect(
       classedPage!.strokes.filter((stroke) => stroke.kind === 'hidden')
     ).toHaveLength(400);
-    expect(classedBest).toBeLessThanOrEqual(1.5 * flat.best + 10);
+    withinBudget(classedBest, flat.best);
     const pairsVisible = timed({ visible: both, hidden: [], bounds });
     const pairs = timed(asPairs);
     expect(
       pairs.page.strokes.filter((stroke) => stroke.kind === 'hidden')
     ).toHaveLength(1200);
-    expect(pairs.best).toBeLessThanOrEqual(1.5 * pairsVisible.best + 10);
+    withinBudget(pairs.best, pairsVisible.best);
   });
 
   it('draws each angle of two overlapping arcs once, in one dash run (#2439)', () => {

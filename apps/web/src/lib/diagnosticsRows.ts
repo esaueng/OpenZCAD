@@ -1,4 +1,9 @@
 import type { FeatureWarning } from '@openzcad/shared';
+import {
+  blendSizesWithUnit,
+  withoutFeatureLead,
+  type RefusalSizeUnit
+} from './inPlace/sizeRefusal';
 import { plainRefusal } from './refusalLanguage';
 
 export interface DiagnosticRow {
@@ -70,10 +75,17 @@ export function shownFeatureWarnings<D extends object>(
  * is a state the history row already shows, so it is dropped here rather than
  * counted; the rest keeps the feature name and gets the same plain sentence
  * the tool card would show, with the original text kept as detail.
+ *
+ * `unit` is the document on screen (or a bare unit name): a size the
+ * sentence quotes is then written in its display unit with the unit after
+ * it, as the command bar and History write it (`blendSizesWithUnit`). As
+ * there, only the adapter's own words get units: a lead that is not the
+ * attributed feature name, removed exactly, leaves the sizes bare.
  */
 export function presentedDiagnostics(
   warnings: readonly string[],
-  featureWarnings?: readonly FeatureWarning[]
+  featureWarnings?: readonly FeatureWarning[],
+  unit?: RefusalSizeUnit | null
 ): DiagnosticRow[] {
   const suppressed = new Set(
     (featureWarnings ?? [])
@@ -90,12 +102,28 @@ export function presentedDiagnostics(
       entry.kernelRefusal ? [[entry.message, entry.kernelRefusal] as const] : []
     )
   );
+  const attributed = new Map(
+    (featureWarnings ?? []).map(
+      (entry) => [entry.message, entry.featureName] as const
+    )
+  );
   const rows: DiagnosticRow[] = [];
   for (const warning of warnings) {
     if (suppressed.has(warning)) continue;
-    const match = FEATURE_PREFIX.exec(warning);
-    const featureName = match?.[1] ?? null;
-    const body = (match ? warning.slice(match[0].length) : warning).trim();
+    // The attributed name is removed as its exact text, as the command bar
+    // removes it (`withoutFeatureLead`): a name holding quotes or `": `
+    // defeats the pattern, which left the whole warning as the body and
+    // its sizes without a unit. The pattern reads only a lead the rebuild
+    // did not attribute, and text it leaves is never given units.
+    const attributedName = attributed.get(warning);
+    const lead = withoutFeatureLead(warning, attributedName);
+    const exact =
+      attributedName != null && lead.adapterText && lead.text !== warning;
+    const match = exact ? null : FEATURE_PREFIX.exec(warning);
+    const featureName = exact ? attributedName : (match?.[1] ?? null);
+    const body = (
+      exact ? lead.text : match ? warning.slice(match[0].length) : warning
+    ).trim();
     const refusal = refusals.get(warning);
     const category = refusal?.category;
     const classified = category ? { category } : {};
@@ -111,7 +139,11 @@ export function presentedDiagnostics(
       continue;
     }
     const plain = plainRefusal(body, refusal);
-    const message = plain.message
+    const sized =
+      unit && lead.adapterText
+        ? blendSizesWithUnit(plain.message, unit)
+        : plain.message;
+    const message = sized
       .replace(INTERNAL_ID, '')
       .replace(/\s{2,}/g, ' ')
       .trim();

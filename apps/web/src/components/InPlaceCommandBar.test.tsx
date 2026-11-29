@@ -149,7 +149,7 @@ describe('InPlaceCommandBar', () => {
     [
       'Solid offset',
       'Remus solid offset refused: assembly failed: wire loop walk: no unvisited edge from vertex 2685',
-      'Solid offset could not rebuild this body. It currently works on bodies with flat faces and sharp edges; fillets, shells and curved faces are not supported yet.'
+      'Solid offset could not rebuild this body exactly. The kernel did not name an unsupported face or a size limit.'
     ]
   ])(
     'leads a %s refusal with plain words and keeps the kernel text behind details',

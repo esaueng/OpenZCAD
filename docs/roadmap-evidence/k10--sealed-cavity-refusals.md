@@ -22,7 +22,10 @@ correctly. That check reads shell connectivity from the kernel's edge
 adjacency and the sign of each closed face set from double-precision face
 meshes, so it holds 80 km from the origin and at 64 µm; an outer shell in
 separate parts that holds no cavity (two lumps, a stray mesh facet) is
-written with a warning naming the body. An intersection is called empty only
+written with a warning naming the body, as are separate sealed cavities the
+kernel files as one inner shell (a tool of two lumps cut wholly inside the
+target), which STEP would otherwise list as one void shell in two parts
+without a word. An intersection is called empty only
 where the kernel itself finds all of it inside the void, never from a volume
 cutoff. `test/sealed-cavity-operations.test.ts`
 pins each issue's fixture through the document with its typed record and

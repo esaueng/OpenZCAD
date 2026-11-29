@@ -53,8 +53,9 @@ export interface StepBodiesExport {
   /** Shown bodies that had nothing to write. */
   skipped: { bodyId: BodyId; reason: StepBodySkipReason }[];
   /**
-   * One sentence per written body whose outer shell is in separate parts
-   * that share no edge, naming the body; empty when none.
+   * One sentence per written body with a shell (outer, or a cavity shell
+   * holding more than one void) in separate parts that share no edge,
+   * naming the body; empty when none.
    */
   shellWarnings: string[];
 }

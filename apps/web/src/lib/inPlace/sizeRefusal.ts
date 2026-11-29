@@ -112,6 +112,18 @@ const BARE_WALL_THAT_BUILDS = new RegExp(
 );
 
 /**
+ * A solid offset's inside round limit ("A bore or inside round of radius
+ * 2.5 would close at this offset. Enter an offset below 2.5 to keep it."),
+ * where it has no unit yet. The whole of the product's own sentence
+ * (`solidOffsetCollapse`), for the same reason; both figures are the radius
+ * the kernel reported.
+ */
+const BARE_ROUND_COLLAPSE = new RegExp(
+  String.raw`^(A (?:bore or inside round|spherical pocket|rounded groove or inside round) of radius )(${SIZE})( would close at this offset\. Enter an offset below )(${SIZE})( to keep it\.)$`,
+  'u'
+);
+
+/**
  * How a refusal's sizes are shown. The adapter quotes them in the
  * document's stored unit. A document writes each in its display unit
  * (`documentDisplayUnits`), converted with `formatShownLength`, so an inch
@@ -176,6 +188,34 @@ export function refusalSizeText(
 }
 
 /**
+ * A limit to stay under ("below 2.5 mm", "thinner than 14 mm") as `unit`
+ * shows it, never written above the stored limit. Rounded to the nearest
+ * display digit a converted limit can read above it: a 12.69 mm bore is
+ * 0.49961 in, which `formatNumber` writes as 0.5 in, and 0.4999 in still
+ * closes it. A figure that would round up is given more digits until it
+ * does not (0.4996 in). Shown in its own unit, the adapter's digits stay.
+ */
+export function refusalLimitText(size: string, unit: RefusalSizeUnit): string {
+  if (typeof unit === 'string') return `${size} ${unit}`;
+  const shown = documentDisplayUnits(unit);
+  if (shown === unit.units) return `${size} ${displayLengthName(shown)}`;
+  const limit = convertLength(Number(size), unit.units, shown);
+  const name = displayLengthName(shown);
+  // Above it by no more than float noise in the conversion is not above it:
+  // 4.7675999999999994 mm is 0.0047676 m.
+  const under = (written: string) =>
+    Number(written) - limit <= Math.abs(limit) * 1e-12;
+  const plain = formatNumber(limit);
+  if (under(plain)) return `${plain} ${name}`;
+  for (let extra = 1; extra <= 14; extra += 1) {
+    const written = preciseNumberText(limit, extra);
+    if (under(written)) return `${written} ${name}`;
+  }
+  // No display figure stays under it: the adapter's stored-unit digits do.
+  return `${size} ${displayLengthName(unit.units)}`;
+}
+
+/**
  * The bare sizes a blend refusal's adapter sentence quotes, in order: the
  * refused one and the one that builds. Empty for any other text.
  */
@@ -204,7 +244,22 @@ export function blendSizesWithUnit(
     return adapterText.replace(
       BARE_WALL_LIMIT,
       (_, lead: string, size: string) =>
-        `${lead}${refusalSizeText(size, unit)}.`
+        `${lead}${refusalLimitText(size, unit)}.`
+    );
+  }
+  if (BARE_ROUND_COLLAPSE.test(adapterText)) {
+    return adapterText.replace(
+      BARE_ROUND_COLLAPSE,
+      (
+        _,
+        lead: string,
+        radius: string,
+        middle: string,
+        limit: string,
+        tail: string
+      ) =>
+        // The radius is the limit, so both read as the same safe figure.
+        `${lead}${refusalLimitText(radius, unit)}${middle}${refusalLimitText(limit, unit)}${tail}`
     );
   }
   if (BARE_WALL_THAT_BUILDS.test(adapterText)) {

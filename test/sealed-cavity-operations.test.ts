@@ -817,12 +817,13 @@ describe('an outer shell in separate parts that holds no sealed cavity', () => {
       ...quad(at(1, 0, 0), at(1, 1, 0), at(1, 1, 1), at(1, 0, 1))
     ];
   }
-  /** A mesh file's triangles, imported as one body. */
+  /** A mesh file's triangles, imported as one body (into `base`). */
   function meshBody(
     name: string,
-    triangles: Point[][]
+    triangles: Point[][],
+    base: ProjectDocument = createProjectDocument('Mesh shells', user)
   ): { document: ProjectDocument; bodyId: BodyId } {
-    return importMeshBody(createProjectDocument('Mesh shells', user), {
+    return importMeshBody(base, {
       name,
       artifactId: `artifact_${name.toLowerCase().replace(/\W+/g, '_')}`,
       sourceName: `${name}.stl`,
@@ -889,6 +890,76 @@ describe('an outer shell in separate parts that holds no sealed cavity', () => {
     expect(step.shellWarnings).toEqual([WARNING('STEP', 'Scan')]);
     const iges = await adapter.exportIgesReport(document, [bodyId]);
     expect(iges.shellWarnings).toEqual([WARNING('IGES', 'Scan')]);
+  }, 300_000);
+
+  /**
+   * `triangles` as an exact STEP part imported into `base`: the mesh body's
+   * own STEP file read back, so a mesh's lumps become one exact solid.
+   */
+  async function stepPart(
+    name: string,
+    triangles: Point[][],
+    base: ProjectDocument
+  ): Promise<{ document: ProjectDocument; bodyId: BodyId }> {
+    const mesh = meshBody(name, triangles);
+    return importStepBody(base, {
+      name,
+      artifactId: `artifact_step_${name.toLowerCase().replace(/\W+/g, '_')}`,
+      sourceName: `${name}.step`,
+      stepText: await adapter.exportStep(mesh.document, [mesh.bodyId])
+    });
+  }
+
+  // Measured on the pin: a STEP part of two cubes in one shell, cut from
+  // the stock as one tool while both lie strictly inside it, becomes ONE
+  // inner shell of twelve faces in two sets. The material is right; STEP
+  // listed it as one void CLOSED_SHELL that is not connected and said
+  // nothing. It is still written, each part facing into its own void, and
+  // the body is named.
+  it('writes two cavities cut as one tool and warns that they share one inner shell', async () => {
+    const stock = stockDocument();
+    const part = await stepPart(
+      'Twin Cubes',
+      [...cube([10, 10, 5], 1), ...cube([15, 15, 10], 1)],
+      stock
+    );
+    const cut = boolean(part.document, 'subtract', [last(stock), part.bodyId]);
+    const [body] = await built(cut.document, [cut.bodyId]);
+    expect(body!.volume).toBeCloseTo(STOCK - 2, 6);
+    const CAVITY = (format: 'STEP' | 'IGES') =>
+      `"Stock Body" was written to the ${format} file with separate internal cavities recorded as one inner surface whose parts share no edge, where an exact ${format} solid is expected to hold one connected shell per cavity. Some programs may repair or reject it.`;
+
+    const step = await adapter.exportStepReport(cut.document, [cut.bodyId]);
+    expect(await stepShells(cut.document, [cut.bodyId])).toEqual({
+      plain: 0,
+      voids: [1]
+    });
+    expect(step.shellWarnings).toEqual([CAVITY('STEP')]);
+    const iges = await adapter.exportIgesReport(cut.document, [cut.bodyId]);
+    expect(iges.shellWarnings).toEqual([CAVITY('IGES')]);
+
+    // The same cubes cut one at a time: two inner shells, nothing said.
+    const first = await stepPart('First Cube', cube([10, 10, 5], 1), stock);
+    const second = await stepPart(
+      'Second Cube',
+      cube([15, 15, 10], 1),
+      first.document
+    );
+    const once = boolean(second.document, 'subtract', [
+      last(stock),
+      first.bodyId,
+      second.bodyId
+    ]);
+    const [apart] = await built(once.document, [once.bodyId]);
+    expect(apart!.volume).toBeCloseTo(STOCK - 2, 6);
+    expect(await stepShells(once.document, [once.bodyId])).toEqual({
+      plain: 0,
+      voids: [2]
+    });
+    expect(
+      (await adapter.exportStepReport(once.document, [once.bodyId]))
+        .shellWarnings
+    ).toEqual([]);
   }, 300_000);
 
   it('still refuses a hollow mesh whose void is a closed part of the outer shell', async () => {
