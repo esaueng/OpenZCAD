@@ -84,6 +84,29 @@ describe('a view’s name on screen, clear of an approximation note (#2439)', ()
     expect(over).toBeGreaterThan(value.y + value.sizeMm);
   });
 
+  it('keeps it off a vertical dimension’s value, measured as it is turned (#2439)', () => {
+    // "100.00" turned upright, its baseline running up the view's left
+    // edge: 2.5 mm across and some 11 mm tall, reaching over the view.
+    const value: SheetText = {
+      x: 78,
+      y: 186,
+      sizeMm: 3.5,
+      text: '100.00',
+      align: 'middle',
+      angleDeg: 90
+    };
+    const tall = textWidthMm(value.text, value.sizeMm) / 2;
+    const at = baseline([value], 297);
+    // Its turned box: x from 78 - 3.5 to 78 + 0.875, y from 186 ± tall.
+    const overValue =
+      value.x - value.sizeMm < box.x + widthMm &&
+      box.x < value.x + 0.25 * value.sizeMm &&
+      value.y - tall < at + 0.8 * sizeMm &&
+      at - 0.25 * sizeMm < value.y + tall;
+    expect(overValue).toBe(false);
+    expect(at).toBeGreaterThan(value.y + tall);
+  });
+
   it('holds a name with no note to the paper as it always was', () => {
     // A view against the top: the name is drawn 2 mm under it.
     expect(baseline([], 195)).toBeCloseTo(195 - sizeMm - 2);

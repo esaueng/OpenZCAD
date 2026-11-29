@@ -27,6 +27,7 @@ import {
   HIDDEN_CURVE_CIRCLE,
   HIDDEN_CURVE_LINE,
   projectedCurveClasses,
+  sameProjectedCurves,
   triangleSag,
   projectView,
   type ProjectionBodyInput,
@@ -980,6 +981,17 @@ describe('hidden edges export as hidden (#2073)', () => {
       hiddenCurveShapes: Float64Array.from(shapes),
       bounds
     };
+    // And with one silhouette on no named curve beside the first bore: only
+    // the rims it comes near are looked at for it.
+    const silhouette = Float64Array.from([-106, -120, -106, -108]);
+    const withSilhouette: ViewProjection = {
+      ...asHidden,
+      hidden: [...hidden, silhouette],
+      hiddenSources: Uint32Array.from([...hidden, silhouette], (_, i) => i),
+      hiddenCurves: Int32Array.from([...hidden, silhouette], (_, i) =>
+        i < hidden.length ? i : -1
+      )
+    };
     const plate: DrawingSheet = {
       ...sheetOf([front]),
       scale: { numerator: 1, denominator: 2 }
@@ -1004,6 +1016,147 @@ describe('hidden edges export as hidden (#2073)', () => {
       drawn.page.strokes.filter((stroke) => stroke.kind === 'hidden')
     ).toHaveLength(1200);
     expect(drawn.best).toBeLessThanOrEqual(1.5 * visible.best + 10);
+    const beside = timed(withSilhouette);
+    expect(
+      beside.page.strokes.filter((stroke) => stroke.kind === 'hidden')
+    ).toHaveLength(1201);
+    expect(beside.best).toBeLessThanOrEqual(1.5 * visible.best + 10);
+    // And with each rim twice, a bore's two ends one over the other on one
+    // drawn circle, its second sampling half a chord on: each drawn once.
+    const rims: readonly (readonly [number, number])[] = [
+      [5, 106],
+      [3.5, 90],
+      [2, 64]
+    ];
+    const twice = hidden.map((_, index) => {
+      const [radius, chords] = rims[index % 3]!;
+      const step = Math.PI / chords;
+      const [cx, cy] = [shapes[index * 7 + 1]!, shapes[index * 7 + 2]!];
+      return Float64Array.from(
+        arc(radius, step, step + 2 * Math.PI, chords).map(
+          (value, k) => value + (k % 2 ? cy : cx)
+        )
+      );
+    });
+    const both = [...hidden, ...twice];
+    const asPairs: ViewProjection = {
+      visible: [],
+      hidden: both,
+      hiddenSources: Uint32Array.from(both, (_, index) => index),
+      hiddenCurves: Int32Array.from(both, (_, index) => index % hidden.length),
+      hiddenCurveShapes: Float64Array.from(shapes),
+      bounds
+    };
+    const pairsVisible = timed({ visible: both, hidden: [], bounds });
+    const pairs = timed(asPairs);
+    expect(
+      pairs.page.strokes.filter((stroke) => stroke.kind === 'hidden')
+    ).toHaveLength(1200);
+    expect(pairs.best).toBeLessThanOrEqual(1.5 * pairsVisible.best + 10);
+  });
+
+  it('draws two straight edges on one line once, over the length either covers (#2439)', () => {
+    // Two hidden slot edges, 5 apart in depth, seen from the front: on the
+    // paper both run along y = 0, one over 0–100 and one over 2–99. Drawn
+    // twice, the second's dashes fill the first's gaps.
+    const edges = [
+      [0, 0, 0, 100, 0, 0],
+      [2, 5, 0, 99, 5, 0]
+    ];
+    const { classOf, shapes } = projectedCurveClasses(
+      edges.map((points) => ({ points, curve: { type: 'LINE' } })),
+      DRAWING_VIEW_FRAMES.front,
+      100
+    );
+    expect([...classOf]).toEqual([0, 0]);
+    const front = view(frontId, 'front');
+    const page = (hidden: number[][], curves: Int32Array) =>
+      composeSheetPage(
+        sheetOf([front]),
+        [
+          {
+            view: front,
+            projection: {
+              visible: [],
+              hidden: hidden.map((line) => Float64Array.from(line)),
+              hiddenSources: Uint32Array.from([1, 2]),
+              hiddenCurves: curves,
+              hiddenCurveShapes: shapes,
+              bounds: { minU: 0, minV: -1, maxU: 100, maxV: 1 }
+            }
+          }
+        ],
+        { projectName: 'Slot', units: 'mm' }
+      ).strokes.filter((stroke) => stroke.kind === 'hidden');
+    const once = page(
+      [
+        [0, 0, 100, 0],
+        [2, 0, 99, 0]
+      ],
+      Int32Array.from(classOf)
+    );
+    expect(once).toHaveLength(1);
+    expect(
+      Math.hypot(
+        once[0]!.points[2]! - once[0]!.points[0]!,
+        once[0]!.points[3]! - once[0]!.points[1]!
+      )
+    ).toBeCloseTo(100, 9);
+    // One reaching past the other carries the line on, drawn once.
+    const longer = page(
+      [
+        [0, 0, 60, 0],
+        [40, 0, 100, 0]
+      ],
+      Int32Array.from(classOf)
+    );
+    expect(longer).toHaveLength(1);
+    expect(longer[0]!.points).toHaveLength(6);
+    // Parallel lines 50 µm apart on the paper are two.
+    const apart = projectedCurveClasses(
+      [
+        [0, 0, 0, 100, 0, 0],
+        [2, 5, 0.05, 99, 5, 0.05]
+      ].map((points) => ({ points, curve: { type: 'LINE' } })),
+      DRAWING_VIEW_FRAMES.front,
+      100
+    );
+    expect([...apart.classOf]).toEqual([0, 1]);
+  });
+
+  it('draws each angle of two overlapping arcs once, in one dash run (#2439)', () => {
+    // On a 40 mm paper radius, arcs sampled every 10°, over 0–60° and
+    // 45–85°: the 55–65° chord of the second is half drawn already. It is
+    // cut at 60°, on the circle, and the rest carries on from there.
+    const degrees = Math.PI / 180;
+    const first = arc(40, 0, 60 * degrees, 6);
+    const second = [45, 55, 65, 75, 85].flatMap((d) => [
+      40 * Math.cos(d * degrees),
+      40 * Math.sin(d * degrees)
+    ]);
+    const runs = joinHiddenRuns(
+      [first, second],
+      [1, 2],
+      undefined,
+      onCircles([0, 0], [round(40)])
+    );
+    expect(runs).toHaveLength(1);
+    const angles: number[] = [];
+    for (let i = 0; i + 1 < runs[0]!.points.length; i += 2)
+      angles.push(
+        Math.atan2(runs[0]!.points[i + 1]!, runs[0]!.points[i]!) / degrees
+      );
+    // Each angle once, in order, from 0° to 85°, every point on the circle.
+    expect(angles.every((a, i) => i === 0 || a > angles[i - 1]!)).toBe(true);
+    expect(angles[0]).toBeCloseTo(0, 9);
+    expect(angles.at(-1)).toBeCloseTo(85, 9);
+    expect(angles.map((a) => Math.round(a))).toEqual([
+      0, 10, 20, 30, 40, 50, 60, 65, 75, 85
+    ]);
+    for (let i = 0; i + 1 < runs[0]!.points.length; i += 2)
+      expect(
+        Math.hypot(runs[0]!.points[i]!, runs[0]!.points[i + 1]!)
+      ).toBeCloseTo(40, 9);
   });
 
   it('takes two straight lines for one only where they are one', () => {
@@ -1415,20 +1568,46 @@ describe('one curve in space is one curve on the paper (#2439)', () => {
     ).toEqual([0, 1]);
   });
 
+  it('compares near-round ellipses the same in either order (#2439)', () => {
+    // Concentric, semi-axes (10, 9.9981) and (9.9999, 9.9990), their major
+    // axes square to each other, at a tolerance of 1 µm in 1 m of model.
+    const shapes = [
+      [HIDDEN_CURVE_CIRCLE, 0, 0, 10, 0, 0, 9.9981],
+      [HIDDEN_CURVE_CIRCLE, 0, 0, 0, 9.9999, 9.999, 0]
+    ];
+    const one = sameProjectedCurves(shapes.flat(), 1e-3);
+    const other = sameProjectedCurves([...shapes].reverse().flat(), 1e-3);
+    expect(one).toEqual([0, 1]);
+    expect(other).toEqual([0, 1]);
+    // Two round ones within the tolerance are one, whichever way they lie.
+    expect(
+      sameProjectedCurves(
+        [
+          [HIDDEN_CURVE_CIRCLE, 0, 0, 10, 0, 0, 9.9995],
+          [HIDDEN_CURVE_CIRCLE, 0, 0, 0, 9.9999, 9.9996, 0]
+        ].flat(),
+        1e-3
+      )
+    ).toEqual([0, 0]);
+  });
+
   it('names a straight edge by the line it lies on', () => {
     const { classOf, shapes } = projectedCurveClasses(
       [
         line([0, 0, 0, 10, 0, 0]),
         // Further along the same line, the other way: the same line.
         line([20, 0, 0, 5, 0, 0]),
-        // 1 µm beside it, and an edge called straight that is not.
-        line([0, 1e-3, 0, 10, 1e-3, 0]),
-        line([0, 0, 0, 5, 1, 0, 10, 0, 0])
+        // 1 µm beside it on the paper, and an edge called straight that is
+        // not.
+        line([0, 0, 1e-3, 10, 0, 1e-3]),
+        line([0, 0, 0, 5, 1, 0, 10, 0, 0]),
+        // 1 µm behind it: another line in space, one on the paper.
+        line([0, 1e-3, 0, 10, 1e-3, 0])
       ],
       DRAWING_VIEW_FRAMES.front,
       20
     );
-    expect([...classOf]).toEqual([0, 0, 1, -1]);
+    expect([...classOf]).toEqual([0, 0, 1, -1, 0]);
     expect(shapes[0]).toBe(HIDDEN_CURVE_LINE);
   });
 });

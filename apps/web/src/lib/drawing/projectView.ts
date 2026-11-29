@@ -98,8 +98,9 @@ export interface ViewProjection {
    * #2439: for each line of `hidden`, the exact curve in space it lies on,
    * as an index into `hiddenCurveShapes`, or -1 when it lies on none the
    * kernel names (a spline, a silhouette). Lines of one curve are the same
-   * place on the paper, whatever the scale, and so are lines of two circles
-   * that project onto one curve; lines of two curves that project apart are
+   * place on the paper, whatever the scale, and so are lines of two circles,
+   * or two straight lines, that project onto one curve; lines of two curves
+   * that project apart are
    * two, however close (`projectedCurveClasses`). Absent on a projection made
    * before this was recorded.
    */
@@ -108,7 +109,8 @@ export interface ViewProjection {
    * Per curve `hiddenCurves` names, `HIDDEN_CURVE_STRIDE` numbers: its kind
    * (`HIDDEN_CURVE_LINE` or `HIDDEN_CURVE_CIRCLE`), then, for a circle, its
    * projection `c + a·cos t + b·sin t` in model units as `cu, cv, au, av,
-   * bu, bv` (zeros for a line).
+   * bu, bv`; for a line, a point's projection and its direction's, `pu, pv,
+   * du, dv, 0, 0`.
    */
   hiddenCurveShapes?: Float64Array;
   /** Extent of everything the view draws, or null for an empty view. */
@@ -1396,7 +1398,8 @@ function canonicalAxis(
  * (a spline, a silhouette, an edge given no curve) is in no class: -1. Two
  * curves are one within `CURVE_SAME_REL` of `size`, the model's extent.
  * Two circles whose projections coincide within that, in model units, are
- * then drawn as one class (`sameProjectedCircles`).
+ * then drawn as one class, and so are two straight lines whose projections
+ * lie on one line (`sameProjectedCurves`).
  */
 export function projectedCurveClasses(
   lines: readonly {
@@ -1504,18 +1507,27 @@ export function projectedCurveClasses(
       )
         return;
     }
-    // Named by its point nearest the origin, and its direction.
+    // Named by its point nearest the origin, and its direction; drawn
+    // through that point's projection along its direction's.
     const foot = px * ux + py * uy + pz * uz;
+    const [fx, fy, fz] = [px - foot * ux, py - foot * uy, pz - foot * uz];
     classOf[index] = classFor(
       HIDDEN_CURVE_LINE,
-      [px - foot * ux, py - foot * uy, pz - foot * uz],
+      [fx, fy, fz],
       [ux, uy, uz],
-      [0, 0, 0, 0, 0, 0]
+      [
+        dot(frame.x, fx, fy, fz),
+        dot(frame.up, fx, fy, fz),
+        dot(frame.x, ux, uy, uz),
+        dot(frame.up, ux, uy, uz),
+        0,
+        0
+      ]
     );
   });
   // Two circles that project onto one curve (a bore's two rims seen along
   // its axis) are drawn as one: the later's lines are the earlier's.
-  const drawnAs = sameProjectedCircles(shapes, tolerance);
+  const drawnAs = sameProjectedCurves(shapes, tolerance);
   for (let index = 0; index < classOf.length; index += 1)
     if (classOf[index]! >= 0) classOf[index] = drawnAs[classOf[index]!]!;
   return { classOf, shapes: Float64Array.from(shapes) };
@@ -1523,27 +1535,76 @@ export function projectedCurveClasses(
 
 /**
  * #2439: for each class of `shapes` (`HIDDEN_CURVE_STRIDE` numbers each),
- * the first class it is drawn as: a circle whose projection is an earlier
- * circle's, within `tolerance` in model units, is drawn as that one, and
- * every other class as itself. Two projections are one when they share a
- * centre, semi-axes and, where they are not round, the direction of the
- * major axis: their major axis's ends lie within `tolerance` of each
- * other's. So a bore's top and bottom rims seen along its axis are one
- * line, drawn once over the angles either covers, and a Ø50.00 rim and a
- * Ø50.15 one are two, at any scale. Straight lines are left as they are.
+ * the first class it is drawn as: a curve whose projection is an earlier
+ * one's of its kind, within `tolerance` in model units, is drawn as that
+ * one, and every other class as itself.
+ *
+ * Two circles' projections are one when they share a centre, semi-axes
+ * and, unless both are round, the direction of the major axis: their major
+ * axis's ends lie within `tolerance` of each other's. So a bore's top and
+ * bottom rims seen along its axis are one line, drawn once over the angles
+ * either covers, and a Ø50.00 rim and a Ø50.15 one are two, at any scale.
+ * Two straight lines' projections are one when they run the same way (to
+ * within `tolerance` over the model's extent) on one line (to within
+ * `tolerance` of it): two slot edges, one over the other, are drawn once
+ * over the length either covers. A line seen end-on is left as it is.
  */
-function sameProjectedCircles(
+export function sameProjectedCurves(
   shapes: readonly number[],
   tolerance: number
 ): number[] {
   const count = Math.floor(shapes.length / HIDDEN_CURVE_STRIDE);
   const drawnAs = Array.from({ length: count }, (_, id) => id);
   const quantum = 1e3 * tolerance;
+  /** How far a unit direction's components weigh, as lengths. */
+  const reach = tolerance / CURVE_SAME_REL;
   /** Each circle's centre, semi-axes and major axis end, by class. */
   const known = new Map<number, number[]>();
   const filed = new Map<string, number[]>();
+  /** Each line's offset and weighted direction, by class. */
+  const lineKnown = new Map<number, number[]>();
+  const lineFiled = new Map<string, number[]>();
   for (let id = 0; id < count; id += 1) {
     const at = id * HIDDEN_CURVE_STRIDE;
+    if (shapes[at] === HIDDEN_CURVE_LINE) {
+      const [pu, pv, du, dv] = shapes.slice(at + 1, at + 5) as [
+        number,
+        number,
+        number,
+        number
+      ];
+      const length = Math.hypot(du, dv);
+      if (!(length > CURVE_SAME_REL)) continue;
+      const sign =
+        Math.abs(du) >= Math.abs(dv) - 1e-9 ? Math.sign(du) : Math.sign(dv);
+      const [ux, uy] = [(sign * du) / length, (sign * dv) / length];
+      const place = [pv * ux - pu * uy, ux * reach, uy * reach];
+      let found = -1;
+      for (const cell of nearCells(place, quantum, tolerance)) {
+        for (const other of lineFiled.get(cell) ?? []) {
+          const them = lineKnown.get(other)!;
+          if (
+            place.every((value, i) => Math.abs(value - them[i]!) <= tolerance)
+          ) {
+            found = other;
+            break;
+          }
+        }
+        if (found >= 0) break;
+      }
+      if (found >= 0) {
+        drawnAs[id] = found;
+        continue;
+      }
+      lineKnown.set(id, place);
+      const key = place
+        .map((value) => `${Math.floor(value / quantum)},`)
+        .join('');
+      const list = lineFiled.get(key);
+      if (list) list.push(id);
+      else lineFiled.set(key, [id]);
+      continue;
+    }
     if (shapes[at] !== HIDDEN_CURVE_CIRCLE) continue;
     const [cu, cv, au, av, bu, bv] = shapes.slice(at + 1, at + 7) as [
       number,
@@ -1580,9 +1641,11 @@ function sameProjectedCircles(
         const them = known.get(other)!;
         if (!place.every((value, i) => Math.abs(value - them[i]!) <= tolerance))
           continue;
-        // Round, a circle has no major axis to agree on; else its ends
-        // agree either way round.
-        const round = major - minor <= tolerance;
+        // Both round, neither has a major axis to agree on; else the
+        // ends agree either way round. Asked of both, so the answer does
+        // not hang on which came first.
+        const round =
+          major - minor <= tolerance && them[2]! - them[3]! <= tolerance;
         const [ex, ey] = [own[4]!, own[5]!];
         const [fx, fy] = [them[4]!, them[5]!];
         if (

@@ -37,16 +37,26 @@ export function viewLabelBaselineMm(input: {
   const ascent = 0.8 * sizeMm;
   const notes = input.texts.flatMap((text) => {
     if (text.text.length === 0) return [];
+    // The text's box, descenders to capitals, turned as the page turns it
+    // (a vertical dimension's value), and the upright box around that.
     const width = textWidthMm(text.text, text.sizeMm, text.bold);
-    const minX =
-      text.x -
-      (text.align === 'middle' ? width / 2 : text.align === 'end' ? width : 0);
+    const shift =
+      text.align === 'middle' ? width / 2 : text.align === 'end' ? width : 0;
+    const radians = ((text.angleDeg ?? 0) * Math.PI) / 180;
+    const [cos, sin] = [Math.cos(radians), Math.sin(radians)];
+    const xs: number[] = [];
+    const ys: number[] = [];
+    for (const along of [-shift, width - shift])
+      for (const up of [-0.25 * text.sizeMm, text.sizeMm]) {
+        xs.push(text.x + cos * along - sin * up);
+        ys.push(text.y + sin * along + cos * up);
+      }
     return [
       {
-        minX,
-        maxX: minX + width,
-        minY: text.y - 0.25 * text.sizeMm,
-        maxY: text.y + text.sizeMm
+        minX: Math.min(...xs),
+        maxX: Math.max(...xs),
+        minY: Math.min(...ys),
+        maxY: Math.max(...ys)
       }
     ];
   });
