@@ -29,6 +29,7 @@ import {
   projectedCurveClasses,
   triangleSag,
   projectView,
+  type ProjectionBodyInput,
   type ViewProjection
 } from '../apps/web/src/lib/drawing/projectView';
 import { projectionBodyInput } from '../apps/web/src/lib/drawing/sheetSources';
@@ -1331,25 +1332,32 @@ describe('one curve in space is one curve on the paper (#2439)', () => {
   });
 
   it('names a circle by its centre, axis and radius, whatever its pieces', () => {
+    const lines = [
+      // The halves of a Ø50 rim, split at its seam, the second with its
+      // axis the other way round.
+      { points: [], curve: circle(25) },
+      { points: [], curve: circle(25, undefined, { x: 0, y: 0, z: -1 }) },
+      // A Ø50.15 rim about the same axis, and a Ø50 one 1 µm further on.
+      { points: [], curve: circle(25.075) },
+      { points: [], curve: circle(25, { x: 0, y: 0, z: 1e-3 }) },
+      // A circle the kernel would not prove, a spline and an edge with no
+      // curve: on none.
+      { points: [], curve: { type: 'CIRCLE' } as EdgeCurve },
+      { points: [0, 0, 0, 1, 1, 0], curve: { type: 'BSPLINE_CURVE' } },
+      { points: [0, 0, 0, 1, 1, 0], curve: null }
+    ];
+    // Seen from the side, the rim 1 µm on is a line of its own.
+    expect([
+      ...projectedCurveClasses(lines, DRAWING_VIEW_FRAMES.front, 60).classOf
+    ]).toEqual([0, 0, 1, 2, -1, -1, -1]);
+    // Seen along the axis it projects onto the first: drawn as that one.
+    // The Ø50.15 rim, 75 µm out, stays a circle of its own.
     const { classOf, shapes } = projectedCurveClasses(
-      [
-        // The halves of a Ø50 rim, split at its seam, the second with its
-        // axis the other way round.
-        { points: [], curve: circle(25) },
-        { points: [], curve: circle(25, undefined, { x: 0, y: 0, z: -1 }) },
-        // A Ø50.15 rim about the same axis, and a Ø50 one 1 µm further on.
-        { points: [], curve: circle(25.075) },
-        { points: [], curve: circle(25, { x: 0, y: 0, z: 1e-3 }) },
-        // A circle the kernel would not prove, a spline and an edge with no
-        // curve: on none.
-        { points: [], curve: { type: 'CIRCLE' } },
-        { points: [0, 0, 0, 1, 1, 0], curve: { type: 'BSPLINE_CURVE' } },
-        { points: [0, 0, 0, 1, 1, 0], curve: null }
-      ],
+      lines,
       DRAWING_VIEW_FRAMES.top,
       60
     );
-    expect([...classOf]).toEqual([0, 0, 1, 2, -1, -1, -1]);
+    expect([...classOf]).toEqual([0, 0, 1, 0, -1, -1, -1]);
     // Seen along its axis, a circle of its own radius about its centre.
     const [kind, cu, cv, au, av, bu, bv] = shapes.slice(0, 7);
     expect(kind).toBe(HIDDEN_CURVE_CIRCLE);
@@ -1357,6 +1365,54 @@ describe('one curve in space is one curve on the paper (#2439)', () => {
     expect(Math.hypot(au!, av!)).toBeCloseTo(25, 12);
     expect(Math.hypot(bu!, bv!)).toBeCloseTo(25, 12);
     expect(au! * bu! + av! * bv!).toBeCloseTo(0, 12);
+  });
+
+  it('draws two circles as one only where their projections coincide (#2439)', () => {
+    const tilted = (
+      axis: { x: number; y: number; z: number },
+      center = { x: 0, y: 0, z: 0 }
+    ) => {
+      const length = Math.hypot(axis.x, axis.y, axis.z);
+      return circle(10, center, {
+        x: axis.x / length,
+        y: axis.y / length,
+        z: axis.z / length
+      });
+    };
+    const classes = (curves: EdgeCurve[]) => [
+      ...projectedCurveClasses(
+        curves.map((curve) => ({ points: [], curve })),
+        DRAWING_VIEW_FRAMES.top,
+        60
+      ).classOf
+    ];
+    // Coaxial rims 12 apart along their axis, seen along it: one curve.
+    // Ø20.0 and Ø20.1 rims, or Ø50.00 and Ø50.15, so seen: two.
+    expect(classes([circle(10), circle(10, { x: 0, y: 0, z: -12 })])).toEqual([
+      0, 0
+    ]);
+    expect(
+      classes([circle(10), circle(10.05, { x: 0, y: 0, z: -12 })])
+    ).toEqual([0, 1]);
+    expect(
+      classes([circle(25), circle(25.075, { x: 0, y: 0, z: -12 })])
+    ).toEqual([0, 1]);
+    // Two rims tilted alike, one 12 under the other, project onto one
+    // ellipse; tilted as far the other way round, the same centre and
+    // semi-axes turned a quarter: two.
+    expect(
+      classes([
+        tilted({ x: 1, y: 0, z: 2 }),
+        tilted({ x: 1, y: 0, z: 2 }, { x: 0, y: 0, z: -12 })
+      ])
+    ).toEqual([0, 0]);
+    expect(
+      classes([tilted({ x: 1, y: 0, z: 2 }), tilted({ x: 0, y: 1, z: 2 })])
+    ).toEqual([0, 1]);
+    // A rim offset sideways by 1 µm is a circle of its own.
+    expect(
+      classes([circle(10), circle(10, { x: 1e-3, y: 0, z: -12 })])
+    ).toEqual([0, 1]);
   });
 
   it('names a straight edge by the line it lies on', () => {
@@ -1374,6 +1430,79 @@ describe('one curve in space is one curve on the paper (#2439)', () => {
     );
     expect([...classOf]).toEqual([0, 0, 1, -1]);
     expect(shapes[0]).toBe(HIDDEN_CURVE_LINE);
+  });
+});
+
+describe('a blind bore seen from its closed side prints one dashed loop (#2439)', () => {
+  /**
+   * `fixtures/drawing/blind-bore.openzcad`: a 40 x 40 x 20 plate with a
+   * Ø10 bore 12 deep up from its bottom face. Seen from the top, both rims
+   * (at the bottom face and at the bore's floor) are hidden, and project
+   * onto one Ø10 circle: two curves in space, one line on the paper.
+   */
+  let input: ReturnType<typeof projectionBodyInput>;
+  let tessellated: ProjectionBodyInput;
+
+  beforeAll(async () => {
+    const file = JSON.parse(
+      readFileSync(
+        new URL('./fixtures/drawing/blind-bore.openzcad', import.meta.url),
+        'utf8'
+      )
+    ) as { document: ProjectDocument };
+    const document = normalizeDocument(file.document);
+    const bodyId = document.bodyOrder.at(-1)!;
+    const synced = await adapter.syncDocument(document);
+    expect(synced.warnings).toEqual([]);
+    input = projectionBodyInput(synced.bodyRepresentations[bodyId]!);
+    const meshed = await adapter.drawingTessellation(document, [bodyId]);
+    tessellated = meshed[bodyId]!;
+  });
+
+  it.each([1, 5])('from either input, at %i:1', (numerator) => {
+    for (const body of [input!, tessellated]) {
+      const projection = projectView({
+        orientation: 'top',
+        hiddenLines: true,
+        bodies: [body]
+      });
+      // Both rims are hidden, each a line of its own edge on the circle.
+      const onBore = projection.hidden.flatMap((line, index) => {
+        for (let i = 0; i + 1 < line.length; i += 2)
+          if (Math.abs(Math.hypot(line[i]! - 20, line[i + 1]! - 20) - 5) > 0.01)
+            return [];
+        return [index];
+      });
+      expect(
+        new Set(onBore.map((index) => projection.hiddenSources![index]))
+      ).toHaveProperty('size', 2);
+      expect(
+        new Set(onBore.map((index) => projection.hiddenCurves![index]))
+      ).toHaveProperty('size', 1);
+      const drawn = view(frontId, 'top', {
+        bodyIds: ['b' as DrawingView['bodyIds'][number]],
+        centerMm: { x: 210, y: 148 }
+      });
+      const sheet: DrawingSheet = {
+        ...sheetOf([drawn]),
+        scale: { numerator, denominator: 1 }
+      };
+      const hidden = composeSheetPage(sheet, [{ view: drawn, projection }], {
+        projectName: 'Blind bore',
+        units: 'mm'
+      }).strokes.filter((stroke) => stroke.kind === 'hidden');
+      // One closed run once round the circle: no second loop to put its
+      // dashes in the first one's gaps.
+      expect(hidden).toHaveLength(1);
+      expect(hidden[0]!.closed).toBe(true);
+      const points: [number, number][] = [];
+      for (let i = 0; i + 1 < hidden[0]!.points.length; i += 2)
+        points.push([hidden[0]!.points[i]!, hidden[0]!.points[i + 1]!]);
+      expect(perimeter(points, true)).toBeCloseTo(
+        2 * Math.PI * 5 * numerator,
+        0
+      );
+    }
   });
 });
 

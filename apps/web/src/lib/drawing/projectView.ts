@@ -98,8 +98,9 @@ export interface ViewProjection {
    * #2439: for each line of `hidden`, the exact curve in space it lies on,
    * as an index into `hiddenCurveShapes`, or -1 when it lies on none the
    * kernel names (a spline, a silhouette). Lines of one curve are the same
-   * place on the paper, whatever the scale; lines of two curves are two,
-   * however close (`projectedCurveClasses`). Absent on a projection made
+   * place on the paper, whatever the scale, and so are lines of two circles
+   * that project onto one curve; lines of two curves that project apart are
+   * two, however close (`projectedCurveClasses`). Absent on a projection made
    * before this was recorded.
    */
   hiddenCurves?: Int32Array;
@@ -1394,6 +1395,8 @@ function canonicalAxis(
  * `LINE` whose points all lie on the line through its ends. Anything else
  * (a spline, a silhouette, an edge given no curve) is in no class: -1. Two
  * curves are one within `CURVE_SAME_REL` of `size`, the model's extent.
+ * Two circles whose projections coincide within that, in model units, are
+ * then drawn as one class (`sameProjectedCircles`).
  */
 export function projectedCurveClasses(
   lines: readonly {
@@ -1510,7 +1513,102 @@ export function projectedCurveClasses(
       [0, 0, 0, 0, 0, 0]
     );
   });
+  // Two circles that project onto one curve (a bore's two rims seen along
+  // its axis) are drawn as one: the later's lines are the earlier's.
+  const drawnAs = sameProjectedCircles(shapes, tolerance);
+  for (let index = 0; index < classOf.length; index += 1)
+    if (classOf[index]! >= 0) classOf[index] = drawnAs[classOf[index]!]!;
   return { classOf, shapes: Float64Array.from(shapes) };
+}
+
+/**
+ * #2439: for each class of `shapes` (`HIDDEN_CURVE_STRIDE` numbers each),
+ * the first class it is drawn as: a circle whose projection is an earlier
+ * circle's, within `tolerance` in model units, is drawn as that one, and
+ * every other class as itself. Two projections are one when they share a
+ * centre, semi-axes and, where they are not round, the direction of the
+ * major axis: their major axis's ends lie within `tolerance` of each
+ * other's. So a bore's top and bottom rims seen along its axis are one
+ * line, drawn once over the angles either covers, and a Ø50.00 rim and a
+ * Ø50.15 one are two, at any scale. Straight lines are left as they are.
+ */
+function sameProjectedCircles(
+  shapes: readonly number[],
+  tolerance: number
+): number[] {
+  const count = Math.floor(shapes.length / HIDDEN_CURVE_STRIDE);
+  const drawnAs = Array.from({ length: count }, (_, id) => id);
+  const quantum = 1e3 * tolerance;
+  /** Each circle's centre, semi-axes and major axis end, by class. */
+  const known = new Map<number, number[]>();
+  const filed = new Map<string, number[]>();
+  for (let id = 0; id < count; id += 1) {
+    const at = id * HIDDEN_CURVE_STRIDE;
+    if (shapes[at] !== HIDDEN_CURVE_CIRCLE) continue;
+    const [cu, cv, au, av, bu, bv] = shapes.slice(at + 1, at + 7) as [
+      number,
+      number,
+      number,
+      number,
+      number,
+      number
+    ];
+    // Semi-axes from [a b]: the square roots of the eigenvalues of
+    // a·aᵀ + b·bᵀ, the major one along its leading eigenvector.
+    const [xx, xy, yy] = [
+      au * au + bu * bu,
+      au * av + bu * bv,
+      av * av + bv * bv
+    ];
+    const mean = (xx + yy) / 2;
+    const spread = Math.hypot((xx - yy) / 2, xy);
+    const major = Math.sqrt(mean + spread);
+    const minor = Math.sqrt(Math.max(0, mean - spread));
+    const angle = Math.atan2(2 * xy, xx - yy) / 2;
+    const own = [
+      cu,
+      cv,
+      major,
+      minor,
+      major * Math.cos(angle),
+      major * Math.sin(angle)
+    ];
+    const place = own.slice(0, 4);
+    let found = -1;
+    for (const cell of nearCells(place, quantum, tolerance)) {
+      for (const other of filed.get(cell) ?? []) {
+        const them = known.get(other)!;
+        if (!place.every((value, i) => Math.abs(value - them[i]!) <= tolerance))
+          continue;
+        // Round, a circle has no major axis to agree on; else its ends
+        // agree either way round.
+        const round = major - minor <= tolerance;
+        const [ex, ey] = [own[4]!, own[5]!];
+        const [fx, fy] = [them[4]!, them[5]!];
+        if (
+          round ||
+          Math.hypot(ex - fx, ey - fy) <= tolerance ||
+          Math.hypot(ex + fx, ey + fy) <= tolerance
+        ) {
+          found = other;
+          break;
+        }
+      }
+      if (found >= 0) break;
+    }
+    if (found >= 0) {
+      drawnAs[id] = found;
+      continue;
+    }
+    known.set(id, own);
+    const key = place
+      .map((value) => `${Math.floor(value / quantum)},`)
+      .join('');
+    const list = filed.get(key);
+    if (list) list.push(id);
+    else filed.set(key, [id]);
+  }
+  return drawnAs;
 }
 
 /** Projects the bodies of one view into visible and hidden polylines. */
