@@ -7166,12 +7166,14 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       props.onStatus(refusal);
       return;
     }
-    run(
+    const stored = run(
       commandFactories.updateDrawingAnnotation(
         { sheetId: sheet.sheetId, annotation: repaired },
         repaired.kind === 'note' ? 'Re-pick note leader' : 'Re-pick dimension'
       )
     );
+    // A refused update keeps the annotation, and its refusal stays shown.
+    if (!stored) return;
     const notice = repairNotice(previous, repaired);
     if (notice) props.onStatus(notice);
   };
