@@ -223,6 +223,53 @@ describe('exportMesh (I04)', () => {
     });
   });
 
+  /**
+   * #2080: a mesh over its limit that the user accepted is named in the
+   * export's summary, and never reaches the writer as an option.
+   */
+  it('hands an accepted over-limit deviation to the summary, not the writer', async () => {
+    const overLimit = { measured: 0.0991, limit: 0.08 };
+    const { input, jobs, exportModel } = request({
+      options: { angularTolerance: 0.3, overLimit }
+    });
+    exportMesh(input);
+    const produced = await jobs[0]!.produce({
+      signal: new AbortController().signal,
+      onState: () => {}
+    });
+    expect(produced.overLimit).toEqual(overLimit);
+    const options = (exportModel.mock.calls[0] as unknown[])[3] as object;
+    expect(options).not.toHaveProperty('overLimit');
+    expect(options).toMatchObject({ deflection: 0.05, angularTolerance: 0.3 });
+  });
+
+  it('says nothing of tolerance for a mesh within its limit', async () => {
+    const { input, jobs } = request();
+    exportMesh(input);
+    const produced = await jobs[0]!.produce({
+      signal: new AbortController().signal,
+      onState: () => {}
+    });
+    expect(produced).not.toHaveProperty('overLimit');
+  });
+
+  it('carries an accepted overrun through a package, never to its writers', async () => {
+    const overLimit = { measured: 0.0991, limit: 0.08 };
+    const { input, jobs, exportModel } = request({
+      options: { extraFormats: ['3mf'], overLimit }
+    });
+    exportMesh(input);
+    const produced = await jobs[0]!.produce({
+      signal: new AbortController().signal,
+      onState: () => {}
+    });
+    expect(produced.overLimit).toEqual(overLimit);
+    expect(exportModel).toHaveBeenCalledTimes(2);
+    for (const call of exportModel.mock.calls as unknown[][]) {
+      expect(call[3]).not.toHaveProperty('overLimit');
+    }
+  });
+
   it('refuses one file per body of a configuration not on screen', () => {
     const base = request();
     const { input, jobs, statuses } = request({

@@ -1,7 +1,9 @@
 import { beforeAll, describe, expect, it } from 'vitest';
+import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   addPrimitiveFeature,
   createProjectDocument,
+  getLatestBodyId,
   transformBody
 } from '@openzcad/document-core';
 import {
@@ -9,6 +11,11 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import {
+  exceedsTolerance,
+  tighterMeshDeflection,
+  worstMeshCheck
+} from '../apps/web/src/lib/meshTolerance';
 
 /**
  * What a mesh export's tolerances buy, measured rather than trusted
@@ -211,5 +218,206 @@ describe('mesh export tolerance on an R10 cylinder', () => {
         angularTolerance: Math.PI
       })
     ).rejects.toThrow(/90°/);
+  });
+});
+
+/**
+ * #2080: watertight is not within tolerance. The issue's pump housing (a
+ * Ø120 flange, a Ø76 hub and a Ø14 radial port) checked watertight at Fine
+ * yet measured 0.027 mm against the 0.02 mm allowed. The same shape does
+ * here, at Draft to keep the suite quick (0.214 mm of 0.2; Fine measures
+ * 0.0269 mm of 0.02): the mesher takes its chord deviation as a target, and
+ * on the hub wall the port trims it overshoots. The measurement is right (an
+ * analytic distance to the hub cylinder alone already exceeds the limit),
+ * and remeshing at the tighter deviation Refine asks for brings the mesh
+ * within it.
+ */
+describe(
+  'a watertight mesh over its limit (#2080)',
+  { timeout: 120_000 },
+  () => {
+    const LIMIT = 0.2;
+    let adapter: ExactKernelAdapter;
+    let document: ProjectDocument;
+
+    beforeAll(async () => {
+      adapter = await createExactKernelAdapter();
+      const manager = new CommandManager(
+        createProjectDocument('Pump housing', toUserId('user_tolerance'))
+      );
+      manager.execute(
+        commandFactories.addPrimitive({
+          name: 'Flange',
+          primitiveKind: 'cylinder',
+          dimensions: { radius: '60', height: '14' }
+        })
+      );
+      const flange = getLatestBodyId(manager.document)!;
+      manager.execute(
+        commandFactories.addPrimitive({
+          name: 'Hub',
+          primitiveKind: 'cylinder',
+          dimensions: { radius: '38', height: '30' }
+        })
+      );
+      const hub = getLatestBodyId(manager.document)!;
+      manager.execute(
+        commandFactories.transformBody({
+          name: 'Raise hub',
+          targetBodyId: hub,
+          translation: { x: 0, y: 0, z: 12 }
+        })
+      );
+      manager.execute(
+        commandFactories.booleanBodies({
+          name: 'Flange + hub',
+          operation: 'union',
+          targetBodyIds: [flange, hub]
+        })
+      );
+      const housing = getLatestBodyId(manager.document)!;
+      manager.execute(
+        commandFactories.addPrimitive({
+          name: 'Port',
+          primitiveKind: 'cylinder',
+          dimensions: { radius: '7', height: '100' }
+        })
+      );
+      const port = getLatestBodyId(manager.document)!;
+      manager.execute(
+        commandFactories.transformBody({
+          name: 'Radial port',
+          targetBodyId: port,
+          rotationDeg: { x: 0, y: 90, z: 0 },
+          translation: { x: -50, y: 0, z: 23 }
+        })
+      );
+      manager.execute(
+        commandFactories.booleanBodies({
+          name: 'Cut port',
+          operation: 'subtract',
+          targetBodyIds: [housing, port]
+        })
+      );
+      document = {
+        ...manager.document,
+        derived: await adapter.syncDocument(manager.document)
+      };
+    }, 120_000);
+
+    const bodyIds = () => [...document.derived.exportableBodyIds];
+
+    it('checks watertight while measuring over the limit, and the measurement holds', async () => {
+      expect(document.derived.warnings).toEqual([]);
+      expect(bodyIds()).toHaveLength(1);
+      const report = await adapter.meshQuality(document, bodyIds(), LIMIT);
+      expect(report.watertight).toBe(true);
+      expect(report.bodies[0]!.boundaryEdges).toBe(0);
+      expect(report.bodies[0]!.nonManifoldEdges).toBe(0);
+      // Two results, not one: closed, and over the limit asked for.
+      expect(exceedsTolerance(report.maxDeviation, LIMIT)).toBe(true);
+      expect(report.sampled).toBe(false);
+
+      // Independently: the written hub-wall facets' edge midpoints and
+      // centroids against the exact Ø76 cylinder are over the limit too, and
+      // the check (which measures every face) found at least that much.
+      const bytes = await adapter.exportMesh(document, bodyIds(), {
+        format: 'stl-binary',
+        deflection: LIMIT
+      });
+      const view = new DataView(
+        bytes.buffer,
+        bytes.byteOffset,
+        bytes.byteLength
+      );
+      const facets = view.getUint32(80, true);
+      expect(facets).toBe(report.triangleCount);
+      const offHub = (p: readonly number[]) => Math.hypot(p[0]!, p[1]!) - 38;
+      let hubWorst = 0;
+      for (let facet = 0; facet < facets; facet += 1) {
+        const base = 84 + facet * 50 + 12;
+        const c = [0, 1, 2].map((k) => [
+          view.getFloat32(base + k * 12, true),
+          view.getFloat32(base + k * 12 + 4, true),
+          view.getFloat32(base + k * 12 + 8, true)
+        ]);
+        const zs = c.map((p) => p[2]!);
+        if (Math.max(...zs) - Math.min(...zs) < 1e-4) continue;
+        if (!c.every((p) => Math.abs(offHub(p)) < 1e-3)) continue;
+        const samples = [
+          [0, 1],
+          [1, 2],
+          [2, 0]
+        ].map(([a, b]) => c[a!]!.map((v, i) => (v + c[b!]![i]!) / 2));
+        samples.push(c[0]!.map((v, i) => (v + c[1]![i]! + c[2]![i]!) / 3));
+        for (const p of samples) hubWorst = Math.max(hubWorst, -offHub(p));
+      }
+      expect(exceedsTolerance(hubWorst, LIMIT)).toBe(true);
+      expect(hubWorst).toBeLessThanOrEqual(report.maxDeviation + 1e-6);
+    });
+
+    it('comes within the limit at the tighter deviation Refine asks for, and writes that mesh', async () => {
+      const first = await adapter.meshQuality(document, bodyIds(), LIMIT);
+      const tighter = tighterMeshDeflection(LIMIT, LIMIT, first.maxDeviation)!;
+      expect(tighter).toBeLessThan(LIMIT);
+      const refined = await adapter.meshQuality(document, bodyIds(), tighter);
+      expect(refined.watertight).toBe(true);
+      expect(exceedsTolerance(refined.maxDeviation, LIMIT)).toBe(false);
+      expect(refined.triangleCount).toBeGreaterThan(first.triangleCount);
+      // The export at that deviation is the mesh the refine checked.
+      const bytes = await adapter.exportMesh(document, bodyIds(), {
+        format: 'stl-binary',
+        deflection: tighter
+      });
+      expect(
+        new DataView(
+          bytes.buffer,
+          bytes.byteOffset,
+          bytes.byteLength
+        ).getUint32(80, true)
+      ).toBe(refined.triangleCount);
+    });
+  }
+);
+
+/**
+ * #2080 review round 1: a package of a glTF (meshed in millimetres) and an
+ * STL in centimetres is two meshes, and they need not agree. On the far,
+ * tilted plate the float32 corners round on a different grid in each unit:
+ * at a 0.010 mm limit the glTF's mesh fits and the STL's does not, so the
+ * check must measure both and hold the package on the worse.
+ */
+describe('a package meshed in two units (#2080)', { timeout: 60_000 }, () => {
+  it('measures each unit, and the worse one decides', async () => {
+    const adapter = await createExactKernelAdapter();
+    let far = addPrimitiveFeature(
+      createProjectDocument('Far plate', toUserId('user_tolerance')),
+      {
+        name: 'Plate',
+        primitiveKind: 'box',
+        dimensions: { width: 20, height: 10, depth: 5 }
+      }
+    );
+    far = transformBody(far, {
+      name: 'Tilt and send far away',
+      targetBodyId: far.bodyOrder.at(-1)!,
+      rotationDeg: { x: 31, y: 17, z: 23 },
+      translation: { x: 250_000, y: -180_000, z: 90_000 }
+    }).document;
+    far = { ...far, derived: await adapter.syncDocument(far) };
+    const ids = [...far.derived.exportableBodyIds];
+    const LIMIT = 0.01;
+    const mm = await adapter.meshQuality(far, ids, LIMIT);
+    const cm = await adapter.meshQuality(far, ids, LIMIT, { units: 'cm' });
+    expect(mm.watertight && cm.watertight).toBe(true);
+    expect(exceedsTolerance(mm.maxDeviation, LIMIT)).toBe(false);
+    expect(exceedsTolerance(cm.maxDeviation, LIMIT)).toBe(true);
+    const { result, worstUnits } = worstMeshCheck([
+      { units: 'mm', result: mm },
+      { units: 'cm', result: cm }
+    ]);
+    expect(worstUnits).toBe('cm');
+    expect(exceedsTolerance(result.maxDeviation, LIMIT)).toBe(true);
+    adapter.dispose();
   });
 });

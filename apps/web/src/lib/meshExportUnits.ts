@@ -75,11 +75,16 @@ function listed(items: readonly string[]): string {
  * behind a format that declares one, and the export unit is never hidden
  * behind glTF's metres. Millimetres are no exception: a 3MF that declares
  * them says nothing for the STL beside it.
+ *
+ * `readyForSlicing: false` (#2080) drops the claim from the millimetre
+ * sentence once a check has found the mesh is not, because it is open or
+ * strays further from the model than the limit chosen.
  */
 export function meshExportUnitsSentence(
   scopeLabel: string,
   formats: readonly MeshExportUnitFormat[],
-  units: UnitSystem
+  units: UnitSystem,
+  { readyForSlicing = true }: { readyForSlicing?: boolean } = {}
 ): string {
   const unique = [...new Set(formats)];
   const unitName = MESH_EXPORT_UNIT_NAMES[units];
@@ -97,7 +102,9 @@ export function meshExportUnitsSentence(
   }
   if (unique.length === 1) {
     if (units === 'mm') {
-      return `Exports ${scopeLabel} in millimeters, ready for slicing.`;
+      return readyForSlicing
+        ? `Exports ${scopeLabel} in millimeters, ready for slicing.`
+        : `Exports ${scopeLabel} in millimeters.`;
     }
     return groups.declared.length > 0
       ? `Exports ${scopeLabel} in ${unitName}, declared in the package.`

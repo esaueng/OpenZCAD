@@ -699,7 +699,15 @@ import {
   iosSignInCallbackUrl,
   oneTapAppApprovalFromSearch
 } from './lib/appSignInApproval';
-import type { MeshExportPackage } from './lib/meshExportPackage';
+import {
+  meshProducerAtClick,
+  startMeshExportAtClick
+} from './lib/meshExportClick';
+import {
+  meshToleranceOverrunClause,
+  meshToleranceOverrunNote,
+  type MeshToleranceOverrun
+} from './lib/meshTolerance';
 import {
   cloudFunctionsAreEnabled,
   setCloudFunctionsEnabled
@@ -892,6 +900,7 @@ import { interferenceRows } from './lib/assembly/interferenceRows';
 import type {
   ExportProgress,
   MeshExportDialogFormat,
+  MeshExportDialogOptions,
   SlicerTarget
 } from './components/ExportDialog';
 import type {
@@ -23450,6 +23459,12 @@ export function App() {
       pmiWarnings?: readonly string[];
       /** The mesh references an exact file left out, by name (#2102). */
       omittedMeshReferences?: readonly string[];
+      /**
+       * #2080: a mesh measured over the limit chosen, exported because the
+       * user accepted it in the dialog. Said after the outcome, and the
+       * card reads as a warning rather than a plain success.
+       */
+      overLimit?: MeshToleranceOverrun;
       /** What the export says of them, from the kernel's plan. */
       meshReferenceNote?: string;
       /** How many bodies the file writes, as the worker counted them. */
@@ -23541,6 +23556,7 @@ export function App() {
       // plan of that file names them.
       const meshesLeftOut = produced.omittedMeshReferences?.length ?? 0;
       const meshNote = produced.meshReferenceNote ?? null;
+      const overLimit = produced.overLimit ?? null;
       // #2254, #2255: the bodies a failed feature keeps out and the ones
       // written from retained sketch geometry, as the export itself read
       // them from the build it wrote (`produced.scope`): never a scope the
@@ -23574,7 +23590,8 @@ export function App() {
         pmiNote,
         shellNote,
         failures?.note ?? null,
-        meshNote
+        meshNote,
+        overLimit ? meshToleranceOverrunNote(overLimit) : null
       ]
         .filter((part) => part)
         .join(' ');
@@ -23590,11 +23607,17 @@ export function App() {
         [
           ...(heldOut > 0 ? [`${heldOut} not exported`] : []),
           ...(stale > 0 ? [`${stale} from last valid sketch geometry`] : [])
-        ].join(', ')
+        ].join(', '),
+        overLimit ? meshToleranceOverrunClause(overLimit) : null
       ].filter((part) => part);
       sink.finish({
         tone:
-          pmiNote || shellNote || meshesLeftOut > 0 || heldOut > 0 || stale > 0
+          pmiNote ||
+          shellNote ||
+          meshesLeftOut > 0 ||
+          heldOut > 0 ||
+          stale > 0 ||
+          overLimit
             ? 'warning'
             : 'ok',
         message:
@@ -24153,34 +24176,39 @@ export function App() {
   function handleExportMesh(
     format: MeshExportDialogFormat,
     deflection: number,
-    tolerances: { angularTolerance?: number } & MeshExportPackage = {}
+    tolerances: MeshExportDialogOptions = {}
   ) {
     const target = readyExportTarget('export-mesh', exportRowId);
     if (!target || !doc) {
       return;
     }
-    const { units } = doc;
     const source = doc;
-    void Promise.all([
-      import('./lib/meshExportPackage'),
-      solvedExportTarget(target, source)
-    ]).then(
-      ([lazy, solved]) =>
+    // #2080: the unit is read at the click, the one the dialog showed and any
+    // accepted deviation was measured in, never after the solve.
+    void startMeshExportAtClick({
+      overLimit: tolerances.overLimit,
+      preferredUnits: () => exportUnitsFor(source.units),
+      solve: () =>
+        Promise.all([
+          import('./lib/meshExportPackage'),
+          solvedExportTarget(target, source)
+        ]),
+      write: ([lazy, solved], units) =>
         lazy.exportMesh({
           format,
           deflection,
           options: tolerances,
           target: solved,
           info: MESH_EXPORT_FILE_INFO[format],
-          units: exportUnitsFor(units),
+          units,
           stemOf: exportStemFor,
           setStatus,
           runExportJob,
           exportModel: geometry.exportModel
         }),
-      (error: unknown) =>
+      fail: (error) =>
         setStatus(errorMessage(error, 'That configuration cannot be exported.'))
-    );
+    });
   }
 
   /**
@@ -24192,7 +24220,10 @@ export function App() {
   function handleOpenInSlicer(
     target: string,
     deflection: number,
-    tolerances: { angularTolerance?: number } = {}
+    {
+      overLimit,
+      ...tolerances
+    }: { angularTolerance?: number; overLimit?: MeshToleranceOverrun } = {}
   ) {
     const written = readyExportTarget('open-in-slicer', exportRowId);
     if (!written || !doc) {
@@ -24212,33 +24243,36 @@ export function App() {
         slicer
           ? `Opened ${bodies} in ${slicer.label} as ${fileName}.`
           : `Downloaded ${bodies} as ${fileName}. Open it from your browser’s downloads in your slicer.`,
-      produce: async (options) => {
-        const { document: exported } = await solvedExportTarget(
-          written,
-          source
-        );
-        const result = await geometry.exportModel('3mf', exported, bodyIds, {
-          deflection,
-          ...tolerances,
-          ...(allShownBodies ? { allShownBodies: true } : {}),
-          units: exportUnitsFor(doc.units),
-          ...options
-        });
-        if (!('data' in result)) {
-          throw new Error('The 3MF export returned no file.');
+      // #2080: the unit is read at the click, as the mesh export does.
+      produce: meshProducerAtClick({
+        overLimit,
+        preferredUnits: () => exportUnitsFor(source.units),
+        solve: () => solvedExportTarget(written, source),
+        write: async ({ document: exported }, units, options) => {
+          const result = await geometry.exportModel('3mf', exported, bodyIds, {
+            deflection,
+            ...tolerances,
+            ...(allShownBodies ? { allShownBodies: true } : {}),
+            units,
+            ...options
+          });
+          if (!('data' in result)) {
+            throw new Error('The 3MF export returned no file.');
+          }
+          return {
+            save: () =>
+              slicer
+                ? openInDesktopSlicer(slicer.id, fileName, result.data)
+                : saveCadBinaryFile(fileName, '3mf', result.data),
+            warnings: result.warnings.length,
+            ...(overLimit ? { overLimit } : {}),
+            ...(result.bodyCount !== undefined
+              ? { bodyCount: result.bodyCount }
+              : {}),
+            ...(result.scope ? { scope: result.scope } : {})
+          };
         }
-        return {
-          save: () =>
-            slicer
-              ? openInDesktopSlicer(slicer.id, fileName, result.data)
-              : saveCadBinaryFile(fileName, '3mf', result.data),
-          warnings: result.warnings.length,
-          ...(result.bodyCount !== undefined
-            ? { bodyCount: result.bodyCount }
-            : {}),
-          ...(result.scope ? { scope: result.scope } : {})
-        };
-      }
+      })
     });
   }
 

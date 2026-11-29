@@ -1300,7 +1300,8 @@
   font-size: var(--fs-xs);
 }
 
-.export-dialog-report {
+.export-dialog-report,
+.export-dialog-verdicts {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -1308,7 +1309,8 @@
   gap: var(--sp-1);
 }
 
-.export-dialog-report li {
+.export-dialog-report li,
+.export-dialog-verdicts li {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
@@ -1316,23 +1318,84 @@
   color: var(--color-warning);
 }
 
-.export-dialog-report li[data-ok='true'] {
+.export-dialog-report li[data-ok='true'],
+.export-dialog-verdicts li[data-ok='true'] {
   color: var(--color-success);
 }
 
-.export-dialog-report li > svg {
+.export-dialog-report li > svg,
+.export-dialog-verdicts li > svg {
   flex: none;
 }
 
-.export-dialog-report li span {
+.export-dialog-report li span,
+.export-dialog-verdicts li span {
   min-width: 0;
   color: var(--color-text);
   overflow-wrap: anywhere;
 }
 
-.export-dialog-report li small {
+.export-dialog-report li small,
+.export-dialog-verdicts li small {
   color: var(--color-text-muted);
   font-size: var(--fs-xs);
+}
+
+/* #2080: watertight and within tolerance, one verdict each. Their details
+   wrap under the name on a phone rather than squeezing it. */
+.export-dialog-verdicts li {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
+.export-dialog-verdicts li span {
+  font-weight: 600;
+}
+
+.export-dialog-verdicts li small {
+  font-variant-numeric: tabular-nums;
+}
+
+/* A mesh over its limit: flat, a hairline, and the colour on the words. */
+.export-dialog-overlimit {
+  display: grid;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: var(--border-thin);
+  border-radius: var(--radius-lg);
+}
+
+.export-dialog-overlimit p {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--fs-xs);
+}
+
+.export-dialog-overlimit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-3);
+}
+
+.export-dialog-overlimit-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: 26px;
+  padding: 2px 10px;
+  font-size: var(--fs-xs);
+}
+
+.export-dialog-overlimit-actions .export-dialog-option {
+  min-width: 0;
+  align-items: center;
+}
+
+.export-dialog-overlimit-actions .export-dialog-option > span {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .export-dialog-hint {

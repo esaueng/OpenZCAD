@@ -5,6 +5,7 @@ import {
   Download,
   LoaderCircle,
   Printer,
+  RefreshCw,
   ShieldCheck,
   TriangleAlert
 } from 'lucide-react';
@@ -25,6 +26,17 @@ import { useModalFocus } from '../lib/useModalFocus';
 import { StableLabel } from './StableLabel';
 import { describeFailure, type PlainFailure } from '../lib/plainFailure';
 import { FailureDetails } from './FailureDetails';
+import {
+  exceedsTolerance,
+  formatDeviation,
+  formatDeviationOver,
+  MESH_DEFLECTION_MIN,
+  MESH_REFINE_ATTEMPTS,
+  tighterMeshDeflection,
+  worstMeshCheck,
+  type MeshToleranceOverrun,
+  type UnitMeshCheck
+} from '../lib/meshTolerance';
 
 /** Worker export formats this dialog can request; `stl` is ASCII. */
 export type MeshExportDialogFormat =
@@ -74,7 +86,7 @@ const QUALITY_PRESETS = [
 
 type QualityPresetId = (typeof QUALITY_PRESETS)[number]['id'] | 'custom';
 
-const CUSTOM_DEFLECTION_MIN = 0.001;
+const CUSTOM_DEFLECTION_MIN = MESH_DEFLECTION_MIN;
 const CUSTOM_DEFLECTION_MAX = 1;
 
 /**
@@ -92,27 +104,6 @@ function angularToleranceFor(angle: AngleOption): number | undefined {
 
 /** Formats whose numbers follow the export unit; glTF is metres by spec. */
 const UNIT_FREE_FORMATS: ReadonlySet<MeshExportDialogFormat> = new Set(['glb']);
-
-function formatDeviation(value: number): string {
-  if (value === 0) return '0';
-  return value >= 0.01 ? value.toFixed(3) : value.toPrecision(2);
-}
-
-/**
- * A deviation over its limit, with as many digits as it takes to read as
- * over it: 0.0804 mm against 0.08 mm is "0.0804", not the "0.080" that
- * would have the sentence say 0.080 exceeds 0.08.
- */
-function formatDeviationOver(value: number, limit: number): string {
-  const usual = formatDeviation(value);
-  if (Number(usual) > limit) return usual;
-  for (let digits = 3; digits <= 15; digits += 1) {
-    const text =
-      value >= 0.01 ? value.toFixed(digits + 1) : value.toPrecision(digits);
-    if (Number(text) > limit) return text;
-  }
-  return String(value);
-}
 
 const FORMAT_OPTIONS: {
   format: MeshExportDialogFormat;
@@ -170,7 +161,7 @@ export interface ExportDialogProps {
   onExport(
     format: MeshExportDialogFormat,
     deflection: number,
-    options?: { angularTolerance?: number } & MeshExportPackage
+    options?: MeshExportDialogOptions
   ): void;
   /**
    * Checks the mesh the export would write. `units` is the space its writer
@@ -198,7 +189,7 @@ export interface ExportDialogProps {
   onOpenInSlicer?(
     target: string,
     deflection: number,
-    options?: { angularTolerance?: number }
+    options?: { angularTolerance?: number; overLimit?: MeshToleranceOverrun }
   ): void;
   /**
    * F06: the model's configurations, when it has more than one, and which
@@ -206,6 +197,17 @@ export interface ExportDialogProps {
    */
   configuration?: ExportDialogConfiguration;
 }
+
+/**
+ * What an export carries beyond its format and chord deviation. `overLimit`
+ * (#2080) is present only when a fresh check measured the mesh over the
+ * limit chosen and the user accepted that before exporting, so the export's
+ * summary can say so too. It is the dialog's note, never a writer option.
+ */
+export type MeshExportDialogOptions = {
+  angularTolerance?: number;
+  overLimit?: MeshToleranceOverrun;
+} & MeshExportPackage;
 
 /** I04: the dialog's remembered choices, per browser (a favourite format). */
 const FAVOURITE_KEY = 'openzcad-mesh-export:v1';
@@ -265,6 +267,115 @@ export interface SlicerTarget {
 }
 
 /**
+ * #2080: the printability checks of one quality, scope and mesh, kept per
+ * tessellation unit. A package can be several meshes (a glTF in millimetres
+ * beside an STL in centimetres); each is checked and kept on its own, so a
+ * check that fails for one unit, or a format added or removed, never loses
+ * what is known of the others.
+ */
+interface CheckSession {
+  scope: string;
+  /** The chord deviation the user chose: the limit every mesh is held to. */
+  limit: number;
+  angle: AngleOption;
+  /**
+   * The chord deviation the meshes were made at: the limit itself, or the
+   * tighter one a refine adopted. The export writes every file at this.
+   */
+  meshDeflection: number;
+  /** Each unit's check at `meshDeflection`. */
+  units: Partial<Record<UnitSystem, MeshQualityReport>>;
+}
+
+/** What the dialog shows of the checks that cover the files it writes. */
+interface CheckedMesh {
+  /** The limit the mesh is held to. */
+  deflection: number;
+  /** The deviation the files are meshed at. */
+  meshDeflection: number;
+  /** Whether a refine made this mesh, and whether it brought it in. */
+  refined: 'no' | 'within' | 'still-over';
+  /** The worst unit's result, every checked unit's watertightness folded in. */
+  result: MeshQualityReport;
+  /**
+   * Which of the selected files measured worst, when they are meshed in
+   * more than one unit ("STL (binary) in centimeters"); null for one mesh.
+   */
+  where: string | null;
+}
+
+/** The units each format of a package tessellates in, sorted and unique. */
+function tessellationUnitsOf(
+  formats: readonly MeshExportDialogFormat[],
+  exportUnit: UnitSystem
+): UnitSystem[] {
+  return [
+    ...new Set(
+      formats.map((format) =>
+        UNIT_FREE_FORMATS.has(format) ? 'mm' : exportUnit
+      )
+    )
+  ].sort();
+}
+
+/** The formats of a package meshed in `units`, named for a sentence. */
+function filesIn(
+  formats: readonly MeshExportDialogFormat[],
+  exportUnit: UnitSystem,
+  units: UnitSystem
+): string {
+  const names = formats
+    .filter(
+      (format) => (UNIT_FREE_FORMATS.has(format) ? 'mm' : exportUnit) === units
+    )
+    .map(
+      (format) =>
+        FORMAT_OPTIONS.find((option) => option.format === format)?.label ??
+        format
+    );
+  const list =
+    names.length <= 1
+      ? (names[0] ?? '')
+      : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+  return `${list} in ${MESH_EXPORT_UNIT_NAMES[units]}`;
+}
+
+/**
+ * The check's one-line measurement. Within the limit it reads as it always
+ * has; over it, it says "exceeds" with the digits that show the overrun.
+ */
+function measureSentence(checked: CheckedMesh, overLimit: boolean): string {
+  const { result, deflection } = checked;
+  const triangles = `${result.triangleCount.toLocaleString('en-US')} ${result.triangleCount === 1 ? 'triangle' : 'triangles'}`;
+  const sampled = `${result.sampled ? ' (sampled)' : ''}${checked.where ? `, worst in the ${checked.where}` : ''}`;
+  return overLimit
+    ? `${triangles} · measured deviation ${formatDeviationOver(result.maxDeviation, deflection)} mm exceeds the ${deflection} mm allowed${sampled}`
+    : `${triangles} · measured deviation ${formatDeviation(result.maxDeviation)} mm of ${deflection} mm allowed${sampled}`;
+}
+
+function watertightDetail({ result }: CheckedMesh): string {
+  const total = result.bodies.length;
+  const open = result.bodies.filter((body) => !body.watertight).length;
+  if (total === 0) return 'no solid to check';
+  if (open === 0) {
+    return total === 1
+      ? 'no open or non-manifold edges'
+      : `all ${total} bodies closed, no open or non-manifold edges`;
+  }
+  return `${open} of ${countLabel(total, 'body', 'bodies')} with open or non-manifold edges`;
+}
+
+function toleranceDetail(checked: CheckedMesh, overLimit: boolean): string {
+  const { result, deflection, meshDeflection } = checked;
+  const measured = overLimit
+    ? formatDeviationOver(result.maxDeviation, deflection)
+    : formatDeviation(result.maxDeviation);
+  const meshedAt =
+    checked.refined === 'within' ? `, meshed at ${meshDeflection} mm` : '';
+  return `${measured} mm measured, ${deflection} mm allowed${meshedAt}`;
+}
+
+/**
  * Mesh export with explicit quality and a pre-flight watertightness check.
  * The check runs at the deflection the export would use, so its verdict
  * describes the file being written, not an idealized mesh.
@@ -311,18 +422,28 @@ export function ExportDialog({
   const [slicerId, setSlicerId] = useState(slicerTargets[0]?.id ?? '');
   const slicerTarget =
     slicerTargets.find((target) => target.id === slicerId) ?? slicerTargets[0];
-  const [phase, setPhase] = useState<'idle' | 'checking'>('idle');
+  const [phase, setPhase] = useState<'idle' | 'checking' | 'refining'>('idle');
   const [progress, setProgress] = useState<ExportProgress | null>(null);
   // A failed check is not a failed export: it says so, and keeps the
   // kernel's own words under Details rather than as the message.
   const [error, setError] = useState<PlainFailure | null>(null);
-  const [report, setReport] = useState<{
-    deflection: number;
-    angle: AngleOption;
-    units: UnitSystem;
-    scope: string;
-    result: MeshQualityReport;
+  const [session, setSession] = useState<CheckSession | null>(null);
+  // #2080: an over-limit mesh exports only once the user accepts it, and only
+  // the overrun they accepted: a worse one, or a new check, asks again.
+  const [acceptance, setAcceptance] = useState<{
+    measured: number;
+    limit: number;
+    meshDeflection: number;
   } | null>(null);
+  const exportButtonRef = useRef<HTMLButtonElement>(null);
+  // Focused once the dialog is idle again: Export is disabled while the
+  // refine that cleared it is still running.
+  const [focusExport, setFocusExport] = useState(false);
+  useEffect(() => {
+    if (!focusExport || phase !== 'idle') return;
+    exportButtonRef.current?.focus();
+    setFocusExport(false);
+  }, [focusExport, phase]);
   const scope = `${revision}:${bodies.map((body) => body.bodyId).join(',')}`;
 
   // Escape must still close the dialog when focus has fallen out of it (a
@@ -361,60 +482,237 @@ export function ExportDialog({
         : null
       : presetDeflection!;
 
-  // The space the chosen writer tessellates in: glTF's root node scales a
-  // millimetre mesh, every other format meshes in the export unit itself.
-  const tessellationUnits: UnitSystem = UNIT_FREE_FORMATS.has(format)
-    ? 'mm'
-    : resolveExportUnits(exportUnits, documentUnits);
+  // Every format the export writes, the extras included: the Units choice
+  // and the scope line describe the whole package, not only its main file
+  // (#2095, #2369).
+  const packageFormats = stlOnly
+    ? [format]
+    : [format, ...extraFormats.filter((entry) => entry !== format)];
+  const exportUnit = resolveExportUnits(exportUnits, documentUnits);
+  // The spaces the package's writers tessellate in: glTF's root node scales
+  // a millimetre mesh, every other format meshes in the export unit itself.
+  // A package of both is two meshes, and the check measures each (#2080).
+  const checkUnits = tessellationUnitsOf(packageFormats, exportUnit);
   const bodyName = (bodyId: string) =>
     bodies.find((body) => body.bodyId === bodyId)?.name ?? bodyId;
+  // The checks stand for one scope, limit and facet angle. Within them each
+  // unit is its own result: one the files no longer use just stops counting.
+  const sessionValid =
+    session !== null &&
+    session.scope === scope &&
+    session.limit === deflection &&
+    session.angle === angle;
+  const liveSession = sessionValid ? session : null;
+  const knownChecks: UnitMeshCheck[] = liveSession
+    ? checkUnits.flatMap((units) => {
+        const result = liveSession.units[units];
+        return result ? [{ units, result }] : [];
+      })
+    : [];
+  const uncheckedUnits = liveSession
+    ? checkUnits.filter((units) => !liveSession.units[units])
+    : [];
   const staleReason =
-    report === null
+    session === null
       ? null
-      : report.scope !== scope
+      : session.scope !== scope
         ? 'scope'
-        : report.deflection !== deflection ||
-            report.angle !== angle ||
-            report.units !== tessellationUnits
+        : knownChecks.length === 0
           ? 'quality'
           : null;
-  const staleReport = staleReason !== null;
+  // The deviation the files are meshed at: the one chosen, or the tighter one
+  // a refine adopted, for as long as those checks stand.
+  const meshDeflection = liveSession?.meshDeflection ?? deflection ?? 0;
+  const worst = knownChecks.length > 0 ? worstMeshCheck(knownChecks) : null;
+  // #2080: watertight and within tolerance are separate verdicts. Over the
+  // limit as measured, not as rounded for display: 0.0804 mm is over
+  // 0.08 mm although three decimals show both as 0.080.
+  const overLimit =
+    worst !== null &&
+    deflection !== null &&
+    exceedsTolerance(worst.result.maxDeviation, deflection);
+  // Labels from the files selected now, never from when the check ran.
+  const where =
+    worst !== null && checkUnits.length > 1
+      ? filesIn(packageFormats, exportUnit, worst.worstUnits)
+      : null;
+  const freshReport: CheckedMesh | null =
+    worst !== null && deflection !== null
+      ? {
+          deflection,
+          meshDeflection,
+          refined:
+            meshDeflection < deflection
+              ? overLimit
+                ? 'still-over'
+                : 'within'
+              : 'no',
+          result: worst.result,
+          where
+        }
+      : null;
+  const allWatertight =
+    freshReport !== null &&
+    freshReport.result.bodies.length > 0 &&
+    freshReport.result.bodies.every((body) => body.watertight);
+  // Acceptance covers the worst known overrun of the files: the one shown.
+  const gatedMeasured = overLimit && worst ? worst.result.maxDeviation : null;
+  const accepted =
+    gatedMeasured !== null &&
+    acceptance !== null &&
+    acceptance.limit === deflection &&
+    acceptance.meshDeflection === meshDeflection &&
+    acceptance.measured === gatedMeasured;
+  // An acceptance is spent the moment the overrun it covered changes: a file
+  // removed and added back must not bring it back without a fresh accept.
+  useEffect(() => {
+    if (
+      acceptance !== null &&
+      (gatedMeasured === null ||
+        acceptance.measured !== gatedMeasured ||
+        acceptance.limit !== deflection ||
+        acceptance.meshDeflection !== meshDeflection)
+    ) {
+      setAcceptance(null);
+    }
+  }, [acceptance, gatedMeasured, deflection, meshDeflection]);
+  // The units the selection writes now, for a refine still running when it
+  // changes.
+  const checkUnitsRef = useRef(checkUnits);
+  useEffect(() => {
+    checkUnitsRef.current = checkUnits;
+  });
+  // The slicer hand-off writes the 3MF alone, in the export unit: it is held
+  // on that mesh's check, not on a glTF beside it in the package.
+  const slicerCheck = liveSession?.units[exportUnit] ?? null;
+  const slicerOverLimit =
+    slicerCheck !== null &&
+    deflection !== null &&
+    exceedsTolerance(slicerCheck.maxDeviation, deflection);
 
+  /** Records one unit's check into the session it belongs to. */
+  function recordCheck(
+    bound: Omit<CheckSession, 'units'>,
+    units: UnitSystem,
+    result: MeshQualityReport
+  ) {
+    setSession((current) =>
+      current &&
+      current.scope === bound.scope &&
+      current.limit === bound.limit &&
+      current.angle === bound.angle &&
+      current.meshDeflection === bound.meshDeflection
+        ? { ...current, units: { ...current.units, [units]: result } }
+        : { ...bound, units: { [units]: result } }
+    );
+  }
+
+  function checkFailed(checkError: unknown) {
+    setError(
+      describeFailure(checkError, {
+        fallback:
+          'The watertightness check could not run on this model. The export is unaffected.',
+        technical: true
+      })
+    );
+  }
+
+  /**
+   * Checks every unit the files are meshed in, each recorded as it lands.
+   * Bound to what was asked, not what is current when the answer lands: a
+   * verdict that arrives after the scope moved reads as stale. A unit whose
+   * check fails keeps its last result, and the others keep theirs, so a
+   * failed check never lifts the hold an over-limit mesh put on the export.
+   */
   async function runQualityCheck() {
     if (deflection === null || phase !== 'idle') {
       return;
     }
-    // Bound to what was asked, not what is current when the answer lands:
-    // a verdict that arrives after the scope moved must read as stale.
-    const checkedScope = scope;
-    const checkedAngle = angle;
-    const checkedUnits = tessellationUnits;
-    const angularTolerance = angularToleranceFor(checkedAngle);
+    const bound = {
+      scope,
+      limit: deflection,
+      angle,
+      meshDeflection: liveSession?.meshDeflection ?? deflection
+    };
+    const units = checkUnits;
+    const angularTolerance = angularToleranceFor(angle);
     setPhase('checking');
-    setProgress('preparing');
     setError(null);
+    // A new check asks again: an acceptance belongs to the mesh it saw.
+    setAcceptance(null);
+    setProgress('preparing');
     try {
-      const result = await onCheckQuality(deflection, {
-        onProgress: setProgress,
-        ...(angularTolerance === undefined ? {} : { angularTolerance }),
-        ...(checkedUnits === 'mm' ? {} : { units: checkedUnits })
-      });
-      setReport({
-        deflection,
-        angle: checkedAngle,
-        units: checkedUnits,
-        scope: checkedScope,
-        result
-      });
+      for (const unit of units) {
+        const result = await onCheckQuality(bound.meshDeflection, {
+          onProgress: setProgress,
+          ...(angularTolerance === undefined ? {} : { angularTolerance }),
+          ...(unit === 'mm' ? {} : { units: unit })
+        });
+        recordCheck(bound, unit, result);
+      }
     } catch (checkError) {
-      setReport(null);
-      setError(
-        describeFailure(checkError, {
-          fallback:
-            'The watertightness check could not run on this model. The export is unaffected.',
-          technical: true
-        })
-      );
+      checkFailed(checkError);
+    } finally {
+      setPhase('idle');
+      setProgress(null);
+    }
+  }
+
+  /**
+   * #2080: the mesher takes its chord deviation as a target, not a bound,
+   * so a mesh over the limit is remade at a tighter one, a few times at
+   * most, until every unit the files use measures within the limit chosen.
+   * A tighter mesh is adopted only once every unit the selection writes
+   * (as it is when the step lands) has been checked at it: a refine that
+   * fails part way, or one outrun by a format added meanwhile, leaves the
+   * last checks standing.
+   */
+  async function runRefine() {
+    if (!liveSession || !worst || !overLimit || phase !== 'idle') return;
+    const limit = liveSession.limit;
+    const units = checkUnits;
+    const angularTolerance = angularToleranceFor(angle);
+    let mesh = liveSession.meshDeflection;
+    let measured = worst.result.maxDeviation;
+    setPhase('refining');
+    setError(null);
+    setAcceptance(null);
+    setProgress('preparing');
+    try {
+      for (let attempt = 0; attempt < MESH_REFINE_ATTEMPTS; attempt += 1) {
+        const next = tighterMeshDeflection(mesh, limit, measured);
+        if (next === null) break;
+        const results: Partial<Record<UnitSystem, MeshQualityReport>> = {};
+        for (const unit of units) {
+          results[unit] = await onCheckQuality(next, {
+            onProgress: setProgress,
+            ...(angularTolerance === undefined ? {} : { angularTolerance }),
+            ...(unit === 'mm' ? {} : { units: unit })
+          });
+        }
+        // A unit added while this step ran was never meshed at `next`: the
+        // files would be written there unchecked. Keep the checks in force.
+        if (!checkUnitsRef.current.every((unit) => results[unit])) break;
+        setSession({
+          scope: liveSession.scope,
+          limit,
+          angle: liveSession.angle,
+          meshDeflection: next,
+          units: results
+        });
+        mesh = next;
+        measured = Math.max(
+          ...units.map((unit) => results[unit]!.maxDeviation)
+        );
+        if (!exceedsTolerance(measured, limit)) {
+          // The Refine control leaves with the warning it belonged to; focus
+          // goes on to the export it cleared rather than out of the dialog.
+          setFocusExport(true);
+          break;
+        }
+      }
+    } catch (checkError) {
+      checkFailed(checkError);
     } finally {
       setPhase('idle');
       setProgress(null);
@@ -431,10 +729,23 @@ export function ExportDialog({
     ) {
       return;
     }
+    if (slicerOverLimit && !accepted) return;
     const angularTolerance = angularToleranceFor(angle);
-    if (angularTolerance === undefined)
-      onOpenInSlicer(slicerTarget.id, deflection);
-    else onOpenInSlicer(slicerTarget.id, deflection, { angularTolerance });
+    const options = {
+      ...(angularTolerance === undefined ? {} : { angularTolerance }),
+      ...(slicerOverLimit && slicerCheck
+        ? {
+            overLimit: {
+              measured: slicerCheck.maxDeviation,
+              limit: deflection,
+              units: exportUnit
+            }
+          }
+        : {})
+    };
+    if (Object.keys(options).length === 0)
+      onOpenInSlicer(slicerTarget.id, meshDeflection);
+    else onOpenInSlicer(slicerTarget.id, meshDeflection, options);
     onClose();
   }
 
@@ -442,6 +753,7 @@ export function ExportDialog({
     if (deflection === null || phase !== 'idle' || bodies.length === 0) {
       return;
     }
+    if (overLimit && !accepted) return;
     const angularTolerance = angularToleranceFor(angle);
     const extras = stlOnly
       ? []
@@ -455,12 +767,22 @@ export function ExportDialog({
       ...(extras.length > 0 ? { extraFormats: extras } : {}),
       ...(withMaterials ? { objMaterials: true } : {})
     };
-    const options = {
+    const overrun: MeshToleranceOverrun | null =
+      overLimit && worst
+        ? {
+            measured: worst.result.maxDeviation,
+            limit: deflection,
+            units: exportUnit,
+            ...(where ? { where } : {})
+          }
+        : null;
+    const options: MeshExportDialogOptions = {
       ...(angularTolerance === undefined ? {} : { angularTolerance }),
-      ...packaging
+      ...packaging,
+      ...(overrun ? { overLimit: overrun } : {})
     };
-    if (Object.keys(options).length === 0) onExport(format, deflection);
-    else onExport(format, deflection, options);
+    if (Object.keys(options).length === 0) onExport(format, meshDeflection);
+    else onExport(format, meshDeflection, options);
     onClose();
   }
 
@@ -472,21 +794,14 @@ export function ExportDialog({
     extraFormats.some((entry) => entry !== format) ||
     (objMaterials && (format === 'obj' || extraFormats.includes('obj')));
 
-  // Every format the export writes, the extras included: the Units choice
-  // and the scope line describe the whole package, not only its main file
-  // (#2095, #2369).
-  const packageFormats = stlOnly
-    ? [format]
-    : [format, ...extraFormats.filter((entry) => entry !== format)];
+  // A mesh the check found open or over its limit is not "ready for
+  // slicing", whatever the unit (#2080).
   const scopeSentence = meshExportUnitsSentence(
     scopeLabel,
     packageFormats,
-    resolveExportUnits(exportUnits, documentUnits)
+    exportUnit,
+    { readyForSlicing: !freshReport || (allWatertight && !overLimit) }
   );
-  // Over the limit as measured, not as rounded for display: 0.0804 mm is
-  // over 0.08 mm although three decimals show both as 0.080.
-  const overLimit =
-    report !== null && report.result.maxDeviation > report.deflection;
 
   return (
     <div className="modal-backdrop">
@@ -716,9 +1031,7 @@ export function ExportDialog({
               // grid beside an icon slot, and a reader that did not descend
               // into it announced the button with no name.
               aria-label={
-                report && !staleReport
-                  ? 'Re-check watertightness'
-                  : 'Check watertightness'
+                freshReport ? 'Re-check watertightness' : 'Check watertightness'
               }
               onClick={() => void runQualityCheck()}
             >
@@ -732,7 +1045,7 @@ export function ExportDialog({
               <StableLabel
                 reserve={['Re-check watertightness', 'Check watertightness']}
               >
-                {report && !staleReport
+                {freshReport
                   ? 'Re-check watertightness'
                   : 'Check watertightness'}
               </StableLabel>
@@ -744,16 +1057,97 @@ export function ExportDialog({
               mesh references.
             </p>
           )}
-          {report && !staleReport ? (
+          {freshReport ? (
             <p className="export-dialog-measure" role="status">
-              {/* Watertight is not within tolerance (#2080): a mesh over the
-                  chosen limit says so before it is exported. */}
-              {`${report.result.triangleCount.toLocaleString('en-US')} ${report.result.triangleCount === 1 ? 'triangle' : 'triangles'} · measured deviation ${overLimit ? formatDeviationOver(report.result.maxDeviation, report.deflection) : formatDeviation(report.result.maxDeviation)} mm ${overLimit ? 'exceeds' : 'of'} ${overLimit ? 'the ' : ''}${report.deflection} mm allowed${report.result.sampled ? ' (sampled)' : ''}${overLimit ? '. Choose a finer quality and re-check, or export to accept it.' : ''}`}
+              {measureSentence(freshReport, overLimit)}
             </p>
           ) : null}
-          {report && !staleReport ? (
-            <ul className="export-dialog-report">
-              {report.result.bodies.map((body) => (
+          {freshReport ? (
+            // #2080: two results, never one. A closed mesh can still stray
+            // further from the model than the quality chosen allows.
+            <ul className="export-dialog-verdicts" aria-label="Check results">
+              <li data-ok={allWatertight}>
+                {allWatertight ? (
+                  <CircleCheck size={13} aria-hidden="true" />
+                ) : (
+                  <TriangleAlert size={13} aria-hidden="true" />
+                )}
+                <span>{allWatertight ? 'Watertight' : 'Not watertight'}</span>
+                <small>{watertightDetail(freshReport)}</small>
+              </li>
+              <li data-ok={!overLimit}>
+                {overLimit ? (
+                  <TriangleAlert size={13} aria-hidden="true" />
+                ) : (
+                  <CircleCheck size={13} aria-hidden="true" />
+                )}
+                <span>{overLimit ? 'Over tolerance' : 'Within tolerance'}</span>
+                <small>{toleranceDetail(freshReport, overLimit)}</small>
+              </li>
+            </ul>
+          ) : null}
+          {freshReport && overLimit ? (
+            <div
+              className="export-dialog-overlimit"
+              role="group"
+              aria-label="Mesh over tolerance"
+            >
+              <p>
+                {freshReport.refined === 'still-over'
+                  ? `Meshed as tight as ${freshReport.meshDeflection} mm, it still measures over the ${freshReport.deflection} mm allowed. Choose a finer quality, or accept the deviation to export.`
+                  : `The mesh strays further from the model than the ${freshReport.deflection} mm you chose. Refine it to remesh tighter until it fits, or accept the deviation to export it as it is.`}
+              </p>
+              <div className="export-dialog-overlimit-actions">
+                {tighterMeshDeflection(
+                  freshReport.meshDeflection,
+                  freshReport.deflection,
+                  freshReport.result.maxDeviation
+                ) !== null ? (
+                  <button
+                    type="button"
+                    className="secondary"
+                    aria-disabled={phase !== 'idle' ? true : undefined}
+                    onClick={() => void runRefine()}
+                  >
+                    {phase === 'refining' ? (
+                      <LoaderCircle
+                        size={13}
+                        className="spin"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <RefreshCw size={13} aria-hidden="true" />
+                    )}
+                    Refine mesh
+                  </button>
+                ) : null}
+                <label className="export-dialog-option">
+                  <input
+                    type="checkbox"
+                    checked={accepted}
+                    disabled={phase !== 'idle'}
+                    onChange={(event) =>
+                      setAcceptance(
+                        event.target.checked
+                          ? {
+                              measured: freshReport.result.maxDeviation,
+                              limit: freshReport.deflection,
+                              meshDeflection: freshReport.meshDeflection
+                            }
+                          : null
+                      )
+                    }
+                  />
+                  <span>
+                    {`Accept the ${formatDeviationOver(freshReport.result.maxDeviation, freshReport.deflection)} mm deviation and export`}
+                  </span>
+                </label>
+              </div>
+            </div>
+          ) : null}
+          {freshReport ? (
+            <ul className="export-dialog-report" aria-label="Bodies">
+              {freshReport.result.bodies.map((body) => (
                 <li key={body.bodyId} data-ok={body.watertight}>
                   {body.watertight ? (
                     <CircleCheck size={13} aria-hidden="true" />
@@ -769,7 +1163,15 @@ export function ExportDialog({
                 </li>
               ))}
             </ul>
-          ) : (
+          ) : null}
+          {freshReport && uncheckedUnits.length > 0 ? (
+            // A file meshed in a unit no check has measured: it does not hold
+            // the export, but the dialog keeps asking for the check.
+            <p className="export-dialog-hint">
+              {`Not checked yet: ${uncheckedUnits.map((units) => filesIn(packageFormats, exportUnit, units)).join('; ')}. Re-check to include it.`}
+            </p>
+          ) : null}
+          {freshReport ? null : (
             <p className="export-dialog-hint">
               {staleReason === 'scope'
                 ? 'The bodies being exported changed — re-check to see the new verdict.'
@@ -803,7 +1205,10 @@ export function ExportDialog({
                 type="button"
                 className="secondary"
                 disabled={
-                  deflection === null || phase !== 'idle' || bodies.length === 0
+                  deflection === null ||
+                  phase !== 'idle' ||
+                  bodies.length === 0 ||
+                  (slicerOverLimit && !accepted)
                 }
                 onClick={runOpenInSlicer}
               >
@@ -838,10 +1243,14 @@ export function ExportDialog({
             Cancel
           </button>
           <button
+            ref={exportButtonRef}
             type="submit"
             className="primary"
             disabled={
-              deflection === null || phase !== 'idle' || bodies.length === 0
+              deflection === null ||
+              phase !== 'idle' ||
+              bodies.length === 0 ||
+              (overLimit && !accepted)
             }
           >
             <Download size={13} aria-hidden="true" />
