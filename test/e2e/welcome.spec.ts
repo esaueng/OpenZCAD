@@ -71,6 +71,20 @@ test('an invitation link is not covered by the welcome, even after Settings clos
   await expect(welcomeDialog(page)).toHaveCount(0);
 });
 
+test('an invitation link opened in the same tab is not covered by an open welcome', async ({
+  page
+}) => {
+  await stubApi(page);
+  await requestWelcome(page);
+  await page.goto('/');
+  await expect(welcomeDialog(page)).toBeVisible({ timeout: 30_000 });
+  await page.evaluate((token) => {
+    window.location.hash = `invite=${token}`;
+  }, 'i'.repeat(43));
+  await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible();
+  await expect(welcomeDialog(page)).toHaveCount(0);
+});
+
 test('About is reachable from Settings', async ({ page }) => {
   await stubApi(page);
   await page.goto('/');

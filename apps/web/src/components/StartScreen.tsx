@@ -331,6 +331,12 @@ interface StartScreenProps {
    * or an E2E build that did not ask for it.
    */
   welcomeAvailable?: boolean;
+  /**
+   * Something the app put over the library (Settings, a shared
+   * invitation): the card is neither offered nor drawn meanwhile, and comes
+   * back, still unseen, once it is gone.
+   */
+  welcomeHeld?: boolean;
 }
 
 const LOADING_PROJECT_TILES = 10;
@@ -854,7 +860,8 @@ export function StartScreen({
   onOpenAccountSettings,
   compact = false,
   offerWelcome = false,
-  welcomeAvailable = false
+  welcomeAvailable = false,
+  welcomeHeld = false
 }: StartScreenProps) {
   const projects = scopePending ? NO_PROJECTS : discoveredProjects;
   const settingsKey = useKeymap().label('app-settings');
@@ -1179,7 +1186,7 @@ export function StartScreen({
   // Just after the card closes, About says where its content went.
   const [aboutPointed, setAboutPointed] = useState(false);
   const welcomeDecided = useRef(false);
-  const libraryReady = !busy && !loading;
+  const libraryReady = !busy && !loading && !welcomeHeld;
   const ownProjectCount = userProjects.length;
   useEffect(() => {
     if (welcomeDecided.current || !offerWelcome || !libraryReady) return;
@@ -4853,7 +4860,7 @@ export function StartScreen({
         </button>
       </section>
 
-      {welcomeOpen && (
+      {welcomeOpen && !welcomeHeld && (
         <Suspense fallback={null}>
           <WelcomeDialog
             onClose={closeWelcome}

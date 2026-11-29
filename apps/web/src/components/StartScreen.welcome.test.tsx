@@ -162,6 +162,30 @@ describe('StartScreen welcome and About', () => {
     expect(screen.queryByRole('dialog', { name: 'About OpenZCAD' })).toBeNull();
   });
 
+  it('waits under Settings or an invitation, opened before the card or after it', async () => {
+    const { rerender } = render(
+      <StartScreen {...props({ offerWelcome: true, welcomeHeld: true })} />
+    );
+    await act(async () => {});
+    expect(
+      screen.queryByRole('dialog', { name: 'Welcome to OpenZCAD' })
+    ).toBeNull();
+    rerender(<StartScreen {...props({ offerWelcome: true })} />);
+    await screen.findByRole('dialog', { name: 'Welcome to OpenZCAD' });
+    // A same-tab invite link opens Settings over the open card.
+    rerender(
+      <StartScreen {...props({ offerWelcome: true, welcomeHeld: true })} />
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Welcome to OpenZCAD' })
+      ).toBeNull()
+    );
+    expect(localStorage.getItem(WELCOME_SEEN_STORAGE_KEY)).toBeNull();
+    rerender(<StartScreen {...props({ offerWelcome: true })} />);
+    await screen.findByRole('dialog', { name: 'Welcome to OpenZCAD' });
+  });
+
   it('offers no replay where the page cannot show the card', async () => {
     render(<StartScreen {...props()} />);
     fireEvent.click(screen.getByRole('button', { name: /About OpenZCAD/ }));

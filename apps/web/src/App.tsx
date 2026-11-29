@@ -40321,10 +40321,11 @@ export function App() {
       <>
         <StartScreen
           compact={compactShell}
-          // Held while Settings or a shared invitation is up: the card waits
-          // for the library to be what is on screen.
-          offerWelcome={offerWelcome && !settingsOpen && !sharedInvitation}
+          offerWelcome={offerWelcome}
           welcomeAvailable={welcomeAvailable}
+          // Settings or a shared invitation on top, opened before the card
+          // or after it (a same-tab invite link): the card waits under them.
+          welcomeHeld={settingsOpen || Boolean(sharedInvitation)}
           onImportProject={(file) => void handleImportProject(file)}
           onImportFiles={(files, units) =>
             void handleStartScreenFiles(files, units)
