@@ -16,6 +16,7 @@ import {
 import {
   featureReadsStaleSketch,
   featureSketchReads,
+  featureStaleSketchReads,
   staleSketchEntities
 } from './sketchReadProvenance';
 
@@ -80,6 +81,13 @@ function broken(document: ProjectDocument, objectId: string): ProjectDocument {
 
 const featureNamed = (document: ProjectDocument, name: string): FeatureNode =>
   listFeaturesInOrder(document).find((feature) => feature.name === name)!;
+
+/** A region saved before entity provenance: it names no entity it reads. */
+const UNNAMED_REGION = {
+  regionFingerprint: 1,
+  samplePoint: { x: 40, y: 40 },
+  sourceArea: 16
+};
 
 describe('stale sketch entities (#2255)', () => {
   it('is empty while every projection resolves', () => {
@@ -163,7 +171,8 @@ describe('the sketch entities a feature reads (#2255)', () => {
     const whole = extrudeSketch(document, {
       name: 'Whole',
       sketchId,
-      distance: 2
+      distance: 2,
+      profiles: [UNNAMED_REGION]
     });
     expect(
       featureSketchReads(
@@ -219,7 +228,8 @@ describe('the sketch entities a feature reads (#2255)', () => {
     const whole = extrudeSketch(pad.document, {
       name: 'Whole',
       sketchId,
-      distance: 2
+      distance: 2,
+      profiles: [UNNAMED_REGION]
     });
     const stale = broken(whole.document, projection);
     const sketch = findSketch(stale, sketchId)!;
@@ -238,5 +248,86 @@ describe('the sketch entities a feature reads (#2255)', () => {
     expect(reads('Pad', new Set([projection, rectangle]))).toBe(true);
     expect(reads('Whole', new Set([projection, line]))).toBe(true);
     expect(reads('Block', new Set([projection, line]))).toBe(false);
+  });
+});
+
+describe('a sweep saved without a stored profile (#2445)', () => {
+  /**
+   * A sketch of a rectangle and then a circle standing for a broken linked
+   * projection (the circle alone when it is `first`), and an Extrude of it
+   * saved with no `profile` or `profiles`: the kernel builds that from the
+   * sketch's first object.
+   */
+  function legacy(first: 'rectangle' | 'projection') {
+    const rectangle = {
+      objectKind: 'rectangle' as const,
+      width: 4,
+      height: 4,
+      centerX: 40,
+      centerY: 40
+    };
+    const circle = {
+      objectKind: 'circle' as const,
+      radius: 3,
+      centerX: 0,
+      centerY: 0,
+      // Construction only where it is the first object: the kernel extrudes
+      // it all the same, and a whole-sketch read would leave it out.
+      construction: first === 'projection'
+    };
+    const added = addSketchFeature(
+      createProjectDocument('Default profile', toUserId('user_provenance')),
+      {
+        name: 'Outline',
+        planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
+        objects: first === 'rectangle' ? [rectangle, circle] : [circle]
+      }
+    );
+    const sketch = findSketch(added.document, added.sketchId)!;
+    const projection = sketch.objectIds.at(-1)!;
+    const pad = extrudeSketch(added.document, {
+      name: 'Pad',
+      sketchId: added.sketchId,
+      distance: 2
+    });
+    const document = broken(pad.document, projection);
+    return {
+      document,
+      sketch: findSketch(document, added.sketchId)!,
+      pad: featureNamed(document, 'Pad'),
+      first: sketch.objectIds[0]!,
+      projection
+    };
+  }
+
+  it('reads the first object alone, as the kernel builds it', () => {
+    const { sketch, pad, first } = legacy('rectangle');
+    expect([...(featureSketchReads(pad, sketch) as Set<string>)]).toEqual([
+      first
+    ]);
+  });
+
+  it('is sound beside a later broken projection it does not read (a)', () => {
+    const { document, sketch, pad } = legacy('rectangle');
+    expect(
+      featureStaleSketchReads(
+        document,
+        pad,
+        sketch,
+        staleSketchEntities(document, sketch)
+      )
+    ).toEqual([]);
+  });
+
+  it('reads a broken projection that is its first object, construction or not (b)', () => {
+    const { document, sketch, pad, projection } = legacy('projection');
+    expect(
+      featureStaleSketchReads(
+        document,
+        pad,
+        sketch,
+        staleSketchEntities(document, sketch)
+      )
+    ).toEqual([projection]);
   });
 });

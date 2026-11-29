@@ -40,6 +40,9 @@ import {
   parseSketchBoundaryToken,
   resolveSketchPromotionBoundaryTokens,
   resolveSketchShapePointTarget,
+  featureReadsDefaultProfile,
+  sketchDefaultProfile,
+  type SketchPromotion,
   type LoftConnectionVertex,
   type FaceWitnessV1,
   type FeatureNode,
@@ -4293,12 +4296,9 @@ function twoSidedDraftedSweep(
 function promotedDefaultProfile(
   document: ProjectDocument,
   sketch: SketchNode,
-  firstObjectId: string,
+  promotion: SketchPromotion | undefined,
   scope: Record<string, number>
 ) {
-  const promotion = sketch.promotions?.find(
-    (p) => p.edgeIds[0] === firstObjectId
-  );
   if (!promotion) return undefined;
   const allObjects = new Map(
     sketch.objectIds.flatMap((id) => {
@@ -4377,11 +4377,14 @@ function buildStraightSweep(
   ) {
     throw new Error('Expected a sweep feature.');
   }
-  if (
-    feature.data.featureKind === 'extrude' &&
-    (feature.data.profile ||
-      (feature.data.profiles && feature.data.profiles.length > 0))
-  ) {
+  // A sweep saved without a stored profile builds from its sketch's default
+  // profile below. The export walk resolves what it reads through the same
+  // helpers, so the two cannot disagree (#2445).
+  const defaultProfile = featureReadsDefaultProfile(
+    feature,
+    feature.data.sketchId
+  );
+  if (feature.data.featureKind === 'extrude' && !defaultProfile) {
     const sketchNode = findSketch(document, feature.data.sketchId);
     if (!sketchNode) {
       throw new Error('Referenced sketch no longer exists.');
@@ -4403,7 +4406,11 @@ function buildStraightSweep(
       warn
     );
   }
-  if (feature.data.featureKind === 'revolve' && feature.data.profile) {
+  if (
+    feature.data.featureKind === 'revolve' &&
+    !defaultProfile &&
+    feature.data.profile
+  ) {
     return buildRegionRevolve(
       kernel,
       document,
@@ -4416,8 +4423,8 @@ function buildStraightSweep(
     );
   }
   const sketch = findSketch(document, feature.data.sketchId);
-  const objectId = sketch?.objectIds[0];
-  const object = objectId ? document.nodes[objectId] : undefined;
+  const profile = sketch ? sketchDefaultProfile(sketch) : null;
+  const object = profile ? document.nodes[profile.objectId] : undefined;
   if (!sketch || !object || object.kind !== 'sketch-object') {
     throw new Error('Referenced sketch has no profile.');
   }
@@ -4427,7 +4434,12 @@ function buildStraightSweep(
       `Sketch "${sketch.name}" plane did not resolve at its history position.`
     );
   }
-  const promoted = promotedDefaultProfile(document, sketch, object.id, scope);
+  const promoted = promotedDefaultProfile(
+    document,
+    sketch,
+    profile?.promotion,
+    scope
+  );
   const sourceId = promoted?.objectId ?? String(object.id);
   const sourceData = promoted?.data ?? object.data;
   if (feature.data.featureKind === 'extrude') {

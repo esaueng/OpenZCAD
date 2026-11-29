@@ -4,10 +4,12 @@ import {
   addSketchFeature,
   createProjectDocument,
   deleteFeature,
+  draftBody,
   extrudeSketch,
   filletEdges,
   findSketch,
   listFeaturesInOrder,
+  moveFeature,
   transformBody
 } from '@openzcad/document-core';
 import {
@@ -394,6 +396,84 @@ describe(
         [crowned.bodyId, 'Outline']
       ]);
       expect(bodies.some((entry) => entry.bodyId === stockId)).toBe(false);
+    });
+
+    it('names a stale solid for the nearest broken sketch it reads (#2445)', async () => {
+      const { document, plateId } = await model();
+      // A Rim projects the Plate's top edges (z = 8 + 3), and a Cap is
+      // built from it.
+      const planeRef: SketchPlaneRef = {
+        type: 'canonical',
+        plane: 'XY',
+        offset: 13
+      };
+      const onto = frameForPlaneRef(planeRef, (value) => Number(value));
+      const plateEdges = topEdges(document.derived, plateId, 11);
+      expect(plateEdges).toHaveLength(4);
+      const rim = addSketchFeature(document, {
+        name: 'Rim',
+        planeRef,
+        objects: plateEdges.map((edge) => linked(edge, plateId, onto))
+      });
+      const rimIds = findSketch(rim.document, rim.sketchId)!.objectIds;
+      const cap = extrudeSketch(rim.document, {
+        name: 'Cap',
+        sketchId: rim.sketchId,
+        distance: 1,
+        profiles: [{ all: true, sourceEntityIds: [...rimIds] }]
+      });
+      const capped = await rebuild(cap.document);
+      expect(capped.derived.featureWarnings ?? []).toEqual([]);
+      // A small draft of the Plate's long walls, placed before the Rim:
+      // the Rim's projections of its top edges lose their verified edges.
+      const walls = capped.derived.bodyRepresentations[
+        plateId
+      ]!.topology!.faces.filter(
+        (face) =>
+          face.geometry?.surfaceType === 'plane' &&
+          Math.abs(face.geometry.normal?.y ?? 0) > 0.999
+      );
+      expect(walls).toHaveLength(2);
+      const drafted = draftBody(capped, {
+        name: 'Draft',
+        targetBodyId: plateId,
+        faceHashes: walls.map((face) => face.hash),
+        ...(walls.every((face) => face.reference)
+          ? { faceReferences: walls.map((face) => face.reference!) }
+          : {}),
+        pullDirection: { x: 0, y: 0, z: 1 },
+        neutralPoint: { x: 0, y: 0, z: 8 },
+        angleDeg: 2
+      });
+      const order = listFeaturesInOrder(drafted.document);
+      const draft = order.at(-1)!;
+      const placed = moveFeature(drafted.document, {
+        featureId: draft.featureId,
+        toIndex: order.findIndex((feature) => feature.name === 'Rim')
+      });
+      // And then the Outline's source Block goes.
+      const block = listFeaturesInOrder(placed).find(
+        (feature) => feature.name === 'Block'
+      )!;
+      const stale = await rebuild(
+        deleteFeature(placed, { featureId: block.featureId })
+      );
+      const states = stale.derived.sketchProjections ?? {};
+      for (const objectId of rimIds)
+        expect(states[objectId]?.status).toBe('broken');
+      expect(stale.derived.bodyRepresentations[cap.bodyId]).toBeDefined();
+      // The Cap builds from the Rim's last valid geometry: the Rim is the
+      // sketch to repair, though the Plate it projects is stale through
+      // the Outline, and the Outline's walk reaches the Cap first.
+      expect(
+        staleProjectionExportBodies(stale).map((entry) => [
+          entry.bodyId,
+          entry.sketchName
+        ])
+      ).toEqual([
+        [drafted.bodyId, 'Outline'],
+        [cap.bodyId, 'Rim']
+      ]);
     });
 
     it('names a stale solid for the projection its profile reads (P3)', async () => {

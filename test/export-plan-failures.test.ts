@@ -407,6 +407,110 @@ describe('a solid built from a projection of a failed step’s stand-in (P2)', (
     expect(scope.excludedBodyIds).toEqual([block, plate.bodyId]);
     expect(scope).toMatchObject({ written: 1, heldOut: 2, stale: 0, note });
   }, 120_000);
+
+  it('holds out an Extrude saved without a profile only when its first object follows the stand-in (#2445)', async () => {
+    // A cylinder Block scaled in place by `s` (0 in Broken, where the Scale
+    // fails and the unscaled Block stands), and a Plate saved with no
+    // `profile` or `profiles`, which the kernel builds from its sketch's
+    // first object, whatever the other objects are.
+    const plane: SketchPlaneRef = { type: 'canonical', plane: 'XY', offset: 8 };
+    const basis = frameForPlaneRef(plane, (value) => Number(value));
+    let document = createProjectDocument(
+      'Default profile',
+      toUserId('user_plan_default_profile')
+    );
+    document = setParameter(document, { name: 's', expression: '1' });
+    // A sound Base, so a row with the Plate held out still has a file.
+    document = addPrimitiveFeature(document, {
+      name: 'Base',
+      bodyName: 'Base',
+      primitiveKind: 'box',
+      dimensions: { width: 2, height: 2, depth: 2 }
+    });
+    const base = document.bodyOrder.at(-1)!;
+    document = addPrimitiveFeature(document, {
+      name: 'Block',
+      bodyName: 'Block',
+      primitiveKind: 'cylinder',
+      dimensions: { radius: 3, height: 5 }
+    });
+    const block = document.bodyOrder.at(-1)!;
+    document = transformBody(document, {
+      name: 'Scale',
+      targetBodyId: block,
+      translation: { x: 0, y: 0, z: 0 },
+      scale: 's'
+    }).document;
+    const derived = await adapter.syncDocument(document);
+    const rim = (derived.bodyRepresentations[block]?.topology?.edges ?? [])
+      .filter((edge) => {
+        const n = edge.points.length;
+        return Math.abs((edge.points[2]! + edge.points[n - 1]!) / 2 - 5) < 1e-9;
+      })
+      .map((edge) => ({
+        edge,
+        outcome: projectEdgeToSketch(projectableCurveFromTopology(edge), basis)
+      }))
+      .find(
+        ({ outcome }) =>
+          outcome.status === 'projected' && outcome.data.objectKind === 'circle'
+      );
+    const projected = rim?.outcome;
+    if (!rim || projected?.status !== 'projected')
+      throw new Error('The Block has no projectable rim.');
+    const circle = (construction: boolean) => ({
+      ...projected.data,
+      construction,
+      projection: {
+        mode: 'linked' as const,
+        source: { bodyId: block, edgeReference: rim.edge.reference! }
+      }
+    });
+    const rectangle = {
+      objectKind: 'rectangle' as const,
+      width: 4,
+      height: 4,
+      centerX: 40,
+      centerY: 40
+    };
+    const planned = async (objects: object[]) => {
+      const sketched = addSketchFeature(document, {
+        name: 'Outline',
+        planeRef: plane,
+        objects: objects as never
+      });
+      const plate = extrudeSketch(sketched.document, {
+        name: 'Plate',
+        bodyName: 'Plate',
+        sketchId: sketched.sketchId,
+        distance: 3
+      });
+      const rows = soundAndBroken(plate.document, 's', '0');
+      const sound = await adapter.planExactExport(
+        rows,
+        { rowId: null },
+        reading
+      );
+      expect(sound.bodyIds).toEqual([base, block, plate.bodyId]);
+      const broken = await adapter.planExactExport(
+        rows,
+        { rowId: 'broken' },
+        reading
+      );
+      return { plate: plate.bodyId, broken };
+    };
+    // (a) The rectangle is first: the Plate is drawn on its own and is
+    // written, beside the linked circle it does not read.
+    const independent = await planned([rectangle, circle(false)]);
+    expect(independent.broken.bodyIds).toEqual([base, independent.plate]);
+    expect(independent.broken.failures).toMatchObject({ heldOut: 1 });
+    // (b) The linked circle is first: the kernel extrudes it, construction
+    // or not, so the Plate follows the stand-in and is held out and named.
+    const following = await planned([circle(true), rectangle]);
+    expect(following.broken.bodyIds).toEqual([base]);
+    expect(following.broken.failures?.heldOut).toBe(2);
+    expect(following.broken.failures?.note).toContain('(Block, Plate)');
+  }, 120_000);
 });
 
 describe('a row of a mesh reference and a body a failed feature left out (P3)', () => {

@@ -12,6 +12,7 @@ export * from './sketch-shape-targets';
 export * from './sketch-datum-targets';
 export * from './sketch-boundary-provenance';
 export * from './sketch-promotions';
+export * from './sketch-default-profile';
 export * from './mass-density';
 export * from './keymap-settings';
 export * from './drawings';

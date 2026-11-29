@@ -1,7 +1,7 @@
 import {
   featureReplacedInputBody,
-  findSketch,
-  listFeaturesInOrder
+  listFeaturesInOrder,
+  listNodesByKind
 } from '@openzcad/document-core';
 import {
   transformStampBodyIds,
@@ -28,7 +28,8 @@ import {
   type FeatureKind,
   type FeatureWarning,
   type ProjectDocument,
-  type SketchId
+  type SketchId,
+  type SketchNode
 } from '@openzcad/shared';
 import {
   FeatureBuildError,
@@ -39,6 +40,26 @@ import {
   featureReadsStaleSketch,
   sketchEntitiesFollowing
 } from './sketchReadProvenance';
+
+/**
+ * Every sketch id named anywhere in `data` (a record's `sketchId`): the
+ * only sketches the feature can read, since a reference to a sketch always
+ * names it.
+ */
+function namedSketchIds(data: FeatureData): Set<SketchId> {
+  const ids = new Set<SketchId>();
+  const visit = (value: unknown) => {
+    if (Array.isArray(value)) value.forEach(visit);
+    else if (value && typeof value === 'object') {
+      const record = value as Record<string, unknown>;
+      if (typeof record.sketchId === 'string')
+        ids.add(record.sketchId as SketchId);
+      Object.values(record).forEach(visit);
+    }
+  };
+  visit(data);
+  return ids;
+}
 
 // Every FeatureKind must be handled in the downstream walk below. The check is
 // structural (not behavioral): hole was once missing here, so downstream hole
@@ -187,7 +208,21 @@ export function affectedFeatureTargets(
   // the entities that follow it. Unlike a sketch on an affected plane, only
   // what reads one of those entities is affected: a profile drawn on its
   // own beside the projection does not move with the body.
-  const projectingSketches = new Map<SketchId, ReadonlySet<string>>();
+  // Keyed by id with the sketch itself, so a later feature reads only the
+  // sketches it names, each looked up once: the walk stays linear in the
+  // history however many sketches project an affected body (#2445).
+  const projectingSketches = new Map<
+    SketchId,
+    { sketch: SketchNode; following: ReadonlySet<string> }
+  >();
+  // Every sketch, indexed once per walk rather than found by a scan of the
+  // whole document for each sketch feature.
+  const sketches = new Map<SketchId, SketchNode>(
+    listNodesByKind(document, 'sketch').map((sketch) => [
+      sketch.sketchId,
+      sketch
+    ])
+  );
   const planeAffected = (plane: DatumPlaneSource) =>
     plane.type === 'datum' || plane.type === 'datum-csys'
       ? affectedDatums.has(plane.datumFeatureId)
@@ -246,7 +281,7 @@ export function affectedFeatureTargets(
     assertAllFeatureKindsHandled(data.featureKind);
     switch (data.featureKind) {
       case 'sketch': {
-        const sketch = findSketch(document, data.sketchId);
+        const sketch = sketches.get(data.sketchId);
         const planeRef = sketch?.planeRef;
         if (
           (planeRef?.type === 'face' || planeRef?.type === 'datum') &&
@@ -263,7 +298,7 @@ export function affectedFeatureTargets(
             (bodyId) => affectedBodies.has(bodyId)
           );
           if (following.size > 0)
-            projectingSketches.set(data.sketchId, following);
+            projectingSketches.set(data.sketchId, { sketch, following });
         }
         continue;
       }
@@ -433,12 +468,17 @@ export function affectedFeatureTargets(
         break;
     }
 
-    if (!affected) {
-      for (const [sketchId, following] of projectingSketches) {
-        const sketch = findSketch(document, sketchId);
+    if (!affected && projectingSketches.size > 0) {
+      for (const sketchId of namedSketchIds(data)) {
+        const projecting = projectingSketches.get(sketchId);
         if (
-          sketch &&
-          featureReadsStaleSketch(document, feature, sketch, following)
+          projecting &&
+          featureReadsStaleSketch(
+            document,
+            feature,
+            projecting.sketch,
+            projecting.following
+          )
         ) {
           affected = true;
           break;

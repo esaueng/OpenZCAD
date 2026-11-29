@@ -1,7 +1,9 @@
 import {
   boundaryProvenanceObjectIds,
+  featureReadsDefaultProfile,
   isBoundaryProvenance,
-  ownEntry
+  ownEntry,
+  sketchDefaultProfile
 } from '@openzcad/shared';
 import type {
   BodyId,
@@ -155,6 +157,10 @@ export function sketchEntitiesFollowing(
  * blank beside its named bend lines, a region saved before entity
  * provenance), and null when it does not read the sketch at all.
  *
+ * An Extrude or Revolve saved without a stored profile reads its sketch's
+ * default profile: the kernel builds it from {@link sketchDefaultProfile}
+ * (the first object, construction or not), the same helper read here.
+ *
  * Each record that names the sketch (`sketchId`) is one reference, read on
  * its own: the entities named inside it, up to the next such record, are
  * what that reference reads.
@@ -215,7 +221,16 @@ export function featureSketchReads(
       if (own.named === 0) unnamed = true;
     }
   };
-  visit(feature.data, null);
+  if (featureReadsDefaultProfile(feature, sketch.sketchId)) {
+    // The feature's own reference has said what it reads: the default
+    // profile, and nothing else of the sketch.
+    reads = true;
+    for (const id of sketchDefaultProfile(sketch)?.entityIds ?? [])
+      named.add(id);
+    const own: Reference = { named: 1 };
+    for (const [key, entry] of Object.entries(feature.data))
+      if (key !== 'sketchId') visit(entry, own);
+  } else visit(feature.data, null);
   if (!reads) return null;
   return unnamed ? 'all' : named;
 }

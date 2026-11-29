@@ -191,6 +191,79 @@ describe('affected feature targets', () => {
     ]);
   });
 
+  it('reads a sweep saved without a profile as the kernel builds it: from the first object (#2445)', () => {
+    const block = addPrimitiveFeature(
+      createProjectDocument('Default profile', toUserId('user_affected')),
+      {
+        name: 'Block',
+        primitiveKind: 'cylinder',
+        dimensions: { radius: 3, height: 5 }
+      }
+    );
+    const blockId = block.bodyOrder[0]!;
+    const scaled = transformBody(block, {
+      name: 'Scale',
+      targetBodyId: blockId,
+      translation: { x: 0, y: 0, z: 0 },
+      scale: 2
+    }).document;
+    const rectangle = {
+      objectKind: 'rectangle' as const,
+      width: 4,
+      height: 4,
+      centerX: 40,
+      centerY: 40
+    };
+    const circle = (construction: boolean) => ({
+      objectKind: 'circle' as const,
+      radius: 3,
+      centerX: 0,
+      centerY: 0,
+      construction
+    });
+    // An Extrude saved with no `profile` or `profiles` of a sketch whose
+    // objects are `objects`, the circle a linked projection of the Block's
+    // rim.
+    const padOf = (objects: object[]) => {
+      const sketched = addSketchFeature(scaled, {
+        name: 'Outline',
+        planeRef: { type: 'canonical', plane: 'XY', offset: 8 },
+        objects: objects as never
+      });
+      const next = structuredClone(
+        extrudeSketch(sketched.document, {
+          name: 'Pad',
+          sketchId: sketched.sketchId,
+          distance: 2
+        }).document
+      );
+      const node = findSketch(next, sketched.sketchId)!
+        .objectIds.map((id) => next.nodes[id])
+        .find(
+          (entry) =>
+            entry?.kind === 'sketch-object' &&
+            entry.data.objectKind === 'circle'
+        );
+      if (node?.kind !== 'sketch-object') throw new Error('No circle.');
+      (node.data as { projection?: unknown }).projection = {
+        mode: 'linked',
+        source: { bodyId: blockId, edgeReference: {} }
+      };
+      const scale = listFeaturesInOrder(next).find(
+        (feature) => feature.name === 'Scale'
+      )!;
+      return affectedFeatureTargets(next, scale.featureId).map(
+        (target) => target.featureName
+      );
+    };
+    // (a) The kernel extrudes the rectangle drawn first, on its own: the
+    // linked circle after it is not read.
+    expect(padOf([rectangle, circle(false)])).toEqual(['Scale']);
+    // (b) The linked circle is first: the kernel extrudes it, construction
+    // or not, so the Pad follows the Block.
+    expect(padOf([circle(true), rectangle])).toEqual(['Scale', 'Pad']);
+  });
+
   it('walks only the downstream body ancestry of the edited primitive', () => {
     const cylinder = addPrimitiveFeature(
       createProjectDocument('Affected branch', toUserId('user_affected')),

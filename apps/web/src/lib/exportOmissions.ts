@@ -181,6 +181,13 @@ export interface StaleProjectionExportBody {
  * the one to repair. Where one sketch holds projections of several such
  * solids, a body is named for the one its feature reads (the profile's),
  * not for a projection it leaves unused.
+ *
+ * A body is named for the nearest broken sketch it reads, not for the first
+ * walk to reach it: the feature that builds it names it for what it reads
+ * itself (a sketch's own broken projection before one that resolves on a
+ * stale solid), and a body it does not build from a sketch, for the latest
+ * such feature upstream of it. A Cap built from Rim's broken projections of
+ * a Plate is named for Rim, though the Plate is stale through Outline.
  */
 export function staleProjectionExportBodies(
   document: ProjectDocument
@@ -189,11 +196,29 @@ export function staleProjectionExportBodies(
   if (broken.size === 0) return [];
   const features = listFeaturesInOrder(document);
   const states = document.derived.sketchProjections ?? {};
-  const stale = new Map<BodyId, StaleProjectionExportBody>();
+  type Origin = { sketchId: SketchId; sketchName: string };
+  /**
+   * How near a body's origin is: read by the feature that builds it, from
+   * the sketch's own broken projection (0) or one that resolves on a stale
+   * solid (1), or reached downstream of the feature at `reader` (2).
+   */
+  type Attribution = { origin: Origin; rank: 0 | 1 | 2; reader: number };
+  const nearer = (next: Attribution, held: Attribution) =>
+    next.rank !== held.rank
+      ? next.rank < held.rank
+      : // The later of two upstream readers is the nearer; of two of the
+        // body's own reads, the first sketch in history stays.
+        next.rank === 2 && next.reader > held.reader;
   // Every body id built from last-valid geometry so far, on screen or not,
   // with the broken sketch it traces back to. History order: a projection's
-  // source body is built before the sketch that projects it.
-  const traced = new Map<BodyId, { sketchId: SketchId; sketchName: string }>();
+  // source body is built before the sketch that projects it, and every
+  // sketch a body's features read is before it, so a body's attribution is
+  // settled before a sketch projecting it is read.
+  const traced = new Map<BodyId, Attribution>();
+  const attribute = (bodyId: BodyId, next: Attribution) => {
+    const held = traced.get(bodyId);
+    if (!held || nearer(next, held)) traced.set(bodyId, next);
+  };
   features.forEach((feature, index) => {
     if (feature.data.featureKind !== 'sketch' || isFeatureSuppressed(feature))
       return;
@@ -211,10 +236,10 @@ export function staleProjectionExportBodies(
       const projection = sources.get(entity)!;
       if (ownEntry(states, projection)?.status === 'broken') return own;
       const source = linkedProjectionBody(document, projection);
-      return source === null ? undefined : traced.get(source);
+      return source === null ? undefined : traced.get(source)?.origin;
     };
-    for (const reader of features.slice(index + 1)) {
-      if (isFeatureSuppressed(reader)) continue;
+    features.slice(index + 1).forEach((reader, offset) => {
+      if (isFeatureSuppressed(reader)) return;
       // Named for what the feature reads: this sketch's own broken
       // projection first, as the nearest repair, then the first it reads.
       const origins = featureStaleSketchReads(
@@ -224,16 +249,45 @@ export function staleProjectionExportBodies(
         sources.keys()
       ).flatMap((entity) => originOf(entity) ?? []);
       const origin = origins.find((entry) => entry === own) ?? origins[0];
-      if (!origin) continue;
-      for (const bodyId of branchBodyIds(document, features, reader)) {
-        if (!traced.has(bodyId)) traced.set(bodyId, origin);
-        const body = ownEntry(document.derived.bodyRepresentations, bodyId);
-        if (!body || body.consumed || stale.has(body.bodyId)) continue;
-        stale.set(body.bodyId, { bodyId: body.bodyId, ...origin });
-      }
-    }
+      if (!origin) return;
+      const at = index + 1 + offset;
+      const built = new Set(readerResultBodyIds(reader));
+      const rank = origin === own ? 0 : 1;
+      for (const bodyId of branchBodyIds(document, features, reader))
+        attribute(
+          bodyId,
+          built.has(bodyId)
+            ? { origin, rank, reader: at }
+            : { origin, rank: 2, reader: at }
+        );
+    });
   });
-  return [...stale.values()];
+  const stale: StaleProjectionExportBody[] = [];
+  for (const [bodyId, { origin }] of traced) {
+    const body = ownEntry(document.derived.bodyRepresentations, bodyId);
+    if (!body || body.consumed) continue;
+    stale.push({ bodyId: body.bodyId, ...origin });
+  }
+  return stale;
+}
+
+/**
+ * The bodies `feature` itself builds: its result, a Split's second half, a
+ * linked copy's stamps, and the body an in-place Move or direct edit
+ * rewrites, as `affectedFeatureTargets` reads a feature's result.
+ */
+function readerResultBodyIds(feature: FeatureNode): BodyId[] {
+  const { data } = feature;
+  const result =
+    feature.bodyId ??
+    (data.featureKind === 'transform' || data.featureKind === 'direct-edit'
+      ? data.targetBodyId
+      : undefined);
+  return [
+    ...(result ? [result] : []),
+    ...(data.featureKind === 'split' ? [data.secondBodyId] : []),
+    ...transformStampBodyIds(data)
+  ];
 }
 
 const quoted = (names: readonly string[]) =>
