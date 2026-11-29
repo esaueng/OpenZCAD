@@ -140,7 +140,7 @@ final class NativeSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
                 if once.claim() { continuation.resume(with: result) }
             }
             let sheet = ASWebAuthenticationSession(url: pending.browserURL,
-                                                   callbackURLScheme: Self.callbackScheme) { url, error in
+                                                   callbackURLScheme: Self.callbackScheme) { @Sendable url, error in
                 if let url {
                     finish(.success(url))
                 } else if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
