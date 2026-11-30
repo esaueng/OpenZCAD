@@ -240,9 +240,13 @@ describe('sectionRenderPlane', () => {
     expect(render.equals(section)).toBe(true);
   });
 
-  it.each([0, 100_000])(
-    'never keeps geometry that lies wholly past the cut (cut at z = %s)',
-    (z) => {
+  it.each([
+    [0, 0],
+    [100_000, 0],
+    [0, 1_000_000]
+  ])(
+    'never keeps geometry that lies wholly past the cut (cut at z = %s, x = %s)',
+    (z, x) => {
       // A 1000 x 1000 x 20 mm plate with its top face on the cut, and a
       // 0.05 mm sheet floating 0.025 mm above it: past the cut, so clipped.
       const group = new THREE.Group();
@@ -250,12 +254,12 @@ describe('sectionRenderPlane', () => {
         new THREE.BoxGeometry(1000, 1000, 20),
         new THREE.MeshPhongMaterial()
       );
-      plate.position.set(0, 0, z - 10);
+      plate.position.set(x, 0, z - 10);
       const sheet = new THREE.Mesh(
         new THREE.BoxGeometry(100, 100, 0.05),
         new THREE.MeshPhongMaterial()
       );
-      sheet.position.set(0, 0, z + 0.05);
+      sheet.position.set(x, 0, z + 0.05);
       group.add(plate, sheet);
       group.updateWorldMatrix(true, true);
       const section = sectionClippingPlane({ plane: 'XY', offset: z });
@@ -270,4 +274,30 @@ describe('sectionRenderPlane', () => {
       expect(clearance).toBeCloseTo(0.0125, 6);
     }
   );
+
+  it('clips a sheet a few float32 steps past a cut far from the origin', () => {
+    // At 100 m a float32 step is 1/128 mm: the sheet's faces sit two and
+    // three steps past the cut, so they are geometry, not rounding.
+    const z = 100_000;
+    const step = 2 ** -7;
+    const group = new THREE.Group();
+    const plate = new THREE.Mesh(
+      new THREE.BoxGeometry(1000, 1000, 20),
+      new THREE.MeshPhongMaterial()
+    );
+    plate.position.set(0, 0, z - 10);
+    const sheet = new THREE.Mesh(
+      new THREE.BoxGeometry(100, 100, step),
+      new THREE.MeshPhongMaterial()
+    );
+    sheet.position.set(0, 0, z + 2.5 * step);
+    group.add(plate, sheet);
+    group.updateWorldMatrix(true, true);
+    const section = sectionClippingPlane({ plane: 'XY', offset: z });
+    const render = sectionRenderPlane(section, group);
+    expect(render.constant).toBeGreaterThan(section.constant);
+    expect(
+      render.distanceToPoint(new THREE.Vector3(0, 0, z + 2 * step))
+    ).toBeLessThan(0);
+  });
 });

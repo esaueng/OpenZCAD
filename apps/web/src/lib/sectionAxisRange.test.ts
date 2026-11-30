@@ -100,6 +100,16 @@ describe('carrying a cut to another plane', () => {
         { min: 0.03125, max: 10 }
       )
     ).toBe(0.03125);
+    // mm to inch and back at 100 m: the top end returns a tail short.
+    expect(
+      carrySectionOffset(
+        {
+          offset: 99_999.99999999999,
+          range: { min: 99_999.99, max: 100_000 }
+        },
+        { min: 0.03125, max: 9.924 }
+      )
+    ).toBe(9.924);
   });
 
   it('falls back to the middle when the old range is gone or empty', () => {

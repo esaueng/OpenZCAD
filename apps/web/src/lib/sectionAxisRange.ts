@@ -67,8 +67,8 @@ export function carrySectionOffset(
   // the model when the new range's ends are not on that grid.
   // Within conversion roundoff of an end (a cut kept in another unit and
   // converted back) is that end too.
-  if (fraction <= 1e-9) return range.min;
-  if (fraction >= 1 - 1e-9) return range.max;
+  if (fraction <= 1e-6) return range.min;
+  if (fraction >= 1 - 1e-6) return range.max;
   if (Math.abs(fraction - 0.5) <= 1e-6) return middle;
   return snapSectionOffset(
     range.min + fraction * (range.max - range.min),
