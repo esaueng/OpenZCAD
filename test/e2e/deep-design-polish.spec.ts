@@ -369,10 +369,8 @@ for (const width of [1440, 390]) {
       await page
         .getByRole('textbox', { name: 'Project name', exact: true })
         .fill('Design polish');
-      // The empty shelf's first-project button, not the launch card's.
       await page
-        .locator('.start-empty')
-        .getByRole('button', { name: 'New project', exact: true })
+        .getByRole('button', { name: 'Create a project', exact: true })
         .click();
       await expect(
         page.getByRole('button', { name: 'Build', exact: true })
@@ -430,8 +428,7 @@ test(
     await stubAnonymousApi(page);
     await page.goto('/');
     await page
-      .locator('.start-empty')
-      .getByRole('button', { name: 'New project', exact: true })
+      .getByRole('button', { name: 'Create a project', exact: true })
       .click();
     await expect(
       page.getByRole('button', { name: 'Build', exact: true })

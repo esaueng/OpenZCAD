@@ -87,13 +87,6 @@ function startScreenProps(
   };
 }
 
-/** The empty shelf's prompt, which offers its own New project. */
-function emptyShelf(): HTMLElement {
-  const shelf = screen.getByText('No projects yet').closest('.start-empty');
-  if (!(shelf instanceof HTMLElement)) throw new Error('No empty shelf');
-  return shelf;
-}
-
 function renderStartScreen(
   overrides: Partial<ComponentProps<typeof StartScreen>> = {}
 ) {
@@ -884,10 +877,7 @@ describe('StartScreen library discovery', () => {
     expect(
       screen.queryByRole('status', { name: 'Loading library' })
     ).not.toBeInTheDocument();
-    // The launch card's and the empty shelf's.
-    const create = screen.getAllByRole('button', { name: 'New project' });
-    expect(create).toHaveLength(2);
-    for (const button of create) expect(button).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'New project' })).toBeEnabled();
   });
 
   it('keeps the first-run prompt under a Shared filter left from the phone layout', () => {
@@ -901,20 +891,18 @@ describe('StartScreen library discovery', () => {
     expect(screen.getByText('No projects yet')).toBeVisible();
     expect(screen.queryByText('Nothing shared yet')).toBeNull();
     expect(
-      within(emptyShelf()).getByRole('button', { name: 'New project' })
+      screen.getByRole('button', { name: 'Create a project' })
     ).toBeVisible();
   });
 
   it('keeps one primary action while the empty shelf offers the first project', () => {
-    // UI review, 12 Nov 2026: the launch card's New project and the empty
-    // shelf's first-project button were both the page's blue button.
+    // UI review, 12 Nov 2026: New project and Create a project
+    // were both the page's blue button.
     const { unmount } = renderStartScreen({ projects: [], signedIn: false });
     expect(
-      within(emptyShelf()).getByRole('button', { name: 'New project' })
+      screen.getByRole('button', { name: 'Create a project' })
     ).toHaveClass('primary');
-    const launch = within(
-      screen.getByRole('region', { name: 'New project' })
-    ).getByRole('button', { name: 'New project' });
+    const launch = screen.getByRole('button', { name: 'New project' });
     expect(launch).toHaveClass('secondary');
     expect(launch).not.toHaveClass('primary');
     expect(document.querySelectorAll('.start-screen .primary')).toHaveLength(1);
@@ -922,9 +910,9 @@ describe('StartScreen library discovery', () => {
 
     // With projects on the shelf there is no prompt, and New project leads.
     renderStartScreen();
-    expect(screen.getAllByRole('button', { name: 'New project' })).toHaveLength(
-      1
-    );
+    expect(
+      screen.queryByRole('button', { name: 'Create a project' })
+    ).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'New project' })).toHaveClass(
       'primary'
     );

@@ -1034,6 +1034,16 @@ export default function CompactWorkspace({
                 role="menu"
                 aria-label="Workspace mode"
                 onKeyDown={onModeMenuKeyDown}
+                onBlur={(event) => {
+                  // Tab out of the menu puts it away, as a menu does.
+                  const next = event.relatedTarget;
+                  if (
+                    next instanceof Node &&
+                    !modeMenuRef.current?.contains(next)
+                  ) {
+                    setModeMenuOpen(false);
+                  }
+                }}
               >
                 {modes.map(({ mode, label, hint, Icon }) => {
                   const line = MODE_MENU_HINTS[mode] || hint;
@@ -1050,6 +1060,11 @@ export default function CompactWorkspace({
                       title={reason ?? undefined}
                       onClick={() => {
                         setModeMenuOpen(false);
+                        // The picked item unmounts: the focus goes back to
+                        // the pill, not to the page.
+                        modeMenuRef.current
+                          ?.querySelector<HTMLElement>('.compact-mode-button')
+                          ?.focus();
                         if (mode !== workspaceMode) onWorkspaceMode(mode);
                       }}
                     >
@@ -1228,7 +1243,20 @@ export default function CompactWorkspace({
                 aria-pressed={active}
                 disabled={panels.disabledReason !== null}
                 title={panels.disabledReason ?? undefined}
-                onClick={() => panels.onOpen(active ? null : id)}
+                onClick={() => {
+                  // A page over the panels (More, a selection) gives way:
+                  // the bar brings the panel back up rather than switching
+                  // or shutting one out of sight.
+                  const onTop = state.stack.at(-1)?.key === PANEL_SHEET_PAGE;
+                  if (active && onTop) {
+                    panels.onOpen(null);
+                    return;
+                  }
+                  if (panelsInStack && !onTop) {
+                    dispatch({ type: 'push', page: { key: PANEL_SHEET_PAGE } });
+                  }
+                  if (!active) panels.onOpen(id);
+                }}
               >
                 <Icon size={22} aria-hidden="true" />
                 <span className="compact-tab-label" aria-hidden="true">

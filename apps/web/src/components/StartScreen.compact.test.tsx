@@ -176,17 +176,16 @@ describe('the compact library', () => {
 
   it("says what Shared holds on an empty library, not Projects' first-run prompt", async () => {
     // The phone review: Shared highlighted while the body still read "No
-    // projects yet" and offered "Create your first project".
+    // projects yet" and offered "Create a project".
     await renderCompact({ projects: [] });
     expect(screen.getByText('No projects yet')).toBeVisible();
     const shelves = within(screen.getByRole('group', { name: 'Shelves' }));
     fireEvent.click(shelves.getByRole('button', { name: 'Shared' }));
     expect(screen.getByText('Nothing shared yet')).toBeVisible();
     expect(screen.queryByText('No projects yet')).toBeNull();
-    // The empty shelf's own New project is gone with its prompt.
-    expect(screen.getAllByRole('button', { name: 'New project' })).toHaveLength(
-      1
-    );
+    expect(
+      screen.queryByRole('button', { name: 'Create a project' })
+    ).toBeNull();
     // With its own prompt gone, New project leads the page again.
     expect(screen.getByRole('button', { name: 'New project' })).toHaveClass(
       'primary'

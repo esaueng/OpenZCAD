@@ -994,6 +994,54 @@ describe('AppShell in the compact workspace', () => {
     expect(onOpen).toHaveBeenLastCalledWith('comments');
   });
 
+  it('brings a panel covered by another page back up from the bar', async () => {
+    // History open, More pushed over it: a tap on another panel switches
+    // and shows it, and a tap on the covered panel's own button brings it
+    // forward instead of shutting it out of sight.
+    const onOpen = vi.fn();
+    const props = chrome({
+      panels: {
+        ...chrome().panels,
+        onOpen,
+        open: 'history',
+        content: <p>History body</p>
+      }
+    });
+    const { rerender } = render(shell(props));
+    await screen.findByRole('tabpanel', { name: 'History' });
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    expect(await screen.findByRole('heading', { name: 'More' })).toBeVisible();
+    const bar = screen.getByRole('group', { name: 'Panels' });
+    fireEvent.click(within(bar).getByRole('button', { name: 'History' }));
+    expect(onOpen).not.toHaveBeenCalledWith(null);
+    await waitFor(() =>
+      expect(screen.queryByRole('heading', { name: 'More' })).toBeNull()
+    );
+    expect(screen.getByRole('tabpanel', { name: 'History' })).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    expect(await screen.findByRole('heading', { name: 'More' })).toBeVisible();
+    fireEvent.click(within(bar).getByRole('button', { name: 'Objects' }));
+    expect(onOpen).toHaveBeenLastCalledWith('bodies');
+    rerender(
+      shell(
+        chrome({
+          panels: {
+            ...props.panels,
+            open: 'bodies',
+            content: <p>Objects body</p>
+          }
+        })
+      )
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole('heading', { name: 'More' })).toBeNull()
+    );
+    expect(screen.getByRole('tabpanel', { name: 'Objects' })).toHaveTextContent(
+      'Objects body'
+    );
+  });
+
   it('keeps the panel bar live over a full-height sheet, the stage inert', async () => {
     // The sheet draws no segments while the bar stands, so at full height
     // the bar is the only way to change panels: it must not go inert with
@@ -1078,6 +1126,25 @@ describe('AppShell in the compact workspace', () => {
   });
 
   describe('the header’s mode menu', () => {
+    it('gives the focus back to its pill after a pick, and closes on Tab out', async () => {
+      const onWorkspaceMode = vi.fn();
+      render(shell(chrome({ onWorkspaceMode })));
+      const pill = await modePill('Build');
+      // A pick unmounts the item it was made on: the pill takes the focus.
+      let menu = await openModeMenu('Build');
+      modeItem(menu, 'Build').focus();
+      fireEvent.click(modeItem(menu, 'Build'));
+      expect(screen.queryByRole('menu', { name: 'Workspace mode' })).toBeNull();
+      expect(pill).toHaveFocus();
+      // Focus leaving the menu (Tab past its last item) puts it away.
+      menu = await openModeMenu('Build');
+      const more = screen.getByRole('button', { name: 'More' });
+      fireEvent.blur(modeItem(menu, 'Draw'), { relatedTarget: more });
+      expect(screen.queryByRole('menu', { name: 'Workspace mode' })).toBeNull();
+      expect(pill).toHaveAttribute('aria-expanded', 'false');
+      expect(onWorkspaceMode).not.toHaveBeenCalled();
+    });
+
     it('lists the modes with the current one checked, and switches on a pick', async () => {
       const props = chrome();
       render(shell(props));

@@ -423,3 +423,13 @@ html select:not([multiple]):not(.start-field *):not(.object-filter *):focus {
   margin-top: var(--sp-1);
   line-height: var(--lh-normal);
 }
+
+/* A finger's height on touch screens, the label still where it reads. */
+@media (pointer: coarse) {
+  .more-text > summary,
+  .setting-details > summary {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}

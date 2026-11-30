@@ -3428,7 +3428,7 @@ export function StartScreen({
           ? 'Archive'
           : 'Trash';
   // The empty Projects shelf of a library with nothing in it: the shelf
-  // itself offers its own New project, the page's primary action
+  // itself offers "Create a project", the page's primary action
   // for as long as it is showing.
   // The compact library's Shared segment, always on screen there: its empty
   // shelf is about sharing, not a second copy of Projects' first-run prompt
@@ -3728,7 +3728,7 @@ export function StartScreen({
             <button
               type="submit"
               // One primary on the page: while the empty shelf offers
-              // its own New project, that is it, and this steps
+              // "Create a project", that is it, and this steps
               // down beside it rather than compete.
               className={`${firstProjectPrompt ? 'secondary' : 'primary'} start-launch-create`}
               disabled={!canCreate}
@@ -4425,7 +4425,7 @@ export function StartScreen({
                         onClick={createPart}
                       >
                         <Plus size={16} aria-hidden="true" />
-                        New project
+                        Create a project
                       </button>
                     </div>
                   </>

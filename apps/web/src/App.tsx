@@ -19494,7 +19494,7 @@ export function App() {
     // the next listing quietly restore the old shelf.
     if (!journaled && shelf.isShelfSealed(edit.accountId)) {
       const message =
-        'Not stored by this browser. Keep this tab open until your library syncs.';
+        'Not stored by this browser. Keep this tab open until your library syncs, or the change is lost.';
       setStatus(message);
       if (onStartScreenRef.current) {
         announce(message, undefined, { tone: 'warning' });
