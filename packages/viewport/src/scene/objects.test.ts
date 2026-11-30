@@ -4,7 +4,7 @@ import { createFatLine } from '../render/scene';
 import {
   applyDisplayMode,
   applySectionPlane,
-  SECTION_CLIP_CLEARANCE,
+  SECTION_END_INSET,
   sectionClippingPlane,
   sectionRenderPlane
 } from './objects';
@@ -132,14 +132,7 @@ describe('selected face section display', () => {
       applySectionPlane(group, plane);
       expect(body.material.side).toBe(THREE.DoubleSide);
       expect(selectedFace.material.side).toBe(THREE.DoubleSide);
-      // Clipped exactly as its body is: the section plane, cleared by the
-      // same hair (sectionRenderPlane).
-      expect(selectedFace.material.clippingPlanes).toEqual(
-        body.material.clippingPlanes
-      );
-      expect(selectedFace.material.clippingPlanes![0]!.normal).toEqual(
-        plane.normal
-      );
+      expect(selectedFace.material.clippingPlanes).toEqual([plane]);
       expect(isViewerMesh(selectedFace)).toBe(false);
       expect(selectedFace.children).toHaveLength(0);
 
@@ -178,161 +171,77 @@ describe('a hovered measurement highlight (M13)', () => {
 });
 
 describe('sectionRenderPlane', () => {
-  function bodyOf(size: number) {
+  function bodyOf(size: number, x = 0) {
     const group = new THREE.Group();
     const body = new THREE.Mesh(
       new THREE.BoxGeometry(size, size, size),
       new THREE.MeshPhongMaterial()
     );
     // Bottom face at z = 0, top face at z = size.
-    body.position.set(0, 0, size / 2);
+    body.position.set(x, 0, size / 2);
     group.add(body);
     group.updateWorldMatrix(true, true);
     return { group, body };
   }
 
+  it('leaves a plane inside the model as it is', () => {
+    const { group } = bodyOf(10);
+    for (const flipped of [false, true]) {
+      const section = sectionClippingPlane({
+        plane: 'XY',
+        offset: 4.2,
+        flipped
+      });
+      expect(sectionRenderPlane(section, group)).toBe(section);
+    }
+  });
+
   it.each([false, true])(
-    'keeps a face lying in the plane whole (flipped: %s)',
+    'draws a plane at either end a hair further into the cut (flipped: %s)',
     (flipped) => {
-      for (const size of [0.01, 30, 47_000]) {
-        const { group } = bodyOf(size);
-        for (const offset of [0, size]) {
+      for (const [size, x] of [
+        [0.01, 0],
+        [30, 0],
+        [47_000, 0],
+        [30, 1_000_000]
+      ]) {
+        const { group } = bodyOf(size!, x);
+        for (const offset of [0, size!]) {
           const section = sectionClippingPlane({
             plane: 'XY',
             offset,
             flipped
           });
-          const render = sectionRenderPlane(section, group);
-          const onPlane = new THREE.Vector3(size / 4, -size / 4, offset);
-          // The section plane passes through the face; the plane the GPU
-          // clips with stands clear of it on the kept side, by a margin
-          // that scales with the model.
-          expect(section.distanceToPoint(onPlane)).toBeCloseTo(0, 9);
-          const margin = render.distanceToPoint(onPlane);
-          const diagonal = Math.sqrt(3) * size;
-          expect(margin).toBeCloseTo(diagonal * SECTION_CLIP_CLEARANCE, 9);
-          // Still a hair: nothing visibly past the cut comes back.
-          expect(margin).toBeLessThan(diagonal * 1e-3);
+          const drawn = sectionRenderPlane(section, group);
+          const onFace = new THREE.Vector3(x, 0, offset);
+          expect(section.distanceToPoint(onFace)).toBeCloseTo(0, 6);
+          // The face on the plane is now cut away whole ...
+          const inset = -drawn.distanceToPoint(onFace);
+          const diagonal = Math.sqrt(3) * size!;
+          expect(inset).toBeCloseTo(diagonal * SECTION_END_INSET, 6);
+          expect(inset).toBeGreaterThan(0);
+          // ... by a hair, and the plane only ever cuts more.
+          expect(inset).toBeLessThan(diagonal * 1e-2);
+          expect(drawn.constant).toBeLessThan(section.constant);
         }
       }
     }
   );
 
-  it('clips materials with the clear plane and caps on the section plane', () => {
+  it('clips materials and caps the body on the drawn plane at the top end', () => {
     const { group, body } = bodyOf(10);
     const section = sectionClippingPlane({ plane: 'XY', offset: 10 });
     applySectionPlane(group, section);
     const [clip] = body.material.clippingPlanes ?? [];
-    expect(clip).toBeDefined();
-    expect(clip!.normal).toEqual(section.normal);
-    expect(clip!.constant).toBeGreaterThan(section.constant);
-    // The section plane itself is left as it was.
+    expect(clip!.constant).toBeLessThan(section.constant);
+    // A cap closes the cut just under the top face rather than leaving the
+    // box open where its top was cut away.
+    const caps = body.children.filter(
+      (child) => child.userData.sectionCap === true
+    );
+    expect(caps).toHaveLength(1);
     expect(section.constant).toBe(10);
     applySectionPlane(group, null);
     expect(body.material.clippingPlanes).toBeNull();
-  });
-
-  it('leaves the plane alone when no face lies in it', () => {
-    const { group } = bodyOf(10);
-    const section = sectionClippingPlane({ plane: 'XY', offset: 4.2 });
-    const render = sectionRenderPlane(section, group);
-    expect(render).not.toBe(section);
-    expect(render.equals(section)).toBe(true);
-  });
-
-  it.each([
-    [0, 0],
-    [100_000, 0],
-    [0, 1_000_000]
-  ])(
-    'never keeps geometry that lies wholly past the cut (cut at z = %s, x = %s)',
-    (z, x) => {
-      // A 1000 x 1000 x 20 mm plate with its top face on the cut, and a
-      // 0.05 mm sheet floating 0.025 mm above it: past the cut, so clipped.
-      const group = new THREE.Group();
-      const plate = new THREE.Mesh(
-        new THREE.BoxGeometry(1000, 1000, 20),
-        new THREE.MeshPhongMaterial()
-      );
-      plate.position.set(x, 0, z - 10);
-      const sheet = new THREE.Mesh(
-        new THREE.BoxGeometry(100, 100, 0.05),
-        new THREE.MeshPhongMaterial()
-      );
-      sheet.position.set(x, 0, z + 0.05);
-      group.add(plate, sheet);
-      group.updateWorldMatrix(true, true);
-      const section = sectionClippingPlane({ plane: 'XY', offset: z });
-      const render = sectionRenderPlane(section, group);
-      const clearance = render.constant - section.constant;
-      // The plate's top face is kept whole ...
-      expect(clearance).toBeGreaterThan(0);
-      // ... and the sheet's nearest face (z = 0.025) is still cut away.
-      expect(
-        render.distanceToPoint(new THREE.Vector3(0, 0, z + 0.025))
-      ).toBeLessThan(0);
-      expect(clearance).toBeCloseTo(0.0125, 6);
-    }
-  );
-
-  it('clips a sheet a few float32 steps past a cut far from the origin', () => {
-    // At 100 m a float32 step is 1/128 mm: the sheet's faces sit two and
-    // three steps past the cut, so they are geometry, not rounding.
-    const z = 100_000;
-    const step = 2 ** -7;
-    const group = new THREE.Group();
-    const plate = new THREE.Mesh(
-      new THREE.BoxGeometry(1000, 1000, 20),
-      new THREE.MeshPhongMaterial()
-    );
-    plate.position.set(0, 0, z - 10);
-    const sheet = new THREE.Mesh(
-      new THREE.BoxGeometry(100, 100, step),
-      new THREE.MeshPhongMaterial()
-    );
-    sheet.position.set(0, 0, z + 2.5 * step);
-    group.add(plate, sheet);
-    group.updateWorldMatrix(true, true);
-    const section = sectionClippingPlane({ plane: 'XY', offset: z });
-    const render = sectionRenderPlane(section, group);
-    expect(render.constant).toBeGreaterThan(section.constant);
-    expect(
-      render.distanceToPoint(new THREE.Vector3(0, 0, z + 2 * step))
-    ).toBeLessThan(0);
-  });
-
-  it('keeps a rotated face lying in the cut whose float32 corners round past it', () => {
-    // A plate whose top, z = x - 0.02 in its own frame, is turned 45 degrees
-    // about Y onto world z = 0. Far from its origin (x near 1e6) float32
-    // rounds each corner's z up to x, 0.0141 mm past the cut: rounding, so
-    // the face is still on the plane and is kept.
-    const top = [1_000_000, 1_000_100];
-    const positions: number[] = [];
-    for (const x of top) {
-      for (const y of [0, 100]) positions.push(x, y, x - 0.02);
-    }
-    for (const x of top) {
-      for (const y of [0, 100]) positions.push(x, y, x - 50);
-    }
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute(
-      'position',
-      new THREE.BufferAttribute(Float32Array.from(positions), 3)
-    );
-    geometry.setIndex([0, 1, 2, 1, 3, 2, 4, 6, 5, 5, 6, 7]);
-    const plate = new THREE.Mesh(geometry, new THREE.MeshPhongMaterial());
-    plate.rotation.y = Math.PI / 4;
-    plate.position.set(0, 0, 0.02 * Math.SQRT1_2);
-    const group = new THREE.Group();
-    group.add(plate);
-    group.updateWorldMatrix(true, true);
-    const section = sectionClippingPlane({ plane: 'XY', offset: 0 });
-    const render = sectionRenderPlane(section, group);
-    const corner = new THREE.Vector3();
-    for (let i = 0; i < 4; i++) {
-      corner.fromBufferAttribute(geometry.getAttribute('position'), i);
-      corner.applyMatrix4(plate.matrixWorld);
-      expect(render.distanceToPoint(corner)).toBeGreaterThan(0);
-    }
   });
 });

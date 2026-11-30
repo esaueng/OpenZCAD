@@ -11,6 +11,7 @@ import {
   type SectionOverlapPair
 } from './sectionOverlap';
 import { disposeMaterial } from '../render/programRetention';
+import { FAT_LINE_DEPTH_BIAS_RATIO } from '../render/scene';
 import { applyExactSection, type ExactSectionDisplay } from './exactSection';
 import {
   EDGE_IDLE_COLOR,
@@ -148,96 +149,62 @@ export function sectionClippingPlane(
 }
 
 /**
- * How far, at most, the plane the GPU clips with may stand past the section
- * plane, as a fraction of the model's scale. The fragment test runs in
- * float32 view space, where it cannot tell a fragment on the plane from one
- * a hair either side: a face lying in the plane (the bottom face at the
- * slider's low end, a top face at its high end, a step in between) was
- * clipped fragment by fragment, and drew as striped noise.
+ * How far inside the model a section plane at either end of the bodies'
+ * extent is drawn, as a fraction of their bounding diagonal: twice the pull
+ * toward the camera that draws edge lines over their faces, so edges lying
+ * on the end face are cut away with it rather than left as streaks. At
+ * 0.4% of the model it is under a pixel at any framing that shows the
+ * whole model.
  */
-export const SECTION_CLIP_CLEARANCE = 1e-4;
+export const SECTION_END_INSET = 2 * FAT_LINE_DEPTH_BIAS_RATIO;
 
 /**
- * How close to the plane a display vertex must lie to count as on it, in
- * float32 units in the last place. A display vertex is stored as float32,
- * so each stored coordinate is within half a unit of the one the kernel
- * meant; carried through the mesh's own rotation and scale, those bounds
- * say how far across the plane rounding alone can put a vertex of a face
- * built on it. A coordinate the plane's normal does not reach (one along
- * an axis-aligned cut) adds nothing, however far from the origin it is.
- */
-export const SECTION_COPLANAR_TOLERANCE = 0.75;
-
-/** One float32 unit in the last place of `value`. */
-function float32Ulp(value: number): number {
-  const magnitude = Math.abs(value);
-  if (!(magnitude >= 2 ** -126)) return 2 ** -149;
-  return 2 ** (Math.floor(Math.log2(magnitude)) - 23);
-}
-
-/**
- * The plane the materials clip with. It is `plane` itself unless a display
- * vertex lies in it; then it moves towards the side the cut takes away, so
- * that face is kept whole rather than clipped by rounding. The move is at
- * most {@link SECTION_CLIP_CLEARANCE} of the model's scale and at most half
- * the way to the nearest vertex beyond the cut, so nothing that lies wholly
- * past the cut is drawn. Caps and the exact section still use `plane`.
+ * The section plane as the viewport draws it. A plane lying on the bodies'
+ * outermost face across it (the slider at either end) had that face lying
+ * in it: the float32 clip test then kept and dropped it fragment by
+ * fragment, and it drew as striped noise. There the plane is drawn
+ * {@link SECTION_END_INSET} of the bodies' size further into the cut, so the
+ * face is cut away whole and the cap is drawn just inside it. It only ever
+ * cuts more, never less, so nothing past the cut is drawn; anywhere else
+ * the plane is `plane` itself.
  */
 export function sectionRenderPlane(
   plane: THREE.Plane,
   root: THREE.Object3D
 ): THREE.Plane {
-  const render = plane.clone();
-  const length = render.normal.length();
-  if (!(length > 0)) return render;
+  const length = plane.normal.length();
+  if (!(length > 0)) return plane;
   const bounds = new THREE.Box3();
-  const meshes: ViewerMesh[] = [];
   root.traverse((child) => {
-    if (!isViewerMesh(child)) return;
-    meshes.push(child);
-    bounds.expandByObject(child);
+    if (isViewerMesh(child)) bounds.expandByObject(child);
   });
-  if (bounds.isEmpty()) return render;
-  const scale = Math.max(bounds.getSize(new THREE.Vector3()).length(), 1e-9);
-  // A floor for a vertex at the origin, whose own magnitude says nothing.
-  const floor = scale * 1e-9;
-  let onPlane = false;
-  let nearestBeyond = Infinity;
-  const normal = render.normal.clone().divideScalar(length);
-  const across = new THREE.Vector3();
-  const local = new THREE.Vector3();
-  const point = new THREE.Vector3();
-  for (const mesh of meshes) {
-    const positions = mesh.geometry.getAttribute('position');
-    if (!positions) continue;
-    // How far across the plane each of the mesh's own coordinates moves a
-    // vertex: the transpose of its matrix applied to the normal, kept
-    // unnormalised so the mesh's scale is carried too.
-    const elements = mesh.matrixWorld.elements;
-    across.set(
-      elements[0] * normal.x + elements[1] * normal.y + elements[2] * normal.z,
-      elements[4] * normal.x + elements[5] * normal.y + elements[6] * normal.z,
-      elements[8] * normal.x + elements[9] * normal.y + elements[10] * normal.z
+  if (bounds.isEmpty()) return plane;
+  const diagonal = bounds.getSize(new THREE.Vector3()).length();
+  const normal = plane.normal.clone().divideScalar(length);
+  let low = Infinity;
+  let high = -Infinity;
+  const corner = new THREE.Vector3();
+  for (let i = 0; i < 8; i++) {
+    corner.set(
+      i & 1 ? bounds.max.x : bounds.min.x,
+      i & 2 ? bounds.max.y : bounds.min.y,
+      i & 4 ? bounds.max.z : bounds.min.z
     );
-    for (let i = 0; i < positions.count; i++) {
-      local.fromBufferAttribute(positions, i);
-      point.copy(local).applyMatrix4(mesh.matrixWorld);
-      const distance = render.distanceToPoint(point) / length;
-      const rounding =
-        Math.abs(across.x) * float32Ulp(local.x) +
-        Math.abs(across.y) * float32Ulp(local.y) +
-        Math.abs(across.z) * float32Ulp(local.z);
-      const tolerance = Math.max(SECTION_COPLANAR_TOLERANCE * rounding, floor);
-      if (Math.abs(distance) <= tolerance) onPlane = true;
-      else if (distance < 0) nearestBeyond = Math.min(nearestBeyond, -distance);
-    }
+    const along = corner.dot(normal);
+    low = Math.min(low, along);
+    high = Math.max(high, along);
   }
-  if (!onPlane) return render;
-  const clearance = Math.min(scale * SECTION_CLIP_CLEARANCE, nearestBeyond / 2);
-  // Points with negative signed distance are clipped, so a larger constant
-  // keeps more: the faces on the plane, whichever way it is flipped.
-  render.constant += clearance * length;
-  return render;
+  // Where the plane crosses the normal; its points satisfy n·p = -c.
+  const at = -plane.constant / length;
+  const tolerance = diagonal * 1e-7;
+  if (Math.abs(at - low) > tolerance && Math.abs(at - high) > tolerance) {
+    return plane;
+  }
+  const drawn = plane.clone();
+  // Points with negative signed distance are clipped: a smaller constant
+  // keeps less, whichever way the plane is flipped.
+  drawn.constant -= diagonal * SECTION_END_INSET * length;
+  return drawn;
 }
 
 /**
@@ -269,8 +236,10 @@ export function applySectionPlane(
   exact: ExactSectionDisplay = null
 ): SectionOverlapPair[] {
   root.updateWorldMatrix(true, true);
-  const renderPlane = plane ? sectionRenderPlane(plane, root) : null;
-  const planes = renderPlane ? [renderPlane] : null;
+  // The section plane as drawn: a hair inside the model at either end of
+  // its extent (see `sectionRenderPlane`).
+  const drawn = plane ? sectionRenderPlane(plane, root) : null;
+  const planes = drawn ? [drawn] : null;
   const meshes: ViewerMesh[] = [];
   root.traverse((child: THREE.Object3D) => {
     if (child.userData.sectionCap === true) return;
@@ -307,7 +276,7 @@ export function applySectionPlane(
   for (const mesh of meshes) {
     const bodyId = findBodyId(mesh) ?? '';
     const replaced = exactBodyIds.has(bodyId);
-    updateSectionCap(mesh, replaced ? null : plane);
+    updateSectionCap(mesh, replaced ? null : drawn);
     if (replaced && !bodyColors.has(bodyId)) {
       bodyColors.set(bodyId, mesh.material.color);
       bodyOpacities.set(bodyId, mesh.material);
@@ -316,7 +285,7 @@ export function applySectionPlane(
   applyExactSection(root, showExact ? exact : null, bodyColors, bodyOpacities);
   // M09 first slice: bodies overlapping inside the cut, from the display
   // meshes — display evidence, never an exact clash answer.
-  const overlaps = plane ? sectionOverlaps(meshes, plane) : null;
+  const overlaps = drawn ? sectionOverlaps(meshes, drawn) : null;
   applySectionOverlapOverlay(root, meshes, overlaps);
   return (overlaps?.pairs ?? []).map(({ a, b, area }) => ({ a, b, area }));
 }
