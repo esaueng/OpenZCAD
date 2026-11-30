@@ -572,7 +572,8 @@ describe('desktop authorization', () => {
           requestLimit: 6,
           costLimitUnits: 24,
           windowSeconds: 600,
-          concurrencyLimit: 2
+          concurrencyLimit: 2,
+          monthlyCredits: 25
         }
       }
     });
@@ -615,7 +616,8 @@ describe('desktop authorization', () => {
           requestLimit: 6,
           costLimitUnits: 24,
           windowSeconds: 600,
-          concurrencyLimit: 2
+          concurrencyLimit: 2,
+          monthlyCredits: 25
         }
       }
     });
