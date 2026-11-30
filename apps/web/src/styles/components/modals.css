@@ -2355,7 +2355,6 @@
    and the radios themselves are hidden: the system highlight marks it. */
 @media (forced-colors: active) {
   .sharing-link-mode-option:has(input:checked) {
-    forced-color-adjust: none;
     color: HighlightText;
     background: Highlight;
   }

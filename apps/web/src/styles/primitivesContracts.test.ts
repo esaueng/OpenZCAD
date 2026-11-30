@@ -1632,64 +1632,135 @@ describe('selected list rows', () => {
         ...ON
       ];
 
+      /** The class and attribute tokens of a selector's last compound,
+       *  outside any :is()/:not()/:has() argument. */
+      const tokens = (selector: string) =>
+        (subject(tidy(selector)).match(
+          /^[a-z]+|\.[\w-]+|\[[^\]]+\]|:checked/g
+        ) ?? []) as string[];
+      const paint = forced[0] ?? { selector: '', body: '' };
+      const [list = '', thumb] = parts(paint.selector);
+      const PAINTED = parts(/^:is\((.*)\)$/.exec(list)?.[1] ?? '');
+
       it('marks everything chosen or on with the system highlight', () => {
         expect(at).toBeGreaterThan(onState.indexOf('.assembly-pin.is-on,'));
-        const paint = forced[0]!;
-        expect(parts(paint.selector).sort()).toEqual(
-          [...ALL, '.mode-switch::before'].sort()
-        );
-        expect(paint.body).toMatch(/forced-color-adjust:\s*none/);
+        expect([...PAINTED].sort()).toEqual([...ALL].sort());
+        expect(thumb).toBe('.mode-switch::before');
         expect(paint.body).toMatch(/color:\s*HighlightText/);
         expect(paint.body).toMatch(/background:\s*Highlight;/);
       });
 
-      it('rings focus on it in the highlight text, heavier than the app ring', () => {
-        const ring = forced.find(({ body }) =>
-          /outline-color:\s*HighlightText/.test(body)
-        );
-        const [own, inside, sharing] = parts(ring!.selector);
+      it('lets the browser force every app colour inside', () => {
+        // forced-color-adjust: none kept the app's own colours inside a
+        // highlighted control: the running dot stayed the accent (2.2:1).
+        // Left at auto, system colours set here survive and every other
+        // colour takes the forced palette's own pair.
+        expect(strip(onState)).not.toMatch(/forced-color-adjust/);
         expect(
-          parts(/^:is\((.*)\):focus-visible$/.exec(own!)![1]!).sort()
-        ).toEqual([...ALL].sort());
+          readFileSync(join(components, 'modals.css'), 'utf8')
+        ).not.toMatch(/forced-color-adjust:\s*none/);
+        // The on-accent hover wash would be forced to Canvas: cleared.
         expect(
-          parts(/^:is\((.*)\)\s*:focus-visible:not\(/.exec(inside!)![1]!).sort()
-        ).toEqual([...ALL].sort());
-        expect(sharing).toBe(
-          '.sharing-link-mode-option:has(input:checked):has(input:focus-visible)'
+          forced.find(
+            ({ selector }) =>
+              /:is\(button, summary, \[role='button'\]\):not\(/.test(
+                selector
+              ) && /\[aria-expanded='true'\]\)$/.test(selector)
+          )?.body
+        ).toMatch(/background:\s*transparent/);
+      });
+
+      it('outweighs every app rule that paints an on state', () => {
+        // .rail-button.active.open (three classes) kept the app's blue fill
+        // over a two-class forced paint.
+        const limit = specificity(list);
+        const heavier = sheets.flatMap(({ name, css }) =>
+          rules(
+            name === 'on-state.css'
+              ? css.slice(0, css.indexOf('@media (forced-colors: active)'))
+              : css
+          ).flatMap(({ selector, body }) =>
+            /(^|;)\s*(color|background(-color)?|border(-[\w-]+)?-color)\s*:/.test(
+              body
+            )
+              ? parts(selector)
+                  .filter((part) =>
+                    ALL.some((on) => {
+                      const want = tokens(on);
+                      const have = tokens(part);
+                      return (
+                        want.length > 0 &&
+                        want.every((token) => have.includes(token)) &&
+                        compare(specificity(part), limit) > 0
+                      );
+                    })
+                  )
+                  .map((part) => `${name}: ${part}`)
+              : []
+          )
         );
-        // Each app ring it replaces weighs no more than it does.
-        for (const app of [
-          'input:checked:focus-visible + .oz-segment',
-          '.mode-switch-option.active:focus-visible'
-        ])
-          expect(
-            compare(specificity(own!), specificity(app)),
-            app
-          ).toBeGreaterThanOrEqual(0);
-        const rowRing = onRules.find(
+        expect(heavier).toEqual([]);
+      });
+
+      it('rings focus inside the control, wherever the app draws its ring', () => {
+        const ring = forced.find(
+          ({ selector, body }) =>
+            /outline-color:\s*HighlightText/.test(body) &&
+            selector.includes('input:checked:focus-visible + .oz-segment')
+        );
+        expect(ring?.body).toMatch(/outline-offset:\s*-3px/);
+        const ringParts = parts(ring!.selector);
+        expect(
+          parts(/^:is\((.*)\):focus-visible$/.exec(ringParts[0]!)![1]!).sort()
+        ).toEqual([...ALL].sort());
+        // Every app ring on an on state, matched as the app matches it: on
+        // the control itself, or on a segment beside its focused input
+        // (Interface density kept its app ring, 1.9:1).
+        const appRings = sheets
+          .filter(({ name }) => name !== 'on-state.css')
+          .concat({ name: 'on-state.css', css: onState.slice(0, at) })
+          .flatMap(({ css }) =>
+            rules(css).flatMap(({ selector, body }) =>
+              /outline-color:\s*var\(--color-on-accent\)/.test(body)
+                ? parts(selector).map(tidy)
+                : []
+            )
+          )
+          .filter((part) => !/^:is\(/.test(part));
+        const covered = (part: string) =>
+          ringParts.includes(part) ||
+          ALL.includes(part.replace(/:focus-visible$/, ''));
+        expect(appRings.filter((part) => !covered(part))).toEqual([]);
+        // Inside a highlighted row, a part's ring is inside it too.
+        const inside = forced.find(
           ({ selector, body }) =>
             /\)\s*:focus-visible:not\(/.test(selector) &&
-            /outline-color:\s*var\(--color-on-accent\)/.test(body)
-        )!;
+            /outline-color:\s*HighlightText/.test(body)
+        );
+        expect(inside?.body).toMatch(/outline-offset:\s*-2px/);
         expect(
-          compare(
-            specificity(inside!),
-            specificity(parts(rowRing.selector)[0]!)
-          )
-        ).toBeGreaterThanOrEqual(0);
-        // An inverted part inside a selected row: the pair the other way.
+          parts(
+            /^:is\((.*)\)\s*:focus-visible:not\(/.exec(inside!.selector)![1]!
+          ).sort()
+        ).toEqual([...ALL].sort());
+        // An inverted part (the Library pick box, rollback, isolate, the
+        // fixed pin) rings in the highlight, inside its own fill: outside
+        // it, the ring lay on the row's highlight (1:1).
         const inverted = forced.find(
           ({ selector, body }) =>
-            selector.includes('.assembly-row-action.assembly-row-pin.is-on') &&
+            selector.includes(".start-tile-select[aria-checked='true']") &&
             /outline-color:\s*Highlight;/.test(body)
         );
-        expect(inverted).toBeDefined();
-        const paint = forced.find(
+        expect(inverted?.body).toMatch(/outline-offset:\s*-3px/);
+        expect(inverted?.selector).toContain(
+          '.assembly-row-action.assembly-row-pin.is-on'
+        );
+        const badge = forced.find(
           ({ selector, body }) =>
             selector.includes('.view-rail > button.active .rail-count') &&
             /color:\s*Highlight;\s*background:\s*HighlightText/.test(body)
         );
-        expect(paint?.selector).toContain(
+        expect(badge?.selector).toContain(
           '.assembly-kind-option.is-active .assembly-kind-suggested'
         );
       });
@@ -1697,8 +1768,10 @@ describe('selected list rows', () => {
       it('gives every on-accent mark the highlight text instead', () => {
         // The quieter label, the rail dot, swatch rings, drop marks and the
         // picked Library row's focus ring were app colours on the highlight.
-        const marks = forced.filter(({ body }) => /HighlightText/.test(body));
-        const named = marks.map(({ selector }) => selector).join('\n');
+        const named = forced
+          .filter(({ body }) => /HighlightText/.test(body))
+          .map(({ selector }) => selector)
+          .join('\n');
         for (const mark of [
           '.history-dot',
           '.object-color-swatch::before',
@@ -1709,13 +1782,6 @@ describe('selected list rows', () => {
           ':is(.consumed, .suppressed, .paused, .hidden-body, .is-sketch)'
         ])
           expect(named, mark).toContain(mark);
-        expect(
-          forced.some(
-            ({ selector, body }) =>
-              selector === ".activity-log-chip[aria-pressed='true'] > i" &&
-              /0 0 0 2px Canvas/.test(body)
-          )
-        ).toBe(true);
       });
     });
 
