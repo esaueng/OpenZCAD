@@ -313,14 +313,18 @@ describe(
         refusal: null
       });
       expect(scan.step).toBe(2);
-      // An exact body its part shows from Wide refuses the file, naming it.
+      // An exact body its part shows from Wide is written as Wide builds
+      // it (#2464); the reference is still left out and named.
       const both = await planAndWrite(pinned(['c_scan', 'c_block']), {
         rowId: null,
         bodyIds: scope
       });
-      expect(both.plan.refusal).toMatch(
-        /^Export refused: Assemble shows Datum block in Wide/
-      );
+      expect(both.plan).toMatchObject({
+        bodyIds: [spindle, block],
+        meshReferences: ['Scan'],
+        refusal: null
+      });
+      expect(both.step).toBe(2);
     });
 
     it('reads a pinned row the active row suppresses the reference in, building it itself (F06)', async () => {
@@ -540,16 +544,14 @@ describe(
         refusal: null,
         rowName: 'Wide'
       });
-      // Pinned, the part's row is read by that id too: an exact body drawn
-      // from it refuses the active row's file, naming the part.
+      // Pinned, the part's row is read by that id too: the active row's
+      // file writes the part as that row builds it (#2464).
       const pinned = pinnedBox('45', rowId);
       const active = await adapter.planExactExport(pinned.document, {
         rowId: null,
         bodyIds: [pinned.box]
       });
-      expect(active.refusal).toMatch(
-        /^Export refused: Assemble shows Box in Wide/
-      );
+      expect(active).toMatchObject({ bodyIds: [pinned.box], refusal: null });
     });
 
     it('marks a plan read while an import source is unreachable as transient (P2)', async () => {

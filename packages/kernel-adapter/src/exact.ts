@@ -81,10 +81,9 @@ import {
   loadRemusTranslators,
   type RemusIo
 } from './remus-runtime';
-import {
-  runSketchPlanarOperation,
-  type SketchPlanarOperation,
-  type SketchPlanarResult
+import type {
+  SketchPlanarOperation,
+  SketchPlanarResult
 } from './sketch-2d-ops';
 export type {
   Sketch2dPoint,
@@ -100,10 +99,8 @@ import {
   assemblyComponentBodies,
   assemblyExportRowEntries,
   assemblyExportRowIds,
-  assemblyExportRowParts,
   assemblyRowDraw,
   assemblyRowDrawnParts,
-  bodyPiecesAfter,
   buildConfigurationRowWith,
   documentForConfiguration,
   documentForConfigurationExport,
@@ -114,7 +111,6 @@ import {
   type AssemblyRowFailure,
   type ConfigurationRowBuild,
   type FailedConfigurationRow,
-  findBodyNode,
   findSketch,
   isLiveAssemblyBody,
   modelContentHash,
@@ -1021,6 +1017,15 @@ export interface ExactKernelAdapter {
    */
   documentExportBuild(document: ProjectDocument): Promise<ExportBuildReport>;
   /**
+   * F06 (#2464): configuration row `rowId` of `source` as its own file
+   * writes it, applied, solved and built by the one row build, or the
+   * refusal STEP and IGES of that row give. `source` for the active row.
+   */
+  exportConfigurationRow(
+    source: ProjectDocument,
+    rowId: string
+  ): Promise<ProjectDocument>;
+  /**
    * #2097, #2102, F06: what STEP and IGES of `target` write, without
    * writing them: the bodies, the mesh references left out by name, or why
    * there is no file. {@link exportExact} writes this same plan, read in
@@ -1564,14 +1569,10 @@ function failedRowHiddenBodies(
 
 /**
  * F06 (#2464): every body a part pinned to a failed row may stand for: the
- * body it was made from, the body the model's own build shows for it
- * (`assemblyComponentBodies`, as Assemble resolves it), and every body the
- * later history carries that body's material into (`bodyPiecesAfter`):
- * both halves of a split, the result of a union or intersect whichever
- * operand it was, and what a feature that replaces it makes. A copy that
- * leaves it standing (a mirror, a pattern of it) is not the part. Each
- * feature is read as if it ran, so a part is in scope wherever any row
- * could carry it: a failed row says nothing of which body it would show.
+ * body the model's own build shows for it (`assemblyComponentBodies`, as
+ * Assemble resolves it) and every body its material reaches
+ * (`pinnedPartLineage`). A failed row says nothing of which body it would
+ * show, so none is guessed.
  */
 function failedPinCandidates(
   document: ProjectDocument,
@@ -1584,30 +1585,86 @@ function failedPinCandidates(
 }
 
 /**
- * F06 (#2464): the body `component` was made from and every body the later
- * history carries its material into (`bodyPiecesAfter`), read from the
- * document alone, each feature as if it ran (see `failedPinCandidates`).
+ * Every body id anywhere in `value` (a feature's data) that `known` holds:
+ * its target, operands, tools, sources and any face or edge reference.
+ */
+function bodyIdsIn(
+  value: unknown,
+  known: ReadonlySet<string>,
+  out: Set<BodyId> = new Set()
+): Set<BodyId> {
+  if (typeof value === 'string') {
+    if (known.has(value)) out.add(value as BodyId);
+  } else if (Array.isArray(value)) {
+    for (const entry of value) bodyIdsIn(entry, known, out);
+  } else if (value !== null && typeof value === 'object') {
+    for (const entry of Object.values(value)) bodyIdsIn(entry, known, out);
+  }
+  return out;
+}
+
+/**
+ * F06 (#2464): the body `component` was made from and every body its
+ * material reaches, read from the document alone: each body a feature
+ * makes from a body it reads, whatever it does with it. That is both
+ * halves of a split, a boolean's result whichever operand the part was
+ * and whether its tools are kept or consumed, a copy, a mirror or a
+ * pattern of it, and a body placed on one of its faces. Each feature is
+ * read as if it ran, so a part is in scope wherever any row could carry
+ * it.
  */
 function pinnedPartLineage(
   document: ProjectDocument,
   component: AssemblyComponent
 ): Set<BodyId> {
+  const bodies = listNodesByKind(document, 'body');
+  const known = new Set<string>(bodies.map((body) => body.bodyId));
+  const made = new Map<string, BodyId[]>();
+  for (const body of bodies) {
+    const list = made.get(body.featureId) ?? [];
+    list.push(body.bodyId);
+    made.set(body.featureId, list);
+  }
+  const reachedBy = new Map<BodyId, BodyId[]>();
+  for (const feature of listNodesByKind(document, 'feature')) {
+    const outputs = made.get(feature.featureId);
+    if (!outputs) continue;
+    // Its own new bodies (a split's second half) are named in its data
+    // too, but are not what it reads.
+    for (const input of bodyIdsIn(feature.data, known)) {
+      if (outputs.includes(input)) continue;
+      const list = reachedBy.get(input) ?? [];
+      list.push(...outputs);
+      reachedBy.set(input, list);
+    }
+  }
   const out = new Set<BodyId>([component.bodyId]);
-  const body = findBodyNode(document, component.bodyId);
-  const origin = body
-    ? listNodesByKind(document, 'feature').find(
-        (feature) => feature.featureId === body.featureId
-      )
-    : undefined;
-  if (origin)
-    for (const piece of bodyPiecesAfter(
-      document,
-      origin,
-      { failed: () => false, inactive: () => false },
-      component.bodyId
-    ))
-      out.add(piece.bodyId);
+  const queue: BodyId[] = [component.bodyId];
+  while (queue.length > 0)
+    for (const next of reachedBy.get(queue.shift()!) ?? [])
+      if (!out.has(next)) {
+        out.add(next);
+        queue.push(next);
+      }
   return out;
+}
+
+/**
+ * F06 (#2464): whether a part pinned to a failed row, standing for
+ * `bodies`, is hidden: every one of them hidden both in the model and in
+ * the row's own cells (`rowHidden`; unknown, and so not hidden, when the
+ * row cannot even be applied).
+ */
+function failedPinHidden(
+  document: ProjectDocument,
+  bodies: ReadonlySet<BodyId>,
+  rowHidden: ReadonlySet<BodyId> | null
+): boolean {
+  if (!rowHidden) return false;
+  const hiddenInModel = getParameterHiddenBodyIds(document);
+  return [...bodies].every(
+    (bodyId) => hiddenInModel.has(bodyId) && rowHidden.has(bodyId)
+  );
 }
 
 /**
@@ -1668,7 +1725,6 @@ function failedPinParts(
   const set = document.assembly;
   if (!set || rows.failed.size === 0) return [];
   const shown = assemblyComponentBodies(document, exportBuiltBody(build));
-  const hiddenInModel = getParameterHiddenBodyIds(document);
   const scoped = scope ? new Set(scope) : null;
   const out: FailedPinPart[] = [];
   for (const component of set.components) {
@@ -1681,14 +1737,7 @@ function failedPinParts(
       shown.get(component.id) ?? null
     );
     if (scoped && ![...bodies].some((bodyId) => scoped.has(bodyId))) continue;
-    const hiddenInRow = row.hidden;
-    if (
-      hiddenInRow &&
-      [...bodies].every(
-        (bodyId) => hiddenInModel.has(bodyId) && hiddenInRow.has(bodyId)
-      )
-    )
-      continue;
+    if (failedPinHidden(document, bodies, row.hidden)) continue;
     out.push({ component, rowId, bodies });
   }
   return out;
@@ -2062,6 +2111,16 @@ interface BuiltExportRow {
   built: ReadonlySet<BodyId>;
   /** The built bodies that are mesh references (#2102). */
   meshes: ReadonlySet<BodyId>;
+  /**
+   * F06 (#2464): the exact solids, serialized, of each body of the row a
+   * part pinned to it shows, by the row's body id: what an export writes
+   * for the part.
+   */
+  solids: ReadonlyMap<BodyId, Uint8Array>;
+  /** The build is a stand-in (`ConfigurationRowBuild`), not the row's own. */
+  standIn: boolean;
+  /** A stand-in that waited on a font or a source, and may yet build. */
+  waiting: boolean;
   /** What the row's build says of itself, for a failure reader. */
   report?: ExportBuildReport;
 }
@@ -2087,16 +2146,103 @@ interface AssemblyExportRows {
 }
 
 /**
+ * F06 (#2464): the parts an export holds that Assemble draws from their
+ * own row (`assemblyExportRowEntries`), and how the file takes each:
+ *
+ * - An exact body of a row that built is written from that row's solids
+ *   (`BuiltExportRow.solids`), under the model's live body the part stands
+ *   for, at the part's place: the row as solved, never the active row.
+ * - A mesh reference of a row is named (`meshes`) when `meshesNamed`, as
+ *   STEP and IGES leave out every mesh reference; otherwise it refuses.
+ * - A part whose row only stood in refuses, naming the part and why, and so
+ *   does one the model holds no live body for, which the file would have
+ *   to write under a body the active configuration does not build.
+ */
+interface RowWrittenParts {
+  /** By the model's live body id each is written under: the row's solids. */
+  solids: Map<BodyId, Uint8Array>;
+  /** Each id a written part answers to, to the live id it is written as. */
+  writtenAs: Map<BodyId, BodyId>;
+  /** Mesh-reference parts drawn from a row, by every id they answer to. */
+  meshes: Map<BodyId, AssemblyRowDrawnPart>;
+  refusal: string | null;
+}
+
+function rowWrittenParts(
+  document: ProjectDocument,
+  rows: AssemblyExportRows,
+  draw: AssemblyRowDraw,
+  scope: readonly BodyId[] | undefined,
+  meshesNamed: boolean
+): RowWrittenParts {
+  const solids = new Map<BodyId, Uint8Array>();
+  const writtenAs = new Map<BodyId, BodyId>();
+  const meshes = new Map<BodyId, AssemblyRowDrawnPart>();
+  const unwritable: AssemblyRowDrawnPart[] = [];
+  const unfinished: AssemblyRowDrawnPart[] = [];
+  for (const [bodyId, part] of assemblyExportRowEntries(draw, scope)) {
+    const row = rows.built.get(part.rowId);
+    const ids = [bodyId, part.componentBodyId, part.liveBodyId].filter(
+      (id): id is BodyId => id !== null
+    );
+    if (part.rowBodyId !== null && row?.meshes.has(part.rowBodyId)) {
+      if (!meshesNamed) unwritable.push(part);
+      else for (const id of ids) meshes.set(id, part);
+      continue;
+    }
+    const bytes =
+      part.rowBodyId === null ? undefined : row?.solids.get(part.rowBodyId);
+    if (!row || part.liveBodyId === null || !bytes) {
+      unwritable.push(part);
+      continue;
+    }
+    if (row.standIn) {
+      unfinished.push(part);
+      continue;
+    }
+    solids.set(part.liveBodyId, bytes);
+    for (const id of ids) writtenAs.set(id, part.liveBodyId);
+  }
+  const refusal =
+    unfinished.length > 0
+      ? failedPinRefusal(
+          'Export refused',
+          document,
+          unfinished.map((part) => ({
+            name: part.componentName,
+            rowId: part.rowId,
+            reason: rows.built.get(part.rowId)!.waiting
+              ? 'it is still waiting on a font or an imported file. Try again in a moment'
+              : 'a feature failed to rebuild in it. Fix or suppress the failed feature in that configuration to export it'
+          }))
+        )
+      : unwritable.length > 0
+        ? assemblyExportRowRefusal(document, unwritable)
+        : null;
+  return { solids, writtenAs, meshes, refusal };
+}
+
+/** The bodies an export writes, and the row solids some of them take. */
+interface ExportBodies {
+  bodyIds: BodyId[];
+  /** By the model body id each is written under (`rowWrittenParts`). */
+  rowSolids: ReadonlyMap<BodyId, Uint8Array>;
+}
+
+const NO_ROW_SOLIDS: ReadonlyMap<BodyId, Uint8Array> = new Map();
+
+/**
  * F06: the bodies an export of `bodyIds` writes, as Assemble shows the
  * model, or a refusal. `assemblyRowDrawnParts` is what Assemble draws from,
  * read here over exact builds of the model and of each row a part names:
  *
- * - A written body Assemble draws from another row than the active one is
- *   refused, naming the part and both rows: an export builds the document
- *   once, in its active row, so the file would hold a different part (or
- *   none, where the active row suppresses or hides it) without saying so.
+ * - A body Assemble draws from another row than the active one is written
+ *   from that row's build, as the row solved it (`rowWrittenParts`), or
+ *   refused, naming the part, where it cannot be.
  * - A body Assemble draws nothing for, because its part shows a row that
  *   suppresses or hides it, is left out, as it is on screen.
+ * - A part in scope pinned to a row that failed refuses the export
+ *   (`failedPinError`).
  *
  * Without `rows` no part in the export names another row, and `bodyIds`
  * are returned as they are.
@@ -2108,8 +2254,8 @@ function assemblyExportBodyIds(
   bodyIds: readonly BodyId[],
   /** A whole-model export: every part Assemble draws is in it. */
   wholeModel = false
-): BodyId[] {
-  if (!rows) return [...bodyIds];
+): ExportBodies {
+  if (!rows) return { bodyIds: [...bodyIds], rowSolids: NO_ROW_SOLIDS };
   const pinned = failedPinError(
     document,
     build,
@@ -2118,10 +2264,23 @@ function assemblyExportBodyIds(
   );
   if (pinned) throw pinned;
   const draw = assemblyExportDraw(document, build, rows);
-  const parts = assemblyExportRowParts(draw, wholeModel ? undefined : bodyIds);
-  if (parts.length > 0)
-    throw new Error(assemblyExportRowRefusal(document, parts));
-  return bodyIds.filter((bodyId) => !draw.removed.has(bodyId));
+  const written = rowWrittenParts(
+    document,
+    rows,
+    draw,
+    wholeModel ? undefined : bodyIds,
+    false
+  );
+  if (written.refusal !== null) throw new Error(written.refusal);
+  const out: BodyId[] = [];
+  for (const bodyId of wholeModel
+    ? [...bodyIds, ...written.solids.keys()]
+    : bodyIds) {
+    if (draw.removed.has(bodyId)) continue;
+    const as = written.writtenAs.get(bodyId) ?? bodyId;
+    if (!out.includes(as)) out.push(as);
+  }
+  return { bodyIds: out, rowSolids: written.solids };
 }
 
 /**
@@ -2222,6 +2381,11 @@ interface ExactExportSelection {
    * leaves out is not said to be exported from stale geometry.
    */
   failuresOf?(written: readonly BodyId[]): ExactExportFailures;
+  /**
+   * F06 (#2464): the bodies of `bodyIds` a part draws from its own row,
+   * written from that row's solids (`rowWrittenParts`).
+   */
+  rowSolids?: ReadonlyMap<BodyId, Uint8Array>;
 }
 
 /**
@@ -2284,21 +2448,16 @@ function exactExportSelectionIn(
   );
   const nameOf = (bodyId: BodyId, part?: AssemblyRowDrawnPart) =>
     bodyNodes.get(bodyId)?.name ?? part?.componentName ?? bodyId;
-  // Each scoped body a part draws from its row, by every id it answers to.
-  const fromRow = new Map<BodyId, AssemblyRowDrawnPart>();
-  const exactParts: AssemblyRowDrawnPart[] = [];
-  if (draw && rows)
-    for (const [bodyId, part] of assemblyExportRowEntries(draw, requested)) {
-      const row = rows.built.get(part.rowId);
-      if (part.rowBodyId === null || !row?.meshes.has(part.rowBodyId)) {
-        exactParts.push(part);
-        continue;
-      }
-      for (const id of [bodyId, part.componentBodyId, part.liveBodyId])
-        if (id !== null) fromRow.set(id, part);
-    }
-  if (exactParts.length > 0)
-    return refuse(assemblyExportRowRefusal(document, exactParts));
+  // Each scoped body a part draws from its row: an exact one written from
+  // the row's build, a mesh reference named, by every id it answers to.
+  const written =
+    draw && rows
+      ? rowWrittenParts(document, rows, draw, requested, true)
+      : null;
+  if (written?.refusal) return refuse(written.refusal);
+  const fromRow = written?.meshes ?? new Map<BodyId, AssemblyRowDrawnPart>();
+  const writtenAs = written?.writtenAs ?? new Map<BodyId, BodyId>();
+  const rowSolids = written?.solids ?? NO_ROW_SOLIDS;
   const hidden = getParameterHiddenBodyIds(document);
   const suppressed = (bodyId: BodyId) => {
     const body = bodyNodes.get(bodyId);
@@ -2322,6 +2481,11 @@ function exactExportSelectionIn(
     if (draw?.removed.has(bodyId)) {
       const part = draw.failed.get(bodyId);
       if (part) addRowFailed(part);
+      continue;
+    }
+    const as = writtenAs.get(bodyId);
+    if (as !== undefined) {
+      if (!exact.includes(as)) exact.push(as);
       continue;
     }
     const part = fromRow.get(bodyId);
@@ -2348,6 +2512,7 @@ function exactExportSelectionIn(
       refusal: null,
       unbuilt: unbuilt[0] ?? null,
       heldOutNote: null,
+      rowSolids,
       ...(draw ? { rowRemoved: draw.removed } : {})
     };
   // A whole-model export owes a note for every body the document records
@@ -2363,6 +2528,7 @@ function exactExportSelectionIn(
               !hidden.has(bodyId) &&
               !draw?.removed.has(bodyId) &&
               !fromRow.has(bodyId) &&
+              !writtenAs.has(bodyId) &&
               !suppressed(bodyId)
           )
         ])
@@ -2376,7 +2542,11 @@ function exactExportSelectionIn(
       unbuilt: candidates,
       rowFailed
     });
-  const first = read(exact);
+  // A body written from its row's build is read there, not against the
+  // model's failures (`rowWrittenParts`).
+  const own = (bodyIds: readonly BodyId[]) =>
+    bodyIds.filter((bodyId) => !rowSolids.has(bodyId));
+  const first = read(own(exact));
   const withheld = new Set(first.withheld);
   const omitted = new Set(first.omitted);
   const kept = exact.filter((bodyId) => !withheld.has(bodyId));
@@ -2394,13 +2564,17 @@ function exactExportSelectionIn(
     meshes,
     refusal: null,
     unbuilt: unbuilt.find((bodyId) => !omitted.has(bodyId)) ?? null,
+    rowSolids,
     ...(draw ? { rowRemoved: draw.removed } : {}),
     failures: said(first),
     heldOutNote: first.heldOutNote,
-    failuresOf: (written) => {
-      const held = new Set(written);
+    failuresOf: (laid) => {
+      const held = new Set(laid);
       return said(
-        read([...first.withheld, ...kept.filter((bodyId) => held.has(bodyId))])
+        read([
+          ...first.withheld,
+          ...own(kept).filter((bodyId) => held.has(bodyId))
+        ])
       );
     }
   };
@@ -2964,7 +3138,13 @@ function writeStepBodies(
   bodies: readonly { bodyId: BodyId; solids: number[] }[],
   options: StepExportOptions,
   /** The build the bodies came from, where the model's PMI faces resolve. */
-  build?: ExactBuildResult
+  build?: ExactBuildResult,
+  /**
+   * F06 (#2464): bodies written from their own row's build. The model's PMI
+   * names this build's faces, so none is placed on them: their PMI is said
+   * as left out.
+   */
+  rowSolids: ReadonlyMap<BodyId, Uint8Array> = NO_ROW_SOLIDS
 ): StepExportReport {
   const shellWarnings = inspectExportShells(kernel, 'STEP', document, bodies);
   const resolved =
@@ -2973,7 +3153,7 @@ function writeStepBodies(
           kernel,
           build,
           document,
-          bodies,
+          bodies.filter((body) => !rowSolids.has(body.bodyId)),
           options.units ?? 'mm',
           options.bodySelection === true
         )
@@ -7323,7 +7503,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       const result = await this.withRowBuild(
         document,
         rowId,
-        (_kernel, build, state, row) => {
+        (kernel, build, state, row) => {
           if (state.waiting) onTransient?.();
           const holds = exportBuiltBody(build);
           const bodies = new Set([...build.shapes.keys()].filter(holds));
@@ -7332,9 +7512,33 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               (bodyId) => build.shapes.get(bodyId)!.referenceMesh
             )
           );
+          // F06 (#2464): what the file writes for each part pinned here,
+          // serialized so it outlives this build (`rowWrittenParts`).
+          const solids = new Map<BodyId, Uint8Array>();
+          for (const part of assemblyRowDrawnParts(
+            document,
+            (id) => (id === rowId ? row : undefined),
+            (drawn, bodyId) => (drawn === row ? holds(bodyId) : true)
+          )) {
+            const bodyId = part.rowBodyId;
+            if (part.rowId !== rowId || bodyId === null || solids.has(bodyId))
+              continue;
+            const shape = build.shapes.get(bodyId);
+            if (
+              shape &&
+              holds(bodyId) &&
+              !shape.referenceMesh &&
+              shape.solids.length > 0
+            )
+              solids.set(
+                bodyId,
+                kernel.serializeSolids(Uint32Array.from(shape.solids))
+              );
+          }
           return {
             built: bodies,
             meshes,
+            solids,
             ...(withReport ? { report: exportBuildReport(row, build) } : {})
           };
         }
@@ -7342,7 +7546,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       switch (result.kind) {
         case 'built':
         case 'stand-in':
-          built.set(rowId, { document: result.row, ...result.built });
+          built.set(rowId, {
+            document: result.row,
+            ...result.built,
+            standIn: result.kind === 'stand-in',
+            waiting: result.kind === 'stand-in' && result.waiting
+          });
           break;
         case 'failed':
           failed.set(rowId, {
@@ -7454,9 +7663,24 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           return parts.map((part) =>
             entry(part, false, null, { clean: false, waiting: true })
           );
-        // F06 (#2464): the row fails as the model stands. The check
-        // refuses (`failedCheckRowError`), naming each part and the reason.
+        // F06 (#2464): the row fails as the model stands. A part the
+        // model and the row both hide is not in the check, as it is not in
+        // an export (`failedPinHidden`): it has nothing to check. Any other
+        // refuses it (`failedCheckRowError`), naming the part and why.
+        const rowHidden = failedRowHiddenBodies(document, rowId);
         return parts.map((part) => {
+          const component = document.assembly?.components.find(
+            (entry) => entry.id === part.componentId
+          );
+          if (
+            component &&
+            failedPinHidden(
+              document,
+              pinnedPartLineage(document, component),
+              rowHidden
+            )
+          )
+            return entry(part, true, null, { clean: true, waiting: false });
           const [componentId, read] = entry(part, false, null, {
             clean: false,
             waiting: false
@@ -7589,7 +7813,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     document: ProjectDocument,
     bodyIds: BodyId[],
     exportUnits: UnitSystem = 'mm',
-    posed = false
+    posed = false,
+    rowSolids: ReadonlyMap<BodyId, Uint8Array> = NO_ROW_SOLIDS
   ): number[] {
     return this.exportBodySolidsFor(
       kernel,
@@ -7597,7 +7822,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       document,
       bodyIds,
       exportUnits,
-      posed
+      posed,
+      rowSolids
     ).flatMap(({ solids }) => solids);
   }
 
@@ -7612,7 +7838,14 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
      * AS04: bake each body's assembly placement into its solids, for a
      * writer with no product structure to place it (everything but STEP).
      */
-    posed = false
+    posed = false,
+    /**
+     * F06 (#2464): bodies a part draws from its own row, written from that
+     * row's serialized solids (`rowWrittenParts`) rather than this build's.
+     * Like the unit-scaled copies, they are retired when the export build
+     * is restored.
+     */
+    rowSolids: ReadonlyMap<BodyId, Uint8Array> = NO_ROW_SOLIDS
   ): { bodyId: BodyId; solids: number[] }[] {
     const hidden = getParameterHiddenBodyIds(document);
     // Consumed operands keep their retained shapes in the build, but they are
@@ -7621,8 +7854,14 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // caller list degrades to "nothing left to export" instead of a silent
     // wrong file.
     const bodies = bodyIds
-      .filter((id) => !hidden.has(id) && !build.consumed.has(id))
+      .filter(
+        (id) =>
+          rowSolids.has(id) || (!hidden.has(id) && !build.consumed.has(id))
+      )
       .map((bodyId) => {
+        const fromRow = rowSolids.get(bodyId);
+        if (fromRow)
+          return { bodyId, solids: [...kernel.deserializeSolids(fromRow)] };
         const shape = build.shapes.get(bodyId);
         if (!shape) {
           throw new Error(`Body ${bodyId} has no exact geometry.`);
@@ -7710,8 +7949,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     const rows = await this.assemblyExportRows(document, bodyIds);
     const units = options.units ?? 'mm';
     const io = await loadRemusTranslators();
-    return this.withExportBuild(document, (kernel, build) =>
-      this.writeIgesBodies(
+    return this.withExportBuild(document, (kernel, build) => {
+      const written = assemblyExportBodyIds(document, build, rows, bodyIds);
+      return this.writeIgesBodies(
         kernel,
         io,
         document,
@@ -7720,14 +7960,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           kernel,
           build,
           document,
-          assemblyExportBodyIds(document, build, rows, bodyIds),
+          written.bodyIds,
           units,
-          true
+          true,
+          written.rowSolids
         ),
         units,
         options.fileName
-      )
-    );
+      );
+    });
   }
 
   /** IGES 5.3 of `bodies`' solids, already in `units` and posed. */
@@ -7787,8 +8028,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     const rows = await this.assemblyExportRows(document, bodyIds);
     const units = options.units ?? 'mm';
     const io = await loadRemusTranslators();
-    return this.withExportBuild(document, (kernel, build) =>
-      writeStepBodies(
+    return this.withExportBuild(document, (kernel, build) => {
+      const written = assemblyExportBodyIds(document, build, rows, bodyIds);
+      return writeStepBodies(
         kernel,
         io,
         document,
@@ -7796,13 +8038,16 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           kernel,
           build,
           document,
-          assemblyExportBodyIds(document, build, rows, bodyIds),
-          units
+          written.bodyIds,
+          units,
+          false,
+          written.rowSolids
         ),
         options,
-        build
-      )
-    );
+        build,
+        written.rowSolids
+      );
+    });
   }
 
   /**
@@ -7860,7 +8105,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       document,
       target,
       options,
-      (plan, written, kernel, build) => {
+      (plan, written, kernel, build, rowSolids) => {
         if (plan.refusal !== null) throw new Error(plan.refusal);
         if (format === 'step') {
           const report = writeStepBodies(
@@ -7872,10 +8117,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               build,
               written,
               plan.bodyIds,
-              units
+              units,
+              false,
+              rowSolids
             ),
             options,
-            build
+            build,
+            rowSolids
           );
           return { plan, format, report };
         }
@@ -7892,7 +8140,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               written,
               plan.bodyIds,
               units,
-              true
+              true,
+              rowSolids
             ),
             units,
             options.fileName
@@ -7920,7 +8169,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       plan: ExactExportPlan,
       document: ProjectDocument,
       kernel: RemusKernel,
-      build: ExactBuildResult
+      build: ExactBuildResult,
+      /** F06 (#2464): the plan's bodies a part draws from its own row. */
+      rowSolids: ReadonlyMap<BodyId, Uint8Array>
     ) => T,
     refused: (plan: ExactExportPlan) => T
   ): Promise<T> {
@@ -7934,7 +8185,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           transient ? { ...planned, transient: true } : planned,
           document,
           kernel,
-          build
+          build,
+          selection.rowSolids ?? NO_ROW_SOLIDS
         );
       },
       (refusal, rowName, transient) =>
@@ -7947,6 +8199,85 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           ...(transient ? { transient: true as const } : {})
         })
     );
+  }
+
+  /**
+   * F06 (#2464): row `rowId` of `source` as its own file writes it, built
+   * by the one row build (`buildConfigurationRowWith`): applied as an export
+   * applies it (`documentForConfigurationExport`: no part keeps a pin of
+   * its own), its driven sketches solved, then built, with `operate` run
+   * inside that build. The row fails when it cannot be applied or solved,
+   * its build throws, or a sketch it drives fails in the build (a linked
+   * sheet that cannot follow the row's edge). Errors `rethrow` names, and a
+   * cancelled build, are thrown as they are.
+   */
+  private buildExportRow<T>(
+    source: ProjectDocument,
+    rowId: string,
+    operate: (
+      document: ProjectDocument,
+      kernel: RemusKernel,
+      build: ExactBuildResult,
+      state: ExportBuildState
+    ) => T,
+    rethrow: (error: unknown) => boolean = () => false
+  ): Promise<ConfigurationRowBuild<T>> {
+    let driven: readonly SketchId[] = [];
+    return buildConfigurationRowWith(source, rowId, {
+      apply: documentForConfigurationExport,
+      solve: async (from, applied) => {
+        const solved = await this.solveConfigurationRow(
+          from,
+          applied,
+          rowId,
+          'export'
+        );
+        driven = solved.drivenSketchIds;
+        return solved.document;
+      },
+      build: (document) =>
+        this.withExportBuild(document, (kernel, build, built) => {
+          const fault = rowSolverFault(source, rowId, build);
+          if (fault) throw fault;
+          const failure = built.waiting
+            ? null
+            : drivenSketchFailure(document, build, driven);
+          if (failure !== null) throw failure;
+          return {
+            built: operate(document, kernel, build, built),
+            clean: built.clean,
+            waiting: built.waiting
+          };
+        }),
+      rethrow: (error) => isBuildCancelled(error) || rethrow(error)
+    });
+  }
+
+  /**
+   * F06 (#2464): the document a mesh file of configuration row `rowId` is
+   * written from, as STEP and IGES of the row are (`buildExportRow`), or
+   * the same refusal they give: a row that fails is never written from
+   * what its build left. `source` itself for the active row or an unknown
+   * one.
+   */
+  async exportConfigurationRow(
+    source: ProjectDocument,
+    rowId: string
+  ): Promise<ProjectDocument> {
+    const table = source.configurations;
+    const row =
+      table && rowId !== table.activeRowId
+        ? table.rows.find((entry) => entry.id === rowId)
+        : undefined;
+    if (!row) return source;
+    const result = await this.buildExportRow(source, row.id, () => null);
+    if (result.kind !== 'failed') return result.row;
+    // A solver that failed names the row itself, and is of this moment.
+    if (result.error instanceof ConfigurationRowSolveTransientError)
+      throw result.error;
+    throw new Error(exactExportRowRefusal(row.name, result.reason), {
+      cause: result.error
+    });
   }
 
   /**
@@ -8000,54 +8331,30 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // (`documentForConfigurationExport`: no part keeps a pin of its own).
       // A row that fails is the refusal, with its reason: nothing of the
       // model is written for it.
-      let driven: readonly SketchId[] = [];
       const state = { planned: false };
-      const result = await buildConfigurationRowWith(source, row.id, {
-        apply: documentForConfigurationExport,
-        solve: async (from, applied) => {
-          const solved = await this.solveConfigurationRow(
-            from,
-            applied,
-            row.id,
-            'export'
+      const result = await this.buildExportRow(
+        source,
+        row.id,
+        (document, kernel, build, built) => {
+          const selection = exactExportSelectionIn(
+            document,
+            build,
+            null,
+            undefined,
+            options.failures
           );
-          driven = solved.drivenSketchIds;
-          return solved.document;
+          state.planned = true;
+          return operate(selection, {
+            rowName,
+            transient: built.waiting,
+            document,
+            kernel,
+            build
+          });
         },
-        build: (document) =>
-          this.withExportBuild(document, (kernel, build, built) => {
-            // A sketch the row drives that fails in its build (a linked
-            // sheet that cannot follow the row's edge) fails the row,
-            // never written without the sketch's part.
-            const fault = rowSolverFault(source, row.id, build);
-            if (fault) throw fault;
-            const failure = built.waiting
-              ? null
-              : drivenSketchFailure(document, build, driven);
-            if (failure !== null) throw failure;
-            const selection = exactExportSelectionIn(
-              document,
-              build,
-              null,
-              undefined,
-              options.failures
-            );
-            state.planned = true;
-            return {
-              built: operate(selection, {
-                rowName,
-                transient: built.waiting,
-                document,
-                kernel,
-                build
-              }),
-              clean: built.clean,
-              waiting: built.waiting
-            };
-          }),
         // What `operate` throws is said as it is.
-        rethrow: (error) => isBuildCancelled(error) || state.planned
-      });
+        () => state.planned
+      );
       return result.kind === 'failed' ? refuse(result.error) : result.built;
     }
     const document = source;
@@ -8120,15 +8427,17 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         shown.written,
         true
       );
-      if (written.length === 0) {
+      if (written.bodyIds.length === 0) {
         throw new Error('The project has no solid body to write.');
       }
       const bodies = this.exportBodySolidsFor(
         kernel,
         build,
         document,
-        written,
-        units
+        written.bodyIds,
+        units,
+        false,
+        written.rowSolids
       );
       const report = writeStepBodies(
         kernel,
@@ -8136,7 +8445,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         document,
         bodies,
         options,
-        build
+        build,
+        written.rowSolids
       );
       return {
         text: report.text,
@@ -8180,7 +8490,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           build,
           written,
           selection.bodyIds,
-          units
+          units,
+          false,
+          selection.rowSolids
         );
         const report = writeStepBodies(
           kernel,
@@ -8188,7 +8500,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           written,
           bodies,
           options,
-          build
+          build,
+          selection.rowSolids
         );
         return {
           text: report.text,
@@ -8357,14 +8670,19 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           ({ bodyId, name }) => ({ bodyId, name, reason: 'mesh-reference' })
         );
         for (const bodyId of selection.bodyIds) {
-          const shape = build.shapes.get(bodyId)!;
+          // F06 (#2464): a part drawn from its own row is laid out as that
+          // row built it.
+          const fromRow = selection.rowSolids?.get(bodyId);
+          const solids = fromRow
+            ? [...kernel.deserializeSolids(fromRow)]
+            : build.shapes.get(bodyId)!.solids;
           const name = bodyName(document, bodyId);
-          shape.solids.forEach((solid, index) =>
+          solids.forEach((solid, index) =>
             parts.push({
               bodyId,
               name:
-                shape.solids.length > 1
-                  ? `${name} (${index + 1} of ${shape.solids.length})`
+                solids.length > 1
+                  ? `${name} (${index + 1} of ${solids.length})`
                   : name,
               solid
             })
@@ -8707,13 +9025,19 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     bodyIds: BodyId[],
     units: UnitSystem,
     deflection: number,
-    angular: number | null = null
+    angular: number | null = null,
+    /** F06 (#2464): bodies written from their own row's solids. */
+    rowSolids: ReadonlyMap<BodyId, Uint8Array> = NO_ROW_SOLIDS
   ): StlExportMesh[] | null {
     const hidden = getParameterHiddenBodyIds(document);
     const selected = bodyIds.filter(
-      (id) => !hidden.has(id) && !build.consumed.has(id)
+      (id) => rowSolids.has(id) || (!hidden.has(id) && !build.consumed.has(id))
     );
-    if (!selected.some((id) => build.shapes.get(id)?.referenceMesh))
+    if (
+      !selected.some(
+        (id) => !rowSolids.has(id) && build.shapes.get(id)?.referenceMesh
+      )
+    )
       return null;
     const scale = exportLengthScale(document.units, units);
     // AS04: every part where the assembly solved it, as the solids are.
@@ -8728,9 +9052,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       return placement ? transformedPoints(vertices, placement) : vertices;
     };
     return selected.flatMap((id) => {
-      const shape = build.shapes.get(id);
+      const fromRow = rowSolids.get(id);
+      const shape = fromRow
+        ? { solids: [...kernel.deserializeSolids(fromRow)] }
+        : build.shapes.get(id);
       if (!shape) throw new Error(`Body ${id} has no geometry to export.`);
-      if (shape.referenceMesh) {
+      if ('referenceMesh' in shape && shape.referenceMesh) {
         return [
           {
             name: id,
@@ -8777,7 +9104,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     const unitDeflection = deflection / millimetresPerUnit(units);
     const io = await loadRemusTranslators();
     return this.withExportBuild(document, (kernel, build) => {
-      const bodyIds = assemblyExportBodyIds(document, build, rows, requested);
+      const { bodyIds, rowSolids } = assemblyExportBodyIds(
+        document,
+        build,
+        rows,
+        requested
+      );
       const referenceMeshes = this.referenceExportMeshes(
         kernel,
         build,
@@ -8785,7 +9117,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         bodyIds,
         units,
         unitDeflection,
-        angular
+        angular,
+        rowSolids
       );
       if (referenceMeshes)
         return writeAsciiStl(document.name, referenceMeshes, {
@@ -8798,7 +9131,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         document,
         bodyIds,
         units,
-        true
+        true,
+        rowSolids
       );
       const exportSolids =
         angular === null
@@ -8869,7 +9203,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     const unitDeflection = deflection / millimetresPerUnit(units);
     const io = await loadRemusTranslators();
     return this.withExportBuild(document, (kernel, build) => {
-      const bodyIds = assemblyExportBodyIds(document, build, rows, requested);
+      const { bodyIds, rowSolids } = assemblyExportBodyIds(
+        document,
+        build,
+        rows,
+        requested
+      );
       const meshes =
         format === 'stl-binary'
           ? this.referenceExportMeshes(
@@ -8879,7 +9218,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               bodyIds,
               units,
               unitDeflection,
-              angular
+              angular,
+              rowSolids
             )
           : null;
       if (meshes && format === 'stl-binary') return writeBinaryStl(meshes);
@@ -8890,7 +9230,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         document,
         bodyIds,
         units,
-        true
+        true,
+        rowSolids
       );
       // Re-meshed per body, so each solid still knows the body it labels.
       const grouped =
@@ -9391,6 +9732,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
   async sketchPlanarOperation(
     operation: SketchPlanarOperation
   ): Promise<SketchPlanarResult> {
+    // Loaded on the edit's request, as the solver is: it imports nothing the
+    // exact chunk runs, so it splits off whole.
+    const { runSketchPlanarOperation } = await import('./sketch-2d-ops');
     const kernel = new RemusKernel();
     try {
       return runSketchPlanarOperation(kernel, operation);

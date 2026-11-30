@@ -9,8 +9,10 @@ check's and sweep's pinned rows. It applies the row, solves the sketches
 the row's parameter values drive, then builds, so an export or a check no
 longer reads the active row's stored sketch geometry for another row: a
 boss stored at x = 30 that solves to x = 45 in Large is written at 45 in
-Large's STEP and IGES, and a part pinned to Large overlaps a stop at 45
-instead of reading as clear. Its result is typed: built, a stand-in, or
+Large's STEP and IGES, an assembled export of the model writes a part
+pinned to Large at 45 too (from that row's own build, under the model's
+body), and a part pinned to Large overlaps a stop at 45 instead of reading
+as clear. Its result is typed: built, a stand-in, or
 failed with the reason, and a failed row carries no geometry, so no caller
 can read the model's geometry in its place. A pinned row that cannot be
 applied, whose sketch does not settle, or in which a linked sheet cannot be
@@ -18,12 +20,14 @@ solved against the row's moved edge has failed. Any part in an export's or
 a check's scope pinned to a failed row refuses the whole STEP, IGES, mesh
 export, Insert Project, interference check or sweep, naming each part, its
 row and the reason; nothing is dropped or written from the active row. A
-part is in scope by every body its material reaches (`bodyPiecesAfter`):
-both halves of a split, and a union whichever operand it was. Scope and
+part is in scope by every body its material reaches: every body a feature
+makes from a body it reads (both halves of a split, a union whichever
+operand it was, tools kept or consumed, a copy, mirror or pattern). Scope and
 visibility come first: a part outside the export, or one the model and the
 row both hide, does not refuse it, and a sketch the row suppresses is not
-solved, as the build skips it. A named export of a failed row is refused
-with the reason. A feature that fails in a row that otherwise builds is
+solved, as the build skips it. A named export of a failed row, STEP, IGES or
+mesh, is refused with the same reason. Insert Project of a project that
+pins no part to another row is unchanged. A feature that fails in a row that otherwise builds is
 named by the export's failure reader, as on the active row. An exact kernel
 created without the row solve builds no other row. A sketch solver that
 throws twice, before a build or while the rebuild solves a linked sheet,

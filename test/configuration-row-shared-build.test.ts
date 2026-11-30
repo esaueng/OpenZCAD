@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  activateConfiguration,
   addAssemblyComponents,
   addPrimitiveFeature,
   addSketchConstraint,
@@ -47,6 +48,7 @@ import {
   loadRemusTranslators
 } from '../packages/kernel-adapter/src/remus-runtime';
 import { drivenSketchesDocument } from './support/driven-sketches';
+import { rowExportScopeModel } from './support/row-export-scope-fixture';
 import { coincidentBoxSoup } from './support/mesh-import-fixtures';
 import {
   pinnedPegDocument,
@@ -584,10 +586,10 @@ describe(
       }
     });
 
-    it('does not take a copy for the part it was made from when a failed pin is scoped', async () => {
-      // Alpha's part is pinned to the failing Large; Mirror is an
-      // independent copy of Alpha that follows the model. An STL of the
-      // copy alone is written: Alpha is not in it.
+    it('refuses a copy of a part pinned to a failing row, as it carries the part (#2464 review)', async () => {
+      // Alpha's part is pinned to the failing Large; Mirror is a copy of
+      // Alpha. Its shape is Alpha's as the failed row would build it, so an
+      // STL of the copy alone is refused as Alpha's own is.
       const { document: base } = fixture({ pinned: false, conflict: true });
       let document = addPrimitiveFeature(base, {
         name: 'Alpha',
@@ -615,12 +617,10 @@ describe(
         componentId: 'c_alpha',
         configurationId: 'row_large'
       });
-      await expect(
-        adapter.exportStl(document, [mirrored.bodyId])
-      ).resolves.toMatch(/^solid /);
-      await expect(adapter.exportStl(document, [alpha])).rejects.toThrow(
-        /^Export refused: Alpha is shown in configuration “Large”/
-      );
+      for (const bodyIds of [[mirrored.bodyId], [alpha]])
+        await expect(adapter.exportStl(document, bodyIds)).rejects.toThrow(
+          /^Export refused: Alpha is shown in configuration “Large”/
+        );
     });
 
     it('names only the parts in scope when a failed pin refuses the export', async () => {
@@ -798,7 +798,7 @@ describe(
 
     it('refuses every part of a pinned row whose linked sheet cannot follow its edge, healthy or not', async () => {
       // Peg and Plate show Wide. Unlocked, Wide builds both, and both are
-      // exact bodies of another row: the F06 refusal. Locked, its sheet
+      // written as Wide builds them. Locked, its sheet
       // cannot follow the edge, so Wide fails as a whole (#2464): the
       // refusal names both parts and the reason, and Plate is not taken
       // from a partial build of the row.
@@ -833,12 +833,11 @@ describe(
           { rowId: null },
           { failures: exportFailureReader }
         );
-        expect(plan.bodyIds).toEqual([]);
+        expect(plan.bodyIds.length === 0).toBe(lockCircle);
         refusals.push(plan.refusal);
       }
-      expect(refusals[0]).toMatch(
-        /^Export refused: Assemble shows Peg in Wide and Plate in Wide,/
-      );
+      // Unlocked, both are written as Wide builds them (#2464).
+      expect(refusals[0]).toBeNull();
       expect(refusals[1]).toMatch(
         /^Export refused: Peg and Plate are shown in configuration “Wide”, which cannot be built: Above cannot be solved: /
       );
@@ -916,9 +915,7 @@ describe(
         expect(bounds![3]).toBeCloseTo(47, 6);
         await expect(
           flaky.planExactExport(pinned, { rowId: null, bodyIds: [pinnedBoss] })
-        ).resolves.toMatchObject({
-          refusal: expect.stringMatching(/Large/) as unknown
-        });
+        ).resolves.toMatchObject({ refusal: null, bodyIds: [pinnedBoss] });
       } finally {
         flaky.dispose();
       }
@@ -1145,20 +1142,15 @@ describe(
         expect(solves).toBe(4);
         await interference(counted, structuredClone(document));
         // #2445's plan, reading failures as the app does, builds the pinned
-        // row through the same solved row build: Large's boss, refused as
-        // another row's part, and no solve again.
+        // row through the same solved row build: Large's boss, written as
+        // Large solves it (#2464), and no solve again.
         await expect(
           counted.planExactExport(
             document,
             { rowId: null, bodyIds: [boss] },
             { failures: exportFailureReader }
           )
-        ).resolves.toMatchObject({
-          bodyIds: [],
-          refusal: expect.stringMatching(
-            /Assemble shows Boss in Large/
-          ) as unknown
-        });
+        ).resolves.toMatchObject({ bodyIds: [boss], refusal: null });
         const { live, components, position } = await sweepRequest(
           counted,
           document
@@ -1406,6 +1398,178 @@ describe(
       await expect(adapter.exportStl(document, [alpha, beta])).rejects.toThrow(
         /^Export refused: Alpha and Beta are shown in configuration “Large”, which cannot be built: Distance is /
       );
+    });
+  }
+);
+
+describe(
+  'review of #2477: every export decides a pinned row the same way',
+  { timeout: 180_000 },
+  () => {
+    /** Each vertex's x in an ASCII STL. */
+    const stlXs = (stl: string) =>
+      [...stl.matchAll(/vertex\s+(\S+)\s+\S+\s+\S+/g)].map((match) =>
+        Number(match[1])
+      );
+    const bossRefused =
+      /^Export refused: Boss is shown in configuration “Large”, which cannot be built: Distance is /;
+
+    it('refuses a union that keeps its tools when the kept tool is pinned to a failing row (P1)', async () => {
+      // A 30 mm block united with Boss, the tools kept. Boss shows Large,
+      // whose Distance sketch does not settle.
+      const { document: base, boss } = fixture({
+        pinned: false,
+        conflict: true
+      });
+      const blocked = addPrimitiveFeature(base, {
+        name: 'Block',
+        bodyName: 'Block',
+        primitiveKind: 'box',
+        dimensions: { width: 30, height: 6, depth: 6 }
+      });
+      const block = blocked.bodyOrder.at(-1)!;
+      const united = booleanBodies(blocked, {
+        name: 'Union',
+        operation: 'union',
+        targetBodyIds: [block, boss],
+        keepOriginals: 'tools'
+      });
+      // Following the model, the union holds Small's boss, out to x = 32.
+      const free = await stepBounds(
+        await adapter.exportStep(united.document, [united.bodyId])
+      );
+      expect(Math.max(...free.map((box) => box[3]!))).toBeCloseTo(32, 6);
+      // Pinned to the failing row, no file of the union is written.
+      const document = updateAssemblyComponent(united.document, {
+        componentId: 'c_boss',
+        configurationId: 'row_large'
+      });
+      const plan = await adapter.planExactExport(document, {
+        rowId: null,
+        bodyIds: [united.bodyId]
+      });
+      expect(plan).toMatchObject({ bodyIds: [] });
+      expect(plan.refusal).toMatch(bossRefused);
+      await expect(
+        adapter.exportExact('step', document, {
+          rowId: null,
+          bodyIds: [united.bodyId]
+        })
+      ).rejects.toThrow(bossRefused);
+      await expect(
+        adapter.exportStep(document, [united.bodyId])
+      ).rejects.toThrow(bossRefused);
+      await expect(
+        adapter.exportStl(document, [united.bodyId])
+      ).rejects.toThrow(bossRefused);
+    });
+
+    it('writes a part pinned to a row that solves at the solved geometry through the assembled export (P2)', async () => {
+      // Small is active; Boss shows Large, which solves it to x = 45.
+      const { document, boss } = fixture();
+      const planned = await adapter.exportExact('step', document, {
+        rowId: null,
+        bodyIds: [boss]
+      });
+      expect(planned.plan).toMatchObject({ refusal: null, bodyIds: [boss] });
+      const [box] = await stepBounds(planned.report.text);
+      expect(box![0]).toBeCloseTo(43, 6);
+      expect(box![3]).toBeCloseTo(47, 6);
+      // The direct writers, the whole model and a mesh agree.
+      const [direct] = await stepBounds(
+        await adapter.exportStep(document, [boss])
+      );
+      expect(direct![0]).toBeCloseTo(43, 6);
+      expect(direct![3]).toBeCloseTo(47, 6);
+      const whole = await adapter.exportStepBodies(document);
+      expect(whole.bodies.map((body) => body.bodyId)).toContain(boss);
+      const xs = stlXs(await adapter.exportStl(document, [boss]));
+      expect(Math.min(...xs)).toBeCloseTo(43, 1);
+      expect(Math.max(...xs)).toBeCloseTo(47, 1);
+      // Following the model, it is Small's boss at x = 30.
+      const free = fixture({ pinned: false });
+      const [small] = await stepBounds(
+        await adapter.exportStep(free.document, [free.boss])
+      );
+      expect(small![0]).toBeCloseTo(28, 6);
+      expect(small![3]).toBeCloseTo(32, 6);
+    });
+
+    it('checks the rest when a part pinned to a failing row is hidden in the model and the row, as an export does (P2)', async () => {
+      const { document: base, boss, stop } = fixture({ conflict: true });
+      const document = withBodyShown(base, boss, {
+        row_small: false,
+        row_large: false
+      });
+      const exported = await adapter.exportStepBodies(document);
+      expect(exported.bodies.map((body) => body.bodyId)).toEqual([
+        expect.anything(),
+        stop
+      ]);
+      const report = await interference(adapter, document);
+      expect(report.missing).toContain('c_boss');
+      const { live, components, position } = await sweepRequest(
+        adapter,
+        document
+      );
+      const swept = await adapter.assemblyInterferenceSweep(
+        live,
+        components,
+        [position],
+        'sweep_hidden_failed_pin'
+      );
+      expect(swept.positions).toHaveLength(1);
+      // Shown in either, it refuses both, as the export does.
+      const shown = withBodyShown(base, boss, {
+        row_small: true,
+        row_large: false
+      });
+      await expect(interference(adapter, shown)).rejects.toThrow(
+        /^Interference check refused: Boss is shown in configuration “Large”/
+      );
+    });
+
+    it('refuses a mesh file of a row whose linked sheet fails with the reason STEP gives (P2)', async () => {
+      const { document } = await projectedEdgeDocument(adapter, {
+        lockCircle: true
+      });
+      const step = await adapter.planExactExport(document, {
+        rowId: 'row_wide'
+      });
+      expect(step.refusal).toMatch(
+        /^Configuration “Wide” cannot be exported: Above cannot be solved: /
+      );
+      await expect(
+        adapter.exportConfigurationRow(document, 'row_wide')
+      ).rejects.toThrow(step.refusal!);
+      // The model's own row is the model; a row that solves is that row.
+      await expect(
+        adapter.exportConfigurationRow(
+          document,
+          document.configurations!.activeRowId
+        )
+      ).resolves.toBe(document);
+      const model = fixture({ pinned: false });
+      const large = await adapter.exportConfigurationRow(
+        model.document,
+        'row_large'
+      );
+      expect(large.configurations?.activeRowId).toBe('row_large');
+      const xs = stlXs(await adapter.exportStl(large, [model.boss]));
+      expect(Math.max(...xs)).toBeCloseTo(47, 1);
+    });
+
+    it('inserts a project that pins no part to another row as before, a failed step’s stand-in included (P2)', async () => {
+      // Broken fails Pocket's cut, so the uncut Stock stands under its id,
+      // and Pad builds nothing. Main inserts Base and that stand-in.
+      const { document } = rowExportScopeModel();
+      const broken = activateConfiguration(document, { rowId: 'broken' });
+      const inserted = await prepareProjectInsert(
+        backupOf(broken),
+        toUserId('user_insert_broken_row')
+      );
+      expect(inserted.bodies).toHaveLength(2);
+      expect(inserted.failureNote ?? null).toBeNull();
     });
   }
 );

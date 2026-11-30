@@ -253,6 +253,8 @@ export interface MeshExportRequest {
     document: ProjectDocument;
     bodyIds: BodyId[];
     allShownBodies: boolean;
+    /** F06 (#2464): the row the worker builds from `document`. */
+    rowId?: string;
     rowName: string | null;
   };
   /** How files of this format are named, labelled and saved. */
@@ -302,6 +304,7 @@ export function exportMesh(input: MeshExportRequest): void {
           deflection,
           angularTolerance,
           ...(target.allShownBodies ? { allShownBodies: true } : {}),
+          ...(target.rowId !== undefined ? { rowId: target.rowId } : {}),
           units: input.units,
           ...options
         }
@@ -368,6 +371,7 @@ function exportMeshPackage(input: MeshExportRequest): void {
             deflection: input.deflection,
             ...tolerances,
             ...(target.allShownBodies ? { allShownBodies: true } : {}),
+            ...(target.rowId !== undefined ? { rowId: target.rowId } : {}),
             units: input.units,
             ...extra,
             ...jobOptions

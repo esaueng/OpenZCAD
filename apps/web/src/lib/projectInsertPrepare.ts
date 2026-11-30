@@ -10,7 +10,7 @@ import {
   chosenBodyColor,
   type UserId
 } from '@openzcad/shared';
-import { listNodesByKind } from '@openzcad/document-core';
+import { assemblyExportRowIds, listNodesByKind } from '@openzcad/document-core';
 import type {
   ExactKernelAdapter,
   StepBodySkipReason
@@ -94,13 +94,15 @@ export async function prepareProjectInsert(
             );
       }
     });
-    // #2254, F06: read as the main export reads the model, so a failed
-    // step's stand-in is left out and named rather than inserted as it
-    // stands, and a part pinned to a row that fails refuses the insert
-    // (#2464), as it refuses the export.
+    // F06 (#2464): a part pinned to another row is read as the main export
+    // reads it: a part its row draws is named where it is a mesh
+    // reference, and a part pinned to a row that fails refuses the insert,
+    // as it refuses the export. A project that pins no part to another row
+    // is inserted as it always was, a failed step's stand-in included.
+    const pinsRows = assemblyExportRowIds(document).length > 0;
     const exported = await exact.exportStepBodies(document, {
       fileName: `${document.name}.step`,
-      failures: exportFailureReader
+      ...(pinsRows ? { failures: exportFailureReader } : {})
     });
     const bodyNodes = new Map(
       listNodesByKind(document, 'body').map((node) => [node.bodyId, node])

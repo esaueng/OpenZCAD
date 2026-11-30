@@ -264,11 +264,12 @@ export type GeometryWorkerRequest =
        */
       allShownBodies?: boolean;
       /**
-       * #2097, #2102, F06, 'step', 'iges' and the cut layout: another
-       * configuration row of `document` to write, applied and solved here,
-       * as an opaque id. The file is the kernel's plan of it (`exportExact`,
+       * #2097, #2102, F06: another configuration row of `document` to
+       * write, applied and solved here, as an opaque id. STEP, IGES and the
+       * cut layout write the kernel's plan of it (`exportExact`,
        * `exportCncLayout`), as 'exact-export-plan' reads it before the
-       * export.
+       * export; a mesh format writes the row as the same row build makes
+       * it, or gives the same refusal (`exportConfigurationRow`, #2464).
        */
       rowId?: string;
     }
@@ -1979,14 +1980,22 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         post(stateFor('ready', request, { stale: false }));
         return;
       }
+      // F06 (#2464): another row's mesh file is that row as the one row
+      // build makes it (`exportConfigurationRow`), as STEP and IGES of the
+      // row are: a row that fails is refused with the same reason, never
+      // written from what its build left.
+      const meshDocument =
+        request.rowId !== undefined
+          ? await exact.exportConfigurationRow(document, request.rowId)
+          : document;
       // F06, #2254, #2255: a configuration row's mesh file is every body the
       // row shows, less the ones its own build holds back: read from that
       // build here, with the reader the exact plan uses, and returned with
       // the file. A row a failure leaves nothing of is refused, by reason.
       const row = request.allShownBodies
-        ? await exact.documentExportBuild(document)
+        ? await exact.documentExportBuild(meshDocument)
         : null;
-      const rowScope = row ? rowExportScope(document, row) : null;
+      const rowScope = row ? rowExportScope(meshDocument, row) : null;
       const exportBodyIds =
         row && rowScope
           ? row.bodies
@@ -2004,7 +2013,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
           }
         : {};
       if (request.format !== 'stl') {
-        const data = await exact.exportMesh(document, exportBodyIds, {
+        const data = await exact.exportMesh(meshDocument, exportBodyIds, {
           format: request.format,
           deflection: request.deflection ?? DEFAULT_EXPORT_DEFLECTION,
           ...(request.objMaterials
@@ -2031,7 +2040,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         return;
       }
       const text = await exact.exportStl(
-        document,
+        meshDocument,
         exportBodyIds,
         request.deflection,
         {

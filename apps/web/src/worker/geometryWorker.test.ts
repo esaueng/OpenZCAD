@@ -2172,6 +2172,50 @@ describe('geometry worker rebuild coordination', () => {
     );
   });
 
+  it('builds a mesh file of another row by the one row build, and refuses it as STEP does (#2464)', async () => {
+    const refusal =
+      'Configuration “Wide” cannot be exported: Above cannot be solved: the edge moved.';
+    const exportConfigurationRow = vi.fn(async () => {
+      throw new Error(refusal);
+    });
+    const documentExportBuild = vi.fn();
+    const exportStl = vi.fn();
+    const exportMesh = vi.fn();
+    const { scope } = await installWorker(async () => derived('unused'), {
+      exportConfigurationRow,
+      documentExportBuild,
+      exportStl,
+      exportMesh
+    });
+    const document = createProjectDocument('Row', toUserId('user'));
+    for (const format of ['stl', '3mf'] as const)
+      post(scope, {
+        type: 'export',
+        requestId: `refused-${format}`,
+        document,
+        bodyIds: [],
+        allShownBodies: true,
+        rowId: 'wide',
+        format
+      });
+    for (const format of ['stl', '3mf'])
+      await vi.waitFor(() =>
+        expect(scope.postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: 'export',
+            ok: false,
+            requestId: `refused-${format}`,
+            error: refusal
+          })
+        )
+      );
+    expect(exportConfigurationRow).toHaveBeenCalledWith(document, 'wide');
+    // Nothing of the row's failed build is written.
+    expect(documentExportBuild).not.toHaveBeenCalled();
+    expect(exportStl).not.toHaveBeenCalled();
+    expect(exportMesh).not.toHaveBeenCalled();
+  });
+
   it('returns the scope each export read from the build it wrote, and lays a cut layout out as the kernel plans it (#2254, #2255)', async () => {
     const box = 'body_box' as BodyId;
     const failures = {
