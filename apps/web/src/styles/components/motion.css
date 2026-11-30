@@ -330,7 +330,7 @@ textarea {
     > .start-tile-open:not(.is-static):not(:disabled)
   ):hover {
   transform: translateY(-1px);
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3);
+  box-shadow: var(--shadow-2);
 }
 
 .start-tile-project:has(

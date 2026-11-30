@@ -294,21 +294,181 @@ describe('token reach', () => {
   });
 
   it('sets tracked capitals through the eyebrow tokens', () => {
-    // The start screen is never compact; a hex value and the Dev tag are
-    // capitals by content, not eyebrows.
-    const exempt = ['.color-picker-hex', '.channel-tag'];
-    const literal = stylesheets
-      .filter(({ name }) => !name.endsWith('start-screen.css'))
-      .flatMap(({ name, css }) =>
-        rules(css)
-          .filter(
-            ({ selector, body }) =>
-              /text-transform:\s*uppercase/.test(body) &&
-              /letter-spacing:/.test(body) &&
-              !exempt.some((e) => selector.endsWith(e))
+    // Headers are sentence case (U13): any capitals or capitalised words
+    // set by CSS, start screen included, go through --tt-eyebrow and
+    // --ls-eyebrow, so the layouts cannot drift apart. What is left is set
+    // in capitals for its content, with the reason, or makes a sentence
+    // start with one.
+    const ALLOWED: Record<string, string> = {
+      'color-picker.css: .color-picker-hex': 'a hex value',
+      'topbar.css: .channel-tag': 'the Dev build tag',
+      'modals.css: .sharing-avatar': "a member's initials",
+      'view-mode.css: .measurement-quality, .measurement-status':
+        'a status tag on a reading (its words come lower case from the model)',
+      'viewer.css: .topology-pick-list-row small':
+        'a face, edge or vertex tag, lower case in the model',
+      "compact-surfaces.css: .start-screen[data-shell='compact'] .start-learn-head .start-section-note::first-letter":
+        'starts a sentence with a capital',
+      'direct-manipulation.css: .sketch-entity-editor header > div > strong::first-letter':
+        "starts the entity's kind with a capital"
+    };
+    const seen = new Set<string>();
+    const literal = stylesheets.flatMap(({ name, css }) =>
+      rules(css)
+        .filter(({ body }) => {
+          const transform = /text-transform:\s*([^;]+)/.exec(body)?.[1];
+          return (
+            (transform !== undefined &&
+              /uppercase|capitalize/.test(transform)) ||
+            /font-variant(-caps)?:[^;]*small-caps/.test(body)
+          );
+        })
+        .map(
+          ({ selector }) =>
+            `${name.replace(/^styles\/components\//, '')}: ${selector.replace(/\s+/g, ' ')}`
+        )
+        .filter((entry) => {
+          if (entry in ALLOWED) {
+            seen.add(entry);
+            return false;
+          }
+          return true;
+        })
+    );
+    expect(literal).toEqual([]);
+    expect(Object.keys(ALLOWED).filter((entry) => !seen.has(entry))).toEqual(
+      []
+    );
+  });
+
+  it('lifts a surface with the elevation tokens', () => {
+    // A literal shadow ignores the light theme's softer elevation (U13
+    // slice 1): the chrome's cards, popovers, flyouts and toasts lift with
+    // --shadow-1, -2, -3 or -popover. Left: what stands on the stage over
+    // the model, dark in both themes, whose shadow parts it from geometry,
+    // and a switch's thumb.
+    const STAGE =
+      'a chip or HUD on the stage, over the model, in the stage colours of both themes';
+    const ALLOWED: Record<string, string> = {
+      'comments.css: .comment-pin': STAGE,
+      'direct-manipulation.css: .handle-value-chip': STAGE,
+      "direct-manipulation.css: .handle-value-chip[data-state='warning']":
+        STAGE,
+      "direct-manipulation.css: .handle-value-chip[data-variant='line'], .handle-label-chip[data-variant='line']":
+        STAGE,
+      'direct-manipulation.css: .handle-label-chip': STAGE,
+      'direct-manipulation.css: .touch-loupe': STAGE,
+      'direct-manipulation.css: .axis-pick-label': STAGE,
+      'pmi.css: .pmi-label-frame': STAGE,
+      'viewer.css: .selection-callout.direct-edit-callout': STAGE,
+      'viewer.css: .selection-callout.measurement-callout': STAGE,
+      'viewer.css: .selection-callout.measurement-callout.selected': STAGE,
+      'viewer.css: .direct-edit-hud': STAGE,
+      'viewer.css: .move-gizmo-hud': STAGE,
+      'viewer.css: .move-gizmo-hud.is-active': STAGE,
+      'workspace-column.css: .workspace.column-layout .sketch-dim-label': STAGE,
+      "workspace-column.css: .workspace.column-layout .sketch-dim-label[data-editing='true']":
+        STAGE,
+      'settings.css: .settings-toggle span::after': "a switch's thumb"
+    };
+    const seen = new Set<string>();
+    const literal = stylesheets.flatMap(({ name, css }) =>
+      rules(css)
+        .filter(({ body }) =>
+          [...body.matchAll(/box-shadow:\s*([^;]+)/g)].some((m) =>
+            // A shadow with a blur, outside a token's fallback.
+            m[1]!
+              .replace(/var\([^()]*(\([^()]*\)[^()]*)*\)/g, '')
+              .split(/,(?![^(]*\))/)
+              .some(
+                (layer) =>
+                  /^\s*(inset\s+)?-?[\d.]+(px)?\s+-?[\d.]+(px)?\s+[1-9][\d.]*px/.test(
+                    layer
+                  ) &&
+                  // Black: an elevation, not an accent glow or a ring.
+                  /rgba?\(\s*0[\s,]+0[\s,]+0\b/.test(layer)
+              )
           )
-          .map(({ selector }) => `${name}: ${selector}`)
-      );
+        )
+        .map(
+          ({ selector }) =>
+            `${name.replace(/^styles\/components\//, '')}: ${selector.replace(/\s+/g, ' ')}`
+        )
+        .filter((entry) => {
+          if (entry in ALLOWED) {
+            seen.add(entry);
+            return false;
+          }
+          return true;
+        })
+    );
+    expect(literal).toEqual([]);
+    expect(Object.keys(ALLOWED).filter((entry) => !seen.has(entry))).toEqual(
+      []
+    );
+  });
+
+  it('separates a lifted surface by tone and shadow, not a hard edge', () => {
+    // A card, popover, menu or dialog that lifts with an elevation token
+    // keeps the hairline (--border-thin), as the islands do; the strong
+    // edge is a control's (a field, a pressed button, a hover).
+    const ALLOWED: Record<string, string> = {
+      "viewer.css: .rail-section-plane[aria-pressed='true']":
+        'a pressed control, not a surface',
+      "edit-control.css: .viewer-area:has(.numeric-keypad[data-placement='over']) .handle-label-chip:not([data-variant='line'])":
+        'a stage chip raised over the keypad'
+    };
+    const seen = new Set<string>();
+    const hard = stylesheets.flatMap(({ name, css }) =>
+      rules(css)
+        .filter(
+          ({ selector, body }) =>
+            /box-shadow:[^;]*var\(--shadow-(1|2|3|popover)\)/.test(body) &&
+            /border(-(top|right|bottom|left))?(-color)?:\s*[^;]*(--border-strong|--color-border-strong)/.test(
+              body
+            ) &&
+            !/:hover|:focus|:active|\[open\]|is-dragging/.test(selector)
+        )
+        .map(
+          ({ selector }) =>
+            `${name.replace(/^styles\/components\//, '')}: ${selector.replace(/\s+/g, ' ')}`
+        )
+        .filter((entry) => {
+          if (entry in ALLOWED) {
+            seen.add(entry);
+            return false;
+          }
+          return true;
+        })
+    );
+    expect(hard).toEqual([]);
+    expect(Object.keys(ALLOWED).filter((entry) => !seen.has(entry))).toEqual(
+      []
+    );
+  });
+
+  it('rounds every corner from the radius tokens or as a mark', () => {
+    // Beyond the token values above: any whole-value length but a 1px mark
+    // or a pill. The phone's own literals wait for its pass.
+    const ALLOWED: Record<string, string> = {
+      'compact-shell.css: 11px': 'the phone pass',
+      'compact-shell.css: 22px': 'the phone pass',
+      'tokens.css: 5px':
+        "the scrollbar thumb, rounded to half its track's width"
+    };
+    const literal = stylesheets.flatMap(({ name, css }) =>
+      [...css.matchAll(/border-radius:\s*([^;]+);/g)]
+        .map((m) => m[1]!.trim())
+        .filter(
+          (value) =>
+            /^\d+(\.\d+)?px$/.test(value) && !/^(1|999|9999)px$/.test(value)
+        )
+        .map(
+          (value) =>
+            `${name.replace(/^(styles\/components|theme)\//, '')}: ${value}`
+        )
+        .filter((entry) => !(entry in ALLOWED))
+    );
     expect(literal).toEqual([]);
   });
 });

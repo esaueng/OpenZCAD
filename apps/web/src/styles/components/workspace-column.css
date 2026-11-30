@@ -513,7 +513,7 @@
   text-align: center;
   color: var(--color-text);
   background: color-mix(in srgb, var(--color-surface) 92%, transparent);
-  border: var(--border-strong);
+  border: var(--border-thin);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-2);
 }
