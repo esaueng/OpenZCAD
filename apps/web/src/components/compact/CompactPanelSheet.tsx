@@ -49,7 +49,7 @@ export function CompactPanelSheet({ panels }: { panels: CompactPanels }) {
           not show around them. */}
       <div className="compact-segments-bar">
         <div
-          className="compact-segments"
+          className="compact-segments oz-segmented"
           role="tablist"
           aria-label="Panels"
           onKeyDown={onKeyDown}
@@ -62,7 +62,7 @@ export function CompactPanelSheet({ panels }: { panels: CompactPanels }) {
                 key={id}
                 type="button"
                 role="tab"
-                className={`compact-segment${active ? ' active' : ''}`}
+                className={`compact-segment oz-segment${active ? ' active' : ''}`}
                 aria-label={COMPACT_PANEL_TITLES[id]}
                 aria-selected={active}
                 tabIndex={active ? 0 : -1}

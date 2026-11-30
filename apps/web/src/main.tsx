@@ -1,8 +1,10 @@
 import { trackUsage, trackWorkspaceSession } from './lib/analytics';
+import { LucideProvider } from 'lucide-react';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { ICON_STROKE_WIDTH } from './lib/iconStroke';
 import type * as E2eSmoke from './lib/e2ee/mls/e2eSmoke';
 import type * as LocalProjectStore from './lib/localProjectStore';
 // Self-hosted rather than fetched from Google Fonts: as a stylesheet in
@@ -111,8 +113,11 @@ if (!rootElement) {
 
 createRoot(rootElement).render(
   <StrictMode>
-    <ErrorBoundary label="OpenZCAD workspace" scope="page">
-      <App />
-    </ErrorBoundary>
+    {/* One icon stroke for every layout (lib/iconStroke.ts). */}
+    <LucideProvider strokeWidth={ICON_STROKE_WIDTH}>
+      <ErrorBoundary label="OpenZCAD workspace" scope="page">
+        <App />
+      </ErrorBoundary>
+    </LucideProvider>
   </StrictMode>
 );

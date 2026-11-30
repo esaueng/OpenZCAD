@@ -2657,36 +2657,20 @@ button.command-rail.is-suggested {
   font-size: var(--fs-sm);
 }
 
+/* Painted by the shared segmented control (primitives.css). */
 .command-flyout-filter {
   display: grid;
   grid-template-columns: 1fr auto;
-  gap: 2px;
-  padding: 2px;
-  background: var(--color-surface-2);
-  border-radius: var(--radius-md);
 }
 
+/* A block, not the segment's flex row, so a long count ellipsizes. */
 .command-flyout-filter > button {
+  display: block;
   min-height: 22px;
   padding: 0 8px;
   overflow: hidden;
-  color: var(--color-text-muted);
-  background: transparent;
-  border: 0;
-  border-radius: var(--radius-sm);
   font-size: var(--fs-xs);
-  white-space: nowrap;
   text-overflow: ellipsis;
-}
-
-.command-flyout-filter > button:hover:not([aria-pressed='true']) {
-  color: var(--color-text);
-}
-
-.command-flyout-filter > button[aria-pressed='true'] {
-  color: var(--color-selected-text);
-  background: var(--color-accent-dim);
-  box-shadow: inset 0 0 0 1px var(--color-accent-border);
 }
 
 /* Capped to the stage (with the rail rule above); the list scrolls on the

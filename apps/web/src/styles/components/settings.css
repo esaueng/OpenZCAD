@@ -713,16 +713,11 @@
 }
 
 /* ── Segmented choice ──
-   Every option shown at once; the chosen one takes the accent, as an
-   enabled switch does. */
+   Every option shown at once. Painted by the shared segmented control
+   (primitives.css, `oz-segmented`); this only lays it out and sizes it. */
 .settings-segmented {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: 2px;
-  padding: 2px;
-  background: var(--color-bg);
-  border: var(--border-thin);
-  border-radius: 7px;
 }
 
 .settings-segmented label {
@@ -747,35 +742,7 @@
   align-items: center;
   justify-content: center;
   padding: 0 10px;
-  color: var(--color-text-muted);
-  border: 1px solid transparent;
-  border-radius: 5px;
   font-size: var(--fs-sm);
-  font-weight: var(--fw-medium);
-  white-space: nowrap;
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out);
-}
-
-.settings-segmented input:hover:not(:checked, :disabled) + span {
-  color: var(--color-text);
-  background: var(--color-surface-hover);
-}
-
-.settings-segmented input:checked + span {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
-}
-
-.settings-segmented input:focus-visible + span {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-}
-
-.settings-segmented input:disabled + span {
-  opacity: 0.45;
 }
 
 /* ── Read-only values ── */

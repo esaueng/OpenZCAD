@@ -392,12 +392,16 @@ export default function CompactLibrary({
           </button>
         ) : null}
       </label>
-      <div className="compact-segmented" role="group" aria-label="Shelves">
+      <div
+        className="compact-segmented oz-segmented"
+        role="group"
+        aria-label="Shelves"
+      >
         {SHELVES.map((entry) => (
           <button
             key={entry.shelf}
             type="button"
-            className="compact-segment"
+            className="compact-segment oz-segment"
             aria-pressed={shelf === entry.shelf}
             aria-label={entry.label}
             onClick={() => onShelf(entry.shelf)}

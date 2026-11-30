@@ -128,34 +128,20 @@
    shelf's word is whole at 360px (equal columns cut "Projects" with its
    count beside it). These rules are the shelves' own: the panel sheet's
    tabs share the class name. */
+/* Painted by the shared segmented control (primitives.css). The shelf
+   sits on the page ground, where the recessed track would vanish, so its
+   track is the raised surface. */
 .compact-segmented {
-  display: flex;
-  gap: 2px;
-  padding: 2px;
-  background: var(--color-surface);
-  border-radius: var(--radius-md);
+  --oz-segmented-track: var(--color-surface);
 }
 
 .compact-segmented > .compact-segment {
   flex: 1 1 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   gap: 4px;
   min-width: var(--compact-target);
   min-height: var(--compact-target);
   padding: 0 6px;
-  border: 0;
-  border-radius: calc(var(--radius-md) - 2px);
-  background: transparent;
-  color: var(--color-text-muted);
   font-size: 15px;
-}
-
-.compact-segmented > .compact-segment[aria-pressed='true'] {
-  color: var(--color-text);
-  background: var(--color-accent-dim);
-  font-weight: var(--fw-semibold);
 }
 
 .compact-segmented .compact-segment-label {

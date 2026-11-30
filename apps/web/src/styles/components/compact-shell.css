@@ -2716,27 +2716,19 @@
 /* Every tab a finger's size, at 360px too: the inactive ones are 44px
    squares and the active one takes the rest for its word. These rules are
    the panel tabs' own (the library's shelves share the class name). */
+/* Painted by the shared segmented control (primitives.css); the panel
+   tabs keep a pill's shape on the sheet's raised surface. */
 .compact-segments {
-  display: flex;
-  gap: 2px;
-  padding: 2px;
+  --oz-segmented-track: var(--color-surface-raised);
   border-radius: 999px;
-  background: var(--color-surface-raised);
 }
 
 .compact-segments > .compact-segment {
   flex: 0 0 var(--compact-target);
   min-width: var(--compact-target);
   min-height: var(--compact-target);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--sp-1);
   padding: 0;
-  border: 0;
   border-radius: 999px;
-  background: transparent;
-  color: var(--color-text-muted);
   cursor: pointer;
 }
 
@@ -2744,8 +2736,6 @@
   flex: 1 1 auto;
   min-width: 0;
   padding: 0 6px;
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
 }
 
 .compact-segments > .compact-segment > svg {
