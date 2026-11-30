@@ -1699,6 +1699,22 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
     background-color: transparent !important;
   }
 
+  /* With the target bare, its ring lies on the row's highlight, not on an
+     inverted fill: it takes the highlight text (Highlight there was 1.5:1). */
+  .start-screen[data-shell='compact']
+    :is(
+      .feature-row.selected,
+      .object-row.selected,
+      .body-row.selected,
+      .history-timeline .feature-row.selected,
+      .history-timeline .feature-row.in-batch,
+      .assembly-row.is-selected > .assembly-row-line,
+      .start-tile-grid.is-list .start-tile-project.is-selected
+    )
+    .start-tile-select[aria-checked='true']:focus-visible {
+    outline-color: HighlightText !important;
+  }
+
   /* Marks drawn as fills: the History rail dot (hollow where the step is
      out of the build) and a log level's status dot. */
   :is(

@@ -1968,6 +1968,25 @@ describe('selected list rows', () => {
         expect(inverted?.selector).toContain(
           '.assembly-row-action.assembly-row-pin.is-on'
         );
+        // On the phone the pick box's 44px target is bare, so its ring lies
+        // on the row's highlight: it takes the highlight text there (the
+        // Highlight ring was 1.5:1), and comes after the inverted ring.
+        const bareTarget = forced.findIndex(
+          ({ selector, body }) =>
+            selector.startsWith(".start-screen[data-shell='compact']") &&
+            selector.endsWith(".start-tile-select[aria-checked='true']") &&
+            /background-color:\s*transparent !important/.test(body)
+        );
+        const phoneRing = forced.findIndex(
+          ({ selector, body }) =>
+            selector.startsWith(".start-screen[data-shell='compact']") &&
+            selector.endsWith(
+              ".start-tile-select[aria-checked='true']:focus-visible"
+            ) &&
+            /outline-color:\s*HighlightText !important/.test(body)
+        );
+        expect(bareTarget).toBeGreaterThan(-1);
+        expect(phoneRing).toBeGreaterThan(forced.indexOf(inverted!));
         // The view rail's count and a recommended kind's badge: inverted.
         const badge = forced.find(({ selector }) =>
           /:is\(\.rail-count, \.assembly-kind-suggested\)$/.test(selector)
