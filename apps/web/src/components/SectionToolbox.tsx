@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -18,6 +19,11 @@ import {
   type SectionOutlineState
 } from '../lib/sectionOutline';
 import { Tooltip } from './Tooltip';
+import { sectionSliderStep, snapSectionOffset } from '../lib/sectionAxisRange';
+
+// The slider grid lives with the axis range so the workspace can place a
+// cut on it without pulling these controls into the entry chunk.
+export { sectionSliderStep, snapSectionOffset };
 import { formatMeasuredQuantity } from '../lib/model';
 
 /** Each plane's swatch takes the colour of the axis it cuts across. */
@@ -37,6 +43,43 @@ const STATUS_LABELS = {
   refused: 'Preview'
 } as const;
 
+/**
+ * How long the exact section may take before the state says "Computing…".
+ * Most cuts come back within a frame or two; announcing those flashed a
+ * wider grey label for one frame and back again.
+ */
+export const SECTION_COMPUTING_LABEL_DELAY_MS = 250;
+
+/**
+ * The state the label shows: `kind`, except that while `computing` it keeps
+ * the label it had (or `opening`, mounted mid-computation) until the
+ * computation has run for
+ * {@link SECTION_COMPUTING_LABEL_DELAY_MS}.
+ */
+function useSettledStateKind<K extends string>(
+  kind: K,
+  computing: boolean,
+  /**
+   * Shown when the panel opens on a computation already under way: it has
+   * no earlier label of its own to hold.
+   */
+  opening: K
+): K {
+  const [shown, setShown] = useState(computing ? opening : kind);
+  useEffect(() => {
+    if (!computing) {
+      setShown(kind);
+      return;
+    }
+    const timer = window.setTimeout(
+      () => setShown(kind),
+      SECTION_COMPUTING_LABEL_DELAY_MS
+    );
+    return () => window.clearTimeout(timer);
+  }, [kind, computing]);
+  return computing ? shown : kind;
+}
+
 /** Slider ends: enough digits to place the cut, not a float's tail. */
 function formatEnd(value: number): string {
   return String(Number(value.toFixed(2)));
@@ -49,32 +92,6 @@ function formatEnd(value: number): string {
  */
 export function formatSectionOffset(value: number): string {
   return String(Number(value.toPrecision(12)));
-}
-
-/**
- * The slider's step: the smallest round value (1, 2, 2.5 or 5 times a power
- * of ten) giving at most about 200 positions across the model. A step of
- * "any" moved the plane by 1% of the range, to cuts like 17.775 mm (I54).
- */
-export function sectionSliderStep(range: { min: number; max: number }): number {
-  const span = range.max - range.min;
-  if (!(span > 0)) return 1;
-  const target = span / 200;
-  const power = 10 ** Math.floor(Math.log10(target));
-  for (const factor of [1, 2, 2.5, 5, 10]) {
-    if (factor * power >= target) return factor * power;
-  }
-  return 10 * power;
-}
-
-/** `value` on the step's grid, clamped to the range, without float tails. */
-export function snapSectionOffset(
-  value: number,
-  range: { min: number; max: number },
-  step = sectionSliderStep(range)
-): number {
-  const snapped = Number((Math.round(value / step) * step).toPrecision(12));
-  return Math.min(range.max, Math.max(range.min, snapped));
 }
 
 /** Two bodies whose display caps overlap inside the cut, by name. */
@@ -192,12 +209,25 @@ export function SectionToolbox({
   const overlapText = describeSectionOverlap(overlap, units);
   const exportable = active && sectionOutlineExportable(outline);
   const partial = active && outline.kind === 'exact' && outline.unsectioned > 0;
-  const stateKind = !active ? 'off' : partial ? 'refused' : status.kind;
-  const stateLabel = !active
-    ? 'Off'
-    : partial
-      ? 'Partial'
-      : STATUS_LABELS[status.kind];
+  const liveStateKind = !active ? 'off' : partial ? 'partial' : status.kind;
+  const stateKind = useSettledStateKind(
+    liveStateKind,
+    liveStateKind === 'computing',
+    'clipping'
+  );
+  // The sentence under the slider waits the same way, so a quick exact
+  // section does not swap it out and back either.
+  const detail = useSettledStateKind(
+    status.detail,
+    liveStateKind === 'computing',
+    describeSectionOutline({ kind: 'clipping' }, units).detail
+  );
+  const stateLabel =
+    stateKind === 'off'
+      ? 'Off'
+      : stateKind === 'partial'
+        ? 'Partial'
+        : STATUS_LABELS[stateKind];
   const span = range.max - range.min;
   // A drag or a key lands on this grid. The element's own step stays "any":
   // a stepped range input would also round a position typed in the field
@@ -345,7 +375,9 @@ export function SectionToolbox({
         />
         <strong id={headingId}>Section view</strong>
         <span
-          className={`rail-section-state is-${stateKind}`}
+          className={`rail-section-state is-${
+            stateKind === 'partial' ? 'refused' : stateKind
+          }`}
           role="status"
           aria-describedby={detailId}
         >
@@ -524,9 +556,7 @@ export function SectionToolbox({
       ) : null}
       <div className="rail-section-footer">
         <p id={detailId} className="rail-section-state-detail">
-          {active
-            ? status.detail
-            : 'The cut is off. Switch it on or pick a plane.'}
+          {active ? detail : 'The cut is off. Switch it on or pick a plane.'}
         </p>
         <Tooltip
           label="Export section"

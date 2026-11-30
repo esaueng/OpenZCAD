@@ -1367,7 +1367,10 @@ import type {
   SectionOutlineState,
   ViewportGeometry
 } from './lib/sectionOutline';
-import { sectionAxisRangeForBodies } from './lib/sectionAxisRange';
+import {
+  carrySectionOffset,
+  sectionAxisRangeForBodies
+} from './lib/sectionAxisRange';
 
 /**
  * Space activates focused buttons and belongs in free-text fields. Numeric and
@@ -16832,11 +16835,26 @@ export function App() {
     }
   }
 
-  /** Cuts on `plane`, starting at the model's centre along its axis. */
+  /**
+   * Cuts on `plane`: at the model's centre along its axis, or, moving from
+   * another plane, as far through the model as that cut was.
+   */
   function setSectionPlane(plane: SectionPlaneId) {
     pendingSectionRestoreRef.current = null;
     const range = sectionAxisRange(plane);
-    const offset = range ? (range.min + range.max) / 2 : 0;
+    // Switching planes keeps the thumb where it was along the slider.
+    const previous = viewerSettingsRef.current.sectionView;
+    const offset = range
+      ? carrySectionOffset(
+          previous
+            ? {
+                offset: sectionToViewport(previous).offset,
+                range: sectionAxisRange(previous.plane)
+              }
+            : null,
+          range
+        )
+      : 0;
     // The range is the geometry on screen's; the project keeps the cut in
     // its own unit.
     const section = sectionToProject({ plane, offset });

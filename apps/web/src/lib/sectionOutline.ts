@@ -345,7 +345,7 @@ export function sectionRefusalDetail(
       return 'Area is approximate for this cut.';
     case 'kernel-refused':
       return ROUND_FACE_REFUSAL.test(refusal.message ?? '')
-        ? 'A hole, boss or fillet on the plane cannot be cut exactly yet, so the cut is shown approximately. Move the plane clear of round faces for an exact one.'
+        ? 'Approximate near a hole, boss or fillet. Move the plane off round faces for an exact cut.'
         : 'Exact sectioning failed for this body, so the cut is shown approximately.';
     case 'empty-section':
       return 'The plane only touches this body, so the cut is shown approximately.';
@@ -515,7 +515,8 @@ export function describeSectionOutline(
   }
   return {
     kind: 'clipping',
-    detail: 'Approximate cut; release the slider for section curves'
+    detail:
+      'Rough cut from the screen mesh. Release the slider for the exact section.'
   };
 }
 

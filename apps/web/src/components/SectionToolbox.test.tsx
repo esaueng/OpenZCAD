@@ -1,12 +1,14 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  SECTION_COMPUTING_LABEL_DELAY_MS,
   SectionToolbox,
   describeSectionOverlap,
   formatSectionOffset,
   sectionSliderStep,
   snapSectionOffset
 } from './SectionToolbox';
+import type { SectionOutlineState } from '../lib/sectionOutline';
 
 function setup() {
   const onOffset = vi.fn();
@@ -149,7 +151,7 @@ describe('compact section controls', () => {
 
   it('always explains the preview and never exports one', () => {
     setup();
-    expect(screen.getByText(/Approximate cut/)).toBeVisible();
+    expect(screen.getByText(/Rough cut from the screen mesh/)).toBeVisible();
     expect(screen.getByLabelText('Export the section as DXF')).toBeDisabled();
   });
 });
@@ -298,5 +300,68 @@ describe('inline in the compact sheet (U12 slice 7)', () => {
     const floating = panel(false);
     expect(floating.element).toHaveAttribute('data-rail-flyout', '');
     expect(floating.element).not.toHaveClass('is-inline');
+  });
+});
+
+describe('the state label during a quick exact section', () => {
+  function toolbox(outline: SectionOutlineState) {
+    return (
+      <SectionToolbox
+        section={{ plane: 'XZ', offset: 6.5 }}
+        range={{ min: -12, max: 25 }}
+        outline={outline}
+        units="m"
+        onSwitch={vi.fn()}
+        onPlane={vi.fn()}
+        onOffset={vi.fn()}
+        onCommit={vi.fn()}
+        onExport={vi.fn()}
+      />
+    );
+  }
+
+  it('keeps the previous label and sentence unless computing outlasts the delay', () => {
+    vi.useFakeTimers();
+    try {
+      const view = render(toolbox({ kind: 'clipping' }));
+      const label = () =>
+        document.querySelector('.rail-section-state-kind')?.textContent;
+      const detail = () =>
+        document.querySelector('.rail-section-state-detail')?.textContent;
+      expect(label()).toBe('Preview');
+      const before = detail();
+
+      // A section that comes back within a frame never flashes "Computing…".
+      view.rerender(toolbox({ kind: 'computing' }));
+      expect(label()).toBe('Preview');
+      expect(detail()).toBe(before);
+      act(() => {
+        vi.advanceTimersByTime(SECTION_COMPUTING_LABEL_DELAY_MS - 50);
+      });
+      expect(label()).toBe('Preview');
+      view.rerender(toolbox({ kind: 'refused', detail: 'No exact cut.' }));
+      expect(label()).toBe('Preview');
+      expect(detail()).toBe('No exact cut.');
+
+      // A slow one says so once the delay has passed.
+      view.rerender(toolbox({ kind: 'computing' }));
+      act(() => {
+        vi.advanceTimersByTime(SECTION_COMPUTING_LABEL_DELAY_MS);
+      });
+      expect(label()).toBe('Computing…');
+      expect(detail()).toBe('Sectioning the exact geometry…');
+      view.unmount();
+
+      // Opened again while a section is already under way: the same wait.
+      render(toolbox({ kind: 'computing' }));
+      expect(label()).toBe('Preview');
+      expect(detail()).toMatch(/Rough cut from the screen mesh/);
+      act(() => {
+        vi.advanceTimersByTime(SECTION_COMPUTING_LABEL_DELAY_MS);
+      });
+      expect(label()).toBe('Computing…');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
