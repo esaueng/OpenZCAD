@@ -101,7 +101,9 @@ import {
   assemblyExportRowIds,
   assemblyRowDraw,
   assemblyRowDrawnParts,
+  bodySourceMap,
   buildConfigurationRowWith,
+  featureConsumedBodyIds,
   documentForConfiguration,
   documentForConfigurationExport,
   updateSketchObjects,
@@ -1585,20 +1587,51 @@ function failedPinCandidates(
 }
 
 /**
- * Every body id anywhere in `value` (a feature's data) that `known` holds:
- * its target, operands, tools, sources and any face or edge reference.
+ * F06 (#2464): every node a feature may read through an id held in its
+ * data, by each id it answers to: a sketch (its plane, which may be a face
+ * of a body or a datum, and its objects), a sketch object (a projection of
+ * a body's edge or face), and another feature (a datum plane or axis, a
+ * pattern's source feature).
+ */
+function referencedNodes(document: ProjectDocument): Map<string, object> {
+  const out = new Map<string, object>();
+  for (const node of Object.values(document.nodes)) {
+    if (node.kind === 'sketch') {
+      out.set(node.id, node);
+      out.set(node.sketchId, node);
+    } else if (node.kind === 'sketch-object') out.set(node.id, node);
+    else if (node.kind === 'feature') {
+      out.set(node.id, node.data);
+      out.set(node.featureId, node.data);
+    }
+  }
+  return out;
+}
+
+/**
+ * Every body id `value` (a feature's data) reads, that `known` holds: its
+ * target, operands, tools and sources, and through each sketch, sketch
+ * object and feature it names (`referencedNodes`), the faces, edges and
+ * datums those stand on.
  */
 function bodyIdsIn(
   value: unknown,
   known: ReadonlySet<string>,
-  out: Set<BodyId> = new Set()
+  references: ReadonlyMap<string, object>,
+  out: Set<BodyId> = new Set(),
+  seen: Set<object> = new Set()
 ): Set<BodyId> {
   if (typeof value === 'string') {
     if (known.has(value)) out.add(value as BodyId);
-  } else if (Array.isArray(value)) {
-    for (const entry of value) bodyIdsIn(entry, known, out);
+    else {
+      const node = references.get(value);
+      if (node) bodyIdsIn(node, known, references, out, seen);
+    }
   } else if (value !== null && typeof value === 'object') {
-    for (const entry of Object.values(value)) bodyIdsIn(entry, known, out);
+    if (seen.has(value)) return out;
+    seen.add(value);
+    for (const entry of Array.isArray(value) ? value : Object.values(value))
+      bodyIdsIn(entry, known, references, out, seen);
   }
   return out;
 }
@@ -1609,7 +1642,9 @@ function bodyIdsIn(
  * makes from a body it reads, whatever it does with it. That is both
  * halves of a split, a boolean's result whichever operand the part was
  * and whether its tools are kept or consumed, a copy, a mirror or a
- * pattern of it, and a body placed on one of its faces. Each feature is
+ * pattern of it, and a body sketched on one of its faces, on a datum
+ * standing on it, or from a projection of its edges (`bodyIdsIn`). Each
+ * feature is
  * read as if it ran, so a part is in scope wherever any row could carry
  * it.
  */
@@ -1625,13 +1660,14 @@ function pinnedPartLineage(
     list.push(body.bodyId);
     made.set(body.featureId, list);
   }
+  const references = referencedNodes(document);
   const reachedBy = new Map<BodyId, BodyId[]>();
   for (const feature of listNodesByKind(document, 'feature')) {
     const outputs = made.get(feature.featureId);
     if (!outputs) continue;
     // Its own new bodies (a split's second half) are named in its data
     // too, but are not what it reads.
-    for (const input of bodyIdsIn(feature.data, known)) {
+    for (const input of bodyIdsIn(feature.data, known, references)) {
       if (outputs.includes(input)) continue;
       const list = reachedBy.get(input) ?? [];
       list.push(...outputs);
@@ -1646,6 +1682,41 @@ function pinnedPartLineage(
         out.add(next);
         queue.push(next);
       }
+  return out;
+}
+
+/**
+ * F06 (#2464): every body a component among `componentIds` can be drawn
+ * as: the body it was made from, and while a feature consumes that body,
+ * each body made from it in turn (`bodySourceMap`), as Assemble resolves
+ * a part. A copy that leaves its source standing is never the part. An
+ * interference check poses nothing else.
+ */
+function checkedComponentBodies(
+  document: ProjectDocument,
+  componentIds: ReadonlySet<string>
+): Set<BodyId> {
+  const consumed = new Set<BodyId>();
+  for (const feature of listNodesByKind(document, 'feature'))
+    for (const bodyId of featureConsumedBodyIds(feature)) consumed.add(bodyId);
+  const children = new Map<BodyId, BodyId[]>();
+  for (const [bodyId, source] of bodySourceMap(document)) {
+    if (!source) continue;
+    const list = children.get(source) ?? [];
+    list.push(bodyId);
+    children.set(source, list);
+  }
+  const out = new Set<BodyId>();
+  for (const component of document.assembly?.components ?? []) {
+    if (!componentIds.has(component.id)) continue;
+    const queue = [component.bodyId];
+    while (queue.length > 0) {
+      const bodyId = queue.shift()!;
+      if (out.has(bodyId)) continue;
+      out.add(bodyId);
+      if (consumed.has(bodyId)) queue.push(...(children.get(bodyId) ?? []));
+    }
+  }
   return out;
 }
 
@@ -2031,12 +2102,22 @@ function exportAssemblyPlacements(
  */
 function exportLiveBody(
   document: ProjectDocument,
-  build?: ExactBuildResult
+  build?: ExactBuildResult,
+  /**
+   * F06 (#2464): bodies written from their part's own row
+   * (`rowWrittenParts`). They are shown where that row shows them, whatever
+   * the active row's visibility, so their part is placed where Assemble
+   * draws it.
+   */
+  rowSolids: ReadonlyMap<BodyId, Uint8Array> = NO_ROW_SOLIDS
 ): (bodyId: BodyId) => boolean {
-  if (!build) return (bodyId) => isLiveAssemblyBody(document, bodyId);
+  if (!build)
+    return (bodyId) =>
+      rowSolids.has(bodyId) || isLiveAssemblyBody(document, bodyId);
   const hidden = getParameterHiddenBodyIds(document);
   const built = exportBuiltBody(build);
-  return (bodyId) => built(bodyId) && !hidden.has(bodyId);
+  return (bodyId) =>
+    rowSolids.has(bodyId) || (built(bodyId) && !hidden.has(bodyId));
 }
 
 /**
@@ -2070,13 +2151,14 @@ function bakedExportPlacements(
   document: ProjectDocument,
   bodies: readonly { bodyId: BodyId }[],
   scale: number,
-  build: ExactBuildResult
+  build: ExactBuildResult,
+  rowSolids: ReadonlyMap<BodyId, Uint8Array> = NO_ROW_SOLIDS
 ): Map<BodyId, number[]> {
   const placements = exportAssemblyPlacements(
     document,
     bodies,
     scale,
-    exportLiveBody(document, build)
+    exportLiveBody(document, build, rowSolids)
   );
   for (const [bodyId, matrix] of placements)
     if (isIdentityMatrix(matrix)) placements.delete(bodyId);
@@ -2852,13 +2934,14 @@ function exportAssembly(
   document: ProjectDocument,
   bodies: readonly { bodyId: BodyId; solids: number[] }[],
   scale = 1,
-  build?: ExactBuildResult
+  build?: ExactBuildResult,
+  rowSolids: ReadonlyMap<BodyId, Uint8Array> = NO_ROW_SOLIDS
 ): StepExportAssembly | null {
   const placements = exportAssemblyPlacements(
     document,
     bodies,
     scale,
-    exportLiveBody(document, build)
+    exportLiveBody(document, build, rowSolids)
   );
   const all = new Map(
     listObjectFolders(document).map((folder) => [folder.id, folder])
@@ -3017,7 +3100,14 @@ function stepPmiEntries(
   kernel: RemusKernel,
   build: ExactBuildResult,
   document: ProjectDocument,
+  /** Every body the file writes, in the order it writes their solids. */
   bodies: readonly { bodyId: BodyId; solids: number[] }[],
+  /**
+   * F06 (#2464): bodies written from their part's own row. The model's PMI
+   * names this build's faces, so none is placed on them: each is said as
+   * left out, its body still counted where the file writes it.
+   */
+  rowSolids: ReadonlyMap<BodyId, Uint8Array>,
   units: UnitSystem,
   bodySelection: boolean
 ): { entries: StepPmiEntry[]; omitted: StepPmiOmission[] } {
@@ -3044,6 +3134,14 @@ function stepPmiEntries(
         omitted.push({ name, reason: 'its body is no longer on the model' });
       else if (!build.shapes.get(bodyId)?.solids.length)
         omitted.push({ name, reason: 'its body has no solid to write' });
+      continue;
+    }
+    if (rowSolids.has(bodyId)) {
+      omitted.push({
+        name,
+        reason:
+          'its part is written as another configuration builds it, and the model’s annotations name the active configuration’s faces'
+      });
       continue;
     }
     const solidIndex = firstSolid.get(bodyId);
@@ -3153,7 +3251,8 @@ function writeStepBodies(
           kernel,
           build,
           document,
-          bodies.filter((body) => !rowSolids.has(body.bodyId)),
+          bodies,
+          rowSolids,
           options.units ?? 'mm',
           options.bodySelection === true
         )
@@ -3169,7 +3268,8 @@ function writeStepBodies(
     document,
     bodies,
     exportLengthScale(document.units, options.units ?? 'mm'),
-    build
+    build,
+    rowSolids
   );
   if (assembly) metadata.assembly = assembly;
   // #2258: what the file can carry, against the product scope it is
@@ -7581,7 +7681,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       for (const [componentId, part] of await this.assemblyCheckRow(
         document,
         rowId,
-        parts
+        parts,
+        componentIds
       ))
         out.set(componentId, part);
     return out;
@@ -7595,7 +7696,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
   private async assemblyCheckRow(
     document: ProjectDocument,
     rowId: string,
-    parts: readonly AssemblyRowNamedPart[]
+    parts: readonly AssemblyRowNamedPart[],
+    /** Every component the check poses, `parts` among them. */
+    checked: ReadonlySet<string>
   ): Promise<[string, AssemblyCheckRowPart][]> {
     const componentIds = new Set(parts.map((part) => part.componentId));
     const entry = (
@@ -7665,9 +7768,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           );
         // F06 (#2464): the row fails as the model stands. A part the
         // model and the row both hide is not in the check, as it is not in
-        // an export (`failedPinHidden`): it has nothing to check. Any other
-        // refuses it (`failedCheckRowError`), naming the part and why.
+        // an export (`failedPinHidden`): it has nothing to check. Only the
+        // bodies the check draws count (`checkedComponentBodies`): a copy
+        // of the part that no checked component shows is not posed. Any
+        // other part refuses the check (`failedCheckRowError`).
         const rowHidden = failedRowHiddenBodies(document, rowId);
+        const drawn = checkedComponentBodies(document, checked);
         return parts.map((part) => {
           const component = document.assembly?.components.find(
             (entry) => entry.id === part.componentId
@@ -7676,7 +7782,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             component &&
             failedPinHidden(
               document,
-              pinnedPartLineage(document, component),
+              new Set(
+                [...pinnedPartLineage(document, component)].filter((bodyId) =>
+                  drawn.has(bodyId)
+                )
+              ),
               rowHidden
             )
           )
@@ -7752,12 +7862,16 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       return out;
     }
     const content = modelContentHash(document);
+    // The checked set too: whether a failed row's part is hidden reads
+    // which bodies the check draws (`checkedComponentBodies`).
+    const checked = [...componentIds].sort();
     const keyOf = (rowId: string, parts: readonly AssemblyRowNamedPart[]) =>
       JSON.stringify([
         document.projectId,
         content,
         rowId,
-        parts.map((part) => part.componentId).sort()
+        parts.map((part) => part.componentId).sort(),
+        checked
       ]);
     // What this request cannot use goes first, to make room.
     for (const [rowId, row] of held.rows) {
@@ -7774,7 +7888,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       const found = held.rows.get(rowId);
       let row = found?.key === key ? found : undefined;
       if (!row) {
-        const built = await this.assemblyCheckRow(document, rowId, parts);
+        const built = await this.assemblyCheckRow(
+          document,
+          rowId,
+          parts,
+          componentIds
+        );
         const bytes = built.reduce(
           (sum, [, part]) => sum + (part.solids?.byteLength ?? 0),
           0
@@ -7888,7 +8007,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             )
           }));
     if (!posed) return scaled;
-    const placements = bakedExportPlacements(document, scaled, scale, build);
+    const placements = bakedExportPlacements(
+      document,
+      scaled,
+      scale,
+      build,
+      rowSolids
+    );
     if (placements.size === 0) return scaled;
     // Like the unit-scaled copies, these are retired when the export build
     // is restored.
@@ -9045,7 +9170,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       document,
       selected.map((bodyId) => ({ bodyId })),
       scale,
-      build
+      build,
+      rowSolids
     );
     const placed = (id: BodyId, vertices: Float64Array) => {
       const placement = placements.get(id);

@@ -3,6 +3,7 @@ import {
   activateConfiguration,
   addAssemblyComponents,
   addPrimitiveFeature,
+  addSketchFeature,
   addSketchConstraint,
   assemblyInterferenceOperands,
   addConfigurationColumn,
@@ -16,6 +17,7 @@ import {
   importMeshBody,
   setConfigurationCell,
   documentForConfiguration,
+  extrudeSketch,
   listNodesByKind,
   mirrorBody,
   updateAssemblyComponent,
@@ -32,11 +34,15 @@ import {
   type AssemblyInterferencePair,
   type BodyClashVerdict,
   type BodyId,
+  type ModelPmiAnnotation,
+  type ModelPmiId,
   type ProjectDocument
 } from '@openzcad/shared';
 import { buildConfigurationRowState } from '../apps/web/src/lib/configurationRowGeometry';
 import { prepareProjectInsert } from '../apps/web/src/lib/projectInsertPrepare';
 import { exportFailureReader } from '../apps/web/src/lib/rowExportScope';
+import { faceSketchAttachment } from '../apps/web/src/lib/faceSketchAttachment';
+import { pmiFaceRef } from '../apps/web/src/lib/pmi/modelPmi';
 import {
   resolveSketchesForValueChange,
   resolvedForDisplay,
@@ -47,6 +53,7 @@ import {
   RemusKernel,
   loadRemusTranslators
 } from '../packages/kernel-adapter/src/remus-runtime';
+import { stepOccurrenceFrames } from './e2e/step-occurrence-frames';
 import { drivenSketchesDocument } from './support/driven-sketches';
 import { rowExportScopeModel } from './support/row-export-scope-fixture';
 import { coincidentBoxSoup } from './support/mesh-import-fixtures';
@@ -1570,6 +1577,201 @@ describe(
       );
       expect(inserted.bodies).toHaveLength(2);
       expect(inserted.failureNote ?? null).toBeNull();
+    });
+  }
+);
+
+describe(
+  'review of #2477 at 1db5b3f: a pinned part is read from its own row throughout',
+  { timeout: 180_000 },
+  () => {
+    const stlXs = (stl: string) =>
+      [...stl.matchAll(/vertex\s+(\S+)\s+\S+\s+\S+/g)].map((match) =>
+        Number(match[1])
+      );
+    const AP242 = {
+      protocol: 'ap242',
+      timestamp: '2026-11-30T00:00:00'
+    } as const;
+
+    /** `document` with part `componentId` moved `x` along X. */
+    function placedAt(
+      document: ProjectDocument,
+      componentId: string,
+      x: number
+    ): ProjectDocument {
+      const set = document.assembly!;
+      return {
+        ...document,
+        assembly: {
+          ...set,
+          components: set.components.map((component) =>
+            component.id === componentId
+              ? {
+                  ...component,
+                  placement: {
+                    ...IDENTITY_PLACEMENT,
+                    translation: { x, y: 0, z: 0 }
+                  }
+                }
+              : component
+          )
+        }
+      };
+    }
+
+    /** The built face of `bodyId` whose outward normal is +Z. */
+    async function capOf(document: ProjectDocument, bodyId: BodyId) {
+      const bodies = (await adapter.syncDocument(document)).bodyRepresentations;
+      const face = bodies[bodyId]!.topology!.faces.find(
+        (candidate) =>
+          candidate.geometry?.surfaceType === 'plane' &&
+          (candidate.geometry.normal?.z ?? 0) > 0.999
+      )!;
+      return { bodies, face };
+    }
+
+    it('places a part pinned to a row that builds by its own row, though the active row hides it (P1)', async () => {
+      // Boss shows Large (x = 45), moved 100 mm along X in the assembly,
+      // and Small, the active row, hides it.
+      const { document: base, boss } = fixture();
+      const document = withBodyShown(placedAt(base, 'c_boss', 100), boss, {
+        row_small: false,
+        row_large: true
+      });
+      const xs = stlXs(await adapter.exportStl(document, [boss]));
+      expect(Math.min(...xs)).toBeCloseTo(143, 1);
+      expect(Math.max(...xs)).toBeCloseTo(147, 1);
+      // STEP keeps the part's occurrence: its frame is the pose's inverse.
+      const frames = stepOccurrenceFrames(
+        await adapter.exportStep(document, [boss])
+      );
+      expect(frames.map((frame) => frame.origin[0])).toEqual([
+        expect.closeTo(-100, 6)
+      ]);
+      const planned = await adapter.exportExact('iges', document, {
+        rowId: null,
+        bodyIds: [boss]
+      });
+      expect(planned.plan).toMatchObject({ refusal: null, bodyIds: [boss] });
+    });
+
+    it('refuses a body sketched on the face of a part pinned to a failing row (P1)', async () => {
+      // A stud sketched on Boss's cap, its own body. Boss shows Large,
+      // whose Distance sketch does not settle.
+      const { document: model, boss } = fixture({
+        pinned: false,
+        conflict: true
+      });
+      const { face } = await capOf(model, boss);
+      const attached = faceSketchAttachment({
+        bodyId: boss,
+        pickedHash: face.hash,
+        face
+      });
+      if (!attached.ok || attached.attachment !== 'associative')
+        throw new Error('Expected an associative cap.');
+      const sketched = addSketchFeature(model, {
+        name: 'Stud sketch',
+        planeRef: attached.planeRef,
+        objects: [{ objectKind: 'circle', radius: 1, centerX: 0, centerY: 0 }]
+      });
+      const stud = extrudeSketch(sketched.document, {
+        name: 'Stud',
+        sketchId: sketched.sketchId,
+        distance: 3
+      });
+      // Following the model, the stud stands on Small's boss at x = 30.
+      const free = stlXs(await adapter.exportStl(stud.document, [stud.bodyId]));
+      expect(Math.max(...free)).toBeCloseTo(31, 1);
+      const document = updateAssemblyComponent(stud.document, {
+        componentId: 'c_boss',
+        configurationId: 'row_large'
+      });
+      const refused =
+        /^Export refused: Boss is shown in configuration “Large”, which cannot be built: Distance is /;
+      const plan = await adapter.planExactExport(document, {
+        rowId: null,
+        bodyIds: [stud.bodyId]
+      });
+      expect(plan).toMatchObject({ bodyIds: [] });
+      expect(plan.refusal).toMatch(refused);
+      await expect(adapter.exportStl(document, [stud.bodyId])).rejects.toThrow(
+        refused
+      );
+    });
+
+    it('places model PMI against the bodies the file writes, and says what a row-written part leaves out (P2)', async () => {
+      // Boss (pinned to Large, which builds) is written before Stop.
+      const { document: base, boss, stop } = fixture();
+      const { bodies, face: stopTop } = await capOf(base, stop);
+      const { face: bossCap } = await capOf(base, boss);
+      const annotation = (
+        name: string,
+        letter: string,
+        bodyId: BodyId,
+        hash: number
+      ): ModelPmiAnnotation => ({
+        pmiId: `pmi_${name}` as ModelPmiId,
+        kind: 'datum-feature',
+        face: pmiFaceRef(bodies, bodyId, hash)!,
+        anchor: { x: 0, y: 0, z: 0 },
+        letter
+      });
+      const document: ProjectDocument = {
+        ...base,
+        pmi: {
+          annotations: [
+            annotation('stop', 'A', stop, stopTop.hash),
+            annotation('boss', 'B', boss, bossCap.hash)
+          ]
+        }
+      };
+      const both = await adapter.exportStepReport(
+        document,
+        [boss, stop],
+        AP242
+      );
+      expect(both.text).toMatch(/DATUM\('datum A'/);
+      expect(both.text).not.toMatch(/DATUM\('datum B'/);
+      expect(both.warnings).toEqual([
+        expect.stringMatching(
+          /B.* — its part is written as another configuration builds it/
+        )
+      ]);
+      const alone = await adapter.exportStepReport(document, [boss], AP242);
+      expect(alone.warnings).toEqual(both.warnings);
+    });
+
+    it('passes over a hidden failed pin though a copy of it is shown outside the check (P2)', async () => {
+      const { document: base, boss } = fixture({ conflict: true });
+      const hidden = withBodyShown(base, boss, {
+        row_small: false,
+        row_large: false
+      });
+      // A visible mirror of Boss that no part of the assembly shows.
+      const document = mirrorBody(hidden, {
+        name: 'Boss mirror',
+        targetBodyId: boss,
+        plane: { origin: { x: 0, y: 0, z: 0 }, normal: { x: 1, y: 0, z: 0 } }
+      }).document;
+      const report = await interference(adapter, document);
+      expect(report.missing).toContain('c_boss');
+      const { live, components, position } = await sweepRequest(
+        adapter,
+        document
+      );
+      const swept = await adapter.assemblyInterferenceSweep(
+        live,
+        components,
+        [position],
+        'sweep_hidden_pin_with_copy'
+      );
+      expect(swept.positions).toHaveLength(1);
+      // An export of the copy carries Boss, so it still refuses.
+      await expect(adapter.exportStepBodies(document)).rejects.toThrow(
+        /^Export refused: Boss is shown in configuration “Large”/
+      );
     });
   }
 );
