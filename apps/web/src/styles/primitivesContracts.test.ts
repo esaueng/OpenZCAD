@@ -137,6 +137,28 @@ describe('shared segmented control', () => {
     expect(repainted).toEqual([]);
   });
 
+  it("lets no host move or recolour a segment's focus ring", () => {
+    // A host ring 2px outside an item ran into a chosen neighbour's accent
+    // fill (the phone's shelves); the primitive keeps it inside.
+    const moved = sheets
+      .filter(({ name }) => name !== 'primitives.css')
+      .flatMap(({ name, css }) =>
+        rules(css).flatMap(({ selector, body }) =>
+          selector
+            .split(',')
+            .map((part) => part.trim())
+            .filter(
+              (part) =>
+                part.includes(':focus') &&
+                SEGMENTED.some((host) => part.includes(host.item)) &&
+                /(^|;)\s*outline[\w-]*\s*:/.test(body)
+            )
+            .map((part) => `${name}: ${part}`)
+        )
+      );
+    expect(moved).toEqual([]);
+  });
+
   it("lets no host repaint an item's secondary text", () => {
     // The detail takes the selected text on a chosen item; a host colour
     // would undo that (a subtle count read 4.43:1 on the dark fill).
@@ -184,7 +206,9 @@ describe('shared segmented control', () => {
     );
     // No fade between the chosen and unchosen colours.
     const item = rules(css).find(({ selector }) => selector === '.oz-segment');
-    expect(item?.body).not.toMatch(/transition/);
+    // motion.css eases every button's colours by default, so the item has
+    // to opt out explicitly.
+    expect(item?.body).toMatch(/transition:\s*none/);
   });
 });
 

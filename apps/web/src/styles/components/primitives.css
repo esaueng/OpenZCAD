@@ -32,9 +32,10 @@
   border-radius: calc(var(--radius-md) - 2px);
   font-weight: var(--fw-regular);
   white-space: nowrap;
-  /* No colour transition: a chosen item's label and fill swap which is the
-     lighter, and a fade between them would pass through a moment where
-     the label does not read. */
+  /* No colour transition, including motion.css's default for every button:
+     a chosen item's label and fill swap which is the lighter, and a fade
+     between them passes through a moment where the label does not read. */
+  transition: none;
 }
 
 /* A touch leaves :hover standing, so only a pointer that hovers lights an
