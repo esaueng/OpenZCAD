@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -36,6 +37,34 @@ const STATUS_LABELS = {
   approximate: 'Approximate',
   refused: 'Preview'
 } as const;
+
+/**
+ * How long the exact section may take before the state says "Computing…".
+ * Most cuts come back within a frame or two; announcing those flashed a
+ * wider grey label for one frame and back again.
+ */
+export const SECTION_COMPUTING_LABEL_DELAY_MS = 250;
+
+/**
+ * The state the label shows: `kind`, except that while `computing` it keeps
+ * the label it had until the computation has run for
+ * {@link SECTION_COMPUTING_LABEL_DELAY_MS}.
+ */
+function useSettledStateKind<K extends string>(kind: K, computing: boolean): K {
+  const [shown, setShown] = useState(kind);
+  useEffect(() => {
+    if (!computing) {
+      setShown(kind);
+      return;
+    }
+    const timer = window.setTimeout(
+      () => setShown(kind),
+      SECTION_COMPUTING_LABEL_DELAY_MS
+    );
+    return () => window.clearTimeout(timer);
+  }, [kind, computing]);
+  return computing ? shown : kind;
+}
 
 /** Slider ends: enough digits to place the cut, not a float's tail. */
 function formatEnd(value: number): string {
@@ -192,12 +221,23 @@ export function SectionToolbox({
   const overlapText = describeSectionOverlap(overlap, units);
   const exportable = active && sectionOutlineExportable(outline);
   const partial = active && outline.kind === 'exact' && outline.unsectioned > 0;
-  const stateKind = !active ? 'off' : partial ? 'refused' : status.kind;
-  const stateLabel = !active
-    ? 'Off'
-    : partial
-      ? 'Partial'
-      : STATUS_LABELS[status.kind];
+  const liveStateKind = !active ? 'off' : partial ? 'partial' : status.kind;
+  const stateKind = useSettledStateKind(
+    liveStateKind,
+    liveStateKind === 'computing'
+  );
+  // The sentence under the slider waits the same way, so a quick exact
+  // section does not swap it out and back either.
+  const detail = useSettledStateKind(
+    status.detail,
+    liveStateKind === 'computing'
+  );
+  const stateLabel =
+    stateKind === 'off'
+      ? 'Off'
+      : stateKind === 'partial'
+        ? 'Partial'
+        : STATUS_LABELS[stateKind];
   const span = range.max - range.min;
   // A drag or a key lands on this grid. The element's own step stays "any":
   // a stepped range input would also round a position typed in the field
@@ -345,7 +385,9 @@ export function SectionToolbox({
         />
         <strong id={headingId}>Section view</strong>
         <span
-          className={`rail-section-state is-${stateKind}`}
+          className={`rail-section-state is-${
+            stateKind === 'partial' ? 'refused' : stateKind
+          }`}
           role="status"
           aria-describedby={detailId}
         >
@@ -524,9 +566,7 @@ export function SectionToolbox({
       ) : null}
       <div className="rail-section-footer">
         <p id={detailId} className="rail-section-state-detail">
-          {active
-            ? status.detail
-            : 'The cut is off. Switch it on or pick a plane.'}
+          {active ? detail : 'The cut is off. Switch it on or pick a plane.'}
         </p>
         <Tooltip
           label="Export section"

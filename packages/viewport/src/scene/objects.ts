@@ -148,6 +148,41 @@ export function sectionClippingPlane(
 }
 
 /**
+ * How far the plane the GPU clips with stands past the section plane, as a
+ * fraction of the bodies' bounding diagonal. The fragment test runs in
+ * float32 view space, where it cannot tell a fragment on the plane from one
+ * a hair either side: a face lying in the plane (the bottom face at the
+ * slider's low end, a top face at its high end, a step in between) was clipped
+ * fragment by fragment, and drew as striped noise.
+ */
+export const SECTION_CLIP_CLEARANCE = 1e-4;
+
+/**
+ * The plane the materials clip with: `plane` moved by
+ * {@link SECTION_CLIP_CLEARANCE} of the bodies' size towards the side it
+ * cuts away, so a face lying in the section plane is kept whole rather than
+ * clipped by rounding. Caps and the exact section still use `plane` itself.
+ */
+export function sectionRenderPlane(
+  plane: THREE.Plane,
+  root: THREE.Object3D
+): THREE.Plane {
+  const bounds = new THREE.Box3();
+  root.traverse((child) => {
+    if (isViewerMesh(child)) bounds.expandByObject(child);
+  });
+  const size = bounds.isEmpty()
+    ? 0
+    : bounds.getSize(new THREE.Vector3()).length();
+  const clearance = Math.max(size * SECTION_CLIP_CLEARANCE, 1e-9);
+  const render = plane.clone();
+  // Points with negative signed distance are clipped, so a larger constant
+  // keeps more: the faces on the plane, whichever way it is flipped.
+  render.constant += clearance * render.normal.length();
+  return render;
+}
+
+/**
  * Applies (or clears, with `null`) a display-only section plane to every
  * material under `root` — body meshes, their edge overlays, and any
  * highlight geometry parented to them. Closed mesh cross-sections receive
@@ -175,9 +210,10 @@ export function applySectionPlane(
   plane: THREE.Plane | null,
   exact: ExactSectionDisplay = null
 ): SectionOverlapPair[] {
-  const planes = plane ? [plane] : null;
-  const meshes: ViewerMesh[] = [];
   root.updateWorldMatrix(true, true);
+  const renderPlane = plane ? sectionRenderPlane(plane, root) : null;
+  const planes = renderPlane ? [renderPlane] : null;
+  const meshes: ViewerMesh[] = [];
   root.traverse((child: THREE.Object3D) => {
     if (child.userData.sectionCap === true) return;
     // Exact section geometry lies in the cutting plane; clipping it would

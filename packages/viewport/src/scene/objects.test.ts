@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { createFatLine } from '../render/scene';
-import { applyDisplayMode, applySectionPlane } from './objects';
+import {
+  applyDisplayMode,
+  applySectionPlane,
+  SECTION_CLIP_CLEARANCE,
+  sectionClippingPlane,
+  sectionRenderPlane
+} from './objects';
 import { isViewerMesh } from '../pick/meshes';
 import {
   EDGE_IDLE_COLOR,
@@ -126,7 +132,14 @@ describe('selected face section display', () => {
       applySectionPlane(group, plane);
       expect(body.material.side).toBe(THREE.DoubleSide);
       expect(selectedFace.material.side).toBe(THREE.DoubleSide);
-      expect(selectedFace.material.clippingPlanes).toEqual([plane]);
+      // Clipped exactly as its body is: the section plane, cleared by the
+      // same hair (sectionRenderPlane).
+      expect(selectedFace.material.clippingPlanes).toEqual(
+        body.material.clippingPlanes
+      );
+      expect(selectedFace.material.clippingPlanes![0]!.normal).toEqual(
+        plane.normal
+      );
       expect(isViewerMesh(selectedFace)).toBe(false);
       expect(selectedFace.children).toHaveLength(0);
 
@@ -161,5 +174,61 @@ describe('a hovered measurement highlight (M13)', () => {
       expect(line.visible).toBe(true);
       expect(line.material.color.getHex()).toBe(0xbfcfff);
     }
+  });
+});
+
+describe('sectionRenderPlane', () => {
+  function bodyOf(size: number) {
+    const group = new THREE.Group();
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(size, size, size),
+      new THREE.MeshPhongMaterial()
+    );
+    // Bottom face at z = 0, top face at z = size.
+    body.position.set(0, 0, size / 2);
+    group.add(body);
+    group.updateWorldMatrix(true, true);
+    return { group, body };
+  }
+
+  it.each([false, true])(
+    'keeps a face lying in the plane whole (flipped: %s)',
+    (flipped) => {
+      for (const size of [0.01, 30, 47_000]) {
+        const { group } = bodyOf(size);
+        for (const offset of [0, size]) {
+          const section = sectionClippingPlane({
+            plane: 'XY',
+            offset,
+            flipped
+          });
+          const render = sectionRenderPlane(section, group);
+          const onPlane = new THREE.Vector3(size / 4, -size / 4, offset);
+          // The section plane passes through the face; the plane the GPU
+          // clips with stands clear of it on the kept side, by a margin
+          // that scales with the model.
+          expect(section.distanceToPoint(onPlane)).toBeCloseTo(0, 9);
+          const margin = render.distanceToPoint(onPlane);
+          const diagonal = Math.sqrt(3) * size;
+          expect(margin).toBeCloseTo(diagonal * SECTION_CLIP_CLEARANCE, 9);
+          // Still a hair: nothing visibly past the cut comes back.
+          expect(margin).toBeLessThan(diagonal * 1e-3);
+        }
+      }
+    }
+  );
+
+  it('clips materials with the clear plane and caps on the section plane', () => {
+    const { group, body } = bodyOf(10);
+    const section = sectionClippingPlane({ plane: 'XY', offset: 10 });
+    applySectionPlane(group, section);
+    const [clip] = body.material.clippingPlanes ?? [];
+    expect(clip).toBeDefined();
+    expect(clip!.normal).toEqual(section.normal);
+    expect(clip!.constant).toBeGreaterThan(section.constant);
+    // The section plane itself is left as it was.
+    expect(section.constant).toBe(10);
+    applySectionPlane(group, null);
+    expect(body.material.clippingPlanes).toBeNull();
   });
 });

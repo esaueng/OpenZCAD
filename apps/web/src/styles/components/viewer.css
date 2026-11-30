@@ -491,16 +491,17 @@
   outline-offset: 2px;
 }
 
-/* The state reads as a pill beside the title: which geometry is on screen
-   is the first thing the panel answers. */
+/* The state sits beside the title as plain coloured text: which geometry is
+   on screen is the first thing the panel answers. Its box is as wide as the
+   widest label and its text keeps to the right edge, so a label change never
+   moves the title or the switch. */
 .rail-section-state {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
+  min-width: 11ch;
   min-height: 20px;
-  padding: 0 8px;
   color: var(--color-warning);
-  background: color-mix(in srgb, currentColor 12%, transparent);
-  border-radius: 999px;
   font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
   white-space: nowrap;
@@ -637,7 +638,10 @@
   background: var(--color-bg);
   border: var(--border-thin);
   border-radius: var(--radius-sm);
-  font-family: var(--font-mono);
+  /* The UI face with even-width digits: the mono face spread "6.5" out as
+     "6 . 5" and drew a slashed zero. */
+  font-family: var(--font-ui);
+  font-variant-numeric: tabular-nums;
 }
 
 .rail-section-value:focus-within {
@@ -747,7 +751,8 @@
   display: flex;
   justify-content: space-between;
   color: var(--color-text-dim);
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
+  font-variant-numeric: tabular-nums;
   font-size: var(--fs-mini);
 }
 
@@ -763,6 +768,9 @@
 .rail-section-state-detail {
   flex: 1;
   min-width: 0;
+  /* Room for three lines whatever the sentence, so the panel keeps its
+     height while a drag swaps the preview's line for a refusal's. */
+  min-height: calc(3em * var(--lh-normal));
   margin: 0;
   font-size: var(--fs-xs);
   line-height: var(--lh-normal);

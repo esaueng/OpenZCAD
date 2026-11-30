@@ -140,7 +140,7 @@ describe('the section panel', () => {
     renderToolbar({ kind: 'clipping' });
     expect(screen.getByText('Preview')).toBeTruthy();
     expect(
-      screen.getByText(/release the slider for section curves/)
+      screen.getByText(/Release the slider for the exact section/)
     ).toBeTruthy();
     expect(screen.getByLabelText('Export the section as DXF')).toHaveProperty(
       'disabled',
