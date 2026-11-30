@@ -1142,6 +1142,11 @@ describe('AppShell in the compact workspace', () => {
       fireEvent.blur(modeItem(menu, 'Draw'), { relatedTarget: more });
       expect(screen.queryByRole('menu', { name: 'Workspace mode' })).toBeNull();
       expect(pill).toHaveAttribute('aria-expanded', 'false');
+      // Shift+Tab out through the pill puts it away too.
+      await openModeMenu('Build');
+      const back = screen.getByRole('button', { name: 'Back to projects' });
+      fireEvent.blur(pill, { relatedTarget: back });
+      expect(screen.queryByRole('menu', { name: 'Workspace mode' })).toBeNull();
       expect(onWorkspaceMode).not.toHaveBeenCalled();
     });
 

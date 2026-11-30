@@ -1009,7 +1009,22 @@ export default function CompactWorkspace({
         {modes.length > 1 ? (
           // The mode, as a menu in the header: the bottom bar is the
           // panels' now.
-          <div className="compact-mode-switch" ref={modeMenuRef}>
+          <div
+            className="compact-mode-switch"
+            ref={modeMenuRef}
+            onBlur={(event) => {
+              // Focus leaving the pill or its menu (Tab or Shift+Tab out)
+              // puts the menu away, as a menu does.
+              const next = event.relatedTarget;
+              if (
+                modeMenuOpen &&
+                next instanceof Node &&
+                !event.currentTarget.contains(next)
+              ) {
+                setModeMenuOpen(false);
+              }
+            }}
+          >
             <button
               type="button"
               className="compact-mode-button"
@@ -1034,16 +1049,6 @@ export default function CompactWorkspace({
                 role="menu"
                 aria-label="Workspace mode"
                 onKeyDown={onModeMenuKeyDown}
-                onBlur={(event) => {
-                  // Tab out of the menu puts it away, as a menu does.
-                  const next = event.relatedTarget;
-                  if (
-                    next instanceof Node &&
-                    !modeMenuRef.current?.contains(next)
-                  ) {
-                    setModeMenuOpen(false);
-                  }
-                }}
               >
                 {modes.map(({ mode, label, hint, Icon }) => {
                   const line = MODE_MENU_HINTS[mode] || hint;
