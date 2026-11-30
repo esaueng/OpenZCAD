@@ -1371,7 +1371,6 @@ import {
   carrySectionOffset,
   sectionAxisRangeForBodies
 } from './lib/sectionAxisRange';
-import { snapSectionOffset } from './components/SectionToolbox';
 
 /**
  * Space activates focused buttons and belongs in free-text fields. Numeric and
@@ -16853,8 +16852,7 @@ export function App() {
                 range: sectionAxisRange(previous.plane)
               }
             : null,
-          range,
-          snapSectionOffset
+          range
         )
       : 0;
     // The range is the geometry on screen's; the project keeps the cut in

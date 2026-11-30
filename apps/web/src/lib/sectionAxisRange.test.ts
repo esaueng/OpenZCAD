@@ -3,7 +3,6 @@ import {
   carrySectionOffset,
   sectionAxisRangeForBodies
 } from './sectionAxisRange';
-import { snapSectionOffset } from '../components/SectionToolbox';
 
 describe('section plane range', () => {
   const staged = {
@@ -52,19 +51,15 @@ describe('section plane range', () => {
 });
 
 describe('carrying a cut to another plane', () => {
-  const snap = (value: number, range: { min: number; max: number }) =>
-    snapSectionOffset(value, range);
-
   it('starts the first cut at the exact middle', () => {
-    expect(carrySectionOffset(null, { min: -12, max: 25 }, snap)).toBe(6.5);
+    expect(carrySectionOffset(null, { min: -12, max: 25 })).toBe(6.5);
   });
 
   it('keeps a middle cut at the exact middle', () => {
     expect(
       carrySectionOffset(
         { offset: 6.5, range: { min: -12, max: 25 } },
-        { min: 0, max: 47 },
-        snap
+        { min: 0, max: 47 }
       )
     ).toBe(23.5);
   });
@@ -75,25 +70,33 @@ describe('carrying a cut to another plane', () => {
     expect(
       carrySectionOffset(
         { offset: -4.6, range: { min: -12, max: 25 } },
-        { min: 0, max: 47 },
-        snap
+        { min: 0, max: 47 }
       )
     ).toBe(9.5);
     // The ends stay the ends.
     expect(
       carrySectionOffset(
         { offset: 25, range: { min: -12, max: 25 } },
-        { min: 0, max: 47 },
-        snap
+        { min: 0, max: 47 }
       )
     ).toBe(47);
   });
 
+  it('keeps a cut at either end at that end, off the grid', () => {
+    const range = { min: 0.026, max: 9.924 };
+    expect(
+      carrySectionOffset({ offset: 0, range: { min: 0, max: 40 } }, range)
+    ).toBe(0.026);
+    expect(
+      carrySectionOffset({ offset: 40, range: { min: 0, max: 40 } }, range)
+    ).toBe(9.924);
+  });
+
   it('falls back to the middle when the old range is gone or empty', () => {
     const range = { min: 0, max: 10 };
-    expect(carrySectionOffset({ offset: 3, range: null }, range, snap)).toBe(5);
+    expect(carrySectionOffset({ offset: 3, range: null }, range)).toBe(5);
     expect(
-      carrySectionOffset({ offset: 3, range: { min: 3, max: 3 } }, range, snap)
+      carrySectionOffset({ offset: 3, range: { min: 3, max: 3 } }, range)
     ).toBe(5);
   });
 });

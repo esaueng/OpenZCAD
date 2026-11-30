@@ -231,4 +231,40 @@ describe('sectionRenderPlane', () => {
     applySectionPlane(group, null);
     expect(body.material.clippingPlanes).toBeNull();
   });
+
+  it('leaves the plane alone when no face lies in it', () => {
+    const { group } = bodyOf(10);
+    const section = sectionClippingPlane({ plane: 'XY', offset: 4.2 });
+    const render = sectionRenderPlane(section, group);
+    expect(render).not.toBe(section);
+    expect(render.equals(section)).toBe(true);
+  });
+
+  it('never keeps geometry that lies wholly past the cut', () => {
+    // A 1000 x 1000 x 20 mm plate with its top face on the cut, and a
+    // 0.05 mm sheet floating 0.025 mm above it: past the cut, so clipped.
+    const group = new THREE.Group();
+    const plate = new THREE.Mesh(
+      new THREE.BoxGeometry(1000, 1000, 20),
+      new THREE.MeshPhongMaterial()
+    );
+    plate.position.set(0, 0, -10);
+    const sheet = new THREE.Mesh(
+      new THREE.BoxGeometry(100, 100, 0.05),
+      new THREE.MeshPhongMaterial()
+    );
+    sheet.position.set(0, 0, 0.05);
+    group.add(plate, sheet);
+    group.updateWorldMatrix(true, true);
+    const section = sectionClippingPlane({ plane: 'XY', offset: 0 });
+    const render = sectionRenderPlane(section, group);
+    const clearance = render.constant - section.constant;
+    // The plate's top face is kept whole ...
+    expect(clearance).toBeGreaterThan(0);
+    // ... and the sheet's nearest face (z = 0.025) is still cut away.
+    expect(render.distanceToPoint(new THREE.Vector3(0, 0, 0.025))).toBeLessThan(
+      0
+    );
+    expect(clearance).toBeCloseTo(0.0125, 9);
+  });
 });

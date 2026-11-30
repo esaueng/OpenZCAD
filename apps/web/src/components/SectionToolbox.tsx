@@ -19,6 +19,11 @@ import {
   type SectionOutlineState
 } from '../lib/sectionOutline';
 import { Tooltip } from './Tooltip';
+import { sectionSliderStep, snapSectionOffset } from '../lib/sectionAxisRange';
+
+// The slider grid lives with the axis range so the workspace can place a
+// cut on it without pulling these controls into the entry chunk.
+export { sectionSliderStep, snapSectionOffset };
 import { formatMeasuredQuantity } from '../lib/model';
 
 /** Each plane's swatch takes the colour of the axis it cuts across. */
@@ -47,11 +52,20 @@ export const SECTION_COMPUTING_LABEL_DELAY_MS = 250;
 
 /**
  * The state the label shows: `kind`, except that while `computing` it keeps
- * the label it had until the computation has run for
+ * the label it had (or `opening`, mounted mid-computation) until the
+ * computation has run for
  * {@link SECTION_COMPUTING_LABEL_DELAY_MS}.
  */
-function useSettledStateKind<K extends string>(kind: K, computing: boolean): K {
-  const [shown, setShown] = useState(kind);
+function useSettledStateKind<K extends string>(
+  kind: K,
+  computing: boolean,
+  /**
+   * Shown when the panel opens on a computation already under way: it has
+   * no earlier label of its own to hold.
+   */
+  opening: K
+): K {
+  const [shown, setShown] = useState(computing ? opening : kind);
   useEffect(() => {
     if (!computing) {
       setShown(kind);
@@ -78,32 +92,6 @@ function formatEnd(value: number): string {
  */
 export function formatSectionOffset(value: number): string {
   return String(Number(value.toPrecision(12)));
-}
-
-/**
- * The slider's step: the smallest round value (1, 2, 2.5 or 5 times a power
- * of ten) giving at most about 200 positions across the model. A step of
- * "any" moved the plane by 1% of the range, to cuts like 17.775 mm (I54).
- */
-export function sectionSliderStep(range: { min: number; max: number }): number {
-  const span = range.max - range.min;
-  if (!(span > 0)) return 1;
-  const target = span / 200;
-  const power = 10 ** Math.floor(Math.log10(target));
-  for (const factor of [1, 2, 2.5, 5, 10]) {
-    if (factor * power >= target) return factor * power;
-  }
-  return 10 * power;
-}
-
-/** `value` on the step's grid, clamped to the range, without float tails. */
-export function snapSectionOffset(
-  value: number,
-  range: { min: number; max: number },
-  step = sectionSliderStep(range)
-): number {
-  const snapped = Number((Math.round(value / step) * step).toPrecision(12));
-  return Math.min(range.max, Math.max(range.min, snapped));
 }
 
 /** Two bodies whose display caps overlap inside the cut, by name. */
@@ -224,13 +212,15 @@ export function SectionToolbox({
   const liveStateKind = !active ? 'off' : partial ? 'partial' : status.kind;
   const stateKind = useSettledStateKind(
     liveStateKind,
-    liveStateKind === 'computing'
+    liveStateKind === 'computing',
+    'clipping'
   );
   // The sentence under the slider waits the same way, so a quick exact
   // section does not swap it out and back either.
   const detail = useSettledStateKind(
     status.detail,
-    liveStateKind === 'computing'
+    liveStateKind === 'computing',
+    describeSectionOutline({ kind: 'clipping' }, units).detail
   );
   const stateLabel =
     stateKind === 'off'

@@ -148,37 +148,69 @@ export function sectionClippingPlane(
 }
 
 /**
- * How far the plane the GPU clips with stands past the section plane, as a
- * fraction of the bodies' bounding diagonal. The fragment test runs in
+ * How far, at most, the plane the GPU clips with may stand past the section
+ * plane, as a fraction of the model's scale. The fragment test runs in
  * float32 view space, where it cannot tell a fragment on the plane from one
  * a hair either side: a face lying in the plane (the bottom face at the
- * slider's low end, a top face at its high end, a step in between) was clipped
- * fragment by fragment, and drew as striped noise.
+ * slider's low end, a top face at its high end, a step in between) was
+ * clipped fragment by fragment, and drew as striped noise.
  */
 export const SECTION_CLIP_CLEARANCE = 1e-4;
 
 /**
- * The plane the materials clip with: `plane` moved by
- * {@link SECTION_CLIP_CLEARANCE} of the bodies' size towards the side it
- * cuts away, so a face lying in the section plane is kept whole rather than
- * clipped by rounding. Caps and the exact section still use `plane` itself.
+ * How close to the plane a display vertex must lie to count as on it, as a
+ * fraction of the model's scale: float32 vertex positions round at about
+ * 6e-8 of their magnitude, so a face built on the plane lands within this.
+ */
+export const SECTION_COPLANAR_TOLERANCE = 1e-6;
+
+/**
+ * The plane the materials clip with. It is `plane` itself unless a display
+ * vertex lies in it; then it moves towards the side the cut takes away, so
+ * that face is kept whole rather than clipped by rounding. The move is at
+ * most {@link SECTION_CLIP_CLEARANCE} of the model's scale and at most half
+ * the way to the nearest vertex beyond the cut, so nothing that lies wholly
+ * past the cut is drawn. Caps and the exact section still use `plane`.
  */
 export function sectionRenderPlane(
   plane: THREE.Plane,
   root: THREE.Object3D
 ): THREE.Plane {
-  const bounds = new THREE.Box3();
-  root.traverse((child) => {
-    if (isViewerMesh(child)) bounds.expandByObject(child);
-  });
-  const size = bounds.isEmpty()
-    ? 0
-    : bounds.getSize(new THREE.Vector3()).length();
-  const clearance = Math.max(size * SECTION_CLIP_CLEARANCE, 1e-9);
   const render = plane.clone();
+  const length = render.normal.length();
+  if (!(length > 0)) return render;
+  const bounds = new THREE.Box3();
+  const meshes: ViewerMesh[] = [];
+  root.traverse((child) => {
+    if (!isViewerMesh(child)) return;
+    meshes.push(child);
+    bounds.expandByObject(child);
+  });
+  if (bounds.isEmpty()) return render;
+  const scale = Math.max(
+    bounds.getSize(new THREE.Vector3()).length(),
+    Math.abs(render.constant) / length,
+    1e-9
+  );
+  const tolerance = scale * SECTION_COPLANAR_TOLERANCE;
+  let onPlane = false;
+  let nearestBeyond = Infinity;
+  const point = new THREE.Vector3();
+  for (const mesh of meshes) {
+    const positions = mesh.geometry.getAttribute('position');
+    if (!positions) continue;
+    for (let i = 0; i < positions.count; i++) {
+      point.fromBufferAttribute(positions, i).applyMatrix4(mesh.matrixWorld);
+      const distance = render.distanceToPoint(point) / length;
+      if (Math.abs(distance) <= tolerance) onPlane = true;
+      else if (distance < 0) nearestBeyond = Math.min(nearestBeyond, -distance);
+    }
+  }
+  if (!onPlane) return render;
+  const clearance = Math.min(scale * SECTION_CLIP_CLEARANCE, nearestBeyond / 2);
   // Points with negative signed distance are clipped, so a larger constant
   // keeps more: the faces on the plane, whichever way it is flipped.
-  render.constant += clearance * render.normal.length();
+  render.constant += clearance * length;
   return render;
 }
 

@@ -350,6 +350,16 @@ describe('the state label during a quick exact section', () => {
       });
       expect(label()).toBe('Computing…');
       expect(detail()).toBe('Sectioning the exact geometry…');
+      view.unmount();
+
+      // Opened again while a section is already under way: the same wait.
+      render(toolbox({ kind: 'computing' }));
+      expect(label()).toBe('Preview');
+      expect(detail()).toMatch(/Rough cut from the screen mesh/);
+      act(() => {
+        vi.advanceTimersByTime(SECTION_COMPUTING_LABEL_DELAY_MS);
+      });
+      expect(label()).toBe('Computing…');
     } finally {
       vi.useRealTimers();
     }

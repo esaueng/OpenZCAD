@@ -20,16 +20,41 @@ export function sectionAxisRangeForBodies(
 type AxisRange = { min: number; max: number };
 
 /**
+ * The slider's step: the smallest round value (1, 2, 2.5 or 5 times a power
+ * of ten) giving at most about 200 positions across the model. A step of
+ * "any" moved the plane by 1% of the range, to cuts like 17.775 mm (I54).
+ */
+export function sectionSliderStep(range: { min: number; max: number }): number {
+  const span = range.max - range.min;
+  if (!(span > 0)) return 1;
+  const target = span / 200;
+  const power = 10 ** Math.floor(Math.log10(target));
+  for (const factor of [1, 2, 2.5, 5, 10]) {
+    if (factor * power >= target) return factor * power;
+  }
+  return 10 * power;
+}
+
+/** `value` on the step's grid, clamped to the range, without float tails. */
+export function snapSectionOffset(
+  value: number,
+  range: { min: number; max: number },
+  step = sectionSliderStep(range)
+): number {
+  const snapped = Number((Math.round(value / step) * step).toPrecision(12));
+  return Math.min(range.max, Math.max(range.min, snapped));
+}
+
+/**
  * Where a cut lands when it moves to another plane: as far along the new
  * plane's range as it was along the old one's, so switching planes keeps the
  * slider's thumb where it was instead of jumping to the middle. A carried
- * position lands on the slider's grid (`snap`), as a drag would place it.
+ * position lands on the slider's grid, as a drag would place it.
  * The first cut, and one carried from the middle, sits at the exact middle.
  */
 export function carrySectionOffset(
   previous: { offset: number; range: AxisRange | null } | null,
-  range: AxisRange,
-  snap: (value: number, range: AxisRange) => number
+  range: AxisRange
 ): number {
   const middle = (range.min + range.max) / 2;
   const span = previous?.range ? previous.range.max - previous.range.min : 0;
@@ -38,6 +63,13 @@ export function carrySectionOffset(
     1,
     Math.max(0, (previous.offset - previous.range.min) / span)
   );
+  // An end stays the end: snapping it would move it onto the grid inside
+  // the model when the new range's ends are not on that grid.
+  if (fraction <= 0) return range.min;
+  if (fraction >= 1) return range.max;
   if (Math.abs(fraction - 0.5) <= 1e-6) return middle;
-  return snap(range.min + fraction * (range.max - range.min), range);
+  return snapSectionOffset(
+    range.min + fraction * (range.max - range.min),
+    range
+  );
 }
