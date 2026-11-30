@@ -156,7 +156,6 @@
   font-size: 13px;
 }
 
-.compact-segment:focus-visible,
 .compact-library-clear:focus-visible,
 .compact-swipe-action:focus-visible {
   outline: 2px solid var(--color-accent);
