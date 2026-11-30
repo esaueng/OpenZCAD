@@ -212,6 +212,37 @@ describe('shared segmented control', () => {
   });
 });
 
+describe('mode switch selection', () => {
+  // The top bar's mode switch draws its choice as a sliding thumb, not as
+  // a filled segment, but follows the same rule (owner decision 5).
+  const css = readFileSync(join(components, 'view-mode.css'), 'utf8');
+  const rule = (selector: string) =>
+    rules(css).find((entry) => entry.selector === selector)?.body ?? '';
+
+  it('slides a solid accent thumb under the chosen mode', () => {
+    expect(rule('.mode-switch::before')).toMatch(
+      /background:\s*var\(--color-accent\)/
+    );
+    expect(rule('.mode-switch-option.active')).toMatch(
+      /color:\s*var\(--color-on-accent\)/
+    );
+  });
+
+  it('rings a focused chosen mode in the label colour, inside the thumb', () => {
+    expect(rule('.mode-switch-option.active:focus-visible')).toMatch(
+      /outline-color:\s*var\(--color-on-accent\)/
+    );
+  });
+
+  it('turns the new label light only once the thumb is under it', () => {
+    expect(
+      rule(
+        ".mode-switch[data-thumb='placed'] .mode-switch-option.active, .mode-switch[data-thumb='placed'] .mode-switch-option.active svg"
+      )
+    ).toMatch(/transition:\s*color 0s linear var\(--dur-base\)/);
+  });
+});
+
 describe('one icon stroke', () => {
   it('hands every lucide icon the shared stroke', () => {
     const main = readFileSync(join(src, 'main.tsx'), 'utf8');

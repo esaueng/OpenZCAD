@@ -32,7 +32,9 @@
   z-index: -1;
   inset: var(--mode-switch-inset, 0) auto var(--mode-switch-inset, 0) 0;
   width: var(--mode-thumb-w, 0px);
-  background: var(--color-selected-fill);
+  /* The chosen mode is the solid accent, as a chosen segment is (U13 owner
+     decision 5): a tint stood 1.2:1 from the island, under 3:1. */
+  background: var(--color-accent);
   border-radius: var(--radius-md);
   transform: translateX(var(--mode-thumb-x, 0px));
 }
@@ -78,10 +80,24 @@
   outline-offset: -2px;
 }
 
+/* On the accent thumb the ring takes the label's colour, inside it. */
+.mode-switch-option.active:focus-visible {
+  outline-color: var(--color-on-accent);
+  outline-offset: -4px;
+}
+
 .mode-switch-option.active {
-  color: var(--color-selected-text);
+  color: var(--color-on-accent);
   font-weight: var(--fw-medium);
   cursor: default;
+}
+
+/* While the thumb slides, the new mode's label turns light only once the
+   thumb is under it, so it never sits light on the bare island; the old
+   label goes back to muted at once as the thumb leaves. */
+.mode-switch[data-thumb='placed'] .mode-switch-option.active,
+.mode-switch[data-thumb='placed'] .mode-switch-option.active svg {
+  transition: color 0s linear var(--dur-base);
 }
 
 .mode-switch-option:disabled {
