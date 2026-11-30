@@ -1689,8 +1689,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Inverted on an on button: the badge's own surface would carry the
+   on-accent digits at 1:1. */
 .view-rail > button.active .rail-count {
-  color: var(--color-on-accent);
+  color: var(--color-accent);
+  background: var(--color-on-accent);
 }
 
 .view-flyouts {
@@ -2928,9 +2931,9 @@ button.command-rail.is-suggested {
 }
 
 .command-tile.active {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 .command-tile:is(:disabled, [aria-disabled='true']) {
@@ -4501,9 +4504,9 @@ button.model-panel-grip[aria-expanded='true'] {
 }
 
 .sketch-modify-item.active {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 .sketch-modify-item:disabled {
@@ -4842,8 +4845,8 @@ button.model-panel-grip[aria-expanded='true'] {
 }
 
 .sketch-point-relation.active {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .sketch-point-relation:disabled {
@@ -4995,9 +4998,9 @@ button.model-panel-grip[aria-expanded='true'] {
 }
 
 .sketch-relation.active {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 /* Greyed, not hidden: the icons never move, and the reason is the
@@ -5031,8 +5034,8 @@ button.model-panel-grip[aria-expanded='true'] {
 }
 
 .sketch-relation.active .sketch-relation-name {
-  color: var(--color-accent);
-  border-color: var(--color-accent-border);
+  color: var(--color-on-accent);
+  border-color: transparent;
 }
 
 .visually-hidden {

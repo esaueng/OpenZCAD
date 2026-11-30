@@ -1010,7 +1010,7 @@
   cursor: pointer;
 }
 
-.drawing-rail-button:hover:not(:disabled) {
+.drawing-rail-button:hover:not(:disabled, .active) {
   background: var(--color-surface-hover);
   color: var(--color-text);
 }

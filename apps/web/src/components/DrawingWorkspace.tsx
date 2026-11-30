@@ -3989,7 +3989,7 @@ function DrawingToolRail(props: {
     >
       <button
         type="button"
-        className={`drawing-rail-button${tool ? '' : ' active'}`}
+        className={`drawing-rail-button${!tool && !section.active ? ' active' : ''}`}
         aria-label="Select"
         aria-pressed={!tool && !section.active}
         title="Select and move views and annotations (Esc)"

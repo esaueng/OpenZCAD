@@ -294,9 +294,6 @@
   font: inherit;
   font-size: var(--fs-sm);
   cursor: pointer;
-  transition:
-    color var(--dur-fast) var(--ease-out),
-    background var(--dur-fast) var(--ease-out);
 }
 
 .view-mode-button:hover {
@@ -305,11 +302,11 @@
 }
 
 .view-mode-button.active {
-  color: var(--color-accent-hi);
-  background: var(--color-accent-dim);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
-.view-mode-button.open {
+.view-mode-button.open:not(.active) {
   color: var(--color-text);
   background: var(--color-surface-hover);
 }

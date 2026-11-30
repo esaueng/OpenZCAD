@@ -295,7 +295,14 @@ describe('rail buttons that are on', () => {
       "button.command-rail.selection-rail-verb[aria-pressed='true']"
     ],
     ['viewer.css', '.rail-button.active'],
-    ['viewer.css', ".rail-section-flip[aria-pressed='true']"]
+    ['viewer.css', ".rail-section-flip[aria-pressed='true']"],
+    // The View instrument rail and the flyouts and tiles that arm a tool.
+    ['view-mode.css', '.view-mode-button.active'],
+    ['quiet-stage.css', '.sketch-relation.active'],
+    ['quiet-stage.css', '.sketch-point-relation.active'],
+    ['quiet-stage.css', '.sketch-modify-item.active'],
+    ['direct-manipulation.css', '.sketch-type-tile.active'],
+    ['quiet-stage.css', '.command-tile.active']
   ] as const;
 
   it.each(RAIL_ON)('%s %s is the solid accent', (file, selector) => {
@@ -305,6 +312,80 @@ describe('rail buttons that are on', () => {
       )?.body ?? '';
     expect(body).toMatch(/background:\s*var\(--color-accent\)/);
     expect(body).toMatch(/color:\s*var\(--color-on-accent\)/);
+  });
+
+  it('lets no later hover or open rule repaint an on button', () => {
+    // Draw's armed tool looked off while the pointer stayed on it: its
+    // hover rule came after the on rule and did not exclude it.
+    const late: string[] = [];
+    for (const [file, on] of RAIL_ON) {
+      const list = rules(readFileSync(join(components, file), 'utf8'));
+      const at = list.findIndex((entry) => entry.selector === on);
+      const token = /(\.active|\[aria-pressed='true'\])$/.exec(on)![1]!;
+      const base = on.slice(0, -token.length);
+      list.slice(at + 1).forEach(({ selector, body }) => {
+        for (const part of selector.split(',').map((p) => p.trim())) {
+          if (
+            part.startsWith(base) &&
+            /:hover|\.open\b/.test(part) &&
+            !part.includes(token) &&
+            !part.includes(token.replace(/^\./, '')) &&
+            /(^|;)\s*(color|background)\s*:/.test(body)
+          ) {
+            late.push(`${file}: ${part}`);
+          }
+        }
+      });
+    }
+    expect(late).toEqual([]);
+  });
+
+  it('switches an on button at once, in every stylesheet', () => {
+    // Colours that swap which is the lighter must not ease through equal
+    // luminance; primitives.css opts these out over motion.css's list.
+    const css = readFileSync(join(components, 'primitives.css'), 'utf8');
+    expect(css).toMatch(
+      /\.command-tile\s*\)\[class\]\s*\{[^}]*transition-property:\s*box-shadow, opacity/
+    );
+    const bases = RAIL_ON.map(([, on]) =>
+      on.replace(/(\.active|\[aria-pressed='true'\])$/, '')
+    );
+    const easing = sheets
+      .filter(({ name }) => !['primitives.css', 'motion.css'].includes(name))
+      .flatMap(({ name, css: sheet }) =>
+        rules(sheet)
+          .filter(
+            ({ selector, body }) =>
+              /transition(-property)?\s*:/.test(body) &&
+              selector
+                .split(',')
+                .some((part) =>
+                  bases.some((base) => part.trim().startsWith(base))
+                )
+          )
+          .map(({ selector }) => `${name}: ${selector}`)
+      );
+    expect(easing).toEqual([]);
+  });
+
+  it('inverts the view rail count badge on an on button', () => {
+    // Its own surface carried the on-accent digits at 1:1.
+    const body =
+      rules(readFileSync(join(components, 'quiet-stage.css'), 'utf8')).find(
+        ({ selector }) => selector === '.view-rail > button.active .rail-count'
+      )?.body ?? '';
+    expect(body).toMatch(/color:\s*var\(--color-accent\)/);
+    expect(body).toMatch(/background:\s*var\(--color-on-accent\)/);
+  });
+
+  it("lights Draw's Select only when it is pressed", () => {
+    const source = readFileSync(
+      join(src, 'components/DrawingWorkspace.tsx'),
+      'utf8'
+    );
+    expect(source).toMatch(
+      /className=\{`drawing-rail-button\$\{!tool && !section\.active \? ' active' : ''\}`\}\s*aria-label="Select"\s*aria-pressed=\{!tool && !section\.active\}/
+    );
   });
 
   it('lets no stylesheet tint an on rail button again', () => {

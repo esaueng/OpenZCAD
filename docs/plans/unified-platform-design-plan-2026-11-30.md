@@ -192,7 +192,9 @@ cross-fade in every layout.
 3. **Desktop chrome restyle**, with 2c's card and list row folded in
    (owner, 2026-11-30): each is built as the surface it styles is
    restyled. In parts: **3a** the mode switch (#2533), **3b** rail
-   buttons, **3c** selected list rows, then the cards, headers, hint lines
+   buttons and the flyout items and tiles that arm a tool, **3c**
+   selected list rows, then the other on toggles (card and flyout
+   toggles, chips, the Settings nav, keypad units), then the cards, headers, hint lines
    and the readout's toasts.
    - Segmented mode switch, panels and islands as soft cards, sentence-case
      headers, the hint lines removed.
