@@ -4444,6 +4444,8 @@ export function App() {
         unlogged?: boolean;
         immediate?: boolean;
         tone?: 'ready' | 'warning';
+        /** Set by a source that refused what was asked (StatusEntry). */
+        refusal?: boolean;
       }
     ) => {
       const at = Date.now();
@@ -4453,6 +4455,7 @@ export function App() {
         ...(options?.detail ? { detail: options.detail } : {}),
         ...(options?.unlogged ? { unlogged: true } : {}),
         ...(options?.tone ? { tone: options.tone } : {}),
+        ...(options?.refusal ? { refusal: true } : {}),
         at,
         sticky: options?.sticky ?? false,
         ...(options?.immediate || options?.sticky ? { immediate: true } : {})
@@ -5254,7 +5257,9 @@ export function App() {
       if (!progress) return;
       setStatus(
         compactSplineStatus(progress),
-        progress.refusal ? undefined : { unlogged: true, immediate: true }
+        progress.refusal
+          ? { refusal: true }
+          : { unlogged: true, immediate: true }
       );
     },
     [setStatus]
@@ -6048,7 +6053,8 @@ export function App() {
       geometry.isReadyFor(managerRef.current?.document ?? null);
     if (!ready) {
       setStatus(
-        'Edit not applied — the model is still preparing. Try again when it is ready.'
+        'Edit not applied — the model is still preparing. Try again when it is ready.',
+        { refusal: true }
       );
     }
     return ready;
@@ -6644,7 +6650,7 @@ export function App() {
       departing: () => navigationPause.departing()?.document.projectId ?? null,
       copies: departureRecoveryCopies,
       host: recovery.host,
-      onRefused: (refused) => setStatus(refused.message),
+      onRefused: (refused) => setStatus(refused.message, { refusal: true }),
       onKept: (copy, source) =>
         departureRecoveryRef.current?.kept(copy, source),
       onCopyFailed: (failure) => {
@@ -7647,10 +7653,10 @@ export function App() {
         // edit's. Marking the new selection failed showed it beside a value
         // and a refusal that were never its own.
         const name = directEditBodyName(pending);
-        setStatus(
-          name ? `${name}: ${shownMessage}` : shownMessage,
-          diagnostic.detail ? { detail: diagnostic.detail } : undefined
-        );
+        setStatus(name ? `${name}: ${shownMessage}` : shownMessage, {
+          refusal: true,
+          ...(diagnostic.detail ? { detail: diagnostic.detail } : {})
+        });
         return;
       }
       dispatchInteraction({
@@ -7661,10 +7667,10 @@ export function App() {
       // The card owns the compact visible refusal, while the status entry
       // retains the same diagnostic for the Activity log even when the bar is
       // muted behind that card.
-      setStatus(
-        shownMessage,
-        diagnostic.detail ? { detail: diagnostic.detail } : undefined
-      );
+      setStatus(shownMessage, {
+        refusal: true,
+        ...(diagnostic.detail ? { detail: diagnostic.detail } : {})
+      });
     },
     onCommitted: (bodyId) => {
       const pending = pendingDirectEditRef.current;
@@ -8618,7 +8624,8 @@ export function App() {
       ? undefined
       : activeDemo?.initialPlayback,
     execute: (command: AnyCommand) => executeCommand(command),
-    onStatus: (message: string) => setStatus(message)
+    onStatus: (message: string, options?: { refusal?: boolean }) =>
+      setStatus(message, options)
   };
   useAssembleWorkspace(assembleMode, assembleApp);
   // The activity log is a Settings page; every "details" link opens it there.
@@ -8857,7 +8864,7 @@ export function App() {
       }
       return false;
     }
-    setStatus(cannotSentence(action, reason));
+    setStatus(cannotSentence(action, reason), { refusal: true });
     return false;
   }
 
@@ -8883,7 +8890,7 @@ export function App() {
       }
       return false;
     }
-    setStatus(cannotSentence(action, reason));
+    setStatus(cannotSentence(action, reason), { refusal: true });
     return false;
   }
 
@@ -8910,7 +8917,7 @@ export function App() {
       }
       return false;
     }
-    setStatus(cannotSentence(action, reason));
+    setStatus(cannotSentence(action, reason), { refusal: true });
     return false;
   }
 
@@ -8929,7 +8936,7 @@ export function App() {
       }
       return false;
     }
-    setStatus(cannotSentence(action, reason));
+    setStatus(cannotSentence(action, reason), { refusal: true });
     return false;
   }
 
@@ -13716,7 +13723,7 @@ export function App() {
         ? withCarriedSelections(beforeDocument, [command], derived)
         : null;
       if (carried && 'refusal' in carried) {
-        setStatus(carried.refusal);
+        setStatus(carried.refusal, { refusal: true });
         return false;
       }
       let next =
@@ -13766,7 +13773,7 @@ export function App() {
       return true;
     } catch (error) {
       trackDetail('error_feature');
-      setStatus(errorMessage(error, 'Command failed.'));
+      setStatus(errorMessage(error, 'Command failed.'), { refusal: true });
       return false;
     }
   }
@@ -13798,7 +13805,7 @@ export function App() {
         ? withCarriedSelections(beforeDocument, commands, derived)
         : null;
       if (carried && 'refusal' in carried) {
-        setStatus(carried.refusal);
+        setStatus(carried.refusal, { refusal: true });
         return false;
       }
       let next = managerRef.current.runTransaction(
@@ -13836,7 +13843,7 @@ export function App() {
       return true;
     } catch (error) {
       trackDetail('error_feature');
-      setStatus(errorMessage(error, 'Edit failed.'));
+      setStatus(errorMessage(error, 'Edit failed.'), { refusal: true });
       return false;
     }
   }
@@ -14411,7 +14418,7 @@ export function App() {
       if (!document || inPlaceRef.current.tool !== tool) return;
       const ref = make(picks, document);
       if ('reason' in ref) {
-        setStatus(ref.reason);
+        setStatus(ref.reason, { refusal: true });
         return;
       }
       inPlaceRef.current.pickRef(ref);
@@ -14470,7 +14477,7 @@ export function App() {
         command.editing
       )
     ) {
-      setStatus(refusedLine(command.editing));
+      setStatus(refusedLine(command.editing), { refusal: true });
       return true;
     }
     // A direction is stored as its numbers, so it may be read off the
@@ -14519,7 +14526,7 @@ export function App() {
       reference &&
       !inPlaceEditMayUse(reference.producingFeatureId, editing)
     ) {
-      setStatus(refusedLine(editing));
+      setStatus(refusedLine(editing), { refusal: true });
       return true;
     }
     const picked = { ...selection };
@@ -14532,7 +14539,8 @@ export function App() {
           picked.kind === 'edge'
             ? picks.edgeDirection(shown, picked)
             : picks.faceNormal(shown, picked);
-        if ('reason' in direction) setStatus(direction.reason);
+        if ('reason' in direction)
+          setStatus(direction.reason, { refusal: true });
         else current.pickDirection(direction);
         return;
       }
@@ -14540,7 +14548,7 @@ export function App() {
         picked.kind === 'edge'
           ? picks.edgeAxisLine(shown, picked)
           : picks.faceAxisLine(shown, picked);
-      if ('reason' in line) setStatus(line.reason);
+      if ('reason' in line) setStatus(line.reason, { refusal: true });
       else current.pickAxisLine(line);
     });
     return true;
@@ -14916,7 +14924,9 @@ export function App() {
     try {
       command = inPlaceEditCommand(request, named);
     } catch (error) {
-      setStatus(errorMessage(error, `${feature.name} could not be edited.`));
+      setStatus(errorMessage(error, `${feature.name} could not be edited.`), {
+        refusal: true
+      });
       inPlaceRef.current.settleEdit(edit, false);
       return;
     }
@@ -15041,7 +15051,8 @@ export function App() {
       setStatus(
         refused.consumer
           ? `${name} is already combined into ${refused.consumer.name}, so ${editing.name} cannot use it.`
-          : `${name} is already combined into another feature, so ${editing.name} cannot use it.`
+          : `${name} is already combined into another feature, so ${editing.name} cannot use it.`,
+        { refusal: true }
       );
       return false;
     }
@@ -15655,7 +15666,8 @@ export function App() {
       const placement = referenceImageInsertPlane(selected);
       if ('refusal' in placement) {
         setStatus(
-          `${TOOL_META['reference-image'].label}: ${placement.refusal}`
+          `${TOOL_META['reference-image'].label}: ${placement.refusal}`,
+          { refusal: true }
         );
         return false;
       }
@@ -15850,7 +15862,8 @@ export function App() {
       })
     ) {
       setStatus(
-        `Finish or cancel the edit in progress to return to the ${failure.title} that was not applied.`
+        `Finish or cancel the edit in progress to return to the ${failure.title} that was not applied.`,
+        { refusal: true }
       );
       return;
     }
@@ -16038,7 +16051,8 @@ export function App() {
       setStatus(
         sketch
           ? `Could not move ${sketch.name}: its plane cannot be placed right now.`
-          : 'Could not move the sketch: it is no longer in the model.'
+          : 'Could not move the sketch: it is no longer in the model.',
+        { refusal: true }
       );
       return false;
     }
@@ -18527,7 +18541,7 @@ export function App() {
     if (project.projectId === managerRef.current?.document.projectId) {
       const refusal = previewLiveOutputReason('save-to-account');
       if (refusal !== null) {
-        setStatus(refusal);
+        setStatus(refusal, { refusal: true });
         if (reportToDialog) throw new Error(refusal);
         return;
       }
@@ -19747,7 +19761,7 @@ export function App() {
       const { LibraryRenameRefusal } =
         await import('./lib/libraryProjectRename');
       if (error instanceof LibraryRenameRefusal) {
-        setStatus(error.message);
+        setStatus(error.message, { refusal: true });
         announce(error.message, undefined, { tone: 'warning' });
       } else if (error instanceof ApiError && error.status === 409) {
         const message = `${project.name} changed in your account since this list was loaded. Open it to rename it.`;
@@ -21076,7 +21090,7 @@ export function App() {
     if (unitsOnly) {
       const reason = projectRenameDisabledReasonRef.current;
       if (reason) {
-        setStatus(cannotSentence('undo', reason));
+        setStatus(cannotSentence('undo', reason), { refusal: true });
         return;
       }
     } else if (drawingOnly) {
@@ -21167,7 +21181,7 @@ export function App() {
     if (unitsOnly) {
       const reason = projectRenameDisabledReasonRef.current;
       if (reason) {
-        setStatus(cannotSentence('redo', reason));
+        setStatus(cannotSentence('redo', reason), { refusal: true });
         return;
       }
     } else if (drawingOnly) {
@@ -22083,7 +22097,7 @@ export function App() {
       }
       setPreviewDoc(null);
       const reason = errorMessage(error, 'Patch preview failed.');
-      setStatus(reason);
+      setStatus(reason, { refusal: true });
       return {
         ok: false,
         reason,
@@ -22223,7 +22237,9 @@ export function App() {
       return applied;
     } catch (error) {
       if (report().status) {
-        setStatus(errorMessage(error, 'Patch could not be applied.'));
+        setStatus(errorMessage(error, 'Patch could not be applied.'), {
+          refusal: true
+        });
       }
       return false;
     } finally {
@@ -22913,7 +22929,7 @@ export function App() {
     const { planStartScreenImport } = await import('./lib/startScreenImport');
     const plan = planStartScreenImport(files);
     if (plan.kind === 'refuse') {
-      setStatus(plan.message);
+      setStatus(plan.message, { refusal: true });
       announce(plan.message, undefined, { tone: 'warning' });
       return;
     }
@@ -23322,7 +23338,7 @@ export function App() {
     if (!current || previewBlocksLiveOutput('export-flat-pattern')) return;
     const target = flatPatternTarget(current, featureId);
     if ('error' in target) {
-      setStatus(target.error);
+      setStatus(target.error, { refusal: true });
       return;
     }
     setFlatPatternFeatureId(target.featureId);
@@ -24167,7 +24183,9 @@ export function App() {
     try {
       target = exportTarget(rowId);
     } catch (error) {
-      setStatus(errorMessage(error, 'That configuration cannot be exported.'));
+      setStatus(errorMessage(error, 'That configuration cannot be exported.'), {
+        refusal: true
+      });
       return null;
     }
     if (!doc || !target || exportTargetEmpty(target)) {
@@ -24229,7 +24247,7 @@ export function App() {
       ensure: exactPlans.ensure,
       request,
       load,
-      refuse: (refusal) => setStatus(refusal),
+      refuse: (refusal) => setStatus(refusal, { refusal: true }),
       unloaded: (error) =>
         setStatus(
           errorMessage(
@@ -24426,7 +24444,10 @@ export function App() {
           exportModel: geometry.exportModel
         }),
       fail: (error) =>
-        setStatus(errorMessage(error, 'That configuration cannot be exported.'))
+        setStatus(
+          errorMessage(error, 'That configuration cannot be exported.'),
+          { refusal: true }
+        )
     });
   }
 
@@ -24907,7 +24928,7 @@ export function App() {
       face: faceTopology
     });
     if (!attachment.ok) {
-      setStatus(attachment.reason);
+      setStatus(attachment.reason, { refusal: true });
       return null;
     }
     dispatchInteraction({
@@ -25052,7 +25073,8 @@ export function App() {
       if (remapped === 'reshaped') {
         if (editing) {
           setStatus(
-            `${editing.name} reshaped that edge, so it cannot be matched to the body ${editing.name} rounds · only edges its rounds do not touch can be added here.`
+            `${editing.name} reshaped that edge, so it cannot be matched to the body ${editing.name} rounds · only edges its rounds do not touch can be added here.`,
+            { refusal: true }
           );
         }
         return null;
@@ -25306,7 +25328,7 @@ export function App() {
       if (image && selection?.kind === 'face') {
         const plane = faceImagePlane(selection);
         if (!plane || 'reason' in plane) {
-          if (plane) setStatus(plane.reason);
+          if (plane) setStatus(plane.reason, { refusal: true });
           return true;
         }
         return command.placeImage({
@@ -25652,7 +25674,7 @@ export function App() {
                   error,
                   'That pick cannot replace this datum vertex.'
                 ),
-                { sticky: true }
+                { sticky: true, refusal: true }
               );
             }
           }
@@ -25680,7 +25702,8 @@ export function App() {
               });
             } catch (error) {
               setStatus(
-                errorMessage(error, 'That pick cannot carry this plane.')
+                errorMessage(error, 'That pick cannot carry this plane.'),
+                { refusal: true }
               );
             }
           }
@@ -25706,7 +25729,12 @@ export function App() {
               onFailure: (message) => setStatus(message)
             });
           } catch (error) {
-            setStatus(errorMessage(error, 'That pick cannot carry this axis.'));
+            setStatus(
+              errorMessage(error, 'That pick cannot carry this axis.'),
+              {
+                refusal: true
+              }
+            );
           }
         });
         return;
@@ -25750,7 +25778,8 @@ export function App() {
             });
           } catch (error) {
             setStatus(
-              errorMessage(error, 'That face cannot carry this plane.')
+              errorMessage(error, 'That face cannot carry this plane.'),
+              { refusal: true }
             );
           }
         }
@@ -27210,7 +27239,9 @@ export function App() {
         onFailure: (message) => setStatus(message)
       });
     } catch (error) {
-      setStatus(errorMessage(error, 'That pick cannot be projected.'));
+      setStatus(errorMessage(error, 'That pick cannot be projected.'), {
+        refusal: true
+      });
     }
   }
 
@@ -27368,7 +27399,7 @@ export function App() {
       // selection move). Nothing was committed — say so, or the typed edit
       // silently vanishes.
       setSketchEditError(refusal);
-      setStatus(refusal);
+      setStatus(refusal, { refusal: true });
       return false;
     }
     return executeTransaction(label, commands, derived);
@@ -27782,7 +27813,7 @@ export function App() {
             );
       if (plan.status === 'refuse') {
         setSketchEditError(plan.reason);
-        setStatus(plan.reason);
+        setStatus(plan.reason, { refusal: true });
       } else if (
         await commitSketchEdit(
           base,
@@ -27922,7 +27953,7 @@ export function App() {
       .find(Boolean);
     if (refusal) {
       setSketchEditError(refusal);
-      setStatus(refusal);
+      setStatus(refusal, { refusal: true });
       return;
     }
     const base = managerRef.current?.document;
@@ -28746,7 +28777,7 @@ export function App() {
         evalParamValue(value, parameterScope.scope, doc.units) ?? undefined
     );
     if ('error' in measured) {
-      setStatus(measured.error);
+      setStatus(measured.error, { refusal: true });
       return;
     }
     dispatchInteraction({ type: 'sketch-constraint-tool', kind: null });
@@ -28811,7 +28842,7 @@ export function App() {
       selectedSketchEntity.id
     );
     if (plan.action === 'refuse') {
-      setStatus(plan.reason);
+      setStatus(plan.reason, { refusal: true });
       return;
     }
     if (plan.action === 'add') {
@@ -28862,7 +28893,7 @@ export function App() {
           evalParamValue(value, parameterScope.scope, doc.units) ?? undefined
       );
       if ('error' in measured) {
-        setStatus(measured.error);
+        setStatus(measured.error, { refusal: true });
       } else {
         setSketchDimensionDraft({
           kind: pending.kind as DrivingDimensionKind,
@@ -28911,7 +28942,7 @@ export function App() {
       pick
     );
     if (refusal) {
-      setStatus(refusal);
+      setStatus(refusal, { refusal: true });
       return true;
     }
     const picks = [...pending.picks, pick];
@@ -28990,7 +29021,7 @@ export function App() {
         evalParamValue(value, parameterScope.scope, doc.units) ?? undefined
     );
     if ('error' in built) {
-      setStatus(built.error);
+      setStatus(built.error, { refusal: true });
     } else {
       void applySketchRelation(
         built.data,
@@ -29046,7 +29077,8 @@ export function App() {
     );
     setSketchEditError(constraintRefusalMessage(refused, culprits));
     setStatus(
-      `${refused} was not added: it conflicts with ${culprits[0] ?? 'the existing constraints'}.`
+      `${refused} was not added: it conflicts with ${culprits[0] ?? 'the existing constraints'}.`,
+      { refusal: true }
     );
   }
 
@@ -29163,7 +29195,8 @@ export function App() {
       if (error instanceof FeatureBuildError) recordHistoryFailure(error, base);
       setSketchEditError(errorMessage(error, `${label} could not be applied.`));
       setStatus(
-        `${label} could not be applied: ${errorMessage(error, 'solve failed')}; no change was applied.`
+        `${label} could not be applied: ${errorMessage(error, 'solve failed')}; no change was applied.`,
+        { refusal: true }
       );
     } finally {
       setSketchSolving(false);
@@ -29504,7 +29537,7 @@ export function App() {
             storedValue
           );
     if ('error' in built) {
-      setStatus(built.error);
+      setStatus(built.error, { refusal: true });
       return;
     }
     const spec =
@@ -29711,7 +29744,9 @@ export function App() {
     try {
       target = documentForConfigurationExport(exportRowDocument, exportRowId);
     } catch (error) {
-      setStatus(errorMessage(error, 'That configuration cannot be built.'));
+      setStatus(errorMessage(error, 'That configuration cannot be built.'), {
+        refusal: true
+      });
       setExportRowBodies({
         rowId: exportRowId,
         version: exportRowDocument.version,
@@ -29835,7 +29870,7 @@ export function App() {
     if (documentDisplayUnits(manager.document) === target) return true;
     const reason = projectRenameDisabledReasonRef.current;
     if (reason) {
-      setStatus(cannotSentence('change the units', reason));
+      setStatus(cannotSentence('change the units', reason), { refusal: true });
       return false;
     }
     const changed = executeCommand(
@@ -30110,7 +30145,7 @@ export function App() {
           existing
             ? `Parameter ${parameterDisplayName(name, existing.description)} was not changed.`
             : `Parameter ${name} was not added.`,
-          { detail: message }
+          { detail: message, refusal: true }
         );
       return message;
     };
@@ -35957,7 +35992,8 @@ export function App() {
       start = faceSetOffsetStart(base, faces);
     } catch (error) {
       setStatus(errorMessage(error, 'These faces cannot be offset together.'), {
-        sticky: true
+        sticky: true,
+        refusal: true
       });
       return;
     }
@@ -36301,7 +36337,7 @@ export function App() {
     }
     if (plan.preflightRejection) {
       if (retaking) {
-        setStatus(plan.preflightRejection);
+        setStatus(plan.preflightRejection, { refusal: true });
         return 'blocked';
       }
       reportPreviewFailure(plan.preflightRejection, offset);
@@ -38672,7 +38708,9 @@ export function App() {
         `The extrusion reaches ${toFaceTargetLabel(doc, target)} · ${armed.kind === 'create' ? 'Create' : 'Apply'} saves it.`
       );
     } catch (error) {
-      setStatus(errorMessage(error, 'That face cannot be reached.'));
+      setStatus(errorMessage(error, 'That face cannot be reached.'), {
+        refusal: true
+      });
     }
   }
 
@@ -38831,7 +38869,9 @@ export function App() {
         }
       );
     } catch (error) {
-      setStatus(errorMessage(error, 'That face cannot carry this edit.'));
+      setStatus(errorMessage(error, 'That face cannot carry this edit.'), {
+        refusal: true
+      });
     }
   }
 
@@ -40180,7 +40220,8 @@ export function App() {
             event.preventDefault();
             if (new Set(boxSelectedFaces.map((face) => face.bodyId)).size > 1) {
               setStatus(
-                'Faces on different bodies cannot be deleted together. Select faces on one body.'
+                'Faces on different bodies cannot be deleted together. Select faces on one body.',
+                { refusal: true }
               );
               return;
             }
@@ -42518,7 +42559,10 @@ export function App() {
       ? undefined
       : handleSetPrintClearance,
     onParameterAddRefused: (name, message) =>
-      setStatus(`Parameter ${name} was not added.`, { detail: message }),
+      setStatus(`Parameter ${name} was not added.`, {
+        detail: message,
+        refusal: true
+      }),
     onSetParameterQuantity: (name, quantity, expression) => {
       const current = parameters.find((entry) => entry.name === name);
       return current
@@ -43189,7 +43233,7 @@ export function App() {
                       Promise.resolve(
                         configurationActions.activate(rowId)
                       ).then((refused) => {
-                        if (refused) setStatus(refused);
+                        if (refused) setStatus(refused, { refusal: true });
                       })
                   }
                 : null
@@ -43658,7 +43702,7 @@ export function App() {
                       Promise.resolve(
                         configurationActions.activate(rowId)
                       ).then((refused) => {
-                        if (refused) setStatus(refused);
+                        if (refused) setStatus(refused, { refusal: true });
                       })
                   }
                 : null
@@ -45597,6 +45641,16 @@ export function App() {
             statusSticky={
               statusEntry.sticky ||
               (parameterPreview !== null && !exactGeometryReady)
+            }
+            // The refusal is the source's to say (StatusEntry.refusal), never
+            // the words': the text outline budget's refusal replaces the
+            // line, and a parameter preview is a mode, not a refusal.
+            statusRefusal={
+              textOutlineBudgetError
+                ? true
+                : parameterPreview
+                  ? false
+                  : Boolean(statusEntry.refusal)
             }
             geometryStatus={geometryStatus}
             // A cut left on says so on the status line once its controls

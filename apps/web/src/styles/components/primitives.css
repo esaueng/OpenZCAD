@@ -266,11 +266,21 @@ input:disabled + .oz-segment {
   }
 }
 
-/* A finger needs the whole 44 px; the card grows to hold it. */
+/* A finger needs the whole 44 px, but the card keeps its 28 px row: grown
+   to hold a 44 px button, it stood over a phone's parameter sheet. The
+   drawn 24 px close reaches 44 px with an invisible ::after, as
+   touch-targets.css does, and stands 10 px further from the action before
+   it, so that reach takes nothing of the action's own. */
 @media (pointer: coarse) {
   .oz-toast-close {
-    width: 44px;
-    height: 44px;
+    position: relative;
+    margin-left: 10px;
+  }
+
+  .oz-toast-close::after {
+    content: '';
+    position: absolute;
+    inset: min(0px, calc((100% - 44px) / 2));
   }
 }
 

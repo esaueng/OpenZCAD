@@ -356,3 +356,52 @@ test(
     await expect(whole).toBeInViewport({ ratio: 1 });
   }
 );
+
+// Re-check of #2546: on a 320 × 568 touch phone Draw's guidance panel took
+// its width less a 180px sidebar Draw does not have, and stood 16px wide,
+// one word to a line, 845px tall. It reads as lines of words between the
+// rails there are.
+test.describe('on a 320 × 568 touch phone', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test(
+    'Draw’s whole step reads in lines, not a word to a line',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(180_000);
+      await openDemo(page, { width: 320, height: 568 });
+      await expect(
+        page.locator('.app-shell[data-shell="compact"]')
+      ).toHaveCount(0);
+      await switchMode(page, 'Draw');
+      await page
+        .getByRole('button', { name: 'New drawing sheet' })
+        .click({ timeout: 30_000 });
+      await expect(hint(page).locator('.oz-step-chip')).toHaveText(
+        'Drag to place a view',
+        { timeout: 30_000 }
+      );
+      await page.locator('.workspace-hint-help > summary').tap();
+      const whole = page.locator('.workspace-hint-help > p');
+      await expect(whole).toContainText('arrow keys nudge it');
+      await expect(whole).toBeInViewport({ ratio: 1 });
+      const reading = await whole.evaluate((element) => {
+        const style = getComputedStyle(element);
+        const text =
+          element.clientWidth -
+          parseFloat(style.paddingLeft) -
+          parseFloat(style.paddingRight);
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const lines = new Set(
+          [...range.getClientRects()].map((rect) => Math.round(rect.top))
+        ).size;
+        const words = (element.textContent ?? '').trim().split(/\s+/).length;
+        return { text, lines, words };
+      });
+      expect(reading.text).toBeGreaterThanOrEqual(200);
+      // A few words to each line at the least.
+      expect(reading.lines * 3).toBeLessThanOrEqual(reading.words);
+    }
+  );
+});

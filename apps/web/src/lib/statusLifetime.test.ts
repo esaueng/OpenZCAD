@@ -30,6 +30,34 @@ describe('status lifetime', () => {
     expect(retireStatus(mode, 10_000)).toBe(mode);
   });
 
+  it('retires a refusal set sticky, as a cleared pick or Escape asks', () => {
+    // Re-check of #2546: a face set's Offset refused with a sticky warning
+    // and armed nothing; Escape cleared the picks, and the obsolete
+    // refusal stayed with no close until another status came.
+    const refused = {
+      text: 'These faces cannot be offset together.',
+      at: 1000,
+      sticky: true,
+      refusal: true
+    };
+    expect(retireStatus(refused, 1000 + STATUS_SETTLE_MS)).toEqual({
+      ...refused,
+      at: 0
+    });
+    expect(withdrawStatus(refused, refused.text)).toEqual({
+      ...refused,
+      at: 0
+    });
+    // A sticky mode line that is no refusal stays, as before.
+    const repair = {
+      text: 'Datum repair: pick the vertex that replaces Corner 2.',
+      at: 1000,
+      sticky: true
+    };
+    expect(retireStatus(repair, 10_000)).toBe(repair);
+    expect(withdrawStatus(repair, repair.text)).toBe(repair);
+  });
+
   it('counts a stalled page as one late step, not the length of the stall', () => {
     expect(advanceStatusClock(1000, STATUS_CLOCK_STEP_MS)).toBe(
       1000 + STATUS_CLOCK_STEP_MS

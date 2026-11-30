@@ -55,6 +55,15 @@ export interface StatusEntry {
    * words in that name. Without it the tone is read from the text.
    */
   tone?: 'ready' | 'warning';
+  /**
+   * Set by the source that refused what was asked (a refused command, edit,
+   * pick or placement), never read from the words: a success naming a
+   * feature "No Change" is not a refusal for that name. On the regular
+   * stage a refusal stays until closed or replaced, with Why? to read it
+   * whole (U13 owner decision 8); a retirement takes it off even when it
+   * was set sticky, since it describes an attempt, not a mode.
+   */
+  refusal?: boolean;
 }
 
 /** What reads as a refusal or a failure in a status with no tone of its own. */
@@ -89,12 +98,15 @@ export function statusExpiresAt(entry: {
  * sticky mode line is never withdrawn this way.
  */
 export function withdrawStatus(entry: StatusEntry, text: string): StatusEntry {
-  if (entry.sticky || entry.text !== text || entry.at === 0) return entry;
+  if ((entry.sticky && !entry.refusal) || entry.text !== text || entry.at === 0)
+    return entry;
   return { ...entry, at: 0 };
 }
 
 export function retireStatus(entry: StatusEntry, now: number): StatusEntry {
-  if (entry.sticky || now - entry.at < STATUS_SETTLE_MS) {
+  // A refusal set sticky (a face set Offset refused) is the attempt's, not
+  // a mode's: a cleared pick or Escape retires it like any other message.
+  if ((entry.sticky && !entry.refusal) || now - entry.at < STATUS_SETTLE_MS) {
     return entry;
   }
   return entry.at === 0 ? entry : { ...entry, at: 0 };

@@ -37,22 +37,37 @@ function isNotableStatus(status: string, tone: StatusTone): boolean {
   return tone === 'warning' || REFUSAL_PATTERN.test(status);
 }
 
-/**
- * A refusal ends on what to do instead ("… Keep “Locate vent” before
- * “Subtract 1”."), and names the steps before it gets there. On one line a
- * desktop toast cut it off after the names (#2334); it stays on the stage
- * until closed, with Why? to read it whole (U13 owner decision 8).
- *
- * Read from the refusal's own system-authored lead ("Cannot reorder: …",
- * "Not created — …", "Edit not applied — …"), never from words anywhere in
- * the line: a feature named "No Change" made its resize's success
- * ("Resized “No Change” …") a refusal that stayed (review of #2546).
- */
-const REFUSAL_LEAD =
-  /^(?:cannot|can['’]t|refused|not (?:created|applied|changed)|no change\b|edit not applied)/i;
+/** How many messages' stamps and kinds the readout keeps by their text. */
+const KEPT_MESSAGES = 32;
 
-function isRefusalStatus(status: string): boolean {
-  return REFUSAL_LEAD.test(status);
+/** What the readout keeps of a message it may still be drawing. */
+interface KeptMessage {
+  at: number;
+  sticky: boolean;
+  refusal: boolean;
+}
+
+/**
+ * Keeps `text`'s stamp and kind, most recent last, and drops the oldest
+ * beyond `KEPT_MESSAGES`, never one in `pinned`: the message on the card
+ * and the one waiting its turn keep theirs however many pass by (review of
+ * #2546: at the 33rd message the whole map was cleared under a message
+ * still drawn, and its close and Escape went with it).
+ */
+export function keepMessage(
+  kept: Map<string, KeptMessage>,
+  text: string,
+  message: KeptMessage,
+  pinned: ReadonlyArray<string | null>
+): void {
+  kept.delete(text);
+  kept.set(text, message);
+  if (kept.size <= KEPT_MESSAGES) return;
+  for (const key of kept.keys()) {
+    if (kept.size <= KEPT_MESSAGES) break;
+    if (key === text || pinned.includes(key)) continue;
+    kept.delete(key);
+  }
 }
 
 /** The status row an unwrapped line takes on the stage (quiet-stage.css). */
@@ -71,6 +86,13 @@ interface WorkspaceReadoutProps {
   status: string;
   statusAt?: number;
   statusSticky?: boolean;
+  /**
+   * The source refused what was asked (StatusEntry.refusal). On the
+   * regular stage a refusal stays until closed or replaced, reads on one
+   * line with Why? to open it, and is the one message a close is offered
+   * for even when set sticky. Never read from the words.
+   */
+  statusRefusal?: boolean;
   statusImmediate?: boolean;
   /**
    * The exact-geometry line while the model is not ready: the worker phase
@@ -192,6 +214,7 @@ export function WorkspaceReadout({
   status,
   statusAt,
   statusSticky,
+  statusRefusal = false,
   statusImmediate = false,
   geometryStatus = null,
   section = null,
@@ -284,7 +307,7 @@ export function WorkspaceReadout({
   // message replaces it (U13 owner decision 8): it says what to do instead,
   // and eight seconds was not always enough to read it. The phone keeps
   // its own pacing.
-  const staysUntilClosed = !compactShell && isRefusalStatus(status);
+  const staysUntilClosed = !compactShell && statusRefusal;
   const sticky = (statusSticky ?? false) || staysUntilClosed;
   // A message already past its lifetime when the readout mounts — entering
   // the workspace long after it was set — is not news, and stays gone (a
@@ -307,16 +330,24 @@ export function WorkspaceReadout({
   // unread (review of #2546).
   const [flushedAt, setFlushedAt] = useState<number | null>(null);
   // Each message's stamp and kind by its text. The card draws the paced
-  // message, which in a dwell is not the newest, and its close acts on the
-  // one drawn.
-  const messages = useRef(new Map<string, { at: number; sticky: boolean }>());
-  if (statusAt !== undefined && status !== '') {
-    if (messages.current.size > 32) messages.current.clear();
-    messages.current.set(status, {
-      at: statusAt,
-      sticky: statusSticky ?? false
-    });
+  // message, which in a dwell is not the newest, and its close and its
+  // refusal look act on the one drawn.
+  const messages = useRef(new Map<string, KeptMessage>());
+  const drawnRef = useRef<string | null>(null);
+  if (status !== '') {
+    keepMessage(
+      messages.current,
+      status,
+      {
+        at: statusAt ?? 0,
+        sticky: statusSticky ?? false,
+        refusal: statusRefusal
+      },
+      [drawnRef.current]
+    );
   }
+  const isRefusalStatus = (text: string) =>
+    messages.current.get(text)?.refusal ?? false;
   // A refusal reads on one line; Why? opens the whole of it.
   const [expanded, setExpanded] = useState(false);
   useEffect(() => setExpanded(false), [statusAt]);
@@ -381,7 +412,7 @@ export function WorkspaceReadout({
     statusAt !== undefined &&
     (statusAt === closedAt ||
       statusAt === expiredAtMount ||
-      (statusAt === 0 && !statusSticky) ||
+      (statusAt === 0 && (!statusSticky || statusRefusal)) ||
       (!sticky &&
         (statusAt === 0 ||
           statusAt === expiredAt ||
@@ -450,6 +481,8 @@ export function WorkspaceReadout({
       (flushedAt !== null && flushedAt === statusAt),
     settleGeometry
   );
+  // The message on the card, pinned in `messages` while it is drawn.
+  drawnRef.current = shown ? paced.status : null;
   const undoShown =
     shown && !sectionShown && Boolean(onUndo) && paced.status === line;
   const statusActionShown =
@@ -667,7 +700,7 @@ export function WorkspaceReadout({
     geometryStatus === null &&
     !statusActionShown &&
     displayed !== undefined &&
-    !displayed.sticky;
+    (displayed.refusal || !displayed.sticky);
   const close = (fromKeyboard: boolean) => {
     if (statusAt === undefined || displayed === undefined) return;
     if (paced.status === line && displayed.at === statusAt) {

@@ -26,7 +26,10 @@ export interface ProjectInsertRunDeps {
   ownerUserId: UserId;
   signal: AbortSignal;
   progress: ImportProgressSink;
-  setStatus(message: string, options?: { detail?: string }): void;
+  setStatus(
+    message: string,
+    options?: { detail?: string; refusal?: boolean }
+  ): void;
   /** False once the project that was open when the file was picked is not. */
   stillCurrent(): boolean;
   /**
@@ -104,7 +107,9 @@ export async function runProjectInsert(
     const refusal = refusalNow();
     if (refusal) {
       progress.finish({ tone: 'error', message: 'nothing was added' });
-      setStatus(`${prepared.projectName} was not inserted. ${refusal}`);
+      setStatus(`${prepared.projectName} was not inserted. ${refusal}`, {
+        refusal: true
+      });
       return;
     }
     let dropped: string[] = [];

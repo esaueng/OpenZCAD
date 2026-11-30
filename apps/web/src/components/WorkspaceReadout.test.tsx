@@ -10,7 +10,11 @@ import {
   STATUS_CLOCK_STEP_MS,
   STATUS_LIFETIME_MS
 } from '../lib/statusLifetime';
-import { ViewportDockExtras, WorkspaceReadout } from './WorkspaceReadout';
+import {
+  keepMessage,
+  ViewportDockExtras,
+  WorkspaceReadout
+} from './WorkspaceReadout';
 import {
   CompactCommandRowContext,
   CompactNoticeHostContext,
@@ -126,6 +130,7 @@ describe('WorkspaceReadout', () => {
             status={status}
             statusImmediate
             tone="warning"
+            statusRefusal={status === refusal}
             onOpenLog={vi.fn()}
           />
         </div>
@@ -194,6 +199,7 @@ describe('WorkspaceReadout', () => {
                   status={refusal}
                   statusImmediate
                   tone="warning"
+                  statusRefusal
                   onOpenLog={vi.fn()}
                 />
               </div>
@@ -256,6 +262,7 @@ describe('WorkspaceReadout', () => {
             statusAt={statusAt}
             statusImmediate
             tone="warning"
+            statusRefusal
             onOpenLog={vi.fn()}
           />
         </div>
@@ -540,6 +547,7 @@ describe('WorkspaceReadout', () => {
             statusAt={statusAt}
             statusImmediate
             tone="warning"
+            statusRefusal={status.startsWith('Cannot')}
             onOpenLog={vi.fn()}
           />
         </div>
@@ -1218,6 +1226,7 @@ describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
           statusAt={at}
           statusImmediate
           tone="warning"
+          statusRefusal={status === refusal}
           onOpenLog={vi.fn()}
         />
       );
@@ -1325,15 +1334,23 @@ describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
     expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
   });
 
-  it('reads a refusal from its system wording, not from a name inside it', () => {
+  it.each([
+    'Resized “No Change” to 20 mm.',
+    // Re-check of #2546: a saved view's name is the whole status.
+    'No Change.',
+    'Cannot.',
+    'Refused.',
+    'Deleted Cannot reorder: Lug.'
+  ])('never reads a success as a refusal from a name in it: %s', (status) => {
     // Review of #2546: a feature named "No Change" made its resize's
-    // success read as a refusal, which stayed and offered Why?.
+    // success a refusal, which stayed and offered Why?. A refusal is the
+    // source's to say (StatusEntry.refusal), never the words'.
     vi.useFakeTimers();
     try {
       render(
         <WorkspaceReadout
           {...SUMMARY}
-          status="Resized “No Change” to 20 mm."
+          status={status}
           statusAt={Date.now()}
           statusImmediate
           tone="ready"
@@ -1350,6 +1367,110 @@ describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('treats a refusal its source marks as one, whatever its words', () => {
+    vi.useFakeTimers();
+    try {
+      // Name-led, as a consumed operand's or a direct edit's refusal is.
+      const refusal =
+        'Lug is already combined into Subtract 1, so Hole 2 cannot use it.';
+      render(
+        <WorkspaceReadout
+          {...SUMMARY}
+          status={refusal}
+          statusAt={Date.now()}
+          statusImmediate
+          statusRefusal
+          tone="warning"
+          onOpenLog={vi.fn()}
+        />
+      );
+      const toast = screen.getByRole('contentinfo');
+      expect(toast).toHaveClass('is-refusal');
+      expect(screen.getByRole('button', { name: 'Why?' })).toBeInTheDocument();
+      act(() => {
+        vi.advanceTimersByTime(STATUS_LIFETIME_MS * 2);
+      });
+      expect(toast).not.toHaveClass('hidden');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes a refusal set sticky, and lets it go when it is retired', async () => {
+    // Re-check of #2546: a face set's Offset refused with a sticky warning
+    // and armed nothing. Sticky, it had no close, and Escape (which clears
+    // the picks and retires the message) left it standing.
+    const refusal = 'These faces cannot be offset together.';
+    const view = (at: number) => (
+      <WorkspaceReadout
+        {...SUMMARY}
+        status={refusal}
+        statusAt={at}
+        statusSticky
+        statusRefusal
+        statusImmediate
+        tone="warning"
+        onOpenLog={vi.fn()}
+      />
+    );
+    const { rerender } = render(view(Date.now()));
+    const toast = screen.getByRole('contentinfo');
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
+    rerender(view(0));
+    expect(toast).toHaveClass('hidden');
+    rerender(view(Date.now() + 1));
+    expect(toast).not.toHaveClass('hidden');
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(toast).toHaveClass('hidden');
+  });
+
+  it('keeps the drawn message’s close however many pass it by', () => {
+    // Re-check of #2546: at the 33rd distinct message set inside the drawn
+    // one's dwell, the kept messages were cleared under it, and its close
+    // (and Escape) went with them.
+    vi.useFakeTimers();
+    try {
+      const view = (status: string, at: number) => (
+        <WorkspaceReadout
+          {...SUMMARY}
+          status={status}
+          statusAt={at}
+          tone="ready"
+          onOpenLog={vi.fn()}
+        />
+      );
+      const start = Date.now();
+      const { rerender } = render(view('Added box.', start));
+      expect(screen.getByRole('status')).toHaveTextContent('Added box.');
+      for (let index = 1; index <= 40; index += 1)
+        rerender(view(`Rebuilding step ${index}`, start + index));
+      // Still inside the dwell: the box's message is the one drawn.
+      expect(screen.getByRole('status')).toHaveTextContent('Added box.');
+      expect(
+        screen.getByRole('button', { name: 'Dismiss' })
+      ).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps at most a bounded number of messages, never the pinned ones', () => {
+    const kept = new Map<
+      string,
+      { at: number; sticky: boolean; refusal: boolean }
+    >();
+    const entry = (at: number) => ({ at, sticky: false, refusal: false });
+    keepMessage(kept, 'drawn', entry(0), []);
+    for (let index = 1; index <= 100; index += 1)
+      keepMessage(kept, `m${index}`, entry(index), ['drawn']);
+    expect(kept.size).toBe(32);
+    expect(kept.has('drawn')).toBe(true);
+    expect(kept.has('m100')).toBe(true);
+    expect(kept.has('m1')).toBe(false);
   });
 
   it('keeps lasting state on its row, with its control and no close', () => {
@@ -1501,6 +1622,8 @@ describe('WorkspaceReadout message lifetime', () => {
         statusAt={statusAt}
         geometryStatus={geometryStatus}
         tone={geometryStatus ? 'running' : 'ready'}
+        // The refusal is the source's to say, never read from the words.
+        statusRefusal={status === REFUSAL}
         onOpenLog={vi.fn()}
         {...SUMMARY}
       />

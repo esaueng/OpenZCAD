@@ -199,7 +199,8 @@ export function createGearMeshFromSetup(
       gearMeshErrorText(
         result,
         unitLabel('length', app.document?.units ?? 'mm')
-      )
+      ),
+      { refusal: true }
     );
     return null;
   }

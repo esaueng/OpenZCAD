@@ -482,7 +482,8 @@ export function createGearCouplingFromSetup(
   });
   if ('error' in plan) {
     app.onStatus(
-      gearMeshErrorText(plan, unitLabel('length', app.document?.units ?? 'mm'))
+      gearMeshErrorText(plan, unitLabel('length', app.document?.units ?? 'mm')),
+      { refusal: true }
     );
     return null;
   }

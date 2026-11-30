@@ -485,20 +485,36 @@ describe('rail buttons that are on', () => {
 });
 
 describe('toast close on touch', () => {
-  it('is a 44 px target under a coarse pointer', () => {
-    // At 24 px it failed the workspace touch-target sweep
-    // (test/e2e/touch-targets.spec.ts).
-    const css = readFileSync(join(components, 'primitives.css'), 'utf8');
-    const coarse = [
-      ...strip(css).matchAll(/@media \(pointer: coarse\)\s*\{([\s\S]*?)\n\}/g)
-    ]
+  // At 24 px it failed the workspace touch-target sweep
+  // (test/e2e/touch-targets.spec.ts); drawn at 44 px it grew the card,
+  // which then stood over a phone's parameter sheet
+  // (deep-design-polish.spec.ts). It reaches 44 px without growing it.
+  const css = readFileSync(join(components, 'primitives.css'), 'utf8');
+  const coarse = rules(
+    [...strip(css).matchAll(/@media \(pointer: coarse\)\s*\{([\s\S]*?)\n\}/g)]
       .map((m) => m[1]!)
-      .join('\n');
-    const close = rules(coarse).find(
-      ({ selector }) => selector === '.oz-toast-close'
+      .join('\n')
+  );
+  const body = (selector: string) =>
+    coarse.find((entry) => entry.selector === selector)?.body ?? '';
+
+  it('reaches 44 px under a coarse pointer with an invisible ::after', () => {
+    expect(body('.oz-toast-close')).toMatch(/position:\s*relative/);
+    const reach = body('.oz-toast-close::after');
+    expect(reach).toMatch(/content:\s*''/);
+    expect(reach).toMatch(/position:\s*absolute/);
+    expect(reach).toMatch(
+      /inset:\s*min\(0px,\s*calc\(\(100% - 44px\) \/ 2\)\)/
     );
-    expect(close?.body).toMatch(/width:\s*44px/);
-    expect(close?.body).toMatch(/height:\s*44px/);
+  });
+
+  it('keeps the card its height: no drawn size on touch', () => {
+    expect(body('.oz-toast-close')).not.toMatch(/(^|;)\s*(width|height):/);
+  });
+
+  it('stands clear of the action before it by the reach it adds', () => {
+    // 10 px of reach each side; 10 px of margin plus the card's 6 px gap.
+    expect(body('.oz-toast-close')).toMatch(/margin-left:\s*10px/);
   });
 });
 

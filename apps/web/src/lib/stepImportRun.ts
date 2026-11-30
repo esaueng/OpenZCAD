@@ -152,7 +152,10 @@ export const localStepImportSourceStore: StepImportSourceStore = {
 /** Where a refusal goes. Both surfaces, because either alone has been wrong. */
 export interface StepImportStatusSink {
   /** The status bar: one clipped line, always present. */
-  setStatus(message: string, options?: { detail?: string }): void;
+  setStatus(
+    message: string,
+    options?: { detail?: string; refusal?: boolean }
+  ): void;
   /**
    * Inline on whichever surface the user is looking at. A refusal that reached
    * only the status bar read as the import having silently done nothing.
@@ -889,7 +892,10 @@ export async function runStepImport(
         const refusal = stepImportRefusal(message);
         rejection = refusal.message;
         if (refusal.detail) {
-          status.setStatus(refusal.message, { detail: refusal.detail });
+          status.setStatus(refusal.message, {
+            detail: refusal.detail,
+            refusal: true
+          });
         }
       }
     });
@@ -902,9 +908,9 @@ export async function runStepImport(
       );
       thrown = refusal.message;
       if (refusal.detail) {
-        status.setStatus(thrown, { detail: refusal.detail });
+        status.setStatus(thrown, { detail: refusal.detail, refusal: true });
       } else {
-        status.setStatus(thrown);
+        status.setStatus(thrown, { refusal: true });
       }
     }
   } finally {
