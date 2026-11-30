@@ -14046,11 +14046,14 @@ export function ModelViewer({
           if (!onCylinderRadiusCommitRef.current(finalRadius)) {
             // A retaken drag whose radius cannot start an edit lands the
             // release it set aside, as an abandoned one does.
-            if (completed.retaken)
-              endCylinderRadiusDragWithoutCommit(completed, {
-                resetRig: false
-              });
-            else restoreCylinderRadiusProxy();
+            // Any other refusal to start (another edit still validating,
+            // the model still preparing, a radius too small) ends the
+            // gesture as an abandoned one does: the radius preview is
+            // dropped and the handle goes back, so neither a finished nor a
+            // late exact frame shows a radius that was never applied.
+            endCylinderRadiusDragWithoutCommit(completed, {
+              resetRig: !completed.retaken
+            });
           }
         } else {
           endCylinderRadiusDragWithoutCommit(completed, {

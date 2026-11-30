@@ -39,6 +39,13 @@ export interface DirectEditCommitOptions {
   /** The edit landed; the target body is the new selection. */
   onCommitted(bodyId: BodyId): void;
   onBusy(busy: boolean): void;
+  /**
+   * A release refused because another edit still validates. The host shows
+   * it where the hand is: an operation card mutes the status line, so a
+   * status alone left the release looking silent. Without it the message
+   * goes to `onStatus`.
+   */
+  onBlocked?(message: string): void;
   /** `tone`, when given, is the outcome's own (StatusEntry.tone). */
   onStatus(message: string, options?: { tone?: 'ready' | 'warning' }): void;
 }
@@ -191,7 +198,8 @@ export function useDirectEditCommit(
       if (inFlight.current || committing.current) {
         // One edit at a time, but never silently: the hand let go expecting
         // this edit, and the one still validating is usually on another pick.
-        host.onStatus(DIRECT_EDIT_BUSY, { tone: 'warning' });
+        if (host.onBlocked) host.onBlocked(DIRECT_EDIT_BUSY);
+        else host.onStatus(DIRECT_EDIT_BUSY, { tone: 'warning' });
         return false;
       }
       // Takes over the busy flag a set-aside edit kept raised.

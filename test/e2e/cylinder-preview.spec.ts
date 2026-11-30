@@ -498,6 +498,130 @@ interface Handle {
  * Two frames: the loop's own callback may already be queued ahead of the
  * first, and the second runs after it either way.
  */
+test('a radius let go while another pick validates is not applied, and says so', async ({
+  page
+}) => {
+  test.setTimeout(180_000);
+  await page.addInitScript(() => {
+    const scope = window as typeof window & {
+      holdChecks: boolean;
+      heldChecks: (() => void)[];
+    };
+    scope.holdChecks = false;
+    scope.heldChecks = [];
+    const send = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, transfer) {
+      const posted = message as { type?: string; requestId?: string } | null;
+      const forward = () =>
+        send.call(this, message, transfer as StructuredSerializeOptions);
+      if (
+        scope.holdChecks &&
+        posted?.type === 'sync' &&
+        posted.requestId !== undefined
+      ) {
+        scope.heldChecks.push(forward);
+        return;
+      }
+      return forward();
+    };
+  });
+  await stubApi(page, { commandFoldClosed: true });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto('/');
+  await page.getByLabel('Project name').fill('Busy cylinder radius');
+  await page.getByRole('button', { name: 'New project' }).click();
+  await createPrimitiveInPlace(page, 'cylinder', {
+    sizes: { radius: '70', height: '22' }
+  });
+  const canvas = page.locator('.viewer-host canvas');
+  const drag = async (handle: Handle, change: number) => {
+    const bounds = (await canvas.boundingBox())!;
+    await page.mouse.move(bounds.x + handle.x, bounds.y + handle.y);
+    await page.mouse.down();
+    await page.mouse.move(
+      bounds.x + handle.x + handle.dx * handle.scale * change,
+      bounds.y + handle.y + handle.dy * handle.scale * change,
+      { steps: 4 }
+    );
+    await page.mouse.up();
+  };
+  await selectHandle(canvas, 'openzcad:e2e-select-cylinder', {
+    surface: 'top-cap'
+  });
+  await fitClearOfCard(page, canvas);
+  await page.evaluate(() => {
+    (window as typeof window & { holdChecks: boolean }).holdChecks = true;
+  });
+  // The top's release validates, held, while the wall is picked and pulled.
+  await drag(
+    await selectHandle(canvas, 'openzcad:e2e-select-cylinder', {
+      surface: 'top-cap'
+    }),
+    4
+  );
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as typeof window & { heldChecks: unknown[] }).heldChecks
+            .length
+      )
+    )
+    .toBeGreaterThan(0);
+  // Read the wall's handle only once its rig is up: until then the canvas
+  // still carries the top's, which is locked while it validates.
+  await canvas.evaluate((element) =>
+    element.dispatchEvent(
+      new CustomEvent('openzcad:e2e-select-cylinder', {
+        detail: { surface: 'wall' }
+      })
+    )
+  );
+  await expect(canvas).toHaveAttribute(
+    'data-e2e-chip-anchor-rig',
+    'cylinder-radius'
+  );
+  const wall = await selectHandle(canvas, 'openzcad:e2e-select-cylinder', {
+    surface: 'wall'
+  });
+  await drag(wall, 4);
+  // Said on screen, and nothing of the refused radius stays drawn.
+  const busy = page.locator('.toast.warning', {
+    hasText: 'Another edit is still being checked'
+  });
+  await expect(busy).toBeVisible();
+  await expect
+    .poll(() => busy.evaluate((element) => getComputedStyle(element).opacity))
+    .toBe('1');
+  await expect
+    .poll(async () => (await rendered(canvas)).max[0]!)
+    .toBeCloseTo(70, 3);
+  await expect
+    .poll(async () => {
+      const value = await canvas.getAttribute('data-e2e-cylinder-proxy-radius');
+      return value === null ? 70 : Number(value);
+    })
+    .toBeCloseTo(70, 3);
+
+  // The top's own release still lands, and the wall is unchanged.
+  await page.evaluate(() => {
+    const scope = window as typeof window & {
+      holdChecks: boolean;
+      heldChecks: (() => void)[];
+    };
+    scope.holdChecks = false;
+    for (const forward of scope.heldChecks.splice(0)) forward();
+  });
+  await expect
+    .poll(async () => (await rendered(canvas)).max[2]!, { timeout: 30_000 })
+    // Moved up by the snapped drag; the exact step is not this test's.
+    .toBeGreaterThan(22.5);
+  expect((await rendered(canvas)).max[0]!).toBeCloseTo(70, 3);
+  expect(errors).toEqual([]);
+});
+
 async function selectHandle(
   canvas: ReturnType<Page['locator']>,
   event: string,

@@ -1033,6 +1033,28 @@ describe('taking a handle again while its release validates', () => {
     expect(edit.result.current.idle()).toBe(true);
   });
 
+  it('hands that refusal to a host surface when the host has one', async () => {
+    const edit = validatingRelease();
+    const onBlocked = vi.fn();
+    Object.assign(edit.host, { onBlocked });
+    let first: Promise<boolean> = Promise.resolve(false);
+    act(() => {
+      first = edit.release(6.4);
+    });
+    await act(async () => {
+      await expect(edit.release(7)).resolves.toBe(false);
+    });
+    expect(onBlocked).toHaveBeenCalledWith(DIRECT_EDIT_BUSY);
+    expect(edit.host.onStatus).not.toHaveBeenCalledWith(
+      DIRECT_EDIT_BUSY,
+      expect.anything()
+    );
+    await act(async () => {
+      edit.answers[0]!.resolve();
+    });
+    await expect(first).resolves.toBe(true);
+  });
+
   it('cannot set aside an edit that is not validating', async () => {
     const edit = validatingRelease();
     expect(edit.result.current.supersede()).toBeNull();

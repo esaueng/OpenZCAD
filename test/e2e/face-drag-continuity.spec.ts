@@ -399,9 +399,15 @@ test('a release on another face while the first validates says it was not applie
     { steps: 12 }
   );
   await page.mouse.up();
-  await expect(
-    page.getByText('Another edit is still being checked', { exact: false })
-  ).toBeVisible();
+  // On screen, not just in the DOM: the open card mutes the status line,
+  // which stays in the layout at opacity 0 and so passes toBeVisible.
+  const busy = page.locator('.toast.warning', {
+    hasText: 'Another edit is still being checked'
+  });
+  await expect(busy).toBeVisible();
+  await expect
+    .poll(() => busy.evaluate((element) => getComputedStyle(element).opacity))
+    .toBe('1');
 
   // The first release still lands, alone.
   await page.evaluate(() => window.__holdFinal!.release());
