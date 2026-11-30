@@ -1,9 +1,11 @@
 import { act, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { writeLayoutPreference } from '../lib/layoutPreference';
 import { StartupScreen } from './StartupScreen';
 
 describe('startup screen', () => {
   afterEach(() => {
+    writeLayoutPreference('automatic');
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
@@ -13,6 +15,29 @@ describe('startup screen', () => {
       (step) => step.className
     );
   }
+
+  // 30 November recording: in the compact workspace the opening screen (drawn by App,
+  // outside the workspace shell) used the regular type sizes, and the
+  // workspace's loading screen the compact ones, so the card grew mid-load.
+  it('carries the compact shell so every stage is one size', () => {
+    writeLayoutPreference('compact');
+    const { container } = render(
+      <StartupScreen projectName="Lid" stage="opening" />
+    );
+    expect(container.querySelector('.startup-screen')).toHaveAttribute(
+      'data-shell',
+      'compact'
+    );
+  });
+
+  it('keeps the regular sizes in the regular workspace', () => {
+    const { container } = render(
+      <StartupScreen projectName="Lid" stage="opening" />
+    );
+    expect(container.querySelector('.startup-screen')).not.toHaveAttribute(
+      'data-shell'
+    );
+  });
 
   // 13 November design review I17: plain grey text was the only way out of
   // a slow open.
