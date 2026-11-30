@@ -322,6 +322,92 @@ describe('settings of an account whose library is encrypted', () => {
     }
   });
 
+  it('keeps the assistant source the page picks over a base read locked', async () => {
+    // The account's sealed copy uses a personal token. Read while locked,
+    // the page shows that route (it is readable) over this device's own
+    // default, the built-in assistant, which the merge keeps as its base.
+    const account = privateSettings();
+    account.assistant.credentialSource = 'personal';
+    const keys = {
+      accountKey: ACCOUNT_KEY,
+      userId: state.userId,
+      pins: { read: () => 0, write: () => undefined }
+    };
+    const { record } = await sealSettings(keys, account);
+    state.libraryEncrypted = true;
+    const patches = worker(() =>
+      response(accountServerSettings(account), { sealedSettings: record })
+    );
+    const read = await api.getSettings();
+    expect(read.settings.assistant.credentialSource).toBe('personal');
+    state.account = { accountKey: ACCOUNT_KEY };
+    // The user picks Built-in.
+    const picked = structuredClone(read.settings);
+    picked.assistant.credentialSource = 'deployment';
+    const saved = await api.updateSettings({
+      settings: picked,
+      expectedRevision: 1
+    });
+    expect(saved.settings.assistant.credentialSource).toBe('deployment');
+    const readable = patches[0]!.settings as AppSettings;
+    expect(readable.assistant.credentialSource).toBe('deployment');
+    const sealed = await openSettings(
+      keys,
+      patches[0]!.sealedSettings as string
+    );
+    expect(sealed?.assistant.credentialSource).toBe('deployment');
+    // The sealed rest still merges onto the account's copy.
+    expect(sealed?.assistant.customInstructions).toBe(SECRET);
+    expect(sealed?.appearance.theme).toBe('light');
+  });
+
+  it('keeps a setting switched back to its sent value once the merge is shown', async () => {
+    const account = privateSettings();
+    const keys = {
+      accountKey: ACCOUNT_KEY,
+      userId: state.userId,
+      pins: { read: () => 0, write: () => undefined }
+    };
+    const { record } = await sealSettings(keys, account);
+    state.libraryEncrypted = true;
+    const patches = worker(() =>
+      response(accountServerSettings(account), { sealedSettings: record })
+    );
+    const read = await api.getSettings();
+    const deviceTheme = read.settings.appearance.theme;
+    expect(deviceTheme).not.toBe('light');
+    const shown: AppSettings[] = [];
+    // The settings hook puts the merged copy on the page and says so.
+    const stop = subscribeAccountSettingsMerged((_, __, saved, done) => {
+      shown.push(saved);
+      done();
+    });
+    try {
+      state.account = { accountKey: ACCOUNT_KEY };
+      // An unrelated edit sends this device's theme; the merge takes the
+      // account's, and the page now shows it.
+      const first = structuredClone(read.settings);
+      first.general.defaultUnits = 'cm';
+      await api.updateSettings({ settings: first, expectedRevision: 1 });
+      expect(shown).toHaveLength(1);
+      expect(shown[0]!.appearance.theme).toBe('light');
+      // The user switches the theme back: the value the first save sent.
+      const second = structuredClone(shown[0]!);
+      second.appearance.theme = deviceTheme;
+      await api.updateSettings({ settings: second, expectedRevision: 2 });
+      const sealed = await openSettings(
+        keys,
+        patches[1]!.sealedSettings as string
+      );
+      expect(sealed?.appearance.theme).toBe(deviceTheme);
+      expect(sealed?.general.defaultUnits).toBe('cm');
+      expect(sealed?.assistant.customInstructions).toBe(SECRET);
+      expect(shown).toHaveLength(1);
+    } finally {
+      stop();
+    }
+  });
+
   it('merges an edit queued behind the first save after unlocking', async () => {
     const account = privateSettings();
     const { record } = await sealSettings(

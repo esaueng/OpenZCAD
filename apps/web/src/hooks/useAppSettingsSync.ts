@@ -17,7 +17,7 @@ import {
 } from '../lib/cloudSettingsAutosave';
 import { errorMessage } from '../lib/errors';
 import { subscribeAccountSettingsMerged } from '../lib/accountSettingsEvents';
-import { mergeSettingsOntoAccount } from '../lib/settingsMerge';
+import { mergeSettingsOntoAccount, sameSettings } from '../lib/settingsMerge';
 import { savedPanelWidths } from '../lib/panelWidths';
 
 export interface AppSettingsSyncInput {
@@ -235,7 +235,7 @@ export function useAppSettingsSync({
   // holds, so the next save carries it rather than undoing the merge.
   useEffect(
     () =>
-      subscribeAccountSettingsMerged((userId, sent, saved) => {
+      subscribeAccountSettingsMerged((userId, sent, saved, shown) => {
         if (cloudSettingsSessionUserRef.current !== userId) return;
         // An edit made while the save was on its way stays: only fields
         // unchanged since it was sent take the account's value.
@@ -246,6 +246,19 @@ export function useAppSettingsSync({
         );
         appSettingsRef.current = next;
         setAppSettings(next);
+        const controller = cloudSettingsAutosaveRef.current;
+        if (!controller) return;
+        // A save queued from the page before the merge would send settings
+        // the merge never saw: queue the merged page in its place. With
+        // nothing left to send that is not already merged, the page's next
+        // edits are edits of `saved`, and the merge base ends (`shown`) —
+        // otherwise switching a setting back to a value it was sent with,
+        // such as the assistant's Built-in source, read as no change and
+        // the account's value came back.
+        if (controller.hasPendingChanges || !sameSettings(next, saved)) {
+          controller.schedule(next);
+        }
+        shown();
       }),
     []
   );

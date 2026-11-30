@@ -5,6 +5,7 @@ import {
   type AssistantStatus
 } from '../lib/assistantStream';
 import { assistantPersonalRowsShown } from '../lib/settingsSections';
+import { currentAssistantStatus } from '../lib/assistantSettingsStatus';
 import { ExternalAnchor } from './ExternalAnchor';
 import { MoreText } from './MoreText';
 import {
@@ -42,7 +43,13 @@ export function AssistantConnectionSettings({
   encryptedProjectOpen: boolean;
   onChange(next: Partial<AppSettings['assistant']>): void;
 }) {
-  const effective = accountState?.effectiveAssistant;
+  // A status for settings the page no longer shows (a save on its way)
+  // reads as loading, never as the answer for the new choice.
+  const { effective, pending } = currentAssistantStatus(
+    accountState,
+    assistant
+  );
+  const accountAnswers = Boolean(accountState?.effectiveAssistant);
   // The test Settings search uses for which rows are drawn.
   const personal = assistantPersonalRowsShown(assistant);
   const [read, setRead] = useState<{
@@ -52,7 +59,9 @@ export function AssistantConnectionSettings({
 
   useEffect(() => {
     setRead(null);
-    if (effective || personal) return;
+    // The account's own status answers once its save lands; the status
+    // route reads the same saved settings, so asking it sooner gains nothing.
+    if (accountAnswers || personal) return;
     const controller = new AbortController();
     void loadAssistantStatus(controller.signal).then(
       (result) => {
@@ -67,11 +76,11 @@ export function AssistantConnectionSettings({
       }
     );
     return () => controller.abort();
-  }, [effective, personal, sessionUserId]);
+  }, [accountAnswers, personal, sessionUserId]);
 
   const currentRead = read?.userId === sessionUserId ? read : null;
   const status = effective ?? currentRead?.result;
-  const loading = !effective && currentRead === null;
+  const loading = pending || (!effective && currentRead === null);
   const encryptedProjectUnsupported =
     encryptedProjectOpen && status?.encryptedProjectUnsupported === true;
   const badge = loading
@@ -171,14 +180,16 @@ export function AssistantConnectionSettings({
         )}
       </Group>
       {personal ? (
-        <Notice>
-          Your provider’s data retention, training policies, usage limits, and
-          charges apply.
-          <MoreText>
-            Requests go to your selected provider and model. Its policies and
-            charges apply to prompts, model context, and attachments.
-          </MoreText>
-        </Notice>
+        <Group title="Data use">
+          <Notice>
+            Your provider’s data retention, training policies, usage limits, and
+            charges apply.
+            <MoreText>
+              Requests go to your selected provider and model. Its policies and
+              charges apply to prompts, model context, and attachments.
+            </MoreText>
+          </Notice>
+        </Group>
       ) : (
         <Group title="Data use">
           <div className="settings-assistant-data" aria-busy={loading}>

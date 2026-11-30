@@ -12,6 +12,7 @@ import type {
   CloudSettingsAutosaveOptions,
   CloudSettingsAutosaveStatus
 } from '../lib/cloudSettingsAutosave';
+import { accountSettingsMerged } from '../lib/accountSettingsEvents';
 import {
   useAppSettingsSync,
   type AppSettingsSyncInput
@@ -31,6 +32,7 @@ interface ControllerStub {
   dispose: ReturnType<typeof vi.fn>;
   syncedRevision: number | null;
   hasPendingChanges: boolean;
+  pending: boolean;
 }
 
 const { controllers } = vi.hoisted(() => ({
@@ -64,8 +66,11 @@ vi.mock('../lib/cloudSettingsAutosave', () => {
       return this.options.initialSyncedRevision;
     }
 
+    /** Whether a save is queued, as the test sets it. */
+    pending = false;
+
     get hasPendingChanges(): boolean {
-      return false;
+      return this.pending;
     }
   }
   return { CloudSettingsAutosave: CloudSettingsAutosaveStub };
@@ -533,6 +538,77 @@ describe('cloud session lifecycle', () => {
 
     act(() => result.current.endCloudSettingsAutosave());
     expect(controller.endSession).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a save merged onto the account’s sealed settings', () => {
+  function merged(sent: AppSettings, saved: AppSettings) {
+    const shown = vi.fn();
+    act(() => accountSettingsMerged('u1', sent, saved, shown));
+    return shown;
+  }
+
+  it('shows the account’s copy and ends the merge base', () => {
+    const { result } = render();
+    const controller = latestController();
+    act(() =>
+      result.current.syncCloudSettingsSession('u1', accountResponse(3))
+    );
+    const sent = result.current.appSettings;
+    const saved = structuredClone(sent);
+    saved.assistant.credentialSource = 'personal';
+
+    const shown = merged(sent, saved);
+
+    expect(result.current.appSettings.assistant.credentialSource).toBe(
+      'personal'
+    );
+    // Nothing queued and nothing to add: no save, and later edits are
+    // edits of the shown copy.
+    expect(controller.schedule).not.toHaveBeenCalled();
+    expect(shown).toHaveBeenCalledTimes(1);
+  });
+
+  it('queues the merged page in place of a save queued before the merge', () => {
+    const { result } = render();
+    const controller = latestController();
+    act(() =>
+      result.current.syncCloudSettingsSession('u1', accountResponse(3))
+    );
+    const sent = result.current.appSettings;
+    // An edit made while the save was on its way.
+    const edited = structuredClone(sent);
+    edited.general.defaultUnits = 'cm';
+    act(() => result.current.handleAppSettingsChange(edited));
+    controller.schedule.mockClear();
+    controller.pending = true;
+    const saved = structuredClone(sent);
+    saved.assistant.credentialSource = 'personal';
+
+    const shown = merged(sent, saved);
+
+    const next = result.current.appSettings;
+    expect(next.general.defaultUnits).toBe('cm');
+    expect(next.assistant.credentialSource).toBe('personal');
+    expect(controller.schedule).toHaveBeenCalledWith(next);
+    expect(shown).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the merge base for another account’s save', () => {
+    const { result } = render();
+    act(() =>
+      result.current.syncCloudSettingsSession('u2', accountResponse(3))
+    );
+    const sent = result.current.appSettings;
+    const saved = structuredClone(sent);
+    saved.assistant.credentialSource = 'personal';
+
+    const shown = merged(sent, saved);
+
+    expect(result.current.appSettings.assistant.credentialSource).toBe(
+      'deployment'
+    );
+    expect(shown).not.toHaveBeenCalled();
   });
 });
 

@@ -1436,6 +1436,18 @@ export function accountSettingsAdopted(
   saveMergeState(userId, { ...state, base: null });
 }
 
+/**
+ * The page now shows `shown`, the settings a merging save sealed, and its
+ * next save carries what it shows: a merge base kept from what it sent
+ * ends, so an edit back to a value it sent is not read as no edit.
+ */
+function mergedSettingsShown(userId: string, shown: AppSettings): void {
+  const state = loadMergeState(userId);
+  if (!state?.base || !state.theirs || !sameSettings(state.theirs, shown))
+    return;
+  saveMergeState(userId, { ...state, base: null });
+}
+
 export const SETTINGS_SEAL_DEFERRED_CODE = 'SETTINGS_SEAL_DEFERRED';
 
 /**
@@ -1616,9 +1628,18 @@ async function writeAccountSettings(
     await readablePatch(payload.settings);
     throw sealDeferred(!sealed);
   }
+  // Only the sealed rest merges. The page always shows the readable part
+  // (the sharing switch and the assistant's route) as the Worker holds it,
+  // never a device copy in its place, so what it sends there is the user's
+  // choice. Merged against a base kept from a locked read, the assistant's
+  // Built-in source looked unchanged from the device's own default and the
+  // account's personal token came back on every save.
   const settings =
     theirs && state?.base
-      ? mergeSettingsOntoAccount(state.base, payload.settings, theirs)
+      ? withAccountServerSettings(
+          mergeSettingsOntoAccount(state.base, payload.settings, theirs),
+          payload.settings
+        )
       : payload.settings;
   const sealing = await sealed.sealing.sealSettings(
     sealed.keys,
@@ -1641,7 +1662,10 @@ async function writeAccountSettings(
     record: sealing.record,
     revision: response.revision
   });
-  if (!caughtUp) accountSettingsMerged(owner, payload.settings, settings);
+  if (!caughtUp)
+    accountSettingsMerged(owner, payload.settings, settings, () =>
+      mergedSettingsShown(owner, settings)
+    );
   return {
     ...response,
     settings: withAccountServerSettings(settings, response.settings)

@@ -764,6 +764,99 @@ describe('settings navigation', () => {
   });
 });
 
+describe('assistant status while a save is on its way', () => {
+  const session = {
+    userId: toUserId('user_assistant'),
+    displayName: 'Assistant user',
+    email: 'assistant@example.com',
+    mode: 'email-code' as const
+  };
+  function account(
+    saved: AppSettings,
+    effectiveAssistant: AppSettingsResponse['effectiveAssistant']
+  ): AppSettingsResponse {
+    return {
+      settings: saved,
+      revision: 1,
+      synced: true,
+      credential: { stored: false, storageAvailable: true },
+      effectiveAssistant
+    };
+  }
+
+  it('never shows the personal model under Built-in before the save answers', () => {
+    const saved = defaultAppSettings();
+    saved.assistant.enabled = true;
+    saved.assistant.credentialSource = 'personal';
+    saved.assistant.model = 'openai/gpt-6-luna';
+    const shown = structuredClone(saved);
+    shown.assistant.credentialSource = 'deployment';
+    renderSettings(null, {
+      settings: shown,
+      initialSection: 'assistant',
+      session,
+      accountState: account(saved, {
+        configured: false,
+        source: 'personal',
+        provider: 'openrouter',
+        model: 'openai/gpt-6-luna',
+        reasoningEffort: 'high'
+      })
+    });
+
+    expect(screen.getByText('Built-in assistant')).toBeVisible();
+    expect(screen.getByText('Loading…')).toBeVisible();
+    expect(screen.queryByText('Unavailable')).not.toBeInTheDocument();
+    expect(screen.queryByText(/gpt-6-luna/)).not.toBeInTheDocument();
+  });
+
+  it('does not flash Unavailable when the assistant is switched on', () => {
+    const saved = defaultAppSettings();
+    saved.assistant.enabled = false;
+    const shown = structuredClone(saved);
+    shown.assistant.enabled = true;
+    renderSettings(null, {
+      settings: shown,
+      initialSection: 'assistant',
+      session,
+      accountState: account(saved, {
+        configured: false,
+        source: 'deployment',
+        provider: 'openrouter',
+        model: 'deployment-model',
+        reasoningEffort: 'high'
+      })
+    });
+
+    expect(screen.getByText('Loading…')).toBeVisible();
+    expect(screen.queryByText('Unavailable')).not.toBeInTheDocument();
+  });
+
+  it('checks a personal connection again rather than naming the old model', () => {
+    const saved = defaultAppSettings();
+    saved.assistant.enabled = true;
+    saved.assistant.credentialSource = 'personal';
+    saved.assistant.model = 'old-model';
+    const shown = structuredClone(saved);
+    shown.assistant.model = 'new-model';
+    renderSettings(null, {
+      settings: shown,
+      initialSection: 'assistant',
+      session,
+      accountState: account(saved, {
+        configured: true,
+        source: 'personal',
+        provider: 'openrouter',
+        model: 'old-model',
+        reasoningEffort: 'high'
+      })
+    });
+
+    expect(screen.getByText('Checking…')).toBeVisible();
+    expect(screen.queryByText(/old-model/)).not.toBeInTheDocument();
+  });
+});
+
 describe('assistant data disclosure', () => {
   it('does not promise free access when a restricted deployment denies the account', () => {
     const settings = defaultAppSettings();
