@@ -13,10 +13,13 @@ import { sha256HexSync } from './sha256-sync';
 /**
  * The consent copy's version. Bump it whenever the list of what an
  * assistant request sends changes (apps/web/src/lib/assistant/consentCopy.ts
- * pins the two together): every browser then asks again, and the Worker
- * stops honouring consent given to an older copy.
+ * pins the two together), or what the copy says the provider may do with
+ * it: every browser then asks again, and the Worker stops honouring
+ * consent given to an older copy. Version 4 says the built-in assistant
+ * runs on a zero-data-retention route for every plan, and no longer that
+ * the provider may train on the request.
  */
-export const ASSISTANT_CONSENT_COPY_VERSION = 3;
+export const ASSISTANT_CONSENT_COPY_VERSION = 4;
 
 /**
  * The Worker refuses an encrypted project's assistant request with this
@@ -42,6 +45,11 @@ export interface AssistantConsentRouteInput {
   endpoint?: string;
   /** The consent also binds permission to use a provider that may train. */
   encryptedProjectMayTrain?: true;
+  /**
+   * The route is the deployment's zero-data-retention one: the consent binds
+   * that policy too, so a route that loses it is asked about again.
+   */
+  zeroDataRetention?: true;
 }
 
 /**
@@ -70,7 +78,8 @@ export function assistantConsentRoute(
         input.endpoint ?? '',
         ...(input.encryptedProjectMayTrain === true
           ? ['provider-may-train']
-          : [])
+          : []),
+        ...(input.zeroDataRetention === true ? ['zero-data-retention'] : [])
       ])
     )
   ].join('|');

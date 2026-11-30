@@ -1699,12 +1699,23 @@ mod tests {
             "/api/projects/proj_1/assets/file%20name?download=1",
             "/api/projects/proj_1/assets/file%FFname?download=1",
             "/api/session?next=/api/auth/desktop/exchange",
+            // The assistant's route and retry binding travel in the query
+            // (review round 6): the bridge forwards no request headers.
+            "/api/assistant/proposals?route=personal",
+            "/api/assistant/proposals?route=builtin&retryOf=6f1c2b8e-1d2a-4c3b-9a8f-0e1d2c3b4a59&retryReason=provider",
         ] {
             let destination = renderer_api_destination(path).unwrap();
             assert_eq!(destination.url, api_url(path).unwrap());
             assert!(!destination.logout);
             assert!(!destination.public);
         }
+        assert_eq!(
+            renderer_api_destination("/api/assistant/proposals?route=personal")
+                .unwrap()
+                .url
+                .query(),
+            Some("route=personal")
+        );
         assert!(
             renderer_api_destination("/api/health?query=1")
                 .unwrap()

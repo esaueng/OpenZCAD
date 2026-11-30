@@ -11,6 +11,7 @@ import {
   toBase64Url
 } from '@openzcad/crypto';
 import {
+  BUILT_IN_ASSISTANT_CONSENT_VERSION,
   ASSISTANT_CONSENT_COPY_VERSION,
   CONSENTED_ASSISTANT_PROPOSAL_PATH,
   assistantConsentVersion,
@@ -52,6 +53,10 @@ async function seed(
     db.prepare(
       'INSERT INTO user_settings (user_id, settings_json, revision, updated_at) VALUES (?, ?, 1, ?)'
     ).run(user, JSON.stringify(settings), '2026-10-24T00:00:00.000Z');
+    // The account answered the built-in assistant's opt-in with "Use AI".
+    db.prepare(
+      'INSERT INTO ai_data_consents (user_id, consent, copy_version, updated_at) VALUES (?, ?, ?, ?)'
+    ).run(user, 'allowed', BUILT_IN_ASSISTANT_CONSENT_VERSION, 1);
   }
   const service = new D1R2PersistenceService({
     DB: sqliteD1(db),
@@ -217,6 +222,106 @@ afterEach(() => {
 });
 
 describe('assistant consent on encrypted projects (ADR-024 6-1)', () => {
+  it('asks again, once, when the free route gives way to zero data retention', async () => {
+    // Consent given to the free Nemotron route, which let the provider
+    // train, names that route: once the deployment's zero-data-retention
+    // route serves every plan, that consent is refused and asked again, and
+    // consent to an older copy is refused too.
+    const free = 'nvidia/nemotron-3.5-super-vl:free';
+    const { call, env, projectId } = await seed({
+      ...FLAGS_ON,
+      AI_MODEL: free,
+      AI_DEPLOYMENT_FREE_ENABLED: 'true',
+      AI_ENCRYPTED_FREE_TRAINING_ENABLED: 'true'
+    });
+    const upstream = stubProvider();
+    const statusRoute = async () =>
+      assistantConsentRoute(
+        (await (
+          await call('GET', '/api/assistant/status')
+        ).json()) as Parameters<typeof assistantConsentRoute>[0]
+      );
+    const freeRoute = await statusRoute();
+    const consentPath = `/api/e2ee/assistant-consents/${projectId}`;
+    const send = (route: string, sequence: number, copyVersion: number) =>
+      call('POST', CONSENTED_ASSISTANT_PROPOSAL_PATH, {
+        body: {
+          ...proposal(projectId),
+          expectedConsent: assistantConsentVersion({
+            route,
+            sequence,
+            copyVersion
+          })
+        }
+      });
+    expect(
+      (
+        await call('PUT', consentPath, {
+          body: await consentBody(projectId, 1, { route: freeRoute })
+        })
+      ).status
+    ).toBe(200);
+
+    Object.assign(env, {
+      AI_ZDR_MODEL: 'thinkingmachines/inkling-2-mini',
+      AI_ZDR_PROVIDER_ORDER: 'primeintellect/flex',
+      AI_ZDR_FALLBACK_MODEL: 'minimax/minimax-m3.1-flash',
+      AI_ZDR_FALLBACK_PROVIDER_ORDER: 'inferact-vllm/nvfp4'
+    });
+    const status = (await (
+      await call('GET', '/api/assistant/status')
+    ).json()) as Record<string, unknown>;
+    expect(status).toMatchObject({
+      model: 'thinkingmachines/inkling-2-mini',
+      zeroDataRetention: true
+    });
+    expect(status).not.toHaveProperty('encryptedProjectMayTrain');
+    const zdrRoute = await statusRoute();
+    expect(zdrRoute).not.toBe(freeRoute);
+
+    const refused = await send(freeRoute, 1, ASSISTANT_CONSENT_COPY_VERSION);
+    expect(refused.status).toBe(409);
+    expect(await codeOf(refused)).toBe(
+      ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE
+    );
+    // A consent to the ZDR route under the previous copy is not honoured.
+    expect(
+      (
+        await call('PUT', consentPath, {
+          body: await consentBody(projectId, 2, {
+            route: zdrRoute,
+            copyVersion: ASSISTANT_CONSENT_COPY_VERSION - 1
+          })
+        })
+      ).status
+    ).toBe(200);
+    expect(
+      (await send(zdrRoute, 2, ASSISTANT_CONSENT_COPY_VERSION - 1)).status
+    ).toBe(409);
+    expect(upstream).not.toHaveBeenCalled();
+
+    expect(
+      (
+        await call('PUT', consentPath, {
+          body: await consentBody(projectId, 3, { route: zdrRoute })
+        })
+      ).status
+    ).toBe(200);
+    const sent = await send(zdrRoute, 3, ASSISTANT_CONSENT_COPY_VERSION);
+    expect(sent.status).toBe(200);
+    await sent.text();
+    const [, init] = upstream.mock.calls[0]!;
+    expect(JSON.parse(init?.body as string)).toMatchObject({
+      model: 'thinkingmachines/inkling-2-mini',
+      provider: {
+        order: ['primeintellect/flex'],
+        allow_fallbacks: false,
+        zdr: true,
+        data_collection: 'deny'
+      }
+    });
+  });
+
   it('requires consent to the free model training policy and keeps both provider requests free', async () => {
     const model = 'nvidia/nemotron-3.5-super-vl:free';
     const { call, projectId } = await seed({

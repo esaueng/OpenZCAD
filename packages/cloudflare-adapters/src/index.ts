@@ -5,10 +5,13 @@ export {
   accountTier,
   accountAiLimits,
   premiumMonthlyCostCeilingMicroUsd,
+  freeMonthlyCostCeilingMicroUsd,
+  zeroDataRetentionRouteConfigured,
   syncStoredAccountLimits,
   FREE_MONTHLY_AI_CREDITS,
   PREMIUM_MONTHLY_AI_CREDITS,
-  DEFAULT_PREMIUM_MONTHLY_COST_CEILING_USD
+  DEFAULT_PREMIUM_MONTHLY_COST_CEILING_USD,
+  DEFAULT_FREE_MONTHLY_COST_CEILING_USD
 } from './account-tiers';
 import {
   E2EE_MIGRATION_CODES,
@@ -347,16 +350,28 @@ export interface CloudflareEnv {
    */
   AI_STREAM_IDLE_TIMEOUT_MS?: string;
   /**
-   * Premium's zero-data-retention route. Unset, Premium uses the deployment
-   * model like Free. Each model is pinned to one OpenRouter endpoint tag
-   * (`provider/tag`) with fallbacks, data collection and retention off.
+   * The built-in assistant's zero-data-retention route, for every account
+   * tier. Unset, the deployment model serves everyone (self-hosting). Each
+   * model is pinned to one OpenRouter endpoint tag (`provider/tag`) with
+   * fallbacks, data collection and retention off.
+   */
+  AI_ZDR_MODEL?: string;
+  AI_ZDR_PROVIDER_ORDER?: string;
+  /** Used for the one retry after a provider error, stall or timeout. */
+  AI_ZDR_FALLBACK_MODEL?: string;
+  AI_ZDR_FALLBACK_PROVIDER_ORDER?: string;
+  /** Per-request OpenRouter price ceilings, US dollars per million tokens. */
+  AI_ZDR_MAX_PROMPT_PRICE?: string;
+  AI_ZDR_MAX_COMPLETION_PRICE?: string;
+  /**
+   * Older names of the `AI_ZDR_*` route (#2519, when only Premium took it).
+   * Read only when no `AI_ZDR_*` model or endpoint variable is set, so a
+   * Worker deployed with them keeps its route.
    */
   AI_PREMIUM_MODEL?: string;
   AI_PREMIUM_PROVIDER_ORDER?: string;
-  /** Used for the one retry after a provider error, stall or timeout. */
   AI_PREMIUM_FALLBACK_MODEL?: string;
   AI_PREMIUM_FALLBACK_PROVIDER_ORDER?: string;
-  /** Per-request OpenRouter price ceilings, US dollars per million tokens. */
   AI_PREMIUM_MAX_PROMPT_PRICE?: string;
   AI_PREMIUM_MAX_COMPLETION_PRICE?: string;
   /** Monthly assistant credits: Free (default 25) and Premium (default 250). */
@@ -364,13 +379,27 @@ export interface CloudflareEnv {
   AI_PREMIUM_MONTHLY_CREDITS?: string;
   /** Premium's hidden monthly provider spend ceiling in US dollars (1.50). */
   AI_PREMIUM_MONTHLY_COST_CEILING_USD?: string;
+  /**
+   * Free's hidden monthly provider spend ceiling in US dollars (0.30). It
+   * applies where the zero-data-retention route is configured, or where
+   * this variable is set.
+   */
+  AI_FREE_MONTHLY_COST_CEILING_USD?: string;
   /** Secret used to HMAC public assistant identities. */
   AI_IDENTITY_PEPPER?: string;
   /** Comma-separated authenticated emails allowed to use deployment AI spend. */
   AI_DEPLOYMENT_ALLOWED_EMAILS?: string;
-  /** Allow all verified accounts to use a free OpenRouter deployment model. */
+  /**
+   * Self-hosting: allow all verified accounts to use a free OpenRouter
+   * deployment model. A configured zero-data-retention route serves every
+   * verified account without it.
+   */
   AI_DEPLOYMENT_FREE_ENABLED?: string;
-  /** Allow the public free model's data policy for explicitly consented encrypted projects. */
+  /**
+   * Self-hosting: allow the public free model's data policy for explicitly
+   * consented encrypted projects. Ignored while the zero-data-retention
+   * route is configured.
+   */
   AI_ENCRYPTED_FREE_TRAINING_ENABLED?: string;
   /** Server-only comma-separated verified account emails with Premium access. */
   PREMIUM_USER_EMAILS?: string;

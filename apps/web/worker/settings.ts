@@ -1,4 +1,8 @@
-import { accountTier, cachedSchemaProbe } from '@openzcad/cloudflare-adapters';
+import {
+  accountTier,
+  cachedSchemaProbe,
+  zeroDataRetentionRouteConfigured
+} from '@openzcad/cloudflare-adapters';
 import {
   CLOUD_AUTOSAVE_DELAY_BOUNDS,
   DEFAULT_APP_SETTINGS,
@@ -37,6 +41,7 @@ import {
 } from './assistant';
 import { isPrivateHostname } from './privateNetwork';
 import { HttpError } from './validation';
+import { builtInAssistantAllowedFor } from './assistantDataConsent';
 import { SharingRequestError } from './sharing';
 
 interface SettingsRow {
@@ -531,6 +536,9 @@ export function parseUpdateAppSettingsRequest(
           MAX_CUSTOM_INSTRUCTIONS,
           true
         )
+        // The built-in assistant's opt-in is not a setting: any
+        // `dataConsent` a client sends here (a preview build's) is dropped,
+        // and only PUT /api/settings/assistant-data-consent writes it.
       },
       experiments: {
         directManipulation:
@@ -765,18 +773,13 @@ function credentialMetadata(
 }
 
 /**
- * The built-in assistant as this account gets it: Premium's
- * zero-data-retention route when the deployment configures one, the
- * deployment model otherwise. An encrypted project's consent binds the
- * model named here.
+ * The built-in assistant as every account gets it: the deployment's
+ * zero-data-retention route when it configures one, for Free and Premium
+ * alike, and the deployment model otherwise. An encrypted project's
+ * consent binds the model named here.
  */
-function deploymentEffective(
-  env: CloudflareEnv,
-  email?: string
-): EffectiveAssistantSettings {
-  const status = getAssistantStatus(env, {
-    premium: accountTier(env, email) === 'premium'
-  });
+function deploymentEffective(env: CloudflareEnv): EffectiveAssistantSettings {
+  const status = getAssistantStatus(env);
   return {
     ...status,
     source: 'deployment',
@@ -799,6 +802,9 @@ export function deploymentAssistantAllowed(
     return false;
   }
   return (
+    // The zero-data-retention route serves every verified account; plans
+    // differ only in their allowances.
+    zeroDataRetentionRouteConfigured(env) ||
     deploymentUsesFreeOpenRouter(env) ||
     accountTier(env, email) === 'premium' ||
     (env.AI_DEPLOYMENT_ALLOWED_EMAILS?.split(',')
@@ -853,7 +859,7 @@ function unboundAssistantStatus(
     // through the defaults (assistant off), and would otherwise be shown that
     // personal default instead of the model the deployment actually serves.
     if (settings.assistant.credentialSource === 'deployment') {
-      return { ...deploymentEffective(env, email), configured: false };
+      return { ...deploymentEffective(env), configured: false };
     }
     return {
       configured: false,
@@ -865,9 +871,9 @@ function unboundAssistantStatus(
   }
   if (settings.assistant.credentialSource === 'deployment') {
     return deploymentAssistantAllowed(email, env)
-      ? deploymentEffective(env, email)
+      ? deploymentEffective(env)
       : {
-          ...deploymentEffective(env, email),
+          ...deploymentEffective(env),
           configured: false
         };
   }
@@ -887,6 +893,13 @@ export async function resolveUserAssistant(
 ): Promise<{
   effective: EffectiveAssistantSettings;
   runtime: AssistantRuntimeConfig | null;
+  /**
+   * The account allowed requests to the built-in assistant, for the
+   * current opt-in copy, in its own record (`assistantDataConsent.ts`),
+   * never its settings. The proposal route refuses a built-in request
+   * without it; a personal key does not need it.
+   */
+  builtInAllowed: boolean;
 }> {
   const { settings } = await readSettings(userId, env);
   const resolved = await resolveAssistantFromSettings(
@@ -897,7 +910,10 @@ export async function resolveUserAssistant(
   );
   return {
     ...resolved,
-    effective: withAssistantEndpoint(resolved.effective, settings, env)
+    effective: withAssistantEndpoint(resolved.effective, settings, env),
+    builtInAllowed:
+      resolved.effective.source === 'deployment' &&
+      (await builtInAssistantAllowedFor(env.DB, userId))
   };
 }
 
@@ -925,9 +941,9 @@ async function resolveAssistantFromSettings(
   if (settings.assistant.credentialSource === 'deployment') {
     return {
       effective: deploymentAssistantAllowed(email, env)
-        ? deploymentEffective(env, email)
+        ? deploymentEffective(env)
         : {
-            ...deploymentEffective(env, email),
+            ...deploymentEffective(env),
             configured: false
           },
       runtime: null

@@ -42,11 +42,14 @@ effective allowances. Until billing exists, Premium is by invitation and
 
 Premium will cost $10 a month or $50 a year. Its AI allowance is credits, not
 requests per window: the table's **AI credits per month** row reads 25 / 250,
-and **Private AI (zero data retention)** reads No / Yes. The Yes is
+and **Private AI (zero data retention)** reads Yes / Yes, since the built-in
+assistant takes the same zero-data-retention route on both plans. Premium's
+pitch is 10× the credits, more storage and more requests at once. The Yes is
 configuration, not a tier default, so the test also checks that both official
-configurations set `AI_PREMIUM_MODEL` and `AI_PREMIUM_PROVIDER_ORDER`.
+configurations set the `AI_ZDR_*` route and no longer set the free route's
+switches (`AI_DEPLOYMENT_FREE_ENABLED`, `AI_ENCRYPTED_FREE_TRAINING_ENABLED`).
 
-## AI credits and Premium's private route (shipped)
+## AI credits and the private route (shipped)
 
 - **Credits.** 25 a month on Free, 250 on Premium, resetting on the 1st at
   00:00 UTC until billing periods exist. A message costs 1, or 3 with
@@ -56,16 +59,26 @@ configurations set `AI_PREMIUM_MODEL` and `AI_PREMIUM_PROVIDER_ORDER`.
   exact preflight, once per message and 20 times a month. The assistant panel
   shows what is left and when it resets; out of credits, Free is pointed
   here.
-- **Private AI.** Premium's built-in assistant goes to Inkling 2 Mini on
-  PrimeIntellect's flex endpoint, retrying a provider failure on MiniMax M3.1
-  Flash on Inferact, each pinned with zero data retention and data collection
-  denied. Live CAD tests chose them: Inkling 2 Mini on that endpoint passed
-  39/40 requests (all 8 drawings) with no hangs; MiniMax on Inferact 13/20 at
-  about 2 s; every other host did much worse.
-- **Spend.** Each Premium request's reported cost is recorded and Premium
-  stops for the month at $1.50 of it, with the same out-of-credits answer.
+- **Private AI, on both plans.** The built-in assistant goes to Inkling 2
+  Mini on PrimeIntellect's flex endpoint, retrying a provider failure on
+  MiniMax M3.1 Flash on Inferact, each pinned with zero data retention and
+  data collection denied. #2519 gave it to Premium; the owner then moved Free
+  onto the same route, replacing the free Nemotron model, whose route let
+  NVIDIA log prompts and train on them. Live CAD tests chose them: Inkling 2
+  Mini on that endpoint passed 39/40 requests (all 8 drawings) with no hangs;
+  MiniMax on Inferact 13/20 at about 2 s; the free Nemotron model's paid twin
+  4/20; every other host did much worse. The route's variables are
+  `AI_ZDR_*`, with the older `AI_PREMIUM_*` names still read.
+- **Spend.** Each request's reported cost is recorded and the account stops
+  for the month at $0.30 of it on Free (`AI_FREE_MONTHLY_COST_CEILING_USD`)
+  or $1.50 on Premium, with the same out-of-credits answer.
+- **Asking first.** The built-in assistant asks once per account before its
+  first request, with **Use AI** and **Don’t use AI**, and the Worker refuses
+  built-in requests until the account allows it. Settings › AI Assistant
+  changes the answer.
 
-Details: [AI assistant › Credits](../ai-assistant.md#credits).
+Details: [AI assistant › Credits](../ai-assistant.md#credits) and
+[Asking first](../ai-assistant.md#asking-first).
 
 ## Billing (next)
 

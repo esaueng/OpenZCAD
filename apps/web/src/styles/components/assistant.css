@@ -1317,3 +1317,46 @@
 .assistant-consent-stop:focus-visible {
   color: var(--color-text);
 }
+
+/* The account's one-time opt-in before the built-in assistant's first
+   request: what is sent, who receives it, and a plain way to say no. */
+.assistant-optin {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: var(--border-strong);
+  border-radius: var(--radius-lg);
+}
+
+.assistant-optin h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+
+.assistant-optin p {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+
+.assistant-optin-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+
+.assistant-optin p.assistant-optin-error {
+  color: var(--color-error-text);
+}
+
+/* "Saving “Don’t use AI”…": the AI is already off on this device. */
+.assistant-optin p.assistant-optin-status {
+  color: var(--color-text);
+}

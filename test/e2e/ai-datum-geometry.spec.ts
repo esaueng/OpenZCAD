@@ -432,7 +432,7 @@ test('AI creates and updates measured face/vertex datums and all axis consumers 
   const document = await fixture();
   await open(page, document);
   let requests = 0;
-  await page.route('**/api/assistant/proposals', async (route) => {
+  await page.route('**/api/assistant/proposals*', async (route) => {
     const request = route.request().postDataJSON() as {
       digest: CadDocumentDigest;
       operations: string[];
@@ -615,7 +615,7 @@ for (const refusal of ['invented face', 'collinear points'] as const) {
     test.setTimeout(120_000);
     const errors = health(page);
     await open(page, await fixture());
-    await page.route('**/api/assistant/proposals', async (route) => {
+    await page.route('**/api/assistant/proposals*', async (route) => {
       const { digest } = route.request().postDataJSON() as {
         digest: CadDocumentDigest;
       };

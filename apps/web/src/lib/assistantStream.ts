@@ -17,9 +17,13 @@ import {
 } from './api';
 import {
   CONSENTED_ASSISTANT_PROPOSAL_PATH,
+  ASSISTANT_DATA_CONSENT_REQUIRED_CODE,
+  ASSISTANT_INTENDED_ROUTE_PARAM,
+  ASSISTANT_ROUTE_MISMATCH_CODE,
   ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
   assistantConsentVersion,
-  type AssistantCreditStatus
+  type AssistantCreditStatus,
+  type AssistantIntendedRoute
 } from '@openzcad/shared';
 import { loadLocalAppSettings } from './appSettings';
 import {
@@ -55,11 +59,29 @@ interface AssistantStreamOptions {
    * message's one free retry, the failure appended to the request.
    */
   check?(reply: AssistantReply): Promise<AssistantReplyCheck>;
+  /**
+   * The caller's gate, asked before every attempt (the free retry
+   * included): why nothing may be sent now, or null. A refusal sends
+   * nothing and throws `AI_SEND_BLOCKED`. A decline also aborts `signal`,
+   * which stops an attempt already past this check before it is sent.
+   */
+  sendBlocked?(): string | null;
+  /**
+   * The route this request means to reach, read immediately after
+   * `sendBlocked` before every attempt and stated in the query
+   * (`route=builtin|personal`). The Worker refuses one its saved settings
+   * do not select ({@link ASSISTANT_ROUTE_MISMATCH_CODE}). Absent: none is
+   * stated, as an older client sends.
+   */
+  intendedRoute?(): AssistantIntendedRoute | undefined;
 }
 
 export type AssistantStreamErrorCode =
   | 'AI_E2EE_PROJECT'
   | typeof ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE
+  | typeof ASSISTANT_DATA_CONSENT_REQUIRED_CODE
+  | typeof ASSISTANT_ROUTE_MISMATCH_CODE
+  | 'AI_SEND_BLOCKED'
   | 'AI_CREDITS_EXHAUSTED'
   | 'AI_EMPTY_REPLY'
   | 'AI_INVALID_JSON'
@@ -187,7 +209,7 @@ export interface AssistantStatus {
   encryptedProjectMayTrain?: true;
   /** Where requests go; an encrypted project's consent binds it. */
   endpoint?: string;
-  /** Premium's built-in route: zero data retention, no data collection. */
+  /** The built-in zero-data-retention route, for every plan: no data kept, none collected. */
   zeroDataRetention?: true;
   /** This month's credits, for the deployment's assistant only. */
   credits?: AssistantCreditStatus;
@@ -771,9 +793,13 @@ async function sendBoundRetry(
 function retryUrl(
   path: string,
   retry: RetryPlan | undefined,
-  feedbackAppended: boolean
+  feedbackAppended: boolean,
+  route?: AssistantIntendedRoute
 ): string {
   const query = new URLSearchParams({
+    // The route this request means to reach (review round 6): in the query
+    // for the same reasons.
+    ...(route ? { [ASSISTANT_INTENDED_ROUTE_PARAM]: route } : {}),
     // A Worker that names no request cannot bind a retry to one.
     ...(retry?.requestId
       ? { retryOf: retry.requestId, retryReason: retry.reason }
@@ -818,6 +844,18 @@ async function streamAssistantReplyAttempt(
   if (block !== null) {
     throw new AssistantStreamError('AI_E2EE_PROJECT', blockMessage(block));
   }
+  const refusal = options.sendBlocked?.() ?? null;
+  if (refusal !== null) {
+    throw new AssistantStreamError('AI_SEND_BLOCKED', refusal);
+  }
+  // Read in the same turn as the gate's answer, which was given for it.
+  const route = options.intendedRoute?.();
+  // Stopped (a "Don't use AI" trips the caller's signal): nothing is sent.
+  // `desktopFetch` checks the signal again immediately before the send,
+  // after readying a native credential and before a retry after a 401.
+  if (options.signal?.aborted) {
+    throw new DOMException('The operation was aborted.', 'AbortError');
+  }
   // Left as it was when the failure text does not fit, or there is none.
   const prompt = retryPrompt(request.prompt, retry?.feedback);
   let response: Response;
@@ -832,7 +870,8 @@ async function streamAssistantReplyAttempt(
           ? CONSENTED_ASSISTANT_PROPOSAL_PATH
           : '/api/assistant/proposals',
         retry,
-        prompt !== request.prompt
+        prompt !== request.prompt,
+        route
       ),
       assistantProjectRequest(
         projectId,
@@ -898,6 +937,33 @@ async function streamAssistantReplyAttempt(
       throw new AssistantStreamError(
         ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
         error.error ?? 'Assistant consent changed for this project.',
+        requestId
+      );
+    }
+    if (
+      response.status === 403 &&
+      error?.code === ASSISTANT_DATA_CONSENT_REQUIRED_CODE
+    ) {
+      // The account has not allowed the built-in assistant (or declined
+      // it, perhaps on another device): nothing was sent, nothing to retry.
+      throw new AssistantStreamError(
+        ASSISTANT_DATA_CONSENT_REQUIRED_CODE,
+        error.error ??
+          'Choose whether to use the built-in AI first. Nothing was sent to the provider.',
+        requestId
+      );
+    }
+    if (
+      response.status === 409 &&
+      error?.code === ASSISTANT_ROUTE_MISMATCH_CODE
+    ) {
+      // The account's settings select another route than this page's copy
+      // of them (changed in another tab, say): nothing was sent, and
+      // nothing is resent; the caller reads the settings again.
+      throw new AssistantStreamError(
+        ASSISTANT_ROUTE_MISMATCH_CODE,
+        error.error ??
+          'Your AI assistant settings changed. Check them before sending again. Nothing was sent to the provider.',
         requestId
       );
     }

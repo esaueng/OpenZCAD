@@ -40,6 +40,8 @@ import {
 } from '@openzcad/ai-contracts';
 import { createGrowingHolderHoleProposal } from '@openzcad/command-system';
 import {
+  ASSISTANT_DATA_CONSENT_REQUIRED_CODE,
+  ASSISTANT_ROUTE_MISMATCH_CODE,
   ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -127,6 +129,12 @@ import {
   AssistantConsentChip,
   AssistantConsentDialog
 } from './AssistantConsentDialog';
+import { AssistantOptIn } from './AssistantOptIn';
+import type { BuiltInAssistantSendGate } from '../../lib/assistant/builtInAssistantConsent';
+import {
+  ASSISTANT_OPT_IN_CHECKING,
+  ASSISTANT_OPT_IN_PENDING
+} from '../../lib/assistant/dataConsentCopy';
 
 /** About › Plans, which a Free account out of credits is pointed to. */
 const AboutDialog = lazyWithStaleChunkNotice(() =>
@@ -266,6 +274,52 @@ interface AssistantPanelProps {
    * A plaintext project has no gate and nothing about it changes.
    */
   consent?: AssistantConsentGate | null;
+  /**
+   * Set while the account has not allowed the built-in assistant (or
+   * declined it, or its answer is still being read): the panel asks with
+   * the opt-in card, sends nothing, and hands the answer back to be stored
+   * as the account's own record. Null for a personal key, which needs no
+   * opt-in, and once allowed.
+   */
+  optIn?: {
+    onChoose(allowed: boolean): void;
+    /** The account's answer is still being read: nothing to ask yet. */
+    loading?: boolean;
+    /** Why the answer could not be read or saved. */
+    error?: string | null;
+    /** An answer is being saved: neither choice is taken meanwhile. */
+    saving?: boolean;
+    /** "Use AI" cannot be taken yet (`AssistantOptIn`). */
+    allowUnavailable?: boolean;
+    /** Try again cannot be taken yet (`AssistantOptIn`). */
+    retryUnavailable?: boolean;
+    /** A "Don't use AI" is on its way: shown as Saving…. */
+    declineSaving?: boolean;
+    /** Sends the answer whose save failed again; absent when none did. */
+    onRetry?: () => void;
+    /**
+     * Reads the account's answer again after a failed read; absent while
+     * the last read did not fail.
+     */
+    onReload?: () => void;
+  } | null;
+  /**
+   * The Worker refused a request for want of the opt-in (answered "Don't
+   * use AI" on another device, say): the account's answer is read again.
+   */
+  onDataConsentRefused?(): void;
+  /**
+   * The Worker refused a request whose route the account's saved settings
+   * do not select (switched in another tab, say): the settings and the
+   * opt-in are read again. Nothing is resent.
+   */
+  onRouteMismatch?(): void;
+  /**
+   * The live gate on the built-in AI (`createBuiltInAssistantSendGate`):
+   * asked at the moment of every send, and its signal aborts a turn in
+   * progress the moment the account says "Don't use AI".
+   */
+  builtInGate?: BuiltInAssistantSendGate | null;
 }
 
 function withDrawing(
@@ -429,7 +483,11 @@ export function AssistantPanel({
   onDraft,
   onActivity,
   disabledReason = null,
-  consent = null
+  consent = null,
+  optIn = null,
+  onDataConsentRefused,
+  onRouteMismatch,
+  builtInGate = null
 }: AssistantPanelProps) {
   const hideKey = useKeymap().label('assistant-toggle');
   const [analyzedDocument, setAnalyzedDocument] =
@@ -524,7 +582,10 @@ export function AssistantPanel({
     [selection]
   );
   const thinking = conversation.status === 'thinking';
-  const configured = !disabledReason && (status?.configured ?? false);
+  // Until the account answers the opt-in, the assistant sends nothing.
+  const optInRequired = optIn !== null;
+  const configured =
+    !disabledReason && !optInRequired && (status?.configured ?? false);
   // Who an encrypted project's request would go to; its consent names it.
   const consentRoute = status ? assistantConsentRoute(status) : null;
   const consentAllowed = Boolean(
@@ -535,25 +596,56 @@ export function AssistantPanel({
     route: string;
     label: string;
     mayTrain: boolean;
+    zeroDataRetention: boolean;
     resolve(allowed: boolean): void;
   } | null>(null);
   const consentRef = useRef(consent);
   consentRef.current = consent;
+  const optInRef = useRef(optIn);
+  optInRef.current = optIn;
+  const builtInGateRef = useRef(builtInGate);
+  builtInGateRef.current = builtInGate;
+  /**
+   * The panel's one gate on reaching the built-in AI: why nothing may be
+   * sent to the provider now, or null when it may. It is
+   * `builtInAssistantMaySend` (`builtInAssistantConsent.ts`), read live
+   * from the store through `builtInGate` at the moment of sending, and
+   * from the last render's `optIn` as well. Every path that can reach the
+   * provider goes through `send`, which asks it before the request and
+   * sends under the gate's signal, and the stream asks it again before
+   * each attempt, the free retry included; every button that sends is
+   * disabled while it refuses. The send entry points are enumerated in
+   * AssistantPanel.optIn.test.tsx.
+   */
+  const builtInSendRefusal = useCallback(
+    (): string | null =>
+      builtInGateRef.current?.refusal() ??
+      (optInRef.current
+        ? `${ASSISTANT_OPT_IN_PENDING} Nothing was sent.`
+        : null),
+    []
+  );
+  const sendBlocked = optIn !== null;
   const consentStatusRef = useRef(status);
   consentStatusRef.current = status;
   const unavailable =
     Boolean(disabledReason) ||
+    optInRequired ||
     (status ? !status.configured : statusError !== null);
   // Worded at render: signing in changes what the user can do about it.
   const statusNotice = disabledReason
     ? disabledReason
-    : status && !status.configured
-      ? unconfiguredAssistantMessage({
-          provider: status.provider,
-          signedIn,
-          dev: import.meta.env.DEV
-        })
-      : statusError;
+    : optInRequired
+      ? optIn?.loading
+        ? ASSISTANT_OPT_IN_CHECKING
+        : ASSISTANT_OPT_IN_PENDING
+      : status && !status.configured
+        ? unconfiguredAssistantMessage({
+            provider: status.provider,
+            signedIn,
+            dev: import.meta.env.DEV
+          })
+        : statusError;
   const entries = conversation.entries;
   const autoParameterizeProposal =
     autoParameterizeResult?.document === doc &&
@@ -701,6 +793,8 @@ export function AssistantPanel({
           route,
           label: describeAssistantRoute(current),
           mayTrain: current.encryptedProjectMayTrain === true,
+          zeroDataRetention:
+            current.source !== 'personal' && current.zeroDataRetention === true,
           resolve: settle
         });
       });
@@ -1014,6 +1108,14 @@ export function AssistantPanel({
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
+      // "Don't use AI" stops this turn wherever it is: before the send,
+      // while a native credential is readied, before any retry, or while
+      // the reply streams.
+      const gateSignal = builtInGateRef.current?.signal() ?? null;
+      const stopForDecline = () => controller.abort(gateSignal?.reason);
+      if (gateSignal?.aborted) stopForDecline();
+      else
+        gateSignal?.addEventListener('abort', stopForDecline, { once: true });
       setNotice(null);
       setProgress({ stage: 'reading', text: '' });
       // Drop any live preview: it belongs to a proposal this turn supersedes.
@@ -1083,6 +1185,10 @@ export function AssistantPanel({
         }
         if ('refusal' in consented) throw new Error(consented.refusal);
         if (consentRef.current) consentedRequestRef.current = controller;
+        // The built-in AI's opt-in, asked at the send: an answer can change
+        // (a decline lost to another tab, say) while this turn was waiting.
+        const refusal = builtInSendRefusal();
+        if (refusal) throw new Error(refusal);
         // One immutable snapshot per turn: if the selection or document changes
         // while the provider is thinking, this turn still means what it meant
         // when it was sent.
@@ -1116,6 +1222,11 @@ export function AssistantPanel({
           },
           {
             signal: controller.signal,
+            // Asked again before every attempt, the free retry included.
+            sendBlocked: builtInSendRefusal,
+            // Stated to the Worker, which refuses a route the account's
+            // saved settings do not select (review round 6).
+            intendedRoute: () => builtInGateRef.current?.intendedRoute(),
             // The reply is one JSON object, so until it closes the only honest
             // progress is the fields already on the wire.
             onDelta: (partial) => setProgress(readAssistantProgress(partial)),
@@ -1160,6 +1271,21 @@ export function AssistantPanel({
           setCredits(error.credits);
         }
         if (
+          error instanceof AssistantStreamError &&
+          error.code === ASSISTANT_DATA_CONSENT_REQUIRED_CODE
+        ) {
+          onDataConsentRefused?.();
+        }
+        if (
+          error instanceof AssistantStreamError &&
+          error.code === ASSISTANT_ROUTE_MISMATCH_CODE
+        ) {
+          // The account's settings select another route than this page's
+          // copy: read them and the opt-in again and show what the account
+          // holds. Nothing is resent.
+          onRouteMismatch?.();
+        }
+        if (
           !controller.signal.aborted &&
           error instanceof AssistantStreamError &&
           error.code === ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE
@@ -1189,6 +1315,7 @@ export function AssistantPanel({
         });
         setAnnouncement(`Failed. ${message.split('\n')[0]}`);
       } finally {
+        gateSignal?.removeEventListener('abort', stopForDecline);
         // Charged, retried or refunded: the line says what is left now.
         if (reachedProvider && !controller.signal.aborted) refreshCredits();
       }
@@ -1202,7 +1329,10 @@ export function AssistantPanel({
       findDirectSuggestion,
       ensureConsent,
       effectiveAssistant,
-      refreshCredits
+      refreshCredits,
+      onDataConsentRefused,
+      onRouteMismatch,
+      builtInSendRefusal
     ]
   );
 
@@ -1248,7 +1378,7 @@ export function AssistantPanel({
 
   function sendAnswers(entry: AssistantQuestionsEntry) {
     const answers = collectedAnswers(entry);
-    if (answers.length === 0 || thinking) {
+    if (answers.length === 0 || thinking || builtInSendRefusal()) {
       return;
     }
     const text = allQuestionsAnswered(entry)
@@ -1379,6 +1509,7 @@ export function AssistantPanel({
   }
 
   function retry(ask: AssistantUserEntry) {
+    if (builtInSendRefusal()) return;
     // A drawing whose bytes aged out of storage cannot be resent; the words
     // can.
     const attachments = ask.attachments.filter(
@@ -1698,7 +1829,7 @@ export function AssistantPanel({
         <Turn role="assistant" at={entry.at} key={entry.id}>
           <QuestionCard
             entry={entry}
-            busy={thinking}
+            busy={thinking || sendBlocked}
             onAnswer={(questionId, value) =>
               dispatch({
                 type: 'answer',
@@ -1752,16 +1883,18 @@ export function AssistantPanel({
                 <button
                   type="button"
                   className="assistant-primary"
-                  disabled={thinking}
+                  disabled={thinking || sendBlocked}
                   title={`Send "${smallerRetry.text}"`}
-                  onClick={() => void send(smallerRetry.text, [])}
+                  onClick={() => {
+                    if (!builtInSendRefusal()) void send(smallerRetry.text, []);
+                  }}
                 >
                   {smallerRetry.label}
                 </button>
               )}
               <button
                 type="button"
-                disabled={thinking}
+                disabled={thinking || sendBlocked}
                 title={`Send "${remedies.text}" again`}
                 onClick={() => retry(remedies)}
               >
@@ -1971,10 +2104,27 @@ export function AssistantPanel({
             {notice}
           </p>
         )}
-        {!configured && statusNotice && (
-          <p className="assistant-notice" role="status">
-            {statusNotice}
-          </p>
+        {optInRequired && !disabledReason && !optIn?.loading ? (
+          <AssistantOptIn
+            zeroDataRetention={status?.zeroDataRetention === true}
+            provider={status?.provider ?? ''}
+            model={status?.model ?? ''}
+            error={optIn?.error ?? null}
+            saving={optIn?.saving ?? false}
+            allowUnavailable={optIn?.allowUnavailable ?? false}
+            retryUnavailable={optIn?.retryUnavailable ?? false}
+            declineSaving={optIn?.declineSaving ?? false}
+            onChoose={(allowed) => optIn?.onChoose(allowed)}
+            onRetry={optIn?.onRetry}
+            onReload={optIn?.onReload}
+          />
+        ) : (
+          !configured &&
+          statusNotice && (
+            <p className="assistant-notice" role="status">
+              {statusNotice}
+            </p>
+          )
         )}
         {configured && credits && credits.remaining === 0 && (
           <p className="assistant-notice assistant-credits-out" role="status">
@@ -2143,6 +2293,7 @@ export function AssistantPanel({
         <AssistantConsentDialog
           routeLabel={consentPrompt.label}
           mayTrain={consentPrompt.mayTrain}
+          zeroDataRetention={consentPrompt.zeroDataRetention}
           error={consent.error}
           onAllow={async () => {
             if (await consent.allow(consentPrompt.route)) {

@@ -6,6 +6,12 @@ import {
 } from '../lib/assistantStream';
 import { assistantPersonalRowsShown } from '../lib/settingsSections';
 import { currentAssistantStatus } from '../lib/assistantSettingsStatus';
+import {
+  ASSISTANT_OPT_IN_CHOICE,
+  ASSISTANT_OPT_IN_DECLINE_SAVING,
+  ASSISTANT_OPT_IN_SENT
+} from '../lib/assistant/dataConsentCopy';
+import { useBuiltInAssistantConsent } from '../lib/assistant/builtInAssistantConsent';
 import { ExternalAnchor } from './ExternalAnchor';
 import { MoreText } from './MoreText';
 import {
@@ -28,6 +34,22 @@ const CREDENTIAL_OPTIONS: readonly SegmentOption<
 const SENT = 'Your prompts, conversation, model context and attachments go to';
 const FREE_MODEL_NOTICE = 'Free to use, with usage limits.';
 const CONFIDENTIAL = 'Don’t send anything confidential.';
+/**
+ * The built-in assistant on a zero-data-retention route: every plan on
+ * OpenZCAD's own servers. Says what ZDR covers and who still handles the
+ * request, and no more.
+ */
+export const ZERO_DATA_RETENTION_POLICY = `${SENT} the model’s host through OpenRouter, under zero data retention: the host doesn’t store them or the replies, or train on them. OpenRouter processes each request in transit to pass it on.`;
+
+/**
+ * OpenRouter's data policies, linked from either OpenRouter route. One
+ * literal, so the desktop allowlist test sees one link
+ * (`ExternalAnchor.test.tsx`).
+ */
+const OPENROUTER_DATA_POLICIES = {
+  href: 'https://openrouter.ai/docs/guides/privacy/provider-logging',
+  label: 'OpenRouter data policies'
+};
 
 /** The AI section owns its fallback read, independently of account discovery. */
 export function AssistantConnectionSettings({
@@ -94,12 +116,21 @@ export function AssistantConnectionSettings({
           : encryptedProjectUnsupported
             ? 'Unavailable for encrypted projects'
             : 'Configured';
-  const policy =
-    status?.provider === 'openrouter'
+  const zeroDataRetention = status?.zeroDataRetention === true;
+  // The account's own record, not a setting: the toggle writes only it.
+  const dataConsent = useBuiltInAssistantConsent(sessionUserId, !personal);
+  // A "Don't use AI" given here is off at once, before the server has it.
+  const builtInAllowed =
+    dataConsent.consent === 'allowed' && !dataConsent.declining;
+  // "Use AI" (and its Try again) needs a fresh record; "Don't use AI"
+  // needs none.
+  const allowUnavailable = dataConsent.stale || dataConsent.consent === null;
+  const policy = zeroDataRetention
+    ? { text: ZERO_DATA_RETENTION_POLICY, ...OPENROUTER_DATA_POLICIES }
+    : status?.provider === 'openrouter'
       ? {
-          text: `${SENT} OpenRouter and the model’s provider, which may keep them or use them for training.`,
-          href: 'https://openrouter.ai/docs/guides/privacy/provider-logging',
-          label: 'OpenRouter data policies'
+          text: `${SENT} OpenRouter and the model provider this deployment’s operator chose. That provider’s data policy decides whether it keeps them or uses them for training.`,
+          ...OPENROUTER_DATA_POLICIES
         }
       : status?.provider === 'openai'
         ? {
@@ -202,7 +233,8 @@ export function AssistantConnectionSettings({
             ) : (
               <Notice>
                 {free ? `${FREE_MODEL_NOTICE} ` : null}
-                {policy.text} {CONFIDENTIAL}{' '}
+                {policy.text}
+                {zeroDataRetention ? ' ' : ` ${CONFIDENTIAL} `}
                 {policy.href ? (
                   <ExternalAnchor href={policy.href}>
                     {policy.label}
@@ -211,6 +243,66 @@ export function AssistantConnectionSettings({
               </Notice>
             )}
           </div>
+          <SettingRow
+            title="Send requests to the built-in AI"
+            hint={
+              dataConsent.declineSaving
+                ? ASSISTANT_OPT_IN_DECLINE_SAVING
+                : dataConsent.error
+                  ? dataConsent.error
+                  : !sessionUserId
+                    ? 'Sign in to choose: the built-in AI serves signed-in accounts.'
+                    : dataConsent.consent === null
+                      ? 'Checking…'
+                      : builtInAllowed
+                        ? `Allowed. ${ASSISTANT_OPT_IN_CHOICE}`
+                        : dataConsent.consent === 'declined'
+                          ? 'Not allowed: nothing is sent to the built-in AI.'
+                          : 'Not asked yet: the assistant asks before its first request.'
+            }
+            details={{
+              summary: 'What is sent',
+              body: ASSISTANT_OPT_IN_SENT
+            }}
+          >
+            {dataConsent.readFailed ? (
+              // A failed read is never final: this reads again.
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => void dataConsent.reload()}
+              >
+                Reload
+              </button>
+            ) : null}
+            {dataConsent.failedChoice !== null ? (
+              // Sends the answer that failed again, never its opposite.
+              <button
+                type="button"
+                className="secondary"
+                disabled={
+                  dataConsent.saving ||
+                  (dataConsent.failedChoice === true && allowUnavailable)
+                }
+                onClick={() => void dataConsent.retry()}
+              >
+                Try again
+              </button>
+            ) : null}
+            {/* Off the moment "Don't use AI" is given here: nothing is
+                sent while its save is on its way or after it failed, and
+                the hint says which. Turning it on needs a fresh record. */}
+            <Toggle
+              checked={builtInAllowed}
+              label="Send requests to the built-in AI"
+              disabled={
+                !sessionUserId ||
+                dataConsent.saving ||
+                (!builtInAllowed && allowUnavailable)
+              }
+              onChange={(allowed) => void dataConsent.choose(allowed)}
+            />
+          </SettingRow>
         </Group>
       )}
     </>

@@ -45,7 +45,25 @@ Nemotron 3.5 Super VL model through OpenRouter. Once you add `OPENROUTER_API_KEY
 account can use your deployment's built-in assistant**, without Premium
 membership or an email allowlist. Account quotas and shared OpenRouter free-tier
 limits still apply. Prompts, context and selected attachments are sent to the AI
-service under its data policies, as disclosed in Settings.
+service under its data policies, as disclosed in Settings: NVIDIA's free route
+may log prompts and train on them. Each account is asked once, before its first
+built-in request, whether to use the assistant at all.
+
+OpenZCAD's own deployments instead set the zero-data-retention route
+(`AI_ZDR_MODEL`, `AI_ZDR_PROVIDER_ORDER`, `AI_ZDR_FALLBACK_MODEL`,
+`AI_ZDR_FALLBACK_PROVIDER_ORDER`; see [AI assistant](ai-assistant.md#the-private-zero-data-retention-route)),
+which serves every verified account on paid models pinned to endpoints that
+keep no data. Setting it makes `AI_MODEL`, `AI_DEPLOYMENT_FREE_ENABLED` and
+`AI_ENCRYPTED_FREE_TRAINING_ENABLED` irrelevant to built-in requests, needs
+OpenRouter credit on your key, and applies a hidden Free spend ceiling
+(`AI_FREE_MONTHLY_COST_CEILING_USD`, default $0.30 a month per account).
+For strict zero data retention, also set the OpenRouter account behind
+`OPENROUTER_API_KEY` to **ZDR only** for both Google and all other models in
+its [privacy settings](https://openrouter.ai/settings/privacy). Without it,
+OpenRouter admits Safety Retention endpoints (which may keep requests for abuse
+monitoring) to `zdr: true` requests, and no request parameter can exclude them;
+self-serve accounts allow them by default. See
+[AI assistant](ai-assistant.md#the-private-zero-data-retention-route).
 
 For a restricted assistant, set `AI_DEPLOYMENT_FREE_ENABLED` to `"false"` or
 remove it before deploying, then grant access through Premium membership or

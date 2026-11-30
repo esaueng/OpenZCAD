@@ -635,6 +635,15 @@ import {
 } from './lib/e2ee/useEncryptedMemberRole';
 import { useAssistantConsentGate } from './lib/assistant/consentGate';
 import {
+  answerBuiltInAssistantFromPanel,
+  builtInAssistantOptInPending,
+  builtInAssistantRoute,
+  createBuiltInAssistantSendGate,
+  refreshBuiltInAssistantConsent,
+  useBuiltInAssistantConsent
+} from './lib/assistant/builtInAssistantConsent';
+import { ASSISTANT_PERSONAL_KEY_SWITCH_PENDING } from './lib/assistant/dataConsentCopy';
+import {
   retainEncryptionStatus,
   useEncryptionStatus
 } from './lib/e2ee/encryptionStatus';
@@ -2542,6 +2551,7 @@ import {
   saveLocalAppSettings,
   shouldAdoptAccountSettings
 } from './lib/appSettings';
+import { refreshSettingsAfterRouteMismatch } from './lib/cloudSettingsAutosave';
 import { useCommandFold } from './hooks/useCommandFold';
 import { sketchExitEscape } from './lib/interaction/sketchExitConfirm';
 import {
@@ -4898,6 +4908,39 @@ export function App() {
     DISABLED_COLLABORATION_ROLLOUT
   );
   const [session, setSession] = useState<AuthSession | null>(null);
+  // The signed-in account's own answer to the built-in assistant's opt-in,
+  // from its server record: never carried in settings, so another account
+  // signing in on this device starts unasked.
+  // Which assistant a request reaches is the Worker's choice, from the
+  // account's saved settings: a switch to a personal key keeps the
+  // built-in gate in force until that save has landed.
+  const builtInAssistantRouteNow = builtInAssistantRoute({
+    account: session?.userId,
+    selected: appSettings.assistant.credentialSource,
+    saved: accountSettings?.settings.assistant.credentialSource
+  });
+  const builtInAssistantConsent = useBuiltInAssistantConsent(
+    session?.userId,
+    cloudFunctionsEnabled &&
+      appSettings.assistant.enabled &&
+      (builtInAssistantRouteNow === 'built-in' ||
+        builtInAssistantRouteNow === 'switching-to-personal')
+  );
+  // The panel's live gate on the built-in AI, read at every send: the
+  // account, this device's selection and the saved one, all from refs.
+  const builtInAssistantGate = useMemo(
+    () =>
+      createBuiltInAssistantSendGate(() => ({
+        account: sessionRef.current?.userId,
+        selected: appSettingsRef.current.assistant.credentialSource,
+        saved:
+          accountSettingsRef.current?.settings.assistant.credentialSource ??
+          null
+      })),
+    // The refs are stable; the gate reads them at each call.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
   /**
    * A saved session, and then its account settings, still being restored —
    * distinct from signed out, so Settings never offers a signed-in user the
@@ -16491,6 +16534,31 @@ export function App() {
     );
   }
 
+  /**
+   * The answer to the assistant's one-time opt-in, stored as the account's
+   * own record (Settings › AI Assistant changes it too), never in its
+   * settings. A saved "Don't use AI" also turns the built-in assistant off,
+   * so it leaves the workspace until the user turns it back on; until the
+   * server has it, the panel stays open with its save error and Try again.
+   * It never turns off a personal key the user switched to meanwhile.
+   */
+  function chooseBuiltInAssistant(answer: boolean | 'retry') {
+    const builtInSelected = () => {
+      const { assistant } = appSettingsRef.current;
+      return assistant.enabled && assistant.credentialSource === 'deployment';
+    };
+    void answerBuiltInAssistantFromPanel(builtInAssistantConsent, answer, {
+      builtInSelected,
+      turnOffBuiltIn: () => {
+        const current = appSettingsRef.current;
+        handleAppSettingsChange({
+          ...current,
+          assistant: { ...current.assistant, enabled: false }
+        });
+      }
+    });
+  }
+
   function toggleXray() {
     const next = !viewerSettingsRef.current.xray;
     viewerSettingsRef.current = { ...viewerSettingsRef.current, xray: next };
@@ -17655,6 +17723,36 @@ export function App() {
     } finally {
       setSettingsBusy(false);
     }
+  }
+
+  /**
+   * The Worker refused a proposal whose route this page's copy of the
+   * account's settings chose (`ASSISTANT_ROUTE_MISMATCH`): another tab or
+   * device switched the account to or from a personal key. Reads the
+   * settings and the opt-in record again and shows what the account holds:
+   * the account's copy is taken over this device's only when nothing here
+   * is queued, in flight or failed, after a save in flight settles
+   * ({@link refreshSettingsAfterRouteMismatch}). Nothing is resent. A
+   * failed read is dropped: the refusal already says what happened, and
+   * the next send asks again.
+   */
+  async function handleAssistantRouteMismatch() {
+    const account = sessionRef.current?.userId ?? null;
+    if (!account) return;
+    refreshBuiltInAssistantConsent(account, { fresh: true });
+    await refreshSettingsAfterRouteMismatch({
+      controller: cloudSettingsAutosaveRef.current,
+      getSettings: () => api.getSettings(),
+      isCurrent: () => sessionRef.current?.userId === account,
+      showAccount: (remoteSettings) => {
+        accountSettingsRef.current = remoteSettings;
+        setAccountSettings(remoteSettings);
+      },
+      adoptSettings: (settings) => {
+        appSettingsRef.current = settings;
+        setAppSettings(settings);
+      }
+    });
   }
 
   async function handleRequestLoginCode(email: string, turnstileToken: string) {
@@ -45273,9 +45371,59 @@ export function App() {
               disabledReason={
                 assistantHeldEncrypted
                   ? UNSETTLED_ENCRYPTED_PROJECT_ASSISTANT_NOTICE
-                  : assistantDisabledReason(assistantProject, assistantConsent)
+                  : builtInAssistantRouteNow === 'switching-to-personal'
+                    ? // The Worker still reads the built-in AI from the
+                      // account's settings: nothing is sent until the
+                      // switch is saved there.
+                      ASSISTANT_PERSONAL_KEY_SWITCH_PENDING
+                    : assistantDisabledReason(
+                        assistantProject,
+                        assistantConsent
+                      )
               }
               consent={assistantHeldEncrypted ? null : assistantConsent}
+              builtInGate={builtInAssistantGate}
+              optIn={
+                // Signed out there is nothing to ask: the Worker serves the
+                // built-in assistant only to accounts.
+                // The one send gate (`builtInAssistantMaySend`): the panel
+                // sends nothing to the built-in AI while this is set.
+                builtInAssistantRouteNow === 'built-in' &&
+                builtInAssistantOptInPending(builtInAssistantConsent)
+                  ? {
+                      onChoose: chooseBuiltInAssistant,
+                      loading:
+                        builtInAssistantConsent.consent === null &&
+                        builtInAssistantConsent.error === null &&
+                        !builtInAssistantConsent.declining,
+                      error: builtInAssistantConsent.error,
+                      saving: builtInAssistantConsent.saving,
+                      declineSaving: builtInAssistantConsent.declineSaving,
+                      // "Use AI" is not sent while the record it would be
+                      // based on is unknown or being read again; "Don't
+                      // use AI" needs no record.
+                      allowUnavailable:
+                        builtInAssistantConsent.stale ||
+                        builtInAssistantConsent.consent === null,
+                      retryUnavailable:
+                        builtInAssistantConsent.failedChoice === true &&
+                        (builtInAssistantConsent.stale ||
+                          builtInAssistantConsent.consent === null),
+                      onRetry:
+                        builtInAssistantConsent.failedChoice === null
+                          ? undefined
+                          : () => chooseBuiltInAssistant('retry'),
+                      // A failed read is never final: Reload reads again.
+                      onReload: builtInAssistantConsent.readFailed
+                        ? () => void builtInAssistantConsent.reload()
+                        : undefined
+                    }
+                  : null
+              }
+              onDataConsentRefused={() =>
+                refreshBuiltInAssistantConsent(session?.userId ?? null)
+              }
+              onRouteMismatch={() => void handleAssistantRouteMismatch()}
             />
           </ErrorBoundary>
         ) : null

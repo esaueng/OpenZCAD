@@ -7,6 +7,7 @@ import {
 } from '@openzcad/ai-contracts';
 import {
   isCloudflareFeatureEnabled,
+  zeroDataRetentionRouteConfigured,
   type CloudflareBooleanFlag,
   type CloudflareEnv
 } from '@openzcad/cloudflare-adapters';
@@ -44,9 +45,9 @@ export const DEFAULT_AI_MAX_OUTPUT_TOKENS = 32_000;
 export const DEFAULT_AI_TIMEOUT_MS = 90_000;
 /** Longest silence before a provider's first event, or between events. */
 export const DEFAULT_AI_STREAM_IDLE_TIMEOUT_MS = 45_000;
-/** Premium's default per-request price ceilings, USD per million tokens. */
-export const DEFAULT_PREMIUM_MAX_PROMPT_PRICE = 0.1;
-export const DEFAULT_PREMIUM_MAX_COMPLETION_PRICE = 0.4;
+/** The ZDR route's default per-request price ceilings, USD per million tokens. */
+export const DEFAULT_ZDR_MAX_PROMPT_PRICE = 0.1;
+export const DEFAULT_ZDR_MAX_COMPLETION_PRICE = 0.4;
 export const DEFAULT_AI_PROVIDER = 'openrouter';
 const ANTHROPIC_MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
 const OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses';
@@ -302,8 +303,8 @@ export interface AssistantStatus {
   encryptedProjectUnsupported?: true;
   encryptedProjectMayTrain?: true;
   /**
-   * Premium's route: one pinned endpoint per model with zero data retention
-   * and data collection denied.
+   * The zero-data-retention route: one pinned endpoint per model with zero
+   * data retention and data collection denied, for every account tier.
    */
   zeroDataRetention?: true;
 }
@@ -415,23 +416,24 @@ export function streamIdleTimeoutFor(env: CloudflareEnv): number {
 }
 
 /** One model pinned to one OpenRouter endpoint. */
-export interface PremiumModelRoute {
+export interface ZdrModelRoute {
   model: string;
   /** The single endpoint tag (`provider/tag`) the request may use. */
   providerOrder: string;
 }
 
 /**
- * Premium's zero-data-retention route: a primary and an optional fallback
- * model, each on one endpoint, with per-request price ceilings.
+ * The built-in assistant's zero-data-retention route, for every account
+ * tier: a primary and an optional fallback model, each on one endpoint,
+ * with per-request price ceilings.
  */
-export interface PremiumAssistantRoute {
-  primary: PremiumModelRoute;
-  fallback?: PremiumModelRoute;
+export interface ZdrAssistantRoute {
+  primary: ZdrModelRoute;
+  fallback?: ZdrModelRoute;
   maxPrice: { prompt: number; completion: number };
 }
 
-export class PremiumRouteConfigurationError extends Error {}
+export class ZdrRouteConfigurationError extends Error {}
 
 const ENDPOINT_TAG_PATTERN = /^[a-z0-9][a-z0-9._-]*(\/[a-z0-9._-]+)*$/i;
 const MODEL_ID_PATTERN = /^[a-z0-9][a-z0-9._:-]*\/[a-z0-9][a-z0-9._:-]*$/i;
@@ -444,21 +446,21 @@ function priceCeiling(value: string | undefined, fallback: number): number {
     : fallback;
 }
 
-function premiumModelRoute(
+function zdrModelRoute(
   model: string | undefined,
   order: string | undefined,
   label: string
-): PremiumModelRoute | undefined {
+): ZdrModelRoute | undefined {
   const id = model?.trim();
   const tag = order?.trim();
   if (!id && !tag) return undefined;
   if (!id || !MODEL_ID_PATTERN.test(id) || id.endsWith(':free')) {
-    throw new PremiumRouteConfigurationError(
+    throw new ZdrRouteConfigurationError(
       `${label} must name one paid OpenRouter model.`
     );
   }
   if (!tag || !ENDPOINT_TAG_PATTERN.test(tag)) {
-    throw new PremiumRouteConfigurationError(
+    throw new ZdrRouteConfigurationError(
       `${label} needs exactly one provider endpoint tag.`
     );
   }
@@ -466,24 +468,57 @@ function premiumModelRoute(
 }
 
 /**
- * The Premium route this deployment configures, or undefined when it
- * configures none (Premium then uses the deployment model, as before).
- * It applies only to the built-in OpenRouter assistant; a configuration it
- * cannot honor exactly throws, so Premium fails closed instead of reaching
- * a route that may retain data.
+ * The route's variables, under their names or the older `AI_PREMIUM_*`
+ * ones (#2519, when only Premium took the route). The models and their
+ * endpoints are read as one group, never mixed: any `AI_ZDR_*` model or
+ * endpoint variable selects the new names for all four, so a new model is
+ * never paired with an old endpoint. Each price ceiling falls back to its
+ * older name on its own.
  */
-export function premiumAssistantRoute(
-  env: CloudflareEnv
-): PremiumAssistantRoute | undefined {
-  const primary = premiumModelRoute(
-    env.AI_PREMIUM_MODEL,
-    env.AI_PREMIUM_PROVIDER_ORDER,
-    'AI_PREMIUM_MODEL'
+function zdrRouteVariables(env: CloudflareEnv) {
+  const current = Boolean(
+    env.AI_ZDR_MODEL?.trim() ||
+    env.AI_ZDR_PROVIDER_ORDER?.trim() ||
+    env.AI_ZDR_FALLBACK_MODEL?.trim() ||
+    env.AI_ZDR_FALLBACK_PROVIDER_ORDER?.trim()
   );
+  const prefix = current ? 'AI_ZDR' : 'AI_PREMIUM';
+  return {
+    prefix,
+    model: current ? env.AI_ZDR_MODEL : env.AI_PREMIUM_MODEL,
+    order: current ? env.AI_ZDR_PROVIDER_ORDER : env.AI_PREMIUM_PROVIDER_ORDER,
+    fallbackModel: current
+      ? env.AI_ZDR_FALLBACK_MODEL
+      : env.AI_PREMIUM_FALLBACK_MODEL,
+    fallbackOrder: current
+      ? env.AI_ZDR_FALLBACK_PROVIDER_ORDER
+      : env.AI_PREMIUM_FALLBACK_PROVIDER_ORDER,
+    maxPromptPrice: env.AI_ZDR_MAX_PROMPT_PRICE?.trim()
+      ? env.AI_ZDR_MAX_PROMPT_PRICE
+      : env.AI_PREMIUM_MAX_PROMPT_PRICE,
+    maxCompletionPrice: env.AI_ZDR_MAX_COMPLETION_PRICE?.trim()
+      ? env.AI_ZDR_MAX_COMPLETION_PRICE
+      : env.AI_PREMIUM_MAX_COMPLETION_PRICE
+  };
+}
+
+/**
+ * The zero-data-retention route this deployment configures, or undefined
+ * when it configures none (every account then uses the deployment model,
+ * as a self-hosted deployment does). It serves the built-in OpenRouter
+ * assistant for Free and Premium alike; a configuration it cannot honor
+ * exactly throws, so the assistant fails closed instead of reaching a
+ * route that may retain or train on data.
+ */
+export function zdrAssistantRoute(
+  env: CloudflareEnv
+): ZdrAssistantRoute | undefined {
+  const vars = zdrRouteVariables(env);
+  const primary = zdrModelRoute(vars.model, vars.order, `${vars.prefix}_MODEL`);
   if (!primary) {
-    if (env.AI_PREMIUM_FALLBACK_MODEL?.trim()) {
-      throw new PremiumRouteConfigurationError(
-        'AI_PREMIUM_FALLBACK_MODEL needs AI_PREMIUM_MODEL.'
+    if (vars.fallbackModel?.trim() || vars.fallbackOrder?.trim()) {
+      throw new ZdrRouteConfigurationError(
+        `${vars.prefix}_FALLBACK_MODEL needs ${vars.prefix}_MODEL.`
       );
     }
     return undefined;
@@ -493,50 +528,48 @@ export function premiumAssistantRoute(
     (env.AI_BASE_URL?.trim() &&
       env.AI_BASE_URL.trim() !== OPENROUTER_RESPONSES_URL)
   ) {
-    throw new PremiumRouteConfigurationError(
-      'The Premium route needs the deployment assistant on OpenRouter.'
+    throw new ZdrRouteConfigurationError(
+      'The zero-data-retention route needs the deployment assistant on OpenRouter.'
     );
   }
-  const fallback = premiumModelRoute(
-    env.AI_PREMIUM_FALLBACK_MODEL,
-    env.AI_PREMIUM_FALLBACK_PROVIDER_ORDER,
-    'AI_PREMIUM_FALLBACK_MODEL'
+  const fallback = zdrModelRoute(
+    vars.fallbackModel,
+    vars.fallbackOrder,
+    `${vars.prefix}_FALLBACK_MODEL`
   );
   return {
     primary,
     ...(fallback ? { fallback } : {}),
     maxPrice: {
-      prompt: priceCeiling(
-        env.AI_PREMIUM_MAX_PROMPT_PRICE,
-        DEFAULT_PREMIUM_MAX_PROMPT_PRICE
-      ),
+      prompt: priceCeiling(vars.maxPromptPrice, DEFAULT_ZDR_MAX_PROMPT_PRICE),
       completion: priceCeiling(
-        env.AI_PREMIUM_MAX_COMPLETION_PRICE,
-        DEFAULT_PREMIUM_MAX_COMPLETION_PRICE
+        vars.maxCompletionPrice,
+        DEFAULT_ZDR_MAX_COMPLETION_PRICE
       )
     }
   };
 }
 
 /** The route without throwing: a misconfigured one reads as configured. */
-function premiumRouteForStatus(
+function zdrRouteForStatus(
   env: CloudflareEnv
-): PremiumAssistantRoute | 'misconfigured' | undefined {
+): ZdrAssistantRoute | 'misconfigured' | undefined {
   try {
-    return premiumAssistantRoute(env);
+    return zdrAssistantRoute(env);
   } catch {
     return 'misconfigured';
   }
 }
 
 /**
- * OpenRouter provider preferences for a Premium request: exactly one
- * endpoint, no fallbacks to others, zero data retention, no data collection,
- * every request parameter honored, and the configured price ceilings.
+ * OpenRouter provider preferences for a zero-data-retention request:
+ * exactly one endpoint, no fallbacks to others, zero data retention, no
+ * data collection, every request parameter honored, and the configured
+ * price ceilings.
  */
-export function premiumProviderOptions(
-  route: PremiumAssistantRoute,
-  chosen: PremiumModelRoute
+export function zdrProviderOptions(
+  route: ZdrAssistantRoute,
+  chosen: ZdrModelRoute
 ) {
   return {
     order: [chosen.providerOrder],
@@ -993,9 +1026,15 @@ function reasoningRequest(effort: string): {
     : { reasoning: { effort } };
 }
 
+/**
+ * Self-hosting: the deployment serves a zero-price OpenRouter model to every
+ * verified account. Never true while the zero-data-retention route is
+ * configured, which then serves every account instead.
+ */
 export function deploymentUsesFreeOpenRouter(env: CloudflareEnv): boolean {
   const provider = providerFor(env);
   return (
+    !zeroDataRetentionRouteConfigured(env) &&
     isCloudflareFeatureEnabled(env, 'AI_DEPLOYMENT_FREE_ENABLED') &&
     provider === 'openrouter' &&
     (!env.AI_PROVIDER || env.AI_PROVIDER === 'openrouter') &&
@@ -1011,33 +1050,28 @@ function encryptedFreeModelMayTrain(env: CloudflareEnv): boolean {
   );
 }
 
-export function getAssistantStatus(
-  env: CloudflareEnv,
-  options: { premium?: boolean } = {}
-): AssistantStatus {
-  if (options.premium) {
-    const route = premiumRouteForStatus(env);
+export function getAssistantStatus(env: CloudflareEnv): AssistantStatus {
+  const route = zdrRouteForStatus(env);
+  if (route !== undefined) {
     const reasoningEffort =
       env.AI_REASONING_EFFORT ?? DEFAULT_AI_REASONING_EFFORT;
     if (route === 'misconfigured') {
-      // Fail closed: never the deployment's other route for Premium.
+      // Fail closed: never the deployment's other, retaining route.
       return {
         configured: false,
         provider: 'openrouter',
-        model: env.AI_PREMIUM_MODEL?.trim() ?? '',
+        model: zdrRouteVariables(env).model?.trim() ?? '',
         reasoningEffort,
         zeroDataRetention: true
       };
     }
-    if (route) {
-      return {
-        configured: Boolean(apiKeyFor(env, 'openrouter')),
-        provider: 'openrouter',
-        model: route.primary.model,
-        reasoningEffort,
-        zeroDataRetention: true
-      };
-    }
+    return {
+      configured: Boolean(apiKeyFor(env, 'openrouter')),
+      provider: 'openrouter',
+      model: route.primary.model,
+      reasoningEffort,
+      zeroDataRetention: true
+    };
   }
   const provider = providerFor(env);
   const model = modelFor(env, provider);
@@ -1266,7 +1300,7 @@ async function translateOpenRouterChatCompletion(
     typeof choice?.finish_reason === 'string'
       ? choice.finish_reason
       : undefined;
-  // OpenRouter's spend for this reply, for the Premium spend ceiling: read
+  // OpenRouter's spend for this reply, for the plan's spend ceiling: read
   // whatever the reply was, since an invalid one is billed too.
   const usage = usageFrom(root?.usage);
   const usageSnapshot = usage
@@ -1664,12 +1698,12 @@ export interface AssistantProposalOptions {
   /** The id this attempt answers under; a fresh one when absent. */
   requestId?: string;
   /**
-   * Premium's zero-data-retention route, from the verified account tier.
+   * The deployment's zero-data-retention route, for every account tier.
    * Ignored for a personal credential, which keeps its own route.
    */
-  premium?: PremiumAssistantRoute;
+  zdr?: ZdrAssistantRoute;
   /**
-   * Use the Premium fallback model: the message's one retry after a
+   * Use the route's fallback model: the message's one retry after a
    * provider error, stall or timeout. Never set for an encrypted project,
    * whose consent names one model.
    */
@@ -1686,30 +1720,27 @@ export async function streamAssistantProposal(
   options: AssistantProposalOptions = {}
 ): Promise<Response> {
   env = assistantEnvForClient(env, input.operations);
-  const premium = runtime ? undefined : options.premium;
-  const premiumModel = premium
-    ? options.useFallback && premium.fallback
-      ? premium.fallback
-      : premium.primary
+  const zdr = runtime ? undefined : options.zdr;
+  const zdrModel = zdr
+    ? options.useFallback && zdr.fallback
+      ? zdr.fallback
+      : zdr.primary
     : undefined;
-  const provider = premium
-    ? 'openrouter'
-    : (runtime?.provider ?? providerFor(env));
-  const model =
-    premiumModel?.model ?? runtime?.model ?? modelFor(env, provider);
-  const dataCollection = premium
+  const provider = zdr ? 'openrouter' : (runtime?.provider ?? providerFor(env));
+  const model = zdrModel?.model ?? runtime?.model ?? modelFor(env, provider);
+  const dataCollection = zdr
     ? 'deny'
     : input.encryptedProject
       ? !runtime && encryptedFreeModelMayTrain(env)
         ? 'allow'
         : 'deny'
       : undefined;
-  const providerOptions = premium
-    ? premiumProviderOptions(premium, premiumModel!)
+  const providerOptions = zdr
+    ? zdrProviderOptions(zdr, zdrModel!)
     : openRouterProviderOptions(model, dataCollection);
   const promptedSchema = usesPromptedJsonSchema(provider, model);
   const requestId = options.requestId ?? crypto.randomUUID();
-  const apiKey = premium
+  const apiKey = zdr
     ? apiKeyFor(env, 'openrouter')
     : (runtime?.apiKey ?? apiKeyFor(env, provider));
   if (!apiKey) {
@@ -1723,7 +1754,7 @@ export async function streamAssistantProposal(
 
   let upstreamUrl: string | undefined;
   try {
-    upstreamUrl = premium
+    upstreamUrl = zdr
       ? OPENROUTER_RESPONSES_URL
       : upstreamUrlForRuntime(env, runtime, provider);
   } catch (error) {
@@ -1879,7 +1910,7 @@ export async function streamAssistantProposal(
             )
           : await requestUpstream();
     if (
-      !premium &&
+      !zdr &&
       !promptedSchema &&
       shouldUseOpenRouterChatFallback(provider, model, upstream.status)
     ) {

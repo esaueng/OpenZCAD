@@ -81,7 +81,7 @@ test('a settled encrypted project sends only while this device has consent', asy
   const server = createE2eeServer({ projectsEnabled: true });
   await installE2eeServer(context, server);
   const proposals: Record<string, unknown>[] = [];
-  await page.route('**/api/assistant/*proposals', async (route) => {
+  await page.route('**/api/assistant/*proposals*', async (route) => {
     proposals.push(route.request().postDataJSON() as Record<string, unknown>);
     await route.fulfill({
       status: 200,

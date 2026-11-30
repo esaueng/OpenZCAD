@@ -131,6 +131,21 @@ describe('application settings', () => {
     ).toBe('small');
   });
 
+  // Review round 1, findings 1 and 2: the built-in assistant's opt-in is
+  // the account's own server record. A device's settings (cached by a
+  // preview build, or by the previous account) never carry it, so no
+  // settings save or sign-in upload can send one.
+  it('drops a built-in assistant opt-in cached in device settings', () => {
+    const cached = deepClone(DEFAULT_APP_SETTINGS) as unknown as {
+      assistant: Record<string, unknown>;
+    };
+    cached.assistant.dataConsent = 'allowed';
+    cached.assistant.dataConsentVersion = 1;
+    const normalized = normalizeAppSettings(cached);
+    expect(normalized.assistant).not.toHaveProperty('dataConsent');
+    expect(normalized.assistant).not.toHaveProperty('dataConsentVersion');
+  });
+
   it('returns independent default objects', () => {
     const first = defaultAppSettings();
     const second = defaultAppSettings();

@@ -13,6 +13,6 @@ Mini on `primeintellect/flex`, MiniMax M3.1 Flash on `inferact-vllm/nvfp4` for
 the provider-failure retry) with a 45 s stream idle watchdog; the assistant
 panel shows credits left and the reset date, and About › Plans gains the AI
 credits and Private AI rows (`assistant-credits.test.ts`,
-`assistant-premium-routing.test.ts`, `assistant-retry.test.ts`,
+`assistant-zdr-routing.test.ts`, `assistant-retry.test.ts`,
 `plan-allowances.test.ts`, `AssistantPanel.credits.test.tsx`;
 docs/ai-assistant.md).

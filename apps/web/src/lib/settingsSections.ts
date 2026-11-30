@@ -326,6 +326,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'AI assistant',
       'Credential source',
       'Built-in assistant',
+      'Send requests to the built-in AI',
       'Provider',
       'API endpoint',
       'Model',
@@ -339,6 +340,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     // limits; the endpoint only for a Responses-compatible provider.
     shownWhen: {
       'Built-in assistant': ({ assistant }) =>
+        !assistantPersonalRowsShown(assistant),
+      'Send requests to the built-in AI': ({ assistant }) =>
         !assistantPersonalRowsShown(assistant),
       Provider: personalAssistantRow,
       'API endpoint': ({ assistant }) => assistantEndpointShown(assistant),
@@ -358,7 +361,12 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'training',
       'data use',
       'free model',
-      'retention'
+      'retention',
+      'zero data retention',
+      'zdr',
+      'opt in',
+      'consent',
+      'don’t use ai'
     ]
   },
   {

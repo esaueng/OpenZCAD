@@ -21,6 +21,7 @@ import {
   kernelBuildLabel
 } from '../lib/kernelBuild';
 import {
+  BUILT_IN_ASSISTANT_CONSENT_VERSION,
   toUserId,
   type AppSettings,
   type AppSettingsResponse,
@@ -34,6 +35,7 @@ import { api } from '../lib/api';
 import { modalHoldsKeyboard, useModalFocus } from '../lib/useModalFocus';
 import { updateSettingsViewState } from '../lib/settingsViewState';
 import { loadAssistantStatus } from '../lib/assistantStream';
+import { resetBuiltInAssistantConsentStore } from '../lib/assistant/builtInAssistantConsent';
 
 vi.mock('../lib/assistantStream', () => ({
   loadAssistantStatus: vi.fn()
@@ -367,6 +369,7 @@ function renderStatefulSettings(
   }
   render(<Harness />);
   return {
+    commits,
     latest: () => commits.at(-1) ?? defaultAppSettings()
   };
 }
@@ -915,7 +918,9 @@ describe('assistant data disclosure', () => {
       screen.queryByText(/Free to use, with usage limits/)
     ).not.toBeInTheDocument();
     expect(
-      screen.getByText(/may keep them or use them for training/)
+      screen.getByText(
+        /That provider’s data policy decides whether it keeps them or uses them for training/
+      )
     ).toBeVisible();
   });
 
@@ -1143,7 +1148,9 @@ describe('assistant data disclosure', () => {
 
     expect(screen.getByText(/Free to use, with usage limits/)).toBeVisible();
     expect(
-      screen.getByText(/may keep them or use them for training/)
+      screen.getByText(
+        /That provider’s data policy decides whether it keeps them or uses them for training/
+      )
     ).toBeVisible();
     expect(
       screen.getByText(/Your prompts, conversation, model context/)
@@ -1166,6 +1173,217 @@ describe('assistant data disclosure', () => {
     expect(
       screen.queryByText(/Free to use, with usage limits/)
     ).not.toBeInTheDocument();
+  });
+});
+
+describe('built-in AI on a zero-data-retention route', () => {
+  const zdrStatus = {
+    configured: true,
+    source: 'deployment' as const,
+    provider: 'openrouter' as const,
+    model: 'thinkingmachines/inkling-2-mini',
+    reasoningEffort: 'high',
+    zeroDataRetention: true as const
+  };
+
+  it('says what zero data retention covers, and never that the provider may train', () => {
+    const settings = defaultAppSettings();
+    settings.assistant.enabled = true;
+    renderSettings(null, {
+      settings,
+      initialSection: 'assistant',
+      accountState: {
+        settings,
+        revision: 1,
+        synced: true,
+        credential: { stored: false, storageAvailable: true },
+        effectiveAssistant: zdrStatus
+      }
+    });
+    expect(screen.getByText(/under zero data retention/)).toHaveTextContent(
+      'go to the model’s host through OpenRouter, under zero data retention: the host doesn’t store them or the replies, or train on them. OpenRouter processes each request in transit to pass it on.'
+    );
+    expect(screen.queryByText(/training/)).toBeNull();
+    expect(screen.queryByText(/may keep/)).toBeNull();
+    expect(
+      screen.queryByText(/Don’t send anything confidential/)
+    ).not.toBeInTheDocument();
+  });
+
+  const optInSession = {
+    userId: toUserId('user_opt_in'),
+    displayName: 'person',
+    mode: 'email-code' as const
+  };
+
+  it('changes the one-time opt-in in its own record, never the settings', async () => {
+    resetBuiltInAssistantConsentStore();
+    vi.spyOn(api, 'getAssistantDataConsent').mockResolvedValue({
+      consent: 'unasked',
+      version: 0,
+      updatedAt: null,
+      revision: 0,
+      ticket: 'ticket-0'
+    });
+    let revision = 0;
+    const save = vi
+      .spyOn(api, 'saveAssistantDataConsent')
+      .mockImplementation(async ({ consent }) => {
+        // A decline needs no revision: the server bumps whatever it holds.
+        revision += 1;
+        return {
+          consent,
+          version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+          updatedAt: 1,
+          revision,
+          ticket: `ticket-${revision}`
+        };
+      });
+    const user = userEvent.setup();
+    const { commits } = renderStatefulSettings({
+      initialSection: 'assistant',
+      session: optInSession,
+      accountState: {
+        settings: defaultAppSettings(),
+        revision: 1,
+        synced: true,
+        credential: { stored: false, storageAvailable: true },
+        effectiveAssistant: zdrStatus
+      }
+    });
+    const toggle = screen.getByRole('checkbox', {
+      name: 'Send requests to the built-in AI'
+    });
+    expect(await screen.findByText(/Not asked yet/)).toBeVisible();
+    expect(toggle).not.toBeChecked();
+    await user.click(toggle);
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(save).toHaveBeenLastCalledWith({
+      consent: 'allowed',
+      version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+      accountId: 'user_opt_in',
+      expectedRevision: 0,
+      ticket: 'ticket-0'
+    });
+    await user.click(toggle);
+    expect(await screen.findByText(/Not allowed/)).toBeVisible();
+    // "Don't use AI" carries no revision; it presents the ticket the page
+    // holds, which the server needs only where the account has no record
+    // (review round 6).
+    expect(save).toHaveBeenLastCalledWith({
+      consent: 'declined',
+      version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+      accountId: 'user_opt_in',
+      ticket: 'ticket-1'
+    });
+    // A whole-settings save never carries the answer: the toggle changed
+    // no setting at all.
+    expect(commits).toEqual([]);
+  });
+
+  // Review round 2, finding 4, as round 5 settles it: an opt-out is off on
+  // this device at once, shows Saving… and then the save error, and Try
+  // again sends the opt-out again.
+  it('turns the switch off at once on an opt-out, shows a failed save, and Try again resends it', async () => {
+    resetBuiltInAssistantConsentStore();
+    vi.spyOn(api, 'getAssistantDataConsent').mockResolvedValue({
+      consent: 'allowed',
+      version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+      updatedAt: 1,
+      revision: 3,
+      ticket: 'ticket-3'
+    });
+    let finish!: () => void;
+    const save = vi
+      .spyOn(api, 'saveAssistantDataConsent')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () =>
+              resolve({
+                consent: 'declined',
+                version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+                updatedAt: 2,
+                revision: 4,
+                ticket: 'ticket-4'
+              });
+          })
+      );
+    const user = userEvent.setup();
+    renderSettings(null, {
+      session: optInSession,
+      initialSection: 'assistant'
+    });
+    const toggle = screen.getByRole('checkbox', {
+      name: 'Send requests to the built-in AI'
+    });
+    await waitFor(() => expect(toggle).toBeChecked());
+    await user.click(toggle);
+    expect(
+      await screen.findByText(/stays off on this device and nothing is sent/)
+    ).toBeVisible();
+    // Off here although the server still holds "allowed".
+    expect(toggle).not.toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    // While it saves, neither the switch nor Try again takes another answer.
+    await waitFor(() => expect(toggle).toBeDisabled());
+    expect(screen.getByText(/Saving “Don’t use AI”…/)).toBeVisible();
+    finish();
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    expect(save.mock.calls.map(([body]) => body.consent)).toEqual([
+      'declined',
+      'declined'
+    ]);
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  });
+
+  // Review round 4, finding 5: a failed read is never final.
+  it('offers Reload after the answer could not be read, and reads it again', async () => {
+    resetBuiltInAssistantConsentStore();
+    const read = vi
+      .spyOn(api, 'getAssistantDataConsent')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({
+        consent: 'allowed',
+        version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+        updatedAt: 1,
+        revision: 1,
+        ticket: 'ticket-1'
+      });
+    const user = userEvent.setup();
+    renderSettings(null, {
+      session: optInSession,
+      initialSection: 'assistant'
+    });
+    const toggle = screen.getByRole('checkbox', {
+      name: 'Send requests to the built-in AI'
+    });
+    expect(await screen.findByText(/Couldn’t check/)).toBeVisible();
+    expect(toggle).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Reload' }));
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(toggle).toBeEnabled();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull();
+  });
+
+  it('asks again when the opt-in copy changes', async () => {
+    resetBuiltInAssistantConsentStore();
+    vi.spyOn(api, 'getAssistantDataConsent').mockResolvedValue({
+      consent: 'allowed',
+      version: BUILT_IN_ASSISTANT_CONSENT_VERSION - 1,
+      updatedAt: 1,
+      revision: 1
+    });
+    renderSettings(null, {
+      session: optInSession,
+      initialSection: 'assistant'
+    });
+    expect(await screen.findByText(/Not asked yet/)).toBeVisible();
+    expect(
+      screen.getByRole('checkbox', { name: 'Send requests to the built-in AI' })
+    ).not.toBeChecked();
   });
 });
 

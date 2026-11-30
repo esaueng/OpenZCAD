@@ -2010,7 +2010,7 @@ test('applies an assistant-created sketch and same-proposal extrude', { tag: '@c
       }
     })
   );
-  await page.route('**/api/assistant/proposals', (route) => {
+  await page.route('**/api/assistant/proposals*', (route) => {
     const proposal = {
       proposalId: 'proposal_ai_sketch_e2e',
       summary: 'Create a closed rectangular sketch and extrude it.',
@@ -2108,7 +2108,7 @@ test('resumes a clarified request from an OpenRouter Responses stream', async ({
       }
     })
   );
-  await page.route('**/api/assistant/proposals', (route) => {
+  await page.route('**/api/assistant/proposals*', (route) => {
     assistantRequests.push(
       route.request().postDataJSON() as Record<string, unknown>
     );
@@ -2312,7 +2312,7 @@ test('grounds an AI fillet request onto every selected edge', async ({
       }
     })
   );
-  await page.route('**/api/assistant/proposals', (route) => {
+  await page.route('**/api/assistant/proposals*', (route) => {
     const assistantRequest = route.request().postDataJSON() as AssistantRequest;
     resolveAssistantRequest(assistantRequest);
     const selection = assistantRequest?.digest?.selection;
@@ -2411,7 +2411,7 @@ test('rejects a disconnected Union proposed by the assistant before commit', asy
       }
     })
   );
-  await page.route('**/api/assistant/proposals', (route) => {
+  await page.route('**/api/assistant/proposals*', (route) => {
     const request = route.request().postDataJSON() as {
       digest?: {
         bodies?: Array<{
@@ -2532,7 +2532,7 @@ test('preflights and applies the verified chamfered-shaft suggestion without an 
       }
     })
   );
-  await page.route('**/api/assistant/proposals', (route) => {
+  await page.route('**/api/assistant/proposals*', (route) => {
     providerRequests += 1;
     return route.abort();
   });
@@ -2617,7 +2617,7 @@ test('grounds all cylinder edges onto its two visible rims', async ({
       }
     })
   );
-  await page.route('**/api/assistant/proposals', (route) => {
+  await page.route('**/api/assistant/proposals*', (route) => {
     const assistantRequest = route.request().postDataJSON() as AssistantRequest;
     resolveAssistantRequest(assistantRequest);
     const body = assistantRequest.digest?.bodies?.find(

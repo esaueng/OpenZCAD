@@ -6,10 +6,11 @@ import {
   HardDrive,
   MousePointer2,
   RotateCcw,
+  Sparkles,
   X
 } from 'lucide-react';
 import { useModalFocus } from '../lib/useModalFocus';
-import { planRows } from '../lib/planAllowances';
+import { PLANS_PRIVATE_AI_NOTE, planRows } from '../lib/planAllowances';
 import { privacyPolicyHref } from '../lib/privacyPolicy';
 import { APP_BUILD, appBuildLabel } from '../lib/appBuild';
 import { ExternalAnchor } from './ExternalAnchor';
@@ -41,6 +42,11 @@ const HIGHLIGHTS: ReadonlyArray<{
     Icon: Cloud,
     title: 'An account when you want one',
     body: 'Cloud saves, sharing, live collaboration and encryption.'
+  },
+  {
+    Icon: Sparkles,
+    title: 'An AI assistant, only if you ask for it',
+    body: 'The built-in assistant asks before anything is sent and uses providers that keep no data and don’t train on it. With your own key, your provider’s terms apply.'
   }
 ];
 
@@ -98,10 +104,10 @@ export function PlansTable() {
       <p className="about-note">Premium is invite-only during the beta.</p>
       <MoreText>
         A message to the assistant costs 1 credit, or 3 with drawings attached;
-        credits reset on the 1st of each month. Premium&rsquo;s assistant runs
-        on providers that keep no data and do not train on it. Paid plans ($10
-        a month or $50 a year) are on the way. Settings › Account shows your
-        own allowances.
+        credits reset on the 1st of each month. {PLANS_PRIVATE_AI_NOTE} Premium
+        gives you 10× the credits, more storage and more requests at once. Paid
+        plans ($10 a month or $50 a year) are on the way. Settings › Account
+        shows your own allowances.
       </MoreText>
       <button type="button" className="primary about-upgrade" disabled>
         Upgrade · coming soon

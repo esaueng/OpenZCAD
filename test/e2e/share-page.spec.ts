@@ -26,7 +26,8 @@ test('a failed replacement preserves the previous workspace and its pending assi
   await stubAssistant(page, gate);
   let requested = false;
   page.on('request', (request) => {
-    if (request.url().endsWith('/api/assistant/proposals')) requested = true;
+    if (new URL(request.url()).pathname === '/api/assistant/proposals')
+      requested = true;
   });
   await page.route('**/api/share', (route) =>
     route.fulfill({ status: 404, json: { error: 'Unavailable' } })

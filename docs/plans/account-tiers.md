@@ -26,24 +26,30 @@ requests already running on an older configuration may finish under that policy.
 
 ## Allowances
 
-| Allowance                                 | Free default | Premium default  |
-| ----------------------------------------- | ------------ | ---------------- |
-| AI credits per month (L19)                | 25           | 250              |
-| Private AI (zero data retention)          | No           | Yes (configured) |
-| Hosted AI requests per 10 minutes (burst) | 6            | 600              |
-| Weighted AI units per 10 minutes (burst)  | 24           | 2,400            |
-| Cloud projects                            | 100          | 10,000           |
-| Storage (one bucket, see below)           | 100 MiB      | 1 GiB            |
-| Concurrent AI requests                    | 2            | 8                |
+| Allowance                                 | Free default     | Premium default  |
+| ----------------------------------------- | ---------------- | ---------------- |
+| AI credits per month (L19)                | 25               | 250              |
+| Private AI (zero data retention)          | Yes (configured) | Yes (configured) |
+| Hosted AI requests per 10 minutes (burst) | 6                | 600              |
+| Weighted AI units per 10 minutes (burst)  | 24               | 2,400            |
+| Cloud projects                            | 100              | 10,000           |
+| Storage (one bucket, see below)           | 100 MiB          | 1 GiB            |
+| Concurrent AI requests                    | 2                | 8                |
 
 Credits are the user-facing AI allowance: a message costs 1 credit, or 3 with
 drawings attached, and they reset on the 1st of each month at 00:00 UTC. The
-10-minute windows remain as internal burst guards. Premium also stops for the
-month at a hidden provider spend ceiling (`AI_PREMIUM_MONTHLY_COST_CEILING_USD`,
-default $1.50). Private AI is Premium's built-in route (`AI_PREMIUM_*`), which
-the official configurations set; a deployment without it gives Premium the
-deployment model. The ledger, the free retry, refunds and the measured model
-choice are in [AI assistant › Credits](../ai-assistant.md#credits).
+10-minute windows remain as internal burst guards. Each plan also stops for the
+month at a hidden provider spend ceiling: `AI_FREE_MONTHLY_COST_CEILING_USD`
+(default $0.30) and `AI_PREMIUM_MONTHLY_COST_CEILING_USD` (default $1.50). Free's
+applies where the zero-data-retention route is configured or its variable is
+set. Private AI is the built-in assistant's zero-data-retention route
+(`AI_ZDR_*`, or its older `AI_PREMIUM_*` names), which the official
+configurations set and which serves Free and Premium alike: the plans differ
+only in their allowances, and Premium's pitch is 10× the credits, more storage
+and more concurrent requests. A deployment without the route gives every plan
+the deployment model. The ledger, the free retry, refunds and the measured model
+choice are in [AI assistant › Credits](../ai-assistant.md#credits) and
+[the private route](../ai-assistant.md#the-private-zero-data-retention-route).
 
 Storage is one allowance per account (migration
 `0049_unified_account_storage.sql`): projects, save states and source assets
@@ -64,7 +70,8 @@ Existing Free configuration names are retained. Premium overrides are:
   allowance still apply, in this order: `PREMIUM_PROJECT_STORAGE_LIMIT_BYTES`,
   then `PREMIUM_ARTIFACT_LIMIT_BYTES`.
 - `AI_PREMIUM_MONTHLY_CREDITS` (at most 1,000,000; Free's is `AI_MONTHLY_CREDITS`)
-- `AI_PREMIUM_MONTHLY_COST_CEILING_USD` (US dollars, at most 1,000)
+- `AI_PREMIUM_MONTHLY_COST_CEILING_USD` (US dollars, at most 1,000; Free's is
+  `AI_FREE_MONTHLY_COST_CEILING_USD`)
 - `AI_PREMIUM_ACCOUNT_RATE_LIMIT_REQUESTS` (at most 1,000)
 - `AI_PREMIUM_ACCOUNT_COST_LIMIT_UNITS` (at most 10,000)
 - `AI_PREMIUM_ACCOUNT_CONCURRENCY_LIMIT` (at most 100)
@@ -73,15 +80,21 @@ Invalid or nonpositive overrides use the tier default. Limits are finite
 operational ceilings; the UI does not promise unlimited provider availability.
 Weights use configured output-token budgets and attachments, not token invoices.
 
-The built-in MiniMax M3.1 Flash free model is available to every verified account
-when `AI_DEPLOYMENT_FREE_ENABLED=true`, the configured provider is OpenRouter,
-the model ID ends in `:free`, and no custom endpoint is set. Official and example
-configurations enable this option. Free requests cap provider prompt, completion
-and per-request prices at zero and retain the exact model through fallback;
-provider rate limits and availability still apply. Missing the OpenRouter key
-fails closed rather than switching the public assistant to a paid provider.
+A configured zero-data-retention route is available to every verified account,
+Free and Premium alike, after the account's one-time opt-in
+([AI assistant › Asking first](../ai-assistant.md#asking-first)). A route the
+Worker cannot honor exactly fails closed for every plan.
 
-Paid or private deployment models retain the existing eligibility policy:
+Without that route (self-hosting), the built-in free model is available to every
+verified account when `AI_DEPLOYMENT_FREE_ENABLED=true`, the configured provider
+is OpenRouter, the model ID ends in `:free`, and no custom endpoint is set. The
+example self-hosting configuration enables this option; the official
+configurations no longer do. Free requests cap provider prompt, completion and
+per-request prices at zero and retain the exact model through fallback; provider
+rate limits and availability still apply. Missing the OpenRouter key fails
+closed rather than switching the public assistant to a paid provider.
+
+Other paid or private deployment models retain the existing eligibility policy:
 Premium membership or `AI_DEPLOYMENT_ALLOWED_EMAILS`.
 Personal credentials still bypass deployment-funded window quotas,
 while retaining concurrency guards. Local modeling and local export remain

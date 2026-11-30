@@ -2,6 +2,7 @@ import {
   accountAiLimits,
   accountTier,
   premiumMonthlyCostCeilingMicroUsd,
+  freeMonthlyCostCeilingMicroUsd,
   type CloudflareEnv
 } from '@openzcad/cloudflare-adapters';
 import type { UserId } from '@openzcad/shared';
@@ -121,18 +122,20 @@ function jsonError(
   };
 }
 
-/** This account's monthly allowance and, for Premium, its spend ceiling. */
+/** This account's monthly allowance and its plan's spend ceiling. */
 export function creditAllowance(
   env: CloudflareEnv,
   email?: string
 ): AssistantCreditAllowance {
   const plan = accountTier(env, email);
+  const costCeilingMicroUsd =
+    plan === 'premium'
+      ? premiumMonthlyCostCeilingMicroUsd(env)
+      : freeMonthlyCostCeilingMicroUsd(env);
   return {
     plan,
     monthlyCredits: accountAiLimits(env, email).monthlyCredits,
-    ...(plan === 'premium'
-      ? { costCeilingMicroUsd: premiumMonthlyCostCeilingMicroUsd(env) }
-      : {})
+    ...(costCeilingMicroUsd !== undefined ? { costCeilingMicroUsd } : {})
   };
 }
 
@@ -471,7 +474,7 @@ export async function acquireAssistantPermit(
       );
       if (credits && !accountLimited && !charged) {
         await release();
-        // A retry Premium's spend ceiling refused is the month running out,
+        // A retry the plan's spend ceiling refused is the month running out,
         // said as such; any other unbound retry has no retry left.
         const exhausted =
           !credits.retryOf ||
