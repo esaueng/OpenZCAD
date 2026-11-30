@@ -2199,3 +2199,116 @@ describe('step chip (U13 owner decision 7)', () => {
     expect(phone?.body).toMatch(/font-size:\s*15px/);
   });
 });
+
+describe('toast (U13 owner decision 8)', () => {
+  // One minimal look for every toast: the action notice (ToastHost) and the
+  // stage's status card (WorkspaceReadout). One line on a soft card, a
+  // glyph for a warning, a quiet action, a close shown on hover or focus.
+  const primCss = readFileSync(join(components, 'primitives.css'), 'utf8');
+  const prim = rules(primCss);
+  const body = (selector: string) =>
+    prim.find((entry) => entry.selector === selector)?.body ?? '';
+
+  it('draws the card from the shared surface tokens, no heavier than a popover', () => {
+    const card = body('.oz-toast');
+    expect(card).toMatch(/border:\s*var\(--border-thin\)/);
+    expect(card).toMatch(/border-radius:\s*var\(--radius-md\)/);
+    expect(card).toMatch(/box-shadow:\s*var\(--shadow-(1|2)\)/);
+    expect(card).toMatch(/white-space:\s*nowrap/);
+    expect(body('.oz-toast-glyph')).toMatch(/color:\s*var\(--color-warning\)/);
+    expect(body('.oz-toast-message')).toMatch(/text-overflow:\s*ellipsis/);
+    const action = body('.oz-toast-action');
+    expect(action).toMatch(/color:\s*var\(--color-accent\)/);
+    expect(action).toMatch(/background:\s*none/);
+    expect(body('.oz-toast-action:hover')).toMatch(
+      /text-decoration:\s*underline/
+    );
+  });
+
+  it('shows the close on hover or focus, and always on touch or in forced colours', () => {
+    expect(body('.oz-toast-close')).toMatch(/opacity:\s*0/);
+    expect(
+      body(
+        '.oz-toast:is(:hover, :focus-within) .oz-toast-close, .oz-toast-close:focus-visible'
+      )
+    ).toMatch(/opacity:\s*1/);
+    expect(primCss).toMatch(
+      /@media \(hover: none\), \(pointer: coarse\) \{\s*\.oz-toast-close \{\s*opacity:\s*1;/
+    );
+    // Forced colours drop the shadow: a system edge carries the card.
+    expect(primCss).toMatch(
+      /@media \(forced-colors: active\) \{\s*\.oz-toast \{\s*border-color:\s*CanvasText;/
+    );
+  });
+
+  it('leaves the look to the primitive: no host repaints a toast', () => {
+    // The old notice drew a strong edge and a 3px warning bar; the status
+    // line's body and Undo drew pills of their own inside the card.
+    const viewer = rules(readFileSync(join(components, 'viewer.css'), 'utf8'));
+    for (const selector of ['.toast', '.toast.warning']) {
+      const host = viewer.find((entry) => entry.selector === selector)?.body;
+      expect(host, selector).toBeDefined();
+      expect(host, selector).not.toMatch(
+        /(^|;)\s*(background|border[\w-]*|box-shadow|color)\s*:/
+      );
+    }
+    expect(
+      viewer.some(({ selector }) =>
+        /^\.toast-(action|dismiss|message)/.test(selector)
+      )
+    ).toBe(false);
+    const column = rules(
+      readFileSync(join(components, 'workspace-column.css'), 'utf8')
+    );
+    const inner = column.find(
+      ({ selector }) =>
+        selector ===
+        '.workspace-toast .workspace-toast-pill .workspace-toast-body'
+    )?.body;
+    expect(inner).toMatch(/background:\s*none/);
+    expect(inner).toMatch(/border:\s*0/);
+    expect(inner).toMatch(/box-shadow:\s*none/);
+    const undo = column.find(
+      ({ selector }) =>
+        selector ===
+        '.workspace-toast .workspace-toast-pill .workspace-toast-undo'
+    )?.body;
+    expect(undo).toMatch(/background:\s*none/);
+    expect(undo).toMatch(/box-shadow:\s*none/);
+  });
+
+  it('keeps the stage card to one line at every width until Why? opens it', () => {
+    // A phone wraps a bare status line (quiet-stage.css, max-width 720px);
+    // wrapped in the card at 360 × 640 it stood over the instrument rail's
+    // foot. The card's own rule is top level and outranks that one.
+    const column = rules(
+      readFileSync(join(components, 'workspace-column.css'), 'utf8')
+    );
+    const line = column.find(
+      ({ selector }) =>
+        selector ===
+        '.workspace-toast:not(.is-expanded) .workspace-toast-pill .workspace-toast-body > span'
+    )?.body;
+    expect(line).toMatch(/white-space:\s*nowrap/);
+    const opened = column.find(
+      ({ selector }) =>
+        selector === '.workspace-toast.is-expanded .workspace-toast-pill'
+    )?.body;
+    expect(opened).toMatch(/white-space:\s*normal/);
+  });
+
+  it('wears the classes in the markup', () => {
+    const toast = readFileSync(join(src, 'components/Toast.tsx'), 'utf8');
+    expect(toast).toMatch(/className=\{`toast oz-toast/);
+    expect(toast).toMatch(/className="toast-action oz-toast-action"/);
+    expect(toast).toMatch(/className="toast-dismiss oz-toast-close"/);
+    expect(toast).toMatch(/<TriangleAlert\s+className="oz-toast-glyph"/);
+    const readout = readFileSync(
+      join(src, 'components/WorkspaceReadout.tsx'),
+      'utf8'
+    );
+    expect(readout).toMatch(/className="oz-toast workspace-toast-pill"/);
+    expect(readout).toMatch(/className="oz-toast-close"/);
+    expect(readout).toMatch(/className="oz-toast-action workspace-toast-why"/);
+  });
+});

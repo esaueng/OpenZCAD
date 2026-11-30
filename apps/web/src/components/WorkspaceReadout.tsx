@@ -1,11 +1,12 @@
 import {
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
   type ReactNode
 } from 'react';
-import { Info, Magnet } from 'lucide-react';
+import { Info, Magnet, TriangleAlert, X } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import {
   CompactCommandTrayContext,
@@ -271,16 +272,34 @@ export function WorkspaceReadout({
       viewer.style.removeProperty('--workspace-guidance-h');
     };
   }, [hasCommandRow, hasGuidanceCard]);
-  const sticky = statusSticky ?? false;
+  // A refusal stays on the regular stage until it is closed or the next
+  // message replaces it (U13 owner decision 8): it says what to do instead,
+  // and eight seconds was not always enough to read it. The phone keeps
+  // its own pacing.
+  const staysUntilClosed = !compactShell && isRefusalStatus(status);
+  const sticky = (statusSticky ?? false) || staysUntilClosed;
   // A message already past its lifetime when the readout mounts — entering
-  // the workspace long after it was set — is not news, and stays gone.
+  // the workspace long after it was set — is not news, and stays gone (a
+  // refusal too: it stays only while it is the news).
   const [expiredAtMount] = useState(() => {
     if (statusAt === undefined) {
       return null;
     }
-    const expiry = statusExpiresAt({ at: statusAt, sticky });
+    const expiry = statusExpiresAt({
+      at: statusAt,
+      sticky: statusSticky ?? false
+    });
     return expiry !== null && Date.now() >= expiry ? statusAt : null;
   });
+  // A message closed with its × (or Escape) is gone for good; the next one
+  // is news again.
+  const [closedAt, setClosedAt] = useState<number | null>(null);
+  // A refusal reads on one line; Why? opens the whole of it.
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => setExpanded(false), [statusAt]);
+  const pillRef = useRef<HTMLDivElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const messageId = useId();
   // The lifetime is counted in steps on the page's own timers, so time the
   // page could not draw — a viewer frame holding the main thread — does not
   // use it up (lib/statusLifetime).
@@ -333,11 +352,12 @@ export function WorkspaceReadout({
   }, [repeated, statusAt]);
   const expired =
     statusAt !== undefined &&
-    !sticky &&
-    (statusAt === 0 ||
+    (statusAt === closedAt ||
       statusAt === expiredAtMount ||
-      statusAt === expiredAt ||
-      (statusAt === spentAt && !repeated));
+      (!sticky &&
+        (statusAt === 0 ||
+          statusAt === expiredAt ||
+          (statusAt === spentAt && !repeated))));
   const messageLive = !expired && status !== '';
   // A cut left on is the floor under the message once the geometry is ready:
   // the line between messages, and while a tool card carries the message
@@ -473,8 +493,13 @@ export function WorkspaceReadout({
             row.querySelectorAll<HTMLElement>(':scope > .workspace-toast-undo')
           )
         : [];
+    // On the regular stage the line is one card with its actions: the
+    // card is the row's height.
+    const measured = row?.classList.contains('workspace-toast-pill')
+      ? row
+      : statusBody;
     const measure = () => {
-      const height = statusBody.getBoundingClientRect().height;
+      const height = measured.getBoundingClientRect().height;
       if (height <= 0) return;
       if (viewer && refusal)
         viewer.style.setProperty(
@@ -498,7 +523,7 @@ export function WorkspaceReadout({
       typeof ResizeObserver === 'undefined'
         ? null
         : new ResizeObserver(measure);
-    observer?.observe(statusBody);
+    observer?.observe(measured);
     if (host) for (const action of actions()) observer?.observe(action);
     return () => {
       observer?.disconnect();
@@ -512,6 +537,7 @@ export function WorkspaceReadout({
   // the toast's foot covered its top lines for the glide (#2434). Such a
   // refusal starts hidden again, for the stylesheet to fade in after the
   // glide. The row it replaces is the 28px line, or a refusal's own height.
+  // A refusal its Why? opens grows the same way, and waits the same way.
   const rowBefore = useRef(0);
   const [entering, setEntering] = useState(false);
   useLayoutEffect(() => {
@@ -527,7 +553,7 @@ export function WorkspaceReadout({
     const before = rowBefore.current;
     rowBefore.current = height;
     if (refusal && shown && before > 0 && height > before) setEntering(true);
-  }, [compactShell, statusBody, shown, refusal, shownStatus]);
+  }, [compactShell, statusBody, shown, refusal, shownStatus, expanded]);
   // Drawn hidden for a frame, then handed to the delayed fade.
   useEffect(() => {
     if (!entering) return;
@@ -573,10 +599,64 @@ export function WorkspaceReadout({
   // the action notice (Toast.tsx). At peek and half it stays on the stage.
   const footer = (element: ReactNode) =>
     statusHost ? createPortal(element, statusHost) : element;
+  // The regular stage's toast is one card (primitives.css, .oz-toast): the
+  // line, then its actions and close. The phone draws its own row.
+  const pill = (children: ReactNode) =>
+    compactShell ? (
+      children
+    ) : (
+      <div
+        ref={pillRef}
+        className="oz-toast workspace-toast-pill"
+        onFocus={(event) => {
+          const from = event.relatedTarget;
+          if (!(from instanceof Node && event.currentTarget.contains(from))) {
+            returnFocusRef.current = from instanceof HTMLElement ? from : null;
+          }
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && closable) {
+            event.stopPropagation();
+            close(true);
+          }
+        }}
+      >
+        {children}
+      </div>
+    );
+  // A message the toast says once, with a close; the cut's line, the
+  // geometry line and a remedy are lasting state with their controls, and
+  // stay (decision 7).
+  const closable =
+    !compactShell &&
+    shown &&
+    !sectionShown &&
+    geometryStatus === null &&
+    !statusActionShown;
+  const close = (fromKeyboard: boolean) => {
+    if (statusAt === undefined) return;
+    setClosedAt(statusAt);
+    setExpanded(false);
+    // Focus goes back where it came from rather than down to <body> with
+    // the toast; a pointer press leaves it be.
+    if (fromKeyboard && pillRef.current?.contains(document.activeElement)) {
+      const back = returnFocusRef.current;
+      if (back?.isConnected) back.focus({ preventScroll: true });
+    }
+    returnFocusRef.current = null;
+  };
   const toastBody = (
     <>
-      <i aria-hidden="true" />
-      <span role="status" aria-live="polite" aria-atomic="true">
+      {!compactShell && paced.tone === 'warning' ? (
+        <TriangleAlert
+          className="oz-toast-glyph"
+          size={14}
+          aria-hidden="true"
+        />
+      ) : (
+        <i aria-hidden="true" />
+      )}
+      <span id={messageId} role="status" aria-live="polite" aria-atomic="true">
         {shownStatus}
       </span>
       {/* Says what it counts: a bare "+11" after every status read as
@@ -617,11 +697,6 @@ export function WorkspaceReadout({
       >
         {commandRow ?? (
           <>
-            {/* Lasting state with its controls (a refused edit's "Not built
-                · Why?", a save preview, the live session): a row of its
-                own, above the pick. A block: it holds buttons and an
-                explanation that opens above the row. */}
-            {notice ? <div className="workspace-notice">{notice}</div> : null}
             {pick ? (
               <p className="workspace-hint is-selection">
                 {pick}
@@ -636,6 +711,14 @@ export function WorkspaceReadout({
             ) : chip ? (
               <p className="workspace-hint is-step">{chip}</p>
             ) : null}
+            {/* Lasting state with its controls (a refused edit's "Not built
+                · Why?", a save preview, the live session): a row of its
+                own, read after the pick as it was in the pick's card, and
+                nearest the bar, where a wrapped note reaches least far up
+                the stage (under an open Tools drawer at 1024 × 768 it stood
+                over the note's Turn off section). A block: it holds buttons
+                and an explanation that opens above the row. */}
+            {notice ? <div className="workspace-notice">{notice}</div> : null}
           </>
         )}
         {searchBar}
@@ -677,87 +760,118 @@ export function WorkspaceReadout({
             refusal ? ' is-refusal' : ''
           }${entering && refusal ? ' is-entering' : ''}${
             standing ? ' is-standing' : ''
-          }${hasAction ? ' has-action' : ''}`}
+          }${hasAction ? ' has-action' : ''}${
+            expanded && refusal ? ' is-expanded' : ''
+          }`}
           role="contentinfo"
           // The cut's own line, a state rather than news: the compact
           // workspace (U12) shows it on View's tray instead.
           data-section-line={sectionShown || undefined}
         >
-          {compactShell ? (
-            <div
-              ref={setStatusBody}
-              className={`workspace-toast-body${quiet ? ' quiet' : ''}`}
-            >
-              {toastBody}
-            </div>
-          ) : (
-            <button
-              ref={setStatusBody}
-              type="button"
-              className={`workspace-toast-body${quiet ? ' quiet' : ''}`}
-              // Keep the toast out of the tab order while it is faded out.
-              tabIndex={shown ? undefined : -1}
-              title={
-                quiet
-                  ? 'View activity log'
-                  : sectionShown && section?.note
-                    ? `${paced.status} — ${section.note}`
-                    : missed
-                      ? `${paced.status} — ${missed} in the activity log`
-                      : `${paced.status} — View activity log`
-              }
-              // No trailing period on the action's name (I9): the status, when
-              // there is one, follows it as what the toast currently says.
-              aria-label={
-                quiet || line === ''
-                  ? 'Open activity log'
-                  : `Open activity log — current status: ${line}`
-              }
-              aria-haspopup="dialog"
-              onClick={onOpenLog}
-            >
-              {toastBody}
-            </button>
-          )}
-          {section && turnOffShown ? (
+          {pill(
             <>
-              {sectionShown && section.note ? (
-                // M09: the toolbox's words for the overlap, which the line
-                // can only point at; read out, and on the line's tooltip.
-                <span className="visually-hidden" role="note">
-                  {section.note}
-                </span>
+              {compactShell ? (
+                <div
+                  ref={setStatusBody}
+                  className={`workspace-toast-body${quiet ? ' quiet' : ''}`}
+                >
+                  {toastBody}
+                </div>
+              ) : (
+                <button
+                  ref={setStatusBody}
+                  type="button"
+                  className={`workspace-toast-body${quiet ? ' quiet' : ''}`}
+                  // Keep the toast out of the tab order while it is faded out.
+                  tabIndex={shown ? undefined : -1}
+                  title={
+                    quiet
+                      ? 'View activity log'
+                      : sectionShown && section?.note
+                        ? `${paced.status} — ${section.note}`
+                        : missed
+                          ? `${paced.status} — ${missed} in the activity log`
+                          : `${paced.status} — View activity log`
+                  }
+                  // No trailing period on the action's name (I9): the status, when
+                  // there is one, follows it as what the toast currently says.
+                  aria-label={
+                    quiet || line === ''
+                      ? 'Open activity log'
+                      : `Open activity log — current status: ${line}`
+                  }
+                  aria-haspopup="dialog"
+                  onClick={onOpenLog}
+                >
+                  {toastBody}
+                </button>
+              )}
+              {section && turnOffShown ? (
+                <>
+                  {sectionShown && section.note ? (
+                    // M09: the toolbox's words for the overlap, which the line
+                    // can only point at; read out, and on the line's tooltip.
+                    <span className="visually-hidden" role="note">
+                      {section.note}
+                    </span>
+                  ) : null}
+                  <button
+                    type="button"
+                    className={`workspace-toast-undo${compactShell ? '' : ' oz-toast-action'}`}
+                    aria-label="Turn off section view"
+                    onClick={section.onTurnOff}
+                  >
+                    {sectionShown ? 'Turn off' : 'Turn off section'}
+                  </button>
+                </>
               ) : null}
-              <button
-                type="button"
-                className="workspace-toast-undo"
-                aria-label="Turn off section view"
-                onClick={section.onTurnOff}
-              >
-                {sectionShown ? 'Turn off' : 'Turn off section'}
-              </button>
+              {undoShown ? (
+                <button
+                  type="button"
+                  className={`workspace-toast-undo${compactShell ? '' : ' oz-toast-action'}`}
+                  aria-label={`Undo: ${line}`}
+                  onClick={onUndo}
+                >
+                  Undo
+                </button>
+              ) : null}
+              {statusActionShown && statusAction ? (
+                <button
+                  type="button"
+                  className={`workspace-toast-undo${compactShell ? '' : ' oz-toast-action'}`}
+                  data-status-action={statusAction.id}
+                  onClick={statusAction.run}
+                >
+                  {statusAction.label}
+                </button>
+              ) : null}
+              {!compactShell && refusal && shown && !sectionShown ? (
+                // The whole refusal, which the line cuts to one.
+                <button
+                  type="button"
+                  className="oz-toast-action workspace-toast-why"
+                  aria-expanded={expanded}
+                  aria-controls={messageId}
+                  onClick={() => setExpanded((open) => !open)}
+                >
+                  Why?
+                </button>
+              ) : null}
+              {closable ? (
+                <button
+                  type="button"
+                  className="oz-toast-close"
+                  // Named as the action notice's close is: "Close" would
+                  // meet every dialog's own.
+                  aria-label="Dismiss"
+                  title="Dismiss"
+                  onClick={(event) => close(event.detail === 0)}
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              ) : null}
             </>
-          ) : null}
-          {undoShown ? (
-            <button
-              type="button"
-              className="workspace-toast-undo"
-              aria-label={`Undo: ${line}`}
-              onClick={onUndo}
-            >
-              Undo
-            </button>
-          ) : null}
-          {statusActionShown && statusAction ? (
-            <button
-              type="button"
-              className="workspace-toast-undo"
-              data-status-action={statusAction.id}
-              onClick={statusAction.run}
-            >
-              {statusAction.label}
-            </button>
-          ) : null}
+          )}
           <div
             className="workspace-status-summary"
             role="group"

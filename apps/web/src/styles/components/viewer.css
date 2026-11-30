@@ -1401,7 +1401,8 @@
 /* Transient notice at the top of the notice lane (quiet-stage.css): one at
    a time, short-lived, raised only by actions the viewport itself does not
    show the result of (a delete, an export). It sits in the viewer area
-   rather than the shell so it clears the shell's overflow clip. */
+   rather than the shell so it clears the shell's overflow clip. Its look is
+   the shared toast's (primitives.css, .oz-toast); this places it. */
 .toast {
   position: absolute;
   bottom: calc(var(--lane-base, 48px) + var(--lane-status, 0px));
@@ -1410,63 +1411,17 @@
   left: calc((var(--notice-start, 12px) + 100% - var(--notice-end, 12px)) / 2);
   transform: translateX(-50%);
   z-index: calc(var(--z-inspector-float) + 1);
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 30px;
   max-width: min(
     max(calc(var(--command-bar-w, 520px) + 40px), 440px),
     calc(100% - var(--notice-start, 12px) - var(--notice-end, 12px))
   );
-  padding: 4px 4px 4px 12px;
-  color: var(--color-text);
-  background: var(--color-surface-2);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-  font-size: var(--fs-sm);
-  white-space: nowrap;
 }
 
-.toast-message {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* A failure (a library import or move that did not happen): a warning
-   edge so it does not read as a success, and it wraps rather than cutting
-   off the part that says what to do. */
+/* A failure (a library import or move that did not happen) wraps rather
+   than cutting off the part that says what to do; its glyph says it is
+   not a success. */
 .toast.warning {
-  border-color: var(--color-warning);
-  border-left-width: 3px;
   white-space: normal;
-}
-
-.toast-action {
-  min-height: 24px;
-  padding: 3px 9px;
-  color: var(--color-accent);
-  font-weight: var(--fw-medium);
-  border-radius: var(--radius-sm);
-}
-
-.toast-action:hover {
-  background: var(--color-accent-dim);
-}
-
-.toast-dismiss {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  color: var(--color-text-muted);
-  border-radius: var(--radius-sm);
-}
-
-.toast-dismiss:hover {
-  color: var(--color-text);
-  background: var(--color-surface-hover);
 }
 
 /* Snap glyph: a marker on the point a drag locked onto, with the kind named

@@ -348,6 +348,74 @@
   background: var(--color-accent);
 }
 
+/* The regular stage's toast is one card (primitives.css, .oz-toast; U13
+   owner decision 8): the line, then its actions as quiet links, and a close
+   on a one-off message. The body and the actions drop their own pills. The
+   phone draws its row as before (compact-shell.css). */
+.workspace-toast-pill {
+  max-width: min(max(calc(var(--command-bar-w, 520px) + 40px), 440px), 100%);
+  animation: oz-fade var(--dur-fast) var(--ease-out);
+}
+
+.workspace-toast:not(.hidden) .workspace-toast-pill {
+  pointer-events: auto;
+}
+
+.workspace-toast .workspace-toast-pill .workspace-toast-body {
+  min-width: 0;
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  color: var(--color-text);
+  background: none;
+  border: 0;
+  box-shadow: none;
+  font: inherit;
+  text-align: start;
+  animation: none;
+}
+
+.workspace-toast .workspace-toast-pill .workspace-toast-body:hover {
+  text-decoration: underline;
+}
+
+.workspace-toast .workspace-toast-pill .workspace-toast-undo {
+  height: 24px;
+  margin-left: 0;
+  padding: 0 6px;
+  color: var(--color-accent);
+  background: none;
+  border: 0;
+  box-shadow: none;
+  font-size: inherit;
+  font-weight: var(--fw-medium);
+  animation: none;
+}
+
+.workspace-toast .workspace-toast-pill .workspace-toast-undo:hover {
+  background: none;
+  text-decoration: underline;
+}
+
+/* The card reads on one line at every width, a phone's included (U13 owner
+   decision 8): wrapped, a status stood taller than the lane's 28px row and
+   crossed the instrument rail's foot at 360 × 640. The activity log the
+   line opens holds every message whole, the status summary reads it to
+   assistive tech, and a refusal's Why? opens the whole of it. */
+.workspace-toast:not(.is-expanded)
+  .workspace-toast-pill
+  .workspace-toast-body
+  > span {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+.workspace-toast.is-expanded .workspace-toast-pill {
+  align-items: flex-start;
+  padding-block: 4px;
+  white-space: normal;
+}
+
 /* Off-screen but present: the workspace summary for assistive tech. */
 .workspace-status-summary {
   position: absolute;

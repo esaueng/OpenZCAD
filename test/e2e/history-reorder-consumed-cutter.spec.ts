@@ -200,7 +200,9 @@ test(
     await grip(page, PLACEMENT).press('ArrowDown');
     await expect(status).toContainText(REFUSAL);
     // Read whole: on one line the toast cut the refusal off after the step
-    // names, before "Keep … before …".
+    // names, before "Keep … before …". The card says it on one line (U13
+    // owner decision 8), and its Why? opens the whole of it.
+    await status.getByRole('button', { name: 'Why?', exact: true }).click();
     const line = status.locator('.workspace-toast-body > [role="status"]');
     await expect(line).toHaveText(REFUSAL);
     expect(
@@ -432,6 +434,13 @@ for (const size of [
       await grip(page, PLACEMENT).press('ArrowDown');
       const line = status.locator('.workspace-toast-body > [role="status"]');
       await expect(line).toHaveText(REFUSAL);
+      // The regular stage's card says it on one line (U13 owner decision 8):
+      // its Why? opens the whole of it, the row grows, and the notice moves
+      // up clear of it. A key press, so the pointer stays on the notice.
+      if (!size.compact)
+        await status
+          .getByRole('button', { name: 'Why?', exact: true })
+          .press('Enter');
       await expect(notice).toBeVisible();
 
       const boxes = await noticeBoxes(page);
@@ -537,6 +546,11 @@ test(
     await watchNoticeFrames(page);
     await grip(page, PLACEMENT).press('ArrowDown');
     await expect(line).toHaveText(REFUSAL);
+    // On one line until its Why? opens it (U13 owner decision 8): opened,
+    // the row grows past the drawn one's.
+    await status
+      .getByRole('button', { name: 'Why?', exact: true })
+      .press('Enter');
     await expect(notice).toBeVisible();
     // Settled: the notice's glide and the fade have run.
     await expect
