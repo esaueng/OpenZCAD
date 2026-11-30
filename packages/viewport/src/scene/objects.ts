@@ -11,7 +11,6 @@ import {
   type SectionOverlapPair
 } from './sectionOverlap';
 import { disposeMaterial } from '../render/programRetention';
-import { FAT_LINE_DEPTH_BIAS_RATIO } from '../render/scene';
 import { applyExactSection, type ExactSectionDisplay } from './exactSection';
 import {
   EDGE_IDLE_COLOR,
@@ -149,84 +148,6 @@ export function sectionClippingPlane(
 }
 
 /**
- * How far past the bodies a section plane at their cut-away end is drawn,
- * as a fraction of their bounding diagonal: twice the pull toward the
- * camera that draws edge lines over their faces, so edges lying on that
- * end face are cut away with it rather than left as streaks.
- */
-export const SECTION_END_INSET = 2 * FAT_LINE_DEPTH_BIAS_RATIO;
-
-/**
- * How near the bodies' extreme a plane must lie to count as at it: a few
- * float32 steps of the coordinates involved, the precision the display
- * mesh holds them to. Nearer than that, the mesh cannot say which side of
- * the plane its extreme face is on.
- */
-const SECTION_END_TOLERANCE = 2 ** -21;
-
-/**
- * The section plane as the viewport draws and picks it, or null for no
- * clipping at all. A plane lying on the bodies' outermost face across it
- * (the slider at either end) had that face lying in it, and the float32
- * clip test kept and dropped it fragment by fragment: striped noise.
- *
- * - At the end where the cut keeps everything, nothing is cut, so nothing
- *   is clipped: null. Every body is drawn whole, however thin.
- * - At the end where the cut takes everything away, all that is left on the
- *   kept side is that face, so the plane is drawn
- *   {@link SECTION_END_INSET} of the bodies' size further out and the face
- *   goes with the rest.
- *
- * Anywhere else it is `plane` itself. Neither end case draws anything the
- * true cut would not keep, beyond the face lying in the plane.
- */
-export function sectionRenderPlane(
-  plane: THREE.Plane,
-  root: THREE.Object3D
-): THREE.Plane | null {
-  const length = plane.normal.length();
-  if (!(length > 0)) return plane;
-  const normal = plane.normal.clone().divideScalar(length);
-  // The bodies' extent along the normal, from their actual vertices: a
-  // turned mesh's bounding box can reach well past its geometry.
-  let low = Infinity;
-  let high = -Infinity;
-  const bounds = new THREE.Box3();
-  const point = new THREE.Vector3();
-  root.traverse((child) => {
-    if (!isViewerMesh(child)) return;
-    const positions = child.geometry.getAttribute('position');
-    if (!positions) return;
-    for (let i = 0; i < positions.count; i++) {
-      point.fromBufferAttribute(positions, i).applyMatrix4(child.matrixWorld);
-      bounds.expandByPoint(point);
-      const along = point.dot(normal);
-      if (along < low) low = along;
-      if (along > high) high = along;
-    }
-  });
-  if (bounds.isEmpty()) return plane;
-  const diagonal = bounds.getSize(new THREE.Vector3()).length();
-  // Only coordinates across the plane set its precision; ones along it,
-  // however large, and the model's size do not (a millionth of it is a
-  // floor for a model whose ends sit at zero).
-  const tolerance =
-    Math.max(Math.abs(low), Math.abs(high), diagonal * 1e-6) *
-    SECTION_END_TOLERANCE;
-  // Where the plane crosses the normal: the kept side is n·p >= at.
-  const at = -plane.constant / length;
-  if (at - low <= tolerance) return null;
-  if (high - at <= tolerance) {
-    const drawn = plane.clone();
-    // Points with negative signed distance are clipped: a smaller constant
-    // keeps less, whichever way the plane is flipped.
-    drawn.constant -= diagonal * SECTION_END_INSET * length;
-    return drawn;
-  }
-  return plane;
-}
-
-/**
  * Applies (or clears, with `null`) a display-only section plane to every
  * material under `root` — body meshes, their edge overlays, and any
  * highlight geometry parented to them. Closed mesh cross-sections receive
@@ -254,13 +175,9 @@ export function applySectionPlane(
   plane: THREE.Plane | null,
   exact: ExactSectionDisplay = null
 ): SectionOverlapPair[] {
-  root.updateWorldMatrix(true, true);
-  // The section plane as drawn: none at the end that keeps everything, a
-  // hair past the bodies at the end that cuts them all away (see
-  // `sectionRenderPlane`).
-  const drawn = plane ? sectionRenderPlane(plane, root) : null;
-  const planes = drawn ? [drawn] : null;
+  const planes = plane ? [plane] : null;
   const meshes: ViewerMesh[] = [];
+  root.updateWorldMatrix(true, true);
   root.traverse((child: THREE.Object3D) => {
     if (child.userData.sectionCap === true) return;
     // Exact section geometry lies in the cutting plane; clipping it would
@@ -287,9 +204,7 @@ export function applySectionPlane(
   });
   // Adding/removing children during traverse would skip siblings.
   const showExact =
-    // Not where the drawing cuts nothing: that section lies on the uncut
-    // end face.
-    drawn !== null && exact !== null && exact.regions.length > 0;
+    plane !== null && exact !== null && exact.regions.length > 0;
   const exactBodyIds = new Set(
     showExact ? exact.regions.map((region) => region.bodyId) : []
   );
@@ -298,7 +213,7 @@ export function applySectionPlane(
   for (const mesh of meshes) {
     const bodyId = findBodyId(mesh) ?? '';
     const replaced = exactBodyIds.has(bodyId);
-    updateSectionCap(mesh, replaced ? null : drawn);
+    updateSectionCap(mesh, replaced ? null : plane);
     if (replaced && !bodyColors.has(bodyId)) {
       bodyColors.set(bodyId, mesh.material.color);
       bodyOpacities.set(bodyId, mesh.material);
@@ -307,7 +222,7 @@ export function applySectionPlane(
   applyExactSection(root, showExact ? exact : null, bodyColors, bodyOpacities);
   // M09 first slice: bodies overlapping inside the cut, from the display
   // meshes — display evidence, never an exact clash answer.
-  const overlaps = drawn ? sectionOverlaps(meshes, drawn) : null;
+  const overlaps = plane ? sectionOverlaps(meshes, plane) : null;
   applySectionOverlapOverlay(root, meshes, overlaps);
   return (overlaps?.pairs ?? []).map(({ a, b, area }) => ({ a, b, area }));
 }

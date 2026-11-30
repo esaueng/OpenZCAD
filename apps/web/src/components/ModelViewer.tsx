@@ -129,7 +129,6 @@ import {
   type SectionOverlapPair,
   exactSectionSnapshot,
   sectionClippingPlane,
-  sectionRenderPlane,
   CameraController,
   ANGLE_RIG_KIND,
   buildAngleHandle,
@@ -3182,11 +3181,6 @@ export function ModelViewer({
   const tangentEdgesRef = useRef(tangentEdges);
   tangentEdgesRef.current = tangentEdges;
   const sectionViewRef = useRef(settings.sectionView ?? null);
-  // The section plane as the body group is drawn with it (none when the
-  // cut keeps everything; see `sectionRenderPlane`), set wherever the
-  // section is applied. Picking and ghosts clip with this, not the raw
-  // plane, so they never reach a face the drawing has cut away.
-  const drawnSectionPlaneRef = useRef<THREE.Plane | null>(null);
   sectionViewRef.current = settings.sectionView ?? null;
   const exactSectionRef = useRef(exactSection);
   exactSectionRef.current = exactSection;
@@ -4105,7 +4099,10 @@ export function ModelViewer({
       filter: () =>
         onPointPickRef.current ? 'any' : selectionFilterRef.current,
       selectThrough: () => xrayRef.current,
-      clippingPlane: () => drawnSectionPlaneRef.current,
+      clippingPlane: () =>
+        sectionViewRef.current
+          ? sectionClippingPlane(sectionViewRef.current)
+          : null,
       profiles: () => profilePickTargetsRef.current,
       selectionContext: () =>
         profileSelectionModeRef.current
@@ -4865,7 +4862,10 @@ export function ModelViewer({
         bodyGroup,
         filter: () => 'any',
         selectThrough: () => xrayRef.current,
-        clippingPlane: () => drawnSectionPlaneRef.current
+        clippingPlane: () =>
+          sectionViewRef.current
+            ? sectionClippingPlane(sectionViewRef.current)
+            : null
       }),
       camera: () => cameraRig.activeCamera,
       bodies: () => bodiesRef.current,
@@ -4906,7 +4906,9 @@ export function ModelViewer({
         ...(face ? { faceRange: face } : {}),
         resolution: context.fatLineResolution(),
         // The ghost stands outside the body group the section clips.
-        clippingPlane: drawnSectionPlaneRef.current
+        clippingPlane: sectionViewRef.current
+          ? sectionClippingPlane(sectionViewRef.current)
+          : null
       });
       context.scene.add(offsetGhost.object);
       offsetRigRef.current?.setChangeShownByBody?.(true);
@@ -4983,7 +4985,9 @@ export function ModelViewer({
       if (!target || !(object instanceof THREE.Mesh)) return;
       edgeGhost = createBodyGhost(object as THREE.Mesh, {
         resolution: context.fatLineResolution(),
-        clippingPlane: drawnSectionPlaneRef.current
+        clippingPlane: sectionViewRef.current
+          ? sectionClippingPlane(sectionViewRef.current)
+          : null
       });
       context.scene.add(edgeGhost.object);
       if (E2E_CANVAS_HOOKS_ENABLED)
@@ -13553,7 +13557,9 @@ export function ModelViewer({
                     xrayRef.current ||
                     (filter === 'edge' &&
                       displayModeRef.current === 'wireframe'),
-                  clippingPlane: drawnSectionPlaneRef.current
+                  clippingPlane: sectionViewRef.current
+                    ? sectionClippingPlane(sectionViewRef.current)
+                    : null
                 }
               )
             ),
@@ -16430,16 +16436,12 @@ export function ModelViewer({
     );
     // Rebuilt bodies and freshly created highlight geometry arrive without
     // clip planes; reapply so an active section survives both.
-    const reappliedPlane = sectionViewRef.current
-      ? sectionClippingPlane(sectionViewRef.current)
-      : null;
-    drawnSectionPlaneRef.current = reappliedPlane
-      ? sectionRenderPlane(reappliedPlane, context.bodyGroup)
-      : null;
     reportSectionOverlap(
       applySectionPlane(
         context.bodyGroup,
-        reappliedPlane,
+        sectionViewRef.current
+          ? sectionClippingPlane(sectionViewRef.current)
+          : null,
         exactSectionRef.current
           ? {
               regions: exactSectionRef.current,
@@ -16890,10 +16892,7 @@ export function ModelViewer({
     const overlays: THREE.Object3D[] = [];
     const hover = SELECTION_SEMANTICS.hover;
     const clip = settings.sectionView
-      ? sectionRenderPlane(
-          sectionClippingPlane(settings.sectionView),
-          context.bodyGroup
-        )
+      ? sectionClippingPlane(settings.sectionView)
       : null;
     for (const target of measureHighlights) {
       const body = bodies.find(
@@ -19628,11 +19627,8 @@ export function ModelViewer({
     const sectionPlane = settings.sectionView
       ? sectionClippingPlane(settings.sectionView)
       : null;
-    drawnSectionPlaneRef.current = sectionPlane
-      ? sectionRenderPlane(sectionPlane, context.bodyGroup)
-      : null;
     // An offset ghost stands outside the body group: cut it the same way.
-    offsetGhostClipRef.current?.(drawnSectionPlaneRef.current);
+    offsetGhostClipRef.current?.(sectionPlane);
     reportSectionOverlap(
       applySectionPlane(
         context.bodyGroup,

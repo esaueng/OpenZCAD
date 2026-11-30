@@ -304,9 +304,7 @@ describe('CAD viewport shading', () => {
     const object = createObjectForBody(
       bodyWithMesh({
         kind: 'mesh',
-        // Spans z = 0 to 4, so the cut at 2 below passes through it: a
-        // plane past the whole mesh clips nothing (sectionRenderPlane).
-        vertices: Float32Array.from([0, 0, 0, 1, 0, 4, 0, 1, 0]),
+        vertices: Float32Array.from([0, 0, 0, 1, 0, 0, 0, 1, 0]),
         indices: Uint32Array.from([0, 1, 2])
       })
     );
