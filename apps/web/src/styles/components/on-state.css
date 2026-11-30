@@ -1,0 +1,61 @@
+/* ── On-state buttons (U13 owner decision 6) ──────────────────
+   Loaded after every layout's own rules, so no host rule of equal weight
+   repaints an on button: a rail button that is on, and the flyout items
+   and tiles that arm a tool, are the solid accent, and what they hold
+   takes the on-accent colour with them. Two parts keep their own ground
+   and are painted where they live: the view rail's count badge
+   (inverted) and a sketch relation's name, which hangs outside its
+   button. styles/primitivesContracts.test.ts holds the list and its
+   reach. */
+
+.drawing-rail-button.active,
+.view-rail > button.active,
+button.command-rail.active,
+.tweak-rail button.active,
+.workspace-column .sketch-rail button.active,
+button.command-rail.selection-rail-verb[aria-pressed='true'],
+.rail-button.active,
+.rail-section-flip[aria-pressed='true'],
+.view-mode-button.active,
+.sketch-relation.active,
+.sketch-point-relation.active,
+.sketch-modify-item.active,
+.sketch-modify-flyout .sketch-modify-item.active,
+.sketch-type-tile.active,
+.command-tile.active {
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+}
+
+:is(
+    .drawing-rail-button.active,
+    .view-rail > button.active,
+    button.command-rail.active,
+    .tweak-rail button.active,
+    .workspace-column .sketch-rail button.active,
+    button.command-rail.selection-rail-verb[aria-pressed='true'],
+    .rail-button.active,
+    .rail-section-flip[aria-pressed='true'],
+    .view-mode-button.active,
+    .sketch-relation.active,
+    .sketch-point-relation.active,
+    .sketch-modify-item.active,
+    .sketch-type-tile.active,
+    .command-tile.active
+  )
+  :not(.rail-count, .sketch-relation-name, .sketch-relation-name *) {
+  color: inherit;
+}
+
+/* A key cap's own surface would carry the on-accent letters at 1:1. */
+:is(
+    .view-rail > button.active,
+    button.command-rail.active,
+    .sketch-modify-item.active,
+    .sketch-type-tile.active,
+    .command-tile.active
+  )
+  kbd {
+  background: transparent;
+  border-color: currentColor;
+}

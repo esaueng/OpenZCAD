@@ -38,6 +38,52 @@
   transition: none;
 }
 
+/* ── On-state buttons (owner decision 6) ───────────────────
+   A rail button that is on, and the flyout items and tiles that arm a
+   tool, are the solid accent with the on-accent icon. Their colours swap
+   which is the lighter as they toggle, so they do not ease (motion.css's
+   default for every button would fade both through equal luminance);
+   hover and press shadows still ease. */
+:is(
+  .view-rail > button,
+  button.command-rail,
+  .tweak-rail button,
+  .sketch-rail button,
+  .rail-button,
+  .drawing-rail-button,
+  .rail-section-flip,
+  .view-mode-button,
+  .sketch-relation,
+  .sketch-point-relation,
+  .sketch-modify-item,
+  .sketch-type-tile,
+  .command-tile
+) {
+  /* motion.css's eased-controls list no longer names .rail-button, so
+     this beats only the zero-weight :where(button) default, and holds
+     whether or not React leaves a class attribute on the button. */
+  transition-property: box-shadow, opacity;
+}
+
+:is(
+    .view-rail > button,
+    button.command-rail,
+    .tweak-rail button,
+    .sketch-rail button,
+    .rail-button,
+    .drawing-rail-button,
+    .rail-section-flip,
+    .view-mode-button,
+    .sketch-relation,
+    .sketch-point-relation,
+    .sketch-modify-item,
+    .sketch-type-tile,
+    .command-tile
+  )
+  :is(*, *::before, *::after) {
+  transition-property: none;
+}
+
 /* What an item holds (label, icon, count) inherits its colour and must not
    ease it either: reduced motion's forced 0.01ms duration would otherwise
    start a transition on each, finishing on different frames. */

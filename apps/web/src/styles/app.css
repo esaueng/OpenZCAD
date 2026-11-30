@@ -75,5 +75,8 @@
 /* U12 slice 10: the compact library, project sheet, Settings, search and
    guide, scoped the same way. */
 @import './components/compact-surfaces.css';
+/* An on button's paint, after every layout's own rules so it wins each
+   tie (U13 owner decision 6). */
+@import './components/on-state.css';
 /* Touch-only browser behaviour; it sizes nothing. */
 @import './components/touch.css';

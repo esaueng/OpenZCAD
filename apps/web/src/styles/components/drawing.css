@@ -1010,14 +1010,14 @@
   cursor: pointer;
 }
 
-.drawing-rail-button:hover:not(:disabled) {
+.drawing-rail-button:hover:not(:disabled, .active) {
   background: var(--color-surface-hover);
   color: var(--color-text);
 }
 
 .drawing-rail-button.active {
-  background: var(--color-accent-dim);
-  color: var(--color-selected-text);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
 }
 
 .drawing-rail-button:disabled {

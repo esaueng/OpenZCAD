@@ -280,6 +280,210 @@ describe('mode switch selection', () => {
   });
 });
 
+describe('rail buttons that are on', () => {
+  // Owner decision 6: a rail button that is on (a view toggle, the armed
+  // tool, a pressed selection verb) is the solid accent with the on-accent
+  // icon, as a chosen segment is; the tint stood 1.2:1 from the island.
+  const RAIL_ON = [
+    ['drawing.css', '.drawing-rail-button.active'],
+    ['quiet-stage.css', '.view-rail > button.active'],
+    ['quiet-stage.css', 'button.command-rail.active'],
+    ['quiet-stage.css', '.tweak-rail button.active'],
+    ['quiet-stage.css', '.workspace-column .sketch-rail button.active'],
+    [
+      'selection-rail.css',
+      "button.command-rail.selection-rail-verb[aria-pressed='true']"
+    ],
+    ['viewer.css', '.rail-button.active'],
+    ['viewer.css', ".rail-section-flip[aria-pressed='true']"],
+    // The View instrument rail and the flyouts and tiles that arm a tool.
+    ['view-mode.css', '.view-mode-button.active'],
+    ['quiet-stage.css', '.sketch-relation.active'],
+    ['quiet-stage.css', '.sketch-point-relation.active'],
+    ['quiet-stage.css', '.sketch-modify-item.active'],
+    ['direct-manipulation.css', '.sketch-type-tile.active'],
+    ['quiet-stage.css', '.command-tile.active']
+  ] as const;
+
+  it.each(RAIL_ON)('%s %s is the solid accent', (file, selector) => {
+    const body =
+      rules(readFileSync(join(components, file), 'utf8')).find(
+        (entry) => entry.selector === selector
+      )?.body ?? '';
+    expect(body).toMatch(/background:\s*var\(--color-accent\)/);
+    expect(body).toMatch(/color:\s*var\(--color-on-accent\)/);
+  });
+
+  /** A selector list split at its top-level commas, not those in :not(). */
+  function parts(selector: string): string[] {
+    const out: string[] = [];
+    let depth = 0;
+    let start = 0;
+    for (let index = 0; index < selector.length; index += 1) {
+      const char = selector[index];
+      if (char === '(') depth += 1;
+      else if (char === ')') depth -= 1;
+      else if (char === ',' && depth === 0) {
+        out.push(selector.slice(start, index).trim());
+        start = index + 1;
+      }
+    }
+    return [...out, selector.slice(start).trim()];
+  }
+
+  const ON_TOKEN = /(\.active|\[aria-pressed='true'\])$/;
+  const bases = RAIL_ON.map(([, on]) => on.replace(ON_TOKEN, ''));
+  /** `part` selects `base` itself, not a class that merely shares its
+   *  prefix (.command-tile-pin is not .command-tile). */
+  const startsWithBase = (part: string, base: string) => {
+    // At the start or after a container (.sketch-modify-flyout .item).
+    let at = part.indexOf(base);
+    while (at !== -1) {
+      const before = at === 0 ? ' ' : part[at - 1]!;
+      const after = part.slice(at + base.length);
+      if (/[\s>]/.test(before) && !/^[\w-]/.test(after)) return true;
+      at = part.indexOf(base, at + 1);
+    }
+    return false;
+  };
+
+  it('paints every on button last, in on-state.css', () => {
+    // Host rules of equal weight that came later (the modify flyout's own
+    // item rule) repainted an armed item; on-state.css loads after every
+    // layout's rules.
+    const app = readFileSync(join(src, 'styles/app.css'), 'utf8');
+    expect(app.indexOf("'./components/on-state.css'")).toBeGreaterThan(
+      app.indexOf("'./components/compact-surfaces.css'")
+    );
+    const css = readFileSync(join(components, 'on-state.css'), 'utf8');
+    const paint = rules(css)[0]!;
+    for (const [, on] of RAIL_ON) {
+      expect(parts(paint.selector), on).toContain(on);
+    }
+    expect(parts(paint.selector)).toContain(
+      '.sketch-modify-flyout .sketch-modify-item.active'
+    );
+    expect(paint.body).toMatch(/background:\s*var\(--color-accent\)/);
+    expect(paint.body).toMatch(/color:\s*var\(--color-on-accent\)/);
+    // What an on button holds takes its colour, but for the two parts that
+    // keep their own ground.
+    const held = rules(css).find(({ selector }) =>
+      selector.includes(':not(.rail-count, .sketch-relation-name')
+    );
+    expect(held?.body).toMatch(/color:\s*inherit/);
+    // Every on host's contents, and the key caps of those that show one.
+    for (const [, on] of RAIL_ON) {
+      expect(held?.selector, on).toContain(on);
+    }
+    const caps = rules(css).find(({ selector }) => /\)\s*kbd$/.test(selector));
+    for (const on of [
+      '.command-tile.active',
+      '.sketch-modify-item.active',
+      '.sketch-type-tile.active'
+    ]) {
+      expect(caps?.selector, on).toContain(on);
+    }
+    expect(caps?.body).toMatch(/background:\s*transparent/);
+  });
+
+  it('lets no hover, open or focus rule repaint an on button', () => {
+    // In any stylesheet and at any weight: a more specific hover rule
+    // replaced an armed point relation's accent while the pointer was on
+    // it, and one after the on rule did the same in Draw.
+    const painting = sheets.flatMap(({ name, css }) =>
+      rules(css).flatMap(({ selector, body }) =>
+        /(^|;)\s*(color|background)\s*:/.test(body)
+          ? parts(selector)
+              .filter(
+                (part) =>
+                  /:hover|\.open\b|:focus-visible/.test(part) &&
+                  bases.some((base) => startsWithBase(part, base)) &&
+                  !/\.active|aria-pressed/.test(part)
+              )
+              .map((part) => `${name}: ${part}`)
+          : []
+      )
+    );
+    expect(painting).toEqual([]);
+  });
+
+  it('switches an on button at once, in every stylesheet', () => {
+    // Colours that swap which is the lighter must not ease through equal
+    // luminance. primitives.css opts these out; no later list may ease them
+    // again, whether or not React leaves a class attribute on the button.
+    const prim = readFileSync(join(components, 'primitives.css'), 'utf8');
+    expect(prim).toMatch(
+      /\.command-tile\s*\)\s*\{[^}]*transition-property:\s*box-shadow, opacity/
+    );
+    const easing = sheets
+      .filter(({ name }) => name !== 'primitives.css')
+      .flatMap(({ name, css: sheet }) =>
+        rules(sheet)
+          .filter(
+            ({ selector, body }) =>
+              /transition(-property)?\s*:/.test(body) &&
+              parts(selector).some((part) =>
+                bases.some(
+                  (base) =>
+                    part === base ||
+                    part.startsWith(`${base}:`) ||
+                    part.startsWith(`${base}.`) ||
+                    part.startsWith(`${base}[`)
+                )
+              )
+          )
+          .map(({ selector }) => `${name}: ${selector}`)
+      );
+    expect(easing).toEqual([]);
+  });
+
+  it("keeps a sketch relation's outside name on its own surface", () => {
+    const body =
+      rules(readFileSync(join(components, 'quiet-stage.css'), 'utf8')).find(
+        ({ selector }) =>
+          selector === '.sketch-relation.active .sketch-relation-name'
+      )?.body ?? '';
+    expect(body).toMatch(/color:\s*var\(--color-accent\)/);
+  });
+
+  it('inverts the view rail count badge on an on button', () => {
+    // Its own surface carried the on-accent digits at 1:1.
+    const body =
+      rules(readFileSync(join(components, 'quiet-stage.css'), 'utf8')).find(
+        ({ selector }) => selector === '.view-rail > button.active .rail-count'
+      )?.body ?? '';
+    expect(body).toMatch(/color:\s*var\(--color-accent\)/);
+    expect(body).toMatch(/background:\s*var\(--color-on-accent\)/);
+  });
+
+  it("lights Draw's Select only when it is pressed", () => {
+    // With Detail or Auxiliary armed, Select stayed pressed and lit too.
+    const source = readFileSync(
+      join(src, 'components/DrawingWorkspace.tsx'),
+      'utf8'
+    );
+    expect(source).toMatch(
+      /const selectPressed =\s*!tool && !section\.active && !detail\.active && !auxiliary\.active;/
+    );
+    expect(source).toMatch(
+      /className=\{`drawing-rail-button\$\{selectPressed \? ' active' : ''\}`\}\s*aria-label="Select"\s*aria-pressed=\{selectPressed\}/
+    );
+  });
+
+  it('lets no stylesheet tint an on rail button again', () => {
+    const tinted = sheets.flatMap(({ name, css }) =>
+      rules(css)
+        .filter(
+          ({ selector, body }) =>
+            RAIL_ON.some(([, on]) => selector.includes(on)) &&
+            /var\(--color-(selected-fill|accent-dim|selected-text)\)/.test(body)
+        )
+        .map(({ selector }) => `${name}: ${selector}`)
+    );
+    expect(tinted).toEqual([]);
+  });
+});
+
 describe('one icon stroke', () => {
   it('hands every lucide icon the shared stroke', () => {
     const main = readFileSync(join(src, 'main.tsx'), 'utf8');

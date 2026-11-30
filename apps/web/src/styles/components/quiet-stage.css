@@ -1666,9 +1666,9 @@
 }
 
 .view-rail > button.active {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 /* A count in the button's corner: parts, or parts hidden. The mini size,
@@ -1689,8 +1689,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Inverted on an on button: the badge's own surface would carry the
+   on-accent digits at 1:1. */
 .view-rail > button.active .rail-count {
   color: var(--color-accent);
+  background: var(--color-on-accent);
 }
 
 .view-flyouts {
@@ -2287,8 +2290,8 @@ button.command-rail.is-primary {
 /* Hover rules on the rails skip `.active`: they out-ranked it, so pointing
    at the selected tool used to wash its fill out and read as deselecting. */
 button.command-rail.active {
-  color: var(--color-selected-text);
-  background: var(--color-selected-fill);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 /* A tool that does not act on the current pick is dimmed in place, never
@@ -2928,9 +2931,9 @@ button.command-rail.is-suggested {
 }
 
 .command-tile.active {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 .command-tile:is(:disabled, [aria-disabled='true']) {
@@ -3022,9 +3025,9 @@ button.command-rail.is-suggested {
 }
 
 .tweak-rail button.active {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 .tweak-rail button:disabled {
@@ -4348,9 +4351,9 @@ button.model-panel-grip[aria-expanded='true'] {
 }
 
 .workspace-column .sketch-rail button.active {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 .workspace-column .sketch-rail button:disabled {
@@ -4501,9 +4504,9 @@ button.model-panel-grip[aria-expanded='true'] {
 }
 
 .sketch-modify-item.active {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 .sketch-modify-item:disabled {
@@ -4836,14 +4839,14 @@ button.model-panel-grip[aria-expanded='true'] {
   white-space: nowrap;
 }
 
-.sketch-point-relation:hover:not(:disabled) {
+.sketch-point-relation:hover:not(:disabled, .active) {
   color: var(--color-text);
   background: var(--color-surface-2);
 }
 
 .sketch-point-relation.active {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .sketch-point-relation:disabled {
@@ -4995,9 +4998,9 @@ button.model-panel-grip[aria-expanded='true'] {
 }
 
 .sketch-relation.active {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 /* Greyed, not hidden: the icons never move, and the reason is the
@@ -5030,9 +5033,11 @@ button.model-panel-grip[aria-expanded='true'] {
   pointer-events: none;
 }
 
+/* The name hangs outside the button on its own surface, so it keeps
+   accent text there rather than the on-accent the button itself takes. */
 .sketch-relation.active .sketch-relation-name {
   color: var(--color-accent);
-  border-color: var(--color-accent-border);
+  border-color: var(--color-accent);
 }
 
 .visually-hidden {

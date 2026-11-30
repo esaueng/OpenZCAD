@@ -1120,16 +1120,16 @@
   white-space: nowrap;
 }
 
-.sketch-type-tile:hover,
-.sketch-type-tile:focus-visible {
+.sketch-type-tile:hover:not(.active),
+.sketch-type-tile:focus-visible:not(.active) {
   color: var(--color-text);
   background: var(--color-surface-hover);
 }
 
 .sketch-type-tile.active {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 .sketch-type-tile svg {
