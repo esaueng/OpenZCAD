@@ -45,10 +45,14 @@ export function AssemblyExplodedSection({
   };
   return (
     <div className="assembly-explode">
-      <span className="assembly-segmented" role="group" aria-label="View">
+      <span
+        className="assembly-segmented oz-segmented"
+        role="group"
+        aria-label="View"
+      >
         <button
           type="button"
-          className={exploded ? undefined : 'is-active'}
+          className={exploded ? 'oz-segment' : 'oz-segment is-active'}
           aria-pressed={!exploded}
           onClick={() => show(false)}
         >
@@ -56,7 +60,7 @@ export function AssemblyExplodedSection({
         </button>
         <button
           type="button"
-          className={exploded ? 'is-active' : undefined}
+          className={exploded ? 'oz-segment is-active' : 'oz-segment'}
           aria-pressed={exploded}
           onClick={() => show(true)}
         >

@@ -62,6 +62,21 @@ const SEGMENTED = [
     file: 'components/CommandCard.tsx',
     track: 'command-flyout-filter',
     item: '.command-flyout-filter'
+  },
+  {
+    file: 'components/assembly/AssemblyExplodedSection.tsx',
+    track: 'assembly-segmented',
+    item: '.assembly-segmented'
+  },
+  {
+    file: 'components/assembly/MotionSetupCard.tsx',
+    track: 'assembly-segmented',
+    item: '.assembly-segmented'
+  },
+  {
+    file: 'components/ToolCard.tsx',
+    track: 'tool-card-submode',
+    item: '.tool-card-submode'
   }
 ] as const;
 
@@ -79,7 +94,7 @@ describe('shared segmented control', () => {
     // A host may size and shape its items, but a selected item's colours
     // come from the primitive, the tinted fill the contrast test measures.
     const selected =
-      /(\[aria-(pressed|selected|checked)='true'\]|:checked|\.active\b)/;
+      /(\[aria-(pressed|selected|checked)='true'\]|:checked|\.(is-)?active\b)/;
     const repainted = sheets
       .filter(({ name }) => name !== 'primitives.css')
       .flatMap(({ name, css }) =>

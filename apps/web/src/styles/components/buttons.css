@@ -214,8 +214,6 @@ button.command-rail:hover:not(:disabled, [aria-disabled='true'], .active),
  * border on hover, so they are not repeated here.)
  */
 .mode-switch-option:hover:not(:disabled):not(.active),
-.assembly-segmented > button:hover:not(.is-active),
-.tool-card-submode button:hover:not(:disabled):not(.active),
 .drawing-sheet-tab:hover:not(.active),
 .start-shelf-tabs button:hover:not(.is-active),
 .tweak-sheet-tabs > button:hover:not([aria-pressed='true']) {

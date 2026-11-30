@@ -1025,35 +1025,18 @@
   margin: 0;
 }
 
+/* Painted by the shared segmented control (primitives.css). */
 .assembly-segmented {
   display: inline-flex;
-  padding: 2px;
-  background: var(--color-bg);
-  border: var(--border-thin);
-  border-radius: var(--radius-md);
 }
 
 .assembly-segmented > button {
   min-width: 32px;
   min-height: 24px;
   padding: 0 var(--sp-2);
-  color: var(--color-text-muted);
-  background: none;
-  border: 0;
-  border-radius: var(--radius-sm);
-  font: inherit;
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
   cursor: pointer;
-}
-
-.assembly-segmented > button:hover:not(.is-active) {
-  color: var(--color-text);
-}
-
-.assembly-segmented > button.is-active {
-  color: var(--color-selected-text);
-  background: var(--color-selected-fill);
 }
 
 .assembly-setup-pick {
