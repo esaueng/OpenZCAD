@@ -87,7 +87,31 @@ describe('shared segmented control', () => {
       `className=[{"\`'][^>]*\\b${host.track}\\b[^>]*\\boz-segmented\\b`
     );
     expect(source).toMatch(track);
-    expect(source).toMatch(/className=[{"`'][^>]*\boz-segment\b/);
+    // Every item, not just one: a button left without the class keeps
+    // neither the shared selection nor the focus ring. The track's element
+    // ends at the first closing tag back at its opening line's indent
+    // (the sources are Prettier-formatted).
+    const lines = source.split('\n');
+    const at = lines.findIndex((line) =>
+      new RegExp(`\\b${host.track}\\b`).test(line)
+    );
+    const open = lines
+      .slice(0, at + 1)
+      .findLastIndex((line) => /<(div|span)\b/.test(line));
+    const indent = /^\s*/.exec(lines[open]!)![0];
+    const close = lines.findIndex(
+      (line, index) =>
+        index > open && new RegExp(`^${indent}</(div|span)>`).test(line)
+    );
+    expect(close, 'track element closes').toBeGreaterThan(open);
+    const region = lines.slice(open, close).join('\n');
+    // Each button, up to the next one, must name the item class itself.
+    const [, ...buttons] = region.split(/<button\b/);
+    expect(
+      buttons.filter((button) => !/\boz-segment\b(?!-)/.test(button)),
+      'buttons without oz-segment'
+    ).toEqual([]);
+    expect(region).toMatch(/\boz-segment\b(?!-)/);
   });
 
   it('paints selection only in primitives.css', () => {
