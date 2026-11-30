@@ -335,8 +335,17 @@ describe('rail buttons that are on', () => {
   const bases = RAIL_ON.map(([, on]) => on.replace(ON_TOKEN, ''));
   /** `part` selects `base` itself, not a class that merely shares its
    *  prefix (.command-tile-pin is not .command-tile). */
-  const startsWithBase = (part: string, base: string) =>
-    part.startsWith(base) && !/^[\w-]/.test(part.slice(base.length));
+  const startsWithBase = (part: string, base: string) => {
+    // At the start or after a container (.sketch-modify-flyout .item).
+    let at = part.indexOf(base);
+    while (at !== -1) {
+      const before = at === 0 ? ' ' : part[at - 1]!;
+      const after = part.slice(at + base.length);
+      if (/[\s>]/.test(before) && !/^[\w-]/.test(after)) return true;
+      at = part.indexOf(base, at + 1);
+    }
+    return false;
+  };
 
   it('paints every on button last, in on-state.css', () => {
     // Host rules of equal weight that came later (the modify flyout's own
@@ -362,6 +371,19 @@ describe('rail buttons that are on', () => {
       selector.includes(':not(.rail-count, .sketch-relation-name')
     );
     expect(held?.body).toMatch(/color:\s*inherit/);
+    // Every on host's contents, and the key caps of those that show one.
+    for (const [, on] of RAIL_ON) {
+      expect(held?.selector, on).toContain(on);
+    }
+    const caps = rules(css).find(({ selector }) => /\)\s*kbd$/.test(selector));
+    for (const on of [
+      '.command-tile.active',
+      '.sketch-modify-item.active',
+      '.sketch-type-tile.active'
+    ]) {
+      expect(caps?.selector, on).toContain(on);
+    }
+    expect(caps?.body).toMatch(/background:\s*transparent/);
   });
 
   it('lets no hover, open or focus rule repaint an on button', () => {
