@@ -290,7 +290,7 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
           settle(
             kernel,
             () => exactCut(kernel, lug(), cylinder(5, height, 20, 10, z)),
-            { volume: NOTCHED, shells: [7], bounds: [0, 0, 0, 20, 20, 8] },
+            { volume: NOTCHED, shells: [8], bounds: [0, 0, 0, 20, 20, 8] },
             COINCIDENT_CURVED_FACES_REASON
           )
         ).toBe('refuses');
@@ -321,9 +321,12 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       expect(volume(moved)).toBeGreaterThan(NOTCHED);
     }, 60_000);
 
-    it('still refuses 1 µm larger, which is why no move is promised', () => {
-      // Not coincident, so no cause is named; the kernel refuses it all the
-      // same. The expected body has the boss removed whole.
+    it('builds 1 µm larger, with the boss removed whole', () => {
+      // Not coincident: the cutter clears the boss wall by 1 µm and notches
+      // the block. The kernel refused it with no established cause until
+      // esaueng/remus#2055's face-splitter fix. The block's x = 20 face
+      // comes out as two pieces, one either side of the notch, so the body
+      // has eight faces: those two, the notch wall, and the other five sides.
       const r = 5.001;
       expect(
         settle(
@@ -331,12 +334,12 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
           () => exactCut(kernel, lug(), cylinder(r, 10, 20, 10, -1)),
           {
             volume: 20 * 20 * 8 - (Math.PI * r * r * 8) / 2,
-            shells: [7],
+            shells: [8],
             bounds: [0, 0, 0, 20, 20, 8]
           },
           undefined
         )
-      ).toBe('refuses');
+      ).toBe('builds');
     }, 60_000);
 
     it('does not name coincidence for faces on one cylinder that share no area', () => {
