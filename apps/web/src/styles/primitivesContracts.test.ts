@@ -1116,33 +1116,65 @@ describe('selected list rows', () => {
         selector
       )
     )!;
-    const restore = onRule((selector) =>
-      /:is\(\.consumed, \.suppressed, \.paused, \.hidden-body, \.is-sketch\)\s*:is\(button, summary, \[role='button'\]\):is\(:hover, \[aria-expanded='true'\]\)\s*:is\(\.feature-name, \.history-row-value, \.view-mode-rail-label\)/.test(
-        selector
-      )
+    // Each part read as the markup meets it: the chosen row, its
+    // out-of-build state, the hovered or open control, the label. An extra
+    // class on any of them would stop it matching the real rows.
+    const HOVERED =
+      /^:is\((.*)\):is\((.*)\)\s*:is\((.*)\):is\((.*)\)\s*:is\((.*)\)$/;
+    const restore = onRules.find(
+      ({ selector }) =>
+        HOVERED.test(parts(selector)[0]!) &&
+        /\.view-mode-rail-label/.test(selector)
     );
     expect(restore?.body).toMatch(/color:\s*var\(--color-on-accent\)/);
-    expect(restore?.selector).toContain('.view-mode-rail-row.selected');
-    expect(restore?.selector).toMatch(
-      /\.compact-row-face\)\s*:is\(button, summary, \[role='button'\]\):is\(:hover/
+    const [regular, compact, ...rest] = parts(restore!.selector);
+    expect(rest).toEqual([]);
+    const [hosts, states, controls, open, labels] = HOVERED.exec(regular!)!
+      .slice(1)
+      .map((list) => parts(list).sort());
+    expect(hosts).toEqual(
+      [
+        '.feature-row.selected',
+        '.object-row.selected',
+        '.body-row.selected',
+        '.history-timeline .feature-row.selected',
+        '.history-timeline .feature-row.in-batch',
+        '.view-mode-rail-row.selected',
+        '.start-tile-grid.is-list .start-tile-project.is-selected'
+      ].sort()
+    );
+    expect(states).toEqual(
+      [
+        '.consumed',
+        '.suppressed',
+        '.paused',
+        '.hidden-body',
+        '.is-sketch'
+      ].sort()
+    );
+    expect(controls).toEqual(["[role='button']", 'button', 'summary']);
+    expect(open).toEqual([':hover', "[aria-expanded='true']"]);
+    expect(labels).toEqual(
+      ['.feature-name', '.history-row-value', '.view-mode-rail-label'].sort()
+    );
+    expect(compact).toBe(
+      ".compact-row:is(.is-suppressed, .is-paused) :is(.compact-row.is-selected .compact-row-face) :is(button, summary, [role='button']):is(:hover, [aria-expanded='true']) :is(.compact-row-name, .compact-row-value)"
     );
     expect(
-      compare(
-        specificity(parts(restore!.selector)[0]!),
-        specificity(parts(dim.selector)[0]!)
-      )
+      compare(specificity(regular!), specificity(parts(dim.selector)[0]!))
     ).toBeGreaterThan(0);
   });
 
   it('shows a chosen History step at full strength at once', () => {
     // A rolled-back step's staggered dim held it at 45% for up to its delay
-    // after it was chosen.
+    // after it was chosen, then faded it in.
     const optOut = onRules.findIndex(({ body }) =>
       /transition-property:\s*opacity, transform/.test(body)
     );
     const now = onRules.findIndex(
       ({ selector }) =>
-        selector === '.history-timeline .feature-row:is(.selected, .in-batch)'
+        selector ===
+        '.history-timeline .feature-row:is(.selected, .in-batch):not(.is-dragging)'
     );
     expect(now).toBeGreaterThan(optOut);
     expect(onRules[now]!.body).toMatch(/transition-property:\s*none/);
@@ -1151,7 +1183,7 @@ describe('selected list rows', () => {
         specificity(onRules[now]!.selector),
         specificity(parts(onRules[optOut]!.selector)[0]!)
       )
-    ).toBeGreaterThanOrEqual(0);
+    ).toBeGreaterThan(0);
     expect(
       onRule(
         (selector) =>
@@ -1159,6 +1191,50 @@ describe('selected list rows', () => {
           '.history-timeline .feature-row.paused:is(.selected, .in-batch)'
       )?.body
     ).toMatch(/opacity:\s*1/);
+    // Picked up for a reorder, a chosen row still fades (motion.css), only
+    // without the stagger: no rule stops its opacity easing.
+    const drag = onRules.find(
+      ({ selector }) =>
+        selector ===
+        '.history-timeline .feature-row:is(.selected, .in-batch).is-dragging'
+    );
+    expect(drag?.body).toMatch(/transition-delay:\s*0s/);
+    expect(
+      onRules.filter(
+        ({ selector, body }) =>
+          /\.feature-row/.test(selector) &&
+          /transition(-property)?\s*:\s*none/.test(body) &&
+          !/:not\(\.is-dragging\)/.test(selector) &&
+          !/::?(before|after)|\s\*/.test(selector)
+      )
+    ).toEqual([]);
+  });
+
+  it('marks a rolled-back step on the phone in shape, not colour alone', () => {
+    // Its status is spoken only; on a chosen row's hover the dim colour is
+    // gone, so the lean has to carry it, as a suppressed step's strike does.
+    const css = rules(
+      readFileSync(join(components, 'compact-shell.css'), 'utf8')
+    );
+    expect(
+      css.find(
+        ({ selector }) =>
+          selector ===
+          '.compact-row.is-paused :is(.compact-row-name, .compact-row-value)'
+      )?.body
+    ).toMatch(/font-style:\s*italic/);
+    expect(
+      css.find(
+        ({ selector }) =>
+          selector === '.compact-row.is-suppressed .compact-row-name'
+      )?.body
+    ).toMatch(/text-decoration:\s*line-through/);
+    // Nothing on a chosen row takes either away.
+    expect(
+      onRules.filter(({ body }) =>
+        /font-style:\s*normal|text-decoration:\s*none/.test(body)
+      )
+    ).toEqual([]);
   });
 
   it('marks an armed drop on a picked Library row', () => {

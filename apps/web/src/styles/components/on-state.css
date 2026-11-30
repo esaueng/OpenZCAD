@@ -531,7 +531,14 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
 }
 
 /* A step chosen while rolled back is at full strength at once: the row's
-   staggered dim would hold it at 45% for up to its delay. */
-.history-timeline .feature-row:is(.selected, .in-batch) {
+   staggered dim would hold it at 45% for up to its delay, then fade it in.
+   Picked up for a reorder, a chosen row still fades, without the stagger;
+   put down, it returns to full strength at once (the same state change as
+   being chosen, so it cannot ease without the chosen row fading in). */
+.history-timeline .feature-row:is(.selected, .in-batch):not(.is-dragging) {
   transition-property: none;
+}
+
+.history-timeline .feature-row:is(.selected, .in-batch).is-dragging {
+  transition-delay: 0s;
 }

@@ -16,6 +16,23 @@ const onState = readFileSync(
   'utf8'
 );
 
+/** A selector list split at its top-level commas. */
+function topLevel(selector: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let index = 0; index < selector.length; index += 1) {
+    const char = selector[index];
+    if (char === '(') depth += 1;
+    else if (char === ')') depth -= 1;
+    else if (char === ',' && depth === 0) {
+      out.push(selector.slice(start, index).trim());
+      start = index + 1;
+    }
+  }
+  return [...out, selector.slice(start).trim()];
+}
+
 function rules(css: string): { selector: string; body: string }[] {
   return [
     ...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)
@@ -471,12 +488,30 @@ describe.each([
     );
     // Under the hover wash a quieter label takes the colour on-state.css
     // gives it there (the 80% mix read 3.5:1 light, 4.1:1 dark).
-    const hovered = rules(onState).find(
-      ({ selector, body }) =>
-        /:hover/.test(selector) &&
-        /\.view-mode-rail-label/.test(selector) &&
-        /(^|;)\s*color\s*:/.test(body)
-    );
+    // The colour of the last rule whose selector, read part by part, meets
+    // a hovered hidden View-rail label in a chosen row as the markup has it.
+    const hovered = rules(onState)
+      .filter(({ body }) => /(^|;)\s*color\s*:/.test(body))
+      .filter(({ selector }) =>
+        topLevel(selector).some((part) => {
+          const match =
+            /^:is\((.*)\):is\((.*)\)\s*:is\((.*)\):is\((.*)\)\s*:is\((.*)\)$/.exec(
+              part
+            );
+          if (!match) return false;
+          const [hosts, states, controls, open, labels] = match
+            .slice(1)
+            .map(topLevel);
+          return (
+            hosts!.includes('.view-mode-rail-row.selected') &&
+            states!.includes('.hidden-body') &&
+            controls!.includes('button') &&
+            open!.includes(':hover') &&
+            labels!.includes('.view-mode-rail-label')
+          );
+        })
+      )
+      .at(-1);
     const used = hovered?.body.match(/color:\s*([^;]+)/)?.[1]?.trim();
     check(
       'quiet label under the hover wash',
