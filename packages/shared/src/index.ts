@@ -6631,6 +6631,21 @@ export const ASSISTANT_DATA_CONSENT_CONFLICT_CODE =
   'ASSISTANT_DATA_CONSENT_CONFLICT';
 
 /**
+ * `PUT /api/settings/assistant-data-consent` refuses with this code (409)
+ * when the answer's `ticket` is not one the Worker will take: unknown,
+ * already used, expired, or issued to another session, desktop token,
+ * account or revision. Nothing is written. The client never resends the
+ * answer: it reads the record again (with a fresh ticket) and the account
+ * chooses again. A native host replaying the body after a 401 under a new
+ * credential therefore writes nothing.
+ */
+export const ASSISTANT_DATA_CONSENT_TICKET_CODE =
+  'ASSISTANT_DATA_CONSENT_TICKET_INVALID';
+
+/** How long a consent ticket can be used after it is issued, in seconds. */
+export const ASSISTANT_DATA_CONSENT_TICKET_TTL_SECONDS = 600;
+
+/**
  * The account's stored answer, as `GET /api/settings/assistant-data-consent`
  * returns it and `PUT` stores it. It is its own server-side record, never
  * part of {@link AppSettings}: a whole-settings save, from any client
@@ -6646,6 +6661,20 @@ export interface AssistantDataConsentRecord {
   version: number;
   updatedAt: number | null;
   revision: number;
+}
+
+/**
+ * The record with a one-time ticket for answering it, as
+ * `GET /api/settings/assistant-data-consent` returns it (and a stored
+ * answer or a conflict returns it again). The ticket is random and
+ * single-use; the Worker keeps only its hash, bound to the session or
+ * desktop token that read it, the account and this `revision`, for
+ * {@link ASSISTANT_DATA_CONSENT_TICKET_TTL_SECONDS}. A `PUT` must present it.
+ * Absent only when the Worker could not issue one; the client then reads
+ * again before it takes an answer.
+ */
+export interface AssistantDataConsentTicketedRecord extends AssistantDataConsentRecord {
+  ticket?: string;
 }
 
 /** The body of `PUT /api/settings/assistant-data-consent`. */
@@ -6665,6 +6694,13 @@ export interface UpdateAssistantDataConsentRequest {
    * ({@link ASSISTANT_DATA_CONSENT_CONFLICT_CODE} otherwise).
    */
   expectedRevision: number;
+  /**
+   * The one-time ticket the read of that revision returned
+   * ({@link AssistantDataConsentTicketedRecord}). The write is taken only
+   * with it, from the same session or desktop token, and uses it up
+   * ({@link ASSISTANT_DATA_CONSENT_TICKET_CODE} otherwise).
+   */
+  ticket: string;
 }
 
 /** An answer to an older copy reads as unasked: the account is asked again. */

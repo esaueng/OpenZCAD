@@ -45236,6 +45236,8 @@ export function App() {
               optIn={
                 // Signed out there is nothing to ask: the Worker serves the
                 // built-in assistant only to accounts.
+                // The one send gate (`builtInAssistantMaySend`): the panel
+                // sends nothing to the built-in AI while this is set.
                 session &&
                 appSettings.assistant.credentialSource === 'deployment' &&
                 builtInAssistantOptInPending(builtInAssistantConsent)
@@ -45246,14 +45248,20 @@ export function App() {
                         builtInAssistantConsent.error === null,
                       error: builtInAssistantConsent.error,
                       // Neither choice nor Try again is sent while the
-                      // revision it would be based on is being read again.
+                      // record it would be based on is unknown or being
+                      // read again.
                       saving:
                         builtInAssistantConsent.saving ||
-                        builtInAssistantConsent.stale,
+                        builtInAssistantConsent.stale ||
+                        builtInAssistantConsent.consent === null,
                       onRetry:
                         builtInAssistantConsent.failedChoice === null
                           ? undefined
-                          : () => chooseBuiltInAssistant('retry')
+                          : () => chooseBuiltInAssistant('retry'),
+                      // A failed read is never final: Reload reads again.
+                      onReload: builtInAssistantConsent.readFailed
+                        ? () => void builtInAssistantConsent.reload()
+                        : undefined
                     }
                   : null
               }

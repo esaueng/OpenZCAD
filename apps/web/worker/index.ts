@@ -75,8 +75,9 @@ import {
   ASSISTANT_DATA_CONSENT_ROUTE,
   assistantDataConsentAccountMismatch,
   assistantDataConsentConflict,
+  assistantDataConsentTicketRefused,
   parseAssistantDataConsentRequest,
-  readAssistantDataConsent,
+  readAssistantDataConsentWithTicket,
   writeAssistantDataConsent
 } from './assistantDataConsent';
 import { JsonComplexityGuard } from '@openzcad/shared';
@@ -2514,46 +2515,49 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
 
   // The built-in assistant's opt-in, its own record: only the explicit
   // "Use AI" / "Don't use AI" answer writes it, never a settings save.
-  if (pathname === ASSISTANT_DATA_CONSENT_ROUTE) {
+  if (
+    pathname === ASSISTANT_DATA_CONSENT_ROUTE &&
+    (request.method === 'GET' || request.method === 'PUT')
+  ) {
     // Both name the account the client shows the answer for: a tab left
     // open on an account that has since signed out is refused, never
     // shown or given this account's answer.
-    if (request.method === 'GET') {
-      return (
-        assistantDataConsentAccountMismatch(
-          userId,
-          new URL(request.url).searchParams.get('accountId')
-        ) ?? json(await readAssistantDataConsent(env.DB, userId))
+    const answer =
+      request.method === 'PUT'
+        ? parseAssistantDataConsentRequest(await readJsonBody(request))
+        : null;
+    const mismatch = assistantDataConsentAccountMismatch(
+      userId,
+      answer
+        ? answer.accountId
+        : new URL(request.url).searchParams.get('accountId')
+    );
+    if (mismatch) return mismatch;
+    // The read's one-time ticket and the write that presents it are both
+    // bound to the session or desktop token this request carries, which
+    // erasure deletes and no later sign-in or token refresh recreates.
+    const credential =
+      session.mode === 'development'
+        ? null
+        : await sessionWriteCredential(request);
+    if (session.mode !== 'development' && !credential) {
+      throw new AuthenticationError();
+    }
+    if (!answer) {
+      return json(
+        await readAssistantDataConsentWithTicket(env.DB, userId, credential)
       );
     }
-    if (request.method === 'PUT') {
-      const answer = parseAssistantDataConsentRequest(
-        await readJsonBody(request)
-      );
-      const mismatch = assistantDataConsentAccountMismatch(
-        userId,
-        answer.accountId
-      );
-      if (mismatch) return mismatch;
-      // Bound to the session or desktop token this request carries, which
-      // erasure deletes and no later sign-in recreates.
-      const credential =
-        session.mode === 'development'
-          ? null
-          : await sessionWriteCredential(request);
-      if (session.mode !== 'development' && !credential) {
-        throw new AuthenticationError();
-      }
-      const written = await writeAssistantDataConsent(
-        env.DB,
-        userId,
-        credential,
-        answer
-      );
-      return written.ok
-        ? json(written.record)
-        : assistantDataConsentConflict(written.current);
-    }
+    const written = await writeAssistantDataConsent(
+      env.DB,
+      userId,
+      credential,
+      answer
+    );
+    if (written.ok) return json(written.record);
+    return written.reason === 'conflict'
+      ? assistantDataConsentConflict(written.current)
+      : assistantDataConsentTicketRefused();
   }
 
   if (pathname === '/api/settings/assistant-credential') {

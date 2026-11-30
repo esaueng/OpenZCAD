@@ -1105,7 +1105,8 @@ describe('built-in AI on a zero-data-retention route', () => {
       consent: 'unasked',
       version: 0,
       updatedAt: null,
-      revision: 0
+      revision: 0,
+      ticket: 'ticket-0'
     });
     const save = vi
       .spyOn(api, 'saveAssistantDataConsent')
@@ -1113,7 +1114,8 @@ describe('built-in AI on a zero-data-retention route', () => {
         consent,
         version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
         updatedAt: 1,
-        revision: expectedRevision + 1
+        revision: expectedRevision + 1,
+        ticket: `ticket-${expectedRevision + 1}`
       }));
     const user = userEvent.setup();
     const { commits } = renderStatefulSettings({
@@ -1138,7 +1140,8 @@ describe('built-in AI on a zero-data-retention route', () => {
       consent: 'allowed',
       version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
       accountId: 'user_opt_in',
-      expectedRevision: 0
+      expectedRevision: 0,
+      ticket: 'ticket-0'
     });
     await user.click(toggle);
     expect(await screen.findByText(/Not allowed/)).toBeVisible();
@@ -1146,7 +1149,8 @@ describe('built-in AI on a zero-data-retention route', () => {
       consent: 'declined',
       version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
       accountId: 'user_opt_in',
-      expectedRevision: 1
+      expectedRevision: 1,
+      ticket: 'ticket-1'
     });
     // A whole-settings save never carries the answer: the toggle changed
     // no setting at all.
@@ -1161,7 +1165,8 @@ describe('built-in AI on a zero-data-retention route', () => {
       consent: 'allowed',
       version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
       updatedAt: 1,
-      revision: 3
+      revision: 3,
+      ticket: 'ticket-3'
     });
     let finish!: () => void;
     const save = vi
@@ -1175,7 +1180,8 @@ describe('built-in AI on a zero-data-retention route', () => {
                 consent: 'declined',
                 version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
                 updatedAt: 2,
-                revision: 4
+                revision: 4,
+                ticket: 'ticket-4'
               });
           })
       );
@@ -1201,6 +1207,36 @@ describe('built-in AI on a zero-data-retention route', () => {
       'declined'
     ]);
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  });
+
+  // Review round 4, finding 5: a failed read is never final.
+  it('offers Reload after the answer could not be read, and reads it again', async () => {
+    resetBuiltInAssistantConsentStore();
+    const read = vi
+      .spyOn(api, 'getAssistantDataConsent')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({
+        consent: 'allowed',
+        version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+        updatedAt: 1,
+        revision: 1,
+        ticket: 'ticket-1'
+      });
+    const user = userEvent.setup();
+    renderSettings(null, {
+      session: optInSession,
+      initialSection: 'assistant'
+    });
+    const toggle = screen.getByRole('checkbox', {
+      name: 'Send requests to the built-in AI'
+    });
+    expect(await screen.findByText(/Couldn’t check/)).toBeVisible();
+    expect(toggle).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Reload' }));
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(toggle).toBeEnabled();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull();
   });
 
   it('asks again when the opt-in copy changes', async () => {

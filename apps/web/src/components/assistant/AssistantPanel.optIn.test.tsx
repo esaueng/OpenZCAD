@@ -1,4 +1,13 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +20,11 @@ import {
   ASSISTANT_OPT_IN_CHECKING,
   ASSISTANT_OPT_IN_PENDING
 } from '../../lib/assistant/dataConsentCopy';
+import { saveAssistantThread } from '../../lib/assistant/history';
+import {
+  AssistantStreamError,
+  streamAssistantReply
+} from '../../lib/assistantStream';
 import { AssistantPanel } from './AssistantPanel';
 
 /**
@@ -187,6 +201,26 @@ describe('the built-in assistant’s opt-in', () => {
     expect(onChoose).not.toHaveBeenCalled();
   });
 
+  // Review round 4, finding 5: a failed read offers a way out.
+  it('offers Reload when the answer could not be read, with both choices held', async () => {
+    serve();
+    const onReload = vi.fn();
+    const user = userEvent.setup();
+    renderPanel({
+      optIn: {
+        onChoose: vi.fn(),
+        onReload,
+        saving: true,
+        error: 'Couldn’t check whether this account uses the built-in AI.'
+      }
+    });
+    await user.click(await screen.findByRole('button', { name: 'Reload' }));
+    expect(onReload).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByRole('button', { name: 'Use AI' }).hasAttribute('disabled')
+    ).toBe(true);
+  });
+
   it('sends nothing while unanswered, and hands a typed question back', async () => {
     const { proposals } = serve();
     const onDraft = vi.fn();
@@ -239,5 +273,188 @@ describe('the built-in assistant’s opt-in', () => {
     // account's answer is read again.
     expect(proposals).toHaveLength(1);
     expect(onDataConsentRefused).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * Review round 4, finding 2: while the account's own "Don't use AI" is
+ * unresolved (it lost a 409, say), the composer is off and so is every
+ * other way the panel can send: one gate decides for all of them.
+ */
+describe('the one send gate', () => {
+  /** An unresolved decline, as App hands it to the panel. */
+  const UNRESOLVED_DECLINE = {
+    onChoose: vi.fn(),
+    onRetry: vi.fn(),
+    error:
+      'AI was turned on from another tab or device. Your choice wasn’t saved.'
+  };
+
+  /** A thread with an unsent question card and a failed ask with remedies. */
+  function seedTranscript() {
+    saveAssistantThread(
+      doc.projectId,
+      [
+        {
+          kind: 'user',
+          id: 'ask',
+          text: 'Make a bracket',
+          attachments: [],
+          answers: [],
+          at: 1
+        },
+        {
+          kind: 'questions',
+          id: 'card',
+          preamble: 'One thing first.',
+          questions: [
+            {
+              id: 'width',
+              prompt: 'Width',
+              options: [{ label: '40 mm', value: '40 mm' }],
+              allowFreeText: true,
+              unit: 'mm'
+            }
+          ],
+          answers: { width: '40 mm' },
+          sent: false,
+          at: 2
+        },
+        {
+          kind: 'user',
+          id: 'u2',
+          text: 'Fillet all edges at 2 mm',
+          attachments: [],
+          answers: [],
+          at: 3
+        },
+        {
+          kind: 'message',
+          id: 'm1',
+          tone: 'error',
+          text: 'This verified recipe did not pass exact geometry preflight. Nothing was changed.\n\nFillet could not be created on 12 selected edges with radius 2. Try a smaller radius.',
+          at: 4
+        }
+      ],
+      4
+    );
+  }
+
+  // Every way the panel can send, by the call that sends it. A new one
+  // fails here until it is routed through the gate and listed.
+  it('routes every send entry point through the gate', () => {
+    const source = readFileSync(
+      resolve(__dirname, 'AssistantPanel.tsx'),
+      'utf8'
+    );
+    // One request to the provider, inside `send`, after the gate and with
+    // the gate handed to the stream for every attempt.
+    expect(source.match(/\bstreamAssistantReply\(/g)).toHaveLength(1);
+    const sendBody = source.slice(
+      source.indexOf('const send = useCallback('),
+      source.indexOf('const handledRequestId')
+    );
+    expect(sendBody).toMatch(
+      /const refusal = builtInSendRefusal\(\);\s*if \(refusal\) throw new Error\(refusal\);[\s\S]*streamAssistantReply\(/
+    );
+    expect(sendBody).toContain('sendBlocked: builtInSendRefusal');
+    // The callers of `send`: the composer's request, a question card's
+    // Send, the transcript's Try again (answers and words), the drawing
+    // sent from the keyboard, and the smaller retry.
+    const callers = [...source.matchAll(/void send\(/g)].map((match) => {
+      const before = source.slice(0, match.index);
+      const owner = [
+        ...before.matchAll(
+          /(?:function (\w+)\(|const (\w+) = useCallback\(|useEffect\(\(\) => \{\s*if \(!(request)\b|if \(key === '(apply)'\)|const (smallerRetry) = )/g
+        )
+      ].at(-1);
+      return owner?.slice(1).find(Boolean);
+    });
+    expect(callers).toEqual([
+      'request',
+      'sendAnswers',
+      'retry',
+      'retry',
+      'apply',
+      'smallerRetry'
+    ]);
+  });
+
+  it('sends nothing from the transcript, a question card or the composer while a decline is unresolved', async () => {
+    const { proposals } = serve();
+    seedTranscript();
+    const onDraft = vi.fn();
+    const { rerenderWith } = renderPanel({
+      optIn: UNRESOLVED_DECLINE,
+      onDraft
+    });
+    await screen.findByRole('region', {
+      name: 'Use the built-in AI assistant?'
+    });
+    // The transcript's Try again and the smaller retry.
+    const tryAgain = screen.getByTitle('Send "Fillet all edges at 2 mm" again');
+    expect(tryAgain.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(tryAgain);
+    const card = tryAgain.closest('.assistant-card') as HTMLElement;
+    for (const button of within(card).getAllByRole('button')) {
+      expect(button.hasAttribute('disabled')).toBe(true);
+      fireEvent.click(button);
+    }
+    // The question card's Send.
+    const send = screen.getByTitle('Send these answers');
+    expect(send.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(send);
+    // The composer hands its question back.
+    rerenderWith({
+      optIn: UNRESOLVED_DECLINE,
+      onDraft,
+      request: { id: 7, text: 'Make a box' }
+    });
+    await waitFor(() => expect(onDraft).toHaveBeenCalledWith('Make a box'));
+    expect(proposals).toEqual([]);
+  });
+
+  it('sends again from the same entry points once the gate opens', async () => {
+    const { proposals } = serve();
+    seedTranscript();
+    renderPanel({ optIn: null });
+    const tryAgain = await screen.findByTitle(
+      'Send "Fillet all edges at 2 mm" again'
+    );
+    expect(tryAgain.hasAttribute('disabled')).toBe(false);
+    // The question card's answers go to the provider.
+    const send = screen.getByTitle('Send these answers');
+    expect(send.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(send);
+    await waitFor(() => expect(proposals).toHaveLength(1));
+  });
+
+  it('stops the stream’s own attempts while the gate refuses', async () => {
+    const { proposals } = serve();
+    await expect(
+      streamAssistantReply(
+        {
+          prompt: 'Make a box',
+          digest: {
+            schemaVersion: 3,
+            projectId: 'proj_gate',
+            name: 'Box',
+            units: 'mm',
+            version: 1,
+            parameters: [],
+            features: [],
+            warnings: []
+          },
+          history: [],
+          attachments: []
+        },
+        { sendBlocked: () => 'Answer the opt-in first.' }
+      )
+    ).rejects.toSatisfy(
+      (error) =>
+        error instanceof AssistantStreamError &&
+        error.code === 'AI_SEND_BLOCKED'
+    );
+    expect(proposals).toEqual([]);
   });
 });

@@ -235,7 +235,7 @@ function withEnabledDeploymentAssistant<T extends Record<string, unknown>>(
               // The account answered the built-in assistant's opt-in with
               // "Use AI" (its own record, migration 0071).
               if (query.includes("pragma_table_info('ai_data_consents')")) {
-                return { columns: 5 };
+                return { columns: 11 };
               }
               if (query.includes('FROM ai_data_consents')) {
                 return {

@@ -289,6 +289,11 @@ interface AssistantPanelProps {
     saving?: boolean;
     /** Sends the answer whose save failed again; absent when none did. */
     onRetry?: () => void;
+    /**
+     * Reads the account's answer again after a failed read; absent while
+     * the last read did not fail.
+     */
+    onReload?: () => void;
   } | null;
   /**
    * The Worker refused a request for want of the opt-in (answered "Don't
@@ -574,6 +579,24 @@ export function AssistantPanel({
   } | null>(null);
   const consentRef = useRef(consent);
   consentRef.current = consent;
+  const optInRef = useRef(optIn);
+  optInRef.current = optIn;
+  /**
+   * The panel's one gate on reaching the built-in AI: why nothing may be
+   * sent to the provider now, or null when it may. App sets `optIn` from
+   * `builtInAssistantMaySend` (`builtInAssistantConsent.ts`), so this is
+   * that one decision, read at the moment of sending. Every path that can
+   * reach the provider goes through `send`, which asks it before the
+   * request, and the stream asks it again before each attempt, the free
+   * retry included; every button that sends is disabled while it refuses.
+   * The send entry points are enumerated in AssistantPanel.optIn.test.tsx.
+   */
+  const builtInSendRefusal = useCallback(
+    (): string | null =>
+      optInRef.current ? `${ASSISTANT_OPT_IN_PENDING} Nothing was sent.` : null,
+    []
+  );
+  const sendBlocked = optIn !== null;
   const consentStatusRef = useRef(status);
   consentStatusRef.current = status;
   const unavailable =
@@ -1125,6 +1148,10 @@ export function AssistantPanel({
         }
         if ('refusal' in consented) throw new Error(consented.refusal);
         if (consentRef.current) consentedRequestRef.current = controller;
+        // The built-in AI's opt-in, asked at the send: an answer can change
+        // (a decline lost to another tab, say) while this turn was waiting.
+        const refusal = builtInSendRefusal();
+        if (refusal) throw new Error(refusal);
         // One immutable snapshot per turn: if the selection or document changes
         // while the provider is thinking, this turn still means what it meant
         // when it was sent.
@@ -1158,6 +1185,8 @@ export function AssistantPanel({
           },
           {
             signal: controller.signal,
+            // Asked again before every attempt, the free retry included.
+            sendBlocked: builtInSendRefusal,
             // The reply is one JSON object, so until it closes the only honest
             // progress is the fields already on the wire.
             onDelta: (partial) => setProgress(readAssistantProgress(partial)),
@@ -1251,7 +1280,8 @@ export function AssistantPanel({
       ensureConsent,
       effectiveAssistant,
       refreshCredits,
-      onDataConsentRefused
+      onDataConsentRefused,
+      builtInSendRefusal
     ]
   );
 
@@ -1299,7 +1329,7 @@ export function AssistantPanel({
 
   function sendAnswers(entry: AssistantQuestionsEntry) {
     const answers = collectedAnswers(entry);
-    if (answers.length === 0 || thinking) {
+    if (answers.length === 0 || thinking || builtInSendRefusal()) {
       return;
     }
     const text = allQuestionsAnswered(entry)
@@ -1430,6 +1460,7 @@ export function AssistantPanel({
   }
 
   function retry(ask: AssistantUserEntry) {
+    if (builtInSendRefusal()) return;
     // A drawing whose bytes aged out of storage cannot be resent; the words
     // can.
     const attachments = ask.attachments.filter(
@@ -1749,7 +1780,7 @@ export function AssistantPanel({
         <Turn role="assistant" at={entry.at} key={entry.id}>
           <QuestionCard
             entry={entry}
-            busy={thinking}
+            busy={thinking || sendBlocked}
             onAnswer={(questionId, value) =>
               dispatch({
                 type: 'answer',
@@ -1803,16 +1834,18 @@ export function AssistantPanel({
                 <button
                   type="button"
                   className="assistant-primary"
-                  disabled={thinking}
+                  disabled={thinking || sendBlocked}
                   title={`Send "${smallerRetry.text}"`}
-                  onClick={() => void send(smallerRetry.text, [])}
+                  onClick={() => {
+                    if (!builtInSendRefusal()) void send(smallerRetry.text, []);
+                  }}
                 >
                   {smallerRetry.label}
                 </button>
               )}
               <button
                 type="button"
-                disabled={thinking}
+                disabled={thinking || sendBlocked}
                 title={`Send "${remedies.text}" again`}
                 onClick={() => retry(remedies)}
               >
@@ -2032,6 +2065,7 @@ export function AssistantPanel({
             saving={optIn?.saving ?? false}
             onChoose={(allowed) => optIn?.onChoose(allowed)}
             onRetry={optIn?.onRetry}
+            onReload={optIn?.onReload}
           />
         ) : (
           !configured &&

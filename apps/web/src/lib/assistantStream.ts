@@ -56,12 +56,19 @@ interface AssistantStreamOptions {
    * message's one free retry, the failure appended to the request.
    */
   check?(reply: AssistantReply): Promise<AssistantReplyCheck>;
+  /**
+   * The caller's gate, asked before every attempt (the free retry
+   * included): why nothing may be sent now, or null. A refusal sends
+   * nothing and throws `AI_SEND_BLOCKED`.
+   */
+  sendBlocked?(): string | null;
 }
 
 export type AssistantStreamErrorCode =
   | 'AI_E2EE_PROJECT'
   | typeof ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE
   | typeof ASSISTANT_DATA_CONSENT_REQUIRED_CODE
+  | 'AI_SEND_BLOCKED'
   | 'AI_CREDITS_EXHAUSTED'
   | 'AI_EMPTY_REPLY'
   | 'AI_INVALID_JSON'
@@ -819,6 +826,10 @@ async function streamAssistantReplyAttempt(
   const block = assistantSendBlock(projectId, request.consent);
   if (block !== null) {
     throw new AssistantStreamError('AI_E2EE_PROJECT', blockMessage(block));
+  }
+  const refusal = options.sendBlocked?.() ?? null;
+  if (refusal !== null) {
+    throw new AssistantStreamError('AI_SEND_BLOCKED', refusal);
   }
   // Left as it was when the failure text does not fit, or there is none.
   const prompt = retryPrompt(request.prompt, retry?.feedback);

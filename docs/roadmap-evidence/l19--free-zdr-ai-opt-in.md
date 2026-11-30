@@ -22,7 +22,11 @@ that record and enforces it with `403 ASSISTANT_DATA_CONSENT_REQUIRED`. Each
 answer names the account it was shown to and the revision it was based on, is
 applied by compare-and-set only while that account is signed in and its users
 row exists, and is saved one at a time with Try again resending the same
-answer. Strict
+answer. Each answer also presents a one-time ticket from its read, bound to
+the reading session or desktop token, the account and the revision and
+checked and used up in the write's own batch by the database's clock, so a
+native host's replay after a 401 under a new credential writes nothing; one
+gate (`builtInAssistantMaySend`) holds every panel send path. Strict
 ZDR also needs the deployment's OpenRouter account set to "ZDR only" (Safety
 Retention excluded), which no request parameter can do.
 Plans, About, Settings, the privacy policy and the docs say all built-in AI is

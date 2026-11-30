@@ -5,6 +5,8 @@ import {
   ASSISTANT_DATA_CONSENT_ACCOUNT_MISMATCH_CODE,
   ASSISTANT_DATA_CONSENT_CONFLICT_CODE,
   ASSISTANT_DATA_CONSENT_REQUIRED_CODE,
+  ASSISTANT_DATA_CONSENT_TICKET_CODE,
+  ASSISTANT_DATA_CONSENT_TICKET_TTL_SECONDS,
   BUILT_IN_ASSISTANT_CONSENT_VERSION,
   DEFAULT_APP_SETTINGS,
   toUserId,
@@ -37,6 +39,7 @@ afterEach(() => {
   sqlite?.close();
   sqlite = undefined;
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 const TOKEN = 'free-zdr-session';
@@ -369,6 +372,11 @@ function call(
 }
 
 const CONSENT_PATH = '/api/settings/assistant-data-consent';
+/** A one-time ticket as the Worker issues it: 32 random bytes, base64url. */
+const TICKET_SHAPE: unknown = expect.stringMatching(/^[A-Za-z0-9_-]{43}$/);
+const ANY_TICKET: unknown = expect.any(String);
+const ANY_TEXT: unknown = expect.any(String);
+const ANY_NUMBER: unknown = expect.any(Number);
 
 const ACCOUNTS: Record<string, string> = {
   [TOKEN]: USER,
@@ -384,17 +392,47 @@ async function answer(
   consent: 'allowed' | 'declined',
   token = TOKEN
 ) {
-  const current = (await (await call(env, CONSENT_PATH, { token })).json()) as {
+  const current = await readConsent(env, token);
+  return putAnswer(env, {
+    consent,
+    expectedRevision: current.revision,
+    ticket: current.ticket,
+    token
+  });
+}
+
+/** The read the card or Settings makes: the record and its one-time ticket. */
+async function readConsent(env: Record<string, unknown>, token = TOKEN) {
+  const response = await call(env, CONSENT_PATH, { token });
+  expect(response.status, await response.clone().text()).toBe(200);
+  return (await response.json()) as {
+    consent: string;
     revision: number;
+    ticket: string;
   };
+}
+
+/** A PUT as a client sends it, for the account `token` signs in. */
+function putAnswer(
+  env: Record<string, unknown>,
+  answer: {
+    consent: 'allowed' | 'declined';
+    expectedRevision: number;
+    ticket: string;
+    token?: string;
+    accountId?: string;
+  }
+) {
+  const token = answer.token ?? TOKEN;
   return call(env, CONSENT_PATH, {
     method: 'PUT',
     token,
     body: {
-      consent,
+      consent: answer.consent,
       version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
-      accountId: ACCOUNTS[token],
-      expectedRevision: current.revision
+      accountId: answer.accountId ?? ACCOUNTS[token],
+      expectedRevision: answer.expectedRevision,
+      ticket: answer.ticket
     }
   });
 }
@@ -477,7 +515,15 @@ describe('the built-in assistant’s opt-in, on the server', () => {
     sqlite!.exec('DROP TABLE ai_data_consents');
     expect((await route.post()).status).toBe(403);
     expect(route.sent).toEqual([]);
-    expect((await answer(route.env, 'allowed')).status).toBe(503);
+    expect(
+      (
+        await putAnswer(route.env, {
+          consent: 'allowed',
+          expectedRevision: 0,
+          ticket: 'A'.repeat(43)
+        })
+      ).status
+    ).toBe(503);
   });
 
   it('stores the explicit answer with its time, and the Worker reads only it', async () => {
@@ -486,18 +532,25 @@ describe('the built-in assistant’s opt-in, on the server', () => {
       consent: 'unasked',
       version: 0,
       updatedAt: null,
-      revision: 0
+      revision: 0,
+      ticket: TICKET_SHAPE
     });
     const before = Date.now();
     const allowed = await answer(route.env, 'allowed');
     expect(allowed.status, await allowed.clone().text()).toBe(200);
-    const record = (await allowed.json()) as { updatedAt: number };
+    const { ticket: _next, ...record } = (await allowed.json()) as {
+      updatedAt: number;
+      ticket: string;
+    };
     expect(record).toMatchObject({
       consent: 'allowed',
       version: BUILT_IN_ASSISTANT_CONSENT_VERSION
     });
     expect(record.updatedAt).toBeGreaterThanOrEqual(before);
-    expect(await (await call(route.env, CONSENT_PATH)).json()).toEqual(record);
+    expect(await (await call(route.env, CONSENT_PATH)).json()).toEqual({
+      ...record,
+      ticket: ANY_TICKET
+    });
     expect((await propose(route.env)).status).toBe(200);
     expect(route.sent).toHaveLength(1);
     expect((await answer(route.env, 'declined')).status).toBe(200);
@@ -507,13 +560,15 @@ describe('the built-in assistant’s opt-in, on the server', () => {
 
   it('accepts permission only for the current copy', async () => {
     const route = setup(ZDR_VARS, { consent: null });
+    const { ticket } = await readConsent(route.env);
     const stale = await call(route.env, CONSENT_PATH, {
       method: 'PUT',
       body: {
         consent: 'allowed',
         version: BUILT_IN_ASSISTANT_CONSENT_VERSION + 1,
         accountId: USER,
-        expectedRevision: 0
+        expectedRevision: 0,
+        ticket
       }
     });
     expect(stale.status).toBe(409);
@@ -523,14 +578,30 @@ describe('the built-in assistant’s opt-in, on the server', () => {
         consent: 'yes',
         version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
         accountId: USER,
-        expectedRevision: 0
+        expectedRevision: 0,
+        ticket
       }
     });
     expect(malformed.status).toBe(400);
     for (const body of [
-      { consent: 'declined', version: 1, expectedRevision: 0 },
-      { consent: 'declined', version: 1, accountId: USER },
-      { consent: 'declined', version: 1, accountId: USER, expectedRevision: -1 }
+      { consent: 'declined', version: 1, expectedRevision: 0, ticket },
+      { consent: 'declined', version: 1, accountId: USER, ticket },
+      {
+        consent: 'declined',
+        version: 1,
+        accountId: USER,
+        expectedRevision: -1,
+        ticket
+      },
+      // No ticket, or not one the Worker could have issued.
+      { consent: 'declined', version: 1, accountId: USER, expectedRevision: 0 },
+      {
+        consent: 'declined',
+        version: 1,
+        accountId: USER,
+        expectedRevision: 0,
+        ticket: 'not-a-ticket'
+      }
     ]) {
       expect(
         (await call(route.env, CONSENT_PATH, { method: 'PUT', body })).status
@@ -590,7 +661,8 @@ describe('the built-in assistant’s opt-in, on the server', () => {
       consent: 'unasked',
       version: 0,
       updatedAt: null,
-      revision: 0
+      revision: 0,
+      ticket: ANY_TICKET
     });
     const refused = await propose(route.env, 'second-session');
     expect(refused.status).toBe(403);
@@ -607,13 +679,15 @@ describe('the built-in assistant’s opt-in, on the server', () => {
   // account than the one now signed in.
   it('refuses an answer a stale tab gives for another account', async () => {
     const route = setup(ZDR_VARS, { consent: null });
+    const { ticket } = await readConsent(route.env);
     const response = await call(route.env, CONSENT_PATH, {
       method: 'PUT',
       body: {
         consent: 'allowed',
         version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
         accountId: 'user_signed_out_earlier',
-        expectedRevision: 0
+        expectedRevision: 0,
+        ticket
       }
     });
     expect(response.status).toBe(409);
@@ -640,41 +714,35 @@ describe('the built-in assistant’s opt-in, on the server', () => {
   // Review round 2, finding 2: answers are applied in order.
   it('applies an answer only against the revision it was based on, so an older allow never overwrites a later decline', async () => {
     const route = setup(ZDR_VARS, { consent: null });
-    const put = (consent: 'allowed' | 'declined', expectedRevision: number) =>
-      call(route.env, CONSENT_PATH, {
-        method: 'PUT',
-        body: {
-          consent,
-          version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
-          accountId: USER,
-          expectedRevision
-        }
-      });
-    // Both answers were given to the unasked record; the decline lands
-    // first and the earlier allow arrives after it.
-    const declined = await put('declined', 0);
+    const put = (
+      consent: 'allowed' | 'declined',
+      expectedRevision: number,
+      ticket: string
+    ) => putAnswer(route.env, { consent, expectedRevision, ticket });
+    // Two tabs read the unasked record; the decline lands first and the
+    // earlier allow arrives after it.
+    const tabA = await readConsent(route.env);
+    const tabB = await readConsent(route.env);
+    const declined = await put('declined', 0, tabA.ticket);
     expect(declined.status, await declined.clone().text()).toBe(200);
-    expect(await declined.json()).toMatchObject({
-      consent: 'declined',
-      revision: 1
-    });
-    const stale = await put('allowed', 0);
+    const afterDecline = (await declined.json()) as { ticket: string };
+    expect(afterDecline).toMatchObject({ consent: 'declined', revision: 1 });
+    const stale = await put('allowed', 0, tabB.ticket);
     expect(stale.status).toBe(409);
-    expect(await stale.json()).toMatchObject({
+    const conflict = (await stale.json()) as { ticket: string };
+    expect(conflict).toMatchObject({
       code: ASSISTANT_DATA_CONSENT_CONFLICT_CODE,
       current: { consent: 'declined', revision: 1 }
     });
     expect((await propose(route.env)).status).toBe(403);
     expect(route.sent).toEqual([]);
     // An answer based on the record it now holds applies, in order.
-    const allowed = await put('allowed', 1);
+    const allowed = await put('allowed', 1, conflict.ticket);
     expect(allowed.status).toBe(200);
-    expect(await allowed.json()).toMatchObject({
-      consent: 'allowed',
-      revision: 2
-    });
-    expect((await put('declined', 1)).status).toBe(409);
-    expect((await put('declined', 2)).status).toBe(200);
+    const afterAllow = (await allowed.json()) as { ticket: string };
+    expect(afterAllow).toMatchObject({ consent: 'allowed', revision: 2 });
+    expect((await put('declined', 1, afterDecline.ticket)).status).toBe(409);
+    expect((await put('declined', 2, afterAllow.ticket)).status).toBe(200);
     expect((await propose(route.env)).status).toBe(403);
   });
 
@@ -697,7 +765,8 @@ describe('the built-in assistant’s opt-in, on the server', () => {
             consent: 'allowed',
             version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
             accountId: USER,
-            expectedRevision
+            expectedRevision,
+            ticket: 'A'.repeat(43)
           }
         )
       ).rejects.toMatchObject({ status: 410 });
@@ -721,6 +790,7 @@ describe('the built-in assistant’s opt-in, on the server', () => {
       };
       // "Use AI" passes authentication and every check, then stalls just
       // before its INSERT reaches D1.
+      const { ticket } = await readConsent(env);
       const stalled = pausingAt(env.DB, 'INSERT INTO ai_data_consents');
       const pending = call({ ...env, DB: stalled.db }, CONSENT_PATH, {
         method: 'PUT',
@@ -728,7 +798,8 @@ describe('the built-in assistant’s opt-in, on the server', () => {
           consent: 'allowed',
           version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
           accountId: USER,
-          expectedRevision: 0
+          expectedRevision: 0,
+          ticket
         }
       });
       await stalled.paused;
@@ -776,16 +847,15 @@ describe('the built-in assistant’s opt-in, on the server', () => {
     const route = setup(ZDR_VARS);
     addSession(USER, 'second-device');
     const stalled = pausingAt(route.env.DB, 'UPDATE ai_data_consents');
-    const current = (await (await call(route.env, CONSENT_PATH)).json()) as {
-      revision: number;
-    };
+    const current = await readConsent(route.env);
     const pending = call({ ...route.env, DB: stalled.db }, CONSENT_PATH, {
       method: 'PUT',
       body: {
         consent: 'declined',
         version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
         accountId: USER,
-        expectedRevision: current.revision
+        expectedRevision: current.revision,
+        ticket: current.ticket
       }
     });
     await stalled.paused;
@@ -800,6 +870,296 @@ describe('the built-in assistant’s opt-in, on the server', () => {
         await call(route.env, CONSENT_PATH, { token: 'second-device' })
       ).json()
     ).toMatchObject({ consent: 'allowed', revision: current.revision });
+  });
+});
+
+/**
+ * Review round 4: every answer presents the one-time ticket its read
+ * returned, bound to the read's credential, account and revision, with
+ * every expiry judged by the database's clock.
+ */
+describe('the opt-in’s one-time consent ticket', () => {
+  const rows = () =>
+    sqlite!.prepare('SELECT COUNT(*) AS n FROM ai_data_consents').get();
+  const deleteEnv = (env: Record<string, unknown>) => ({
+    ...env,
+    AUTH_OTP_PEPPER: 'free-zdr-otp-pepper',
+    PROJECT_STORAGE: emptyBucket,
+    PROJECT_ROOM: idleRooms
+  });
+
+  it('stores only the ticket’s hash, bound to the reading session, account and revision', async () => {
+    const route = setup(ZDR_VARS, { consent: null });
+    const { ticket } = await readConsent(route.env);
+    expect(
+      sqlite!
+        .prepare(
+          `SELECT ticket_hash, user_id, credential_table, credential_hash,
+                  revision, expires_at - unixepoch() AS ttl
+           FROM ai_data_consent_tickets`
+        )
+        .all()
+    ).toEqual([
+      {
+        ticket_hash: tokenHash(ticket),
+        user_id: USER,
+        credential_table: 'auth_sessions',
+        credential_hash: tokenHash(TOKEN),
+        revision: 0,
+        ttl: ASSISTANT_DATA_CONSENT_TICKET_TTL_SECONDS
+      }
+    ]);
+  });
+
+  // Finding 1: a native host's automatic retry after a 401 resends the
+  // same body under the credential it holds now.
+  it.each(['profile', 'all'] as const)(
+    'refuses a first-time allow replayed under a new session after %s deletion and signing in again',
+    async (scope) => {
+      const route = setup(ZDR_VARS, { consent: null });
+      const env = deleteEnv(route.env);
+      const { ticket } = await readConsent(env);
+      const body = {
+        consent: 'allowed',
+        version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+        accountId: USER,
+        expectedRevision: 0,
+        ticket
+      };
+      const deleted = await call(env, '/api/account/delete-data', {
+        method: 'POST',
+        body: { scope, confirmation: EMAIL }
+      });
+      expect(deleted.status, await deleted.clone().text()).toBe(200);
+      // Erasure takes the account's tickets with it.
+      expect(
+        sqlite!
+          .prepare('SELECT COUNT(*) AS n FROM ai_data_consent_tickets')
+          .get()
+      ).toEqual({ n: 0 });
+      // The same email signs in again, and the bridge replays the body.
+      signInAgain('fresh-session');
+      const replayed = await call(env, CONSENT_PATH, {
+        method: 'PUT',
+        token: 'fresh-session',
+        body
+      });
+      expect(replayed.status).toBe(409);
+      expect(await replayed.json()).toEqual({
+        error: ANY_TEXT,
+        code: ASSISTANT_DATA_CONSENT_TICKET_CODE
+      });
+      expect(rows()).toEqual({ n: 0 });
+      expect((await propose(env, 'fresh-session')).status).not.toBe(200);
+      expect(route.sent).toEqual([]);
+    }
+  );
+
+  it('refuses a body replayed under a refreshed credential of the same account', async () => {
+    const route = setup(ZDR_VARS, { consent: null });
+    const { ticket } = await readConsent(route.env);
+    // The bridge refreshed its token after a 401 and resends the body.
+    addSession(USER, 'refreshed-token');
+    const replayed = await putAnswer(route.env, {
+      consent: 'allowed',
+      expectedRevision: 0,
+      ticket,
+      token: 'refreshed-token'
+    });
+    expect(replayed.status).toBe(409);
+    expect(await replayed.json()).toMatchObject({
+      code: ASSISTANT_DATA_CONSENT_TICKET_CODE
+    });
+    expect(rows()).toEqual({ n: 0 });
+    // A read under the new credential, and a choice, is what applies.
+    const fresh = await readConsent(route.env, 'refreshed-token');
+    expect(
+      (
+        await putAnswer(route.env, {
+          consent: 'allowed',
+          expectedRevision: 0,
+          ticket: fresh.ticket,
+          token: 'refreshed-token'
+        })
+      ).status
+    ).toBe(200);
+  });
+
+  it('takes a ticket once, whether or not its first write applied', async () => {
+    const route = setup(ZDR_VARS, { consent: null });
+    const tabA = await readConsent(route.env);
+    const tabB = await readConsent(route.env);
+    const allowed = await putAnswer(route.env, {
+      consent: 'allowed',
+      expectedRevision: 0,
+      ticket: tabA.ticket
+    });
+    expect(allowed.status).toBe(200);
+    // The record is erased behind it (back to never asked), so only the
+    // used ticket stands between the old body and a new row.
+    sqlite!.prepare('DELETE FROM ai_data_consents').run();
+    const reused = await putAnswer(route.env, {
+      consent: 'allowed',
+      expectedRevision: 0,
+      ticket: tabA.ticket
+    });
+    expect(reused.status).toBe(409);
+    expect(await reused.json()).toMatchObject({
+      code: ASSISTANT_DATA_CONSENT_TICKET_CODE
+    });
+    expect(rows()).toEqual({ n: 0 });
+    // A ticket spent on a refused write is spent too.
+    await answer(route.env, 'declined');
+    const conflicted = await putAnswer(route.env, {
+      consent: 'allowed',
+      expectedRevision: 0,
+      ticket: tabB.ticket
+    });
+    expect(conflicted.status).toBe(409);
+    expect(await conflicted.json()).toMatchObject({
+      code: ASSISTANT_DATA_CONSENT_CONFLICT_CODE
+    });
+    const again = await putAnswer(route.env, {
+      consent: 'allowed',
+      expectedRevision: 0,
+      ticket: tabB.ticket
+    });
+    expect(await again.json()).toMatchObject({
+      code: ASSISTANT_DATA_CONSENT_TICKET_CODE
+    });
+  });
+
+  // Finding 3: expiry is the database's clock, not JavaScript's.
+  it('expires a ticket by the database’s clock, whatever the Worker’s clock says', async () => {
+    const route = setup(ZDR_VARS, { consent: null });
+    // The Worker's clock runs a day behind the database's.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 86_400_000 });
+    const { ticket } = await readConsent(route.env);
+    // Issued for ten minutes from the database's now, not the Worker's.
+    expect(
+      sqlite!
+        .prepare(
+          'SELECT expires_at - unixepoch() AS ttl FROM ai_data_consent_tickets'
+        )
+        .get()
+    ).toEqual({ ttl: ASSISTANT_DATA_CONSENT_TICKET_TTL_SECONDS });
+    sqlite!
+      .prepare('UPDATE ai_data_consent_tickets SET expires_at = unixepoch()')
+      .run();
+    const expired = await putAnswer(route.env, {
+      consent: 'allowed',
+      expectedRevision: 0,
+      ticket
+    });
+    expect(expired.status).toBe(409);
+    expect(await expired.json()).toMatchObject({
+      code: ASSISTANT_DATA_CONSENT_TICKET_CODE
+    });
+    expect(rows()).toEqual({ n: 0 });
+  });
+
+  it('refuses a write once its session expired by the database’s clock, though the Worker’s clock lags', async () => {
+    const route = setup(ZDR_VARS, { consent: null });
+    const { ticket } = await readConsent(route.env);
+    // The session expired a minute ago by the database's clock; the
+    // Worker's clock, a day behind, still authenticates it.
+    sqlite!
+      .prepare(
+        'UPDATE auth_sessions SET expires_at = unixepoch() - 60, created_at = unixepoch() - 864000'
+      )
+      .run();
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 86_400_000 });
+    const response = await putAnswer(route.env, {
+      consent: 'allowed',
+      expectedRevision: 0,
+      ticket
+    });
+    expect(response.status).toBe(401);
+    expect(rows()).toEqual({ n: 0 });
+  });
+
+  it('refuses a ticket presented for another account', async () => {
+    const route = setup(ZDR_VARS, { consent: null });
+    addAccount('user_second', 'second@example.com', 'second-session');
+    const { ticket } = await readConsent(route.env);
+    const response = await putAnswer(route.env, {
+      consent: 'allowed',
+      expectedRevision: 0,
+      ticket,
+      token: 'second-session'
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      code: ASSISTANT_DATA_CONSENT_TICKET_CODE
+    });
+    expect(rows()).toEqual({ n: 0 });
+  });
+
+  it('refuses a ticket presented for another revision than it was read at', async () => {
+    const route = setup(ZDR_VARS, { consent: null });
+    const old = await readConsent(route.env);
+    expect((await answer(route.env, 'declined')).status).toBe(200);
+    // The answer names the record's current revision, with the ticket of
+    // the older read.
+    const response = await putAnswer(route.env, {
+      consent: 'allowed',
+      expectedRevision: 1,
+      ticket: old.ticket
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      code: ASSISTANT_DATA_CONSENT_TICKET_CODE
+    });
+    expect((await readConsent(route.env)).consent).toBe('declined');
+  });
+
+  it('answers a conflict with the current record and a fresh ticket for it', async () => {
+    const route = setup(ZDR_VARS, { consent: null });
+    const tabA = await readConsent(route.env);
+    const tabB = await readConsent(route.env);
+    await putAnswer(route.env, {
+      consent: 'declined',
+      expectedRevision: 0,
+      ticket: tabA.ticket
+    });
+    const refused = await putAnswer(route.env, {
+      consent: 'allowed',
+      expectedRevision: 0,
+      ticket: tabB.ticket
+    });
+    expect(refused.status).toBe(409);
+    const body = (await refused.json()) as { ticket: string };
+    expect(body).toEqual({
+      error: ANY_TEXT,
+      code: ASSISTANT_DATA_CONSENT_CONFLICT_CODE,
+      current: {
+        consent: 'declined',
+        version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+        updatedAt: ANY_NUMBER,
+        revision: 1
+      },
+      ticket: TICKET_SHAPE
+    });
+    expect(body.ticket).not.toBe(tabB.ticket);
+    // The account chooses again with it, against the record it holds.
+    const allowed = await putAnswer(route.env, {
+      consent: 'allowed',
+      expectedRevision: 1,
+      ticket: body.ticket
+    });
+    expect(allowed.status).toBe(200);
+    expect(await allowed.json()).toMatchObject({
+      consent: 'allowed',
+      revision: 2
+    });
+  });
+
+  it('keeps only the newest few tickets per account', async () => {
+    const route = setup(ZDR_VARS, { consent: null });
+    for (let i = 0; i < 20; i += 1) await readConsent(route.env);
+    expect(
+      sqlite!.prepare('SELECT COUNT(*) AS n FROM ai_data_consent_tickets').get()
+    ).toEqual({ n: 16 });
   });
 });
 
@@ -850,7 +1210,17 @@ function pausingAt(db: D1Database, marker: string) {
   });
   const wrapped: D1Database = {
     ...db,
-    batch: db.batch.bind(db),
+    async batch(statements) {
+      if (
+        statements.some((statement) =>
+          (statement as unknown as { sql: string }).sql.includes(marker)
+        )
+      ) {
+        reached();
+        await gate;
+      }
+      return db.batch(statements);
+    },
     prepare(sql: string) {
       const statement = db.prepare(sql);
       if (!sql.includes(marker)) return statement;

@@ -242,6 +242,16 @@ export function AssistantConnectionSettings({
               body: ASSISTANT_OPT_IN_SENT
             }}
           >
+            {dataConsent.readFailed ? (
+              // A failed read is never final: this reads again.
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => void dataConsent.reload()}
+              >
+                Reload
+              </button>
+            ) : null}
             {dataConsent.failedChoice !== null ? (
               // Sends the answer that failed again, never its opposite.
               <button

@@ -17,13 +17,19 @@
 -- never overwrites a later one. Profile data: it goes with the user on
 -- erasure.
 --
--- The Worker writes a row only while the session or desktop token that
--- authenticated the request still exists (the INSERT ... SELECT and UPDATE
--- are conditional on it). Profile deletion and full deletion both delete
--- every one of the account's, and their fence is removed with the last
+-- Every answer presents a one-time ticket (ai_data_consent_tickets below)
+-- that a read of the record issued. The Worker writes a row only if, in the
+-- same transaction, that ticket is unused and unexpired by the database's
+-- clock and was issued to this account, at this revision, for the very
+-- session or desktop token that authenticated the PUT, and that credential
+-- still exists and is unexpired; the same batch uses the ticket up.
+-- Profile deletion and full deletion delete every one of the account's
+-- sessions, tokens and tickets, and their fence is removed with the last
 -- batch, but a later sign-in mints a new token rather than restoring that
 -- one, so a request that passed authentication and resumes after either
--- erasure writes nothing, even once the same email has signed in again.
+-- erasure writes nothing, even once the same email has signed in again. A
+-- native host that replays the body after a 401 under a refreshed token
+-- presents a ticket bound to the old one, and writes nothing either.
 CREATE TABLE IF NOT EXISTS ai_data_consents (
   user_id TEXT PRIMARY KEY,
   consent TEXT NOT NULL CHECK (consent IN ('allowed', 'declined')),
@@ -48,6 +54,40 @@ BEFORE UPDATE ON ai_data_consents
 WHEN EXISTS (
   SELECT 1 FROM account_erasure_requests
   WHERE user_id IN (OLD.user_id, NEW.user_id)
+)
+BEGIN
+  SELECT RAISE(ABORT, 'ACCOUNT_ERASURE_IN_PROGRESS');
+END;
+
+-- One-time tickets for answering the opt-in. GET issues one with the record
+-- it read; PUT must present it. Only its SHA-256 is kept. It is bound to the
+-- authenticating credential (`credential_table` names auth_sessions or
+-- desktop_access_tokens, `credential_hash` its token_hash; 'development'
+-- under development authentication, which has neither), the account and the
+-- record's `revision` when it was read, and expires `expires_at` (Unix
+-- seconds, set and compared with the database's own unixepoch()). A write
+-- deletes the ticket it presented in the same batch, whether or not the
+-- write applied, so each ticket is taken at most once; the issuing route
+-- deletes the account's expired tickets and keeps the newest few. Profile
+-- data: erased with ai_data_consents.
+CREATE TABLE IF NOT EXISTS ai_data_consent_tickets (
+  ticket_hash TEXT PRIMARY KEY CHECK (length(ticket_hash) = 64),
+  user_id TEXT NOT NULL,
+  credential_table TEXT NOT NULL CHECK (
+    credential_table IN ('auth_sessions', 'desktop_access_tokens', 'development')
+  ),
+  credential_hash TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision >= 0),
+  expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ai_data_consent_tickets_user
+  ON ai_data_consent_tickets (user_id, expires_at);
+
+CREATE TRIGGER IF NOT EXISTS block_erasing_ai_data_consent_tickets_insert
+BEFORE INSERT ON ai_data_consent_tickets
+WHEN EXISTS (
+  SELECT 1 FROM account_erasure_requests WHERE user_id = NEW.user_id
 )
 BEGIN
   SELECT RAISE(ABORT, 'ACCOUNT_ERASURE_IN_PROGRESS');

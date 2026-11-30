@@ -17,35 +17,52 @@
  * a stale tab cannot answer for whoever signed in since, and one based on
  * an older revision is refused too (compare-and-set), so answers apply in
  * the order they were given and an older "Use AI" never overwrites a later
- * "Don't use AI". The write is also bound, in the same statement, to the
- * session or desktop token that authenticated it: profile deletion and
- * full deletion both delete every one of the account's, and signing in
- * again mints a new one, so a write that resumes after either erasure (or
- * after sign-out) writes nothing, even for an account recreated since.
+ * "Don't use AI".
+ *
+ * A write must also present the one-time ticket the read returned
+ * (migration 0071's ai_data_consent_tickets). The Worker keeps only its
+ * hash, bound to the session or desktop token that read it, the account
+ * and the revision read, for ten minutes by the database's clock. One
+ * batch checks, in its write statement, that the ticket is unused,
+ * unexpired and bound to exactly this request's credential, account and
+ * revision and that the credential is still live, and uses the ticket up.
+ * So a body replayed under another credential (a native host's automatic
+ * retry after a 401, through a refreshed token or a sign-in after
+ * erasure), a reused ticket or one for an older revision writes nothing:
+ * the client reads again and the account chooses again. Every expiry is
+ * compared with the database's own clock inside the statement.
  */
 import { cachedSchemaProbe } from '@openzcad/cloudflare-adapters';
 import {
   ASSISTANT_DATA_CONSENT_ACCOUNT_MISMATCH_CODE,
   ASSISTANT_DATA_CONSENT_CONFLICT_CODE,
+  ASSISTANT_DATA_CONSENT_TICKET_CODE,
+  ASSISTANT_DATA_CONSENT_TICKET_TTL_SECONDS,
   BUILT_IN_ASSISTANT_CONSENT_VERSION,
   currentAssistantDataConsent,
   type AssistantDataConsentRecord,
+  type AssistantDataConsentTicketedRecord,
   type UpdateAssistantDataConsentRequest,
   type UserId
 } from '@openzcad/shared';
 import { assertAccountNotErasing } from './accountDeletion';
-import { sessionHashWriteAuthorization } from './e2eeWriteAuthorization';
-import type { SessionWriteCredential } from './sessionCredentials';
+import { liveCredentialSql } from './e2eeWriteAuthorization';
+import { sha256, type SessionWriteCredential } from './sessionCredentials';
 import { HttpError } from './validation';
 
 export const ASSISTANT_DATA_CONSENT_ROUTE =
   '/api/settings/assistant-data-consent';
 
-/** Whether migration 0071's table is installed. */
+/** Whether migration 0071's tables are installed. */
 export const isAssistantDataConsentStorageReady = cachedSchemaProbe(
-  `SELECT COUNT(*) AS columns FROM pragma_table_info('ai_data_consents')
-   WHERE name IN ('user_id', 'consent', 'copy_version', 'updated_at', 'revision')`,
-  (row) => Number(row?.columns ?? 0) === 5
+  `SELECT
+     (SELECT COUNT(*) FROM pragma_table_info('ai_data_consents')
+      WHERE name IN ('user_id', 'consent', 'copy_version', 'updated_at', 'revision'))
+   + (SELECT COUNT(*) FROM pragma_table_info('ai_data_consent_tickets')
+      WHERE name IN ('ticket_hash', 'user_id', 'credential_table',
+                     'credential_hash', 'revision', 'expires_at'))
+   AS columns`,
+  (row) => Number(row?.columns ?? 0) === 11
 );
 
 const UNASKED: AssistantDataConsentRecord = {
@@ -111,10 +128,8 @@ export function parseAssistantDataConsentRequest(
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     throw new HttpError(400, 'The answer must be a JSON object.');
   }
-  const { consent, version, accountId, expectedRevision } = body as Record<
-    string,
-    unknown
-  >;
+  const { consent, version, accountId, expectedRevision, ticket } =
+    body as Record<string, unknown>;
   if (consent !== 'allowed' && consent !== 'declined') {
     throw new HttpError(400, '"consent" must be "allowed" or "declined".');
   }
@@ -139,6 +154,12 @@ export function parseAssistantDataConsentRequest(
       '"expectedRevision" must be the revision the answer was based on.'
     );
   }
+  if (typeof ticket !== 'string' || !TICKET_PATTERN.test(ticket)) {
+    throw new HttpError(
+      400,
+      '"ticket" must be the one-time ticket the read of the answer returned.'
+    );
+  }
   // Permission is given only to the copy this Worker shows. A decline is
   // honoured whatever copy it answered: saying no never needs the newest
   // wording.
@@ -148,7 +169,7 @@ export function parseAssistantDataConsentRequest(
       'The built-in AI’s opt-in has changed. Reload OpenZCAD and choose again.'
     );
   }
-  return { consent, version, accountId, expectedRevision };
+  return { consent, version, accountId, expectedRevision, ticket };
 }
 
 /**
@@ -171,32 +192,187 @@ export function assistantDataConsentAccountMismatch(
   );
 }
 
-export type AssistantDataConsentWrite =
-  | { ok: true; record: AssistantDataConsentRecord }
-  | { ok: false; current: AssistantDataConsentRecord };
+/** 32 random bytes, unpadded base64url. */
+const TICKET_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+/** Tickets kept per account beyond which the oldest are dropped. */
+const TICKETS_KEPT = 16;
 
-/** The 409 for an answer based on a revision the record no longer holds. */
+/** What a ticket is bound to besides its account and revision. */
+interface TicketBinding {
+  table: 'auth_sessions' | 'desktop_access_tokens' | 'development';
+  hash: string;
+}
+
+function ticketBinding(
+  credential: SessionWriteCredential | null
+): TicketBinding {
+  return credential
+    ? { table: credential.table, hash: credential.tokenHash }
+    : { table: 'development', hash: 'development' };
+}
+
+/**
+ * The predicate that the authenticating credential is still live, by the
+ * database's clock. Development authentication has no session row and
+ * falls back to the account's users row.
+ */
+function liveSql(credential: SessionWriteCredential | null, userId: UserId) {
+  return credential
+    ? liveCredentialSql(credential, userId)
+    : {
+        sql: `NOT EXISTS (SELECT 1 FROM account_erasure_requests WHERE user_id = ?)
+          AND EXISTS (SELECT 1 FROM users WHERE id = ?)`,
+        binds: [userId, userId]
+      };
+}
+
+function newTicket(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+/**
+ * Issues a one-time ticket for answering `revision`, bound to the
+ * credential the request was authenticated with. Its expiry is the
+ * database's clock plus ten minutes. Null when nothing was issued: the
+ * credential ended meanwhile, so no answer could be taken with it anyway.
+ * Expired tickets of the account are dropped, and only the newest few
+ * kept, so reads cannot pile them up.
+ */
+export async function issueAssistantDataConsentTicket(
+  db: D1Database,
+  userId: UserId,
+  credential: SessionWriteCredential | null,
+  revision: number
+): Promise<string | null> {
+  const ticket = newTicket();
+  const binding = ticketBinding(credential);
+  const live = liveSql(credential, userId);
+  const [, inserted] = await db.batch([
+    db
+      .prepare(
+        `DELETE FROM ai_data_consent_tickets
+         WHERE user_id = ? AND expires_at <= unixepoch()`
+      )
+      .bind(userId),
+    db
+      .prepare(
+        `INSERT INTO ai_data_consent_tickets
+           (ticket_hash, user_id, credential_table, credential_hash, revision, expires_at)
+         SELECT ?, ?, ?, ?, ?, unixepoch() + ?
+         WHERE ${live.sql}`
+      )
+      .bind(
+        await sha256(ticket),
+        userId,
+        binding.table,
+        binding.hash,
+        revision,
+        ASSISTANT_DATA_CONSENT_TICKET_TTL_SECONDS,
+        ...live.binds
+      ),
+    db
+      .prepare(
+        `DELETE FROM ai_data_consent_tickets
+         WHERE user_id = ? AND rowid NOT IN (
+           SELECT rowid FROM ai_data_consent_tickets WHERE user_id = ?
+           ORDER BY rowid DESC LIMIT ?
+         )`
+      )
+      .bind(userId, userId, TICKETS_KEPT)
+  ]);
+  return Number(inserted?.meta?.changes ?? 0) === 1 ? ticket : null;
+}
+
+/**
+ * The account's answer with a fresh one-time ticket for answering it, as
+ * the read returns it. Without the tables (before migration 0071, or
+ * without D1) the record reads as unasked and carries no ticket: nothing
+ * could be stored.
+ */
+export async function readAssistantDataConsentWithTicket(
+  db: D1Database | undefined,
+  userId: UserId,
+  credential: SessionWriteCredential | null
+): Promise<AssistantDataConsentTicketedRecord> {
+  const record = await readAssistantDataConsent(db, userId);
+  if (!db || !(await isAssistantDataConsentStorageReady(db))) return record;
+  const ticket = await issueAssistantDataConsentTicket(
+    db,
+    userId,
+    credential,
+    record.revision
+  );
+  return ticket ? { ...record, ticket } : record;
+}
+
+export type AssistantDataConsentWrite =
+  | { ok: true; record: AssistantDataConsentTicketedRecord }
+  /** A later answer holds the record: it, with a fresh ticket. */
+  | {
+      ok: false;
+      reason: 'conflict';
+      current: AssistantDataConsentTicketedRecord;
+    }
+  /** The ticket was not one to take: the client reads again. */
+  | { ok: false; reason: 'ticket' };
+
+/**
+ * The 409 for an answer based on a revision the record no longer holds:
+ * the record the account holds, with a fresh ticket for answering it.
+ */
 export function assistantDataConsentConflict(
-  current: AssistantDataConsentRecord
+  current: AssistantDataConsentTicketedRecord
 ): Response {
+  const { ticket, ...record } = current;
   return Response.json(
     {
       error:
         'Your answer changed in another tab or on another device. Check it and choose again.',
       code: ASSISTANT_DATA_CONSENT_CONFLICT_CODE,
-      current
+      current: record,
+      ...(ticket ? { ticket } : {})
     },
     { status: 409, headers: { 'cache-control': 'no-store' } }
   );
 }
 
 /**
- * Stores the account's answer, with the time it was given, if the record
- * still holds the revision the answer was based on and the credential that
- * authenticated the request is still live. Otherwise nothing is written: a
- * conflict returns the record the account holds, an account deleted since
- * the request was authenticated is a 410, and a session that ended since
- * (erased, signed out or revoked) is a 401.
+ * The 409 for an answer whose ticket the Worker will not take. It carries
+ * no record and no ticket: the client reads again, and the account
+ * chooses again.
+ */
+export function assistantDataConsentTicketRefused(): Response {
+  return Response.json(
+    {
+      error:
+        'This answer can’t be saved any more. Check your answer and choose again.',
+      code: ASSISTANT_DATA_CONSENT_TICKET_CODE
+    },
+    { status: 409, headers: { 'cache-control': 'no-store' } }
+  );
+}
+
+interface WriteProbe {
+  ticket_ok: number;
+  live: number;
+}
+
+/**
+ * Stores the account's answer, with the time it was given, if, in one
+ * transaction: the presented ticket is unused, unexpired by the database's
+ * clock and was issued to this credential, this account and the revision
+ * the answer names; the record still holds that revision; and the
+ * credential that authenticated the request is still live. The same batch
+ * uses the ticket up, whatever the outcome. Otherwise nothing is written:
+ * an erasure under way is refused, an account deleted since the request
+ * was authenticated is a 410, a session that ended since (erased, signed
+ * out, revoked or expired) is a 401, a ticket the Worker will not take is
+ * `reason: 'ticket'`, and a later answer is `reason: 'conflict'` with the
+ * record the account holds and a fresh ticket.
  *
  * `credential` is the browser session or desktop token the request was
  * authenticated with; null only under development authentication, which
@@ -216,23 +392,43 @@ export async function writeAssistantDataConsent(
     );
   }
   const revision = request.expectedRevision + 1;
+  const ticketHash = await sha256(request.ticket);
+  const binding = ticketBinding(credential);
+  // The presented ticket, bound to everything this request is: its own
+  // credential, account and the revision the answer names, unexpired by
+  // the database's clock.
+  const ticket = {
+    sql: `EXISTS (SELECT 1 FROM ai_data_consent_tickets
+      WHERE ticket_hash = ? AND user_id = ? AND credential_table = ?
+        AND credential_hash = ? AND revision = ? AND expires_at > unixepoch())`,
+    binds: [
+      ticketHash,
+      userId,
+      binding.table,
+      binding.hash,
+      request.expectedRevision
+    ]
+  };
   // Bound to what erasure destroys and a later sign-in cannot recreate:
   // the authenticating session's own row. Profile deletion keeps the users
   // row, and full deletion's users row comes back with the same id when
   // the email signs in again, so neither is enough on its own.
-  const live = credential
-    ? sessionHashWriteAuthorization(credential, userId)
-    : { sql: 'EXISTS (SELECT 1 FROM users WHERE id = ?)', binds: [userId] };
-  // Stored against the current copy, which an allowed answer must have
-  // named and a decline needs no newer wording for.
-  const result =
+  const live = liveSql(credential, userId);
+  // One transaction: why nothing was written is read from the same state
+  // the write saw, before the ticket is used up. Stored against the
+  // current copy, which an allowed answer must have named and a decline
+  // needs no newer wording for.
+  const [probe, write] = await db.batch([
+    db
+      .prepare(`SELECT ${ticket.sql} AS ticket_ok, ${live.sql} AS live`)
+      .bind(...ticket.binds, ...live.binds),
     request.expectedRevision === 0
-      ? await db
+      ? db
           .prepare(
             `INSERT INTO ai_data_consents
                (user_id, consent, copy_version, updated_at, revision)
              SELECT ?, ?, ?, ?, 1
-             WHERE ${live.sql}
+             WHERE ${ticket.sql} AND ${live.sql}
              ON CONFLICT (user_id) DO NOTHING`
           )
           .bind(
@@ -240,14 +436,14 @@ export async function writeAssistantDataConsent(
             request.consent,
             BUILT_IN_ASSISTANT_CONSENT_VERSION,
             now,
+            ...ticket.binds,
             ...live.binds
           )
-          .run()
-      : await db
+      : db
           .prepare(
             `UPDATE ai_data_consents
              SET consent = ?, copy_version = ?, updated_at = ?, revision = ?
-             WHERE user_id = ? AND revision = ? AND ${live.sql}`
+             WHERE user_id = ? AND revision = ? AND ${ticket.sql} AND ${live.sql}`
           )
           .bind(
             request.consent,
@@ -256,22 +452,35 @@ export async function writeAssistantDataConsent(
             revision,
             userId,
             request.expectedRevision,
+            ...ticket.binds,
             ...live.binds
-          )
-          .run();
-  if (Number(result.meta?.changes ?? 0) === 1) {
-    return {
-      ok: true,
-      record: {
-        consent: request.consent,
-        version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
-        updatedAt: now,
-        revision
-      }
-    };
+          ),
+    // Used up, whether or not the write applied: a ticket is taken once.
+    db
+      .prepare('DELETE FROM ai_data_consent_tickets WHERE ticket_hash = ?')
+      .bind(ticketHash)
+  ]);
+  if (Number(write?.meta?.changes ?? 0) === 1) {
+    const record = {
+      consent: request.consent,
+      version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+      updatedAt: now,
+      revision
+    } as const;
+    // The next answer's ticket. The answer is stored either way; without
+    // one the client reads again before it takes another.
+    const next = await issueAssistantDataConsentTicket(
+      db,
+      userId,
+      credential,
+      revision
+    ).catch(() => null);
+    return { ok: true, record: next ? { ...record, ticket: next } : record };
   }
+  const seen = (probe?.results?.[0] ?? null) as WriteProbe | null;
   // Nothing was written. Say why, most final first: an erasure under way,
-  // the account gone, the session ended, or a later answer.
+  // the account gone, the session ended, a ticket not to take, or a later
+  // answer.
   await assertAccountNotErasing(db, userId);
   const exists = await db
     .prepare('SELECT 1 AS present FROM users WHERE id = ?')
@@ -280,16 +489,16 @@ export async function writeAssistantDataConsent(
   if (!exists) {
     throw new HttpError(410, 'This account no longer exists.');
   }
-  if (credential) {
-    const session = await db
-      .prepare(`SELECT 1 AS present WHERE ${live.sql}`)
-      .bind(...live.binds)
-      .first<{ present: number }>();
-    if (!session) {
-      throw new HttpError(401, 'Your session ended. Sign in again.');
-    }
+  if (credential && Number(seen?.live ?? 0) !== 1) {
+    throw new HttpError(401, 'Your session ended. Sign in again.');
   }
-  return { ok: false, current: await readAssistantDataConsent(db, userId) };
+  if (Number(seen?.ticket_ok ?? 0) !== 1)
+    return { ok: false, reason: 'ticket' };
+  return {
+    ok: false,
+    reason: 'conflict',
+    current: await readAssistantDataConsentWithTicket(db, userId, credential)
+  };
 }
 
 /** Profile data: erased with the profile, when the table exists. */
@@ -299,6 +508,10 @@ export async function assistantDataConsentErasureStatements(
 ): Promise<D1PreparedStatement[]> {
   if (!(await isAssistantDataConsentStorageReady(db))) return [];
   return [
-    db.prepare('DELETE FROM ai_data_consents WHERE user_id = ?').bind(userId)
+    db.prepare('DELETE FROM ai_data_consents WHERE user_id = ?').bind(userId),
+    // Its one-time tickets go too, whichever credential they were bound to.
+    db
+      .prepare('DELETE FROM ai_data_consent_tickets WHERE user_id = ?')
+      .bind(userId)
   ];
 }

@@ -22,7 +22,8 @@ export function AssistantOptIn({
   error = null,
   saving = false,
   onChoose,
-  onRetry
+  onRetry,
+  onReload
 }: {
   zeroDataRetention: boolean;
   provider: string;
@@ -34,6 +35,11 @@ export function AssistantOptIn({
   onChoose(allowed: boolean): void;
   /** Sends the answer whose save failed again; absent when none did. */
   onRetry?: () => void;
+  /**
+   * Reads the account's answer again after a failed read, so the choices
+   * are never stuck; absent while the last read did not fail.
+   */
+  onReload?: () => void;
 }) {
   const titleId = useId();
   return (
@@ -53,6 +59,13 @@ export function AssistantOptIn({
         <p className="assistant-optin-error" role="alert">
           {error}
         </p>
+      ) : null}
+      {onReload ? (
+        <div className="assistant-optin-actions">
+          <button type="button" className="secondary" onClick={onReload}>
+            Reload
+          </button>
+        </div>
       ) : null}
       {onRetry ? (
         <div className="assistant-optin-actions">

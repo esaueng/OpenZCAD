@@ -15,7 +15,7 @@ import type {
   AccountDeletionScope,
   AppSettings,
   AppSettingsResponse,
-  AssistantDataConsentRecord,
+  AssistantDataConsentTicketedRecord,
   AuthConfigResponse,
   AuthSession,
   ArtifactMetadataResponse,
@@ -1783,12 +1783,12 @@ export const api = {
    */
   /** `accountId` is the account this page shows: another is refused. */
   getAssistantDataConsent: (accountId: string, signal?: AbortSignal) =>
-    requestJson<AssistantDataConsentRecord>(
+    requestJson<AssistantDataConsentTicketedRecord>(
       `/api/settings/assistant-data-consent?accountId=${encodeURIComponent(accountId)}`,
       { signal }
     ),
   saveAssistantDataConsent: (payload: UpdateAssistantDataConsentRequest) =>
-    requestJson<AssistantDataConsentRecord>(
+    requestJson<AssistantDataConsentTicketedRecord>(
       '/api/settings/assistant-data-consent',
       { method: 'PUT', body: JSON.stringify(payload) }
     ),

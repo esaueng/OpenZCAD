@@ -301,7 +301,11 @@ export async function stubApi(
           revision: dataConsent.revision + 1
         };
       }
-      return route.fulfill({ json: dataConsent });
+      // Each read and stored answer carries a one-time ticket, which the
+      // next answer presents.
+      return route.fulfill({
+        json: { ...dataConsent, ticket: 'e2e'.padEnd(43, '0') }
+      });
     }
   );
   await page.route('**/api/health', (route) =>
