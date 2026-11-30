@@ -96,7 +96,7 @@ test(
     // The hint offers only what the tag does.
     const hint = page.locator('.workspace-hint');
     await expect(hint).toContainText(
-      'Drag to push or pull the face, or type its Offset'
+      'Drag the arrow to push or pull the face, or type its Offset'
     );
     await expect(hint).not.toContainText('Offset or Total');
 

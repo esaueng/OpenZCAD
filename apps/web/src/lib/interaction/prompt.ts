@@ -132,7 +132,7 @@ function armedStep(
         // the face moves (the default), or the Total size it leaves — never
         // "a distance" whatever the tag says (QA 2026-11-14 finding #9).
         return [
-          `Drag to push or pull the face, or type its ${modes}`,
+          `Drag the arrow to push or pull the face, or type its ${modes}`,
           keyHint(activeKeymap(), 'view-normal-to-face', 'views it head-on')
         ]
           .filter(Boolean)
