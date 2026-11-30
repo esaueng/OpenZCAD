@@ -13245,12 +13245,14 @@ export function ModelViewer({
           event.preventDefault();
           return;
         }
-        // The armed face itself is the thing being pushed or pulled: a press
-        // on it that travels drags the face, as the arrow does. It used to
-        // start a selection band, and a short sweep across the face took
-        // the whole body instead. A press that stays put is still a click.
+        // Mouse and Pencil can push or pull the armed face directly. A finger
+        // swipe across the face is an orbit. The arrow above edits on touch.
         const armedTarget = offsetHandleRef.current;
-        if (armedTarget && !armedTarget.locked) {
+        if (
+          event.pointerType !== 'touch' &&
+          armedTarget &&
+          !armedTarget.locked
+        ) {
           const hit = pick(event)?.selection;
           const shown = selectedTopologyRef.current;
           if (
@@ -14422,11 +14424,8 @@ export function ModelViewer({
         // it stays ignored, as it was before touch had a layer of its own.
         if (sketchMovePointerGate.ignores(event.pointerId)) return true;
         if (sketchMoveRef.current?.pointerId === event.pointerId) return true;
-        // A band is only a selection waiting to happen, unless it was the
-        // armed face, which a drag pushes.
-        if (boxSelect?.pointerId === event.pointerId) {
-          return Boolean(boxSelect.faceGrab);
-        }
+        // Touch can tap to select, but a drag from the face or grid orbits.
+        if (boxSelect?.pointerId === event.pointerId) return false;
         const press = gestures.active;
         return press?.pointerId === event.pointerId && press.captured;
       },

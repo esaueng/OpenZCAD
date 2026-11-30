@@ -328,7 +328,9 @@ describe('the step describes the operation actually armed', () => {
     const step = commandPrompt(armed, 'diameter', {
       offsetTotalOffered: false
     })?.step;
-    expect(step).toMatch(/^Drag to push or pull the face, or type its Offset/);
+    expect(step).toMatch(
+      /^Drag the arrow to push or pull the face, or type its Offset/
+    );
     expect(step).not.toMatch(/Total/);
     expect(
       commandPrompt(armed, 'diameter', { offsetTotalOffered: true })?.step
@@ -347,7 +349,7 @@ describe('the step describes the operation actually armed', () => {
 
   it('reads as one line for the status bar', () => {
     expect(commandPromptText(faceState('armed'))).toBe(
-      'Drag to push or pull the face, or type its Offset or Total · Space views it head-on · Esc clears the selection'
+      'Drag the arrow to push or pull the face, or type its Offset or Total · Space views it head-on · Esc clears the selection'
     );
   });
 });

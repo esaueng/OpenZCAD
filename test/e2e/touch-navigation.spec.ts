@@ -5,7 +5,15 @@ import {
 } from '@openzcad/document-core';
 import { toUserId } from '@openzcad/shared';
 import type { CDPSession, Locator, Page } from '@playwright/test';
-import { enableFullRender, expect, stubApi, test } from './openzcad-fixtures';
+import {
+  createHoleInPlace,
+  enableFullRender,
+  expect,
+  pickPlanarFace,
+  stubApi,
+  test,
+  waitForStillViewport
+} from './openzcad-fixtures';
 
 /**
  * L02 slice 3 (docs/plans/ipad-touch-plan-2026-11-05.md): fingers on the 3D
@@ -163,6 +171,79 @@ test.describe('touch on the 3D viewport', () => {
       // An orbit keeps the viewing distance.
       expect(after.distance).toBeCloseTo(before.distance, 3);
       await expect(page.locator('.selection-callout')).toHaveCount(0);
+    }
+  );
+
+  test(
+    'a finger orbits on the selected face and edits only from its handle after drilling',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      await page.setViewportSize({ width: 1180, height: 820 });
+      const canvas = await openBlock(page);
+      await createHoleInPlace(page, { diameter: '6' });
+      await expect(page.getByRole('contentinfo')).toContainText(
+        'Drilled hole.'
+      );
+      await expect
+        .poll(() => pickPlanarFace(page, { x: 0, y: 0, z: 1 }))
+        .not.toBeNull();
+      await expect(canvas).toHaveAttribute('data-e2e-handle-x', /.+/);
+      await waitForStillViewport(page);
+      // On the top face, away from the hole, edges and the offset handle.
+      const face = await canvas.evaluate(
+        (element) =>
+          new Promise<Point>((resolve) => {
+            element.dispatchEvent(
+              new CustomEvent('openzcad:e2e-project-points', {
+                detail: {
+                  points: [[-12, -6, 20]],
+                  resolve: ({
+                    points
+                  }: {
+                    points: { x: number; y: number }[];
+                  }) => resolve([points[0]!.x, points[0]!.y])
+                }
+              })
+            );
+          })
+      );
+      const cdp = await page.context().newCDPSession(page);
+      await recordOrientation(canvas);
+      await swipe(cdp, [face], [[face[0] + 110, face[1] + 20]]);
+      await waitForStillViewport(page);
+      const frames = (await cameraState(canvas)).orientations;
+      expect(frames.length).toBeGreaterThan(1);
+      expect(angleBetween(frames[0]!, frames.at(-1)!)).toBeGreaterThan(0.2);
+      await expect(page.getByTestId('direct-manipulation-value')).toHaveText(
+        /^\+0 /
+      );
+
+      const handle = await canvas.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const { dataset } = element;
+        return {
+          x: rect.x + Number(dataset.e2eHandleX),
+          y: rect.y + Number(dataset.e2eHandleY),
+          dx: Number(dataset.e2eHandleDx),
+          dy: Number(dataset.e2eHandleDy),
+          pixelsPerUnit: Number(dataset.e2eHandlePixelsPerUnit)
+        };
+      });
+      await swipe(
+        cdp,
+        [[handle.x, handle.y]],
+        [
+          [
+            handle.x + handle.dx * handle.pixelsPerUnit * 3,
+            handle.y + handle.dy * handle.pixelsPerUnit * 3
+          ]
+        ]
+      );
+      await expect(page.getByRole('contentinfo')).toContainText(
+        'Offset face by'
+      );
+      const afterEdit = (await cameraState(canvas)).orientations.at(-1)!;
+      expect(angleBetween(frames.at(-1)!, afterEdit)).toBeLessThan(1e-3);
     }
   );
 
