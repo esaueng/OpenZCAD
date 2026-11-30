@@ -1896,6 +1896,21 @@ export function createShadowCatcher(): THREE.Mesh {
 }
 
 /**
+ * Whether the studio floor grid draws this frame. A sketch session's own
+ * plane grid replaces it: on the XY plane the two lattices coincide at
+ * different steps, so the floor grid's finer decade showed through between
+ * the sketch lines as clutter, and on any other plane a second grid at
+ * z = 0 only competes with the one being drawn on. Hiding the sketch grid
+ * brings the floor grid back.
+ */
+export function shouldShowStudioGrid(
+  showGrid: boolean,
+  sketchGridVisible: boolean
+): boolean {
+  return showGrid && !sketchGridVisible;
+}
+
+/**
  * The horizontal shadow catcher grounds oblique views, but looking almost
  * straight down turns it into a large dark duplicate behind the model.
  */

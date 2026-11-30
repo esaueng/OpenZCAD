@@ -14,6 +14,7 @@ import {
   FAT_LINE_DEPTH_BIAS_RATIO,
   fatLineDepthBiasForExtent,
   shouldShowGroundShadow,
+  shouldShowStudioGrid,
   sameBodyPickingTopology,
   syncBodyShadowCasting,
   sameBodyRenderGeometry,
@@ -487,6 +488,15 @@ function cameraLookingFrom(x: number, y: number, z: number) {
   camera.updateMatrixWorld();
   return camera;
 }
+
+describe('shouldShowStudioGrid', () => {
+  it('yields to a visible sketch grid and returns when it is hidden', () => {
+    expect(shouldShowStudioGrid(true, false)).toBe(true);
+    expect(shouldShowStudioGrid(true, true)).toBe(false);
+    expect(shouldShowStudioGrid(false, false)).toBe(false);
+    expect(shouldShowStudioGrid(false, true)).toBe(false);
+  });
+});
 
 describe('shouldShowGroundShadow', () => {
   it('shows the grounding shadow in oblique and elevation views', () => {
