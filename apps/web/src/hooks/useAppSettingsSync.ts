@@ -248,16 +248,18 @@ export function useAppSettingsSync({
         setAppSettings(next);
         const controller = cloudSettingsAutosaveRef.current;
         if (!controller) return;
-        // A save queued from the page before the merge would send settings
-        // the merge never saw: queue the merged page in its place. With
-        // nothing left to send that is not already merged, the page's next
-        // edits are edits of `saved`, and the merge base ends (`shown`) —
-        // otherwise switching a setting back to a value it was sent with,
-        // such as the assistant's Built-in source, read as no change and
-        // the account's value came back.
-        if (controller.hasPendingChanges || !sameSettings(next, saved)) {
-          controller.schedule(next);
-        }
+        // Every save not yet sent was taken from the page before the merge:
+        // rebase it the same way, so it never sends the device's values for
+        // fields the merge took from the account. An edit the page holds
+        // beyond the merge is queued too.
+        controller.rebaseUnsent((settings) =>
+          mergeSettingsOntoAccount(sent, settings, saved)
+        );
+        if (!sameSettings(next, saved)) controller.schedule(next);
+        // Nothing left to send is relative to `sent` any more: the page's
+        // next edits are edits of `saved`, and the merge base ends. Kept,
+        // switching a setting back to a value it was sent with read as no
+        // change, and the account's value came back.
         shown();
       }),
     []

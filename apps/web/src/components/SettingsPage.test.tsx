@@ -832,6 +832,32 @@ describe('assistant status while a save is on its way', () => {
     expect(screen.queryByText('Unavailable')).not.toBeInTheDocument();
   });
 
+  it('accepts the endpoint the Worker stored for the one typed', () => {
+    const saved = defaultAppSettings();
+    saved.assistant.enabled = true;
+    saved.assistant.credentialSource = 'personal';
+    saved.assistant.provider = 'responses-compatible';
+    saved.assistant.model = 'endpoint-model';
+    saved.assistant.baseUrl = 'https://models.example.com/v1/responses';
+    const shown = structuredClone(saved);
+    shown.assistant.baseUrl = 'https://Models.Example.com/v1/responses#top';
+    renderSettings(null, {
+      settings: shown,
+      initialSection: 'assistant',
+      session,
+      accountState: account(saved, {
+        configured: true,
+        source: 'personal',
+        provider: 'responses-compatible',
+        model: 'endpoint-model',
+        reasoningEffort: 'high'
+      })
+    });
+
+    expect(screen.queryByText('Checking…')).not.toBeInTheDocument();
+    expect(screen.getByText(/Configured · endpoint-model/)).toBeVisible();
+  });
+
   it('checks a personal connection again rather than naming the old model', () => {
     const saved = defaultAppSettings();
     saved.assistant.enabled = true;

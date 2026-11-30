@@ -1493,7 +1493,15 @@ async function readAccountSettings(): Promise<AppSettingsResponse> {
     // opened (`accountSettingsAdopted`) or a save catches up. Two devices
     // that could both open the record follow last-writer-wins on the whole
     // settings, as accounts that store them readable always have.
-    const base = opened ? (earlier?.base ?? null) : (earlier?.base ?? local);
+    // A locked read still shows the readable part (the sharing switch and
+    // the assistant's route) as the Worker holds it, so that is the base
+    // for it, not the device's own copy: with the device's, choosing the
+    // assistant's Built-in source over the account's personal token
+    // matched the device default, read as no change, and the merge put the
+    // personal token back.
+    const base = opened
+      ? (earlier?.base ?? null)
+      : (earlier?.base ?? withAccountServerSettings(local, response.settings));
     saveMergeState(userId, {
       base,
       theirs: opened,
@@ -1628,18 +1636,9 @@ async function writeAccountSettings(
     await readablePatch(payload.settings);
     throw sealDeferred(!sealed);
   }
-  // Only the sealed rest merges. The page always shows the readable part
-  // (the sharing switch and the assistant's route) as the Worker holds it,
-  // never a device copy in its place, so what it sends there is the user's
-  // choice. Merged against a base kept from a locked read, the assistant's
-  // Built-in source looked unchanged from the device's own default and the
-  // account's personal token came back on every save.
   const settings =
     theirs && state?.base
-      ? withAccountServerSettings(
-          mergeSettingsOntoAccount(state.base, payload.settings, theirs),
-          payload.settings
-        )
+      ? mergeSettingsOntoAccount(state.base, payload.settings, theirs)
       : payload.settings;
   const sealing = await sealed.sealing.sealSettings(
     sealed.keys,

@@ -29,6 +29,7 @@ interface ControllerStub {
   updateAccountSettings: ReturnType<typeof vi.fn>;
   endSession: ReturnType<typeof vi.fn>;
   schedule: ReturnType<typeof vi.fn>;
+  rebaseUnsent: ReturnType<typeof vi.fn>;
   dispose: ReturnType<typeof vi.fn>;
   syncedRevision: number | null;
   hasPendingChanges: boolean;
@@ -55,6 +56,7 @@ vi.mock('../lib/cloudSettingsAutosave', () => {
     readonly updateAccountSettings = vi.fn();
     readonly endSession = vi.fn();
     readonly schedule = vi.fn();
+    readonly rebaseUnsent = vi.fn();
     readonly dispose = vi.fn();
 
     constructor(options: CloudSettingsAutosaveOptions) {
@@ -563,10 +565,39 @@ describe('a save merged onto the account’s sealed settings', () => {
     expect(result.current.appSettings.assistant.credentialSource).toBe(
       'personal'
     );
-    // Nothing queued and nothing to add: no save, and later edits are
-    // edits of the shown copy.
+    // Nothing to add: no save, and later edits are edits of the shown copy.
     expect(controller.schedule).not.toHaveBeenCalled();
+    expect(controller.rebaseUnsent).toHaveBeenCalledTimes(1);
     expect(shown).toHaveBeenCalledTimes(1);
+  });
+
+  it('rebases every unsent save onto the merge before ending the base', () => {
+    const { result } = render();
+    const controller = latestController();
+    act(() =>
+      result.current.syncCloudSettingsSession('u1', accountResponse(3))
+    );
+    const sent = result.current.appSettings;
+    const saved = structuredClone(sent);
+    saved.assistant.customInstructions = 'account instructions';
+    saved.appearance.theme = 'light';
+    const order: string[] = [];
+    controller.rebaseUnsent.mockImplementation(() => order.push('rebase'));
+    const shown = vi.fn(() => order.push('shown'));
+
+    act(() => accountSettingsMerged('u1', sent, saved, shown));
+
+    // A snapshot queued before the merge, with a theme edit of its own,
+    // keeps the edit and takes the account's instructions.
+    const rebase = controller.rebaseUnsent.mock.calls[0]![0] as (
+      settings: AppSettings
+    ) => AppSettings;
+    const queued = structuredClone(sent);
+    queued.appearance.theme = 'dark';
+    const rebased = rebase(queued);
+    expect(rebased.appearance.theme).toBe('dark');
+    expect(rebased.assistant.customInstructions).toBe('account instructions');
+    expect(order).toEqual(['rebase', 'shown']);
   });
 
   it('queues the merged page in place of a save queued before the merge', () => {

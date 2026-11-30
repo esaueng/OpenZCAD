@@ -2,6 +2,17 @@ import type { AppSettings, AppSettingsResponse } from '@openzcad/shared';
 
 type AssistantSettings = AppSettings['assistant'];
 
+/** An endpoint as the Worker stores it; the text itself when unparsable. */
+function endpoint(value: string): string {
+  try {
+    const url = new URL(value.trim());
+    url.hash = '';
+    return url.toString();
+  } catch {
+    return value;
+  }
+}
+
 /** The fields the Worker's assistant status is worked out from. */
 function sameRoute(saved: AssistantSettings, shown: AssistantSettings) {
   if (
@@ -15,7 +26,10 @@ function sameRoute(saved: AssistantSettings, shown: AssistantSettings) {
   if (shown.credentialSource === 'deployment') return true;
   return (
     saved.provider === shown.provider &&
-    saved.baseUrl === shown.baseUrl &&
+    // Only a Responses-compatible provider keeps an endpoint, and the
+    // Worker stores it as a URL (lowercased host, no fragment).
+    (shown.provider !== 'responses-compatible' ||
+      endpoint(saved.baseUrl) === endpoint(shown.baseUrl)) &&
     saved.model === shown.model &&
     saved.reasoningEffort === shown.reasoningEffort
   );

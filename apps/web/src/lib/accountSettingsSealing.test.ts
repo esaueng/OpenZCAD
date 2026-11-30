@@ -361,6 +361,44 @@ describe('settings of an account whose library is encrypted', () => {
     expect(sealed?.appearance.theme).toBe('light');
   });
 
+  it('never resets a route another device changed from a device copy read locked', async () => {
+    const keys = (pin = 0) => ({
+      accountKey: ACCOUNT_KEY,
+      userId: state.userId,
+      pins: { read: () => pin, write: () => undefined }
+    });
+    state.libraryEncrypted = true;
+    const account = privateSettings();
+    account.assistant.provider = 'openrouter';
+    let current = (await sealSettings(keys(), account)).record;
+    let readable = accountServerSettings(account);
+    let revision = 1;
+    const patches = worker(() =>
+      response(readable, { revision, sealedSettings: current })
+    );
+    // Locked: this device keeps its own copy, OpenRouter showing.
+    const read = await api.getSettings();
+    expect(read.settings.assistant.provider).toBe('openrouter');
+    const deviceCopy = structuredClone(read.settings);
+    deviceCopy.general.defaultUnits = 'cm';
+    // Another device switches the account to OpenAI.
+    const later = structuredClone(account);
+    later.assistant.provider = 'openai';
+    current = (await sealSettings(keys(5), later)).record;
+    readable = accountServerSettings(later);
+    revision = 2;
+    // Unlocked, this device reads again and saves its unrelated edit.
+    state.account = { accountKey: ACCOUNT_KEY };
+    await api.getSettings();
+    await api.updateSettings({ settings: deviceCopy, expectedRevision: 2 });
+
+    const sent = patches.at(-1)!;
+    expect((sent.settings as AppSettings).assistant.provider).toBe('openai');
+    const sealed = await openSettings(keys(5), sent.sealedSettings as string);
+    expect(sealed?.assistant.provider).toBe('openai');
+    expect(sealed?.general.defaultUnits).toBe('cm');
+  });
+
   it('keeps a setting switched back to its sent value once the merge is shown', async () => {
     const account = privateSettings();
     const keys = {
