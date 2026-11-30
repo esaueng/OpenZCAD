@@ -23,8 +23,8 @@ function ExportUnavailable({ onClose }: { onClose(): void }) {
       >
         <h2 id="export-unavailable-title">Export unavailable</h2>
         <p className="export-dialog-scope" role="alert">
-          The export panel could not load. Close this dialog to keep working.
-          Save your work before reloading the page to try again.
+          The export panel could not load. Save your work before reloading to
+          try again.
         </p>
         <div className="export-dialog-actions">
           <button type="button" className="secondary" onClick={onClose}>

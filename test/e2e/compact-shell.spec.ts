@@ -6,12 +6,19 @@ import {
   test,
   waitForSurfacesToSettle
 } from './openzcad-fixtures';
-import { tabTo } from './compactHelpers';
+import {
+  chooseCompactMode,
+  compactModeItem,
+  compactModeMenu,
+  compactModePill,
+  openCompactSearch,
+  tabTo
+} from './compactHelpers';
 import { smallTouchTargets } from './touch-hit-area';
 
 /**
- * The compact workspace's frame (U12 slice 2): a header, the mode tabs, the
- * stage's floating controls and one bottom sheet, turned on for this device
+ * The compact workspace's frame (U12 slice 2): a header with its mode menu,
+ * the panel bar, the stage's floating controls and one bottom sheet, turned on for this device
  * with Settings › Appearance › Layout (`openzcad.layout:v1`). Automatic still
  * means the regular workspace, so every other spec runs as before.
  */
@@ -46,19 +53,15 @@ async function openCompactProject(page: Page, name: string) {
   await expect(page.locator('.app-shell[data-shell="compact"]')).toBeVisible({
     timeout: 60_000
   });
-  await expect(page.getByRole('group', { name: 'Workspace mode' })).toBeVisible(
-    { timeout: 60_000 }
-  );
+  await expect(compactModePill(page)).toBeVisible({ timeout: 60_000 });
   await expect(page.locator('.viewer-host canvas')).toBeVisible({
     timeout: 60_000
   });
 }
 
-/** Runs a command from the header's search, as a phone does. */
+/** Runs a command from More › Search, as a phone does. */
 async function startCommand(page: Page, name: string) {
-  await page
-    .getByRole('button', { name: 'Open the command bar', exact: true })
-    .click();
+  await openCompactSearch(page);
   const field = page.getByRole('combobox', { name: 'Search commands' });
   await expect(field).toBeFocused();
   await field.fill(name);
@@ -199,7 +202,7 @@ test.describe('the compact workspace frame', () => {
   for (const size of SIZES) {
     const smoke = size.width === 390 ? { tag: '@ci-smoke' } : {};
     test(
-      `fits its header, tabs and floating controls at ${size.width}×${size.height}`,
+      `fits its header, panel bar and floating controls at ${size.width}×${size.height}`,
       smoke,
       async ({ page }) => {
         test.setTimeout(120_000);
@@ -221,13 +224,24 @@ test.describe('the compact workspace frame', () => {
         expect(report.smallTargets).toEqual([]);
         expect(report.sheets).toBe(1);
         expect(report.regularChrome).toEqual([]);
-        for (const label of ['View', 'Tweak', 'Build', 'Assemble', 'Draw']) {
-          await expect(
-            page
-              .getByRole('group', { name: 'Workspace mode' })
-              .getByRole('button', { name: label, exact: true })
-          ).toBeInViewport();
+        // The panel bar's every panel, and the header's mode pill.
+        const panelButtons = page
+          .getByRole('group', { name: 'Panels' })
+          .getByRole('button');
+        expect(await panelButtons.count()).toBeGreaterThan(0);
+        for (const button of await panelButtons.all()) {
+          await expect(button).toBeInViewport();
         }
+        await expect(compactModePill(page)).toBeInViewport({ ratio: 1 });
+        // Its menu holds every mode, each whole on screen.
+        await compactModePill(page).click();
+        for (const label of ['View', 'Tweak', 'Build', 'Assemble', 'Draw']) {
+          await expect(compactModeItem(page, label)).toBeInViewport({
+            ratio: 1
+          });
+        }
+        await page.keyboard.press('Escape');
+        await expect(compactModeMenu(page)).toHaveCount(0);
         await expect(
           page.getByRole('button', { name: 'Undo', exact: true })
         ).toBeInViewport();
@@ -247,19 +261,17 @@ test.describe('the compact workspace frame', () => {
       await openCompactProject(page, 'A long project name for a phone header');
       // The chip CompactWorkspace draws for a refused edit, and the warning
       // count it draws while Diagnostics has warnings, where it draws them
-      // (after the name, before the search): a held kernel refusal and a
+      // (after the name, before the mode pill): a held kernel refusal and a
       // warning raise them for real, and only their fit is measured here.
       await page.locator('.compact-header').evaluate((header, warnings) => {
-        const search = header.querySelector(
-          '[aria-label="Open the command bar"]'
-        );
+        const pill = header.querySelector('.compact-mode-switch');
         const chip = document.createElement('button');
         chip.type = 'button';
         chip.className = 'compact-refusal-chip';
         chip.setAttribute('aria-label', 'Edit not applied: reopen it');
         chip.innerHTML =
           '<svg width="16" height="16" aria-hidden="true"></svg><span class="compact-refusal-text">Edit not applied</span>';
-        header.insertBefore(chip, search);
+        header.insertBefore(chip, pill);
         if (warnings) {
           const badge = document.createElement('button');
           badge.type = 'button';
@@ -267,7 +279,7 @@ test.describe('the compact workspace frame', () => {
           badge.setAttribute('aria-label', '12 warnings: show Diagnostics');
           badge.innerHTML =
             '<svg width="18" height="18" aria-hidden="true"></svg><span class="compact-warning-count mono">12</span>';
-          header.insertBefore(badge, search);
+          header.insertBefore(badge, pill);
         }
       }, withWarnings);
       const fit = await page.locator('.compact-header').evaluate((header) => {
@@ -395,10 +407,8 @@ test.describe('the compact workspace frame', () => {
       const redo = history.getByRole('button', { name: 'Redo', exact: true });
       await expect(undo).toBeDisabled();
 
-      // The header's search opens the workspace's own command bar.
-      await page
-        .getByRole('button', { name: 'Open the command bar', exact: true })
-        .click();
+      // More › Search opens the workspace's own command bar.
+      await openCompactSearch(page);
       const field = page.getByRole('combobox', { name: 'Search commands' });
       await expect(field).toBeFocused();
       await field.fill('Box');
@@ -587,9 +597,9 @@ test.describe('the compact workspace frame', () => {
     await more.focus();
     await page.keyboard.press('Enter');
     await expect(more).toHaveAttribute('aria-expanded', 'true');
-    // Focus moved into the page as it opened.
+    // Focus moved into the page as it opened, on its first row.
     await expect(
-      sheet.getByRole('button', { name: 'Open settings', exact: true })
+      sheet.getByRole('button', { name: 'Search', exact: true })
     ).toBeFocused();
 
     // Focus back on the header's More: Escape still closes the page first,
@@ -619,9 +629,7 @@ test.describe('the compact workspace frame', () => {
     test.setTimeout(120_000);
     await page.setViewportSize({ width: 390, height: 844 });
     await openCompactProject(page, 'Compact spline');
-    await page
-      .getByRole('button', { name: 'Open the command bar', exact: true })
-      .click();
+    await openCompactSearch(page);
     const field = page.getByRole('combobox', { name: 'Search commands' });
     await field.fill('Sketch');
     await page
@@ -763,7 +771,7 @@ test.describe('the compact workspace frame', () => {
     await page.getByRole('button', { name: 'More', exact: true }).click();
     await page
       .locator('.compact-sheet')
-      .getByRole('button', { name: 'Open settings', exact: true })
+      .getByRole('button', { name: 'Settings', exact: true })
       .click();
     const settings = page.getByRole('dialog', {
       name: 'Settings',
@@ -777,15 +785,19 @@ test.describe('the compact workspace frame', () => {
     await expect(page.locator('html')).not.toHaveAttribute('data-shell');
   });
 
-  test('switches modes from the tabs', async ({ page }) => {
+  test('switches modes from the header’s mode menu', async ({ page }) => {
     test.setTimeout(120_000);
     await page.setViewportSize({ width: 360, height: 640 });
     await openCompactProject(page, 'Compact modes');
-    const tabs = page.getByRole('group', { name: 'Workspace mode' });
     for (const label of ['View', 'Tweak', 'Assemble', 'Draw', 'Build']) {
-      const tab = tabs.getByRole('button', { name: label, exact: true });
-      await tab.click();
-      await expect(tab).toHaveAttribute('aria-pressed', 'true');
+      await chooseCompactMode(page, label);
+      await compactModePill(page).click();
+      await expect(compactModeItem(page, label)).toHaveAttribute(
+        'aria-checked',
+        'true'
+      );
+      await page.keyboard.press('Escape');
+      await expect(compactModeMenu(page)).toHaveCount(0);
     }
     // Draw's sheet takes the stage; Build gives it back.
     await expect(page.locator('.stage-takeover')).toHaveCount(0);
@@ -807,9 +819,7 @@ test.describe('the compact workspace frame', () => {
 
     await page.getByRole('button', { name: 'More', exact: true }).click();
     const sheet = page.locator('.compact-sheet');
-    await sheet
-      .getByRole('button', { name: 'Open settings', exact: true })
-      .click();
+    await sheet.getByRole('button', { name: 'Settings', exact: true }).click();
     const settings = page.getByRole('dialog', {
       name: 'Settings',
       exact: true

@@ -11,6 +11,7 @@ import { toUserId, type BodyId, type ProjectDocument } from '@openzcad/shared';
 import type { Locator, Page } from '@playwright/test';
 import { COMPACT_ENTRIES } from '../../apps/web/src/lib/actions/registry';
 import {
+  chooseCompactMode,
   expectReachable,
   preferCompact,
   waitForSheetToSettle
@@ -151,12 +152,9 @@ async function openCompactDocument(page: Page, document: ProjectDocument) {
 
 const sheet = (page: Page) => page.locator('.compact-sheet');
 
+/** Into Assemble from the header's mode menu, by taps. */
 async function tapAssemble(page: Page) {
-  const tab = page
-    .getByRole('group', { name: 'Workspace mode' })
-    .getByRole('button', { name: 'Assemble', exact: true });
-  await tab.tap();
-  await expect(tab).toHaveAttribute('aria-pressed', 'true');
+  await chooseCompactMode(page, 'Assemble', { tap: true });
 }
 
 function trayButton(page: Page, name: string): Locator {

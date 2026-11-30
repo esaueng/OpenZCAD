@@ -96,7 +96,9 @@ describe('ExportDialog', () => {
       screen.getByRole('button', { name: 'Check watertightness' })
     ).toBeDisabled();
     expect(
-      screen.getByText(/Printability checking requires a CAD shell/)
+      screen.getByText(
+        /Mesh references can’t be checked; that needs a CAD shell\./
+      )
     ).toBeVisible();
     await user.click(screen.getByRole('radio', { name: 'STL (ASCII)' }));
     await user.click(screen.getByRole('button', { name: 'Export STL' }));
@@ -1366,7 +1368,9 @@ describe('ExportDialog', () => {
     );
     await waitFor(() => expect(props.onCheckQuality).toHaveBeenCalledOnce());
     await user.click(screen.getByRole('button', { name: /Draft/ }));
-    expect(screen.getByText(/re-check to see the new verdict/)).toBeVisible();
+    expect(
+      screen.getByText('Quality changed. Check again to update.')
+    ).toBeVisible();
   });
 
   it('marks a report stale when the exported bodies change', async () => {
@@ -1391,7 +1395,7 @@ describe('ExportDialog', () => {
     });
     expect(screen.queryByText('watertight')).toBeNull();
     expect(
-      screen.getByText(/bodies being exported changed — re-check/)
+      screen.getByText(/The bodies changed\. Check again to update\./)
     ).toBeVisible();
   });
 
@@ -1429,7 +1433,7 @@ describe('ExportDialog', () => {
     resolve(watertight('body_a', 'body_b'));
 
     expect(
-      await screen.findByText(/bodies being exported changed — re-check/)
+      await screen.findByText(/The bodies changed\. Check again to update\./)
     ).toBeVisible();
     expect(screen.queryByText('watertight')).toBeNull();
   });

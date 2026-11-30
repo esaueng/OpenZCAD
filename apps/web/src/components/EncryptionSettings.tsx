@@ -673,10 +673,10 @@ function AccountPanel({
             title="Passkeys"
             hint={
               !passkeysAvailable()
-                ? 'Not available in this browser. Add one from a browser that supports passkeys.'
+                ? 'Not available here. Add one from a browser that supports passkeys.'
                 : passkeys.length === 0
-                  ? 'Unlock new devices and confirm changes with one touch, instead of typing the recovery key.'
-                  : `${passkeys.length} saved. Unlock new devices and confirm changes with one touch.`
+                  ? 'Unlock and confirm with one touch, not the recovery key.'
+                  : `${passkeys.length} saved. Unlock and confirm with one touch.`
             }
           >
             <button
@@ -805,7 +805,11 @@ function AccountPanel({
         <Group title="Identity">
           <SettingRow
             title="Your fingerprint"
-            hint="Changes only when you replace your keys. Compare it on your own devices if one says its device list did not verify. People verify you with your contact code instead."
+            hint="Changes only when you replace your keys."
+            details={{
+              summary: 'More',
+              body: 'Compare it on your own devices if one says its device list did not verify. People verify you with your contact code instead.'
+            }}
           >
             <code className="encryption-code" aria-label="Your fingerprint">
               {account.fingerprint}
@@ -823,7 +827,11 @@ function AccountPanel({
           >
             <SettingRow
               title="Revoke read-only access"
-              hint="Devices that aren’t finished setting up must ask to join again. Replaces your keys; your other devices keep working."
+              hint="Replaces your keys; other devices keep working."
+              details={{
+                summary: 'More',
+                body: 'Devices that aren’t finished setting up must ask to join again.'
+              }}
             >
               <button
                 className="secondary"
@@ -862,7 +870,7 @@ function AccountPanel({
         <Group title="Reload">
           <SettingRow
             title="Reload encryption keys"
-            hint="The page reads them again by itself when they change."
+            hint="Usually automatic when they change."
           >
             <button
               className="secondary"
@@ -1099,7 +1107,7 @@ function EnrollPanel({
       {passkey ? (
         <SettingRow
           title="Unlock with your passkey"
-          hint="One touch, if your passkey is saved where this browser can reach it."
+          hint="One touch, if this browser can reach your passkey."
         >
           <button
             className="primary"
@@ -1114,7 +1122,7 @@ function EnrollPanel({
       ) : null}
       <SettingRow
         title="Approve from another device"
-        hint={`${passkey ? '' : 'Recommended. '}Shows a QR code your phone’s camera can open, or six digits to compare.`}
+        hint={`${passkey ? '' : 'Recommended. '}Scan a QR code or compare six digits.`}
       >
         <button
           className={passkey ? 'secondary' : 'primary'}
@@ -1128,7 +1136,7 @@ function EnrollPanel({
       </SettingRow>
       <SettingRow
         title="Use your recovery key"
-        hint="Works on its own, when no other device is at hand."
+        hint="For when no other device is at hand."
       >
         <button
           className="secondary"

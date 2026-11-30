@@ -739,7 +739,7 @@
 }
 
 .assembly-number input:focus {
-  border-color: var(--color-accent-border);
+  border-color: var(--color-accent);
   outline: none;
 }
 

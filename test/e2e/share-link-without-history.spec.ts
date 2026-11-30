@@ -79,7 +79,7 @@ test(
 
     // The visitor is told, not shown an empty or failed history.
     await expect(page.getByRole('contentinfo')).toContainText(
-      'The owner shared it without its history.'
+      'view only, without history.'
     );
     await expect(
       page.getByRole('status', {

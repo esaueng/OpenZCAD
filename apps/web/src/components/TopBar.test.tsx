@@ -201,7 +201,7 @@ describe('TopBar workspace mode help', () => {
     const button = screen.getByRole('button', { name: 'Draw' });
     fireEvent.pointerEnter(button);
     expect(await screen.findByRole('tooltip')).toHaveTextContent(
-      'The model stays read-only.'
+      'Drawing sheets and PDF or SVG export.'
     );
     fireEvent.pointerLeave(button);
     expect(screen.queryByRole('tooltip')).toBeNull();
@@ -233,7 +233,9 @@ describe('TopBar save chip', () => {
       const chip = screen.getByRole('status', { name: 'Checking' });
       expect(chip).toHaveTextContent('Checking');
       expect(chip.querySelector('.spin')).not.toBeNull();
-      expect(tooltipFor(chip)).toHaveTextContent('proposed edit');
+      expect(tooltipFor(chip)).toHaveTextContent(
+        'Checking the edit before saving.'
+      );
     }
   );
 
@@ -252,7 +254,7 @@ describe('TopBar save chip', () => {
     });
     const help = tooltipFor(chip);
     expect(help).toHaveTextContent('Saved on this device and in your account.');
-    expect(help).toHaveTextContent('Face and edge edits become available');
+    expect(help).toHaveTextContent('Face and edge edits wait for it.');
   });
   it('does not describe a failed rebuild as ongoing preparation', () => {
     renderTopBar({
@@ -351,7 +353,7 @@ describe('TopBar save chip', () => {
     const chip = screen.getByRole('button', { name: 'Edit not applied' });
     expect(chip).toHaveAttribute(
       'title',
-      'Choose how the chamfered rim moves. Reopen the edit to see why and choose what to do.'
+      'Choose how the chamfered rim moves. Reopen the edit to see why.'
     );
     // Review: Enter on it with a Box command running created the Box. It
     // asks for the refused edit instead, which is refused over the command.
@@ -1331,7 +1333,7 @@ describe('TopBar signed out', () => {
   it('names an unreachable cloud as the start screen and Settings do', () => {
     renderTopBar({ accountState: 'unavailable' });
     const chip = screen.getByRole('status', {
-      name: /^Cloud unavailable: sign-in could not be reached/
+      name: /^Cloud unavailable\. Projects still save on this device/
     });
     expect(chip).toHaveTextContent('Cloud unavailable');
   });

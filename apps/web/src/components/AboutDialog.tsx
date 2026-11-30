@@ -14,6 +14,7 @@ import { PLANS_PRIVATE_AI_NOTE, planRows } from '../lib/planAllowances';
 import { privacyPolicyHref } from '../lib/privacyPolicy';
 import { APP_BUILD, appBuildLabel } from '../lib/appBuild';
 import { ExternalAnchor } from './ExternalAnchor';
+import { MoreText } from './MoreText';
 
 export const SOURCE_REPOSITORY_URL = 'https://github.com/esaueng/OpenZCAD';
 
@@ -25,27 +26,27 @@ const HIGHLIGHTS: ReadonlyArray<{
   {
     Icon: History,
     title: 'Exact parametric modeling',
-    body: 'Sketches, extrudes, fillets, holes, patterns and more on an exact solid kernel, with every step kept in a history you can edit.'
+    body: 'Sketch, extrude, fillet and more, with a history you can edit.'
   },
   {
     Icon: MousePointer2,
     title: 'Model on the geometry',
-    body: 'Drag faces, edges and sketch regions, and type an exact value whenever you want one.'
+    body: 'Drag faces and edges, or type an exact value.'
   },
   {
     Icon: HardDrive,
     title: 'Your device first',
-    body: 'Projects save in this browser with no account, and a full backup exports at any time.'
+    body: 'Saves in this browser, no account needed.'
   },
   {
     Icon: Cloud,
     title: 'An account when you want one',
-    body: 'Cloud projects, sharing, live collaboration and end-to-end encryption.'
+    body: 'Cloud saves, sharing, live collaboration and encryption.'
   },
   {
     Icon: Sparkles,
     title: 'An AI assistant, only if you ask for it',
-    body: 'Off until you turn it on, and it asks before anything is sent. On OpenZCAD’s own servers it uses zero-data-retention providers that don’t keep or train on your requests.'
+    body: 'It asks before anything is sent, and on OpenZCAD’s servers it uses providers that keep no data and don’t train on it.'
   }
 ];
 
@@ -57,8 +58,7 @@ export function AboutOverview() {
   return (
     <div className="about-overview">
       <p className="about-lead">
-        OpenZCAD is an open-source parametric CAD workspace that runs in your
-        browser, with nothing to install.
+        OpenZCAD is open-source parametric CAD that runs in your browser.
       </p>
       <ul className="about-highlights">
         {HIGHLIGHTS.map(({ Icon, title, body }) => (
@@ -72,8 +72,7 @@ export function AboutOverview() {
         ))}
       </ul>
       <p className="about-note">
-        OpenZCAD is in active development. Keep exported backups of anything
-        important.
+        Still in active development. Keep backups of important work.
       </p>
     </div>
   );
@@ -102,13 +101,14 @@ export function PlansTable() {
           ))}
         </tbody>
       </table>
-      <p className="about-note">
+      <p className="about-note">Premium is invite-only during the beta.</p>
+      <MoreText>
         A message to the assistant costs 1 credit, or 3 with drawings attached;
         credits reset on the 1st of each month. {PLANS_PRIVATE_AI_NOTE} Premium
-        gives you 10× the credits, more storage and more requests at once. It is
-        available by invitation during the beta; paid plans ($10 a month or $50
-        a year) are on the way. Settings › Account shows your own allowances.
-      </p>
+        gives you 10× the credits, more storage and more requests at once. Paid
+        plans ($10 a month or $50 a year) are on the way. Settings › Account
+        shows your own allowances.
+      </MoreText>
       <button type="button" className="primary about-upgrade" disabled>
         Upgrade · coming soon
       </button>

@@ -207,10 +207,10 @@ export default function HistoryTextDialog({
           History as text
         </h2>
         <p id="history-text-dialog-summary">
-          Every parameter and step of {document.name}, in history order.{' '}
+          Every parameter and step of {document.name}, in order.{' '}
           {editable
-            ? 'Edit values, names and order here, or edit the model; each follows the other.'
-            : 'It follows your edits in the model; read only.'}
+            ? 'Edits here and in the model stay in sync.'
+            : 'Follows the model; read only.'}
         </p>
         {stale && (
           <div className="history-text-stale" role="alert">

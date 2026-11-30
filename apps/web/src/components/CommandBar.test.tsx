@@ -583,7 +583,7 @@ describe('CommandBar', () => {
     expect(search).toHaveFocus();
     expect(screen.queryAllByRole('option')).toHaveLength(0);
     expect(screen.getByRole('status')).toHaveTextContent(
-      'No command matches “round”. Clear the field and press ↓ to list every command, or search “help” for the keyboard shortcuts.'
+      'No command matches “round”. Clear it and press ↓ to list all, or search “help”.'
     );
   });
 
@@ -932,7 +932,7 @@ describe('CommandBar pointer and empty states', () => {
     await userEvent.type(search, '/zzz');
     expect(screen.queryByRole('listbox')).toBeNull();
     expect(screen.getByRole('status')).toHaveTextContent(
-      'No command matches “zzz”. Clear the field and press ↓ to list every command, or search “help” for the keyboard shortcuts.'
+      'No command matches “zzz”. Clear it and press ↓ to list all, or search “help”.'
     );
     // Not the ask hint's float, which a docked assistant stream hides.
     expect(

@@ -1,4 +1,5 @@
 import { FileText } from 'lucide-react';
+import { MoreText } from './MoreText';
 
 export interface ShareLinkDrawingsProps {
   sheets: readonly { id: string; name: string }[];
@@ -28,10 +29,12 @@ export function ShareLinkDrawings({
     >
       <h3 className="sharing-section-label">Drawings on links</h3>
       <p className="sharing-hint">
-        Visitors see the sheets you tick, read only, and can download them as
-        PDF. Title blocks show as drawn, including any author, date and drawing
-        number.
+        Visitors can view ticked sheets and download them as PDF.
       </p>
+      <MoreText>
+        Sheets are read only. Title blocks show as drawn, including any author,
+        date and drawing number.
+      </MoreText>
       <ul className="share-link-drawings-list">
         {sheets.map((sheet) => (
           <li key={sheet.id}>

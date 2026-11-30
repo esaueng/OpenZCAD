@@ -157,7 +157,9 @@ test('exposes the full measurement workbench in View mode', async ({
   await expect(workbench).toBeVisible();
   // No mode to choose first: the card asks for a pick.
   await expect(
-    workbench.getByText(/Pick an edge, face, hole or body to measure it/)
+    workbench.getByText(
+      /Pick an edge, face, hole or body\. Pick a second to compare/
+    )
   ).toBeVisible();
   await expect(workbench.getByText('Pick A empty')).toBeAttached();
   // Units, precision and Ø/R wait behind one menu named for the unit.
@@ -902,9 +904,7 @@ test('empty-state copy points at the tool rail beside the history', async ({
 
   // Several panels carry a .sidebar-hint; match the History one by text.
   const hint = page.locator('.sidebar-hint', { hasText: 'No features yet' });
-  await expect(hint).toContainText(
-    'Pick a tool from the tool rail on the left'
-  );
+  await expect(hint).toContainText('Pick a tool on the left');
 
   // The rail it names is on screen, and it is the other side of the stage
   // from the history in its panel.

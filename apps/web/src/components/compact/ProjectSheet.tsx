@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { Suspense, useEffect, useId, useState, type ReactNode } from 'react';
 import type { PaletteCommand } from '../CommandBar';
+import { shortLabel } from './shortLabels';
 import { lazyWithStaleChunkNotice } from '../../lib/staleChunk';
 import { DisplayUnitsRow } from '../TopBar';
 import type { CompactProjectSheet } from './compactSlots';
@@ -133,7 +134,7 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
 function fromCommand(command: PaletteCommand): ProjectSheetRow {
   return {
     id: command.id,
-    label: command.label,
+    label: shortLabel(command.label),
     icon: command.icon ?? <Download size={18} />,
     disabledReason: command.disabledReason ?? null,
     ...(command.note ? { detail: command.note } : {}),
@@ -289,7 +290,7 @@ export function ProjectSheet({
       ? [
           {
             id: 'file-archive-local-sources',
-            label: 'Archive local sources',
+            label: 'Archive sources',
             icon: <Upload size={18} />,
             detail: `${project.archiveLocalSources.count} ${
               project.archiveLocalSources.count === 1 ? 'file' : 'files'
@@ -303,7 +304,7 @@ export function ProjectSheet({
       ? [
           {
             id: 'account-storage',
-            label: 'Account storage',
+            label: 'Storage',
             icon: <Database size={18} />,
             run: project.onStorage
           }
@@ -361,7 +362,7 @@ export function ProjectSheet({
         {storage.length > 0 ? (
           <SheetRows label="Stored files" rows={storage} done={done} />
         ) : (
-          <p className="compact-sheet-empty">No stored files yet.</p>
+          <p className="compact-sheet-empty">No files yet</p>
         )}
         {project?.meshCleanup ? (
           <Suspense fallback={null}>

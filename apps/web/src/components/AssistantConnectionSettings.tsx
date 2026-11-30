@@ -12,6 +12,7 @@ import {
 } from '../lib/assistant/dataConsentCopy';
 import { useBuiltInAssistantConsent } from '../lib/assistant/builtInAssistantConsent';
 import { ExternalAnchor } from './ExternalAnchor';
+import { MoreText } from './MoreText';
 import {
   Group,
   Notice,
@@ -153,7 +154,7 @@ export function AssistantConnectionSettings({
         </SettingRow>
         <SettingRow
           title="Credential source"
-          hint="Use the built-in model, or your own API key and model."
+          hint="The built-in model, or your own API key."
         >
           <Segmented
             label="AI credential source"
@@ -202,9 +203,12 @@ export function AssistantConnectionSettings({
       </Group>
       {personal ? (
         <Notice>
-          Requests use your selected provider and model. That provider’s data
-          retention, training policies, usage limits, and charges apply to
-          prompts, model context, and attachments.
+          Your provider’s data retention, training policies, usage limits, and
+          charges apply.
+          <MoreText>
+            Requests go to your selected provider and model. Its policies and
+            charges apply to prompts, model context, and attachments.
+          </MoreText>
         </Notice>
       ) : (
         <Group title="Data use">

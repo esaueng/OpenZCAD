@@ -340,8 +340,8 @@ export function SheetMetalBendPanel({
         </ol>
       ) : null}
       <p className="sheet-bend-note">
-        Radius, K and relief left blank follow the sheet. K-factor and minimum
-        radii are rules of thumb.
+        Blank radius, K and relief follow the sheet. K and minimum radii are
+        estimates.
       </p>
     </section>
   );

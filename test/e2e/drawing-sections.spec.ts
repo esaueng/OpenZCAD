@@ -142,7 +142,9 @@ test(
       name: 'Drawing properties'
     });
     await expect(panel.getByLabel('Cut at Z (mm)')).toHaveValue('15');
-    await expect(panel).toContainText("The cut is the kernel's exact boolean");
+    await expect(panel).toContainText(
+      'Exact cut. Hidden lines are approximate.'
+    );
 
     // A dimension on the section's own edge: the bore, cut square to its
     // axis, is a Ø12 circle at the section's middle.

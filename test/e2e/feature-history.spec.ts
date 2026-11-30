@@ -48,7 +48,7 @@ test('explains a failed downstream edit and opens the exact feature for repair',
   });
   await extrudeEdit.getByRole('button', { name: 'Done' }).click();
   await expect(details.getByRole('alert')).toContainText(
-    'The previous model is intact',
+    'The model is unchanged',
     { timeout: 30_000 }
   );
   await details
@@ -494,7 +494,7 @@ test('names a deleted sketch input and restores the dependent model with undo', 
   await page.locator('.feature-row-main', { hasText: 'Extrude base' }).click();
   await revealModelPanel(page, 'History');
   await expect(
-    details.getByText(/An input sketch is missing from history/)
+    details.getByText(/An input sketch is missing\. Undo its deletion/)
   ).toBeVisible();
   await page.keyboard.press('Control+z');
   await expectBodyCount(page, 1);
@@ -637,5 +637,5 @@ test('a failed edit brings a closed History panel forward with its record', asyn
     modelPanel(page, 'History')
       .getByRole('region', { name: 'History details' })
       .getByRole('alert')
-  ).toContainText('The previous model is intact');
+  ).toContainText('The model is unchanged');
 });

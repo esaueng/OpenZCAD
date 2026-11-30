@@ -373,7 +373,11 @@ function ApproveDevice({
       {mode === 'scan' ? (
         <SettingRow
           title="Code from the new device"
-          hint="Scan its QR code, or type the code under it. A phone can also scan it with its own camera app."
+          hint="Scan its QR code, or type the code under it."
+          details={{
+            summary: 'More',
+            body: 'A phone can also scan it with its own camera app.'
+          }}
         >
           <div className="encryption-scan-entry">
             <input

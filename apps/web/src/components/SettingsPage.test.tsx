@@ -688,9 +688,7 @@ describe('settings navigation', () => {
     await user.type(screen.getByLabelText('Find a setting'), 'zzzz');
 
     expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
-    expect(
-      screen.getByText(/Clear the search to see every section/)
-    ).toBeVisible();
+    expect(screen.getByText(/Clear the search to see all/)).toBeVisible();
   });
 
   it('puts the way back in the head’s corner, outside the scrolling page', () => {
@@ -1051,7 +1049,7 @@ describe('assistant data disclosure', () => {
     expect(screen.getByLabelText('AI model')).toBeVisible();
     expect(screen.getByLabelText('Personal API token')).toBeVisible();
     expect(
-      screen.getByText(/That provider’s data retention, training policies/)
+      screen.getByText(/Your provider’s data retention, training policies/)
     ).toBeVisible();
     expect(
       screen.queryByText(/Free to use, with usage limits/)
@@ -1829,7 +1827,7 @@ describe('settings desktop account section', () => {
         screen.queryByRole('checkbox', { name: 'Optional usage analytics' })
       ).toBeNull();
       expect(
-        screen.getByText(/This desktop app does not send usage events/)
+        screen.getByText(/This desktop app sends no usage events/)
       ).toBeVisible();
     } finally {
       delete (window as Window & { __TAURI_INTERNALS__?: unknown })
@@ -2901,7 +2899,7 @@ describe('settings privacy and data section', () => {
     expect(dialog.innerHTML).not.toContain(session.email);
     expect(confirmation).toHaveAttribute('type', 'password');
     expect(
-      within(dialog).getByText(/Local projects and settings/)
+      within(dialog).getByText(/This device’s projects and settings/)
     ).toBeVisible();
 
     await user.type(
@@ -2950,7 +2948,7 @@ describe('settings privacy and data section', () => {
       screen.getByRole('button', { name: 'Delete projects' })
     ).toBeDisabled();
     expect(
-      screen.getByText(/Profile-only deletion remains available/)
+      screen.getByText(/Profile-only deletion is available/)
     ).toBeVisible();
     await user.click(within(scope).getByText('Everything'));
     expect(
@@ -2962,7 +2960,7 @@ describe('settings privacy and data section', () => {
     ).toBeEnabled();
     // The notice is about projects, so it leaves with them.
     expect(
-      screen.queryByText(/Profile-only deletion remains available/)
+      screen.queryByText(/Profile-only deletion is available/)
     ).not.toBeInTheDocument();
   });
 });
@@ -2975,7 +2973,7 @@ describe('settings project invitation handoff', () => {
       authConfigStatus: 'unavailable'
     });
 
-    expect(screen.getByText(/Project invitation ready/)).toBeInTheDocument();
+    expect(screen.getByText(/Invitation ready/)).toBeInTheDocument();
     expect(screen.queryByText(/invite=/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Not now' })).toBeEnabled();
   });

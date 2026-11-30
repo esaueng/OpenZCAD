@@ -9,6 +9,7 @@ import {
 } from '../lib/e2ee/projectDecryption';
 import type { MigrationProgress } from '../lib/e2ee/projectMigrationEngine';
 import { Group, Meter, Notice, SettingRow, Status } from './settingsControls';
+import { MoreText } from './MoreText';
 
 /** Whether the Worker opens the reverse path to this account (and 0043). */
 async function reverseOpen(): Promise<boolean> {
@@ -127,8 +128,8 @@ function StopPanel({
   return (
     <Group title="Stop encrypting a project" note="Beta">
       <Notice tone="warning">
-        Makes a project readable by the OpenZCAD server again. A beta tool that
-        will be removed.
+        Makes a project readable by the OpenZCAD server again. Beta; will be
+        removed.
         <details className="setting-details">
           <summary>Requirements</summary>
           <ul className="encryption-requirements">
@@ -146,8 +147,11 @@ function StopPanel({
       </Notice>
       {encryptsNew ? (
         <Notice tone="warning" role="status">
-          Your account encrypts new projects, so it cannot hold a plaintext one.
-          Turn off “Encrypt new projects” to stop encrypting a project.
+          Turn off “Encrypt new projects” first.
+          <MoreText>
+            Your account encrypts new projects, so it cannot hold a plaintext
+            one.
+          </MoreText>
         </Notice>
       ) : null}
       {state.error ? (
@@ -170,8 +174,8 @@ function StopPanel({
       ) : null}
       {state.otherTab ? (
         <Notice tone="warning" role="status">
-          Another tab of this browser is encrypting or decrypting projects. Keep
-          that tab open, or close it and try again here.
+          Another tab is encrypting or decrypting projects. Keep it open, or
+          close it and try again here.
         </Notice>
       ) : null}
       {state.projects.length === 0 && !state.error ? (

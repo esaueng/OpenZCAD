@@ -46,20 +46,22 @@
   color-scheme: dark;
   accent-color: var(--color-accent);
 
-  /* ── Surfaces & text (steel graphite) ─────────────────────
-     The quiet-stage workspace: the viewport is the page, and every panel is
-     an island floating over it. Neutrals carry a faint steel tint (hue 214)
-     so islands separate from the stage without a second colour. */
-  --color-bg: #101215;
-  --color-surface: #181b1f;
-  --color-surface-2: #1e2126;
-  --color-surface-hover: #23272c;
-  --color-border: #282d33;
-  --color-border-strong: #353c44;
-  --color-text: #ebedef;
-  --color-text-muted: #9ba2ab;
-  --color-text-subtle: #8f97a2;
-  --color-text-dim: #69717c;
+  /* ── Surfaces & text (warm graphite, U13) ─────────────────
+     One palette for every layout: the compact shell's (U12), shared by the
+     iPad and desktop workspaces since U13 slice 1. The viewport is the page
+     and every panel is an island over it. Neutrals are near-neutral with a
+     slight warm cast, and surfaces separate by tone and soft shadow; the
+     hairline is left only to part two surfaces of the same tone. */
+  --color-bg: #18191c;
+  --color-surface: #232428;
+  --color-surface-2: #2d2e33;
+  --color-surface-hover: #34353b;
+  --color-border: rgba(255, 255, 255, 0.06);
+  --color-border-strong: #45464d;
+  --color-text: #f2f2f4;
+  --color-text-muted: #b6b6bd;
+  --color-text-subtle: #a5a5ac;
+  --color-text-dim: #9d9da5;
   --color-surface-1: var(--color-surface);
   --color-surface-raised: var(--color-surface-hover);
 
@@ -67,17 +69,21 @@
   /* One signal colour: selection, handles and the one primary action per
      context. It is deliberately the strongest hue on screen, stronger than
      the add/cut previews, because it answers "what did I pick". */
-  --color-accent: #6798ff;
-  --color-accent-hi: #81a9ff;
-  --color-accent-dim: rgba(103, 152, 255, 0.14);
-  --color-accent-border: rgba(103, 152, 255, 0.45);
+  --color-accent: #8db0ff;
+  --color-accent-hi: #a6c1ff;
+  --color-accent-dim: rgba(141, 176, 255, 0.12);
+  /* The selected edge melts into the selected fill, so a selection reads
+     as a tint and not as a box. It is no boundary: a focus ring, a drop
+     target or a dashed slot draws from --color-accent instead
+     (compactTokens.test.ts). */
+  --color-accent-border: rgba(141, 176, 255, 0.16);
   /* A selected or switched-on control: the active mode, the armed tool, a
      rail toggle that is on. One tinted fill and a pale label, never an
      outline, so a selection never reads as a box inside its island. */
-  --color-selected-fill: rgba(103, 152, 255, 0.3);
+  --color-selected-fill: rgba(141, 176, 255, 0.18);
   --color-selected-text: #c6d6ff;
-  --color-on-accent: #0e1830;
-  --color-warning: #f59e0b;
+  --color-on-accent: #0f1a33;
+  --color-warning: #f0ac4a;
   --color-error: #ef4444;
   /* Error TEXT on tinted chips: lighter than --color-error so it clears the
      dark surfaces; the light theme swaps it for a deeper red instead. */
@@ -87,13 +93,13 @@
   --color-danger-fill: #dc2626;
   --color-on-danger: #ffffff;
   /* Material gained. Also the success tone: both mean "this adds". */
-  --color-success: #48cd8f;
+  --color-success: #5fd3a0;
   /* The brand's Dev tag (ChannelTag): unreleased code, told apart from
      the warning amber at a glance. */
   --color-channel-dev: #fb923c;
   /* Material removed by a cut. Distinct from --color-error: a cut is an
      intended result, not a failure. */
-  --color-cut: #ff644d;
+  --color-cut: #ff7b6e;
   /* The 3D stage. ModelViewer reads these (lib/stagePalette.ts) and paints
      the WebGL backdrop gradient, grid and ground shadow from them, so the
      stage follows the theme with the chrome. --color-viewport-bg is the
@@ -181,9 +187,10 @@
 
   --fw-regular: 400;
   --fw-normal: 400;
-  --fw-medium: 500;
+  /* Two weights in effect: medium and bold are the semibold. */
+  --fw-medium: 600;
   --fw-semibold: 600;
-  --fw-bold: 700;
+  --fw-bold: 600;
 
   /* The view cube's drawn size; the stage corners are measured from it. */
   --cube-size: 112px;
@@ -192,13 +199,13 @@
   --lh-normal: 1.5;
   --lh-loose: 1.7;
 
-  --ls-eyebrow: 0.14em;
-  /* Eyebrows and small section headers are set in capitals. The compact
-     workspace sets them in sentence case with no tracking, so the case is a
-     token, and headers tracked tighter than --ls-eyebrow multiply their own
-     spacing by the scale (1 here, 0 there). */
-  --tt-eyebrow: uppercase;
-  --ls-eyebrow-scale: 1;
+  /* Eyebrows and small section headers are set in sentence case with no
+     tracking ("History" with a count badge, not HISTORY 17). The case is a
+     token, and headers that carry their own tracking multiply it by the
+     scale, so restoring capitals is one edit here. */
+  --ls-eyebrow: 0;
+  --tt-eyebrow: none;
+  --ls-eyebrow-scale: 0;
 
   /* ── Spacing scale (4-based) ──────────────────────────── */
   --sp-1: 4px;
@@ -209,14 +216,13 @@
   --sp-6: 32px;
 
   /* ── Radii ────────────────────────────────────────────── */
-  /* Near-square on purpose: keys and chips 2px, controls 3px, panels 4px.
-     Only true dots stay round. */
-  --radius-sm: 2px;
-  --radius-md: 3px;
-  --radius-lg: 4px;
-  /* Sheet top corners and dialogs. The same as --radius-lg here; the
-     compact workspace rounds it further. */
-  --radius-xl: 4px;
+  /* Soft at desktop density: chips and keys 6px, controls 8px, cards and
+     panels 12px, sheets and dialogs 16px. The compact workspace rounds each
+     a step further. Pills stay 999px and dots stay round. */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
 
   /* ── Borders (composed) ───────────────────────────────── */
   --border-thin: 1px solid var(--color-border);
@@ -228,11 +234,13 @@
   --opacity-disabled: 0.45;
 
   /* ── Elevation ────────────────────────────────────────── */
-  /* Three steps: a chip or card, a popover, then a dialog. Light surfaces
-     use softer elevations below so stacked panels do not form dark slabs. */
-  --shadow-1: 0 2px 8px rgba(0, 0, 0, 0.25);
-  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.35);
-  --shadow-3: 0 18px 48px rgba(0, 0, 0, 0.55);
+  /* Three steps: a chip or card, a popover, then a dialog. With the
+     hairlines gone they carry the separation between surfaces. Light
+     surfaces use softer elevations below so stacked panels do not form
+     dark slabs. */
+  --shadow-1: 0 6px 20px rgba(0, 0, 0, 0.32), 0 1px 3px rgba(0, 0, 0, 0.28);
+  --shadow-2: 0 12px 32px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.3);
+  --shadow-3: 0 24px 56px rgba(0, 0, 0, 0.55), 0 4px 12px rgba(0, 0, 0, 0.35);
   --shadow-popover: var(--shadow-2);
 
   /* ── Layout dimensions ────────────────────────────────── */
@@ -326,38 +334,39 @@
 
 :root[data-theme='light'] {
   color-scheme: light;
-  /* Surfaces & text — plain neutral greys: a pale stage, near-white
-     islands and near-black ink. Unlike the dark theme there is no steel
-     tint; on a light ground it read as blue-grey haze. */
-  --color-bg: #f2f2f2;
-  --color-surface: #fafafa;
-  --color-surface-2: #ececec;
-  --color-surface-hover: #e6e6e6;
-  --color-border: #d6d6d6;
-  --color-border-strong: #b4b4b4;
+  /* Surfaces & text: warm near-neutral greys (U13, the compact palette), a
+     pale stage, white islands and near-black ink, with the text hues
+     deepened just enough to hold 4.5:1 on every surface. */
+  --color-bg: #f3f2ef;
+  --color-surface: #ffffff;
+  --color-surface-2: #f1f0ed;
+  --color-surface-hover: #e9e8e4;
+  --color-border: rgba(30, 30, 40, 0.08);
+  --color-border-strong: #c9c8c4;
   --color-text: #1d1d1f;
-  --color-text-muted: #56565b;
+  --color-text-muted: #545359;
   /*
     Measured against every surface in this theme, not just the lightest one
     (theme/contrast.test.ts): subtle text, accent, warning and success each
     hold 4.5:1 on all four surfaces, so the palette does not depend on which
     surface a label happens to land on.
   */
-  --color-text-subtle: #5a5a5f;
-  --color-text-dim: #7b7b80;
+  --color-text-subtle: #626167;
+  --color-text-dim: #68686e;
 
   /* Semantic — deeper hues, so text and borders clear the light ground. */
-  --color-accent: #1c64c2;
-  --color-accent-hi: #1858ad;
-  --color-accent-dim: rgba(31, 111, 214, 0.1);
-  --color-accent-border: rgba(31, 111, 214, 0.45);
-  --color-selected-fill: rgba(31, 111, 214, 0.16);
-  --color-selected-text: #1858ad;
+  --color-accent: #2256bd;
+  --color-accent-hi: #1d4ba6;
+  --color-accent-dim: rgba(47, 107, 228, 0.12);
+  --color-accent-border: rgba(47, 107, 228, 0.12);
+  --color-selected-fill: rgba(47, 107, 228, 0.14);
+  --color-selected-text: #2152b8;
   --color-on-accent: #ffffff;
-  --color-warning: #a64c08;
+  --color-warning: #955600;
   --color-error: #dc2626;
   --color-error-text: #b91c1c;
-  --color-success: #137638;
+  --color-success: #17774b;
+  --color-cut: #d9473b;
   --color-channel-dev: #c2410c;
   --color-scroll-shade: rgba(0, 0, 0, 0.1);
   --thumbnail-blend: normal;
@@ -369,9 +378,12 @@
   --color-stage-bottom: #e6e6e6;
   --color-stage-grid-minor: #c8c8c8;
   --color-stage-grid-major: #bdbdbd;
-  --shadow-1: 0 1px 4px rgba(0, 0, 0, 0.12);
-  --shadow-2: 0 6px 20px rgba(0, 0, 0, 0.16);
-  --shadow-3: 0 16px 40px rgba(0, 0, 0, 0.26);
+  --shadow-1:
+    0 6px 20px rgba(30, 30, 40, 0.08), 0 1px 3px rgba(30, 30, 40, 0.06);
+  --shadow-2:
+    0 12px 32px rgba(30, 30, 40, 0.12), 0 2px 6px rgba(30, 30, 40, 0.08);
+  --shadow-3:
+    0 24px 56px rgba(30, 30, 40, 0.18), 0 4px 12px rgba(30, 30, 40, 0.1);
   --stage-shadow-opacity: 0.18;
   --color-stage-ink: #1d1d1f;
   --color-stage-ink-muted: #56565b;
@@ -387,27 +399,28 @@
 @media (prefers-color-scheme: light) {
   :root[data-theme='system'] {
     color-scheme: light;
-    --color-bg: #f2f2f2;
-    --color-surface: #fafafa;
-    --color-surface-2: #ececec;
-    --color-surface-hover: #e6e6e6;
-    --color-border: #d6d6d6;
-    --color-border-strong: #b4b4b4;
+    --color-bg: #f3f2ef;
+    --color-surface: #ffffff;
+    --color-surface-2: #f1f0ed;
+    --color-surface-hover: #e9e8e4;
+    --color-border: rgba(30, 30, 40, 0.08);
+    --color-border-strong: #c9c8c4;
     --color-text: #1d1d1f;
-    --color-text-muted: #56565b;
-    --color-text-subtle: #5a5a5f;
-    --color-text-dim: #7b7b80;
-    --color-accent: #1c64c2;
-    --color-accent-hi: #1858ad;
-    --color-accent-dim: rgba(31, 111, 214, 0.1);
-    --color-accent-border: rgba(31, 111, 214, 0.45);
-    --color-selected-fill: rgba(31, 111, 214, 0.16);
-    --color-selected-text: #1858ad;
+    --color-text-muted: #545359;
+    --color-text-subtle: #626167;
+    --color-text-dim: #68686e;
+    --color-accent: #2256bd;
+    --color-accent-hi: #1d4ba6;
+    --color-accent-dim: rgba(47, 107, 228, 0.12);
+    --color-accent-border: rgba(47, 107, 228, 0.12);
+    --color-selected-fill: rgba(47, 107, 228, 0.14);
+    --color-selected-text: #2152b8;
     --color-on-accent: #ffffff;
-    --color-warning: #a64c08;
+    --color-warning: #955600;
     --color-error: #dc2626;
     --color-error-text: #b91c1c;
-    --color-success: #137638;
+    --color-success: #17774b;
+    --color-cut: #d9473b;
     --color-channel-dev: #c2410c;
     --color-scroll-shade: rgba(0, 0, 0, 0.1);
     --thumbnail-blend: normal;
@@ -416,9 +429,12 @@
     --color-stage-bottom: #e6e6e6;
     --color-stage-grid-minor: #c8c8c8;
     --color-stage-grid-major: #bdbdbd;
-    --shadow-1: 0 1px 4px rgba(0, 0, 0, 0.12);
-    --shadow-2: 0 6px 20px rgba(0, 0, 0, 0.16);
-    --shadow-3: 0 16px 40px rgba(0, 0, 0, 0.26);
+    --shadow-1:
+      0 6px 20px rgba(30, 30, 40, 0.08), 0 1px 3px rgba(30, 30, 40, 0.06);
+    --shadow-2:
+      0 12px 32px rgba(30, 30, 40, 0.12), 0 2px 6px rgba(30, 30, 40, 0.08);
+    --shadow-3:
+      0 24px 56px rgba(30, 30, 40, 0.18), 0 4px 12px rgba(30, 30, 40, 0.1);
     --stage-shadow-opacity: 0.18;
     --color-stage-ink: #1d1d1f;
     --color-stage-ink-muted: #56565b;
@@ -434,21 +450,13 @@
 /* ─────────────────────────────────────────────────────────────
    Compact workspace (U12).
 
-   The phone layout sets `data-shell="compact"` on the workspace shell, and
-   these blocks repaint it softer: rounder shapes, warm near-neutral
-   surfaces separated by tone and soft shadow rather than hairlines, a
-   tinted fill (not an outline) for whatever is selected, and larger
-   sentence-case type. Nothing outside `[data-shell='compact']` changes;
-   theme/compactTokens.test.ts checks.
-
-   The custom properties are re-declared on the shell element, so anything
-   on :root that reads another token (the composed borders, the popover
-   shadow, the surface aliases) is re-declared here too: a var() resolves
-   where it is declared, and the :root copies would keep the regular values.
-
-   The model, edge, stage and environment colours belong to viewport lookdev
-   (U10) and are not touched, nor is construction magenta. Every colour here
-   is measured in theme/contrast.test.ts.
+   The phone layout sets `data-shell="compact"` on the workspace shell. It
+   shares the palette, shadows, weights and sentence-case eyebrows of every
+   layout (U13 slice 1 moved them to :root); this block keeps only what
+   differs at phone size: a step rounder, and larger type. Nothing outside
+   `[data-shell='compact']` reads these values; theme/compactTokens.test.ts
+   checks. Colours are never re-declared on a shell, so every layout paints
+   the one palette theme/contrast.test.ts measures.
    ───────────────────────────────────────────────────────────── */
 
 [data-shell='compact'] {
@@ -460,7 +468,7 @@
   --radius-xl: 24px;
 
   /* Type: body 17px (iOS's default, over the 16px no-zoom floor),
-     secondary 15px, caption 13px. Two weights only. */
+     secondary 15px, caption 13px. */
   --fs-mini: 13px;
   --fs-xs: 13px;
   --fs-sm: 15px;
@@ -468,118 +476,9 @@
   --fs-md: 17px;
   --fs-lg: 20px;
   --fs-xl: 24px;
-  --fw-medium: 600;
-  --fw-bold: 600;
-  /* No all-caps or letter-spaced eyebrows: "History" with a count badge,
-     not HISTORY 17. */
-  --ls-eyebrow: 0;
-  --ls-eyebrow-scale: 0;
-  --tt-eyebrow: none;
 
-  /* Dark palette (the light blocks below re-declare every colour and
-     shadow set here). Neutrals lose the steel tint for a near-neutral. */
-  --color-bg: #18191c;
-  --color-surface: #232428;
-  --color-surface-2: #2d2e33;
-  --color-surface-hover: #34353b;
-  /* Surfaces separate by tone and shadow; the hairline is left only to
-     part two surfaces of the same tone. */
-  --color-border: rgba(255, 255, 255, 0.06);
-  --color-border-strong: #45464d;
-  --color-text: #f2f2f4;
-  --color-text-muted: #b6b6bd;
-  --color-text-subtle: #a5a5ac;
-  --color-text-dim: #9d9da5;
-  --color-accent: #8db0ff;
-  --color-accent-hi: #a6c1ff;
-  --color-accent-dim: rgba(141, 176, 255, 0.16);
-  /* The selected edge melts into the selected fill, so a selection reads
-     as a tint and not as a box. */
-  --color-accent-border: rgba(141, 176, 255, 0.16);
-  --color-selected-fill: rgba(141, 176, 255, 0.18);
-  --color-selected-text: #c6d6ff;
-  --color-on-accent: #0f1a33;
-  --color-warning: #f0ac4a;
-  --color-success: #5fd3a0;
-  --color-cut: #ff7b6e;
-  --shadow-1: 0 6px 20px rgba(0, 0, 0, 0.32), 0 1px 3px rgba(0, 0, 0, 0.28);
-  --shadow-2: 0 12px 32px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.3);
-  --shadow-3: 0 24px 56px rgba(0, 0, 0, 0.55), 0 4px 12px rgba(0, 0, 0, 0.35);
-
-  /* Tokens composed from others, re-resolved against the values above. */
-  --color-surface-1: var(--color-surface);
-  --color-surface-raised: var(--color-surface-hover);
-  --border-thin: 1px solid var(--color-border);
-  --border-strong: 1px solid var(--color-border-strong);
-  --shadow-popover: var(--shadow-2);
-
-  /* Inherited from <body>, which resolved them with the regular tokens. */
-  accent-color: var(--color-accent);
-  color: var(--color-text);
+  /* Inherited from <body>, which resolved it with the regular size. */
   font-size: var(--fs-base);
-}
-
-/* Light, the owner-approved mockup's palette with the text hues deepened
-   just enough to hold 4.5:1 on every surface. The two blocks must stay
-   identical, as the regular light ones do. */
-:root[data-theme='light'] [data-shell='compact'] {
-  --color-bg: #f3f2ef;
-  --color-surface: #ffffff;
-  --color-surface-2: #f1f0ed;
-  --color-surface-hover: #e9e8e4;
-  --color-border: rgba(30, 30, 40, 0.08);
-  --color-border-strong: #c9c8c4;
-  --color-text: #1d1d1f;
-  --color-text-muted: #545359;
-  --color-text-subtle: #626167;
-  --color-text-dim: #68686e;
-  --color-accent: #2860d0;
-  --color-accent-hi: #2154bd;
-  --color-accent-dim: rgba(47, 107, 228, 0.12);
-  --color-accent-border: rgba(47, 107, 228, 0.12);
-  --color-selected-fill: rgba(47, 107, 228, 0.14);
-  --color-selected-text: #2152b8;
-  --color-on-accent: #ffffff;
-  --color-warning: #955600;
-  --color-success: #17774b;
-  --color-cut: #d9473b;
-  --shadow-1:
-    0 6px 20px rgba(30, 30, 40, 0.08), 0 1px 3px rgba(30, 30, 40, 0.06);
-  --shadow-2:
-    0 12px 32px rgba(30, 30, 40, 0.12), 0 2px 6px rgba(30, 30, 40, 0.08);
-  --shadow-3:
-    0 24px 56px rgba(30, 30, 40, 0.18), 0 4px 12px rgba(30, 30, 40, 0.1);
-}
-
-@media (prefers-color-scheme: light) {
-  :root[data-theme='system'] [data-shell='compact'] {
-    --color-bg: #f3f2ef;
-    --color-surface: #ffffff;
-    --color-surface-2: #f1f0ed;
-    --color-surface-hover: #e9e8e4;
-    --color-border: rgba(30, 30, 40, 0.08);
-    --color-border-strong: #c9c8c4;
-    --color-text: #1d1d1f;
-    --color-text-muted: #545359;
-    --color-text-subtle: #626167;
-    --color-text-dim: #68686e;
-    --color-accent: #2860d0;
-    --color-accent-hi: #2154bd;
-    --color-accent-dim: rgba(47, 107, 228, 0.12);
-    --color-accent-border: rgba(47, 107, 228, 0.12);
-    --color-selected-fill: rgba(47, 107, 228, 0.14);
-    --color-selected-text: #2152b8;
-    --color-on-accent: #ffffff;
-    --color-warning: #955600;
-    --color-success: #17774b;
-    --color-cut: #d9473b;
-    --shadow-1:
-      0 6px 20px rgba(30, 30, 40, 0.08), 0 1px 3px rgba(30, 30, 40, 0.06);
-    --shadow-2:
-      0 12px 32px rgba(30, 30, 40, 0.12), 0 2px 6px rgba(30, 30, 40, 0.08);
-    --shadow-3:
-      0 24px 56px rgba(30, 30, 40, 0.18), 0 4px 12px rgba(30, 30, 40, 0.1);
-  }
 }
 
 kbd {
@@ -735,13 +634,14 @@ html[data-reduced-motion='true'] *::after {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--color-border);
+  /* The hairline colour is nearly transparent now; the thumb needs a mark. */
+  background: var(--color-border-strong);
   border-radius: 5px;
   border: 2px solid transparent;
   background-clip: padding-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--color-border-strong);
+  background: var(--color-text-dim);
   background-clip: padding-box;
   border: 2px solid transparent;
 }

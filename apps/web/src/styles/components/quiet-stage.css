@@ -2326,7 +2326,7 @@ button.command-rail:is(:disabled, [aria-disabled='true']) {
 }
 
 .command-rail-pins.is-drop-target {
-  outline: 1px dashed var(--color-accent-border);
+  outline: 1px dashed var(--color-accent);
   outline-offset: 1px;
 }
 
@@ -2339,7 +2339,7 @@ button.command-rail:is(:disabled, [aria-disabled='true']) {
   height: 30px;
   color: var(--color-accent);
   background: var(--color-accent-dim);
-  border: 1px dashed var(--color-accent-border);
+  border: 1px dashed var(--color-accent);
   border-radius: var(--radius-md);
 }
 
@@ -2638,7 +2638,7 @@ button.command-rail.is-suggested {
 }
 
 .command-flyout-search:focus-within {
-  border-color: var(--color-accent-border);
+  border-color: var(--color-accent);
 }
 
 .command-flyout-search svg {
@@ -2657,36 +2657,20 @@ button.command-rail.is-suggested {
   font-size: var(--fs-sm);
 }
 
+/* Painted by the shared segmented control (primitives.css). */
 .command-flyout-filter {
   display: grid;
   grid-template-columns: 1fr auto;
-  gap: 2px;
-  padding: 2px;
-  background: var(--color-surface-2);
-  border-radius: var(--radius-md);
 }
 
+/* A block, not the segment's flex row, so a long count ellipsizes. */
 .command-flyout-filter > button {
+  display: block;
   min-height: 22px;
   padding: 0 8px;
   overflow: hidden;
-  color: var(--color-text-muted);
-  background: transparent;
-  border: 0;
-  border-radius: var(--radius-sm);
   font-size: var(--fs-xs);
-  white-space: nowrap;
   text-overflow: ellipsis;
-}
-
-.command-flyout-filter > button:hover:not([aria-pressed='true']) {
-  color: var(--color-text);
-}
-
-.command-flyout-filter > button[aria-pressed='true'] {
-  color: var(--color-selected-text);
-  background: var(--color-accent-dim);
-  box-shadow: inset 0 0 0 1px var(--color-accent-border);
 }
 
 /* Capped to the stage (with the rail rule above); the list scrolls on the
@@ -4170,7 +4154,7 @@ button.model-panel-grip[aria-expanded='true'] {
   height: 14px;
   box-sizing: border-box;
   padding: 0 3px;
-  border-radius: 7px;
+  border-radius: 999px;
   background: var(--color-warning);
   color: var(--color-surface);
   font-family: var(--font-mono);

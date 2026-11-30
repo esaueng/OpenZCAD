@@ -197,7 +197,7 @@ test(
       settings.getByLabel('Personal API token', { exact: true })
     ).toBeVisible();
     await expect(
-      settings.getByText(/That provider’s data retention, training policies/)
+      settings.getByText(/Your provider’s data retention, training policies/)
     ).toBeVisible();
   }
 );
@@ -744,10 +744,11 @@ test('settings name their sections and search individual settings', async ({
 });
 
 // The page ground and an island surface in each palette (theme/tokens.css).
-const DARK_GROUND = 'rgb(16, 18, 21)';
-const LIGHT_GROUND = 'rgb(242, 242, 242)';
-const DARK_SURFACE = 'rgb(24, 27, 31)';
-const LIGHT_SURFACE = 'rgb(250, 250, 250)';
+// One palette for every layout since U13 slice 1.
+const DARK_GROUND = 'rgb(24, 25, 28)';
+const LIGHT_GROUND = 'rgb(243, 242, 239)';
+const DARK_SURFACE = 'rgb(35, 36, 40)';
+const LIGHT_SURFACE = 'rgb(255, 255, 255)';
 // The 3D stage behind the canvas turns with the chrome. The dark stage is
 // the neutral graphite `--color-viewport-bg` (#18191c, #1293), not the ground.
 const DARK_STAGE = 'rgb(24, 25, 28)';
@@ -1625,7 +1626,7 @@ test('cloud statistics require acknowledged consent and keep a failed withdrawal
   );
   await consent.click();
   await expect(row).toContainText(
-    'Could not confirm this change. Refresh to check the server permission before trying again.'
+    'Could not confirm this change. Refresh before trying again.'
   );
   await expect(consent).toBeChecked();
   await expect(consent).toBeEnabled();

@@ -879,8 +879,8 @@ export function EncryptedShareLinks({
       </p>
       <p className="sharing-hint">
         {links.length > 0
-          ? 'A link opens this model without an account. The key is in the link, so share it like a password.'
-          : 'A link lets anyone who has it open this model without an account.'}
+          ? 'A link opens this model without an account. The key is in it: share it like a password.'
+          : 'A link lets anyone who has it open this model, no account needed.'}
       </p>
 
       {error ? (

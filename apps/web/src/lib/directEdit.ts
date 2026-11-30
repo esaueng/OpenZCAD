@@ -20,7 +20,7 @@ import type { FeatureId, FeatureWarning } from '@openzcad/shared';
  * after the model has quietly lost the edit.
  */
 export const UNSTABLE_FACE_OFFSET_REASON =
-  'Anchored by geometry only: this face has no identity a rebuild can find again, so the offset will not follow later changes to earlier features and will need re-picking if they move it.';
+  'Anchored by geometry only: this offset won’t follow earlier edits and may need re-picking.';
 
 /**
  * The feature a single feature-creating command adds, read from the ids it

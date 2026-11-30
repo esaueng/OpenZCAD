@@ -758,7 +758,7 @@ export function CommandCard({
               ? 'Available once the drag is done'
               : drawerOpen
                 ? 'Close the list of the other tools'
-                : `Every tool by name — ${restCount} not on the rail. Drag one onto the rail to pin it`
+                : `${restCount} more ${restCount === 1 ? 'tool' : 'tools'}. Drag one onto the rail to pin it`
           }
         >
           <button
@@ -826,12 +826,13 @@ export function CommandCard({
                 </label>
                 {onDrawerFilterChange && (
                   <div
-                    className="command-flyout-filter"
+                    className="command-flyout-filter oz-segmented"
                     role="group"
                     aria-label="Show tools"
                   >
                     <button
                       type="button"
+                      className="oz-segment"
                       aria-pressed={drawerFilter === 'fits'}
                       onClick={() => onDrawerFilterChange('fits')}
                     >
@@ -839,6 +840,7 @@ export function CommandCard({
                     </button>
                     <button
                       type="button"
+                      className="oz-segment"
                       aria-pressed={drawerFilter === 'all'}
                       onClick={() => onDrawerFilterChange('all')}
                     >

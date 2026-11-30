@@ -91,7 +91,7 @@ export function CompactSelectionPage({
             ? [
                 {
                   id: 'clear',
-                  label: 'Clear selection',
+                  label: 'Clear',
                   icon: <X size={18} />,
                   run: onClear
                 }

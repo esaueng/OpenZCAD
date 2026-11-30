@@ -350,7 +350,7 @@ export function EncryptedInvitations({ ready }: { ready: boolean }) {
       <Group title="Invitations">
         <SettingRow
           title="Joined"
-          hint="You joined an encrypted project. It is on your shelf."
+          hint="You joined an encrypted project. It’s in your projects."
         />
       </Group>
     ) : null;
@@ -380,7 +380,7 @@ export function EncryptedInvitations({ ready }: { ready: boolean }) {
         ready ? (
           <SettingRow
             title="Invitation to an encrypted project"
-            hint="Accepting the invitation you opened. The owner adds you once this device has published its keys."
+            hint="The owner adds you once this device publishes its keys."
           >
             {error && accepting.current === token ? (
               <button

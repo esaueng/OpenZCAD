@@ -170,7 +170,7 @@ export function SketchTextCard({
                   ? 'Type the text to place where you picked the face.'
                   : 'Type the text to place.'
                 : draft.anchor
-                  ? 'Place puts it where you picked, or click the face to put it elsewhere.'
+                  ? 'Place puts it where you picked, or click elsewhere on the face.'
                   : 'Click the sketch plane to place it.'}
             </p>
           )}

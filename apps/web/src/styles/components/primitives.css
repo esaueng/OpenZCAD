@@ -1,0 +1,95 @@
+/* ── Shared primitives (U13 slice 2) ──────────────────────────
+   One look for the controls every layout repeats, so the phone, the iPad
+   and the desktop cannot drift apart again. A host keeps its own class for
+   layout and size (a phone segment is a 44px target, a desktop one 26px)
+   and its own semantics (radios, tabs or pressed buttons); this file owns
+   the paint: track, item, hover, selection, focus and disabled.
+   styles/primitivesContracts.test.ts fails when a host repaints one. */
+
+/* ── Segmented control ─────────────────────────────────────
+   A short choice shown whole. The track is a recessed surface and the
+   chosen item a tinted fill, never an outline. A host on a ground the
+   track would melt into sets --oz-segmented-track. */
+.oz-segmented {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  background: var(--oz-segmented-track, var(--color-surface-2));
+  border: 0;
+  border-radius: var(--radius-md);
+}
+
+.oz-segment {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  color: var(--color-text-muted);
+  background: transparent;
+  border: 0;
+  border-radius: calc(var(--radius-md) - 2px);
+  font-weight: var(--fw-regular);
+  white-space: nowrap;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+/* A touch leaves :hover standing, so only a pointer that hovers lights an
+   unchosen item it is over. */
+@media (hover: hover) {
+  .oz-segment:hover:not(
+      [aria-pressed='true'],
+      [aria-selected='true'],
+      [aria-checked='true'],
+      :disabled
+    ),
+  input:hover:not(:checked, :disabled) + .oz-segment {
+    color: var(--color-text);
+    background: var(--color-surface-hover);
+    /* A whole button under the pointer, as the other tabs are
+       (buttons.css). */
+    box-shadow: inset 0 0 0 1px var(--color-border-strong);
+  }
+}
+
+.oz-segment:is(
+  [aria-pressed='true'],
+  [aria-selected='true'],
+  [aria-checked='true']
+),
+input:checked + .oz-segment {
+  color: var(--color-selected-text);
+  background: var(--color-selected-fill);
+  font-weight: var(--fw-semibold);
+}
+
+/* Secondary text inside an item (a shelf's count): quieter at rest, and the
+   selected text once its item is chosen, which the contrast test measures
+   on the fill; the subtle grey fell under 4.5:1 there. */
+.oz-segment-detail {
+  color: var(--color-text-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.oz-segment:is(
+    [aria-pressed='true'],
+    [aria-selected='true'],
+    [aria-checked='true']
+  )
+  .oz-segment-detail,
+input:checked + .oz-segment .oz-segment-detail {
+  color: inherit;
+}
+
+.oz-segment:focus-visible,
+input:focus-visible + .oz-segment {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+.oz-segment:disabled,
+input:disabled + .oz-segment {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
+}

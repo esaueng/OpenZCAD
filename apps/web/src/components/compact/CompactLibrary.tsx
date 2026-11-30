@@ -392,12 +392,16 @@ export default function CompactLibrary({
           </button>
         ) : null}
       </label>
-      <div className="compact-segmented" role="group" aria-label="Shelves">
+      <div
+        className="compact-segmented oz-segmented"
+        role="group"
+        aria-label="Shelves"
+      >
         {SHELVES.map((entry) => (
           <button
             key={entry.shelf}
             type="button"
-            className="compact-segment"
+            className="compact-segment oz-segment"
             aria-pressed={shelf === entry.shelf}
             aria-label={entry.label}
             onClick={() => onShelf(entry.shelf)}
@@ -406,7 +410,10 @@ export default function CompactLibrary({
               {entry.label}
             </span>
             {counts && counts[entry.shelf] > 0 ? (
-              <span className="compact-segment-count" aria-hidden="true">
+              <span
+                className="compact-segment-count oz-segment-detail"
+                aria-hidden="true"
+              >
                 {counts[entry.shelf]}
               </span>
             ) : null}

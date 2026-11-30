@@ -1,0 +1,155 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { ICON_STROKE_WIDTH } from '../lib/iconStroke';
+
+/**
+ * Shared primitives (U13 slice 2): the controls every layout repeats take
+ * their paint from primitives.css, so the phone, the iPad and the desktop
+ * cannot drift apart again. Four segmented controls had four tracks (the
+ * page ground with a hairline, the raised surface, the surface, the recessed
+ * surface) and three selected colours.
+ */
+const src = resolve(__dirname, '..');
+const components = resolve(__dirname, 'components');
+
+function strip(css: string): string {
+  return css.replace(/\/\*[\s\S]*?\*\//g, '');
+}
+
+function rules(css: string): { selector: string; body: string }[] {
+  return [...strip(css).matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
+    selector: m[1]!.replace(/\s+/g, ' ').trim(),
+    body: m[2]!
+  }));
+}
+
+const sheets = readdirSync(components)
+  .filter((name) => name.endsWith('.css'))
+  .map((name) => ({
+    name,
+    css: readFileSync(join(components, name), 'utf8')
+  }));
+
+function walk(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return walk(path);
+    return /\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)
+      ? [path]
+      : [];
+  });
+}
+
+/** Each segmented control: its source, and the class that hosts its items. */
+const SEGMENTED = [
+  {
+    file: 'components/settingsControls.tsx',
+    track: 'settings-segmented',
+    item: '.settings-segmented'
+  },
+  {
+    file: 'components/compact/CompactPanelSheet.tsx',
+    track: 'compact-segments',
+    item: '.compact-segment'
+  },
+  {
+    file: 'components/compact/CompactLibrary.tsx',
+    track: 'compact-segmented',
+    item: '.compact-segment'
+  },
+  {
+    file: 'components/CommandCard.tsx',
+    track: 'command-flyout-filter',
+    item: '.command-flyout-filter'
+  }
+] as const;
+
+describe('shared segmented control', () => {
+  it.each(SEGMENTED)('$file renders the shared track and items', (host) => {
+    const source = readFileSync(join(src, host.file), 'utf8');
+    const track = new RegExp(
+      `className=[{"\`'][^>]*\\b${host.track}\\b[^>]*\\boz-segmented\\b`
+    );
+    expect(source).toMatch(track);
+    expect(source).toMatch(/className=[{"`'][^>]*\boz-segment\b/);
+  });
+
+  it('paints selection only in primitives.css', () => {
+    // A host may size and shape its items, but a selected item's colours
+    // come from the primitive, the tinted fill the contrast test measures.
+    const selected =
+      /(\[aria-(pressed|selected|checked)='true'\]|:checked|\.active\b)/;
+    const repainted = sheets
+      .filter(({ name }) => name !== 'primitives.css')
+      .flatMap(({ name, css }) =>
+        rules(css)
+          .filter(
+            ({ selector, body }) =>
+              SEGMENTED.some((host) => selector.includes(host.item)) &&
+              selected.test(selector) &&
+              // Custom properties too: a host that reset the fill token
+              // would erase the tint without naming a colour property.
+              /(^|;)\s*(color|background(-color)?|box-shadow|border-color|--[\w-]+)\s*:/.test(
+                body
+              )
+          )
+          .map(({ selector }) => `${name}: ${selector}`)
+      );
+    expect(repainted).toEqual([]);
+  });
+
+  it("lets no host repaint an item's secondary text", () => {
+    // The detail takes the selected text on a chosen item; a host colour
+    // would undo that (a subtle count read 4.43:1 on the dark fill).
+    const painted = sheets
+      .filter(({ name }) => name !== 'primitives.css')
+      .flatMap(({ name, css }) =>
+        rules(css)
+          .filter(
+            ({ selector, body }) =>
+              /\.compact-segment-count|\.oz-segment-detail/.test(selector) &&
+              /(^|;)\s*color\s*:/.test(body)
+          )
+          .map(({ selector }) => `${name}: ${selector}`)
+      );
+    expect(painted).toEqual([]);
+    const inherit = rules(
+      readFileSync(join(components, 'primitives.css'), 'utf8')
+    ).find(({ selector }) =>
+      selector.includes('input:checked + .oz-segment .oz-segment-detail')
+    );
+    expect(inherit?.body).toMatch(/color:\s*inherit/);
+  });
+
+  it('draws the selection as the tested tinted fill', () => {
+    const primitive = rules(
+      readFileSync(join(components, 'primitives.css'), 'utf8')
+    ).find(({ selector }) => selector.includes('input:checked + .oz-segment'));
+    expect(primitive?.body).toMatch(/color:\s*var\(--color-selected-text\)/);
+    expect(primitive?.body).toMatch(
+      /background:\s*var\(--color-selected-fill\)/
+    );
+  });
+});
+
+describe('one icon stroke', () => {
+  it('hands every lucide icon the shared stroke', () => {
+    const main = readFileSync(join(src, 'main.tsx'), 'utf8');
+    expect(main).toMatch(/<LucideProvider strokeWidth=\{ICON_STROKE_WIDTH\}>/);
+    expect(ICON_STROKE_WIDTH).toBe(1.75);
+  });
+
+  it('draws no hand-made glyph at the stock 2px stroke', () => {
+    // The glyphs drawn to sit among the lucide icons would read heavier.
+    const heavy = walk(src)
+      .filter((path) => !path.endsWith('iconStroke.ts'))
+      .flatMap((path) => {
+        const source = readFileSync(path, 'utf8');
+        return /strokeWidth=\{2\}|strokeWidth="2"/.test(source)
+          ? [path.slice(src.length + 1)]
+          : [];
+      });
+    expect(heavy).toEqual([]);
+  });
+});

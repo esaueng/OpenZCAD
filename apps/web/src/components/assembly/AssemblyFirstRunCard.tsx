@@ -9,6 +9,7 @@ import {
 } from '@openzcad/shared';
 import type { AssemblyExecute } from '../../lib/assembly/assembleWorkspace';
 import { assemblyName } from '../../lib/assembly/assemblyUi';
+import { MoreText } from '../MoreText';
 
 export interface AssemblyFirstRunCardProps {
   document: ProjectDocument;
@@ -106,15 +107,17 @@ export function AssemblyFirstRunCard({
       </h2>
       {bodies.length === 0 ? (
         <p className="assembly-muted">
-          This document has no bodies yet. Model one in Build, then come back to
-          join and move them here.
+          No bodies yet. Model one in Build first.
         </p>
       ) : (
         <>
           <p className="assembly-muted">
-            Tick the bodies that are parts. A fixed part stays where you
-            modelled it; joints move the rest. You can add more later.
+            Tick the bodies that are parts. Joints move all but the fixed one.
           </p>
+          <MoreText>
+            A fixed part stays where you modelled it. You can add more parts
+            later.
+          </MoreText>
           <ul className="assembly-first-run-list" aria-label="Bodies">
             {bodies.map((body) => {
               const included = !excluded.has(body.bodyId);

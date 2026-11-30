@@ -280,7 +280,7 @@ describe('Inspector feature provenance', () => {
       within(inspector).getByRole('heading', { level: 2 })
     ).toHaveTextContent('Front face');
     expect(inspector).toHaveTextContent(
-      'Selected face. Drag an available face handle to adjust its shape, or edit the feature that made it in History.'
+      'Drag a face handle, or edit its feature in History.'
     );
     expect(inspector).toHaveTextContent('120 mm³');
     expect(
@@ -968,7 +968,9 @@ describe('mass properties tensor, axes and density', () => {
     expect(within(inspector).getByText('3 · (0, 0, 1)')).toBeVisible();
     // Provenance states the method without claiming a verdict it has no
     // evidence for.
-    expect(within(inspector).getByText(/no tessellation/)).toBeVisible();
+    expect(
+      within(inspector).getByText(/face geometry, not the mesh/)
+    ).toBeVisible();
     expect(within(inspector).queryByText(/Exact/)).not.toBeInTheDocument();
   });
 

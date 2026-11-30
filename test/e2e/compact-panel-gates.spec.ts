@@ -6,7 +6,11 @@ import {
   transformBody
 } from '@openzcad/document-core';
 import { toUserId } from '@openzcad/shared';
-import { dropTapAfterFling, expectReachable } from './compactHelpers';
+import {
+  dropTapAfterFling,
+  expectReachable,
+  openCompactSearch
+} from './compactHelpers';
 import { expect, stubAnonymousApi, stubApi, test } from './openzcad-fixtures';
 
 const LAYOUT_KEY = 'openzcad.layout:v1';
@@ -90,11 +94,9 @@ async function sheetToFull(page: Page) {
   );
 }
 
-/** Runs a command-bar row from the header's search, by taps. */
+/** Runs a command-bar row from More › Search, by taps. */
 async function searchAndTap(page: Page, query: string, option: RegExp) {
-  await page
-    .getByRole('button', { name: 'Open the command bar', exact: true })
-    .tap();
+  await openCompactSearch(page, { tap: true });
   const field = page.getByRole('combobox', { name: 'Search commands' });
   await expect(field).toBeFocused();
   await field.fill(query);
@@ -127,14 +129,23 @@ async function swipe(page: Page, row: Locator, dx: number) {
   await touch.detach();
 }
 
-/** Opens History through the header's More › Panels, by taps. */
+/** The bottom panel bar's button for one panel. */
+const panelButton = (page: Page, name: string) =>
+  page
+    .getByRole('group', { name: 'Panels' })
+    .getByRole('button', { name, exact: true });
+
+/**
+ * Opens History through the header's More › Panels, by taps: the row opens
+ * the first panel, History, and the bottom panel bar marks it open.
+ */
 async function openHistoryFromMore(page: Page) {
   await page.getByRole('button', { name: 'More', exact: true }).tap();
   await sheet(page).getByRole('button', { name: 'Panels', exact: true }).tap();
-  await sheet(page)
-    .getByRole('tablist', { name: 'Panels' })
-    .getByRole('tab', { name: 'History', exact: true })
-    .tap();
+  await expect(panelButton(page, 'History')).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
   await expect(sheet(page).locator('[data-page="panels"]')).toBeVisible();
 }
 
@@ -238,8 +249,12 @@ test.describe('the compact workspace keeps the regular gates', () => {
       await page.setViewportSize({ width: 390, height: 844 });
       await openCompactProject(page, 'Panels key');
       await searchAndTap(page, 'History', /^History/);
-      const tabs = sheet(page).getByRole('tablist', { name: 'Panels' });
+      const tabs = sheet(page).getByRole('tabpanel', { name: 'History' });
       await expect(tabs).toBeVisible();
+      await expect(panelButton(page, 'History')).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
       const grabber = sheet(page).getByRole('slider', { name: 'Sheet height' });
       await grabber.focus();
       await grabber.press('End');
@@ -251,6 +266,10 @@ test.describe('the compact workspace keeps the regular gates', () => {
       // The stage is inert under the sheet; the global key still applies.
       await page.keyboard.press('ControlOrMeta+Backslash');
       await expect(sheet(page).locator('[data-page="panels"]')).toHaveCount(0);
+      await expect(panelButton(page, 'History')).toHaveAttribute(
+        'aria-pressed',
+        'false'
+      );
       await page.keyboard.press('ControlOrMeta+Backslash');
       await expect(tabs).toBeVisible();
       await grabber.focus();
@@ -513,11 +532,13 @@ test.describe('the compact workspace keeps the regular gates', () => {
       });
       await expect(panelsRow).toBeEnabled();
       await panelsRow.tap();
-      const tabs = sheet(page).getByRole('tablist', { name: 'Panels' });
-      await expect(tabs.getByRole('tab')).toHaveCount(1);
-      await expect(
-        tabs.getByRole('tab', { name: 'Comments', exact: true })
-      ).toHaveAttribute('aria-selected', 'true');
+      // The bottom panel bar holds the one panel, open.
+      const bar = page.getByRole('group', { name: 'Panels' });
+      await expect(bar.getByRole('button')).toHaveCount(1);
+      await expect(panelButton(page, 'Comments')).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
       const comments = sheet(page).getByRole('tabpanel', { name: 'Comments' });
       await expect(comments).toContainText('Type your name to comment.');
       await closeSheet(page);

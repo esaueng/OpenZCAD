@@ -258,7 +258,7 @@ describe('selected geometry analysis', () => {
     await act(async () => {
       finish(doc.derived);
     });
-    expect(screen.queryByText(/Analysis complete/)).toBeNull();
+    expect(screen.queryByText(/Analysis done/)).toBeNull();
     expect(
       screen.getByRole('button', { name: 'Analyze selected geometry' })
     ).toBeEnabled();

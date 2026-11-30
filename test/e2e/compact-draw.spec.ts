@@ -26,8 +26,10 @@ import {
 import {
   STAGE_WORD_BUDGET,
   TRAY_WORD_BUDGET,
+  chooseCompactMode,
   dropTapAfterFling,
   expectReachable,
+  openCompactSearch,
   preferCompact,
   tabTo,
   trayWords,
@@ -72,11 +74,7 @@ async function openScissorsInDraw(page: Page, size: (typeof SIZES)[number]) {
   await expect(page.locator('.app-shell[data-shell="compact"]')).toBeVisible({
     timeout: 60_000
   });
-  const draw = page
-    .getByRole('group', { name: 'Workspace mode' })
-    .getByRole('button', { name: 'Draw', exact: true });
-  await draw.tap();
-  await expect(draw).toHaveAttribute('aria-pressed', 'true');
+  await chooseCompactMode(page, 'Draw', { tap: true });
 }
 
 /**
@@ -850,11 +848,7 @@ test.describe('Draw in the compact sheet', () => {
         await expect(
           page.locator('.app-shell[data-shell="compact"]')
         ).toBeVisible({ timeout: 60_000 });
-        const draw = page
-          .getByRole('group', { name: 'Workspace mode' })
-          .getByRole('button', { name: 'Draw', exact: true });
-        await draw.tap();
-        await expect(draw).toHaveAttribute('aria-pressed', 'true');
+        await chooseCompactMode(page, 'Draw', { tap: true });
 
         // The model changed since the sheet was drawn: Export offers its
         // Update, which redraws the sheet and breaks the two dimensions.
@@ -1028,9 +1022,7 @@ test.describe('Draw in the compact sheet', () => {
       await openScissorsInDraw(page, SIZES[0]!);
       const field = page.getByRole('combobox', { name: 'Search commands' });
       const search = async (name: string) => {
-        await page
-          .getByRole('button', { name: 'Open the command bar', exact: true })
-          .tap();
+        await openCompactSearch(page, { tap: true });
         await expect(field).toBeVisible();
         await field.fill(name);
         // By the row's own name: Draw's Section view sits beside View's

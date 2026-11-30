@@ -131,7 +131,7 @@
    tool rail is exactly as large as the overflow boxes around it, which
    clipped an outline drawn outside it away entirely. */
 .tour-target {
-  outline: 2px dashed var(--color-accent-border);
+  outline: 2px dashed var(--color-accent);
   outline-offset: -2px;
 }
 

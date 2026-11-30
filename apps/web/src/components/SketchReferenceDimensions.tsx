@@ -22,6 +22,7 @@ import { formatNumber } from '../lib/model';
 import { referenceLengthText } from '../lib/sketch/dimensionAnnotations';
 import { sketchCompositeTargetNames } from '../lib/sketch/compositeTargetNames';
 import { SKETCH_SNAP_LIMITS } from '../lib/sketch/session';
+import { MoreText } from './MoreText';
 
 interface Props {
   sketch: SketchNode;
@@ -246,10 +247,10 @@ export function SketchReferenceDimensions({
   return (
     <fieldset className="sketch-reference-dimensions" disabled={disabled}>
       <legend>Reference dimensions</legend>
-      <p>
-        Saved measured values. They do not constrain geometry. Horizontal and
-        vertical distances follow the sketch axes.
-      </p>
+      <p>Saved measurements. They don’t constrain geometry.</p>
+      <MoreText>
+        Horizontal and vertical distances follow the sketch axes.
+      </MoreText>
       {onDisplayUnitChange ? (
         <label>
           Show lengths in
@@ -276,14 +277,12 @@ export function SketchReferenceDimensions({
       ) : null}
       {shapeOptionsLimited ? (
         <p role="status">
-          Parametric shape targets are unavailable because this sketch exceeds
-          the target limit. Other references remain available.
+          Shape targets are off: this sketch is over the target limit.
         </p>
       ) : null}
       {compositeOptionsLimited ? (
         <p role="status">
-          Composite targets are unavailable because this sketch exceeds the
-          shape or target limit. Primitive references remain available.
+          Composite targets are off: this sketch is over the limit.
         </p>
       ) : null}
       <label>

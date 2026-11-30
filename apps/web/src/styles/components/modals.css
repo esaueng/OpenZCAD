@@ -2054,7 +2054,7 @@
 }
 
 .sharing-invite:focus-within {
-  border-color: var(--color-accent-border);
+  border-color: var(--color-accent);
 }
 
 .sharing-invite input {
@@ -2637,7 +2637,8 @@
   font-size: var(--fs-sm);
 }
 
-.share-link-option > .sharing-hint {
+.share-link-option > .sharing-hint,
+.share-link-option > .more-text {
   grid-column: 1 / -1;
 }
 

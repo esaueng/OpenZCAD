@@ -261,7 +261,7 @@ test('a drawing follows a finishing body on explicit Update and saves from Draw'
   await mode(page, 'Draw').click();
   // The sheet keeps its drawing of the unfilleted body and offers Update.
   const outdated = drawings.locator('.drawing-sync.is-outdated');
-  await expect(outdated).toContainText('Finishing features replaced a body');
+  await expect(outdated).toContainText('A body on this sheet was replaced');
   await expect(sheet.locator('.drawing-view.is-placeholder')).toHaveCount(0);
   await outdated.getByRole('button', { name: 'Update' }).click();
   await expect(outdated).toHaveCount(0);
@@ -278,7 +278,7 @@ test('a drawing follows a finishing body on explicit Update and saves from Draw'
     path: testInfo.outputPath('drawing-after-fillet-update.png')
   });
   await page.keyboard.press('ControlOrMeta+z');
-  await expect(outdated).toContainText('Finishing features replaced a body');
+  await expect(outdated).toContainText('A body on this sheet was replaced');
   await page.keyboard.press('ControlOrMeta+Shift+z');
   await expect(outdated).toHaveCount(0);
   await page.keyboard.press('ControlOrMeta+s');

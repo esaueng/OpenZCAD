@@ -186,7 +186,7 @@ function GearMeshForm({
               ))}
           </select>
           <span className="assembly-muted">
-            Placed beside it with mid-faces level and teeth between teeth.
+            Placed beside it, teeth meshed.
           </span>
         </Step>
         <Step index={3} title="Motion">

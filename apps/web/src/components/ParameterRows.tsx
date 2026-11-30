@@ -819,10 +819,7 @@ function ToggleBodyChoices({
           <span>{body.name}</span>
         </label>
       ))}
-      <p>
-        Off hides these bodies and leaves them out of exports. It does not undo
-        unions or cuts.
-      </p>
+      <p>Off hides these bodies from view and exports. Unions and cuts stay.</p>
     </fieldset>
   );
 }

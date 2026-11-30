@@ -495,7 +495,7 @@ describe('fillet face editing', () => {
       IMPORTED_BLEND_READ_ONLY_NOTICE
     );
     expect(importedBlendEditNotice(body, selected)).toMatch(
-      /recreate the detail as a native Fillet/i
+      /recreate it as a native Fillet/i
     );
   });
 });

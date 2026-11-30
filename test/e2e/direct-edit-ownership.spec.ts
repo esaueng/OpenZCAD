@@ -25,6 +25,7 @@ import {
   askAssistant,
   promptField
 } from './openzcad-fixtures';
+import { openCompactSearch } from './compactHelpers';
 
 /** A box beside a standalone gear, as in the 2026-10-31 production QA. */
 function scene(teeth = 20) {
@@ -290,7 +291,7 @@ for (const refused of [true, false]) {
       await expect(page.getByText('Box Body · Top face')).toBeVisible();
       await expect(chip).toHaveText('8 mm');
       await expect(status).not.toContainText('Try another value');
-      await expect(status).toContainText('Drag the arrow to resize the body');
+      await expect(status).toContainText('Drag to resize');
       // Nor does the top bar post the gear's refusal beside the box's pick.
       await expect(
         page.getByRole('button', { name: 'Edit not applied' })
@@ -470,7 +471,7 @@ test(
     await expect(notice).toBeVisible();
     await expect(notice).toHaveAttribute(
       'title',
-      / Reopen the edit to see why and choose what to do\.$/
+      / Reopen the edit to see why\.$/
     );
     await notice.click();
     // The same pick, card and refusal, with its Why open.
@@ -572,9 +573,7 @@ test('the compact workspace reopens a set-aside refusal from History and its hea
   await expect(chip).toBeVisible();
 
   // History shows the step the refusal belongs to, which reopens it.
-  await page
-    .getByRole('button', { name: 'Open the command bar', exact: true })
-    .click();
+  await openCompactSearch(page);
   await page.getByRole('combobox', { name: 'Search commands' }).fill('History');
   await page
     .getByRole('option', { name: /^History/ })

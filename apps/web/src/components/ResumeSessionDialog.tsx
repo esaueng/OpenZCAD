@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import type { ProjectWorkspaceSession } from '@openzcad/shared';
 import { useModalFocus } from '../lib/useModalFocus';
+import { MoreText } from './MoreText';
 
 export function ResumeSessionDialog({
   session,
@@ -33,10 +34,10 @@ export function ResumeSessionDialog({
         <p>
           {session.deviceLabel} · {new Date(session.updatedAt).toLocaleString()}
         </p>
-        <p>
-          Restore your view, selection, and workspace panels. Your latest
-          project and undo history are available with either option.
-        </p>
+        <p>Brings back your view, selection and panels.</p>
+        <MoreText>
+          Your latest project and undo history open with either choice.
+        </MoreText>
         {alsoOpen && <p>This project is also open in another session.</p>}
         <div className="save-revision-actions">
           <button

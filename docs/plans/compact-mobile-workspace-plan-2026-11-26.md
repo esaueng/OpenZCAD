@@ -454,6 +454,9 @@ shipping. The iOS work runs alongside the shell slices:
       size.
     - It is independent of slices 2–12 and can start after slice 11.
 14. **Softer look in the regular workspace.**
+    - Replaced on 2026-11-30 by [U13](../../ROADMAP.md#u13) slice 1
+      ([plan](unified-platform-design-plan-2026-11-30.md)), which ships it
+      before slice 12. The text below is kept as history.
     - The compact radius, color and type tokens move to the global `:root`
       at desktop density, and the `[data-shell="compact"]` overrides shrink
       to the sizes that differ.
@@ -494,6 +497,8 @@ Decided 2026-11-26:
 
 1. **The softer look comes to desktop and iPad after the phone ships.** It is
    a token-only follow-up (slice 14) that keeps desktop density.
+   Superseded 2026-11-30: the look ships now under
+   [U13](../../ROADMAP.md#u13), and iPad gets a medium tablet layout.
 2. **Compact class threshold:** at most 600 px wide, or at most 500 px tall
    in landscape. This includes narrow desktop windows and iPad Split View,
    with Settings › Appearance › Layout to force Compact or Full.

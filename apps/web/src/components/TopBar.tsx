@@ -743,11 +743,11 @@ export function TopBar({
     : saveText;
   const saveTitle = editRefusal
     ? editRefusalReopens
-      ? `${editRefusal} Reopen the edit to see why and choose what to do.`
+      ? `${editRefusal} Reopen the edit to see why.`
       : `${editRefusal} Open the activity log for details.`
     : checkingEdit
-      ? `The proposed edit is being checked before it is applied and saved. ${presentation.title}`
-      : `${presentation.title}${geometryPending ? (geometryFailed ? ' Exact geometry is unavailable; see the activity log.' : ' Preparing exact geometry. Face and edge edits become available when it finishes.') : ''}`;
+      ? `Checking the edit before saving. ${presentation.title}`
+      : `${presentation.title}${geometryPending ? (geometryFailed ? ' Exact geometry is unavailable; see the activity log.' : ' Preparing exact geometry. Face and edge edits wait for it.') : ''}`;
   const saveChipContent = (
     <>
       <StableLabel reserve={[saveText]}>
@@ -846,7 +846,7 @@ export function TopBar({
             'Cloud unavailable';
   const accountDescription =
     accountState === 'unavailable'
-      ? 'Cloud unavailable: sign-in could not be reached. Projects keep saving on this device.'
+      ? 'Cloud unavailable. Projects still save on this device.'
       : `Cloud account: ${accountLabel.toLowerCase()}`;
 
   const breadcrumb = (
@@ -984,14 +984,14 @@ export function TopBar({
             label="Shared model"
             description={
               shareSession.onOpenOwnProject
-                ? 'This is your project’s share link, as visitors see it. Open your project to edit it; nothing changed here is kept.'
+                ? 'Your share link, as visitors see it. Changes here aren’t kept.'
                 : shareSession.withoutHistory
                   ? shareSession.mode === 'tweak'
-                    ? 'The owner shared this model without its history: you can try parameter changes here, and they stay in this tab. A copy keeps the solids as you left them.'
-                    : 'The owner shared this model without its history: you have the finished solid, with no features, sketches or parameters. Make a copy to keep or change it.'
+                    ? 'Shared without history. Parameter changes stay in this tab.'
+                    : 'Shared as a finished solid, without history. Copy it to edit.'
                   : shareSession.mode === 'view'
-                    ? 'Someone shared this model with you to look at. Make a copy to keep or change it.'
-                    : 'Someone shared this model with you. You can try parameter changes here; they stay in this tab. Make a copy to keep them.'
+                    ? 'Shared to view. Make a copy to keep or change it.'
+                    : 'Try parameter changes here. Make a copy to keep them.'
             }
             multiline
           >
@@ -1200,7 +1200,7 @@ export function TopBar({
               description={
                 session
                   ? collaborationFailure && collaborationStatus === 'rejected'
-                    ? `Connection refused: ${collaborationFailure} Your edits stay on this device. Open sharing to retry.`
+                    ? `Connection refused: ${collaborationFailure} Edits stay on this device. Open sharing to retry.`
                     : namesReadOnlySeat
                       ? 'You can view this shared project, not edit it.'
                       : collaborationLabel
@@ -1382,7 +1382,7 @@ export function TopBar({
                   <button
                     type="button"
                     className="topbar-menu-item"
-                    title="Copy another project's bodies into this one, with their names and colours. Its history stays behind."
+                    title="Copy another project's bodies in, without its history"
                     disabled={projectTransferBusy}
                     onClick={() => insertProjectInputRef.current?.click()}
                   >
@@ -1473,7 +1473,7 @@ export function TopBar({
                     type="button"
                     className="topbar-menu-item topbar-menu-item-compact"
                     disabled={!canExport}
-                    title="CNC cut layout: the bodies laid flat on their largest flat faces, their upward faces as DXF outlines, one layer per height"
+                    title="Bodies laid flat as DXF outlines, one layer per height"
                     aria-label="Export CNC cut layout (DXF)"
                     onClick={exportCncLayoutFromMenu}
                   >
@@ -1499,7 +1499,7 @@ export function TopBar({
                 <button
                   type="button"
                   className="topbar-menu-item"
-                  title="The sheet-metal flat pattern: a DXF with bend lines on their own layers, an SVG and the bend table"
+                  title="Sheet-metal flat pattern: DXF, SVG and bend table"
                   onClick={openFlatPatternFromMenu}
                 >
                   <Download size={13} aria-hidden="true" />
@@ -1527,7 +1527,7 @@ export function TopBar({
                     className="topbar-menu-item"
                     title={
                       session
-                        ? 'Upload import sources that exist only on this device so other devices can rebuild this project'
+                        ? 'Upload device-only imports so other devices can rebuild'
                         : 'Sign in to archive imports to your account'
                     }
                     // Signed out the upload can only fail, so it says what
@@ -1708,7 +1708,7 @@ export function DisplayUnitsRow({
       <small className="topbar-units-note" id={noteId}>
         {shown === stored
           ? `Lengths are shown and typed in ${displayLengthName(shown)}.`
-          : `Shown and typed in ${displayLengthName(shown)}. The model is stored in ${displayLengthName(stored)} and keeps its exact size.`}
+          : `Shown in ${displayLengthName(shown)}, stored in ${displayLengthName(stored)}. Sizes stay exact.`}
       </small>
       {onConvertStored ? (
         <button
@@ -1717,7 +1717,7 @@ export function DisplayUnitsRow({
           disabled={Boolean(convertDisabledReason)}
           title={
             convertDisabledReason ??
-            'Rewrite every stored length in another unit. To only see lengths in another unit, choose it above.'
+            'Rewrite every stored length. To only display another unit, pick it above.'
           }
           onClick={onConvertStored}
         >

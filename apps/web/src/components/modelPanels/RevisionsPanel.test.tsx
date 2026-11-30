@@ -121,7 +121,7 @@ describe('RevisionsPanel', () => {
     await user.click(row);
     expect(row).toHaveAttribute('aria-expanded', 'true');
     expect(container.querySelector('.revision-row.is-open')).toHaveTextContent(
-      'Restore brings the project back to it'
+      'Restore returns to it (Undo reverts)'
     );
     expect(
       screen.getByRole('button', { name: 'Restore Save a' })
@@ -137,7 +137,7 @@ describe('RevisionsPanel', () => {
 
     await user.click(screen.getByRole('button', { name: 'Save c' }));
     expect(
-      screen.getByText(/Listed in the project’s history only/)
+      screen.getByText(/Model no longer stored, so it can’t be restored/)
     ).toBeVisible();
   });
 

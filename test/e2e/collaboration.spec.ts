@@ -1546,7 +1546,7 @@ test('focuses signed-out invitation links on email sign-in and resumes them', as
   await page.goto(`/#invite=${invitationToken}`);
 
   await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible();
-  await expect(page.getByText(/Project invitation ready/)).toBeVisible();
+  await expect(page.getByText(/Invitation ready/)).toBeVisible();
   await expect(page.getByText('Email sign-in', { exact: true })).toBeVisible();
   expect(await page.evaluate(() => window.location.hash)).toBe('');
   await page.getByLabel('Email address').fill('maker@example.com');

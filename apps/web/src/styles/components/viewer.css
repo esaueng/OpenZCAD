@@ -52,7 +52,7 @@
   max-width: min(360px, calc(100% - 36px));
   z-index: var(--z-viewer-overlay);
   padding: 8px 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-viewport-bg);
   color: var(--color-stage-ink);
   font-size: 12px;
@@ -1382,9 +1382,12 @@
   font-size: var(--fs-xs);
 }
 
+/* The card keeps its dark ground in both themes, so the ring takes the
+   viewport's own select blue: the light theme's deeper accent reads under
+   3:1 on it. */
 .callout-input:focus {
   outline: none;
-  box-shadow: inset 0 0 0 1px var(--color-accent);
+  box-shadow: inset 0 0 0 1px var(--color-select);
 }
 
 /* Transient notice at the top of the notice lane (quiet-stage.css): one at
@@ -1767,7 +1770,7 @@
 }
 
 .analysis-number:focus-within {
-  border-color: var(--color-accent-border);
+  border-color: var(--color-accent);
 }
 
 .analysis-unit {
