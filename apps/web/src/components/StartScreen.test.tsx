@@ -64,6 +64,8 @@ function startScreenProps(
     onCreate: vi.fn(),
     onOpen: vi.fn(),
     onOpenDemo: vi.fn(),
+    onCopyDemo: vi.fn(),
+    onResetDemo: vi.fn().mockResolvedValue(false),
     onOpenSettings: vi.fn(),
     onDuplicate: vi.fn(),
     loadProperties: vi.fn().mockResolvedValue(null),
@@ -1435,6 +1437,8 @@ describe('StartScreen update notice', () => {
         onCreate={vi.fn()}
         onOpen={vi.fn()}
         onOpenDemo={vi.fn()}
+        onCopyDemo={vi.fn()}
+        onResetDemo={vi.fn().mockResolvedValue(false)}
         onOpenSettings={vi.fn()}
         onDuplicate={vi.fn()}
         loadProperties={vi.fn().mockResolvedValue(null)}
@@ -2577,7 +2581,7 @@ describe('StartScreen folders and selection', () => {
     expect(screen.queryByRole('toolbar')).toBeNull();
   });
 
-  it('offers a reset and a copy for a sample opened before', () => {
+  it('offers copy and reset before first open and passes the saved copy afterwards', async () => {
     const demo = {
       key: 'bracket',
       projectId: toProjectId('proj_demo_mounting_bracket'),
@@ -2591,37 +2595,39 @@ describe('StartScreen folders and selection', () => {
       revisionCount: 7,
       updatedAt: '2026-10-29T12:00:00.000Z'
     };
-    const onResetDemo = vi.fn().mockResolvedValue(true);
-    const onDuplicate = vi.fn();
-    const { rerender } = renderStartScreen({
+    const onResetDemo = vi.fn().mockResolvedValue(false);
+    const onCopyDemo = vi.fn();
+    const props = startScreenProps({
       demos: [demo],
-      projects: [localProject]
+      projects: [localProject],
+      onCopyDemo,
+      onResetDemo
     });
-    expect(
-      screen.queryByRole('button', { name: /Reset Mounting Bracket/ })
-    ).toBeNull();
-    rerender(
-      <StartScreen
-        {...startScreenProps({
-          demos: [demo],
-          projects: [localProject, edited],
-          onResetDemo,
-          onDuplicate
-        })}
-      />
-    );
-    fireEvent.click(
-      screen.getByRole('button', {
-        name: 'Reset Mounting Bracket to the original'
-      })
-    );
+    const { rerender } = render(<StartScreen {...props} />);
+    const copy = screen.getByRole('button', {
+      name: 'Save a copy of Mounting Bracket to your projects'
+    });
+    const reset = screen.getByRole('button', {
+      name: 'Reset Mounting Bracket to the original'
+    });
+    await act(async () => {
+      fireEvent.click(copy);
+    });
+    expect(onCopyDemo).toHaveBeenCalledWith(demo, undefined);
+    await act(async () => {
+      fireEvent.click(reset);
+    });
+    expect(onResetDemo).toHaveBeenCalledWith(demo, undefined);
+
+    rerender(<StartScreen {...props} projects={[localProject, edited]} />);
+    await act(async () => {
+      fireEvent.click(copy);
+    });
+    expect(onCopyDemo).toHaveBeenCalledWith(demo, edited);
+    await act(async () => {
+      fireEvent.click(reset);
+    });
     expect(onResetDemo).toHaveBeenCalledWith(demo, edited);
-    fireEvent.click(
-      screen.getByRole('button', {
-        name: 'Save a copy of Mounting Bracket to your projects'
-      })
-    );
-    expect(onDuplicate).toHaveBeenCalledWith(edited);
   });
 });
 

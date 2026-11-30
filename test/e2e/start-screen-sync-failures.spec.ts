@@ -131,6 +131,8 @@ test(
       return route.fulfill({ status: 204 });
     });
     await page.goto('/');
+    const example = page.getByRole('button', { name: /^Open demo: Heat Sink/ });
+    await example.hover();
     await page
       .getByRole('button', { name: 'Reset Heat Sink to the original' })
       .click();
@@ -140,9 +142,9 @@ test(
       .click();
     await expect.poll(() => deleted).toBe(true);
     await expect(
-      page.getByRole('button', { name: 'Reset Heat Sink to the original' })
-    ).toHaveCount(0);
-    await page.getByRole('button', { name: /^Open demo: Heat Sink/ }).click();
+      page.getByText('Reset Heat Sink. It opens as the original.')
+    ).toBeVisible();
+    await example.click();
     await expect(page.locator('.viewer-host canvas')).toBeVisible();
     await page.keyboard.press('Control+s');
     await expect.poll(() => creations).toBe(1);

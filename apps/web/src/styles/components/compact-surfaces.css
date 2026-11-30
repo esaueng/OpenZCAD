@@ -497,7 +497,7 @@
   text-transform: uppercase;
 }
 
-.start-screen[data-shell='compact'] :is(.start-learn-toggle, .demo-action) {
+.start-screen[data-shell='compact'] .start-learn-toggle {
   min-height: var(--compact-target);
   min-width: var(--compact-target);
 }

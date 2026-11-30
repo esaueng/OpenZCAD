@@ -127,13 +127,46 @@ test(
     await expectTouchSized(page, 'tile menu', '.start-tile-menu');
     await page.keyboard.press('Escape');
 
-    // An opened demo's Save a copy and Reset stand on its card.
-    await openDemo(page);
+    const demoActions = page.getByRole('button', {
+      name: 'More actions for Mounting Bracket'
+    });
+    const copyDemo = page.getByRole('button', {
+      name: /^Save a copy of Mounting Bracket/
+    });
+    const resetDemo = page.getByRole('button', {
+      name: /^Reset Mounting Bracket/
+    });
+    await demoActions.tap();
+    await expect(copyDemo).toBeVisible();
+    await expect(resetDemo).toBeVisible();
+    await expectTouchSized(page, 'opened example actions');
+
+    // Opening the example and returning drops the disclosure state.
+    await page
+      .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
+      .tap();
+    await expect(page.locator('.viewer-host canvas')).toBeVisible({
+      timeout: 120_000
+    });
     await page.getByTitle('Back to projects').click();
-    await expect(
-      page.getByRole('button', { name: /^Save a copy of Mounting Bracket/ })
-    ).toBeVisible({ timeout: 30_000 });
+    await expect(demoActions).toHaveAttribute('aria-expanded', 'false');
+    await expect(copyDemo).toBeHidden();
+    await expect(resetDemo).toBeHidden();
     await expectTouchSized(page, 'library with an opened demo');
+    await demoActions.tap();
+    await expect(copyDemo).toBeVisible();
+    await expect(resetDemo).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(demoActions).toBeFocused();
+    await expect(copyDemo).toBeHidden();
+
+    // At tablet width the examples move into the library sidebar.
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await demoActions.tap();
+    await expect(copyDemo).toBeVisible();
+    await expect(resetDemo).toBeVisible();
+    expect(overlaps(await box(copyDemo), await box(resetDemo))).toBe(false);
+    await expectTouchSized(page, 'tablet example actions', '.demo-item');
   }
 );
 

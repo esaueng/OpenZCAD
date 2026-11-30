@@ -314,6 +314,7 @@ import {
   createSavePoint,
   createProjectDocument,
   duplicateProjectDocument,
+  duplicateSaveStateDocument,
   findBodyNode,
   listObjectFolders,
   getParameterHiddenBodyIds,
@@ -18595,6 +18596,15 @@ export function App() {
    * ordinals before the document is ever opened.
    */
 
+  async function seedDemo(definition: DemoDefinition) {
+    const { buildDemoSeed } = await import('./lib/demos');
+    return buildDemoSeed(
+      definition,
+      session?.userId ?? localUserId,
+      (candidate) => geometry.syncOnce(candidate)
+    );
+  }
+
   async function handleOpenDemo(definition: DemoDefinition) {
     const isCurrent = beginProjectNavigation();
     try {
@@ -18615,15 +18625,7 @@ export function App() {
           return;
         }
         setStatus(`Building ${definition.name}…`);
-        // The builders are only reachable from here, and only for a demo that
-        // has not been seeded yet — the branch above returns for every later
-        // open. Fetching them now keeps them out of first paint.
-        const { buildDemoSeed } = await import('./lib/demos');
-        const { document, saveStates } = await buildDemoSeed(
-          definition,
-          session?.userId ?? localUserId,
-          (candidate) => geometry.syncOnce(candidate)
-        );
+        const { document, saveStates } = await seedDemo(definition);
         // Every revision the launcher promises is stored as a save state, so
         // Rev A and Rev B can be restored rather than listed as "not stored".
         await saveLocalSaveStates(saveStates);
@@ -19984,7 +19986,7 @@ export function App() {
 
   /** Copies `project` (or branches its save state); resolves the copy's id. */
   async function handleDuplicateProject(
-    project: ProjectSummary,
+    project: Pick<ProjectSummary, 'projectId' | 'name' | 'organization'>,
     saveState?: ProjectCheckpoint,
     options: {
       /**
@@ -19993,6 +19995,8 @@ export function App() {
        * Duplicate passes nothing and records nothing.
        */
       branchReason?: string;
+      /** An example without a library row can be copied straight from its seed. */
+      unopenedDemo?: DemoDefinition;
       /**
        * The save state was opened by an encrypted recovery read: the branch
        * reads it the same way, since its head's map does not name it.
@@ -20023,7 +20027,7 @@ export function App() {
           (point) => point.checkpointId === saveState.checkpointId
         )
       );
-      if (session && !deviceOnlySaveState) {
+      if (session && !deviceOnlySaveState && !options.unopenedDemo) {
         try {
           // The browser builds the copy and the account stores it (ADR-024
           // Phase 1). Loaded on demand: only Duplicate and Branch get here.
@@ -20192,7 +20196,12 @@ export function App() {
           }
         }
       }
-      const head = await loadLocalProject(project.projectId);
+      const localHead = await loadLocalProject(project.projectId);
+      const demoSeed =
+        !localHead && options.unopenedDemo
+          ? await seedDemo(options.unopenedDemo)
+          : null;
+      const head = localHead ?? demoSeed?.document;
       if (!head) {
         throw new Error('The project could not be read from this device.');
       }
@@ -20238,7 +20247,11 @@ export function App() {
         ...DEFAULT_PROJECT_ORGANIZATION,
         sortOrder: projectOrganization(project).sortOrder
       };
-      await saveLocalProject(copy);
+      await saveLocalProject(copy, {
+        inheritedSaveStates: demoSeed?.saveStates.map((snapshot) =>
+          duplicateSaveStateDocument(snapshot, copy)
+        )
+      });
       const measurementWarning = saveState
         ? null
         : await copyDuplicateMeasurements(project.projectId, copy.projectId, {
@@ -20248,7 +20261,7 @@ export function App() {
         options.onMeasurementWarning?.(measurementWarning);
       // The copy lists the source's saves; store their documents with it, so
       // they open here as they do in the source (F018).
-      await copyDuplicateSaveStates(project.projectId, copy);
+      if (!demoSeed) await copyDuplicateSaveStates(project.projectId, copy);
       await saveLocalProjectOrganization(copy.projectId, organization, {
         mirrorPending: true
       }).catch(() => undefined);
@@ -20746,9 +20759,13 @@ export function App() {
    */
   async function handleResetDemo(
     definition: DemoDefinition,
-    project: ProjectSummary
+    project: ProjectSummary | undefined
   ): Promise<boolean> {
     const name = definition.name.replace('Demo · ', '');
+    if (!project) {
+      setStatus(`${name} is already at the original.`);
+      return false;
+    }
     if (
       appSettings.general.confirmDestructiveActions &&
       !(await confirmInPage({
@@ -40411,7 +40428,17 @@ export function App() {
           cardSize={appSettings.appearance.libraryCardSize}
           onCreate={(name, units) => void handleCreateProject(name, units)}
           onOpen={(projectId) => void handleOpenProject(projectId)}
-          onOpenDemo={(definition) => void handleOpenDemo(definition)}
+          onOpenDemo={handleOpenDemo}
+          onCopyDemo={async (definition, project) => {
+            await handleDuplicateProject(
+              project ?? {
+                projectId: definition.projectId,
+                name: definition.name
+              },
+              undefined,
+              project ? undefined : { unopenedDemo: definition }
+            );
+          }}
           onOpenIntent={() => geometry.prepareKernel?.()}
           onOpenSettings={openSettings}
           onSignIn={() => openSettingsAt('account')}

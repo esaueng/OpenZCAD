@@ -1054,6 +1054,8 @@ export function saveLocalProject(
      * next owner opens after, so it cannot land on top of that owner's.
      */
     fence?: () => boolean;
+    /** Earlier snapshots supplied with a new copy of a built-in example. */
+    inheritedSaveStates?: readonly ProjectDocument[];
   } = {}
 ): Promise<void> {
   return scopedTransaction(
@@ -1067,6 +1069,19 @@ export function saveLocalProject(
       await assertCurrentProjectId(store(ALIAS_STORE_NAME), document.projectId);
       store(STORE_NAME).put(document);
       store(SUMMARY_STORE_NAME).put(summarizeProjectDocument(document));
+      for (const snapshot of options.inheritedSaveStates ?? []) {
+        if (snapshot.projectId !== document.projectId) {
+          throw new Error('A save state must belong to the stored project.');
+        }
+        assertSafeLocalDocument(snapshot, 'saved');
+        const checkpoint = unstoredSaveState(snapshot);
+        if (checkpoint)
+          await putSaveState(
+            store(CHECKPOINT_STORE_NAME),
+            snapshot,
+            checkpoint
+          );
+      }
       // Inspected here rather than before the transaction opens, so a document
       // this function cannot make sense of still fails where it always did —
       // inside, with the writes above rolled back — instead of throwing early
