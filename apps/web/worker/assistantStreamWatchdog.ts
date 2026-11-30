@@ -172,8 +172,11 @@ export function createProviderWatchdog(options: {
           stream.enqueue(result.value);
         },
         cancel(cancelReason) {
-          clear();
-          return reader.cancel(cancelReason);
+          // Bounded by the clocks, which stop only once it settles: a
+          // provider body whose cancellation never settles must not hold
+          // the request past its deadline.
+          const cancelled = reader.cancel(cancelReason).catch(() => undefined);
+          return Promise.race([cancelled, stopped]).then(clear);
         }
       });
     }

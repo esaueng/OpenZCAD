@@ -3,6 +3,7 @@ import {
   AssistantReplyCheckError,
   AssistantStreamError,
   formatCreditReset,
+  RETRY_PENDING_DELAYS_MS,
   retryPrompt,
   streamAssistantReply
 } from '../apps/web/src/lib/assistantStream';
@@ -282,6 +283,63 @@ describe('the message’s one free retry', () => {
     expect((error as Error).message).toContain('Provider down.');
   });
 
+  it('asks again while the Worker says the first attempt is finishing', async () => {
+    // Review round 2, finding 3: the Worker binds a retry only once the
+    // first attempt has settled, which can trail the reply by a moment.
+    const pending = () =>
+      errorResponse(409, {
+        error: 'The first attempt is still finishing.',
+        code: 'AI_RETRY_PENDING',
+        retryAfterSeconds: 1
+      });
+    const sent = serve(
+      () =>
+        errorResponse(
+          502,
+          { error: 'Provider down.', code: 'AI_UPSTREAM_ERROR' },
+          FIRST
+        ),
+      pending,
+      pending,
+      () => stream(patchReply, SECOND, 'retry')
+    );
+    await expect(streamAssistantReply(input)).resolves.toMatchObject({
+      kind: 'patch'
+    });
+    expect(sent).toHaveLength(4);
+    for (const retry of sent.slice(1)) {
+      expect(retry.query).toEqual({ retryOf: FIRST, retryReason: 'provider' });
+      expect(retry.body.retryAttempt).toBe(1);
+    }
+  });
+
+  it('gives up after a few tries, showing the first failure', async () => {
+    const pending = () =>
+      errorResponse(409, {
+        error: 'The first attempt is still finishing.',
+        code: 'AI_RETRY_PENDING'
+      });
+    const sent = serve(
+      () =>
+        errorResponse(
+          502,
+          { error: 'Provider down.', code: 'AI_UPSTREAM_ERROR' },
+          FIRST
+        ),
+      ...Array.from(
+        { length: RETRY_PENDING_DELAYS_MS.length + 1 },
+        () => pending
+      )
+    );
+    const error = await streamAssistantReply(input).catch(
+      (caught: unknown) => caught
+    );
+    expect((error as AssistantStreamError).code).toBe(
+      'AI_PROVIDER_UNAVAILABLE'
+    );
+    expect(sent).toHaveLength(RETRY_PENDING_DELAYS_MS.length + 2);
+  });
+
   it('does not retry a month without credits', async () => {
     const credits = {
       used: 25,
@@ -387,5 +445,7 @@ describe('retry prompts', () => {
       true
     );
     expect(result.length).toBeLessThanOrEqual(4_000);
+    // No longer than the Worker passes on (MAX_RETRY_FEEDBACK_LENGTH).
+    expect(result.match(/y+…?/)![0].length).toBeLessThanOrEqual(800);
   });
 });

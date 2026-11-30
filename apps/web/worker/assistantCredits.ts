@@ -8,26 +8,49 @@ import type { AccountTier, UserId } from '@openzcad/shared';
  * in the same D1 batch as the burst guard, so a refused request never
  * charges and a charged one always holds its row. One retry per message is
  * free: it binds to the charged row once, by the request id the first
- * attempt's response named, and only when it sends the same request (its
- * {@link assistantMessageFingerprint}). Each attempt's outcome is recorded
- * as the Worker saw it. A message is refunded when every attempt failed at
- * the provider (it erred, stalled, timed out or answered with an invalid
- * reply), never after a reply was delivered; a reply the browser's exact
- * preflight refused after the retry is refunded when the browser asks, once
- * the retry has finished, once per message and at most
- * {@link MAX_CLIENT_REFUNDS_PER_MONTH} times a month.
+ * attempt's response named, only when it sends the same request (its
+ * {@link assistantMessageFingerprint}) and only once the first attempt has
+ * settled, so its spend counts before the retry runs. Each attempt's
+ * outcome is recorded as the Worker saw it, and whichever attempt settles
+ * last decides the refund. A message is refunded when every attempt failed
+ * at the provider: without a cap when no reply reached the caller (it
+ * erred, stalled, timed out or the Worker withheld an invalid reply), and
+ * within the monthly cap when the gate delivered a complete reply the
+ * contract refuses. A reply the browser's exact preflight refused after the
+ * retry is refunded when the browser asks, once the retry has finished.
+ * Both capped kinds share {@link MAX_CLIENT_REFUNDS_PER_MONTH} a month, and
+ * every message is refunded at most once.
  */
-
-/** The browser's retry appends what failed (`retryPrompt` there). */
-const RETRY_FEEDBACK_SUFFIX =
-  /\n\nThe previous reply failed: [^\n]*\nRegenerate the complete reply\.$/;
 
 /**
- * The user's words of a prompt, without the failure text a retry appends.
- * The appended text never holds a newline, so only the last one matches.
+ * The browser's retry appends what failed (`retryPrompt` there). The
+ * appended text never holds a newline, so only the last one matches.
  */
+const RETRY_FEEDBACK_SUFFIX =
+  /\n\nThe previous reply failed: ([^\n]*)\nRegenerate the complete reply\.$/;
+
+/**
+ * Longest retry feedback the Worker passes on. It is the caller's own text,
+ * so it is bounded, sent only on a bound retry, and quoted to the provider
+ * as untrusted error text (`cadRequestText` in `assistant.ts`).
+ */
+export const MAX_RETRY_FEEDBACK_LENGTH = 800;
+
+/** The user's words of a prompt, without the failure text a retry appends. */
 export function retryBasePrompt(prompt: string): string {
   return prompt.replace(RETRY_FEEDBACK_SUFFIX, '').trim();
+}
+
+/**
+ * The failure text a retry appended to its prompt, bounded to
+ * {@link MAX_RETRY_FEEDBACK_LENGTH}; undefined when it appended none.
+ */
+export function retryFeedbackFrom(prompt: string): string | undefined {
+  const text = RETRY_FEEDBACK_SUFFIX.exec(prompt)?.[1]?.trim();
+  if (!text) return undefined;
+  return text.length > MAX_RETRY_FEEDBACK_LENGTH
+    ? `${text.slice(0, MAX_RETRY_FEEDBACK_LENGTH - 1)}…`
+    : text;
 }
 
 /** JSON with object keys sorted, so equal values hash alike. */
@@ -49,22 +72,27 @@ function canonicalJson(value: unknown): string {
 /**
  * What a message sends, as a SHA-256 hex digest computed by the Worker: the
  * prompt without a retry's appended failure text, the project digest, the
- * history and the attachments. A retry binds only to a message with the
- * same fingerprint, so a different prompt, project or attachment set is a
- * new message, charged as one.
+ * history, the attachments and the operation kinds the client parses (which
+ * change the instructions the provider is sent). A retry binds only to a
+ * message with the same fingerprint, so a different prompt, project,
+ * attachment or operation set is a new message, charged as one. The
+ * retry's own feedback is the one input outside it; it is bounded instead
+ * ({@link retryFeedbackFrom}).
  */
 export async function assistantMessageFingerprint(request: {
   prompt: string;
   digest: unknown;
   history: unknown;
   attachments: unknown;
+  operations?: unknown;
 }): Promise<string> {
   const bytes = new TextEncoder().encode(
     canonicalJson({
       prompt: retryBasePrompt(request.prompt),
       digest: request.digest,
       history: request.history,
-      attachments: request.attachments
+      attachments: request.attachments,
+      operations: request.operations
     })
   );
   const digest = await crypto.subtle.digest('SHA-256', bytes);
@@ -78,7 +106,10 @@ export function assistantCreditCost(attachmentCount: number): number {
   return Number.isInteger(attachmentCount) && attachmentCount > 0 ? 3 : 1;
 }
 
-/** Refunds a browser may claim per account and month. */
+/**
+ * Refunds of delivered replies per account and month: a browser's claims
+ * and the Worker's own refunds of delivered invalid replies share it.
+ */
 export const MAX_CLIENT_REFUNDS_PER_MONTH = 20;
 
 /** How long a charged message stays open to its free retry. */
@@ -203,6 +234,24 @@ export function creditsExhaustedResponse(
   );
 }
 
+/**
+ * A retry sent before the attempt it retries has settled: retryable, a
+ * moment later, so the first attempt's spend counts before the retry runs.
+ */
+export function retryPendingResponse(): Response {
+  return new Response(
+    JSON.stringify({
+      error: 'The first attempt is still finishing. Retry in a moment.',
+      code: 'AI_RETRY_PENDING',
+      retryAfterSeconds: 1
+    }),
+    {
+      status: 409,
+      headers: { 'content-type': 'application/json', 'retry-after': '1' }
+    }
+  );
+}
+
 export function retryNotAllowedResponse(): Response {
   return new Response(
     JSON.stringify({
@@ -301,9 +350,11 @@ export function creditChargeStatements(
 /**
  * The statement binding a retry to the message it retries, to run in the
  * burst guard's batch: once per message, for the same request (its
- * fingerprint), within the retry window, while the message is unrefunded
- * and, for Premium, while the month's spend is under its ceiling. It
- * returns the charged row's id when it bound.
+ * fingerprint), within the retry window, once the first attempt has
+ * settled, while the message is unrefunded and, for Premium, while the
+ * spend of the month the retry is sent in is under its ceiling. It returns
+ * the charged row's id and period (the month the credits stay with) when
+ * it bound.
  */
 export function creditRetryStatement(
   db: D1Database,
@@ -323,11 +374,11 @@ export function creditRetryStatement(
       `UPDATE ai_credit_requests SET retry_request_id = ?
        WHERE request_id = ? AND user_id = ? AND fingerprint = ?
          AND retry_request_id IS NULL AND refunded = 0
+         AND first_outcome IS NOT NULL
          AND created_at >= ? AND ${BURST_OK}
          AND (? IS NULL OR COALESCE((
            SELECT cost_microusd FROM ai_credit_usage
-           WHERE ai_credit_usage.user_id = ai_credit_requests.user_id
-             AND ai_credit_usage.period = ai_credit_requests.period
+           WHERE user_id = ? AND period = ?
          ), 0) < ?)
        RETURNING request_id, period`
     )
@@ -341,8 +392,41 @@ export function creditRetryStatement(
       input.burst.costLimit,
       input.burst.bucket,
       ceiling,
+      input.userId,
+      creditPeriod(input.now),
       ceiling
     );
+}
+
+/**
+ * Whether a retry would bind but for its first attempt still running: the
+ * same account's message, the same request, in the window, unrefunded,
+ * with its retry unspent and no first outcome recorded yet.
+ */
+export async function retryAwaitsFirstAttempt(
+  db: D1Database,
+  input: {
+    userId: UserId;
+    retryOf: string;
+    fingerprint: string;
+    now: number;
+  }
+): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `SELECT 1 AS pending FROM ai_credit_requests
+       WHERE request_id = ? AND user_id = ? AND fingerprint = ?
+         AND retry_request_id IS NULL AND refunded = 0
+         AND first_outcome IS NULL AND created_at >= ?`
+    )
+    .bind(
+      input.retryOf,
+      input.userId,
+      input.fingerprint,
+      input.now - RETRY_WINDOW_MS
+    )
+    .first<{ pending: number }>();
+  return row !== null;
 }
 
 /** Best-effort pruning of request rows past any refund or retry window. */
@@ -364,7 +448,10 @@ export async function pruneCreditRequests(
 /** What happened to one admitted attempt, as the Worker saw it. */
 export type AssistantAttemptOutcome =
   | 'completed'
+  /** Failed the contract and was withheld: nothing reached the caller. */
   | 'invalid'
+  /** Delivered in full, then failed the contract the browser parses. */
+  | 'delivered_invalid'
   | 'rejected'
   | 'incomplete'
   | 'provider_error'
@@ -373,62 +460,69 @@ export type AssistantAttemptOutcome =
   | 'config_error'
   | 'cancelled';
 
-/** Server-observed failures the provider caused. */
-const PROVIDER_FAILURES: readonly AssistantAttemptOutcome[] = [
+/** Provider failures that delivered no reply: refunded without a cap. */
+const UNDELIVERED_FAILURES: readonly AssistantAttemptOutcome[] = [
   'invalid',
   'provider_error',
   'stalled',
   'timeout'
 ];
 
-/** For SQL: the outcomes a first attempt failed with at the provider. */
-const PROVIDER_FAILURE_LIST = PROVIDER_FAILURES.map(
-  (outcome) => `'${outcome}'`
-).join(', ');
-
 /**
- * Whether this attempt's outcome can refund its message. A provider failure
- * can once the free retry is spent (this attempt was the retry); a failure
- * no retry can fix (the deployment is misconfigured) can at once. A
- * completed, refused, cancelled or over-long reply stays charged. A retry's
- * failure refunds only when the first attempt failed at the provider too
- * ({@link settleAssistantAttempt}), never after a delivered reply.
+ * Provider failures whose reply the caller received: refunded only within
+ * the monthly cap, like a browser's claim, since the caller has the text.
  */
-export function refundsMessage(
-  outcome: AssistantAttemptOutcome,
-  isRetry: boolean
-): boolean {
-  return (
-    outcome === 'config_error' ||
-    (isRetry && PROVIDER_FAILURES.includes(outcome))
-  );
-}
+const DELIVERED_FAILURES: readonly AssistantAttemptOutcome[] = [
+  'delivered_invalid'
+];
+
+const sqlList = (outcomes: readonly string[]) =>
+  outcomes.map((outcome) => `'${outcome}'`).join(', ');
+const UNDELIVERED = sqlList(UNDELIVERED_FAILURES);
+const ANY_FAILURE = sqlList([...UNDELIVERED_FAILURES, ...DELIVERED_FAILURES]);
+const DELIVERED = sqlList(DELIVERED_FAILURES);
 
 /**
- * Statements refunding one message the Worker saw fail. A retry's refund
- * also needs the first attempt to have failed at the provider, as the
- * Worker recorded it: a delivered first reply keeps its charge.
+ * The request row's refund condition without a cap, over both recorded
+ * outcomes, so it holds whichever attempt settled last: the deployment was
+ * misconfigured (nothing reached the provider), or both attempts failed at
+ * the provider and neither delivered a reply. A retry's misconfiguration
+ * counts as its failure.
+ */
+const UNCAPPED_REFUND = `(first_outcome = 'config_error'
+  OR (first_outcome IN (${UNDELIVERED})
+    AND retry_outcome IN (${UNDELIVERED}, 'config_error')))`;
+
+/** Both attempts failed at the provider and one delivered its reply. */
+const CAPPED_REFUND = `(first_outcome IN (${ANY_FAILURE})
+  AND retry_outcome IN (${ANY_FAILURE}, 'config_error')
+  AND (first_outcome IN (${DELIVERED}) OR retry_outcome IN (${DELIVERED})))`;
+
+/**
+ * Statements refunding one message once both of its outcomes say so. They
+ * run after the outcome is recorded, in every settlement, so the refund
+ * does not depend on which attempt settles first. An uncapped refund also
+ * closes the retry of a misconfigured first attempt. A capped one counts
+ * toward the month's {@link MAX_CLIENT_REFUNDS_PER_MONTH}, in the month the
+ * message was charged, and applies only while that month has one left
+ * (`last_refund_id` lets the marking statement see that it applied).
  */
 function serverRefundStatements(
   db: D1Database,
   userId: UserId,
-  chargeRequestId: string,
-  isRetry: boolean
+  chargeRequestId: string
 ): D1PreparedStatement[] {
-  const firstFailed = isRetry
-    ? `AND first_outcome IN (${PROVIDER_FAILURE_LIST})`
-    : '';
+  const row = (condition: string) =>
+    `request_id = ? AND user_id = ? AND refunded = 0 AND ${condition}`;
   return [
     db
       .prepare(
         `UPDATE ai_credit_usage
          SET credits_used = MAX(0, credits_used - (
-           SELECT credits FROM ai_credit_requests
-           WHERE request_id = ? AND user_id = ? AND refunded = 0 ${firstFailed}
+           SELECT credits FROM ai_credit_requests WHERE ${row(UNCAPPED_REFUND)}
          ))
          WHERE user_id = ? AND period = (
-           SELECT period FROM ai_credit_requests
-           WHERE request_id = ? AND user_id = ? AND refunded = 0 ${firstFailed}
+           SELECT period FROM ai_credit_requests WHERE ${row(UNCAPPED_REFUND)}
          )`
       )
       .bind(chargeRequestId, userId, userId, chargeRequestId, userId),
@@ -437,7 +531,42 @@ function serverRefundStatements(
         `UPDATE ai_credit_requests
          SET refunded = 1, refund_reason = 'server',
              retry_request_id = COALESCE(retry_request_id, 'none')
-         WHERE request_id = ? AND user_id = ? AND refunded = 0 ${firstFailed}`
+         WHERE ${row(UNCAPPED_REFUND)}`
+      )
+      .bind(chargeRequestId, userId),
+    db
+      .prepare(
+        `UPDATE ai_credit_usage
+         SET credits_used = MAX(0, credits_used - (
+               SELECT credits FROM ai_credit_requests
+               WHERE ${row(CAPPED_REFUND)}
+             )),
+             capped_refunds = capped_refunds + 1,
+             last_refund_id = ?
+         WHERE user_id = ? AND capped_refunds < ? AND period = (
+           SELECT period FROM ai_credit_requests WHERE ${row(CAPPED_REFUND)}
+         )`
+      )
+      .bind(
+        chargeRequestId,
+        userId,
+        chargeRequestId,
+        userId,
+        MAX_CLIENT_REFUNDS_PER_MONTH,
+        chargeRequestId,
+        userId
+      ),
+    db
+      .prepare(
+        `UPDATE ai_credit_requests
+         SET refunded = 1, refund_reason = 'capped'
+         WHERE ${row(CAPPED_REFUND)}
+           AND EXISTS (
+             SELECT 1 FROM ai_credit_usage
+             WHERE ai_credit_usage.user_id = ai_credit_requests.user_id
+               AND ai_credit_usage.period = ai_credit_requests.period
+               AND ai_credit_usage.last_refund_id = ai_credit_requests.request_id
+           )`
       )
       .bind(chargeRequestId, userId)
   ];
@@ -446,16 +575,19 @@ function serverRefundStatements(
 /**
  * Records an admitted attempt's outcome against its message: the outcome
  * itself (first attempt or retry, once each), the provider spend it
- * reported, and a refund when {@link refundsMessage} says so and, for a
- * retry, the first attempt failed at the provider too. Never throws; a
- * failure here is logged and leaves the charge as it was.
+ * reported, counted in the month the attempt was sent (`spendPeriod`, which
+ * for a retry across a month's end is not the month its credits stay
+ * with), and the refund {@link messageRefund} decides once both outcomes are
+ * in. Never throws; a failure here is logged and leaves the charge as it
+ * was.
  */
 export async function settleAssistantAttempt(
   db: D1Database,
   input: {
     userId: UserId;
     chargeRequestId: string;
-    period: string;
+    /** The month this attempt was sent in, for its spend. */
+    spendPeriod: string;
     isRetry: boolean;
     outcome: AssistantAttemptOutcome;
     costMicroUsd?: number;
@@ -482,12 +614,17 @@ export async function settleAssistantAttempt(
       : 0;
   if (cost > 0) {
     statements.push(
+      // The month may have no row yet: a retry is the first thing a new
+      // month sees when it was sent just after midnight.
       db
         .prepare(
-          `UPDATE ai_credit_usage SET cost_microusd = cost_microusd + ?
-           WHERE user_id = ? AND period = ?`
+          `INSERT INTO ai_credit_usage (user_id, period, cost_microusd)
+           VALUES (?, ?, ?)
+           ON CONFLICT(user_id, period) DO UPDATE SET
+             cost_microusd = ai_credit_usage.cost_microusd
+               + excluded.cost_microusd`
         )
-        .bind(cost, input.userId, input.period),
+        .bind(input.userId, input.spendPeriod, cost),
       db
         .prepare(
           `UPDATE ai_credit_requests SET cost_microusd = cost_microusd + ?
@@ -496,16 +633,9 @@ export async function settleAssistantAttempt(
         .bind(cost, input.chargeRequestId, input.userId)
     );
   }
-  if (refundsMessage(input.outcome, input.isRetry)) {
-    statements.push(
-      ...serverRefundStatements(
-        db,
-        input.userId,
-        input.chargeRequestId,
-        input.isRetry
-      )
-    );
-  }
+  statements.push(
+    ...serverRefundStatements(db, input.userId, input.chargeRequestId)
+  );
   try {
     await db.batch(statements);
   } catch {
@@ -529,8 +659,9 @@ export type ClientRefundResult =
  * the free retry. The message must be this account's, charged this month
  * within {@link CLIENT_REFUND_WINDOW_MS}, not yet refunded, and its retry
  * must have finished with a delivered reply (the only kind a browser's
- * check can refuse); the account may claim at most
- * {@link MAX_CLIENT_REFUNDS_PER_MONTH} a month.
+ * check can refuse); the account may have at most
+ * {@link MAX_CLIENT_REFUNDS_PER_MONTH} such refunds a month, the Worker's
+ * own refunds of delivered invalid replies included.
  */
 export async function refundAssistantCredits(
   db: D1Database,
@@ -553,9 +684,9 @@ export async function refundAssistantCredits(
                SELECT credits FROM ai_credit_requests
                WHERE request_id = ? AND user_id = ?
              )),
-             client_refunds = client_refunds + 1,
+             capped_refunds = capped_refunds + 1,
              last_refund_id = ?
-         WHERE user_id = ? AND period = ? AND client_refunds < ?
+         WHERE user_id = ? AND period = ? AND capped_refunds < ?
            AND EXISTS (${eligible})`
       )
       .bind(
@@ -586,11 +717,11 @@ export async function refundAssistantCredits(
   if ((marked?.results?.length ?? 0) > 0) return { refunded: true, balance };
   const usage = await db
     .prepare(
-      `SELECT client_refunds FROM ai_credit_usage
+      `SELECT capped_refunds FROM ai_credit_usage
        WHERE user_id = ? AND period = ?`
     )
     .bind(userId, period)
-    .first<{ client_refunds: number }>();
+    .first<{ capped_refunds: number }>();
   const stillEligible = await db
     .prepare(eligible)
     .bind(requestId, userId, period, since)
@@ -599,7 +730,7 @@ export async function refundAssistantCredits(
     refunded: false,
     reason:
       stillEligible &&
-      Number(usage?.client_refunds ?? 0) >= MAX_CLIENT_REFUNDS_PER_MONTH
+      Number(usage?.capped_refunds ?? 0) >= MAX_CLIENT_REFUNDS_PER_MONTH
         ? 'limit_reached'
         : 'not_eligible',
     balance

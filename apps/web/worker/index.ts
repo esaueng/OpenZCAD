@@ -170,6 +170,8 @@ import {
   assistantMessageFingerprint,
   readAssistantCredits,
   refundAssistantCredits,
+  retryBasePrompt,
+  retryFeedbackFrom,
   settleAssistantAttempt,
   withAttemptMetadata,
   type AssistantAttemptOutcome
@@ -1997,7 +1999,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         ? settleAssistantAttempt(env.DB, {
             userId,
             chargeRequestId: charge.requestId,
-            period: charge.period,
+            spendPeriod: charge.spendPeriod,
             isRetry: charge.isRetry,
             outcome,
             ...(usage
@@ -2007,6 +2009,17 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         : Promise.resolve();
     };
     const settlement: AssistantStreamSettlement = {};
+    // What a retry appended about the failure is the caller's own text: it
+    // reaches the provider only on a retry bound to the message it retries
+    // (when the ledger applies, the one it bound), bounded and quoted as
+    // untrusted error text; otherwise only the user's words go.
+    const boundRetry =
+      payload.retryAttempt === 1 &&
+      retryOf !== undefined &&
+      charge?.isRetry !== false;
+    const retryFeedback = boundRetry
+      ? retryFeedbackFrom(payload.prompt)
+      : undefined;
     let response: Response;
     try {
       if (consent) {
@@ -2025,7 +2038,12 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       }
       response = await streamAssistantProposal(
         // The current consent binds the route and whether it may train.
-        { ...payload, encryptedProject: consent !== null },
+        {
+          ...payload,
+          prompt: retryBasePrompt(payload.prompt),
+          ...(retryFeedback ? { retryFeedback } : {}),
+          encryptedProject: consent !== null
+        },
         env,
         assistantSafetyIdentifier(providerIdentity, payload.retryAttempt),
         withRequestCustomInstructions(assistant.runtime, payload),

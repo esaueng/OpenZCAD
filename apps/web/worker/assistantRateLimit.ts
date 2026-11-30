@@ -14,7 +14,9 @@ import {
   isAssistantCreditStorageReady,
   pruneCreditRequests,
   readAssistantCredits,
+  retryAwaitsFirstAttempt,
   retryNotAllowedResponse,
+  retryPendingResponse,
   type AssistantCreditAllowance
 } from './assistantCredits';
 
@@ -32,7 +34,13 @@ interface UsageRow {
 export interface AssistantCharge {
   /** The first attempt's request id: the ledger row both attempts share. */
   requestId: string;
+  /** The month the message's credits were charged to, and stay with. */
   period: string;
+  /**
+   * The month this attempt is sent in, which its provider spend counts
+   * toward: a retry just after midnight UTC is next month's spend.
+   */
+  spendPeriod: string;
   /** This attempt is the message's one free retry. */
   isRetry: boolean;
 }
@@ -380,6 +388,22 @@ export async function acquireAssistantPermit(
       const allowance = creditAllowance(env, options.email);
       let accountUsage: UsageRow | null;
       let charged = false;
+      if (
+        credits?.retryOf &&
+        (await retryAwaitsFirstAttempt(env.DB, {
+          userId,
+          retryOf: credits.retryOf,
+          fingerprint: credits.fingerprint,
+          now
+        }))
+      ) {
+        // The binding below also requires the first attempt settled; asked
+        // here, before the burst guard counts it, the browser's next try
+        // a moment later costs nothing. A first outcome is never cleared,
+        // so a retry this lets through cannot find the row pending again.
+        await release();
+        return { allowed: false, response: retryPendingResponse() };
+      }
       if (credits) {
         // One batch, one transaction: the burst guard's upsert, then the
         // charge (or the retry's binding), which repeats its condition.
@@ -416,6 +440,7 @@ export async function acquireAssistantPermit(
           charge = {
             requestId: credits.retryOf ?? credits.requestId,
             period: creditRow?.period ?? creditPeriod(now),
+            spendPeriod: creditPeriod(now),
             isRetry: credits.retryOf !== undefined
           };
         }

@@ -10,11 +10,12 @@ import {
   MAX_CLIENT_REFUNDS_PER_MONTH,
   readAssistantCredits,
   refundAssistantCredits,
-  refundsMessage,
   settleAssistantAttempt,
   ASSISTANT_ATTEMPT_EVENT_TYPE,
   assistantMessageFingerprint,
+  MAX_RETRY_FEEDBACK_LENGTH,
   retryBasePrompt,
+  retryFeedbackFrom,
   withAttemptMetadata,
   type AssistantAttemptOutcome
 } from '../apps/web/worker/assistantCredits';
@@ -71,7 +72,7 @@ function settle(
   return settleAssistantAttempt(db, {
     userId: extra.userId ?? user,
     chargeRequestId: id,
-    period: '2026-11',
+    spendPeriod: '2026-11',
     isRetry,
     outcome,
     ...(extra.costMicroUsd === undefined
@@ -188,6 +189,40 @@ describe('request fingerprints', () => {
       expect(await assistantMessageFingerprint(changed)).not.toBe(fingerprint);
     }
   });
+
+  it('differ for another operation set, which changes the provider input', async () => {
+    // Review round 2, finding 2: the operation kinds pick the instructions
+    // the provider is sent, so a retry naming others is another request.
+    const withOperations = { ...message, operations: ['add_box'] };
+    const fingerprint = await assistantMessageFingerprint(withOperations);
+    expect(await assistantMessageFingerprint(message)).not.toBe(fingerprint);
+    expect(
+      await assistantMessageFingerprint({
+        ...message,
+        operations: ['add_box', 'add_cylinder']
+      })
+    ).not.toBe(fingerprint);
+    expect(await assistantMessageFingerprint({ ...withOperations })).toBe(
+      fingerprint
+    );
+  });
+
+  it('bound the retry feedback the Worker passes on', () => {
+    expect(retryFeedbackFrom('Make a box')).toBeUndefined();
+    expect(
+      retryFeedbackFrom(retryPrompt('Make a box', 'Unknown identifier "w".'))
+    ).toBe('Unknown identifier "w".');
+    // A caller that bypasses the browser's own bound gets no more through.
+    const long = `Make a box\n\nThe previous reply failed: ${'z'.repeat(3_000)}\nRegenerate the complete reply.`;
+    const feedback = retryFeedbackFrom(long)!;
+    expect(feedback.length).toBe(MAX_RETRY_FEEDBACK_LENGTH);
+    expect(feedback.endsWith('…')).toBe(true);
+    // The browser's own retry text already fits.
+    const browser = retryFeedbackFrom(
+      retryPrompt('Make it', 'y'.repeat(5_000))
+    )!;
+    expect(browser.length).toBeLessThanOrEqual(MAX_RETRY_FEEDBACK_LENGTH);
+  });
 });
 
 describe('attempt metadata in the body', () => {
@@ -260,6 +295,7 @@ describe('assistant credit ledger', () => {
     expect(permit.charge).toEqual({
       requestId: id,
       period: '2026-11',
+      spendPeriod: '2026-11',
       isRetry: false
     });
     expect(used()).toBe(1);
@@ -353,14 +389,16 @@ describe('assistant credit ledger', () => {
 
 describe('the free retry', () => {
   it('binds once to the charged message and charges nothing', async () => {
-    const { env } = setup();
+    const { env, db } = setup();
     const first = await send(env);
+    await settle(db, first.id, false, 'provider_error');
     const retry = await send(env, { retryOf: first.id });
     expect(retry.permit.allowed).toBe(true);
     if (!retry.permit.allowed) return;
     expect(retry.permit.charge).toEqual({
       requestId: first.id,
       period: '2026-11',
+      spendPeriod: '2026-11',
       isRetry: true
     });
     expect(used()).toBe(1);
@@ -399,7 +437,7 @@ describe('the free retry', () => {
     await settleAssistantAttempt(db, {
       userId: user,
       chargeRequestId: refunded.id,
-      period: '2026-11',
+      spendPeriod: '2026-11',
       isRetry: false,
       outcome: 'config_error'
     });
@@ -410,8 +448,9 @@ describe('the free retry', () => {
   });
 
   it('binds only to a retry of the same request', async () => {
-    const { env } = setup();
+    const { env, db } = setup();
     const first = await send(env);
+    await settle(db, first.id, false, 'completed');
     // Another prompt, project or attachment set is a new message.
     const other = await errorBody(
       (await send(env, { retryOf: first.id, fingerprint: OTHER_REQUEST }))
@@ -428,22 +467,70 @@ describe('the free retry', () => {
   });
 
   it('is allowed even when the month has just run out', async () => {
-    const { env } = setup({ AI_MONTHLY_CREDITS: '1' });
+    const { env, db } = setup({ AI_MONTHLY_CREDITS: '1' });
     const first = await send(env);
+    await settle(db, first.id, false, 'stalled');
     expect((await send(env, { retryOf: first.id })).permit.allowed).toBe(true);
+  });
+
+  it('waits for the first attempt to settle, without counting the wait', async () => {
+    // Review round 2, finding 3: a retry bound before the first attempt
+    // settled ran before that attempt's spend counted toward the ceiling.
+    const { env, db } = setup({ AI_ACCOUNT_RATE_LIMIT_REQUESTS: '3' });
+    const first = await send(env);
+    const early = await errorBody(
+      (await send(env, { retryOf: first.id })).permit
+    );
+    expect(early).toMatchObject({
+      status: 409,
+      body: { code: 'AI_RETRY_PENDING', retryAfterSeconds: 1 }
+    });
+    // Asked again and again while it runs, the retry stays unbound and the
+    // burst guard is not spent on the asking.
+    for (let i = 0; i < 3; i += 1) {
+      expect(
+        (await errorBody((await send(env, { retryOf: first.id })).permit)).body
+          .code
+      ).toBe('AI_RETRY_PENDING');
+    }
+    expect(
+      sqlite!
+        .prepare(
+          'SELECT retry_request_id FROM ai_credit_requests WHERE request_id = ?'
+        )
+        .get(first.id)
+    ).toEqual({ retry_request_id: null });
+    await settle(db, first.id, false, 'provider_error');
+    const bound = await send(env, { retryOf: first.id });
+    expect(bound.permit.allowed).toBe(true);
+    expect(used()).toBe(1);
+    // A different request is never "pending": it has no retry to wait for.
+    const other = await send(env, {
+      retryOf: (await send(env, { userId: toUserId('user_third') })).id,
+      fingerprint: OTHER_REQUEST
+    });
+    expect((await errorBody(other.permit)).body.code).toBe(
+      'AI_RETRY_NOT_ALLOWED'
+    );
   });
 });
 
 describe('refunds', () => {
-  it('follow a provider failure only once the retry is spent', () => {
+  it('follow a provider failure only once the retry is spent', async () => {
     for (const outcome of [
       'provider_error',
       'stalled',
       'timeout',
       'invalid'
     ] as const) {
-      expect(refundsMessage(outcome, false)).toBe(false);
-      expect(refundsMessage(outcome, true)).toBe(true);
+      const { env, db } = setup();
+      const message = await send(env);
+      await settle(db, message.id, false, outcome);
+      expect(used()).toBe(1);
+      await send(env, { retryOf: message.id });
+      await settle(db, message.id, true, outcome);
+      expect(used()).toBe(0);
+      sqlite!.close();
     }
     for (const outcome of [
       'completed',
@@ -451,9 +538,127 @@ describe('refunds', () => {
       'incomplete',
       'cancelled'
     ] as const) {
-      expect(refundsMessage(outcome, true)).toBe(false);
+      const { env, db } = setup();
+      const message = await send(env);
+      await settle(db, message.id, false, 'provider_error');
+      await send(env, { retryOf: message.id });
+      await settle(db, message.id, true, outcome);
+      expect(used()).toBe(1);
+      sqlite!.close();
     }
-    expect(refundsMessage('config_error', false)).toBe(true);
+    const { env, db } = setup();
+    const misconfigured = await send(env);
+    await settle(db, misconfigured.id, false, 'config_error');
+    expect(used()).toBe(0);
+  });
+
+  it('are decided by whichever attempt settles last', async () => {
+    // Review round 2, finding 3: a retry that settled before its first
+    // attempt lost the refund, since only the retry's settlement asked.
+    const { env, db } = setup();
+    const message = await send(env);
+    await settle(db, message.id, false, 'stalled');
+    await send(env, { retryOf: message.id });
+    // The ledger itself, not admission, decides: record the retry first.
+    sqlite!
+      .prepare(
+        'UPDATE ai_credit_requests SET first_outcome = NULL WHERE request_id = ?'
+      )
+      .run(message.id);
+    await settle(db, message.id, true, 'provider_error');
+    expect(used()).toBe(1);
+    await settle(db, message.id, false, 'timeout');
+    expect(used()).toBe(0);
+    expect(
+      sqlite!
+        .prepare(
+          'SELECT refunded, refund_reason FROM ai_credit_requests WHERE request_id = ?'
+        )
+        .get(message.id)
+    ).toEqual({ refunded: 1, refund_reason: 'server' });
+    // Settling either attempt again refunds nothing more.
+    await settle(db, message.id, false, 'timeout');
+    await settle(db, message.id, true, 'timeout');
+    expect(used()).toBe(0);
+  });
+
+  it('count a delivered invalid reply toward the monthly cap', async () => {
+    // Review round 2, finding 1: a complete reply the gate forwarded and
+    // the contract then refused was refunded without a cap, though the
+    // caller had the text.
+    const { env, db } = setup();
+    const delivered = async (
+      first: AssistantAttemptOutcome,
+      retry: AssistantAttemptOutcome
+    ) => {
+      const message = await send(env);
+      await settle(db, message.id, false, first);
+      await send(env, { retryOf: message.id });
+      await settle(db, message.id, true, retry);
+      return message.id;
+    };
+    const capped = () =>
+      (
+        sqlite!
+          .prepare(
+            'SELECT capped_refunds FROM ai_credit_usage WHERE user_id = ?'
+          )
+          .get(user) as { capped_refunds: number }
+      ).capped_refunds;
+    // Within the cap it is refunded, and counted.
+    const within = await delivered('delivered_invalid', 'delivered_invalid');
+    expect(used()).toBe(0);
+    expect(capped()).toBe(1);
+    expect(
+      sqlite!
+        .prepare(
+          'SELECT refund_reason FROM ai_credit_requests WHERE request_id = ?'
+        )
+        .get(within)
+    ).toEqual({ refund_reason: 'capped' });
+    // Either attempt delivering makes it a capped refund.
+    await delivered('stalled', 'delivered_invalid');
+    await delivered('delivered_invalid', 'provider_error');
+    expect(used()).toBe(0);
+    expect(capped()).toBe(3);
+    // The browser's claims share the cap: spend the rest of the month's.
+    sqlite!
+      .prepare(
+        'UPDATE ai_credit_usage SET capped_refunds = ? WHERE user_id = ?'
+      )
+      .run(MAX_CLIENT_REFUNDS_PER_MONTH, user);
+    await delivered('delivered_invalid', 'delivered_invalid');
+    expect(used()).toBe(1);
+    // A failure that delivered nothing stays uncapped.
+    await delivered('provider_error', 'stalled');
+    await delivered('invalid', 'timeout');
+    expect(used()).toBe(1);
+    expect(capped()).toBe(MAX_CLIENT_REFUNDS_PER_MONTH);
+  });
+
+  it('share the cap with the browser’s claims', async () => {
+    const { env, db } = setup();
+    const allowance = { plan: 'free' as const, monthlyCredits: 25 };
+    sqlite!
+      .prepare(
+        `INSERT INTO ai_credit_usage (user_id, period, credits_used, capped_refunds)
+         VALUES (?, '2026-11', 0, ?)`
+      )
+      .run(user, MAX_CLIENT_REFUNDS_PER_MONTH - 1);
+    const message = await send(env);
+    await settle(db, message.id, false, 'delivered_invalid');
+    await send(env, { retryOf: message.id });
+    await settle(db, message.id, true, 'delivered_invalid');
+    expect(used()).toBe(0);
+    // That was the month's last capped refund: a claim is now refused.
+    const claimed = await send(env);
+    await settle(db, claimed.id, false, 'completed');
+    await send(env, { retryOf: claimed.id });
+    await settle(db, claimed.id, true, 'completed');
+    expect(
+      await refundAssistantCredits(db, user, claimed.id, allowance, NOV_10)
+    ).toMatchObject({ refunded: false, reason: 'limit_reached' });
+    expect(used()).toBe(1);
   });
 
   it('never give back a message whose first reply succeeded', async () => {
@@ -475,7 +680,7 @@ describe('refunds', () => {
     await settleAssistantAttempt(db, {
       userId: user,
       chargeRequestId: first.id,
-      period: '2026-11',
+      spendPeriod: '2026-11',
       isRetry: false,
       outcome: 'stalled'
     });
@@ -485,7 +690,7 @@ describe('refunds', () => {
       await settleAssistantAttempt(db, {
         userId: user,
         chargeRequestId: first.id,
-        period: '2026-11',
+        spendPeriod: '2026-11',
         isRetry: true,
         outcome: 'timeout'
       });
@@ -511,6 +716,7 @@ describe('refunds', () => {
     expect(
       await refundAssistantCredits(db, user, first.id, allowance, NOV_10)
     ).toMatchObject({ refunded: false, reason: 'not_eligible' });
+    await settle(db, first.id, false, 'completed');
     await send(env, { retryOf: first.id });
     // Nor while the retry is still running: it has no result yet.
     expect(
@@ -535,6 +741,7 @@ describe('refunds', () => {
     expect(used()).toBe(0);
     // Another account cannot claim it either.
     const second = await send(env);
+    await settle(db, second.id, false, 'completed');
     await send(env, { retryOf: second.id });
     await settle(db, second.id, true, 'completed');
     expect(
@@ -548,6 +755,7 @@ describe('refunds', () => {
     const allowance = { plan: 'free' as const, monthlyCredits: 25 };
     for (let i = 0; i < MAX_CLIENT_REFUNDS_PER_MONTH; i += 1) {
       const message = await send(env);
+      await settle(db, message.id, false, 'completed');
       await send(env, { retryOf: message.id });
       await settle(db, message.id, true, 'completed');
       expect(
@@ -556,6 +764,7 @@ describe('refunds', () => {
       ).toBe(true);
     }
     const over = await send(env);
+    await settle(db, over.id, false, 'completed');
     await send(env, { retryOf: over.id });
     await settle(db, over.id, true, 'completed');
     expect(
@@ -567,6 +776,7 @@ describe('refunds', () => {
   it('expire with the refund window', async () => {
     const { env, db } = setup();
     const message = await send(env);
+    await settle(db, message.id, false, 'completed');
     await send(env, { retryOf: message.id });
     await settle(db, message.id, true, 'completed');
     expect(
@@ -589,7 +799,7 @@ describe('Premium spend ceiling', () => {
     await settleAssistantAttempt(db, {
       userId: user,
       chargeRequestId: first.id,
-      period: '2026-11',
+      spendPeriod: '2026-11',
       isRetry: false,
       outcome: 'completed',
       costMicroUsd: 10_000
@@ -636,13 +846,84 @@ describe('Premium spend ceiling', () => {
     expect(row.retry_request_id).toBeNull();
   });
 
+  it('counts a retry across midnight in the month it is sent', async () => {
+    // Review round 2, finding 5: a retry sent just after midnight UTC read
+    // and recorded spend against last month, past this month's ceiling.
+    const { env, db } = setup({ AI_PREMIUM_MONTHLY_COST_CEILING_USD: '0.01' });
+    const lastMinute = Date.UTC(2026, 10, 30, 23, 58);
+    const december = Date.UTC(2026, 11, 1, 0, 5);
+    const first = await send(env, { email: PREMIUM, now: lastMinute });
+    await settleAssistantAttempt(db, {
+      userId: user,
+      chargeRequestId: first.id,
+      spendPeriod: '2026-11',
+      isRetry: false,
+      outcome: 'provider_error',
+      costMicroUsd: 2_000
+    });
+    // December has already spent its ceiling.
+    const spent = await send(env, { email: PREMIUM, now: december });
+    await settleAssistantAttempt(db, {
+      userId: user,
+      chargeRequestId: spent.id,
+      spendPeriod: '2026-12',
+      isRetry: false,
+      outcome: 'completed',
+      costMicroUsd: 10_000
+    });
+    const refused = await errorBody(
+      (await send(env, { email: PREMIUM, retryOf: first.id, now: december }))
+        .permit
+    );
+    expect(refused).toMatchObject({
+      status: 429,
+      body: { code: 'AI_CREDITS_EXHAUSTED' }
+    });
+    sqlite!
+      .prepare('DELETE FROM ai_credit_usage WHERE period = ?')
+      .run('2026-12');
+    // With December's spend gone, the retry binds; its spend is December's
+    // and its credits stay with November.
+    const retry = await send(env, {
+      email: PREMIUM,
+      retryOf: first.id,
+      now: december
+    });
+    expect(retry.permit.allowed).toBe(true);
+    if (!retry.permit.allowed) return;
+    expect(retry.permit.charge).toEqual({
+      requestId: first.id,
+      period: '2026-11',
+      spendPeriod: '2026-12',
+      isRetry: true
+    });
+    await settleAssistantAttempt(db, {
+      userId: user,
+      chargeRequestId: first.id,
+      spendPeriod: retry.permit.charge!.spendPeriod,
+      isRetry: true,
+      outcome: 'provider_error',
+      costMicroUsd: 3_000
+    });
+    const spend = (period: string) =>
+      sqlite!
+        .prepare(
+          'SELECT credits_used, cost_microusd FROM ai_credit_usage WHERE user_id = ? AND period = ?'
+        )
+        .get(user, period);
+    // Both attempts failed: November's credit comes back, each month keeps
+    // the spend sent in it.
+    expect(spend('2026-11')).toEqual({ credits_used: 0, cost_microusd: 2_000 });
+    expect(spend('2026-12')).toEqual({ credits_used: 0, cost_microusd: 3_000 });
+  });
+
   it('defaults to $1.50 and does not apply to Free', async () => {
     const { env, db } = setup();
     const premium = await send(env, { email: PREMIUM });
     await settleAssistantAttempt(db, {
       userId: user,
       chargeRequestId: premium.id,
-      period: '2026-11',
+      spendPeriod: '2026-11',
       isRetry: false,
       outcome: 'completed',
       costMicroUsd: 1_499_999
@@ -652,7 +933,7 @@ describe('Premium spend ceiling', () => {
     await settleAssistantAttempt(db, {
       userId: other,
       chargeRequestId: free.id,
-      period: '2026-11',
+      spendPeriod: '2026-11',
       isRetry: false,
       outcome: 'completed',
       costMicroUsd: 5_000_000
@@ -661,7 +942,7 @@ describe('Premium spend ceiling', () => {
     await settleAssistantAttempt(db, {
       userId: user,
       chargeRequestId: premium.id,
-      period: '2026-11',
+      spendPeriod: '2026-11',
       isRetry: false,
       outcome: 'completed',
       costMicroUsd: 1

@@ -5,16 +5,18 @@
 -- (Free 25, Premium 250), so only what was used is stored.
 --
 -- `cost_microusd` is the provider's own charge, in millionths of a dollar,
--- for Premium's hidden monthly spend ceiling. `client_refunds` counts the
--- refunds a browser claimed for a reply its exact preflight refused, capped
--- per month. `last_request_id` and `last_refund_id` let the next statement
--- of the same batch see whether this one applied.
+-- for Premium's hidden monthly spend ceiling, counted in the month each
+-- attempt was sent. `capped_refunds` counts the refunds of replies the
+-- caller received, capped per month: a browser's claim for a reply its
+-- exact preflight refused, and the Worker's own refund of a delivered reply
+-- the contract refuses. `last_request_id` and `last_refund_id` let the next
+-- statement of the same batch see whether this one applied.
 
 CREATE TABLE IF NOT EXISTS ai_credit_usage (
   user_id TEXT NOT NULL,
   period TEXT NOT NULL CHECK (length(period) = 7),
   credits_used INTEGER NOT NULL DEFAULT 0 CHECK (credits_used >= 0),
-  client_refunds INTEGER NOT NULL DEFAULT 0 CHECK (client_refunds >= 0),
+  capped_refunds INTEGER NOT NULL DEFAULT 0 CHECK (capped_refunds >= 0),
   cost_microusd INTEGER NOT NULL DEFAULT 0 CHECK (cost_microusd >= 0),
   last_request_id TEXT,
   last_refund_id TEXT,
@@ -22,13 +24,15 @@ CREATE TABLE IF NOT EXISTS ai_credit_usage (
 );
 
 -- One row per charged message. A retry binds to its row once
--- (`retry_request_id`) and is free, and only when it sends the same request:
+-- (`retry_request_id`) and is free, only when it sends the same request
+-- and only once the first attempt has settled (`first_outcome`):
 -- `fingerprint` is the Worker's SHA-256 of the prompt (without the retry's
--- appended failure text), project digest, history and attachments. Each
--- attempt's outcome is recorded as the Worker saw it, so a refund follows
--- only when every attempt failed (`first_outcome`) and a browser's claim
--- only once the retry finished (`retry_outcome`). A refund happens at most
--- once.
+-- appended failure text), project digest, history, attachments and
+-- operation kinds. Each attempt's outcome is recorded as the Worker saw it,
+-- so a refund follows only when every attempt failed, decided by whichever
+-- settles last, and a browser's claim only once the retry finished
+-- (`retry_outcome`). A refund happens at most once: `server` without a cap,
+-- `capped` or `client` within it.
 CREATE TABLE IF NOT EXISTS ai_credit_requests (
   request_id TEXT PRIMARY KEY CHECK (length(request_id) BETWEEN 1 AND 64),
   user_id TEXT NOT NULL,
@@ -45,7 +49,7 @@ CREATE TABLE IF NOT EXISTS ai_credit_requests (
   ),
   refunded INTEGER NOT NULL DEFAULT 0 CHECK (refunded IN (0, 1)),
   refund_reason TEXT CHECK (
-    refund_reason IS NULL OR refund_reason IN ('server', 'client')
+    refund_reason IS NULL OR refund_reason IN ('server', 'capped', 'client')
   ),
   cost_microusd INTEGER NOT NULL DEFAULT 0 CHECK (cost_microusd >= 0)
 );

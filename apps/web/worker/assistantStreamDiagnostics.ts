@@ -45,7 +45,10 @@ export interface AssistantUsage {
 export interface AssistantStreamSettlement {
   outcome?:
     | 'completed'
+    /** A failed contract the Worker withheld: nothing reached the caller. */
     | 'invalid'
+    /** A complete reply the gate forwarded that fails the contract. */
+    | 'delivered_invalid'
     | 'rejected'
     | 'incomplete'
     | 'provider_error'
@@ -700,7 +703,9 @@ export function gateAssistantResponse(
           output_text: state.output
         }
       }),
-      outcome: replyIsValid(state.output) ? 'completed' : 'invalid'
+      // Forwarded either way: the caller has the text, so a refund of it is
+      // capped like a browser's claim.
+      outcome: replyIsValid(state.output) ? 'completed' : 'delivered_invalid'
     };
   };
 

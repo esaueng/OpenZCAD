@@ -69,6 +69,7 @@ export type AssistantStreamErrorCode =
   | 'AI_PROVIDER_STREAM_ERROR'
   | 'AI_PROVIDER_UNAVAILABLE'
   | 'AI_RETRY_NOT_ALLOWED'
+  | 'AI_RETRY_PENDING'
   | 'AI_STREAM_CONNECTION'
   | 'AI_STREAM_PROTOCOL'
   | 'AI_STREAM_TRUNCATED';
@@ -606,7 +607,8 @@ function retryPlan(error: unknown): RetryPlan | null {
 
 /** Must match `MAX_AI_PROMPT_LENGTH` in the Worker's validation. */
 const MAX_PROMPT_LENGTH = 4_000;
-const MAX_FEEDBACK_LENGTH = 1_500;
+/** Must match `MAX_RETRY_FEEDBACK_LENGTH` in the Worker's credit ledger. */
+const MAX_FEEDBACK_LENGTH = 800;
 
 /**
  * The prompt a retry sends: the user's words, then what failed. Bounded to
@@ -686,11 +688,12 @@ export async function streamAssistantReply(
     // Worker charges it nothing. The retry marker also makes the Worker vary
     // the provider routing key, so it can reach a different provider.
     try {
-      return await streamAssistantReplyAttempt(request, options, 1, plan);
+      return await sendBoundRetry(request, options, plan);
     } catch (retryError) {
       if (
         retryError instanceof AssistantStreamError &&
-        retryError.code === 'AI_RETRY_NOT_ALLOWED'
+        (retryError.code === 'AI_RETRY_NOT_ALLOWED' ||
+          retryError.code === 'AI_RETRY_PENDING')
       ) {
         throw error;
       }
@@ -703,6 +706,55 @@ export async function streamAssistantReply(
         await refundAssistantMessage(plan.requestId);
       }
       throw retryError;
+    }
+  }
+}
+
+/** Waits before asking again for a retry the Worker found too early. */
+export const RETRY_PENDING_DELAYS_MS: readonly number[] = [250, 500, 1_000];
+
+function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
+/**
+ * Sends the retry, asking again a few times, briefly, while the Worker
+ * answers that the first attempt is still finishing: it binds a retry only
+ * once that attempt has settled, which can trail the reply this browser
+ * already read by a moment.
+ */
+async function sendBoundRetry(
+  request: AssistantTurnRequest,
+  options: AssistantStreamOptions,
+  plan: RetryPlan
+): Promise<AssistantReply> {
+  for (let wait = 0; ; wait += 1) {
+    try {
+      return await streamAssistantReplyAttempt(request, options, 1, plan);
+    } catch (error) {
+      const delay = RETRY_PENDING_DELAYS_MS[wait];
+      if (
+        !(error instanceof AssistantStreamError) ||
+        error.code !== 'AI_RETRY_PENDING' ||
+        delay === undefined ||
+        options.signal?.aborted
+      ) {
+        throw error;
+      }
+      await pause(delay, options.signal);
+      if (options.signal?.aborted) throw error;
     }
   }
 }
@@ -845,6 +897,13 @@ async function streamAssistantReplyAttempt(
         creditsExhaustedMessage(credits),
         undefined,
         credits ? { credits } : {}
+      );
+    }
+    if (error?.code === 'AI_RETRY_PENDING') {
+      throw new AssistantStreamError(
+        'AI_RETRY_PENDING',
+        error.error ?? 'The first attempt is still finishing.',
+        requestId
       );
     }
     if (error?.code === 'AI_RETRY_NOT_ALLOWED') {
