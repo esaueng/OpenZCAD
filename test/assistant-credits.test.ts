@@ -1,0 +1,506 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { afterEach, describe, expect, it } from 'vitest';
+import { toUserId } from '@openzcad/shared';
+import type { CloudflareEnv } from '@openzcad/cloudflare-adapters';
+import { acquireAssistantPermit } from '../apps/web/worker/assistantRateLimit';
+import {
+  assistantCreditCost,
+  creditPeriod,
+  creditResetAt,
+  MAX_CLIENT_REFUNDS_PER_MONTH,
+  readAssistantCredits,
+  refundAssistantCredits,
+  refundsMessage,
+  settleAssistantAttempt
+} from '../apps/web/worker/assistantCredits';
+import { d1Database, migratedDatabase } from './d1-sqlite';
+
+/**
+ * Monthly assistant credits (L19, migration 0070), against the real schema:
+ * charged at admission in the burst guard's batch, one free retry bound to
+ * the charged message, refunds once per message, and Premium's hidden
+ * spend ceiling.
+ */
+
+let sqlite: DatabaseSync | undefined;
+afterEach(() => {
+  sqlite?.close();
+  sqlite = undefined;
+});
+
+const NOV_10 = Date.UTC(2026, 10, 10, 12);
+const user = toUserId('user_credits');
+const other = toUserId('user_other');
+const PREMIUM = 'premium@example.com';
+const request = new Request('https://example.com/api/assistant/proposals');
+
+function setup(overrides: Partial<CloudflareEnv> = {}) {
+  sqlite = migratedDatabase();
+  const db = d1Database(sqlite);
+  const env: CloudflareEnv = {
+    ENVIRONMENT: 'beta',
+    DB: db,
+    PREMIUM_USER_EMAILS: PREMIUM,
+    // Generous burst guards so only credits decide, unless a test says so.
+    AI_ACCOUNT_RATE_LIMIT_REQUESTS: '1000',
+    AI_ACCOUNT_COST_LIMIT_UNITS: '10000',
+    AI_ACCOUNT_CONCURRENCY_LIMIT: '100',
+    AI_PREMIUM_ACCOUNT_CONCURRENCY_LIMIT: '100',
+    ...overrides
+  };
+  return { db, env };
+}
+
+let sequence = 0;
+function requestId(): string {
+  sequence += 1;
+  return `00000000-0000-4000-8000-${String(sequence).padStart(12, '0')}`;
+}
+
+async function send(
+  env: CloudflareEnv,
+  options: {
+    now?: number;
+    attachments?: number;
+    retryOf?: string;
+    id?: string;
+    userId?: ReturnType<typeof toUserId>;
+    email?: string;
+  } = {}
+) {
+  const id = options.id ?? requestId();
+  const permit = await acquireAssistantPermit(
+    request,
+    options.userId ?? user,
+    env,
+    {
+      cost: 1,
+      leaseMs: 5_000,
+      now: options.now ?? NOV_10,
+      ...(options.email ? { email: options.email } : {}),
+      credits: {
+        requestId: id,
+        cost: assistantCreditCost(options.attachments ?? 0),
+        ...(options.retryOf ? { retryOf: options.retryOf } : {})
+      }
+    }
+  );
+  if (permit.allowed) await permit.release();
+  return { id, permit };
+}
+
+function used(userId = user, period = '2026-11'): number {
+  const row = sqlite!
+    .prepare(
+      'SELECT credits_used FROM ai_credit_usage WHERE user_id = ? AND period = ?'
+    )
+    .get(userId, period) as { credits_used: number } | undefined;
+  return row?.credits_used ?? 0;
+}
+
+async function errorBody(permit: Awaited<ReturnType<typeof send>>['permit']) {
+  expect(permit.allowed).toBe(false);
+  if (permit.allowed) throw new Error('allowed');
+  return {
+    status: permit.response.status,
+    body: (await permit.response.json()) as Record<string, unknown>
+  };
+}
+
+describe('assistant credit periods', () => {
+  it('are UTC calendar months that reset on the 1st at 00:00', () => {
+    expect(creditPeriod(Date.UTC(2026, 10, 30, 23, 59, 59))).toBe('2026-11');
+    expect(creditPeriod(Date.UTC(2026, 11, 1))).toBe('2026-12');
+    expect(new Date(creditResetAt(NOV_10)).toISOString()).toBe(
+      '2026-12-01T00:00:00.000Z'
+    );
+    expect(new Date(creditResetAt(Date.UTC(2026, 11, 31))).toISOString()).toBe(
+      '2027-01-01T00:00:00.000Z'
+    );
+  });
+
+  it('cost 1 credit a message, 3 with drawings attached', () => {
+    expect(assistantCreditCost(0)).toBe(1);
+    expect(assistantCreditCost(1)).toBe(3);
+    expect(assistantCreditCost(4)).toBe(3);
+  });
+});
+
+describe('assistant credit ledger', () => {
+  it('charges a message at admission and records its request', async () => {
+    const { env } = setup();
+    const { id, permit } = await send(env);
+    expect(permit.allowed).toBe(true);
+    if (!permit.allowed) return;
+    expect(permit.charge).toEqual({
+      requestId: id,
+      period: '2026-11',
+      isRetry: false
+    });
+    expect(used()).toBe(1);
+    await send(env, { attachments: 2 });
+    expect(used()).toBe(4);
+    const rows = sqlite!
+      .prepare('SELECT credits FROM ai_credit_requests ORDER BY created_at')
+      .all();
+    expect(rows).toEqual([{ credits: 1 }, { credits: 3 }]);
+  });
+
+  it('refuses a message the month cannot pay for, with the reset time', async () => {
+    const { env } = setup({ AI_MONTHLY_CREDITS: '4' });
+    await send(env, { attachments: 1 });
+    expect(used()).toBe(3);
+    // 1 left: a message with drawings (3) is refused, a plain one is not.
+    const refused = await errorBody(
+      (await send(env, { attachments: 1 })).permit
+    );
+    expect(refused.status).toBe(429);
+    expect(refused.body).toMatchObject({
+      code: 'AI_CREDITS_EXHAUSTED',
+      resetsAt: '2026-12-01T00:00:00.000Z',
+      credits: {
+        used: 3,
+        total: 4,
+        remaining: 1,
+        resetsAt: '2026-12-01T00:00:00.000Z',
+        plan: 'free'
+      }
+    });
+    expect(used()).toBe(3);
+    expect((await send(env)).permit.allowed).toBe(true);
+    const empty = await errorBody((await send(env)).permit);
+    expect(empty.body.code).toBe('AI_CREDITS_EXHAUSTED');
+    expect(used()).toBe(4);
+    // A refused message writes no request row.
+    expect(
+      sqlite!.prepare('SELECT COUNT(*) AS n FROM ai_credit_requests').get()
+    ).toEqual({ n: 2 });
+  });
+
+  it('resets on the 1st of the month at 00:00 UTC', async () => {
+    const { env, db } = setup({ AI_MONTHLY_CREDITS: '1' });
+    const lastMinute = Date.UTC(2026, 10, 30, 23, 59);
+    expect((await send(env, { now: lastMinute })).permit.allowed).toBe(true);
+    expect((await send(env, { now: lastMinute })).permit.allowed).toBe(false);
+    const december = Date.UTC(2026, 11, 1);
+    expect((await send(env, { now: december })).permit.allowed).toBe(true);
+    expect(used(user, '2026-12')).toBe(1);
+    expect(
+      await readAssistantCredits(
+        db,
+        user,
+        { plan: 'free', monthlyCredits: 1 },
+        december
+      )
+    ).toEqual({
+      used: 1,
+      total: 1,
+      remaining: 0,
+      resetsAt: '2027-01-01T00:00:00.000Z',
+      plan: 'free'
+    });
+  });
+
+  it('keeps each account its own allowance', async () => {
+    const { env } = setup({ AI_MONTHLY_CREDITS: '1' });
+    expect((await send(env)).permit.allowed).toBe(true);
+    expect((await send(env, { userId: other })).permit.allowed).toBe(true);
+    expect(used(other)).toBe(1);
+  });
+
+  it('charges nothing when the burst guard refuses', async () => {
+    const { env } = setup({ AI_ACCOUNT_RATE_LIMIT_REQUESTS: '1' });
+    expect((await send(env)).permit.allowed).toBe(true);
+    const limited = await errorBody((await send(env)).permit);
+    expect(limited.body.code).toBe('AI_RATE_LIMITED');
+    expect(used()).toBe(1);
+  });
+
+  it('gives Premium its own allowance', async () => {
+    const { env } = setup({ AI_PREMIUM_MONTHLY_CREDITS: '2' });
+    const { permit } = await send(env, { email: PREMIUM, attachments: 1 });
+    // 3 credits do not fit in 2.
+    expect((await errorBody(permit)).body).toMatchObject({
+      credits: { total: 2, plan: 'premium' }
+    });
+  });
+});
+
+describe('the free retry', () => {
+  it('binds once to the charged message and charges nothing', async () => {
+    const { env } = setup();
+    const first = await send(env);
+    const retry = await send(env, { retryOf: first.id });
+    expect(retry.permit.allowed).toBe(true);
+    if (!retry.permit.allowed) return;
+    expect(retry.permit.charge).toEqual({
+      requestId: first.id,
+      period: '2026-11',
+      isRetry: true
+    });
+    expect(used()).toBe(1);
+    // A second retry of the same message is refused, by the server.
+    const again = await errorBody(
+      (await send(env, { retryOf: first.id })).permit
+    );
+    expect(again).toMatchObject({
+      status: 409,
+      body: { code: 'AI_RETRY_NOT_ALLOWED' }
+    });
+    expect(used()).toBe(1);
+  });
+
+  it('cannot retry another account’s, an unknown, a stale or a refunded message', async () => {
+    const { env, db } = setup();
+    const theirs = await send(env, { userId: other });
+    expect(
+      (await errorBody((await send(env, { retryOf: theirs.id })).permit)).body
+        .code
+    ).toBe('AI_RETRY_NOT_ALLOWED');
+    expect(
+      (await errorBody((await send(env, { retryOf: requestId() })).permit)).body
+        .code
+    ).toBe('AI_RETRY_NOT_ALLOWED');
+    const old = await send(env);
+    expect(
+      (
+        await errorBody(
+          (await send(env, { retryOf: old.id, now: NOV_10 + 16 * 60_000 }))
+            .permit
+        )
+      ).body.code
+    ).toBe('AI_RETRY_NOT_ALLOWED');
+    const refunded = await send(env);
+    await settleAssistantAttempt(db, {
+      userId: user,
+      chargeRequestId: refunded.id,
+      period: '2026-11',
+      isRetry: false,
+      outcome: 'config_error'
+    });
+    expect(
+      (await errorBody((await send(env, { retryOf: refunded.id })).permit)).body
+        .code
+    ).toBe('AI_RETRY_NOT_ALLOWED');
+  });
+
+  it('is allowed even when the month has just run out', async () => {
+    const { env } = setup({ AI_MONTHLY_CREDITS: '1' });
+    const first = await send(env);
+    expect((await send(env, { retryOf: first.id })).permit.allowed).toBe(true);
+  });
+});
+
+describe('refunds', () => {
+  it('follow a provider failure only once the retry is spent', () => {
+    for (const outcome of [
+      'provider_error',
+      'stalled',
+      'timeout',
+      'invalid'
+    ] as const) {
+      expect(refundsMessage(outcome, false)).toBe(false);
+      expect(refundsMessage(outcome, true)).toBe(true);
+    }
+    for (const outcome of [
+      'completed',
+      'rejected',
+      'incomplete',
+      'cancelled'
+    ] as const) {
+      expect(refundsMessage(outcome, true)).toBe(false);
+    }
+    expect(refundsMessage('config_error', false)).toBe(true);
+  });
+
+  it('give a failed retry’s message back exactly once', async () => {
+    const { env, db } = setup();
+    const first = await send(env, { attachments: 1 });
+    await settleAssistantAttempt(db, {
+      userId: user,
+      chargeRequestId: first.id,
+      period: '2026-11',
+      isRetry: false,
+      outcome: 'stalled'
+    });
+    expect(used()).toBe(3);
+    await send(env, { retryOf: first.id });
+    for (let i = 0; i < 2; i += 1) {
+      await settleAssistantAttempt(db, {
+        userId: user,
+        chargeRequestId: first.id,
+        period: '2026-11',
+        isRetry: true,
+        outcome: 'timeout'
+      });
+    }
+    expect(used()).toBe(0);
+    // And the browser cannot claim it a second time.
+    const claim = await refundAssistantCredits(
+      db,
+      user,
+      first.id,
+      { plan: 'free', monthlyCredits: 25 },
+      NOV_10
+    );
+    expect(claim).toMatchObject({ refunded: false, reason: 'not_eligible' });
+    expect(used()).toBe(0);
+  });
+
+  it('let the browser claim a preflight failure after the retry, once', async () => {
+    const { env, db } = setup();
+    const allowance = { plan: 'free' as const, monthlyCredits: 25 };
+    const first = await send(env);
+    // Not before the free retry was spent.
+    expect(
+      await refundAssistantCredits(db, user, first.id, allowance, NOV_10)
+    ).toMatchObject({ refunded: false, reason: 'not_eligible' });
+    await send(env, { retryOf: first.id });
+    const claimed = await refundAssistantCredits(
+      db,
+      user,
+      first.id,
+      allowance,
+      NOV_10
+    );
+    expect(claimed).toMatchObject({
+      refunded: true,
+      balance: { used: 0, remaining: 25 }
+    });
+    expect(
+      await refundAssistantCredits(db, user, first.id, allowance, NOV_10)
+    ).toMatchObject({ refunded: false, reason: 'not_eligible' });
+    expect(used()).toBe(0);
+    // Another account cannot claim it either.
+    const second = await send(env);
+    await send(env, { retryOf: second.id });
+    expect(
+      await refundAssistantCredits(db, other, second.id, allowance, NOV_10)
+    ).toMatchObject({ refunded: false });
+    expect(used()).toBe(1);
+  });
+
+  it('cap browser claims per month', async () => {
+    const { env, db } = setup();
+    const allowance = { plan: 'free' as const, monthlyCredits: 25 };
+    for (let i = 0; i < MAX_CLIENT_REFUNDS_PER_MONTH; i += 1) {
+      const message = await send(env);
+      await send(env, { retryOf: message.id });
+      expect(
+        (await refundAssistantCredits(db, user, message.id, allowance, NOV_10))
+          .refunded
+      ).toBe(true);
+    }
+    const over = await send(env);
+    await send(env, { retryOf: over.id });
+    expect(
+      await refundAssistantCredits(db, user, over.id, allowance, NOV_10)
+    ).toMatchObject({ refunded: false, reason: 'limit_reached' });
+    expect(used()).toBe(1);
+  });
+
+  it('expire with the refund window', async () => {
+    const { env, db } = setup();
+    const message = await send(env);
+    await send(env, { retryOf: message.id });
+    expect(
+      await refundAssistantCredits(
+        db,
+        user,
+        message.id,
+        { plan: 'free', monthlyCredits: 25 },
+        NOV_10 + 31 * 60_000
+      )
+    ).toMatchObject({ refunded: false, reason: 'not_eligible' });
+  });
+});
+
+describe('Premium spend ceiling', () => {
+  it('stops Premium for the month once recorded spend reaches it', async () => {
+    const { env, db } = setup({ AI_PREMIUM_MONTHLY_COST_CEILING_USD: '0.01' });
+    const first = await send(env, { email: PREMIUM });
+    expect(first.permit.allowed).toBe(true);
+    await settleAssistantAttempt(db, {
+      userId: user,
+      chargeRequestId: first.id,
+      period: '2026-11',
+      isRetry: false,
+      outcome: 'completed',
+      costMicroUsd: 10_000
+    });
+    const stopped = await errorBody(
+      (await send(env, { email: PREMIUM })).permit
+    );
+    // The same refusal as running out, credits notwithstanding.
+    expect(stopped.body).toMatchObject({
+      code: 'AI_CREDITS_EXHAUSTED',
+      credits: { used: 1, total: 250, remaining: 0, plan: 'premium' }
+    });
+    expect(
+      sqlite!
+        .prepare(
+          'SELECT cost_microusd FROM ai_credit_requests WHERE request_id = ?'
+        )
+        .get(first.id)
+    ).toEqual({ cost_microusd: 10_000 });
+  });
+
+  it('defaults to $1.50 and does not apply to Free', async () => {
+    const { env, db } = setup();
+    const premium = await send(env, { email: PREMIUM });
+    await settleAssistantAttempt(db, {
+      userId: user,
+      chargeRequestId: premium.id,
+      period: '2026-11',
+      isRetry: false,
+      outcome: 'completed',
+      costMicroUsd: 1_499_999
+    });
+    expect((await send(env, { email: PREMIUM })).permit.allowed).toBe(true);
+    const free = await send(env, { userId: other });
+    await settleAssistantAttempt(db, {
+      userId: other,
+      chargeRequestId: free.id,
+      period: '2026-11',
+      isRetry: false,
+      outcome: 'completed',
+      costMicroUsd: 5_000_000
+    });
+    expect((await send(env, { userId: other })).permit.allowed).toBe(true);
+    await settleAssistantAttempt(db, {
+      userId: user,
+      chargeRequestId: premium.id,
+      period: '2026-11',
+      isRetry: false,
+      outcome: 'completed',
+      costMicroUsd: 1
+    });
+    expect((await send(env, { email: PREMIUM })).permit.allowed).toBe(false);
+  });
+});
+
+describe('without migration 0070', () => {
+  it('keeps the burst guards and runs without credits', async () => {
+    const { env } = setup();
+    sqlite!.exec('DROP TABLE ai_credit_requests');
+    sqlite!.exec('DROP TABLE ai_credit_usage');
+    // A fresh database object: readiness is cached per binding.
+    const db = d1Database(sqlite!);
+    const permit = await acquireAssistantPermit(
+      request,
+      user,
+      { ...env, DB: db },
+      {
+        cost: 1,
+        leaseMs: 5_000,
+        now: NOV_10,
+        credits: { requestId: requestId(), cost: 1 }
+      }
+    );
+    expect(permit.allowed).toBe(true);
+    if (permit.allowed) {
+      expect(permit.charge).toBeUndefined();
+      await permit.release();
+    }
+  });
+});

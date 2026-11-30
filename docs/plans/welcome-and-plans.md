@@ -40,6 +40,33 @@ deployment may override the defaults; Settings › Account shows an account's
 effective allowances. Until billing exists, Premium is by invitation and
 **Upgrade** is disabled with "coming soon".
 
+Premium will cost $10 a month or $50 a year. Its AI allowance is credits, not
+requests per window: the table's **AI credits per month** row reads 25 / 250,
+and **Private AI (zero data retention)** reads No / Yes. The Yes is
+configuration, not a tier default, so the test also checks that both official
+configurations set `AI_PREMIUM_MODEL` and `AI_PREMIUM_PROVIDER_ORDER`.
+
+## AI credits and Premium's private route (shipped)
+
+- **Credits.** 25 a month on Free, 250 on Premium, resetting on the 1st at
+  00:00 UTC until billing periods exist. A message costs 1, or 3 with
+  drawings. The Worker charges at admission in the burst guard's D1 batch
+  (migration 0070), refunds a message the provider failed after the one free
+  retry, and lets the browser claim back a message whose retried patch failed
+  exact preflight, once per message and 20 times a month. The assistant panel
+  shows what is left and when it resets; out of credits, Free is pointed
+  here.
+- **Private AI.** Premium's built-in assistant goes to Inkling 2 Mini on
+  PrimeIntellect's flex endpoint, retrying a provider failure on MiniMax M3.1
+  Flash on Inferact, each pinned with zero data retention and data collection
+  denied. Live CAD tests chose them: Inkling 2 Mini on that endpoint passed
+  39/40 requests (all 8 drawings) with no hangs; MiniMax on Inferact 13/20 at
+  about 2 s; every other host did much worse.
+- **Spend.** Each Premium request's reported cost is recorded and Premium
+  stops for the month at $1.50 of it, with the same out-of-credits answer.
+
+Details: [AI assistant › Credits](../ai-assistant.md#credits).
+
 ## Billing (next)
 
 - Provider: Stripe Checkout and Customer Portal, or a merchant of record

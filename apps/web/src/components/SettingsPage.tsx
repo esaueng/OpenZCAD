@@ -2678,14 +2678,20 @@ export function SettingsPage({
                           title="Membership"
                           hint={
                             session.entitlements
-                              ? `${countLabel(session.entitlements.projectLimit, 'cloud project', 'cloud projects')} · ${formatBytes(session.entitlements.storageLimitBytes ?? session.entitlements.projectStorageLimitBytes)} storage · ${session.entitlements.ai.requestLimit.toLocaleString()} hosted AI requests per ${(session.entitlements.ai.windowSeconds / 60).toLocaleString()} minutes`
+                              ? `${countLabel(session.entitlements.projectLimit, 'cloud project', 'cloud projects')} · ${formatBytes(session.entitlements.storageLimitBytes ?? session.entitlements.projectStorageLimitBytes)} storage · ${
+                                  session.entitlements.ai.monthlyCredits !==
+                                  undefined
+                                    ? `${session.entitlements.ai.monthlyCredits.toLocaleString()} AI credits a month`
+                                    : // An older server names its burst window instead.
+                                      `${session.entitlements.ai.requestLimit.toLocaleString()} hosted AI requests per ${(session.entitlements.ai.windowSeconds / 60).toLocaleString()} minutes`
+                                }`
                               : 'Limits appear after your account reconnects.'
                           }
                           details={
                             session.entitlements
                               ? {
                                   summary: 'AI limits',
-                                  body: `${session.entitlements.ai.costLimitUnits} weighted AI units per window · ${session.entitlements.ai.concurrencyLimit} concurrent requests. Hosted AI is subject to service availability and deployment budgets.`
+                                  body: `${session.entitlements.ai.monthlyCredits !== undefined ? `A message costs 1 credit, or 3 with drawings attached; credits reset on the 1st of each month (UTC). ${session.entitlements.ai.requestLimit.toLocaleString()} requests per ${(session.entitlements.ai.windowSeconds / 60).toLocaleString()} minutes · ` : ''}${session.entitlements.ai.costLimitUnits} weighted AI units per window · ${session.entitlements.ai.concurrencyLimit} concurrent requests. Hosted AI is subject to service availability and deployment budgets.`
                                 }
                               : undefined
                           }

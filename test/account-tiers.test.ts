@@ -44,7 +44,8 @@ describe('server account tier policy', () => {
         requestLimit: 6,
         costLimitUnits: 24,
         concurrencyLimit: 2,
-        windowSeconds: 600
+        windowSeconds: 600,
+        monthlyCredits: 25
       }
     });
     // Premium: 1 GiB for everything, in the same one bucket.
@@ -58,7 +59,8 @@ describe('server account tier policy', () => {
         requestLimit: 600,
         costLimitUnits: 2400,
         concurrencyLimit: 8,
-        windowSeconds: 600
+        windowSeconds: 600,
+        monthlyCredits: 250
       }
     });
     expect(
@@ -77,6 +79,21 @@ describe('server account tier policy', () => {
         'first@example.com'
       ).artifactLimitBytes
     ).toBe(8192);
+  });
+
+  it('takes monthly assistant credits per tier, overridable by env', () => {
+    const credits = (overrides: Record<string, string>, email: string) =>
+      accountEntitlements({ ...env, ...overrides }, email).ai.monthlyCredits;
+    expect(credits({ AI_MONTHLY_CREDITS: '40' }, 'other@example.com')).toBe(40);
+    expect(
+      credits({ AI_PREMIUM_MONTHLY_CREDITS: '500' }, 'first@example.com')
+    ).toBe(500);
+    // Each tier reads only its own override; invalid values keep the default.
+    expect(
+      credits({ AI_PREMIUM_MONTHLY_CREDITS: '500' }, 'other@example.com')
+    ).toBe(25);
+    expect(credits({ AI_MONTHLY_CREDITS: '-3' }, 'other@example.com')).toBe(25);
+    expect(credits({ AI_MONTHLY_CREDITS: '0' }, 'other@example.com')).toBe(25);
   });
 
   it('takes one Premium storage override, the legacy names only when it is unset', () => {

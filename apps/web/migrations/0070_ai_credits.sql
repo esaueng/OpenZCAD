@@ -1,0 +1,73 @@
+-- Monthly assistant credits (L19). The Worker charges a message at
+-- admission, in the same batch as the burst guard (ai_rate_limits), and
+-- refunds it when the provider fails it after the one free retry. Periods
+-- are UTC calendar months (YYYY-MM); the allowance itself is configuration
+-- (Free 25, Premium 250), so only what was used is stored.
+--
+-- `cost_microusd` is the provider's own charge, in millionths of a dollar,
+-- for Premium's hidden monthly spend ceiling. `client_refunds` counts the
+-- refunds a browser claimed for a reply its exact preflight refused, capped
+-- per month. `last_request_id` and `last_refund_id` let the next statement
+-- of the same batch see whether this one applied.
+
+CREATE TABLE IF NOT EXISTS ai_credit_usage (
+  user_id TEXT NOT NULL,
+  period TEXT NOT NULL CHECK (length(period) = 7),
+  credits_used INTEGER NOT NULL DEFAULT 0 CHECK (credits_used >= 0),
+  client_refunds INTEGER NOT NULL DEFAULT 0 CHECK (client_refunds >= 0),
+  cost_microusd INTEGER NOT NULL DEFAULT 0 CHECK (cost_microusd >= 0),
+  last_request_id TEXT,
+  last_refund_id TEXT,
+  PRIMARY KEY (user_id, period)
+);
+
+-- One row per charged message. A retry binds to its row once
+-- (`retry_request_id`) and is free; a refund happens at most once.
+CREATE TABLE IF NOT EXISTS ai_credit_requests (
+  request_id TEXT PRIMARY KEY CHECK (length(request_id) BETWEEN 1 AND 64),
+  user_id TEXT NOT NULL,
+  period TEXT NOT NULL CHECK (length(period) = 7),
+  credits INTEGER NOT NULL CHECK (credits > 0),
+  created_at INTEGER NOT NULL,
+  retry_request_id TEXT,
+  refunded INTEGER NOT NULL DEFAULT 0 CHECK (refunded IN (0, 1)),
+  refund_reason TEXT CHECK (
+    refund_reason IS NULL OR refund_reason IN ('server', 'client')
+  ),
+  cost_microusd INTEGER NOT NULL DEFAULT 0 CHECK (cost_microusd >= 0)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_credit_requests_user
+  ON ai_credit_requests(user_id, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_ai_credit_requests_created
+  ON ai_credit_requests(created_at);
+
+-- Account erasure fences every cloud write before cleanup begins. An UPSERT
+-- can take either path, so both INSERT and UPDATE need their own guard.
+CREATE TRIGGER IF NOT EXISTS block_erasing_ai_credit_usage_insert
+BEFORE INSERT ON ai_credit_usage
+WHEN EXISTS (
+  SELECT 1 FROM account_erasure_requests WHERE user_id = NEW.user_id
+)
+BEGIN
+  SELECT RAISE(ABORT, 'ACCOUNT_ERASURE_IN_PROGRESS');
+END;
+
+CREATE TRIGGER IF NOT EXISTS block_erasing_ai_credit_usage_update
+BEFORE UPDATE ON ai_credit_usage
+WHEN EXISTS (
+  SELECT 1 FROM account_erasure_requests WHERE user_id = NEW.user_id
+)
+BEGIN
+  SELECT RAISE(ABORT, 'ACCOUNT_ERASURE_IN_PROGRESS');
+END;
+
+CREATE TRIGGER IF NOT EXISTS block_erasing_ai_credit_requests_insert
+BEFORE INSERT ON ai_credit_requests
+WHEN EXISTS (
+  SELECT 1 FROM account_erasure_requests WHERE user_id = NEW.user_id
+)
+BEGIN
+  SELECT RAISE(ABORT, 'ACCOUNT_ERASURE_IN_PROGRESS');
+END;

@@ -82,6 +82,12 @@ export async function exportAccountData(
       [session.userId, session.userId, session.userId, session.userId]
     ],
     [
+      // Assistant credits used per month (migration 0070).
+      'ai_credit_usage',
+      'SELECT period, credits_used, client_refunds FROM ai_credit_usage WHERE user_id = ?',
+      [session.userId]
+    ],
+    [
       'user_ai_credentials',
       'SELECT token_hint, updated_at, last_validated_at FROM user_ai_credentials WHERE user_id = ?',
       [session.userId]

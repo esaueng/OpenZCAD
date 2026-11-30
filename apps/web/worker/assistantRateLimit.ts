@@ -1,5 +1,21 @@
-import { accountAiLimits, type CloudflareEnv } from '@openzcad/cloudflare-adapters';
+import {
+  accountAiLimits,
+  accountTier,
+  premiumMonthlyCostCeilingMicroUsd,
+  type CloudflareEnv
+} from '@openzcad/cloudflare-adapters';
 import type { UserId } from '@openzcad/shared';
+import {
+  creditChargeStatements,
+  creditPeriod,
+  creditRetryStatement,
+  creditsExhaustedResponse,
+  isAssistantCreditStorageReady,
+  pruneCreditRequests,
+  readAssistantCredits,
+  retryNotAllowedResponse,
+  type AssistantCreditAllowance
+} from './assistantCredits';
 
 const MAX_COST_LIMIT = 10_000;
 const OUTPUT_TOKEN_COST_UNIT = 8_000;
@@ -11,10 +27,25 @@ interface UsageRow {
   cost_units: number;
 }
 
+/** The message an admitted attempt is charged to, when credits apply. */
+export interface AssistantCharge {
+  /** The first attempt's request id: the ledger row both attempts share. */
+  requestId: string;
+  period: string;
+  /** This attempt is the message's one free retry. */
+  isRetry: boolean;
+}
+
 export interface AssistantPermit {
   allowed: true;
+  /** Absent for self-funded requests and before migration 0070. */
+  charge?: AssistantCharge;
   release(): Promise<void>;
-  track(response: Response): Response;
+  /**
+   * Wraps the streamed response so the lease is released, and `settle` has
+   * run, before the client sees the stream end.
+   */
+  track(response: Response, settle?: () => Promise<void>): Response;
 }
 
 export interface AssistantPermitDenied {
@@ -81,12 +112,48 @@ function jsonError(
   };
 }
 
-async function consumeUsageBucket(
+/** This account's monthly allowance and, for Premium, its spend ceiling. */
+export function creditAllowance(
+  env: CloudflareEnv,
+  email?: string
+): AssistantCreditAllowance {
+  const plan = accountTier(env, email);
+  return {
+    plan,
+    monthlyCredits: accountAiLimits(env, email).monthlyCredits,
+    ...(plan === 'premium'
+      ? { costCeilingMicroUsd: premiumMonthlyCostCeilingMicroUsd(env) }
+      : {})
+  };
+}
+
+/** Databases known to hold the credit tables (migration 0070). */
+const creditStorage = new WeakMap<D1Database, Promise<boolean>>();
+
+/**
+ * Whether the ledger can be used. A deployment whose database predates
+ * migration 0070 keeps its burst guards and runs without credits instead
+ * of refusing every request; it looks again a minute later.
+ */
+export function creditStorageReady(db: D1Database): Promise<boolean> {
+  const cached = creditStorage.get(db);
+  if (cached) return cached;
+  const check = isAssistantCreditStorageReady(db)
+    .catch(() => false)
+    .then((ready) => {
+      if (!ready) setTimeout(() => creditStorage.delete(db), 60_000);
+      return ready;
+    });
+  creditStorage.set(db, check);
+  return check;
+}
+
+function usageBucketStatement(
   db: D1Database,
   bucket: string,
   windowStart: number,
   cost: number
-): Promise<UsageRow | null> {
+): D1PreparedStatement {
   return db
     .prepare(
       `INSERT INTO ai_rate_limits
@@ -106,8 +173,16 @@ async function consumeUsageBucket(
          END
        RETURNING request_count, cost_units`
     )
-    .bind(bucket, windowStart, cost)
-    .first<UsageRow>();
+    .bind(bucket, windowStart, cost);
+}
+
+async function consumeUsageBucket(
+  db: D1Database,
+  bucket: string,
+  windowStart: number,
+  cost: number
+): Promise<UsageRow | null> {
+  return usageBucketStatement(db, bucket, windowStart, cost).first<UsageRow>();
 }
 
 function overUsageLimit(
@@ -120,10 +195,18 @@ function overUsageLimit(
 
 function trackedResponse(
   response: Response,
-  release: () => Promise<void>
+  release: () => Promise<void>,
+  settle?: () => Promise<void>
 ): Response {
+  let settled: Promise<void> | undefined;
+  const finish = () => {
+    settled ??= (settle?.() ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(release);
+    return settled;
+  };
   if (!response.body) {
-    void release();
+    void finish();
     return response;
   }
   const reader = response.body.getReader();
@@ -132,7 +215,7 @@ function trackedResponse(
       try {
         const result = await reader.read();
         if (result.done) {
-          await release();
+          await finish();
           // Do not expose stream completion until the next turn can acquire
           // the account slot. Closing first lets the browser submit again
           // while the D1 delete is still pending, and the Worker runtime may
@@ -142,7 +225,7 @@ function trackedResponse(
         }
         controller.enqueue(result.value);
       } catch (error) {
-        await release();
+        await finish();
         controller.error(error);
       }
     },
@@ -150,7 +233,7 @@ function trackedResponse(
       try {
         await reader.cancel(reason);
       } finally {
-        await release();
+        await finish();
       }
     }
   });
@@ -172,6 +255,16 @@ export async function acquireAssistantPermit(
     /** Verified server identity, never a request payload field. */
     email?: string;
     now?: number;
+    /**
+     * Monthly credits for a deployment-funded message (migration 0070):
+     * this attempt's request id, what the message costs, and for the one
+     * free retry the request id of the attempt it retries.
+     */
+    credits?: {
+      requestId: string;
+      cost: number;
+      retryOf?: string;
+    };
   }
 ): Promise<AssistantPermitResult> {
   if (env.ENVIRONMENT === 'development') {
@@ -270,18 +363,82 @@ export async function acquireAssistantPermit(
     // Per-account window quotas bound deployment-funded usage.
     // Self-funded requests (a personal provider credential) pay with the
     // user's own key, so only account concurrency and payload caps apply.
+    let charge: AssistantCharge | undefined;
     if (options.deploymentFunded !== false) {
-      const accountUsage = await consumeUsageBucket(
-        env.DB,
-        accountBucket,
-        windowStart,
-        safeCost
-      );
+      const credits =
+        options.credits && (await creditStorageReady(env.DB))
+          ? options.credits
+          : undefined;
+      const burst = {
+        bucket: accountBucket,
+        requestLimit: settings.accountRequestLimit,
+        costLimit: settings.accountCostLimit
+      };
+      const allowance = creditAllowance(env, options.email);
+      let accountUsage: UsageRow | null;
+      let charged = false;
+      if (credits) {
+        // One batch, one transaction: the burst guard's upsert, then the
+        // charge (or the retry's binding), which repeats its condition.
+        const [burstResult, creditResult] = await env.DB.batch([
+          usageBucketStatement(env.DB, accountBucket, windowStart, safeCost),
+          ...(credits.retryOf
+            ? [
+                creditRetryStatement(env.DB, {
+                  userId,
+                  retryOf: credits.retryOf,
+                  requestId: credits.requestId,
+                  burst,
+                  now
+                })
+              ]
+            : creditChargeStatements(env.DB, {
+                userId,
+                requestId: credits.requestId,
+                credits: credits.cost,
+                allowance,
+                burst,
+                now
+              }))
+        ]);
+        accountUsage =
+          (burstResult?.results?.[0] as UsageRow | undefined) ?? null;
+        const creditRow = creditResult?.results?.[0] as
+          { period?: string } | undefined;
+        charged = creditRow !== undefined;
+        if (charged) {
+          charge = {
+            requestId: credits.retryOf ?? credits.requestId,
+            period: creditRow?.period ?? creditPeriod(now),
+            isRetry: credits.retryOf !== undefined
+          };
+        }
+        void pruneCreditRequests(env.DB, now).catch(() => undefined);
+      } else {
+        accountUsage = await consumeUsageBucket(
+          env.DB,
+          accountBucket,
+          windowStart,
+          safeCost
+        );
+      }
       const accountLimited = overUsageLimit(
         accountUsage,
         settings.accountRequestLimit,
         settings.accountCostLimit
       );
+      if (credits && !accountLimited && !charged) {
+        await release();
+        return {
+          allowed: false,
+          response: credits.retryOf
+            ? retryNotAllowedResponse()
+            : creditsExhaustedResponse(
+                await readAssistantCredits(env.DB, userId, allowance, now),
+                now
+              )
+        };
+      }
       if (accountLimited) {
         await release();
         const requestLimit = settings.accountRequestLimit;
@@ -301,9 +458,10 @@ export async function acquireAssistantPermit(
 
     return {
       allowed: true,
+      ...(charge ? { charge } : {}),
       release,
-      track(response) {
-        return trackedResponse(response, release);
+      track(response, settle) {
+        return trackedResponse(response, release, settle);
       }
     };
   } catch {

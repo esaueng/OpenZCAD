@@ -764,8 +764,19 @@ function credentialMetadata(
   };
 }
 
-function deploymentEffective(env: CloudflareEnv): EffectiveAssistantSettings {
-  const status = getAssistantStatus(env);
+/**
+ * The built-in assistant as this account gets it: Premium's
+ * zero-data-retention route when the deployment configures one, the
+ * deployment model otherwise. An encrypted project's consent binds the
+ * model named here.
+ */
+function deploymentEffective(
+  env: CloudflareEnv,
+  email?: string
+): EffectiveAssistantSettings {
+  const status = getAssistantStatus(env, {
+    premium: accountTier(env, email) === 'premium'
+  });
   return {
     ...status,
     source: 'deployment',
@@ -842,7 +853,7 @@ function unboundAssistantStatus(
     // through the defaults (assistant off), and would otherwise be shown that
     // personal default instead of the model the deployment actually serves.
     if (settings.assistant.credentialSource === 'deployment') {
-      return { ...deploymentEffective(env), configured: false };
+      return { ...deploymentEffective(env, email), configured: false };
     }
     return {
       configured: false,
@@ -854,9 +865,9 @@ function unboundAssistantStatus(
   }
   if (settings.assistant.credentialSource === 'deployment') {
     return deploymentAssistantAllowed(email, env)
-      ? deploymentEffective(env)
+      ? deploymentEffective(env, email)
       : {
-          ...deploymentEffective(env),
+          ...deploymentEffective(env, email),
           configured: false
         };
   }
@@ -914,9 +925,9 @@ async function resolveAssistantFromSettings(
   if (settings.assistant.credentialSource === 'deployment') {
     return {
       effective: deploymentAssistantAllowed(email, env)
-        ? deploymentEffective(env)
+        ? deploymentEffective(env, email)
         : {
-            ...deploymentEffective(env),
+            ...deploymentEffective(env, email),
             configured: false
           },
       runtime: null

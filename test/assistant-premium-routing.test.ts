@@ -1,0 +1,460 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ASSISTANT_REPLY_JSON_SCHEMA } from '@openzcad/ai-contracts';
+import {
+  assistantReplySchemaFor,
+  getAssistantStatus,
+  premiumAssistantRoute,
+  premiumProviderOptions,
+  ROLLOUT_OPERATION_FLAGS,
+  streamAssistantProposal
+} from '../apps/web/worker/assistant';
+import { matchesAssistantSchema } from '../apps/web/worker/assistantJsonSchema';
+import type { AssistantStreamSettlement } from '../apps/web/worker/assistantStreamDiagnostics';
+import {
+  createProviderWatchdog,
+  STALLED_STREAM_CODE
+} from '../apps/web/worker/assistantStreamWatchdog';
+
+/**
+ * Premium's zero-data-retention route, the stream watchdog and the spend
+ * the gate reports: the Worker half of L19's credits and private AI.
+ */
+
+const PREMIUM_ENV = {
+  OPENROUTER_API_KEY: 'test-key',
+  AI_PROVIDER: 'openrouter' as const,
+  AI_MODEL: 'nvidia/nemotron-3.5-super-vl:free',
+  AI_DEPLOYMENT_FREE_ENABLED: 'true',
+  AI_PREMIUM_MODEL: 'thinkingmachines/inkling-2-mini',
+  AI_PREMIUM_PROVIDER_ORDER: 'primeintellect/flex',
+  AI_PREMIUM_FALLBACK_MODEL: 'minimax/minimax-m3.1-flash',
+  AI_PREMIUM_FALLBACK_PROVIDER_ORDER: 'inferact-vllm/nvfp4'
+};
+
+const input = {
+  prompt: 'Make a box',
+  digest: {
+    schemaVersion: 3,
+    projectId: 'proj_premium',
+    name: 'Premium',
+    units: 'mm' as const,
+    version: 1,
+    parameters: [],
+    features: [],
+    bodies: [],
+    warnings: []
+  }
+};
+
+const messageReply = {
+  replyKind: 'message',
+  proposal: null,
+  questions: null,
+  message: 'Ready.',
+  readings: null
+};
+
+function sse(...events: unknown[]): string {
+  return events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('');
+}
+
+function completedStream(usage?: Record<string, number>): Response {
+  return new Response(
+    sse(
+      { type: 'response.created', response: { id: 'resp_1' } },
+      {
+        type: 'response.completed',
+        response: {
+          id: 'resp_1',
+          status: 'completed',
+          output_text: JSON.stringify(messageReply),
+          ...(usage ? { usage } : {})
+        }
+      }
+    ),
+    { headers: { 'content-type': 'text/event-stream' } }
+  );
+}
+
+function urlOf(url: RequestInfo | URL): string {
+  return typeof url === 'string'
+    ? url
+    : url instanceof URL
+      ? url.href
+      : url.url;
+}
+
+interface Captured {
+  url: string;
+  body: Record<string, unknown>;
+}
+
+function captureFetch(respond: () => Response | Promise<Response>) {
+  const calls: Captured[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({
+        url: urlOf(url),
+        body: JSON.parse(init?.body as string) as Record<string, unknown>
+      });
+      return respond();
+    })
+  );
+  return calls;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('reply schema', () => {
+  it('uses no regex lookaround anywhere (Azure and Anthropic reject it)', () => {
+    const everyFlag = Object.fromEntries(
+      ROLLOUT_OPERATION_FLAGS.map(([, flag]) => [flag, 'true'])
+    );
+    const patterns: string[] = [];
+    const visit = (value: unknown) => {
+      if (Array.isArray(value)) return value.forEach(visit);
+      if (!value || typeof value !== 'object') return;
+      for (const [key, child] of Object.entries(value)) {
+        if (key === 'pattern' && typeof child === 'string')
+          patterns.push(child);
+        else visit(child);
+      }
+    };
+    visit(ASSISTANT_REPLY_JSON_SCHEMA);
+    visit(assistantReplySchemaFor(everyFlag));
+    expect(patterns.length).toBeGreaterThan(0);
+    for (const pattern of patterns) {
+      expect(pattern, pattern).not.toMatch(/\(\?(=|!|<=|<!)/);
+    }
+  });
+
+  it('still refuses a same-proposal alias where only a live body may go', () => {
+    const patterns = new Set<string>();
+    const visit = (value: unknown) => {
+      if (Array.isArray(value)) return value.forEach(visit);
+      if (!value || typeof value !== 'object') return;
+      const record = value as Record<string, unknown>;
+      const target = record.targetBodyId as Record<string, unknown> | undefined;
+      if (typeof target?.pattern === 'string') patterns.add(target.pattern);
+      Object.values(record).forEach(visit);
+    };
+    visit(ASSISTANT_REPLY_JSON_SCHEMA);
+    expect(patterns.size).toBe(1);
+    const schema = { type: 'string', pattern: [...patterns][0] };
+    expect(matchesAssistantSchema('$box_outer', schema)).toBe(false);
+    expect(matchesAssistantSchema('', schema)).toBe(false);
+    expect(matchesAssistantSchema('body_import_1', schema)).toBe(true);
+  });
+});
+
+describe('Premium route configuration', () => {
+  it('is absent until configured, so Free and self-hosted keep their model', () => {
+    expect(premiumAssistantRoute({ OPENROUTER_API_KEY: 'k' })).toBeUndefined();
+    expect(getAssistantStatus(PREMIUM_ENV)).toMatchObject({
+      model: 'nvidia/nemotron-3.5-super-vl:free'
+    });
+    expect(getAssistantStatus(PREMIUM_ENV).zeroDataRetention).toBeUndefined();
+    // Premium without a route uses the deployment model, as before.
+    expect(
+      getAssistantStatus({ OPENROUTER_API_KEY: 'k' }, { premium: true })
+    ).not.toHaveProperty('zeroDataRetention');
+  });
+
+  it('pins each model to one endpoint with default price ceilings', () => {
+    expect(premiumAssistantRoute(PREMIUM_ENV)).toEqual({
+      primary: {
+        model: 'thinkingmachines/inkling-2-mini',
+        providerOrder: 'primeintellect/flex'
+      },
+      fallback: {
+        model: 'minimax/minimax-m3.1-flash',
+        providerOrder: 'inferact-vllm/nvfp4'
+      },
+      maxPrice: { prompt: 0.1, completion: 0.4 }
+    });
+    expect(
+      premiumAssistantRoute({
+        ...PREMIUM_ENV,
+        AI_PREMIUM_MAX_PROMPT_PRICE: '0.05',
+        AI_PREMIUM_MAX_COMPLETION_PRICE: 'lots'
+      })?.maxPrice
+    ).toEqual({ prompt: 0.05, completion: 0.4 });
+    expect(getAssistantStatus(PREMIUM_ENV, { premium: true })).toEqual({
+      configured: true,
+      provider: 'openrouter',
+      model: 'thinkingmachines/inkling-2-mini',
+      reasoningEffort: 'high',
+      zeroDataRetention: true
+    });
+  });
+
+  it('fails closed on a route it cannot honor exactly', () => {
+    for (const overrides of [
+      { AI_PREMIUM_PROVIDER_ORDER: '' },
+      { AI_PREMIUM_PROVIDER_ORDER: 'primeintellect/flex, deepinfra' },
+      { AI_PREMIUM_MODEL: 'thinkingmachines/inkling-2-mini:free' },
+      { AI_PREMIUM_FALLBACK_PROVIDER_ORDER: '' },
+      { AI_PROVIDER: 'anthropic' as const },
+      { AI_BASE_URL: 'https://example.com/v1/responses' }
+    ]) {
+      const env = { ...PREMIUM_ENV, ...overrides };
+      expect(
+        () => premiumAssistantRoute(env),
+        JSON.stringify(overrides)
+      ).toThrow();
+      // Premium then reads as unconfigured, never as the Free route.
+      expect(getAssistantStatus(env, { premium: true })).toMatchObject({
+        configured: false,
+        zeroDataRetention: true
+      });
+    }
+    expect(() =>
+      premiumAssistantRoute({
+        OPENROUTER_API_KEY: 'k',
+        AI_PREMIUM_FALLBACK_MODEL: 'minimax/minimax-m3.1-flash',
+        AI_PREMIUM_FALLBACK_PROVIDER_ORDER: 'inferact-vllm/nvfp4'
+      })
+    ).toThrow();
+  });
+
+  it('asks OpenRouter for zero data retention on exactly one endpoint', () => {
+    const route = premiumAssistantRoute(PREMIUM_ENV)!;
+    expect(premiumProviderOptions(route, route.primary)).toEqual({
+      order: ['primeintellect/flex'],
+      allow_fallbacks: false,
+      zdr: true,
+      data_collection: 'deny',
+      require_parameters: true,
+      max_price: { prompt: 0.1, completion: 0.4 }
+    });
+  });
+});
+
+describe('Premium requests', () => {
+  const route = premiumAssistantRoute(PREMIUM_ENV)!;
+
+  it('send the primary model with the ZDR provider options', async () => {
+    const calls = captureFetch(() => completedStream());
+    const response = await streamAssistantProposal(
+      input,
+      PREMIUM_ENV,
+      'user',
+      undefined,
+      { premium: route, requestId: '11111111-1111-4111-8111-111111111111' }
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-openzcad-request-id')).toBe(
+      '11111111-1111-4111-8111-111111111111'
+    );
+    await response.text();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe('https://openrouter.ai/api/v1/responses');
+    expect(calls[0]!.body.model).toBe('thinkingmachines/inkling-2-mini');
+    expect(calls[0]!.body.provider).toEqual(
+      premiumProviderOptions(route, route.primary)
+    );
+  });
+
+  it('switch to the fallback model for a provider-failure retry', async () => {
+    const calls = captureFetch(() =>
+      Response.json({
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: { content: JSON.stringify(messageReply) }
+          }
+        ],
+        usage: { prompt_tokens: 100, completion_tokens: 20, cost: 0.0002 }
+      })
+    );
+    const settlement: AssistantStreamSettlement = {};
+    const response = await streamAssistantProposal(
+      input,
+      PREMIUM_ENV,
+      'user#r1',
+      undefined,
+      { premium: route, useFallback: true, settlement }
+    );
+    await response.text();
+    // MiniMax goes through the prompted-JSON chat path, still pinned.
+    expect(calls[0]!.url).toBe('https://openrouter.ai/api/v1/chat/completions');
+    expect(calls[0]!.body.model).toBe('minimax/minimax-m3.1-flash');
+    expect(calls[0]!.body.provider).toEqual(
+      premiumProviderOptions(route, route.fallback!)
+    );
+    expect(settlement).toEqual({
+      outcome: 'completed',
+      usage: { costUsd: 0.0002, inputTokens: 100, outputTokens: 20 }
+    });
+  });
+
+  it('leave Free and personal keys on their own route', async () => {
+    const calls = captureFetch(() => completedStream());
+    await (await streamAssistantProposal(input, PREMIUM_ENV, 'user')).text();
+    expect(calls[0]!.body.model).toBe('nvidia/nemotron-3.5-super-vl:free');
+    expect(calls[0]!.body.provider).not.toHaveProperty('zdr');
+    // A personal key keeps its model even for a Premium account.
+    await (
+      await streamAssistantProposal(
+        input,
+        PREMIUM_ENV,
+        'user',
+        {
+          provider: 'openrouter',
+          apiKey: 'personal',
+          model: 'openai/gpt-6-luna',
+          reasoningEffort: 'high',
+          maxOutputTokens: 8_000,
+          timeoutMs: 30_000,
+          customInstructions: ''
+        },
+        { premium: route }
+      )
+    ).text();
+    expect(calls[1]!.body.model).toBe('openai/gpt-6-luna');
+    expect(calls[1]!.body.provider).not.toHaveProperty('zdr');
+  });
+
+  it('report the provider spend from response.completed', async () => {
+    captureFetch(() =>
+      completedStream({ input_tokens: 2_000, output_tokens: 500, cost: 0.0012 })
+    );
+    const settlement: AssistantStreamSettlement = {};
+    const response = await streamAssistantProposal(
+      input,
+      PREMIUM_ENV,
+      'user',
+      undefined,
+      { premium: route, settlement }
+    );
+    await response.text();
+    expect(settlement).toEqual({
+      outcome: 'completed',
+      usage: { costUsd: 0.0012, inputTokens: 2_000, outputTokens: 500 }
+    });
+  });
+});
+
+describe('stalled provider streams', () => {
+  const env = { ...PREMIUM_ENV, AI_STREAM_IDLE_TIMEOUT_MS: '1000' };
+
+  it('end a stream that sends one event and then hangs', async () => {
+    let cancelled = false;
+    captureFetch(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                new TextEncoder().encode(
+                  sse({ type: 'response.created', response: { id: 'resp_1' } })
+                )
+              );
+              // …and nothing more, ever: only OpenRouter's keep-alive
+              // comment, which must not count as progress.
+              controller.enqueue(
+                new TextEncoder().encode(': OPENROUTER PROCESSING\n\n')
+              );
+            },
+            cancel() {
+              cancelled = true;
+            }
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        )
+    );
+    const settlement: AssistantStreamSettlement = {};
+    const started = Date.now();
+    const response = await streamAssistantProposal(
+      input,
+      env,
+      'user',
+      undefined,
+      {
+        settlement
+      }
+    );
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(900);
+    expect(elapsed).toBeLessThan(5_000);
+    const events = text
+      .split('\n\n')
+      .filter(Boolean)
+      .map(
+        (block) =>
+          JSON.parse(block.replace(/^data: /, '')) as {
+            type: string;
+            response?: { error?: { code?: string } };
+          }
+      );
+    expect(events.at(-1)).toEqual({
+      type: 'response.failed',
+      response: { status: 'failed', error: { code: STALLED_STREAM_CODE } }
+    });
+    expect(settlement.outcome).toBe('stalled');
+    expect(cancelled).toBe(true);
+  }, 10_000);
+
+  it('answer a stall before the first event with its own code', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        (_url: RequestInfo | URL, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('aborted', 'AbortError'))
+            );
+          })
+      )
+    );
+    const response = await streamAssistantProposal(input, env, 'user');
+    expect(response.status).toBe(504);
+    expect(await response.json()).toMatchObject({
+      code: 'AI_UPSTREAM_STALLED'
+    });
+  }, 10_000);
+
+  it('end a request at its deadline even while events keep arriving', async () => {
+    const watchdog = createProviderWatchdog({ idleMs: 1_000, totalMs: 300 });
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        timer = setInterval(
+          () =>
+            controller.enqueue(
+              new TextEncoder().encode(sse({ type: 'response.in_progress' }))
+            ),
+          50
+        );
+      },
+      cancel() {
+        clearInterval(timer);
+      }
+    });
+    const text = await new Response(watchdog.watch(body, 'sse')).text();
+    clearInterval(timer);
+    expect(watchdog.reason).toBe('timeout');
+    expect(watchdog.signal.aborted).toBe(true);
+    expect(text).toContain('"code":"stream_timeout"');
+  });
+
+  it('let a healthy stream finish and stop its clocks', async () => {
+    const watchdog = createProviderWatchdog({ idleMs: 200, totalMs: 400 });
+    const text = await new Response(
+      watchdog.watch(
+        new Response(sse({ type: 'response.completed' })).body!,
+        'sse'
+      )
+    ).text();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(watchdog.reason).toBeUndefined();
+    expect(watchdog.signal.aborted).toBe(false);
+    expect(text).toBe(sse({ type: 'response.completed' }));
+  });
+});

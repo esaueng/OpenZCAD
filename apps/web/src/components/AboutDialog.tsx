@@ -97,8 +97,11 @@ export function PlansTable() {
         </tbody>
       </table>
       <p className="about-note">
-        Premium is available by invitation during the beta; paid plans are on
-        the way. Settings › Account shows your own allowances.
+        A message to the assistant costs 1 credit, or 3 with drawings attached;
+        credits reset on the 1st of each month. Premium&rsquo;s assistant runs
+        on providers that keep no data and do not train on it. Premium is
+        available by invitation during the beta; paid plans ($10 a month or $50
+        a year) are on the way. Settings › Account shows your own allowances.
       </p>
       <button type="button" className="primary about-upgrade" disabled>
         Upgrade · coming soon

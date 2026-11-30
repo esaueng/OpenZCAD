@@ -74,6 +74,7 @@ import { serveAssetFallback } from './assetFallback';
 import { JsonComplexityGuard } from '@openzcad/shared';
 import {
   accountEntitlements,
+  accountTier,
   drainPendingObjects,
   PENDING_OBJECT_GRACE_MS,
   isShareLinkCommentsReady,
@@ -151,14 +152,29 @@ import {
   getAssistantStatus,
   HttpAssistantConfigurationError,
   maxOutputTokensFor,
+  premiumAssistantRoute,
   streamAssistantProposal,
   testAssistantConnection,
-  timeoutFor
+  timeoutFor,
+  type PremiumAssistantRoute
 } from './assistant';
 import {
   acquireAssistantPermit,
-  assistantQuotaCost
+  assistantQuotaCost,
+  creditAllowance,
+  creditStorageReady
 } from './assistantRateLimit';
+import {
+  assistantCreditCost,
+  readAssistantCredits,
+  refundAssistantCredits,
+  settleAssistantAttempt,
+  type AssistantAttemptOutcome
+} from './assistantCredits';
+import type {
+  AssistantStreamSettlement,
+  AssistantUsage
+} from './assistantStreamDiagnostics';
 import {
   assistantProviderIdentity,
   authenticateBrowserSession,
@@ -566,6 +582,67 @@ function json(
     status,
     headers
   });
+}
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/**
+ * The request id a retry names, from `x-openzcad-retry-of`. Only a retry
+ * (`retryAttempt: 1`) may name one; without it a request is a new message.
+ */
+function assistantRetryOf(
+  request: Request,
+  retryAttempt: 0 | 1
+): string | undefined {
+  const value = request.headers.get('x-openzcad-retry-of')?.trim();
+  if (!value) return undefined;
+  if (retryAttempt !== 1 || !UUID_PATTERN.test(value)) {
+    throw new HttpError(400, 'Invalid assistant retry.');
+  }
+  return value.toLowerCase();
+}
+
+/** What an attempt that answered with an error did, for the ledger. */
+async function failedResponseOutcome(
+  response: Response
+): Promise<AssistantAttemptOutcome> {
+  const body = (await response
+    .clone()
+    .json()
+    .catch(() => null)) as { code?: unknown } | null;
+  switch (body?.code) {
+    case 'AI_NOT_CONFIGURED':
+    case 'AI_PROVIDER_NOT_CONFIGURED':
+      return 'config_error';
+    case 'AI_UPSTREAM_STALLED':
+      return 'stalled';
+    case 'AI_UPSTREAM_TIMEOUT':
+      return 'timeout';
+    default:
+      return 'provider_error';
+  }
+}
+
+/**
+ * One attempt's provider spend in millionths of a dollar: OpenRouter's own
+ * `usage.cost`, or for Premium the token counts at its price ceilings (an
+ * upper bound) when a response reports tokens but no cost.
+ */
+function attemptCostMicroUsd(
+  usage: AssistantUsage,
+  premium: PremiumAssistantRoute | undefined
+): number | undefined {
+  if (usage.costUsd !== undefined) return usage.costUsd * 1_000_000;
+  if (!premium) return undefined;
+  if (usage.inputTokens === undefined && usage.outputTokens === undefined) {
+    return undefined;
+  }
+  // USD per million tokens times tokens is millionths of a dollar.
+  return (
+    (usage.inputTokens ?? 0) * premium.maxPrice.prompt +
+    (usage.outputTokens ?? 0) * premium.maxPrice.completion
+  );
 }
 
 function assistantNotConfigured(): Response {
@@ -1785,9 +1862,23 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         env,
         identity.email
       );
+      // The month's credits apply to the deployment's assistant only: a
+      // personal key pays for itself.
+      const credits =
+        settings.effectiveAssistant.source === 'deployment' &&
+        env.ENVIRONMENT !== 'development' &&
+        env.DB &&
+        (await creditStorageReady(env.DB))
+          ? await readAssistantCredits(
+              env.DB,
+              identity.userId,
+              creditAllowance(env, identity.email)
+            ).catch(() => undefined)
+          : undefined;
       return json({
         ...settings.effectiveAssistant,
-        credential: settings.credential
+        credential: settings.credential,
+        ...(credits ? { credits } : {})
       });
     } catch (error) {
       if (error instanceof AuthenticationError && error.failure === 'missing') {
@@ -1861,15 +1952,67 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     const providerIdentity = await assistantProviderIdentity(userId, env);
     const maxOutputTokens =
       assistant.runtime?.maxOutputTokens ?? maxOutputTokensFor(env);
+    const deploymentFunded = assistant.effective.source === 'deployment';
+    // Premium's zero-data-retention route, from the verified tier. A route
+    // the deployment cannot honor exactly refuses instead of falling back.
+    let premium: PremiumAssistantRoute | undefined;
+    if (
+      deploymentFunded &&
+      !assistant.runtime &&
+      accountTier(env, identity.email) === 'premium'
+    ) {
+      try {
+        premium = premiumAssistantRoute(env);
+      } catch {
+        return assistantNotConfigured();
+      }
+    }
+    // The one free retry names the attempt it retries, by the request id
+    // that attempt's response carried; the ledger binds it once.
+    const retryOf = assistantRetryOf(request, payload.retryAttempt);
+    const retryReason = request.headers.get('x-openzcad-retry-reason');
+    const requestId = crypto.randomUUID();
     const permit = await acquireAssistantPermit(request, userId, env, {
       cost: assistantQuotaCost(payload.attachments.length, maxOutputTokens),
       leaseMs: assistant.runtime?.timeoutMs ?? timeoutFor(env),
-      deploymentFunded: assistant.effective.source === 'deployment',
-      email: identity.email
+      deploymentFunded,
+      email: identity.email,
+      ...(deploymentFunded
+        ? {
+            credits: {
+              requestId,
+              cost: assistantCreditCost(payload.attachments.length),
+              ...(retryOf ? { retryOf } : {})
+            }
+          }
+        : {})
     });
     if (!permit.allowed) {
       return permit.response;
     }
+    const charge = permit.charge;
+    const settle = (
+      outcome: AssistantAttemptOutcome,
+      usage?: AssistantUsage
+    ): Promise<void> => {
+      if (premium && outcome === 'completed' && !usage) {
+        // The spend ceiling cannot count a reply that reported no usage.
+        console.warn('AI Premium reply reported no usage.', { requestId });
+      }
+      return charge && env.DB
+        ? settleAssistantAttempt(env.DB, {
+            userId,
+            chargeRequestId: charge.requestId,
+            period: charge.period,
+            isRetry: charge.isRetry,
+            outcome,
+            ...(usage
+              ? { costMicroUsd: attemptCostMicroUsd(usage, premium) }
+              : {})
+          })
+        : Promise.resolve();
+    };
+    const settlement: AssistantStreamSettlement = {};
     let response: Response;
     try {
       if (consent) {
@@ -1891,17 +2034,83 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         { ...payload, encryptedProject: consent !== null },
         env,
         assistantSafetyIdentifier(providerIdentity, payload.retryAttempt),
-        withRequestCustomInstructions(assistant.runtime, payload)
+        withRequestCustomInstructions(assistant.runtime, payload),
+        {
+          requestId,
+          ...(premium ? { premium } : {}),
+          // A provider failure retries on the fallback model. An encrypted
+          // project's consent names one model, so it stays on that one.
+          useFallback:
+            payload.retryAttempt === 1 &&
+            retryReason === 'provider' &&
+            consent === null,
+          settlement
+        }
       );
     } catch (error) {
+      // Refused before anything reached the provider: nothing to retry.
+      await settle('config_error');
       await permit.release();
       throw error;
     }
+    if (charge) {
+      // The browser asks for a refund only for a message that was charged.
+      response.headers.set(
+        'x-openzcad-credits',
+        charge.isRetry ? 'retry' : 'charged'
+      );
+    }
     if (!response.ok || !response.body) {
+      await settle(await failedResponseOutcome(response));
       await permit.release();
       return response;
     }
-    return permit.track(response);
+    return permit.track(
+      response,
+      charge
+        ? () => settle(settlement.outcome ?? 'cancelled', settlement.usage)
+        : undefined
+    );
+  }
+
+  if (
+    request.method === 'POST' &&
+    pathname === '/api/assistant/credits/refunds'
+  ) {
+    const session = await authenticateRequest(request, env);
+    await enforceAccountWriteRateLimit(env, session.userId);
+    await assertAccountNotErasing(env.DB, session.userId);
+    const body = await readJsonBody(request, 1024);
+    const requestId =
+      body && typeof body === 'object' && !Array.isArray(body)
+        ? (body as Record<string, unknown>).requestId
+        : undefined;
+    if (typeof requestId !== 'string' || !UUID_PATTERN.test(requestId)) {
+      return json(
+        { error: '"requestId" must be a request id.', code: 'BAD_REQUEST' },
+        400
+      );
+    }
+    if (!env.DB || !(await creditStorageReady(env.DB))) {
+      return json(
+        {
+          error: 'Assistant credits are not available on this deployment.',
+          code: 'AI_CREDITS_UNAVAILABLE'
+        },
+        503
+      );
+    }
+    const result = await refundAssistantCredits(
+      env.DB,
+      session.userId,
+      requestId,
+      creditAllowance(env, session.email)
+    );
+    return json(
+      result.refunded
+        ? { refunded: true, credits: result.balance }
+        : { refunded: false, reason: result.reason, credits: result.balance }
+    );
   }
 
   const session = await authenticateRequest(request, env);

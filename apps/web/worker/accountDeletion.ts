@@ -43,6 +43,7 @@ import { libraryFolderErasureStatements } from './libraryFolderSets';
 import { shareLinkNameErasureStatements } from './shareLinkNames';
 import { invitationTombstoneErasureStatements } from './e2eeInvitationTombstones';
 import { deviceLastUsedErasureStatements } from './e2eeDeviceLastUsed';
+import { aiCreditErasureStatements } from './assistantCredits';
 import {
   isAccountErasureReady,
   isProjectObjectStorageReady
@@ -761,6 +762,8 @@ export async function deleteAccountData(
         ...(await invitationTombstoneErasureStatements(db, session.userId)),
         // Devices' last-used days (migration 0069), when the table exists.
         ...(await deviceLastUsedErasureStatements(db, session.userId)),
+        // Assistant credits (migration 0070): only with the account.
+        ...(await aiCreditErasureStatements(db, session.userId, input.scope)),
         // L08 encrypted comment logs this account wrote (migration 0060),
         // when the table exists.
         ...(input.scope === 'all' &&

@@ -4,7 +4,11 @@ export {
   accountEntitlements,
   accountTier,
   accountAiLimits,
-  syncStoredAccountLimits
+  premiumMonthlyCostCeilingMicroUsd,
+  syncStoredAccountLimits,
+  FREE_MONTHLY_AI_CREDITS,
+  PREMIUM_MONTHLY_AI_CREDITS,
+  DEFAULT_PREMIUM_MONTHLY_COST_CEILING_USD
 } from './account-tiers';
 import {
   E2EE_MIGRATION_CODES,
@@ -337,6 +341,29 @@ export interface CloudflareEnv {
    */
   AI_MAX_OUTPUT_TOKENS?: string;
   AI_TIMEOUT_MS?: string;
+  /**
+   * Longest wait, in milliseconds, for a provider stream's first event and
+   * between events before the Worker ends it as stalled (default 45000).
+   */
+  AI_STREAM_IDLE_TIMEOUT_MS?: string;
+  /**
+   * Premium's zero-data-retention route. Unset, Premium uses the deployment
+   * model like Free. Each model is pinned to one OpenRouter endpoint tag
+   * (`provider/tag`) with fallbacks, data collection and retention off.
+   */
+  AI_PREMIUM_MODEL?: string;
+  AI_PREMIUM_PROVIDER_ORDER?: string;
+  /** Used for the one retry after a provider error, stall or timeout. */
+  AI_PREMIUM_FALLBACK_MODEL?: string;
+  AI_PREMIUM_FALLBACK_PROVIDER_ORDER?: string;
+  /** Per-request OpenRouter price ceilings, US dollars per million tokens. */
+  AI_PREMIUM_MAX_PROMPT_PRICE?: string;
+  AI_PREMIUM_MAX_COMPLETION_PRICE?: string;
+  /** Monthly assistant credits: Free (default 25) and Premium (default 250). */
+  AI_MONTHLY_CREDITS?: string;
+  AI_PREMIUM_MONTHLY_CREDITS?: string;
+  /** Premium's hidden monthly provider spend ceiling in US dollars (1.50). */
+  AI_PREMIUM_MONTHLY_COST_CEILING_USD?: string;
   /** Secret used to HMAC public assistant identities. */
   AI_IDENTITY_PEPPER?: string;
   /** Comma-separated authenticated emails allowed to use deployment AI spend. */

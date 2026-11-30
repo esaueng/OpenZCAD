@@ -81,8 +81,38 @@ export function accountAiLimits(env: CloudflareEnv, email?: string) {
       env.AI_RATE_LIMIT_WINDOW_SECONDS,
       600,
       86_400
+    ),
+    // The user-facing allowance (migration 0070): credits per calendar month
+    // (UTC). A message costs 1, or 3 with drawings attached. The window
+    // quotas above stay as internal burst guards.
+    monthlyCredits: positiveInteger(
+      premium ? env.AI_PREMIUM_MONTHLY_CREDITS : env.AI_MONTHLY_CREDITS,
+      premium ? PREMIUM_MONTHLY_AI_CREDITS : FREE_MONTHLY_AI_CREDITS,
+      1_000_000
     )
   };
+}
+
+/** Default monthly assistant credits: Free 25, Premium 250. */
+export const FREE_MONTHLY_AI_CREDITS = 25;
+export const PREMIUM_MONTHLY_AI_CREDITS = 250;
+
+/** Premium's hidden monthly provider spend ceiling, in US dollars. */
+export const DEFAULT_PREMIUM_MONTHLY_COST_CEILING_USD = 1.5;
+
+/**
+ * The provider spend, in millionths of a dollar, after which Premium stops
+ * for the month whatever credits remain. Free runs on a zero-price model
+ * and has none. Invalid configuration falls back to the default.
+ */
+export function premiumMonthlyCostCeilingMicroUsd(env: CloudflareEnv): number {
+  const raw = env.AI_PREMIUM_MONTHLY_COST_CEILING_USD?.trim();
+  const parsed = raw && /^\d+(\.\d+)?$/.test(raw) ? Number(raw) : NaN;
+  const usd =
+    Number.isFinite(parsed) && parsed > 0 && parsed <= 1_000
+      ? parsed
+      : DEFAULT_PREMIUM_MONTHLY_COST_CEILING_USD;
+  return Math.round(usd * 1_000_000);
 }
 
 /** What this server computes: always with the single storage allowance. */
@@ -119,7 +149,8 @@ export function accountEntitlements(
       requestLimit: ai.accountRequestLimit,
       costLimitUnits: ai.accountCostLimit,
       windowSeconds: ai.windowSeconds,
-      concurrencyLimit: ai.accountConcurrencyLimit
+      concurrencyLimit: ai.accountConcurrencyLimit,
+      monthlyCredits: ai.monthlyCredits
     }
   };
 }

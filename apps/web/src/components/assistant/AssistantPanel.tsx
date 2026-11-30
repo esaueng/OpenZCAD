@@ -1,5 +1,6 @@
 import type { EditAnalysisRequest } from '@openzcad/shared';
 import {
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -44,10 +45,15 @@ import {
 } from '@openzcad/shared';
 import {
   AssistantStreamError,
+  creditsExhaustedMessage,
+  formatCreditReset,
   loadAssistantStatus,
   streamAssistantReply,
+  type AssistantCreditStatus,
   type AssistantStatus
 } from '../../lib/assistantStream';
+import { lazyWithStaleChunkNotice } from '../../lib/staleChunk';
+import { PREMIUM_PLAN } from '../../lib/planAllowances';
 import {
   allQuestionsAnswered,
   assistantReducer,
@@ -121,6 +127,29 @@ import {
   AssistantConsentChip,
   AssistantConsentDialog
 } from './AssistantConsentDialog';
+
+/** About › Plans, which a Free account out of credits is pointed to. */
+const AboutDialog = lazyWithStaleChunkNotice(() =>
+  import('../AboutDialog').then((module) => ({
+    default: module.AboutDialog
+  }))
+);
+
+/** Premium's monthly credits as the out-of-credits notice names them. */
+const PREMIUM_CREDITS_LABEL = `${PREMIUM_PLAN.aiMonthlyCredits.toLocaleString()} credits a month`;
+
+/** What a message costs: 1 credit, or 3 with drawings attached. */
+export function messageCreditCost(attachmentCount: number): number {
+  return attachmentCount > 0 ? 3 : 1;
+}
+
+/** Preflight refusals a regenerated reply cannot fix. */
+function preflightRetryable(reason: string): boolean {
+  return (
+    !reason.startsWith('The document changed during exact AI preflight') &&
+    !reason.startsWith('In Draw the assistant edits the sheet only')
+  );
+}
 
 /** A request an encrypted project's consent did not let leave the device. */
 export const ASSISTANT_CONSENT_NOT_GIVEN =
@@ -456,6 +485,10 @@ export function AssistantPanel({
       ? refreshedStatus.status
       : (effectiveAssistant ?? loadedStatus);
   const [statusError, setStatusError] = useState<string | null>(null);
+  // This month's credits for the deployment's assistant, as the Worker last
+  // reported them; refreshed after every turn that reached it.
+  const [credits, setCredits] = useState<AssistantCreditStatus | null>(null);
+  const [plansOpen, setPlansOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [applyingEntryId, setApplyingEntryId] = useState<string | null>(null);
   const [progress, setProgress] = useState<AssistantProgress>({
@@ -768,6 +801,7 @@ export function AssistantPanel({
       .then((next) => {
         if (controller.signal.aborted) return;
         setStatus(next);
+        if (next.credits) setCredits(next.credits);
       })
       .catch(() => {
         // The raw reason ("status check failed (503)", "Failed to fetch") is
@@ -780,6 +814,23 @@ export function AssistantPanel({
       });
     return () => controller.abort();
   }, [effectiveAssistant]);
+
+  // The deployment's assistant spends this month's credits; a personal key
+  // pays for itself, so it shows none.
+  const refreshCredits = useCallback(() => {
+    if (!signedIn) return;
+    void loadAssistantStatus()
+      .then((next) => setCredits(next.credits ?? null))
+      .catch(() => {
+        // The line keeps its last reading; the next turn refreshes it.
+      });
+  }, [signedIn]);
+  const deploymentSource = effectiveAssistant?.source === 'deployment';
+  useEffect(() => {
+    // Settings' status carries no credits; the assistant's own status does.
+    if (deploymentSource) refreshCredits();
+    else if (effectiveAssistant) setCredits(null);
+  }, [deploymentSource, effectiveAssistant, refreshCredits]);
 
   // Opening a project brings its conversation with it. A turn in flight belongs
   // to the document that asked for it, so switching projects cancels it rather
@@ -979,6 +1030,7 @@ export function AssistantPanel({
       });
       setAnnouncement('The assistant is thinking.');
 
+      let reachedProvider = false;
       try {
         const allEdgesFillet =
           attachments.length === 0 && !answers
@@ -1034,6 +1086,7 @@ export function AssistantPanel({
         // One immutable snapshot per turn: if the selection or document changes
         // while the provider is thinking, this turn still means what it meant
         // when it was sent.
+        reachedProvider = true;
         const reply = await streamAssistantReply(
           {
             prompt: text,
@@ -1065,17 +1118,28 @@ export function AssistantPanel({
             signal: controller.signal,
             // The reply is one JSON object, so until it closes the only honest
             // progress is the fields already on the wire.
-            onDelta: (partial) => setProgress(readAssistantProgress(partial))
+            onDelta: (partial) => setProgress(readAssistantProgress(partial)),
+            // The exact preflight decides before the reply is shown. A
+            // refusal the model can fix (an unknown identifier, a build
+            // warning) uses the message's one free retry, told what failed.
+            check: async (candidate) => {
+              if (candidate.kind !== 'patch') return { ok: true };
+              const preview = await onPreview(candidate.proposal);
+              if (preview.ok) return { ok: true };
+              return {
+                ok: false,
+                error: new Error(
+                  `The proposed change did not pass exact geometry preflight. Nothing was changed.\n\n${withoutFeatureLead(preview.reason, preview.featureName).text}`
+                ),
+                ...(preflightRetryable(preview.reason)
+                  ? {
+                      feedback: `The app's exact geometry preflight refused the patch: ${preview.reason}`
+                    }
+                  : {})
+              };
+            }
           }
         );
-        if (reply.kind === 'patch') {
-          const preview = await onPreview(reply.proposal);
-          if (!preview.ok) {
-            throw new Error(
-              `The proposed change did not pass exact geometry preflight. Nothing was changed.\n\n${withoutFeatureLead(preview.reason, preview.featureName).text}`
-            );
-          }
-        }
         const entryId = nextEntryId('reply');
         dispatch({
           type: 'reply',
@@ -1088,6 +1152,13 @@ export function AssistantPanel({
         }
         setAnnouncement(announcementFor(reply));
       } catch (error) {
+        if (
+          error instanceof AssistantStreamError &&
+          error.code === 'AI_CREDITS_EXHAUSTED' &&
+          error.credits
+        ) {
+          setCredits(error.credits);
+        }
         if (
           !controller.signal.aborted &&
           error instanceof AssistantStreamError &&
@@ -1117,6 +1188,9 @@ export function AssistantPanel({
           message
         });
         setAnnouncement(`Failed. ${message.split('\n')[0]}`);
+      } finally {
+        // Charged, retried or refunded: the line says what is left now.
+        if (reachedProvider && !controller.signal.aborted) refreshCredits();
       }
     },
     [
@@ -1127,7 +1201,8 @@ export function AssistantPanel({
       drawingDigest,
       findDirectSuggestion,
       ensureConsent,
-      effectiveAssistant
+      effectiveAssistant,
+      refreshCredits
     ]
   );
 
@@ -1904,6 +1979,31 @@ export function AssistantPanel({
             {statusNotice}
           </p>
         )}
+        {configured && credits && credits.remaining === 0 && (
+          <p className="assistant-notice assistant-credits-out" role="status">
+            {creditsExhaustedMessage(credits)}
+            {credits.plan === 'free' && (
+              <>
+                {' '}
+                Premium includes {PREMIUM_CREDITS_LABEL}.{' '}
+                <button
+                  type="button"
+                  className="assistant-link"
+                  onClick={() => setPlansOpen(true)}
+                >
+                  See plans
+                </button>
+              </>
+            )}
+          </p>
+        )}
+        {configured && credits && credits.remaining > 0 && (
+          <p className="assistant-credits">
+            {credits.remaining.toLocaleString()} of{' '}
+            {credits.total.toLocaleString()} credits left · resets{' '}
+            {formatCreditReset(credits.resetsAt)}
+          </p>
+        )}
         {configured && consent?.status.kind === 'locked' && (
           <p className="assistant-notice" role="status">
             {ASSISTANT_CONSENT_LOCKED_NOTICE}
@@ -1942,7 +2042,7 @@ export function AssistantPanel({
             ))}
             <span className="assistant-pending-hint">
               {configured
-                ? 'attached to the next ask · Enter sends without words'
+                ? `attached to the next ask${credits ? ` · ${messageCreditCost(pending.length)} credits` : ''} · Enter sends without words`
                 : 'attached to the next ask'}
             </span>
           </div>
@@ -2056,6 +2156,11 @@ export function AssistantPanel({
         />
       )}
       {confirmDialog}
+      {plansOpen && (
+        <Suspense fallback={null}>
+          <AboutDialog initialTab="plans" onClose={() => setPlansOpen(false)} />
+        </Suspense>
+      )}
     </section>
   );
 }

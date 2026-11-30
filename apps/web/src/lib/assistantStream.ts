@@ -18,7 +18,8 @@ import {
 import {
   CONSENTED_ASSISTANT_PROPOSAL_PATH,
   ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
-  assistantConsentVersion
+  assistantConsentVersion,
+  type AssistantCreditStatus
 } from '@openzcad/shared';
 import { loadLocalAppSettings } from './appSettings';
 import {
@@ -31,20 +32,43 @@ import {
   type AssistantSendConsent
 } from './projectWriteGate';
 
+/** What the caller's own check of a reply (the exact preflight) found. */
+export type AssistantReplyCheck =
+  | { ok: true }
+  | {
+      ok: false;
+      /** Thrown as it is when the message has no retry left. */
+      error: Error;
+      /**
+       * What went wrong, in words the model can act on. Present only when
+       * a regenerated reply could fix it; the message's one free retry then
+       * sends it back with the request.
+       */
+      feedback?: string;
+    };
+
 interface AssistantStreamOptions {
   signal?: AbortSignal;
   onDelta?(text: string): void;
+  /**
+   * Checks a reply before it is returned. A failure with feedback uses the
+   * message's one free retry, the failure appended to the request.
+   */
+  check?(reply: AssistantReply): Promise<AssistantReplyCheck>;
 }
 
 export type AssistantStreamErrorCode =
   | 'AI_E2EE_PROJECT'
   | typeof ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE
+  | 'AI_CREDITS_EXHAUSTED'
   | 'AI_EMPTY_REPLY'
   | 'AI_INVALID_JSON'
   | 'AI_INVALID_REPLY'
   | 'AI_OPERATION_DISABLED'
   | 'AI_OUTPUT_INCOMPLETE'
   | 'AI_PROVIDER_STREAM_ERROR'
+  | 'AI_PROVIDER_UNAVAILABLE'
+  | 'AI_RETRY_NOT_ALLOWED'
   | 'AI_STREAM_CONNECTION'
   | 'AI_STREAM_PROTOCOL'
   | 'AI_STREAM_TRUNCATED';
@@ -75,16 +99,48 @@ function messageWithReference(
 export class AssistantStreamError extends Error {
   readonly code: AssistantStreamErrorCode;
   readonly requestId?: string;
+  /** The code a provider's failure event named, when it named one. */
+  readonly providerCode?: string;
+  /** What failed, for a retry to tell the model; never shown. */
+  readonly feedback?: string;
+  /** This month's credits, when the Worker refused for want of them. */
+  readonly credits?: AssistantCreditStatus;
 
   constructor(
     code: AssistantStreamErrorCode,
     message: string,
-    requestId?: string
+    requestId?: string,
+    details: {
+      providerCode?: string;
+      feedback?: string;
+      credits?: AssistantCreditStatus;
+    } = {}
   ) {
     super(messageWithReference(message, requestId));
     this.name = 'AssistantStreamError';
     this.code = code;
     this.requestId = requestId;
+    if (details.providerCode) this.providerCode = details.providerCode;
+    if (details.feedback) this.feedback = details.feedback;
+    if (details.credits) this.credits = details.credits;
+  }
+}
+
+/**
+ * A reply the caller's check refused. Its message is the check's own error,
+ * unchanged; the request id ties a retry or refund to the charged message.
+ */
+export class AssistantReplyCheckError extends Error {
+  readonly requestId?: string;
+  readonly feedback?: string;
+  readonly failure: Error;
+
+  constructor(failure: Error, requestId?: string, feedback?: string) {
+    super(failure.message);
+    this.name = 'AssistantReplyCheckError';
+    this.failure = failure;
+    this.requestId = requestId;
+    if (feedback) this.feedback = feedback;
   }
 }
 
@@ -119,6 +175,45 @@ export interface AssistantStatus {
   encryptedProjectMayTrain?: true;
   /** Where requests go; an encrypted project's consent binds it. */
   endpoint?: string;
+  /** Premium's built-in route: zero data retention, no data collection. */
+  zeroDataRetention?: true;
+  /** This month's credits, for the deployment's assistant only. */
+  credits?: AssistantCreditStatus;
+}
+
+export type { AssistantCreditStatus };
+
+function creditStatus(value: unknown): AssistantCreditStatus | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  const count = (field: unknown) =>
+    typeof field === 'number' && Number.isFinite(field) && field >= 0
+      ? Math.floor(field)
+      : undefined;
+  const used = count(record.used);
+  const total = count(record.total);
+  const remaining = count(record.remaining);
+  const resetsAt =
+    typeof record.resetsAt === 'string' &&
+    Number.isFinite(Date.parse(record.resetsAt))
+      ? record.resetsAt
+      : undefined;
+  return used === undefined ||
+    total === undefined ||
+    remaining === undefined ||
+    resetsAt === undefined
+    ? undefined
+    : {
+        used,
+        total,
+        remaining,
+        resetsAt,
+        ...(record.plan === 'free' || record.plan === 'premium'
+          ? { plan: record.plan }
+          : {})
+      };
 }
 
 function outputTextFromPart(part: unknown): string | undefined {
@@ -222,7 +317,11 @@ export function normalizeAssistantStatus(raw: unknown): AssistantStatus {
     ...(value.encryptedProjectMayTrain === true
       ? { encryptedProjectMayTrain: true }
       : {}),
-    ...(typeof value.endpoint === 'string' ? { endpoint: value.endpoint } : {})
+    ...(typeof value.endpoint === 'string' ? { endpoint: value.endpoint } : {}),
+    ...(value.zeroDataRetention === true ? { zeroDataRetention: true } : {}),
+    ...(creditStatus(value.credits)
+      ? { credits: creditStatus(value.credits) }
+      : {})
   };
 }
 
@@ -251,7 +350,12 @@ const STREAM_FAILURE_MESSAGES: Readonly<Record<string, string>> = {
     'The AI provider finished without a reply. Try again, lower the reasoning effort, or choose another model in Settings.',
   rate_limit_exceeded:
     "The AI provider's rate or spending limit was reached. Check provider usage and billing, or try again later.",
-  server_error: 'The AI provider is temporarily unavailable. Try again later.'
+  server_error: 'The AI provider is temporarily unavailable. Try again later.',
+  // Written by the Worker's watchdog (`assistantStreamWatchdog.ts`).
+  stream_stalled:
+    'The AI provider stopped responding before the proposal was complete. Try again later.',
+  stream_timeout:
+    'The modeling assistant timed out before the proposal was complete. Try a simpler request.'
 };
 
 /** Mirrors `UNVERIFIED_STREAM_EVENT` in the Worker's stream gate. */
@@ -292,12 +396,17 @@ export function readAssistantEvent(
   if (value.type === WORKER_REPLY_REJECTED_EVENT) {
     // Written by the Worker, which replaces any provider event in its
     // namespace, after it refused the reply (a rollout-disabled operation).
-    throw new AssistantStreamError(
-      'AI_OPERATION_DISABLED',
+    const message =
       typeof value.message === 'string' && value.message.trim()
         ? value.message.trim().slice(0, 600)
-        : 'The modeling assistant proposed an operation that is turned off for this deployment.',
-      requestId
+        : 'The modeling assistant proposed an operation that is turned off for this deployment.';
+    throw new AssistantStreamError(
+      'AI_OPERATION_DISABLED',
+      message,
+      requestId,
+      {
+        feedback: `${message} Use only the operations the schema lists.`
+      }
     );
   }
   const delta = eventTextDelta(value);
@@ -359,12 +468,23 @@ export function readAssistantEvent(
         requestId
       );
     }
+    const failureError =
+      failure.error &&
+      typeof failure.error === 'object' &&
+      !Array.isArray(failure.error)
+        ? (failure.error as Record<string, unknown>)
+        : undefined;
+    const providerCode = failureError?.code ?? failure.code;
     throw new AssistantStreamError(
       value.type === 'response.incomplete' || response?.status === 'incomplete'
         ? 'AI_OUTPUT_INCOMPLETE'
         : 'AI_PROVIDER_STREAM_ERROR',
       streamFailureMessage(value, failure),
-      requestId
+      requestId,
+      typeof providerCode === 'string' &&
+        Object.hasOwn(STREAM_FAILURE_MESSAGES, providerCode)
+        ? { providerCode }
+        : {}
     );
   }
   const responseText = outputTextFromResponse(response);
@@ -400,29 +520,192 @@ const RETRYABLE_STREAM_CODES: ReadonlySet<AssistantStreamErrorCode> = new Set([
   // routed elsewhere, usually honors it.
   'AI_OPERATION_DISABLED',
   'AI_PROVIDER_STREAM_ERROR',
+  'AI_PROVIDER_UNAVAILABLE',
   'AI_STREAM_CONNECTION',
   'AI_STREAM_TRUNCATED'
 ]);
+
+/** Failures of the provider's service rather than of its reply. */
+const PROVIDER_FAILURE_CODES: ReadonlySet<AssistantStreamErrorCode> = new Set([
+  'AI_PROVIDER_STREAM_ERROR',
+  'AI_PROVIDER_UNAVAILABLE',
+  'AI_STREAM_CONNECTION',
+  'AI_STREAM_TRUNCATED'
+]);
+
+/** Provider failure events that are really an unusable reply. */
+const INVALID_REPLY_PROVIDER_CODES: ReadonlySet<string> = new Set([
+  'invalid_contract',
+  'empty_reply'
+]);
+
+type RetryReason = 'provider' | 'invalid' | 'preflight';
+
+interface RetryPlan {
+  reason: RetryReason;
+  /** Appended to the request so the model can fix what failed. */
+  feedback?: string;
+  requestId?: string;
+}
+
+/**
+ * The message's one free retry, if this failure earns one. A provider
+ * failure retries as it was (the Worker moves Premium to its fallback
+ * model); an unusable reply or a refused preflight retries with what
+ * failed appended.
+ */
+function retryPlan(error: unknown): RetryPlan | null {
+  if (error instanceof AssistantReplyCheckError) {
+    // Only a Worker that names its requests can bind (and so not charge)
+    // the retry.
+    return error.feedback && error.requestId
+      ? {
+          reason: 'preflight',
+          feedback: error.feedback,
+          requestId: error.requestId
+        }
+      : null;
+  }
+  if (
+    !(error instanceof AssistantStreamError) ||
+    !RETRYABLE_STREAM_CODES.has(error.code)
+  ) {
+    return null;
+  }
+  const provider =
+    PROVIDER_FAILURE_CODES.has(error.code) &&
+    !(
+      error.providerCode && INVALID_REPLY_PROVIDER_CODES.has(error.providerCode)
+    );
+  return {
+    reason: provider ? 'provider' : 'invalid',
+    ...(provider
+      ? {}
+      : {
+          feedback:
+            error.feedback ??
+            (error.code === 'AI_EMPTY_REPLY' ||
+            error.providerCode === 'empty_reply'
+              ? 'The reply was empty.'
+              : 'The reply did not match the required JSON reply schema.')
+        }),
+    ...(error.requestId ? { requestId: error.requestId } : {})
+  };
+}
+
+/** Must match `MAX_AI_PROMPT_LENGTH` in the Worker's validation. */
+const MAX_PROMPT_LENGTH = 4_000;
+const MAX_FEEDBACK_LENGTH = 1_500;
+
+/**
+ * The prompt a retry sends: the user's words, then what failed. Bounded to
+ * what the Worker accepts; the user's words are never cut.
+ */
+export function retryPrompt(prompt: string, feedback?: string): string {
+  if (!feedback) return prompt;
+  const lead = '\n\nThe previous reply failed: ';
+  const tail = '\nRegenerate the complete reply.';
+  const room = Math.min(
+    MAX_FEEDBACK_LENGTH,
+    MAX_PROMPT_LENGTH - prompt.length - lead.length - tail.length
+  );
+  if (room < 40) return prompt;
+  const text = feedback.replace(/\s+/g, ' ').trim();
+  return `${prompt}${lead}${text.length > room ? `${text.slice(0, room - 1)}…` : text}${tail}`;
+}
+
+/** Failures the browser saw that the Worker cannot have refunded itself. */
+function clientObservedFailure(error: unknown): boolean {
+  return (
+    error instanceof AssistantReplyCheckError ||
+    (error instanceof AssistantStreamError &&
+      (error.code === 'AI_INVALID_JSON' ||
+        error.code === 'AI_INVALID_REPLY' ||
+        error.code === 'AI_EMPTY_REPLY'))
+  );
+}
+
+/**
+ * Asks the Worker to give a message's credits back after its retry also
+ * failed in this browser. The Worker decides: once per message, a capped
+ * number a month. Best effort; the credits line refreshes after the turn.
+ */
+export async function refundAssistantMessage(requestId: string): Promise<void> {
+  try {
+    await desktopFetch('/api/assistant/credits/refunds', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ requestId })
+    });
+  } catch {
+    // The refund is a courtesy; the charge stands if it cannot be asked for.
+  }
+}
 
 export async function streamAssistantReply(
   request: AssistantTurnRequest,
   options: AssistantStreamOptions = {}
 ): Promise<AssistantReply> {
+  // Set when the first response says the Worker charged credits for it
+  // (`x-openzcad-credits: charged`): only such a message can be refunded.
+  const first: AttemptRecord = {};
   try {
-    return await streamAssistantReplyAttempt(request, options, 0);
+    return await streamAssistantReplyAttempt(
+      request,
+      options,
+      0,
+      undefined,
+      first
+    );
   } catch (error) {
-    if (
-      !(error instanceof AssistantStreamError) ||
-      !RETRYABLE_STREAM_CODES.has(error.code) ||
-      options.signal?.aborted
-    ) {
+    const found = retryPlan(error);
+    if (!found || options.signal?.aborted) {
       throw error;
     }
-    // The retry marker makes the worker vary the provider routing key, so
-    // this attempt can reach a different provider than the one that failed.
-    return streamAssistantReplyAttempt(request, options, 1);
+    // An encrypted project's consent lists exactly what a request sends; the
+    // failure text is not on it, so its retry resends the request as it was.
+    const plan: RetryPlan = request.consent
+      ? {
+          reason: found.reason,
+          ...(found.requestId ? { requestId: found.requestId } : {})
+        }
+      : found;
+    // One retry per message, bound to the first attempt's request id so the
+    // Worker charges it nothing. The retry marker also makes the Worker vary
+    // the provider routing key, so it can reach a different provider.
+    try {
+      return await streamAssistantReplyAttempt(request, options, 1, plan);
+    } catch (retryError) {
+      if (
+        retryError instanceof AssistantStreamError &&
+        retryError.code === 'AI_RETRY_NOT_ALLOWED'
+      ) {
+        throw error;
+      }
+      if (
+        plan.requestId &&
+        first.charged &&
+        clientObservedFailure(retryError) &&
+        !options.signal?.aborted
+      ) {
+        await refundAssistantMessage(plan.requestId);
+      }
+      throw retryError;
+    }
   }
 }
+
+interface AttemptRecord {
+  charged?: boolean;
+}
+
+/** Worker error codes of a provider failure, which the retry absorbs. */
+const UPSTREAM_ERROR_CODES: ReadonlySet<string> = new Set([
+  'AI_UPSTREAM_ERROR',
+  'AI_UPSTREAM_STALLED',
+  'AI_UPSTREAM_TIMEOUT',
+  'AI_UPSTREAM_UNAVAILABLE'
+]);
 
 function blockMessage(block: AssistantSendBlock | null): string {
   return block === 'consent'
@@ -433,7 +716,9 @@ function blockMessage(block: AssistantSendBlock | null): string {
 async function streamAssistantReplyAttempt(
   request: AssistantTurnRequest,
   options: AssistantStreamOptions,
-  retryAttempt: 0 | 1
+  retryAttempt: 0 | 1,
+  retry?: RetryPlan,
+  record?: AttemptRecord
 ): Promise<AssistantReply> {
   // ADR-024 D7 and Phase 6: nothing of a project this device holds as
   // encrypted reaches the assistant, whichever entry point asked, unless
@@ -459,12 +744,20 @@ async function streamAssistantReplyAttempt(
         projectId,
         {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: {
+            'content-type': 'application/json',
+            // Ties the retry to the message it retries, so the Worker
+            // charges it nothing (and allows it once); never project data.
+            ...(retry?.requestId
+              ? { 'x-openzcad-retry-of': retry.requestId }
+              : {}),
+            ...(retry ? { 'x-openzcad-retry-reason': retry.reason } : {})
+          },
           body: JSON.stringify({
             ...(request.consent
               ? { expectedConsent: assistantConsentVersion(request.consent) }
               : {}),
-            prompt: request.prompt,
+            prompt: retryPrompt(request.prompt, retry?.feedback),
             digest: request.digest,
             history: request.history ?? [],
             attachments: request.attachments ?? [],
@@ -495,10 +788,14 @@ async function streamAssistantReplyAttempt(
     throw error;
   }
   const requestId = safeRequestId(response);
+  if (record && response.headers.get('x-openzcad-credits') === 'charged') {
+    record.charged = true;
+  }
   if (!response.ok || !response.body) {
     const error = (await response.json().catch(() => null)) as {
       error?: string;
       code?: string;
+      credits?: unknown;
     } | null;
     if (
       response.status === 409 &&
@@ -507,6 +804,29 @@ async function streamAssistantReplyAttempt(
       throw new AssistantStreamError(
         ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
         error.error ?? 'Assistant consent changed for this project.',
+        requestId
+      );
+    }
+    if (error?.code === 'AI_CREDITS_EXHAUSTED') {
+      const credits = creditStatus(error.credits);
+      throw new AssistantStreamError(
+        'AI_CREDITS_EXHAUSTED',
+        creditsExhaustedMessage(credits),
+        undefined,
+        credits ? { credits } : {}
+      );
+    }
+    if (error?.code === 'AI_RETRY_NOT_ALLOWED') {
+      throw new AssistantStreamError(
+        'AI_RETRY_NOT_ALLOWED',
+        error.error ?? 'This message already used its automatic retry.',
+        requestId
+      );
+    }
+    if (error?.code && UPSTREAM_ERROR_CODES.has(error.code)) {
+      throw new AssistantStreamError(
+        'AI_PROVIDER_UNAVAILABLE',
+        error.error ?? `Assistant request failed (${response.status}).`,
         requestId
       );
     }
@@ -600,15 +920,17 @@ async function streamAssistantReplyAttempt(
   let reply: AssistantReply;
   try {
     reply = parseAssistantReply(decoded);
-  } catch {
+  } catch (error) {
     throw new AssistantStreamError(
       'AI_INVALID_REPLY',
       INVALID_STRUCTURED_OUTPUT_MESSAGE,
-      requestId
+      requestId,
+      { feedback: errorText(error) }
     );
   }
-  if (reply.kind !== 'patch') return reply;
+  if (reply.kind !== 'patch') return checkedReply(reply, options, requestId);
 
+  let grounded: AssistantReply;
   try {
     // Ground first so stale or invented model references can be replaced by
     // the current explicit selection. Then validate the resulting proposal
@@ -618,15 +940,53 @@ async function streamAssistantReplyAttempt(
       request.digest,
       reply.proposal
     );
-    return {
+    grounded = {
       ...reply,
       proposal: parseCadPatchProposal(proposal, request.digest)
     };
-  } catch {
+  } catch (error) {
     throw new AssistantStreamError(
       'AI_INVALID_REPLY',
       INVALID_STRUCTURED_OUTPUT_MESSAGE,
-      requestId
+      requestId,
+      { feedback: errorText(error) }
     );
   }
+  return checkedReply(grounded, options, requestId);
+}
+
+function errorText(error: unknown): string | undefined {
+  return error instanceof Error && error.message.trim()
+    ? error.message.trim().slice(0, 600)
+    : undefined;
+}
+
+/** Runs the caller's check; a refusal carries this attempt's request id. */
+async function checkedReply(
+  reply: AssistantReply,
+  options: AssistantStreamOptions,
+  requestId: string | undefined
+): Promise<AssistantReply> {
+  if (!options.check) return reply;
+  const result = await options.check(reply);
+  if (result.ok) return reply;
+  throw new AssistantReplyCheckError(result.error, requestId, result.feedback);
+}
+
+/** What the user reads when the month's credits are gone. */
+export function creditsExhaustedMessage(
+  credits: AssistantCreditStatus | undefined
+): string {
+  return credits
+    ? `You've used this month's assistant credits. They reset on ${formatCreditReset(credits.resetsAt)}.`
+    : "You've used this month's assistant credits.";
+}
+
+/** A reset time as the credits line shows it: "1 December". */
+export function formatCreditReset(resetsAt: string): string {
+  return new Date(resetsAt).toLocaleDateString(undefined, {
+    day: 'numeric',
+    month: 'long',
+    timeZone: 'UTC'
+  });
 }
