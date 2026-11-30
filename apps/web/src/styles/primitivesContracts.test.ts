@@ -524,6 +524,10 @@ describe('selected list rows', () => {
     ['view-mode.css', '.measurement-row.active'],
     ['view-mode.css', '.view-mode-rail-row.selected'],
     ['drawing.css', '.drawing-sheet-item.active'],
+    [
+      'drawing.css',
+      ".context-menu-item.drawing-sheet-list-item[aria-checked='true']"
+    ],
     ['compact-shell.css', '.compact-row.is-selected .compact-row-face'],
     [
       'start-screen.css',
@@ -543,6 +547,7 @@ describe('selected list rows', () => {
     ['measurement-row', /\.active\b/],
     ['view-mode-rail-row', /\.selected\b/],
     ['drawing-sheet-item', /\.active\b/],
+    ['drawing-sheet-list-item', /\[aria-checked='true'\]/],
     ['compact-row', /\.is-selected\b/],
     ['compact-row-face', /\.is-selected\b/],
     ['start-tile-project', /\.is-selected\b/]
@@ -869,7 +874,7 @@ describe('selected list rows', () => {
       wash!.selector.match(/^:is\((.*?)\)\s*:is\(button/)![1]!
     );
     for (const selected of SELECTED.filter(
-      (selected) => !/pick-row|drawing-sheet-item/.test(selected)
+      (selected) => !/pick-row|drawing-sheet-(list-)?item/.test(selected)
     ))
       expect(washHosts, selected).toContain(selected);
     const limit = specificity(wash!.selector);
@@ -1053,6 +1058,119 @@ describe('selected list rows', () => {
       )
     ).toBeGreaterThanOrEqual(0);
     expect(onRules.indexOf(dim!)).toBeGreaterThan(onRules.indexOf(inherit!));
+  });
+
+  it("keeps Draw's current sheet painted under the menu's hover and focus", () => {
+    // The All sheets menu's items are .context-menu-item rows; that rule's
+    // hover and focus fill must not outweigh the current sheet's paint.
+    const sheet =
+      ".context-menu-item.drawing-sheet-list-item[aria-checked='true']";
+    const limit = specificity(sheet);
+    const heavier = sheets
+      .filter(({ name }) => name !== 'on-state.css')
+      .flatMap(({ name, css }) =>
+        rules(css).flatMap(({ selector, body }) =>
+          /(^|;)\s*(color|background(-color)?)\s*:/.test(body)
+            ? parts(selector)
+                .filter(
+                  (part) =>
+                    /:hover|:focus-visible/.test(part) &&
+                    names(subject(part), 'context-menu-item') &&
+                    !/\.danger|\.is-destructive/.test(part) &&
+                    compare(specificity(part), limit) > 0
+                )
+                .map((part) => `${name}: ${part}`)
+            : []
+        )
+      );
+    expect(heavier).toEqual([]);
+    const edge = onRule((selector) => selector.startsWith(`${sheet}:is(`));
+    expect(edge?.body).toMatch(/box-shadow:\s*none/);
+  });
+
+  it('rings an inverted toggle in the accent, inside it', () => {
+    // An on-accent ring on the on-accent ground read 1:1.
+    const ring = onRule((selector) =>
+      /:is\(\.row-rollback\.is-active, \.row-visibility\.is-active\):focus-visible$/.test(
+        selector
+      )
+    );
+    expect(ring?.body).toMatch(/outline-color:\s*var\(--color-accent\)/);
+    expect(ring?.body).toMatch(/outline-offset:\s*-2px/);
+    const onAccent = onRule((selector) =>
+      /\)\s*:focus-visible:not\(/.test(selector)
+    )!;
+    expect(onRules.indexOf(ring!)).toBeGreaterThan(onRules.indexOf(onAccent));
+    expect(
+      compare(
+        specificity(ring!.selector),
+        specificity(parts(onAccent.selector)[0]!)
+      )
+    ).toBeGreaterThan(0);
+  });
+
+  it('gives a quieter label the full on-accent under a hover wash', () => {
+    // 80% on-accent on the 16% wash read 3.5:1 (light) and 4.1:1 (dark).
+    const dim = onRule((selector) =>
+      /:is\(\.consumed, \.suppressed, \.paused, \.hidden-body, \.is-sketch\)\s*:is\(\.feature-name/.test(
+        selector
+      )
+    )!;
+    const restore = onRule((selector) =>
+      /:is\(\.consumed, \.suppressed, \.paused, \.hidden-body, \.is-sketch\)\s*:is\(button, summary, \[role='button'\]\):is\(:hover, \[aria-expanded='true'\]\)\s*:is\(\.feature-name, \.history-row-value, \.view-mode-rail-label\)/.test(
+        selector
+      )
+    );
+    expect(restore?.body).toMatch(/color:\s*var\(--color-on-accent\)/);
+    expect(restore?.selector).toContain('.view-mode-rail-row.selected');
+    expect(restore?.selector).toMatch(
+      /\.compact-row-face\)\s*:is\(button, summary, \[role='button'\]\):is\(:hover/
+    );
+    expect(
+      compare(
+        specificity(parts(restore!.selector)[0]!),
+        specificity(parts(dim.selector)[0]!)
+      )
+    ).toBeGreaterThan(0);
+  });
+
+  it('shows a chosen History step at full strength at once', () => {
+    // A rolled-back step's staggered dim held it at 45% for up to its delay
+    // after it was chosen.
+    const optOut = onRules.findIndex(({ body }) =>
+      /transition-property:\s*opacity, transform/.test(body)
+    );
+    const now = onRules.findIndex(
+      ({ selector }) =>
+        selector === '.history-timeline .feature-row:is(.selected, .in-batch)'
+    );
+    expect(now).toBeGreaterThan(optOut);
+    expect(onRules[now]!.body).toMatch(/transition-property:\s*none/);
+    expect(
+      compare(
+        specificity(onRules[now]!.selector),
+        specificity(parts(onRules[optOut]!.selector)[0]!)
+      )
+    ).toBeGreaterThanOrEqual(0);
+    expect(
+      onRule(
+        (selector) =>
+          selector ===
+          '.history-timeline .feature-row.paused:is(.selected, .in-batch)'
+      )?.body
+    ).toMatch(/opacity:\s*1/);
+  });
+
+  it('marks an armed drop on a picked Library row', () => {
+    // The picked row's box-shadow: none removed the drop target's ring.
+    const drop = onRule(
+      (selector) =>
+        selector ===
+        '.start-tile-grid.is-list .start-tile-project.is-selected.is-drop-target'
+    );
+    expect(drop?.body).toMatch(
+      /outline:\s*2px dashed var\(--color-on-accent\)/
+    );
   });
 
   it('lets a chosen row arrive without the accent wash', () => {

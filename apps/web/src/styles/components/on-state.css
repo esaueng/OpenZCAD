@@ -80,6 +80,7 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
 .measurement-row.active,
 .view-mode-rail-row.selected,
 .drawing-sheet-item.active,
+.context-menu-item.drawing-sheet-list-item[aria-checked='true'],
 .compact-row.is-selected .compact-row-face,
 .start-tile-grid.is-list .start-tile-project.is-selected {
   color: var(--color-on-accent);
@@ -97,6 +98,7 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
     .measurement-row.active,
     .view-mode-rail-row.selected,
     .drawing-sheet-item.active,
+    .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
     .compact-row.is-selected .compact-row-face,
     .start-tile-grid.is-list .start-tile-project.is-selected
   )
@@ -255,6 +257,7 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
     .measurement-row.active,
     .view-mode-rail-row.selected,
     .drawing-sheet-item.active,
+    .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
     .compact-row.is-selected .compact-row-face,
     .start-tile-grid.is-list .start-tile-project.is-selected
   ):is(.consumed, .suppressed, .paused, .hidden-body, .is-sketch)
@@ -347,6 +350,26 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
   background: color-mix(in srgb, var(--color-on-accent) 16%, transparent);
 }
 
+/* Under the wash, a quieter label takes the full on-accent: the two
+   together read 3.5:1 in the light theme. */
+:is(
+    .feature-row.selected,
+    .object-row.selected,
+    .body-row.selected,
+    .history-timeline .feature-row.selected,
+    .history-timeline .feature-row.in-batch,
+    .view-mode-rail-row.selected,
+    .start-tile-grid.is-list .start-tile-project.is-selected
+  ):is(.consumed, .suppressed, .paused, .hidden-body, .is-sketch)
+  :is(button, summary, [role='button']):is(:hover, [aria-expanded='true'])
+  :is(.feature-name, .history-row-value, .view-mode-rail-label),
+.compact-row:is(.is-suppressed, .is-paused)
+  :is(.compact-row.is-selected .compact-row-face)
+  :is(button, summary, [role='button']):is(:hover, [aria-expanded='true'])
+  :is(.compact-row-name, .compact-row-value) {
+  color: var(--color-on-accent);
+}
+
 /* Keyboard focus is drawn inside a row, clear of a chosen neighbour's
    fill, and on a chosen row in the on-accent colour (the accent ring
    vanished into it). */
@@ -361,7 +384,8 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
   )
   :focus-visible,
 .pick-row:focus-visible,
-.drawing-sheet-item:focus-visible {
+.drawing-sheet-item:focus-visible,
+.drawing-sheet-list-item:focus-visible {
   outline-offset: -2px;
 }
 
@@ -384,8 +408,33 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
     .start-tile-menu *
   ),
 .pick-row.selected:focus-visible,
-.drawing-sheet-item.active:focus-visible {
+.drawing-sheet-item.active:focus-visible,
+.context-menu-item.drawing-sheet-list-item[aria-checked='true']:focus-visible {
   outline-color: var(--color-on-accent);
+}
+
+/* An inverted toggle's ring is drawn inside it in the accent: the
+   on-accent ring sat on its on-accent ground at 1:1. */
+:is(
+    .feature-row.selected,
+    .object-row.selected,
+    .body-row.selected,
+    .history-timeline .feature-row.selected,
+    .history-timeline .feature-row.in-batch,
+    .start-tile-grid.is-list .start-tile-project.is-selected
+  )
+  :is(.row-rollback.is-active, .row-visibility.is-active):focus-visible {
+  outline-color: var(--color-accent);
+  outline-offset: -2px;
+}
+
+/* The current sheet in the All sheets menu keeps its fill under the
+   pointer; the menu's hover edge would draw in the border colour on it. */
+.context-menu-item.drawing-sheet-list-item[aria-checked='true']:is(
+    :hover,
+    :focus-visible
+  ) {
+  box-shadow: none;
 }
 
 .start-tile-grid.is-list
@@ -400,6 +449,12 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
 
 .object-folder-row.selected.drop-target {
   box-shadow: inset 0 0 0 2px var(--color-on-accent);
+}
+
+/* Dashed, so an armed drop reads apart from the focus ring. */
+.start-tile-grid.is-list .start-tile-project.is-selected.is-drop-target {
+  outline: 2px dashed var(--color-on-accent);
+  outline-offset: -5px;
 }
 
 /* A new row that arrives chosen skips the accent wash that drains to its
@@ -426,6 +481,7 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
   .measurement-row,
   .view-mode-rail-row,
   .drawing-sheet-item,
+  .drawing-sheet-list-item,
   .compact-row,
   .start-tile-grid.is-list .start-tile-project
 ),
@@ -438,6 +494,7 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
     .measurement-row,
     .view-mode-rail-row,
     .drawing-sheet-item,
+    .drawing-sheet-list-item,
     .compact-row,
     .start-tile-grid.is-list .start-tile-project
   )
@@ -451,6 +508,7 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
     .measurement-row,
     .view-mode-rail-row,
     .drawing-sheet-item,
+    .drawing-sheet-list-item,
     .compact-row,
     .start-tile-grid.is-list .start-tile-project
   )
@@ -464,9 +522,16 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
     .measurement-row,
     .view-mode-rail-row,
     .drawing-sheet-item,
+    .drawing-sheet-list-item,
     .compact-row,
     .start-tile-grid.is-list .start-tile-project
   )
   *::after {
   transition-property: opacity, transform, translate, scale, width, height;
+}
+
+/* A step chosen while rolled back is at full strength at once: the row's
+   staggered dim would hold it at 45% for up to its delay. */
+.history-timeline .feature-row:is(.selected, .in-batch) {
+  transition-property: none;
 }

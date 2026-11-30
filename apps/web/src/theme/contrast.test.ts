@@ -11,6 +11,16 @@ import { resolve } from 'node:path';
  * in both themes, so a future colour edit cannot quietly reintroduce that.
  */
 const tokens = readFileSync(resolve(__dirname, './tokens.css'), 'utf8');
+const onState = readFileSync(
+  resolve(__dirname, '../styles/components/on-state.css'),
+  'utf8'
+);
+
+function rules(css: string): { selector: string; body: string }[] {
+  return [
+    ...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)
+  ].map((m) => ({ selector: m[1]!.replace(/\s+/g, ' ').trim(), body: m[2]! }));
+}
 
 function tokenBlock(selector: string): Record<string, string> {
   const start = tokens.indexOf(selector);
@@ -457,6 +467,22 @@ describe.each([
     check(
       'on-accent on the hover wash',
       contrastRatio(on, mix(on, accent, 0.16)),
+      4.5
+    );
+    // Under the hover wash a quieter label takes the colour on-state.css
+    // gives it there (the 80% mix read 3.5:1 light, 4.1:1 dark).
+    const hovered = rules(onState).find(
+      ({ selector, body }) =>
+        /:hover/.test(selector) &&
+        /\.view-mode-rail-label/.test(selector) &&
+        /(^|;)\s*color\s*:/.test(body)
+    );
+    const used = hovered?.body.match(/color:\s*([^;]+)/)?.[1]?.trim();
+    check(
+      'quiet label under the hover wash',
+      used === 'var(--color-on-accent)'
+        ? contrastRatio(on, mix(on, accent, 0.16))
+        : contrastRatio(mix(on, accent, 0.8), mix(on, accent, 0.16)),
       4.5
     );
     // A step out of the build: the quieter on-accent.
