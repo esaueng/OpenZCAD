@@ -175,10 +175,17 @@ cross-fade in every layout.
      `LucideProvider`, read by the hand-drawn glyphs too), and the
      segmented control (`oz-segmented`, `oz-segment`) for Settings' choices,
      the phone's panel tabs and library shelves, and the Build tools filter.
-   - **2b.** The pill button, card, list row, toast and step chip, and the
-     remaining segmented-style tabs: the mode switch, the tool card
-     submodes, the Assemble segments, the drawing sheet tabs, the start
-     shelf tabs and the Tweak sheet tabs.
+   - **2b.** The remaining segmented controls: the Assemble segments
+     (exploded view, motion axis) and the tool card submodes. The other
+     tab-style controls surveyed for 2b are not segmented controls and go
+     elsewhere: the mode switch draws its choice with a sliding indicator
+     and is restyled with the top bar in slice 3; the drawing sheet tabs
+     are document tabs (rename, reorder, drop) and stay tabs; the start
+     shelf tabs are a sidebar list on desktop and join the list row in 2c;
+     the Tweak sheet tabs belong to the old phone layer that U12 deletes.
+   - **2c.** The card and list row. The step chip and the toast land with
+     their first regular-workspace use in slice 3, since today each exists
+     in one layout only; the pill button with the tray it belongs to.
    - The CSS class coverage contract (`test/css-class-coverage.test.ts`)
      covers the new primitives.
 3. **Desktop chrome restyle.**

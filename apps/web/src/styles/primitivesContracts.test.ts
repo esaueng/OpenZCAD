@@ -62,6 +62,21 @@ const SEGMENTED = [
     file: 'components/CommandCard.tsx',
     track: 'command-flyout-filter',
     item: '.command-flyout-filter'
+  },
+  {
+    file: 'components/assembly/AssemblyExplodedSection.tsx',
+    track: 'assembly-segmented',
+    item: '.assembly-segmented'
+  },
+  {
+    file: 'components/assembly/MotionSetupCard.tsx',
+    track: 'assembly-segmented',
+    item: '.assembly-segmented'
+  },
+  {
+    file: 'components/ToolCard.tsx',
+    track: 'tool-card-submode',
+    item: '.tool-card-submode'
   }
 ] as const;
 
@@ -72,14 +87,37 @@ describe('shared segmented control', () => {
       `className=[{"\`'][^>]*\\b${host.track}\\b[^>]*\\boz-segmented\\b`
     );
     expect(source).toMatch(track);
-    expect(source).toMatch(/className=[{"`'][^>]*\boz-segment\b/);
+    // Every item, not just one: a button left without the class keeps
+    // neither the shared selection nor the focus ring. The track's element
+    // ends at the first closing tag back at its opening line's indent
+    // (the sources are Prettier-formatted).
+    const lines = source.split('\n');
+    const at = lines.findIndex((line) =>
+      new RegExp(`\\b${host.track}\\b`).test(line)
+    );
+    let open = at;
+    while (open > 0 && !/<(div|span)\b/.test(lines[open]!)) open -= 1;
+    const indent = /^\s*/.exec(lines[open]!)![0];
+    const close = lines.findIndex(
+      (line, index) =>
+        index > open && new RegExp(`^${indent}</(div|span)>`).test(line)
+    );
+    expect(close, 'track element closes').toBeGreaterThan(open);
+    const region = lines.slice(open, close).join('\n');
+    // Each button, up to the next one, must name the item class itself.
+    const [, ...buttons] = region.split(/<button\b/);
+    expect(
+      buttons.filter((button) => !/\boz-segment\b(?!-)/.test(button)),
+      'buttons without oz-segment'
+    ).toEqual([]);
+    expect(region).toMatch(/\boz-segment\b(?!-)/);
   });
 
   it('paints selection only in primitives.css', () => {
     // A host may size and shape its items, but a selected item's colours
     // come from the primitive, the tinted fill the contrast test measures.
     const selected =
-      /(\[aria-(pressed|selected|checked)='true'\]|:checked|\.active\b)/;
+      /(\[aria-(pressed|selected|checked)='true'\]|:checked|\.(is-)?active\b)/;
     const repainted = sheets
       .filter(({ name }) => name !== 'primitives.css')
       .flatMap(({ name, css }) =>
