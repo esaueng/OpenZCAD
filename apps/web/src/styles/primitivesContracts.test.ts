@@ -1647,33 +1647,107 @@ describe('selected list rows', () => {
         expect([...PAINTED].sort()).toEqual([...ALL].sort());
         expect(thumb).toBe('.mode-switch::before');
         expect(paint.body).toMatch(/color:\s*HighlightText/);
-        expect(paint.body).toMatch(/background:\s*Highlight;/);
+        expect(paint.body).toMatch(/background:\s*Highlight\b/);
       });
 
-      it('lets the browser force every app colour inside', () => {
-        // forced-color-adjust: none kept the app's own colours inside a
-        // highlighted control: the running dot stayed the accent (2.2:1).
-        // Left at auto, system colours set here survive and every other
-        // colour takes the forced palette's own pair.
-        // Only a part's colour swatch keeps its own fill: it is content.
+      it('keeps a chosen label off the forced backplate, and app colours out', () => {
+        // Chromium paints a Canvas backplate behind text whose block still
+        // adjusts; where HighlightText matches Canvas, Draw's current sheet,
+        // a Settings section or a Library shelf showed a solid block. The
+        // control and all it holds opt out, and every colour an app rule
+        // could leave there is set in system colours, over any weight.
+        expect(paint.body).toMatch(/forced-color-adjust:\s*none/);
+        for (const declaration of [
+          /color:\s*HighlightText !important/,
+          /background:\s*Highlight !important/,
+          /border-color:\s*Highlight !important/,
+          /box-shadow:\s*none !important/
+        ])
+          expect(paint.body).toMatch(declaration);
+        const inner = forced.find(({ selector }) =>
+          /\)\s*\*:not\(\.view-mode-rail-swatch\)$/.test(selector)
+        );
+        expect(
+          parts(/^:is\((.*)\)\s*\*:not/.exec(inner!.selector)![1]!).sort()
+        ).toEqual([...ALL].sort());
+        for (const declaration of [
+          /forced-color-adjust:\s*none/,
+          /(^|;)\s*color:\s*inherit !important/,
+          /background-color:\s*transparent !important/,
+          /border-color:\s*currentColor !important/,
+          /text-decoration-color:\s*currentColor !important/,
+          /box-shadow:\s*none !important/
+        ])
+          expect(inner!.body).toMatch(declaration);
+        // Its own-ground parts take the palette's Canvas pair; inverted
+        // parts and badges the highlight pair the other way; fill marks the
+        // highlight text. Each outweighs the rule above.
+        const own = forced.find(({ body }) =>
+          /color:\s*CanvasText !important/.test(body)
+        );
+        expect(own?.body).toMatch(/background-color:\s*Canvas !important/);
+        expect(
+          parts(/\)\s*:is\((.*)\)$/.exec(own!.selector)![1]!).sort()
+        ).toEqual(
+          [
+            'input',
+            'select',
+            'textarea',
+            '.feature-flag.error',
+            '.assembly-row-flag',
+            '.assembly-interference-value.is-interference',
+            '.compact-row-alert',
+            '.compact-row-refused',
+            '.measurement-quality',
+            '.measurement-status',
+            '.measurement-row-actions',
+            '.measurement-row-editor',
+            '.pmi-editor',
+            '.start-tile-thumb',
+            '.start-tile-badge',
+            '.start-tile-copies',
+            '.start-tile-action',
+            '.start-tile-menu',
+            '.start-tile-merge-hint',
+            '.start-folder-rename-field'
+          ].sort()
+        );
+        const innerAt = forced.indexOf(inner!);
+        const heavier = (rule: { selector: string }) =>
+          parts(rule.selector).every(
+            (part) =>
+              compare(specificity(part), specificity(inner!.selector)) > 0 ||
+              (compare(specificity(part), specificity(inner!.selector)) === 0 &&
+                forced.indexOf(rule as (typeof forced)[number]) > innerAt)
+          );
+        expect(heavier(own!)).toBe(true);
+        for (const marker of [
+          /:is\(\.rail-count, \.assembly-kind-suggested\)/,
+          />\s*:is\(i, \.history-dot\)$/,
+          /\.history-row-spinner$/,
+          /:is\(\.is-sketch, \.is-built-on-failed, \.suppressed, \.paused\)\s*\.history-dot$/
+        ]) {
+          const rule = forced.find(({ selector }) => marker.test(selector));
+          expect(rule, String(marker)).toBeDefined();
+          expect(rule!.body, String(marker)).toMatch(/!important/);
+          expect(heavier(rule!), String(marker)).toBe(true);
+        }
+        // No app colour anywhere in the block, and the opt-out only where
+        // every colour is then set here, or on a swatch (content).
+        expect(strip(onState.slice(at))).not.toMatch(/var\(--/);
         expect(
           forced
             .filter(({ body }) => /forced-color-adjust/.test(body))
             .map(({ selector }) => selector)
-        ).toEqual(['.object-color-swatch::before, .view-mode-rail-swatch']);
+        ).toEqual([
+          paint.selector,
+          inner!.selector,
+          '.object-color-swatch::before, .view-mode-rail-swatch'
+        ]);
         expect(strip(onState.slice(0, at))).not.toMatch(/forced-color-adjust/);
         expect(
           readFileSync(join(components, 'modals.css'), 'utf8')
         ).not.toMatch(/forced-color-adjust:\s*none/);
-        // The on-accent hover wash would be forced to Canvas: cleared.
-        expect(
-          forced.find(
-            ({ selector }) =>
-              /:is\(button, summary, \[role='button'\]\):not\(/.test(
-                selector
-              ) && /\[aria-expanded='true'\]\)$/.test(selector)
-          )?.body
-        ).toMatch(/background:\s*transparent/);
       });
 
       it('outweighs every app rule that paints an on state', () => {
@@ -1761,13 +1835,12 @@ describe('selected list rows', () => {
         expect(inverted?.selector).toContain(
           '.assembly-row-action.assembly-row-pin.is-on'
         );
-        const badge = forced.find(
-          ({ selector, body }) =>
-            selector.includes('.view-rail > button.active .rail-count') &&
-            /color:\s*Highlight;\s*background:\s*HighlightText/.test(body)
+        // The view rail's count and a recommended kind's badge: inverted.
+        const badge = forced.find(({ selector }) =>
+          /:is\(\.rail-count, \.assembly-kind-suggested\)$/.test(selector)
         );
-        expect(badge?.selector).toContain(
-          '.assembly-kind-option.is-active .assembly-kind-suggested'
+        expect(badge?.body).toMatch(
+          /color:\s*Highlight !important;\s*background-color:\s*HighlightText !important/
         );
       });
 
@@ -1799,10 +1872,6 @@ describe('selected list rows', () => {
           [
             '.start-tile-project.is-selected:has(.start-tile-open:focus-visible)',
             /^outline(-color)?$/
-          ],
-          [
-            ':is(.consumed, .suppressed, .paused, .hidden-body, .is-sketch)',
-            /^color$/
           ]
         ] as const)
           expect(
@@ -1814,7 +1883,7 @@ describe('selected list rows', () => {
           forced
             .filter(({ body }) =>
               [...body.matchAll(/box-shadow\s*:\s*([^;]+)/g)].some(
-                (m) => m[1]!.trim() !== 'none'
+                (m) => m[1]!.replace('!important', '').trim() !== 'none'
               )
             )
             .map(({ selector }) => selector)
