@@ -931,8 +931,9 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
      (forced-color-adjust: auto), and where HighlightText matches Canvas
      the label became a solid block; so the control and everything in it
      opt out, and every colour an app rule could leave there is set here
-     instead, over any weight (!important, in forced colors only). A
-     swatch keeps its own fill (below). */
+     instead, over any weight (!important, in forced colors only), on
+     every element in it and every ::before and ::after, its own included.
+     A swatch keeps its own fill (below). */
   :is(
       .drawing-rail-button.active,
       .view-rail > button.active,
@@ -1001,14 +1002,293 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
       .start-folder-link.is-active,
       .analysis-segment[aria-checked='true']
     )
-    *:not(.view-mode-rail-swatch) {
+    *:not(.view-mode-rail-swatch),
+  :is(
+      .drawing-rail-button.active,
+      .view-rail > button.active,
+      button.command-rail.active,
+      .tweak-rail button.active,
+      .workspace-column .sketch-rail button.active,
+      button.command-rail.selection-rail-verb[aria-pressed='true'],
+      .rail-button.active,
+      .rail-section-flip[aria-pressed='true'],
+      .view-mode-button.active,
+      .sketch-relation.active,
+      .sketch-point-relation.active,
+      .sketch-modify-item.active,
+      .sketch-modify-flyout .sketch-modify-item.active,
+      .sketch-type-tile.active,
+      .command-tile.active,
+      .oz-segment:is(
+        [aria-pressed='true'],
+        [aria-selected='true'],
+        [aria-checked='true']
+      ),
+      input:checked + .oz-segment,
+      .mode-switch-option.active,
+      .feature-row.selected,
+      .object-row.selected,
+      .body-row.selected,
+      .history-timeline .feature-row.selected,
+      .history-timeline .feature-row.in-batch,
+      .assembly-row.is-selected > .assembly-row-line,
+      .pick-row.selected,
+      .measurement-row.active,
+      .view-mode-rail-row.selected,
+      .assembly-study-row-selected,
+      .motion-track-label-selected,
+      .drawing-sheet-item.active,
+      .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
+      .compact-row.is-selected .compact-row-face,
+      .start-tile-grid.is-list .start-tile-project.is-selected,
+      .assembly-pin.is-on,
+      .assembly-row-action.assembly-row-pin.is-on,
+      .assembly-kind-option.is-active,
+      .assistant-head-action.active,
+      .sketch-constraint-targets button[aria-pressed='true'],
+      .text-style-toggles .toggle.active,
+      .secondary.sketch-entity-construction[aria-pressed='true'],
+      .keypad-units button.active,
+      .plane-chip[aria-pressed='true'],
+      .export-dialog-presets button.active,
+      .sharing-link-mode-option:has(input:checked),
+      .motion-toggle[aria-pressed='true'],
+      .assembly-player-toggle[aria-pressed='true'],
+      .settings-nav nav button.active,
+      .activity-log-chip[aria-pressed='true'],
+      .history-find-toggle[aria-pressed='true'],
+      .history-find-related[aria-pressed='true'],
+      .history-find-problems[aria-pressed='true'],
+      .sketch-workflow-snaps button[aria-pressed='true'],
+      .measurement-radial-toggle button.active,
+      .measurement-readings button.active,
+      .row-rollback.is-active,
+      .row-visibility.is-active,
+      .drawing-sheet-tab.active,
+      .about-tabs button.is-active,
+      .tweak-sheet-tabs > button[aria-pressed='true'],
+      .start-shelf-tabs button.is-active,
+      .start-folder-link.is-active,
+      .analysis-segment[aria-checked='true']
+    )
+    :not(.object-color-swatch)::before,
+  :is(
+      .drawing-rail-button.active,
+      .view-rail > button.active,
+      button.command-rail.active,
+      .tweak-rail button.active,
+      .workspace-column .sketch-rail button.active,
+      button.command-rail.selection-rail-verb[aria-pressed='true'],
+      .rail-button.active,
+      .rail-section-flip[aria-pressed='true'],
+      .view-mode-button.active,
+      .sketch-relation.active,
+      .sketch-point-relation.active,
+      .sketch-modify-item.active,
+      .sketch-modify-flyout .sketch-modify-item.active,
+      .sketch-type-tile.active,
+      .command-tile.active,
+      .oz-segment:is(
+        [aria-pressed='true'],
+        [aria-selected='true'],
+        [aria-checked='true']
+      ),
+      input:checked + .oz-segment,
+      .mode-switch-option.active,
+      .feature-row.selected,
+      .object-row.selected,
+      .body-row.selected,
+      .history-timeline .feature-row.selected,
+      .history-timeline .feature-row.in-batch,
+      .assembly-row.is-selected > .assembly-row-line,
+      .pick-row.selected,
+      .measurement-row.active,
+      .view-mode-rail-row.selected,
+      .assembly-study-row-selected,
+      .motion-track-label-selected,
+      .drawing-sheet-item.active,
+      .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
+      .compact-row.is-selected .compact-row-face,
+      .start-tile-grid.is-list .start-tile-project.is-selected,
+      .assembly-pin.is-on,
+      .assembly-row-action.assembly-row-pin.is-on,
+      .assembly-kind-option.is-active,
+      .assistant-head-action.active,
+      .sketch-constraint-targets button[aria-pressed='true'],
+      .text-style-toggles .toggle.active,
+      .secondary.sketch-entity-construction[aria-pressed='true'],
+      .keypad-units button.active,
+      .plane-chip[aria-pressed='true'],
+      .export-dialog-presets button.active,
+      .sharing-link-mode-option:has(input:checked),
+      .motion-toggle[aria-pressed='true'],
+      .assembly-player-toggle[aria-pressed='true'],
+      .settings-nav nav button.active,
+      .activity-log-chip[aria-pressed='true'],
+      .history-find-toggle[aria-pressed='true'],
+      .history-find-related[aria-pressed='true'],
+      .history-find-problems[aria-pressed='true'],
+      .sketch-workflow-snaps button[aria-pressed='true'],
+      .measurement-radial-toggle button.active,
+      .measurement-readings button.active,
+      .row-rollback.is-active,
+      .row-visibility.is-active,
+      .drawing-sheet-tab.active,
+      .about-tabs button.is-active,
+      .tweak-sheet-tabs > button[aria-pressed='true'],
+      .start-shelf-tabs button.is-active,
+      .start-folder-link.is-active,
+      .analysis-segment[aria-checked='true']
+    )
+    *::after,
+  :is(
+    .drawing-rail-button.active,
+    .view-rail > button.active,
+    button.command-rail.active,
+    .tweak-rail button.active,
+    .workspace-column .sketch-rail button.active,
+    button.command-rail.selection-rail-verb[aria-pressed='true'],
+    .rail-button.active,
+    .rail-section-flip[aria-pressed='true'],
+    .view-mode-button.active,
+    .sketch-relation.active,
+    .sketch-point-relation.active,
+    .sketch-modify-item.active,
+    .sketch-modify-flyout .sketch-modify-item.active,
+    .sketch-type-tile.active,
+    .command-tile.active,
+    .oz-segment:is(
+      [aria-pressed='true'],
+      [aria-selected='true'],
+      [aria-checked='true']
+    ),
+    input:checked + .oz-segment,
+    .mode-switch-option.active,
+    .feature-row.selected,
+    .object-row.selected,
+    .body-row.selected,
+    .history-timeline .feature-row.selected,
+    .history-timeline .feature-row.in-batch,
+    .assembly-row.is-selected > .assembly-row-line,
+    .pick-row.selected,
+    .measurement-row.active,
+    .view-mode-rail-row.selected,
+    .assembly-study-row-selected,
+    .motion-track-label-selected,
+    .drawing-sheet-item.active,
+    .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
+    .compact-row.is-selected .compact-row-face,
+    .start-tile-grid.is-list .start-tile-project.is-selected,
+    .assembly-pin.is-on,
+    .assembly-row-action.assembly-row-pin.is-on,
+    .assembly-kind-option.is-active,
+    .assistant-head-action.active,
+    .sketch-constraint-targets button[aria-pressed='true'],
+    .text-style-toggles .toggle.active,
+    .secondary.sketch-entity-construction[aria-pressed='true'],
+    .keypad-units button.active,
+    .plane-chip[aria-pressed='true'],
+    .export-dialog-presets button.active,
+    .sharing-link-mode-option:has(input:checked),
+    .motion-toggle[aria-pressed='true'],
+    .assembly-player-toggle[aria-pressed='true'],
+    .settings-nav nav button.active,
+    .activity-log-chip[aria-pressed='true'],
+    .history-find-toggle[aria-pressed='true'],
+    .history-find-related[aria-pressed='true'],
+    .history-find-problems[aria-pressed='true'],
+    .sketch-workflow-snaps button[aria-pressed='true'],
+    .measurement-radial-toggle button.active,
+    .measurement-readings button.active,
+    .row-rollback.is-active,
+    .row-visibility.is-active,
+    .drawing-sheet-tab.active,
+    .about-tabs button.is-active,
+    .tweak-sheet-tabs > button[aria-pressed='true'],
+    .start-shelf-tabs button.is-active,
+    .start-folder-link.is-active,
+    .analysis-segment[aria-checked='true']
+  )::before,
+  :is(
+    .drawing-rail-button.active,
+    .view-rail > button.active,
+    button.command-rail.active,
+    .tweak-rail button.active,
+    .workspace-column .sketch-rail button.active,
+    button.command-rail.selection-rail-verb[aria-pressed='true'],
+    .rail-button.active,
+    .rail-section-flip[aria-pressed='true'],
+    .view-mode-button.active,
+    .sketch-relation.active,
+    .sketch-point-relation.active,
+    .sketch-modify-item.active,
+    .sketch-modify-flyout .sketch-modify-item.active,
+    .sketch-type-tile.active,
+    .command-tile.active,
+    .oz-segment:is(
+      [aria-pressed='true'],
+      [aria-selected='true'],
+      [aria-checked='true']
+    ),
+    input:checked + .oz-segment,
+    .mode-switch-option.active,
+    .feature-row.selected,
+    .object-row.selected,
+    .body-row.selected,
+    .history-timeline .feature-row.selected,
+    .history-timeline .feature-row.in-batch,
+    .assembly-row.is-selected > .assembly-row-line,
+    .pick-row.selected,
+    .measurement-row.active,
+    .view-mode-rail-row.selected,
+    .assembly-study-row-selected,
+    .motion-track-label-selected,
+    .drawing-sheet-item.active,
+    .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
+    .compact-row.is-selected .compact-row-face,
+    .start-tile-grid.is-list .start-tile-project.is-selected,
+    .assembly-pin.is-on,
+    .assembly-row-action.assembly-row-pin.is-on,
+    .assembly-kind-option.is-active,
+    .assistant-head-action.active,
+    .sketch-constraint-targets button[aria-pressed='true'],
+    .text-style-toggles .toggle.active,
+    .secondary.sketch-entity-construction[aria-pressed='true'],
+    .keypad-units button.active,
+    .plane-chip[aria-pressed='true'],
+    .export-dialog-presets button.active,
+    .sharing-link-mode-option:has(input:checked),
+    .motion-toggle[aria-pressed='true'],
+    .assembly-player-toggle[aria-pressed='true'],
+    .settings-nav nav button.active,
+    .activity-log-chip[aria-pressed='true'],
+    .history-find-toggle[aria-pressed='true'],
+    .history-find-related[aria-pressed='true'],
+    .history-find-problems[aria-pressed='true'],
+    .sketch-workflow-snaps button[aria-pressed='true'],
+    .measurement-radial-toggle button.active,
+    .measurement-readings button.active,
+    .row-rollback.is-active,
+    .row-visibility.is-active,
+    .drawing-sheet-tab.active,
+    .about-tabs button.is-active,
+    .tweak-sheet-tabs > button[aria-pressed='true'],
+    .start-shelf-tabs button.is-active,
+    .start-folder-link.is-active,
+    .analysis-segment[aria-checked='true']
+  )::after {
     forced-color-adjust: none;
     color: inherit !important;
     background-color: transparent !important;
+    background-image: none !important;
     border-color: currentColor !important;
+    outline-color: currentColor !important;
     text-decoration-color: currentColor !important;
     box-shadow: none !important;
-    outline-color: currentColor;
+    text-shadow: none !important;
+    accent-color: CanvasText !important;
+    scrollbar-color: auto !important;
+    filter: none !important;
   }
 
   /* A part that keeps its own ground (a field, a chip, an action bar, a
@@ -1366,7 +1646,7 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
       .assembly-row-action.assembly-row-pin.is-on,
       .start-tile-select[aria-checked='true']
     ) {
-    outline-color: HighlightText;
+    outline-color: HighlightText !important;
     outline-offset: -2px;
   }
 
@@ -1385,8 +1665,38 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
       .assembly-row-action.assembly-row-pin.is-on,
       .start-tile-select[aria-checked='true']
     ):focus-visible {
-    outline-color: Highlight;
+    outline-color: Highlight !important;
     outline-offset: -3px;
+  }
+
+  /* The phone's pick box is drawn by its ::before, in a 44px target:
+     the box takes the inverted pair and the target stays bare. */
+  :is(
+      .feature-row.selected,
+      .object-row.selected,
+      .body-row.selected,
+      .history-timeline .feature-row.selected,
+      .history-timeline .feature-row.in-batch,
+      .assembly-row.is-selected > .assembly-row-line,
+      .start-tile-grid.is-list .start-tile-project.is-selected
+    )
+    .start-tile-select[aria-checked='true']::before {
+    background-color: HighlightText !important;
+    border-color: HighlightText !important;
+  }
+
+  .start-screen[data-shell='compact']
+    :is(
+      .feature-row.selected,
+      .object-row.selected,
+      .body-row.selected,
+      .history-timeline .feature-row.selected,
+      .history-timeline .feature-row.in-batch,
+      .assembly-row.is-selected > .assembly-row-line,
+      .start-tile-grid.is-list .start-tile-project.is-selected
+    )
+    .start-tile-select[aria-checked='true'] {
+    background-color: transparent !important;
   }
 
   /* Marks drawn as fills: the History rail dot (hollow where the step is
@@ -1604,7 +1914,75 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
     background: CanvasText;
   }
 
-  .drawing-sheet-tab.active.is-drop-target::before {
-    background: HighlightText;
+  /* On the current tab, past the weight of the rule for what it holds. */
+  :is(
+      .drawing-rail-button.active,
+      .view-rail > button.active,
+      button.command-rail.active,
+      .tweak-rail button.active,
+      .workspace-column .sketch-rail button.active,
+      button.command-rail.selection-rail-verb[aria-pressed='true'],
+      .rail-button.active,
+      .rail-section-flip[aria-pressed='true'],
+      .view-mode-button.active,
+      .sketch-relation.active,
+      .sketch-point-relation.active,
+      .sketch-modify-item.active,
+      .sketch-modify-flyout .sketch-modify-item.active,
+      .sketch-type-tile.active,
+      .command-tile.active,
+      .oz-segment:is(
+        [aria-pressed='true'],
+        [aria-selected='true'],
+        [aria-checked='true']
+      ),
+      input:checked + .oz-segment,
+      .mode-switch-option.active,
+      .feature-row.selected,
+      .object-row.selected,
+      .body-row.selected,
+      .history-timeline .feature-row.selected,
+      .history-timeline .feature-row.in-batch,
+      .assembly-row.is-selected > .assembly-row-line,
+      .pick-row.selected,
+      .measurement-row.active,
+      .view-mode-rail-row.selected,
+      .assembly-study-row-selected,
+      .motion-track-label-selected,
+      .drawing-sheet-item.active,
+      .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
+      .compact-row.is-selected .compact-row-face,
+      .start-tile-grid.is-list .start-tile-project.is-selected,
+      .assembly-pin.is-on,
+      .assembly-row-action.assembly-row-pin.is-on,
+      .assembly-kind-option.is-active,
+      .assistant-head-action.active,
+      .sketch-constraint-targets button[aria-pressed='true'],
+      .text-style-toggles .toggle.active,
+      .secondary.sketch-entity-construction[aria-pressed='true'],
+      .keypad-units button.active,
+      .plane-chip[aria-pressed='true'],
+      .export-dialog-presets button.active,
+      .sharing-link-mode-option:has(input:checked),
+      .motion-toggle[aria-pressed='true'],
+      .assembly-player-toggle[aria-pressed='true'],
+      .settings-nav nav button.active,
+      .activity-log-chip[aria-pressed='true'],
+      .history-find-toggle[aria-pressed='true'],
+      .history-find-related[aria-pressed='true'],
+      .history-find-problems[aria-pressed='true'],
+      .sketch-workflow-snaps button[aria-pressed='true'],
+      .measurement-radial-toggle button.active,
+      .measurement-readings button.active,
+      .row-rollback.is-active,
+      .row-visibility.is-active,
+      .drawing-sheet-tab.active,
+      .about-tabs button.is-active,
+      .tweak-sheet-tabs > button[aria-pressed='true'],
+      .start-shelf-tabs button.is-active,
+      .start-folder-link.is-active,
+      .analysis-segment[aria-checked='true']
+    ):is(.drawing-sheet-tab.is-drop-target)::before {
+    background-color: HighlightText !important;
   }
 }

@@ -1665,17 +1665,133 @@ describe('selected list rows', () => {
         ])
           expect(paint.body).toMatch(declaration);
         const inner = forced.find(({ selector }) =>
-          /\)\s*\*:not\(\.view-mode-rail-swatch\)$/.test(selector)
+          /\)\s*\*:not\(\.view-mode-rail-swatch\)$/.test(parts(selector)[0]!)
         );
-        expect(
-          parts(/^:is\((.*)\)\s*\*:not/.exec(inner!.selector)![1]!).sort()
-        ).toEqual([...ALL].sort());
+        // Every element it holds and every ::before and ::after, its own
+        // included: the phone's pick box is a ::before, and kept the app's
+        // accent behind a system-coloured check (1.2:1).
+        const innerParts = parts(inner!.selector);
+        const forms = [
+          /^:is\((.*)\)\s*\*:not\(\.view-mode-rail-swatch\)$/,
+          /^:is\((.*)\)\s*:not\(\.object-color-swatch\)::before$/,
+          /^:is\((.*)\)\s*\*::after$/,
+          /^:is\((.*)\)::before$/,
+          /^:is\((.*)\)::after$/
+        ];
+        expect(innerParts.length).toBe(forms.length);
+        forms.forEach((form, index) =>
+          expect(
+            parts(form.exec(innerParts[index]!)?.[1] ?? '').sort(),
+            String(form)
+          ).toEqual([...ALL].sort())
+        );
+        // Every colour property any stylesheet sets from an app colour is
+        // set there, over any weight. fill and stroke are the exception:
+        // forcing them would fill outline icons, and every app-coloured
+        // fill or stroke is in a drawing, the view cube or a start-up mark,
+        // none of which a chosen control holds (the list below).
+        const appColour =
+          /var\(--(color|border)|#[0-9a-f]{3,8}\b|rgba?\(|color-mix\(/i;
+        const inUse = new Set<string>();
+        const painted: string[] = [];
+        for (const { name, css } of sheets) {
+          const clean = strip(
+            name === 'on-state.css'
+              ? css.slice(0, css.indexOf('@media (forced-colors: active)'))
+              : css
+          );
+          for (const m of clean.matchAll(/([^{}]+)\{([^{}]*)\}/g))
+            for (const d of m[2]!.matchAll(
+              /(?:^|;)\s*([a-z-]+)\s*:\s*([^;]+)/g
+            ))
+              // A custom property only reaches the screen through one of these.
+              if (!d[1]!.startsWith('--') && appColour.test(d[2]!)) {
+                if (/^(fill|stroke)$/.test(d[1]!))
+                  painted.push(m[1]!.replace(/\s+/g, ' ').trim());
+                else inUse.add(d[1]!);
+              }
+        }
+        const covers: Record<string, string> = {
+          background: 'background-color',
+          'background-color': 'background-color',
+          'background-image': 'background-image',
+          border: 'border-color',
+          'border-color': 'border-color',
+          'border-top': 'border-color',
+          'border-right': 'border-color',
+          'border-bottom': 'border-color',
+          'border-left': 'border-color',
+          'border-top-color': 'border-color',
+          'border-right-color': 'border-color',
+          'border-bottom-color': 'border-color',
+          'border-left-color': 'border-color',
+          outline: 'outline-color',
+          'outline-color': 'outline-color',
+          color: 'color',
+          'text-decoration-color': 'text-decoration-color',
+          'box-shadow': 'box-shadow',
+          'text-shadow': 'text-shadow',
+          'accent-color': 'accent-color',
+          'scrollbar-color': 'scrollbar-color',
+          filter: 'filter',
+          'mask-image': 'mask-image'
+        };
+        const missing = [...inUse].filter((property) => {
+          const target = covers[property];
+          if (target === 'mask-image') return false; // a mask's colour is never seen
+          return (
+            !target ||
+            !new RegExp(`(^|;)\\s*${target}\\s*:[^;]*!important`).test(
+              inner!.body
+            )
+          );
+        });
+        expect(missing).toEqual([]);
+        expect([...new Set(painted)].sort()).toEqual(
+          [
+            '.compact-tab.active svg',
+            '.drawing-paper',
+            '.drawing-strokes',
+            '.drawing-strokes polygon.is-filled',
+            '.drawing-texts',
+            '.drawing-view-outline',
+            '.drawing-view-label',
+            '.drawing-view-hit:hover',
+            '.drawing-view.is-selected .drawing-view-hit',
+            '.drawing-view.is-selected .drawing-view-label',
+            '.drawing-annotation-hit:hover',
+            '.drawing-annotation-hit.is-selected, .drawing-annotation-broken.is-selected .drawing-annotation-hit',
+            '.drawing-annotation-broken text',
+            '.drawing-annotation-preview',
+            '.drawing-annotation-preview .is-filled',
+            '.drawing-annotation-preview text',
+            '.drawing-pick-highlight',
+            '.drawing-section-preview',
+            '.drawing-sheet-image-pending',
+            '.drawing-section-ghost',
+            '.drawing-workspace.is-dark-paper .drawing-paper',
+            '.drawing-workspace.is-dark-paper .drawing-strokes',
+            '.drawing-workspace.is-dark-paper .drawing-strokes polygon.is-filled',
+            '.drawing-workspace.is-dark-paper .drawing-texts',
+            '.drawing-workspace.is-dark-paper .drawing-view-label',
+            '.motion-curve polyline',
+            '.command-bar-point-tip',
+            '.startup-mark-ghost',
+            '.startup-mark-sketch',
+            '.cube-face, .cube-corner, .cube-corner-hit',
+            '.cube-face, .cube-corner',
+            '.cube-face:hover, .cube-corner-target:hover .cube-corner',
+            '.cube-face:focus-visible, .cube-corner-target:has(.cube-corner-hit:focus-visible) .cube-corner',
+            '.cube-face-label'
+          ].sort()
+        );
         for (const declaration of [
           /forced-color-adjust:\s*none/,
           /(^|;)\s*color:\s*inherit !important/,
           /background-color:\s*transparent !important/,
           /border-color:\s*currentColor !important/,
           /text-decoration-color:\s*currentColor !important/,
+          /outline-color:\s*currentColor !important/,
           /box-shadow:\s*none !important/
         ])
           expect(inner!.body).toMatch(declaration);
@@ -1683,7 +1799,7 @@ describe('selected list rows', () => {
         // parts and badges the highlight pair the other way; fill marks the
         // highlight text. Each outweighs the rule above.
         const own = forced.find(({ body }) =>
-          /color:\s*CanvasText !important/.test(body)
+          /(^|;)\s*color:\s*CanvasText !important/.test(body)
         );
         expect(own?.body).toMatch(/background-color:\s*Canvas !important/);
         expect(
@@ -1713,16 +1829,33 @@ describe('selected list rows', () => {
           ].sort()
         );
         const innerAt = forced.indexOf(inner!);
+        // Against the part that reaches the same kind of box: an element
+        // against the element form, a ::before or ::after against the
+        // heaviest pseudo-element form.
+        const heaviest = (list: string[]) =>
+          list
+            .map(specificity)
+            .reduce((max, next) => (compare(next, max) > 0 ? next : max));
+        const pseudo = (part: string) => /::(before|after)$/.test(part);
         const heavier = (rule: { selector: string }) =>
-          parts(rule.selector).every(
-            (part) =>
-              compare(specificity(part), specificity(inner!.selector)) > 0 ||
-              (compare(specificity(part), specificity(inner!.selector)) === 0 &&
+          parts(rule.selector).every((part) => {
+            const weight = heaviest(
+              innerParts.filter((inner) => pseudo(inner) === pseudo(part))
+            );
+            const order = compare(specificity(part), weight);
+            return (
+              order > 0 ||
+              (order === 0 &&
                 forced.indexOf(rule as (typeof forced)[number]) > innerAt)
-          );
+            );
+          });
         expect(heavier(own!)).toBe(true);
         for (const marker of [
           /:is\(\.rail-count, \.assembly-kind-suggested\)/,
+          // The phone's pick box (a ::before) and the current tab's
+          // insertion bar.
+          /\.start-tile-select\[aria-checked='true'\]::before$/,
+          /:is\(\.drawing-sheet-tab\.is-drop-target\)::before$/,
           />\s*:is\(i, \.history-dot\)$/,
           /\.history-row-spinner$/,
           /:is\(\.is-sketch, \.is-built-on-failed, \.suppressed, \.paused\)\s*\.history-dot$/
@@ -1829,7 +1962,7 @@ describe('selected list rows', () => {
         const inverted = forced.find(
           ({ selector, body }) =>
             selector.includes(".start-tile-select[aria-checked='true']") &&
-            /outline-color:\s*Highlight;/.test(body)
+            /outline-color:\s*Highlight( !important)?;/.test(body)
         );
         expect(inverted?.body).toMatch(/outline-offset:\s*-3px/);
         expect(inverted?.selector).toContain(
@@ -1864,7 +1997,10 @@ describe('selected list rows', () => {
           ['.object-color-swatch::before', /^outline(-color)?$/],
           ['.view-mode-rail-swatch', /^outline(-color)?$/],
           ['.object-folder-row.selected.drop-target', /^outline(-color)?$/],
-          ['.drawing-sheet-tab.active.is-drop-target::before', /^background$/],
+          [
+            ':is(.drawing-sheet-tab.is-drop-target)::before',
+            /^background-color$/
+          ],
           [
             '.start-tile-project.is-selected.is-drop-target',
             /^outline(-color)?$/
