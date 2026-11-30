@@ -1,6 +1,7 @@
 import prismFold from '../assets/prism-fold.json';
 import { useEffect, useState, type CSSProperties } from 'react';
 import { useOnline } from '../hooks/useOnline';
+import { useWorkspaceShell } from '../hooks/useWorkspaceShell';
 
 /**
  * The real handoffs a part goes through before the workspace appears: App
@@ -90,6 +91,11 @@ export function StartupScreen({
   backLabel?: string;
 }) {
   const online = useOnline();
+  // App draws the opening screen before the workspace shell exists, and
+  // WorkspaceLoading draws the next one inside it. Without its own shell
+  // mark the first took the regular type sizes and the phone shell's larger
+  // ones snapped in at the handoff, so the whole card jumped.
+  const compact = useWorkspaceShell().shell === 'compact';
   const [slowStage, setSlowStage] = useState<StartupStage | null>(null);
   useEffect(() => {
     if (stage !== 'model') return;
@@ -103,7 +109,10 @@ export function StartupScreen({
     : DETAIL[stage];
   const step = STEP[stage];
   return (
-    <div className="startup-screen">
+    <div
+      className="startup-screen"
+      data-shell={compact ? 'compact' : undefined}
+    >
       <div className="startup-card">
         <BuildingMark />
         <strong className="startup-wordmark">OpenZCAD</strong>
