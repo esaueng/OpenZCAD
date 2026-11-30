@@ -271,9 +271,7 @@ OpenRouter account is set to allow only zero-data-retention hosts, excluding
 hosts that may keep requests to check for abuse ("Safety Retention"). OpenRouter
 states that content flagged as potential child sexual abuse material may be
 kept for human review and reporting where the law requires. OpenRouter
-processes each request in transit to pass it on. `[OWNER: confirm the
-OpenRouter account's privacy settings are "ZDR only" for Google and all other
-models before publishing.]` The model can change, and Settings → AI Assistant shows
+processes each request in transit to pass it on. The model can change, and Settings → AI Assistant shows
 which one applies, with a link to OpenRouter's data policies.
 
 If you add your own API key, requests go through our server to the provider

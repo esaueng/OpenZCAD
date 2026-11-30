@@ -281,15 +281,12 @@ describe('privacy policy page', () => {
         /works while you are signed out|available while signed out|even while you are signed out/
       );
     }
-    // Review round 2, finding 5: the account setting the published policy
-    // describes is an owner action still pending before merge, and the
-    // draft keeps it marked as pending until the owner confirms it.
+    // The owner confirmed the account's "ZDR only" privacy settings on
+    // 2026-11-30, so the policy states it without a pending marker.
     expect(assistant.replace(/\s+/g, ' ')).toContain(
       'Our OpenRouter account is set to allow only zero-data-retention hosts'
     );
-    expect(draft).toContain(
-      '[OWNER: confirm the OpenRouter account\'s privacy settings are "ZDR only"'
-    );
+    expect(draft).not.toContain('[OWNER: confirm the OpenRouter account');
     expect(official.vars.GLIMPSE_BASIC_ENABLED).toBe('true');
     expect(sectionText('analytics')).toContain(
       'always on for the hosted service'
