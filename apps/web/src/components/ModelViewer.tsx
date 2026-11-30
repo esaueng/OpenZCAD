@@ -246,6 +246,7 @@ import {
   projectToScreen,
   projectedWorldSizePx,
   shouldShowGroundShadow,
+  shouldShowStudioGrid,
   snapTo,
   syncFatLineResolution,
   createFatLineSegments,
@@ -15054,6 +15055,10 @@ export function ModelViewer({
           )
         )
       );
+      grid.visible = shouldShowStudioGrid(
+        showGridRef.current,
+        sketchModeRef.current?.gridVisible === true
+      );
       updateStudioGrid(grid, context.activeCamera, cameraRig.controls.target);
       updateAxesGizmo(axes, context.activeCamera);
       shadowCatcher.visible = shouldShowGroundShadow(
@@ -19588,7 +19593,10 @@ export function ModelViewer({
   useEffect(() => {
     const context = contextRef.current;
     if (context) {
-      context.grid.visible = settings.showGrid;
+      context.grid.visible = shouldShowStudioGrid(
+        settings.showGrid,
+        sketchModeRef.current?.gridVisible === true
+      );
       context.shadowCatcher.visible = shouldShowGroundShadow(
         context.activeCamera,
         settings.showGrid
