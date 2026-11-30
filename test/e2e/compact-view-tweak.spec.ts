@@ -21,6 +21,13 @@ import {
   waitForSurfacesToSettle
 } from './openzcad-fixtures';
 import { COMPACT_ENTRIES } from '../../apps/web/src/lib/actions/registry';
+import {
+  chooseCompactMode,
+  compactModeItem,
+  compactModeMenu,
+  compactModePill,
+  openCompactSearch
+} from './compactHelpers';
 
 /**
  * View and Tweak in the compact workspace (U12 slice 7): each mode's verbs
@@ -136,12 +143,9 @@ function localProjectIds(page: Page): Promise<string[]> {
   });
 }
 
+/** Switches mode from the header's mode menu, by taps. */
 async function tapMode(page: Page, mode: 'View' | 'Tweak' | 'Build') {
-  const tab = page
-    .getByRole('group', { name: 'Workspace mode' })
-    .getByRole('button', { name: mode, exact: true });
-  await tab.tap();
-  await expect(tab).toHaveAttribute('aria-pressed', 'true');
+  await chooseCompactMode(page, mode, { tap: true });
 }
 
 function trayButton(page: Page, tray: string, name: string): Locator {
@@ -351,16 +355,15 @@ test.describe('View and Tweak in the compact sheet', () => {
         });
         // The page has the room to be used at half, held either way: the
         // side sheet held landscape, where half once left the workbench
-        // about 90 px.
+        // about 90 px. Measured as the sheet's room from the workbench's top
+        // down, not the card's own height, which its one-line hint shrank.
         await expectTidy(page);
         const room = await workbench.evaluate((element) => {
           const body = element
             .closest('.compact-sheet-body')!
             .getBoundingClientRect();
           const box = element.getBoundingClientRect();
-          return (
-            Math.min(box.bottom, body.bottom) - Math.max(box.top, body.top)
-          );
+          return body.bottom - Math.max(box.top, body.top);
         });
         expect(room).toBeGreaterThanOrEqual(180);
         await expect(
@@ -615,9 +618,7 @@ test.describe('View and Tweak in the compact sheet', () => {
 
         // Build, with the long-named feature picked from search.
         await tapMode(page, 'Build');
-        await page
-          .getByRole('button', { name: 'Open the command bar', exact: true })
-          .tap();
+        await openCompactSearch(page, { tap: true });
         await page
           .getByRole('combobox', { name: 'Search commands' })
           .fill('Mounting');
@@ -740,13 +741,10 @@ test.describe('View and Tweak in the compact sheet', () => {
       test.setTimeout(180_000);
       await page.setViewportSize({ width: 390, height: 844 });
       await openSharedBracket(page, 'view');
-      // A view-only link opens View alone: no Tweak to reach its Export.
+      // A view-only link opens View alone: no Tweak to reach its Export,
+      // and with one mode the header draws no mode pill at all.
       await expect(trayButton(page, 'View tools', 'Measure')).toBeVisible();
-      await expect(
-        page
-          .getByRole('group', { name: 'Workspace mode' })
-          .getByRole('button', { name: 'Tweak', exact: true })
-      ).toHaveCount(0);
+      await expect(compactModePill(page)).toHaveCount(0);
       await page.getByRole('button', { name: 'More', exact: true }).tap();
       const copy = sheet(page).getByRole('button', {
         name: 'Make a copy',
@@ -759,14 +757,14 @@ test.describe('View and Tweak in the compact sheet', () => {
       await expect
         .poll(() => localProjectIds(page), { timeout: 30_000 })
         .toHaveLength(1);
-      await expect(
-        page
-          .getByRole('group', { name: 'Workspace mode' })
-          .getByRole('button', { name: 'Build', exact: true })
-      ).toBeVisible({ timeout: 30_000 });
+      await expect(compactModePill(page)).toBeVisible({ timeout: 30_000 });
+      await compactModePill(page).tap();
+      await expect(compactModeItem(page, 'Build')).toBeEnabled();
+      await page.keyboard.press('Escape');
+      await expect(compactModeMenu(page)).toHaveCount(0);
       await page.getByRole('button', { name: 'More', exact: true }).tap();
       await expect(
-        sheet(page).getByRole('button', { name: 'Open settings' })
+        sheet(page).getByRole('button', { name: 'Settings', exact: true })
       ).toBeVisible();
       await expect(
         sheet(page).getByRole('button', { name: 'Make a copy', exact: true })
@@ -787,10 +785,8 @@ test.describe('View and Tweak in the compact sheet', () => {
     await expect(page.locator('.viewer-host canvas')).toBeVisible({
       timeout: 60_000
     });
-    // A box to look at, placed from the header's search.
-    await page
-      .getByRole('button', { name: 'Open the command bar', exact: true })
-      .tap();
+    // A box to look at, placed from More › Search.
+    await openCompactSearch(page, { tap: true });
     await page.getByRole('combobox', { name: 'Search commands' }).fill('Box');
     await page.getByRole('option', { name: /^Box/ }).first().tap();
     const done = sheet(page)
@@ -873,10 +869,7 @@ test.describe('View in the compact sheet with a mouse', () => {
     test.setTimeout(180_000);
     await page.setViewportSize({ width: 390, height: 844 });
     await openSharedBracket(page);
-    const view = page
-      .getByRole('group', { name: 'Workspace mode' })
-      .getByRole('button', { name: 'View', exact: true });
-    await view.click();
+    await chooseCompactMode(page, 'View');
     await trayButton(page, 'View tools', 'Measure').click();
     const workbench = sheet(page).getByLabel('Measurement workbench');
     await expect(workbench).toContainText('Pick an edge, face, hole', {

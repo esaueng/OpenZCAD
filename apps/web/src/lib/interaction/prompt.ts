@@ -113,9 +113,9 @@ function armedStep(
   if (state.mode === 'face') {
     switch (state.op) {
       case 'resize-cylinder-radius':
-        return `Drag the radial handle to adjust the ${dimensionMode}, or type an exact ${dimensionMode}`;
+        return `Drag the radial handle, or type the ${dimensionMode}`;
       case 'edit-fillet':
-        return 'Drag the arrow to edit the fillet, or type an exact radius · R0 removes it';
+        return 'Drag the arrow, or type a radius · R0 removes it';
       case 'remove-face-feature':
         return 'Remove this proven imported blend, or pick another face';
       case 'offset-face': {
@@ -123,7 +123,7 @@ function armedStep(
         const modes =
           offsetTotalOffered === false ? 'Offset' : 'Offset or Total';
         if (state.target.resizeBodyFeatureId && !state.target.localFaceOffset) {
-          return `Drag the arrow to resize the body, or type its ${modes} · The opposite side stays fixed`;
+          return `Drag to resize, or type its ${modes} · the far side stays put`;
         }
         // The key is the user's: a remap is named, an unbound one omitted.
         // Kept short: the lane is one line, and at a common bar width the
@@ -148,7 +148,7 @@ function armedStep(
   }
   if (state.mode === 'region') {
     return state.targets.length > 1
-      ? `Drag the arrow off the plane to extrude the profiles together · each of the ${state.targets.length} arrows moves them all`
+      ? `Drag any of the ${state.targets.length} arrows to extrude them together`
       : 'Drag the arrow off the plane to extrude the profile';
   }
   return 'Pick a body, face, or edge';

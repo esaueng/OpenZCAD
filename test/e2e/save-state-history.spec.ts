@@ -188,7 +188,7 @@ test('offers no action for a save state whose model is not stored', async ({
   // Opened, it says why in words rather than in a hover title (I87).
   await savedRow.getByRole('button', { name: 'Manual save' }).click();
   await expect(savedRow).toContainText(
-    'Listed in the project’s history only: its model is no longer stored'
+    'Model no longer stored, so it can’t be restored or branched.'
   );
 });
 

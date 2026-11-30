@@ -664,7 +664,7 @@ function CompactHistoryRow({
             type="button"
             className="compact-row-refused is-reopen"
             data-own-enter=""
-            title={`${refusal.title} not applied: ${refusal.message} Reopen the edit to see why and choose what to do.`}
+            title={`${refusal.title} not applied: ${refusal.message} Reopen the edit to see why.`}
             aria-label={`${refusal.title}, edit not applied. Reopen it`}
             onClick={refusal.onReopen}
           >
@@ -702,7 +702,7 @@ function PendingStepRow({ step }: { step: PendingHistoryStep }) {
           type="button"
           className="compact-menu-row"
           data-own-enter=""
-          title={`${step.message} Reopen the edit to see why and choose what to do.`}
+          title={`${step.message} Reopen the edit to see why.`}
           aria-label={`${step.title}, not built. Reopen it`}
           onClick={step.onReopen}
         >

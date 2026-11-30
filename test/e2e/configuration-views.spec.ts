@@ -251,9 +251,9 @@ test(
     await mode(page, 'Draw').click();
     await expect.poll(span, { timeout: 30_000 }).toBeCloseTo(45, 2);
     // No body is reported missing from the sheet.
-    await expect(drawings.getByText(/no longer exists as a body/)).toHaveCount(
-      0
-    );
+    await expect(
+      drawings.getByText(/no longer exists\. Remove it from its views/)
+    ).toHaveCount(0);
     // Nothing Large builds changed with the switch, so the sheet, fenced to
     // Large's content when its views were set to draw it, is still current.
     await expect(drawings.getByText('Drawing up to date')).toBeVisible();

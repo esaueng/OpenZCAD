@@ -354,7 +354,11 @@ export function OwnContactCode({ account }: { account: AccountView }) {
   return (
     <SettingRow
       title="Your contact code"
-      hint="The code people compare with you to verify you: read it to them, or let them scan it. It covers your devices, so it changes when they do."
+      hint="People compare this code to verify you."
+      details={{
+        summary: 'More',
+        body: 'Read it to them, or let them scan it. It covers your devices, so it changes when they do.'
+      }}
     >
       {own ? (
         <ContactCode
@@ -382,7 +386,7 @@ function messageFor(error: unknown): string {
   if (error instanceof Error && error.name === 'E2eeError') {
     return `The keys did not verify: ${error.message}`;
   }
-  return 'Contacts are unavailable right now. Check your connection and try again.';
+  return 'Contacts are unavailable. Check your connection and retry.';
 }
 
 /** A code people compare: digit groups, with its QR form one click away. */
@@ -500,7 +504,7 @@ function ContactPanel({
           </SettingRow>
           <SettingRow
             title="Your code"
-            hint="Read this to them, or let them scan it, so they can verify you in the same call."
+            hint="Read it to them, or let them scan it."
           >
             <ContactCode
               label="Your code to read"
@@ -510,7 +514,7 @@ function ContactPanel({
           </SettingRow>
           <SettingRow
             title="Scan their QR code"
-            hint="Scan the QR code on their screen, or paste what a scanner read."
+            hint="Scan their screen, or paste what a scanner read."
           >
             <div className="encryption-scan-entry">
               {Scanner ? (

@@ -72,8 +72,7 @@ export function SketchPlanePrompt({
         </button>
       </div>
       <small className="sketch-plane-hint">
-        Click a plane in the view or a flat face on the model, or choose one
-        here.
+        Click a plane or flat face, or choose one here.
       </small>
       <div className="sketch-plane-buttons">
         {(['XY', 'XZ', 'YZ'] as const).map((plane) => (
@@ -103,7 +102,7 @@ export function SketchPlanePrompt({
                 !datumsReady
                   ? `Waiting for exact geometry before sketching on ${datum.name}.`
                   : offsetBlocksDatums
-                    ? `The offset applies to the principal planes only. Set it to 0 to sketch on ${datum.name}, or make an offset plane from it.`
+                    ? `Offset is for principal planes only. Set it to 0 to use ${datum.name}.`
                     : `Sketch on the datum plane ${datum.name}`
               }
               onClick={() =>

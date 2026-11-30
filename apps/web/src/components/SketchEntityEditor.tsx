@@ -645,7 +645,7 @@ export function SketchEntityEditor({
             <p className="muted">
               This edge belongs to a converted {promotionSource}.{' '}
               {onReleaseShapeConstraints
-                ? 'Conversion relations preserve its shape and can refuse conflicting edits.'
+                ? 'Its shape is held, so conflicting edits are refused.'
                 : 'Its conversion shape constraints have been released.'}{' '}
               Undo conversion to restore the parametric shape.
             </p>
@@ -706,7 +706,7 @@ export function SketchEntityEditor({
                 }
                 title={
                   selectionCount > 1
-                    ? `Toggle construction for the ${selectionCount} selected entities: all become construction unless every one already is`
+                    ? `Toggle construction for ${selectionCount} selected entities`
                     : data.construction
                       ? 'Make regular geometry: it bounds profiles again'
                       : 'Make construction geometry: it solves but bounds no profile'
@@ -731,8 +731,8 @@ export function SketchEntityEditor({
           {promotionSource && onReleaseShapeConstraints && (
             <>
               <p className="muted">
-                Release the conversion's shape constraints to edit edges freely.
-                Your ordinary constraints remain.
+                Release the shape constraints to edit edges freely. Your own
+                constraints stay.
               </p>
               {!unchanged && (
                 <p className="muted">
@@ -753,8 +753,7 @@ export function SketchEntityEditor({
           {convertible && (
             <>
               <p className="muted">
-                Replace this parametric shape with editable lines. Undo restores
-                the original shape.
+                Turn this shape into editable lines. Undo restores it.
               </p>
               {!unchanged && (
                 <p className="muted">
@@ -802,7 +801,7 @@ export function SketchEntityEditor({
                 className="secondary"
                 disabled={disabled}
                 aria-pressed={projection.repicking === true}
-                title="Pick another model edge as this entity's source; the sketch keeps its geometry until the new edge validates"
+                title="Pick another source edge. Geometry stays until it validates"
                 onClick={onRepickProjection}
               >
                 <Repeat2 size={13} aria-hidden="true" />
@@ -812,7 +811,7 @@ export function SketchEntityEditor({
                 type="button"
                 className="secondary"
                 disabled={disabled}
-                title="Keep this geometry as an independent copy that no longer follows the edge"
+                title="Keep a copy that no longer follows the edge"
                 onClick={onUnlinkProjection}
               >
                 <Link2Off size={13} aria-hidden="true" />

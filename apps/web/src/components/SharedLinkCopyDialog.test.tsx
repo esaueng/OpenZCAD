@@ -105,7 +105,10 @@ describe('SharedLinkCopyDialog for a link without history (L08)', () => {
     );
     const dialog = screen.getByRole('dialog', { name: 'Make a copy' });
     expect(dialog).toHaveTextContent(
-      'it holds the finished model as imported solids, without the owner’s features, sketches or parameters'
+      'Your own copy of the finished model, as solids only.'
+    );
+    expect(dialog).toHaveTextContent(
+      'It holds the finished model as imported solids, without the owner’s features, sketches or parameters'
     );
     expect(dialog).not.toHaveTextContent('its parameters and history');
   });
@@ -113,7 +116,7 @@ describe('SharedLinkCopyDialog for a link without history (L08)', () => {
   it('keeps the usual wording for a link that shares its history', () => {
     render(<SharedLinkCopyDialog accountEncrypts={false} onChoose={vi.fn()} />);
     expect(screen.getByRole('dialog')).toHaveTextContent(
-      'it keeps the model, its parameters and history'
+      'Your own copy, with its parameters and history.'
     );
   });
 });

@@ -27,6 +27,7 @@ import {
   type MigrationMemberState
 } from '../lib/e2ee/migrationMembers';
 import { Group, Meter, Notice, SettingRow, Status } from './settingsControls';
+import { MoreText } from './MoreText';
 import {
   pinResetFailure,
   PinResetConfirm,
@@ -686,9 +687,21 @@ function ProjectRow({
           }
         >
           {pinProblemText('unresolved')}{' '}
-          {progress.phase === 'done'
-            ? 'Your account reports the switch finished, but this device never got the answer to its own request, so it keeps the project read-only and can’t fully back it up. Retrying can’t confirm a switch that already finished: confirm the reset to clear this device’s record. The project stays encrypted on your account, and this device holds it as encrypted again the next time your projects are listed.'
-            : 'This device keeps it encrypted, so it can’t save or fully back it up until you retry or reset it.'}
+          {progress.phase === 'done' ? (
+            <>
+              Retrying can’t confirm a switch that already finished: confirm the
+              reset to clear this device’s record.
+              <MoreText>
+                Your account reports the switch finished, but this device never
+                got the answer to its own request, so it keeps the project
+                read-only and can’t fully back it up. The project stays
+                encrypted on your account, and this device holds it as encrypted
+                again the next time your projects are listed.
+              </MoreText>
+            </>
+          ) : (
+            'This device keeps it encrypted, so it can’t save or fully back it up until you retry or reset it.'
+          )}
         </Notice>
       ) : null}
       {unresolved && !active && confirming ? (

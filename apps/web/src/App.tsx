@@ -947,13 +947,13 @@ function slicerTargets(desktop: boolean): SlicerTarget[] {
     ? DESKTOP_SLICERS.map(({ id, label }) => ({
         id,
         label,
-        hint: `Opens the 3MF, each body named and coloured, in ${label} on this Mac. Nothing is uploaded.`
+        hint: `Opens the 3MF in ${label} on this Mac. Nothing is uploaded.`
       }))
     : [
         {
           id: 'download',
           label: 'Download for slicer',
-          hint: 'Downloads the 3MF, each body named and coloured, to open from your browser’s downloads in your slicer. Nothing is uploaded.'
+          hint: 'Downloads a 3MF to open in your slicer. Nothing is uploaded.'
         }
       ];
 }
@@ -10521,7 +10521,7 @@ export function App() {
           if (accountDocumentNeedsRepair) {
             setSaveState('repair');
             setStatus(
-              `Reopened ${restoredDocument.name}. The account copy needs repair; your work remains saved on this device.`
+              `Reopened ${restoredDocument.name}. Account copy needs repair; saved on this device.`
             );
             return;
           }
@@ -10529,7 +10529,7 @@ export function App() {
             accountUnreachableProjectIdRef.current = restoredDocument.projectId;
             setSaveState('offline');
             setStatus(
-              `Reopened ${restoredDocument.name}. The account copy is currently unreachable; your work remains saved on this device.`
+              `Reopened ${restoredDocument.name}. Account unreachable; saved on this device.`
             );
             return;
           }
@@ -18720,8 +18720,8 @@ export function App() {
         }
         // A project this device holds alone is not in the account, and the
         // account says so with a 404. That is the ordinary answer, not an
-        // outage: reading it as one opened every device project with "The
-        // account copy is currently unreachable" and an Offline save state,
+        // outage: reading it as one opened every device project with "Account
+        // unreachable" and an Offline save state,
         // right beside the Save to my account chip that fixes it.
         const notInAccount =
           remoteResult.error instanceof ApiError &&
@@ -18744,8 +18744,8 @@ export function App() {
           setSaveState(needsRepair ? 'repair' : 'offline');
           setStatus(
             needsRepair
-              ? `Opened ${localDocument.name}. The account copy needs repair; your work remains saved on this device.`
-              : `Opened ${localDocument.name}. The account copy is currently unreachable; your work remains saved on this device.`
+              ? `Opened ${localDocument.name}. Account copy needs repair; saved on this device.`
+              : `Opened ${localDocument.name}. Account unreachable; saved on this device.`
           );
           return;
         }
@@ -19037,9 +19037,9 @@ export function App() {
             ownLink
               ? `Opened your shared model ${shared.name} as visitors see it. Open your project to edit it.`
               : isTweakableWithoutHistory(opening.document)
-                ? `Opened shared model ${shared.name} · adjust its parameters and export. The owner shared it without its history. Make a copy to keep it.`
+                ? `Opened shared model ${shared.name} · adjust its parameters and export. Shared without history. Make a copy to keep it.`
                 : isSharedWithoutHistory(opening.document)
-                  ? `Opened shared model ${shared.name} · view only. The owner shared it without its history. Make a copy to build on it.`
+                  ? `Opened shared model ${shared.name} · view only, without history. Make a copy to build on it.`
                   : shared.mode === 'view'
                     ? `Opened shared model ${shared.name} · view only. Make a copy to build on it.`
                     : `Opened shared model ${shared.name} · adjust its parameters and export. Make a copy to build on it.`
@@ -19494,7 +19494,7 @@ export function App() {
     // the next listing quietly restore the old shelf.
     if (!journaled && shelf.isShelfSealed(edit.accountId)) {
       const message =
-        'Saved for now only: this browser would not store the change, so keep this tab open until your library syncs, or it will be lost.';
+        'Not stored by this browser. Keep this tab open until your library syncs, or the change is lost.';
       setStatus(message);
       if (onStartScreenRef.current) {
         announce(message, undefined, { tone: 'warning' });
@@ -20411,7 +20411,7 @@ export function App() {
       });
       setStatus(
         recovered
-          ? `Previewing “${label}”, recovered from this project’s signed history. Branch it to keep a copy; the project is unchanged.`
+          ? `Previewing recovered “${label}”. Branch it to keep a copy.`
           : `Previewing “${label}”. Editing is off until you close it.`
       );
     } catch (error) {
@@ -29633,7 +29633,7 @@ export function App() {
       setStatus(
         target === manager.document.units
           ? `Lengths are shown in ${displayLengthName(target)}, the project's own units.`
-          : `Lengths are shown in ${displayLengthName(target)}. The model is unchanged: it is still stored in ${displayLengthName(manager.document.units)}.`
+          : `Lengths are shown in ${displayLengthName(target)}. Still stored in ${displayLengthName(manager.document.units)}.`
       );
     return changed;
   }

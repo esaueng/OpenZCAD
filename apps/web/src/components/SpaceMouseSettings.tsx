@@ -30,17 +30,17 @@ function hintFor(status: SpaceMouseStatus, native: boolean): string {
     case 'disconnected':
       return native
         ? 'Enable the wired SpaceMouse Pro while OpenZCAD is in front.'
-        : 'Connect a 3Dconnexion SpaceMouse. The browser asks which device to share.';
+        : 'Connect a 3Dconnexion SpaceMouse. Pick it when the browser asks.';
     case 'connecting':
       return 'Connecting…';
     case 'connected':
       if (native) {
         return status.rotationLocked
-          ? 'Wired SpaceMouse Pro enabled. Press Lock to turn the view again.'
+          ? 'Wired SpaceMouse Pro enabled. Rotation locked; press Lock to unlock.'
           : 'Wired SpaceMouse Pro enabled while OpenZCAD is in front.';
       }
       return status.rotationLocked
-        ? `${status.name} is connected. Rotation is locked; press Lock to turn the view again.`
+        ? `${status.name} connected. Rotation locked; press Lock to unlock.`
         : `${status.name} moves the view, and every key works.`;
     case 'error':
       if (native)
@@ -48,7 +48,7 @@ function hintFor(status: SpaceMouseStatus, native: boolean): string {
           status.message +
           ' Quit 3DconnexionHelper or any app using the device, then retry.'
         );
-      return `${status.message} 3Dconnexion's driver (3DxWare) keeps the device to itself while it is installed; uninstall it, or quit any other app using the device, then connect again.`;
+      return `${status.message} Uninstall 3DxWare or quit apps using the device, then retry.`;
   }
 }
 
@@ -166,7 +166,7 @@ export function SpaceMousePreferenceRows({
       </SettingRow>
       <SettingRow
         title="Dead zone"
-        hint="Cap travel ignored around rest. Raise it if a push also turns the view."
+        hint="Ignored cap travel near rest. Raise if pushes also turn."
       >
         <NumberSetting
           label="Dead zone"
@@ -201,7 +201,7 @@ export function SpaceMousePreferenceRows({
       </SettingRow>
       <SettingRow
         title="Roll"
-        hint="Rolling the cap sideways rolls the view. A turntable orbit never rolls."
+        hint="Rolling the cap sideways rolls the view, except in turntable."
       >
         <Toggle
           checked={value.roll}

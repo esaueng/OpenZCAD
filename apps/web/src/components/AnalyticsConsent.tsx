@@ -113,9 +113,9 @@ export function AnalyticsConsent() {
         hint={
           desktop ? (
             isIosShell() ? (
-              'Available in the web browser. This app does not send usage events.'
+              'Web browser only. This app sends no usage events.'
             ) : (
-              'Available in the web browser. This desktop app does not send usage events.'
+              'Web browser only. This desktop app sends no usage events.'
             )
           ) : error ? (
             <span role="status">{error}</span>
@@ -256,9 +256,7 @@ export function CloudStatisticsConsent({
           : 'Withdrawn. Future cloud snapshots exclude this account.'
       );
     } catch {
-      setStatus(
-        'Could not confirm this change. Refresh to check the server permission before trying again.'
-      );
+      setStatus('Could not confirm this change. Refresh before trying again.');
     } finally {
       setBusy(false);
     }

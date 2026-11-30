@@ -699,8 +699,7 @@ function AssemblyLists({
             ) : (
               <div className="assembly-setup-cta">
                 <p className="assembly-muted">
-                  Make one part slide or turn against a fixed one, with its
-                  range and cycle, and play it.
+                  Slide or turn one part against a fixed one, and play it.
                 </p>
                 <button
                   type="button"

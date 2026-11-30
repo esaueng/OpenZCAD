@@ -11,6 +11,7 @@ import {
   stepData,
   ventedBlock
 } from '../support/history-reorder';
+import { chooseCompactMode } from './compactHelpers';
 import {
   expect,
   expectBodyCount,
@@ -604,10 +605,6 @@ test(
 
     // Deleted from History while the model is held mid-rebuild: the notice
     // offers Undo, and the line carries the rebuild's phase.
-    const mode = (name: string) =>
-      page
-        .getByRole('group', { name: 'Workspace mode' })
-        .getByRole('button', { name, exact: true });
     const sheet = page.locator('.compact-sheet');
     await page.getByRole('button', { name: 'More', exact: true }).click();
     await sheet.getByRole('button', { name: 'Panels', exact: true }).click();
@@ -624,7 +621,7 @@ test(
 
     // The cut on from View's tray, where its controls are put away and the
     // line has Turn off beside it, and View's sheet at full height.
-    await mode('View').click();
+    await chooseCompactMode(page, 'View');
     await page
       .getByRole('toolbar', { name: 'View tools' })
       .getByRole('button', { name: 'Section view', exact: true })

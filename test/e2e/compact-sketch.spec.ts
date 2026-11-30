@@ -1,6 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { COMPACT_ENTRIES } from '../../apps/web/src/lib/actions/registry';
 import {
+  compactModePill,
   expectCompactWorkspace,
   expectReachable,
   preferCompact,
@@ -12,8 +13,8 @@ import { expect, MODEL_ONLY, stubApi, test } from './openzcad-fixtures';
 /**
  * The sketch in the compact workspace (U12 slice 6): it takes over the
  * shell. The header names the sketch with its solve state and Finish, the
- * mode tabs go, the tray is the draw tools, the relations that fit the pick
- * stand as chips on the stage and everything else is on the sheet's pages.
+ * mode menu and the panel bar go, the tray is the draw tools, the relations
+ * that fit the pick stand as chips on the stage and everything else is on the sheet's pages.
  * Driven by taps only, at the phone sizes the compact frame is built for:
  * no key, hover, right button or double-click reaches a control here.
  */
@@ -262,9 +263,11 @@ test.describe('the compact sketch', () => {
         // The sketch takes over the shell.
         await expect(finish(page)).toBeVisible();
         await expectReachable(finish(page));
-        await expect(
-          page.getByRole('group', { name: 'Workspace mode' })
-        ).toHaveCount(0);
+        // No mode pill in the header and no panel bar at the foot.
+        await expect(compactModePill(page)).toHaveCount(0);
+        await expect(page.getByRole('group', { name: 'Panels' })).toHaveCount(
+          0
+        );
         await expect(
           page.getByRole('img', { name: /^Sketch state:/ })
         ).toBeVisible();
@@ -437,9 +440,8 @@ test.describe('the compact sketch', () => {
         // Finish, then Extrude the circle's region from Build's tray.
         await finish(page).tap();
         await expect(sketchTools(page)).toHaveCount(0);
-        await expect(
-          page.getByRole('group', { name: 'Workspace mode' })
-        ).toBeVisible();
+        await expect(compactModePill(page)).toBeVisible();
+        await expect(page.getByRole('group', { name: 'Panels' })).toBeVisible();
         const buildTray = sheet(page).getByRole('group', {
           name: 'Build tray'
         });

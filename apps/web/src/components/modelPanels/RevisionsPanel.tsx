@@ -259,7 +259,7 @@ export function RevisionsPanel({
   if (visibleCheckpoints.length === 0) {
     return (
       <p className="muted sidebar-hint">
-        No save points yet. Save the project to start its revision list.
+        No save points yet. Save to start one.
       </p>
     );
   }
@@ -395,9 +395,9 @@ export function RevisionsPanel({
                   {canonical ? '' : ' · Stored on this device'}
                   {stored
                     ? isCurrent
-                      ? '. The project is at this save point now. Branch copies it into a new project.'
-                      : '. Restore brings the project back to it (one Undo away; the current state is saved first). Branch copies it into a new project and leaves this one as it is.'
-                    : '. Listed in the project’s history only: its model is no longer stored, so it cannot be restored or branched.'}
+                      ? '. Current. Branch copies it into a new project.'
+                      : '. Restore returns to it (Undo reverts). Branch copies it into a new project.'
+                    : '. Model no longer stored, so it can’t be restored or branched.'}
                 </p>
                 <span className="revision-detail-actions">
                   {stored && canonical && onCompareCheckpoint ? (

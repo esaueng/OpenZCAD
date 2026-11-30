@@ -125,7 +125,7 @@ describe('ParametersPanel', () => {
       );
       expect(screen.getByLabelText('Print clearance')).toHaveValue('0.2 mm');
       expect(
-        screen.getByText(/0\.0079 in radial gap for threads and gears/)
+        screen.getByText(/0\.0079 in radial gap for printed threads and gears/)
       ).toBeInTheDocument();
       await act(async () => {
         fireEvent.click(

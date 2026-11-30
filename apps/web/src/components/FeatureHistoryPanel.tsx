@@ -143,10 +143,7 @@ export function FeatureHistoryPanel({
         <div className="feature-history-failure" role="alert">
           <strong>Edit not saved{culprit ? ` · ${culprit.name}` : ''}</strong>
           <p>{failure.message}</p>
-          <p>
-            The previous model is intact. Adjust the failing feature, then retry
-            the edit.
-          </p>
+          <p>The model is unchanged. Fix the failing feature and retry.</p>
           {culprit && (
             <button
               type="button"
@@ -172,15 +169,14 @@ export function FeatureHistoryPanel({
           {warning && <p role="alert">{warning}</p>}
           {!warning && upstreamFailure && (
             <p>
-              “{upstreamFailure.name}” failed to build, so this step is built on
-              that step's input unchanged. Repair it to build the intended
-              model.
+              “{upstreamFailure.name}” failed, so this step uses its input
+              unchanged. Repair it first.
             </p>
           )}
           {missing.length > 0 && (
             <p role="alert">
-              An input {missing.join(' or ')} is missing from history. Undo its
-              deletion or edit this feature's references.
+              An input {missing.join(' or ')} is missing. Undo its deletion or
+              edit this feature's references.
             </p>
           )}
           {showsUses && (
@@ -207,8 +203,8 @@ export function FeatureHistoryPanel({
                 <ul>{downstream.map(link)}</ul>
               </details>
               <p className="muted">
-                Deleting or suppressing this feature can break these later
-                features. Undo restores the previous history.
+                Deleting or suppressing this can break these. Undo restores
+                them.
               </p>
             </>
           )}

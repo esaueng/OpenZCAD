@@ -195,7 +195,7 @@ test(
       settings.getByLabel('Personal API token', { exact: true })
     ).toBeVisible();
     await expect(
-      settings.getByText(/That provider’s data retention, training policies/)
+      settings.getByText(/Your provider’s data retention, training policies/)
     ).toBeVisible();
   }
 );
@@ -1624,7 +1624,7 @@ test('cloud statistics require acknowledged consent and keep a failed withdrawal
   );
   await consent.click();
   await expect(row).toContainText(
-    'Could not confirm this change. Refresh to check the server permission before trying again.'
+    'Could not confirm this change. Refresh before trying again.'
   );
   await expect(consent).toBeChecked();
   await expect(consent).toBeEnabled();

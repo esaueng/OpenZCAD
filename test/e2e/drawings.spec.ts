@@ -139,7 +139,7 @@ test('lays out, places, exports and fences a drawing sheet', { tag: '@ci-smoke' 
   await mode(page, 'Draw').click();
   const banner = drawings.getByRole('status');
   await expect(banner).toContainText(
-    'The model changed since this sheet was drawn',
+    'The model changed. Update to redraw the views.',
     {
       timeout: 20_000
     }
@@ -159,7 +159,7 @@ test('lays out, places, exports and fences a drawing sheet', { tag: '@ci-smoke' 
   // again. The model edit underneath it is Build's and stays.
   await page.keyboard.press('ControlOrMeta+z');
   await expect(banner).toContainText(
-    'The model changed since this sheet was drawn'
+    'The model changed. Update to redraw the views.'
   );
 
   // Reopen: the sheet and its placement come back from the saved document.

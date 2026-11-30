@@ -386,7 +386,7 @@ describe('DrawingWorkspace', () => {
       />
     );
     expect(screen.getByRole('status')).toHaveTextContent(
-      'Finishing features replaced a body'
+      'A body on this sheet was replaced'
     );
     expect(screen.getByRole('button', { name: 'Export PDF' })).toBeDisabled();
     expect(onCommand).not.toHaveBeenCalled();
@@ -968,9 +968,7 @@ describe('DrawingWorkspace', () => {
     const before = drawingSourceFingerprint({ [bodyId]: cube() }, [bodyId])!;
     const { onCommand } = setup({ sheet: starter(before), size: 12 });
     const banner = screen.getByRole('status');
-    expect(banner.textContent).toMatch(
-      /model changed since this sheet was drawn/
-    );
+    expect(banner.textContent).toMatch(/The model changed\. Update to redraw/);
     const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
     expect(
       canvas.querySelectorAll('.drawing-view.is-placeholder')
@@ -1484,7 +1482,7 @@ describe('DrawingWorkspace', () => {
       expect(screen.getByLabelText('Sheet bodies')).toHaveTextContent(
         'Small cube'
       );
-      expect(screen.getByText(/keeps its saved bodies/)).toBeVisible();
+      expect(screen.getByText(/keeps its own bodies/)).toBeVisible();
       firstMount.unmount();
       render(workspace);
       await settled('Sheet 2');
@@ -1749,7 +1747,7 @@ describe('DrawingWorkspace', () => {
     sheet.views[0]!.bodyIds = ['body_gone' as BodyId];
     setup({ sheet });
     expect(screen.getByRole('status').textContent).toMatch(
-      /a deleted body, which no longer exists/
+      /a deleted body no longer exists\. Remove it from its views/
     );
   });
 
@@ -3699,10 +3697,10 @@ describe('DrawingWorkspace section views (D03)', () => {
     fireEvent.click(screen.getByRole('option', { name: /^Section A-A/ }));
     expect(
       await screen.findByText(
-        'This section is not drawn: The section line does not cut any body in this view. Nothing is cut or hatched until it is.'
+        'Section not drawn: The section line does not cut any body in this view.'
       )
     ).toBeTruthy();
-    expect(screen.queryByText(/exact boolean/)).toBeNull();
+    expect(screen.queryByText(/Exact cut\./)).toBeNull();
     expect(screen.queryByText(/Cut faces are hatched/)).toBeNull();
   });
 
@@ -3715,7 +3713,7 @@ describe('DrawingWorkspace section views (D03)', () => {
       Promise.resolve({ [bodyId]: halfCube() })
     );
     fireEvent.click(screen.getByRole('option', { name: /^Section A-A/ }));
-    expect(await screen.findByText(/exact boolean/)).toBeTruthy();
+    expect(await screen.findByText(/Exact cut\./)).toBeTruthy();
     expect(screen.getByText(/Cut faces are hatched/)).toBeTruthy();
   });
 
@@ -5444,7 +5442,7 @@ describe('DrawingWorkspace in the compact workspace (U12 slice 9)', () => {
     const page = await openPage('Export');
     expect(
       page.getByText(
-        'The model changed since this sheet was drawn. Update it to redraw the views. Export now writes this sheet as drawn, before the latest model change.'
+        'The model changed. Update to redraw the views. Export uses the sheet as last drawn.'
       )
     ).toBeTruthy();
     // It exports the earlier drawing, as the regular buttons do, and says so.
@@ -5718,7 +5716,7 @@ describe('DrawingWorkspace export integrity', () => {
     const banner = screen.getByRole('status');
     expect(banner.className).toBe('drawing-banner is-blocked');
     expect(banner.textContent).toBe(
-      '“Cut 3” failed to rebuild, so Cube is not the design and this sheet would not show it. Fix or suppress the failed feature in History, then Update the sheet to export it. Export now writes this sheet as drawn, before the latest model change.'
+      '“Cut 3” failed to rebuild, so Cube is not the design and this sheet would not show it. Fix or suppress the failed feature in History, then Update the sheet to export it. Export uses the sheet as last drawn.'
     );
     // The earlier drawing is still on the sheet, and exports.
     const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });

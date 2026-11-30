@@ -100,11 +100,14 @@ export function DataDownload({
     <>
       <SettingRow
         title="Download your data"
-        hint={
-          session && cloudFunctionsEnabled
-            ? 'Local and cloud projects, history, files, settings and profile. One unencrypted ZIP, up to 512 MB.'
-            : 'This device’s projects, files and settings. One unencrypted ZIP, up to 512 MB.'
-        }
+        hint="One unencrypted ZIP, up to 512 MB."
+        details={{
+          summary: 'What’s included',
+          body:
+            session && cloudFunctionsEnabled
+              ? 'Local and cloud projects, history, files, settings and profile.'
+              : 'This device’s projects, files and settings.'
+        }}
       >
         <button
           className="secondary"
@@ -160,10 +163,7 @@ export function DataDownload({
               <summary>Not included in this download</summary>
               {summary.skippedProjects.length > 0 ? (
                 <>
-                  <p>
-                    Open these projects from Projects, then choose File → Export
-                    project to download them manually.
-                  </p>
+                  <p>Export these one by one with File → Export project.</p>
                   <ul aria-label="Project backups not included">
                     {summary.skippedProjects.map((project) => (
                       <li key={`${project.scope}:${project.projectId}`}>
@@ -190,10 +190,7 @@ export function DataDownload({
                   ))}
                 </ul>
               ) : null}
-              <p>
-                This list is also in NOT-INCLUDED.txt and manifest.json inside
-                your ZIP.
-              </p>
+              <p>Also listed in NOT-INCLUDED.txt and manifest.json.</p>
             </details>
           ) : null}
         </div>

@@ -94,11 +94,10 @@ function PageChunkFailure() {
       <p role="alert">
         {online
           ? 'Check your connection, then reload the workspace to try again.'
-          : 'You’re offline. Your work is saved on this device. Reload becomes available when you reconnect.'}
+          : 'You’re offline. Your work is saved on this device; reload once you reconnect.'}
       </p>
       <p className="error-page-note">
-        OpenZCAD autosaves as you work, and reloading reopens your projects from
-        this device.
+        Your work autosaves; reloading reopens it from this device.
       </p>
       <button
         type="button"
@@ -195,10 +194,7 @@ export class ErrorBoundary extends Component<
     return (
       <section className="error-boundary" role="alert">
         <strong>{this.props.label} could not be rendered.</strong>
-        <span>
-          Your document and the rest of the workspace are still available. Try
-          again to restore this panel, or reload the workspace.
-        </span>
+        <span>Your document is safe. Try again, or reload the workspace.</span>
         <button type="button" className="primary" onClick={this.retry}>
           Try again
         </button>
@@ -248,8 +244,7 @@ export class ErrorBoundary extends Component<
                 An unexpected error stopped the workspace. Reload to recover.
               </p>
               <p className="error-page-note">
-                OpenZCAD autosaves as you work, and reloading reopens your
-                projects from this device.
+                Your work autosaves; reloading reopens it from this device.
               </p>
               <button
                 type="button"

@@ -237,7 +237,7 @@ describe('the File menu Units row', () => {
     render(<DisplayUnitsRow shown="inch" stored="mm" onChange={onChange} />);
     const group = screen.getByRole('radiogroup', { name: 'Units' });
     expect(group).toHaveAccessibleDescription(
-      'Shown and typed in in. The model is stored in mm and keeps its exact size.'
+      'Shown in in, stored in mm. Sizes stay exact.'
     );
     expect(screen.getByRole('radio', { name: 'Inches (in)' })).toHaveAttribute(
       'aria-checked',

@@ -891,16 +891,16 @@ describe('StartScreen library discovery', () => {
     expect(screen.getByText('No projects yet')).toBeVisible();
     expect(screen.queryByText('Nothing shared yet')).toBeNull();
     expect(
-      screen.getByRole('button', { name: 'Create your first project' })
+      screen.getByRole('button', { name: 'Create a project' })
     ).toBeVisible();
   });
 
   it('keeps one primary action while the empty shelf offers the first project', () => {
-    // UI review, 12 Nov 2026: New project and Create your first project
+    // UI review, 12 Nov 2026: New project and Create a project
     // were both the page's blue button.
     const { unmount } = renderStartScreen({ projects: [], signedIn: false });
     expect(
-      screen.getByRole('button', { name: 'Create your first project' })
+      screen.getByRole('button', { name: 'Create a project' })
     ).toHaveClass('primary');
     const launch = screen.getByRole('button', { name: 'New project' });
     expect(launch).toHaveClass('secondary');
@@ -911,7 +911,7 @@ describe('StartScreen library discovery', () => {
     // With projects on the shelf there is no prompt, and New project leads.
     renderStartScreen();
     expect(
-      screen.queryByRole('button', { name: 'Create your first project' })
+      screen.queryByRole('button', { name: 'Create a project' })
     ).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'New project' })).toHaveClass(
       'primary'
@@ -1050,7 +1050,7 @@ describe('StartScreen cloud project status', () => {
 
     expect(screen.getByText('Account unavailable')).toHaveAttribute(
       'title',
-      'Cloud project status is temporarily unavailable. Your projects remain saved on this device.'
+      'Can’t reach your account right now. Projects still save on this device.'
     );
     expect(screen.queryByLabelText('On this device only')).toBeNull();
     expect(

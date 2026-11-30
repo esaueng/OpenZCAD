@@ -183,7 +183,7 @@ export function ProposalCard({
       )}
       {!resolved && entry.proposal.preserveGeometry && (
         <span className="assistant-card-note">
-          Exact preflight must prove the current geometry is unchanged.
+          Applies only if the current geometry stays the same.
         </span>
       )}
 

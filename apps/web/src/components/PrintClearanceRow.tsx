@@ -128,8 +128,8 @@ export function PrintClearanceRow({
       ) : (
         <p id={feedbackId} className="muted sidebar-hint">
           {clearance.value === null
-            ? 'Radial gap for printed fits. Threads and gears without their own clearance or backlash use it.'
-            : `${rounded(clearance.value)} ${unit} radial gap for threads and gears without their own clearance or backlash.`}
+            ? 'Radial gap for printed threads and gears without their own.'
+            : `${rounded(clearance.value)} ${unit} radial gap for printed threads and gears without their own.`}
         </p>
       )}
     </form>

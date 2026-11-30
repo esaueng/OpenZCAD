@@ -2653,7 +2653,7 @@ export function StartScreen({
                 'Document size',
                 locked
                   ? undefined
-                  : 'Not measured yet. Recorded the next time this project is saved.'
+                  : 'Not measured yet. Shown after the next save.'
               )}
             {layout === 'list' && (
               <span className="start-tile-rev">
@@ -3428,7 +3428,7 @@ export function StartScreen({
           ? 'Archive'
           : 'Trash';
   // The empty Projects shelf of a library with nothing in it: the shelf
-  // itself offers "Create your first project", the page's primary action
+  // itself offers "Create a project", the page's primary action
   // for as long as it is showing.
   // The compact library's Shared segment, always on screen there: its empty
   // shelf is about sharing, not a second copy of Projects' first-run prompt
@@ -3574,7 +3574,7 @@ export function StartScreen({
         Icon: CloudAlert,
         text: 'Account unavailable',
         title:
-          'Cloud project status is temporarily unavailable. Your projects remain saved on this device.',
+          'Can’t reach your account right now. Projects still save on this device.',
         ...(onRetryAccountListing
           ? {
               action: {
@@ -3728,7 +3728,7 @@ export function StartScreen({
             <button
               type="submit"
               // One primary on the page: while the empty shelf offers
-              // "Create your first project", that is it, and this steps
+              // "Create a project", that is it, and this steps
               // down beside it rather than compete.
               className={`${firstProjectPrompt ? 'secondary' : 'primary'} start-launch-create`}
               disabled={!canCreate}
@@ -4319,10 +4319,7 @@ export function StartScreen({
               <div className="start-empty start-folder-empty" role="status">
                 <FolderOpen size={28} aria-hidden="true" />
                 <strong>This folder is empty</strong>
-                <span>
-                  Drag projects onto it on the shelf, or select projects and use
-                  Move to.
-                </span>
+                <span>Drag projects here, or select them and use Move to.</span>
               </div>
             )}
 
@@ -4409,10 +4406,7 @@ export function StartScreen({
                   // tab is about sharing, whatever else is on the shelves.
                   <>
                     <strong>Nothing shared yet</strong>
-                    <span>
-                      Projects shared with you, and the ones you share, show up
-                      here.
-                    </span>
+                    <span>Shared projects show up here.</span>
                   </>
                 ) : shelf === 'active' && partsElsewhere ? (
                   <>
@@ -4422,10 +4416,7 @@ export function StartScreen({
                 ) : firstProjectPrompt ? (
                   <>
                     <strong>No projects yet</strong>
-                    <span>
-                      Start a design of your own, or explore a working demo
-                      below.
-                    </span>
+                    <span>Start fresh, or try a demo below.</span>
                     <div className="start-empty-actions">
                       <button
                         type="button"
@@ -4434,16 +4425,14 @@ export function StartScreen({
                         onClick={createPart}
                       >
                         <Plus size={16} aria-hidden="true" />
-                        Create your first project
+                        Create a project
                       </button>
                     </div>
                   </>
                 ) : shelf === 'archived' ? (
                   <>
                     <strong>Nothing archived.</strong>
-                    <span>
-                      Archive a project to keep it without it crowding the grid.
-                    </span>
+                    <span>Archive projects to keep them out of the grid.</span>
                   </>
                 ) : (
                   <>
@@ -4545,7 +4534,7 @@ export function StartScreen({
           )}
           {showExamples && (
             <span className="start-section-note">
-              explore editable parts, design revisions and assemblies
+              working parts and assemblies to try
             </span>
           )}
         </div>

@@ -101,10 +101,10 @@ export const WORKSPACE_TOUR_STEPS: readonly WorkspaceTourStep[] = [
     title: 'Create your first feature',
     body: (keyLabel) => {
       const boxKey = keyLabel('tool-box');
-      return `Pick a tool from the rail on the left — click Box (the cube)${boxKey ? `, or press ${boxKey},` : ''} then press Enter to create it. Select a face, edge or body and the rail shows that pick's tools instead, under its name; More tools (⋯) at its foot opens the rest.`;
+      return `In the rail on the left, click Box (the cube)${boxKey ? `, or press ${boxKey},` : ''} then press Enter to create it. Select a face, edge or body to see its tools; More tools (⋯) at its foot opens the rest.`;
     },
     touchBody:
-      'Tap Box (the cube) in the rail on the left, then Done on its card to create it. Tap a face, edge or body and the rail shows that pick’s tools instead; More tools (⋯) at its foot opens the rest.',
+      'Tap Box (the cube) in the rail on the left, then Done on its card. Tap a face, edge or body to see its tools; More tools (⋯) at its foot opens the rest.',
     // The foot's button is an unlabelled ⋯, so the step names it as its
     // tooltip does and outlines it too (I16).
     targetSelector: '.tool-palette, .command-more-toggle',
@@ -113,20 +113,20 @@ export const WORKSPACE_TOUR_STEPS: readonly WorkspaceTourStep[] = [
   {
     id: 'inspect',
     title: 'Select to edit',
-    body: 'Click a face or an edge on the model. The tool card that appears offers the exact edits that surface supports — drag the handle, or tap the value to type.',
+    body: 'Click a face or an edge. Its tool card offers exact edits: drag the handle, or click the value to type.',
     touchBody:
-      'Tap a face or an edge on the model. The tool card that appears offers the exact edits that surface supports — drag the handle, or tap the value to type it.',
+      'Tap a face or an edge. Its tool card offers exact edits: drag the handle, or tap the value to type it.',
     targetSelector: null,
     isComplete: (signals) => signals.hasSelection
   },
   {
     id: 'history',
     title: 'The history is the model',
-    body: 'History on the right lists every feature and replays them in order. If it is closed, open History from the rail. Drag the grip to reorder, right-click a row for actions, and roll back with the clock on a row.',
+    body: 'History on the right lists every feature in build order; open it from the rail. Drag the grip to reorder, right-click a row for actions, and roll back with the clock on a row.',
     touchBody:
-      'History on the right lists every feature and replays them in order. If it is closed, tap History in the rail. Drag the grip to reorder, touch and hold a row for its actions, and roll back with the clock on a row.',
+      'History on the right lists every feature in build order. If it is closed, tap History in the rail. Drag the grip to reorder, touch and hold a row for its actions, and roll back with the clock on a row.',
     compactBody:
-      'History lists every feature and replays them in order. Open it from More › Panels. Tap a step to edit it, swipe it for Suppress, Delete or Roll back, drag the grip to reorder, and touch and hold for the rest.',
+      'History, on the bottom bar, lists every feature in build order. Tap a step to edit, swipe for Suppress, Delete or Roll back, drag the grip to reorder, and touch and hold for the rest.',
     targetSelector: '.rail-panels [aria-label="History panel"]',
     // Never done ahead of time: the step is how the user learns the history
     // is the model, so it is always shown. The tips stay over the open panel
@@ -140,9 +140,9 @@ export const WORKSPACE_TOUR_STEPS: readonly WorkspaceTourStep[] = [
   {
     id: 'export',
     title: 'Take it with you',
-    body: 'File › Export writes STEP for CAD, STL and 3MF for printing, and DXF from any planar face. Autosave keeps the project on this device while you work.',
+    body: 'File › Export writes STEP for CAD, STL and 3MF for printing, and DXF from a planar face. Your project autosaves on this device.',
     touchBody:
-      'File › Export writes STEP for CAD, STL and 3MF for printing, and DXF from any planar face. Autosave keeps the project on this device while you work.',
+      'File › Export writes STEP for CAD, STL and 3MF for printing, and DXF from a planar face. Your project autosaves on this device.',
     // File, at the top bar's start: the step named Export but showed where
     // to find it nowhere (I16).
     targetSelector: '.file-menu > summary',

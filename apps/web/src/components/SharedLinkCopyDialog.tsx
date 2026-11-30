@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import { useModalFocus } from '../lib/useModalFocus';
+import { MoreText } from './MoreText';
 
 export type SharedLinkCopyDestination = 'account' | 'device';
 
@@ -52,20 +53,26 @@ export function SharedLinkCopyDialog({
         <h2 id="shared-link-copy-title">Make a copy</h2>
         <p>
           {withoutHistory && parameters
-            ? 'The copy is yours: it holds the model as you tweaked it, as imported solids, without the owner’s features, sketches or parameters, and opens in Build mode. Its history lists one imported solid per body.'
+            ? 'Your own copy as you tweaked it, as solids only.'
             : withoutHistory
-              ? 'The copy is yours: it holds the finished model as imported solids, without the owner’s features, sketches or parameters, and opens in Build mode. Its history lists one imported solid per body.'
-              : 'The copy is yours: it keeps the model, its parameters and history, and opens in Build mode.'}{' '}
-          Later changes the owner makes don&apos;t reach it.
+              ? 'Your own copy of the finished model, as solids only.'
+              : 'Your own copy, with its parameters and history.'}
         </p>
+        <MoreText>
+          {withoutHistory
+            ? `It holds ${parameters ? 'the model as you tweaked it' : 'the finished model'} as imported solids, without the owner’s features, sketches or parameters. Its history lists one imported solid per body. `
+            : ''}
+          It opens in Build mode. Later changes the owner makes don&apos;t reach
+          it.
+        </MoreText>
         <p id="shared-link-copy-account" role={error ? 'alert' : undefined}>
           {error
             ? error
             : accountEncrypts === null
               ? 'Checking your account…'
               : accountEncrypts
-                ? 'Your account encrypts new projects, so a copy in your account is end-to-end encrypted under your keys.'
-                : "Your account doesn't encrypt new projects, so a copy in your account is stored without end-to-end encryption."}
+                ? 'A copy in your account is end-to-end encrypted under your keys.'
+                : 'A copy in your account is stored without end-to-end encryption.'}
         </p>
         {error && onRetry ? (
           <button type="button" className="secondary" onClick={onRetry}>

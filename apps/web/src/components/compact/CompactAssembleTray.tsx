@@ -211,7 +211,7 @@ export function CompactAssembleTray(props: CompactAssembleTrayProps) {
         <div className="compact-assemble-page">
           <AssemblyPlayer assembly={assembly} />
           {nothingToPlay ? (
-            <p className="compact-page-note">Nothing to play yet.</p>
+            <p className="compact-page-note">Nothing to play yet</p>
           ) : null}
         </div>
       </TrayPage>

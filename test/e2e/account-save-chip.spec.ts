@@ -121,7 +121,7 @@ test('Save to my account uploads a device project that has no revisions', async 
   );
   // Not being in the account yet is not an outage.
   await expect(page.getByText('Opened Bracket (Recovery).')).toBeVisible();
-  await expect(page.getByText(/currently unreachable/)).toHaveCount(0);
+  await expect(page.getByText(/Account unreachable/)).toHaveCount(0);
   await expect(page.locator('.save-state')).not.toHaveClass(/is-offline/);
   await expect(
     page.getByRole('button', { name: 'Open project sharing · Not shared' })

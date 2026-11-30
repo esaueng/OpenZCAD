@@ -197,9 +197,9 @@ export function MeasurementDock({
       ? 'Measure is off.'
       : second && !primary
         ? (distanceRefusal ??
-          'Those two picks share no distance or angle that can be trusted. Pick again to start over.')
+          'No reliable distance or angle between those. Pick again.')
         : !first
-          ? 'Pick an edge, face, hole or body to measure it. Pick a second target to compare the two.'
+          ? 'Pick an edge, face, hole or body. Pick a second to compare.'
           : null;
 
   return (
@@ -425,8 +425,7 @@ export function MeasurementDock({
 
         {measurements.length === 0 ? (
           <p className="measurement-dock-empty">
-            Kept readings are saved with this project and never change the
-            model.
+            Kept readings save with the project. They never change the model.
           </p>
         ) : (
           <div className="measurement-dock-list" role="list">

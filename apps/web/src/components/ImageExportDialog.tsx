@@ -4,6 +4,7 @@ import type { UnitSystem } from '@openzcad/shared';
 import { imageSizeProblem, IMAGE_EXPORT_MAX_SIDE } from '../lib/imageExport';
 import { submitOnEnter } from '../lib/submitOnEnter';
 import { useModalFocus } from '../lib/useModalFocus';
+import { MoreText } from './MoreText';
 
 /** D04: `dxf` writes one sketch as a DXF R12 drawing. */
 export type ImageExportKind = 'png' | 'svg' | 'dxf';
@@ -334,9 +335,14 @@ export function ImageExportDialog({
           <>
             <p className="export-dialog-scope">
               {kind === 'dxf'
-                ? 'Writes the sketch’s lines, arcs and circles exactly in its plane as a DXF R12 drawing in millimeters; rectangles and polygons become their edge lines. Construction geometry, text, ellipses and splines are left out or refused by name.'
-                : `Draws the sketch’s lines, arcs and circles exactly, at 1:1 in ${UNIT_NAMES[units]}. Construction geometry is left out.`}
+                ? 'Exact lines, arcs and circles, as a DXF R12 drawing in millimeters.'
+                : `Exact lines, arcs and circles at 1:1 in ${UNIT_NAMES[units]}.`}
             </p>
+            <MoreText>
+              {kind === 'dxf'
+                ? 'Rectangles and polygons become their edge lines. Construction geometry, text, ellipses and splines are left out or refused by name.'
+                : 'Construction geometry is left out.'}
+            </MoreText>
             <label className="export-dialog-custom">
               <span>Sketch</span>
               <select

@@ -59,10 +59,7 @@ export function SaveRevisionDialog({
           <Save size={16} aria-hidden="true" />
           Name this save
         </h2>
-        <p>
-          Marks the current state of {projectName} as a save point you can
-          restore or branch from later.
-        </p>
+        <p>A save point of {projectName} to restore or branch from later.</p>
         <form onSubmit={submit}>
           <label className="save-revision-name">
             <span>Name</span>

@@ -697,7 +697,7 @@ export function useMeasurementWorkbench({
       setStatus(
         reading
           ? `${reading.title} ${measurementApi.formatMeasurement(reading.measurement, measurementDisplay).value} · Enter keeps it.`
-          : 'Those two picks share no distance or angle that can be trusted. Pick again to start over.'
+          : 'No reliable distance or angle between those. Pick again.'
       );
       return true;
     }

@@ -302,7 +302,7 @@ test('refuses an upstream section edit that strands a dependent shell, and keeps
   // History names the feature that could not rebuild and offers to open it.
   const details = page.getByRole('region', { name: 'History details' });
   await expect(details.getByRole('alert')).toContainText(
-    'The previous model is intact'
+    'The model is unchanged'
   );
   await expect(
     details.getByRole('button', { name: 'Edit Open-ended duct wall' })

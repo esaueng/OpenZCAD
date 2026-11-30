@@ -59,11 +59,9 @@ it('shows dependent history and routes a failed edit by feature identity', async
   expect(screen.queryByText('Plate', { exact: true })).toBeNull();
   expect(screen.queryByText('Included in the build')).toBeNull();
   expect(
-    screen.getByText(/can break these later features/, { exact: false })
+    screen.getByText(/can break these\. Undo restores them/, { exact: false })
   ).toBeVisible();
-  expect(screen.getByRole('alert')).toHaveTextContent(
-    'The previous model is intact'
-  );
+  expect(screen.getByRole('alert')).toHaveTextContent('The model is unchanged');
   await userEvent
     .setup()
     .click(screen.getByRole('button', { name: 'Edit Round corners' }));
@@ -126,7 +124,7 @@ it('keeps the dependents and their warning for a feature others use', () => {
   );
   const details = screen.getByRole('region', { name: 'History details' });
   expect(details).toHaveTextContent('Affects 1 later feature');
-  expect(details).toHaveTextContent('can break these later features');
+  expect(details).toHaveTextContent('can break these. Undo restores them');
   expect(details).not.toHaveTextContent(/earlier feature/);
 
   // The last feature has inputs but no dependents: its inputs, no warning.
@@ -302,7 +300,7 @@ it('says a step that built on a failed step stands on its unchanged input', () =
   expect(screen.getByText('Built on a failed step')).toBeVisible();
   expect(
     screen.getByText(
-      /“Round corners” failed to build, so this step is built on that step's input unchanged\./
+      /“Round corners” failed, so this step uses its input unchanged\./
     )
   ).toBeVisible();
 });

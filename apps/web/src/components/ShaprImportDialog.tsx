@@ -5,6 +5,7 @@ import type { ShaprPairInspection } from '../lib/shaprImportWorkerClient';
 import { submitOnEnter } from '../lib/submitOnEnter';
 import { useModalFocus } from '../lib/useModalFocus';
 import { FailureDetails } from './FailureDetails';
+import { MoreText } from './MoreText';
 
 export type ShaprImportDialogPhase = 'parsing' | 'preview' | 'applying';
 
@@ -110,10 +111,14 @@ export function ShaprImportDialog({
               <div>
                 <strong>Exact geometry is authoritative</strong>
                 <p>
-                  OpenZCAD will rebuild the sanitized STEP in the exact browser
-                  kernel before committing. The recovered history below is
-                  evidence only and will not alter geometry.
+                  Geometry comes from the STEP; the history below never changes
+                  it.
                 </p>
+                <MoreText>
+                  OpenZCAD rebuilds the sanitized STEP in the exact browser
+                  kernel before committing. The recovered history is evidence
+                  only.
+                </MoreText>
               </div>
             </section>
 
@@ -148,12 +153,12 @@ export function ShaprImportDialog({
 
             <section className="shapr-import-history">
               <h3>Recognized history</h3>
-              <p>
-                Numeric values and the metre scale are unverified. After import,
-                Auto-parameterize offers only exact planar face distances that
-                pass a real changed-value rebuild; source history numbers such
-                as 46 mm are not promoted by themselves.
-              </p>
+              <p>Values and the metre scale are unverified.</p>
+              <MoreText>
+                After import, Auto-parameterize offers only exact planar face
+                distances that pass a real changed-value rebuild; source history
+                numbers such as 46 mm are not promoted by themselves.
+              </MoreText>
               <ol>
                 {ir.operations.map((operation) => (
                   <li key={operation.sourceNodeId}>
@@ -177,9 +182,11 @@ export function ShaprImportDialog({
             </section>
 
             <p className="shapr-import-privacy">
-              Private paths, usernames, remote project IDs, thumbnails, UI
-              state, and opaque Parasolid data are not added to the document.
+              Private paths, usernames and project IDs are left out.
             </p>
+            <MoreText>
+              Also left out: thumbnails, UI state and opaque Parasolid data.
+            </MoreText>
           </>
         ) : null}
 

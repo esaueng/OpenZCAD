@@ -370,7 +370,7 @@ for (const width of [1440, 390]) {
         .getByRole('textbox', { name: 'Project name', exact: true })
         .fill('Design polish');
       await page
-        .getByRole('button', { name: 'Create your first project', exact: true })
+        .getByRole('button', { name: 'Create a project', exact: true })
         .click();
       await expect(
         page.getByRole('button', { name: 'Build', exact: true })
@@ -428,7 +428,7 @@ test(
     await stubAnonymousApi(page);
     await page.goto('/');
     await page
-      .getByRole('button', { name: 'Create your first project', exact: true })
+      .getByRole('button', { name: 'Create a project', exact: true })
       .click();
     await expect(
       page.getByRole('button', { name: 'Build', exact: true })

@@ -168,7 +168,7 @@ afterEach(() => {
 });
 
 describe('the compact sketch', () => {
-  it('takes over the shell: the sketch in the header, Finish, no mode tabs', async () => {
+  it('takes over the shell: the sketch in the header, Finish, no mode menu or panel bar', async () => {
     const onFinish = vi.fn();
     render(
       shell(<CompactModeTray mode="sketch" {...props()} />, {
@@ -184,17 +184,23 @@ describe('the compact sketch', () => {
     expect(
       screen.getByRole('img', { name: 'Sketch state: 3 DOF remaining' })
     ).toHaveClass('is-info');
-    expect(screen.queryByRole('group', { name: 'Workspace mode' })).toBeNull();
+    // No mode menu in the header and no panel bar at the foot: Finish,
+    // not a mode, leaves a sketch.
+    expect(
+      screen.queryByRole('button', { name: /^Workspace mode/ })
+    ).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Panels' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Finish Sketch' }));
     expect(onFinish).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(detent()).toBe('peek'));
   });
 
-  it('keeps the mode tabs and the project outside a sketch', async () => {
+  it('keeps the mode menu, the panel bar and the project outside a sketch', async () => {
     render(shell(null, null));
     expect(
-      await screen.findByRole('group', { name: 'Workspace mode' })
+      await screen.findByRole('button', { name: 'Workspace mode: Build' })
     ).toBeVisible();
+    expect(screen.getByRole('group', { name: 'Panels' })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Finish Sketch' })).toBeNull();
     expect(
       screen.getByRole('heading', { level: 1, name: 'Bracket' })

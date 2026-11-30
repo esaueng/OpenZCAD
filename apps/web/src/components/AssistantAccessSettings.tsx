@@ -222,7 +222,8 @@ export function AssistantAccessSettings({
         <SettingRow
           key={entry.projectId}
           title={names.get(entry.projectId) ?? entry.projectId}
-          hint={`Allowed · ${routeWords(entry.route)}. ${ASSISTANT_CONSENT_FINALITY}`}
+          hint={`Allowed · ${routeWords(entry.route)}.`}
+          details={{ summary: 'More', body: ASSISTANT_CONSENT_FINALITY }}
         >
           <button
             type="button"

@@ -397,7 +397,7 @@ describe('WorkspaceTour', () => {
     try {
       await waitFor(() => expect(history).toHaveClass('tour-target'));
       expect(
-        screen.getByText(/If it is closed, open History from the rail/)
+        screen.getByText(/in build order; open it from the rail/)
       ).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'Next' }));
       expect(screen.getByText('Take it with you')).toBeTruthy();

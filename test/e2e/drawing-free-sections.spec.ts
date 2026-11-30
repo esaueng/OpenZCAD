@@ -124,7 +124,9 @@ test(
     });
     await expect(panel.getByLabel('Plane offset (mm)')).toBeVisible();
     await expect(panel).toContainText('at an angle: it is placed freely');
-    await expect(panel).toContainText("The cut is the kernel's exact boolean");
+    await expect(panel).toContainText(
+      'Exact cut. Hidden lines are approximate.'
+    );
 
     const downloadPromise = page.waitForEvent('download');
     await drawings.getByRole('button', { name: 'Export SVG' }).click();

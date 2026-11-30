@@ -12,7 +12,7 @@ import type { CompactPanels } from './compactSlots';
 import { COMPACT_PANEL_TITLES, type CompactPanelId } from './panelSheet';
 
 /** The regular panels' rail glyphs, and Comments' own. */
-const ICONS: Readonly<Record<CompactPanelId, LucideIcon>> = {
+export const PANEL_ICONS: Readonly<Record<CompactPanelId, LucideIcon>> = {
   history: ListOrdered,
   bodies: Layers,
   parameters: SlidersHorizontal,
@@ -27,7 +27,17 @@ const ICONS: Readonly<Record<CompactPanelId, LucideIcon>> = {
  * accessible name; the active one also shows that word. Arrow keys move
  * between segments, as in a tab list.
  */
-export function CompactPanelSheet({ panels }: { panels: CompactPanels }) {
+export function CompactPanelSheet({
+  panels,
+  segments = true
+}: {
+  panels: CompactPanels;
+  /**
+   * Draw the segmented control. Off where the bottom panel bar already
+   * switches panels, so the page is the panel's body alone.
+   */
+  segments?: boolean;
+}) {
   const { open, available, content, onOpen } = panels;
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const step =
@@ -47,41 +57,43 @@ export function CompactPanelSheet({ panels }: { panels: CompactPanels }) {
     <div className="compact-panel-sheet">
       {/* Opaque from edge to edge, so the rows scrolled under the tabs do
           not show around them. */}
-      <div className="compact-segments-bar">
-        <div
-          className="compact-segments oz-segmented"
-          role="tablist"
-          aria-label="Panels"
-          onKeyDown={onKeyDown}
-        >
-          {available.map((id) => {
-            const Icon = ICONS[id];
-            const active = id === open;
-            return (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                className={`compact-segment oz-segment${active ? ' active' : ''}`}
-                aria-label={COMPACT_PANEL_TITLES[id]}
-                aria-selected={active}
-                tabIndex={active ? 0 : -1}
-                data-panel-segment={id}
-                onClick={() => {
-                  if (!active) onOpen(id);
-                }}
-              >
-                <Icon size={20} aria-hidden="true" />
-                {active ? (
-                  <span className="compact-segment-label" aria-hidden="true">
-                    {COMPACT_PANEL_TITLES[id]}
-                  </span>
-                ) : null}
-              </button>
-            );
-          })}
+      {segments ? (
+        <div className="compact-segments-bar">
+          <div
+            className="compact-segments oz-segmented"
+            role="tablist"
+            aria-label="Panels"
+            onKeyDown={onKeyDown}
+          >
+            {available.map((id) => {
+              const Icon = PANEL_ICONS[id];
+              const active = id === open;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  className={`compact-segment oz-segment${active ? ' active' : ''}`}
+                  aria-label={COMPACT_PANEL_TITLES[id]}
+                  aria-selected={active}
+                  tabIndex={active ? 0 : -1}
+                  data-panel-segment={id}
+                  onClick={() => {
+                    if (!active) onOpen(id);
+                  }}
+                >
+                  <Icon size={20} aria-hidden="true" />
+                  {active ? (
+                    <span className="compact-segment-label" aria-hidden="true">
+                      {COMPACT_PANEL_TITLES[id]}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      ) : null}
       <div
         className="compact-panel-body"
         role="tabpanel"

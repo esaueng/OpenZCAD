@@ -261,7 +261,7 @@ describe('HistoryTimeline', () => {
     expect(controlOwnsEnter(reopen)).toBe(true);
     expect(reopen).toHaveAttribute(
       'title',
-      'Choose how the chamfered rim moves. Reopen the edit to see why and choose what to do.'
+      'Choose how the chamfered rim moves. Reopen the edit to see why.'
     );
     expect(container.querySelectorAll('.feature-row')).toHaveLength(4);
     fireEvent.click(reopen);
@@ -291,7 +291,7 @@ describe('HistoryTimeline', () => {
     expect(reopen).toHaveTextContent('edit not applied');
     expect(reopen).toHaveAttribute(
       'title',
-      'Resize Body not applied: “Chamfer” can’t follow this change. Reopen the edit to see why and choose what to do.'
+      'Resize Body not applied: “Chamfer” can’t follow this change. Reopen the edit to see why.'
     );
     // Beside the row's own button, never nested in it.
     expect(reopen.closest('.feature-row-main')).toBeNull();

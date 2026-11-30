@@ -234,8 +234,7 @@ export const PROJECT_MODES: {
     mode: 'linked',
     label: 'Linked projection',
     tile: 'Linked',
-    detail:
-      'Follows its model edge through later edits; shows broken if the edge goes away.',
+    detail: 'Follows its model edge; breaks if the edge goes away.',
     icon: Link2
   },
   {
@@ -601,8 +600,7 @@ export const PATTERN_SPACINGS: readonly {
   {
     value: 'extent',
     label: 'Extent',
-    detail:
-      'The distance you enter runs from the source to the last instance, and the instances share it evenly',
+    detail: 'Distance to the last instance, shared evenly',
     icon: ArrowRightToLine
   }
 ];
@@ -622,8 +620,7 @@ export const PATTERN_ORIENTATIONS: readonly {
   {
     value: 'uniform',
     label: 'Uniform',
-    detail:
-      "Each instance keeps the source's orientation and is only carried round the pivot",
+    detail: 'Instances move round the pivot without rotating',
     icon: Move
   }
 ];
@@ -1173,7 +1170,7 @@ export function SketchToolRail({
           shortcut={projectKey}
           description={
             projectKey
-              ? `Click a model edge, or a face for its boundary. ${platformShortcutLabel(projectKey)} again steps between linked and unlinked`
+              ? `Click a model edge, or a face for its boundary. ${platformShortcutLabel(projectKey)} again switches linked or unlinked`
               : 'Click a model edge, or a face for its boundary'
           }
         >
@@ -1385,7 +1382,7 @@ export function SketchToolRail({
             </span>
             <Tooltip
               label="Chain"
-              description="On, a pick offsets every curve joined end to end with it. Off, only the picked curve."
+              description="On offsets all joined curves; off, only the picked one."
             >
               <button
                 type="button"
@@ -1684,16 +1681,16 @@ export function sketchSolveExplanation(
   const hasAttributedConflict = constraints.some((item) => item.conflicted);
   return solveStatus?.tone === 'warn'
     ? hasAttributedConflict
-      ? 'Marked constraints have measured residuals. Show their geometry, then edit a value or delete a relation.'
-      : 'The solver did not identify a conflicting constraint. Review the relations below.'
+      ? 'Marked constraints conflict. Edit a value or delete a relation.'
+      : 'No single conflict found. Review the relations below.'
     : solveStatus?.definedState === 'fully-defined'
       ? 'All sketch geometry is fully constrained.'
       : solveStatus?.definedState === 'under-defined'
         ? freeEntities
           ? freeEntities.length === 0
-            ? 'The remaining freedom lies in geometry the solver cannot hold on its own, such as a spline.'
+            ? 'The rest is free in geometry like splines the solver can’t fix.'
             : `${freeEntities.length === 1 ? 'One entity' : `${freeEntities.length} entities`} can still move; green geometry is fully constrained.`
-          : 'Remaining freedom is reported for the whole sketch, not individual entities.'
+          : 'Freedom is reported for the whole sketch only.'
         : null;
 }
 
@@ -2038,7 +2035,7 @@ export function SketchPaletteContent({
 
 /** What the edge colours mean; the DOF chip's tooltip. */
 export const SOLVE_STATE_LEGEND =
-  'Blue edges can still move; green edges are fully constrained; red marks conflicting constraints.';
+  'Blue can move · green is fully constrained · red conflicts.';
 
 /** The DOF chip's few characters: free degrees, 0 when defined, ! in conflict. */
 export function solveChipText(status: SketchSolveStatus): string {

@@ -101,7 +101,7 @@ export function describeSectionOverlap(
         `${pair.a} and ${pair.b} (about ${formatMeasuredQuantity(pair.area)} ${units}²)`
     );
   const more = overlap.length > 3 ? `, and ${overlap.length - 3} more` : '';
-  return `Overlap in this cut: ${listed.join('; ')}${more}. Display evidence from the meshes on screen, not an exact clash check.`;
+  return `Overlap in this cut: ${listed.join('; ')}${more}. From the screen mesh, not an exact clash check.`;
 }
 
 interface SectionToolboxProps {

@@ -247,7 +247,7 @@ test(
     );
     const note = line.getByRole('note');
     await expect(note).toHaveText(
-      /^Overlap in this cut: Blade A and Blade B \(about 240 mm²\)\. Display evidence from the meshes on screen, not an exact clash check\.$/
+      /^Overlap in this cut: Blade A and Blade B \(about 240 mm²\)\. From the screen mesh, not an exact clash check\.$/
     );
     await expect
       .poll(async () =>
@@ -274,7 +274,7 @@ test(
     await angle.blur();
     await expect(joints).toContainText('25.0°');
     await expect(interference).toContainText(
-      'Out of date: the parts or their positions changed since this check.'
+      'Out of date: parts moved since this check.'
     );
     await interference.getByRole('button', { name: 'Check again' }).click();
     await expect(status).toHaveText('1 pair overlaps at the rest position.', {

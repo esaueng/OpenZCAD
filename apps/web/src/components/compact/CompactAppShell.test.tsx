@@ -12,6 +12,7 @@ import { createPortal } from 'react-dom';
 import { commandContextFor } from '../../lib/commandContext';
 import { InPlaceCommandBar } from '../InPlaceCommandBar';
 import { NumericKeypad } from '../NumericKeypad';
+import { CompactPanelSheet } from './CompactPanelSheet';
 import { TRAY_REASON_MS } from './ContextTray';
 import {
   CompactCommandTrayContext,
@@ -90,6 +91,25 @@ function shell(
   );
 }
 
+/** The header's mode pill: `Workspace mode: <current>`. */
+function modePill(current: string) {
+  return screen.findByRole('button', { name: `Workspace mode: ${current}` });
+}
+
+/** Opens the header's mode menu from its pill. */
+async function openModeMenu(current: string) {
+  const pill = await modePill(current);
+  fireEvent.click(pill);
+  return screen.getByRole('menu', { name: 'Workspace mode' });
+}
+
+/** A mode's menu item: its label, then its one-line hint. */
+function modeItem(menu: HTMLElement, label: string) {
+  return within(menu).getByRole('menuitemradio', {
+    name: new RegExp(`^${label}\\b`)
+  });
+}
+
 describe('AppShell in the compact workspace', () => {
   it('leaves the regular frame alone without the compact props', () => {
     const { container } = render(shell(null));
@@ -106,24 +126,22 @@ describe('AppShell in the compact workspace', () => {
       'data-shell',
       'compact'
     );
-    await screen.findByRole('group', { name: 'Workspace mode' });
+    const menu = await openModeMenu('Build');
+    expect(screen.getByRole('group', { name: 'Panels' })).toBeVisible();
     expect(container.querySelector('.stage-right')).toBeNull();
     expect(container.querySelectorAll('.compact-sheet')).toHaveLength(1);
     expect(screen.getByRole('heading', { name: 'Bracket' })).toBeVisible();
     expect(screen.getByRole('img', { name: 'Saved' })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Tweak' }));
+    expect(modeItem(menu, 'Build')).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(modeItem(menu, 'Tweak'));
     expect(props.onWorkspaceMode).toHaveBeenCalledWith('tweak');
-    expect(screen.getByRole('button', { name: 'Build' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    );
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     expect(props.onUndo).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('button', { name: 'Redo' })).toBeDisabled();
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Open the command bar' })
-    );
+    // The command bar is More's first row; the header has no search button.
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     expect(props.onSearch).toHaveBeenCalledTimes(1);
   });
 
@@ -133,9 +151,11 @@ describe('AppShell in the compact workspace', () => {
         mode === 'build' ? 'This shared project is read-only' : null
     });
     const { unmount } = render(shell(locked));
-    const build = await screen.findByRole('button', { name: 'Build' });
+    const build = modeItem(await openModeMenu('Build'), 'Build');
     expect(build).toBeDisabled();
     expect(build).toHaveAttribute('title', 'This shared project is read-only');
+    // The reason stands in for its hint.
+    expect(build).toHaveTextContent('This shared project is read-only');
     unmount();
 
     render(
@@ -148,15 +168,21 @@ describe('AppShell in the compact workspace', () => {
         })
       )
     );
-    await screen.findByRole('button', { name: 'Tweak' });
-    expect(screen.queryByRole('button', { name: 'Build' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'View' })).toBeInTheDocument();
+    const menu = await openModeMenu('Tweak');
+    expect(
+      within(menu)
+        .getAllByRole('menuitemradio')
+        .map(
+          (item) => item.querySelector('.compact-mode-item-label')!.textContent
+        )
+    ).toEqual(['View', 'Tweak']);
+    expect(modeItem(menu, 'Tweak')).toHaveAttribute('aria-checked', 'true');
   });
 
   it('offers the top bar’s “Edit not applied” in the header, with its handler', async () => {
     const onReview = vi.fn();
     const { rerender } = render(shell(chrome()));
-    await screen.findByRole('group', { name: 'Workspace mode' });
+    await modePill('Build');
     expect(
       screen.queryByRole('button', { name: /Edit not applied/ })
     ).toBeNull();
@@ -224,7 +250,7 @@ describe('AppShell in the compact workspace', () => {
     expect(props.fileCommands[0]!.run).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Open settings' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     expect(props.onSettings).toHaveBeenCalledTimes(1);
   });
 
@@ -232,7 +258,7 @@ describe('AppShell in the compact workspace', () => {
     const plain = render(shell(chrome()));
     fireEvent.click(await screen.findByRole('button', { name: 'More' }));
     expect(
-      await screen.findByRole('button', { name: 'Open settings' })
+      await screen.findByRole('button', { name: 'Settings' })
     ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Make a copy' })).toBeNull();
     plain.unmount();
@@ -266,14 +292,12 @@ describe('AppShell in the compact workspace', () => {
     });
     render(shell(props));
     fireEvent.click(await screen.findByRole('button', { name: 'More' }));
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Open your project' })
-    );
+    fireEvent.click(await screen.findByRole('button', { name: 'My project' }));
     expect(props.onOpenOwnProject).toHaveBeenCalledTimes(1);
     expect(props.onMakeCopy).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     expect(
-      await screen.findByRole('button', { name: 'Open settings' })
+      await screen.findByRole('button', { name: 'Settings' })
     ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Make a copy' })).toBeNull();
   });
@@ -281,7 +305,7 @@ describe('AppShell in the compact workspace', () => {
   it('marks the document compact while it is up, for portalled dialogs', async () => {
     const root = document.documentElement;
     const { rerender, unmount } = render(shell(chrome()));
-    await screen.findByRole('group', { name: 'Workspace mode' });
+    await modePill('Build');
     expect(root).toHaveAttribute('data-shell', 'compact');
     // Back to Full: the regular frame leaves the document unmarked.
     rerender(shell(null));
@@ -843,7 +867,7 @@ describe('AppShell in the compact workspace', () => {
       await screen.findByRole('button', { name: 'Selection: 2 faces' })
     );
     expect(screen.getByRole('heading', { name: '2 faces' })).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
     expect(onClearSelection).toHaveBeenCalledTimes(1);
   });
 
@@ -893,6 +917,229 @@ describe('AppShell in the compact workspace', () => {
     expect(
       await screen.findByRole('heading', { name: 'Objects' })
     ).toBeVisible();
+    // The bottom panel bar switches panels, so the page draws no segments
+    // of its own: it is the panel's body alone.
+    expect(screen.queryByRole('tablist', { name: 'Panels' })).toBeNull();
+    const bar = screen.getByRole('group', { name: 'Panels' });
+    expect(
+      within(bar).getByRole('button', { name: 'Objects' })
+    ).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('tabpanel', { name: 'Objects' })).toHaveTextContent(
+      'Objects body'
+    );
+    fireEvent.click(within(bar).getByRole('button', { name: 'Revisions' }));
+    expect(onOpen).toHaveBeenLastCalledWith('revisions');
+
+    // Back leaves the panel sheet: the workspace hears it shut.
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await waitFor(() => expect(onOpen).toHaveBeenLastCalledWith(null));
+
+    // The workspace shuts it as asked, opens it again, then shuts it itself
+    // (Ctrl+\, a tap that opens a step's edit).
+    rerender(shell(chrome({ panels: { ...open.panels, open: null } })));
+    rerender(shell(open));
+    await screen.findByRole('tabpanel', { name: 'Objects' });
+    rerender(shell(chrome({ panels: { ...open.panels, open: null } })));
+    await waitFor(() =>
+      expect(screen.queryByRole('tabpanel', { name: 'Objects' })).toBeNull()
+    );
+    expect(screen.queryByRole('heading', { name: 'Objects' })).toBeNull();
+  });
+
+  it('opens and shuts a panel from the bottom panel bar', async () => {
+    const onOpen = vi.fn();
+    const props = chrome({ panels: { ...chrome().panels, onOpen } });
+    const { rerender } = render(shell(props));
+    const bar = await screen.findByRole('group', { name: 'Panels' });
+    // Every panel but Diagnostics, which the header's warning count opens.
+    expect(
+      within(bar)
+        .getAllByRole('button')
+        .map((button) => button.getAttribute('aria-label'))
+    ).toEqual(['History', 'Objects', 'Parameters', 'Revisions', 'Comments']);
+    for (const button of within(bar).getAllByRole('button')) {
+      expect(button).toHaveAttribute('aria-pressed', 'false');
+    }
+    fireEvent.click(within(bar).getByRole('button', { name: 'Parameters' }));
+    expect(onOpen).toHaveBeenLastCalledWith('parameters');
+
+    rerender(
+      shell(
+        chrome({
+          panels: {
+            ...props.panels,
+            open: 'parameters',
+            content: <p>Parameters body</p>
+          }
+        })
+      )
+    );
+    const openBar = await screen.findByRole('group', { name: 'Panels' });
+    expect(
+      within(openBar).getByRole('button', { name: 'Parameters' })
+    ).toHaveAttribute('aria-pressed', 'true');
+    expect(
+      within(openBar).getByRole('button', { name: 'History' })
+    ).toHaveAttribute('aria-pressed', 'false');
+    expect(
+      await screen.findByRole('tabpanel', { name: 'Parameters' })
+    ).toHaveTextContent('Parameters body');
+    // A tap on the open panel's own button shuts it.
+    fireEvent.click(
+      within(openBar).getByRole('button', { name: 'Parameters' })
+    );
+    expect(onOpen).toHaveBeenLastCalledWith(null);
+    // Another panel's switches to it.
+    fireEvent.click(within(openBar).getByRole('button', { name: 'Comments' }));
+    expect(onOpen).toHaveBeenLastCalledWith('comments');
+  });
+
+  it('brings a panel covered by another page back up from the bar', async () => {
+    // History open, More pushed over it: a tap on another panel switches
+    // and shows it, and a tap on the covered panel's own button brings it
+    // forward instead of shutting it out of sight.
+    const onOpen = vi.fn();
+    const props = chrome({
+      panels: {
+        ...chrome().panels,
+        onOpen,
+        open: 'history',
+        content: <p>History body</p>
+      }
+    });
+    const { rerender } = render(shell(props));
+    await screen.findByRole('tabpanel', { name: 'History' });
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    expect(await screen.findByRole('heading', { name: 'More' })).toBeVisible();
+    const bar = screen.getByRole('group', { name: 'Panels' });
+    fireEvent.click(within(bar).getByRole('button', { name: 'History' }));
+    expect(onOpen).not.toHaveBeenCalledWith(null);
+    await waitFor(() =>
+      expect(screen.queryByRole('heading', { name: 'More' })).toBeNull()
+    );
+    expect(screen.getByRole('tabpanel', { name: 'History' })).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    expect(await screen.findByRole('heading', { name: 'More' })).toBeVisible();
+    fireEvent.click(within(bar).getByRole('button', { name: 'Objects' }));
+    expect(onOpen).toHaveBeenLastCalledWith('bodies');
+    rerender(
+      shell(
+        chrome({
+          panels: {
+            ...props.panels,
+            open: 'bodies',
+            content: <p>Objects body</p>
+          }
+        })
+      )
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole('heading', { name: 'More' })).toBeNull()
+    );
+    expect(screen.getByRole('tabpanel', { name: 'Objects' })).toHaveTextContent(
+      'Objects body'
+    );
+  });
+
+  it('brings More back over a panel opened from More › Panels', async () => {
+    // More stays under the panel it opened: its header button shows it
+    // again, Search first, rather than shutting the sheet.
+    const onSearch = vi.fn();
+    const onOpen = vi.fn();
+    const props = chrome({
+      onSearch,
+      panels: { ...chrome().panels, onOpen }
+    });
+    const { rerender } = render(shell(props));
+    const more = await screen.findByRole('button', { name: 'More' });
+    fireEvent.click(more);
+    expect(await screen.findByRole('heading', { name: 'More' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Panels' }));
+    expect(onOpen).toHaveBeenLastCalledWith('history');
+    rerender(
+      shell(
+        chrome({
+          onSearch,
+          panels: {
+            ...props.panels,
+            open: 'history',
+            content: <p>History body</p>
+          }
+        })
+      )
+    );
+    expect(
+      await screen.findByRole('tabpanel', { name: 'History' })
+    ).toBeVisible();
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(more);
+    expect(await screen.findByRole('heading', { name: 'More' })).toBeVisible();
+    expect(more).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    expect(onSearch).toHaveBeenCalled();
+  });
+
+  it('keeps the panel bar live over a full-height sheet, the stage inert', async () => {
+    // The sheet draws no segments while the bar stands, so at full height
+    // the bar is the only way to change panels: it must not go inert with
+    // the stage and the header.
+    const onOpen = vi.fn();
+    const { container } = render(
+      shell(
+        chrome({
+          panels: {
+            ...chrome().panels,
+            onOpen,
+            open: 'history',
+            content: <p>History body</p>
+          }
+        })
+      )
+    );
+    await screen.findByRole('tabpanel', { name: 'History' });
+    const sheet = container.querySelector<HTMLElement>('.compact-sheet')!;
+    const grabber = within(sheet).getByRole('slider', { name: 'Sheet height' });
+    fireEvent.keyDown(grabber, { key: 'End' });
+    expect(sheet).toHaveAttribute('data-detent', 'full');
+    expect(container.querySelector('.compact-header')).toHaveAttribute('inert');
+    const bar = screen.getByRole('group', { name: 'Panels' });
+    expect(bar).not.toHaveAttribute('inert');
+    fireEvent.click(within(bar).getByRole('button', { name: 'Objects' }));
+    expect(onOpen).toHaveBeenLastCalledWith('bodies');
+  });
+
+  it('holds the panel bar disabled, with the reason, where the panels are not', async () => {
+    const onOpen = vi.fn();
+    render(
+      shell(
+        chrome({
+          panels: {
+            ...chrome().panels,
+            onOpen,
+            disabledReason: 'The panels are in Build mode.'
+          }
+        })
+      )
+    );
+    const bar = await screen.findByRole('group', { name: 'Panels' });
+    const history = within(bar).getByRole('button', { name: 'History' });
+    expect(history).toBeDisabled();
+    expect(history).toHaveAttribute('title', 'The panels are in Build mode.');
+    fireEvent.click(history);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('draws the panel segments where no panel bar stands', () => {
+    // A sketch hides the bar; the page keeps its own segmented control.
+    const onOpen = vi.fn();
+    const panels = {
+      ...chrome().panels,
+      open: 'bodies' as const,
+      content: <p>Objects body</p>,
+      onOpen
+    };
+    const { rerender } = render(<CompactPanelSheet panels={panels} />);
     const tabs = screen.getByRole('tablist', { name: 'Panels' });
     const active = within(tabs).getByRole('tab', { name: 'Objects' });
     expect(active).toHaveAttribute('aria-selected', 'true');
@@ -909,19 +1156,207 @@ describe('AppShell in the compact workspace', () => {
     fireEvent.keyDown(active, { key: 'ArrowLeft' });
     expect(onOpen).toHaveBeenLastCalledWith('history');
 
-    // Back leaves the panel sheet: the workspace hears it shut.
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
-    await waitFor(() => expect(onOpen).toHaveBeenLastCalledWith(null));
-
-    // The workspace shuts it as asked, opens it again, then shuts it itself
-    // (Ctrl+\, a tap that opens a step's edit).
-    rerender(shell(chrome({ panels: { ...open.panels, open: null } })));
-    rerender(shell(open));
-    await screen.findByRole('tablist', { name: 'Panels' });
-    rerender(shell(chrome({ panels: { ...open.panels, open: null } })));
-    await waitFor(() =>
-      expect(screen.queryByRole('tablist', { name: 'Panels' })).toBeNull()
+    rerender(<CompactPanelSheet panels={panels} segments={false} />);
+    expect(screen.queryByRole('tablist', { name: 'Panels' })).toBeNull();
+    expect(screen.getByRole('tabpanel', { name: 'Objects' })).toHaveTextContent(
+      'Objects body'
     );
+  });
+
+  describe('the header’s mode menu', () => {
+    it('gives the focus back to its pill after a pick, and closes on Tab out', async () => {
+      const onWorkspaceMode = vi.fn();
+      render(shell(chrome({ onWorkspaceMode })));
+      const pill = await modePill('Build');
+      // A pick unmounts the item it was made on: the pill takes the focus.
+      let menu = await openModeMenu('Build');
+      modeItem(menu, 'Build').focus();
+      fireEvent.click(modeItem(menu, 'Build'));
+      expect(screen.queryByRole('menu', { name: 'Workspace mode' })).toBeNull();
+      expect(pill).toHaveFocus();
+      // Focus leaving the menu (Tab past its last item) puts it away.
+      menu = await openModeMenu('Build');
+      const more = screen.getByRole('button', { name: 'More' });
+      fireEvent.blur(modeItem(menu, 'Draw'), { relatedTarget: more });
+      expect(screen.queryByRole('menu', { name: 'Workspace mode' })).toBeNull();
+      expect(pill).toHaveAttribute('aria-expanded', 'false');
+      // Shift+Tab out through the pill puts it away too.
+      await openModeMenu('Build');
+      const back = screen.getByRole('button', { name: 'Back to projects' });
+      fireEvent.blur(pill, { relatedTarget: back });
+      expect(screen.queryByRole('menu', { name: 'Workspace mode' })).toBeNull();
+      expect(onWorkspaceMode).not.toHaveBeenCalled();
+    });
+
+    it('lists the modes with the current one checked, and switches on a pick', async () => {
+      const props = chrome();
+      render(shell(props));
+      const pill = await modePill('Build');
+      expect(pill).toHaveAttribute('aria-haspopup', 'menu');
+      expect(pill).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByRole('menu', { name: 'Workspace mode' })).toBeNull();
+      fireEvent.click(pill);
+      expect(pill).toHaveAttribute('aria-expanded', 'true');
+      const menu = screen.getByRole('menu', { name: 'Workspace mode' });
+      const items = within(menu).getAllByRole('menuitemradio');
+      expect(
+        items.map(
+          (item) => item.querySelector('.compact-mode-item-label')!.textContent
+        )
+      ).toEqual(['View', 'Tweak', 'Build', 'Assemble', 'Draw']);
+      expect(
+        items.filter((item) => item.getAttribute('aria-checked') === 'true')
+      ).toEqual([modeItem(menu, 'Build')]);
+      // Each mode with its one short line.
+      expect(modeItem(menu, 'Build')).toHaveTextContent(
+        'Sketch, features and history'
+      );
+      // Opened, the menu takes the focus onto the current mode, not the
+      // first item (a selector list once matched View in document order).
+      expect(document.activeElement).toBe(modeItem(menu, 'Build'));
+      // The arrows move it from item to item, wrapping at the ends.
+      modeItem(menu, 'Build').focus();
+      fireEvent.keyDown(menu, { key: 'ArrowDown' });
+      expect(modeItem(menu, 'Assemble')).toHaveFocus();
+      fireEvent.keyDown(menu, { key: 'ArrowUp' });
+      fireEvent.keyDown(menu, { key: 'ArrowUp' });
+      expect(modeItem(menu, 'Tweak')).toHaveFocus();
+      modeItem(menu, 'View').focus();
+      fireEvent.keyDown(menu, { key: 'ArrowUp' });
+      expect(modeItem(menu, 'Draw')).toHaveFocus();
+
+      fireEvent.click(modeItem(menu, 'Assemble'));
+      expect(props.onWorkspaceMode).toHaveBeenCalledTimes(1);
+      expect(props.onWorkspaceMode).toHaveBeenCalledWith('assemble');
+      expect(screen.queryByRole('menu', { name: 'Workspace mode' })).toBeNull();
+      expect(pill).toHaveAttribute('aria-expanded', 'false');
+
+      // The current mode again: the menu closes, and nothing switches.
+      fireEvent.click(pill);
+      fireEvent.click(
+        modeItem(screen.getByRole('menu', { name: 'Workspace mode' }), 'Build')
+      );
+      expect(screen.queryByRole('menu', { name: 'Workspace mode' })).toBeNull();
+      expect(props.onWorkspaceMode).toHaveBeenCalledTimes(1);
+    });
+
+    it('closes on Escape and gives the focus back to its pill', async () => {
+      const props = chrome();
+      render(shell(props));
+      const menu = await openModeMenu('Build');
+      fireEvent.keyDown(modeItem(menu, 'Build'), { key: 'Escape' });
+      expect(screen.queryByRole('menu', { name: 'Workspace mode' })).toBeNull();
+      expect(await modePill('Build')).toHaveFocus();
+      expect(props.onWorkspaceMode).not.toHaveBeenCalled();
+    });
+
+    it('closes on a tap outside it', async () => {
+      const props = chrome();
+      const { container } = render(shell(props));
+      await openModeMenu('Build');
+      const scrim = container.querySelector<HTMLElement>('.compact-mode-scrim');
+      expect(scrim).not.toBeNull();
+      fireEvent.pointerDown(scrim!);
+      fireEvent.click(scrim!);
+      expect(screen.queryByRole('menu', { name: 'Workspace mode' })).toBeNull();
+      expect(container.querySelector('.compact-mode-scrim')).toBeNull();
+      expect(props.onWorkspaceMode).not.toHaveBeenCalled();
+    });
+
+    it('holds a locked mode disabled, with its reason, and never switches to it', async () => {
+      const props = chrome({
+        modeLockedReason: (mode) =>
+          mode === 'drawing' ? 'Drawings need a saved project' : null
+      });
+      render(shell(props));
+      const menu = await openModeMenu('Build');
+      const drawing = modeItem(menu, 'Draw');
+      expect(drawing).toBeDisabled();
+      expect(drawing).toHaveAttribute('title', 'Drawings need a saved project');
+      expect(drawing).toHaveTextContent('Drawings need a saved project');
+      fireEvent.click(drawing);
+      expect(props.onWorkspaceMode).not.toHaveBeenCalled();
+      // The arrows step over it.
+      modeItem(menu, 'Assemble').focus();
+      fireEvent.keyDown(menu, { key: 'ArrowDown' });
+      expect(modeItem(menu, 'View')).toHaveFocus();
+    });
+
+    it('draws no pill where a shared link opens one mode alone', async () => {
+      render(
+        shell(
+          chrome({
+            shareLink: true,
+            workspaceMode: 'view',
+            modeLockedReason: (mode) =>
+              mode === 'view' ? null : 'Not on a link'
+          })
+        )
+      );
+      await screen.findByRole('button', { name: 'More' });
+      expect(
+        screen.queryByRole('button', { name: /^Workspace mode/ })
+      ).toBeNull();
+    });
+  });
+
+  it('opens the command bar from More’s Search row', async () => {
+    const props = chrome();
+    render(shell(props));
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+    const more = screen.getByRole('button', { name: 'Search' });
+    // The first row of More.
+    expect(
+      within(screen.getByRole('list', { name: 'More' })).getAllByRole(
+        'button'
+      )[0]
+    ).toBe(more);
+    fireEvent.click(more);
+    expect(props.onSearch).toHaveBeenCalledTimes(1);
+    // The page closes on the way to the command bar.
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Search' })).toBeNull()
+    );
+    expect(
+      screen.queryByRole('button', { name: 'Open the command bar' })
+    ).toBeNull();
+  });
+
+  it('draws no mode pill and no panel bar during a sketch', async () => {
+    const props = chrome({
+      sketch: { name: 'Sketch 01', solve: null, onFinish: vi.fn() }
+    });
+    const { container, rerender } = render(shell(props));
+    await screen.findByRole('button', { name: 'Finish Sketch' });
+    expect(
+      screen.queryByRole('button', { name: /^Workspace mode/ })
+    ).toBeNull();
+    expect(screen.queryByRole('menu', { name: 'Workspace mode' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Panels' })).toBeNull();
+    expect(container.querySelector('.compact-tabs:not(.is-empty)')).toBeNull();
+
+    // Finished: both come back.
+    rerender(shell(chrome()));
+    expect(await modePill('Build')).toBeVisible();
+    expect(screen.getByRole('group', { name: 'Panels' })).toBeVisible();
+  });
+
+  it('puts the mode menu away when a sketch takes the header over', async () => {
+    const { rerender } = render(shell(chrome()));
+    await openModeMenu('Build');
+    rerender(
+      shell(
+        chrome({
+          sketch: { name: 'Sketch 01', solve: null, onFinish: vi.fn() }
+        })
+      )
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole('menu', { name: 'Workspace mode' })).toBeNull()
+    );
+    // And it does not come back open with the mode pill after Finish.
+    rerender(shell(chrome()));
+    expect(await modePill('Build')).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('offers the panels only where the workspace has them', async () => {
@@ -942,7 +1377,7 @@ describe('AppShell in the compact workspace', () => {
   it('opens Diagnostics from the header’s warning count', async () => {
     const onOpen = vi.fn();
     const { rerender } = render(shell(chrome()));
-    await screen.findByRole('group', { name: 'Workspace mode' });
+    await modePill('Build');
     expect(screen.queryByRole('button', { name: /warning/ })).toBeNull();
     rerender(
       shell(chrome({ panels: { ...chrome().panels, warningCount: 2, onOpen } }))

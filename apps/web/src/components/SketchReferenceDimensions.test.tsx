@@ -380,7 +380,9 @@ describe('composite option budgets', () => {
         />
       );
       expect(
-        screen.getByText(/Composite targets are unavailable/)
+        screen.getByText(
+          /Composite targets are off: this sketch is over the limit/
+        )
       ).toBeTruthy();
       expect(
         screen.queryAllByRole('option', { name: /· Corner/ })
