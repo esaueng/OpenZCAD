@@ -1858,7 +1858,7 @@ describe('WorkspaceReadout section line', () => {
 
   it('points at an overlap in the cut and keeps the toolbox words for it (M09)', () => {
     const note =
-      'Overlap in this cut: Blade A and Blade B (about 240 mm²). Display evidence from the meshes on screen, not an exact clash check.';
+      'Overlap in this cut: Blade A and Blade B (about 240 mm²). From the screen mesh, not an exact clash check.';
     render(
       readout('', 0, { label: 'Section · XY plane', note, onTurnOff: vi.fn() })
     );

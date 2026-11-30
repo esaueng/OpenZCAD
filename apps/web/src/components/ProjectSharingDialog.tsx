@@ -60,6 +60,7 @@ import { lazyWithStaleChunkNotice } from '../lib/staleChunk';
 import { useEncryptionStatus } from '../lib/e2ee/encryptionStatus';
 import { describeFailure, type PlainFailure } from '../lib/plainFailure';
 import { FailureDetails } from './FailureDetails';
+import { MoreText } from './MoreText';
 import { PrivateEmailInput, usePersonalInfoVisible } from './PersonalInfo';
 
 const defaultClient = createProjectSharingClient();
@@ -495,9 +496,11 @@ function KeysChanged({
       <p className="sharing-confirm-title">{name}'s encryption keys changed</p>
       <p className="sharing-hint">
         Nothing is shared with them automatically until you review the change.
+      </p>
+      <MoreText>
         Compare codes with them, or trust the new keys if you know why they
         changed (a new account or a reset).
-      </p>
+      </MoreText>
       <div className="sharing-confirm-actions">
         {onDecline ? (
           <button
@@ -1137,10 +1140,12 @@ export function ProjectSharingDialog({
                     {encryption.projectStateCode}
                   </code>
                   <p className="sharing-hint">
-                    Load the latest saved version, then compare this code with a
-                    collaborator outside OpenZCAD. If the codes match, you both
-                    see the same saved version.
+                    Matching codes mean you both see the same saved version.
                   </p>
+                  <MoreText summary="How to compare">
+                    Load the latest saved version, then compare this code with a
+                    collaborator outside OpenZCAD.
+                  </MoreText>
                 </>
               ) : (
                 <p className="sharing-hint">
@@ -1162,9 +1167,12 @@ export function ProjectSharingDialog({
             <section className="sharing-section sharing-local">
               <h3>Save this project to your account</h3>
               <p className="sharing-hint">
-                This imported copy is saved on this device. Save it to your
-                account, including its source files, to connect and share it.
+                This copy is only on this device. Save it to your account to
+                share it.
               </p>
+              <MoreText>
+                Its source files are saved to your account too.
+              </MoreText>
               <button
                 type="button"
                 className="primary"
@@ -1836,7 +1844,7 @@ export function ProjectSharingDialog({
             {!localProject && !isOwner ? (
               <p className="sharing-hint sharing-owner-note">
                 {role === null
-                  ? 'Connecting to project sharing. Your cloud access has not been confirmed yet.'
+                  ? 'Checking your access to sharing…'
                   : 'Only the project owner can manage members and invitations.'}
               </p>
             ) : null}
@@ -1851,9 +1859,8 @@ export function ProjectSharingDialog({
                   aria-label="Leave this project"
                 >
                   <p className="sharing-hint">
-                    You lose access to this project at once and are not told of
-                    later changes. To come back, the owner has to invite you
-                    again.
+                    You lose access to this project at once. Only the owner can
+                    invite you back.
                   </p>
                   <div className="sharing-confirm-actions">
                     <button
@@ -2179,8 +2186,8 @@ function PlaintextShareLinks({
           : 'Only invited people'}
       </p>
       <p className="sharing-hint">
-        A link lets anyone who has it open this model without an account. Links
-        expire after 30 days.
+        Anyone with a link can open this model, no account needed. Links expire
+        after 30 days.
       </p>
       {created ? (
         <div className="sharing-share-output" role="status">
@@ -2304,8 +2311,8 @@ function PlaintextShareLinks({
                   ]}
                 />
                 <p className="sharing-hint">
-                  The address was shown once, when the link was made. If it is
-                  lost, revoke this link and make a new one.
+                  The address was shown once. Lost it? Revoke this link and make
+                  a new one.
                 </p>
                 <div className="share-link-card-actions">
                   {frozen && canExcludeHistory ? (

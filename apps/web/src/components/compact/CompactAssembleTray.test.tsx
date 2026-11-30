@@ -291,7 +291,7 @@ describe('Assemble’s compact tray', () => {
     );
     mount(fixture);
     fireEvent.click(await trayButton('Player'));
-    expect(await screen.findByText('Nothing to play yet.')).toBeVisible();
+    expect(await screen.findByText('Nothing to play yet')).toBeVisible();
     expect(screen.queryByRole('group', { name: 'Motion player' })).toBeNull();
   });
 

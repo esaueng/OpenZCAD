@@ -317,16 +317,14 @@ export function ReferenceImageWorkspaceCard({
           {plane.type === 'datum' &&
           !document.derived.datumFrames?.[plane.datumFeatureId] ? (
             <p className="muted">
-              This plane has not resolved, so the image is not drawn until it
-              does.
+              The plane hasn’t resolved, so the image isn’t drawn yet.
             </p>
           ) : null}
           {selectedFacePlane && 'reason' in selectedFacePlane ? (
             <p className="muted">{selectedFacePlane.reason}</p>
           ) : plane.type === 'frame' ? (
             <p className="muted">
-              This face has no identity a rebuild can find again, so the image
-              stays where it was placed if the face moves.
+              The image won’t follow this face if it moves.
             </p>
           ) : null}
           {plane.type === 'canonical' ? (

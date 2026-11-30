@@ -132,7 +132,7 @@ export function ActivityLogSettings({
   return (
     <Section
       title="Activity log"
-      intro="Everything this session has reported: status messages, geometry, notices and errors. Kept in this tab only; nothing is sent anywhere."
+      intro="This session’s messages and errors. Kept in this tab, never sent."
       wide
     >
       <div className="activity-log" role="region" aria-label="Activity log">

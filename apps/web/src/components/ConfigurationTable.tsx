@@ -190,8 +190,7 @@ export function ConfigurationTable({
           )}
         </div>
         <p className="muted sidebar-hint">
-          Save named variants of this model: parameter values, suppressed
-          features, shown bodies and material.
+          Named variants: parameters, suppressed features, bodies and material.
         </p>
         {error && (
           <p className="parameter-feedback error" role="alert">

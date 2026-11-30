@@ -1226,9 +1226,7 @@ export function AssistantPanel({
       // assistant already says so in its own status line.
       onDraft?.(text);
       if (thinking) {
-        setNotice(
-          'The assistant is still answering the last ask. Press Enter again when it finishes.'
-        );
+        setNotice('Still answering. Press Enter again when it finishes.');
       } else {
         // Said where the question was asked: the status line alone left a
         // signed-out ask looking like a search that found nothing (I8).
@@ -1236,7 +1234,7 @@ export function AssistantPanel({
           statusNotice ??
           (status || statusError
             ? "The assistant can't answer questions right now."
-            : 'The assistant is still starting. Press Enter again in a moment.');
+            : 'Still starting. Press Enter again in a moment.');
         setNotice(`${reason} Your question is back in the prompt line.`);
       }
       return;
@@ -1292,7 +1290,7 @@ export function AssistantPanel({
       if (epoch !== analysisEpoch.current) return;
       setAnalyzedDocument({ ...sourceDoc, derived });
       setNotice(
-        'Analysis complete. Review the measured edits below; unavailable dimensions remain unchanged.'
+        'Analysis done. Review the edits below; unmeasured dimensions stay as they are.'
       );
     } catch (error) {
       if (epoch === analysisEpoch.current)
@@ -1876,8 +1874,7 @@ export function AssistantPanel({
         {entries.length === 0 && (
           <div className="assistant-empty">
             <p className="assistant-empty-lead">
-              Ask for a part, or drop a drawing here and let the assistant read
-              it. Every change is previewed and applied by you.
+              Ask for a part, or drop in a drawing. You approve every change.
             </p>
             <ul className="assistant-suggestions">
               {suggestions.map((suggestion) => (

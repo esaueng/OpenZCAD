@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
   ChevronLeft,
   CircleHelp,
   Copy,
@@ -26,6 +27,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode
 } from 'react';
 import { WORKSPACE_MODE_OPTIONS } from '../../lib/topBarPresentation';
@@ -41,7 +43,7 @@ import {
   useAnalysisRuntime
 } from '../../lib/analysis/analysisRuntime';
 import { MenuList, type MenuRow } from './CompactMenuList';
-import { CompactPanelSheet } from './CompactPanelSheet';
+import { CompactPanelSheet, PANEL_ICONS } from './CompactPanelSheet';
 import { CompactSelectionPage } from './CompactSelectionPage';
 import {
   COMPACT_SHEET_RAISE_EVENT,
@@ -54,9 +56,14 @@ import {
   type CompactSheetRaise,
   type CompactTraySlot
 } from './compactSlots';
-import { COMPACT_PANEL_TITLES, PANEL_SHEET_PAGE } from './panelSheet';
+import {
+  COMPACT_PANEL_TITLES,
+  PANEL_SHEET_PAGE,
+  type CompactPanelId
+} from './panelSheet';
 import { ContextTray } from './ContextTray';
 import { ProjectSheet } from './ProjectSheet';
+import { shortLabel } from './shortLabels';
 
 /** The save dot's tone: settled, under way, or worth a look. */
 function saveTone(state: WorkspaceSaveState): 'ok' | 'busy' | 'local' | 'warn' {
@@ -80,7 +87,7 @@ function fileRows(
 ): MenuRow[] {
   return commands.map((command) => ({
     id: command.id,
-    label: command.label,
+    label: shortLabel(command.label),
     icon: command.icon ?? <FileText size={18} />,
     disabledReason: command.disabledReason ?? null,
     run: () => {
@@ -146,6 +153,17 @@ type CompactPage =
   | 'selection'
   | 'all-tools'
   | typeof PANEL_SHEET_PAGE;
+
+/** The header's mode menu: each mode's one line, short enough for a phone. */
+const MODE_MENU_HINTS: Readonly<
+  Record<(typeof WORKSPACE_MODE_OPTIONS)[number]['mode'], string>
+> = {
+  view: 'Orbit, measure and inspect',
+  tweak: 'Change parameters and export',
+  build: 'Sketch, features and history',
+  assemble: 'Join bodies and move them',
+  drawing: 'Drawing sheets and PDF export'
+};
 
 /** A tray's page in the back stack: this prefix, then the tray's own key. */
 const TRAY_PAGE = 'tray:';
@@ -386,11 +404,17 @@ export default function CompactWorkspace({
   }, [dispatch, hasModeTray, hasSheetContent, trayPage]);
 
   const shell = () => chromeRef.current?.closest('.app-shell') ?? null;
+  const panelBar = () => {
+    const tabs = tabsRef.current;
+    return tabs && !tabs.classList.contains('is-empty') ? tabs : null;
+  };
   const background = useCallback(
     () => [
       shell()?.querySelector(':scope > .workspace'),
       headerRef.current,
-      tabsRef.current,
+      // The panel bar stays live over a full sheet: it is how the sheet's
+      // panel changes (the sheet draws no segments while the bar stands).
+      panelBar() ? null : tabsRef.current,
       floatRef.current
     ],
     []
@@ -406,7 +430,7 @@ export default function CompactWorkspace({
     },
     [onNoticeHost]
   );
-  const companions = useCallback(() => [noticeHostRef.current], []);
+  const companions = useCallback(() => [noticeHostRef.current, panelBar()], []);
   const onHeight = useCallback((px: number) => {
     (shell() as HTMLElement | null)?.style.setProperty(
       '--compact-sheet-h',
@@ -550,6 +574,13 @@ export default function CompactWorkspace({
     slot.classList.add('is-entering');
   }, [workspaceMode]);
 
+  // The bottom bar's panels (Diagnostics stays behind the header's warning
+  // count). A sketch takes the shell over, so it has no bar.
+  const panelTabs = panels.available.filter(
+    (id): id is CompactPanelId => id !== 'diagnostics'
+  );
+  const panelBarShown = !sketch && panelTabs.length > 0;
+
   // The panel sheet follows the workspace's open panel (every route to a
   // panel sets it), and a sheet put away by Back, Close or Escape shuts it.
   const panelsInStack = state.stack.some(
@@ -621,6 +652,16 @@ export default function CompactWorkspace({
             <MenuList
               label="More"
               rows={[
+                // The command bar: the header's mode menu took its button.
+                {
+                  id: 'search',
+                  label: 'Search',
+                  icon: <Search size={18} />,
+                  run: () => {
+                    closePages();
+                    onSearch();
+                  }
+                },
                 // A shared link's visitor's way to keep the model, in any
                 // mode: the regular top bar's labelled button, here. Its
                 // owner is offered the project itself.
@@ -628,7 +669,7 @@ export default function CompactWorkspace({
                   ? [
                       {
                         id: 'open-own-project',
-                        label: 'Open your project',
+                        label: 'My project',
                         icon: <FolderOpen size={18} />,
                         run: () => {
                           closePages();
@@ -651,7 +692,7 @@ export default function CompactWorkspace({
                     : []),
                 {
                   id: 'settings',
-                  label: 'Open settings',
+                  label: 'Settings',
                   icon: <Settings size={18} />,
                   run: () => {
                     closePages();
@@ -660,7 +701,7 @@ export default function CompactWorkspace({
                 },
                 {
                   id: 'help',
-                  label: 'Help & keyboard shortcuts',
+                  label: 'Help',
                   icon: <CircleHelp size={18} />,
                   run: () => {
                     closePages();
@@ -671,7 +712,7 @@ export default function CompactWorkspace({
                   ? [
                       {
                         id: 'guide',
-                        label: 'Modeling guide',
+                        label: 'Guide',
                         icon: <MapIcon size={18} />,
                         run: () => {
                           closePages();
@@ -704,7 +745,7 @@ export default function CompactWorkspace({
                 },
                 {
                   id: 'home',
-                  label: 'Back to projects',
+                  label: 'All projects',
                   icon: <FolderOpen size={18} />,
                   run: () => {
                     closePages();
@@ -760,11 +801,66 @@ export default function CompactWorkspace({
       case PANEL_SHEET_PAGE:
         return {
           title: panels.open ? COMPACT_PANEL_TITLES[panels.open] : 'Panels',
-          content: <CompactPanelSheet panels={panels} />
+          content: (
+            <CompactPanelSheet panels={panels} segments={!panelBarShown} />
+          )
         };
       default:
         return null;
     }
+  };
+
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const modeMenuRef = useRef<HTMLDivElement | null>(null);
+  const modeMenuId = useId();
+  // The menu goes on a tap outside it, on Escape, and with the sketch
+  // that takes the header over.
+  useEffect(() => {
+    if (!modeMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!modeMenuRef.current?.contains(event.target as Node)) {
+        setModeMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () =>
+      document.removeEventListener('pointerdown', onPointerDown, true);
+  }, [modeMenuOpen]);
+  useEffect(() => {
+    if (sketch) setModeMenuOpen(false);
+  }, [sketch]);
+  useEffect(() => {
+    if (!modeMenuOpen) return;
+    // The current mode first; a list's querySelector would take the first
+    // match in document order, which is View.
+    const menu = modeMenuRef.current;
+    (
+      menu?.querySelector<HTMLElement>(
+        '.compact-mode-item[aria-checked="true"]'
+      ) ?? menu?.querySelector<HTMLElement>('.compact-mode-item:not(:disabled)')
+    )?.focus();
+  }, [modeMenuOpen]);
+  const onModeMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setModeMenuOpen(false);
+      modeMenuRef.current
+        ?.querySelector<HTMLElement>('.compact-mode-button')
+        ?.focus();
+      return;
+    }
+    const step =
+      event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+    if (step === 0) return;
+    event.preventDefault();
+    const items = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>(
+        '.compact-mode-item:not(:disabled)'
+      )
+    );
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    items[(at + step + items.length) % items.length]?.focus();
   };
 
   const openSelection = () => {
@@ -790,9 +886,21 @@ export default function CompactWorkspace({
         )
       : WORKSPACE_MODE_OPTIONS;
   const presentation = WORKSPACE_SAVE_STATE_PRESENTATION[saveState];
+  const currentMode =
+    WORKSPACE_MODE_OPTIONS.find(({ mode }) => mode === workspaceMode) ??
+    WORKSPACE_MODE_OPTIONS[0]!;
 
   return (
     <div ref={chromeRef} className="compact-chrome">
+      {modeMenuOpen ? (
+        // Takes the tap that closes the menu, so it never lands on the
+        // model (a pick) or a tray under it.
+        <div
+          className="compact-mode-scrim"
+          aria-hidden="true"
+          onClick={() => setModeMenuOpen(false)}
+        />
+      ) : null}
       <header ref={headerRef} className="compact-header" {...OWN_ENTER}>
         <button
           type="button"
@@ -858,7 +966,7 @@ export default function CompactWorkspace({
             type="button"
             className="compact-refusal-chip"
             aria-label="Edit not applied: reopen it"
-            title={`${editRefusal.message} Reopen the edit to see why and choose what to do.`}
+            title={`${editRefusal.message} Reopen the edit to see why.`}
             onClick={() => {
               // The edit comes back as the sheet's content: no page stays
               // over it.
@@ -897,16 +1005,75 @@ export default function CompactWorkspace({
           >
             <X size={22} aria-hidden="true" />
           </button>
-        ) : (
-          <button
-            type="button"
-            className="compact-icon-button"
-            aria-label="Open the command bar"
-            onClick={onSearch}
-          >
-            <Search size={22} aria-hidden="true" />
-          </button>
-        )}
+        ) : null}
+        {modes.length > 1 ? (
+          // The mode, as a menu in the header: the bottom bar is the
+          // panels' now.
+          <div className="compact-mode-switch" ref={modeMenuRef}>
+            <button
+              type="button"
+              className="compact-mode-button"
+              aria-label={`Workspace mode: ${currentMode.label}`}
+              aria-haspopup="menu"
+              aria-expanded={modeMenuOpen}
+              aria-controls={modeMenuId}
+              onClick={() => setModeMenuOpen((open) => !open)}
+            >
+              <currentMode.Icon size={18} aria-hidden="true" />
+              <span aria-hidden="true">{currentMode.label}</span>
+              <ChevronDown
+                size={16}
+                aria-hidden="true"
+                className="compact-mode-chevron"
+              />
+            </button>
+            {modeMenuOpen ? (
+              <div
+                id={modeMenuId}
+                className="compact-mode-menu"
+                role="menu"
+                aria-label="Workspace mode"
+                onKeyDown={onModeMenuKeyDown}
+              >
+                {modes.map(({ mode, label, hint, Icon }) => {
+                  const line = MODE_MENU_HINTS[mode] || hint;
+                  const reason = modeLockedReason(mode);
+                  const active = workspaceMode === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={active}
+                      className={`compact-mode-item${active ? ' active' : ''}`}
+                      disabled={reason !== null}
+                      title={reason ?? undefined}
+                      onClick={() => {
+                        setModeMenuOpen(false);
+                        if (mode !== workspaceMode) onWorkspaceMode(mode);
+                      }}
+                    >
+                      <Icon size={20} aria-hidden="true" />
+                      <span className="compact-mode-item-text">
+                        <span className="compact-mode-item-label">{label}</span>
+                        <span className="compact-mode-item-hint">
+                          {reason ?? line}
+                        </span>
+                      </span>
+                      {active ? (
+                        <Check
+                          size={18}
+                          aria-hidden="true"
+                          className="compact-mode-item-check"
+                        />
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         <button
           type="button"
           className="compact-icon-button"
@@ -1041,32 +1208,31 @@ export default function CompactWorkspace({
         />
       </div>
 
-      {modes.length > 1 ? (
+      {panelBarShown ? (
         <nav
           ref={tabsRef}
           className="compact-tabs"
           {...OWN_ENTER}
           role="group"
-          aria-label="Workspace mode"
+          aria-label="Panels"
         >
-          {modes.map(({ mode, label, Icon }) => {
-            const reason = modeLockedReason(mode);
+          {panelTabs.map((id) => {
+            const Icon = PANEL_ICONS[id];
+            const active = panels.open === id;
             return (
               <button
-                key={mode}
+                key={id}
                 type="button"
-                className={`compact-tab${workspaceMode === mode ? ' active' : ''}`}
-                aria-label={label}
-                aria-pressed={workspaceMode === mode}
-                disabled={reason !== null}
-                title={reason ?? undefined}
-                onClick={() => {
-                  if (mode !== workspaceMode) onWorkspaceMode(mode);
-                }}
+                className={`compact-tab${active ? ' active' : ''}`}
+                aria-label={COMPACT_PANEL_TITLES[id]}
+                aria-pressed={active}
+                disabled={panels.disabledReason !== null}
+                title={panels.disabledReason ?? undefined}
+                onClick={() => panels.onOpen(active ? null : id)}
               >
                 <Icon size={22} aria-hidden="true" />
                 <span className="compact-tab-label" aria-hidden="true">
-                  {label}
+                  {COMPACT_PANEL_TITLES[id]}
                 </span>
               </button>
             );

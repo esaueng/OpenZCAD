@@ -14,7 +14,11 @@ export const SHARE_LINK_MODE_HINT: Record<ProjectShareLinkMode, string> = {
 
 /** What a link without history shares, in place of the mode's own line. */
 export const SHARE_LINK_NO_HISTORY_HINT =
-  'Visitors get the finished model only: no features, sketches or parameters. Bodies you hid start hidden. It stays as it is now until you update the link.';
+  'Visitors get the finished model only: no features, sketches or parameters.';
+
+/** The rest of what a link without history shares, under More. */
+export const SHARE_LINK_NO_HISTORY_MORE =
+  'Bodies you hid start hidden. The link stays as it is now until you update it.';
 
 /**
  * What a Tweak link without history shares. The recipe reaches the
@@ -22,7 +26,11 @@ export const SHARE_LINK_NO_HISTORY_HINT =
  * feature list, not a model that cannot be reverse-engineered.
  */
 export const SHARE_LINK_NO_HISTORY_TWEAK_HINT =
-  'Visitors can change the parameters, but never see the feature list, sketches or how the model was built, and a copy they make keeps the solids only. The recipe is still in their browser, hidden rather than removed. It stays as it is now until you update the link.';
+  'Visitors can change parameters, but never see the feature list.';
+
+/** The rest of what a Tweak link without history shares, under More. */
+export const SHARE_LINK_NO_HISTORY_TWEAK_MORE =
+  'Nor the sketches or how the model was built, and a copy they make keeps the solids only. The recipe is still in their browser, hidden rather than removed. The link stays as it is now until you update it.';
 
 /** The mode's own line for a link without history. */
 export const SHARE_LINK_NO_HISTORY_MODE_HINT: Record<

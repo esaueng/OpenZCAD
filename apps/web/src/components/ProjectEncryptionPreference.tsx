@@ -198,7 +198,7 @@ export function ProjectEncryptionPreference({
               ? 'Unknown: the stored setting was not trusted.'
               : CAN_CREATE_ENCRYPTED
                 ? 'Applies to new cloud projects. The assistant asks before reading one.'
-                : 'This version cannot create encrypted projects yet, so new cloud projects are refused while it is on.'
+                : 'This version can’t create encrypted projects; new ones are refused while on.'
         }
       >
         <Toggle

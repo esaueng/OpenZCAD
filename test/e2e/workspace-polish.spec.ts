@@ -902,9 +902,7 @@ test('empty-state copy points at the tool rail beside the history', async ({
 
   // Several panels carry a .sidebar-hint; match the History one by text.
   const hint = page.locator('.sidebar-hint', { hasText: 'No features yet' });
-  await expect(hint).toContainText(
-    'Pick a tool from the tool rail on the left'
-  );
+  await expect(hint).toContainText('Pick a tool on the left');
 
   // The rail it names is on screen, and it is the other side of the stage
   // from the history in its panel.

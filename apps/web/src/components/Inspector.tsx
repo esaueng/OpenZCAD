@@ -90,6 +90,7 @@ import {
   type ImportedFaceRecognitionQuery,
   type RecognizeImportedFaceInput
 } from '../hooks/useImportedFaceRecognition';
+import { MoreText } from './MoreText';
 
 function isValidTextSketchObject(
   value: Extract<SketchObjectData, { objectKind: 'text' }>
@@ -303,8 +304,7 @@ function SketchAttachmentSummary({
       {legacyFaceAttachment ? (
         <>
           <p className="muted error">
-            This legacy sketch uses its stored migration frame and does not
-            follow later changes to the source face.
+            This older sketch no longer follows its source face.
           </p>
           <div className="form-actions">
             <button
@@ -772,14 +772,13 @@ export function BodyStats({
           // Prose under the grid, not in a value cell, where it was cut off
           // after the third moment.
           <p className="muted">
-            Inertia is at unit density: multiply it by the material density for
-            physical values.
+            Inertia is at unit density. Multiply by material density.
           </p>
         ) : null}
         <p className="muted">
           {densityKgPerM3 === null
-            ? 'Kernel-integrated over face geometry — no tessellation. Trim outlines on curved faces are sampled.'
-            : `${describeMassDensitySelection(shownSelection)} · kernel-integrated over face geometry — no tessellation. Trim outlines on curved faces are sampled.`}
+            ? 'From face geometry, not the mesh. Curved trim outlines are sampled.'
+            : `${describeMassDensitySelection(shownSelection)} · from face geometry, not the mesh. Curved trim outlines are sampled.`}
         </p>
       </CollapsibleSection>
     </>
@@ -1153,8 +1152,14 @@ function FaceDirectEdit({
       />
       <p className="muted direct-edit-note">
         {editNotice ??
-          'STEP stores faces, not the original feature history. OpenZCAD only applies edits the exact kernel can validate; unsupported face combinations remain unchanged.'}
+          'Imported STEP has faces, not history. Only edits the kernel validates apply.'}
       </p>
+      {editNotice ? null : (
+        <MoreText>
+          OpenZCAD applies only edits the exact kernel can validate. Face
+          combinations it can’t handle stay unchanged.
+        </MoreText>
+      )}
     </section>
   );
 }
@@ -1954,8 +1959,8 @@ export function Inspector(props: InspectorProps) {
       <>
         <p>
           {selectedTopology.kind === 'face'
-            ? 'Selected face. Drag an available face handle to adjust its shape, or edit the feature that made it in History.'
-            : `Selected ${selectionNoun}. To change its shape, edit the feature that made it in History.`}
+            ? 'Drag a face handle, or edit its feature in History.'
+            : `To change this ${selectionNoun}, edit its feature in History.`}
         </p>
         {!commandSession &&
           selectedTopology.kind === 'face' &&

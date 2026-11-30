@@ -78,7 +78,7 @@ test(
     await page.goto(`/#share=${'t'.repeat(43)}`);
     await expectBodyCount(page, 1);
     await expect(page.getByRole('contentinfo')).toContainText(
-      'adjust its parameters and export. The owner shared it without its history.'
+      'adjust its parameters and export. Shared without history.'
     );
     await expect(
       page.getByRole('status', {

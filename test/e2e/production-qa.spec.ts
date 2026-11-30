@@ -28,9 +28,7 @@ test('invalid primitive dimensions never enter saved history', async ({
   await expect(width).toContainText('Width 30');
   await revealModelPanel(page, 'History');
   await expect(
-    page.getByText(
-      'No features yet. Pick a tool from the tool rail on the left to start.'
-    )
+    page.getByText('No features yet. Pick a tool on the left to start.')
   ).toBeVisible();
   // Done waits until the refused size is given again.
   await enterCommandValue(page, 'width', '30');

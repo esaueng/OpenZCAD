@@ -77,6 +77,7 @@ import { ErrorBoundary } from './ErrorBoundary';
 import { BrandMark } from './BrandMark';
 import { ChannelTag } from './ChannelTag';
 import { ExternalAnchor } from './ExternalAnchor';
+import { MoreText } from './MoreText';
 import { AssistantConnectionSettings } from './AssistantConnectionSettings';
 import { api } from '../lib/api';
 import { APP_BUILD, appBuildDetail, appBuildLabel } from '../lib/appBuild';
@@ -544,8 +545,7 @@ function CloudDeletion({
         <Notice>Cloud data deletion isn’t available on this server yet.</Notice>
       ) : !ready ? (
         <Notice>
-          Project deletion is unavailable until storage cleanup is ready.
-          Profile-only deletion remains available.
+          Project deletion isn’t ready yet. Profile-only deletion is available.
         </Notice>
       ) : null}
       <SettingRow title="What to delete">
@@ -1521,8 +1521,7 @@ export function SettingsPage({
           ) : null}
           {!anyMatch && (
             <p className="settings-empty">
-              No settings match “{query.trim()}”. Clear the search to see every
-              section.
+              No settings match “{query.trim()}”. Clear the search to see all.
             </p>
           )}
           {active === 'general' && anyMatch && (
@@ -1545,7 +1544,7 @@ export function SettingsPage({
                 </SettingRow>
                 <SettingRow
                   title="Unitless imports"
-                  hint="STL, OBJ, PLY and DXF without units: how to read them."
+                  hint="For STL, OBJ, PLY and DXF files without units."
                 >
                   <select
                     value={settings.files.unitlessImportUnits}
@@ -1680,7 +1679,7 @@ export function SettingsPage({
                 </SettingRow>
                 <SettingRow
                   title="Layout"
-                  hint="Phone is an early preview of the workspace built for small screens. This device only."
+                  hint="This device only. Phone is an early preview."
                 >
                   <Segmented
                     label="Layout"
@@ -1751,7 +1750,11 @@ export function SettingsPage({
                 </SettingRow>
                 <SettingRow
                   title="Tangent edges"
-                  hint="Fillet and blend rims in Shaded + edges. Hovering one still shows it."
+                  hint="Fillet and blend rims in Shaded + edges."
+                  details={{
+                    summary: 'More',
+                    body: 'Hidden tangent edges still show when you hover one.'
+                  }}
                 >
                   <Segmented
                     label="Tangent edges"
@@ -1845,7 +1848,7 @@ export function SettingsPage({
               <Group title="Navigation">
                 <SettingRow
                   title="Scroll wheel"
-                  hint="Auto zooms with a mouse wheel and pans with two fingers. Pinch to zoom."
+                  hint="Auto: a wheel zooms, two fingers pan, pinch zooms."
                 >
                   <Segmented
                     label="Scroll wheel"
@@ -1875,7 +1878,11 @@ export function SettingsPage({
                 </SettingRow>
                 <SettingRow
                   title="Orbit"
-                  hint="Free tumbles over the top and bottom. Turntable keeps the model upright and stops there."
+                  hint="Turntable keeps the model upright."
+                  details={{
+                    summary: 'More',
+                    body: 'Free tumbles over the top and bottom. Turntable stops there.'
+                  }}
                 >
                   <Segmented
                     label="Orbit"
@@ -1904,7 +1911,7 @@ export function SettingsPage({
                 </SettingRow>
                 <SettingRow
                   title="Undo with two fingers"
-                  hint="On a touch screen, a two-finger tap undoes and a three-finger tap redoes."
+                  hint="Two-finger tap undoes, three-finger tap redoes."
                 >
                   <Toggle
                     checked={settings.viewport.touchHistoryGestures}
@@ -1918,7 +1925,11 @@ export function SettingsPage({
                 </SettingRow>
                 <SettingRow
                   title="Only Apple Pencil draws"
-                  hint="Once a Pencil is used, fingers move the view in a sketch and the Pencil places geometry."
+                  hint="In sketches, fingers move the view and Pencil draws."
+                  details={{
+                    summary: 'More',
+                    body: 'Starts once you first use a Pencil. Until then, fingers draw too.'
+                  }}
                 >
                   <Toggle
                     checked={settings.viewport.pencilDrawsOnly}
@@ -2070,7 +2081,11 @@ export function SettingsPage({
                 </SettingRow>
                 <SettingRow
                   title="Auto-constrain"
-                  hint="Keep the relations a drawn entity lands on. Off keeps only joined ends and midpoints."
+                  hint="Add relations as you draw."
+                  details={{
+                    summary: 'More',
+                    body: 'Keeps the relations a drawn entity lands on. Off keeps only joined ends and midpoints.'
+                  }}
                 >
                   <Toggle
                     checked={settings.sketching.autoConstrain}
@@ -2098,7 +2113,11 @@ export function SettingsPage({
                 </SettingRow>
                 <SettingRow
                   title="Reference dimension units"
-                  hint="Show measured sketch references in another unit. The document and driving dimensions keep theirs."
+                  hint="Show reference dimensions in another unit."
+                  details={{
+                    summary: 'More',
+                    body: 'Only measured references change. The document and driving dimensions keep their units.'
+                  }}
                 >
                   <Segmented
                     label="Reference dimension units"
@@ -2173,13 +2192,13 @@ export function SettingsPage({
                   cloudPending
                     ? 'Checking account…'
                     : cloudFunctionsEnabled && !session
-                      ? 'Applies after sign-in. Until then everything saves on this device only.'
+                      ? 'Applies after sign-in. Until then, saves stay on this device.'
                       : undefined
                 }
               >
                 <SettingRow
                   title="Cloud autosave"
-                  hint={`Off: update the cloud copy only when you save a revision${saveKeyCopy}.`}
+                  hint={`Off: sync only when you save a revision${saveKeyCopy}.`}
                 >
                   <Toggle
                     label="Cloud autosave"
@@ -2540,12 +2559,16 @@ export function SettingsPage({
                 </>
               ) : null}
 
-              <p className="settings-footnote">
+              <div className="settings-footnote">
                 <ShieldCheck size={14} aria-hidden="true" />
-                The assistant receives feature history, model summaries, your
-                selection, and attachments you choose to send. Raw STEP files
-                and meshes are not sent.
-              </p>
+                <span>
+                  Raw STEP files and meshes are never sent.
+                  <MoreText summary="What is sent">
+                    The assistant receives feature history, model summaries,
+                    your selection, and attachments you choose to send.
+                  </MoreText>
+                </span>
+              </div>
             </Section>
           )}
 
@@ -2571,7 +2594,7 @@ export function SettingsPage({
                     }
                   >
                     {projectInvitationError ??
-                      'Project invitation ready. Sign in with the email address that received the link and the project will open automatically.'}
+                      'Invitation ready. Sign in with the invited email to open it.'}
                     {projectInvitationError && session
                       ? ' Sign out below to try a different email address.'
                       : ''}
@@ -2815,9 +2838,14 @@ export function SettingsPage({
                             </strong>
                             <small>
                               {iosApp
-                                ? 'A private sign-in page asks for your email code, then you tap Connect this app. This device keeps only a rotating sign-in credential, in its Keychain.'
-                                : 'The security check and email code stay in your browser. macOS stores only the rotating refresh credential in Keychain.'}
+                                ? 'We email you a code, then you tap Connect this app.'
+                                : 'Sign in with an email code in your browser.'}
                             </small>
+                            <MoreText>
+                              {iosApp
+                                ? 'The code is entered on a private sign-in page. This device keeps only a rotating sign-in credential, in its Keychain.'
+                                : 'The security check and email code stay in your browser. macOS stores only the rotating refresh credential in Keychain.'}
+                            </MoreText>
                           </span>
                           <div className="settings-auth-controls">
                             <button
@@ -3093,7 +3121,7 @@ export function SettingsPage({
                       hint={
                         session
                           ? 'Preferences follow your account.'
-                          : 'After sign-in, preferences follow your account. Until then they stay on this device.'
+                          : 'On this device until you sign in.'
                       }
                     >
                       {cloudPending ? (
@@ -3245,8 +3273,8 @@ export function SettingsPage({
                   title="Local project data"
                   hint={
                     session
-                      ? 'Stays in this browser until you empty it from Trash. Cloud deletion never touches it.'
-                      : 'Stays in this browser until you empty it from Trash.'
+                      ? 'Stays in this browser until you empty Trash. Cloud deletion never touches it.'
+                      : 'Stays in this browser until you empty Trash.'
                   }
                 >
                   <Status>This device</Status>
@@ -3277,12 +3305,16 @@ export function SettingsPage({
           {active === 'advanced' && anyMatch && (
             <Section
               title="Advanced"
-              intro="Editing fallback, project thumbnails, diagnostics, build details, and reset."
+              intro="Experiments, diagnostics, build details, and reset."
             >
               <Group title="Editing">
                 <SettingRow
                   title="Direct manipulation"
-                  hint="Click a face and drag its handle. Off restores the earlier editing flow."
+                  hint="Drag a face's handle to edit it."
+                  details={{
+                    summary: 'More',
+                    body: 'Click a face and drag its handle. Off restores the earlier editing flow.'
+                  }}
                 >
                   <Toggle
                     checked={settings.experiments.directManipulation}
@@ -3330,7 +3362,11 @@ export function SettingsPage({
               <Group title="Diagnostics">
                 <SettingRow
                   title="Frame rate overlay"
-                  hint="A movable panel over the viewport: FPS over time, 1% and 0.1% lows, frame times and draw load."
+                  hint="A movable panel with frame rate and draw load."
+                  details={{
+                    summary: 'More',
+                    body: 'Shows FPS over time, 1% and 0.1% lows, frame times and draw load over the viewport.'
+                  }}
                 >
                   <Toggle
                     checked={settings.experiments.frameRateOverlay}
@@ -3349,8 +3385,8 @@ export function SettingsPage({
                   title="Export diagnostics"
                   hint={
                     workspaceOpen
-                      ? "A sanitized snapshot of the open project's feature history, to send with a problem report."
-                      : 'Open a project to export a sanitized snapshot of its feature history.'
+                      ? 'Sanitized feature history for a problem report.'
+                      : 'Open a project to export a sanitized snapshot.'
                   }
                 >
                   <button
@@ -3365,7 +3401,11 @@ export function SettingsPage({
                 </SettingRow>
                 <SettingRow
                   title="Export interaction log"
-                  hint="This device's log of direct-edit attempts and refusals. It stays here unless you export it."
+                  hint="Direct-edit attempts and refusals on this device."
+                  details={{
+                    summary: 'More',
+                    body: 'The log stays on this device unless you export it.'
+                  }}
                 >
                   <button
                     className="secondary"
@@ -3380,7 +3420,7 @@ export function SettingsPage({
               <Group title="About this build">
                 <SettingRow
                   title="About OpenZCAD"
-                  hint="What OpenZCAD is, the Free and Premium plans, and the source code."
+                  hint="Plans, source code, and what OpenZCAD is."
                 >
                   <button
                     className="secondary"

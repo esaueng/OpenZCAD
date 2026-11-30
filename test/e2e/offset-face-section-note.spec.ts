@@ -11,6 +11,7 @@ import {
   stubApi,
   test
 } from './openzcad-fixtures';
+import { chooseCompactMode } from './compactHelpers';
 
 const ready = { timeout: 30_000 };
 
@@ -689,10 +690,9 @@ test.describe('in the compact workspace', () => {
       const canvas = page.locator('.viewer-host canvas');
       const span = await boxSpanX(canvas);
       const sheet = page.locator('.compact-sheet');
-      const modes = page.getByRole('group', { name: 'Workspace mode' });
 
       // A Side cut through the block, from View's Section view.
-      await modes.getByRole('button', { name: 'View', exact: true }).tap();
+      await chooseCompactMode(page, 'View', { tap: true });
       await page
         .getByRole('toolbar', { name: 'View tools' })
         .getByRole('button', { name: 'Section view', exact: true })
@@ -705,7 +705,7 @@ test.describe('in the compact workspace', () => {
       await position.fill(String((span.min + span.max) / 2));
       await position.press('Enter');
       await sheet.getByRole('button', { name: 'Back', exact: true }).tap();
-      await modes.getByRole('button', { name: 'Build', exact: true }).tap();
+      await chooseCompactMode(page, 'Build', { tap: true });
 
       // The +X face pushed in past the block's width: refused on release.
       await armSideFace(canvas);

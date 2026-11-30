@@ -313,7 +313,7 @@ export function EncryptedPinRecovery() {
         <div className="encryption-migration-item">
           <SettingRow
             title="Every project is treated as encrypted"
-            hint="This device couldn’t save its list of encrypted projects, so nothing was sent without encryption."
+            hint="Its list couldn’t be saved, so nothing is sent unencrypted."
           >
             {confirming === 'device' ? null : (
               <button

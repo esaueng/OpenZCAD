@@ -448,8 +448,7 @@ export function selectionCalloutVerbs(
               {
                 id: 'action:chamfer-chain' as const,
                 label: 'Chamfer whole outline',
-                title:
-                  'Take every edge of the smooth outline this edge is on, and chamfer them together',
+                title: 'Chamfer every edge of this smooth outline together',
                 disabled: false,
                 pressed: false
               }

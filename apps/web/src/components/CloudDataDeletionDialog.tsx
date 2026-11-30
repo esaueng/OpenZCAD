@@ -2,6 +2,7 @@ import { countLabel } from '../lib/toasts';
 import { formatBytes } from '../lib/formatBytes';
 import { useEffect, useRef, useState } from 'react';
 import { TriangleAlert } from 'lucide-react';
+import { MoreText } from './MoreText';
 import type {
   AccountDeletionPreview,
   AccountDeletionScope
@@ -245,8 +246,8 @@ export function CloudDataDeletionDialog({
                 </p>
               ) : null}
               <p>
-                Local projects and settings on this device will remain. Projects
-                owned by other people will not be deleted.
+                This device’s projects and settings, and other people’s
+                projects, stay.
               </p>
               {scope !== 'projects' ? (
                 // What it means for encryption, said before, not after
@@ -275,11 +276,11 @@ export function CloudDataDeletionDialog({
                   first.
                 </p>
               ) : null}
-              <small>
+              <MoreText summary="Backups">
                 Live OpenZCAD cloud data is removed immediately. Provider
                 disaster-recovery copies may remain for Cloudflare’s documented
                 retention window.
-              </small>
+              </MoreText>
             </div>
             {/* Not a <label>: it would take the email's reveal button, its
                 first labelable descendant, as its control. The field carries

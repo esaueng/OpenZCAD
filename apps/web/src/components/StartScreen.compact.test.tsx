@@ -183,9 +183,10 @@ describe('the compact library', () => {
     fireEvent.click(shelves.getByRole('button', { name: 'Shared' }));
     expect(screen.getByText('Nothing shared yet')).toBeVisible();
     expect(screen.queryByText('No projects yet')).toBeNull();
-    expect(
-      screen.queryByRole('button', { name: 'Create your first project' })
-    ).toBeNull();
+    // The empty shelf's own New project is gone with its prompt.
+    expect(screen.getAllByRole('button', { name: 'New project' })).toHaveLength(
+      1
+    );
     // With its own prompt gone, New project leads the page again.
     expect(screen.getByRole('button', { name: 'New project' })).toHaveClass(
       'primary'

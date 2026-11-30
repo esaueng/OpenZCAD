@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { ShaprImportIR } from '@openzcad/io-shapr';
@@ -76,6 +76,16 @@ describe('ShaprImportDialog', () => {
     );
 
     expect(screen.getByText('Exact geometry is authoritative')).toBeVisible();
+    expect(
+      screen.getByText('Values and the metre scale are unverified.')
+    ).toBeVisible();
+    // What Auto-parameterize does with them is under More.
+    await userEvent.click(
+      within(
+        screen.getByRole('heading', { name: 'Recognized history' })
+          .parentElement as HTMLElement
+      ).getByText('More')
+    );
     expect(
       screen.getByText(/offers only exact planar face distances/)
     ).toBeVisible();

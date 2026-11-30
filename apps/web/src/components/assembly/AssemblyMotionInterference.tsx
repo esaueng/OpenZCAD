@@ -382,8 +382,7 @@ export function AssemblyMotionInterference({
       {stale ? (
         <p className="assembly-interference-stale">
           <TriangleAlert size={12} aria-hidden="true" />
-          Out of date: the parts, their motion or the model changed since this
-          check.
+          Out of date: parts or motion changed since this check.
         </p>
       ) : notFinal ? (
         <p className="assembly-interference-stale">

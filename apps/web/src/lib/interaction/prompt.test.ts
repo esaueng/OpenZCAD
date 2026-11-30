@@ -242,10 +242,10 @@ describe('the step describes the operation actually armed', () => {
     (mode) => {
       const state = faceState('armed', 'resize-cylinder-radius');
       expect(commandPrompt(state, mode)?.step).toBe(
-        `Drag the radial handle to adjust the ${mode}, or type an exact ${mode}`
+        `Drag the radial handle, or type the ${mode}`
       );
       expect(commandPromptText(state, mode)).toBe(
-        `Drag the radial handle to adjust the ${mode}, or type an exact ${mode} · Esc clears the selection`
+        `Drag the radial handle, or type the ${mode} · Esc clears the selection`
       );
     }
   );
@@ -253,9 +253,7 @@ describe('the step describes the operation actually armed', () => {
   it('keeps fillet help in radius when cylinder controls display diameter', () => {
     expect(
       commandPrompt(faceState('armed', 'edit-fillet'), 'diameter')?.step
-    ).toBe(
-      'Drag the arrow to edit the fillet, or type an exact radius · R0 removes it'
-    );
+    ).toBe('Drag the arrow, or type a radius · R0 removes it');
   });
 
   it('names the edge operation and how many edges it covers', () => {
@@ -278,7 +276,7 @@ describe('the step describes the operation actually armed', () => {
 
   it('describes the armed fillet handle and its R0 removal path', () => {
     expect(commandPrompt(faceState('armed', 'edit-fillet'))?.step).toBe(
-      'Drag the arrow to edit the fillet, or type an exact radius · R0 removes it'
+      'Drag the arrow, or type a radius · R0 removes it'
     );
   });
 
@@ -316,7 +314,7 @@ describe('the step describes the operation actually armed', () => {
       target: { ...resize.target, resizeBodyFeatureId: 'feature-box' }
     };
     expect(commandPrompt(resizing)?.step).toBe(
-      'Drag the arrow to resize the body, or type its Offset or Total · The opposite side stays fixed'
+      'Drag to resize, or type its Offset or Total · the far side stays put'
     );
   });
 
@@ -342,9 +340,7 @@ describe('the step describes the operation actually armed', () => {
     };
     expect(
       commandPrompt(resizing, 'diameter', { offsetTotalOffered: false })?.step
-    ).toBe(
-      'Drag the arrow to resize the body, or type its Offset · The opposite side stays fixed'
-    );
+    ).toBe('Drag to resize, or type its Offset · the far side stays put');
   });
 
   it('reads as one line for the status bar', () => {

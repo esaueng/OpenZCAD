@@ -286,7 +286,7 @@ export function ViewModeRail({
           <span className="tweak-rail-divider" aria-hidden="true" />
           <Tooltip
             label="Make a copy"
-            description="Copy this shared model into a project of your own and edit it in Build mode"
+            description="Copy it into your own project to edit in Build"
           >
             <button type="button" aria-label="Make a copy" onClick={onMakeCopy}>
               <Copy size={16} aria-hidden="true" />

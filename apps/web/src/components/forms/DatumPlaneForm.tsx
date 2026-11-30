@@ -557,9 +557,7 @@ export function DatumPlaneForm({
         pickedVertex && 'reason' in pickedVertex ? (
           <p className="muted">{pickedVertex.reason}</p>
         ) : (
-          <p className="muted">
-            Pick an edge near its end in the viewport to offer that vertex.
-          </p>
+          <p className="muted">Pick an edge near its end to use that vertex.</p>
         )
       ) : null}
       {state.mode === 'three-point' ? null : pickedFace &&

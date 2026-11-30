@@ -78,9 +78,7 @@ describe('SketchToolRail', () => {
     );
     const group = screen.getByRole('group', { name: 'Constraints' });
     expect(group).toHaveFocus();
-    expect(group).toHaveTextContent(
-      'The solver did not identify a conflicting constraint.'
-    );
+    expect(group).toHaveTextContent('No single conflict found.');
     expect(
       screen.getByText('Horizontal · Line 1').closest('li')
     ).not.toHaveAttribute('data-conflicted');
@@ -681,7 +679,9 @@ describe('SketchToolRail', () => {
     const chip = screen.getByRole('button', { name: /^Sketch state:/ });
     expect(chip).toHaveTextContent('3 DOF');
     expect(chip).toHaveAttribute('data-state', 'free');
-    expect(chip.getAttribute('aria-label')).toMatch(/green edges are fully/);
+    expect(chip.getAttribute('aria-label')).toMatch(
+      /green is fully constrained/
+    );
     rerender(
       <SketchToolRail
         {...props}
@@ -1109,9 +1109,7 @@ describe('SketchToolRail', () => {
       />
     );
     expect(
-      screen.getByText(
-        'Remaining freedom is reported for the whole sketch, not individual entities.'
-      )
+      screen.getByText('Freedom is reported for the whole sketch only.')
     ).toBeVisible();
     expect(
       screen.queryByRole('group', { name: 'Geometry that can still move' })

@@ -2,6 +2,7 @@ import type { Locator, Page } from '@playwright/test';
 import {
   dropTapAfterFling,
   expectReachable,
+  openCompactSearch,
   smallTargets
 } from './compactHelpers';
 import { expect, stubApi, test } from './openzcad-fixtures';
@@ -54,11 +55,9 @@ async function openCompactProject(page: Page, name: string) {
 
 const sheet = (page: Page) => page.locator('.compact-sheet');
 
-/** Runs a command-bar row from the header's search, by taps. */
+/** Runs a command-bar row from More › Search, by taps. */
 async function searchAndTap(page: Page, query: string, option: RegExp) {
-  await page
-    .getByRole('button', { name: 'Open the command bar', exact: true })
-    .tap();
+  await openCompactSearch(page, { tap: true });
   const field = page.getByRole('combobox', { name: 'Search commands' });
   await expect(field).toBeFocused();
   await field.fill(query);
@@ -265,30 +264,48 @@ async function modelPoint(page: Page) {
   return point!;
 }
 
+/** The bottom panel bar, which switches panels outside a sketch. */
+const panelBar = (page: Page) => page.getByRole('group', { name: 'Panels' });
+
+/** The panel bar's button for one panel. */
+const panelButton = (page: Page, name: string) =>
+  panelBar(page).getByRole('button', { name, exact: true });
+
+/** More › Panels: the first panel, History, opens in the sheet. */
 async function openPanelsFromMore(page: Page) {
   await page.getByRole('button', { name: 'More', exact: true }).tap();
   await sheet(page).getByRole('button', { name: 'Panels', exact: true }).tap();
   await expect(
-    sheet(page).getByRole('tablist', { name: 'Panels' })
+    sheet(page).getByRole('tabpanel', { name: 'History' })
   ).toBeVisible();
+  await expect(panelButton(page, 'History')).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
+  // The bar switches panels: the page draws no segments of its own.
+  await expect(
+    sheet(page).getByRole('tablist', { name: 'Panels' })
+  ).toHaveCount(0);
 }
 
 /**
- * What a finger lands on just around the panel tabs once the rows have
- * scrolled under them: at the tabs' rounded corner and just under them.
- * Null where it lands on the tabs' own bar; a row's class where a row shows
- * through.
+ * What a finger lands on across the bottom panel bar once the panel's rows
+ * have scrolled to their end: at its corners and its middle. Null where it
+ * lands on the bar (or anything else outside the panel); a row's class
+ * where a row shows through.
  */
 function aroundTabs(page: Page) {
   return page.evaluate(() => {
-    const tabs = document.querySelector('.compact-sheet [role="tablist"]')!;
-    const body = tabs.closest<HTMLElement>('.compact-sheet-body')!;
+    const tabs = document.querySelector('.compact-tabs[aria-label="Panels"]')!;
+    const body = document
+      .querySelector('.compact-sheet .compact-panel-body')!
+      .closest<HTMLElement>('.compact-sheet-body')!;
     body.scrollTop = body.scrollHeight;
     const box = tabs.getBoundingClientRect();
     const hits = [
       [box.left + 3, box.top + 3],
       [box.right - 3, box.bottom - 3],
-      [box.left + box.width / 2, box.bottom + 2]
+      [box.left + box.width / 2, box.top + box.height / 2]
     ].map(([x, y]) => {
       const hit = document.elementFromPoint(x!, y!);
       return hit?.closest('.compact-panel-body') ? hit.className : null;
@@ -310,6 +327,11 @@ const PANELS = [
   ['Diagnostics'],
   ['Comments']
 ] as const;
+
+/** The bottom panel bar's panels: every one but Diagnostics. */
+const BAR_PANELS = PANELS.map(([title]) => title).filter(
+  (title) => title !== 'Diagnostics'
+);
 
 test.describe('the compact workspace panels', () => {
   test.use({ hasTouch: true, isMobile: true });
@@ -333,30 +355,32 @@ test.describe('the compact workspace panels', () => {
         );
         await placeBox(page);
 
-        // More › Panels opens the segmented sheet on History.
+        // More › Panels opens the sheet on History; the bottom panel bar
+        // switches between the panels (Diagnostics is the header's warning
+        // count's and the command bar's, below).
         await openPanelsFromMore(page);
-        const tabs = sheet(page).getByRole('tablist', { name: 'Panels' });
-        await expect(
-          tabs.getByRole('tab', { name: 'History', exact: true })
-        ).toHaveAttribute('aria-selected', 'true');
-        for (const [title] of PANELS) {
-          const tab = tabs.getByRole('tab', { name: title, exact: true });
-          await tab.tap();
-          await expect(tab).toHaveAttribute('aria-selected', 'true');
+        const tabs = panelBar(page);
+        await expect(tabs.getByRole('button')).toHaveCount(BAR_PANELS.length);
+        for (const title of BAR_PANELS) {
+          const tab = panelButton(page, title);
+          if ((await tab.getAttribute('aria-pressed')) !== 'true') {
+            await tab.tap();
+          }
+          await expect(tab).toHaveAttribute('aria-pressed', 'true');
           await expect(
             sheet(page).getByRole('tabpanel', { name: title })
           ).toBeVisible();
-          // One word on the active segment, whole; a finger's size on every
-          // segment, the inactive ones too (at 360px they shrank to 31px).
+          // Its word, whole, under every button; a finger's size on every
+          // button, the inactive ones too (at 360px segments shrank to 31px).
           await expect(tab).toHaveText(title);
           expect(
             await tab
-              .locator('.compact-segment-label')
+              .locator('.compact-tab-label')
               .evaluate((label) => label.scrollWidth <= label.clientWidth),
             `${title}'s word is whole`
           ).toBe(true);
           expect(
-            await tabs.getByRole('tab').evaluateAll((all) =>
+            await tabs.getByRole('button').evaluateAll((all) =>
               all
                 .map((each) => {
                   const box = each.getBoundingClientRect();
@@ -375,15 +399,20 @@ test.describe('the compact workspace panels', () => {
         await closeSheet(page);
         reached('panels-hide-all');
 
-        // Each panel has a command-bar row of its own.
+        // Each panel has a command-bar row of its own; the bar marks the
+        // one it opened (Diagnostics has no button there).
         for (const [title] of PANELS) {
           await searchAndTap(page, title, new RegExp(`^${title}`));
           await expect(
-            sheet(page).getByRole('tab', { name: title, exact: true })
-          ).toHaveAttribute('aria-selected', 'true');
-          await expect(
             sheet(page).getByRole('tabpanel', { name: title })
           ).toBeVisible();
+          const pressed = tabs.locator('button[aria-pressed="true"]');
+          if (title === 'Diagnostics') {
+            await expect(pressed).toHaveCount(0);
+          } else {
+            await expect(pressed).toHaveCount(1);
+            await expect(pressed).toHaveAccessibleName(title);
+          }
         }
         // Every panel, from More and from its own row.
         reached('panel-history');
@@ -417,13 +446,14 @@ test.describe('the compact workspace panels', () => {
       await openPanelsFromMore(page);
       const rows = sheet(page).locator('.compact-row');
       await expect(rows).toHaveCount(3);
-      // Scrolled, the rows pass under the tabs: none shows around them.
+      // Scrolled to their end, the rows stay in the sheet: none shows
+      // through the panel bar under it.
       const around = await aroundTabs(page);
       expect(around.scrolled).toBeGreaterThan(20);
       expect(around.hits).toEqual([null, null, null]);
       await page.evaluate(() => {
         document
-          .querySelector('.compact-sheet [role="tablist"]')!
+          .querySelector('.compact-sheet .compact-panel-body')!
           .closest('.compact-sheet-body')!.scrollTop = 0;
       });
       const first = rows.nth(0);
@@ -473,9 +503,10 @@ test.describe('the compact workspace panels', () => {
       });
       await expect(field).toBeFocused();
       await field.fill('Base plate');
-      // Leaving the field keeps the name, as a phone's keyboard does.
+      // Leaving the field keeps the name, as a phone's keyboard does: a
+      // tap on the sheet's title (the panel bar's History would shut it).
       await sheet(page)
-        .getByRole('tab', { name: 'History', exact: true })
+        .getByRole('heading', { name: 'History', exact: true })
         .tap();
       await expect(first.locator('.compact-row-name')).toHaveText('Base plate');
       reached('feature-rename');
@@ -530,8 +561,7 @@ test.describe('the compact workspace panels', () => {
     await openCompactProject(page, 'Panels parameters');
     await placeBox(page);
     await openPanelsFromMore(page);
-    const tabs = sheet(page).getByRole('tablist', { name: 'Panels' });
-    await tabs.getByRole('tab', { name: 'Parameters', exact: true }).tap();
+    await panelButton(page, 'Parameters').tap();
     const panel = sheet(page).getByRole('tabpanel', { name: 'Parameters' });
     for (const [name, expression] of [
       ['wall_thickness', '12.5 mm + 3 mm'],
@@ -548,8 +578,11 @@ test.describe('the compact workspace panels', () => {
         panel.getByRole('button', { name: `Rename parameter ${name}` })
       ).toBeVisible();
     }
-    // Away from the rows, so nothing there is hovered.
-    await tabs.getByRole('tab', { name: 'Parameters', exact: true }).tap();
+    // Away from the rows, so nothing there is hovered: the sheet's title
+    // (the panel bar's Parameters would shut the panel).
+    await sheet(page)
+      .getByRole('heading', { name: 'Parameters', exact: true })
+      .tap();
     expect(
       await smallTargets(page, '.compact-panel-list.is-parameters')
     ).toEqual([]);
@@ -581,7 +614,7 @@ test.describe('the compact workspace panels', () => {
       panel.getByRole('button', { name: 'Rename parameter h' })
     ).toHaveCount(0);
 
-    await tabs.getByRole('tab', { name: 'Revisions', exact: true }).tap();
+    await panelButton(page, 'Revisions').tap();
     const revisions = sheet(page).getByRole('tabpanel', { name: 'Revisions' });
     await expect(revisions.locator('.revision-row').first()).toBeVisible();
     expect(

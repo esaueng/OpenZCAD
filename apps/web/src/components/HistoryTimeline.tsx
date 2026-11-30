@@ -616,7 +616,7 @@ function statusGlyph(status: HistoryRowStatus): ReactNode {
       return (
         <span
           className="feature-flag error history-row-status"
-          title="A linked projection lost its source edge. Open the sketch to re-pick or unlink it."
+          title="A projection lost its edge. Open the sketch to re-pick or unlink."
         >
           {ROW_ALERT_ICON}
         </span>
@@ -869,7 +869,7 @@ const HistoryRow = memo(function HistoryRow({
               type="button"
               className="feature-flag error history-row-refused is-reopen"
               data-own-enter=""
-              title={`${refusalTitle} not applied: ${refusalMessage} Reopen the edit to see why and choose what to do.`}
+              title={`${refusalTitle} not applied: ${refusalMessage} Reopen the edit to see why.`}
               aria-label={`${refusalTitle}, edit not applied. Reopen it`}
               onClick={() => context.current!.reopenRefusal?.()}
             >
@@ -1862,7 +1862,7 @@ export function HistoryTimeline({
             title={
               reorderBusy
                 ? 'Resume once the current check finishes'
-                : 'Resume every feature paused by rollback. Features you suppressed stay suppressed.'
+                : 'Resume features paused by rollback. Suppressed ones stay off.'
             }
             disabled={reorderBusy}
             onClick={resumeNow}
@@ -1913,7 +1913,7 @@ export function HistoryTimeline({
             disabled={!relatedFeatureIds}
             title={
               relatedFeatureIds
-                ? 'Show only the steps the selection was built from and the steps built on it'
+                ? 'Show only steps this depends on, or that depend on it'
                 : 'Select a step or a body to show its related steps'
             }
             onClick={() => setRelatedOnly((on) => !on)}
@@ -1927,7 +1927,7 @@ export function HistoryTimeline({
             disabled={problemCount === 0}
             title={
               problemCount > 0
-                ? 'Show only the steps that need repair, the steps built on them and broken projections'
+                ? 'Show only steps that need repair, and what they affect'
                 : 'No step needs repair'
             }
             onClick={() => setProblemsOnly((on) => !on)}
@@ -1974,8 +1974,7 @@ export function HistoryTimeline({
       >
         {features.length === 0 && (
           <p className="muted sidebar-hint">
-            No features yet. Pick a tool from the tool rail on the left to
-            start.
+            No features yet. Pick a tool on the left to start.
           </p>
         )}
         {filtering && visible.length === 0 && (
@@ -2105,7 +2104,7 @@ export function HistoryTimeline({
             type="button"
             className="history-pending-row"
             data-own-enter=""
-            title={`${pendingStep.message} Reopen the edit to see why and choose what to do.`}
+            title={`${pendingStep.message} Reopen the edit to see why.`}
             aria-label={`${pendingStep.title}, not built. Reopen it`}
             onClick={pendingStep.onReopen}
           >

@@ -209,7 +209,7 @@ for (const size of SIZES) {
       const chooser = page.locator('.sketch-plane-prompt');
       await expect(chooser).toContainText('Pick a sketch plane');
       await expect(chooser).toContainText(
-        'Click a plane in the view or a flat face on the model'
+        'Click a plane or flat face, or choose one here.'
       );
       // The toast under it said "Sketch: pick a plane or a planar face to
       // draw on." a second time; the lane neither repeats it nor runs ahead

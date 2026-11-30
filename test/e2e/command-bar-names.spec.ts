@@ -55,7 +55,7 @@ test(
     // Nothing found: the row says where to look instead.
     await field.fill('/zzqx');
     await expect(page.locator('.palette-empty')).toHaveText(
-      'No command matches “zzqx”. Clear the field and press ↓ to list every command, or search “help” for the keyboard shortcuts.'
+      'No command matches “zzqx”. Clear it and press ↓ to list all, or search “help”.'
     );
 
     // "help" runs the overlay the ? key opens, which names the mode key as

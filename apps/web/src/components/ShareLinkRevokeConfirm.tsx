@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { MoreText } from './MoreText';
 
 export interface ShareLinkRevokeConfirmProps {
   /** How the row names the link, e.g. "View only link". */
@@ -38,9 +39,9 @@ export function ShareLinkRevokeConfirm({
     >
       <p className="sharing-confirm-title">Revoke {name}?</p>
       <p className="sharing-hint">
-        People with this link lose access right away. It cannot be turned back
-        on; to share again, create a new link and send it.
+        People with this link lose access right away. This can&apos;t be undone.
       </p>
+      <MoreText>To share again, create a new link and send it.</MoreText>
       <div className="sharing-confirm-actions">
         <button
           ref={keepRef}

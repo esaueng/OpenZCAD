@@ -235,7 +235,7 @@ export function saveView(
   if (existing.length >= MAX_SAVED_VIEWS) {
     return {
       ok: false,
-      reason: `A project keeps up to ${MAX_SAVED_VIEWS} saved views. Delete one to save another.`
+      reason: `Limit is ${MAX_SAVED_VIEWS} saved views. Delete one to save another.`
     };
   }
   const taken = new Set(existing.map((entry) => entry.name));

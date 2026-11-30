@@ -297,7 +297,7 @@ export function CommentsPanel(props: CommentsPanelProps) {
             />
           ) : placing ? (
             <p className="comments-note" role="status">
-              Click a point on the model to pin your comment.{' '}
+              Click the model to pin your comment.{' '}
               <button
                 type="button"
                 className="comment-action"
@@ -325,7 +325,7 @@ export function CommentsPanel(props: CommentsPanelProps) {
             <p className="comments-note">Loading comments…</p>
           ) : threads.length === 0 ? (
             <p className="comments-note">
-              No comments yet. Pin one to a point on the model.
+              No comments yet. Pin one to the model.
             </p>
           ) : (
             <>

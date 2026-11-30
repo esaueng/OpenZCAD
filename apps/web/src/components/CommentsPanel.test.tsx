@@ -91,7 +91,7 @@ describe('CommentsPanel', () => {
     expect(onStartPlacing).toHaveBeenCalled();
     rerender(<CommentsPanel {...props({ placing: true })} />);
     expect(screen.getByRole('status')).toHaveTextContent(
-      'Click a point on the model'
+      'Click the model to pin your comment'
     );
     const onPostThread = vi.fn(async () => true);
     rerender(<CommentsPanel {...props({ hasDraft: true, onPostThread })} />);

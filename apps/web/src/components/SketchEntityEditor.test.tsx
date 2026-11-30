@@ -1193,7 +1193,7 @@ describe('the construction toggle (ZC-024)', () => {
     expect(toggle).toHaveAttribute('aria-pressed', 'false');
     expect(toggle).toHaveAttribute(
       'title',
-      'Toggle construction for the 3 selected entities: all become construction unless every one already is'
+      'Toggle construction for 3 selected entities'
     );
   });
 
@@ -1439,7 +1439,7 @@ it('releases promotion structure explicitly and keeps pending edits out of the o
       onReleaseShapeConstraints={onReleaseShapeConstraints}
     />
   );
-  expect(screen.getByText(/Your ordinary constraints remain/)).toBeTruthy();
+  expect(screen.getByText(/Your own constraints stay/)).toBeTruthy();
   const action = screen.getByRole('button', {
     name: 'Release shape constraints'
   });

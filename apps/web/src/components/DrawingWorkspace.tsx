@@ -31,6 +31,7 @@ import {
   ZoomOut
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
+import { MoreText } from './MoreText';
 import { ANNOTATION_TOOL_ICONS } from './drawingToolIcons';
 import {
   CompactTrayContext,
@@ -1667,13 +1668,13 @@ function statusMessage(status: SheetStatus): string | null {
     case 'ready':
       return null;
     case 'pending':
-      return 'Waiting for the model to finish updating. The views redraw when it does.';
+      return 'Waiting for the model. The views redraw when it’s ready.';
     case 'stale':
-      return 'The model changed since this sheet was drawn. Update it to redraw the views.';
+      return 'The model changed. Update to redraw the views.';
     case 'replaced':
-      return 'Finishing features replaced a body this sheet draws. Update to use the current body and check its dimensions. Changed edges may need re-picking.';
+      return 'A body on this sheet was replaced. Update, then check its dimensions.';
     case 'missing':
-      return `This sheet draws ${status.bodyNames.join(', ')}, which no longer exists as a body. Remove it from the views that use it.`;
+      return `${status.bodyNames.join(', ')} no longer exists. Remove it from its views.`;
   }
 }
 
@@ -2027,8 +2028,7 @@ function AnnotationList(props: {
           {props.compact
             ? 'Pick a dimension tool above.'
             : "Pick a dimension tool on the sheet's left."}{' '}
-          Dimensions read their values from the model and follow the
-          sheet&apos;s Update.
+          Values come from the model and refresh on Update.
         </p>
       )}
     </div>
@@ -2198,8 +2198,7 @@ function SectionStepFields(props: {
       </button>
       {props.bounds && nextAt === null && !full && (
         <p className="drawing-hint">
-          No room for another step: the last one is at the end of the line. Move
-          it back along the line to add one after it.
+          No room for another step. Move the last one back to add one.
         </p>
       )}
     </div>
@@ -2577,8 +2576,7 @@ function AnnotationProperties(props: {
       ) : null}
       {isDrawingGeometryAnnotation(selected) ? (
         <p className="drawing-hint">
-          Marks geometry; dimensions may measure to a centre or intersection
-          mark.
+          Dimensions can measure to this mark.
         </p>
       ) : selected.kind === 'bom-table' ? (
         <BomColumnFields
@@ -2588,8 +2586,7 @@ function AnnotationProperties(props: {
         />
       ) : selected.kind === 'hole-table' ? (
         <p className="drawing-hint">
-          Lists the holes its view looks down, read from the model each time the
-          sheet is drawn.
+          Lists the holes seen in its view, read from the model.
         </p>
       ) : selected.kind === 'image' ? (
         <>
@@ -2639,14 +2636,12 @@ function AnnotationProperties(props: {
             }
           />
           <p className="drawing-hint">
-            One of the project&apos;s pictures (Insert image in Build), printed
-            at this width; its height keeps the picture&apos;s shape.
+            A project picture, printed at this width. Height keeps its shape.
           </p>
         </>
       ) : selected.kind === 'balloon' ? (
         <p className="drawing-hint">
-          Names the item number its part has in the assembly&apos;s parts list;
-          it follows the list&apos;s numbering.
+          Shows its part&apos;s item number from the parts list.
         </p>
       ) : selected.kind === 'general-tolerance' ? (
         <GeneralToleranceFields
@@ -2723,7 +2718,7 @@ function AnnotationProperties(props: {
       {selected.provenance && (
         <p className="drawing-hint">
           {selected.provenance.basis === 'geometry'
-            ? 'Placed by Auto-dimension from raw geometry: no recognized feature of this import states it.'
+            ? 'Placed by Auto-dimension from raw geometry.'
             : 'Placed by Auto-dimension.'}{' '}
           Re-picking it makes it yours.
         </p>
@@ -2821,8 +2816,7 @@ function ToleranceAnnotationFields(props: {
           </select>
         </label>
         <p className="drawing-hint">
-          Declares datum {selected.letter} for the drawing. Frames that name it
-          break if it is renamed or deleted.
+          Datum {selected.letter}. Frames naming it break if it is renamed or deleted.
         </p>
       </>
     );
@@ -4058,7 +4052,7 @@ function DrawingToolRail(props: {
           disabled={!detail.usable}
           title={
             detail.usable
-              ? `Detail view: drag a circle on a view, from its centre (${DETAIL_TOOL_KEY})`
+              ? `Detail view: drag a circle from its centre (${DETAIL_TOOL_KEY})`
               : detail.disabledReason
           }
           onClick={detail.onToggle}
@@ -4074,7 +4068,7 @@ function DrawingToolRail(props: {
           disabled={!auxiliary.usable}
           title={
             auxiliary.usable
-              ? `Auxiliary view: pick an inclined edge, then the side to see it from (${AUXILIARY_TOOL_KEY})`
+              ? `Auxiliary view: pick an inclined edge, then a side (${AUXILIARY_TOOL_KEY})`
               : auxiliary.disabledReason
           }
           onClick={auxiliary.onToggle}
@@ -7945,8 +7939,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         <div className="drawing-empty">
           <h2>Drawings</h2>
           <p>
-            A drawing sheet lays out front, top, side and isometric views of the
-            model with hidden lines, on paper you can export as PDF or SVG.
+            Front, top, side and isometric views, ready for PDF or SVG.
           </p>
           <button
             type="button"
@@ -8263,7 +8256,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   /** An export now writes the drawing of an earlier model: say so. */
   const outdatedExportWarning =
     outdated && exportReason === null
-      ? `${sourceFailureReason ?? message ?? ''} Export now writes this sheet as drawn, before the latest model change.`.trim()
+      ? `${sourceFailureReason ?? message ?? ''} Export uses the sheet as last drawn.`.trim()
       : null;
   // #2382: with the Update withheld for a failed feature, its chip (which
   // says the model changed) is not shown either, and the exports stay on
@@ -8466,8 +8459,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                     nothing is said to be exact before, or without, one. */}
                 {drawn?.state === 'error' ? (
                   <p className="drawing-hint" role="note">
-                    This section is not drawn: {drawn.message} Nothing is cut or
-                    hatched until it is.
+                    Section not drawn: {drawn.message}
                   </p>
                 ) : drawn?.state !== 'ready' ? (
                   <p className="drawing-hint">
@@ -8475,14 +8467,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                   </p>
                 ) : approximate ? (
                   <p className="drawing-hint" role="note">
-                    Approximate: cut from the tessellation, to the display
-                    tolerance. {approximate} Its cut edges cannot be
-                    dimensioned.
+                    Approximate cut from the mesh. {approximate} Its cut edges can&apos;t be dimensioned.
                   </p>
                 ) : (
                   <p className="drawing-hint">
-                    The cut is the kernel&apos;s exact boolean; hidden lines
-                    are approximate to the display tolerance.
+                    Exact cut. Hidden lines are approximate.
                   </p>
                 )}
               </>
@@ -8547,9 +8536,12 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                 <p className="drawing-hint">
                   The part of the{' '}
                   {source ? viewLabel(source).toLowerCase() : 'source'} view
-                  inside circle {detail.label}, at its own scale. It moves
-                  freely; the circle stays on its source.
+                  inside circle {detail.label}, at its own scale.
                 </p>
+                <MoreText>
+                  The detail view moves freely; its circle stays on the source
+                  view.
+                </MoreText>
               </>
             );
           })()}
@@ -8610,7 +8602,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               <p className="drawing-hint">
                 {selectedView.configurationId !== undefined
                   ? 'An exploded view draws the active configuration.'
-                  : 'Draws each part where Assemble shows it exploded, with its projected views. Notes and balloons only.'}
+                  : 'Parts drawn as exploded in Assemble. Notes and balloons only.'}
               </p>
             </>
           ))}
@@ -8812,8 +8804,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         (id) => !props.defaultBodyIds.includes(id)
       ) && (
         <p className="drawing-hint">
-          This sheet keeps its saved bodies when you hide or isolate in
-          Build. Select a view to change its bodies.
+          This sheet keeps its own bodies. Select a view to change them.
         </p>
       )}
       {/* Every view, whether or not it is on the page: a view left off
@@ -8854,8 +8845,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       )}
       {!selectedView && (
         <p className="drawing-hint">
-          Select a view on the sheet to move it or change what it shows.
-          Drag it, or use the arrow keys (Shift for 10 mm).
+          Select a view to edit it. Drag or use arrow keys (Shift: 10 mm).
         </p>
       )}
       <div className="drawing-field-row">
@@ -8892,7 +8882,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         disabled={!editable || sheet.views.length === 0}
         title={
           editDisabledReason ??
-          'Lay the views out again above the title block, at a smaller scale if they need it'
+          'Re-fit the views above the title block'
         }
         onClick={() => fitViews()}
       >
@@ -8904,7 +8894,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         disabled={!editable || sheet.views.length === 0}
         title={
           editDisabledReason ??
-          'Lay the views out again, evenly spaced, at the largest scale that fits above the title block'
+          'Space the views evenly at the largest scale that fits'
         }
         onClick={() => fitViews(true)}
       >
@@ -9031,8 +9021,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       </label>
       {sheet.titleBlockLayout === 'shop' && (
         <p className="drawing-hint">
-          Adds material, finish, checked and approved, the company and a
-          general-tolerance note.
+          Adds material, finish, approvals, company and tolerance note.
         </p>
       )}
       {[
@@ -9062,8 +9051,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const deleteSheetSection = (
     <div className="drawing-panel-section">
       <p className="drawing-hint">
-        Lines come from the display tessellation and exact edge samples;
-        curved outlines are approximate to the display tolerance.
+        Curved outlines are approximate to the display tolerance.
       </p>
       <button
         type="button"

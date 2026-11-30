@@ -196,8 +196,7 @@ function JointToolForm({
       {tool.step === 'review' ? (
         asBuilt ? (
           <p className="assembly-notice">
-            Already aligned — the moving part stays where you modelled it, and
-            that pose becomes 0.
+            Already aligned. This pose becomes 0.
           </p>
         ) : (
           <div className="assembly-tool-row">

@@ -85,7 +85,7 @@ export const WORKSPACE_SAVE_STATE_PRESENTATION: Record<
     topBarLabel: 'Local source',
     statusBarLabel: 'Local source only',
     title:
-      'Project synced, but an imported source file exists only on this device. Other devices cannot rebuild it. Click Save to upload the remaining source files and save the project.'
+      'Synced, but an import source is only on this device. Click Save to upload it.'
   },
   offline: {
     topBarLabel: 'Offline',
@@ -96,7 +96,7 @@ export const WORKSPACE_SAVE_STATE_PRESENTATION: Record<
     topBarLabel: 'Not synced',
     statusBarLabel: 'Not synced',
     title:
-      'Saved on this device · the server could not take the save. It retries automatically; the activity log has the details.'
+      'Saved on this device · the server refused the save. Retrying automatically.'
   },
   conflict: {
     topBarLabel: 'Conflict',
@@ -107,7 +107,7 @@ export const WORKSPACE_SAVE_STATE_PRESENTATION: Record<
     topBarLabel: 'Repair needed',
     statusBarLabel: 'Account repair needed',
     title:
-      'The account copy cannot be opened. Your work remains saved on this device. Click to restore it from this device.'
+      'The account copy cannot be opened. Saved on this device. Click to restore it from this device.'
   },
   refused: {
     topBarLabel: 'Too large',
@@ -118,7 +118,7 @@ export const WORKSPACE_SAVE_STATE_PRESENTATION: Record<
     topBarLabel: 'Not saved',
     statusBarLabel: 'Not saved',
     title:
-      'This device could not store your work — it exists only in this tab and will be lost if you close it. Export your model now.'
+      'Could not store this on your device. It is only in this tab and is lost if you close it. Export now.'
   },
   'room-only': {
     topBarLabel: 'Room only',
@@ -129,8 +129,7 @@ export const WORKSPACE_SAVE_STATE_PRESENTATION: Record<
   'checkpoint-failed': {
     topBarLabel: 'Save unconfirmed',
     statusBarLabel: 'Save unconfirmed',
-    title:
-      'The named save could not be confirmed. See the save result for room and device storage details.'
+    title: 'The named save could not be confirmed. See the save result.'
   },
   paused: {
     topBarLabel: 'Autosave off',

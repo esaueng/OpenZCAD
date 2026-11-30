@@ -243,8 +243,16 @@ export function EncryptedProjectRecovery({
                   </span>
                   {project.authority === 'restorable'
                     ? 'Your account no longer returns this project’s verification record, so this device won’t sync it. This device kept its verified copy.'
-                    : 'Secured with encryption keys your account no longer has, so it can’t be verified or synced. Open it, choose Export project in the File menu, then import it as a new project.'}
+                    : 'Uses keys your account no longer has, so it can’t sync.'}
                 </>
+              }
+              details={
+                project.authority === 'restorable'
+                  ? undefined
+                  : {
+                      summary: 'How to keep it',
+                      body: 'It can’t be verified or synced. Open it, choose Export project in the File menu, then import it as a new project.'
+                    }
               }
             >
               <span className="encryption-actions">

@@ -92,7 +92,7 @@ describe('saved views (ZC-115)', () => {
     const refused = saveView('p1', pose(99), { storage });
     expect(refused).toEqual({
       ok: false,
-      reason: 'A project keeps up to 8 saved views. Delete one to save another.'
+      reason: 'Limit is 8 saved views. Delete one to save another.'
     });
     expect(storage.data.get(SAVED_VIEWS_STORAGE_KEY)).toBe(before);
   });
