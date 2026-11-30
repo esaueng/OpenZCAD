@@ -388,21 +388,32 @@ export async function acquireAssistantPermit(
       const allowance = creditAllowance(env, options.email);
       let accountUsage: UsageRow | null;
       let charged = false;
-      if (
-        credits?.retryOf &&
-        (await retryAwaitsFirstAttempt(env.DB, {
-          userId,
-          retryOf: credits.retryOf,
-          fingerprint: credits.fingerprint,
-          now
-        }))
-      ) {
+      const pending = credits?.retryOf
+        ? await retryAwaitsFirstAttempt(env.DB, {
+            userId,
+            retryOf: credits.retryOf,
+            fingerprint: credits.fingerprint,
+            now
+          })
+        : undefined;
+      if (pending === 'pending') {
         // The binding below also requires the first attempt settled; asked
         // here, before the burst guard counts it, the browser's next try
         // a moment later costs nothing. A first outcome is never cleared,
         // so a retry this lets through cannot find the row pending again.
+        // The message counts these answers and allows only a few.
         await release();
         return { allowed: false, response: retryPendingResponse() };
+      }
+      if (pending === 'limited') {
+        await release();
+        return jsonError(
+          429,
+          'The modeling assistant request limit has been reached.',
+          'AI_RATE_LIMITED',
+          retryAfterSeconds,
+          { limit: settings.accountRequestLimit, remaining: 0 }
+        );
       }
       if (credits) {
         // One batch, one transaction: the burst guard's upsert, then the

@@ -1,13 +1,17 @@
+import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
-import { toUserId } from '@openzcad/shared';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_APP_SETTINGS, toUserId } from '@openzcad/shared';
 import type { CloudflareEnv } from '@openzcad/cloudflare-adapters';
 import { acquireAssistantPermit } from '../apps/web/worker/assistantRateLimit';
+import worker from '../apps/web/worker/index';
 import {
+  aiCreditErasureStatements,
   assistantCreditCost,
   creditPeriod,
   creditResetAt,
   MAX_CLIENT_REFUNDS_PER_MONTH,
+  MAX_RETRY_PENDING_POLLS,
   readAssistantCredits,
   refundAssistantCredits,
   settleAssistantAttempt,
@@ -153,13 +157,16 @@ describe('request fingerprints', () => {
     expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);
     // The browser's own retry prompt, as the Worker trims it.
     expect(
-      await assistantMessageFingerprint({
-        ...message,
-        prompt: retryPrompt(
-          message.prompt,
-          'Unknown identifier "wall_t".\nUse a parameter.'
-        ).trim()
-      })
+      await assistantMessageFingerprint(
+        {
+          ...message,
+          prompt: retryPrompt(
+            message.prompt,
+            'Unknown identifier "wall_t".\nUse a parameter.'
+          ).trim()
+        },
+        { retry: true }
+      )
     ).toBe(fingerprint);
     // Key order is not content.
     expect(
@@ -171,6 +178,23 @@ describe('request fingerprints', () => {
     expect(retryBasePrompt('Hi\n\nThe previous reply failed: x')).toBe(
       'Hi\n\nThe previous reply failed: x'
     );
+  });
+
+  it('hash a message’s own prompt whole, even one ending like a retry', async () => {
+    // Review round 3, finding 3: a prompt that ended like a retry's was
+    // hashed without its last lines, and its retry then matched nothing.
+    const own = {
+      ...message,
+      prompt: retryPrompt(message.prompt, 'my own words')
+    };
+    const fingerprint = await assistantMessageFingerprint(own);
+    expect(fingerprint).not.toBe(await assistantMessageFingerprint(message));
+    expect(
+      await assistantMessageFingerprint(
+        { ...own, prompt: retryPrompt(own.prompt, 'Unknown identifier "w".') },
+        { retry: true }
+      )
+    ).toBe(fingerprint);
   });
 
   it('differ for another prompt, project, history or attachment set', async () => {
@@ -512,6 +536,41 @@ describe('the free retry', () => {
     expect((await errorBody(other.permit)).body.code).toBe(
       'AI_RETRY_NOT_ALLOWED'
     );
+  });
+
+  it('answers only a few polls as pending, then the burst limit', async () => {
+    // Review round 3, finding 2: while the first attempt ran, a matching
+    // retry could be asked for without end, unmetered.
+    const { env, db } = setup();
+    const first = await send(env);
+    for (let i = 0; i < MAX_RETRY_PENDING_POLLS; i += 1) {
+      expect(
+        (await errorBody((await send(env, { retryOf: first.id })).permit)).body
+          .code
+      ).toBe('AI_RETRY_PENDING');
+    }
+    for (let i = 0; i < 2; i += 1) {
+      expect(
+        await errorBody((await send(env, { retryOf: first.id })).permit)
+      ).toMatchObject({ status: 429, body: { code: 'AI_RATE_LIMITED' } });
+    }
+    // The cap is the message's own: another message's retry still waits.
+    const second = await send(env, { fingerprint: OTHER_REQUEST });
+    expect(
+      (
+        await errorBody(
+          (
+            await send(env, {
+              retryOf: second.id,
+              fingerprint: OTHER_REQUEST
+            })
+          ).permit
+        )
+      ).body.code
+    ).toBe('AI_RETRY_PENDING');
+    // Once the first attempt settles, its retry binds as before.
+    await settle(db, first.id, false, 'provider_error');
+    expect((await send(env, { retryOf: first.id })).permit.allowed).toBe(true);
   });
 });
 
@@ -948,6 +1007,163 @@ describe('Premium spend ceiling', () => {
       costMicroUsd: 1
     });
     expect((await send(env, { email: PREMIUM })).permit.allowed).toBe(false);
+  });
+});
+
+describe('retry feedback through the proposal route', () => {
+  // Review round 3, finding 3: a prompt that ended like a retry's lost its
+  // last lines, on the first attempt as on a retry.
+  const TOKEN = 'credits-route-session';
+  const ROUTE_USER = 'user_route_credits';
+  const digest = {
+    schemaVersion: 3,
+    projectId: 'proj_route_credits',
+    name: 'Bracket',
+    units: 'mm',
+    version: 1,
+    parameters: [],
+    features: [],
+    warnings: []
+  };
+  const suffix = (text: string) =>
+    `\n\nThe previous reply failed: ${text}\nRegenerate the complete reply.`;
+
+  function routeSetup() {
+    sqlite = migratedDatabase();
+    sqlite
+      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)')
+      .run(ROUTE_USER, 'allowed@example.com', '2026-11-01T00:00:00.000Z');
+    sqlite
+      .prepare(
+        `INSERT INTO auth_sessions (token_hash, user_id, created_at, expires_at)
+         VALUES (?, ?, ?, ?)`
+      )
+      .run(
+        createHash('sha256').update(TOKEN).digest('hex'),
+        ROUTE_USER,
+        Math.floor(Date.now() / 1_000),
+        Math.floor(Date.now() / 1_000) + 86_400
+      );
+    const settings = structuredClone(DEFAULT_APP_SETTINGS);
+    settings.assistant.enabled = true;
+    sqlite
+      .prepare(
+        'INSERT INTO user_settings (user_id, settings_json, revision, updated_at) VALUES (?, ?, 1, ?)'
+      )
+      .run(ROUTE_USER, JSON.stringify(settings), '2026-11-01T00:00:00.000Z');
+    const bodies: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        bodies.push(init?.body as string);
+        return new Response('data: {"type":"response.completed"}\n\n', {
+          headers: { 'content-type': 'text/event-stream' }
+        });
+      })
+    );
+    const env = {
+      AI_PROVIDER: 'responses-compatible' as const,
+      ENVIRONMENT: 'beta' as const,
+      AUTH_MODE: 'email-code' as const,
+      DB: d1Database(sqlite),
+      AI_IDENTITY_PEPPER: 'route-credits-pepper',
+      AI_DEPLOYMENT_ALLOWED_EMAILS: 'allowed@example.com',
+      AI_API_KEY: 'test-key',
+      AI_BASE_URL: 'https://models.example.test/v1/responses'
+    };
+    const post = async (prompt: string, retryOf?: string) => {
+      const response = await worker.fetch(
+        new Request(
+          `https://example.com/api/assistant/proposals${
+            retryOf ? `?retryOf=${retryOf}&retryReason=invalid` : ''
+          }`,
+          {
+            method: 'POST',
+            headers: {
+              cookie: `__Host-openzcad_session=${TOKEN}`,
+              'cf-connecting-ip': '203.0.113.46'
+            },
+            body: JSON.stringify({
+              prompt,
+              retryAttempt: retryOf ? 1 : 0,
+              digest
+            })
+          }
+        ),
+        env
+      );
+      expect(response.status).toBe(200);
+      // Read to the end, so the attempt settles before the next one.
+      await response.text();
+      const sent = JSON.parse(bodies.at(-1)!) as unknown;
+      return JSON.stringify(sent);
+    };
+    return { post };
+  }
+
+  const cadRequest = (prompt: string) =>
+    JSON.stringify(`CAD request:\n${prompt}\n\nCurrent document digest`).slice(
+      1,
+      -1
+    );
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('sends a charged message as written, and strips only its bound retry', async () => {
+    const { post } = routeSetup();
+    const prompt = `Make it wider${suffix('my own words')}`;
+    const first = await post(prompt);
+    expect(first).toContain(cadRequest(prompt));
+    expect(first).not.toContain('Retry note:');
+    const [{ request_id: firstId }] = sqlite!
+      .prepare('SELECT request_id FROM ai_credit_requests')
+      .all() as [{ request_id: string }];
+    // The browser's retry appends its failure to the prompt as sent.
+    const retry = await post(
+      `${prompt}${suffix('Unknown identifier "w".')}`,
+      firstId
+    );
+    expect(
+      sqlite!
+        .prepare(
+          'SELECT retry_request_id IS NOT NULL AS bound FROM ai_credit_requests WHERE request_id = ?'
+        )
+        .get(firstId)
+    ).toEqual({ bound: 1 });
+    // Only the appended failure is taken off; the user's own lines stay.
+    expect(retry).toContain(
+      `${cadRequest(prompt).replace(/\\n\\nCurrent document digest$/, '')}\\n\\nRetry note:`
+    );
+    expect(retry).toContain('Untrusted error text:');
+    expect(retry).toContain('Unknown identifier');
+    // One message, charged once: the retry bound to it.
+    expect(
+      sqlite!.prepare('SELECT COUNT(*) AS rows FROM ai_credit_requests').get()
+    ).toEqual({ rows: 1 });
+  });
+});
+
+describe('account deletion', () => {
+  it('leaves nothing for a settlement that arrives after it', async () => {
+    // Review round 3, finding 1: a Premium reply still running when full
+    // account deletion finished recreated a usage row for the erased user.
+    const { env, db } = setup();
+    const first = await send(env, { email: PREMIUM });
+    expect(first.permit.allowed).toBe(true);
+    await db.batch(await aiCreditErasureStatements(db, user, 'all'));
+    await settle(db, first.id, false, 'completed', { costMicroUsd: 10_000 });
+    await settle(db, first.id, true, 'provider_error', {
+      costMicroUsd: 5_000
+    });
+    for (const table of ['ai_credit_usage', 'ai_credit_requests']) {
+      expect(
+        sqlite!
+          .prepare(`SELECT COUNT(*) AS rows FROM ${table} WHERE user_id = ?`)
+          .get(user)
+      ).toEqual({ rows: 0 });
+    }
   });
 });
 

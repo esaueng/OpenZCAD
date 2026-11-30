@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS ai_credit_usage (
 -- so a refund follows only when every attempt failed, decided by whichever
 -- settles last, and a browser's claim only once the retry finished
 -- (`retry_outcome`). A refund happens at most once: `server` without a cap,
--- `capped` or `client` within it.
+-- `capped` or `client` within it. `pending_polls` counts the times its
+-- retry was told the first attempt is still finishing, which is capped.
 CREATE TABLE IF NOT EXISTS ai_credit_requests (
   request_id TEXT PRIMARY KEY CHECK (length(request_id) BETWEEN 1 AND 64),
   user_id TEXT NOT NULL,
@@ -51,7 +52,8 @@ CREATE TABLE IF NOT EXISTS ai_credit_requests (
   refund_reason TEXT CHECK (
     refund_reason IS NULL OR refund_reason IN ('server', 'capped', 'client')
   ),
-  cost_microusd INTEGER NOT NULL DEFAULT 0 CHECK (cost_microusd >= 0)
+  cost_microusd INTEGER NOT NULL DEFAULT 0 CHECK (cost_microusd >= 0),
+  pending_polls INTEGER NOT NULL DEFAULT 0 CHECK (pending_polls >= 0)
 );
 
 CREATE INDEX IF NOT EXISTS idx_ai_credit_requests_user

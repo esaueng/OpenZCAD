@@ -1964,8 +1964,13 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     // request id that attempt's response carried); the ledger binds it once,
     // and only to the same request, by what the Worker hashes here.
     const requestId = crypto.randomUUID();
+    // Only a browser's retry appends failure text to the prompt, and never
+    // an encrypted project's, whose retry resends the request as it was.
+    const readsRetryFeedback = retryOf !== undefined && consent === null;
     const fingerprint = deploymentFunded
-      ? await assistantMessageFingerprint(payload)
+      ? await assistantMessageFingerprint(payload, {
+          retry: readsRetryFeedback
+        })
       : undefined;
     const permit = await acquireAssistantPermit(request, userId, env, {
       cost: assistantQuotaCost(payload.attachments.length, maxOutputTokens),
@@ -2009,14 +2014,15 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         : Promise.resolve();
     };
     const settlement: AssistantStreamSettlement = {};
-    // What a retry appended about the failure is the caller's own text: it
-    // reaches the provider only on a retry bound to the message it retries
-    // (when the ledger applies, the one it bound), bounded and quoted as
-    // untrusted error text; otherwise only the user's words go.
-    const boundRetry =
-      payload.retryAttempt === 1 &&
-      retryOf !== undefined &&
-      charge?.isRetry !== false;
+    // What a retry appended about the failure is the caller's own text. It
+    // is read off the prompt only on a retry the ledger bound to its
+    // charged message, then passed on bounded and quoted as untrusted error
+    // text. Every other prompt goes as the user wrote it, even one that
+    // ends like a retry's.
+    const boundRetry = readsRetryFeedback && charge?.isRetry === true;
+    const prompt = boundRetry
+      ? retryBasePrompt(payload.prompt)
+      : payload.prompt;
     const retryFeedback = boundRetry
       ? retryFeedbackFrom(payload.prompt)
       : undefined;
@@ -2040,7 +2046,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         // The current consent binds the route and whether it may train.
         {
           ...payload,
-          prompt: retryBasePrompt(payload.prompt),
+          prompt,
           ...(retryFeedback ? { retryFeedback } : {}),
           encryptedProject: consent !== null
         },

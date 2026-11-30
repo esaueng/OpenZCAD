@@ -36,6 +36,13 @@ export interface ProviderWatchdog {
   ): ReadableStream<Uint8Array>;
   /** Stops both clocks; the request finished or failed on its own. */
   dispose(): void;
+  /**
+   * Ends the request now, with no stop reason: the caller wants no more
+   * of its body. Stops both clocks and aborts {@link signal}, so the
+   * provider connection closes even when the body's cancellation never
+   * settles.
+   */
+  abort(): void;
 }
 
 export function stoppedStreamEvent(reason: ProviderStopReason): string {
@@ -104,6 +111,14 @@ export function createProviderWatchdog(options: {
       return reason;
     },
     dispose: clear,
+    abort() {
+      clear();
+      if (controller.signal.aborted) return;
+      resolveStop(STOP);
+      controller.abort(
+        new DOMException('The provider body is not needed.', 'AbortError')
+      );
+    },
     watch(body, mode) {
       const reader = body.getReader();
       const decoder = new TextDecoder();

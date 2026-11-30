@@ -77,18 +77,23 @@ function canonicalJson(value: unknown): string {
  * message with the same fingerprint, so a different prompt, project,
  * attachment or operation set is a new message, charged as one. The
  * retry's own feedback is the one input outside it; it is bounded instead
- * ({@link retryFeedbackFrom}).
+ * ({@link retryFeedbackFrom}). Only a retry (`retry`) has failure text
+ * read off its prompt: a message's own prompt is hashed as the user wrote
+ * it, even one that ends like a retry's, so its retry still matches it.
  */
-export async function assistantMessageFingerprint(request: {
-  prompt: string;
-  digest: unknown;
-  history: unknown;
-  attachments: unknown;
-  operations?: unknown;
-}): Promise<string> {
+export async function assistantMessageFingerprint(
+  request: {
+    prompt: string;
+    digest: unknown;
+    history: unknown;
+    attachments: unknown;
+    operations?: unknown;
+  },
+  options: { retry?: boolean } = {}
+): Promise<string> {
   const bytes = new TextEncoder().encode(
     canonicalJson({
-      prompt: retryBasePrompt(request.prompt),
+      prompt: options.retry ? retryBasePrompt(request.prompt) : request.prompt,
       digest: request.digest,
       history: request.history,
       attachments: request.attachments,
@@ -114,6 +119,13 @@ export const MAX_CLIENT_REFUNDS_PER_MONTH = 20;
 
 /** How long a charged message stays open to its free retry. */
 export const RETRY_WINDOW_MS = 15 * 60_000;
+
+/**
+ * How many times a message's retry may be told its first attempt is still
+ * finishing. The browser asks a few times, a moment apart; past this, the
+ * asking gets the burst guard's refusal instead.
+ */
+export const MAX_RETRY_PENDING_POLLS = 10;
 
 /** How long after its charge a message may be refunded by the browser. */
 export const CLIENT_REFUND_WINDOW_MS = 30 * 60_000;
@@ -401,7 +413,10 @@ export function creditRetryStatement(
 /**
  * Whether a retry would bind but for its first attempt still running: the
  * same account's message, the same request, in the window, unrefunded,
- * with its retry unspent and no first outcome recorded yet.
+ * with its retry unspent and no first outcome recorded yet. Each such
+ * answer is counted on the message: `pending` within
+ * {@link MAX_RETRY_PENDING_POLLS}, `limited` past it, so the asking is
+ * metered without spending the burst guard on the browser's few polls.
  */
 export async function retryAwaitsFirstAttempt(
   db: D1Database,
@@ -411,22 +426,28 @@ export async function retryAwaitsFirstAttempt(
     fingerprint: string;
     now: number;
   }
-): Promise<boolean> {
+): Promise<'pending' | 'limited' | undefined> {
   const row = await db
     .prepare(
-      `SELECT 1 AS pending FROM ai_credit_requests
+      `UPDATE ai_credit_requests
+       SET pending_polls = MIN(pending_polls + 1, ?)
        WHERE request_id = ? AND user_id = ? AND fingerprint = ?
          AND retry_request_id IS NULL AND refunded = 0
-         AND first_outcome IS NULL AND created_at >= ?`
+         AND first_outcome IS NULL AND created_at >= ?
+       RETURNING pending_polls`
     )
     .bind(
+      MAX_RETRY_PENDING_POLLS + 1,
       input.retryOf,
       input.userId,
       input.fingerprint,
       input.now - RETRY_WINDOW_MS
     )
-    .first<{ pending: number }>();
-  return row !== null;
+    .first<{ pending_polls: number }>();
+  if (!row) return undefined;
+  return Number(row.pending_polls) > MAX_RETRY_PENDING_POLLS
+    ? 'limited'
+    : 'pending';
 }
 
 /** Best-effort pruning of request rows past any refund or retry window. */
@@ -578,8 +599,9 @@ function serverRefundStatements(
  * reported, counted in the month the attempt was sent (`spendPeriod`, which
  * for a retry across a month's end is not the month its credits stay
  * with), and the refund {@link messageRefund} decides once both outcomes are
- * in. Never throws; a failure here is logged and leaves the charge as it
- * was.
+ * in. Writes nothing once the message's row is gone (account deletion
+ * removed it while the attempt ran). Never throws; a failure here is logged
+ * and leaves the charge as it was.
  */
 export async function settleAssistantAttempt(
   db: D1Database,
@@ -615,16 +637,29 @@ export async function settleAssistantAttempt(
   if (cost > 0) {
     statements.push(
       // The month may have no row yet: a retry is the first thing a new
-      // month sees when it was sent just after midnight.
+      // month sees when it was sent just after midnight. Only while the
+      // message's row exists: account deletion removes it, with the fence
+      // that would otherwise refuse this write, so a settlement that
+      // arrives after the erasure finished writes nothing.
       db
         .prepare(
           `INSERT INTO ai_credit_usage (user_id, period, cost_microusd)
-           VALUES (?, ?, ?)
+           SELECT ?, ?, ?
+           WHERE EXISTS (
+             SELECT 1 FROM ai_credit_requests
+             WHERE request_id = ? AND user_id = ?
+           )
            ON CONFLICT(user_id, period) DO UPDATE SET
              cost_microusd = ai_credit_usage.cost_microusd
                + excluded.cost_microusd`
         )
-        .bind(input.userId, input.spendPeriod, cost),
+        .bind(
+          input.userId,
+          input.spendPeriod,
+          cost,
+          input.chargeRequestId,
+          input.userId
+        ),
       db
         .prepare(
           `UPDATE ai_credit_requests SET cost_microusd = cost_microusd + ?
