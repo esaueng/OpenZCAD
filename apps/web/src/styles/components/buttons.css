@@ -157,6 +157,7 @@ button.command-rail:hover:not(:disabled, [aria-disabled='true'], .active),
  */
 :is(.secondary:has(~ .primary), .primary ~ .secondary):not(
   .danger,
+  [aria-pressed='true'],
   :hover:not(:disabled),
   :focus-visible
 ),

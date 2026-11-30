@@ -672,12 +672,8 @@
 }
 
 .start-shelf-tabs button.is-active {
-  color: var(--color-text);
-  background: var(--color-accent-dim);
-}
-
-.start-shelf-tabs button.is-active > svg {
-  color: var(--color-accent);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 /* Mid-drag, Archive and Trash say they take the part; the one under the
@@ -719,10 +715,6 @@
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
-}
-
-.start-shelf-tabs button.is-active .start-shelf-count {
-  color: var(--color-accent-hi);
 }
 
 /* Projects while one of its folders is open: the folder row is the place
@@ -3269,12 +3261,9 @@
 }
 
 .start-folder-link.is-active {
-  color: var(--color-text);
-  background: var(--color-accent-dim);
-}
-
-.start-folder-link.is-active > svg:first-child {
-  color: var(--color-accent);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 /* A project dragged over a folder row would go into it; while the rows

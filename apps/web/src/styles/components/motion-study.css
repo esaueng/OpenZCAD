@@ -22,13 +22,14 @@
   border-radius: var(--radius-md);
 }
 
-.assembly-study-row:hover {
+.assembly-study-row:not(.assembly-study-row-selected):hover {
   background: var(--color-surface-hover);
 }
 
-.assembly-study-row-selected,
-.assembly-study-row-selected:hover {
-  background: var(--color-accent-dim);
+/* The chosen animation is a selected row: the solid accent (on-state.css). */
+.assembly-study-row-selected {
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .assembly-study-select {
@@ -46,10 +47,6 @@
   font-size: var(--fs-sm);
   text-align: left;
   cursor: pointer;
-}
-
-.assembly-study-row-selected .assembly-study-select {
-  color: var(--color-selected-text);
 }
 
 .assembly-study-name {
@@ -247,14 +244,14 @@
 }
 
 .motion-speed:hover,
-.motion-toggle:hover:not(:disabled) {
+.motion-toggle:not([aria-pressed='true']):hover:not(:disabled) {
   background: var(--color-surface-hover);
   color: var(--color-text);
 }
 
 .motion-toggle[aria-pressed='true'] {
-  background: var(--color-accent-dim);
-  color: var(--color-selected-text);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .motion-toggle:disabled {
@@ -372,8 +369,10 @@
   padding-left: 6px;
 }
 
+/* The chosen track (K keys it) is a selected row: the solid accent. */
 .motion-track-label-selected {
-  background: var(--color-accent-dim);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .motion-track-name {
@@ -675,14 +674,14 @@
   cursor: pointer;
 }
 
-.assembly-player-toggle:hover {
+.assembly-player-toggle:not([aria-pressed='true']):hover {
   background: var(--color-surface-hover);
   color: var(--color-text);
 }
 
 .assembly-player-toggle[aria-pressed='true'] {
-  background: var(--color-accent-dim);
-  color: var(--color-selected-text);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 @media (max-width: 620px) {

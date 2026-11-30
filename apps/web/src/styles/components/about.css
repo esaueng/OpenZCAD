@@ -168,8 +168,8 @@
 }
 
 .about-tabs button.is-active {
-  color: var(--color-text);
-  background: var(--color-accent-dim);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .about-plans {

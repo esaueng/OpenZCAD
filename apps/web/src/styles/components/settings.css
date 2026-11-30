@@ -153,7 +153,7 @@
   text-align: left;
 }
 
-.settings-nav nav button:hover {
+.settings-nav nav button:not(.active):hover {
   color: var(--color-text);
   background: var(--color-surface-2);
   border-color: var(--color-border);
@@ -161,9 +161,9 @@
 
 /* Selected: a soft accent tint with no outline or rail. */
 .settings-nav nav button.active {
-  color: var(--color-text);
-  background: var(--color-accent-dim);
-  border-color: transparent;
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 .settings-nav nav button > svg {
@@ -1813,14 +1813,14 @@
   white-space: nowrap;
 }
 
-.activity-log-chip:hover {
+.activity-log-chip:not([aria-pressed='true']):hover {
   color: var(--color-text);
   background: var(--color-surface-2);
 }
 
 .activity-log-chip[aria-pressed='true'] {
-  color: var(--color-text);
-  background: var(--color-accent-dim);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
   border-color: var(--color-accent);
 }
 

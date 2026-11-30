@@ -278,7 +278,7 @@
   opacity: 1;
 }
 
-.row-visibility:hover {
+.row-visibility:not(.is-active):hover {
   color: var(--color-text);
   background: var(--color-surface-hover);
 }
@@ -289,8 +289,8 @@
 
 .row-visibility.is-active {
   opacity: 1;
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .feature-row.hidden-body .feature-name,

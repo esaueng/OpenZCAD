@@ -469,6 +469,29 @@ describe.each([
     }
   });
 
+  it('keeps what an on toggle holds legible on the accent', () => {
+    // on-state.css, other on toggles: a log level's status dot sits on a
+    // ring of the surface on its pressed chip, and a recommended joint
+    // kind's badge inverts (the accent on the on-accent).
+    const accent = palette['--color-accent']!;
+    const on = palette['--color-on-accent']!;
+    const surface = palette['--color-surface']!;
+    const failures: string[] = [];
+    const check = (label: string, ratio: number, floor: number) => {
+      if (ratio < floor) failures.push(`${label}: ${ratio.toFixed(2)}`);
+    };
+    check('inverted badge', contrastRatio(accent, on), 4.5);
+    check('dot ring on the accent', contrastRatio(surface, accent), 3);
+    for (const dot of [
+      '--color-success',
+      '--color-accent',
+      '--color-warning',
+      '--color-error'
+    ])
+      check(`${dot} dot on its ring`, contrastRatio(palette[dot]!, surface), 3);
+    expect(failures).toEqual([]);
+  });
+
   it('keeps everything a selected list row holds legible on the accent', () => {
     // on-state.css: a selected row is the solid accent with on-accent text.
     const accent = palette['--color-accent']!;
@@ -490,7 +513,10 @@ describe.each([
     // gives it there (the 80% mix read 3.5:1 light, 4.1:1 dark).
     // The colour of the last rule whose selector, read part by part, meets
     // a hovered hidden View-rail label in a chosen row as the markup has it.
-    const hovered = rules(onState)
+    // The app's own colours, not the forced palette's.
+    const hovered = rules(
+      onState.slice(0, onState.indexOf('@media (forced-colors: active)'))
+    )
       .filter(({ body }) => /(^|;)\s*color\s*:/.test(body))
       .filter(({ selector }) =>
         topLevel(selector).some((part) => {

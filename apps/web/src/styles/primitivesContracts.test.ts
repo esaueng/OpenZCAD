@@ -528,6 +528,8 @@ describe('selected list rows', () => {
       'drawing.css',
       ".context-menu-item.drawing-sheet-list-item[aria-checked='true']"
     ],
+    ['motion-study.css', '.assembly-study-row-selected'],
+    ['motion-study.css', '.motion-track-label-selected'],
     ['compact-shell.css', '.compact-row.is-selected .compact-row-face'],
     [
       'start-screen.css',
@@ -550,6 +552,8 @@ describe('selected list rows', () => {
     ['drawing-sheet-list-item', /\[aria-checked='true'\]/],
     ['compact-row', /\.is-selected\b/],
     ['compact-row-face', /\.is-selected\b/],
+    ['assembly-study-row', /\.assembly-study-row-selected\b/],
+    ['motion-track-label', /\.motion-track-label-selected\b/],
     ['start-tile-project', /\.is-selected\b/]
   ] as const;
 
@@ -635,7 +639,14 @@ describe('selected list rows', () => {
     'start-tile-rev',
     'start-tile-size',
     'start-tile-purge',
-    'start-tile-update'
+    'start-tile-update',
+    'assembly-study-select',
+    'assembly-study-name',
+    'assembly-study-duration',
+    'assembly-study-action',
+    'motion-track-name',
+    'motion-track-value',
+    'motion-track-remove'
   ];
 
   /** A selector list split at its top-level commas, not those in :is(). */
@@ -1091,10 +1102,23 @@ describe('selected list rows', () => {
   it('rings an inverted toggle in the accent, inside it', () => {
     // An on-accent ring on the on-accent ground read 1:1.
     const ring = onRule((selector) =>
-      /:is\(\.row-rollback\.is-active, \.row-visibility\.is-active\):focus-visible$/.test(
+      /:is\(\s*\.row-rollback\.is-active,\s*\.row-visibility\.is-active,\s*\.assembly-row-action\.assembly-row-pin\.is-on\s*\):focus-visible$/.test(
         selector
       )
     );
+    // The Assemble row's fixed pin inverts on its selected line too.
+    expect(ring?.selector).toContain(
+      '.assembly-row.is-selected > .assembly-row-line'
+    );
+    const inverted = onRule(
+      (selector) =>
+        selector.includes(".start-tile-select[aria-checked='true']") &&
+        selector.includes('.assembly-row-action.assembly-row-pin.is-on')
+    );
+    expect(inverted?.selector).toContain(
+      '.assembly-row.is-selected > .assembly-row-line'
+    );
+    expect(inverted?.body).toMatch(/background:\s*var\(--color-on-accent\)/);
     expect(ring?.body).toMatch(/outline-color:\s*var\(--color-accent\)/);
     expect(ring?.body).toMatch(/outline-offset:\s*-2px/);
     const onAccent = onRule((selector) =>
@@ -1253,5 +1277,868 @@ describe('selected list rows', () => {
     const arrival = onRule((selector) => /\)\.is-arrival$/.test(selector));
     expect(arrival?.body).toMatch(/animation:\s*oz-rise/);
     expect(arrival?.body).not.toMatch(/row-arrival/);
+  });
+  describe('other on toggles', () => {
+    // Owner decisions 5 and 6: a toggle that is on, a chosen chip or
+    // option, the current tab, section or shelf is the solid accent with
+    // on-accent content. The tints stood about 1.2:1 from their ground.
+    const TOGGLES = [
+      ['assembly.css', '.assembly-pin.is-on', '.is-on'],
+      ['assembly.css', '.assembly-row-action.assembly-row-pin.is-on', '.is-on'],
+      ['assembly.css', '.assembly-kind-option.is-active', '.is-active'],
+      ['assistant.css', '.assistant-head-action.active', '.active'],
+      [
+        'direct-manipulation.css',
+        ".sketch-constraint-targets button[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      [
+        'direct-manipulation.css',
+        '.text-style-toggles .toggle.active',
+        '.active'
+      ],
+      [
+        'direct-manipulation.css',
+        ".secondary.sketch-entity-construction[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      ['edit-control.css', '.keypad-units button.active', '.active'],
+      [
+        'inspector.css',
+        ".plane-chip[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      ['modals.css', '.export-dialog-presets button.active', '.active'],
+      [
+        'modals.css',
+        '.sharing-link-mode-option:has(input:checked)',
+        ':has(input:checked)'
+      ],
+      [
+        'motion-study.css',
+        ".motion-toggle[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      [
+        'motion-study.css',
+        ".assembly-player-toggle[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      ['settings.css', '.settings-nav nav button.active', '.active'],
+      [
+        'settings.css',
+        ".activity-log-chip[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      [
+        'sidebar.css',
+        ".history-find-toggle[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      [
+        'sidebar.css',
+        ".history-find-related[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      [
+        'sidebar.css',
+        ".history-find-problems[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      [
+        'sketch-mode.css',
+        ".sketch-workflow-snaps button[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      ['view-mode.css', '.measurement-radial-toggle button.active', '.active'],
+      ['view-mode.css', '.measurement-readings button.active', '.active'],
+      ['sidebar.css', '.row-rollback.is-active', '.is-active'],
+      ['viewport-overlays.css', '.row-visibility.is-active', '.is-active'],
+      ['drawing.css', '.drawing-sheet-tab.active', '.active'],
+      ['about.css', '.about-tabs button.is-active', '.is-active'],
+      [
+        'quiet-stage.css',
+        ".tweak-sheet-tabs > button[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      ['start-screen.css', '.start-shelf-tabs button.is-active', '.is-active'],
+      ['start-screen.css', '.start-folder-link.is-active', '.is-active'],
+      [
+        'viewer.css',
+        ".analysis-segment[aria-checked='true']",
+        "[aria-checked='true']"
+      ]
+    ] as const;
+    const ON = TOGGLES.map(([, on]) => on);
+    /** The control itself, without its on state (or .secondary, a shared
+     *  button style the construction toggle also wears). */
+    const BASES = TOGGLES.map(([, on, token]) =>
+      on
+        .slice(0, on.length - token.length)
+        .replace(/^\.secondary|^\.assembly-row-action(?=\.)/, '')
+    );
+    /** `part` names `base` itself, not a class sharing its prefix. */
+    const namesBase = (part: string, base: string) => {
+      let at = part.indexOf(base);
+      while (at !== -1) {
+        const after = part.slice(at + base.length);
+        if (!/^[\w-]/.test(after)) return true;
+        at = part.indexOf(base, at + 1);
+      }
+      return false;
+    };
+
+    it.each(TOGGLES)('%s %s is the solid accent', (file, on) => {
+      const body =
+        rules(readFileSync(join(components, file), 'utf8')).find(
+          (entry) =>
+            parts(entry.selector).includes(on) &&
+            /(^|;)\s*background\s*:/.test(entry.body)
+        )?.body ?? '';
+      expect(body).toMatch(/background:\s*var\(--color-accent\)/);
+      expect(body).toMatch(/color:\s*var\(--color-on-accent\)/);
+    });
+
+    const paint = onRules.find(({ selector }) =>
+      parts(selector).includes('.assembly-pin.is-on')
+    );
+
+    it('paints every on toggle last, in on-state.css', () => {
+      expect(paint).toBeDefined();
+      expect(parts(paint!.selector).sort()).toEqual([...ON].sort());
+      expect(paint!.body).toMatch(/background:\s*var\(--color-accent\)/);
+      expect(paint!.body).toMatch(/color:\s*var\(--color-on-accent\)/);
+      // The construction toggle is also .secondary, whose hover weighs two
+      // classes and a pseudo-class.
+      expect(
+        compare(
+          specificity(
+            ".secondary.sketch-entity-construction[aria-pressed='true']"
+          ),
+          specificity('.secondary:hover:not(:disabled)')
+        )
+      ).toBeGreaterThanOrEqual(0);
+    });
+
+    it('hands what an on toggle holds the on-accent, but its own-ground parts', () => {
+      const held = onRules.find(
+        ({ selector }) =>
+          selector.includes('.assembly-pin.is-on') &&
+          /\)\s*:not\(input, select, textarea, \.assembly-kind-suggested\)$/.test(
+            selector
+          )
+      );
+      expect(held?.body).toMatch(/color:\s*inherit/);
+      const hosts = parts(/^:is\((.*)\)\s*:not\(/.exec(held!.selector)![1]!);
+      expect(hosts.sort()).toEqual([...ON].sort());
+      // The recommended-kind badge inverts; a level's dot keeps a ring.
+      expect(
+        onRules.find(
+          ({ selector }) =>
+            selector ===
+            '.assembly-kind-option.is-active .assembly-kind-suggested'
+        )?.body
+      ).toMatch(
+        /color:\s*var\(--color-accent\);\s*background:\s*var\(--color-on-accent\)/
+      );
+      expect(
+        onRules.find(
+          ({ selector }) =>
+            selector === ".activity-log-chip[aria-pressed='true'] > i"
+        )?.body
+      ).toMatch(/box-shadow:\s*0 0 0 2px var\(--color-surface\)/);
+    });
+
+    it('lets no hover, open, press or focus rule repaint an on toggle', () => {
+      const painting = sheets
+        .filter(({ name }) => name !== 'on-state.css')
+        .flatMap(({ name, css }) =>
+          rules(css).flatMap(({ selector, body }) =>
+            /(^|;)\s*(color|background(-color)?)\s*:/.test(body)
+              ? parts(selector)
+                  .filter((part) =>
+                    TOGGLES.some(
+                      ([, , token], index) =>
+                        /:hover|:focus-visible|:focus-within|:active|\.open\b|aria-expanded/.test(
+                          part
+                        ) &&
+                        namesBase(part, BASES[index]!) &&
+                        !part.includes(token)
+                    )
+                  )
+                  .map((part) => `${name}: ${part}`)
+              : []
+          )
+        );
+      expect(painting).toEqual([]);
+    });
+
+    it('lets no stylesheet tint an on toggle again', () => {
+      const tinted = sheets.flatMap(({ name, css }) =>
+        rules(css).flatMap(({ selector, body }) =>
+          /var\(--color-(selected-fill|accent-dim|selected-text)\)/.test(body)
+            ? parts(selector)
+                .filter((part) =>
+                  TOGGLES.some(
+                    ([, , token], index) =>
+                      namesBase(part, BASES[index]!) &&
+                      part.includes(token) &&
+                      !part.includes(`:not(${token}`)
+                  )
+                )
+                .map((part) => `${name}: ${part}`)
+            : []
+        )
+      );
+      expect(tinted).toEqual([]);
+    });
+
+    it('rings keyboard focus on an on toggle in the on-accent, inside it', () => {
+      const ring = onRules.find(
+        ({ selector, body }) =>
+          /outline-color:\s*var\(--color-on-accent\)/.test(body) &&
+          selector.includes('.assembly-pin.is-on')
+      );
+      expect(ring?.body).toMatch(/outline-offset:\s*-2px/);
+      const [list, sharing] = parts(ring!.selector);
+      expect(
+        parts(/^:is\((.*)\):focus-visible$/.exec(list!)![1]!).sort()
+      ).toEqual([...ON].sort());
+      expect(sharing).toBe(
+        '.sharing-link-mode-option:has(input:checked):has(input:focus-visible)'
+      );
+      // Heavier than any host's own focus ring.
+      const limit = specificity(list!);
+      const heavier = sheets
+        .filter(({ name }) => name !== 'on-state.css')
+        .flatMap(({ name, css }) =>
+          rules(css).flatMap(({ selector, body }) =>
+            /(^|;)\s*outline[\w-]*\s*:/.test(body)
+              ? parts(selector)
+                  .filter(
+                    (part) =>
+                      part.includes(':focus-visible') &&
+                      BASES.some((base) => namesBase(part, base)) &&
+                      compare(specificity(part), limit) >= 0
+                  )
+                  .map((part) => `${name}: ${part}`)
+              : []
+          )
+        );
+      expect(heavier).toEqual([]);
+    });
+
+    it('switches an on toggle and its contents at once', () => {
+      const optOut = onRules.find(
+        ({ selector, body }) =>
+          /transition-property:\s*opacity, transform/.test(body) &&
+          selector.includes('.assembly-pin,')
+      );
+      expect(optOut).toBeDefined();
+      const listed = parts(optOut!.selector);
+      expect(listed.length).toBe(4);
+      expect(parts(/^:is\((.*)\)$/.exec(listed[0]!)![1]!).sort()).toEqual(
+        [...new Set(BASES)].sort()
+      );
+      expect(listed[1]).toMatch(/\)\s*\*$/);
+      expect(listed[2]).toMatch(/\)\s*\*::before$/);
+      expect(listed[3]).toMatch(/\)\s*\*::after$/);
+      const limit = specificity(listed[0]!);
+      const easing = sheets
+        .filter(({ name }) => name !== 'on-state.css')
+        .flatMap(({ name, css }) =>
+          rules(css).flatMap(({ selector, body }) =>
+            [...body.matchAll(/transition(?:-property)?\s*:\s*([^;]+)/g)].some(
+              (m) => /color|background|\ball\b/.test(m[1]!)
+            )
+              ? parts(selector)
+                  .filter(
+                    (part) =>
+                      BASES.some((base) => namesBase(part, base)) &&
+                      compare(specificity(part), limit) > 0
+                  )
+                  .map((part) => `${name}: ${part}`)
+              : []
+          )
+        );
+      expect(easing).toEqual([]);
+    });
+
+    it('keeps the current sheet tab a drop target, and contrast themes their highlight', () => {
+      expect(
+        onRules.find(
+          ({ selector }) =>
+            selector === '.drawing-sheet-tab.active.is-drop-target'
+        )?.body
+      ).toMatch(/box-shadow:\s*inset 2px 0 0 var\(--color-on-accent\)/);
+    });
+
+    it('keeps a pressed toggle filled beside a primary at rest', () => {
+      // A secondary beside Apply rests bare; Construction is a secondary,
+      // and its accent fill went with the bare rest, leaving on-accent text
+      // on the panel at 1.3:1 (dark) and 1.1:1 (light).
+      const limit = specificity(
+        ".secondary.sketch-entity-construction[aria-pressed='true']"
+      );
+      const bare = sheets
+        .filter(({ name }) => name !== 'on-state.css')
+        .flatMap(({ name, css }) =>
+          rules(css).flatMap(({ selector, body }) =>
+            /(^|;)\s*background(-color)?\s*:\s*(transparent|none)/.test(body)
+              ? parts(selector)
+                  .filter(
+                    (part) =>
+                      /\.secondary(?![\w-])/.test(part) &&
+                      !part.includes("[aria-pressed='true']") &&
+                      // A dialog holds no pressed secondary: its toggles
+                      // (export presets, the link mode) are other controls.
+                      !part.startsWith('.modal-backdrop') &&
+                      compare(specificity(part), limit) >= 0
+                  )
+                  .map((part) => `${name}: ${part}`)
+              : []
+          )
+        );
+      expect(bare).toEqual([]);
+      // The Assemble row's own actions: a pressed pin keeps its fill.
+      expect(
+        rules(readFileSync(join(components, 'assembly.css'), 'utf8')).some(
+          ({ selector }) =>
+            selector === '.assembly-row-action:not(.is-on):hover:not(:disabled)'
+        )
+      ).toBe(true);
+    });
+
+    describe('in a forced palette', () => {
+      // Forced colors drop the accent fill: the current About tab, a chosen
+      // segment or a selected row looked like its neighbours.
+      const at = onState.indexOf('@media (forced-colors: active)');
+      const tidy = (selector: string) =>
+        selector.replace(/\(\s+/g, '(').replace(/\s+\)/g, ')');
+      const forced = rules(onState.slice(at)).map(({ selector, body }) => ({
+        selector: tidy(selector),
+        body
+      }));
+      const RAILS = parts(onRules[0]!.selector);
+      const SEGMENTS = [
+        ".oz-segment:is([aria-pressed='true'], [aria-selected='true'], [aria-checked='true'])",
+        'input:checked + .oz-segment'
+      ];
+      const ALL = [
+        ...RAILS,
+        ...SEGMENTS,
+        '.mode-switch-option.active',
+        ...SELECTED,
+        ...ON
+      ];
+
+      /** The class and attribute tokens of a selector's last compound,
+       *  outside any :is()/:not()/:has() argument. */
+      const tokens = (selector: string) =>
+        (subject(tidy(selector)).match(
+          /^[a-z]+|\.[\w-]+|\[[^\]]+\]|:checked/g
+        ) ?? []) as string[];
+      const paint = forced[0] ?? { selector: '', body: '' };
+      const [list = '', thumb] = parts(paint.selector);
+      const PAINTED = parts(/^:is\((.*)\)$/.exec(list)?.[1] ?? '');
+
+      it('marks everything chosen or on with the system highlight', () => {
+        expect(at).toBeGreaterThan(onState.indexOf('.assembly-pin.is-on,'));
+        expect([...PAINTED].sort()).toEqual([...ALL].sort());
+        expect(thumb).toBe('.mode-switch::before');
+        expect(paint.body).toMatch(/color:\s*HighlightText/);
+        expect(paint.body).toMatch(/background:\s*Highlight\b/);
+      });
+
+      it('keeps a chosen label off the forced backplate, and app colours out', () => {
+        // Chromium paints a Canvas backplate behind text whose block still
+        // adjusts; where HighlightText matches Canvas, Draw's current sheet,
+        // a Settings section or a Library shelf showed a solid block. The
+        // control and all it holds opt out, and every colour an app rule
+        // could leave there is set in system colours, over any weight.
+        expect(paint.body).toMatch(/forced-color-adjust:\s*none/);
+        for (const declaration of [
+          /color:\s*HighlightText !important/,
+          /background:\s*Highlight !important/,
+          /border-color:\s*Highlight !important/,
+          /box-shadow:\s*none !important/
+        ])
+          expect(paint.body).toMatch(declaration);
+        const inner = forced.find(({ selector }) =>
+          /\)\s*\*:not\(\.view-mode-rail-swatch\)$/.test(parts(selector)[0]!)
+        );
+        // Every element it holds and every ::before and ::after, its own
+        // included: the phone's pick box is a ::before, and kept the app's
+        // accent behind a system-coloured check (1.2:1).
+        const innerParts = parts(inner!.selector);
+        const forms = [
+          /^:is\((.*)\)\s*\*:not\(\.view-mode-rail-swatch\)$/,
+          /^:is\((.*)\)\s*:not\(\.object-color-swatch\)::before$/,
+          /^:is\((.*)\)\s*\*::after$/,
+          /^:is\((.*)\)::before$/,
+          /^:is\((.*)\)::after$/
+        ];
+        expect(innerParts.length).toBe(forms.length);
+        forms.forEach((form, index) =>
+          expect(
+            parts(form.exec(innerParts[index]!)?.[1] ?? '').sort(),
+            String(form)
+          ).toEqual([...ALL].sort())
+        );
+        // Every colour property any stylesheet sets from an app colour is
+        // set there, over any weight. fill and stroke are the exception:
+        // forcing them would fill outline icons, and every app-coloured
+        // fill or stroke is in a drawing, the view cube or a start-up mark,
+        // none of which a chosen control holds (the list below).
+        const appColour =
+          /var\(--(color|border)|#[0-9a-f]{3,8}\b|rgba?\(|color-mix\(/i;
+        const inUse = new Set<string>();
+        const painted: string[] = [];
+        for (const { name, css } of sheets) {
+          const clean = strip(
+            name === 'on-state.css'
+              ? css.slice(0, css.indexOf('@media (forced-colors: active)'))
+              : css
+          );
+          for (const m of clean.matchAll(/([^{}]+)\{([^{}]*)\}/g))
+            for (const d of m[2]!.matchAll(
+              /(?:^|;)\s*([a-z-]+)\s*:\s*([^;]+)/g
+            ))
+              // A custom property only reaches the screen through one of these.
+              if (!d[1]!.startsWith('--') && appColour.test(d[2]!)) {
+                if (/^(fill|stroke)$/.test(d[1]!))
+                  painted.push(m[1]!.replace(/\s+/g, ' ').trim());
+                else inUse.add(d[1]!);
+              }
+        }
+        const covers: Record<string, string> = {
+          background: 'background-color',
+          'background-color': 'background-color',
+          'background-image': 'background-image',
+          border: 'border-color',
+          'border-color': 'border-color',
+          'border-top': 'border-color',
+          'border-right': 'border-color',
+          'border-bottom': 'border-color',
+          'border-left': 'border-color',
+          'border-top-color': 'border-color',
+          'border-right-color': 'border-color',
+          'border-bottom-color': 'border-color',
+          'border-left-color': 'border-color',
+          outline: 'outline-color',
+          'outline-color': 'outline-color',
+          color: 'color',
+          'text-decoration-color': 'text-decoration-color',
+          'box-shadow': 'box-shadow',
+          'text-shadow': 'text-shadow',
+          'accent-color': 'accent-color',
+          'scrollbar-color': 'scrollbar-color',
+          filter: 'filter',
+          'mask-image': 'mask-image'
+        };
+        const missing = [...inUse].filter((property) => {
+          const target = covers[property];
+          if (target === 'mask-image') return false; // a mask's colour is never seen
+          return (
+            !target ||
+            !new RegExp(`(^|;)\\s*${target}\\s*:[^;]*!important`).test(
+              inner!.body
+            )
+          );
+        });
+        expect(missing).toEqual([]);
+        expect([...new Set(painted)].sort()).toEqual(
+          [
+            '.compact-tab.active svg',
+            '.drawing-paper',
+            '.drawing-strokes',
+            '.drawing-strokes polygon.is-filled',
+            '.drawing-texts',
+            '.drawing-view-outline',
+            '.drawing-view-label',
+            '.drawing-view-hit:hover',
+            '.drawing-view.is-selected .drawing-view-hit',
+            '.drawing-view.is-selected .drawing-view-label',
+            '.drawing-annotation-hit:hover',
+            '.drawing-annotation-hit.is-selected, .drawing-annotation-broken.is-selected .drawing-annotation-hit',
+            '.drawing-annotation-broken text',
+            '.drawing-annotation-preview',
+            '.drawing-annotation-preview .is-filled',
+            '.drawing-annotation-preview text',
+            '.drawing-pick-highlight',
+            '.drawing-section-preview',
+            '.drawing-sheet-image-pending',
+            '.drawing-section-ghost',
+            '.drawing-workspace.is-dark-paper .drawing-paper',
+            '.drawing-workspace.is-dark-paper .drawing-strokes',
+            '.drawing-workspace.is-dark-paper .drawing-strokes polygon.is-filled',
+            '.drawing-workspace.is-dark-paper .drawing-texts',
+            '.drawing-workspace.is-dark-paper .drawing-view-label',
+            '.motion-curve polyline',
+            '.command-bar-point-tip',
+            '.startup-mark-ghost',
+            '.startup-mark-sketch',
+            '.cube-face, .cube-corner, .cube-corner-hit',
+            '.cube-face, .cube-corner',
+            '.cube-face:hover, .cube-corner-target:hover .cube-corner',
+            '.cube-face:focus-visible, .cube-corner-target:has(.cube-corner-hit:focus-visible) .cube-corner',
+            '.cube-face-label'
+          ].sort()
+        );
+        for (const declaration of [
+          /forced-color-adjust:\s*none/,
+          /(^|;)\s*color:\s*inherit !important/,
+          /background-color:\s*transparent !important/,
+          /border-color:\s*currentColor !important/,
+          /text-decoration-color:\s*currentColor !important/,
+          /outline-color:\s*currentColor !important/,
+          /box-shadow:\s*none !important/
+        ])
+          expect(inner!.body).toMatch(declaration);
+        // Its own-ground parts take the palette's Canvas pair; inverted
+        // parts and badges the highlight pair the other way; fill marks the
+        // highlight text. Each outweighs the rule above.
+        const own = forced.find(({ body }) =>
+          /(^|;)\s*color:\s*CanvasText !important/.test(body)
+        );
+        expect(own?.body).toMatch(/background-color:\s*Canvas !important/);
+        expect(
+          parts(/\)\s*:is\((.*)\)$/.exec(own!.selector)![1]!).sort()
+        ).toEqual(
+          [
+            'input',
+            'select',
+            'textarea',
+            '.feature-flag.error',
+            '.assembly-row-flag',
+            '.assembly-interference-value.is-interference',
+            '.compact-row-alert',
+            '.compact-row-refused',
+            '.measurement-quality',
+            '.measurement-status',
+            '.measurement-row-actions',
+            '.measurement-row-editor',
+            '.pmi-editor',
+            '.start-tile-thumb',
+            '.start-tile-badge',
+            '.start-tile-copies',
+            '.start-tile-action',
+            '.start-tile-menu',
+            '.start-tile-merge-hint',
+            '.start-folder-rename-field'
+          ].sort()
+        );
+        const innerAt = forced.indexOf(inner!);
+        // Against the part that reaches the same kind of box: an element
+        // against the element form, a ::before or ::after against the
+        // heaviest pseudo-element form.
+        const heaviest = (list: string[]) =>
+          list
+            .map(specificity)
+            .reduce((max, next) => (compare(next, max) > 0 ? next : max));
+        const pseudo = (part: string) => /::(before|after)$/.test(part);
+        const heavier = (rule: { selector: string }) =>
+          parts(rule.selector).every((part) => {
+            const weight = heaviest(
+              innerParts.filter((inner) => pseudo(inner) === pseudo(part))
+            );
+            const order = compare(specificity(part), weight);
+            return (
+              order > 0 ||
+              (order === 0 &&
+                forced.indexOf(rule as (typeof forced)[number]) > innerAt)
+            );
+          });
+        expect(heavier(own!)).toBe(true);
+        for (const marker of [
+          /:is\(\.rail-count, \.assembly-kind-suggested\)/,
+          // The phone's pick box (a ::before) and the current tab's
+          // insertion bar.
+          /\.start-tile-select\[aria-checked='true'\]::before$/,
+          /:is\(\.drawing-sheet-tab\.is-drop-target\)::before$/,
+          />\s*:is\(i, \.history-dot\)$/,
+          /\.history-row-spinner$/,
+          /:is\(\.is-sketch, \.is-built-on-failed, \.suppressed, \.paused\)\s*\.history-dot$/
+        ]) {
+          const rule = forced.find(({ selector }) => marker.test(selector));
+          expect(rule, String(marker)).toBeDefined();
+          expect(rule!.body, String(marker)).toMatch(/!important/);
+          expect(heavier(rule!), String(marker)).toBe(true);
+        }
+        // No app colour anywhere in the block, and the opt-out only where
+        // every colour is then set here, or on a swatch (content).
+        expect(strip(onState.slice(at))).not.toMatch(/var\(--/);
+        expect(
+          forced
+            .filter(({ body }) => /forced-color-adjust/.test(body))
+            .map(({ selector }) => selector)
+        ).toEqual([
+          paint.selector,
+          inner!.selector,
+          '.object-color-swatch::before, .view-mode-rail-swatch'
+        ]);
+        expect(strip(onState.slice(0, at))).not.toMatch(/forced-color-adjust/);
+        expect(
+          readFileSync(join(components, 'modals.css'), 'utf8')
+        ).not.toMatch(/forced-color-adjust:\s*none/);
+      });
+
+      it('outweighs every app rule that paints an on state', () => {
+        // .rail-button.active.open (three classes) kept the app's blue fill
+        // over a two-class forced paint.
+        const limit = specificity(list);
+        const heavier = sheets.flatMap(({ name, css }) =>
+          rules(
+            name === 'on-state.css'
+              ? css.slice(0, css.indexOf('@media (forced-colors: active)'))
+              : css
+          ).flatMap(({ selector, body }) =>
+            /(^|;)\s*(color|background(-color)?|border(-[\w-]+)?-color)\s*:/.test(
+              body
+            )
+              ? parts(selector)
+                  .filter((part) =>
+                    ALL.some((on) => {
+                      const want = tokens(on);
+                      const have = tokens(part);
+                      return (
+                        want.length > 0 &&
+                        want.every((token) => have.includes(token)) &&
+                        compare(specificity(part), limit) > 0
+                      );
+                    })
+                  )
+                  .map((part) => `${name}: ${part}`)
+              : []
+          )
+        );
+        expect(heavier).toEqual([]);
+      });
+
+      it('rings focus inside the control, wherever the app draws its ring', () => {
+        const ring = forced.find(
+          ({ selector, body }) =>
+            /outline-color:\s*HighlightText/.test(body) &&
+            selector.includes('input:checked:focus-visible + .oz-segment')
+        );
+        expect(ring?.body).toMatch(/outline-offset:\s*-3px/);
+        const ringParts = parts(ring!.selector);
+        expect(
+          parts(/^:is\((.*)\):focus-visible$/.exec(ringParts[0]!)![1]!).sort()
+        ).toEqual([...ALL].sort());
+        // Every app ring on an on state, matched as the app matches it: on
+        // the control itself, or on a segment beside its focused input
+        // (Interface density kept its app ring, 1.9:1).
+        const appRings = sheets
+          .filter(({ name }) => name !== 'on-state.css')
+          .concat({ name: 'on-state.css', css: onState.slice(0, at) })
+          .flatMap(({ css }) =>
+            rules(css).flatMap(({ selector, body }) =>
+              /outline-color:\s*var\(--color-on-accent\)/.test(body)
+                ? parts(selector).map(tidy)
+                : []
+            )
+          )
+          .filter((part) => !/^:is\(/.test(part));
+        const covered = (part: string) =>
+          ringParts.includes(part) ||
+          ALL.includes(part.replace(/:focus-visible$/, ''));
+        expect(appRings.filter((part) => !covered(part))).toEqual([]);
+        // Inside a highlighted row, a part's ring is inside it too.
+        const inside = forced.find(
+          ({ selector, body }) =>
+            /\)\s*:focus-visible:not\(/.test(selector) &&
+            /outline-color:\s*HighlightText/.test(body)
+        );
+        expect(inside?.body).toMatch(/outline-offset:\s*-2px/);
+        expect(
+          parts(
+            /^:is\((.*)\)\s*:focus-visible:not\(/.exec(inside!.selector)![1]!
+          ).sort()
+        ).toEqual([...ALL].sort());
+        // An inverted part (the Library pick box, rollback, isolate, the
+        // fixed pin) rings in the highlight, inside its own fill: outside
+        // it, the ring lay on the row's highlight (1:1).
+        const inverted = forced.find(
+          ({ selector, body }) =>
+            selector.includes(".start-tile-select[aria-checked='true']") &&
+            /outline-color:\s*Highlight( !important)?;/.test(body)
+        );
+        expect(inverted?.body).toMatch(/outline-offset:\s*-3px/);
+        expect(inverted?.selector).toContain(
+          '.assembly-row-action.assembly-row-pin.is-on'
+        );
+        // On the phone the pick box's 44px target is bare, so its ring lies
+        // on the row's highlight: it takes the highlight text there (the
+        // Highlight ring was 1.5:1), and comes after the inverted ring.
+        const bareTarget = forced.findIndex(
+          ({ selector, body }) =>
+            selector.startsWith(".start-screen[data-shell='compact']") &&
+            selector.endsWith(".start-tile-select[aria-checked='true']") &&
+            /background-color:\s*transparent !important/.test(body)
+        );
+        const phoneRing = forced.findIndex(
+          ({ selector, body }) =>
+            selector.startsWith(".start-screen[data-shell='compact']") &&
+            selector.endsWith(
+              ".start-tile-select[aria-checked='true']:focus-visible"
+            ) &&
+            /outline-color:\s*HighlightText !important/.test(body)
+        );
+        expect(bareTarget).toBeGreaterThan(-1);
+        expect(phoneRing).toBeGreaterThan(forced.indexOf(inverted!));
+        // The view rail's count and a recommended kind's badge: inverted.
+        const badge = forced.find(({ selector }) =>
+          /:is\(\.rail-count, \.assembly-kind-suggested\)$/.test(selector)
+        );
+        expect(badge?.body).toMatch(
+          /color:\s*Highlight !important;\s*background-color:\s*HighlightText !important/
+        );
+      });
+
+      it('gives every on-accent mark the highlight text instead', () => {
+        // The quieter label, the rail dot, swatch rings, drop marks and the
+        // picked Library row's focus ring were app colours on the highlight.
+        // Each must be carried by a property a forced palette keeps: forced
+        // colors drop box-shadow, so a shadow ring changed nothing on screen.
+        const carries = (selector: string) =>
+          forced
+            .filter(({ selector: s }) => s.includes(selector))
+            .flatMap(({ body }) =>
+              [
+                ...body.matchAll(
+                  /(^|;)\s*([\w-]+)\s*:\s*[^;]*\b(HighlightText|Highlight|CanvasText)\b/g
+                )
+              ].map((m) => m[2]!)
+            );
+        for (const [mark, property] of [
+          ['.history-dot', /^background(-color)?$/],
+          ['.object-color-swatch::before', /^outline(-color)?$/],
+          ['.view-mode-rail-swatch', /^outline(-color)?$/],
+          ['.object-folder-row.selected.drop-target', /^outline(-color)?$/],
+          [
+            ':is(.drawing-sheet-tab.is-drop-target)::before',
+            /^background-color$/
+          ],
+          [
+            '.start-tile-project.is-selected.is-drop-target',
+            /^outline(-color)?$/
+          ],
+          [
+            '.start-tile-project.is-selected:has(.start-tile-open:focus-visible)',
+            /^outline(-color)?$/
+          ]
+        ] as const)
+          expect(
+            carries(mark).some((name) => property.test(name)),
+            mark
+          ).toBe(true);
+        // No cue in the block is a shadow; it may only clear one.
+        expect(
+          forced
+            .filter(({ body }) =>
+              [...body.matchAll(/box-shadow\s*:\s*([^;]+)/g)].some(
+                (m) => m[1]!.replace('!important', '').trim() !== 'none'
+              )
+            )
+            .map(({ selector }) => selector)
+        ).toEqual([]);
+        // A swatch's own fill is the model's colour; the app's shadow ring
+        // would come back with it, so it is cleared there too.
+        const swatch = forced.find(
+          ({ selector }) =>
+            selector === '.object-color-swatch::before, .view-mode-rail-swatch'
+        );
+        expect(swatch?.body).toMatch(/forced-color-adjust:\s*none/);
+        expect(swatch?.body).toMatch(/box-shadow:\s*none/);
+        expect(swatch?.body).toMatch(/outline:\s*1px solid CanvasText/);
+        // Unselected tiles and tabs keep a focus ring and an insertion bar too.
+        expect(
+          forced.find(
+            ({ selector }) =>
+              selector ===
+              '.start-tile-project:has(.start-tile-open:focus-visible)'
+          )?.body
+        ).toMatch(/outline:\s*2px solid CanvasText/);
+        // Outside a grid card (its thumbnail covered an inset ring), inside
+        // a list row.
+        expect(
+          forced.find(
+            ({ selector }) =>
+              selector ===
+              '.start-tile-project:has(.start-tile-open:focus-visible)'
+          )?.body
+        ).toMatch(/outline-offset:\s*2px/);
+        expect(
+          forced.find(
+            ({ selector }) =>
+              selector ===
+              '.start-tile-grid.is-list .start-tile-project:has(.start-tile-open:focus-visible)'
+          )?.body
+        ).toMatch(/outline-offset:\s*-2px/);
+        expect(
+          forced.find(
+            ({ selector }) =>
+              selector === '.drawing-sheet-tab.is-drop-target::before'
+          )?.body
+        ).toMatch(/background:\s*CanvasText/);
+      });
+    });
+
+    it("inverts the phone's pick box itself on a selected row", () => {
+      // The phone draws the box with ::before in a bare target; inverting
+      // the target left an accent tick on the accent box (1:1).
+      const css = readFileSync(join(components, 'on-state.css'), 'utf8');
+      const list = rules(css.split('@media (forced-colors: active)')[0]!);
+      const at = (selector: string) =>
+        list.findIndex((entry) => entry.selector === selector);
+      const box =
+        ".start-screen[data-shell='compact'] .start-tile-grid.is-list .start-tile-project.is-selected .start-tile-select[aria-checked='true']::before";
+      const target =
+        ".start-screen[data-shell='compact'] .start-tile-grid.is-list .start-tile-project.is-selected .start-tile-select[aria-checked='true']";
+      expect(list[at(box)]?.body).toMatch(
+        /background:\s*var\(--color-on-accent\)/
+      );
+      expect(list[at(target)]?.body).toMatch(/background:\s*transparent/);
+      // After the inverted-toggle rule it overrides.
+      const inverted = list.findIndex(
+        ({ selector, body }) =>
+          selector.includes(".start-tile-select[aria-checked='true']") &&
+          /background:\s*var\(--color-on-accent\)/.test(body) &&
+          !selector.includes('::before')
+      );
+      expect(at(target)).toBeGreaterThan(inverted);
+    });
+
+    it('sweeps every stylesheet for another tinted on state', () => {
+      // Left as they are, with reasons: the phone's own tray, tool tiles
+      // and mode items (their own pass); an assembly wizard's current step
+      // (progress, whose number is already the accent); the narrow Library
+      // strip's parent shelf (where the open folder lives, not the place
+      // itself); the activity log's newest entry (a marker, not a choice).
+      const LEFT = [
+        /^\.compact-/,
+        /\.compact-(tray|tool-tile|mode-item|tab|choice|menu-row|relation-chip|verb|filter-option|icon-button)\b/,
+        /^\.assembly-step\.is-active$/,
+        /\.start-shelf-tabs button\.is-parent/,
+        /^\.activity-log-entry\.current$/
+      ];
+      const ON_TOKEN =
+        /\.(active|is-on|is-active|on|is-selected|selected|current)\b|\.[\w-]+-selected\b|\[aria-(pressed|checked|selected)='true'\]|:checked/;
+      const tinted = sheets.flatMap(({ name, css }) =>
+        rules(css).flatMap(({ selector, body }) =>
+          /var\(--color-(selected-fill|accent-dim|selected-text)\)/.test(body)
+            ? parts(selector)
+                .filter(
+                  (part) =>
+                    ON_TOKEN.test(part.replace(/:not\([^)]*\)/g, '')) &&
+                    !LEFT.some((left) => left.test(part))
+                )
+                .map((part) => `${name}: ${part}`)
+            : []
+        )
+      );
+      expect(tinted).toEqual([]);
+    });
   });
 });

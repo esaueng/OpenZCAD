@@ -529,7 +529,7 @@
 }
 
 .row-suppression:hover,
-.row-rollback:hover,
+.row-rollback:not(.is-active):hover,
 .row-more:hover {
   color: var(--color-text);
   background: var(--color-surface-hover);
@@ -540,8 +540,8 @@
 }
 
 .row-rollback.is-active {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 /* No top rule: the section above already draws one with its border-bottom. */
@@ -649,14 +649,14 @@
   border-radius: var(--radius-sm);
 }
 
-.history-find-toggle:hover {
+.history-find-toggle:not([aria-pressed='true']):hover {
   color: var(--color-text);
   background: var(--color-surface-hover);
 }
 
 .history-find-toggle[aria-pressed='true'] {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 /* The header's repair summary (HistoryRepairChip). Only while a step needs
@@ -848,8 +848,8 @@
 
 .history-find-related[aria-pressed='true'],
 .history-find-problems[aria-pressed='true'] {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
   border-color: var(--color-accent);
 }
 

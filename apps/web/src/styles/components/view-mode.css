@@ -655,9 +655,9 @@
 }
 
 .measurement-radial-toggle button.active {
-  color: var(--color-accent-hi);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 /* The two picks, lettered as the viewport letters them. */
@@ -783,14 +783,14 @@
   cursor: pointer;
 }
 
-.measurement-readings button:hover {
+.measurement-readings button:not(.active):hover {
   color: var(--color-text);
   background: var(--color-surface-hover);
 }
 
 .measurement-readings button.active {
-  color: var(--color-accent-hi);
-  background: var(--color-accent-dim);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .measurement-reading-title {

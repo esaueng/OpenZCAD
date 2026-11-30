@@ -745,14 +745,14 @@ fieldset.field > legend {
   font-size: var(--fs-xs);
 }
 
-.plane-chip:hover {
+.plane-chip:not([aria-pressed='true']):hover {
   color: var(--color-text);
 }
 
 .plane-chip[aria-pressed='true'] {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 /* The picked face or edge measured, under its name. */

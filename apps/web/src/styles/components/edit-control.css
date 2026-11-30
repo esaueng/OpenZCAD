@@ -264,9 +264,9 @@
 }
 
 .keypad-units button.active {
-  color: var(--color-text);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 .keypad-units button:disabled {

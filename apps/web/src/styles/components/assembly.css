@@ -102,13 +102,14 @@
   cursor: pointer;
 }
 
-.assembly-pin:hover:not(:disabled) {
+.assembly-pin:not(.is-on):hover:not(:disabled) {
   color: var(--color-text);
 }
 
 .assembly-pin.is-on {
-  color: var(--color-selected-text);
-  background: var(--color-selected-fill);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 /* Fixed or not reads from the pin's shape as well as its colour: a fixed
@@ -425,7 +426,8 @@
 }
 
 .assembly-row-action.assembly-row-pin.is-on {
-  color: var(--color-accent);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 /* A bill of materials row's item number: the one a drawing balloon and
@@ -474,7 +476,7 @@
   cursor: pointer;
 }
 
-.assembly-row-action:hover:not(:disabled) {
+.assembly-row-action:not(.is-on):hover:not(:disabled) {
   color: var(--color-text);
   background: var(--color-surface);
 }
@@ -878,9 +880,9 @@
 }
 
 .assembly-kind-option.is-active {
-  color: var(--color-selected-text);
-  background: var(--color-selected-fill);
-  border-color: var(--color-accent-border);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 .assembly-kind-option.is-active .assembly-row-icon {

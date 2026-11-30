@@ -1808,13 +1808,13 @@
   cursor: pointer;
 }
 
-.analysis-segment:hover {
+.analysis-segment:not([aria-checked='true']):hover {
   color: var(--color-text);
 }
 
 .analysis-segment[aria-checked='true'] {
-  background: var(--color-accent-dim);
-  color: var(--color-accent-hi);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .analysis-field-wide label {

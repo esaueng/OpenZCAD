@@ -3224,8 +3224,8 @@ button.command-rail.is-suggested {
   }
 
   .tweak-sheet-tabs > button[aria-pressed='true'] {
-    color: var(--color-selected-text);
-    background: var(--color-selected-fill);
+    color: var(--color-on-accent);
+    background: var(--color-accent);
   }
 
   .tweak-sheet-tabs > .model-panel-action {

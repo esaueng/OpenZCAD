@@ -504,8 +504,8 @@
   text-overflow: ellipsis;
 }
 .sketch-workflow-snaps button[aria-pressed='true'] {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 .sketch-workflow-problems summary {
   cursor: pointer;
