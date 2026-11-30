@@ -1016,8 +1016,8 @@
 }
 
 .drawing-rail-button.active {
-  background: var(--color-accent-dim);
-  color: var(--color-selected-text);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
 }
 
 .drawing-rail-button:disabled {

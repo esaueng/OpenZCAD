@@ -359,8 +359,8 @@
 }
 
 .rail-button.active {
-  color: var(--color-selected-text);
-  background: var(--color-selected-fill);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 /* An active button whose panel is out: solid while the controls show,
@@ -611,9 +611,9 @@
 }
 
 .rail-section-flip[aria-pressed='true'] {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 .rail-section-position {

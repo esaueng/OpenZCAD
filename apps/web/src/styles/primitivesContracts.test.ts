@@ -280,6 +280,47 @@ describe('mode switch selection', () => {
   });
 });
 
+describe('rail buttons that are on', () => {
+  // Owner decision 6: a rail button that is on (a view toggle, the armed
+  // tool, a pressed selection verb) is the solid accent with the on-accent
+  // icon, as a chosen segment is; the tint stood 1.2:1 from the island.
+  const RAIL_ON = [
+    ['drawing.css', '.drawing-rail-button.active'],
+    ['quiet-stage.css', '.view-rail > button.active'],
+    ['quiet-stage.css', 'button.command-rail.active'],
+    ['quiet-stage.css', '.tweak-rail button.active'],
+    ['quiet-stage.css', '.workspace-column .sketch-rail button.active'],
+    [
+      'selection-rail.css',
+      "button.command-rail.selection-rail-verb[aria-pressed='true']"
+    ],
+    ['viewer.css', '.rail-button.active'],
+    ['viewer.css', ".rail-section-flip[aria-pressed='true']"]
+  ] as const;
+
+  it.each(RAIL_ON)('%s %s is the solid accent', (file, selector) => {
+    const body =
+      rules(readFileSync(join(components, file), 'utf8')).find(
+        (entry) => entry.selector === selector
+      )?.body ?? '';
+    expect(body).toMatch(/background:\s*var\(--color-accent\)/);
+    expect(body).toMatch(/color:\s*var\(--color-on-accent\)/);
+  });
+
+  it('lets no stylesheet tint an on rail button again', () => {
+    const tinted = sheets.flatMap(({ name, css }) =>
+      rules(css)
+        .filter(
+          ({ selector, body }) =>
+            RAIL_ON.some(([, on]) => selector.includes(on)) &&
+            /var\(--color-(selected-fill|accent-dim|selected-text)\)/.test(body)
+        )
+        .map(({ selector }) => `${name}: ${selector}`)
+    );
+    expect(tinted).toEqual([]);
+  });
+});
+
 describe('one icon stroke', () => {
   it('hands every lucide icon the shared stroke', () => {
     const main = readFileSync(join(src, 'main.tsx'), 'utf8');

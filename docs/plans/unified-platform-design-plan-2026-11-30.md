@@ -189,7 +189,11 @@ cross-fade in every layout.
      in one layout only; the pill button with the tray it belongs to.
    - The CSS class coverage contract (`test/css-class-coverage.test.ts`)
      covers the new primitives.
-3. **Desktop chrome restyle.**
+3. **Desktop chrome restyle**, with 2c's card and list row folded in
+   (owner, 2026-11-30): each is built as the surface it styles is
+   restyled. In parts: **3a** the mode switch (#2533), **3b** rail
+   buttons, **3c** selected list rows, then the cards, headers, hint lines
+   and the readout's toasts.
    - Segmented mode switch, panels and islands as soft cards, sentence-case
      headers, the hint lines removed.
    - Readout one-off messages to toast and activity log, lasting state kept
@@ -255,6 +259,13 @@ Decided 2026-11-30:
    The accent holds 5.9:1 and 6.3:1, and its label 6.7:1 and 8.0:1. Other
    selected states (rails, list rows, the mode switch) keep the tint until
    slice 3 gives each a mark that clears 3:1.
+6. The same rule reaches the other selected states (decided from a side
+   by side of tint, solid accent and an accent bar): the mode switch's
+   thumb, a rail button that is on, and a selected list row (History,
+   Objects, bodies, Assemble, the Library list) are each the solid accent
+   with the on-accent label, icon and values. The mode switch's thumb no
+   longer slides, since a moving accent thumb left its label, icon or ring
+   on the wrong ground for a moment.
 
 Reviewed before writing by `gpt-6.2-sol` (high effort). Its five findings
 are folded in as decisions 4–7 and slices 1, 4 and 9.

@@ -84,8 +84,8 @@
 /* The verbs keep the rail's look, not the old viewport chip's, whose
    rules (viewer.css) still style the refusal's parts on the dark stage. */
 button.command-rail.selection-rail-verb[aria-pressed='true'] {
-  color: var(--color-selected-text);
-  background: var(--color-selected-fill);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
   border-color: transparent;
 }
 

@@ -1666,9 +1666,9 @@
 }
 
 .view-rail > button.active {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 /* A count in the button's corner: parts, or parts hidden. The mini size,
@@ -1690,7 +1690,7 @@
 }
 
 .view-rail > button.active .rail-count {
-  color: var(--color-accent);
+  color: var(--color-on-accent);
 }
 
 .view-flyouts {
@@ -2287,8 +2287,8 @@ button.command-rail.is-primary {
 /* Hover rules on the rails skip `.active`: they out-ranked it, so pointing
    at the selected tool used to wash its fill out and read as deselecting. */
 button.command-rail.active {
-  color: var(--color-selected-text);
-  background: var(--color-selected-fill);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 /* A tool that does not act on the current pick is dimmed in place, never
@@ -3022,9 +3022,9 @@ button.command-rail.is-suggested {
 }
 
 .tweak-rail button.active {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 .tweak-rail button:disabled {
@@ -4348,9 +4348,9 @@ button.model-panel-grip[aria-expanded='true'] {
 }
 
 .workspace-column .sketch-rail button.active {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 .workspace-column .sketch-rail button:disabled {
