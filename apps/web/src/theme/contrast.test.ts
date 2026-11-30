@@ -232,9 +232,10 @@ describe.each([
 });
 
 describe('light theme coverage', () => {
-  // A colour or shadow the light block forgets keeps its dark value: a
-  // missing --shadow-3 would hang a 55% black shadow under every light
-  // dialog. Only these are shared by both themes on purpose.
+  // A colour, shadow or stage value the light block forgets keeps its dark
+  // value: a missing --shadow-3 would hang a 55% black shadow under every
+  // light dialog, a missing --stage-shadow-opacity a dark slab under the
+  // part. Only these are shared by both themes on purpose.
   const SHARED = new Set([
     // Composed from re-themed tokens, so they follow by themselves.
     '--color-surface-1',
@@ -263,12 +264,14 @@ describe('light theme coverage', () => {
     const block = tokens
       .slice(open + 1, tokens.indexOf('}', open))
       .replace(/\/\*[\s\S]*?\*\//g, '');
-    return [...block.matchAll(/(--(?:color|shadow)-[\w-]+)\s*:/g)].map(
-      (m) => m[1]!
-    );
+    return [
+      ...block.matchAll(
+        /(--(?:color|shadow|stage-shadow|thumbnail)-[\w-]+)\s*:/g
+      )
+    ].map((m) => m[1]!);
   }
 
-  it('re-declares every themed colour and shadow for the light theme', () => {
+  it('re-declares every themed colour, shadow and stage value for the light theme', () => {
     const light = new Set(names(":root[data-theme='light'] {"));
     expect(
       names(':root {').filter((name) => !SHARED.has(name) && !light.has(name))

@@ -234,37 +234,61 @@ describe('token reach', () => {
   it('draws no outline or dashed boundary from the melted selection edge', () => {
     // --color-accent-border melts into the selected fill (about 1.2:1 on
     // the light surfaces), so a focus ring, a drop target or an empty slot
-    // drawn from it all but vanishes; those draw from --color-accent.
+    // drawn from it all but vanishes; those draw from --color-accent. The
+    // dash may be set in a different declaration from the colour.
     const faint = stylesheets.flatMap(({ name, css }) =>
-      rules(css).flatMap(({ selector, body }) =>
-        [...body.matchAll(/(outline|border[\w-]*)\s*:\s*([^;]+);/g)]
-          .filter(
-            (m) =>
-              m[2]!.includes('var(--color-accent-border)') &&
-              (m[1] === 'outline' || /\b(dashed|dotted)\b/.test(m[2]!))
-          )
-          .map((m) => `${name}: ${selector} ${m[1]}`)
-      )
+      rules(css).flatMap(({ selector, body }) => {
+        const drawn = [
+          ...body.matchAll(/(border[\w-]*|outline[\w-]*)\s*:\s*([^;]+);/g)
+        ].filter((m) => m[2]!.includes('var(--color-accent-border)'));
+        const dashed = /\b(dashed|dotted)\b/.test(body);
+        return drawn
+          .filter((m) => dashed || m[1]!.startsWith('outline'))
+          .map((m) => `${name}: ${selector.replace(/\s+/g, ' ')} ${m[1]}`);
+      })
     );
     expect(faint).toEqual([]);
   });
 
+  // Focus states that also draw the melted edge but carry a ring of their
+  // own, with the reason.
+  const FOCUS_RING_ELSEWHERE: Record<string, string> = {
+    '.demo-card:focus-visible': 'keeps the global 2px accent outline',
+    '.start-tile-project:has(.start-tile-open:focus-visible)':
+      'draws a 2px accent box-shadow in the rule after it'
+  };
+
   it('marks keyboard focus with more than the melted selection edge', () => {
-    // A field whose focus shows only as a border drawn from it reads
-    // about 1.2:1 against its idle border. Rules shared with :hover are
-    // left out: their focus state carries its own ring.
+    // A field whose focus shows only as a border drawn from it reads about
+    // 1.2:1 against its idle border, also when the rule shares the border
+    // with :hover.
+    const seen = new Set<string>();
     const faint = stylesheets.flatMap(({ name, css }) =>
       rules(css)
-        .filter(
-          ({ selector, body }) =>
-            selectorList(selector).every((part) => part.includes(':focus')) &&
-            /(border[\w-]*|outline)\s*:[^;]*var\(--color-accent-border\)/.test(
-              body
-            )
+        .filter(({ body }) =>
+          /(border[\w-]*|outline[\w-]*)\s*:[^;]*var\(--color-accent-border\)/.test(
+            body
+          )
         )
-        .map(({ selector }) => `${name}: ${selector.replace(/\s+/g, ' ')}`)
+        .flatMap(({ selector }) =>
+          selectorList(selector)
+            .map((part) => part.replace(/\s+/g, ' ').trim())
+            .filter((part) => part.includes(':focus'))
+            .filter((part) => {
+              if (part in FOCUS_RING_ELSEWHERE) {
+                seen.add(part);
+                return false;
+              }
+              return true;
+            })
+            .map((part) => `${name}: ${part}`)
+        )
     );
     expect(faint).toEqual([]);
+    // An allowance that no longer matches is stale.
+    expect(
+      Object.keys(FOCUS_RING_ELSEWHERE).filter((part) => !seen.has(part))
+    ).toEqual([]);
   });
 
   it('sets tracked capitals through the eyebrow tokens', () => {
