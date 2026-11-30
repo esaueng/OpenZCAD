@@ -170,11 +170,21 @@ describe('shared segmented control', () => {
     );
     expect(primitive?.body).toMatch(/color:\s*var\(--color-on-accent\)/);
     expect(primitive?.body).toMatch(/background:\s*var\(--color-accent\)/);
-    // The focus ring stands clear of the accent fill it would touch.
+    // The ring stays inside its item, clear of a chosen neighbour's fill,
+    // and on a chosen item takes the label colour measured on the accent.
     const focus = rules(css).find(({ selector }) =>
-      selector.includes('.oz-segment:focus-visible')
+      /^\.oz-segment:focus-visible\s*,/.test(selector)
     );
-    expect(focus?.body).toMatch(/outline-offset:\s*2px/);
+    expect(focus?.body).toMatch(/outline-offset:\s*-2px/);
+    const chosenFocus = rules(css).find(({ selector }) =>
+      selector.includes('input:checked:focus-visible + .oz-segment')
+    );
+    expect(chosenFocus?.body).toMatch(
+      /outline-color:\s*var\(--color-on-accent\)/
+    );
+    // No fade between the chosen and unchosen colours.
+    const item = rules(css).find(({ selector }) => selector === '.oz-segment');
+    expect(item?.body).not.toMatch(/transition/);
   });
 });
 

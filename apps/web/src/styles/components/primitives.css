@@ -32,9 +32,9 @@
   border-radius: calc(var(--radius-md) - 2px);
   font-weight: var(--fw-regular);
   white-space: nowrap;
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out);
+  /* No colour transition: a chosen item's label and fill swap which is the
+     lighter, and a fade between them would pass through a moment where
+     the label does not read. */
 }
 
 /* A touch leaves :hover standing, so only a pointer that hovers lights an
@@ -86,11 +86,23 @@ input:checked + .oz-segment .oz-segment-detail {
   color: inherit;
 }
 
+/* The ring stays inside its item, so it never touches a chosen
+   neighbour's accent fill. On a chosen item it takes the label's colour,
+   which the contrast test holds to 4.5:1 on the accent. */
 .oz-segment:focus-visible,
 input:focus-visible + .oz-segment {
   outline: 2px solid var(--color-accent);
-  /* Clear of a chosen item's own accent fill, so the ring still reads. */
-  outline-offset: 2px;
+  outline-offset: -2px;
+}
+
+.oz-segment:is(
+    [aria-pressed='true'],
+    [aria-selected='true'],
+    [aria-checked='true']
+  ):focus-visible,
+input:checked:focus-visible + .oz-segment {
+  outline-color: var(--color-on-accent);
+  outline-offset: -4px;
 }
 
 .oz-segment:disabled,
