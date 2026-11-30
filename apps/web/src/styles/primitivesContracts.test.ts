@@ -2085,6 +2085,31 @@ describe('selected list rows', () => {
       });
     });
 
+    it("inverts the phone's pick box itself on a selected row", () => {
+      // The phone draws the box with ::before in a bare target; inverting
+      // the target left an accent tick on the accent box (1:1).
+      const css = readFileSync(join(components, 'on-state.css'), 'utf8');
+      const list = rules(css.split('@media (forced-colors: active)')[0]!);
+      const at = (selector: string) =>
+        list.findIndex((entry) => entry.selector === selector);
+      const box =
+        ".start-screen[data-shell='compact'] .start-tile-grid.is-list .start-tile-project.is-selected .start-tile-select[aria-checked='true']::before";
+      const target =
+        ".start-screen[data-shell='compact'] .start-tile-grid.is-list .start-tile-project.is-selected .start-tile-select[aria-checked='true']";
+      expect(list[at(box)]?.body).toMatch(
+        /background:\s*var\(--color-on-accent\)/
+      );
+      expect(list[at(target)]?.body).toMatch(/background:\s*transparent/);
+      // After the inverted-toggle rule it overrides.
+      const inverted = list.findIndex(
+        ({ selector, body }) =>
+          selector.includes(".start-tile-select[aria-checked='true']") &&
+          /background:\s*var\(--color-on-accent\)/.test(body) &&
+          !selector.includes('::before')
+      );
+      expect(at(target)).toBeGreaterThan(inverted);
+    });
+
     it('sweeps every stylesheet for another tinted on state', () => {
       // Left as they are, with reasons: the phone's own tray, tool tiles
       // and mode items (their own pass); an assembly wizard's current step

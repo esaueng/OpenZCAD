@@ -235,6 +235,24 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
   border-color: var(--color-on-accent);
 }
 
+/* On the phone the pick box is drawn by its ::before inside a bare 44px
+   target, so the inverted fill belongs on the box, not the target: the
+   accent box carried the accent tick at 1:1. */
+.start-screen[data-shell='compact']
+  .start-tile-grid.is-list
+  .start-tile-project.is-selected
+  .start-tile-select[aria-checked='true'] {
+  background: transparent;
+}
+
+.start-screen[data-shell='compact']
+  .start-tile-grid.is-list
+  .start-tile-project.is-selected
+  .start-tile-select[aria-checked='true']::before {
+  border-color: var(--color-on-accent);
+  background: var(--color-on-accent);
+}
+
 /* A pinned part's pin rests bare, as a glyph on the row. */
 .start-tile-grid.is-list
   .start-tile-project.is-selected
