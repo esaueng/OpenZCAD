@@ -442,6 +442,53 @@ describe.each([
     }
   });
 
+  it('keeps everything a selected list row holds legible on the accent', () => {
+    // on-state.css: a selected row is the solid accent with on-accent text.
+    const accent = palette['--color-accent']!;
+    const on = palette['--color-on-accent']!;
+    const surface = palette['--color-surface']!;
+    const failures: string[] = [];
+    const check = (label: string, ratio: number, floor: number) => {
+      if (ratio < floor) failures.push(`${label}: ${ratio.toFixed(2)}`);
+    };
+    // Labels, and an on toggle inverted on the row (accent on on-accent).
+    check('on-accent on the accent', contrastRatio(on, accent), 4.5);
+    // A control's hover or open wash: 16% on-accent over the accent.
+    check(
+      'on-accent on the hover wash',
+      contrastRatio(on, mix(on, accent, 0.16)),
+      4.5
+    );
+    // A step out of the build: the quieter on-accent.
+    check(
+      'quiet on-accent on the accent',
+      contrastRatio(mix(on, accent, 0.8), accent),
+      4.5
+    );
+    // A combined body's icon at 55% opacity is a mark.
+    check(
+      '55% on-accent icon on the accent',
+      contrastRatio(mix(on, accent, 0.55), accent),
+      3
+    );
+    // A warning or error mark's surface chip stands out from the row, and
+    // its hue reads on the chip.
+    check('surface chip on the accent', contrastRatio(surface, accent), 3);
+    for (const fg of [
+      '--color-warning',
+      '--color-error-text',
+      '--color-success',
+      '--color-text-muted'
+    ])
+      check(`${fg} on its chip`, contrastRatio(palette[fg]!, surface), 4.5);
+    check(
+      '--color-error glyph on its chip',
+      contrastRatio(palette['--color-error']!, surface),
+      3
+    );
+    expect(failures).toEqual([]);
+  });
+
   it('keeps the History repair chip and the first-failure row legible on their warning tints', () => {
     for (const [fg, weight] of [
       ['--color-warning', 0.13],

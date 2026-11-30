@@ -274,13 +274,13 @@
   cursor: pointer;
 }
 
-.drawing-sheet-item:hover {
+.drawing-sheet-item:not(.active):hover {
   background: var(--color-surface-hover);
 }
 
 .drawing-sheet-item.active {
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .drawing-field {

@@ -254,7 +254,9 @@ describe('token reach', () => {
   // own, with the reason.
   const FOCUS_RING_ELSEWHERE: Record<string, string> = {
     '.demo-card:focus-visible': 'keeps the global 2px accent outline',
-    '.start-tile-project:has(.start-tile-open:focus-visible)':
+    // Not on a picked tile: a picked list row is the solid accent, and
+    // on-state.css rings it inside in the on-accent.
+    '.start-tile-project:not(.is-selected):has(.start-tile-open:focus-visible)':
       'draws a 2px accent box-shadow in the rule after it, which the compact hover rule keeps (startScreenContracts.test.ts)'
   };
 

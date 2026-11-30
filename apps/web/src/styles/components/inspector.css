@@ -624,14 +624,14 @@ fieldset.field > legend {
   font-size: var(--fs-sm);
 }
 
-.pick-row:hover {
+.pick-row:not(.selected):hover {
   background: var(--color-surface-hover);
 }
 
 .pick-row.selected {
-  color: var(--color-text);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 .pick-order {

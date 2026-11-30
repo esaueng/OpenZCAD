@@ -3024,7 +3024,8 @@
 }
 
 .compact-row.is-selected .compact-row-face {
-  background: var(--color-accent-dim);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .compact-row-grip {
