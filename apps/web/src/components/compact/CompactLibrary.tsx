@@ -410,7 +410,10 @@ export default function CompactLibrary({
               {entry.label}
             </span>
             {counts && counts[entry.shelf] > 0 ? (
-              <span className="compact-segment-count" aria-hidden="true">
+              <span
+                className="compact-segment-count oz-segment-detail"
+                aria-hidden="true"
+              >
                 {counts[entry.shelf]}
               </span>
             ) : null}

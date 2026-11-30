@@ -151,10 +151,9 @@
   white-space: nowrap;
 }
 
+/* Painted as the segment's detail (primitives.css). */
 .compact-segment-count {
-  color: var(--color-text-subtle);
   font-size: 13px;
-  font-variant-numeric: tabular-nums;
 }
 
 .compact-segment:focus-visible,

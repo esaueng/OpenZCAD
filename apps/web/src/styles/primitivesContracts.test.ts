@@ -88,13 +88,38 @@ describe('shared segmented control', () => {
             ({ selector, body }) =>
               SEGMENTED.some((host) => selector.includes(host.item)) &&
               selected.test(selector) &&
-              /(^|;)\s*(color|background(-color)?|box-shadow|border-color)\s*:/.test(
+              // Custom properties too: a host that reset the fill token
+              // would erase the tint without naming a colour property.
+              /(^|;)\s*(color|background(-color)?|box-shadow|border-color|--[\w-]+)\s*:/.test(
                 body
               )
           )
           .map(({ selector }) => `${name}: ${selector}`)
       );
     expect(repainted).toEqual([]);
+  });
+
+  it("lets no host repaint an item's secondary text", () => {
+    // The detail takes the selected text on a chosen item; a host colour
+    // would undo that (a subtle count read 4.43:1 on the dark fill).
+    const painted = sheets
+      .filter(({ name }) => name !== 'primitives.css')
+      .flatMap(({ name, css }) =>
+        rules(css)
+          .filter(
+            ({ selector, body }) =>
+              /\.compact-segment-count|\.oz-segment-detail/.test(selector) &&
+              /(^|;)\s*color\s*:/.test(body)
+          )
+          .map(({ selector }) => `${name}: ${selector}`)
+      );
+    expect(painted).toEqual([]);
+    const inherit = rules(
+      readFileSync(join(components, 'primitives.css'), 'utf8')
+    ).find(({ selector }) =>
+      selector.includes('input:checked + .oz-segment .oz-segment-detail')
+    );
+    expect(inherit?.body).toMatch(/color:\s*inherit/);
   });
 
   it('draws the selection as the tested tinted fill', () => {

@@ -64,6 +64,24 @@ input:checked + .oz-segment {
   font-weight: var(--fw-semibold);
 }
 
+/* Secondary text inside an item (a shelf's count): quieter at rest, and the
+   selected text once its item is chosen, which the contrast test measures
+   on the fill; the subtle grey fell under 4.5:1 there. */
+.oz-segment-detail {
+  color: var(--color-text-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.oz-segment:is(
+    [aria-pressed='true'],
+    [aria-selected='true'],
+    [aria-checked='true']
+  )
+  .oz-segment-detail,
+input:checked + .oz-segment .oz-segment-detail {
+  color: inherit;
+}
+
 .oz-segment:focus-visible,
 input:focus-visible + .oz-segment {
   outline: 2px solid var(--color-accent);
