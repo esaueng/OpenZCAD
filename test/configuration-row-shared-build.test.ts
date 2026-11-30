@@ -9,6 +9,7 @@ import {
   addConfigurationColumn,
   addConfigurationRow,
   attachDerivedState,
+  bodyDependents,
   booleanBodies,
   buildConfigurationRowWith,
   createConfigurations,
@@ -24,6 +25,7 @@ import {
   updateSketchObjects
 } from '@openzcad/document-core';
 import { commandFactories } from '@openzcad/command-system';
+import { publishScript } from '@openzcad/scripting';
 import {
   frameForPlaneRef,
   projectEdgeToSketch,
@@ -1974,6 +1976,139 @@ describe(
       await expect(adapter.exportStl(document, [boss])).rejects.toThrow(
         /^Export refused: Boss is shown in configuration “Large”/
       );
+    });
+  }
+);
+
+describe(
+  'review of #2477 at 70a7142: the body-seeded walk reads every step of the history',
+  { timeout: 180_000 },
+  () => {
+    it('refuses a suppressed trim that passes a union holding a failing pin through (P1)', async () => {
+      // A 30 mm block united with Boss, the tool kept; Boss shows Large,
+      // which fails. The union stands under the suppressed Trim's result
+      // id, Small's Boss out to x = 32.
+      const { document: base, boss } = fixture({
+        pinned: false,
+        conflict: true
+      });
+      const blocked = addPrimitiveFeature(base, {
+        name: 'Block',
+        bodyName: 'Block',
+        primitiveKind: 'box',
+        dimensions: { width: 30, height: 6, depth: 6 }
+      });
+      const block = blocked.bodyOrder.at(-1)!;
+      const united = booleanBodies(blocked, {
+        name: 'Union',
+        operation: 'union',
+        targetBodyIds: [block, boss],
+        keepOriginals: 'tools'
+      });
+      // "Trim" subtracts a cutter from the union, but is suppressed: it
+      // hands the union on under its own result id (ADR-017).
+      const cut = addPrimitiveFeature(united.document, {
+        name: 'Cutter',
+        bodyName: 'Cutter',
+        primitiveKind: 'box',
+        dimensions: { width: 2, height: 2, depth: 2 }
+      });
+      const cutter = cut.bodyOrder.at(-1)!;
+      const trim = booleanBodies(cut, {
+        name: 'Trim',
+        operation: 'subtract',
+        targetBodyIds: [united.bodyId, cutter]
+      });
+      const trimmed = trim.bodyId;
+      const trimFeature = listNodesByKind(trim.document, 'feature').find(
+        (node) => node.bodyId === trimmed
+      )!;
+      let document: ProjectDocument = {
+        ...trim.document,
+        nodes: {
+          ...trim.document.nodes,
+          [trimFeature.id]: {
+            ...trimFeature,
+            metadata: { ...trimFeature.metadata, suppressed: true }
+          }
+        }
+      };
+      // Following the model, the Trim's id holds the whole union.
+      const free = await stepBounds(
+        await adapter.exportStep(document, [trimmed])
+      );
+      expect(Math.max(...free.map((box) => box[3]!))).toBeCloseTo(32, 6);
+      document = updateAssemblyComponent(document, {
+        componentId: 'c_boss',
+        configurationId: 'row_large'
+      });
+      const refused =
+        /^Export refused: Boss is shown in configuration “Large”, which cannot be built: Distance is /;
+      const plan = await adapter.planExactExport(document, {
+        rowId: null,
+        bodyIds: [trimmed]
+      });
+      expect(plan).toMatchObject({ bodyIds: [] });
+      expect(plan.refusal).toMatch(refused);
+      await expect(adapter.exportStl(document, [trimmed])).rejects.toThrow(
+        refused
+      );
+    });
+
+    it('exports past a scripted custom feature on another body, a dependent only of its own target (P2)', async () => {
+      // Boss shows Large, which builds. A rounded tray is scripted on a
+      // separate plate later in history.
+      const { document: base, boss, stop } = fixture();
+      const plated = addPrimitiveFeature(base, {
+        name: 'Plate',
+        bodyName: 'Plate',
+        primitiveKind: 'box',
+        dimensions: { width: 40, height: 30, depth: 20 }
+      });
+      const plate = plated.bodyOrder.at(-1)!;
+      const published = publishScript(
+        [
+          'script "openzcad.test/rounded-tray" "1.0.0" api 1 {',
+          '  input round: length = `5 mm`',
+          '  input wall: length = `2 mm`',
+          '  pick corners: edges 4 = edges().type("line").axis("z")',
+          '  step fillet { edges: #corners, radius: `round` }',
+          '  pick top: face = faces().normal("z").max("z")',
+          '  step shell { faces: #top, thickness: `wall` }',
+          '}'
+        ].join('\n')
+      );
+      expect(
+        published.diagnostics.filter((entry) => entry.severity === 'error')
+      ).toEqual([]);
+      const tray = commandFactories.customFeature({
+        name: 'Tray',
+        targetBodyId: plate,
+        script: published.script!,
+        inputs: {}
+      });
+      tray.validate(plated);
+      const document = tray.apply(plated);
+      const trayFeature = listNodesByKind(document, 'feature').find(
+        (node) => node.data.featureKind === 'custom-feature'
+      )!;
+      // Stop alone is written.
+      await expect(adapter.exportStl(document, [stop])).resolves.toMatch(
+        /^solid /
+      );
+      const plan = await adapter.planExactExport(document, {
+        rowId: null,
+        bodyIds: [stop]
+      });
+      expect(plan).toMatchObject({ refusal: null, bodyIds: [stop] });
+      // The tray depends on the plate, never on Boss; on its own target it
+      // is a dependent, as a fillet would be.
+      expect(
+        bodyDependents(document, boss).bodies.has(trayFeature.bodyId!)
+      ).toBe(false);
+      expect(
+        bodyDependents(document, plate).bodies.has(trayFeature.bodyId!)
+      ).toBe(true);
     });
   }
 );

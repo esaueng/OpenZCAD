@@ -88,8 +88,24 @@ const HANDLED_FEATURE_KINDS: ReadonlySet<FeatureKind> = new Set<FeatureKind>([
   'datum-plane',
   'datum-axis',
   'datum-point',
-  'datum-csys'
+  'datum-csys',
+  // L15: a script's steps (fillets, chamfers, shells) run on its target
+  // body alone, picked by queries on that body; its inputs are values.
+  'custom-feature'
 ]);
+
+/** Whether `value` names, anywhere inside it, an id one of `sets` holds. */
+function namesAffected(
+  value: unknown,
+  sets: readonly ReadonlySet<string>[]
+): boolean {
+  if (typeof value === 'string') return sets.some((set) => set.has(value));
+  if (Array.isArray(value))
+    return value.some((entry) => namesAffected(entry, sets));
+  if (value !== null && typeof value === 'object')
+    return Object.values(value).some((entry) => namesAffected(entry, sets));
+  return false;
+}
 
 function assertAllFeatureKindsHandled(kind: FeatureKind): void {
   if (!HANDLED_FEATURE_KINDS.has(kind)) {
@@ -281,195 +297,207 @@ export function affectedFeatureTargets(
     const data = feature.data;
     let affected = false;
 
-    assertAllFeatureKindsHandled(data.featureKind);
-    switch (data.featureKind) {
-      case 'sketch': {
-        const sketch = sketches.get(data.sketchId);
-        const planeRef = sketch?.planeRef;
-        if (
-          (planeRef?.type === 'face' || planeRef?.type === 'datum') &&
-          planeAffected(planeRef as DatumPlaneSource)
-        ) {
-          affectedSketches.add(data.sketchId);
-        } else if (sketch) {
-          // A linked projection follows its source body: where that body
-          // stands in for a failed step, so does the edge the sketch reads,
-          // though the projection itself resolves.
-          const following = sketchEntitiesFollowing(
-            document,
-            sketch,
-            (bodyId) => affectedBodies.has(bodyId)
-          );
-          if (following.size > 0)
-            projectingSketches.set(data.sketchId, { sketch, following });
+    if (!HANDLED_FEATURE_KINDS.has(data.featureKind)) {
+      // An export's scope (`bodyDependents`) never throws for a kind this
+      // walk does not know yet: such a step is a dependent when its data
+      // names anything affected, the most it could read. An edit is still
+      // refused, so a new kind is not validated by a guess.
+      if (!options.body) assertAllFeatureKindsHandled(data.featureKind);
+      affected = namesAffected(data, [
+        affectedBodies,
+        affectedSketches,
+        affectedDatums
+      ]);
+    } else
+      switch (data.featureKind) {
+        case 'sketch': {
+          const sketch = sketches.get(data.sketchId);
+          const planeRef = sketch?.planeRef;
+          if (
+            (planeRef?.type === 'face' || planeRef?.type === 'datum') &&
+            planeAffected(planeRef as DatumPlaneSource)
+          ) {
+            affectedSketches.add(data.sketchId);
+          } else if (sketch) {
+            // A linked projection follows its source body: where that body
+            // stands in for a failed step, so does the edge the sketch reads,
+            // though the projection itself resolves.
+            const following = sketchEntitiesFollowing(
+              document,
+              sketch,
+              (bodyId) => affectedBodies.has(bodyId)
+            );
+            if (following.size > 0)
+              projectingSketches.set(data.sketchId, { sketch, following });
+          }
+          continue;
         }
-        continue;
+        case 'datum-plane': {
+          const { definition } = data;
+          if (
+            datumPlaneSources(definition).some(planeAffected) ||
+            datumPointSources(definition).some(pointAffected) ||
+            datumRefsAffected(data)
+          )
+            affectedDatums.add(feature.featureId);
+          continue;
+        }
+        case 'datum-axis': {
+          const { definition } = data;
+          if (
+            datumAxisPlaneSources(definition).some(planeAffected) ||
+            datumAxisPointSources(definition).some(pointAffected) ||
+            datumRefsAffected(data) ||
+            ((definition.kind === 'edge' || definition.kind === 'cylinder') &&
+              affectedBodies.has(definition.source.bodyId))
+          )
+            affectedDatums.add(feature.featureId);
+          continue;
+        }
+        case 'datum-point': {
+          const { definition } = data;
+          if (
+            datumPointDefinitionPlaneSources(definition).some(planeAffected) ||
+            datumPointDefinitionPointSources(definition).some(pointAffected) ||
+            datumRefsAffected(data) ||
+            (definition.kind === 'axis-plane' &&
+              affectedDatums.has(definition.axis.datumFeatureId)) ||
+            ((definition.kind === 'edge-midpoint' ||
+              definition.kind === 'arc-center') &&
+              affectedBodies.has(definition.source.bodyId))
+          )
+            affectedDatums.add(feature.featureId);
+          continue;
+        }
+        case 'datum-csys': {
+          const { definition } = data;
+          if (
+            datumCsysPlaneSources(definition).some(planeAffected) ||
+            datumCsysPointSources(definition).some(pointAffected) ||
+            datumRefsAffected(data)
+          )
+            affectedDatums.add(feature.featureId);
+          continue;
+        }
+        case 'sheet-metal':
+          // The blank's sketch, and each bend line's (it may be another's).
+          affected =
+            affectedSketches.has(data.sketchId) ||
+            data.bends.some((bend) => affectedSketches.has(bend.line.sketchId));
+          break;
+        case 'extrude':
+          affected =
+            affectedSketches.has(data.sketchId) ||
+            (data.targetBodyId !== undefined &&
+              affectedBodies.has(data.targetBodyId)) ||
+            // F01 (v29): a to-face extent reads its face's body here.
+            (data.toFace !== undefined && planeAffected(data.toFace)) ||
+            // F01 (v131): so does a curved face.
+            (data.toSurface !== undefined &&
+              affectedBodies.has(data.toSurface.bodyId));
+          break;
+        case 'revolve':
+          affected =
+            affectedSketches.has(data.sketchId) ||
+            (data.axisRef !== undefined &&
+              affectedDatums.has(data.axisRef.datumFeatureId));
+          break;
+        case 'loft':
+          affected = data.sections.some((section) =>
+            affectedSketches.has(section.sketchId)
+          );
+          break;
+        case 'sweep':
+          affected =
+            affectedSketches.has(data.profile.sketchId) ||
+            affectedSketches.has(data.path.sketchId) ||
+            (data.guide !== undefined &&
+              affectedSketches.has(data.guide.sketchId));
+          break;
+        case 'helical-sweep':
+          affected = affectedSketches.has(data.profile.sketchId);
+          break;
+        case 'boolean':
+          affected = data.targetBodyIds.some((bodyId) =>
+            affectedBodies.has(bodyId)
+          );
+          break;
+        case 'split':
+        case 'mirror':
+          affected =
+            affectedBodies.has(data.targetBodyId) ||
+            (isDatumPlaneRef(data.plane) &&
+              affectedDatums.has(data.plane.datumFeatureId));
+          break;
+        case 'rib':
+          affected =
+            affectedBodies.has(data.targetBodyId) ||
+            affectedSketches.has(data.profile.sketchId);
+          break;
+        case 'wrap':
+          affected =
+            affectedBodies.has(data.targetBodyId) ||
+            affectedSketches.has(data.sketchId);
+          break;
+        case 'hole':
+        case 'transform':
+        case 'shell':
+        case 'solid-offset':
+        case 'draft':
+        case 'thicken':
+        case 'fillet':
+        case 'chamfer':
+        case 'pattern':
+        case 'direct-edit':
+        case 'custom-feature':
+          affected =
+            affectedBodies.has(data.targetBodyId) ||
+            featureDatumAxisRefs(data).some((ref) =>
+              affectedDatums.has(ref.datumFeatureId)
+            ) ||
+            datumRefsAffected(data) ||
+            // M02: a pattern on sketch points moves with its sketch, and so
+            // does an M01 hole drilled at them.
+            ((data.featureKind === 'pattern' || data.featureKind === 'hole') &&
+              data.points !== undefined &&
+              affectedSketches.has(data.points.sketchId)) ||
+            // M02: a pattern along a path moves with its sketch's curves.
+            (data.featureKind === 'pattern' &&
+              data.path !== undefined &&
+              affectedSketches.has(data.path.sketchId)) ||
+            // M02 (schema v115): a mirror pattern moves with its datum plane.
+            (data.featureKind === 'pattern' &&
+              data.mirrorPlane !== undefined &&
+              isDatumPlaneRef(data.mirrorPlane) &&
+              affectedDatums.has(data.mirrorPlane.datumFeatureId));
+          break;
+        case 'gear':
+          affected =
+            data.targetBodyId !== undefined &&
+            affectedBodies.has(data.targetBodyId);
+          break;
+        case 'thread':
+          affected = affectedBodies.has(data.targetBodyId);
+          break;
+        case 'standard-part': {
+          // M17 (schema v71): a part in a hole moves with the hole, whose
+          // result body is affected when the hole is.
+          const hole = data.hole
+            ? features.find(
+                (candidate) => candidate.featureId === data.hole!.featureId
+              )
+            : undefined;
+          affected =
+            hole !== undefined &&
+            (hole.featureId === source.featureId ||
+              (hole.bodyId !== undefined && affectedBodies.has(hole.bodyId)));
+          break;
+        }
+        case 'primitive':
+        case 'imported-mesh':
+        case 'imported-step':
+          break;
       }
-      case 'datum-plane': {
-        const { definition } = data;
-        if (
-          datumPlaneSources(definition).some(planeAffected) ||
-          datumPointSources(definition).some(pointAffected) ||
-          datumRefsAffected(data)
-        )
-          affectedDatums.add(feature.featureId);
-        continue;
-      }
-      case 'datum-axis': {
-        const { definition } = data;
-        if (
-          datumAxisPlaneSources(definition).some(planeAffected) ||
-          datumAxisPointSources(definition).some(pointAffected) ||
-          datumRefsAffected(data) ||
-          ((definition.kind === 'edge' || definition.kind === 'cylinder') &&
-            affectedBodies.has(definition.source.bodyId))
-        )
-          affectedDatums.add(feature.featureId);
-        continue;
-      }
-      case 'datum-point': {
-        const { definition } = data;
-        if (
-          datumPointDefinitionPlaneSources(definition).some(planeAffected) ||
-          datumPointDefinitionPointSources(definition).some(pointAffected) ||
-          datumRefsAffected(data) ||
-          (definition.kind === 'axis-plane' &&
-            affectedDatums.has(definition.axis.datumFeatureId)) ||
-          ((definition.kind === 'edge-midpoint' ||
-            definition.kind === 'arc-center') &&
-            affectedBodies.has(definition.source.bodyId))
-        )
-          affectedDatums.add(feature.featureId);
-        continue;
-      }
-      case 'datum-csys': {
-        const { definition } = data;
-        if (
-          datumCsysPlaneSources(definition).some(planeAffected) ||
-          datumCsysPointSources(definition).some(pointAffected) ||
-          datumRefsAffected(data)
-        )
-          affectedDatums.add(feature.featureId);
-        continue;
-      }
-      case 'sheet-metal':
-        // The blank's sketch, and each bend line's (it may be another's).
-        affected =
-          affectedSketches.has(data.sketchId) ||
-          data.bends.some((bend) => affectedSketches.has(bend.line.sketchId));
-        break;
-      case 'extrude':
-        affected =
-          affectedSketches.has(data.sketchId) ||
-          (data.targetBodyId !== undefined &&
-            affectedBodies.has(data.targetBodyId)) ||
-          // F01 (v29): a to-face extent reads its face's body here.
-          (data.toFace !== undefined && planeAffected(data.toFace)) ||
-          // F01 (v131): so does a curved face.
-          (data.toSurface !== undefined &&
-            affectedBodies.has(data.toSurface.bodyId));
-        break;
-      case 'revolve':
-        affected =
-          affectedSketches.has(data.sketchId) ||
-          (data.axisRef !== undefined &&
-            affectedDatums.has(data.axisRef.datumFeatureId));
-        break;
-      case 'loft':
-        affected = data.sections.some((section) =>
-          affectedSketches.has(section.sketchId)
-        );
-        break;
-      case 'sweep':
-        affected =
-          affectedSketches.has(data.profile.sketchId) ||
-          affectedSketches.has(data.path.sketchId) ||
-          (data.guide !== undefined &&
-            affectedSketches.has(data.guide.sketchId));
-        break;
-      case 'helical-sweep':
-        affected = affectedSketches.has(data.profile.sketchId);
-        break;
-      case 'boolean':
-        affected = data.targetBodyIds.some((bodyId) =>
-          affectedBodies.has(bodyId)
-        );
-        break;
-      case 'split':
-      case 'mirror':
-        affected =
-          affectedBodies.has(data.targetBodyId) ||
-          (isDatumPlaneRef(data.plane) &&
-            affectedDatums.has(data.plane.datumFeatureId));
-        break;
-      case 'rib':
-        affected =
-          affectedBodies.has(data.targetBodyId) ||
-          affectedSketches.has(data.profile.sketchId);
-        break;
-      case 'wrap':
-        affected =
-          affectedBodies.has(data.targetBodyId) ||
-          affectedSketches.has(data.sketchId);
-        break;
-      case 'hole':
-      case 'transform':
-      case 'shell':
-      case 'solid-offset':
-      case 'draft':
-      case 'thicken':
-      case 'fillet':
-      case 'chamfer':
-      case 'pattern':
-      case 'direct-edit':
-        affected =
-          affectedBodies.has(data.targetBodyId) ||
-          featureDatumAxisRefs(data).some((ref) =>
-            affectedDatums.has(ref.datumFeatureId)
-          ) ||
-          datumRefsAffected(data) ||
-          // M02: a pattern on sketch points moves with its sketch, and so
-          // does an M01 hole drilled at them.
-          ((data.featureKind === 'pattern' || data.featureKind === 'hole') &&
-            data.points !== undefined &&
-            affectedSketches.has(data.points.sketchId)) ||
-          // M02: a pattern along a path moves with its sketch's curves.
-          (data.featureKind === 'pattern' &&
-            data.path !== undefined &&
-            affectedSketches.has(data.path.sketchId)) ||
-          // M02 (schema v115): a mirror pattern moves with its datum plane.
-          (data.featureKind === 'pattern' &&
-            data.mirrorPlane !== undefined &&
-            isDatumPlaneRef(data.mirrorPlane) &&
-            affectedDatums.has(data.mirrorPlane.datumFeatureId));
-        break;
-      case 'gear':
-        affected =
-          data.targetBodyId !== undefined &&
-          affectedBodies.has(data.targetBodyId);
-        break;
-      case 'thread':
-        affected = affectedBodies.has(data.targetBodyId);
-        break;
-      case 'standard-part': {
-        // M17 (schema v71): a part in a hole moves with the hole, whose
-        // result body is affected when the hole is.
-        const hole = data.hole
-          ? features.find(
-              (candidate) => candidate.featureId === data.hole!.featureId
-            )
-          : undefined;
-        affected =
-          hole !== undefined &&
-          (hole.featureId === source.featureId ||
-            (hole.bodyId !== undefined && affectedBodies.has(hole.bodyId)));
-        break;
-      }
-      case 'primitive':
-      case 'imported-mesh':
-      case 'imported-step':
-        break;
-    }
 
     if (!affected && projectingSketches.size > 0) {
       for (const sketchId of namedSketchIds(data)) {
@@ -575,8 +603,9 @@ export function reorderFeatureTargets(
  * alone: a later feature on it, a Boolean it is any operand of (its tools
  * kept or consumed), a mirror, pattern or split of it, a sketch on one of
  * its faces or on a datum standing on it, and what reads a linked
- * projection of its edges. An unlinked projection keeps its own geometry
- * and is not a dependent. A body no feature of the document makes stands
+ * projection of its edges, and the result id of a suppressed step that
+ * passes one of those through. An unlinked projection keeps its own
+ * geometry and is not a dependent. A body no feature of the document makes stands
  * alone.
  */
 export function bodyDependents(
@@ -587,8 +616,11 @@ export function bodyDependents(
   const bodies = new Set<BodyId>([bodyId]);
   const features: FeatureId[] = [];
   if (!body) return { bodies, features };
+  // A manually suppressed step that hands an affected body on under its
+  // own result id (ADR-017) stands for it there: that id is a dependent.
   for (const target of affectedFeatureTargets(document, body.featureId, {
-    body: bodyId
+    body: bodyId,
+    standIns: true
   })) {
     bodies.add(target.resultBodyId);
     if (target.dependent && !features.includes(target.featureId))
