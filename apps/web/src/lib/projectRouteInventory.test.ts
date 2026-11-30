@@ -63,6 +63,9 @@ const INVENTORY: Record<string, typeof PREFIX | readonly Sample[]> = {
   '/api/account/deletion-preview': [['/api/account/deletion-preview', 'read']],
   '/api/account/export': [['/api/account/export', 'read']],
   '/api/account/storage': [['/api/account/storage', 'read']],
+  '/api/assistant/credits/refunds': [
+    ['/api/assistant/credits/refunds', 'none', ['POST']]
+  ],
   '/api/assistant/status': [['/api/assistant/status', 'read']],
   '/api/auth/config': [['/api/auth/config', 'read']],
   '/api/auth/desktop/approve': [['/api/auth/desktop/approve', 'none']],

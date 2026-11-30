@@ -92,6 +92,8 @@ function urlOf(url: RequestInfo | URL): string {
 interface Sent {
   url: string;
   headers: Headers;
+  /** The retry binding, from the query. */
+  query: Record<string, string>;
   body: Record<string, unknown>;
 }
 
@@ -103,6 +105,9 @@ function serve(...responses: (() => Response)[]) {
       sent.push({
         url: urlOf(url),
         headers: new Headers(init?.headers),
+        query: Object.fromEntries(
+          new URL(urlOf(url), 'https://openzcad.test').searchParams
+        ),
         body: init?.body
           ? (JSON.parse(init.body as string) as Record<string, unknown>)
           : {}
@@ -138,13 +143,14 @@ describe('the message’s one free retry', () => {
       kind: 'patch'
     });
     expect(sent).toHaveLength(2);
-    expect(sent[0]!.body).not.toHaveProperty('retryOf');
-    expect(sent[0]!.body).not.toHaveProperty('retryReason');
+    expect(sent[0]!.query).toEqual({});
     expect(sent[0]!.body.retryAttempt).toBe(0);
+    expect(sent[1]!.query).toEqual({ retryOf: FIRST, retryReason: 'provider' });
+    // Nothing the body's exact field list (an encrypted project's consent)
+    // does not name.
+    expect(sent[1]!.body).not.toHaveProperty('retryOf');
     expect(sent[1]!.body).toMatchObject({
       retryAttempt: 1,
-      retryOf: FIRST,
-      retryReason: 'provider',
       // A provider failure retries the request unchanged.
       prompt: input.prompt
     });
@@ -171,7 +177,7 @@ describe('the message’s one free retry', () => {
       }
     );
     expect(check).toHaveBeenCalledTimes(2);
-    expect(sent[1]!.body).toMatchObject({
+    expect(sent[1]!.query).toEqual({
       retryOf: FIRST,
       retryReason: 'preflight'
     });
@@ -246,7 +252,7 @@ describe('the message’s one free retry', () => {
     await expect(streamAssistantReply(input)).resolves.toMatchObject({
       kind: 'patch'
     });
-    expect(sent[1]!.body.retryReason).toBe('invalid');
+    expect(sent[1]!.query.retryReason).toBe('invalid');
     expect(String(sent[1]!.body.prompt)).toContain(
       'The previous reply failed: '
     );
@@ -309,8 +315,8 @@ describe('the message’s one free retry', () => {
 describe('through a native host', () => {
   /**
    * The macOS bridge and the iPad proxy forward a response's status,
-   * content type and body only, and a request's content type and body: what
-   * the retry and refund need must survive that.
+   * content type and body only, and a request's path, query, content type
+   * and body: what the retry and refund need must survive that.
    */
   function nativeStream(
     reply: unknown,
@@ -340,8 +346,8 @@ describe('through a native host', () => {
       request.url.includes('proposals')
     );
     expect(proposals).toHaveLength(2);
-    expect(proposals[1]!.body).toMatchObject({
-      retryAttempt: 1,
+    expect(proposals[1]!.body.retryAttempt).toBe(1);
+    expect(proposals[1]!.query).toEqual({
       retryOf: FIRST,
       retryReason: 'preflight'
     });
@@ -366,11 +372,8 @@ describe('through a native host', () => {
     await expect(streamAssistantReply(input)).resolves.toMatchObject({
       kind: 'patch'
     });
-    expect(sent[1]!.body).toMatchObject({
-      retryAttempt: 1,
-      retryOf: FIRST,
-      retryReason: 'provider'
-    });
+    expect(sent[1]!.body.retryAttempt).toBe(1);
+    expect(sent[1]!.query).toEqual({ retryOf: FIRST, retryReason: 'provider' });
   });
 });
 

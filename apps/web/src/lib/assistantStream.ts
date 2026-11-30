@@ -707,6 +707,22 @@ export async function streamAssistantReply(
   }
 }
 
+/**
+ * Ties a retry to the message it retries, so the Worker charges it nothing
+ * (and allows it once); never project data. In the query: an encrypted
+ * project's consent lists the body's fields exactly, and the native hosts
+ * forward no request headers but the content type.
+ */
+function retryUrl(path: string, retry: RetryPlan | undefined): string {
+  // A Worker that names no request cannot bind a retry to one.
+  if (!retry?.requestId) return path;
+  const query = new URLSearchParams({
+    retryOf: retry.requestId,
+    retryReason: retry.reason
+  });
+  return `${path}?${query.toString()}`;
+}
+
 interface AttemptRecord {
   charged?: boolean;
 }
@@ -749,9 +765,12 @@ async function streamAssistantReplyAttempt(
     // immediately before the send (`projectWriteGate.ts`) whatever was
     // pinned meanwhile.
     response = await desktopFetch(
-      request.consent
-        ? CONSENTED_ASSISTANT_PROPOSAL_PATH
-        : '/api/assistant/proposals',
+      retryUrl(
+        request.consent
+          ? CONSENTED_ASSISTANT_PROPOSAL_PATH
+          : '/api/assistant/proposals',
+        retry
+      ),
       assistantProjectRequest(
         projectId,
         {
@@ -768,11 +787,6 @@ async function streamAssistantReplyAttempt(
             history: request.history ?? [],
             attachments: request.attachments ?? [],
             retryAttempt,
-            // Ties the retry to the message it retries, so the Worker
-            // charges it nothing (and allows it once); never project data.
-            // In the body: the native hosts forward no other headers.
-            ...(retry?.requestId ? { retryOf: retry.requestId } : {}),
-            ...(retry ? { retryReason: retry.reason } : {}),
             operations: CAD_PATCH_OPERATION_KINDS,
             // This device's own: an account whose library is encrypted keeps
             // them sealed, so the Worker no longer reads them from its settings.

@@ -17,7 +17,10 @@ import {
   timeoutFor
 } from '../apps/web/worker/assistant';
 import { observeAssistantResponse } from '../apps/web/worker/assistantStreamDiagnostics';
-import { parseAssistantProposalRequest } from '../apps/web/worker/validation';
+import {
+  parseAssistantProposalRequest,
+  parseAssistantRetryBinding
+} from '../apps/web/worker/validation';
 import {
   INVALID_STRUCTURED_OUTPUT_MESSAGE,
   parseAssistantEventData,
@@ -601,37 +604,25 @@ describe('assistant integration', () => {
     expect(assistantSafetyIdentifier('user_test', 1)).toBe('user_test#r1');
   });
 
-  it('takes the retry binding from the body, only on a retry', () => {
-    const base = { prompt: 'Model this', digest: input.digest };
+  it('takes the retry binding from the query, only on a retry', () => {
     const id = '11111111-1111-4111-8111-1111111111AA';
+    const query = (fields: Record<string, string>) =>
+      new URLSearchParams(fields);
     expect(
-      parseAssistantProposalRequest({
-        ...base,
-        retryAttempt: 1,
-        retryOf: id,
-        retryReason: 'preflight'
-      })
-    ).toMatchObject({
-      retryOf: id.toLowerCase(),
-      retryReason: 'preflight'
-    });
-    expect(parseAssistantProposalRequest(base)).not.toHaveProperty('retryOf');
+      parseAssistantRetryBinding(
+        query({ retryOf: id, retryReason: 'preflight' }),
+        1
+      )
+    ).toEqual({ retryOf: id.toLowerCase(), retryReason: 'preflight' });
+    expect(parseAssistantRetryBinding(query({}), 0)).toEqual({});
+    expect(() => parseAssistantRetryBinding(query({ retryOf: id }), 0)).toThrow(
+      '"retryOf"'
+    );
     expect(() =>
-      parseAssistantProposalRequest({ ...base, retryOf: id })
+      parseAssistantRetryBinding(query({ retryOf: 'not-an-id' }), 1)
     ).toThrow('"retryOf"');
     expect(() =>
-      parseAssistantProposalRequest({
-        ...base,
-        retryAttempt: 1,
-        retryOf: 'not-an-id'
-      })
-    ).toThrow('"retryOf"');
-    expect(() =>
-      parseAssistantProposalRequest({
-        ...base,
-        retryAttempt: 1,
-        retryReason: 'because'
-      })
+      parseAssistantRetryBinding(query({ retryReason: 'because' }), 1)
     ).toThrow('"retryReason"');
   });
 

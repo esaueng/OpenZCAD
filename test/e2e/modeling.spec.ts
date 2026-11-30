@@ -2246,7 +2246,8 @@ test('shows a stable failure when the assistant completes with invalid structure
       }
     })
   );
-  await page.route('**/api/assistant/proposals', (route) =>
+  // The retry names the request in its query (`?retryOf=…`).
+  await page.route('**/api/assistant/proposals*', (route) =>
     route.fulfill({
       status: 200,
       contentType: 'text/event-stream',

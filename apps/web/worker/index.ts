@@ -130,6 +130,7 @@ import {
   openProjectStorageRequest,
   parseCreateProjectRequest,
   parseAssistantProposalRequest,
+  parseAssistantRetryBinding,
   parseCompleteMultipartUploadRequest,
   parseCreateUploadSessionRequest,
   parseDuplicateProjectRequest,
@@ -1900,10 +1901,13 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     }
     const userId = identity.userId;
     await assertAccountNotErasing(env.DB, userId);
-    const { expectedConsent, retryOf, retryReason, ...payload } =
-      parseAssistantProposalRequest(
-        await readJsonBody(request, MAX_ASSISTANT_PROPOSAL_BODY_BYTES)
-      );
+    const { expectedConsent, ...payload } = parseAssistantProposalRequest(
+      await readJsonBody(request, MAX_ASSISTANT_PROPOSAL_BODY_BYTES)
+    );
+    const { retryOf, retryReason } = parseAssistantRetryBinding(
+      new URL(request.url).searchParams,
+      payload.retryAttempt
+    );
     const consent = await assertAssistantProjectAllowed(
       env,
       identity,
