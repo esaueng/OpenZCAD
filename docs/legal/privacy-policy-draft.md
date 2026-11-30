@@ -76,9 +76,10 @@ apply to it. See [section 14](#14-self-hosted-deployments).
 
 ## 2. Summary
 
-- You can model without an account and keep projects in your browser. If
-  you use the hosted AI assistant, your request and model summary reach us
-  and the outside provider even while you are signed out.
+- You can model without an account and keep projects in your browser. The
+  hosted AI assistant needs an account; once you allow it, your request and
+  model summary reach us and, through OpenRouter, an AI model host under zero
+  data retention.
 - If you sign in, we store your email address and, by default, your projects,
   so they sync between your devices and you can share them.
 - **Your cloud projects are not end-to-end encrypted today.** They are stored
@@ -243,11 +244,9 @@ summary to the provider in readable form, and will ask first.
 ## 7. The AI assistant
 
 The assistant runs only when you send it a request and needs cloud features
-on. The hosted built-in assistant is available while signed out as well as
-while signed in. For a signed-out request, the server derives a pseudonymous
-identifier from the connecting IP address using a secret key. The raw address
-is not used as the identifier stored in assistant usage or lease records.
-An account is needed to save a personal provider key or provider preference.
+on. The hosted built-in assistant needs an account: the server refuses its
+requests while you are signed out, before reading them. An account is also
+needed to save a personal provider key or provider preference.
 
 **What is sent.** For each request, our server forwards to the AI provider:
 
@@ -262,11 +261,19 @@ Raw imported STEP files and meshes are not sent.
 
 **Who receives it.** The built-in assistant on the hosted service sends
 requests through OpenRouter to the host of one selected model, for Free and
-Premium alike. Each request is pinned to a host that OpenRouter lists under
-zero data retention: the host does not store your request or the reply, and
-does not train on them. If that host is unavailable, the request is refused
-rather than sent to another host. OpenRouter processes each request in
-transit to pass it on. The model can change, and Settings → AI Assistant shows
+Premium alike. Each request goes to a pinned primary host that OpenRouter
+lists under zero data retention: the host does not store your request or the
+reply, and does not train on them. If that host fails, a request from a
+standard project may be retried once on a pinned backup host that is also
+under zero data retention; an encrypted project's requests stay on the primary
+host. No request is ever sent to a host without zero data retention. Our
+OpenRouter account is set to allow only zero-data-retention hosts, excluding
+hosts that may keep requests to check for abuse ("Safety Retention"). OpenRouter
+states that content flagged as potential child sexual abuse material may be
+kept for human review and reporting where the law requires. OpenRouter
+processes each request in transit to pass it on. `[OWNER: confirm the
+OpenRouter account's privacy settings are "ZDR only" for Google and all other
+models before publishing.]` The model can change, and Settings → AI Assistant shows
 which one applies, with a link to OpenRouter's data policies.
 
 If you add your own API key, requests go through our server to the provider
@@ -280,8 +287,7 @@ answer at any time in Settings → AI Assistant.
 **What we keep.** We do not store your prompts, conversations or the model's
 replies on the server. Your conversation history stays in your browser. We
 send the provider a further secret-keyed pseudonym derived from your account
-ID, or from the IP-derived identifier while signed out, not your email address
-or raw IP address, so it can detect abuse. We keep usage counters (section 4).
+ID, not your email address or raw IP address, so it can detect abuse. We keep usage counters (section 4).
 
 ## 8. Analytics
 

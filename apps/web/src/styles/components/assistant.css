@@ -1351,3 +1351,7 @@
   justify-content: flex-end;
   gap: var(--sp-2);
 }
+
+.assistant-optin p.assistant-optin-error {
+  color: var(--color-error-text);
+}

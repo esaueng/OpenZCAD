@@ -1057,9 +1057,6 @@ describe('retry feedback through the proposal route', () => {
       );
     const settings = structuredClone(DEFAULT_APP_SETTINGS);
     settings.assistant.enabled = true;
-    // The account answered the built-in assistant's opt-in with "Use AI".
-    settings.assistant.dataConsent = 'allowed';
-    settings.assistant.dataConsentVersion = BUILT_IN_ASSISTANT_CONSENT_VERSION;
     if (options.personal) {
       settings.assistant.credentialSource = 'personal';
       settings.assistant.provider = 'responses-compatible';
@@ -1070,6 +1067,12 @@ describe('retry feedback through the proposal route', () => {
         'INSERT INTO user_settings (user_id, settings_json, revision, updated_at) VALUES (?, ?, 1, ?)'
       )
       .run(ROUTE_USER, JSON.stringify(settings), '2026-11-01T00:00:00.000Z');
+    // The account answered the built-in assistant's opt-in with "Use AI".
+    sqlite
+      .prepare(
+        'INSERT INTO ai_data_consents (user_id, consent, copy_version, updated_at) VALUES (?, ?, ?, ?)'
+      )
+      .run(ROUTE_USER, 'allowed', BUILT_IN_ASSISTANT_CONSENT_VERSION, 1);
     const bodies: string[] = [];
     vi.stubGlobal(
       'fetch',

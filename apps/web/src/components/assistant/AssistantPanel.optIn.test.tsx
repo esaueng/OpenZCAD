@@ -5,12 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProjectDocument } from '@openzcad/document-core';
 import {
   ASSISTANT_DATA_CONSENT_REQUIRED_CODE,
-  BUILT_IN_ASSISTANT_CONSENT_VERSION,
   toUserId
 } from '@openzcad/shared';
 import {
-  ASSISTANT_OPT_IN_PENDING,
-  assistantDataConsentPatch
+  ASSISTANT_OPT_IN_CHECKING,
+  ASSISTANT_OPT_IN_PENDING
 } from '../../lib/assistant/dataConsentCopy';
 import { AssistantPanel } from './AssistantPanel';
 
@@ -132,14 +131,26 @@ describe('the built-in assistant’s opt-in', () => {
     await user.click(await screen.findByRole('button', { name: 'Use AI' }));
     await user.click(screen.getByRole('button', { name: 'Don’t use AI' }));
     expect(onChoose.mock.calls).toEqual([[true], [false]]);
-    expect(assistantDataConsentPatch(true)).toEqual({
-      dataConsent: 'allowed',
-      dataConsentVersion: BUILT_IN_ASSISTANT_CONSENT_VERSION
+  });
+
+  it('asks nothing while the account’s answer is still being read, and sends nothing', async () => {
+    const { proposals } = serve();
+    renderPanel({ optIn: { onChoose: vi.fn(), loading: true } });
+    expect(await screen.findByText(ASSISTANT_OPT_IN_CHECKING)).toBeTruthy();
+    expect(
+      screen.queryByRole('region', { name: 'Use the built-in AI assistant?' })
+    ).toBeNull();
+    expect(proposals).toEqual([]);
+  });
+
+  it('shows why the answer could not be saved', async () => {
+    serve();
+    renderPanel({
+      optIn: { onChoose: vi.fn(), error: 'Couldn’t save your answer.' }
     });
-    expect(assistantDataConsentPatch(false)).toEqual({
-      dataConsent: 'declined',
-      dataConsentVersion: BUILT_IN_ASSISTANT_CONSENT_VERSION
-    });
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Couldn’t save your answer.'
+    );
   });
 
   it('sends nothing while unanswered, and hands a typed question back', async () => {
@@ -168,21 +179,31 @@ describe('the built-in assistant’s opt-in', () => {
 
   it('is gone once allowed, and the server’s refusal is shown if it still says no', async () => {
     const { proposals } = serve();
-    const { rerenderWith } = renderPanel({ optIn: null });
+    const onDataConsentRefused = vi.fn();
+    const { rerenderWith } = renderPanel({
+      optIn: null,
+      onDataConsentRefused
+    });
     await screen.findByRole('region', { name: 'AI modeling assistant' });
     expect(
       screen.queryByRole('region', { name: 'Use the built-in AI assistant?' })
     ).toBeNull();
     // Another device declined, and this one has not synced yet: the
     // Worker refuses, and the panel says why instead of retrying.
-    rerenderWith({ optIn: null, request: { id: 2, text: 'Make a box' } });
+    rerenderWith({
+      optIn: null,
+      onDataConsentRefused,
+      request: { id: 2, text: 'Make a box' }
+    });
     await waitFor(() =>
       expect(
         screen.getAllByText(/Choose whether to use the built-in AI first/)
           .length
       ).toBeGreaterThan(0)
     );
-    // Refused before the provider: no automatic retry follows it.
+    // Refused before the provider: no automatic retry follows it, and the
+    // account's answer is read again.
     expect(proposals).toHaveLength(1);
+    expect(onDataConsentRefused).toHaveBeenCalledTimes(1);
   });
 });

@@ -167,12 +167,6 @@ export async function stubApi(
   }
   const settings = structuredClone(DEFAULT_APP_SETTINGS);
   settings.assistant.enabled = assistantEnabled;
-  if (assistantEnabled) {
-    // An account that has already answered the built-in assistant's
-    // one-time opt-in with "Use AI"; the opt-in itself has its own spec.
-    settings.assistant.dataConsent = 'allowed';
-    settings.assistant.dataConsentVersion = BUILT_IN_ASSISTANT_CONSENT_VERSION;
-  }
   // The preview server serves the static bundle without the Worker Durable
   // Object. Keep cloud project tests authenticated while leaving collaboration
   // transport coverage to its focused unit tests.
@@ -285,6 +279,25 @@ export async function stubApi(
       }
     })
   );
+  // An account that has already answered the built-in assistant's one-time
+  // opt-in with "Use AI" (its own record, not a setting); the opt-in itself
+  // has its own unit and Worker tests.
+  let dataConsent = {
+    consent: assistantEnabled ? 'allowed' : 'unasked',
+    version: assistantEnabled ? BUILT_IN_ASSISTANT_CONSENT_VERSION : 0,
+    updatedAt: assistantEnabled ? 1 : null
+  };
+  await page.route('**/api/settings/assistant-data-consent', (route) => {
+    if (route.request().method() === 'PUT') {
+      const body = route.request().postDataJSON() as { consent: string };
+      dataConsent = {
+        consent: body.consent,
+        version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+        updatedAt: Date.now()
+      };
+    }
+    return route.fulfill({ json: dataConsent });
+  });
   await page.route('**/api/health', (route) =>
     route.fulfill({
       json: {

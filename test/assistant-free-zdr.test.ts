@@ -87,7 +87,8 @@ function setup(
   vars: Record<string, string>,
   options: {
     email?: string;
-    consent?: Partial<AppSettings['assistant']>;
+    /** The account's opt-in record; null for none (never asked). */
+    consent?: { consent: 'allowed' | 'declined'; version: number } | null;
     personal?: boolean;
   } = {}
 ) {
@@ -108,13 +109,20 @@ function setup(
     );
   const settings = structuredClone(DEFAULT_APP_SETTINGS);
   settings.assistant.enabled = true;
-  Object.assign(
-    settings.assistant,
-    options.consent ?? {
-      dataConsent: 'allowed',
-      dataConsentVersion: BUILT_IN_ASSISTANT_CONSENT_VERSION
-    }
-  );
+  const consent =
+    options.consent === undefined
+      ? {
+          consent: 'allowed' as const,
+          version: BUILT_IN_ASSISTANT_CONSENT_VERSION
+        }
+      : options.consent;
+  if (consent) {
+    sqlite
+      .prepare(
+        'INSERT INTO ai_data_consents (user_id, consent, copy_version, updated_at) VALUES (?, ?, ?, ?)'
+      )
+      .run(USER, consent.consent, consent.version, 1);
+  }
   if (options.personal) {
     settings.assistant.credentialSource = 'personal';
     settings.assistant.provider = 'openrouter';
@@ -138,11 +146,7 @@ function setup(
     'fetch',
     vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
       const target =
-        url instanceof Request
-          ? url.url
-          : url instanceof URL
-            ? url.href
-            : url;
+        url instanceof Request ? url.url : url instanceof URL ? url.href : url;
       sent.push({
         url: target,
         body: JSON.parse(init?.body as string) as Record<string, unknown>
@@ -314,10 +318,7 @@ describe('Free on the zero-data-retention route', () => {
   });
 
   it('leaves a personal key on its own route, without the opt-in', async () => {
-    const route = setup(ZDR_VARS, {
-      personal: true,
-      consent: { dataConsent: 'unasked', dataConsentVersion: 0 }
-    });
+    const route = setup(ZDR_VARS, { personal: true, consent: null });
     const response = await route.post();
     expect(response.status, await response.clone().text()).toBe(200);
     await response.text();
@@ -326,48 +327,113 @@ describe('Free on the zero-data-retention route', () => {
   });
 });
 
+/** A second account, signed in with its own session. */
+function addAccount(userId: string, email: string, token: string) {
+  sqlite!
+    .prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)')
+    .run(userId, email, '2026-11-01T00:00:00.000Z');
+  sqlite!
+    .prepare(
+      `INSERT INTO auth_sessions (token_hash, user_id, created_at, expires_at)
+       VALUES (?, ?, ?, ?)`
+    )
+    .run(
+      createHash('sha256').update(token).digest('hex'),
+      userId,
+      Math.floor(Date.now() / 1_000),
+      Math.floor(Date.now() / 1_000) + 86_400
+    );
+}
+
+function call(
+  env: Record<string, unknown>,
+  path: string,
+  init: { method?: string; body?: unknown; token?: string } = {}
+) {
+  return worker.fetch(
+    new Request(`https://example.com${path}`, {
+      method: init.method ?? 'GET',
+      headers: {
+        cookie: `__Host-openzcad_session=${init.token ?? TOKEN}`,
+        origin: 'https://example.com',
+        'content-type': 'application/json',
+        'cf-connecting-ip': '203.0.113.47'
+      },
+      ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) })
+    }),
+    env as never
+  );
+}
+
+const CONSENT_PATH = '/api/settings/assistant-data-consent';
+
+const answer = (consent: 'allowed' | 'declined', token = TOKEN) => ({
+  method: 'PUT',
+  token,
+  body: { consent, version: BUILT_IN_ASSISTANT_CONSENT_VERSION }
+});
+
+/** A whole-settings save, as any client sends one, with these assistant fields. */
+async function saveSettings(
+  env: Record<string, unknown>,
+  assistant: Record<string, unknown>,
+  token = TOKEN
+) {
+  const read = await call(env, '/api/settings', { token });
+  const current = (await read.json()) as {
+    settings: AppSettings;
+    revision: number;
+  };
+  const response = await call(env, '/api/settings', {
+    method: 'PATCH',
+    token,
+    body: {
+      settings: {
+        ...current.settings,
+        assistant: { ...current.settings.assistant, ...assistant }
+      },
+      expectedRevision: current.revision
+    }
+  });
+  expect(response.status, await response.clone().text()).toBe(200);
+  return (await response.json()) as { settings: AppSettings };
+}
+
+async function propose(env: Record<string, unknown>, token = TOKEN) {
+  const response = await call(env, '/api/assistant/proposals', {
+    method: 'POST',
+    token,
+    body: { prompt: 'Make a box', retryAttempt: 0, digest }
+  });
+  await response.clone().text();
+  return response;
+}
+
+/** What a preview build's (or a stale device's) settings carried. */
+const STALE_ALLOWED = {
+  dataConsent: 'allowed',
+  dataConsentVersion: BUILT_IN_ASSISTANT_CONSENT_VERSION
+};
+
 describe('the built-in assistant’s opt-in, on the server', () => {
   it.each([
-    ['never asked', { dataConsent: 'unasked' as const, dataConsentVersion: 0 }],
+    ['never asked', null],
     [
       'declined',
       {
-        dataConsent: 'declined' as const,
-        dataConsentVersion: BUILT_IN_ASSISTANT_CONSENT_VERSION
+        consent: 'declined' as const,
+        version: BUILT_IN_ASSISTANT_CONSENT_VERSION
       }
     ],
     [
       'allowed to an older copy',
       {
-        dataConsent: 'allowed' as const,
-        dataConsentVersion: BUILT_IN_ASSISTANT_CONSENT_VERSION - 1
+        consent: 'allowed' as const,
+        version: BUILT_IN_ASSISTANT_CONSENT_VERSION - 1
       }
-    ],
-    // Settings saved by a client that predates the opt-in.
-    ['missing from older settings', {}]
+    ]
   ])('refuses an account whose opt-in is %s', async (_label, consent) => {
-    const route = setup(ZDR_VARS, {
-      consent: {
-        dataConsent: undefined,
-        dataConsentVersion: undefined,
-        ...consent
-      }
-    });
-    if (Object.keys(consent).length === 0) {
-      // Strip the fields, as an older client's save leaves them.
-      const row = sqlite!
-        .prepare('SELECT settings_json FROM user_settings WHERE user_id = ?')
-        .get(USER) as { settings_json: string };
-      const stored = JSON.parse(row.settings_json) as AppSettings;
-      const {
-        dataConsent: _c,
-        dataConsentVersion: _v,
-        ...older
-      } = stored.assistant;
-      sqlite!
-        .prepare('UPDATE user_settings SET settings_json = ? WHERE user_id = ?')
-        .run(JSON.stringify({ ...stored, assistant: older }), USER);
-    }
+    const route = setup(ZDR_VARS, { consent });
     const response = await route.post();
     expect(response.status).toBe(403);
     expect(await response.json()).toMatchObject({
@@ -380,84 +446,119 @@ describe('the built-in assistant’s opt-in, on the server', () => {
     ).toEqual({ n: 0 });
   });
 
-  it('lets the account change its answer through its settings', async () => {
-    const route = setup(ZDR_VARS, {
-      consent: { dataConsent: 'unasked', dataConsentVersion: 0 }
-    });
-    const read = await worker.fetch(
-      new Request('https://example.com/api/settings', {
-        headers: { cookie: `__Host-openzcad_session=${TOKEN}` }
-      }),
-      route.env
-    );
-    const current = (await read.json()) as {
-      settings: AppSettings;
-      revision: number;
-    };
-    expect(current.settings.assistant.dataConsent).toBe('unasked');
-    const save = (
-      assistant: Partial<AppSettings['assistant']>,
-      expectedRevision: number,
-      omitConsent = false
-    ) => {
-      const next = { ...current.settings.assistant, ...assistant };
-      if (omitConsent) {
-        // As a client from before the opt-in saves: no such fields.
-        delete (next as Partial<typeof next>).dataConsent;
-        delete (next as Partial<typeof next>).dataConsentVersion;
-      }
-      return worker.fetch(
-        new Request('https://example.com/api/settings', {
-          method: 'PATCH',
-          headers: {
-            cookie: `__Host-openzcad_session=${TOKEN}`,
-            origin: 'https://example.com',
-            'content-type': 'application/json'
-          },
-          body: JSON.stringify({
-            settings: { ...current.settings, assistant: next },
-            expectedRevision
-          })
-        }),
-        route.env
-      );
-    };
-    const revisionOf = async (response: Response) => {
-      expect(response.status, await response.clone().text()).toBe(200);
-      return ((await response.json()) as { revision: number }).revision;
-    };
-    let revision = await revisionOf(
-      await save(
-        {
-          dataConsent: 'allowed',
-          dataConsentVersion: BUILT_IN_ASSISTANT_CONSENT_VERSION
-        },
-        current.revision
-      )
-    );
-    const sent = await route.post();
-    expect(sent.status, await sent.clone().text()).toBe(200);
-    await sent.text();
-    expect(route.sent).toHaveLength(1);
-    // A client from before the opt-in saves without it: the answer stays.
-    revision = await revisionOf(
-      await save({ reasoningEffort: 'medium' }, revision, true)
-    );
-    const kept = await route.post();
-    expect(kept.status, await kept.clone().text()).toBe(200);
-    await kept.text();
-    expect(route.sent).toHaveLength(2);
-    await revisionOf(
-      await save(
-        {
-          dataConsent: 'declined',
-          dataConsentVersion: BUILT_IN_ASSISTANT_CONSENT_VERSION
-        },
-        revision
-      )
-    );
+  it('fails closed before migration 0071', async () => {
+    const route = setup(ZDR_VARS);
+    sqlite!.exec('DROP TABLE ai_data_consents');
     expect((await route.post()).status).toBe(403);
-    expect(route.sent).toHaveLength(2);
+    expect(route.sent).toEqual([]);
+    expect(
+      (await call(route.env, CONSENT_PATH, answer('allowed'))).status
+    ).toBe(503);
+  });
+
+  it('stores the explicit answer with its time, and the Worker reads only it', async () => {
+    const route = setup(ZDR_VARS, { consent: null });
+    expect(await (await call(route.env, CONSENT_PATH)).json()).toEqual({
+      consent: 'unasked',
+      version: 0,
+      updatedAt: null
+    });
+    const before = Date.now();
+    const allowed = await call(route.env, CONSENT_PATH, answer('allowed'));
+    expect(allowed.status, await allowed.clone().text()).toBe(200);
+    const record = (await allowed.json()) as { updatedAt: number };
+    expect(record).toMatchObject({
+      consent: 'allowed',
+      version: BUILT_IN_ASSISTANT_CONSENT_VERSION
+    });
+    expect(record.updatedAt).toBeGreaterThanOrEqual(before);
+    expect(await (await call(route.env, CONSENT_PATH)).json()).toEqual(record);
+    expect((await propose(route.env)).status).toBe(200);
+    expect(route.sent).toHaveLength(1);
+    expect(
+      (await call(route.env, CONSENT_PATH, answer('declined'))).status
+    ).toBe(200);
+    expect((await propose(route.env)).status).toBe(403);
+    expect(route.sent).toHaveLength(1);
+  });
+
+  it('accepts permission only for the current copy', async () => {
+    const route = setup(ZDR_VARS, { consent: null });
+    const stale = await call(route.env, CONSENT_PATH, {
+      method: 'PUT',
+      body: {
+        consent: 'allowed',
+        version: BUILT_IN_ASSISTANT_CONSENT_VERSION + 1
+      }
+    });
+    expect(stale.status).toBe(409);
+    const malformed = await call(route.env, CONSENT_PATH, {
+      method: 'PUT',
+      body: { consent: 'yes', version: BUILT_IN_ASSISTANT_CONSENT_VERSION }
+    });
+    expect(malformed.status).toBe(400);
+    expect((await propose(route.env)).status).toBe(403);
+  });
+
+  // Review round 1, finding 1: a settings save must never give permission.
+  it('never takes permission from a whole-settings save, whatever it carries', async () => {
+    const route = setup(ZDR_VARS, { consent: null });
+    // A stale device's cached answer, a conflict's resubmit or a client
+    // from before the opt-in: a save that carries an "allowed".
+    const saved = await saveSettings(route.env, STALE_ALLOWED);
+    expect(saved.settings.assistant).not.toHaveProperty('dataConsent');
+    expect((await propose(route.env)).status).toBe(403);
+    expect(route.sent).toEqual([]);
+    expect(
+      (
+        (await (await call(route.env, CONSENT_PATH)).json()) as {
+          consent: string;
+        }
+      ).consent
+    ).toBe('unasked');
+  });
+
+  it('keeps an opt-out through a stale device’s settings save', async () => {
+    const route = setup(ZDR_VARS);
+    // Device A turns the built-in AI off.
+    expect(
+      (await call(route.env, CONSENT_PATH, answer('declined'))).status
+    ).toBe(200);
+    // Stale device B changes its theme and sends its cached "allowed",
+    // twice over as a conflict's resubmit would.
+    await saveSettings(route.env, STALE_ALLOWED);
+    await saveSettings(route.env, { ...STALE_ALLOWED, reasoningEffort: 'low' });
+    expect((await propose(route.env)).status).toBe(403);
+    expect(route.sent).toEqual([]);
+  });
+
+  // Review round 1, finding 2: consent never crosses accounts.
+  it('starts a newly signed-in account unasked, whatever the device uploads', async () => {
+    const route = setup(ZDR_VARS);
+    // Account A allowed the built-in AI; its answer is its own record.
+    expect((await propose(route.env)).status).toBe(200);
+    // Account B signs in on the same device, which uploads its dirty
+    // settings, A's cached answer included.
+    addAccount('user_second', 'second@example.com', 'second-session');
+    await saveSettings(
+      route.env,
+      { ...STALE_ALLOWED, enabled: true },
+      'second-session'
+    );
+    expect(
+      await (
+        await call(route.env, CONSENT_PATH, { token: 'second-session' })
+      ).json()
+    ).toEqual({ consent: 'unasked', version: 0, updatedAt: null });
+    const refused = await propose(route.env, 'second-session');
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({
+      code: ASSISTANT_DATA_CONSENT_REQUIRED_CODE
+    });
+    expect(route.sent).toHaveLength(1);
+    // B's own answer is B's alone, and A's stays as it was.
+    await call(route.env, CONSENT_PATH, answer('declined', 'second-session'));
+    expect((await propose(route.env)).status).toBe(200);
   });
 });
 

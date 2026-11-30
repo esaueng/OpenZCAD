@@ -6611,15 +6611,44 @@ export const BUILT_IN_ASSISTANT_CONSENT_VERSION = 1;
 export const ASSISTANT_DATA_CONSENT_REQUIRED_CODE =
   'ASSISTANT_DATA_CONSENT_REQUIRED';
 
-/** Whether these settings allow requests to the built-in assistant. */
-export function builtInAssistantAllowed(assistant: {
-  dataConsent?: AssistantDataConsent;
-  dataConsentVersion?: number;
-}): boolean {
-  return (
-    assistant.dataConsent === 'allowed' &&
-    assistant.dataConsentVersion === BUILT_IN_ASSISTANT_CONSENT_VERSION
-  );
+/**
+ * The account's stored answer, as `GET /api/settings/assistant-data-consent`
+ * returns it and `PUT` stores it. It is its own server-side record, never
+ * part of {@link AppSettings}: a whole-settings save, from any client
+ * version, cannot give, restore or reset it, and a device's settings never
+ * carry one account's answer to another. `version` is the opt-in copy the
+ * answer was given to and `updatedAt` when it was given (epoch
+ * milliseconds); both are 0 and null while the account is unasked.
+ */
+export interface AssistantDataConsentRecord {
+  consent: AssistantDataConsent;
+  version: number;
+  updatedAt: number | null;
+}
+
+/** The body of `PUT /api/settings/assistant-data-consent`. */
+export interface UpdateAssistantDataConsentRequest {
+  consent: Exclude<AssistantDataConsent, 'unasked'>;
+  /** The opt-in copy the answer was given to. */
+  version: number;
+}
+
+/** An answer to an older copy reads as unasked: the account is asked again. */
+export function currentAssistantDataConsent(
+  record: Pick<AssistantDataConsentRecord, 'consent' | 'version'> | null
+): AssistantDataConsent {
+  return record &&
+    record.consent !== 'unasked' &&
+    record.version === BUILT_IN_ASSISTANT_CONSENT_VERSION
+    ? record.consent
+    : 'unasked';
+}
+
+/** Whether this stored answer allows requests to the built-in assistant. */
+export function builtInAssistantAllowed(
+  record: Pick<AssistantDataConsentRecord, 'consent' | 'version'> | null
+): boolean {
+  return currentAssistantDataConsent(record) === 'allowed';
 }
 export type AssistantReasoningEffort =
   'provider-default' | 'off' | 'low' | 'medium' | 'high' | 'xhigh';
@@ -6763,13 +6792,8 @@ export interface AppSettings {
     maxOutputTokens: number;
     timeoutMs: number;
     customInstructions: string;
-    /**
-     * Whether requests may go to the built-in assistant, and the opt-in
-     * copy version the answer was given to ({@link builtInAssistantAllowed}).
-     * A personal key does not need it.
-     */
-    dataConsent: AssistantDataConsent;
-    dataConsentVersion: number;
+    // The built-in assistant's opt-in is deliberately not here: it is the
+    // account's own record ({@link AssistantDataConsentRecord}).
   };
   experiments: {
     /** Selection-first direct manipulation: click geometry, drag handles. */
@@ -6911,9 +6935,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     reasoningEffort: 'high',
     maxOutputTokens: 32_000,
     timeoutMs: 120_000,
-    customInstructions: '',
-    dataConsent: 'unasked',
-    dataConsentVersion: 0
+    customInstructions: ''
   },
   experiments: {
     directManipulation: true,

@@ -4,8 +4,6 @@ import {
   zeroDataRetentionRouteConfigured
 } from '@openzcad/cloudflare-adapters';
 import {
-  ASSISTANT_DATA_CONSENTS,
-  builtInAssistantAllowed,
   CLOUD_AUTOSAVE_DELAY_BOUNDS,
   DEFAULT_APP_SETTINGS,
   deepClone,
@@ -43,6 +41,7 @@ import {
 } from './assistant';
 import { isPrivateHostname } from './privateNetwork';
 import { HttpError } from './validation';
+import { builtInAssistantAllowedFor } from './assistantDataConsent';
 import { SharingRequestError } from './sharing';
 
 interface SettingsRow {
@@ -536,23 +535,10 @@ export function parseUpdateAppSettingsRequest(
           'customInstructions',
           MAX_CUSTOM_INSTRUCTIONS,
           true
-        ),
-        // Optional: a client that predates the opt-in still saves, and its
-        // account stays unasked, so the Worker keeps refusing built-in
-        // requests until a newer client asks.
-        dataConsent: optionalMember(
-          assistant,
-          'dataConsent',
-          ASSISTANT_DATA_CONSENTS,
-          DEFAULT_APP_SETTINGS.assistant.dataConsent
-        ),
-        dataConsentVersion:
-          typeof assistant.dataConsentVersion === 'number' &&
-          Number.isSafeInteger(assistant.dataConsentVersion) &&
-          assistant.dataConsentVersion >= 0 &&
-          assistant.dataConsentVersion <= 1_000
-            ? assistant.dataConsentVersion
-            : DEFAULT_APP_SETTINGS.assistant.dataConsentVersion
+        )
+        // The built-in assistant's opt-in is not a setting: any
+        // `dataConsent` a client sends here (a preview build's) is dropped,
+        // and only PUT /api/settings/assistant-data-consent writes it.
       },
       experiments: {
         directManipulation:
@@ -909,7 +895,8 @@ export async function resolveUserAssistant(
   runtime: AssistantRuntimeConfig | null;
   /**
    * The account allowed requests to the built-in assistant, for the
-   * current opt-in copy. The proposal route refuses a built-in request
+   * current opt-in copy, in its own record (`assistantDataConsent.ts`),
+   * never its settings. The proposal route refuses a built-in request
    * without it; a personal key does not need it.
    */
   builtInAllowed: boolean;
@@ -924,7 +911,9 @@ export async function resolveUserAssistant(
   return {
     ...resolved,
     effective: withAssistantEndpoint(resolved.effective, settings, env),
-    builtInAllowed: builtInAssistantAllowed(settings.assistant)
+    builtInAllowed:
+      resolved.effective.source === 'deployment' &&
+      (await builtInAssistantAllowedFor(env.DB, userId))
   };
 }
 
@@ -1169,25 +1158,6 @@ function settingsRequestOmitsSketching(body: unknown, key: string): boolean {
   );
 }
 
-/**
- * True when a client from before the built-in assistant's opt-in saved its
- * settings: its save keeps the account's stored answer instead of resetting
- * it to unasked, which would ask again on every device.
- */
-export function settingsRequestOmitsAssistantDataConsent(
-  body: unknown
-): boolean {
-  if (!body || typeof body !== 'object') return true;
-  const settings = (body as Record<string, unknown>).settings;
-  if (!settings || typeof settings !== 'object') return true;
-  const assistant = (settings as Record<string, unknown>).assistant;
-  return (
-    !assistant ||
-    typeof assistant !== 'object' ||
-    !Object.prototype.hasOwnProperty.call(assistant, 'dataConsent')
-  );
-}
-
 /** True when a client from before relation glyphs saved its settings. */
 export function settingsRequestOmitsRelationGlyphs(body: unknown): boolean {
   return settingsRequestOmitsSketching(body, 'relationGlyphs');
@@ -1218,7 +1188,6 @@ export async function updateAppSettings(
     keepStoredHiddenRelationGlyphs?: boolean;
     keepStoredReferenceDisplayUnit?: boolean;
     keepStoredViewportFields?: readonly CarriedViewportField[];
-    keepStoredAssistantDataConsent?: boolean;
     /**
      * The account's library is encrypted (ADR-024 amendment 2026-11-14):
      * the caller has checked that `request.settings` holds only
@@ -1289,16 +1258,6 @@ export async function updateAppSettings(
       sketching: {
         ...settings.sketching,
         hiddenRelationGlyphs: current.settings.sketching.hiddenRelationGlyphs
-      }
-    };
-  }
-  if (options.keepStoredAssistantDataConsent) {
-    settings = {
-      ...settings,
-      assistant: {
-        ...settings.assistant,
-        dataConsent: current.settings.assistant.dataConsent,
-        dataConsentVersion: current.settings.assistant.dataConsentVersion
       }
     };
   }

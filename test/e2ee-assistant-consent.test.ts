@@ -50,12 +50,13 @@ async function seed(
     // The assistant switched on with the deployment's key.
     const settings = structuredClone(DEFAULT_APP_SETTINGS);
     settings.assistant.enabled = true;
-    // The account answered the built-in assistant's opt-in with "Use AI".
-    settings.assistant.dataConsent = 'allowed';
-    settings.assistant.dataConsentVersion = BUILT_IN_ASSISTANT_CONSENT_VERSION;
     db.prepare(
       'INSERT INTO user_settings (user_id, settings_json, revision, updated_at) VALUES (?, ?, 1, ?)'
     ).run(user, JSON.stringify(settings), '2026-10-24T00:00:00.000Z');
+    // The account answered the built-in assistant's opt-in with "Use AI".
+    db.prepare(
+      'INSERT INTO ai_data_consents (user_id, consent, copy_version, updated_at) VALUES (?, ?, ?, ?)'
+    ).run(user, 'allowed', BUILT_IN_ASSISTANT_CONSENT_VERSION, 1);
   }
   const service = new D1R2PersistenceService({
     DB: sqliteD1(db),

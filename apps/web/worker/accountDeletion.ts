@@ -44,6 +44,7 @@ import { shareLinkNameErasureStatements } from './shareLinkNames';
 import { invitationTombstoneErasureStatements } from './e2eeInvitationTombstones';
 import { deviceLastUsedErasureStatements } from './e2eeDeviceLastUsed';
 import { aiCreditErasureStatements } from './assistantCredits';
+import { assistantDataConsentErasureStatements } from './assistantDataConsent';
 import {
   isAccountErasureReady,
   isProjectObjectStorageReady
@@ -764,6 +765,8 @@ export async function deleteAccountData(
         ...(await deviceLastUsedErasureStatements(db, session.userId)),
         // Assistant credits (migration 0070): only with the account.
         ...(await aiCreditErasureStatements(db, session.userId, input.scope)),
+        // The built-in assistant's opt-in (migration 0071) is profile data.
+        ...(await assistantDataConsentErasureStatements(db, session.userId)),
         // L08 encrypted comment logs this account wrote (migration 0060),
         // when the table exists.
         ...(input.scope === 'all' &&

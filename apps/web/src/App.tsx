@@ -94,11 +94,7 @@ import {
   referenceImageInsertPlane,
   referenceImagePlaneBasis
 } from './lib/referenceImageDisplay';
-import {
-  builtInAssistantAllowed,
-  hasDraftDisplay,
-  referenceImagesWithHistory
-} from '@openzcad/shared';
+import { hasDraftDisplay, referenceImagesWithHistory } from '@openzcad/shared';
 import type { SketchProjectionMode } from '@openzcad/shared';
 import type {
   ReferenceImage,
@@ -637,7 +633,10 @@ import {
   useEncryptedMemberRole
 } from './lib/e2ee/useEncryptedMemberRole';
 import { useAssistantConsentGate } from './lib/assistant/consentGate';
-import { assistantDataConsentPatch } from './lib/assistant/dataConsentCopy';
+import {
+  refreshBuiltInAssistantConsent,
+  useBuiltInAssistantConsent
+} from './lib/assistant/builtInAssistantConsent';
 import {
   retainEncryptionStatus,
   useEncryptionStatus
@@ -4899,6 +4898,15 @@ export function App() {
     DISABLED_COLLABORATION_ROLLOUT
   );
   const [session, setSession] = useState<AuthSession | null>(null);
+  // The signed-in account's own answer to the built-in assistant's opt-in,
+  // from its server record: never carried in settings, so another account
+  // signing in on this device starts unasked.
+  const builtInAssistantConsent = useBuiltInAssistantConsent(
+    session?.userId,
+    cloudFunctionsEnabled &&
+      appSettings.assistant.enabled &&
+      appSettings.assistant.credentialSource === 'deployment'
+  );
   /**
    * A saved session, and then its account settings, still being restored —
    * distinct from signed out, so Settings never offers a signed-in user the
@@ -16493,21 +16501,20 @@ export function App() {
   }
 
   /**
-   * The answer to the assistant's one-time opt-in, stored in the account's
-   * settings like any other preference (Settings › AI Assistant changes it
-   * too). "Don't use AI" also turns the assistant off, so it leaves the
+   * The answer to the assistant's one-time opt-in, stored as the account's
+   * own record (Settings › AI Assistant changes it too), never in its
+   * settings. "Don't use AI" also turns the assistant off, so it leaves the
    * workspace until the user turns it back on.
    */
   function chooseBuiltInAssistant(allowed: boolean) {
-    const current = appSettingsRef.current;
-    handleAppSettingsChange({
-      ...current,
-      assistant: {
-        ...current.assistant,
-        ...assistantDataConsentPatch(allowed),
-        ...(allowed ? {} : { enabled: false })
-      }
-    });
+    void builtInAssistantConsent.choose(allowed);
+    if (!allowed) {
+      const current = appSettingsRef.current;
+      handleAppSettingsChange({
+        ...current,
+        assistant: { ...current.assistant, enabled: false }
+      });
+    }
   }
 
   function toggleXray() {
@@ -45217,10 +45224,22 @@ export function App() {
               }
               consent={assistantHeldEncrypted ? null : assistantConsent}
               optIn={
+                // Signed out there is nothing to ask: the Worker serves the
+                // built-in assistant only to accounts.
+                session &&
                 appSettings.assistant.credentialSource === 'deployment' &&
-                !builtInAssistantAllowed(appSettings.assistant)
-                  ? { onChoose: chooseBuiltInAssistant }
+                builtInAssistantConsent.consent !== 'allowed'
+                  ? {
+                      onChoose: chooseBuiltInAssistant,
+                      loading:
+                        builtInAssistantConsent.consent === null &&
+                        builtInAssistantConsent.error === null,
+                      error: builtInAssistantConsent.error
+                    }
                   : null
+              }
+              onDataConsentRefused={() =>
+                refreshBuiltInAssistantConsent(session?.userId ?? null)
               }
             />
           </ErrorBoundary>

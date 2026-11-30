@@ -19,11 +19,14 @@ export function AssistantOptIn({
   zeroDataRetention,
   provider,
   model,
+  error = null,
   onChoose
 }: {
   zeroDataRetention: boolean;
   provider: string;
   model: string;
+  /** Why the account's answer could not be read or saved. */
+  error?: string | null;
   onChoose(allowed: boolean): void;
 }) {
   const titleId = useId();
@@ -40,6 +43,11 @@ export function AssistantOptIn({
           : assistantOptInProvider(provider, model)}
       </p>
       <p>{ASSISTANT_OPT_IN_CHOICE}</p>
+      {error ? (
+        <p className="assistant-optin-error" role="alert">
+          {error}
+        </p>
+      ) : null}
       <div className="assistant-optin-actions">
         <button
           type="button"

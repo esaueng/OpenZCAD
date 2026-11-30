@@ -5,12 +5,11 @@ import {
   type AssistantStatus
 } from '../lib/assistantStream';
 import { assistantPersonalRowsShown } from '../lib/settingsSections';
-import { builtInAssistantAllowed } from '@openzcad/shared';
 import {
   ASSISTANT_OPT_IN_CHOICE,
-  ASSISTANT_OPT_IN_SENT,
-  assistantDataConsentPatch
+  ASSISTANT_OPT_IN_SENT
 } from '../lib/assistant/dataConsentCopy';
+import { useBuiltInAssistantConsent } from '../lib/assistant/builtInAssistantConsent';
 import { ExternalAnchor } from './ExternalAnchor';
 import {
   Group,
@@ -38,6 +37,16 @@ const CONFIDENTIAL = 'Don’t send anything confidential.';
  * request, and no more.
  */
 export const ZERO_DATA_RETENTION_POLICY = `${SENT} the model’s host through OpenRouter, under zero data retention: the host doesn’t store them or the replies, or train on them. OpenRouter processes each request in transit to pass it on.`;
+
+/**
+ * OpenRouter's data policies, linked from either OpenRouter route. One
+ * literal, so the desktop allowlist test sees one link
+ * (`ExternalAnchor.test.tsx`).
+ */
+const OPENROUTER_DATA_POLICIES = {
+  href: 'https://openrouter.ai/docs/guides/privacy/provider-logging',
+  label: 'OpenRouter data policies'
+};
 
 /** The AI section owns its fallback read, independently of account discovery. */
 export function AssistantConnectionSettings({
@@ -97,18 +106,15 @@ export function AssistantConnectionSettings({
             ? 'Unavailable for encrypted projects'
             : 'Configured';
   const zeroDataRetention = status?.zeroDataRetention === true;
-  const builtInAllowed = builtInAssistantAllowed(assistant);
+  // The account's own record, not a setting: the toggle writes only it.
+  const dataConsent = useBuiltInAssistantConsent(sessionUserId, !personal);
+  const builtInAllowed = dataConsent.consent === 'allowed';
   const policy = zeroDataRetention
-    ? {
-        text: ZERO_DATA_RETENTION_POLICY,
-        href: 'https://openrouter.ai/docs/guides/privacy/provider-logging',
-        label: 'OpenRouter data policies'
-      }
+    ? { text: ZERO_DATA_RETENTION_POLICY, ...OPENROUTER_DATA_POLICIES }
     : status?.provider === 'openrouter'
       ? {
           text: `${SENT} OpenRouter and the model provider this deployment’s operator chose. That provider’s data policy decides whether it keeps them or uses them for training.`,
-          href: 'https://openrouter.ai/docs/guides/privacy/provider-logging',
-          label: 'OpenRouter data policies'
+          ...OPENROUTER_DATA_POLICIES
         }
       : status?.provider === 'openai'
         ? {
@@ -219,11 +225,17 @@ export function AssistantConnectionSettings({
           <SettingRow
             title="Send requests to the built-in AI"
             hint={
-              builtInAllowed
-                ? `Allowed. ${ASSISTANT_OPT_IN_CHOICE}`
-                : assistant.dataConsent === 'declined'
-                  ? 'Not allowed: nothing is sent to the built-in AI.'
-                  : 'Not asked yet: the assistant asks before its first request.'
+              dataConsent.error
+                ? dataConsent.error
+                : !sessionUserId
+                  ? 'Sign in to choose: the built-in AI serves signed-in accounts.'
+                  : dataConsent.consent === null
+                    ? 'Checking…'
+                    : builtInAllowed
+                      ? `Allowed. ${ASSISTANT_OPT_IN_CHOICE}`
+                      : dataConsent.consent === 'declined'
+                        ? 'Not allowed: nothing is sent to the built-in AI.'
+                        : 'Not asked yet: the assistant asks before its first request.'
             }
             details={{
               summary: 'What is sent',
@@ -233,9 +245,12 @@ export function AssistantConnectionSettings({
             <Toggle
               checked={builtInAllowed}
               label="Send requests to the built-in AI"
-              onChange={(allowed) =>
-                onChange(assistantDataConsentPatch(allowed))
+              disabled={
+                !sessionUserId ||
+                dataConsent.saving ||
+                (dataConsent.consent === null && !dataConsent.error)
               }
+              onChange={(allowed) => void dataConsent.choose(allowed)}
             />
           </SettingRow>
         </Group>

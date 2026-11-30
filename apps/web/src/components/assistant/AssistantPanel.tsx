@@ -40,6 +40,7 @@ import {
 } from '@openzcad/ai-contracts';
 import { createGrowingHolderHoleProposal } from '@openzcad/command-system';
 import {
+  ASSISTANT_DATA_CONSENT_REQUIRED_CODE,
   ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -128,7 +129,10 @@ import {
   AssistantConsentDialog
 } from './AssistantConsentDialog';
 import { AssistantOptIn } from './AssistantOptIn';
-import { ASSISTANT_OPT_IN_PENDING } from '../../lib/assistant/dataConsentCopy';
+import {
+  ASSISTANT_OPT_IN_CHECKING,
+  ASSISTANT_OPT_IN_PENDING
+} from '../../lib/assistant/dataConsentCopy';
 
 /** About › Plans, which a Free account out of credits is pointed to. */
 const AboutDialog = lazyWithStaleChunkNotice(() =>
@@ -270,11 +274,23 @@ interface AssistantPanelProps {
   consent?: AssistantConsentGate | null;
   /**
    * Set while the account has not allowed the built-in assistant (or
-   * declined it): the panel asks with the opt-in card, sends nothing, and
-   * hands the answer back to be stored in the account's settings. Null for
-   * a personal key, which needs no opt-in, and once allowed.
+   * declined it, or its answer is still being read): the panel asks with
+   * the opt-in card, sends nothing, and hands the answer back to be stored
+   * as the account's own record. Null for a personal key, which needs no
+   * opt-in, and once allowed.
    */
-  optIn?: { onChoose(allowed: boolean): void } | null;
+  optIn?: {
+    onChoose(allowed: boolean): void;
+    /** The account's answer is still being read: nothing to ask yet. */
+    loading?: boolean;
+    /** Why the answer could not be read or saved. */
+    error?: string | null;
+  } | null;
+  /**
+   * The Worker refused a request for want of the opt-in (answered "Don't
+   * use AI" on another device, say): the account's answer is read again.
+   */
+  onDataConsentRefused?(): void;
 }
 
 function withDrawing(
@@ -439,7 +455,8 @@ export function AssistantPanel({
   onActivity,
   disabledReason = null,
   consent = null,
-  optIn = null
+  optIn = null,
+  onDataConsentRefused
 }: AssistantPanelProps) {
   const hideKey = useKeymap().label('assistant-toggle');
   const [analyzedDocument, setAnalyzedDocument] =
@@ -563,7 +580,9 @@ export function AssistantPanel({
   const statusNotice = disabledReason
     ? disabledReason
     : optInRequired
-      ? ASSISTANT_OPT_IN_PENDING
+      ? optIn?.loading
+        ? ASSISTANT_OPT_IN_CHECKING
+        : ASSISTANT_OPT_IN_PENDING
       : status && !status.configured
         ? unconfiguredAssistantMessage({
             provider: status.provider,
@@ -1179,6 +1198,12 @@ export function AssistantPanel({
           setCredits(error.credits);
         }
         if (
+          error instanceof AssistantStreamError &&
+          error.code === ASSISTANT_DATA_CONSENT_REQUIRED_CODE
+        ) {
+          onDataConsentRefused?.();
+        }
+        if (
           !controller.signal.aborted &&
           error instanceof AssistantStreamError &&
           error.code === ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE
@@ -1221,7 +1246,8 @@ export function AssistantPanel({
       findDirectSuggestion,
       ensureConsent,
       effectiveAssistant,
-      refreshCredits
+      refreshCredits,
+      onDataConsentRefused
     ]
   );
 
@@ -1993,11 +2019,12 @@ export function AssistantPanel({
             {notice}
           </p>
         )}
-        {optInRequired && !disabledReason ? (
+        {optInRequired && !disabledReason && !optIn?.loading ? (
           <AssistantOptIn
             zeroDataRetention={status?.zeroDataRetention === true}
             provider={status?.provider ?? ''}
             model={status?.model ?? ''}
+            error={optIn?.error ?? null}
             onChoose={(allowed) => optIn?.onChoose(allowed)}
           />
         ) : (

@@ -256,6 +256,31 @@ describe('privacy policy page', () => {
     expect(assistant).toContain('OpenRouter processes each request in transit');
     expect(assistant).toContain('until you allow it, once, for your account');
     expect(assistant).not.toMatch(/may keep this data, or use it for training/);
+    // Review round 1, findings 4 and 5: both policies name the backup host
+    // and say the built-in assistant needs an account, as the Worker does.
+    const draft = readFileSync(
+      resolve(REPO_ROOT, 'docs/legal/privacy-policy-draft.md'),
+      'utf8'
+    ).replace(/\s+/g, ' ');
+    for (const [label, text] of [
+      ['privacy.html', assistant.replace(/\s+/g, ' ')],
+      ['privacy-policy-draft.md', draft]
+    ] as const) {
+      expect(text, label).toContain(
+        'a request from a standard project may be retried once on a pinned backup host that is also under zero data retention'
+      );
+      expect(text, label).toMatch(
+        /encrypted project[’']s requests stay on the primary host/
+      );
+      expect(text, label).toContain(
+        'No request is ever sent to a host without zero data retention'
+      );
+      expect(text, label).not.toContain('rather than sent to another host');
+      expect(text, label).toContain('needs an account');
+      expect(text, label).not.toMatch(
+        /works while you are signed out|available while signed out|even while you are signed out/
+      );
+    }
     expect(official.vars.GLIMPSE_BASIC_ENABLED).toBe('true');
     expect(sectionText('analytics')).toContain(
       'always on for the hosted service'

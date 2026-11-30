@@ -38,10 +38,6 @@ export const ASSISTANT_OPT_IN_DECLINE = 'Don’t use AI';
 export const ASSISTANT_OPT_IN_PENDING =
   'Choose whether to use the built-in AI first.';
 
-/** The settings an answer stores: the copy version it was given to. */
-export function assistantDataConsentPatch(allowed: boolean) {
-  return {
-    dataConsent: allowed ? ('allowed' as const) : ('declined' as const),
-    dataConsentVersion: BUILT_IN_ASSISTANT_CONSENT_VERSION
-  };
-}
+/** While the account's answer is being read. */
+export const ASSISTANT_OPT_IN_CHECKING =
+  'Checking whether this account uses the built-in AI…';

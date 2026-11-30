@@ -1,5 +1,4 @@
 import {
-  ASSISTANT_DATA_CONSENTS,
   CLOUD_AUTOSAVE_DELAY_BOUNDS,
   DEFAULT_APP_SETTINGS,
   EXPORT_UNITS,
@@ -398,19 +397,7 @@ export function normalizeAppSettings(value: unknown): AppSettings {
       customInstructions:
         typeof assistant.customInstructions === 'string'
           ? assistant.customInstructions.slice(0, 4_000)
-          : defaults.assistant.customInstructions,
-      dataConsent: member(
-        assistant.dataConsent,
-        ASSISTANT_DATA_CONSENTS,
-        defaults.assistant.dataConsent
-      ),
-      dataConsentVersion:
-        typeof assistant.dataConsentVersion === 'number' &&
-        Number.isSafeInteger(assistant.dataConsentVersion) &&
-        assistant.dataConsentVersion >= 0 &&
-        assistant.dataConsentVersion <= 1_000
-          ? assistant.dataConsentVersion
-          : defaults.assistant.dataConsentVersion
+          : defaults.assistant.customInstructions
     },
     experiments: {
       directManipulation: boolean(

@@ -71,6 +71,12 @@ import {
 import { redactPath } from './redactPath';
 import { shareCapabilityPathname } from './shareCapability';
 import { serveAssetFallback } from './assetFallback';
+import {
+  ASSISTANT_DATA_CONSENT_ROUTE,
+  parseAssistantDataConsentRequest,
+  readAssistantDataConsent,
+  writeAssistantDataConsent
+} from './assistantDataConsent';
 import { JsonComplexityGuard } from '@openzcad/shared';
 import {
   accountEntitlements,
@@ -215,7 +221,6 @@ import {
   parseUpdateAppSettingsRequest,
   settingsRequestOmitsKeymap,
   settingsRequestOmitsHiddenRelationGlyphs,
-  settingsRequestOmitsAssistantDataConsent,
   settingsRequestOmitsReferenceDisplayUnit,
   settingsRequestOmitsRelationGlyphs,
   settingsRequestOmittedViewportFields,
@@ -2405,10 +2410,6 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         keepStoredReferenceDisplayUnit:
           !libraryEncrypted && settingsRequestOmitsReferenceDisplayUnit(body),
         keepStoredViewportFields,
-        // A client from before the assistant's opt-in keeps the account's
-        // answer: it can neither reset it nor give it.
-        keepStoredAssistantDataConsent:
-          settingsRequestOmitsAssistantDataConsent(body),
         libraryEncrypted
       }
     );
@@ -2503,6 +2504,20 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         await readJsonBody(request, MAX_SHARE_LINK_NAMES_RECORD_CHARS + 1024)
       );
       return json(await saveShareLinkNames(env.DB!, userId, input));
+    }
+  }
+
+  // The built-in assistant's opt-in, its own record: only the explicit
+  // "Use AI" / "Don't use AI" answer writes it, never a settings save.
+  if (pathname === ASSISTANT_DATA_CONSENT_ROUTE) {
+    if (request.method === 'GET') {
+      return json(await readAssistantDataConsent(env.DB, userId));
+    }
+    if (request.method === 'PUT') {
+      const answer = parseAssistantDataConsentRequest(
+        await readJsonBody(request)
+      );
+      return json(await writeAssistantDataConsent(env.DB, userId, answer));
     }
   }
 

@@ -214,9 +214,6 @@ function withEnabledDeploymentAssistant<T extends Record<string, unknown>>(
 ) {
   const settings = structuredClone(DEFAULT_APP_SETTINGS);
   settings.assistant.enabled = true;
-  // The account answered the built-in assistant's opt-in with "Use AI".
-  settings.assistant.dataConsent = 'allowed';
-  settings.assistant.dataConsentVersion = BUILT_IN_ASSISTANT_CONSENT_VERSION;
   const DB = {
     prepare(query: string) {
       return {
@@ -234,6 +231,18 @@ function withEnabledDeploymentAssistant<T extends Record<string, unknown>>(
               // budget, which has room.
               if (query.includes('INSERT INTO auth_rate_limits')) {
                 return { request_count: 1 };
+              }
+              // The account answered the built-in assistant's opt-in with
+              // "Use AI" (its own record, migration 0071).
+              if (query.includes("pragma_table_info('ai_data_consents')")) {
+                return { columns: 4 };
+              }
+              if (query.includes('FROM ai_data_consents')) {
+                return {
+                  consent: 'allowed',
+                  copy_version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+                  updated_at: 1
+                };
               }
               return query.includes('FROM user_settings')
                 ? {

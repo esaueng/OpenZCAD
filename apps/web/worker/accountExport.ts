@@ -88,6 +88,12 @@ export async function exportAccountData(
       [session.userId]
     ],
     [
+      // The built-in assistant's opt-in and when it was given (0071).
+      'ai_data_consents',
+      'SELECT consent, copy_version, updated_at FROM ai_data_consents WHERE user_id = ?',
+      [session.userId]
+    ],
+    [
       'user_ai_credentials',
       'SELECT token_hint, updated_at, last_validated_at FROM user_ai_credentials WHERE user_id = ?',
       [session.userId]
