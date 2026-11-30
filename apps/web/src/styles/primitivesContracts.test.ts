@@ -1655,7 +1655,13 @@ describe('selected list rows', () => {
         // highlighted control: the running dot stayed the accent (2.2:1).
         // Left at auto, system colours set here survive and every other
         // colour takes the forced palette's own pair.
-        expect(strip(onState)).not.toMatch(/forced-color-adjust/);
+        // Only a part's colour swatch keeps its own fill: it is content.
+        expect(
+          forced
+            .filter(({ body }) => /forced-color-adjust/.test(body))
+            .map(({ selector }) => selector)
+        ).toEqual(['.object-color-swatch::before, .view-mode-rail-swatch']);
+        expect(strip(onState.slice(0, at))).not.toMatch(/forced-color-adjust/);
         expect(
           readFileSync(join(components, 'modals.css'), 'utf8')
         ).not.toMatch(/forced-color-adjust:\s*none/);
@@ -1768,20 +1774,74 @@ describe('selected list rows', () => {
       it('gives every on-accent mark the highlight text instead', () => {
         // The quieter label, the rail dot, swatch rings, drop marks and the
         // picked Library row's focus ring were app colours on the highlight.
-        const named = forced
-          .filter(({ body }) => /HighlightText/.test(body))
-          .map(({ selector }) => selector)
-          .join('\n');
-        for (const mark of [
-          '.history-dot',
-          '.object-color-swatch::before',
-          '.view-mode-rail-swatch',
-          '.object-folder-row.selected.drop-target',
-          '.drawing-sheet-tab.active.is-drop-target',
-          '.start-tile-project.is-selected.is-drop-target',
-          ':is(.consumed, .suppressed, .paused, .hidden-body, .is-sketch)'
-        ])
-          expect(named, mark).toContain(mark);
+        // Each must be carried by a property a forced palette keeps: forced
+        // colors drop box-shadow, so a shadow ring changed nothing on screen.
+        const carries = (selector: string) =>
+          forced
+            .filter(({ selector: s }) => s.includes(selector))
+            .flatMap(({ body }) =>
+              [
+                ...body.matchAll(
+                  /(^|;)\s*([\w-]+)\s*:\s*[^;]*\b(HighlightText|Highlight|CanvasText)\b/g
+                )
+              ].map((m) => m[2]!)
+            );
+        for (const [mark, property] of [
+          ['.history-dot', /^background(-color)?$/],
+          ['.object-color-swatch::before', /^outline(-color)?$/],
+          ['.view-mode-rail-swatch', /^outline(-color)?$/],
+          ['.object-folder-row.selected.drop-target', /^outline(-color)?$/],
+          ['.drawing-sheet-tab.active.is-drop-target::before', /^background$/],
+          [
+            '.start-tile-project.is-selected.is-drop-target',
+            /^outline(-color)?$/
+          ],
+          [
+            '.start-tile-project.is-selected:has(.start-tile-open:focus-visible)',
+            /^outline(-color)?$/
+          ],
+          [
+            ':is(.consumed, .suppressed, .paused, .hidden-body, .is-sketch)',
+            /^color$/
+          ]
+        ] as const)
+          expect(
+            carries(mark).some((name) => property.test(name)),
+            mark
+          ).toBe(true);
+        // No cue in the block is a shadow; it may only clear one.
+        expect(
+          forced
+            .filter(({ body }) =>
+              [...body.matchAll(/box-shadow\s*:\s*([^;]+)/g)].some(
+                (m) => m[1]!.trim() !== 'none'
+              )
+            )
+            .map(({ selector }) => selector)
+        ).toEqual([]);
+        // A swatch's own fill is the model's colour; the app's shadow ring
+        // would come back with it, so it is cleared there too.
+        const swatch = forced.find(
+          ({ selector }) =>
+            selector === '.object-color-swatch::before, .view-mode-rail-swatch'
+        );
+        expect(swatch?.body).toMatch(/forced-color-adjust:\s*none/);
+        expect(swatch?.body).toMatch(/box-shadow:\s*none/);
+        expect(swatch?.body).toMatch(/outline:\s*1px solid CanvasText/);
+        // Unselected tiles and tabs keep a focus ring and an insertion bar too.
+        expect(
+          forced.find(
+            ({ selector }) =>
+              selector ===
+              '.start-tile-project:has(.start-tile-open:focus-visible)'
+          )?.body
+        ).toMatch(/outline:\s*2px solid CanvasText/);
+        expect(
+          forced.find(
+            ({ selector }) =>
+              selector === '.drawing-sheet-tab.is-drop-target::before'
+          )?.body
+        ).toMatch(/background:\s*CanvasText/);
       });
     });
 

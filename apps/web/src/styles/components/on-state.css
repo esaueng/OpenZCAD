@@ -1222,15 +1222,39 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
     border-color: HighlightText;
   }
 
+  /* Forced colors drop box-shadow, so no cue below is one. A part's
+     colour swatch is content, like a picture: its fill keeps the model's
+     colour (forced-color-adjust: none on the swatch alone), ringed in a
+     system colour so it reads on Canvas and on the highlight. */
+  .object-color-swatch::before,
+  .view-mode-rail-swatch {
+    forced-color-adjust: none;
+    box-shadow: none;
+    outline: 1px solid CanvasText;
+  }
+
   :is(.body-row.selected, .object-row.selected) .object-color-swatch::before,
   .view-mode-rail-row.selected .view-mode-rail-swatch {
-    box-shadow: inset 0 0 0 1px HighlightText;
+    box-shadow: none;
+    outline-color: HighlightText;
+  }
+
+  /* Keyboard focus on a Library tile: its Open button draws no outline,
+     and the app's ring is a shadow. */
+  .start-tile-project:has(.start-tile-open:focus-visible) {
+    outline: 2px solid CanvasText;
+    outline-offset: -2px;
   }
 
   .start-tile-grid.is-list
-    .start-tile-project.is-selected:has(.start-tile-open:focus-visible),
+    .start-tile-project.is-selected:has(.start-tile-open:focus-visible) {
+    outline-color: HighlightText;
+  }
+
+  /* Where a drag lands. */
   .object-folder-row.selected.drop-target {
-    box-shadow: inset 0 0 0 2px HighlightText;
+    outline: 2px solid HighlightText;
+    outline-offset: -2px;
   }
 
   :is(.feature-row.selected, .feature-row.in-batch).is-drop-target,
@@ -1238,7 +1262,20 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
     outline-color: HighlightText;
   }
 
-  .drawing-sheet-tab.active.is-drop-target {
-    box-shadow: inset 2px 0 0 HighlightText;
+  /* A sheet's insertion bar, at the tab's leading edge. */
+  .drawing-sheet-tab.is-drop-target {
+    position: relative;
+  }
+
+  .drawing-sheet-tab.is-drop-target::before {
+    content: '';
+    position: absolute;
+    inset: 3px auto 3px 0;
+    width: 2px;
+    background: CanvasText;
+  }
+
+  .drawing-sheet-tab.active.is-drop-target::before {
+    background: HighlightText;
   }
 }
