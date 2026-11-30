@@ -638,7 +638,7 @@ describe('the cut layout, scoped as STEP is', () => {
     // Assemble shows the 40 mm box: the layout of the part is Wide's 40 mm
     // box, as its own row builds it, never the active row's 20 mm one.
     const widthOf = (layout: {
-      placements: { width: number; height: number }[];
+      placements: readonly { width: number; height: number }[];
     }) => Math.max(layout.placements[0]!.width, layout.placements[0]!.height);
     const pinnedLayout = await adapter.exportCncLayoutDxf(document, [box]);
     expect(pinnedLayout.placements).toHaveLength(1);
