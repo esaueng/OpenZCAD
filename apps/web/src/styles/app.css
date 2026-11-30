@@ -12,6 +12,8 @@
 @import './components/topbar.css';
 @import './components/tool-palette.css';
 @import './components/buttons.css';
+/* U13: the shared look of the controls every layout repeats. */
+@import './components/primitives.css';
 @import './components/private-text.css';
 @import './components/tooltip.css';
 @import './components/stable-label.css';

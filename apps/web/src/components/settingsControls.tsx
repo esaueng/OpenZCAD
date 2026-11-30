@@ -150,7 +150,11 @@ export function Segmented<T extends string>({
 }) {
   const name = useId();
   return (
-    <div className="settings-segmented" role="radiogroup" aria-label={label}>
+    <div
+      className="settings-segmented oz-segmented"
+      role="radiogroup"
+      aria-label={label}
+    >
       {options.map((option) => (
         <label key={option.value} title={option.title}>
           <input
@@ -162,7 +166,7 @@ export function Segmented<T extends string>({
             aria-label={option.title}
             onChange={() => onChange(option.value)}
           />
-          <span>{option.label}</span>
+          <span className="oz-segment">{option.label}</span>
         </label>
       ))}
     </div>

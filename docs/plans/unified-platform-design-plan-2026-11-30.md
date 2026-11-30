@@ -167,9 +167,18 @@ cross-fade in every layout.
      layout's palette.
    - Before/after captures of the regular workspace, Library, Settings and
      the main dialogs in light and dark go in the PR.
-2. **Shared primitives and icons.**
-   - One icon family and the segmented control, pill button, card, list row,
-     toast and step chip, used by both the compact and regular workspaces.
+2. **Shared primitives and icons**, in two PRs. The paint lives in
+   `styles/components/primitives.css`; a host keeps its own class for size,
+   shape and semantics, and `styles/primitivesContracts.test.ts` fails when
+   a host repaints a shared state.
+   - **2a.** One icon stroke (1.75 on lucide's 24px grid, through
+     `LucideProvider`, read by the hand-drawn glyphs too), and the
+     segmented control (`oz-segmented`, `oz-segment`) for Settings' choices,
+     the phone's panel tabs and library shelves, and the Build tools filter.
+   - **2b.** The pill button, card, list row, toast and step chip, and the
+     remaining segmented-style tabs: the mode switch, the tool card
+     submodes, the Assemble segments, the drawing sheet tabs, the start
+     shelf tabs and the Tweak sheet tabs.
    - The CSS class coverage contract (`test/css-class-coverage.test.ts`)
      covers the new primitives.
 3. **Desktop chrome restyle.**

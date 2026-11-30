@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react';
+import { ICON_STROKE_WIDTH } from './iconStroke';
 
 /**
  * Glyphs for the modeling operations the icon set has no word for, drawn on
- * its 24px grid with its 2px round stroke so they sit among the stock icons
+ * its 24px grid with its round stroke (lib/iconStroke.ts) so they sit among the stock icons
  * unnoticed. Each draws the operation's result rather than a metaphor: an
  * extrude is a profile with its rise, a shell an open cup, a pattern its
  * copies. None reuses another surface's glyph — the viewer's grid and
@@ -18,7 +19,7 @@ function glyph(children: ReactNode) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={2}
+      strokeWidth={ICON_STROKE_WIDTH}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"

@@ -10,6 +10,7 @@ import {
   type EncryptionStatus,
   type EncryptionStatusState
 } from '../lib/e2ee/encryptionStatus';
+import { ICON_STROKE_WIDTH } from '../lib/iconStroke';
 
 export interface EncryptionIndicatorProps {
   /** What the encrypted-project store reported for this project. */
@@ -144,7 +145,7 @@ function Padlock({ size, shackle }: { size: number; shackle: Shackle }) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={2}
+      strokeWidth={ICON_STROKE_WIDTH}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
