@@ -15,6 +15,7 @@ import {
   ASSISTANT_CONSENT_FIELDS_BY_COPY_VERSION,
   ASSISTANT_CONSENT_ITEMS,
   ASSISTANT_CONSENT_REQUEST_FIELDS,
+  ASSISTANT_CONSENT_ZERO_DATA_RETENTION,
   assistantConsentRoute,
   describeAssistantRoute
 } from './consentCopy';
@@ -46,7 +47,7 @@ describe('what the assistant consent copy lists (ADR-024 6-1)', () => {
   it('pins this copy version to the exact request and digest fields', () => {
     // Changing either list needs a new copy version (which asks every user
     // again): never edit a published version's entry.
-    expect(ASSISTANT_CONSENT_COPY_VERSION).toBe(3);
+    expect(ASSISTANT_CONSENT_COPY_VERSION).toBe(4);
     expect(ASSISTANT_CONSENT_FIELDS_BY_COPY_VERSION[1]).toEqual({
       request: [
         'attachments',
@@ -195,6 +196,30 @@ describe('what the assistant consent copy lists (ADR-024 6-1)', () => {
       ].map((input) => assistantConsentRoute(input as never))
     );
     expect(routes.size).toBe(6);
+    // The zero-data-retention policy is part of the route: a model that
+    // loses it is asked about again.
+    const zdr = {
+      source: 'deployment' as const,
+      provider: 'openrouter',
+      model: 'thinkingmachines/inkling-2-mini'
+    };
+    expect(assistantConsentRoute({ ...zdr, zeroDataRetention: true })).not.toBe(
+      assistantConsentRoute(zdr)
+    );
+  });
+
+  it('says what the zero-data-retention route keeps, and never that it trains', () => {
+    expect(ASSISTANT_CONSENT_ZERO_DATA_RETENTION).toMatch(
+      /zero data retention/
+    );
+    expect(ASSISTANT_CONSENT_ZERO_DATA_RETENTION).toMatch(
+      /doesn’t store your request or the reply, or train on them/
+    );
+    // Honest about the one party that still handles it.
+    expect(ASSISTANT_CONSENT_ZERO_DATA_RETENTION).toMatch(
+      /OpenRouter processes the request in transit/
+    );
+    expect(ASSISTANT_CONSENT_ZERO_DATA_RETENTION).not.toMatch(/may .*train/i);
   });
 
   it('never lets two models share a route, however they are written', () => {

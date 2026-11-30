@@ -99,20 +99,69 @@ export const PREMIUM_MONTHLY_AI_CREDITS = 250;
 
 /** Premium's hidden monthly provider spend ceiling, in US dollars. */
 export const DEFAULT_PREMIUM_MONTHLY_COST_CEILING_USD = 1.5;
+/** Free's hidden monthly provider spend ceiling, in US dollars. */
+export const DEFAULT_FREE_MONTHLY_COST_CEILING_USD = 0.3;
 
-/**
- * The provider spend, in millionths of a dollar, after which Premium stops
- * for the month whatever credits remain. Free runs on a zero-price model
- * and has none. Invalid configuration falls back to the default.
- */
-export function premiumMonthlyCostCeilingMicroUsd(env: CloudflareEnv): number {
-  const raw = env.AI_PREMIUM_MONTHLY_COST_CEILING_USD?.trim();
-  const parsed = raw && /^\d+(\.\d+)?$/.test(raw) ? Number(raw) : NaN;
+function costCeilingMicroUsd(raw: string | undefined, fallback: number) {
+  const value = raw?.trim();
+  const parsed = value && /^\d+(\.\d+)?$/.test(value) ? Number(value) : NaN;
   const usd =
     Number.isFinite(parsed) && parsed > 0 && parsed <= 1_000
       ? parsed
-      : DEFAULT_PREMIUM_MONTHLY_COST_CEILING_USD;
+      : fallback;
   return Math.round(usd * 1_000_000);
+}
+
+/**
+ * The provider spend, in millionths of a dollar, after which Premium stops
+ * for the month whatever credits remain. Invalid configuration falls back
+ * to the default.
+ */
+export function premiumMonthlyCostCeilingMicroUsd(env: CloudflareEnv): number {
+  return costCeilingMicroUsd(
+    env.AI_PREMIUM_MONTHLY_COST_CEILING_USD,
+    DEFAULT_PREMIUM_MONTHLY_COST_CEILING_USD
+  );
+}
+
+/**
+ * Whether the deployment names a zero-data-retention model for its
+ * built-in assistant, under the current or the older (`AI_PREMIUM_*`)
+ * names. Whether the route is valid is the assistant's to check; this only
+ * says one is meant to serve every account.
+ */
+export function zeroDataRetentionRouteConfigured(env: CloudflareEnv): boolean {
+  return [
+    env.AI_ZDR_MODEL,
+    env.AI_ZDR_PROVIDER_ORDER,
+    env.AI_ZDR_FALLBACK_MODEL,
+    env.AI_ZDR_FALLBACK_PROVIDER_ORDER,
+    env.AI_PREMIUM_MODEL,
+    env.AI_PREMIUM_PROVIDER_ORDER,
+    env.AI_PREMIUM_FALLBACK_MODEL,
+    env.AI_PREMIUM_FALLBACK_PROVIDER_ORDER
+  ].some((value) => Boolean(value?.trim()));
+}
+
+/**
+ * Free's monthly provider spend ceiling, in millionths of a dollar. It
+ * applies where the zero-data-retention route serves Free (a paid model),
+ * or wherever `AI_FREE_MONTHLY_COST_CEILING_USD` is set; a self-hosted
+ * deployment on a zero-price model sets neither and has none.
+ */
+export function freeMonthlyCostCeilingMicroUsd(
+  env: CloudflareEnv
+): number | undefined {
+  if (
+    !zeroDataRetentionRouteConfigured(env) &&
+    !env.AI_FREE_MONTHLY_COST_CEILING_USD?.trim()
+  ) {
+    return undefined;
+  }
+  return costCeilingMicroUsd(
+    env.AI_FREE_MONTHLY_COST_CEILING_USD,
+    DEFAULT_FREE_MONTHLY_COST_CEILING_USD
+  );
 }
 
 /** What this server computes: always with the single storage allowance. */

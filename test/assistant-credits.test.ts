@@ -1,7 +1,11 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_APP_SETTINGS, toUserId } from '@openzcad/shared';
+import {
+  BUILT_IN_ASSISTANT_CONSENT_VERSION,
+  DEFAULT_APP_SETTINGS,
+  toUserId
+} from '@openzcad/shared';
 import type { CloudflareEnv } from '@openzcad/cloudflare-adapters';
 import { acquireAssistantPermit } from '../apps/web/worker/assistantRateLimit';
 import worker from '../apps/web/worker/index';
@@ -31,7 +35,7 @@ import { d1Database, migratedDatabase } from './d1-sqlite';
  * Monthly assistant credits (L19, migration 0070), against the real schema:
  * charged at admission in the burst guard's batch, one free retry bound to
  * the charged message, refunds once per message, and Premium's hidden
- * spend ceiling.
+ * spend ceiling (Free's is in assistant-free-zdr.test.ts).
  */
 
 let sqlite: DatabaseSync | undefined;
@@ -977,7 +981,7 @@ describe('Premium spend ceiling', () => {
     expect(spend('2026-12')).toEqual({ credits_used: 0, cost_microusd: 3_000 });
   });
 
-  it('defaults to $1.50 and does not apply to Free', async () => {
+  it('defaults to $1.50, and Free on a zero-price model without the ZDR route has none', async () => {
     const { env, db } = setup();
     const premium = await send(env, { email: PREMIUM });
     await settleAssistantAttempt(db, {
@@ -1063,6 +1067,12 @@ describe('retry feedback through the proposal route', () => {
         'INSERT INTO user_settings (user_id, settings_json, revision, updated_at) VALUES (?, ?, 1, ?)'
       )
       .run(ROUTE_USER, JSON.stringify(settings), '2026-11-01T00:00:00.000Z');
+    // The account answered the built-in assistant's opt-in with "Use AI".
+    sqlite
+      .prepare(
+        'INSERT INTO ai_data_consents (user_id, consent, copy_version, updated_at) VALUES (?, ?, ?, ?)'
+      )
+      .run(ROUTE_USER, 'allowed', BUILT_IN_ASSISTANT_CONSENT_VERSION, 1);
     const bodies: string[] = [];
     vi.stubGlobal(
       'fetch',

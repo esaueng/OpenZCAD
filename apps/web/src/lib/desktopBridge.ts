@@ -544,6 +544,11 @@ async function sendCloudRequest(
     return sendShellRequest(input, init, request, signal);
   }
   if (!isDesktopApp()) {
+    // A request its sender stopped (a "Don't use AI" given meanwhile, say)
+    // never leaves, whatever the fetch in use does with a spent signal.
+    if (signal.aborted) {
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    }
     // Immediately before the send: nothing is awaited in between.
     checkProjectRequest(request);
     return fetch(input, { ...init, signal });

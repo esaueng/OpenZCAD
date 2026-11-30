@@ -4,8 +4,8 @@ import {
   assistantReplySchemaFor,
   cadRequestText,
   getAssistantStatus,
-  premiumAssistantRoute,
-  premiumProviderOptions,
+  zdrAssistantRoute,
+  zdrProviderOptions,
   ROLLOUT_OPERATION_FLAGS,
   streamAssistantProposal,
   type AssistantRuntimeConfig
@@ -18,11 +18,22 @@ import {
 } from '../apps/web/worker/assistantStreamWatchdog';
 
 /**
- * Premium's zero-data-retention route, the stream watchdog and the spend
- * the gate reports: the Worker half of L19's credits and private AI.
+ * The built-in assistant's zero-data-retention route, which every account
+ * tier takes, the stream watchdog and the spend the gate reports: the
+ * Worker half of L19's credits and private AI.
  */
 
-const PREMIUM_ENV = {
+const ZDR_ENV = {
+  OPENROUTER_API_KEY: 'test-key',
+  AI_PROVIDER: 'openrouter' as const,
+  AI_ZDR_MODEL: 'thinkingmachines/inkling-2-mini',
+  AI_ZDR_PROVIDER_ORDER: 'primeintellect/flex',
+  AI_ZDR_FALLBACK_MODEL: 'minimax/minimax-m3.1-flash',
+  AI_ZDR_FALLBACK_PROVIDER_ORDER: 'inferact-vllm/nvfp4'
+};
+
+/** The same route under its #2519 names, as a deployed Worker has them. */
+const LEGACY_ENV = {
   OPENROUTER_API_KEY: 'test-key',
   AI_PROVIDER: 'openrouter' as const,
   AI_MODEL: 'nvidia/nemotron-3.5-super-vl:free',
@@ -37,8 +48,8 @@ const input = {
   prompt: 'Make a box',
   digest: {
     schemaVersion: 3,
-    projectId: 'proj_premium',
-    name: 'Premium',
+    projectId: 'proj_zdr',
+    name: 'Bracket',
     units: 'mm' as const,
     version: 1,
     parameters: [],
@@ -153,21 +164,25 @@ describe('reply schema', () => {
   });
 });
 
-describe('Premium route configuration', () => {
-  it('is absent until configured, so Free and self-hosted keep their model', () => {
-    expect(premiumAssistantRoute({ OPENROUTER_API_KEY: 'k' })).toBeUndefined();
-    expect(getAssistantStatus(PREMIUM_ENV)).toMatchObject({
+describe('zero-data-retention route configuration', () => {
+  it('is absent until configured, so a self-hosted deployment keeps its model', () => {
+    const selfHosted = {
+      OPENROUTER_API_KEY: 'k',
+      AI_MODEL: 'nvidia/nemotron-3.5-super-vl:free',
+      AI_DEPLOYMENT_FREE_ENABLED: 'true'
+    };
+    expect(zdrAssistantRoute(selfHosted)).toBeUndefined();
+    expect(getAssistantStatus(selfHosted)).toMatchObject({
+      configured: true,
       model: 'nvidia/nemotron-3.5-super-vl:free'
     });
-    expect(getAssistantStatus(PREMIUM_ENV).zeroDataRetention).toBeUndefined();
-    // Premium without a route uses the deployment model, as before.
-    expect(
-      getAssistantStatus({ OPENROUTER_API_KEY: 'k' }, { premium: true })
-    ).not.toHaveProperty('zeroDataRetention');
+    expect(getAssistantStatus(selfHosted)).not.toHaveProperty(
+      'zeroDataRetention'
+    );
   });
 
   it('pins each model to one endpoint with default price ceilings', () => {
-    expect(premiumAssistantRoute(PREMIUM_ENV)).toEqual({
+    const expected = {
       primary: {
         model: 'thinkingmachines/inkling-2-mini',
         providerOrder: 'primeintellect/flex'
@@ -177,15 +192,17 @@ describe('Premium route configuration', () => {
         providerOrder: 'inferact-vllm/nvfp4'
       },
       maxPrice: { prompt: 0.1, completion: 0.4 }
-    });
+    };
+    expect(zdrAssistantRoute(ZDR_ENV)).toEqual(expected);
     expect(
-      premiumAssistantRoute({
-        ...PREMIUM_ENV,
-        AI_PREMIUM_MAX_PROMPT_PRICE: '0.05',
-        AI_PREMIUM_MAX_COMPLETION_PRICE: 'lots'
+      zdrAssistantRoute({
+        ...ZDR_ENV,
+        AI_ZDR_MAX_PROMPT_PRICE: '0.05',
+        AI_ZDR_MAX_COMPLETION_PRICE: 'lots'
       })?.maxPrice
     ).toEqual({ prompt: 0.05, completion: 0.4 });
-    expect(getAssistantStatus(PREMIUM_ENV, { premium: true })).toEqual({
+    // One status for every account: there is no tier-specific route.
+    expect(getAssistantStatus(ZDR_ENV)).toEqual({
       configured: true,
       provider: 'openrouter',
       model: 'thinkingmachines/inkling-2-mini',
@@ -194,38 +211,100 @@ describe('Premium route configuration', () => {
     });
   });
 
+  it('keeps reading the older AI_PREMIUM_* names', () => {
+    expect(zdrAssistantRoute(LEGACY_ENV)).toEqual(zdrAssistantRoute(ZDR_ENV));
+    expect(
+      zdrAssistantRoute({
+        ...LEGACY_ENV,
+        AI_PREMIUM_MAX_PROMPT_PRICE: '0.05',
+        AI_PREMIUM_MAX_COMPLETION_PRICE: '0.2'
+      })?.maxPrice
+    ).toEqual({ prompt: 0.05, completion: 0.2 });
+    // The new name of a price wins over the old one.
+    expect(
+      zdrAssistantRoute({
+        ...LEGACY_ENV,
+        AI_PREMIUM_MAX_PROMPT_PRICE: '0.05',
+        AI_ZDR_MAX_PROMPT_PRICE: '0.07'
+      })?.maxPrice.prompt
+    ).toBe(0.07);
+    // With the old names set, the free Nemotron route no longer serves
+    // anyone: the status is the ZDR route's for every account.
+    expect(getAssistantStatus(LEGACY_ENV)).toEqual({
+      configured: true,
+      provider: 'openrouter',
+      model: 'thinkingmachines/inkling-2-mini',
+      reasoningEffort: 'high',
+      zeroDataRetention: true
+    });
+  });
+
+  it('never pairs a new model with an old endpoint', () => {
+    // Any AI_ZDR_* model or endpoint selects the new names for all four.
+    expect(
+      zdrAssistantRoute({
+        ...LEGACY_ENV,
+        AI_ZDR_MODEL: 'thinkingmachines/inkling-2-max',
+        AI_ZDR_PROVIDER_ORDER: 'primeintellect/fp8'
+      })
+    ).toEqual({
+      primary: {
+        model: 'thinkingmachines/inkling-2-max',
+        providerOrder: 'primeintellect/fp8'
+      },
+      maxPrice: { prompt: 0.1, completion: 0.4 }
+    });
+    expect(() =>
+      zdrAssistantRoute({
+        ...LEGACY_ENV,
+        AI_ZDR_MODEL: 'thinkingmachines/inkling-2-max'
+      })
+    ).toThrow(/AI_ZDR_MODEL needs exactly one provider endpoint tag/);
+  });
+
   it('fails closed on a route it cannot honor exactly', () => {
-    for (const overrides of [
-      { AI_PREMIUM_PROVIDER_ORDER: '' },
-      { AI_PREMIUM_PROVIDER_ORDER: 'primeintellect/flex, deepinfra' },
-      { AI_PREMIUM_MODEL: 'thinkingmachines/inkling-2-mini:free' },
-      { AI_PREMIUM_FALLBACK_PROVIDER_ORDER: '' },
-      { AI_PROVIDER: 'anthropic' as const },
-      { AI_BASE_URL: 'https://example.com/v1/responses' }
-    ]) {
-      const env = { ...PREMIUM_ENV, ...overrides };
-      expect(
-        () => premiumAssistantRoute(env),
-        JSON.stringify(overrides)
-      ).toThrow();
-      // Premium then reads as unconfigured, never as the Free route.
-      expect(getAssistantStatus(env, { premium: true })).toMatchObject({
+    for (const [base, overrides] of [
+      [ZDR_ENV, { AI_ZDR_PROVIDER_ORDER: '' }],
+      [ZDR_ENV, { AI_ZDR_PROVIDER_ORDER: 'primeintellect/flex, deepinfra' }],
+      [ZDR_ENV, { AI_ZDR_MODEL: 'thinkingmachines/inkling-2-mini:free' }],
+      [ZDR_ENV, { AI_ZDR_FALLBACK_PROVIDER_ORDER: '' }],
+      [ZDR_ENV, { AI_PROVIDER: 'anthropic' as const }],
+      [ZDR_ENV, { AI_BASE_URL: 'https://example.com/v1/responses' }],
+      [LEGACY_ENV, { AI_PREMIUM_PROVIDER_ORDER: '' }],
+      [LEGACY_ENV, { AI_PREMIUM_MODEL: 'thinkingmachines/inkling-2-mini:free' }]
+    ] as const) {
+      const env = { ...base, ...overrides };
+      expect(() => zdrAssistantRoute(env), JSON.stringify(overrides)).toThrow();
+      // Every account then reads as unconfigured, never as the free route.
+      expect(getAssistantStatus(env)).toMatchObject({
         configured: false,
         zeroDataRetention: true
       });
     }
-    expect(() =>
-      premiumAssistantRoute({
-        OPENROUTER_API_KEY: 'k',
+    for (const fallbackOnly of [
+      {
+        AI_ZDR_FALLBACK_MODEL: 'minimax/minimax-m3.1-flash',
+        AI_ZDR_FALLBACK_PROVIDER_ORDER: 'inferact-vllm/nvfp4'
+      },
+      {
         AI_PREMIUM_FALLBACK_MODEL: 'minimax/minimax-m3.1-flash',
         AI_PREMIUM_FALLBACK_PROVIDER_ORDER: 'inferact-vllm/nvfp4'
-      })
-    ).toThrow();
+      }
+    ]) {
+      const env = {
+        OPENROUTER_API_KEY: 'k',
+        AI_MODEL: 'nvidia/nemotron-3.5-super-vl:free',
+        AI_DEPLOYMENT_FREE_ENABLED: 'true',
+        ...fallbackOnly
+      };
+      expect(() => zdrAssistantRoute(env)).toThrow();
+      expect(getAssistantStatus(env).configured).toBe(false);
+    }
   });
 
   it('asks OpenRouter for zero data retention on exactly one endpoint', () => {
-    const route = premiumAssistantRoute(PREMIUM_ENV)!;
-    expect(premiumProviderOptions(route, route.primary)).toEqual({
+    const route = zdrAssistantRoute(ZDR_ENV)!;
+    expect(zdrProviderOptions(route, route.primary)).toEqual({
       order: ['primeintellect/flex'],
       allow_fallbacks: false,
       zdr: true,
@@ -236,17 +315,17 @@ describe('Premium route configuration', () => {
   });
 });
 
-describe('Premium requests', () => {
-  const route = premiumAssistantRoute(PREMIUM_ENV)!;
+describe('zero-data-retention requests', () => {
+  const route = zdrAssistantRoute(ZDR_ENV)!;
 
   it('send the primary model with the ZDR provider options', async () => {
     const calls = captureFetch(() => completedStream());
     const response = await streamAssistantProposal(
       input,
-      PREMIUM_ENV,
+      ZDR_ENV,
       'user',
       undefined,
-      { premium: route, requestId: '11111111-1111-4111-8111-111111111111' }
+      { zdr: route, requestId: '11111111-1111-4111-8111-111111111111' }
     );
     expect(response.status).toBe(200);
     expect(response.headers.get('x-openzcad-request-id')).toBe(
@@ -257,7 +336,7 @@ describe('Premium requests', () => {
     expect(calls[0]!.url).toBe('https://openrouter.ai/api/v1/responses');
     expect(calls[0]!.body.model).toBe('thinkingmachines/inkling-2-mini');
     expect(calls[0]!.body.provider).toEqual(
-      premiumProviderOptions(route, route.primary)
+      zdrProviderOptions(route, route.primary)
     );
   });
 
@@ -276,17 +355,17 @@ describe('Premium requests', () => {
     const settlement: AssistantStreamSettlement = {};
     const response = await streamAssistantProposal(
       input,
-      PREMIUM_ENV,
+      ZDR_ENV,
       'user#r1',
       undefined,
-      { premium: route, useFallback: true, settlement }
+      { zdr: route, useFallback: true, settlement }
     );
     await response.text();
     // MiniMax goes through the prompted-JSON chat path, still pinned.
     expect(calls[0]!.url).toBe('https://openrouter.ai/api/v1/chat/completions');
     expect(calls[0]!.body.model).toBe('minimax/minimax-m3.1-flash');
     expect(calls[0]!.body.provider).toEqual(
-      premiumProviderOptions(route, route.fallback!)
+      zdrProviderOptions(route, route.fallback!)
     );
     expect(settlement).toEqual({
       outcome: 'completed',
@@ -309,10 +388,10 @@ describe('Premium requests', () => {
     const settlement: AssistantStreamSettlement = {};
     const response = await streamAssistantProposal(
       input,
-      PREMIUM_ENV,
+      ZDR_ENV,
       'user#r1',
       undefined,
-      { premium: route, useFallback: true, settlement }
+      { zdr: route, useFallback: true, settlement }
     );
     const text = await response.text();
     expect(text).toContain('"code":"invalid_contract"');
@@ -324,16 +403,14 @@ describe('Premium requests', () => {
     });
   });
 
-  it('leave Free and personal keys on their own route', async () => {
+  it('leave a personal key on its own route', async () => {
     const calls = captureFetch(() => completedStream());
-    await (await streamAssistantProposal(input, PREMIUM_ENV, 'user')).text();
-    expect(calls[0]!.body.model).toBe('nvidia/nemotron-3.5-super-vl:free');
-    expect(calls[0]!.body.provider).not.toHaveProperty('zdr');
-    // A personal key keeps its model even for a Premium account.
+    // A personal key keeps its model and data policy, whatever the
+    // deployment's route.
     await (
       await streamAssistantProposal(
         input,
-        PREMIUM_ENV,
+        ZDR_ENV,
         'user',
         {
           provider: 'openrouter',
@@ -344,11 +421,11 @@ describe('Premium requests', () => {
           timeoutMs: 30_000,
           customInstructions: ''
         },
-        { premium: route }
+        { zdr: route }
       )
     ).text();
-    expect(calls[1]!.body.model).toBe('openai/gpt-6-luna');
-    expect(calls[1]!.body.provider).not.toHaveProperty('zdr');
+    expect(calls[0]!.body.model).toBe('openai/gpt-6-luna');
+    expect(calls[0]!.body.provider).not.toHaveProperty('zdr');
   });
 
   it('mark a complete reply the contract refuses as delivered', async () => {
@@ -385,10 +462,10 @@ describe('Premium requests', () => {
     const settlement: AssistantStreamSettlement = {};
     const response = await streamAssistantProposal(
       input,
-      PREMIUM_ENV,
+      ZDR_ENV,
       'user',
       undefined,
-      { premium: route, settlement }
+      { zdr: route, settlement }
     );
     expect(await response.text()).toContain('And how deep?');
     expect(settlement.outcome).toBe('delivered_invalid');
@@ -401,10 +478,10 @@ describe('Premium requests', () => {
     const settlement: AssistantStreamSettlement = {};
     const response = await streamAssistantProposal(
       input,
-      PREMIUM_ENV,
+      ZDR_ENV,
       'user',
       undefined,
-      { premium: route, settlement }
+      { zdr: route, settlement }
     );
     await response.text();
     expect(settlement).toEqual({
@@ -415,7 +492,7 @@ describe('Premium requests', () => {
 });
 
 describe('stalled provider streams', () => {
-  const env = { ...PREMIUM_ENV, AI_STREAM_IDLE_TIMEOUT_MS: '1000' };
+  const env = { ...ZDR_ENV, AI_STREAM_IDLE_TIMEOUT_MS: '1000' };
 
   it('end a stream that sends one event and then hangs', async () => {
     let cancelled = false;
@@ -701,7 +778,7 @@ describe('retry feedback in the provider prompt', () => {
     const calls = captureFetch(() => completedStream());
     const prompt = `Make a box${suffix('the hole was too small')}`;
     await (
-      await streamAssistantProposal({ ...input, prompt }, PREMIUM_ENV, 'user')
+      await streamAssistantProposal({ ...input, prompt }, ZDR_ENV, 'user')
     ).text();
     const body = JSON.stringify(calls[0]!.body);
     expect(body).toContain(

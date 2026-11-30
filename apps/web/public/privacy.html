@@ -155,15 +155,15 @@
     <main>
       <p><a href="/">← Back to OpenZCAD</a></p>
       <h1>Privacy policy</h1>
-      <p class="muted">Effective November 18, 2026</p>
+      <p class="muted">Effective November 30, 2026</p>
 
       <section class="summary" aria-labelledby="summary">
         <h2 id="summary" style="border-top: 0; margin-top: 12px">In short</h2>
         <ul>
           <li>
             You can model without an account. Your projects then stay in your
-            browser and we do not receive them, unless you use the AI assistant,
-            which sends your request to us and to an outside AI provider.
+            browser and we do not receive them. The AI assistant needs an
+            account (see The AI assistant).
           </li>
           <li>
             If you sign in, we store your email address and the projects you
@@ -283,8 +283,8 @@
         <li>
           <strong>Sessions.</strong> A random session token in a cookie; we
           store only a hash of it. A session lasts 30 days unless you sign out
-          first. Using it extends it, but never beyond 90 days after you
-          signed in.
+          first. Using it extends it, but never beyond 90 days after you signed
+          in.
         </li>
         <li>
           <strong>Abuse protection.</strong> The sign-in form uses Cloudflare
@@ -470,9 +470,8 @@
       <h2 id="assistant">9. The AI assistant</h2>
       <p>
         The assistant runs only when you send it a request, and needs cloud
-        features on. The built-in assistant also works while you are signed out;
-        for those requests we derive a pseudonym from your IP address with a
-        secret key, and use it, not the address, for usage limits.
+        features on. The built-in assistant needs an account: our server refuses
+        its requests while you are signed out, before reading them.
       </p>
       <p><strong>What is sent.</strong> Each request carries:</p>
       <ul>
@@ -494,23 +493,35 @@
       <p>
         Our server reads each request to pass it on, and adds its own
         instructions, any custom instructions from your settings, and a
-        pseudonymous identifier derived from your account (or from the
-        signed-out pseudonym) with a secret key, not your email address or IP
-        address. Imported STEP files and meshes are not sent.
+        pseudonymous identifier derived from your account with a secret key, not
+        your email address or IP address. Imported STEP files and meshes are not
+        sent.
       </p>
       <p>
         <strong>Who receives it.</strong> The built-in assistant sends requests
-        to the AI provider our deployment is configured with. Today that is
-        OpenRouter, which passes them to the provider of the selected model; the
-        provider or model can change, and Settings → AI Assistant shows which
-        one applies, with a link to its data policy.
-        <strong
-          >The AI provider may keep this data, or use it for training and
-          service improvement, under its own policies.</strong
-        >
-        Do not send sensitive or confidential designs. If you add your own API
-        key, requests go through our server to the provider and model you chose,
-        under that provider’s terms.
+        through OpenRouter to the host of one selected model, for Free and
+        Premium alike. Each request goes to a pinned primary host that
+        OpenRouter lists under zero data retention: the host does not store your
+        request or the reply, and does not train on them. If that host fails, a
+        request from a standard project may be retried once on a pinned backup
+        host that is also under zero data retention; an encrypted project’s
+        requests stay on the primary host. No request is ever sent to a host
+        without zero data retention. Our OpenRouter account is set to allow only
+        zero-data-retention hosts, excluding hosts that may keep requests to
+        check for abuse. OpenRouter states that content flagged as potential
+        child sexual abuse material may be kept for human review and reporting
+        where the law requires. OpenRouter processes each request in transit to
+        pass it on. The model can change, and Settings → AI Assistant shows
+        which one applies, with a link to OpenRouter’s data policies. If you add
+        your own API key, requests go through our server to the provider and
+        model you chose, and that provider’s terms decide whether it keeps them
+        or trains on them.
+      </p>
+      <p>
+        <strong>It asks first.</strong> The built-in assistant sends nothing
+        until you allow it, once, for your account. You can choose “Don’t use
+        AI” instead, and change your answer at any time in Settings → AI
+        Assistant.
       </p>
       <p>
         <strong>Encrypted projects.</strong> On an end-to-end encrypted project,
@@ -581,12 +592,12 @@
         you sign out. We use no advertising or cross-site tracking cookies.
       </p>
       <p>
-        The app loads no third-party scripts except Cloudflare Turnstile on
-        the sign-in form, which processes information about your browser and
-        network to check that a person is signing in, under Cloudflare’s terms.
-        Our security policy blocks every other third-party script, including
-        analytics that Cloudflare could otherwise add to the pages it serves
-        for us.
+        The app loads no third-party scripts except Cloudflare Turnstile on the
+        sign-in form, which processes information about your browser and network
+        to check that a person is signing in, under Cloudflare’s terms. Our
+        security policy blocks every other third-party script, including
+        analytics that Cloudflare could otherwise add to the pages it serves for
+        us.
       </p>
       <p>
         Everything else the app keeps — local projects and files, settings, your
@@ -631,8 +642,8 @@
           </tr>
           <tr>
             <td>
-              The configured AI provider (today OpenRouter and the model’s
-              provider)
+              OpenRouter, and the host of the selected model (zero data
+              retention)
             </td>
             <td>The built-in AI assistant</td>
             <td>Assistant requests, as described above</td>

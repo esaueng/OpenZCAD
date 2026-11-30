@@ -353,7 +353,7 @@ test('assistant finishes the STEP-imported hook provider-free with no mutation u
     route.fulfill({ json: { configured: false } })
   );
   let providerRequests = 0;
-  await page.route('**/api/assistant/proposals', (route) => {
+  await page.route('**/api/assistant/proposals*', (route) => {
     providerRequests++;
     return route.abort();
   });

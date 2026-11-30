@@ -71,10 +71,18 @@ import {
 import { redactPath } from './redactPath';
 import { shareCapabilityPathname } from './shareCapability';
 import { serveAssetFallback } from './assetFallback';
+import {
+  ASSISTANT_DATA_CONSENT_ROUTE,
+  assistantDataConsentAccountMismatch,
+  assistantDataConsentConflict,
+  assistantDataConsentTicketRefused,
+  parseAssistantDataConsentRequest,
+  readAssistantDataConsentWithTicket,
+  writeAssistantDataConsent
+} from './assistantDataConsent';
 import { JsonComplexityGuard } from '@openzcad/shared';
 import {
   accountEntitlements,
-  accountTier,
   drainPendingObjects,
   PENDING_OBJECT_GRACE_MS,
   isShareLinkCommentsReady,
@@ -131,6 +139,7 @@ import {
   parseCreateProjectRequest,
   parseAssistantProposalRequest,
   parseAssistantRetryBinding,
+  parseAssistantIntendedRoute,
   parseCompleteMultipartUploadRequest,
   parseCreateUploadSessionRequest,
   parseDuplicateProjectRequest,
@@ -153,11 +162,11 @@ import {
   getAssistantStatus,
   HttpAssistantConfigurationError,
   maxOutputTokensFor,
-  premiumAssistantRoute,
+  zdrAssistantRoute,
   streamAssistantProposal,
   testAssistantConnection,
   timeoutFor,
-  type PremiumAssistantRoute
+  type ZdrAssistantRoute
 } from './assistant';
 import {
   acquireAssistantPermit,
@@ -291,7 +300,10 @@ import {
   ShareLinkNamesConflictError,
   ShareLinkNamesRequestError
 } from './shareLinkNames';
-import { SESSION_COOKIE_NAME } from './sessionCredentials';
+import {
+  SESSION_COOKIE_NAME,
+  sessionWriteCredential
+} from './sessionCredentials';
 import {
   CONSENTED_ASSISTANT_PROPOSAL_PATH,
   assistantConsentVersion,
@@ -300,6 +312,8 @@ import {
   E2EE_DEFAULT_ON_CODE,
   PROJECT_SHELF_STATE_SEALED_CODE,
   E2EE_MIGRATION_CODES,
+  ASSISTANT_DATA_CONSENT_REQUIRED_CODE,
+  ASSISTANT_ROUTE_MISMATCH_CODE,
   ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
   ENCRYPTED_PROJECT_ASSISTANT_UNAVAILABLE_CODE,
   holdsOnlyAccountServerSettings,
@@ -615,22 +629,22 @@ async function failedResponseOutcome(
 
 /**
  * One attempt's provider spend in millionths of a dollar: OpenRouter's own
- * `usage.cost`, or for Premium the token counts at its price ceilings (an
- * upper bound) when a response reports tokens but no cost.
+ * `usage.cost`, or on the zero-data-retention route the token counts at its
+ * price ceilings (an upper bound) when a response reports tokens but no cost.
  */
 function attemptCostMicroUsd(
   usage: AssistantUsage,
-  premium: PremiumAssistantRoute | undefined
+  zdr: ZdrAssistantRoute | undefined
 ): number | undefined {
   if (usage.costUsd !== undefined) return usage.costUsd * 1_000_000;
-  if (!premium) return undefined;
+  if (!zdr) return undefined;
   if (usage.inputTokens === undefined && usage.outputTokens === undefined) {
     return undefined;
   }
   // USD per million tokens times tokens is millionths of a dollar.
   return (
-    (usage.inputTokens ?? 0) * premium.maxPrice.prompt +
-    (usage.outputTokens ?? 0) * premium.maxPrice.completion
+    (usage.inputTokens ?? 0) * zdr.maxPrice.prompt +
+    (usage.outputTokens ?? 0) * zdr.maxPrice.completion
   );
 }
 
@@ -1906,11 +1920,10 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     const { expectedConsent, ...payload } = parseAssistantProposalRequest(
       await readJsonBody(request, MAX_ASSISTANT_PROPOSAL_BODY_BYTES)
     );
+    const query = new URL(request.url).searchParams;
     const { retryOf, retryReason, feedbackAppended } =
-      parseAssistantRetryBinding(
-        new URL(request.url).searchParams,
-        payload.retryAttempt
-      );
+      parseAssistantRetryBinding(query, payload.retryAttempt);
+    const intendedRoute = parseAssistantIntendedRoute(query);
     const consent = await assertAssistantProjectAllowed(
       env,
       identity,
@@ -1928,8 +1941,46 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       );
     }
     const assistant = await resolveUserAssistant(userId, env, identity.email);
+    // The Worker decides the route, from the account's saved settings, and
+    // the client states the one it means (review round 6): a tab whose copy
+    // of the settings is out of date (another tab switched the account to
+    // or from a personal key) is refused here, before any charge or
+    // dispatch, rather than reaching a provider its own gate never asked
+    // about. A request that states none, from an older client, is held to
+    // the built-in AI's opt-in below wherever the settings send it there.
+    if (
+      intendedRoute !== undefined &&
+      intendedRoute !==
+        (assistant.effective.source === 'personal' ? 'personal' : 'builtin')
+    ) {
+      return json(
+        {
+          error:
+            'Your AI assistant settings changed in another tab or on another device. Check them before sending again. Nothing was sent to the provider.',
+          code: ASSISTANT_ROUTE_MISMATCH_CODE
+        },
+        409
+      );
+    }
     if (!assistant.effective.configured) {
       return assistantNotConfigured();
+    }
+    // The account's one-time opt-in to the built-in assistant: a request
+    // sends project data off the device, so nothing goes to the provider
+    // until the account has said yes, and none after it said no. This is
+    // the server's gate, not only the panel's question.
+    if (
+      assistant.effective.source === 'deployment' &&
+      !assistant.builtInAllowed
+    ) {
+      return json(
+        {
+          error:
+            'Choose whether to use the built-in AI first, in the assistant panel or Settings › AI Assistant. Nothing was sent to the provider.',
+          code: ASSISTANT_DATA_CONSENT_REQUIRED_CODE
+        },
+        403
+      );
     }
     // An encrypted project's consent names who receives the data: another
     // key source, provider or model needs the user's consent again.
@@ -1947,16 +1998,14 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     const maxOutputTokens =
       assistant.runtime?.maxOutputTokens ?? maxOutputTokensFor(env);
     const deploymentFunded = assistant.effective.source === 'deployment';
-    // Premium's zero-data-retention route, from the verified tier. A route
-    // the deployment cannot honor exactly refuses instead of falling back.
-    let premium: PremiumAssistantRoute | undefined;
-    if (
-      deploymentFunded &&
-      !assistant.runtime &&
-      accountTier(env, identity.email) === 'premium'
-    ) {
+    // The deployment's zero-data-retention route serves every account
+    // tier: Free and Premium differ only in their allowances. A route the
+    // deployment cannot honor exactly refuses instead of falling back to
+    // one that may retain or train on the request.
+    let zdr: ZdrAssistantRoute | undefined;
+    if (deploymentFunded && !assistant.runtime) {
       try {
-        premium = premiumAssistantRoute(env);
+        zdr = zdrAssistantRoute(env);
       } catch {
         return assistantNotConfigured();
       }
@@ -2000,9 +2049,11 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       outcome: AssistantAttemptOutcome,
       usage?: AssistantUsage
     ): Promise<void> => {
-      if (premium && outcome === 'completed' && !usage) {
+      if (zdr && outcome === 'completed' && !usage) {
         // The spend ceiling cannot count a reply that reported no usage.
-        console.warn('AI Premium reply reported no usage.', { requestId });
+        console.warn('AI zero-data-retention reply reported no usage.', {
+          requestId
+        });
       }
       return charge && env.DB
         ? settleAssistantAttempt(env.DB, {
@@ -2011,9 +2062,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
             spendPeriod: charge.spendPeriod,
             isRetry: charge.isRetry,
             outcome,
-            ...(usage
-              ? { costMicroUsd: attemptCostMicroUsd(usage, premium) }
-              : {})
+            ...(usage ? { costMicroUsd: attemptCostMicroUsd(usage, zdr) } : {})
           })
         : Promise.resolve();
     };
@@ -2059,7 +2108,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         withRequestCustomInstructions(assistant.runtime, payload),
         {
           requestId,
-          ...(premium ? { premium } : {}),
+          ...(zdr ? { zdr } : {}),
           // A provider failure retries on the fallback model. An encrypted
           // project's consent names one model, so it stays on that one.
           useFallback:
@@ -2484,6 +2533,53 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       );
       return json(await saveShareLinkNames(env.DB!, userId, input));
     }
+  }
+
+  // The built-in assistant's opt-in, its own record: only the explicit
+  // "Use AI" / "Don't use AI" answer writes it, never a settings save.
+  if (
+    pathname === ASSISTANT_DATA_CONSENT_ROUTE &&
+    (request.method === 'GET' || request.method === 'PUT')
+  ) {
+    // Both name the account the client shows the answer for: a tab left
+    // open on an account that has since signed out is refused, never
+    // shown or given this account's answer.
+    const answer =
+      request.method === 'PUT'
+        ? parseAssistantDataConsentRequest(await readJsonBody(request))
+        : null;
+    const mismatch = assistantDataConsentAccountMismatch(
+      userId,
+      answer
+        ? answer.accountId
+        : new URL(request.url).searchParams.get('accountId')
+    );
+    if (mismatch) return mismatch;
+    // The read's one-time ticket and the write that presents it are both
+    // bound to the session or desktop token this request carries, which
+    // erasure deletes and no later sign-in or token refresh recreates.
+    const credential =
+      session.mode === 'development'
+        ? null
+        : await sessionWriteCredential(request);
+    if (session.mode !== 'development' && !credential) {
+      throw new AuthenticationError();
+    }
+    if (!answer) {
+      return json(
+        await readAssistantDataConsentWithTicket(env.DB, userId, credential)
+      );
+    }
+    const written = await writeAssistantDataConsent(
+      env.DB,
+      userId,
+      credential,
+      answer
+    );
+    if (written.ok) return json(written.record);
+    return written.reason === 'conflict'
+      ? assistantDataConsentConflict(written.current)
+      : assistantDataConsentTicketRefused();
   }
 
   if (pathname === '/api/settings/assistant-credential') {

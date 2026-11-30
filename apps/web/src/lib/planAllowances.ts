@@ -16,9 +16,9 @@ export interface PlanAllowances {
   aiMonthlyCredits: number;
   aiConcurrencyLimit: number;
   /**
-   * The built-in assistant runs on a zero-data-retention route. Premium's
-   * comes from the official deployments' `AI_PREMIUM_*` configuration, which
-   * the test checks; it is not a tier default.
+   * The built-in assistant runs on a zero-data-retention route. It comes
+   * from the official deployments' `AI_ZDR_*` configuration, which serves
+   * every tier and which the test checks; it is not a tier default.
    */
   privateAi: boolean;
 }
@@ -28,7 +28,7 @@ export const FREE_PLAN: PlanAllowances = {
   storageLimitBytes: 100 * 1024 * 1024,
   aiMonthlyCredits: 25,
   aiConcurrencyLimit: 2,
-  privateAi: false
+  privateAi: true
 };
 
 export const PREMIUM_PLAN: PlanAllowances = {
@@ -38,6 +38,13 @@ export const PREMIUM_PLAN: PlanAllowances = {
   aiConcurrencyLimit: 8,
   privateAi: true
 };
+
+/**
+ * What the Plans table says about the built-in assistant's data: the same
+ * for both plans, since every account takes the zero-data-retention route.
+ */
+export const PLANS_PRIVATE_AI_NOTE =
+  'On both plans the built-in assistant uses zero-data-retention providers: they don’t keep your requests or replies, or train on them. OpenRouter passes each request on in transit.';
 
 export interface PlanRow {
   label: string;

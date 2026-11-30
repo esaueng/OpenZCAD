@@ -107,6 +107,7 @@ export class CloudSettingsAutosave {
   #queue: Promise<SaveResult> = Promise.resolve({ state: 'stale' });
   #automaticRetries = 0;
   #lastFailedEditEpoch: number | null = null;
+  #savesInFlight = 0;
   #disposed = false;
   #unsubscribeConnectivity: () => void;
 
@@ -132,6 +133,22 @@ export class CloudSettingsAutosave {
 
   get hasPendingChanges(): boolean {
     return this.#pending !== null;
+  }
+
+  /**
+   * Whether `account`, a copy read outside the autosave, may replace the
+   * device copy: no edit queued, none in flight, none failed or unsaved,
+   * and the copy is not older than the one the last save left. Adopting it
+   * otherwise would overwrite the edit and invalidate its save's
+   * completion, so a failed save would show neither its error nor retry.
+   */
+  canAdoptServerCopy(account: AppSettingsResponse): boolean {
+    return (
+      this.#pending === null &&
+      this.#savesInFlight === 0 &&
+      this.#syncedRevision !== null &&
+      account.revision >= this.#syncedRevision
+    );
   }
 
   connectSession(userId: string, account: AppSettingsResponse): void {
@@ -242,7 +259,13 @@ export class CloudSettingsAutosave {
       () => this.#persist(next, sessionEpoch)
     );
     this.#queue = savePromise;
-    const result = await savePromise;
+    this.#savesInFlight += 1;
+    let result: SaveResult;
+    try {
+      result = await savePromise;
+    } finally {
+      this.#savesInFlight -= 1;
+    }
     this.#afterSave(next, result);
     return result.state === 'saved' ? result.response : null;
   }
@@ -439,5 +462,47 @@ export class CloudSettingsAutosave {
     if (this.#disposed) {
       throw new Error('Cloud settings autosave has been disposed.');
     }
+  }
+}
+
+export interface RouteMismatchRefreshOptions {
+  controller: CloudSettingsAutosave | null;
+  getSettings(): Promise<AppSettingsResponse>;
+  /** False once the session the refusal came from has ended or switched. */
+  isCurrent(): boolean;
+  /** Shows the account's copy (its route, credential and revision). */
+  showAccount(account: AppSettingsResponse): void;
+  /** Takes the account's copy as this device's settings. */
+  adoptSettings(settings: AppSettings): void;
+}
+
+/**
+ * The refresh after the Worker refused a proposal's route
+ * (`ASSISTANT_ROUTE_MISMATCH`): once a save in flight has settled, reads
+ * the account's settings again and takes them as this device's copy only
+ * when the autosave holds nothing unsaved and the copy is not older than
+ * its last save ({@link CloudSettingsAutosave.canAdoptServerCopy}). An
+ * edit queued, in flight or failed is never overwritten, and its save
+ * keeps its own completion: its error, retry and conflict merge (review
+ * round 7).
+ */
+export async function refreshSettingsAfterRouteMismatch(
+  options: RouteMismatchRefreshOptions
+): Promise<void> {
+  const { controller } = options;
+  await controller?.whenIdle();
+  let remote: AppSettingsResponse;
+  try {
+    remote = await options.getSettings();
+  } catch {
+    return;
+  }
+  if (!options.isCurrent()) return;
+  // A save that landed during the read already showed a newer copy.
+  const saved = controller?.syncedRevision ?? null;
+  if (saved === null || remote.revision >= saved) options.showAccount(remote);
+  if (remote.synced && controller?.canAdoptServerCopy(remote)) {
+    options.adoptSettings(remote.settings);
+    controller.adoptSyncedSettings(remote.settings, remote);
   }
 }

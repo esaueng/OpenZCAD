@@ -6581,6 +6581,213 @@ export function normalizeHiddenRelationGlyphs(
 export type AssistantProvider =
   'openrouter' | 'openai' | 'anthropic' | 'responses-compatible';
 export type AssistantCredentialSource = 'deployment' | 'personal';
+
+/**
+ * The account's answer to whether its requests may go to the built-in
+ * assistant at all: asked once, before the first request, because a request
+ * sends project data off this device (to the AI provider through
+ * OpenRouter, under zero data retention on OpenZCAD's own servers). An
+ * encrypted project still asks for its own consent as well (ADR-024).
+ */
+export type AssistantDataConsent = 'unasked' | 'allowed' | 'declined';
+export const ASSISTANT_DATA_CONSENTS: readonly AssistantDataConsent[] = [
+  'unasked',
+  'allowed',
+  'declined'
+];
+
+/**
+ * The opt-in copy's version. Bump it when what the opt-in says is sent, or
+ * who receives it, changes: every account is then asked again, and the
+ * Worker refuses built-in requests until it answers.
+ */
+export const BUILT_IN_ASSISTANT_CONSENT_VERSION = 1;
+
+/**
+ * The Worker refuses a built-in assistant request with this code (403)
+ * when the account has not allowed the built-in assistant, for this copy
+ * version, or has declined it. Nothing reaches the provider.
+ */
+export const ASSISTANT_DATA_CONSENT_REQUIRED_CODE =
+  'ASSISTANT_DATA_CONSENT_REQUIRED';
+
+/**
+ * Which assistant a proposal request means to reach, as the client states
+ * it in the request URL's query ({@link ASSISTANT_INTENDED_ROUTE_PARAM}):
+ * the built-in AI, or the account's personal key. The Worker routes by the
+ * account's saved settings and refuses a request whose stated route they
+ * do not select ({@link ASSISTANT_ROUTE_MISMATCH_CODE}). A request without
+ * it, from an older client, is held to the built-in AI's opt-in wherever
+ * the settings send it there, as before.
+ */
+export type AssistantIntendedRoute = 'builtin' | 'personal';
+
+/**
+ * The query parameter that carries {@link AssistantIntendedRoute}: in the
+ * query, as the retry binding is, because the macOS bridge and the iPad
+ * proxy forward the query but no request headers, and an encrypted
+ * project's consent fixes the body's fields.
+ */
+export const ASSISTANT_INTENDED_ROUTE_PARAM = 'route';
+
+/**
+ * The Worker refuses a proposal request with this code (409), before any
+ * charge or dispatch, when the route it states is not the one the
+ * account's saved settings select (another tab switched the account
+ * between the built-in AI and a personal key, say). Nothing reaches any
+ * provider; the client reads its settings and the opt-in again and shows
+ * what the account holds, and resends nothing on its own.
+ */
+export const ASSISTANT_ROUTE_MISMATCH_CODE = 'ASSISTANT_ROUTE_MISMATCH';
+
+/**
+ * `PUT` and `GET /api/settings/assistant-data-consent` refuse with this
+ * code (409) when the answer names another account than the one now signed
+ * in: a tab whose card was shown to an account that has since signed out.
+ * Nothing is read or written; the client reloads for the current account.
+ */
+export const ASSISTANT_DATA_CONSENT_ACCOUNT_MISMATCH_CODE =
+  'ASSISTANT_DATA_CONSENT_ACCOUNT_MISMATCH';
+
+/**
+ * `PUT /api/settings/assistant-data-consent` refuses a "Use AI" with this
+ * code (409) when the record has changed since the answer's
+ * `expectedRevision`: another tab or device answered in between. Nothing is written, the body's
+ * `current` is the record the account now holds, and the client shows it, so
+ * an older answer never overwrites a later one.
+ */
+export const ASSISTANT_DATA_CONSENT_CONFLICT_CODE =
+  'ASSISTANT_DATA_CONSENT_CONFLICT';
+
+/**
+ * `PUT /api/settings/assistant-data-consent` refuses a "Use AI" with this
+ * code (409) when its `ticket` is not one the Worker will take: unknown,
+ * already used, expired, invalidated by a "Don't use AI" since, or issued
+ * to another session, desktop token, account or revision. Nothing is written. The client never resends the
+ * answer: it reads the record again (with a fresh ticket) and the account
+ * chooses again. A native host replaying the body after a 401 under a new
+ * credential therefore writes nothing.
+ */
+export const ASSISTANT_DATA_CONSENT_TICKET_CODE =
+  'ASSISTANT_DATA_CONSENT_TICKET_INVALID';
+
+/** How long a consent ticket can be used after it is issued, in seconds. */
+export const ASSISTANT_DATA_CONSENT_TICKET_TTL_SECONDS = 600;
+
+/**
+ * The account's stored answer, as `GET /api/settings/assistant-data-consent`
+ * returns it and `PUT` stores it. It is its own server-side record, never
+ * part of {@link AppSettings}: a whole-settings save, from any client
+ * version, cannot give, restore or reset it, and a device's settings never
+ * carry one account's answer to another. `version` is the opt-in copy the
+ * answer was given to and `updatedAt` when it was given (epoch
+ * milliseconds); both are 0 and null while the account is unasked.
+ * `revision` counts the stored answers (0 without one): each write names
+ * the revision it was based on, and applies only while it still holds.
+ */
+export interface AssistantDataConsentRecord {
+  consent: AssistantDataConsent;
+  version: number;
+  updatedAt: number | null;
+  revision: number;
+}
+
+/**
+ * The record with a one-time ticket for answering it, as
+ * `GET /api/settings/assistant-data-consent` returns it (and a stored
+ * answer or a conflict returns it again). The ticket is random and
+ * single-use; the Worker keeps only its hash, bound to the session or
+ * desktop token that read it, the account and this `revision`, for
+ * {@link ASSISTANT_DATA_CONSENT_TICKET_TTL_SECONDS}. A "Use AI" must present
+ * it; a "Don't use AI" needs none, and invalidates every outstanding one.
+ * Absent only when the Worker could not issue one; the client then reads
+ * again before it takes an answer.
+ */
+export interface AssistantDataConsentTicketedRecord extends AssistantDataConsentRecord {
+  ticket?: string;
+}
+
+/**
+ * The body of `PUT /api/settings/assistant-data-consent`: a "Use AI"
+ * ({@link AllowAssistantDataConsentRequest}) or a "Don't use AI"
+ * ({@link DeclineAssistantDataConsentRequest}). Only "Use AI" is checked
+ * against a ticket and a revision: saying no always applies.
+ */
+export type UpdateAssistantDataConsentRequest =
+  AllowAssistantDataConsentRequest | DeclineAssistantDataConsentRequest;
+
+/** "Use AI": taken only against the record and ticket it was given to. */
+export interface AllowAssistantDataConsentRequest {
+  consent: 'allowed';
+  /** The opt-in copy the answer was given to. */
+  version: number;
+  /**
+   * The account the choice was shown to. The Worker refuses the write
+   * ({@link ASSISTANT_DATA_CONSENT_ACCOUNT_MISMATCH_CODE}) when another
+   * account is now signed in.
+   */
+  accountId: string;
+  /**
+   * The record's `revision` the answer was given against. The Worker
+   * applies it only while the record still holds that revision
+   * ({@link ASSISTANT_DATA_CONSENT_CONFLICT_CODE} otherwise).
+   */
+  expectedRevision: number;
+  /**
+   * The one-time ticket the read of that revision returned
+   * ({@link AssistantDataConsentTicketedRecord}). The write is taken only
+   * with it, from the same session or desktop token, and uses it up
+   * ({@link ASSISTANT_DATA_CONSENT_TICKET_CODE} otherwise).
+   */
+  ticket: string;
+}
+
+/**
+ * "Don't use AI": needs no revision, and applies over whatever answer the
+ * record holds, from any live session or desktop token of the account it
+ * names. It stores the decline, bumps the revision and invalidates every
+ * outstanding ticket of the account, so a "Use AI" given before it and
+ * still on its way writes nothing. Refused only for another account
+ * ({@link ASSISTANT_DATA_CONSENT_ACCOUNT_MISMATCH_CODE}), an ended
+ * session, an account erased or being erased, or a network or server
+ * error. A body's `expectedRevision` is ignored.
+ *
+ * Where the account has no record (never answered, or erased), a decline
+ * creates one only with `ticket`, the one-time ticket the same credential
+ * read for it. Without one, or with any other, nothing is written, no
+ * ticket is issued and the reply is the unanswered record: a decline
+ * replayed after erasure under a later sign-in never recreates the record.
+ */
+export interface DeclineAssistantDataConsentRequest {
+  consent: 'declined';
+  /** The opt-in copy the answer was given to (any: no is always taken). */
+  version: number;
+  /** The account the choice was shown to, as for "Use AI". */
+  accountId: string;
+  /**
+   * The ticket the last read returned, if this client still holds one:
+   * needed only to start a record the account does not have yet.
+   */
+  ticket?: string;
+}
+
+/** An answer to an older copy reads as unasked: the account is asked again. */
+export function currentAssistantDataConsent(
+  record: Pick<AssistantDataConsentRecord, 'consent' | 'version'> | null
+): AssistantDataConsent {
+  return record &&
+    record.consent !== 'unasked' &&
+    record.version === BUILT_IN_ASSISTANT_CONSENT_VERSION
+    ? record.consent
+    : 'unasked';
+}
+
+/** Whether this stored answer allows requests to the built-in assistant. */
+export function builtInAssistantAllowed(
+  record: Pick<AssistantDataConsentRecord, 'consent' | 'version'> | null
+): boolean {
+  return currentAssistantDataConsent(record) === 'allowed';
+}
 export type AssistantReasoningEffort =
   'provider-default' | 'off' | 'low' | 'medium' | 'high' | 'xhigh';
 
@@ -6723,6 +6930,8 @@ export interface AppSettings {
     maxOutputTokens: number;
     timeoutMs: number;
     customInstructions: string;
+    // The built-in assistant's opt-in is deliberately not here: it is the
+    // account's own record ({@link AssistantDataConsentRecord}).
   };
   experiments: {
     /** Selection-first direct manipulation: click geometry, drag handles. */
@@ -6899,8 +7108,9 @@ export interface EffectiveAssistantSettings {
    */
   endpoint?: string;
   /**
-   * Premium's built-in route: pinned endpoints with zero data retention and
-   * data collection denied. Older servers omit it.
+   * The built-in zero-data-retention route, for every plan: pinned
+   * endpoints with zero data retention and data collection denied. Older
+   * servers omit it; #2519's servers set it for Premium only.
    */
   zeroDataRetention?: true;
 }

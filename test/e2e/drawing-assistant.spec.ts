@@ -51,7 +51,7 @@ test('the assistant dimensions a Draw sheet from its digest', async ({
     })
   );
   let sent: CadDocumentDigest | null = null;
-  await page.route('**/api/assistant/proposals', async (route) => {
+  await page.route('**/api/assistant/proposals*', async (route) => {
     const { digest } = route.request().postDataJSON() as {
       digest: CadDocumentDigest;
     };
@@ -181,7 +181,7 @@ test('the assistant asks the generator to dimension the sheet, scoped by kind', 
   );
   // First "only the radii" (a box has none), then "dimension it".
   const asks: (string[] | null)[] = [['radius'], null];
-  await page.route('**/api/assistant/proposals', async (route) => {
+  await page.route('**/api/assistant/proposals*', async (route) => {
     const { digest } = route.request().postDataJSON() as {
       digest: CadDocumentDigest;
     };

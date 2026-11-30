@@ -826,13 +826,14 @@
 .settings-assistant-model,
 .settings-assistant-model-loading {
   display: block;
-  height: 1lh;
+  min-height: 1lh;
 }
 
+/* Long model ids (e.g. "thinkingmachines/inkling-2-mini") wrap rather than
+   clip on a phone, so the reasoning level stays readable. */
 .settings-assistant-model {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .settings-assistant-model-loading {

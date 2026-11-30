@@ -151,3 +151,29 @@ export function sessionHashWriteAuthorization(
     async () => {}
   );
 }
+
+/**
+ * Whether `credential` is still a live credential of `userId`, judged by
+ * the database's own clock inside the statement it is placed in
+ * (`unixepoch()`), never a time sampled in JavaScript beforehand: a
+ * request that stalls between its checks and its write cannot carry an
+ * earlier "now" past the credential's expiry. Erasure, sign-out and
+ * desktop revocation remove it as for every E2EE write. For a single
+ * statement; a multi-statement batch whose statements must agree on one
+ * instant uses {@link sessionHashWriteAuthorization} instead.
+ */
+export function liveCredentialSql(
+  credential: {
+    table: 'auth_sessions' | 'desktop_access_tokens';
+    tokenHash: string;
+  },
+  userId: string
+): { sql: string; binds: string[] } {
+  return {
+    sql: `NOT EXISTS (SELECT 1 FROM account_erasure_requests WHERE user_id = ?)
+      AND EXISTS (SELECT 1 FROM ${credential.table}
+        WHERE token_hash = ? AND user_id = ? AND expires_at >= unixepoch()
+        ${credential.table === 'desktop_access_tokens' ? `AND revoked_at IS NULL AND client_id IN (${NATIVE_CLIENT_SQL_LIST})` : ''})`,
+    binds: [userId, credential.tokenHash, userId]
+  };
+}

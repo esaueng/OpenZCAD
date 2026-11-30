@@ -11,7 +11,11 @@ import type {
   AppSettings,
   ProjectDocument
 } from '@openzcad/shared';
-import { DEFAULT_APP_SETTINGS, toUserId } from '@openzcad/shared';
+import {
+  BUILT_IN_ASSISTANT_CONSENT_VERSION,
+  DEFAULT_APP_SETTINGS,
+  toUserId
+} from '@openzcad/shared';
 import { WORKSPACE_SESSION_STORAGE_KEY } from '../../apps/web/src/lib/workspaceSession';
 
 export { test, expect, WORKSPACE_SESSION_STORAGE_KEY };
@@ -274,6 +278,35 @@ export async function stubApi(
         }
       }
     })
+  );
+  // An account that has already answered the built-in assistant's one-time
+  // opt-in with "Use AI" (its own record, not a setting); the opt-in itself
+  // has its own unit and Worker tests.
+  let dataConsent = {
+    consent: assistantEnabled ? 'allowed' : 'unasked',
+    version: assistantEnabled ? BUILT_IN_ASSISTANT_CONSENT_VERSION : 0,
+    updatedAt: assistantEnabled ? 1 : null,
+    revision: assistantEnabled ? 1 : 0
+  };
+  // Matched by path: reads carry `?accountId=`.
+  await page.route(
+    (url) => url.pathname === '/api/settings/assistant-data-consent',
+    (route) => {
+      if (route.request().method() === 'PUT') {
+        const body = route.request().postDataJSON() as { consent: string };
+        dataConsent = {
+          consent: body.consent,
+          version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+          updatedAt: Date.now(),
+          revision: dataConsent.revision + 1
+        };
+      }
+      // Each read and stored answer carries a one-time ticket, which the
+      // next answer presents.
+      return route.fulfill({
+        json: { ...dataConsent, ticket: 'e2e'.padEnd(43, '0') }
+      });
+    }
   );
   await page.route('**/api/health', (route) =>
     route.fulfill({
@@ -1022,7 +1055,7 @@ export async function stubAssistant(page: Page, gate?: Promise<void>) {
       }
     })
   );
-  await page.route('**/api/assistant/proposals', async (route) => {
+  await page.route('**/api/assistant/proposals*', async (route) => {
     if (gate) {
       await gate;
     }
@@ -1942,11 +1975,7 @@ export async function chooseBarOption(
  * Chooses `choice` in one row of a command bar's open Options, whether the
  * row shows its choices as buttons or, when they would wrap, as a menu.
  */
-export async function pickBarChoice(
-  bar: Locator,
-  row: string,
-  choice: string
-) {
+export async function pickBarChoice(bar: Locator, row: string, choice: string) {
   // A row whose buttons would wrap turns into a menu once the panel is
   // open and measured; let that settle before choosing.
   await settleFrames(bar.page());

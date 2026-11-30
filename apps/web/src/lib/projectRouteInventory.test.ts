@@ -97,6 +97,10 @@ const INVENTORY: Record<string, typeof PREFIX | readonly Sample[]> = {
     ['/api/settings/assistant-credential', 'none']
   ],
   '/api/settings/assistant/test': [['/api/settings/assistant/test', 'none']],
+  // The built-in assistant's opt-in answer: no project content.
+  '/api/settings/assistant-data-consent': [
+    ['/api/settings/assistant-data-consent', 'none']
+  ],
   // Sealed under the account key in the browser: no project's content.
   '/api/share-link-names': [['/api/share-link-names', 'none', ['PUT']]],
 

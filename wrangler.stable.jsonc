@@ -148,21 +148,23 @@
     "TURNSTILE_SITE_KEY": "0x4AAAAAAGYAMdFmjaU1xrTh",
     "TURNSTILE_USE_STABLE_SECRET": "true",
     "AI_PROVIDER": "openrouter",
-    "AI_MODEL": "nvidia/nemotron-3.5-super-vl:free",
     "AI_REASONING_EFFORT": "high",
-    "AI_DEPLOYMENT_FREE_ENABLED": "true",
-    "AI_ENCRYPTED_FREE_TRAINING_ENABLED": "true",
-    // Premium's zero-data-retention route (docs/ai-assistant.md): each model
-    // pinned to one OpenRouter endpoint, with fallbacks, data collection and
-    // retention off. Measured on CAD requests: Inkling 2 Mini on
-    // PrimeIntellect flex passed 39/40; MiniMax M3.1 Flash on Inferact
-    // passed 13/20 at about 2 s and takes the retry after a provider failure.
-    "AI_PREMIUM_MODEL": "thinkingmachines/inkling-2-mini",
-    "AI_PREMIUM_PROVIDER_ORDER": "primeintellect/flex",
-    "AI_PREMIUM_FALLBACK_MODEL": "minimax/minimax-m3.1-flash",
-    "AI_PREMIUM_FALLBACK_PROVIDER_ORDER": "inferact-vllm/nvfp4",
-    // Monthly credits (Free 25, Premium 250) and Premium's hidden spend
-    // ceiling keep their code defaults; AI_STREAM_IDLE_TIMEOUT_MS too (45 s).
+    // The built-in assistant's zero-data-retention route, for Free and
+    // Premium alike (docs/ai-assistant.md): each model pinned to one
+    // OpenRouter endpoint, with fallbacks, data collection and retention off.
+    // Measured on CAD requests: Inkling 2 Mini on PrimeIntellect flex passed
+    // 39/40, drawings included; MiniMax M3.1 Flash on Inferact passed 13/20 at
+    // about 2 s and takes the retry after a provider failure. The free
+    // Nemotron route (AI_MODEL, AI_DEPLOYMENT_FREE_ENABLED and
+    // AI_ENCRYPTED_FREE_TRAINING_ENABLED) is retired here: it let NVIDIA log
+    // and train on prompts. Self-hosted deployments may still set it.
+    "AI_ZDR_MODEL": "thinkingmachines/inkling-2-mini",
+    "AI_ZDR_PROVIDER_ORDER": "primeintellect/flex",
+    "AI_ZDR_FALLBACK_MODEL": "minimax/minimax-m3.1-flash",
+    "AI_ZDR_FALLBACK_PROVIDER_ORDER": "inferact-vllm/nvfp4",
+    // Monthly credits (Free 25, Premium 250) and the hidden spend ceilings
+    // (Free $0.30, Premium $1.50) keep their code defaults;
+    // AI_STREAM_IDLE_TIMEOUT_MS too (45 s).
     "PROJECT_SHARING_ENABLED": "true",
     "PROJECT_EDIT_LEASES_ENFORCED": "true",
     "PROJECT_PERSONAL_SYNC_ENABLED": "true",

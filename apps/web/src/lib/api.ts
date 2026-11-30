@@ -15,6 +15,7 @@ import type {
   AccountDeletionScope,
   AppSettings,
   AppSettingsResponse,
+  AssistantDataConsentTicketedRecord,
   AuthConfigResponse,
   AuthSession,
   ArtifactMetadataResponse,
@@ -47,6 +48,7 @@ import type {
   StartEmailLoginRequest,
   StartEmailLoginResponse,
   UpdateAppSettingsRequest,
+  UpdateAssistantDataConsentRequest,
   UpdateProjectRequest,
   UpdateProjectResponse,
   VerifyEmailLoginRequest
@@ -1775,6 +1777,21 @@ export const api = {
     }),
   updateSettings: (payload: UpdateAppSettingsRequest) =>
     writeAccountSettings(payload),
+  /**
+   * The account's answer to the built-in assistant's opt-in: its own
+   * record, never part of the settings a save sends.
+   */
+  /** `accountId` is the account this page shows: another is refused. */
+  getAssistantDataConsent: (accountId: string, signal?: AbortSignal) =>
+    requestJson<AssistantDataConsentTicketedRecord>(
+      `/api/settings/assistant-data-consent?accountId=${encodeURIComponent(accountId)}`,
+      { signal }
+    ),
+  saveAssistantDataConsent: (payload: UpdateAssistantDataConsentRequest) =>
+    requestJson<AssistantDataConsentTicketedRecord>(
+      '/api/settings/assistant-data-consent',
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
   saveAssistantCredential: (payload: SaveAssistantCredentialRequest) =>
     requestJson<AppSettingsResponse>('/api/settings/assistant-credential', {
       method: 'PUT',

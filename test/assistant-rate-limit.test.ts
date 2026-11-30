@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { DEFAULT_APP_SETTINGS, toUserId } from '@openzcad/shared';
+import {
+  BUILT_IN_ASSISTANT_CONSENT_VERSION,
+  DEFAULT_APP_SETTINGS,
+  toUserId
+} from '@openzcad/shared';
 import worker from '../apps/web/worker/index';
 import {
   acquireAssistantPermit,
@@ -47,6 +51,19 @@ function assistantGuardD1(
                 enabled: true
               }
             }),
+            revision: 1
+          } as T;
+        }
+        // The account answered the built-in assistant's opt-in with "Use
+        // AI" (its own record, migration 0071).
+        if (query.includes("pragma_table_info('ai_data_consents')")) {
+          return { columns: 11 } as T;
+        }
+        if (query.includes('FROM ai_data_consents')) {
+          return {
+            consent: 'allowed',
+            copy_version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+            updated_at: 1,
             revision: 1
           } as T;
         }
