@@ -414,19 +414,34 @@ describe('token reach', () => {
     // edge is a control's (a field, a pressed button, a hover).
     const ALLOWED: Record<string, string> = {
       "viewer.css: .rail-section-plane[aria-pressed='true']":
-        'a pressed control, not a surface',
-      "edit-control.css: .viewer-area:has(.numeric-keypad[data-placement='over']) .handle-label-chip:not([data-variant='line'])":
-        'a stage chip raised over the keypad'
+        'a pressed control, not a surface'
     };
     const seen = new Set<string>();
+    const lifts = /box-shadow:[^;]*var\(--shadow-(1|2|3|popover)\)/;
+    const strong =
+      /border(-(top|right|bottom|left))?(-color)?:\s*[^;]*(--border-strong|--color-border-strong)/;
+    // A surface lifted in one rule and given a strong edge in another (the
+    // detached command list's bottom edge in a container query) counts too.
+    const lifted = new Set(
+      stylesheets.flatMap(({ css }) =>
+        rules(css)
+          .filter(({ body }) => lifts.test(body))
+          .flatMap(({ selector }) =>
+            selectorList(selector).map((part) =>
+              part.replace(/\s+/g, ' ').trim()
+            )
+          )
+      )
+    );
     const hard = stylesheets.flatMap(({ name, css }) =>
       rules(css)
         .filter(
           ({ selector, body }) =>
-            /box-shadow:[^;]*var\(--shadow-(1|2|3|popover)\)/.test(body) &&
-            /border(-(top|right|bottom|left))?(-color)?:\s*[^;]*(--border-strong|--color-border-strong)/.test(
-              body
-            ) &&
+            strong.test(body) &&
+            (lifts.test(body) ||
+              selectorList(selector).some((part) =>
+                lifted.has(part.replace(/\s+/g, ' ').trim())
+              )) &&
             !/:hover|:focus|:active|\[open\]|is-dragging/.test(selector)
         )
         .map(

@@ -1118,7 +1118,7 @@
       left: calc(50% - 260px);
       right: calc(50% - 260px);
       bottom: calc(100% + 8px);
-      border-bottom: var(--border-strong);
+      border-bottom: var(--border-thin);
       border-radius: var(--radius-lg);
     }
 
