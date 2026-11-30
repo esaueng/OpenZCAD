@@ -41,6 +41,7 @@ import {
 } from '@openzcad/shared';
 import { FontLibrary } from '../packages/geometry/src/text/loader';
 import { nodeFontDataSource } from '../packages/geometry/src/text/nodeFontSource';
+import { solvedConfigurationRow } from '../apps/web/src/lib/sketch/parameterResolve';
 
 /** Text faces, loaded only when a test lets its font land. */
 const fonts = new FontLibrary(nodeFontDataSource());
@@ -54,7 +55,9 @@ const fonts = new FontLibrary(nodeFontDataSource());
  */
 let adapter: ExactKernelAdapter;
 beforeAll(async () => {
-  adapter = await createExactKernelAdapter();
+  adapter = await createExactKernelAdapter({
+    solveConfigurationRowSketches: solvedConfigurationRow
+  });
 }, 120_000);
 afterAll(() => adapter.dispose());
 

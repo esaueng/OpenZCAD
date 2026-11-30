@@ -48,6 +48,7 @@ import {
   RemusKernel,
   loadRemusTranslators
 } from '../packages/kernel-adapter/src/remus-runtime';
+import { solvedConfigurationRow } from '../apps/web/src/lib/sketch/parameterResolve';
 
 /**
  * #2254, #2255 through the kernel's export plan (#2456). The plan reads the
@@ -62,7 +63,9 @@ const reading: ExactExportPlanOptions = { failures: exportFailureReader };
 let adapter: ExactKernelAdapter;
 let kernel: RemusKernel;
 beforeAll(async () => {
-  adapter = await createExactKernelAdapter();
+  adapter = await createExactKernelAdapter({
+    solveConfigurationRowSketches: solvedConfigurationRow
+  });
   kernel = new RemusKernel();
 }, 120_000);
 afterAll(() => {

@@ -58,6 +58,12 @@ export interface StepBodiesExport {
    * naming the body; empty when none.
    */
   shellWarnings: string[];
+  /**
+   * #2254, F06: with a failure reader, what the build's failures kept out
+   * of the file or mark in it, named (`ExactExportFailures.note`); null
+   * for none. Absent without a reader.
+   */
+  failureNote?: string | null;
 }
 
 /** One exported solid's label, in the order the writer receives solids. */

@@ -570,6 +570,9 @@ export function cloneBuildState(result: ExactBuildResult): ExactBuildResult {
       : {}),
     ...(result.sketchProjectionFailures
       ? { sketchProjectionFailures: new Map(result.sketchProjectionFailures) }
+      : {}),
+    ...(result.sketchSolverFaults
+      ? { sketchSolverFaults: new Map(result.sketchSolverFaults) }
       : {})
   };
 }

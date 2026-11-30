@@ -12,7 +12,8 @@ import {
 import {
   findSketch,
   getParameterScope,
-  resolveParamValue
+  resolveParamValue,
+  type SketchObjectUpdateInput
 } from '@openzcad/document-core';
 // Type-only on purpose: a value import would pull the WASM-bearing module
 // into the main bundle and fail the build's bundle-size check.
@@ -86,6 +87,26 @@ export function solvedSketchCommands(
    */
   derivedFrom?: 'parameter-resolve'
 ): AnyCommand[] {
+  return solvedSketchUpdates(document, sketchId, outcome, tolerance).map(
+    (payload) =>
+      derivedFrom
+        ? parameterResolvedSketchUpdate(payload)
+        : commandFactories.updateSketchObject(payload, 'Solve sketch')
+  );
+}
+
+/**
+ * The payloads of `solvedSketchCommands`: one `updateSketchObject` input per
+ * moved object, in the outcome's order. F06 (#2464): a build of another row
+ * applies them at once (`updateSketchObjects`) rather than one command, and
+ * one document clone, per object.
+ */
+export function solvedSketchUpdates(
+  document: ProjectDocument,
+  sketchId: SketchId,
+  outcome: SketchSolveOutcome,
+  tolerance = APPLY_EPSILON
+): SketchObjectUpdateInput[] {
   if (!outcome.converged || outcome.rolledBack) {
     return [];
   }
@@ -108,7 +129,7 @@ export function solvedSketchCommands(
     movedField(current, solved, resolve, tolerance);
   const angleMoved = (current: ParamValue, solved: number) =>
     movedAngle(current, solved, resolve, tolerance);
-  const commands: AnyCommand[] = [];
+  const updates: SketchObjectUpdateInput[] = [];
   for (const solved of outcome.objects) {
     if (!sketch.objectIds.includes(solved.objectId)) {
       continue;
@@ -203,15 +224,10 @@ export function solvedSketchCommands(
       }
     }
     if (next) {
-      const payload = { sketchId, objectId: solved.objectId, data: next };
-      commands.push(
-        derivedFrom
-          ? parameterResolvedSketchUpdate(payload)
-          : commandFactories.updateSketchObject(payload, 'Solve sketch')
-      );
+      updates.push({ sketchId, objectId: solved.objectId, data: next });
     }
   }
-  return commands;
+  return updates;
 }
 
 /** The rail pill's text for one outcome. */

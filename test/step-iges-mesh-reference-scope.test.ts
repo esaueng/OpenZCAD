@@ -31,6 +31,7 @@ import {
   loadRemusTranslators
 } from '../packages/kernel-adapter/src/remus-runtime';
 import { coincidentBoxSoup } from './support/mesh-import-fixtures';
+import { solvedConfigurationRow } from '../apps/web/src/lib/sketch/parameterResolve';
 
 /**
  * #2102, #2097, F06: STEP and IGES write every exact solid in scope and
@@ -153,7 +154,9 @@ describe(
     let adapter: ExactKernelAdapter;
     let kernel: RemusKernel;
     beforeAll(async () => {
-      adapter = await createExactKernelAdapter();
+      adapter = await createExactKernelAdapter({
+        solveConfigurationRowSketches: solvedConfigurationRow
+      });
       kernel = new RemusKernel();
     });
     afterAll(() => {
@@ -582,6 +585,7 @@ describe(
       // stalled download; the source is reachable again after it.
       let reachable = false;
       const sourced = await createExactKernelAdapter({
+        solveConfigurationRowSketches: solvedConfigurationRow,
         resolveSourceBytes: async () => {
           if (!reachable)
             throw new Error(

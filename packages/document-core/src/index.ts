@@ -107,6 +107,7 @@ export * from './units-convert';
 export * from './units-reference-map';
 export * from './units-convert-command';
 export * from './configurations';
+export * from './configuration-row-build';
 export * from './reference-images';
 export * from './model-pmi';
 export * from './body-consumption';
@@ -2160,6 +2161,62 @@ export function updateSketchObject(
   objectNode.data = input.data;
   assertSketchBoundaryTopologyPreserved(document, next);
   next.version += 1;
+  return next;
+}
+
+/**
+ * F06 (#2464): `updateSketchObject` for each of `updates` in turn, with one
+ * clone of the document instead of one per update. The result is the
+ * document applying them one by one makes, version included. A re-solve of
+ * a patterned sketch moves every instance; cloning the whole document per
+ * instance made another row's build cost one clone per instance.
+ *
+ * Each update names a different object, so each is checked against the
+ * document as it was: no update moves what another one's checks read.
+ */
+export function updateSketchObjects(
+  document: ProjectDocument,
+  updates: readonly SketchObjectUpdateInput[]
+): ProjectDocument {
+  if (updates.length === 0) return document;
+  const seen = new Set<string>();
+  for (const update of updates) {
+    if (seen.has(update.objectId))
+      throw new Error(
+        `Sketch object ${update.objectId} is updated more than once.`
+      );
+    seen.add(update.objectId);
+    assertSketchObjectContentSchema(
+      update.data,
+      document.schemaVersion,
+      update.objectId
+    );
+  }
+  const next = cloneDocument(document);
+  for (const update of updates) {
+    const { sketch, objectNode } = requireSketchObject(
+      next,
+      update.sketchId,
+      update.objectId
+    );
+    assertSketchPromotionMemberUpdate(
+      document,
+      sketch,
+      update.objectId,
+      update.data
+    );
+    assertShapeReferenceTargetsPreserved(
+      document,
+      sketch,
+      update.objectId,
+      update.data
+    );
+    objectNode.objectKind = update.data.objectKind;
+    objectNode.data = update.data;
+    objectNode.name = `${update.data.objectKind} profile`;
+  }
+  assertSketchBoundaryTopologyPreserved(document, next);
+  next.version += updates.length;
   return next;
 }
 

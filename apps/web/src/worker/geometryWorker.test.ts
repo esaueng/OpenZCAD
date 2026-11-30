@@ -1377,6 +1377,35 @@ describe('geometry worker rebuild coordination', () => {
     expect(createExactKernelAdapter).toHaveBeenCalledOnce();
   });
 
+  it('gives the adapter the sketch solve every build of another row runs (#2464)', async () => {
+    const { scope, createExactKernelAdapter } = await installWorker(vi.fn());
+    post(scope, { type: 'prepare-kernel' });
+    await vi.waitFor(() =>
+      expect(createExactKernelAdapter).toHaveBeenCalledOnce()
+    );
+    const [options] = createExactKernelAdapter.mock.calls[0] as unknown as [
+      {
+        solveConfigurationRowSketches?: (
+          source: ProjectDocument,
+          row: ProjectDocument,
+          solve: () => Promise<never>
+        ) => Promise<{
+          document: ProjectDocument;
+          drivenSketchIds: readonly string[];
+          updates: readonly unknown[];
+        }>;
+      }
+    ];
+    expect(options.solveConfigurationRowSketches).toBeTypeOf('function');
+    // The model itself has nothing to solve: it comes back as it is.
+    const document = createProjectDocument('Row', toUserId('user'));
+    const solve = vi.fn<() => Promise<never>>();
+    await expect(
+      options.solveConfigurationRowSketches!(document, document, solve)
+    ).resolves.toEqual({ document, drivenSketchIds: [], updates: [] });
+    expect(solve).not.toHaveBeenCalled();
+  });
+
   it('retries a failed prepare on the next rebuild', async () => {
     const scope: FakeWorkerScope = {
       postMessage: vi.fn(),
@@ -2087,25 +2116,27 @@ describe('geometry worker rebuild coordination', () => {
           })
         );
     });
-    const withRowPreparer: unknown = expect.objectContaining({
-      prepareRow: expect.any(Function) as unknown
+    // The adapter solves another row's sketches itself
+    // (`solveConfigurationRowSketches`): no row solve is passed.
+    const withoutRowSolve: unknown = expect.not.objectContaining({
+      prepareRow: expect.anything() as unknown
     });
     expect(planExactExport).toHaveBeenCalledWith(
       document,
       { rowId },
-      withRowPreparer
+      withoutRowSolve
     );
     expect(exportExact).toHaveBeenCalledWith(
       'step',
       document,
       { rowId },
-      withRowPreparer
+      withoutRowSolve
     );
     expect(exportExact).toHaveBeenCalledWith(
       'iges',
       document,
       { rowId: null, bodyIds: [box] },
-      withRowPreparer
+      withoutRowSolve
     );
     // No exporter writes bodies the plan did not choose.
     expect(exportStepReport).not.toHaveBeenCalled();
@@ -2290,7 +2321,6 @@ describe('geometry worker rebuild coordination', () => {
     // Each plan reads its builds' failures with the one reader, and the cut
     // layout takes the target STEP takes.
     const withReader: unknown = expect.objectContaining({
-      prepareRow: expect.any(Function) as unknown,
       failures: expect.objectContaining({
         read: expect.any(Function) as unknown,
         rowFailure: expect.any(Function) as unknown

@@ -47,6 +47,7 @@ import {
   exportTargetFor,
   rowDrawnHiddenBodyIds
 } from '../apps/web/src/lib/modelExportScope';
+import { solvedConfigurationRow } from '../apps/web/src/lib/sketch/parameterResolve';
 
 /**
  * AS04 (#2391): IGES and the mesh formats have no product structure, so an
@@ -68,7 +69,9 @@ type Box = [number, number, number, number, number, number];
 let adapter: ExactKernelAdapter;
 let kernel: RemusKernel;
 beforeAll(async () => {
-  adapter = await createExactKernelAdapter();
+  adapter = await createExactKernelAdapter({
+    solveConfigurationRowSketches: solvedConfigurationRow
+  });
   kernel = new RemusKernel();
 });
 afterAll(() => {

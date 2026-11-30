@@ -83,7 +83,7 @@ import { resolveExactSourceBytes } from '../lib/exactSourceResolver';
 import { workerRefusalOf, type WorkerRefusal } from '../lib/workerRefusal';
 import { documentFontsArrived, preloadDocumentFonts } from '../lib/textFonts';
 import { KERNEL_BUILD } from '../lib/kernelBuild';
-import { resolvedForDisplay } from '../lib/sketch/parameterResolve';
+import { solvedConfigurationRow } from '../lib/sketch/parameterResolve';
 import { exportFailureReader, rowExportScope } from '../lib/rowExportScope';
 import {
   kernelSessionIdentity,
@@ -882,22 +882,14 @@ export type GeometryWorkerResult =
 type ExactKernel = Awaited<ReturnType<typeof createExactKernelAdapter>>;
 
 /**
- * F06: another row's STEP and IGES are written with the sketches its
- * parameter values drive solved again, as View draws that row, so a plan
- * and its export read the same row geometry. #2254, #2255: the plan reads
- * its builds' failures as the model on screen is read
- * (`exportFailureReader`), so the plan a control shows and the file both
- * leave out, count and name the same bodies.
+ * #2254, #2255: the plan reads its builds' failures as the model on screen
+ * is read (`exportFailureReader`), so the plan a control shows and the
+ * file both leave out, count and name the same bodies. F06 (#2464):
+ * another row's sketches are solved by the adapter itself
+ * (`solveConfigurationRowSketches`), for the plan, the file and its pinned
+ * rows alike.
  */
-function exactExportRowPreparer(exact: ExactKernel) {
-  return {
-    prepareRow: (source: ProjectDocument, row: ProjectDocument) =>
-      resolvedForDisplay(source, row, (candidate, sketchId) =>
-        exact.solveSketch(candidate, sketchId)
-      ),
-    failures: exportFailureReader
-  };
-}
+const EXACT_EXPORT_PLAN_OPTIONS = { failures: exportFailureReader };
 let exactKernelStatus: 'idle' | 'loading' | 'ready' | 'failed' = 'idle';
 let exactKernelError: unknown;
 let exactKernelPromise: Promise<ExactKernel | null> | null = null;
@@ -934,6 +926,11 @@ function loadExactKernel(): Promise<ExactKernel | null> {
     sessionModule = module;
     return module.createExactKernelAdapter({
       resolveSourceBytes: resolveExactSourceBytes,
+      // F06 (#2464): every build of another configuration row (an export's
+      // named or pinned rows, an interference check's pinned rows) solves
+      // the sketches that row's values drive, as Assemble's viewport builds
+      // it. An adapter without it builds no other row.
+      solveConfigurationRowSketches: solvedConfigurationRow,
       // Unchanged bodies keep their buffer identity from sync to sync, so the
       // projection diff and the result cache skip them; see
       // `cloneDerivedSharingBodyGeometry` for the immutability this needs.
@@ -1481,7 +1478,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       const plan = await exact.planExactExport(
         document,
         request.target,
-        exactExportRowPreparer(exact)
+        EXACT_EXPORT_PLAN_OPTIONS
       );
       post({
         type: 'exact-export-plan',
@@ -1862,7 +1859,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
               : { bodyIds: request.bodyIds })
           },
           {
-            ...exactExportRowPreparer(exact),
+            ...EXACT_EXPORT_PLAN_OPTIONS,
             ...(request.units ? { units: request.units } : {}),
             ...(request.cncLayout.gapMm !== undefined
               ? { gapMm: request.cncLayout.gapMm }
@@ -1944,7 +1941,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
           document,
           target,
           {
-            ...exactExportRowPreparer(exact),
+            ...EXACT_EXPORT_PLAN_OPTIONS,
             ...(request.units ? { units: request.units } : {}),
             ...(request.fileName ? { fileName: request.fileName } : {}),
             ...(request.format === 'step' && request.stepProtocol

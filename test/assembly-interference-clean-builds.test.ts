@@ -36,6 +36,7 @@ import {
   type FeatureNode,
   type ProjectDocument
 } from '@openzcad/shared';
+import { solvedConfigurationRow } from '../apps/web/src/lib/sketch/parameterResolve';
 
 /**
  * AS04: an interference result is final only when every build it read is
@@ -50,7 +51,9 @@ const owner = toUserId('user_as04_clean');
 
 let adapter: ExactKernelAdapter;
 beforeAll(async () => {
-  adapter = await createExactKernelAdapter();
+  adapter = await createExactKernelAdapter({
+    solveConfigurationRowSketches: solvedConfigurationRow
+  });
 }, 120_000);
 afterAll(() => adapter.dispose());
 
@@ -296,6 +299,7 @@ describe('AS04: a row that replays past a restored checkpoint is judged by its o
     // No parsed-import cache: every build reads its sources again.
     let online = true;
     const importing = await createExactKernelAdapter({
+      solveConfigurationRowSketches: solvedConfigurationRow,
       importedStepCacheBytes: 0,
       resolveSourceBytes: async (ref) => {
         if (!online) throw new Error('The source store is offline.');

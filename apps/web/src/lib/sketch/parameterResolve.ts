@@ -14,23 +14,31 @@
  * same geometry without a solver and Tweak's undo can tell them from a
  * user's own sketch edit.
  */
-import type { AnyCommand } from '@openzcad/command-system';
+import {
+  parameterResolvedSketchUpdate,
+  type AnyCommand
+} from '@openzcad/command-system';
 import {
   getParameterScope,
   listNodesByKind,
-  resolveParamValue
+  resolveParamValue,
+  updateSketchObjects,
+  type SketchObjectUpdateInput
 } from '@openzcad/document-core';
 // Type-only on purpose: a value import would pull the WASM-bearing module
 // into the main bundle and fail the build's bundle-size check.
-import type { SketchSolveOutcome } from '@openzcad/kernel-adapter/exact';
+import type {
+  ConfigurationRowSketchSolve,
+  SketchSolveOutcome
+} from '@openzcad/kernel-adapter/exact';
 import type {
   ParamValue,
   ProjectDocument,
   SketchId,
   SketchNode
 } from '@openzcad/shared';
-import { ownEntry } from '@openzcad/shared';
-import { solveStatusLabel, solvedSketchCommands } from './applySolve';
+import { isFeatureSuppressed, ownEntry } from '@openzcad/shared';
+import { solveStatusLabel, solvedSketchUpdates } from './applySolve';
 import { sketchesDrivenByParameterEdit } from './constraints';
 
 export type SolveSketch = (
@@ -116,9 +124,41 @@ export async function resolveSketchesForValueChange(
   solve: SolveSketch,
   isCurrent: () => boolean = () => true
 ): Promise<ParameterResolveOutcome | null> {
+  const solved = await solveDrivenSketches(
+    sketchesDrivenByValueChange(before, after),
+    after,
+    solve,
+    isCurrent
+  );
+  if (!solved?.ok) return solved;
+  return {
+    ok: true,
+    document: solved.document,
+    commands: solved.updates.map((payload) =>
+      parameterResolvedSketchUpdate(payload)
+    )
+  };
+}
+
+/**
+ * Solves each of `sketches` in turn from `after`, each against the ones
+ * before it solved, and stores what moved. A sketch's moved objects are
+ * stored at once (`updateSketchObjects`): one document clone per sketch,
+ * never one per object, which a patterned sketch has many of.
+ */
+async function solveDrivenSketches(
+  sketches: readonly SketchNode[],
+  after: ProjectDocument,
+  solve: SolveSketch,
+  isCurrent: () => boolean
+): Promise<
+  | { ok: true; document: ProjectDocument; updates: SketchObjectUpdateInput[] }
+  | { ok: false; sketch: SketchNode; reason: string }
+  | null
+> {
   let document = after;
-  const commands: AnyCommand[] = [];
-  for (const sketch of sketchesDrivenByValueChange(before, after)) {
+  const updates: SketchObjectUpdateInput[] = [];
+  for (const sketch of sketches) {
     if (!isCurrent()) return null;
     const outcome = await solve(document, sketch.sketchId);
     if (!isCurrent()) return null;
@@ -129,19 +169,11 @@ export async function resolveSketchesForValueChange(
         reason: `${sketch.name} is ${solveStatusLabel(outcome)}.`
       };
     }
-    for (const command of solvedSketchCommands(
-      document,
-      sketch.sketchId,
-      outcome,
-      undefined,
-      'parameter-resolve'
-    )) {
-      command.validate(document);
-      document = command.apply(document);
-      commands.push(command);
-    }
+    const moved = solvedSketchUpdates(document, sketch.sketchId, outcome);
+    document = updateSketchObjects(document, moved);
+    updates.push(...moved);
   }
-  return { ok: true, document, commands };
+  return { ok: true, document, updates };
 }
 
 /**
@@ -158,9 +190,53 @@ export async function resolvedForDisplay(
   solve: SolveSketch,
   signal?: AbortSignal
 ): Promise<ProjectDocument> {
-  if (after === before) return after;
-  const outcome = await resolveSketchesForValueChange(
-    before,
+  return (await solvedConfigurationRow(before, after, solve, signal)).document;
+}
+
+/**
+ * F06 (#2464): `resolvedForDisplay` as the exact kernel's builds of another
+ * row run it (`ExactKernelAdapterOptions.solveConfigurationRowSketches`).
+ * Beside the solved row it names every sketch the row may drive, and the
+ * writes that solved it, so the adapter can tell a row whose build fails in
+ * one of them, and store the solve for the row's next build.
+ *
+ * Those sketches are the ones solved here and every sketch with a linked
+ * projection (`hasLinkedProjection`): the rebuild solves those against the
+ * row's own edges, and a row that moves an edge can leave one unsolvable.
+ *
+ * A sketch whose own feature the row suppresses is neither: the exact
+ * build skips a suppressed feature, so the row's build never reads it, and
+ * suppressing a sketch that does not settle in a row is how that row is
+ * exported without it (`isFeatureSuppressed`, as the build loop reads it).
+ */
+/** The sketches whose own sketch feature `document` suppresses. */
+function suppressedSketchIds(document: ProjectDocument): Set<SketchId> {
+  const ids = new Set<SketchId>();
+  for (const feature of listNodesByKind(document, 'feature'))
+    if (feature.data.featureKind === 'sketch' && isFeatureSuppressed(feature))
+      ids.add(feature.data.sketchId);
+  return ids;
+}
+
+export async function solvedConfigurationRow(
+  before: ProjectDocument,
+  after: ProjectDocument,
+  solve: SolveSketch,
+  signal?: AbortSignal
+): Promise<ConfigurationRowSketchSolve> {
+  if (after === before)
+    return { document: after, drivenSketchIds: [], updates: [] };
+  const suppressed = suppressedSketchIds(after);
+  const built = (sketch: SketchNode) => !suppressed.has(sketch.sketchId);
+  const solving = sketchesDrivenByValueChange(before, after).filter(built);
+  const linked = listNodesByKind(after, 'sketch').filter(
+    (sketch) =>
+      ownEntry(before.nodes, sketch.id)?.kind === 'sketch' &&
+      built(sketch) &&
+      hasLinkedProjection(after, sketch)
+  );
+  const outcome = await solveDrivenSketches(
+    solving,
     after,
     solve,
     () => !signal?.aborted
@@ -170,7 +246,16 @@ export async function resolvedForDisplay(
     aborted.name = 'AbortError';
     throw aborted;
   }
-  if (!outcome) return after;
-  if (!outcome.ok) throw new Error(outcome.reason);
-  return outcome.document;
+  if (!outcome) return { document: after, drivenSketchIds: [], updates: [] };
+  // The sketch is named on the error, so an export can name the part it
+  // leaves out by that sketch (`ConfigurationRowSketchSolve`).
+  if (!outcome.ok)
+    throw Object.assign(new Error(outcome.reason), {
+      sketchId: outcome.sketch.sketchId
+    });
+  return {
+    document: outcome.document,
+    drivenSketchIds: [...solving, ...linked].map((sketch) => sketch.sketchId),
+    updates: outcome.updates
+  };
 }
