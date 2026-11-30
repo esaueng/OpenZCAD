@@ -22,13 +22,14 @@
   border-radius: var(--radius-md);
 }
 
-.assembly-study-row:hover {
+.assembly-study-row:not(.assembly-study-row-selected):hover {
   background: var(--color-surface-hover);
 }
 
-.assembly-study-row-selected,
-.assembly-study-row-selected:hover {
-  background: var(--color-accent-dim);
+/* The chosen animation is a selected row: the solid accent (on-state.css). */
+.assembly-study-row-selected {
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .assembly-study-select {
@@ -46,10 +47,6 @@
   font-size: var(--fs-sm);
   text-align: left;
   cursor: pointer;
-}
-
-.assembly-study-row-selected .assembly-study-select {
-  color: var(--color-selected-text);
 }
 
 .assembly-study-name {
@@ -372,8 +369,10 @@
   padding-left: 6px;
 }
 
+/* The chosen track (K keys it) is a selected row: the solid accent. */
 .motion-track-label-selected {
-  background: var(--color-accent-dim);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .motion-track-name {

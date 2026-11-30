@@ -426,7 +426,8 @@
 }
 
 .assembly-row-action.assembly-row-pin.is-on {
-  color: var(--color-accent);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 /* A bill of materials row's item number: the one a drawing balloon and
@@ -475,7 +476,7 @@
   cursor: pointer;
 }
 
-.assembly-row-action:hover:not(:disabled) {
+.assembly-row-action:not(.is-on):hover:not(:disabled) {
   color: var(--color-text);
   background: var(--color-surface);
 }

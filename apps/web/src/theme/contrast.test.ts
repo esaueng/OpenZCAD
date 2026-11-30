@@ -513,7 +513,10 @@ describe.each([
     // gives it there (the 80% mix read 3.5:1 light, 4.1:1 dark).
     // The colour of the last rule whose selector, read part by part, meets
     // a hovered hidden View-rail label in a chosen row as the markup has it.
-    const hovered = rules(onState)
+    // The app's own colours, not the forced palette's.
+    const hovered = rules(
+      onState.slice(0, onState.indexOf('@media (forced-colors: active)'))
+    )
       .filter(({ body }) => /(^|;)\s*color\s*:/.test(body))
       .filter(({ selector }) =>
         topLevel(selector).some((part) => {
