@@ -247,7 +247,7 @@ export function AssistantConnectionSettings({
               <button
                 type="button"
                 className="secondary"
-                disabled={dataConsent.saving}
+                disabled={dataConsent.saving || dataConsent.stale}
                 onClick={() => void dataConsent.retry()}
               >
                 Try again
@@ -261,6 +261,7 @@ export function AssistantConnectionSettings({
               disabled={
                 !sessionUserId ||
                 dataConsent.saving ||
+                dataConsent.stale ||
                 dataConsent.consent === null
               }
               onChange={(allowed) => void dataConsent.choose(allowed)}

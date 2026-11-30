@@ -48,11 +48,16 @@ export function readBearerToken(request: Request): string | null {
   return match?.[1] ?? null;
 }
 
-/** Private write authority; never attach credential hashes to public AuthSession. */
-export async function sessionWriteCredential(request: Request): Promise<{
+/** The session or desktop token a request is authenticated with. */
+export interface SessionWriteCredential {
   table: 'auth_sessions' | 'desktop_access_tokens';
   tokenHash: string;
-} | null> {
+}
+
+/** Private write authority; never attach credential hashes to public AuthSession. */
+export async function sessionWriteCredential(
+  request: Request
+): Promise<SessionWriteCredential | null> {
   const bearer = readBearerToken(request);
   const cookie = readCookie(request, SESSION_COOKIE_NAME);
   const token = bearer ?? cookie;

@@ -298,7 +298,10 @@ import {
   ShareLinkNamesConflictError,
   ShareLinkNamesRequestError
 } from './shareLinkNames';
-import { SESSION_COOKIE_NAME } from './sessionCredentials';
+import {
+  SESSION_COOKIE_NAME,
+  sessionWriteCredential
+} from './sessionCredentials';
 import {
   CONSENTED_ASSISTANT_PROPOSAL_PATH,
   assistantConsentVersion,
@@ -2532,7 +2535,21 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         answer.accountId
       );
       if (mismatch) return mismatch;
-      const written = await writeAssistantDataConsent(env.DB, userId, answer);
+      // Bound to the session or desktop token this request carries, which
+      // erasure deletes and no later sign-in recreates.
+      const credential =
+        session.mode === 'development'
+          ? null
+          : await sessionWriteCredential(request);
+      if (session.mode !== 'development' && !credential) {
+        throw new AuthenticationError();
+      }
+      const written = await writeAssistantDataConsent(
+        env.DB,
+        userId,
+        credential,
+        answer
+      );
       return written.ok
         ? json(written.record)
         : assistantDataConsentConflict(written.current);

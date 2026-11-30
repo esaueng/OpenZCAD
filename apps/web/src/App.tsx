@@ -635,6 +635,7 @@ import {
 import { useAssistantConsentGate } from './lib/assistant/consentGate';
 import {
   answerBuiltInAssistantFromPanel,
+  builtInAssistantOptInPending,
   refreshBuiltInAssistantConsent,
   useBuiltInAssistantConsent
 } from './lib/assistant/builtInAssistantConsent';
@@ -16504,22 +16505,26 @@ export function App() {
   /**
    * The answer to the assistant's one-time opt-in, stored as the account's
    * own record (Settings › AI Assistant changes it too), never in its
-   * settings. A saved "Don't use AI" also turns the assistant off, so it
-   * leaves the workspace until the user turns it back on; until the server
-   * has it, the panel stays open with its save error and Try again.
+   * settings. A saved "Don't use AI" also turns the built-in assistant off,
+   * so it leaves the workspace until the user turns it back on; until the
+   * server has it, the panel stays open with its save error and Try again.
+   * It never turns off a personal key the user switched to meanwhile.
    */
   function chooseBuiltInAssistant(answer: boolean | 'retry') {
-    void answerBuiltInAssistantFromPanel(
-      builtInAssistantConsent,
-      answer,
-      () => {
+    const builtInSelected = () => {
+      const { assistant } = appSettingsRef.current;
+      return assistant.enabled && assistant.credentialSource === 'deployment';
+    };
+    void answerBuiltInAssistantFromPanel(builtInAssistantConsent, answer, {
+      builtInSelected,
+      turnOffBuiltIn: () => {
         const current = appSettingsRef.current;
         handleAppSettingsChange({
           ...current,
           assistant: { ...current.assistant, enabled: false }
         });
       }
-    );
+    });
   }
 
   function toggleXray() {
@@ -45233,14 +45238,18 @@ export function App() {
                 // built-in assistant only to accounts.
                 session &&
                 appSettings.assistant.credentialSource === 'deployment' &&
-                builtInAssistantConsent.consent !== 'allowed'
+                builtInAssistantOptInPending(builtInAssistantConsent)
                   ? {
                       onChoose: chooseBuiltInAssistant,
                       loading:
                         builtInAssistantConsent.consent === null &&
                         builtInAssistantConsent.error === null,
                       error: builtInAssistantConsent.error,
-                      saving: builtInAssistantConsent.saving,
+                      // Neither choice nor Try again is sent while the
+                      // revision it would be based on is being read again.
+                      saving:
+                        builtInAssistantConsent.saving ||
+                        builtInAssistantConsent.stale,
                       onRetry:
                         builtInAssistantConsent.failedChoice === null
                           ? undefined

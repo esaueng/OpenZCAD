@@ -17,10 +17,13 @@
 -- never overwrites a later one. Profile data: it goes with the user on
 -- erasure.
 --
--- The Worker writes a row only while the account's users row exists (the
--- INSERT ... SELECT and UPDATE are conditional on it), so a request that
--- passed authentication and resumes after full deletion, whose fence is
--- removed with the last batch, writes nothing.
+-- The Worker writes a row only while the session or desktop token that
+-- authenticated the request still exists (the INSERT ... SELECT and UPDATE
+-- are conditional on it). Profile deletion and full deletion both delete
+-- every one of the account's, and their fence is removed with the last
+-- batch, but a later sign-in mints a new token rather than restoring that
+-- one, so a request that passed authentication and resumes after either
+-- erasure writes nothing, even once the same email has signed in again.
 CREATE TABLE IF NOT EXISTS ai_data_consents (
   user_id TEXT PRIMARY KEY,
   consent TEXT NOT NULL CHECK (consent IN ('allowed', 'declined')),

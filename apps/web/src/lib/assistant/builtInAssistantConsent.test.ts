@@ -9,6 +9,7 @@ import {
 import { api, ApiError } from '../api';
 import {
   answerBuiltInAssistantFromPanel,
+  builtInAssistantOptInPending,
   resetBuiltInAssistantConsentStore,
   setBuiltInAssistantAccountChangedHandler,
   useBuiltInAssistantConsent
@@ -125,18 +126,19 @@ describe('the built-in assistant’s opt-in, per account', () => {
       .mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce({ ...DECLINED, revision: 1 });
     const turnOff = vi.fn();
+    const assistant = { builtInSelected: () => true, turnOffBuiltIn: turnOff };
     const { result } = renderHook(() =>
       useBuiltInAssistantConsent('user_a', true)
     );
     await waitFor(() => expect(result.current.consent).toBe('unasked'));
     await act(async () => {
-      await answerBuiltInAssistantFromPanel(result.current, false, turnOff);
+      await answerBuiltInAssistantFromPanel(result.current, false, assistant);
     });
     // The panel stays open with its save error.
     expect(turnOff).not.toHaveBeenCalled();
     expect(result.current.error).not.toBeNull();
     await act(async () => {
-      await answerBuiltInAssistantFromPanel(result.current, 'retry', turnOff);
+      await answerBuiltInAssistantFromPanel(result.current, 'retry', assistant);
     });
     expect(turnOff).toHaveBeenCalledTimes(1);
     expect(result.current.consent).toBe('declined');
@@ -176,11 +178,10 @@ describe('the built-in assistant’s opt-in, per account', () => {
     });
   });
 
-  it('reads the account’s answer again when another tab answered first', async () => {
+  it('takes the account’s answer from the refusal when another tab answered first', async () => {
     const read = vi
       .spyOn(api, 'getAssistantDataConsent')
-      .mockResolvedValueOnce(UNASKED)
-      .mockResolvedValueOnce({ ...DECLINED, revision: 1 });
+      .mockResolvedValueOnce(UNASKED);
     vi.spyOn(api, 'saveAssistantDataConsent').mockRejectedValueOnce(
       new ApiError(409, 'changed', ASSISTANT_DATA_CONSENT_CONFLICT_CODE, {
         current: { ...DECLINED, revision: 1 }
@@ -197,7 +198,201 @@ describe('the built-in assistant’s opt-in, per account', () => {
     await waitFor(() => expect(result.current.consent).toBe('declined'));
     expect(result.current.revision).toBe(1);
     expect(result.current.error).toMatch(/another tab or on another device/);
-    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  // Review round 3, finding 4: a conflict's retry is based on the record
+  // the refusal reports, not the revision it was refused for.
+  it('retries a refused answer against the revision the 409 reports, without waiting for a read', async () => {
+    vi.spyOn(api, 'getAssistantDataConsent')
+      .mockResolvedValueOnce(UNASKED)
+      // The follow-up read never comes back.
+      .mockImplementation(() => new Promise(() => {}));
+    const save = vi
+      .spyOn(api, 'saveAssistantDataConsent')
+      .mockRejectedValueOnce(
+        new ApiError(409, 'changed', ASSISTANT_DATA_CONSENT_CONFLICT_CODE, {
+          current: { ...DECLINED, revision: 1 }
+        })
+      )
+      .mockResolvedValueOnce({ ...ALLOWED, revision: 2 });
+    const { result } = renderHook(() =>
+      useBuiltInAssistantConsent('user_a', true)
+    );
+    await waitFor(() => expect(result.current.consent).toBe('unasked'));
+    await act(async () => {
+      expect(await result.current.choose(true)).toBe(false);
+    });
+    expect(result.current).toMatchObject({
+      consent: 'declined',
+      revision: 1,
+      stale: false,
+      failedChoice: true
+    });
+    await act(async () => {
+      expect(await result.current.retry()).toBe(true);
+    });
+    expect(save.mock.calls).toEqual([
+      [answer('allowed', 0)],
+      [answer('allowed', 1)]
+    ]);
+    expect(result.current).toMatchObject({ consent: 'allowed', revision: 2 });
+  });
+
+  it('holds Try again after a conflict that reports no record until the record is read again', async () => {
+    let reread!: (record: AssistantDataConsentRecord) => void;
+    vi.spyOn(api, 'getAssistantDataConsent')
+      .mockResolvedValueOnce(UNASKED)
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (reread = resolve))
+      );
+    const save = vi
+      .spyOn(api, 'saveAssistantDataConsent')
+      .mockRejectedValueOnce(
+        new ApiError(409, 'changed', ASSISTANT_DATA_CONSENT_CONFLICT_CODE)
+      )
+      .mockResolvedValueOnce({ ...DECLINED, revision: 2 });
+    const { result } = renderHook(() =>
+      useBuiltInAssistantConsent('user_a', true)
+    );
+    await waitFor(() => expect(result.current.consent).toBe('unasked'));
+    let first!: Promise<boolean>;
+    act(() => {
+      first = result.current.choose(false);
+    });
+    await waitFor(() => expect(result.current.stale).toBe(true));
+    // The revision it would be based on is known to be out of date.
+    await act(async () => {
+      expect(await result.current.retry()).toBe(false);
+      expect(await result.current.choose(false)).toBe(false);
+    });
+    expect(save).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      reread({ ...DECLINED, revision: 1 });
+      await first;
+    });
+    expect(result.current).toMatchObject({ stale: false, revision: 1 });
+    expect(result.current.error).toMatch(/another tab or on another device/);
+    await act(async () => {
+      expect(await result.current.retry()).toBe(true);
+    });
+    expect(save.mock.calls).toEqual([
+      [answer('declined', 0)],
+      [answer('declined', 1)]
+    ]);
+  });
+
+  // Review round 3, finding 2: the user's own decline is never dropped in
+  // silence when another tab turned AI on first.
+  it('keeps a decline that lost to “Use AI” elsewhere on show, with Try again', async () => {
+    vi.spyOn(api, 'getAssistantDataConsent').mockResolvedValue(UNASKED);
+    const save = vi
+      .spyOn(api, 'saveAssistantDataConsent')
+      .mockRejectedValueOnce(
+        new ApiError(409, 'changed', ASSISTANT_DATA_CONSENT_CONFLICT_CODE, {
+          current: { ...ALLOWED, revision: 1 }
+        })
+      )
+      .mockResolvedValueOnce({ ...DECLINED, revision: 2 });
+    const turnOff = vi.fn();
+    const assistant = { builtInSelected: () => true, turnOffBuiltIn: turnOff };
+    const { result } = renderHook(() =>
+      useBuiltInAssistantConsent('user_a', true)
+    );
+    await waitFor(() => expect(result.current.consent).toBe('unasked'));
+    await act(async () => {
+      await answerBuiltInAssistantFromPanel(result.current, false, assistant);
+    });
+    // The account has AI on now, and the card still says what happened:
+    // the composer stays off and the decline is offered again.
+    expect(result.current).toMatchObject({
+      consent: 'allowed',
+      revision: 1,
+      failedChoice: false
+    });
+    expect(result.current.error).toBe(
+      'AI was turned on from another tab or device. Your choice wasn’t saved.'
+    );
+    expect(builtInAssistantOptInPending(result.current)).toBe(true);
+    expect(turnOff).not.toHaveBeenCalled();
+    await act(async () => {
+      await answerBuiltInAssistantFromPanel(result.current, 'retry', assistant);
+    });
+    expect(save.mock.calls[1]).toEqual([answer('declined', 1)]);
+    expect(turnOff).toHaveBeenCalledTimes(1);
+    expect(builtInAssistantOptInPending(result.current)).toBe(true);
+    expect(result.current).toMatchObject({
+      consent: 'declined',
+      failedChoice: null,
+      error: null
+    });
+  });
+
+  it('asks no more once the account allows AI and nothing of its own failed', () => {
+    expect(
+      builtInAssistantOptInPending({ consent: 'allowed', failedChoice: null })
+    ).toBe(false);
+    expect(
+      builtInAssistantOptInPending({ consent: 'allowed', failedChoice: true })
+    ).toBe(false);
+    expect(
+      builtInAssistantOptInPending({ consent: 'unasked', failedChoice: null })
+    ).toBe(true);
+  });
+
+  // Review round 3, finding 3: a delayed decline turns off only the
+  // built-in assistant, and only while it is still the one selected.
+  it('never turns off a personal key chosen while the panel’s decline was saving', async () => {
+    vi.spyOn(api, 'getAssistantDataConsent').mockResolvedValue(UNASKED);
+    let finish!: (record: AssistantDataConsentRecord) => void;
+    vi.spyOn(api, 'saveAssistantDataConsent').mockImplementationOnce(
+      () => new Promise((resolve) => (finish = resolve))
+    );
+    let builtIn = true;
+    const turnOff = vi.fn();
+    const { result } = renderHook(() =>
+      useBuiltInAssistantConsent('user_a', true)
+    );
+    await waitFor(() => expect(result.current.consent).toBe('unasked'));
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = answerBuiltInAssistantFromPanel(result.current, false, {
+        builtInSelected: () => builtIn,
+        turnOffBuiltIn: turnOff
+      });
+    });
+    // The user switches to a personal token while "Don't use AI" saves.
+    builtIn = false;
+    await act(async () => {
+      finish({ ...DECLINED, revision: 1 });
+      expect(await pending).toBe(true);
+    });
+    expect(result.current.consent).toBe('declined');
+    expect(turnOff).not.toHaveBeenCalled();
+  });
+
+  it('never turns anything off for a decline given while a personal key was selected', async () => {
+    vi.spyOn(api, 'getAssistantDataConsent').mockResolvedValue(UNASKED);
+    vi.spyOn(api, 'saveAssistantDataConsent').mockResolvedValueOnce({
+      ...DECLINED,
+      revision: 1
+    });
+    let builtIn = false;
+    const turnOff = vi.fn();
+    const { result } = renderHook(() =>
+      useBuiltInAssistantConsent('user_a', true)
+    );
+    await waitFor(() => expect(result.current.consent).toBe('unasked'));
+    await act(async () => {
+      const saved = answerBuiltInAssistantFromPanel(result.current, false, {
+        builtInSelected: () => builtIn,
+        turnOffBuiltIn: turnOff
+      });
+      // Back on the built-in assistant before the save returns.
+      builtIn = true;
+      expect(await saved).toBe(true);
+    });
+    expect(turnOff).not.toHaveBeenCalled();
   });
 
   // Review round 2, finding 1: the card answers only for its own account.

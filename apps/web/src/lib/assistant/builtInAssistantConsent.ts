@@ -29,6 +29,12 @@ export interface BuiltInAssistantConsentState {
   consent: AssistantDataConsent | null;
   /** The record's revision, which the next answer is based on. */
   revision: number;
+  /**
+   * The revision is known to be out of date (a conflict that did not say
+   * what the record now holds) and is being read again: no answer is sent,
+   * Try again included, until it has been.
+   */
+  stale: boolean;
   /** Why the last read or save failed, for the account to see. */
   error: string | null;
   /** An answer is being saved: no other answer is taken meanwhile. */
@@ -43,6 +49,7 @@ export interface BuiltInAssistantConsentState {
 const EMPTY: BuiltInAssistantConsentState = {
   consent: null,
   revision: 0,
+  stale: false,
   error: null,
   saving: false,
   failedChoice: null
@@ -51,6 +58,9 @@ const EMPTY: BuiltInAssistantConsentState = {
 const READ_FAILED = 'Couldn’t check whether this account uses the built-in AI.';
 const CONFLICT =
   'Your answer changed in another tab or on another device. Check it and choose again.';
+/** A "Don't use AI" that lost to a "Use AI" given elsewhere first. */
+const DECLINE_OVERRULED =
+  'AI was turned on from another tab or device. Your choice wasn’t saved.';
 const ACCOUNT_CHANGED =
   'Another account is signed in now. Reloading OpenZCAD for it…';
 
@@ -88,6 +98,25 @@ function fromRecord(record: AssistantDataConsentRecord) {
   };
 }
 
+/** The record a conflict's body reports the account now holds, if valid. */
+function conflictRecord(error: ApiError): AssistantDataConsentRecord | null {
+  const current = error.details?.current as
+    Partial<AssistantDataConsentRecord> | undefined;
+  if (
+    !current ||
+    typeof current !== 'object' ||
+    (current.consent !== 'allowed' &&
+      current.consent !== 'declined' &&
+      current.consent !== 'unasked') ||
+    typeof current.version !== 'number' ||
+    !Number.isSafeInteger(current.revision) ||
+    (current.revision ?? -1) < 0
+  ) {
+    return null;
+  }
+  return current as AssistantDataConsentRecord;
+}
+
 function isAccountMismatch(error: unknown) {
   return (
     error instanceof ApiError &&
@@ -108,6 +137,7 @@ function load(account: string, keepError = false): Promise<void> {
       (record) =>
         set(account, {
           ...fromRecord(record),
+          stale: false,
           ...(keepError ? {} : { error: null })
         }),
       (error: unknown) => {
@@ -137,9 +167,12 @@ export async function chooseBuiltInAssistantConsent(
   allowed: boolean
 ): Promise<boolean> {
   const current = entries.get(account) ?? EMPTY;
-  // Not read yet, or another answer still on its way: nothing is sent, so
-  // answers reach the server one at a time, in the order they were given.
-  if (current.saving || current.consent === null) return false;
+  // Not read yet, another answer still on its way, or a revision known to
+  // be out of date: nothing is sent, so answers reach the server one at a
+  // time, in the order they were given, each based on the record it saw.
+  if (current.saving || current.stale || current.consent === null) {
+    return false;
+  }
   set(account, { saving: true, error: null });
   try {
     const record = await api.saveAssistantDataConsent({
@@ -172,9 +205,23 @@ export async function chooseBuiltInAssistantConsent(
       error.code === ASSISTANT_DATA_CONSENT_CONFLICT_CODE
     ) {
       // Another tab or device answered first: its answer stands, and this
-      // one is offered again against it.
-      set(account, { saving: false, failedChoice: allowed, error: CONFLICT });
-      await load(account, true);
+      // one is offered again against it, based on the record the refusal
+      // reports at once. Without one, Try again waits for a fresh read.
+      const record = conflictRecord(error);
+      const fresh = record ? fromRecord(record) : null;
+      set(account, {
+        ...(fresh ?? {}),
+        stale: fresh === null,
+        saving: false,
+        failedChoice: allowed,
+        // A decline that lost to "Use AI" says so: the assistant is on for
+        // the account, and this choice did not change that.
+        error:
+          !allowed && fresh?.consent === 'allowed'
+            ? DECLINE_OVERRULED
+            : CONFLICT
+      });
+      if (!fresh) await load(account, true);
       return false;
     }
     set(account, {
@@ -190,6 +237,18 @@ export async function chooseBuiltInAssistantConsent(
   }
 }
 
+/**
+ * Whether the panel still asks: the account has not allowed the built-in
+ * AI, or its own "Don't use AI" was not saved (another tab turned AI on
+ * first, say). That decline is never dropped in silence: the card stays,
+ * with what happened and Try again, and the composer stays off.
+ */
+export function builtInAssistantOptInPending(
+  state: Pick<BuiltInAssistantConsentState, 'consent' | 'failedChoice'>
+): boolean {
+  return state.consent !== 'allowed' || state.failedChoice === false;
+}
+
 /** Sends the answer whose save failed again, never its opposite. */
 export function retryBuiltInAssistantConsent(account: string) {
   const failed = entries.get(account)?.failedChoice ?? null;
@@ -200,9 +259,14 @@ export function retryBuiltInAssistantConsent(account: string) {
 
 /**
  * An answer from the assistant panel's card, or its Try again. A saved
- * "Don't use AI" also turns the assistant off; until the server has it,
- * the panel stays open with the save error, and the assistant is not
- * treated as off while the account still has it on.
+ * "Don't use AI" also turns the built-in assistant off; until the server
+ * has it, the panel stays open with the save error, and the assistant is
+ * not treated as off while the account still has it on.
+ *
+ * `builtInSelected` says whether the built-in assistant is the selected
+ * one. It is read when the answer is given and again once it is saved: a
+ * decline answered for the built-in assistant never turns off a personal
+ * key the user switched to while it was saving.
  */
 export async function answerBuiltInAssistantFromPanel(
   consent: {
@@ -210,12 +274,18 @@ export async function answerBuiltInAssistantFromPanel(
     failedChoice: boolean | null;
   },
   answer: boolean | 'retry',
-  turnOff: () => void
+  assistant: {
+    builtInSelected(): boolean;
+    turnOffBuiltIn(): void;
+  }
 ): Promise<boolean> {
   const allowed = answer === 'retry' ? consent.failedChoice : answer;
   if (allowed === null) return false;
+  const answeredForBuiltIn = assistant.builtInSelected();
   const saved = await consent.choose(allowed);
-  if (saved && !allowed) turnOff();
+  if (saved && !allowed && answeredForBuiltIn && assistant.builtInSelected()) {
+    assistant.turnOffBuiltIn();
+  }
   return saved;
 }
 
@@ -262,9 +332,10 @@ export function useBuiltInAssistantConsent(
     () => EMPTY
   );
   const known = state.consent !== null;
+  const stale = state.stale;
   useEffect(() => {
-    if (key && active && !known) void load(key);
-  }, [key, active, known]);
+    if (key && active && (!known || stale)) void load(key, stale);
+  }, [key, active, known, stale]);
   const choose = useCallback(
     (allowed: boolean) =>
       key

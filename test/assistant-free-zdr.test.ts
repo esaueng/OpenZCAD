@@ -689,19 +689,196 @@ describe('the built-in assistant’s opt-in, on the server', () => {
     sqlite!.prepare('DELETE FROM users WHERE id = ?').run(USER);
     for (const expectedRevision of [0, 1]) {
       await expect(
-        writeAssistantDataConsent(route.env.DB, toUserId(USER), {
-          consent: 'allowed',
-          version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
-          accountId: USER,
-          expectedRevision
-        })
+        writeAssistantDataConsent(
+          route.env.DB,
+          toUserId(USER),
+          { table: 'auth_sessions', tokenHash: tokenHash(TOKEN) },
+          {
+            consent: 'allowed',
+            version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+            accountId: USER,
+            expectedRevision
+          }
+        )
       ).rejects.toMatchObject({ status: 410 });
     }
     expect(
       sqlite!.prepare('SELECT COUNT(*) AS n FROM ai_data_consents').get()
     ).toEqual({ n: 0 });
   });
+
+  // Review round 3, finding 1: an erased account's consent stays erased,
+  // even once the same email signs in again.
+  it.each(['profile', 'all'] as const)(
+    'drops a first-time allow that resumes after %s deletion, through a later sign-in',
+    async (scope) => {
+      const route = setup(ZDR_VARS, { consent: null });
+      const env = {
+        ...route.env,
+        AUTH_OTP_PEPPER: 'free-zdr-otp-pepper',
+        PROJECT_STORAGE: emptyBucket,
+        PROJECT_ROOM: idleRooms
+      };
+      // "Use AI" passes authentication and every check, then stalls just
+      // before its INSERT reaches D1.
+      const stalled = pausingAt(env.DB, 'INSERT INTO ai_data_consents');
+      const pending = call({ ...env, DB: stalled.db }, CONSENT_PATH, {
+        method: 'PUT',
+        body: {
+          consent: 'allowed',
+          version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+          accountId: USER,
+          expectedRevision: 0
+        }
+      });
+      await stalled.paused;
+      // The account deletes its profile (or everything) meanwhile, through
+      // the real route: consent, sessions and the erasure fence all go.
+      const deleted = await call(env, '/api/account/delete-data', {
+        method: 'POST',
+        body: { scope, confirmation: EMAIL }
+      });
+      expect(deleted.status, await deleted.clone().text()).toBe(200);
+      expect(
+        sqlite!
+          .prepare('SELECT COUNT(*) AS n FROM account_erasure_requests')
+          .get()
+      ).toEqual({ n: 0 });
+      expect(
+        sqlite!
+          .prepare('SELECT COUNT(*) AS n FROM users WHERE id = ?')
+          .get(USER)
+      ).toEqual({ n: scope === 'profile' ? 1 : 0 });
+      if (scope === 'all') {
+        // The same email signs in again, which recreates the same user id
+        // with a session of its own, before the stalled write resumes.
+        signInAgain('fresh-session');
+      }
+      stalled.release();
+      const response = await pending;
+      // Its session is gone, and no sign-in brings that one back.
+      expect(response.status).toBe(401);
+      expect(
+        sqlite!.prepare('SELECT COUNT(*) AS n FROM ai_data_consents').get()
+      ).toEqual({ n: 0 });
+      // Signing in again after profile deletion finds the account unasked
+      // too, and nothing reaches the built-in AI.
+      if (scope === 'profile') signInAgain('fresh-session');
+      expect(
+        await (await call(env, CONSENT_PATH, { token: 'fresh-session' })).json()
+      ).toMatchObject({ consent: 'unasked', revision: 0 });
+      expect((await propose(env, 'fresh-session')).status).not.toBe(200);
+      expect(route.sent).toEqual([]);
+    }
+  );
+
+  it('drops a delayed change of answer after the session that gave it signs out', async () => {
+    const route = setup(ZDR_VARS);
+    addSession(USER, 'second-device');
+    const stalled = pausingAt(route.env.DB, 'UPDATE ai_data_consents');
+    const current = (await (await call(route.env, CONSENT_PATH)).json()) as {
+      revision: number;
+    };
+    const pending = call({ ...route.env, DB: stalled.db }, CONSENT_PATH, {
+      method: 'PUT',
+      body: {
+        consent: 'declined',
+        version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+        accountId: USER,
+        expectedRevision: current.revision
+      }
+    });
+    await stalled.paused;
+    sqlite!
+      .prepare('DELETE FROM auth_sessions WHERE token_hash = ?')
+      .run(tokenHash(TOKEN));
+    stalled.release();
+    expect((await pending).status).toBe(401);
+    // The other device's session still sees the answer it holds.
+    expect(
+      await (
+        await call(route.env, CONSENT_PATH, { token: 'second-device' })
+      ).json()
+    ).toMatchObject({ consent: 'allowed', revision: current.revision });
+  });
 });
+
+function tokenHash(token: string) {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+/** Another session for an existing account. */
+function addSession(userId: string, token: string) {
+  sqlite!
+    .prepare(
+      `INSERT INTO auth_sessions (token_hash, user_id, created_at, expires_at)
+       VALUES (?, ?, ?, ?)`
+    )
+    .run(
+      tokenHash(token),
+      userId,
+      Math.floor(Date.now() / 1_000),
+      Math.floor(Date.now() / 1_000) + 86_400
+    );
+  ACCOUNTS[token] = userId;
+}
+
+/** What a verified sign-in code writes for USER's email: the same id. */
+function signInAgain(token: string) {
+  sqlite!
+    .prepare(
+      `INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET email = excluded.email`
+    )
+    .run(USER, EMAIL, new Date().toISOString());
+  addSession(USER, token);
+}
+
+/**
+ * The binding, with every statement whose SQL contains `marker` held just
+ * before it runs until `release`: a request that stalls between its checks
+ * and its write.
+ */
+function pausingAt(db: D1Database, marker: string) {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let reached!: () => void;
+  const paused = new Promise<void>((resolve) => {
+    reached = resolve;
+  });
+  const wrapped: D1Database = {
+    ...db,
+    batch: db.batch.bind(db),
+    prepare(sql: string) {
+      const statement = db.prepare(sql);
+      if (!sql.includes(marker)) return statement;
+      const run = statement.run.bind(statement);
+      statement.run = async () => {
+        reached();
+        await gate;
+        return run();
+      };
+      return statement;
+    }
+  };
+  return { db: wrapped, paused, release };
+}
+
+const emptyBucket = {
+  put: async () => null,
+  get: async () => null,
+  head: async () => null,
+  delete: async () => {},
+  list: async () => ({ objects: [], truncated: false, delimitedPrefixes: [] })
+} as unknown as R2Bucket;
+
+const idleRooms = {
+  getByName: () => ({
+    fetch: async () => new Response(null, { status: 204 })
+  })
+} as never;
 
 describe('Free spend ceiling', () => {
   const NOV_10 = Date.UTC(2026, 10, 10, 12);

@@ -17,8 +17,11 @@
  * a stale tab cannot answer for whoever signed in since, and one based on
  * an older revision is refused too (compare-and-set), so answers apply in
  * the order they were given and an older "Use AI" never overwrites a later
- * "Don't use AI". The write is also conditional on the account's users row,
- * so one that resumes after full deletion writes nothing.
+ * "Don't use AI". The write is also bound, in the same statement, to the
+ * session or desktop token that authenticated it: profile deletion and
+ * full deletion both delete every one of the account's, and signing in
+ * again mints a new one, so a write that resumes after either erasure (or
+ * after sign-out) writes nothing, even for an account recreated since.
  */
 import { cachedSchemaProbe } from '@openzcad/cloudflare-adapters';
 import {
@@ -30,6 +33,9 @@ import {
   type UpdateAssistantDataConsentRequest,
   type UserId
 } from '@openzcad/shared';
+import { assertAccountNotErasing } from './accountDeletion';
+import { sessionHashWriteAuthorization } from './e2eeWriteAuthorization';
+import type { SessionWriteCredential } from './sessionCredentials';
 import { HttpError } from './validation';
 
 export const ASSISTANT_DATA_CONSENT_ROUTE =
@@ -186,14 +192,20 @@ export function assistantDataConsentConflict(
 
 /**
  * Stores the account's answer, with the time it was given, if the record
- * still holds the revision the answer was based on and the account still
- * exists. Otherwise nothing is written: a conflict returns the record the
- * account holds, and an account deleted since the request was
- * authenticated is a 410.
+ * still holds the revision the answer was based on and the credential that
+ * authenticated the request is still live. Otherwise nothing is written: a
+ * conflict returns the record the account holds, an account deleted since
+ * the request was authenticated is a 410, and a session that ended since
+ * (erased, signed out or revoked) is a 401.
+ *
+ * `credential` is the browser session or desktop token the request was
+ * authenticated with; null only under development authentication, which
+ * has no session row and falls back to the account's users row.
  */
 export async function writeAssistantDataConsent(
   db: D1Database | undefined,
   userId: UserId,
+  credential: SessionWriteCredential | null,
   request: UpdateAssistantDataConsentRequest,
   now = Date.now()
 ): Promise<AssistantDataConsentWrite> {
@@ -204,11 +216,15 @@ export async function writeAssistantDataConsent(
     );
   }
   const revision = request.expectedRevision + 1;
+  // Bound to what erasure destroys and a later sign-in cannot recreate:
+  // the authenticating session's own row. Profile deletion keeps the users
+  // row, and full deletion's users row comes back with the same id when
+  // the email signs in again, so neither is enough on its own.
+  const live = credential
+    ? sessionHashWriteAuthorization(credential, userId)
+    : { sql: 'EXISTS (SELECT 1 FROM users WHERE id = ?)', binds: [userId] };
   // Stored against the current copy, which an allowed answer must have
-  // named and a decline needs no newer wording for. Each statement writes
-  // only while the users row exists: full deletion removes it, and with it
-  // the erasure fence, so a request that resumes afterwards does nothing
-  // rather than leave an orphan row.
+  // named and a decline needs no newer wording for.
   const result =
     request.expectedRevision === 0
       ? await db
@@ -216,7 +232,7 @@ export async function writeAssistantDataConsent(
             `INSERT INTO ai_data_consents
                (user_id, consent, copy_version, updated_at, revision)
              SELECT ?, ?, ?, ?, 1
-             WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)
+             WHERE ${live.sql}
              ON CONFLICT (user_id) DO NOTHING`
           )
           .bind(
@@ -224,15 +240,14 @@ export async function writeAssistantDataConsent(
             request.consent,
             BUILT_IN_ASSISTANT_CONSENT_VERSION,
             now,
-            userId
+            ...live.binds
           )
           .run()
       : await db
           .prepare(
             `UPDATE ai_data_consents
              SET consent = ?, copy_version = ?, updated_at = ?, revision = ?
-             WHERE user_id = ? AND revision = ?
-               AND EXISTS (SELECT 1 FROM users WHERE id = ?)`
+             WHERE user_id = ? AND revision = ? AND ${live.sql}`
           )
           .bind(
             request.consent,
@@ -241,7 +256,7 @@ export async function writeAssistantDataConsent(
             revision,
             userId,
             request.expectedRevision,
-            userId
+            ...live.binds
           )
           .run();
   if (Number(result.meta?.changes ?? 0) === 1) {
@@ -255,12 +270,24 @@ export async function writeAssistantDataConsent(
       }
     };
   }
+  // Nothing was written. Say why, most final first: an erasure under way,
+  // the account gone, the session ended, or a later answer.
+  await assertAccountNotErasing(db, userId);
   const exists = await db
     .prepare('SELECT 1 AS present FROM users WHERE id = ?')
     .bind(userId)
     .first<{ present: number }>();
   if (!exists) {
     throw new HttpError(410, 'This account no longer exists.');
+  }
+  if (credential) {
+    const session = await db
+      .prepare(`SELECT 1 AS present WHERE ${live.sql}`)
+      .bind(...live.binds)
+      .first<{ present: number }>();
+    if (!session) {
+      throw new HttpError(401, 'Your session ended. Sign in again.');
+    }
   }
   return { ok: false, current: await readAssistantDataConsent(db, userId) };
 }
