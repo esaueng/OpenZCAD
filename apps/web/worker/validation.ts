@@ -113,6 +113,67 @@ export const MAX_ASSISTANT_PROPOSAL_BODY_BYTES =
   64 * 1024;
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
 
+export type AssistantRetryReason = 'provider' | 'invalid' | 'preflight';
+
+const RETRY_REASONS: ReadonlySet<unknown> = new Set([
+  'provider',
+  'invalid',
+  'preflight'
+]);
+const REQUEST_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/**
+ * A retry's binding, from the request URL's query: `retryOf`, the request
+ * id of the attempt it retries as that attempt's response named it (the
+ * credit ledger binds the retry to it once), `retryReason`, and
+ * `retryFeedback=appended`, which the browser sets only when it appended
+ * what failed to the prompt (`feedbackAppended`); without it the prompt is
+ * the user's, whole, however it ends. Only a retry (`retryAttempt: 1`) may
+ * carry them. Not in the body, whose fields an encrypted project's consent
+ * lists exactly, and not in headers, which the macOS bridge and the iPad
+ * proxy do not forward; both forward the query.
+ */
+export function parseAssistantRetryBinding(
+  query: URLSearchParams,
+  retryAttempt: 0 | 1
+): {
+  retryOf?: string;
+  retryReason?: AssistantRetryReason;
+  feedbackAppended?: true;
+} {
+  const retryOf = query.get('retryOf') ?? undefined;
+  const retryReason = query.get('retryReason') ?? undefined;
+  const retryFeedback = query.get('retryFeedback') ?? undefined;
+  if (
+    retryOf !== undefined &&
+    (retryAttempt !== 1 || !REQUEST_ID_PATTERN.test(retryOf))
+  ) {
+    throw badRequest('"retryOf" must be the request id a retry retries.');
+  }
+  if (
+    retryReason !== undefined &&
+    (retryAttempt !== 1 || !RETRY_REASONS.has(retryReason))
+  ) {
+    throw badRequest(
+      '"retryReason" must be provider, invalid or preflight on a retry.'
+    );
+  }
+  if (
+    retryFeedback !== undefined &&
+    (retryAttempt !== 1 || retryFeedback !== 'appended')
+  ) {
+    throw badRequest('"retryFeedback" must be appended, on a retry.');
+  }
+  return {
+    ...(retryOf === undefined ? {} : { retryOf: retryOf.toLowerCase() }),
+    ...(retryReason === undefined
+      ? {}
+      : { retryReason: retryReason as AssistantRetryReason }),
+    ...(retryFeedback === undefined ? {} : { feedbackAppended: true as const })
+  };
+}
+
 export interface AssistantProposalRequest {
   prompt: string;
   digest: CadDocumentDigest;

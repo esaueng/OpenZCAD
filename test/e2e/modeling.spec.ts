@@ -1459,7 +1459,7 @@ test('keeps a two-rim fillet while editing a cylinder from 4.6 to 6.4 mm', async
   await inspector.getByLabel('Radius', { exact: true }).fill('0.5');
   await inspector.getByRole('button', { name: /^Apply/ }).click();
   await expect(page.getByRole('contentinfo')).toContainText(
-    'Fillet could not be created on 2 selected edges with radius 1.'
+    'Fillet could not be created on 2 selected edges with radius 1 mm.'
   );
   await revealModelPanel(page, 'History');
   await fillet.locator('.feature-row-main').click();
@@ -2246,7 +2246,8 @@ test('shows a stable failure when the assistant completes with invalid structure
       }
     })
   );
-  await page.route('**/api/assistant/proposals', (route) =>
+  // The retry names the request in its query (`?retryOf=…`).
+  await page.route('**/api/assistant/proposals*', (route) =>
     route.fulfill({
       status: 200,
       contentType: 'text/event-stream',

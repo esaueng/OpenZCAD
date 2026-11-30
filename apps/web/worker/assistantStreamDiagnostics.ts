@@ -29,7 +29,37 @@ interface DiagnosticContext {
   model: string;
 }
 
+/** Provider spend one response reported, when it reported any. */
+export interface AssistantUsage {
+  /** OpenRouter's `usage.cost`, US dollars. */
+  costUsd?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+}
+
+/**
+ * How one attempt ended, as the gate saw it: the credit ledger settles the
+ * message from this (refund, provider spend) before the client sees the
+ * stream close.
+ */
+export interface AssistantStreamSettlement {
+  outcome?:
+    | 'completed'
+    /** A failed contract the Worker withheld: nothing reached the caller. */
+    | 'invalid'
+    /** A complete reply the gate forwarded that fails the contract. */
+    | 'delivered_invalid'
+    | 'rejected'
+    | 'incomplete'
+    | 'provider_error'
+    | 'stalled'
+    | 'timeout'
+    | 'cancelled';
+  usage?: AssistantUsage;
+}
+
 interface DiagnosticState {
+  usage?: AssistantUsage;
   buffer: string;
   framingAbandoned: boolean;
   captureComplete: boolean;
@@ -221,11 +251,45 @@ function consumeEvent(state: DiagnosticState, event: unknown): void {
       typeof response?.status === 'string'
         ? safeLabel(response.status)
         : undefined;
+    state.usage = usageFrom(response?.usage) ?? state.usage;
   }
   const responseText = outputTextFromResponse(response);
   if (responseText !== undefined) {
     replaceOutput(state, responseText);
   }
+}
+
+function finiteNonNegative(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+/** Responses (`input_tokens`) and chat (`prompt_tokens`) usage alike. */
+export function usageFrom(value: unknown): AssistantUsage | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined;
+  }
+  const usage = value as Record<string, unknown>;
+  const costUsd = finiteNonNegative(usage.cost);
+  const inputTokens = finiteNonNegative(
+    usage.input_tokens ?? usage.prompt_tokens
+  );
+  const outputTokens = finiteNonNegative(
+    usage.output_tokens ?? usage.completion_tokens
+  );
+  if (
+    costUsd === undefined &&
+    inputTokens === undefined &&
+    outputTokens === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(costUsd === undefined ? {} : { costUsd }),
+    ...(inputTokens === undefined ? {} : { inputTokens }),
+    ...(outputTokens === undefined ? {} : { outputTokens })
+  };
 }
 
 function dataFromBlock(block: string): string {
@@ -505,22 +569,56 @@ const UNVERIFIED_STREAM_EVENT = sseBlock({
 export function gateAssistantResponse(
   source: ReadableStream<Uint8Array>,
   check: (replyText: string) => AssistantReplyRejection | undefined,
-  context: Pick<DiagnosticContext, 'requestId'>
+  context: Pick<DiagnosticContext, 'requestId'> & {
+    /** Filled in as the stream ends, before the client sees it close. */
+    settlement?: AssistantStreamSettlement;
+  }
 ): ReadableStream<Uint8Array> {
   const reader = source.getReader();
   const decoder = new TextDecoder();
   const state = createDiagnosticState();
   let buffer = '';
   let finished = false;
+  const settlement = context.settlement;
+  const settle = (
+    outcome: NonNullable<AssistantStreamSettlement['outcome']>
+  ) => {
+    if (!settlement) return;
+    settlement.outcome ??= outcome;
+    if (state.usage) settlement.usage = state.usage;
+  };
 
   const finish = (
     controller: ReadableStreamDefaultController<Uint8Array>,
-    final: string
+    final: string,
+    outcome: NonNullable<AssistantStreamSettlement['outcome']>
   ) => {
     finished = true;
+    settle(outcome);
     controller.enqueue(encoder.encode(final));
     controller.close();
     reader.cancel().catch(() => undefined);
+  };
+
+  /** A terminal failure the gate forwards, in the ledger's terms. */
+  const failureOutcome = (
+    event: Record<string, unknown>
+  ): NonNullable<AssistantStreamSettlement['outcome']> => {
+    const response = plainObject(event.response);
+    if (
+      event.type === 'response.incomplete' ||
+      response?.status === 'incomplete'
+    ) {
+      return 'incomplete';
+    }
+    const error = plainObject(response?.error) ?? plainObject(event.error);
+    const code = error?.code ?? event.code;
+    if (code === 'stream_stalled') return 'stalled';
+    if (code === 'stream_timeout') return 'timeout';
+    if (code === 'invalid_contract' || code === 'empty_reply') {
+      return 'invalid';
+    }
+    return 'provider_error';
   };
 
   const terminalSuccess = (event: Record<string, unknown>): boolean => {
@@ -535,15 +633,21 @@ export function gateAssistantResponse(
     );
   };
 
+  type Final = {
+    final: string;
+    outcome: NonNullable<AssistantStreamSettlement['outcome']>;
+  };
   /** What to forward for one block, or a final block that ends the stream. */
-  const handleBlock = (
-    block: string
-  ): { forward: string } | { final: string } => {
+  const handleBlock = (block: string): { forward: string } | Final => {
+    const unverified: Final = {
+      final: UNVERIFIED_STREAM_EVENT,
+      outcome: 'provider_error'
+    };
     // Every forwarded event is re-serialized from what the gate parsed, so
     // the browser can never read an event the gate did not (a byte-order
     // mark, a comment line or odd framing the two parsers treat apart).
     if (block.length > MAX_GATE_FRAMING_BUFFER_BYTES) {
-      return { final: UNVERIFIED_STREAM_EVENT };
+      return unverified;
     }
     const data = dataFromBlock(block);
     if (!data || data === '[DONE]') return { forward: '' };
@@ -551,7 +655,7 @@ export function gateAssistantResponse(
     try {
       event = JSON.parse(data) as unknown;
     } catch {
-      return { final: UNVERIFIED_STREAM_EVENT };
+      return unverified;
     }
     if (!event || typeof event !== 'object' || Array.isArray(event)) {
       return { forward: sseBlock(event) };
@@ -561,11 +665,19 @@ export function gateAssistantResponse(
       typeof value.type === 'string' &&
       value.type.startsWith(ASSISTANT_REJECTION_EVENT_PREFIX)
     ) {
-      return { final: UNVERIFIED_STREAM_EVENT };
+      return unverified;
     }
     consumeEvent(state, value);
-    if (!terminalSuccess(value)) return { forward: sseBlock(value) };
-    if (!state.captureComplete) return { final: UNVERIFIED_STREAM_EVENT };
+    if (!terminalSuccess(value)) {
+      if (
+        state.terminalEvent !== undefined &&
+        settlement?.outcome === undefined
+      ) {
+        settle(failureOutcome(value));
+      }
+      return { forward: sseBlock(value) };
+    }
+    if (!state.captureComplete) return unverified;
     const rejection = check(state.output);
     if (rejection) {
       console.warn('AI reply rejected by the Worker:', {
@@ -578,7 +690,8 @@ export function gateAssistantResponse(
           type: ASSISTANT_REJECTION_EVENT_TYPE,
           code: rejection.code,
           message: rejection.message
-        })
+        }),
+        outcome: 'rejected'
       };
     }
     return {
@@ -589,7 +702,10 @@ export function gateAssistantResponse(
           status: 'completed',
           output_text: state.output
         }
-      })
+      }),
+      // Forwarded either way: the caller has the text, so a refund of it is
+      // capped like a browser's claim.
+      outcome: replyIsValid(state.output) ? 'completed' : 'delivered_invalid'
     };
   };
 
@@ -602,7 +718,7 @@ export function gateAssistantResponse(
       const result = handleBlock(block);
       if ('final' in result) {
         if (forward) controller.enqueue(encoder.encode(forward));
-        finish(controller, result.final);
+        finish(controller, result.final, result.outcome);
         return;
       }
       forward += result.forward;
@@ -617,6 +733,7 @@ export function gateAssistantResponse(
         try {
           result = await reader.read();
         } catch (error) {
+          settle('provider_error');
           controller.error(error);
           return;
         }
@@ -625,6 +742,9 @@ export function gateAssistantResponse(
           if (buffer.trim()) drain(controller, [buffer]);
           if (!finished) {
             finished = true;
+            // Ended without a terminal success: a truncated stream, or one
+            // whose failure event the gate already forwarded.
+            settle('provider_error');
             controller.close();
           }
           return;
@@ -635,7 +755,7 @@ export function gateAssistantResponse(
         // UTF-16 length never exceeds the UTF-8 size, so this bound is cheap
         // and no stricter than the byte limit it stands in for.
         if (buffer.length > MAX_GATE_FRAMING_BUFFER_BYTES) {
-          finish(controller, UNVERIFIED_STREAM_EVENT);
+          finish(controller, UNVERIFIED_STREAM_EVENT, 'provider_error');
           return;
         }
         if (blocks.length > 0) {
@@ -645,7 +765,24 @@ export function gateAssistantResponse(
       }
     },
     cancel(reason) {
+      settle('cancelled');
       return reader.cancel(reason);
     }
   });
+}
+
+function plainObject(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/** The reply parses as the browser will parse it first. */
+function replyIsValid(output: string): boolean {
+  try {
+    parseAssistantReply(JSON.parse(output) as unknown);
+    return true;
+  } catch {
+    return false;
+  }
 }

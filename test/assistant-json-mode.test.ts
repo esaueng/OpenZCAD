@@ -224,7 +224,10 @@ describe('MiniMax JSON mode dispatch', () => {
           init?: RequestInit
         ): Promise<Response> => {
           const raw: unknown = JSON.parse(init?.body as string);
-          if (requestUrl(url).endsWith('/api/assistant/proposals')) {
+          if (
+            new URL(requestUrl(url), 'https://openzcad.test').pathname ===
+            '/api/assistant/proposals'
+          ) {
             attempts += 1;
             const body = parseAssistantProposalRequest(raw);
             return streamAssistantProposal(
@@ -279,7 +282,10 @@ describe('MiniMax JSON mode dispatch', () => {
           url: RequestInfo | URL,
           init?: RequestInit
         ): Promise<Response> => {
-          if (requestUrl(url).endsWith('/api/assistant/proposals')) {
+          if (
+            new URL(requestUrl(url), 'https://openzcad.test').pathname ===
+            '/api/assistant/proposals'
+          ) {
             attempts += 1;
             const body = parseAssistantProposalRequest(
               JSON.parse(init?.body as string) as unknown

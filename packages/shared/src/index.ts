@@ -6138,6 +6138,11 @@ export interface AccountEntitlements {
     costLimitUnits: number;
     windowSeconds: number;
     concurrencyLimit: number;
+    /**
+     * Assistant credits per calendar month (UTC). A message costs 1, or 3
+     * with drawings attached. Older servers omit it.
+     */
+    monthlyCredits?: number;
   };
 }
 
@@ -6893,6 +6898,22 @@ export interface EffectiveAssistantSettings {
    * assistant consent binds (ADR-024 6-1). Empty when none is usable.
    */
   endpoint?: string;
+  /**
+   * Premium's built-in route: pinned endpoints with zero data retention and
+   * data collection denied. Older servers omit it.
+   */
+  zeroDataRetention?: true;
+}
+
+/** This month's assistant credits, as `GET /api/assistant/status` reports them. */
+export interface AssistantCreditStatus {
+  used: number;
+  total: number;
+  remaining: number;
+  /** ISO time of the next reset: the 1st of next month, 00:00 UTC. */
+  resetsAt: string;
+  /** The account's plan; absent from older servers. */
+  plan?: AccountTier;
 }
 
 export interface AppSettingsResponse {

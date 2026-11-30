@@ -26,13 +26,24 @@ requests already running on an older configuration may finish under that policy.
 
 ## Allowances
 
-| Allowance                         | Free default | Premium default |
-| --------------------------------- | ------------ | --------------- |
-| Hosted AI requests per 10 minutes | 6            | 600             |
-| Weighted AI units per 10 minutes  | 24           | 2,400           |
-| Cloud projects                    | 100          | 10,000          |
-| Storage (one bucket, see below)   | 100 MiB      | 1 GiB           |
-| Concurrent AI requests            | 2            | 8               |
+| Allowance                                 | Free default | Premium default  |
+| ----------------------------------------- | ------------ | ---------------- |
+| AI credits per month (L19)                | 25           | 250              |
+| Private AI (zero data retention)          | No           | Yes (configured) |
+| Hosted AI requests per 10 minutes (burst) | 6            | 600              |
+| Weighted AI units per 10 minutes (burst)  | 24           | 2,400            |
+| Cloud projects                            | 100          | 10,000           |
+| Storage (one bucket, see below)           | 100 MiB      | 1 GiB            |
+| Concurrent AI requests                    | 2            | 8                |
+
+Credits are the user-facing AI allowance: a message costs 1 credit, or 3 with
+drawings attached, and they reset on the 1st of each month at 00:00 UTC. The
+10-minute windows remain as internal burst guards. Premium also stops for the
+month at a hidden provider spend ceiling (`AI_PREMIUM_MONTHLY_COST_CEILING_USD`,
+default $1.50). Private AI is Premium's built-in route (`AI_PREMIUM_*`), which
+the official configurations set; a deployment without it gives Premium the
+deployment model. The ledger, the free retry, refunds and the measured model
+choice are in [AI assistant › Credits](../ai-assistant.md#credits).
 
 Storage is one allowance per account (migration
 `0049_unified_account_storage.sql`): projects, save states and source assets
@@ -52,6 +63,8 @@ Existing Free configuration names are retained. Premium overrides are:
   storage allowance. When it is unset, the names from before storage was one
   allowance still apply, in this order: `PREMIUM_PROJECT_STORAGE_LIMIT_BYTES`,
   then `PREMIUM_ARTIFACT_LIMIT_BYTES`.
+- `AI_PREMIUM_MONTHLY_CREDITS` (at most 1,000,000; Free's is `AI_MONTHLY_CREDITS`)
+- `AI_PREMIUM_MONTHLY_COST_CEILING_USD` (US dollars, at most 1,000)
 - `AI_PREMIUM_ACCOUNT_RATE_LIMIT_REQUESTS` (at most 1,000)
 - `AI_PREMIUM_ACCOUNT_COST_LIMIT_UNITS` (at most 10,000)
 - `AI_PREMIUM_ACCOUNT_CONCURRENCY_LIMIT` (at most 100)
@@ -76,7 +89,7 @@ unchanged. File size, upload-session, revision retention, geometry, authenticati
 and timeout protections are unchanged.
 
 There is no shared deployment or IP usage cap. Each authenticated account has
-its own request, weighted-unit and concurrency limits. With the deployment
+its own credits, request, weighted-unit and concurrency limits. With the deployment
 provider key, total spend can grow with the number of eligible accounts;
 provider-side billing controls remain separate.
 

@@ -1076,6 +1076,26 @@
   line-height: 1.4;
 }
 
+/* This month's credits, quietly under the stream. */
+.assistant-credits {
+  margin: 0;
+  color: var(--color-text-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--fs-mini);
+}
+
+/* Out of credits: the notice's "See plans" stays a full-size target. */
+.assistant-credits-out .assistant-link {
+  color: var(--color-accent);
+  text-decoration: underline;
+}
+
+@media (any-pointer: coarse) {
+  .assistant-credits-out .assistant-link {
+    min-height: 44px;
+  }
+}
+
 .assistant-pending {
   display: flex;
   flex-wrap: wrap;

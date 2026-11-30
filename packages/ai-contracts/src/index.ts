@@ -1768,7 +1768,9 @@ const bodyRefSchema = {
 
 const existingBodyRefSchema = {
   type: 'string',
-  pattern: '^(?!\\$).+',
+  // No lookaround: Azure and Anthropic structured outputs reject `(?!…)`.
+  // Same intent: a non-empty id whose first character is not `$`.
+  pattern: '^[^$].*$',
   description:
     'An existing live bodyId from the current digest. Topology-dependent operations cannot target a same-proposal alias.'
 } as const;

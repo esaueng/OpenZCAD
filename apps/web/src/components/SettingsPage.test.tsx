@@ -2411,6 +2411,34 @@ describe('settings privacy and data section', () => {
     ).toBeVisible();
   });
 
+  it('states the monthly assistant credits a current server sends', () => {
+    renderSettings(readyHealth, {
+      initialSection: 'account',
+      session: {
+        ...session,
+        entitlements: {
+          tier: 'free',
+          projectLimit: 100,
+          storageLimitBytes: 100 * 1024 ** 2,
+          projectStorageLimitBytes: 100 * 1024 ** 2,
+          artifactLimitBytes: 100 * 1024 ** 2,
+          ai: {
+            requestLimit: 6,
+            costLimitUnits: 24,
+            windowSeconds: 600,
+            concurrencyLimit: 2,
+            monthlyCredits: 25
+          }
+        }
+      }
+    });
+    expect(
+      screen.getByText(
+        '100 cloud projects · 100 MB storage · 25 AI credits a month'
+      )
+    ).toBeVisible();
+  });
+
   it('groups large counts and says trashed projects still count', async () => {
     vi.mocked(api.storageUsage).mockResolvedValue({
       ...storageUsage,
