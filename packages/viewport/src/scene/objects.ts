@@ -159,11 +159,12 @@ export const SECTION_CLIP_CLEARANCE = 1e-4;
 
 /**
  * How close to the plane a display vertex must lie to count as on it, in
- * float32 units in the last place of its coordinate ACROSS the plane. A
- * display vertex is stored as float32, so a face built on the plane lands
- * within half a unit of it, and a vertex one unit or more away is a real
- * offset. Coordinates along the plane say nothing about that distance and
- * do not widen it, however far from the origin the model sits.
+ * float32 units in the last place. A display vertex is stored as float32,
+ * so each stored coordinate is within half a unit of the one the kernel
+ * meant; carried through the mesh's own rotation and scale, those bounds
+ * say how far across the plane rounding alone can put a vertex of a face
+ * built on it. A coordinate the plane's normal does not reach (one along
+ * an axis-aligned cut) adds nothing, however far from the origin it is.
  */
 export const SECTION_COPLANAR_TOLERANCE = 0.75;
 
@@ -203,42 +204,30 @@ export function sectionRenderPlane(
   let onPlane = false;
   let nearestBeyond = Infinity;
   const normal = render.normal.clone().divideScalar(length);
-  const localNormal = new THREE.Vector3();
+  const across = new THREE.Vector3();
   const local = new THREE.Vector3();
   const point = new THREE.Vector3();
   for (const mesh of meshes) {
     const positions = mesh.geometry.getAttribute('position');
     if (!positions) continue;
-    // The plane's normal in the mesh's own frame, where its float32
-    // coordinates were rounded: a direction maps back by the transpose.
+    // How far across the plane each of the mesh's own coordinates moves a
+    // vertex: the transpose of its matrix applied to the normal, kept
+    // unnormalised so the mesh's scale is carried too.
     const elements = mesh.matrixWorld.elements;
-    localNormal
-      .set(
-        elements[0] * normal.x +
-          elements[1] * normal.y +
-          elements[2] * normal.z,
-        elements[4] * normal.x +
-          elements[5] * normal.y +
-          elements[6] * normal.z,
-        elements[8] * normal.x +
-          elements[9] * normal.y +
-          elements[10] * normal.z
-      )
-      .normalize();
+    across.set(
+      elements[0] * normal.x + elements[1] * normal.y + elements[2] * normal.z,
+      elements[4] * normal.x + elements[5] * normal.y + elements[6] * normal.z,
+      elements[8] * normal.x + elements[9] * normal.y + elements[10] * normal.z
+    );
     for (let i = 0; i < positions.count; i++) {
       local.fromBufferAttribute(positions, i);
       point.copy(local).applyMatrix4(mesh.matrixWorld);
       const distance = render.distanceToPoint(point) / length;
-      // Only the coordinate across the plane carries the rounding that
-      // matters here.
-      const across = Math.max(
-        Math.abs(local.dot(localNormal)),
-        Math.abs(point.dot(normal))
-      );
-      const tolerance = Math.max(
-        SECTION_COPLANAR_TOLERANCE * float32Ulp(across),
-        floor
-      );
+      const rounding =
+        Math.abs(across.x) * float32Ulp(local.x) +
+        Math.abs(across.y) * float32Ulp(local.y) +
+        Math.abs(across.z) * float32Ulp(local.z);
+      const tolerance = Math.max(SECTION_COPLANAR_TOLERANCE * rounding, floor);
       if (Math.abs(distance) <= tolerance) onPlane = true;
       else if (distance < 0) nearestBeyond = Math.min(nearestBeyond, -distance);
     }

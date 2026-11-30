@@ -300,4 +300,39 @@ describe('sectionRenderPlane', () => {
       render.distanceToPoint(new THREE.Vector3(0, 0, z + 2 * step))
     ).toBeLessThan(0);
   });
+
+  it('keeps a rotated face lying in the cut whose float32 corners round past it', () => {
+    // A plate whose top, z = x - 0.02 in its own frame, is turned 45 degrees
+    // about Y onto world z = 0. Far from its origin (x near 1e6) float32
+    // rounds each corner's z up to x, 0.0141 mm past the cut: rounding, so
+    // the face is still on the plane and is kept.
+    const top = [1_000_000, 1_000_100];
+    const positions: number[] = [];
+    for (const x of top) {
+      for (const y of [0, 100]) positions.push(x, y, x - 0.02);
+    }
+    for (const x of top) {
+      for (const y of [0, 100]) positions.push(x, y, x - 50);
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute(
+      'position',
+      new THREE.BufferAttribute(Float32Array.from(positions), 3)
+    );
+    geometry.setIndex([0, 1, 2, 1, 3, 2, 4, 6, 5, 5, 6, 7]);
+    const plate = new THREE.Mesh(geometry, new THREE.MeshPhongMaterial());
+    plate.rotation.y = Math.PI / 4;
+    plate.position.set(0, 0, 0.02 * Math.SQRT1_2);
+    const group = new THREE.Group();
+    group.add(plate);
+    group.updateWorldMatrix(true, true);
+    const section = sectionClippingPlane({ plane: 'XY', offset: 0 });
+    const render = sectionRenderPlane(section, group);
+    const corner = new THREE.Vector3();
+    for (let i = 0; i < 4; i++) {
+      corner.fromBufferAttribute(geometry.getAttribute('position'), i);
+      corner.applyMatrix4(plate.matrixWorld);
+      expect(render.distanceToPoint(corner)).toBeGreaterThan(0);
+    }
+  });
 });
