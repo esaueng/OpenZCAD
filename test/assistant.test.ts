@@ -624,6 +624,16 @@ describe('assistant integration', () => {
     expect(() =>
       parseAssistantRetryBinding(query({ retryReason: 'because' }), 1)
     ).toThrow('"retryReason"');
+    // The browser's mark that it appended what failed, only on a retry.
+    expect(
+      parseAssistantRetryBinding(query({ retryFeedback: 'appended' }), 1)
+    ).toEqual({ feedbackAppended: true });
+    expect(() =>
+      parseAssistantRetryBinding(query({ retryFeedback: 'appended' }), 0)
+    ).toThrow('"retryFeedback"');
+    expect(() =>
+      parseAssistantRetryBinding(query({ retryFeedback: '1' }), 1)
+    ).toThrow('"retryFeedback"');
   });
 
   it('retries invalid structured output once with the retry marker set', async () => {

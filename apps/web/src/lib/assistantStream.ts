@@ -761,18 +761,26 @@ async function sendBoundRetry(
 
 /**
  * Ties a retry to the message it retries, so the Worker charges it nothing
- * (and allows it once); never project data. In the query: an encrypted
- * project's consent lists the body's fields exactly, and the native hosts
- * forward no request headers but the content type.
+ * (and allows it once), and says whether this browser appended what failed
+ * to the prompt (`retryFeedback=appended`), which the Worker then quotes as
+ * untrusted error text instead of the user's words; never project data. In
+ * the query: an encrypted project's consent lists the body's fields
+ * exactly, and the native hosts forward no request headers but the content
+ * type.
  */
-function retryUrl(path: string, retry: RetryPlan | undefined): string {
-  // A Worker that names no request cannot bind a retry to one.
-  if (!retry?.requestId) return path;
+function retryUrl(
+  path: string,
+  retry: RetryPlan | undefined,
+  feedbackAppended: boolean
+): string {
   const query = new URLSearchParams({
-    retryOf: retry.requestId,
-    retryReason: retry.reason
-  });
-  return `${path}?${query.toString()}`;
+    // A Worker that names no request cannot bind a retry to one.
+    ...(retry?.requestId
+      ? { retryOf: retry.requestId, retryReason: retry.reason }
+      : {}),
+    ...(retry && feedbackAppended ? { retryFeedback: 'appended' } : {})
+  }).toString();
+  return query ? `${path}?${query}` : path;
 }
 
 interface AttemptRecord {
@@ -810,6 +818,8 @@ async function streamAssistantReplyAttempt(
   if (block !== null) {
     throw new AssistantStreamError('AI_E2EE_PROJECT', blockMessage(block));
   }
+  // Left as it was when the failure text does not fit, or there is none.
+  const prompt = retryPrompt(request.prompt, retry?.feedback);
   let response: Response;
   try {
     // The digest, conversation and attachments are the project's content
@@ -821,7 +831,8 @@ async function streamAssistantReplyAttempt(
         request.consent
           ? CONSENTED_ASSISTANT_PROPOSAL_PATH
           : '/api/assistant/proposals',
-        retry
+        retry,
+        prompt !== request.prompt
       ),
       assistantProjectRequest(
         projectId,
@@ -834,7 +845,7 @@ async function streamAssistantReplyAttempt(
             ...(request.consent
               ? { expectedConsent: assistantConsentVersion(request.consent) }
               : {}),
-            prompt: retryPrompt(request.prompt, retry?.feedback),
+            prompt,
             digest: request.digest,
             history: request.history ?? [],
             attachments: request.attachments ?? [],

@@ -31,8 +31,9 @@ const RETRY_FEEDBACK_SUFFIX =
 
 /**
  * Longest retry feedback the Worker passes on. It is the caller's own text,
- * so it is bounded, sent only on a bound retry, and quoted to the provider
- * as untrusted error text (`cadRequestText` in `assistant.ts`).
+ * so it is bounded, read only on a retry the browser marks as having
+ * appended it, and quoted to the provider as untrusted error text
+ * (`cadRequestText` in `assistant.ts`).
  */
 export const MAX_RETRY_FEEDBACK_LENGTH = 800;
 
@@ -77,9 +78,11 @@ function canonicalJson(value: unknown): string {
  * message with the same fingerprint, so a different prompt, project,
  * attachment or operation set is a new message, charged as one. The
  * retry's own feedback is the one input outside it; it is bounded instead
- * ({@link retryFeedbackFrom}). Only a retry (`retry`) has failure text
- * read off its prompt: a message's own prompt is hashed as the user wrote
- * it, even one that ends like a retry's, so its retry still matches it.
+ * ({@link retryFeedbackFrom}). Only a retry the browser marks as having
+ * appended it (`retry`, from `retryFeedback=appended`) has failure text read
+ * off its prompt: every other prompt is hashed as the user wrote it, even
+ * one that ends like a retry's, so a retry that resends it unchanged, or
+ * with feedback appended, still matches it.
  */
 export async function assistantMessageFingerprint(
   request: {

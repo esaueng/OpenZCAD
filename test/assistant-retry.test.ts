@@ -180,13 +180,43 @@ describe('the message’s one free retry', () => {
     expect(check).toHaveBeenCalledTimes(2);
     expect(sent[1]!.query).toEqual({
       retryOf: FIRST,
-      retryReason: 'preflight'
+      retryReason: 'preflight',
+      // Says the failure was appended, so the Worker quotes it as untrusted
+      // error text instead of the user's words.
+      retryFeedback: 'appended'
     });
     expect(sent[1]!.body.prompt).toBe(
       `${input.prompt}\n\nThe previous reply failed: Unknown identifier "wall_t".\nRegenerate the complete reply.`
     );
     // Nothing failed in the end: no refund.
     expect(sent.some((request) => request.url.includes('refunds'))).toBe(false);
+  });
+
+  it('marks no feedback when the failure did not fit beside the prompt', async () => {
+    // Review round 4, finding 1: the Worker reads failure text off a retry's
+    // prompt only where the browser says it appended some, so a prompt
+    // resent unchanged still matches its charged message.
+    const long = { ...input, prompt: 'x'.repeat(3_990) };
+    const sent = serve(
+      () => stream(patchReply, FIRST),
+      () => stream(patchReply, SECOND)
+    );
+    const check = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        error: new Error('Refused.'),
+        feedback: 'Unknown identifier "wall_t".'
+      })
+      .mockResolvedValueOnce({ ok: true });
+    await expect(streamAssistantReply(long, { check })).resolves.toMatchObject({
+      kind: 'patch'
+    });
+    expect(sent[1]!.body.prompt).toBe(long.prompt);
+    expect(sent[1]!.query).toEqual({
+      retryOf: FIRST,
+      retryReason: 'preflight'
+    });
   });
 
   it('asks for the credits back when the retry also fails preflight', async () => {
@@ -407,7 +437,8 @@ describe('through a native host', () => {
     expect(proposals[1]!.body.retryAttempt).toBe(1);
     expect(proposals[1]!.query).toEqual({
       retryOf: FIRST,
-      retryReason: 'preflight'
+      retryReason: 'preflight',
+      retryFeedback: 'appended'
     });
     const refund = sent.find((request) => request.url.includes('refunds'));
     expect(refund?.body).toEqual({ requestId: FIRST });

@@ -1906,10 +1906,11 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     const { expectedConsent, ...payload } = parseAssistantProposalRequest(
       await readJsonBody(request, MAX_ASSISTANT_PROPOSAL_BODY_BYTES)
     );
-    const { retryOf, retryReason } = parseAssistantRetryBinding(
-      new URL(request.url).searchParams,
-      payload.retryAttempt
-    );
+    const { retryOf, retryReason, feedbackAppended } =
+      parseAssistantRetryBinding(
+        new URL(request.url).searchParams,
+        payload.retryAttempt
+      );
     const consent = await assertAssistantProjectAllowed(
       env,
       identity,
@@ -1964,9 +1965,12 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     // request id that attempt's response carried); the ledger binds it once,
     // and only to the same request, by what the Worker hashes here.
     const requestId = crypto.randomUUID();
-    // Only a browser's retry appends failure text to the prompt, and never
-    // an encrypted project's, whose retry resends the request as it was.
-    const readsRetryFeedback = retryOf !== undefined && consent === null;
+    // Failure text is read off the prompt only where the browser says it
+    // appended some (`retryFeedback=appended`), and never on an encrypted
+    // project's retry, which resends the request as it was. An unmarked
+    // retry is hashed and sent whole, so an unchanged resend still matches
+    // its first attempt however its prompt ends.
+    const readsRetryFeedback = feedbackAppended === true && consent === null;
     const fingerprint = deploymentFunded
       ? await assistantMessageFingerprint(payload, {
           retry: readsRetryFeedback
@@ -2014,16 +2018,16 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         : Promise.resolve();
     };
     const settlement: AssistantStreamSettlement = {};
-    // What a retry appended about the failure is the caller's own text. It
-    // is read off the prompt only on a retry the ledger bound to its
-    // charged message, then passed on bounded and quoted as untrusted error
+    // What a retry appended about the failure is the caller's own text,
+    // which can hold a model-generated name. On a marked retry it is taken
+    // off the prompt, whatever pays for the request (the ledger, a personal
+    // key or neither), and passed on bounded and quoted as untrusted error
     // text. Every other prompt goes as the user wrote it, even one that
     // ends like a retry's.
-    const boundRetry = readsRetryFeedback && charge?.isRetry === true;
-    const prompt = boundRetry
+    const prompt = readsRetryFeedback
       ? retryBasePrompt(payload.prompt)
       : payload.prompt;
-    const retryFeedback = boundRetry
+    const retryFeedback = readsRetryFeedback
       ? retryFeedbackFrom(payload.prompt)
       : undefined;
     let response: Response;
