@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { DEFAULT_APP_SETTINGS, toUserId } from '@openzcad/shared';
+import {
+  BUILT_IN_ASSISTANT_CONSENT_VERSION,
+  DEFAULT_APP_SETTINGS,
+  toUserId
+} from '@openzcad/shared';
 import worker from '../apps/web/worker/index';
 import {
   acquireAssistantPermit,
@@ -44,7 +48,9 @@ function assistantGuardD1(
               ...DEFAULT_APP_SETTINGS,
               assistant: {
                 ...DEFAULT_APP_SETTINGS.assistant,
-                enabled: true
+                enabled: true,
+                dataConsent: 'allowed',
+                dataConsentVersion: BUILT_IN_ASSISTANT_CONSENT_VERSION
               }
             }),
             revision: 1

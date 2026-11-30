@@ -74,7 +74,6 @@ import { serveAssetFallback } from './assetFallback';
 import { JsonComplexityGuard } from '@openzcad/shared';
 import {
   accountEntitlements,
-  accountTier,
   drainPendingObjects,
   PENDING_OBJECT_GRACE_MS,
   isShareLinkCommentsReady,
@@ -153,11 +152,11 @@ import {
   getAssistantStatus,
   HttpAssistantConfigurationError,
   maxOutputTokensFor,
-  premiumAssistantRoute,
+  zdrAssistantRoute,
   streamAssistantProposal,
   testAssistantConnection,
   timeoutFor,
-  type PremiumAssistantRoute
+  type ZdrAssistantRoute
 } from './assistant';
 import {
   acquireAssistantPermit,
@@ -216,6 +215,7 @@ import {
   parseUpdateAppSettingsRequest,
   settingsRequestOmitsKeymap,
   settingsRequestOmitsHiddenRelationGlyphs,
+  settingsRequestOmitsAssistantDataConsent,
   settingsRequestOmitsReferenceDisplayUnit,
   settingsRequestOmitsRelationGlyphs,
   settingsRequestOmittedViewportFields,
@@ -300,6 +300,7 @@ import {
   E2EE_DEFAULT_ON_CODE,
   PROJECT_SHELF_STATE_SEALED_CODE,
   E2EE_MIGRATION_CODES,
+  ASSISTANT_DATA_CONSENT_REQUIRED_CODE,
   ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
   ENCRYPTED_PROJECT_ASSISTANT_UNAVAILABLE_CODE,
   holdsOnlyAccountServerSettings,
@@ -615,22 +616,22 @@ async function failedResponseOutcome(
 
 /**
  * One attempt's provider spend in millionths of a dollar: OpenRouter's own
- * `usage.cost`, or for Premium the token counts at its price ceilings (an
- * upper bound) when a response reports tokens but no cost.
+ * `usage.cost`, or on the zero-data-retention route the token counts at its
+ * price ceilings (an upper bound) when a response reports tokens but no cost.
  */
 function attemptCostMicroUsd(
   usage: AssistantUsage,
-  premium: PremiumAssistantRoute | undefined
+  zdr: ZdrAssistantRoute | undefined
 ): number | undefined {
   if (usage.costUsd !== undefined) return usage.costUsd * 1_000_000;
-  if (!premium) return undefined;
+  if (!zdr) return undefined;
   if (usage.inputTokens === undefined && usage.outputTokens === undefined) {
     return undefined;
   }
   // USD per million tokens times tokens is millionths of a dollar.
   return (
-    (usage.inputTokens ?? 0) * premium.maxPrice.prompt +
-    (usage.outputTokens ?? 0) * premium.maxPrice.completion
+    (usage.inputTokens ?? 0) * zdr.maxPrice.prompt +
+    (usage.outputTokens ?? 0) * zdr.maxPrice.completion
   );
 }
 
@@ -1931,6 +1932,23 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     if (!assistant.effective.configured) {
       return assistantNotConfigured();
     }
+    // The account's one-time opt-in to the built-in assistant: a request
+    // sends project data off the device, so nothing goes to the provider
+    // until the account has said yes, and none after it said no. This is
+    // the server's gate, not only the panel's question.
+    if (
+      assistant.effective.source === 'deployment' &&
+      !assistant.builtInAllowed
+    ) {
+      return json(
+        {
+          error:
+            'Choose whether to use the built-in AI first, in the assistant panel or Settings › AI Assistant. Nothing was sent to the provider.',
+          code: ASSISTANT_DATA_CONSENT_REQUIRED_CODE
+        },
+        403
+      );
+    }
     // An encrypted project's consent names who receives the data: another
     // key source, provider or model needs the user's consent again.
     if (
@@ -1947,16 +1965,14 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     const maxOutputTokens =
       assistant.runtime?.maxOutputTokens ?? maxOutputTokensFor(env);
     const deploymentFunded = assistant.effective.source === 'deployment';
-    // Premium's zero-data-retention route, from the verified tier. A route
-    // the deployment cannot honor exactly refuses instead of falling back.
-    let premium: PremiumAssistantRoute | undefined;
-    if (
-      deploymentFunded &&
-      !assistant.runtime &&
-      accountTier(env, identity.email) === 'premium'
-    ) {
+    // The deployment's zero-data-retention route serves every account
+    // tier: Free and Premium differ only in their allowances. A route the
+    // deployment cannot honor exactly refuses instead of falling back to
+    // one that may retain or train on the request.
+    let zdr: ZdrAssistantRoute | undefined;
+    if (deploymentFunded && !assistant.runtime) {
       try {
-        premium = premiumAssistantRoute(env);
+        zdr = zdrAssistantRoute(env);
       } catch {
         return assistantNotConfigured();
       }
@@ -2000,9 +2016,11 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       outcome: AssistantAttemptOutcome,
       usage?: AssistantUsage
     ): Promise<void> => {
-      if (premium && outcome === 'completed' && !usage) {
+      if (zdr && outcome === 'completed' && !usage) {
         // The spend ceiling cannot count a reply that reported no usage.
-        console.warn('AI Premium reply reported no usage.', { requestId });
+        console.warn('AI zero-data-retention reply reported no usage.', {
+          requestId
+        });
       }
       return charge && env.DB
         ? settleAssistantAttempt(env.DB, {
@@ -2011,9 +2029,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
             spendPeriod: charge.spendPeriod,
             isRetry: charge.isRetry,
             outcome,
-            ...(usage
-              ? { costMicroUsd: attemptCostMicroUsd(usage, premium) }
-              : {})
+            ...(usage ? { costMicroUsd: attemptCostMicroUsd(usage, zdr) } : {})
           })
         : Promise.resolve();
     };
@@ -2059,7 +2075,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         withRequestCustomInstructions(assistant.runtime, payload),
         {
           requestId,
-          ...(premium ? { premium } : {}),
+          ...(zdr ? { zdr } : {}),
           // A provider failure retries on the fallback model. An encrypted
           // project's consent names one model, so it stays on that one.
           useFallback:
@@ -2389,6 +2405,10 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         keepStoredReferenceDisplayUnit:
           !libraryEncrypted && settingsRequestOmitsReferenceDisplayUnit(body),
         keepStoredViewportFields,
+        // A client from before the assistant's opt-in keeps the account's
+        // answer: it can neither reset it nor give it.
+        keepStoredAssistantDataConsent:
+          settingsRequestOmitsAssistantDataConsent(body),
         libraryEncrypted
       }
     );

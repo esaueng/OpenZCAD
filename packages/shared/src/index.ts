@@ -6581,6 +6581,46 @@ export function normalizeHiddenRelationGlyphs(
 export type AssistantProvider =
   'openrouter' | 'openai' | 'anthropic' | 'responses-compatible';
 export type AssistantCredentialSource = 'deployment' | 'personal';
+
+/**
+ * The account's answer to whether its requests may go to the built-in
+ * assistant at all: asked once, before the first request, because a request
+ * sends project data off this device (to the AI provider through
+ * OpenRouter, under zero data retention on OpenZCAD's own servers). An
+ * encrypted project still asks for its own consent as well (ADR-024).
+ */
+export type AssistantDataConsent = 'unasked' | 'allowed' | 'declined';
+export const ASSISTANT_DATA_CONSENTS: readonly AssistantDataConsent[] = [
+  'unasked',
+  'allowed',
+  'declined'
+];
+
+/**
+ * The opt-in copy's version. Bump it when what the opt-in says is sent, or
+ * who receives it, changes: every account is then asked again, and the
+ * Worker refuses built-in requests until it answers.
+ */
+export const BUILT_IN_ASSISTANT_CONSENT_VERSION = 1;
+
+/**
+ * The Worker refuses a built-in assistant request with this code (403)
+ * when the account has not allowed the built-in assistant, for this copy
+ * version, or has declined it. Nothing reaches the provider.
+ */
+export const ASSISTANT_DATA_CONSENT_REQUIRED_CODE =
+  'ASSISTANT_DATA_CONSENT_REQUIRED';
+
+/** Whether these settings allow requests to the built-in assistant. */
+export function builtInAssistantAllowed(assistant: {
+  dataConsent?: AssistantDataConsent;
+  dataConsentVersion?: number;
+}): boolean {
+  return (
+    assistant.dataConsent === 'allowed' &&
+    assistant.dataConsentVersion === BUILT_IN_ASSISTANT_CONSENT_VERSION
+  );
+}
 export type AssistantReasoningEffort =
   'provider-default' | 'off' | 'low' | 'medium' | 'high' | 'xhigh';
 
@@ -6723,6 +6763,13 @@ export interface AppSettings {
     maxOutputTokens: number;
     timeoutMs: number;
     customInstructions: string;
+    /**
+     * Whether requests may go to the built-in assistant, and the opt-in
+     * copy version the answer was given to ({@link builtInAssistantAllowed}).
+     * A personal key does not need it.
+     */
+    dataConsent: AssistantDataConsent;
+    dataConsentVersion: number;
   };
   experiments: {
     /** Selection-first direct manipulation: click geometry, drag handles. */
@@ -6864,7 +6911,9 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     reasoningEffort: 'high',
     maxOutputTokens: 32_000,
     timeoutMs: 120_000,
-    customInstructions: ''
+    customInstructions: '',
+    dataConsent: 'unasked',
+    dataConsentVersion: 0
   },
   experiments: {
     directManipulation: true,
@@ -6899,8 +6948,9 @@ export interface EffectiveAssistantSettings {
    */
   endpoint?: string;
   /**
-   * Premium's built-in route: pinned endpoints with zero data retention and
-   * data collection denied. Older servers omit it.
+   * The built-in zero-data-retention route, for every plan: pinned
+   * endpoints with zero data retention and data collection denied. Older
+   * servers omit it; #2519's servers set it for Premium only.
    */
   zeroDataRetention?: true;
 }

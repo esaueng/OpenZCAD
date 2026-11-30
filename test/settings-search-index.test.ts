@@ -127,7 +127,8 @@ describe('settings search index', () => {
     expect(SPLICED.get('AssistantConnectionSettings')).toEqual([
       'AI assistant',
       'Credential source',
-      'Built-in assistant'
+      'Built-in assistant',
+      'Send requests to the built-in AI'
     ]);
     // The Encryption rows come from its lazy component.
     expect(SPLICED.get('EncryptionSettings')).toContain('Your fingerprint');

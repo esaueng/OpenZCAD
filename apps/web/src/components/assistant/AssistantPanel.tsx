@@ -127,6 +127,8 @@ import {
   AssistantConsentChip,
   AssistantConsentDialog
 } from './AssistantConsentDialog';
+import { AssistantOptIn } from './AssistantOptIn';
+import { ASSISTANT_OPT_IN_PENDING } from '../../lib/assistant/dataConsentCopy';
 
 /** About › Plans, which a Free account out of credits is pointed to. */
 const AboutDialog = lazyWithStaleChunkNotice(() =>
@@ -266,6 +268,13 @@ interface AssistantPanelProps {
    * A plaintext project has no gate and nothing about it changes.
    */
   consent?: AssistantConsentGate | null;
+  /**
+   * Set while the account has not allowed the built-in assistant (or
+   * declined it): the panel asks with the opt-in card, sends nothing, and
+   * hands the answer back to be stored in the account's settings. Null for
+   * a personal key, which needs no opt-in, and once allowed.
+   */
+  optIn?: { onChoose(allowed: boolean): void } | null;
 }
 
 function withDrawing(
@@ -429,7 +438,8 @@ export function AssistantPanel({
   onDraft,
   onActivity,
   disabledReason = null,
-  consent = null
+  consent = null,
+  optIn = null
 }: AssistantPanelProps) {
   const hideKey = useKeymap().label('assistant-toggle');
   const [analyzedDocument, setAnalyzedDocument] =
@@ -524,7 +534,10 @@ export function AssistantPanel({
     [selection]
   );
   const thinking = conversation.status === 'thinking';
-  const configured = !disabledReason && (status?.configured ?? false);
+  // Until the account answers the opt-in, the assistant sends nothing.
+  const optInRequired = optIn !== null;
+  const configured =
+    !disabledReason && !optInRequired && (status?.configured ?? false);
   // Who an encrypted project's request would go to; its consent names it.
   const consentRoute = status ? assistantConsentRoute(status) : null;
   const consentAllowed = Boolean(
@@ -535,6 +548,7 @@ export function AssistantPanel({
     route: string;
     label: string;
     mayTrain: boolean;
+    zeroDataRetention: boolean;
     resolve(allowed: boolean): void;
   } | null>(null);
   const consentRef = useRef(consent);
@@ -543,17 +557,20 @@ export function AssistantPanel({
   consentStatusRef.current = status;
   const unavailable =
     Boolean(disabledReason) ||
+    optInRequired ||
     (status ? !status.configured : statusError !== null);
   // Worded at render: signing in changes what the user can do about it.
   const statusNotice = disabledReason
     ? disabledReason
-    : status && !status.configured
-      ? unconfiguredAssistantMessage({
-          provider: status.provider,
-          signedIn,
-          dev: import.meta.env.DEV
-        })
-      : statusError;
+    : optInRequired
+      ? ASSISTANT_OPT_IN_PENDING
+      : status && !status.configured
+        ? unconfiguredAssistantMessage({
+            provider: status.provider,
+            signedIn,
+            dev: import.meta.env.DEV
+          })
+        : statusError;
   const entries = conversation.entries;
   const autoParameterizeProposal =
     autoParameterizeResult?.document === doc &&
@@ -701,6 +718,8 @@ export function AssistantPanel({
           route,
           label: describeAssistantRoute(current),
           mayTrain: current.encryptedProjectMayTrain === true,
+          zeroDataRetention:
+            current.source !== 'personal' && current.zeroDataRetention === true,
           resolve: settle
         });
       });
@@ -1974,10 +1993,20 @@ export function AssistantPanel({
             {notice}
           </p>
         )}
-        {!configured && statusNotice && (
-          <p className="assistant-notice" role="status">
-            {statusNotice}
-          </p>
+        {optInRequired && !disabledReason ? (
+          <AssistantOptIn
+            zeroDataRetention={status?.zeroDataRetention === true}
+            provider={status?.provider ?? ''}
+            model={status?.model ?? ''}
+            onChoose={(allowed) => optIn?.onChoose(allowed)}
+          />
+        ) : (
+          !configured &&
+          statusNotice && (
+            <p className="assistant-notice" role="status">
+              {statusNotice}
+            </p>
+          )
         )}
         {configured && credits && credits.remaining === 0 && (
           <p className="assistant-notice assistant-credits-out" role="status">
@@ -2146,6 +2175,7 @@ export function AssistantPanel({
         <AssistantConsentDialog
           routeLabel={consentPrompt.label}
           mayTrain={consentPrompt.mayTrain}
+          zeroDataRetention={consentPrompt.zeroDataRetention}
           error={consent.error}
           onAllow={async () => {
             if (await consent.allow(consentPrompt.route)) {

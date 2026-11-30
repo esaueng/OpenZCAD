@@ -1,5 +1,11 @@
-import { accountTier, cachedSchemaProbe } from '@openzcad/cloudflare-adapters';
 import {
+  accountTier,
+  cachedSchemaProbe,
+  zeroDataRetentionRouteConfigured
+} from '@openzcad/cloudflare-adapters';
+import {
+  ASSISTANT_DATA_CONSENTS,
+  builtInAssistantAllowed,
   CLOUD_AUTOSAVE_DELAY_BOUNDS,
   DEFAULT_APP_SETTINGS,
   deepClone,
@@ -530,7 +536,23 @@ export function parseUpdateAppSettingsRequest(
           'customInstructions',
           MAX_CUSTOM_INSTRUCTIONS,
           true
-        )
+        ),
+        // Optional: a client that predates the opt-in still saves, and its
+        // account stays unasked, so the Worker keeps refusing built-in
+        // requests until a newer client asks.
+        dataConsent: optionalMember(
+          assistant,
+          'dataConsent',
+          ASSISTANT_DATA_CONSENTS,
+          DEFAULT_APP_SETTINGS.assistant.dataConsent
+        ),
+        dataConsentVersion:
+          typeof assistant.dataConsentVersion === 'number' &&
+          Number.isSafeInteger(assistant.dataConsentVersion) &&
+          assistant.dataConsentVersion >= 0 &&
+          assistant.dataConsentVersion <= 1_000
+            ? assistant.dataConsentVersion
+            : DEFAULT_APP_SETTINGS.assistant.dataConsentVersion
       },
       experiments: {
         directManipulation:
@@ -765,18 +787,13 @@ function credentialMetadata(
 }
 
 /**
- * The built-in assistant as this account gets it: Premium's
- * zero-data-retention route when the deployment configures one, the
- * deployment model otherwise. An encrypted project's consent binds the
- * model named here.
+ * The built-in assistant as every account gets it: the deployment's
+ * zero-data-retention route when it configures one, for Free and Premium
+ * alike, and the deployment model otherwise. An encrypted project's
+ * consent binds the model named here.
  */
-function deploymentEffective(
-  env: CloudflareEnv,
-  email?: string
-): EffectiveAssistantSettings {
-  const status = getAssistantStatus(env, {
-    premium: accountTier(env, email) === 'premium'
-  });
+function deploymentEffective(env: CloudflareEnv): EffectiveAssistantSettings {
+  const status = getAssistantStatus(env);
   return {
     ...status,
     source: 'deployment',
@@ -799,6 +816,9 @@ export function deploymentAssistantAllowed(
     return false;
   }
   return (
+    // The zero-data-retention route serves every verified account; plans
+    // differ only in their allowances.
+    zeroDataRetentionRouteConfigured(env) ||
     deploymentUsesFreeOpenRouter(env) ||
     accountTier(env, email) === 'premium' ||
     (env.AI_DEPLOYMENT_ALLOWED_EMAILS?.split(',')
@@ -853,7 +873,7 @@ function unboundAssistantStatus(
     // through the defaults (assistant off), and would otherwise be shown that
     // personal default instead of the model the deployment actually serves.
     if (settings.assistant.credentialSource === 'deployment') {
-      return { ...deploymentEffective(env, email), configured: false };
+      return { ...deploymentEffective(env), configured: false };
     }
     return {
       configured: false,
@@ -865,9 +885,9 @@ function unboundAssistantStatus(
   }
   if (settings.assistant.credentialSource === 'deployment') {
     return deploymentAssistantAllowed(email, env)
-      ? deploymentEffective(env, email)
+      ? deploymentEffective(env)
       : {
-          ...deploymentEffective(env, email),
+          ...deploymentEffective(env),
           configured: false
         };
   }
@@ -887,6 +907,12 @@ export async function resolveUserAssistant(
 ): Promise<{
   effective: EffectiveAssistantSettings;
   runtime: AssistantRuntimeConfig | null;
+  /**
+   * The account allowed requests to the built-in assistant, for the
+   * current opt-in copy. The proposal route refuses a built-in request
+   * without it; a personal key does not need it.
+   */
+  builtInAllowed: boolean;
 }> {
   const { settings } = await readSettings(userId, env);
   const resolved = await resolveAssistantFromSettings(
@@ -897,7 +923,8 @@ export async function resolveUserAssistant(
   );
   return {
     ...resolved,
-    effective: withAssistantEndpoint(resolved.effective, settings, env)
+    effective: withAssistantEndpoint(resolved.effective, settings, env),
+    builtInAllowed: builtInAssistantAllowed(settings.assistant)
   };
 }
 
@@ -925,9 +952,9 @@ async function resolveAssistantFromSettings(
   if (settings.assistant.credentialSource === 'deployment') {
     return {
       effective: deploymentAssistantAllowed(email, env)
-        ? deploymentEffective(env, email)
+        ? deploymentEffective(env)
         : {
-            ...deploymentEffective(env, email),
+            ...deploymentEffective(env),
             configured: false
           },
       runtime: null
@@ -1142,6 +1169,25 @@ function settingsRequestOmitsSketching(body: unknown, key: string): boolean {
   );
 }
 
+/**
+ * True when a client from before the built-in assistant's opt-in saved its
+ * settings: its save keeps the account's stored answer instead of resetting
+ * it to unasked, which would ask again on every device.
+ */
+export function settingsRequestOmitsAssistantDataConsent(
+  body: unknown
+): boolean {
+  if (!body || typeof body !== 'object') return true;
+  const settings = (body as Record<string, unknown>).settings;
+  if (!settings || typeof settings !== 'object') return true;
+  const assistant = (settings as Record<string, unknown>).assistant;
+  return (
+    !assistant ||
+    typeof assistant !== 'object' ||
+    !Object.prototype.hasOwnProperty.call(assistant, 'dataConsent')
+  );
+}
+
 /** True when a client from before relation glyphs saved its settings. */
 export function settingsRequestOmitsRelationGlyphs(body: unknown): boolean {
   return settingsRequestOmitsSketching(body, 'relationGlyphs');
@@ -1172,6 +1218,7 @@ export async function updateAppSettings(
     keepStoredHiddenRelationGlyphs?: boolean;
     keepStoredReferenceDisplayUnit?: boolean;
     keepStoredViewportFields?: readonly CarriedViewportField[];
+    keepStoredAssistantDataConsent?: boolean;
     /**
      * The account's library is encrypted (ADR-024 amendment 2026-11-14):
      * the caller has checked that `request.settings` holds only
@@ -1242,6 +1289,16 @@ export async function updateAppSettings(
       sketching: {
         ...settings.sketching,
         hiddenRelationGlyphs: current.settings.sketching.hiddenRelationGlyphs
+      }
+    };
+  }
+  if (options.keepStoredAssistantDataConsent) {
+    settings = {
+      ...settings,
+      assistant: {
+        ...settings.assistant,
+        dataConsent: current.settings.assistant.dataConsent,
+        dataConsentVersion: current.settings.assistant.dataConsentVersion
       }
     };
   }

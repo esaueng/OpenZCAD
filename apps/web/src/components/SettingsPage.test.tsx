@@ -21,6 +21,7 @@ import {
   kernelBuildLabel
 } from '../lib/kernelBuild';
 import {
+  BUILT_IN_ASSISTANT_CONSENT_VERSION,
   toUserId,
   type AppSettings,
   type AppSettingsResponse,
@@ -798,7 +799,9 @@ describe('assistant data disclosure', () => {
       screen.queryByText(/Free to use, with usage limits/)
     ).not.toBeInTheDocument();
     expect(
-      screen.getByText(/may keep them or use them for training/)
+      screen.getByText(
+        /That provider’s data policy decides whether it keeps them or uses them for training/
+      )
     ).toBeVisible();
   });
 
@@ -1026,7 +1029,9 @@ describe('assistant data disclosure', () => {
 
     expect(screen.getByText(/Free to use, with usage limits/)).toBeVisible();
     expect(
-      screen.getByText(/may keep them or use them for training/)
+      screen.getByText(
+        /That provider’s data policy decides whether it keeps them or uses them for training/
+      )
     ).toBeVisible();
     expect(
       screen.getByText(/Your prompts, conversation, model context/)
@@ -1049,6 +1054,83 @@ describe('assistant data disclosure', () => {
     expect(
       screen.queryByText(/Free to use, with usage limits/)
     ).not.toBeInTheDocument();
+  });
+});
+
+describe('built-in AI on a zero-data-retention route', () => {
+  const zdrStatus = {
+    configured: true,
+    source: 'deployment' as const,
+    provider: 'openrouter' as const,
+    model: 'thinkingmachines/inkling-2-mini',
+    reasoningEffort: 'high',
+    zeroDataRetention: true as const
+  };
+
+  it('says what zero data retention covers, and never that the provider may train', () => {
+    const settings = defaultAppSettings();
+    settings.assistant.enabled = true;
+    renderSettings(null, {
+      settings,
+      initialSection: 'assistant',
+      accountState: {
+        settings,
+        revision: 1,
+        synced: true,
+        credential: { stored: false, storageAvailable: true },
+        effectiveAssistant: zdrStatus
+      }
+    });
+    expect(screen.getByText(/under zero data retention/)).toHaveTextContent(
+      'go to the model’s host through OpenRouter, under zero data retention: the host doesn’t store them or the replies, or train on them. OpenRouter processes each request in transit to pass it on.'
+    );
+    expect(screen.queryByText(/training/)).toBeNull();
+    expect(screen.queryByText(/may keep/)).toBeNull();
+    expect(
+      screen.queryByText(/Don’t send anything confidential/)
+    ).not.toBeInTheDocument();
+  });
+
+  it('changes the one-time opt-in, which the account stores', async () => {
+    const user = userEvent.setup();
+    const { latest } = renderStatefulSettings({
+      initialSection: 'assistant',
+      accountState: {
+        settings: defaultAppSettings(),
+        revision: 1,
+        synced: true,
+        credential: { stored: false, storageAvailable: true },
+        effectiveAssistant: zdrStatus
+      }
+    });
+    const toggle = screen.getByRole('checkbox', {
+      name: 'Send requests to the built-in AI'
+    });
+    expect(toggle).not.toBeChecked();
+    expect(screen.getByText(/Not asked yet/)).toBeVisible();
+    await user.click(toggle);
+    expect(latest().assistant).toMatchObject({
+      dataConsent: 'allowed',
+      dataConsentVersion: BUILT_IN_ASSISTANT_CONSENT_VERSION
+    });
+    expect(toggle).toBeChecked();
+    await user.click(toggle);
+    expect(latest().assistant).toMatchObject({
+      dataConsent: 'declined',
+      dataConsentVersion: BUILT_IN_ASSISTANT_CONSENT_VERSION
+    });
+    expect(screen.getByText(/Not allowed/)).toBeVisible();
+  });
+
+  it('asks again when the opt-in copy changes', () => {
+    const settings = defaultAppSettings();
+    settings.assistant.dataConsent = 'allowed';
+    settings.assistant.dataConsentVersion =
+      BUILT_IN_ASSISTANT_CONSENT_VERSION - 1;
+    renderSettings(null, { settings, initialSection: 'assistant' });
+    expect(
+      screen.getByRole('checkbox', { name: 'Send requests to the built-in AI' })
+    ).not.toBeChecked();
   });
 });
 

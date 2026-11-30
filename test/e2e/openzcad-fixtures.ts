@@ -11,7 +11,11 @@ import type {
   AppSettings,
   ProjectDocument
 } from '@openzcad/shared';
-import { DEFAULT_APP_SETTINGS, toUserId } from '@openzcad/shared';
+import {
+  BUILT_IN_ASSISTANT_CONSENT_VERSION,
+  DEFAULT_APP_SETTINGS,
+  toUserId
+} from '@openzcad/shared';
 import { WORKSPACE_SESSION_STORAGE_KEY } from '../../apps/web/src/lib/workspaceSession';
 
 export { test, expect, WORKSPACE_SESSION_STORAGE_KEY };
@@ -163,6 +167,12 @@ export async function stubApi(
   }
   const settings = structuredClone(DEFAULT_APP_SETTINGS);
   settings.assistant.enabled = assistantEnabled;
+  if (assistantEnabled) {
+    // An account that has already answered the built-in assistant's
+    // one-time opt-in with "Use AI"; the opt-in itself has its own spec.
+    settings.assistant.dataConsent = 'allowed';
+    settings.assistant.dataConsentVersion = BUILT_IN_ASSISTANT_CONSENT_VERSION;
+  }
   // The preview server serves the static bundle without the Worker Durable
   // Object. Keep cloud project tests authenticated while leaving collaboration
   // transport coverage to its focused unit tests.
@@ -1942,11 +1952,7 @@ export async function chooseBarOption(
  * Chooses `choice` in one row of a command bar's open Options, whether the
  * row shows its choices as buttons or, when they would wrap, as a menu.
  */
-export async function pickBarChoice(
-  bar: Locator,
-  row: string,
-  choice: string
-) {
+export async function pickBarChoice(bar: Locator, row: string, choice: string) {
   // A row whose buttons would wrap turns into a menu once the panel is
   // open and measured; let that settle before choosing.
   await settleFrames(bar.page());

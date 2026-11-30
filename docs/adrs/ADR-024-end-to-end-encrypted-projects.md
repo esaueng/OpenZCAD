@@ -962,6 +962,23 @@ prompts, completions, requests and images. Personal OpenRouter tokens and
 deployments outside this opt-in keep `data_collection: 'deny'` on encrypted
 requests. The data policy for unencrypted requests is unchanged.
 
+Zero data retention for every plan (2026-11-30, L19 follow-up). OpenZCAD's
+own deployments retire the built-in free route: the built-in assistant sends
+Free and Premium alike through one pinned OpenRouter endpoint per model with
+`zdr: true`, `data_collection: 'deny'` and `allow_fallbacks: false`, and
+`AI_ENCRYPTED_FREE_TRAINING_ENABLED` is no longer set there (self-hosted
+deployments may still use it). Consent copy version 4 keeps version 3's exact
+request and digest fields; on that route the dialog says that OpenRouter
+passes the request to the model's host under zero data retention, the host
+does not store the request or the reply or train on them, and OpenRouter
+processes the request in transit. It no longer says the provider may train.
+The route digest also binds a `zero-data-retention` marker, so a route that
+loses it is asked again. Consent given to the free route, or to copy version
+3, is refused and asked again once. Separately, the built-in assistant now
+asks every account once, before its first request on any project, whether to
+use it at all; the Worker enforces that answer (`ASSISTANT_DATA_CONSENT_REQUIRED`),
+and an encrypted project still needs its own per-project consent as well.
+
 ### Settled product decisions
 
 | Question                           | Decision                                                                                                                                                               |

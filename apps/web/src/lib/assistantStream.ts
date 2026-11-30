@@ -17,6 +17,7 @@ import {
 } from './api';
 import {
   CONSENTED_ASSISTANT_PROPOSAL_PATH,
+  ASSISTANT_DATA_CONSENT_REQUIRED_CODE,
   ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
   assistantConsentVersion,
   type AssistantCreditStatus
@@ -60,6 +61,7 @@ interface AssistantStreamOptions {
 export type AssistantStreamErrorCode =
   | 'AI_E2EE_PROJECT'
   | typeof ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE
+  | typeof ASSISTANT_DATA_CONSENT_REQUIRED_CODE
   | 'AI_CREDITS_EXHAUSTED'
   | 'AI_EMPTY_REPLY'
   | 'AI_INVALID_JSON'
@@ -187,7 +189,7 @@ export interface AssistantStatus {
   encryptedProjectMayTrain?: true;
   /** Where requests go; an encrypted project's consent binds it. */
   endpoint?: string;
-  /** Premium's built-in route: zero data retention, no data collection. */
+  /** The built-in zero-data-retention route, for every plan: no data kept, none collected. */
   zeroDataRetention?: true;
   /** This month's credits, for the deployment's assistant only. */
   credits?: AssistantCreditStatus;
@@ -898,6 +900,19 @@ async function streamAssistantReplyAttempt(
       throw new AssistantStreamError(
         ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
         error.error ?? 'Assistant consent changed for this project.',
+        requestId
+      );
+    }
+    if (
+      response.status === 403 &&
+      error?.code === ASSISTANT_DATA_CONSENT_REQUIRED_CODE
+    ) {
+      // The account has not allowed the built-in assistant (or declined
+      // it, perhaps on another device): nothing was sent, nothing to retry.
+      throw new AssistantStreamError(
+        ASSISTANT_DATA_CONSENT_REQUIRED_CODE,
+        error.error ??
+          'Choose whether to use the built-in AI first. Nothing was sent to the provider.',
         requestId
       );
     }

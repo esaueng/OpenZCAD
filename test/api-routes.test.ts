@@ -16,6 +16,7 @@ import {
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import { computeSketchProfileAnalysis } from '@openzcad/geometry';
 import {
+  BUILT_IN_ASSISTANT_CONSENT_VERSION,
   DEFAULT_APP_SETTINGS,
   MAX_ARTIFACT_UPLOAD_PARTS,
   MAX_CLOUD_PROJECT_WRITE_BYTES,
@@ -213,6 +214,9 @@ function withEnabledDeploymentAssistant<T extends Record<string, unknown>>(
 ) {
   const settings = structuredClone(DEFAULT_APP_SETTINGS);
   settings.assistant.enabled = true;
+  // The account answered the built-in assistant's opt-in with "Use AI".
+  settings.assistant.dataConsent = 'allowed';
+  settings.assistant.dataConsentVersion = BUILT_IN_ASSISTANT_CONSENT_VERSION;
   const DB = {
     prepare(query: string) {
       return {

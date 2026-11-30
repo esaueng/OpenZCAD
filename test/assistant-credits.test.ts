@@ -1,7 +1,11 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_APP_SETTINGS, toUserId } from '@openzcad/shared';
+import {
+  BUILT_IN_ASSISTANT_CONSENT_VERSION,
+  DEFAULT_APP_SETTINGS,
+  toUserId
+} from '@openzcad/shared';
 import type { CloudflareEnv } from '@openzcad/cloudflare-adapters';
 import { acquireAssistantPermit } from '../apps/web/worker/assistantRateLimit';
 import worker from '../apps/web/worker/index';
@@ -31,7 +35,7 @@ import { d1Database, migratedDatabase } from './d1-sqlite';
  * Monthly assistant credits (L19, migration 0070), against the real schema:
  * charged at admission in the burst guard's batch, one free retry bound to
  * the charged message, refunds once per message, and Premium's hidden
- * spend ceiling.
+ * spend ceiling (Free's is in assistant-free-zdr.test.ts).
  */
 
 let sqlite: DatabaseSync | undefined;
@@ -977,7 +981,7 @@ describe('Premium spend ceiling', () => {
     expect(spend('2026-12')).toEqual({ credits_used: 0, cost_microusd: 3_000 });
   });
 
-  it('defaults to $1.50 and does not apply to Free', async () => {
+  it('defaults to $1.50, and Free on a zero-price model without the ZDR route has none', async () => {
     const { env, db } = setup();
     const premium = await send(env, { email: PREMIUM });
     await settleAssistantAttempt(db, {
@@ -1053,6 +1057,9 @@ describe('retry feedback through the proposal route', () => {
       );
     const settings = structuredClone(DEFAULT_APP_SETTINGS);
     settings.assistant.enabled = true;
+    // The account answered the built-in assistant's opt-in with "Use AI".
+    settings.assistant.dataConsent = 'allowed';
+    settings.assistant.dataConsentVersion = BUILT_IN_ASSISTANT_CONSENT_VERSION;
     if (options.personal) {
       settings.assistant.credentialSource = 'personal';
       settings.assistant.provider = 'responses-compatible';

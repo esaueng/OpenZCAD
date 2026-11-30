@@ -5,6 +5,12 @@ import {
   type AssistantStatus
 } from '../lib/assistantStream';
 import { assistantPersonalRowsShown } from '../lib/settingsSections';
+import { builtInAssistantAllowed } from '@openzcad/shared';
+import {
+  ASSISTANT_OPT_IN_CHOICE,
+  ASSISTANT_OPT_IN_SENT,
+  assistantDataConsentPatch
+} from '../lib/assistant/dataConsentCopy';
 import { ExternalAnchor } from './ExternalAnchor';
 import {
   Group,
@@ -26,6 +32,12 @@ const CREDENTIAL_OPTIONS: readonly SegmentOption<
 const SENT = 'Your prompts, conversation, model context and attachments go to';
 const FREE_MODEL_NOTICE = 'Free to use, with usage limits.';
 const CONFIDENTIAL = 'Don’t send anything confidential.';
+/**
+ * The built-in assistant on a zero-data-retention route: every plan on
+ * OpenZCAD's own servers. Says what ZDR covers and who still handles the
+ * request, and no more.
+ */
+export const ZERO_DATA_RETENTION_POLICY = `${SENT} the model’s host through OpenRouter, under zero data retention: the host doesn’t store them or the replies, or train on them. OpenRouter processes each request in transit to pass it on.`;
 
 /** The AI section owns its fallback read, independently of account discovery. */
 export function AssistantConnectionSettings({
@@ -84,10 +96,17 @@ export function AssistantConnectionSettings({
           : encryptedProjectUnsupported
             ? 'Unavailable for encrypted projects'
             : 'Configured';
-  const policy =
-    status?.provider === 'openrouter'
+  const zeroDataRetention = status?.zeroDataRetention === true;
+  const builtInAllowed = builtInAssistantAllowed(assistant);
+  const policy = zeroDataRetention
+    ? {
+        text: ZERO_DATA_RETENTION_POLICY,
+        href: 'https://openrouter.ai/docs/guides/privacy/provider-logging',
+        label: 'OpenRouter data policies'
+      }
+    : status?.provider === 'openrouter'
       ? {
-          text: `${SENT} OpenRouter and the model’s provider, which may keep them or use them for training.`,
+          text: `${SENT} OpenRouter and the model provider this deployment’s operator chose. That provider’s data policy decides whether it keeps them or uses them for training.`,
           href: 'https://openrouter.ai/docs/guides/privacy/provider-logging',
           label: 'OpenRouter data policies'
         }
@@ -187,7 +206,8 @@ export function AssistantConnectionSettings({
             ) : (
               <Notice>
                 {free ? `${FREE_MODEL_NOTICE} ` : null}
-                {policy.text} {CONFIDENTIAL}{' '}
+                {policy.text}
+                {zeroDataRetention ? ' ' : ` ${CONFIDENTIAL} `}
                 {policy.href ? (
                   <ExternalAnchor href={policy.href}>
                     {policy.label}
@@ -196,6 +216,28 @@ export function AssistantConnectionSettings({
               </Notice>
             )}
           </div>
+          <SettingRow
+            title="Send requests to the built-in AI"
+            hint={
+              builtInAllowed
+                ? `Allowed. ${ASSISTANT_OPT_IN_CHOICE}`
+                : assistant.dataConsent === 'declined'
+                  ? 'Not allowed: nothing is sent to the built-in AI.'
+                  : 'Not asked yet: the assistant asks before its first request.'
+            }
+            details={{
+              summary: 'What is sent',
+              body: ASSISTANT_OPT_IN_SENT
+            }}
+          >
+            <Toggle
+              checked={builtInAllowed}
+              label="Send requests to the built-in AI"
+              onChange={(allowed) =>
+                onChange(assistantDataConsentPatch(allowed))
+              }
+            />
+          </SettingRow>
         </Group>
       )}
     </>

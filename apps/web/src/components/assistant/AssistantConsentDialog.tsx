@@ -5,7 +5,8 @@ import {
   ASSISTANT_CONSENT_FINALITY,
   ASSISTANT_CONSENT_ITEMS,
   ASSISTANT_CONSENT_RETENTION,
-  ASSISTANT_CONSENT_TRANSIT
+  ASSISTANT_CONSENT_TRANSIT,
+  ASSISTANT_CONSENT_ZERO_DATA_RETENTION
 } from '../../lib/assistant/consentCopy';
 import { useModalFocus } from '../../lib/useModalFocus';
 
@@ -18,6 +19,7 @@ import { useModalFocus } from '../../lib/useModalFocus';
 export function AssistantConsentDialog({
   routeLabel,
   mayTrain = false,
+  zeroDataRetention = false,
   error,
   onAllow,
   onCancel
@@ -25,6 +27,8 @@ export function AssistantConsentDialog({
   /** "OpenZCAD’s AI provider, OpenRouter, model …" or "your own key with …". */
   routeLabel: string;
   mayTrain?: boolean;
+  /** The deployment's zero-data-retention route (every plan, officially). */
+  zeroDataRetention?: boolean;
   error?: string | null;
   onAllow(): Promise<void> | void;
   onCancel(): void;
@@ -74,7 +78,9 @@ export function AssistantConsentDialog({
         </ul>
         <p>
           {ASSISTANT_CONSENT_TRANSIT}{' '}
-          {mayTrain ? (
+          {zeroDataRetention ? (
+            ASSISTANT_CONSENT_ZERO_DATA_RETENTION
+          ) : mayTrain ? (
             <>
               <strong>
                 OpenRouter and the model’s provider may keep your request and

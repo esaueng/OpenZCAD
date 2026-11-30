@@ -151,7 +151,10 @@ export function creditResetAt(now: number): number {
 export interface AssistantCreditAllowance {
   plan: AccountTier;
   monthlyCredits: number;
-  /** Premium's spend ceiling in millionths of a dollar; absent for Free. */
+  /**
+   * The plan's spend ceiling in millionths of a dollar; absent where the
+   * plan has none (Free on a self-hosted zero-price model).
+   */
   costCeilingMicroUsd?: number;
 }
 
@@ -205,7 +208,7 @@ export async function readAssistantCredits(
   return balanceFrom(row, allowance, now);
 }
 
-/** Whether Premium's hidden spend ceiling is reached this month. */
+/** Whether the plan's hidden spend ceiling is reached this month. */
 export async function assistantSpendCeilingReached(
   db: D1Database,
   userId: UserId,
@@ -292,7 +295,7 @@ const BURST_OK = `(SELECT request_count <= ? AND cost_units <= ?
  * Statements charging a first attempt, to run in the burst guard's batch
  * right after its upsert. Each repeats the burst condition, so a request the
  * burst guard refuses charges nothing, and the charge applies only while
- * the month has the credits (and, for Premium, spend) left. The request row
+ * the month has the credits (and, where the plan has a ceiling, spend) left. The request row
  * is written only when the charge applied.
  */
 export function creditChargeStatements(
@@ -366,10 +369,10 @@ export function creditChargeStatements(
  * The statement binding a retry to the message it retries, to run in the
  * burst guard's batch: once per message, for the same request (its
  * fingerprint), within the retry window, once the first attempt has
- * settled, while the message is unrefunded and, for Premium, while the
- * spend of the month the retry is sent in is under its ceiling. It returns
- * the charged row's id and period (the month the credits stay with) when
- * it bound.
+ * settled, while the message is unrefunded and, under a spend ceiling,
+ * while the spend of the month the retry is sent in is under it. It
+ * returns the charged row's id and period (the month the credits stay
+ * with) when it bound.
  */
 export function creditRetryStatement(
   db: D1Database,

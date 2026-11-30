@@ -94,7 +94,11 @@ import {
   referenceImageInsertPlane,
   referenceImagePlaneBasis
 } from './lib/referenceImageDisplay';
-import { hasDraftDisplay, referenceImagesWithHistory } from '@openzcad/shared';
+import {
+  builtInAssistantAllowed,
+  hasDraftDisplay,
+  referenceImagesWithHistory
+} from '@openzcad/shared';
 import type { SketchProjectionMode } from '@openzcad/shared';
 import type {
   ReferenceImage,
@@ -633,6 +637,7 @@ import {
   useEncryptedMemberRole
 } from './lib/e2ee/useEncryptedMemberRole';
 import { useAssistantConsentGate } from './lib/assistant/consentGate';
+import { assistantDataConsentPatch } from './lib/assistant/dataConsentCopy';
 import {
   retainEncryptionStatus,
   useEncryptionStatus
@@ -16485,6 +16490,24 @@ export function App() {
         : 'Free orbit · a drag carries over the top and bottom views.',
       { unlogged: true }
     );
+  }
+
+  /**
+   * The answer to the assistant's one-time opt-in, stored in the account's
+   * settings like any other preference (Settings › AI Assistant changes it
+   * too). "Don't use AI" also turns the assistant off, so it leaves the
+   * workspace until the user turns it back on.
+   */
+  function chooseBuiltInAssistant(allowed: boolean) {
+    const current = appSettingsRef.current;
+    handleAppSettingsChange({
+      ...current,
+      assistant: {
+        ...current.assistant,
+        ...assistantDataConsentPatch(allowed),
+        ...(allowed ? {} : { enabled: false })
+      }
+    });
   }
 
   function toggleXray() {
@@ -45193,6 +45216,12 @@ export function App() {
                   : assistantDisabledReason(assistantProject, assistantConsent)
               }
               consent={assistantHeldEncrypted ? null : assistantConsent}
+              optIn={
+                appSettings.assistant.credentialSource === 'deployment' &&
+                !builtInAssistantAllowed(appSettings.assistant)
+                  ? { onChoose: chooseBuiltInAssistant }
+                  : null
+              }
             />
           </ErrorBoundary>
         ) : null

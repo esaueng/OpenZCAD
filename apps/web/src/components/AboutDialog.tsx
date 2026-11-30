@@ -6,10 +6,11 @@ import {
   HardDrive,
   MousePointer2,
   RotateCcw,
+  Sparkles,
   X
 } from 'lucide-react';
 import { useModalFocus } from '../lib/useModalFocus';
-import { planRows } from '../lib/planAllowances';
+import { PLANS_PRIVATE_AI_NOTE, planRows } from '../lib/planAllowances';
 import { privacyPolicyHref } from '../lib/privacyPolicy';
 import { APP_BUILD, appBuildLabel } from '../lib/appBuild';
 import { ExternalAnchor } from './ExternalAnchor';
@@ -40,6 +41,11 @@ const HIGHLIGHTS: ReadonlyArray<{
     Icon: Cloud,
     title: 'An account when you want one',
     body: 'Cloud projects, sharing, live collaboration and end-to-end encryption.'
+  },
+  {
+    Icon: Sparkles,
+    title: 'An AI assistant, only if you ask for it',
+    body: 'Off until you turn it on, and it asks before anything is sent. On OpenZCAD’s own servers it uses zero-data-retention providers that don’t keep or train on your requests.'
   }
 ];
 
@@ -98,8 +104,8 @@ export function PlansTable() {
       </table>
       <p className="about-note">
         A message to the assistant costs 1 credit, or 3 with drawings attached;
-        credits reset on the 1st of each month. Premium&rsquo;s assistant runs
-        on providers that keep no data and do not train on it. Premium is
+        credits reset on the 1st of each month. {PLANS_PRIVATE_AI_NOTE} Premium
+        gives you 10× the credits, more storage and more requests at once. It is
         available by invitation during the beta; paid plans ($10 a month or $50
         a year) are on the way. Settings › Account shows your own allowances.
       </p>

@@ -85,8 +85,9 @@ apply to it. See [section 14](#14-self-hosted-deployments).
   in readable form on Cloudflare, which encrypts its disks. We, and anyone who
   gains control of our Cloudflare account, can read them. End-to-end
   encryption is planned; it is not available yet.
-- The AI assistant sends your request and a summary of your model to an
-  outside AI provider, which may keep it or train on it.
+- Once you allow it, the AI assistant sends your request and a summary of your
+  model through OpenRouter to an AI model host under zero data retention,
+  which does not store it or train on it.
 - Optional analytics are off until you turn them on. Event payloads and
   published aggregates exclude identifiers and model contents; the separate
   Cloud account statistics consent record stores your account ID and expiry.
@@ -259,16 +260,22 @@ An account is needed to save a personal provider key or provider preference.
 
 Raw imported STEP files and meshes are not sent.
 
-**Who receives it.** The built-in assistant on the hosted service uses
-OpenRouter, which routes the request to a model provider (today a free model
-from MiniMax). **OpenRouter and the model provider may keep this data, or use
-it for training and service improvement, under their own policies.** Free
-models are more likely to do so. Do not send sensitive or confidential designs
-to the assistant. Settings → AI Assistant shows which provider applies and links to its
-policy.
+**Who receives it.** The built-in assistant on the hosted service sends
+requests through OpenRouter to the host of one selected model, for Free and
+Premium alike. Each request is pinned to a host that OpenRouter lists under
+zero data retention: the host does not store your request or the reply, and
+does not train on them. If that host is unavailable, the request is refused
+rather than sent to another host. OpenRouter processes each request in
+transit to pass it on. The model can change, and Settings → AI Assistant shows
+which one applies, with a link to OpenRouter's data policies.
 
 If you add your own API key, requests go through our server to the provider
-and model you chose, under that provider's terms, data policy and charges.
+and model you chose, and that provider's terms, data policy and charges decide
+whether it keeps them or trains on them.
+
+**It asks first.** The built-in assistant sends nothing until you allow it,
+once, for your account. You can choose "Don't use AI" instead, and change your
+answer at any time in Settings → AI Assistant.
 
 **What we keep.** We do not store your prompts, conversations or the model's
 replies on the server. Your conversation history stays in your browser. We
@@ -361,11 +368,11 @@ We do not sell personal data, and we do not share it for advertising.
 
 **Service providers** that process data for us:
 
-| Provider                      | What it does                                                                                                 | Data                                                                                |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
-| Cloudflare                    | Hosting, network, database, file storage, collaboration rooms, sign-in and invitation email, Turnstile, logs | Everything the hosted service stores or receives, including IP addresses in transit |
-| OpenRouter and model provider | Built-in AI assistant                                                                                        | Assistant requests (section 7)                                                      |
-| `[OTHER, IF ANY]`             | `[ROLE]`                                                                                                     | `[DATA]`                                                                            |
+| Provider                                        | What it does                                                                                                 | Data                                                                                |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
+| Cloudflare                                      | Hosting, network, database, file storage, collaboration rooms, sign-in and invitation email, Turnstile, logs | Everything the hosted service stores or receives, including IP addresses in transit |
+| OpenRouter and model host (zero data retention) | Built-in AI assistant                                                                                        | Assistant requests (section 7)                                                      |
+| `[OTHER, IF ANY]`                               | `[ROLE]`                                                                                                     | `[DATA]`                                                                            |
 
 **Legal reasons.** We may disclose data if the law requires it. Because cloud
 projects are not end-to-end encrypted today, we are able to read stored

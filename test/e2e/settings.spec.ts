@@ -173,7 +173,9 @@ test(
       settings.getByText(/Free to use, with usage limits/)
     ).toBeVisible();
     await expect(
-      settings.getByText(/may keep them or use them for training/)
+      settings.getByText(
+        /That provider’s data policy decides whether it keeps them or uses them for training/
+      )
     ).toBeVisible();
     await expect(
       settings.getByRole('link', { name: 'OpenRouter data policies' })

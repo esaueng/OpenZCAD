@@ -90,6 +90,12 @@ export const ASSISTANT_CONSENT_FIELDS_BY_COPY_VERSION: Readonly<
   3: {
     request: ASSISTANT_CONSENT_REQUEST_FIELDS,
     digest: ASSISTANT_CONSENT_DIGEST_FIELDS
+  },
+  // L19 follow-up: the same fields. The copy now says the built-in route
+  // keeps no data and trains on none, for Free and Premium alike.
+  4: {
+    request: ASSISTANT_CONSENT_REQUEST_FIELDS,
+    digest: ASSISTANT_CONSENT_DIGEST_FIELDS
   }
 };
 
@@ -207,5 +213,13 @@ export const ASSISTANT_CONSENT_TRANSIT =
  */
 export const ASSISTANT_CONSENT_RETENTION =
   'Through OpenRouter, it goes only to providers whose policy is not to train on or store prompts, though a provider may still keep it for a while to check for abuse. OpenAI is asked not to store it, apart from its own abuse monitoring. Any other provider’s terms decide what it keeps.';
+/**
+ * What the provider may keep on the deployment's zero-data-retention route
+ * (every plan on OpenZCAD's own servers): one endpoint per model, pinned
+ * with `zdr: true` and `data_collection: 'deny'`, with no fallback to
+ * another host. OpenRouter itself still handles the request in transit.
+ */
+export const ASSISTANT_CONSENT_ZERO_DATA_RETENTION =
+  'OpenRouter passes it to the model’s host under zero data retention: the host doesn’t store your request or the reply, or train on them. OpenRouter processes the request in transit to pass it on.';
 export const ASSISTANT_CONSENT_FINALITY =
   'What has been sent cannot be recalled. Stopping only prevents later requests.';

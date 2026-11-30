@@ -92,7 +92,7 @@ describe('privacy policy page', () => {
     expect(document.querySelector('h1')?.textContent?.trim()).toBe(
       'Privacy policy'
     );
-    expect(pageText()).toContain('Effective November 18, 2026');
+    expect(pageText()).toContain('Effective November 30, 2026');
     // The security policy refuses analytics the edge could inject, and the
     // page says so instead of saying it allows them.
     expect(pageText()).toContain('blocks every other third-party script');
@@ -239,9 +239,23 @@ describe('privacy policy page', () => {
     expect(sectionText('account')).toContain(
       'never beyond 90 days after you signed in'
     );
-    // The provider is named as today's, because the deployment can change it.
-    expect(official.vars.AI_PROVIDER).toBe('openrouter');
-    expect(sectionText('assistant')).toContain('Today that is OpenRouter');
+    // Every plan's built-in requests take the zero-data-retention route;
+    // the policy says so, says what it covers, and asks first.
+    for (const config of ['wrangler.jsonc', 'wrangler.stable.jsonc']) {
+      const { vars } = wranglerConfig(resolve(REPO_ROOT, config));
+      expect(vars.AI_PROVIDER, config).toBe('openrouter');
+      expect(vars.AI_ZDR_MODEL, config).toBeTruthy();
+      expect(vars.AI_ZDR_PROVIDER_ORDER, config).toBeTruthy();
+      expect(vars.AI_ENCRYPTED_FREE_TRAINING_ENABLED, config).toBeUndefined();
+    }
+    const assistant = sectionText('assistant');
+    expect(assistant).toContain('for Free and Premium alike');
+    expect(assistant).toContain(
+      'the host does not store your request or the reply, and does not train on them'
+    );
+    expect(assistant).toContain('OpenRouter processes each request in transit');
+    expect(assistant).toContain('until you allow it, once, for your account');
+    expect(assistant).not.toMatch(/may keep this data, or use it for training/);
     expect(official.vars.GLIMPSE_BASIC_ENABLED).toBe('true');
     expect(sectionText('analytics')).toContain(
       'always on for the hosted service'

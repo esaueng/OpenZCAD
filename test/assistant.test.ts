@@ -1391,10 +1391,9 @@ describe('assistant integration', () => {
   it('defaults hosted OpenRouter to free Nemotron and preserves the direct OpenAI default', () => {
     expect(DEFAULT_AI_PROVIDER).toBe('openrouter');
     expect(DEFAULT_OPENROUTER_MODEL).toBe('nvidia/nemotron-3.5-super-vl:free');
-    // Every checked-in configuration and the local template name the same
+    // Every self-hosting configuration and the local template name the same
     // model: one left on a withdrawn model would override the default.
     for (const file of [
-      'wrangler.jsonc',
       'apps/web/wrangler.jsonc',
       'wrangler.selfhost.example.jsonc',
       'apps/web/.dev.vars.example'
@@ -1402,6 +1401,19 @@ describe('assistant integration', () => {
       const text = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
       const match = /AI_MODEL"?\s*[:=]\s*"?([^"\s,]+)/.exec(text);
       expect(match?.[1], file).toBe(DEFAULT_OPENROUTER_MODEL);
+    }
+    // The official deployments serve every account the zero-data-retention
+    // route and set none of the free route's switches, which let NVIDIA log
+    // and train on prompts.
+    for (const file of ['wrangler.jsonc', 'wrangler.stable.jsonc']) {
+      const text = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+      expect(text, file).not.toMatch(/^\s*"AI_MODEL":/m);
+      expect(text, file).not.toMatch(/^\s*"AI_DEPLOYMENT_FREE_ENABLED":/m);
+      expect(text, file).not.toMatch(
+        /^\s*"AI_ENCRYPTED_FREE_TRAINING_ENABLED":/m
+      );
+      expect(text, file).not.toMatch(/^\s*"AI_PREMIUM_(MODEL|PROVIDER_ORDER)/m);
+      expect(text, file).toMatch(/^\s*"AI_ZDR_MODEL": "[^"]+",$/m);
     }
     expect(DEFAULT_AI_MODEL).toBe('gpt-6-luna');
   });
