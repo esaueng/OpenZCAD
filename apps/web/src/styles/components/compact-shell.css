@@ -2821,17 +2821,18 @@
 
 @container compact-header (max-width: 429.98px) {
   /* A crowded phone header (a refused edit, a warning count): the mode pill
-     keeps its icon and chevron, a finger's width, and its name stays its
-     accessible name; the project name keeps its room. */
+     is its icon alone, a finger's width, and its name stays its accessible
+     name; the project name keeps its room. */
   .compact-header:has(> .compact-refusal-chip, > .compact-warning-badge)
-    .compact-mode-label {
+    :is(.compact-mode-label, .compact-mode-chevron) {
     display: none;
   }
 
   .compact-header:has(> .compact-refusal-chip, > .compact-warning-badge)
     .compact-mode-button {
-    gap: 2px;
-    padding: 0 8px;
+    width: var(--compact-target);
+    justify-content: center;
+    padding: 0;
   }
 
   .compact-header:has(> .compact-warning-badge) .compact-refusal-chip {

@@ -1555,7 +1555,7 @@ test('box selection releases the previous direct-edit target', async ({
   expect(facePoint).not.toBeNull();
   await page.mouse.click(facePoint!.x, facePoint!.y);
   await expect(page.locator('.selection-callout-chip')).toBeVisible();
-  await expect(status).toContainText('resize the body');
+  await expect(status).toContainText('Drag to resize');
   // A direct pick opens no card beside the Selection card.
   await expect(
     page.getByRole('region', { name: 'Feature inspector' })
@@ -1667,7 +1667,7 @@ test('the status bar names the one Escape exit, and one press takes it', async (
   expect(facePoint).not.toBeNull();
   await page.mouse.click(facePoint!.x, facePoint!.y);
   await expect(page.locator('.selection-callout-chip')).toBeVisible();
-  await expect(status).toContainText('resize the body');
+  await expect(status).toContainText('Drag to resize');
   // Selecting the face also opened the edit panel. Closing it and clearing
   // the selection are one press now, so the prompt names that one exit.
   await expect(status).toContainText('Esc clears the selection');
@@ -1959,6 +1959,10 @@ test('a shortcut still fires when a panel opened because you selected something'
   await expect(page.getByRole('form', { name: 'Move controls' })).toBeVisible();
 });
 
+/** The armed profile's drag hint, one profile or several. */
+const EXTRUDE_HINT =
+  /Drag the arrow off the plane to extrude the profile|Drag any of the \d+ arrows to extrude them together/;
+
 test('view keys still work after returning from the Extrude distance field', async ({
   page
 }) => {
@@ -2028,15 +2032,11 @@ test('view keys still work after returning from the Extrude distance field', asy
 
   // …and the armed profile selection survives the navigation keys: the
   // standing hint still offers the drag-arrow extrude.
-  await expect(page.getByRole('contentinfo')).toContainText(
-    'Drag the arrow off the plane to extrude the profile'
-  );
+  await expect(page.getByRole('contentinfo')).toContainText(EXTRUDE_HINT);
 
   // Escape clears the armed selection, exactly as the hint promises.
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('contentinfo')).not.toContainText(
-    'Drag the arrow off the plane to extrude the profile'
-  );
+  await expect(page.getByRole('contentinfo')).not.toContainText(EXTRUDE_HINT);
 });
 
 test('section view toggles, picks its plane in the panel, cuts exactly at rest, and cuts nothing from the model', async ({
