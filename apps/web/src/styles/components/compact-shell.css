@@ -275,7 +275,7 @@
   gap: 2px;
   padding: 6px;
   border: var(--border-thin);
-  border-radius: 16px;
+  border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
   box-shadow: var(--shadow-popover);
   z-index: var(--z-popover);
