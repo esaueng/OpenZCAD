@@ -970,9 +970,9 @@
 }
 
 .sketch-constraint-targets button[aria-pressed='true'] {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 .sketch-constraint-explanation,
@@ -1478,15 +1478,15 @@
   line-height: 1;
 }
 
-.text-style-toggles .toggle:hover {
+.text-style-toggles .toggle:not(.active):hover {
   color: var(--color-text);
   border-color: var(--color-border-strong, var(--color-border));
 }
 
 .text-style-toggles .toggle.active {
-  background: var(--color-accent-dim);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
   border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 .text-style-toggles .toggle:focus-visible {
@@ -1827,10 +1827,12 @@
 }
 
 /* The entity's construction toggle reads as on while it is construction. */
-.sketch-entity-construction[aria-pressed='true'] {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
+/* With .secondary, so its hover (two classes and a pseudo-class) cannot
+   outweigh it. */
+.secondary.sketch-entity-construction[aria-pressed='true'] {
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 /* The offset chip's value as its own button (beside the radius/diameter

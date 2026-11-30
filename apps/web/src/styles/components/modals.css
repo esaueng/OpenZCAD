@@ -1097,7 +1097,7 @@
   font-size: var(--fs-sm);
 }
 
-.export-dialog-presets button:hover:not(:disabled) {
+.export-dialog-presets button:not(.active):hover:not(:disabled) {
   background: var(--color-surface-hover);
   border-color: var(--color-border-strong);
 }
@@ -1108,8 +1108,9 @@
 }
 
 .export-dialog-presets button.active {
+  color: var(--color-on-accent);
+  background: var(--color-accent);
   border-color: var(--color-accent);
-  background: var(--color-accent-dim);
 }
 
 .export-dialog-custom {
@@ -2336,13 +2337,13 @@
   cursor: pointer;
 }
 
-.sharing-link-mode-option:hover {
+.sharing-link-mode-option:not(:has(input:checked)):hover {
   color: var(--color-text);
 }
 
 .sharing-link-mode-option:has(input:checked) {
-  color: var(--color-selected-text);
-  background: var(--color-selected-fill);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .sharing-link-mode-option:has(input:focus-visible) {

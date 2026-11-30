@@ -193,15 +193,15 @@
   cursor: pointer;
 }
 
-.assistant-head-action:hover:not(:disabled),
-.assistant-head-action:focus-visible {
+.assistant-head-action:not(.active):hover:not(:disabled),
+.assistant-head-action:not(.active):focus-visible {
   color: var(--color-text);
   background: var(--color-surface-hover);
 }
 
 .assistant-head-action.active {
-  color: var(--color-selected-text);
-  background: var(--color-selected-fill);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .assistant-head-action:disabled {

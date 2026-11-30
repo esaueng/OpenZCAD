@@ -247,14 +247,14 @@
 }
 
 .motion-speed:hover,
-.motion-toggle:hover:not(:disabled) {
+.motion-toggle:not([aria-pressed='true']):hover:not(:disabled) {
   background: var(--color-surface-hover);
   color: var(--color-text);
 }
 
 .motion-toggle[aria-pressed='true'] {
-  background: var(--color-accent-dim);
-  color: var(--color-selected-text);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .motion-toggle:disabled {
@@ -675,14 +675,14 @@
   cursor: pointer;
 }
 
-.assembly-player-toggle:hover {
+.assembly-player-toggle:not([aria-pressed='true']):hover {
   background: var(--color-surface-hover);
   color: var(--color-text);
 }
 
 .assembly-player-toggle[aria-pressed='true'] {
-  background: var(--color-accent-dim);
-  color: var(--color-selected-text);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 @media (max-width: 620px) {

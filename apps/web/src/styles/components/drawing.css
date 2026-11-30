@@ -733,15 +733,15 @@
   text-overflow: ellipsis;
 }
 
-.drawing-sheet-tab:hover {
+.drawing-sheet-tab:not(.active):hover {
   background: var(--color-surface-hover);
   color: var(--color-text);
 }
 
 .drawing-sheet-tab.active {
-  border-color: var(--color-border-strong);
-  background: var(--color-surface-2);
-  color: var(--color-text);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 .drawing-sheet-tab:focus-visible {

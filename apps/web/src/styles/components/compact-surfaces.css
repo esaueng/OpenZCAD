@@ -773,14 +773,20 @@
 /* A finger leaves :hover on the last row it touched, and a scroll drags it
    from row to row; a touch screen shows only the press. */
 @media (hover: none) {
-  .settings-page[data-shell='compact'] .settings-nav nav button:hover {
+  .settings-page[data-shell='compact']
+    .settings-nav
+    nav
+    button:not(.active):hover {
     color: var(--color-text-muted);
     background: transparent;
     border-color: transparent;
   }
 }
 
-.settings-page[data-shell='compact'] .settings-nav nav button:active {
+.settings-page[data-shell='compact']
+  .settings-nav
+  nav
+  button:not(.active):active {
   color: var(--color-text);
   background: var(--color-surface-2);
 }

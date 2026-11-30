@@ -542,3 +542,268 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
 .history-timeline .feature-row:is(.selected, .in-batch).is-dragging {
   transition-delay: 0s;
 }
+
+/* ── Other on toggles (U13 owner decisions 5 and 6) ───────────
+   A toggle that is on, a chosen chip or option, the current tab, section
+   or shelf: the solid accent, with what it holds in the on-accent colour,
+   as a chosen segment, an on rail button and a selected row are. Each
+   host's own hover, focus and open rules leave the on state alone. A
+   recommended-kind badge inverts on its chosen joint kind; a log level's
+   status dot keeps a surface ring. styles/primitivesContracts.test.ts
+   holds the list. */
+
+.assembly-pin.is-on,
+.assembly-kind-option.is-active,
+.assistant-head-action.active,
+.sketch-constraint-targets button[aria-pressed='true'],
+.text-style-toggles .toggle.active,
+.secondary.sketch-entity-construction[aria-pressed='true'],
+.keypad-units button.active,
+.plane-chip[aria-pressed='true'],
+.export-dialog-presets button.active,
+.sharing-link-mode-option:has(input:checked),
+.motion-toggle[aria-pressed='true'],
+.assembly-player-toggle[aria-pressed='true'],
+.settings-nav nav button.active,
+.activity-log-chip[aria-pressed='true'],
+.history-find-toggle[aria-pressed='true'],
+.history-find-related[aria-pressed='true'],
+.history-find-problems[aria-pressed='true'],
+.sketch-workflow-snaps button[aria-pressed='true'],
+.measurement-radial-toggle button.active,
+.measurement-readings button.active,
+.row-rollback.is-active,
+.row-visibility.is-active,
+.drawing-sheet-tab.active,
+.about-tabs button.is-active,
+.tweak-sheet-tabs > button[aria-pressed='true'],
+.start-shelf-tabs button.is-active,
+.start-folder-link.is-active,
+.analysis-segment[aria-checked='true'] {
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+}
+
+:is(
+    .assembly-pin.is-on,
+    .assembly-kind-option.is-active,
+    .assistant-head-action.active,
+    .sketch-constraint-targets button[aria-pressed='true'],
+    .text-style-toggles .toggle.active,
+    .secondary.sketch-entity-construction[aria-pressed='true'],
+    .keypad-units button.active,
+    .plane-chip[aria-pressed='true'],
+    .export-dialog-presets button.active,
+    .sharing-link-mode-option:has(input:checked),
+    .motion-toggle[aria-pressed='true'],
+    .assembly-player-toggle[aria-pressed='true'],
+    .settings-nav nav button.active,
+    .activity-log-chip[aria-pressed='true'],
+    .history-find-toggle[aria-pressed='true'],
+    .history-find-related[aria-pressed='true'],
+    .history-find-problems[aria-pressed='true'],
+    .sketch-workflow-snaps button[aria-pressed='true'],
+    .measurement-radial-toggle button.active,
+    .measurement-readings button.active,
+    .row-rollback.is-active,
+    .row-visibility.is-active,
+    .drawing-sheet-tab.active,
+    .about-tabs button.is-active,
+    .tweak-sheet-tabs > button[aria-pressed='true'],
+    .start-shelf-tabs button.is-active,
+    .start-folder-link.is-active,
+    .analysis-segment[aria-checked='true']
+  )
+  :not(input, select, textarea, .assembly-kind-suggested) {
+  color: inherit;
+}
+
+/* The kind the tool recommends keeps its badge, inverted on the fill. */
+.assembly-kind-option.is-active .assembly-kind-suggested {
+  color: var(--color-accent);
+  background: var(--color-on-accent);
+}
+
+/* A level's status dot (success, running, warning, error) keeps its hue on
+   a ring of the surface; the running dot is the accent itself. */
+.activity-log-chip[aria-pressed='true'] > i {
+  box-shadow: 0 0 0 2px var(--color-surface);
+}
+
+/* Keyboard focus on an on toggle: the on-accent ring, inside it. */
+:is(
+  .assembly-pin.is-on,
+  .assembly-kind-option.is-active,
+  .assistant-head-action.active,
+  .sketch-constraint-targets button[aria-pressed='true'],
+  .text-style-toggles .toggle.active,
+  .secondary.sketch-entity-construction[aria-pressed='true'],
+  .keypad-units button.active,
+  .plane-chip[aria-pressed='true'],
+  .export-dialog-presets button.active,
+  .sharing-link-mode-option:has(input:checked),
+  .motion-toggle[aria-pressed='true'],
+  .assembly-player-toggle[aria-pressed='true'],
+  .settings-nav nav button.active,
+  .activity-log-chip[aria-pressed='true'],
+  .history-find-toggle[aria-pressed='true'],
+  .history-find-related[aria-pressed='true'],
+  .history-find-problems[aria-pressed='true'],
+  .sketch-workflow-snaps button[aria-pressed='true'],
+  .measurement-radial-toggle button.active,
+  .measurement-readings button.active,
+  .row-rollback.is-active,
+  .row-visibility.is-active,
+  .drawing-sheet-tab.active,
+  .about-tabs button.is-active,
+  .tweak-sheet-tabs > button[aria-pressed='true'],
+  .start-shelf-tabs button.is-active,
+  .start-folder-link.is-active,
+  .analysis-segment[aria-checked='true']
+):focus-visible,
+.sharing-link-mode-option:has(input:checked):has(input:focus-visible) {
+  outline-color: var(--color-on-accent);
+  outline-offset: -2px;
+}
+
+/* A sheet dragged over the current tab still marks where it lands. */
+.drawing-sheet-tab.active.is-drop-target {
+  box-shadow: inset 2px 0 0 var(--color-on-accent);
+}
+
+/* Contrast themes keep the system highlight on the chosen link mode. */
+@media (forced-colors: active) {
+  .sharing-link-mode-option:has(input:checked) {
+    color: HighlightText;
+    background: Highlight;
+  }
+}
+
+/* On and off switch at once, by property (motion.css's default and its
+   eased-controls list; reduced motion's forced duration). */
+:is(
+  .assembly-pin,
+  .assembly-kind-option,
+  .assistant-head-action,
+  .sketch-constraint-targets button,
+  .text-style-toggles .toggle,
+  .sketch-entity-construction,
+  .keypad-units button,
+  .plane-chip,
+  .export-dialog-presets button,
+  .sharing-link-mode-option,
+  .motion-toggle,
+  .assembly-player-toggle,
+  .settings-nav nav button,
+  .activity-log-chip,
+  .history-find-toggle,
+  .history-find-related,
+  .history-find-problems,
+  .sketch-workflow-snaps button,
+  .measurement-radial-toggle button,
+  .measurement-readings button,
+  .row-rollback,
+  .row-visibility,
+  .drawing-sheet-tab,
+  .about-tabs button,
+  .tweak-sheet-tabs > button,
+  .start-shelf-tabs button,
+  .start-folder-link,
+  .analysis-segment
+),
+:is(
+    .assembly-pin,
+    .assembly-kind-option,
+    .assistant-head-action,
+    .sketch-constraint-targets button,
+    .text-style-toggles .toggle,
+    .sketch-entity-construction,
+    .keypad-units button,
+    .plane-chip,
+    .export-dialog-presets button,
+    .sharing-link-mode-option,
+    .motion-toggle,
+    .assembly-player-toggle,
+    .settings-nav nav button,
+    .activity-log-chip,
+    .history-find-toggle,
+    .history-find-related,
+    .history-find-problems,
+    .sketch-workflow-snaps button,
+    .measurement-radial-toggle button,
+    .measurement-readings button,
+    .row-rollback,
+    .row-visibility,
+    .drawing-sheet-tab,
+    .about-tabs button,
+    .tweak-sheet-tabs > button,
+    .start-shelf-tabs button,
+    .start-folder-link,
+    .analysis-segment
+  )
+  *,
+:is(
+    .assembly-pin,
+    .assembly-kind-option,
+    .assistant-head-action,
+    .sketch-constraint-targets button,
+    .text-style-toggles .toggle,
+    .sketch-entity-construction,
+    .keypad-units button,
+    .plane-chip,
+    .export-dialog-presets button,
+    .sharing-link-mode-option,
+    .motion-toggle,
+    .assembly-player-toggle,
+    .settings-nav nav button,
+    .activity-log-chip,
+    .history-find-toggle,
+    .history-find-related,
+    .history-find-problems,
+    .sketch-workflow-snaps button,
+    .measurement-radial-toggle button,
+    .measurement-readings button,
+    .row-rollback,
+    .row-visibility,
+    .drawing-sheet-tab,
+    .about-tabs button,
+    .tweak-sheet-tabs > button,
+    .start-shelf-tabs button,
+    .start-folder-link,
+    .analysis-segment
+  )
+  *::before,
+:is(
+    .assembly-pin,
+    .assembly-kind-option,
+    .assistant-head-action,
+    .sketch-constraint-targets button,
+    .text-style-toggles .toggle,
+    .sketch-entity-construction,
+    .keypad-units button,
+    .plane-chip,
+    .export-dialog-presets button,
+    .sharing-link-mode-option,
+    .motion-toggle,
+    .assembly-player-toggle,
+    .settings-nav nav button,
+    .activity-log-chip,
+    .history-find-toggle,
+    .history-find-related,
+    .history-find-problems,
+    .sketch-workflow-snaps button,
+    .measurement-radial-toggle button,
+    .measurement-readings button,
+    .row-rollback,
+    .row-visibility,
+    .drawing-sheet-tab,
+    .about-tabs button,
+    .tweak-sheet-tabs > button,
+    .start-shelf-tabs button,
+    .start-folder-link,
+    .analysis-segment
+  )
+  *::after {
+  transition-property: opacity, transform, translate, scale, width, height;
+}

@@ -1254,4 +1254,331 @@ describe('selected list rows', () => {
     expect(arrival?.body).toMatch(/animation:\s*oz-rise/);
     expect(arrival?.body).not.toMatch(/row-arrival/);
   });
+  describe('other on toggles', () => {
+    // Owner decisions 5 and 6: a toggle that is on, a chosen chip or
+    // option, the current tab, section or shelf is the solid accent with
+    // on-accent content. The tints stood about 1.2:1 from their ground.
+    const TOGGLES = [
+      ['assembly.css', '.assembly-pin.is-on', '.is-on'],
+      ['assembly.css', '.assembly-kind-option.is-active', '.is-active'],
+      ['assistant.css', '.assistant-head-action.active', '.active'],
+      [
+        'direct-manipulation.css',
+        ".sketch-constraint-targets button[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      [
+        'direct-manipulation.css',
+        '.text-style-toggles .toggle.active',
+        '.active'
+      ],
+      [
+        'direct-manipulation.css',
+        ".secondary.sketch-entity-construction[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      ['edit-control.css', '.keypad-units button.active', '.active'],
+      [
+        'inspector.css',
+        ".plane-chip[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      ['modals.css', '.export-dialog-presets button.active', '.active'],
+      [
+        'modals.css',
+        '.sharing-link-mode-option:has(input:checked)',
+        ':has(input:checked)'
+      ],
+      [
+        'motion-study.css',
+        ".motion-toggle[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      [
+        'motion-study.css',
+        ".assembly-player-toggle[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      ['settings.css', '.settings-nav nav button.active', '.active'],
+      [
+        'settings.css',
+        ".activity-log-chip[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      [
+        'sidebar.css',
+        ".history-find-toggle[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      [
+        'sidebar.css',
+        ".history-find-related[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      [
+        'sidebar.css',
+        ".history-find-problems[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      [
+        'sketch-mode.css',
+        ".sketch-workflow-snaps button[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      ['view-mode.css', '.measurement-radial-toggle button.active', '.active'],
+      ['view-mode.css', '.measurement-readings button.active', '.active'],
+      ['sidebar.css', '.row-rollback.is-active', '.is-active'],
+      ['viewport-overlays.css', '.row-visibility.is-active', '.is-active'],
+      ['drawing.css', '.drawing-sheet-tab.active', '.active'],
+      ['about.css', '.about-tabs button.is-active', '.is-active'],
+      [
+        'quiet-stage.css',
+        ".tweak-sheet-tabs > button[aria-pressed='true']",
+        "[aria-pressed='true']"
+      ],
+      ['start-screen.css', '.start-shelf-tabs button.is-active', '.is-active'],
+      ['start-screen.css', '.start-folder-link.is-active', '.is-active'],
+      [
+        'viewer.css',
+        ".analysis-segment[aria-checked='true']",
+        "[aria-checked='true']"
+      ]
+    ] as const;
+    const ON = TOGGLES.map(([, on]) => on);
+    /** The control itself, without its on state (or .secondary, a shared
+     *  button style the construction toggle also wears). */
+    const BASES = TOGGLES.map(([, on, token]) =>
+      on.slice(0, on.length - token.length).replace(/^\.secondary/, '')
+    );
+    /** `part` names `base` itself, not a class sharing its prefix. */
+    const namesBase = (part: string, base: string) => {
+      let at = part.indexOf(base);
+      while (at !== -1) {
+        const after = part.slice(at + base.length);
+        if (!/^[\w-]/.test(after)) return true;
+        at = part.indexOf(base, at + 1);
+      }
+      return false;
+    };
+
+    it.each(TOGGLES)('%s %s is the solid accent', (file, on) => {
+      const body =
+        rules(readFileSync(join(components, file), 'utf8')).find((entry) =>
+          parts(entry.selector).includes(on)
+        )?.body ?? '';
+      expect(body).toMatch(/background:\s*var\(--color-accent\)/);
+      expect(body).toMatch(/color:\s*var\(--color-on-accent\)/);
+    });
+
+    const paint = onRules.find(({ selector }) =>
+      parts(selector).includes('.assembly-pin.is-on')
+    );
+
+    it('paints every on toggle last, in on-state.css', () => {
+      expect(paint).toBeDefined();
+      expect(parts(paint!.selector).sort()).toEqual([...ON].sort());
+      expect(paint!.body).toMatch(/background:\s*var\(--color-accent\)/);
+      expect(paint!.body).toMatch(/color:\s*var\(--color-on-accent\)/);
+      // The construction toggle is also .secondary, whose hover weighs two
+      // classes and a pseudo-class.
+      expect(
+        compare(
+          specificity(
+            ".secondary.sketch-entity-construction[aria-pressed='true']"
+          ),
+          specificity('.secondary:hover:not(:disabled)')
+        )
+      ).toBeGreaterThanOrEqual(0);
+    });
+
+    it('hands what an on toggle holds the on-accent, but its own-ground parts', () => {
+      const held = onRules.find(
+        ({ selector }) =>
+          selector.includes('.assembly-pin.is-on') &&
+          /\)\s*:not\(input, select, textarea, \.assembly-kind-suggested\)$/.test(
+            selector
+          )
+      );
+      expect(held?.body).toMatch(/color:\s*inherit/);
+      const hosts = parts(/^:is\((.*)\)\s*:not\(/.exec(held!.selector)![1]!);
+      expect(hosts.sort()).toEqual([...ON].sort());
+      // The recommended-kind badge inverts; a level's dot keeps a ring.
+      expect(
+        onRules.find(
+          ({ selector }) =>
+            selector ===
+            '.assembly-kind-option.is-active .assembly-kind-suggested'
+        )?.body
+      ).toMatch(
+        /color:\s*var\(--color-accent\);\s*background:\s*var\(--color-on-accent\)/
+      );
+      expect(
+        onRules.find(
+          ({ selector }) =>
+            selector === ".activity-log-chip[aria-pressed='true'] > i"
+        )?.body
+      ).toMatch(/box-shadow:\s*0 0 0 2px var\(--color-surface\)/);
+    });
+
+    it('lets no hover, open, press or focus rule repaint an on toggle', () => {
+      const painting = sheets
+        .filter(({ name }) => name !== 'on-state.css')
+        .flatMap(({ name, css }) =>
+          rules(css).flatMap(({ selector, body }) =>
+            /(^|;)\s*(color|background(-color)?)\s*:/.test(body)
+              ? parts(selector)
+                  .filter((part) =>
+                    TOGGLES.some(
+                      ([, , token], index) =>
+                        /:hover|:focus-visible|:focus-within|:active|\.open\b|aria-expanded/.test(
+                          part
+                        ) &&
+                        namesBase(part, BASES[index]!) &&
+                        !part.includes(token)
+                    )
+                  )
+                  .map((part) => `${name}: ${part}`)
+              : []
+          )
+        );
+      expect(painting).toEqual([]);
+    });
+
+    it('lets no stylesheet tint an on toggle again', () => {
+      const tinted = sheets.flatMap(({ name, css }) =>
+        rules(css).flatMap(({ selector, body }) =>
+          /var\(--color-(selected-fill|accent-dim|selected-text)\)/.test(body)
+            ? parts(selector)
+                .filter((part) =>
+                  TOGGLES.some(
+                    ([, , token], index) =>
+                      namesBase(part, BASES[index]!) &&
+                      part.includes(token) &&
+                      !part.includes(`:not(${token}`)
+                  )
+                )
+                .map((part) => `${name}: ${part}`)
+            : []
+        )
+      );
+      expect(tinted).toEqual([]);
+    });
+
+    it('rings keyboard focus on an on toggle in the on-accent, inside it', () => {
+      const ring = onRules.find(
+        ({ selector, body }) =>
+          /outline-color:\s*var\(--color-on-accent\)/.test(body) &&
+          selector.includes('.assembly-pin.is-on')
+      );
+      expect(ring?.body).toMatch(/outline-offset:\s*-2px/);
+      const [list, sharing] = parts(ring!.selector);
+      expect(
+        parts(/^:is\((.*)\):focus-visible$/.exec(list!)![1]!).sort()
+      ).toEqual([...ON].sort());
+      expect(sharing).toBe(
+        '.sharing-link-mode-option:has(input:checked):has(input:focus-visible)'
+      );
+      // Heavier than any host's own focus ring.
+      const limit = specificity(list!);
+      const heavier = sheets
+        .filter(({ name }) => name !== 'on-state.css')
+        .flatMap(({ name, css }) =>
+          rules(css).flatMap(({ selector, body }) =>
+            /(^|;)\s*outline[\w-]*\s*:/.test(body)
+              ? parts(selector)
+                  .filter(
+                    (part) =>
+                      part.includes(':focus-visible') &&
+                      BASES.some((base) => namesBase(part, base)) &&
+                      compare(specificity(part), limit) >= 0
+                  )
+                  .map((part) => `${name}: ${part}`)
+              : []
+          )
+        );
+      expect(heavier).toEqual([]);
+    });
+
+    it('switches an on toggle and its contents at once', () => {
+      const optOut = onRules.find(
+        ({ selector, body }) =>
+          /transition-property:\s*opacity, transform/.test(body) &&
+          selector.includes('.assembly-pin,')
+      );
+      expect(optOut).toBeDefined();
+      const listed = parts(optOut!.selector);
+      expect(listed.length).toBe(4);
+      expect(parts(/^:is\((.*)\)$/.exec(listed[0]!)![1]!).sort()).toEqual(
+        [...new Set(BASES)].sort()
+      );
+      expect(listed[1]).toMatch(/\)\s*\*$/);
+      expect(listed[2]).toMatch(/\)\s*\*::before$/);
+      expect(listed[3]).toMatch(/\)\s*\*::after$/);
+      const limit = specificity(listed[0]!);
+      const easing = sheets
+        .filter(({ name }) => name !== 'on-state.css')
+        .flatMap(({ name, css }) =>
+          rules(css).flatMap(({ selector, body }) =>
+            [...body.matchAll(/transition(?:-property)?\s*:\s*([^;]+)/g)].some(
+              (m) => /color|background|\ball\b/.test(m[1]!)
+            )
+              ? parts(selector)
+                  .filter(
+                    (part) =>
+                      BASES.some((base) => namesBase(part, base)) &&
+                      compare(specificity(part), limit) > 0
+                  )
+                  .map((part) => `${name}: ${part}`)
+              : []
+          )
+        );
+      expect(easing).toEqual([]);
+    });
+
+    it('keeps the current sheet tab a drop target, and contrast themes their highlight', () => {
+      expect(
+        onRules.find(
+          ({ selector }) =>
+            selector === '.drawing-sheet-tab.active.is-drop-target'
+        )?.body
+      ).toMatch(/box-shadow:\s*inset 2px 0 0 var\(--color-on-accent\)/);
+      // The forced-colors rule follows the paint, so it is not overridden.
+      const forced = onState.lastIndexOf('@media (forced-colors: active)');
+      expect(forced).toBeGreaterThan(onState.indexOf('.assembly-pin.is-on,'));
+      expect(onState.slice(forced)).toMatch(
+        /\.sharing-link-mode-option:has\(input:checked\)\s*\{\s*color:\s*HighlightText;\s*background:\s*Highlight;/
+      );
+    });
+
+    it('sweeps every stylesheet for another tinted on state', () => {
+      // Left as they are, with reasons: the phone's own tray, tool tiles
+      // and mode items (their own pass); an assembly wizard's current step
+      // (progress, whose number is already the accent); the narrow Library
+      // strip's parent shelf (where the open folder lives, not the place
+      // itself); the activity log's newest entry (a marker, not a choice).
+      const LEFT = [
+        /^\.compact-/,
+        /\.compact-(tray|tool-tile|mode-item|tab|choice|menu-row|relation-chip|verb|filter-option|icon-button)\b/,
+        /^\.assembly-step\.is-active$/,
+        /\.start-shelf-tabs button\.is-parent/,
+        /^\.activity-log-entry\.current$/
+      ];
+      const ON_TOKEN =
+        /\.(active|is-on|is-active|on|is-selected|selected|current)\b|\[aria-(pressed|checked|selected)='true'\]|:checked/;
+      const tinted = sheets.flatMap(({ name, css }) =>
+        rules(css).flatMap(({ selector, body }) =>
+          /var\(--color-(selected-fill|accent-dim|selected-text)\)/.test(body)
+            ? parts(selector)
+                .filter(
+                  (part) =>
+                    ON_TOKEN.test(part.replace(/:not\([^)]*\)/g, '')) &&
+                    !LEFT.some((left) => left.test(part))
+                )
+                .map((part) => `${name}: ${part}`)
+            : []
+        )
+      );
+      expect(tinted).toEqual([]);
+    });
+  });
 });

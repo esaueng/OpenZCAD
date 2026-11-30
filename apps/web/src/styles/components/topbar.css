@@ -418,12 +418,6 @@
   border-color: var(--color-border-strong);
 }
 
-.icon-button.is-on {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
-  border-color: var(--color-accent-border);
-}
-
 .topbar-action {
   min-height: 30px;
   white-space: nowrap;
