@@ -21,8 +21,11 @@ import { desktopFetch } from './desktopBridge';
  * only what the Worker acts on readable, and the rest sealed under its
  * account key, which this page opens again.
  */
+// One function across module reloads, so a reloaded `api` reaches the same
+// Worker stub.
+const fetchStub = vi.hoisted(() => vi.fn());
 vi.mock('./desktopBridge', () => ({
-  desktopFetch: vi.fn(),
+  desktopFetch: fetchStub,
   isDesktopApp: () => false
 }));
 
@@ -432,6 +435,52 @@ describe('settings of an account whose library is encrypted', () => {
     const sealed = await openSettings(keys, sent.sealedSettings as string);
     expect(sealed?.assistant.provider).toBe('openrouter');
     expect(sealed?.assistant.customInstructions).toBe(SECRET);
+  });
+
+  it('reads the account again before merging onto a state stored without its readable copy', async () => {
+    const keys = {
+      accountKey: ACCOUNT_KEY,
+      userId: state.userId,
+      pins: { read: () => 0, write: () => undefined }
+    };
+    state.libraryEncrypted = true;
+    const sealedCopy = privateSettings();
+    sealedCopy.assistant.provider = 'openai';
+    const { record } = await sealSettings(keys, sealedCopy);
+    const readable = accountServerSettings(sealedCopy);
+    readable.assistant.provider = 'openrouter';
+    const patches = worker(() =>
+      response(readable, { sealedSettings: record })
+    );
+    const read = await api.getSettings();
+    // An older client stored this state: no readable copy.
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index)!;
+      if (!key.includes('settings.merge')) continue;
+      const stored = JSON.parse(localStorage.getItem(key)!) as Record<
+        string,
+        unknown
+      >;
+      delete stored.readable;
+      localStorage.setItem(key, JSON.stringify(stored));
+    }
+    vi.resetModules();
+    const upgraded = await import('./api');
+    state.account = { accountKey: ACCOUNT_KEY };
+    const edited = structuredClone(read.settings);
+    edited.general.defaultUnits = 'cm';
+    await upgraded.api.updateSettings({
+      settings: edited,
+      expectedRevision: 1
+    });
+
+    const sent = patches.at(-1)!;
+    expect((sent.settings as AppSettings).assistant.provider).toBe(
+      'openrouter'
+    );
+    const sealed = await openSettings(keys, sent.sealedSettings as string);
+    expect(sealed?.assistant.provider).toBe('openrouter');
+    expect(sealed?.general.defaultUnits).toBe('cm');
   });
 
   it('bases the route on what a later locked read shows once adopted', async () => {

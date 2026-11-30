@@ -1618,13 +1618,21 @@ async function writeAccountSettings(
   if (userId) dropOtherMergeStates(userId);
   const sealed = await sealedSettingsKeys(userId);
   let state = userId ? loadMergeState(userId) : null;
-  if (sealed && userId && state?.revision !== payload.expectedRevision) {
+  // A record kept without the Worker's readable copy beside it (a state
+  // stored before it was kept) cannot say which route is the account's.
+  const unreadable = (current: SettingsMergeState | null) =>
+    Boolean(current?.record) && !current?.readable;
+  if (
+    sealed &&
+    userId &&
+    (state?.revision !== payload.expectedRevision || unreadable(state))
+  ) {
     // The page's revision came from somewhere this device did not open the
     // record (a credential change answers with the settings too): read the
     // account first, so it never replaces a record it has not opened.
     await readAccountSettings();
     state = loadMergeState(userId);
-    if (state?.revision !== payload.expectedRevision) {
+    if (state?.revision !== payload.expectedRevision || unreadable(state)) {
       // Not refreshed to the revision this save names (the account moved
       // on, or the refresh could not tell whose it was): never seal over a
       // record this device has not opened. A conflict reads and retries.
