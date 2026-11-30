@@ -601,6 +601,40 @@ describe('assistant integration', () => {
     expect(assistantSafetyIdentifier('user_test', 1)).toBe('user_test#r1');
   });
 
+  it('takes the retry binding from the body, only on a retry', () => {
+    const base = { prompt: 'Model this', digest: input.digest };
+    const id = '11111111-1111-4111-8111-1111111111AA';
+    expect(
+      parseAssistantProposalRequest({
+        ...base,
+        retryAttempt: 1,
+        retryOf: id,
+        retryReason: 'preflight'
+      })
+    ).toMatchObject({
+      retryOf: id.toLowerCase(),
+      retryReason: 'preflight'
+    });
+    expect(parseAssistantProposalRequest(base)).not.toHaveProperty('retryOf');
+    expect(() =>
+      parseAssistantProposalRequest({ ...base, retryOf: id })
+    ).toThrow('"retryOf"');
+    expect(() =>
+      parseAssistantProposalRequest({
+        ...base,
+        retryAttempt: 1,
+        retryOf: 'not-an-id'
+      })
+    ).toThrow('"retryOf"');
+    expect(() =>
+      parseAssistantProposalRequest({
+        ...base,
+        retryAttempt: 1,
+        retryReason: 'because'
+      })
+    ).toThrow('"retryReason"');
+  });
+
   it('retries invalid structured output once with the retry marker set', async () => {
     const goodOutput = JSON.stringify({
       replyKind: 'message',

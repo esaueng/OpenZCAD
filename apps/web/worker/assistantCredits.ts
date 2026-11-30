@@ -8,12 +8,70 @@ import type { AccountTier, UserId } from '@openzcad/shared';
  * in the same D1 batch as the burst guard, so a refused request never
  * charges and a charged one always holds its row. One retry per message is
  * free: it binds to the charged row once, by the request id the first
- * attempt's response named. A failure the Worker sees on that retry (the
- * provider erred, stalled, timed out or answered with an invalid reply)
- * refunds the message; a reply the browser's exact preflight refused after
- * the retry is refunded when the browser asks, once per message and at most
+ * attempt's response named, and only when it sends the same request (its
+ * {@link assistantMessageFingerprint}). Each attempt's outcome is recorded
+ * as the Worker saw it. A message is refunded when every attempt failed at
+ * the provider (it erred, stalled, timed out or answered with an invalid
+ * reply), never after a reply was delivered; a reply the browser's exact
+ * preflight refused after the retry is refunded when the browser asks, once
+ * the retry has finished, once per message and at most
  * {@link MAX_CLIENT_REFUNDS_PER_MONTH} times a month.
  */
+
+/** The browser's retry appends what failed (`retryPrompt` there). */
+const RETRY_FEEDBACK_SUFFIX =
+  /\n\nThe previous reply failed: [^\n]*\nRegenerate the complete reply\.$/;
+
+/**
+ * The user's words of a prompt, without the failure text a retry appends.
+ * The appended text never holds a newline, so only the last one matches.
+ */
+export function retryBasePrompt(prompt: string): string {
+  return prompt.replace(RETRY_FEEDBACK_SUFFIX, '').trim();
+}
+
+/** JSON with object keys sorted, so equal values hash alike. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value)
+      .sort()
+      .filter((key) => (value as Record<string, unknown>)[key] !== undefined)
+      .map(
+        (key) =>
+          `${JSON.stringify(key)}:${canonicalJson((value as Record<string, unknown>)[key])}`
+      )
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+/**
+ * What a message sends, as a SHA-256 hex digest computed by the Worker: the
+ * prompt without a retry's appended failure text, the project digest, the
+ * history and the attachments. A retry binds only to a message with the
+ * same fingerprint, so a different prompt, project or attachment set is a
+ * new message, charged as one.
+ */
+export async function assistantMessageFingerprint(request: {
+  prompt: string;
+  digest: unknown;
+  history: unknown;
+  attachments: unknown;
+}): Promise<string> {
+  const bytes = new TextEncoder().encode(
+    canonicalJson({
+      prompt: retryBasePrompt(request.prompt),
+      digest: request.digest,
+      history: request.history,
+      attachments: request.attachments
+    })
+  );
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, '0')
+  ).join('');
+}
 
 /** Credits for one message: 1, or 3 when drawings are attached. */
 export function assistantCreditCost(attachmentCount: number): number {
@@ -101,6 +159,24 @@ export async function readAssistantCredits(
   return balanceFrom(row, allowance, now);
 }
 
+/** Whether Premium's hidden spend ceiling is reached this month. */
+export async function assistantSpendCeilingReached(
+  db: D1Database,
+  userId: UserId,
+  allowance: AssistantCreditAllowance,
+  now = Date.now()
+): Promise<boolean> {
+  if (allowance.costCeilingMicroUsd === undefined) return false;
+  const row = await db
+    .prepare(
+      `SELECT cost_microusd FROM ai_credit_usage
+       WHERE user_id = ? AND period = ?`
+    )
+    .bind(userId, creditPeriod(now))
+    .first<{ cost_microusd: number }>();
+  return Number(row?.cost_microusd ?? 0) >= allowance.costCeilingMicroUsd;
+}
+
 export function creditsExhaustedResponse(
   balance: AssistantCreditBalance,
   now = Date.now()
@@ -161,6 +237,8 @@ export function creditChargeStatements(
     userId: UserId;
     requestId: string;
     credits: number;
+    /** {@link assistantMessageFingerprint} of what the request sends. */
+    fingerprint: string;
     allowance: AssistantCreditAllowance;
     burst: BurstGuard;
     now: number;
@@ -199,8 +277,8 @@ export function creditChargeStatements(
     db
       .prepare(
         `INSERT INTO ai_credit_requests
-           (request_id, user_id, period, credits, created_at)
-         SELECT ?, ?, ?, ?, ?
+           (request_id, user_id, period, credits, created_at, fingerprint)
+         SELECT ?, ?, ?, ?, ?, ?
          WHERE EXISTS (
            SELECT 1 FROM ai_credit_usage
            WHERE user_id = ? AND period = ? AND last_request_id = ?
@@ -212,6 +290,7 @@ export function creditChargeStatements(
         period,
         input.credits,
         input.now,
+        input.fingerprint,
         input.userId,
         period,
         input.requestId
@@ -221,8 +300,10 @@ export function creditChargeStatements(
 
 /**
  * The statement binding a retry to the message it retries, to run in the
- * burst guard's batch: once per message, within the retry window, while the
- * message is unrefunded. It returns the charged row's id when it bound.
+ * burst guard's batch: once per message, for the same request (its
+ * fingerprint), within the retry window, while the message is unrefunded
+ * and, for Premium, while the month's spend is under its ceiling. It
+ * returns the charged row's id when it bound.
  */
 export function creditRetryStatement(
   db: D1Database,
@@ -230,26 +311,37 @@ export function creditRetryStatement(
     userId: UserId;
     retryOf: string;
     requestId: string;
+    fingerprint: string;
+    allowance: AssistantCreditAllowance;
     burst: BurstGuard;
     now: number;
   }
 ): D1PreparedStatement {
+  const ceiling = input.allowance.costCeilingMicroUsd ?? null;
   return db
     .prepare(
       `UPDATE ai_credit_requests SET retry_request_id = ?
-       WHERE request_id = ? AND user_id = ?
+       WHERE request_id = ? AND user_id = ? AND fingerprint = ?
          AND retry_request_id IS NULL AND refunded = 0
          AND created_at >= ? AND ${BURST_OK}
+         AND (? IS NULL OR COALESCE((
+           SELECT cost_microusd FROM ai_credit_usage
+           WHERE ai_credit_usage.user_id = ai_credit_requests.user_id
+             AND ai_credit_usage.period = ai_credit_requests.period
+         ), 0) < ?)
        RETURNING request_id, period`
     )
     .bind(
       input.requestId,
       input.retryOf,
       input.userId,
+      input.fingerprint,
       input.now - RETRY_WINDOW_MS,
       input.burst.requestLimit,
       input.burst.costLimit,
-      input.burst.bucket
+      input.burst.bucket,
+      ceiling,
+      ceiling
     );
 }
 
@@ -282,45 +374,61 @@ export type AssistantAttemptOutcome =
   | 'cancelled';
 
 /** Server-observed failures the provider caused. */
-const PROVIDER_FAILURES: ReadonlySet<AssistantAttemptOutcome> = new Set([
+const PROVIDER_FAILURES: readonly AssistantAttemptOutcome[] = [
   'invalid',
   'provider_error',
   'stalled',
   'timeout'
-]);
+];
+
+/** For SQL: the outcomes a first attempt failed with at the provider. */
+const PROVIDER_FAILURE_LIST = PROVIDER_FAILURES.map(
+  (outcome) => `'${outcome}'`
+).join(', ');
 
 /**
- * Whether this attempt's outcome refunds its message. A provider failure
- * refunds once the free retry is spent (this attempt was the retry); a
- * failure no retry can fix (the deployment is misconfigured) refunds at
- * once. A completed, refused, cancelled or over-long reply stays charged.
+ * Whether this attempt's outcome can refund its message. A provider failure
+ * can once the free retry is spent (this attempt was the retry); a failure
+ * no retry can fix (the deployment is misconfigured) can at once. A
+ * completed, refused, cancelled or over-long reply stays charged. A retry's
+ * failure refunds only when the first attempt failed at the provider too
+ * ({@link settleAssistantAttempt}), never after a delivered reply.
  */
 export function refundsMessage(
   outcome: AssistantAttemptOutcome,
   isRetry: boolean
 ): boolean {
   return (
-    outcome === 'config_error' || (isRetry && PROVIDER_FAILURES.has(outcome))
+    outcome === 'config_error' ||
+    (isRetry && PROVIDER_FAILURES.includes(outcome))
   );
 }
 
-/** Statements refunding one message the Worker saw fail. */
+/**
+ * Statements refunding one message the Worker saw fail. A retry's refund
+ * also needs the first attempt to have failed at the provider, as the
+ * Worker recorded it: a delivered first reply keeps its charge.
+ */
 function serverRefundStatements(
   db: D1Database,
   userId: UserId,
-  chargeRequestId: string
+  chargeRequestId: string,
+  isRetry: boolean
 ): D1PreparedStatement[] {
+  const firstFailed = isRetry
+    ? `AND first_outcome IN (${PROVIDER_FAILURE_LIST})`
+    : '';
   return [
     db
       .prepare(
         `UPDATE ai_credit_usage
          SET credits_used = MAX(0, credits_used - (
            SELECT credits FROM ai_credit_requests
-           WHERE request_id = ? AND user_id = ? AND refunded = 0
+           WHERE request_id = ? AND user_id = ? AND refunded = 0 ${firstFailed}
          ))
          WHERE user_id = ? AND period = (
            SELECT period FROM ai_credit_requests
-           WHERE request_id = ? AND user_id = ? AND refunded = 0
+           WHERE request_id = ? AND user_id = ? AND refunded = 0 ${firstFailed}
          )`
       )
       .bind(chargeRequestId, userId, userId, chargeRequestId, userId),
@@ -329,16 +437,18 @@ function serverRefundStatements(
         `UPDATE ai_credit_requests
          SET refunded = 1, refund_reason = 'server',
              retry_request_id = COALESCE(retry_request_id, 'none')
-         WHERE request_id = ? AND user_id = ? AND refunded = 0`
+         WHERE request_id = ? AND user_id = ? AND refunded = 0 ${firstFailed}`
       )
       .bind(chargeRequestId, userId)
   ];
 }
 
 /**
- * Records an admitted attempt's outcome against its message: the provider
- * spend it reported, and a refund when {@link refundsMessage} says so. Never
- * throws; a failure here is logged and leaves the charge as it was.
+ * Records an admitted attempt's outcome against its message: the outcome
+ * itself (first attempt or retry, once each), the provider spend it
+ * reported, and a refund when {@link refundsMessage} says so and, for a
+ * retry, the first attempt failed at the provider too. Never throws; a
+ * failure here is logged and leaves the charge as it was.
  */
 export async function settleAssistantAttempt(
   db: D1Database,
@@ -351,7 +461,19 @@ export async function settleAssistantAttempt(
     costMicroUsd?: number;
   }
 ): Promise<void> {
-  const statements: D1PreparedStatement[] = [];
+  const statements: D1PreparedStatement[] = [
+    db
+      .prepare(
+        input.isRetry
+          ? `UPDATE ai_credit_requests
+             SET retry_outcome = COALESCE(retry_outcome, ?)
+             WHERE request_id = ? AND user_id = ?`
+          : `UPDATE ai_credit_requests
+             SET first_outcome = COALESCE(first_outcome, ?)
+             WHERE request_id = ? AND user_id = ?`
+      )
+      .bind(input.outcome, input.chargeRequestId, input.userId)
+  ];
   const cost =
     input.costMicroUsd !== undefined &&
     Number.isFinite(input.costMicroUsd) &&
@@ -376,10 +498,14 @@ export async function settleAssistantAttempt(
   }
   if (refundsMessage(input.outcome, input.isRetry)) {
     statements.push(
-      ...serverRefundStatements(db, input.userId, input.chargeRequestId)
+      ...serverRefundStatements(
+        db,
+        input.userId,
+        input.chargeRequestId,
+        input.isRetry
+      )
     );
   }
-  if (statements.length === 0) return;
   try {
     await db.batch(statements);
   } catch {
@@ -401,8 +527,10 @@ export type ClientRefundResult =
 /**
  * Refunds a message whose reply the browser's exact preflight refused after
  * the free retry. The message must be this account's, charged this month
- * within {@link CLIENT_REFUND_WINDOW_MS}, retried and not yet refunded; the
- * account may claim at most {@link MAX_CLIENT_REFUNDS_PER_MONTH} a month.
+ * within {@link CLIENT_REFUND_WINDOW_MS}, not yet refunded, and its retry
+ * must have finished with a delivered reply (the only kind a browser's
+ * check can refuse); the account may claim at most
+ * {@link MAX_CLIENT_REFUNDS_PER_MONTH} a month.
  */
 export async function refundAssistantCredits(
   db: D1Database,
@@ -414,7 +542,8 @@ export async function refundAssistantCredits(
   const period = creditPeriod(now);
   const eligible = `SELECT 1 FROM ai_credit_requests
     WHERE request_id = ? AND user_id = ? AND period = ? AND refunded = 0
-      AND retry_request_id IS NOT NULL AND created_at >= ?`;
+      AND retry_request_id IS NOT NULL AND retry_outcome = 'completed'
+      AND created_at >= ?`;
   const since = now - CLIENT_REFUND_WINDOW_MS;
   const [, marked] = await db.batch([
     db
@@ -506,4 +635,84 @@ export async function aiCreditErasureStatements(
     db.prepare('DELETE FROM ai_credit_requests WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM ai_credit_usage WHERE user_id = ?').bind(userId)
   ];
+}
+
+/**
+ * The Worker's own stream event naming the attempt: its request id and, when
+ * credits were charged, how (`charged` for a new message, `retry` for its
+ * free retry). In the Worker's `openzcad.` namespace, which the stream gate
+ * never lets a provider event use.
+ */
+export const ASSISTANT_ATTEMPT_EVENT_TYPE = 'openzcad.attempt';
+
+const encoder = new TextEncoder();
+
+/**
+ * The attempt's request id and charge, carried in the response body as well
+ * as in headers: the macOS bridge and the iPad proxy forward a response's
+ * status, content type and body only, and without them a native retry would
+ * be charged as a new message and its refund never asked for. A stream
+ * starts with an {@link ASSISTANT_ATTEMPT_EVENT_TYPE} event; a JSON error
+ * gains `requestId` and `charge`. Anything else is returned as it is.
+ */
+export async function withAttemptMetadata(
+  response: Response,
+  requestId: string,
+  charge: 'charged' | 'retry' | undefined
+): Promise<Response> {
+  const type = response.headers.get('content-type') ?? '';
+  const headers = new Headers(response.headers);
+  headers.delete('content-length');
+  const init = {
+    status: response.status,
+    statusText: response.statusText,
+    headers
+  };
+  if (response.ok && response.body && type.startsWith('text/event-stream')) {
+    const head = encoder.encode(
+      `data: ${JSON.stringify({
+        type: ASSISTANT_ATTEMPT_EVENT_TYPE,
+        requestId,
+        ...(charge ? { charge } : {})
+      })}\n\n`
+    );
+    const reader = response.body.getReader();
+    let sentHead = false;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (!sentHead) {
+          sentHead = true;
+          controller.enqueue(head);
+          return;
+        }
+        const result = await reader.read();
+        if (result.done) controller.close();
+        else controller.enqueue(result.value);
+      },
+      cancel(reason) {
+        return reader.cancel(reason);
+      }
+    });
+    return new Response(body, init);
+  }
+  if (!response.ok && type.startsWith('application/json')) {
+    const text = await response.text();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text) as unknown;
+    } catch {
+      return new Response(text, init);
+    }
+    return new Response(
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? JSON.stringify({
+            ...parsed,
+            requestId,
+            ...(charge ? { charge } : {})
+          })
+        : text,
+      init
+    );
+  }
+  return response;
 }

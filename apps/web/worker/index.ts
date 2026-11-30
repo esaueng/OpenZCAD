@@ -166,9 +166,11 @@ import {
 } from './assistantRateLimit';
 import {
   assistantCreditCost,
+  assistantMessageFingerprint,
   readAssistantCredits,
   refundAssistantCredits,
   settleAssistantAttempt,
+  withAttemptMetadata,
   type AssistantAttemptOutcome
 } from './assistantCredits';
 import type {
@@ -586,22 +588,6 @@ function json(
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-/**
- * The request id a retry names, from `x-openzcad-retry-of`. Only a retry
- * (`retryAttempt: 1`) may name one; without it a request is a new message.
- */
-function assistantRetryOf(
-  request: Request,
-  retryAttempt: 0 | 1
-): string | undefined {
-  const value = request.headers.get('x-openzcad-retry-of')?.trim();
-  if (!value) return undefined;
-  if (retryAttempt !== 1 || !UUID_PATTERN.test(value)) {
-    throw new HttpError(400, 'Invalid assistant retry.');
-  }
-  return value.toLowerCase();
-}
 
 /** What an attempt that answered with an error did, for the ledger. */
 async function failedResponseOutcome(
@@ -1914,9 +1900,10 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     }
     const userId = identity.userId;
     await assertAccountNotErasing(env.DB, userId);
-    const { expectedConsent, ...payload } = parseAssistantProposalRequest(
-      await readJsonBody(request, MAX_ASSISTANT_PROPOSAL_BODY_BYTES)
-    );
+    const { expectedConsent, retryOf, retryReason, ...payload } =
+      parseAssistantProposalRequest(
+        await readJsonBody(request, MAX_ASSISTANT_PROPOSAL_BODY_BYTES)
+      );
     const consent = await assertAssistantProjectAllowed(
       env,
       identity,
@@ -1967,21 +1954,24 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         return assistantNotConfigured();
       }
     }
-    // The one free retry names the attempt it retries, by the request id
-    // that attempt's response carried; the ledger binds it once.
-    const retryOf = assistantRetryOf(request, payload.retryAttempt);
-    const retryReason = request.headers.get('x-openzcad-retry-reason');
+    // The one free retry names the attempt it retries (`retryOf`, by the
+    // request id that attempt's response carried); the ledger binds it once,
+    // and only to the same request, by what the Worker hashes here.
     const requestId = crypto.randomUUID();
+    const fingerprint = deploymentFunded
+      ? await assistantMessageFingerprint(payload)
+      : undefined;
     const permit = await acquireAssistantPermit(request, userId, env, {
       cost: assistantQuotaCost(payload.attachments.length, maxOutputTokens),
       leaseMs: assistant.runtime?.timeoutMs ?? timeoutFor(env),
       deploymentFunded,
       email: identity.email,
-      ...(deploymentFunded
+      ...(fingerprint
         ? {
             credits: {
               requestId,
               cost: assistantCreditCost(payload.attachments.length),
+              fingerprint,
               ...(retryOf ? { retryOf } : {})
             }
           }
@@ -2053,20 +2043,22 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       await permit.release();
       throw error;
     }
-    if (charge) {
+    const chargeLabel = charge
+      ? charge.isRetry
+        ? ('retry' as const)
+        : ('charged' as const)
+      : undefined;
+    if (chargeLabel) {
       // The browser asks for a refund only for a message that was charged.
-      response.headers.set(
-        'x-openzcad-credits',
-        charge.isRetry ? 'retry' : 'charged'
-      );
+      response.headers.set('x-openzcad-credits', chargeLabel);
     }
     if (!response.ok || !response.body) {
       await settle(await failedResponseOutcome(response));
       await permit.release();
-      return response;
+      return withAttemptMetadata(response, requestId, chargeLabel);
     }
     return permit.track(
-      response,
+      await withAttemptMetadata(response, requestId, chargeLabel),
       charge
         ? () => settle(settlement.outcome ?? 'cancelled', settlement.usage)
         : undefined

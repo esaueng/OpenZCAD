@@ -49,8 +49,14 @@ function stream(
   requestId: string,
   credits?: 'charged' | 'retry'
 ): Response {
+  // The Worker names the attempt in the stream as well as in headers,
+  // which a native host does not forward.
   return new Response(
     `data: ${JSON.stringify({
+      type: 'openzcad.attempt',
+      requestId,
+      ...(credits ? { charge: credits } : {})
+    })}\n\ndata: ${JSON.stringify({
       type: 'response.completed',
       response: { status: 'completed', output_text: JSON.stringify(reply) }
     })}\n\n`,
@@ -132,12 +138,13 @@ describe('the message’s one free retry', () => {
       kind: 'patch'
     });
     expect(sent).toHaveLength(2);
-    expect(sent[0]!.headers.has('x-openzcad-retry-of')).toBe(false);
+    expect(sent[0]!.body).not.toHaveProperty('retryOf');
+    expect(sent[0]!.body).not.toHaveProperty('retryReason');
     expect(sent[0]!.body.retryAttempt).toBe(0);
-    expect(sent[1]!.headers.get('x-openzcad-retry-of')).toBe(FIRST);
-    expect(sent[1]!.headers.get('x-openzcad-retry-reason')).toBe('provider');
     expect(sent[1]!.body).toMatchObject({
       retryAttempt: 1,
+      retryOf: FIRST,
+      retryReason: 'provider',
       // A provider failure retries the request unchanged.
       prompt: input.prompt
     });
@@ -164,8 +171,10 @@ describe('the message’s one free retry', () => {
       }
     );
     expect(check).toHaveBeenCalledTimes(2);
-    expect(sent[1]!.headers.get('x-openzcad-retry-of')).toBe(FIRST);
-    expect(sent[1]!.headers.get('x-openzcad-retry-reason')).toBe('preflight');
+    expect(sent[1]!.body).toMatchObject({
+      retryOf: FIRST,
+      retryReason: 'preflight'
+    });
     expect(sent[1]!.body.prompt).toBe(
       `${input.prompt}\n\nThe previous reply failed: Unknown identifier "wall_t".\nRegenerate the complete reply.`
     );
@@ -237,7 +246,7 @@ describe('the message’s one free retry', () => {
     await expect(streamAssistantReply(input)).resolves.toMatchObject({
       kind: 'patch'
     });
-    expect(sent[1]!.headers.get('x-openzcad-retry-reason')).toBe('invalid');
+    expect(sent[1]!.body.retryReason).toBe('invalid');
     expect(String(sent[1]!.body.prompt)).toContain(
       'The previous reply failed: '
     );
@@ -294,6 +303,74 @@ describe('the message’s one free retry', () => {
     // The reset is the 1st in UTC, whatever the viewer's zone.
     expect(formatCreditReset(credits.resetsAt)).toMatch(/\b1\b/);
     expect(sent).toHaveLength(1);
+  });
+});
+
+describe('through a native host', () => {
+  /**
+   * The macOS bridge and the iPad proxy forward a response's status,
+   * content type and body only, and a request's content type and body: what
+   * the retry and refund need must survive that.
+   */
+  function nativeStream(
+    reply: unknown,
+    requestId: string,
+    credits?: 'charged' | 'retry'
+  ): () => Response {
+    return () =>
+      new Response(stream(reply, requestId, credits).body, {
+        headers: { 'content-type': 'text/event-stream' }
+      });
+  }
+
+  it('keeps the retry binding and the refund without headers', async () => {
+    const sent = serve(
+      nativeStream(patchReply, FIRST, 'charged'),
+      nativeStream(patchReply, SECOND, 'retry')
+    );
+    const check = vi.fn().mockResolvedValue({
+      ok: false,
+      error: new Error('Refused.'),
+      feedback: 'Unknown identifier "wall_t".'
+    });
+    await expect(streamAssistantReply(input, { check })).rejects.toThrow(
+      'Refused.'
+    );
+    const proposals = sent.filter((request) =>
+      request.url.includes('proposals')
+    );
+    expect(proposals).toHaveLength(2);
+    expect(proposals[1]!.body).toMatchObject({
+      retryAttempt: 1,
+      retryOf: FIRST,
+      retryReason: 'preflight'
+    });
+    const refund = sent.find((request) => request.url.includes('refunds'));
+    expect(refund?.body).toEqual({ requestId: FIRST });
+  });
+
+  it('names the charged message of a provider error without headers', async () => {
+    const sent = serve(
+      () =>
+        Response.json(
+          {
+            error: 'Provider down.',
+            code: 'AI_UPSTREAM_ERROR',
+            requestId: FIRST,
+            charge: 'charged'
+          },
+          { status: 502 }
+        ),
+      nativeStream(patchReply, SECOND, 'retry')
+    );
+    await expect(streamAssistantReply(input)).resolves.toMatchObject({
+      kind: 'patch'
+    });
+    expect(sent[1]!.body).toMatchObject({
+      retryAttempt: 1,
+      retryOf: FIRST,
+      retryReason: 'provider'
+    });
   });
 });
 

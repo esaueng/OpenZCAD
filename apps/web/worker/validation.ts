@@ -113,6 +113,16 @@ export const MAX_ASSISTANT_PROPOSAL_BODY_BYTES =
   64 * 1024;
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
 
+export type AssistantRetryReason = 'provider' | 'invalid' | 'preflight';
+
+const RETRY_REASONS: ReadonlySet<unknown> = new Set([
+  'provider',
+  'invalid',
+  'preflight'
+]);
+const REQUEST_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 export interface AssistantProposalRequest {
   prompt: string;
   digest: CadDocumentDigest;
@@ -125,6 +135,16 @@ export interface AssistantProposalRequest {
    * retry can reach a different provider than the one that just failed.
    */
   retryAttempt: 0 | 1;
+  /**
+   * The request id of the attempt a retry retries, as that attempt's
+   * response named it: the credit ledger binds the retry to it once. Only a
+   * retry (`retryAttempt: 1`) may name one. In the body, not a header, so
+   * it survives the native hosts, which forward a request's body and
+   * content type only.
+   */
+  retryOf?: string;
+  /** Why the client retries; a provider failure moves Premium to its fallback. */
+  retryReason?: AssistantRetryReason;
   /**
    * Operation kinds the requesting client can parse. Absent from clients
    * built before negotiation existed; see `assistantEnvForClient`.
@@ -860,6 +880,24 @@ export function parseAssistantProposalRequest(
   ) {
     throw badRequest('"retryAttempt" must be 0 or 1.');
   }
+  const retryOf = record.retryOf;
+  if (
+    retryOf !== undefined &&
+    (record.retryAttempt !== 1 ||
+      typeof retryOf !== 'string' ||
+      !REQUEST_ID_PATTERN.test(retryOf))
+  ) {
+    throw badRequest('"retryOf" must be the request id a retry retries.');
+  }
+  const retryReason = record.retryReason;
+  if (
+    retryReason !== undefined &&
+    (record.retryAttempt !== 1 || !RETRY_REASONS.has(retryReason))
+  ) {
+    throw badRequest(
+      '"retryReason" must be provider, invalid or preflight on a retry.'
+    );
+  }
   const operations = record.operations;
   if (
     operations !== undefined &&
@@ -898,6 +936,10 @@ export function parseAssistantProposalRequest(
     history: parseAssistantHistory(record.history),
     attachments: parseAssistantAttachments(record.attachments),
     retryAttempt: record.retryAttempt === 1 ? 1 : 0,
+    ...(typeof retryOf === 'string' ? { retryOf: retryOf.toLowerCase() } : {}),
+    ...(retryReason === undefined
+      ? {}
+      : { retryReason: retryReason as AssistantRetryReason }),
     ...(operations ? { operations: operations as string[] } : {}),
     ...(customInstructions === undefined ? {} : { customInstructions })
   };

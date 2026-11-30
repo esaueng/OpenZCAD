@@ -6,6 +6,7 @@ import {
 } from '@openzcad/cloudflare-adapters';
 import type { UserId } from '@openzcad/shared';
 import {
+  assistantSpendCeilingReached,
   creditChargeStatements,
   creditPeriod,
   creditRetryStatement,
@@ -257,12 +258,14 @@ export async function acquireAssistantPermit(
     now?: number;
     /**
      * Monthly credits for a deployment-funded message (migration 0070):
-     * this attempt's request id, what the message costs, and for the one
-     * free retry the request id of the attempt it retries.
+     * this attempt's request id, what the message costs, the Worker's
+     * fingerprint of what it sends, and for the one free retry the request
+     * id of the attempt it retries.
      */
     credits?: {
       requestId: string;
       cost: number;
+      fingerprint: string;
       retryOf?: string;
     };
   }
@@ -388,6 +391,8 @@ export async function acquireAssistantPermit(
                   userId,
                   retryOf: credits.retryOf,
                   requestId: credits.requestId,
+                  fingerprint: credits.fingerprint,
+                  allowance,
                   burst,
                   now
                 })
@@ -396,6 +401,7 @@ export async function acquireAssistantPermit(
                 userId,
                 requestId: credits.requestId,
                 credits: credits.cost,
+                fingerprint: credits.fingerprint,
                 allowance,
                 burst,
                 now
@@ -429,14 +435,19 @@ export async function acquireAssistantPermit(
       );
       if (credits && !accountLimited && !charged) {
         await release();
+        // A retry Premium's spend ceiling refused is the month running out,
+        // said as such; any other unbound retry has no retry left.
+        const exhausted =
+          !credits.retryOf ||
+          (await assistantSpendCeilingReached(env.DB, userId, allowance, now));
         return {
           allowed: false,
-          response: credits.retryOf
-            ? retryNotAllowedResponse()
-            : creditsExhaustedResponse(
+          response: exhausted
+            ? creditsExhaustedResponse(
                 await readAssistantCredits(env.DB, userId, allowance, now),
                 now
               )
+            : retryNotAllowedResponse()
         };
       }
       if (accountLimited) {

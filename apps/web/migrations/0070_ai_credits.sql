@@ -22,14 +22,27 @@ CREATE TABLE IF NOT EXISTS ai_credit_usage (
 );
 
 -- One row per charged message. A retry binds to its row once
--- (`retry_request_id`) and is free; a refund happens at most once.
+-- (`retry_request_id`) and is free, and only when it sends the same request:
+-- `fingerprint` is the Worker's SHA-256 of the prompt (without the retry's
+-- appended failure text), project digest, history and attachments. Each
+-- attempt's outcome is recorded as the Worker saw it, so a refund follows
+-- only when every attempt failed (`first_outcome`) and a browser's claim
+-- only once the retry finished (`retry_outcome`). A refund happens at most
+-- once.
 CREATE TABLE IF NOT EXISTS ai_credit_requests (
   request_id TEXT PRIMARY KEY CHECK (length(request_id) BETWEEN 1 AND 64),
   user_id TEXT NOT NULL,
   period TEXT NOT NULL CHECK (length(period) = 7),
   credits INTEGER NOT NULL CHECK (credits > 0),
   created_at INTEGER NOT NULL,
+  fingerprint TEXT NOT NULL CHECK (length(fingerprint) = 64),
   retry_request_id TEXT,
+  first_outcome TEXT CHECK (
+    first_outcome IS NULL OR length(first_outcome) BETWEEN 1 AND 32
+  ),
+  retry_outcome TEXT CHECK (
+    retry_outcome IS NULL OR length(retry_outcome) BETWEEN 1 AND 32
+  ),
   refunded INTEGER NOT NULL DEFAULT 0 CHECK (refunded IN (0, 1)),
   refund_reason TEXT CHECK (
     refund_reason IS NULL OR refund_reason IN ('server', 'client')

@@ -79,15 +79,26 @@ const WORKER_REPLY_REJECTED_EVENT = 'openzcad.reply_rejected';
 export const INVALID_STRUCTURED_OUTPUT_MESSAGE =
   'The provider returned invalid structured output.';
 
-function safeRequestId(response: Response): string | undefined {
-  const value = response.headers.get('x-openzcad-request-id')?.trim();
-  return value &&
+function requestIdFrom(value: unknown): string | undefined {
+  const text = typeof value === 'string' ? value.trim() : undefined;
+  return text &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-      value
+      text
     )
-    ? value
+    ? text
     : undefined;
 }
+
+function safeRequestId(response: Response): string | undefined {
+  return requestIdFrom(response.headers.get('x-openzcad-request-id'));
+}
+
+/**
+ * Mirrors `ASSISTANT_ATTEMPT_EVENT_TYPE` in the Worker: the attempt's
+ * request id and charge, in the stream because the native hosts forward no
+ * response headers.
+ */
+const WORKER_ATTEMPT_EVENT = 'openzcad.attempt';
 
 function messageWithReference(
   message: string,
@@ -647,7 +658,8 @@ export async function streamAssistantReply(
   options: AssistantStreamOptions = {}
 ): Promise<AssistantReply> {
   // Set when the first response says the Worker charged credits for it
-  // (`x-openzcad-credits: charged`): only such a message can be refunded.
+  // (`x-openzcad-credits: charged`, or the same in the body for the native
+  // hosts): only such a message can be refunded.
   const first: AttemptRecord = {};
   try {
     return await streamAssistantReplyAttempt(
@@ -745,13 +757,7 @@ async function streamAssistantReplyAttempt(
         {
           method: 'POST',
           headers: {
-            'content-type': 'application/json',
-            // Ties the retry to the message it retries, so the Worker
-            // charges it nothing (and allows it once); never project data.
-            ...(retry?.requestId
-              ? { 'x-openzcad-retry-of': retry.requestId }
-              : {}),
-            ...(retry ? { 'x-openzcad-retry-reason': retry.reason } : {})
+            'content-type': 'application/json'
           },
           body: JSON.stringify({
             ...(request.consent
@@ -762,6 +768,11 @@ async function streamAssistantReplyAttempt(
             history: request.history ?? [],
             attachments: request.attachments ?? [],
             retryAttempt,
+            // Ties the retry to the message it retries, so the Worker
+            // charges it nothing (and allows it once); never project data.
+            // In the body: the native hosts forward no other headers.
+            ...(retry?.requestId ? { retryOf: retry.requestId } : {}),
+            ...(retry ? { retryReason: retry.reason } : {}),
             operations: CAD_PATCH_OPERATION_KINDS,
             // This device's own: an account whose library is encrypted keeps
             // them sealed, so the Worker no longer reads them from its settings.
@@ -787,16 +798,22 @@ async function streamAssistantReplyAttempt(
     }
     throw error;
   }
-  const requestId = safeRequestId(response);
-  if (record && response.headers.get('x-openzcad-credits') === 'charged') {
-    record.charged = true;
-  }
+  // In headers, and in the body for the native hosts, which drop them.
+  let requestId = safeRequestId(response);
+  const noteCharge = (charge: unknown) => {
+    if (record && charge === 'charged') record.charged = true;
+  };
+  noteCharge(response.headers.get('x-openzcad-credits'));
   if (!response.ok || !response.body) {
     const error = (await response.json().catch(() => null)) as {
       error?: string;
       code?: string;
       credits?: unknown;
+      requestId?: unknown;
+      charge?: unknown;
     } | null;
+    requestId ??= requestIdFrom(error?.requestId);
+    noteCharge(error?.charge);
     if (
       response.status === 409 &&
       error?.code === ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE
@@ -860,6 +877,16 @@ async function streamAssistantReplyAttempt(
         'The modeling assistant returned an invalid stream event.',
         requestId
       );
+    }
+    const event = parsed.event as Record<string, unknown> | null;
+    if (
+      event &&
+      typeof event === 'object' &&
+      event.type === WORKER_ATTEMPT_EVENT
+    ) {
+      requestId ??= requestIdFrom(event.requestId);
+      noteCharge(event.charge);
+      return;
     }
     const next = readAssistantEvent(parsed.event, output, requestId);
     output = next.text;

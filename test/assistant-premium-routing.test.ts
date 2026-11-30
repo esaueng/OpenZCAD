@@ -292,6 +292,36 @@ describe('Premium requests', () => {
     });
   });
 
+  it('record the spend of a fallback reply that breaks the contract', async () => {
+    captureFetch(() =>
+      Response.json({
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: { content: '{"replyKind":"patch"' }
+          }
+        ],
+        usage: { prompt_tokens: 900, completion_tokens: 300, cost: 0.0007 }
+      })
+    );
+    const settlement: AssistantStreamSettlement = {};
+    const response = await streamAssistantProposal(
+      input,
+      PREMIUM_ENV,
+      'user#r1',
+      undefined,
+      { premium: route, useFallback: true, settlement }
+    );
+    const text = await response.text();
+    expect(text).toContain('"code":"invalid_contract"');
+    // The output stays private; what it cost does not.
+    expect(text).not.toContain('replyKind');
+    expect(settlement).toEqual({
+      outcome: 'invalid',
+      usage: { costUsd: 0.0007, inputTokens: 900, outputTokens: 300 }
+    });
+  });
+
   it('leave Free and personal keys on their own route', async () => {
     const calls = captureFetch(() => completedStream());
     await (await streamAssistantProposal(input, PREMIUM_ENV, 'user')).text();
@@ -418,6 +448,31 @@ describe('stalled provider streams', () => {
     expect(await response.json()).toMatchObject({
       code: 'AI_UPSTREAM_STALLED'
     });
+  }, 10_000);
+
+  it('fail a provider error whose body never finishes', async () => {
+    let cancelled = false;
+    captureFetch(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              // A 503 that starts its body and then never ends it.
+              controller.enqueue(new TextEncoder().encode('{"error":'));
+            },
+            cancel() {
+              cancelled = true;
+            }
+          }),
+          { status: 503, headers: { 'content-type': 'application/json' } }
+        )
+    );
+    const started = Date.now();
+    const response = await streamAssistantProposal(input, env, 'user');
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ code: 'AI_UPSTREAM_ERROR' });
+    expect(cancelled).toBe(true);
   }, 10_000);
 
   it('end a request at its deadline even while events keep arriving', async () => {

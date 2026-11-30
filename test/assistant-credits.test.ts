@@ -11,8 +11,14 @@ import {
   readAssistantCredits,
   refundAssistantCredits,
   refundsMessage,
-  settleAssistantAttempt
+  settleAssistantAttempt,
+  ASSISTANT_ATTEMPT_EVENT_TYPE,
+  assistantMessageFingerprint,
+  retryBasePrompt,
+  withAttemptMetadata,
+  type AssistantAttemptOutcome
 } from '../apps/web/worker/assistantCredits';
+import { retryPrompt } from '../apps/web/src/lib/assistantStream';
 import { d1Database, migratedDatabase } from './d1-sqlite';
 
 /**
@@ -51,6 +57,29 @@ function setup(overrides: Partial<CloudflareEnv> = {}) {
   return { db, env };
 }
 
+const SAME_REQUEST = 'a'.repeat(64);
+const OTHER_REQUEST = 'b'.repeat(64);
+
+/** Records one attempt's outcome as the Worker would. */
+function settle(
+  db: D1Database,
+  id: string,
+  isRetry: boolean,
+  outcome: AssistantAttemptOutcome,
+  extra: { userId?: ReturnType<typeof toUserId>; costMicroUsd?: number } = {}
+) {
+  return settleAssistantAttempt(db, {
+    userId: extra.userId ?? user,
+    chargeRequestId: id,
+    period: '2026-11',
+    isRetry,
+    outcome,
+    ...(extra.costMicroUsd === undefined
+      ? {}
+      : { costMicroUsd: extra.costMicroUsd })
+  });
+}
+
 let sequence = 0;
 function requestId(): string {
   sequence += 1;
@@ -66,6 +95,8 @@ async function send(
     id?: string;
     userId?: ReturnType<typeof toUserId>;
     email?: string;
+    /** The Worker's hash of what the request sends. */
+    fingerprint?: string;
   } = {}
 ) {
   const id = options.id ?? requestId();
@@ -81,6 +112,7 @@ async function send(
       credits: {
         requestId: id,
         cost: assistantCreditCost(options.attachments ?? 0),
+        fingerprint: options.fingerprint ?? SAME_REQUEST,
         ...(options.retryOf ? { retryOf: options.retryOf } : {})
       }
     }
@@ -106,6 +138,99 @@ async function errorBody(permit: Awaited<ReturnType<typeof send>>['permit']) {
     body: (await permit.response.json()) as Record<string, unknown>
   };
 }
+
+describe('request fingerprints', () => {
+  const message = {
+    prompt: 'Make a box 20 wide',
+    digest: { projectId: 'proj_a', version: 3, features: [] },
+    history: [{ role: 'user', text: 'Hi' }],
+    attachments: [{ id: 'att_1', mediaType: 'image/png', dataBase64: 'AA==' }]
+  };
+
+  it('match a retry of the same request, whatever it appended', async () => {
+    const fingerprint = await assistantMessageFingerprint(message);
+    expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);
+    // The browser's own retry prompt, as the Worker trims it.
+    expect(
+      await assistantMessageFingerprint({
+        ...message,
+        prompt: retryPrompt(
+          message.prompt,
+          'Unknown identifier "wall_t".\nUse a parameter.'
+        ).trim()
+      })
+    ).toBe(fingerprint);
+    // Key order is not content.
+    expect(
+      await assistantMessageFingerprint({
+        ...message,
+        digest: { features: [], version: 3, projectId: 'proj_a' }
+      })
+    ).toBe(fingerprint);
+    expect(retryBasePrompt('Hi\n\nThe previous reply failed: x')).toBe(
+      'Hi\n\nThe previous reply failed: x'
+    );
+  });
+
+  it('differ for another prompt, project, history or attachment set', async () => {
+    const fingerprint = await assistantMessageFingerprint(message);
+    for (const changed of [
+      { ...message, prompt: 'Make a cylinder' },
+      { ...message, digest: { ...message.digest, projectId: 'proj_b' } },
+      { ...message, digest: { ...message.digest, version: 4 } },
+      { ...message, history: [] },
+      { ...message, attachments: [] },
+      {
+        ...message,
+        attachments: [{ ...message.attachments[0]!, dataBase64: 'AQ==' }]
+      }
+    ]) {
+      expect(await assistantMessageFingerprint(changed)).not.toBe(fingerprint);
+    }
+  });
+});
+
+describe('attempt metadata in the body', () => {
+  const id = '11111111-1111-4111-8111-111111111111';
+
+  it('starts a stream with the Worker’s attempt event', async () => {
+    const response = await withAttemptMetadata(
+      new Response('data: {"type":"response.completed"}\n\n', {
+        headers: { 'content-type': 'text/event-stream; charset=utf-8' }
+      }),
+      id,
+      'charged'
+    );
+    expect(await response.text()).toBe(
+      `data: ${JSON.stringify({ type: ASSISTANT_ATTEMPT_EVENT_TYPE, requestId: id, charge: 'charged' })}\n\n` +
+        'data: {"type":"response.completed"}\n\n'
+    );
+  });
+
+  it('names the attempt in a JSON error', async () => {
+    const response = await withAttemptMetadata(
+      Response.json(
+        { error: 'Down.', code: 'AI_UPSTREAM_ERROR' },
+        { status: 502 }
+      ),
+      id,
+      'retry'
+    );
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({
+      error: 'Down.',
+      code: 'AI_UPSTREAM_ERROR',
+      requestId: id,
+      charge: 'retry'
+    });
+    const uncharged = await withAttemptMetadata(
+      Response.json({ error: 'Down.' }, { status: 502 }),
+      id,
+      undefined
+    );
+    expect(await uncharged.json()).toEqual({ error: 'Down.', requestId: id });
+  });
+});
 
 describe('assistant credit periods', () => {
   it('are UTC calendar months that reset on the 1st at 00:00', () => {
@@ -284,6 +409,24 @@ describe('the free retry', () => {
     ).toBe('AI_RETRY_NOT_ALLOWED');
   });
 
+  it('binds only to a retry of the same request', async () => {
+    const { env } = setup();
+    const first = await send(env);
+    // Another prompt, project or attachment set is a new message.
+    const other = await errorBody(
+      (await send(env, { retryOf: first.id, fingerprint: OTHER_REQUEST }))
+        .permit
+    );
+    expect(other).toMatchObject({
+      status: 409,
+      body: { code: 'AI_RETRY_NOT_ALLOWED' }
+    });
+    expect(used()).toBe(1);
+    // The same request still has its retry.
+    expect((await send(env, { retryOf: first.id })).permit.allowed).toBe(true);
+    expect(used()).toBe(1);
+  });
+
   it('is allowed even when the month has just run out', async () => {
     const { env } = setup({ AI_MONTHLY_CREDITS: '1' });
     const first = await send(env);
@@ -311,6 +454,19 @@ describe('refunds', () => {
       expect(refundsMessage(outcome, true)).toBe(false);
     }
     expect(refundsMessage('config_error', false)).toBe(true);
+  });
+
+  it('never give back a message whose first reply succeeded', async () => {
+    const { env, db } = setup();
+    const first = await send(env);
+    await settle(db, first.id, false, 'completed');
+    // The browser's preflight refused the reply, so it retries; the retry
+    // then fails at the provider. The first reply was delivered.
+    await send(env, { retryOf: first.id });
+    for (const outcome of ['provider_error', 'config_error'] as const) {
+      await settle(db, first.id, true, outcome);
+    }
+    expect(used()).toBe(1);
   });
 
   it('give a failed retry’s message back exactly once', async () => {
@@ -356,6 +512,12 @@ describe('refunds', () => {
       await refundAssistantCredits(db, user, first.id, allowance, NOV_10)
     ).toMatchObject({ refunded: false, reason: 'not_eligible' });
     await send(env, { retryOf: first.id });
+    // Nor while the retry is still running: it has no result yet.
+    expect(
+      await refundAssistantCredits(db, user, first.id, allowance, NOV_10)
+    ).toMatchObject({ refunded: false, reason: 'not_eligible' });
+    expect(used()).toBe(1);
+    await settle(db, first.id, true, 'completed');
     const claimed = await refundAssistantCredits(
       db,
       user,
@@ -374,6 +536,7 @@ describe('refunds', () => {
     // Another account cannot claim it either.
     const second = await send(env);
     await send(env, { retryOf: second.id });
+    await settle(db, second.id, true, 'completed');
     expect(
       await refundAssistantCredits(db, other, second.id, allowance, NOV_10)
     ).toMatchObject({ refunded: false });
@@ -386,6 +549,7 @@ describe('refunds', () => {
     for (let i = 0; i < MAX_CLIENT_REFUNDS_PER_MONTH; i += 1) {
       const message = await send(env);
       await send(env, { retryOf: message.id });
+      await settle(db, message.id, true, 'completed');
       expect(
         (await refundAssistantCredits(db, user, message.id, allowance, NOV_10))
           .refunded
@@ -393,6 +557,7 @@ describe('refunds', () => {
     }
     const over = await send(env);
     await send(env, { retryOf: over.id });
+    await settle(db, over.id, true, 'completed');
     expect(
       await refundAssistantCredits(db, user, over.id, allowance, NOV_10)
     ).toMatchObject({ refunded: false, reason: 'limit_reached' });
@@ -403,6 +568,7 @@ describe('refunds', () => {
     const { env, db } = setup();
     const message = await send(env);
     await send(env, { retryOf: message.id });
+    await settle(db, message.id, true, 'completed');
     expect(
       await refundAssistantCredits(
         db,
@@ -443,6 +609,31 @@ describe('Premium spend ceiling', () => {
         )
         .get(first.id)
     ).toEqual({ cost_microusd: 10_000 });
+  });
+
+  it('applies to the free retry too', async () => {
+    const { env, db } = setup({ AI_PREMIUM_MONTHLY_COST_CEILING_USD: '0.01' });
+    const first = await send(env, { email: PREMIUM });
+    await settle(db, first.id, false, 'provider_error', {
+      costMicroUsd: 10_000
+    });
+    const retry = await errorBody(
+      (await send(env, { email: PREMIUM, retryOf: first.id })).permit
+    );
+    // Said as the month being used up, not as a spent retry.
+    expect(retry).toMatchObject({
+      status: 429,
+      body: {
+        code: 'AI_CREDITS_EXHAUSTED',
+        credits: { remaining: 0, plan: 'premium' }
+      }
+    });
+    const row = sqlite!
+      .prepare(
+        'SELECT retry_request_id FROM ai_credit_requests WHERE request_id = ?'
+      )
+      .get(first.id) as { retry_request_id: string | null };
+    expect(row.retry_request_id).toBeNull();
   });
 
   it('defaults to $1.50 and does not apply to Free', async () => {
@@ -494,7 +685,7 @@ describe('without migration 0070', () => {
         cost: 1,
         leaseMs: 5_000,
         now: NOV_10,
-        credits: { requestId: requestId(), cost: 1 }
+        credits: { requestId: requestId(), cost: 1, fingerprint: SAME_REQUEST }
       }
     );
     expect(permit.allowed).toBe(true);

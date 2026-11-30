@@ -29,7 +29,10 @@ import {
   translateAnthropicStream
 } from './assistantAnthropic';
 import { isPrivateHostname } from './privateNetwork';
-import { createProviderWatchdog } from './assistantStreamWatchdog';
+import {
+  createProviderWatchdog,
+  type ProviderWatchdog
+} from './assistantStreamWatchdog';
 import { matchesAssistantSchema } from './assistantJsonSchema';
 
 export const DEFAULT_AI_MODEL = 'gpt-6-luna';
@@ -1111,13 +1114,17 @@ function providerRequestId(response: Response): string | undefined {
 }
 
 async function readProviderFailure(
-  response: Response
+  response: Response,
+  /** Bounds the read: a stopped watchdog errors it. */
+  watchdog?: ProviderWatchdog
 ): Promise<ProviderFailureDetails> {
   const headerRequestId = providerRequestId(response);
   if (!response.body) {
     return headerRequestId ? { providerRequestId: headerRequestId } : {};
   }
-  const reader = response.body.getReader();
+  const reader = (
+    watchdog ? watchdog.watch(response.body, 'bytes') : response.body
+  ).getReader();
   const decoder = new TextDecoder();
   let totalBytes = 0;
   let text = '';
@@ -1215,20 +1222,38 @@ async function translateOpenRouterChatCompletion(
     typeof choice?.finish_reason === 'string'
       ? choice.finish_reason
       : undefined;
+  // OpenRouter's spend for this reply, for the Premium spend ceiling: read
+  // whatever the reply was, since an invalid one is billed too.
+  const usage = usageFrom(root?.usage);
+  const usageSnapshot = usage
+    ? {
+        usage: {
+          ...(usage.costUsd === undefined ? {} : { cost: usage.costUsd }),
+          ...(usage.inputTokens === undefined
+            ? {}
+            : { input_tokens: usage.inputTokens }),
+          ...(usage.outputTokens === undefined
+            ? {}
+            : { output_tokens: usage.outputTokens })
+        }
+      }
+    : {};
   if (
     finishReason !== 'length' &&
     typeof text === 'string' &&
     validateText &&
     !validateText(text)
   ) {
-    // Return only an allowlisted error. Invalid provider output is neither
-    // forwarded nor logged. The client's existing single retry obtains a new
-    // account quota permit and includes corrective instructions below.
+    // Return only an allowlisted error and the reply's usage. Invalid
+    // provider output is neither forwarded nor logged. The client's existing
+    // single retry obtains a new account quota permit and includes
+    // corrective instructions below.
     return new Response(
       `data: ${JSON.stringify({
         type: 'response.failed',
         response: {
           status: 'failed',
+          ...usageSnapshot,
           error: {
             code: 'invalid_contract',
             message:
@@ -1245,24 +1270,10 @@ async function translateOpenRouterChatCompletion(
       : typeof text === 'string'
         ? 'completed'
         : 'failed';
-  const usage = usageFrom(root?.usage);
   const responseSnapshot = {
     ...(upstreamResponseId ? { id: upstreamResponseId } : {}),
     status,
-    // OpenRouter's spend for this reply, for the Premium spend ceiling.
-    ...(usage
-      ? {
-          usage: {
-            ...(usage.costUsd === undefined ? {} : { cost: usage.costUsd }),
-            ...(usage.inputTokens === undefined
-              ? {}
-              : { input_tokens: usage.inputTokens }),
-            ...(usage.outputTokens === undefined
-              ? {}
-              : { output_tokens: usage.outputTokens })
-          }
-        }
-      : {}),
+    ...usageSnapshot,
     ...(typeof text === 'string' ? { output_text: text } : {}),
     ...(status === 'incomplete'
       ? { incomplete_details: { reason: 'max_output_tokens' } }
@@ -1270,9 +1281,7 @@ async function translateOpenRouterChatCompletion(
     // A reasoning model can spend the turn thinking and return no content.
     // Name that case so the client can say so instead of a generic failure;
     // an undecodable body stays generic.
-    ...(status === 'failed' && choice
-      ? { error: { code: 'empty_reply' } }
-      : {})
+    ...(status === 'failed' && choice ? { error: { code: 'empty_reply' } } : {})
   };
   const events = [
     ...(typeof text === 'string'
@@ -1830,7 +1839,7 @@ export async function streamAssistantProposal(
       !promptedSchema &&
       shouldUseOpenRouterChatFallback(provider, model, upstream.status)
     ) {
-      const details = await readProviderFailure(upstream);
+      const details = await readProviderFailure(upstream, watchdog);
       console.warn('AI Responses route unavailable; using strict fallback:', {
         requestId,
         provider: safeDiagnosticLabel(provider),
@@ -1887,8 +1896,10 @@ export async function streamAssistantProposal(
   }
 
   if (!upstream.ok || !upstream.body) {
+    // Read under both clocks: an error body that never ends must still end
+    // the request, so the attempt fails, settles and can be retried.
+    const failure = await readProviderFailure(upstream, watchdog);
     watchdog.dispose();
-    const failure = await readProviderFailure(upstream);
     console.error('AI Responses provider failed:', {
       requestId,
       provider: safeDiagnosticLabel(provider),
