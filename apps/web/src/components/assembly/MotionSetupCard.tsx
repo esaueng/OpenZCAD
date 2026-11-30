@@ -249,7 +249,7 @@ function MotionSetupForm({
           </div>
           <div className="assembly-setup-axis">
             <span
-              className="assembly-segmented"
+              className="assembly-segmented oz-segmented"
               role="group"
               aria-label={draft.move === 'slide' ? 'Slide along' : 'Turn about'}
             >
@@ -257,7 +257,9 @@ function MotionSetupForm({
                 <button
                   key={axis}
                   type="button"
-                  className={draft.axis === axis ? 'is-active' : undefined}
+                  className={
+                    draft.axis === axis ? 'oz-segment is-active' : 'oz-segment'
+                  }
                   aria-pressed={draft.axis === axis}
                   aria-label={`${motionSetupAxisLabel(axis)} axis`}
                   onClick={() => update({ axis })}

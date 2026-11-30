@@ -574,9 +574,7 @@ test('disables passkeys when WebAuthn is unavailable', async ({
   await expect(
     settings.getByRole('button', { name: 'Add passkey', exact: true })
   ).toBeDisabled();
-  await expect(
-    settings.getByText(/^Not available in this browser\./)
-  ).toBeVisible();
+  await expect(settings.getByText(/^Not available here\./)).toBeVisible();
   await expect(settings.getByText('Unlocked', { exact: true })).toBeVisible();
 });
 

@@ -305,12 +305,15 @@ for (const width of [1440, 390]) {
       const reset = page.getByRole('button', {
         name: 'Reset Scissors to the original'
       });
+      await sample.hover();
       await reset.click();
       await page
         .getByRole('alertdialog', { name: 'Reset the Scissors sample?' })
         .getByRole('button', { name: 'Reset sample' })
         .click();
-      await expect(reset).toHaveCount(0);
+      await expect(
+        page.getByText('Reset Scissors. It opens as the original.')
+      ).toBeVisible();
       await sample.click();
       await ready('30');
     }

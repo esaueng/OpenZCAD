@@ -214,8 +214,6 @@ button.command-rail:hover:not(:disabled, [aria-disabled='true'], .active),
  * border on hover, so they are not repeated here.)
  */
 .mode-switch-option:hover:not(:disabled):not(.active),
-.assembly-segmented > button:hover:not(.is-active),
-.tool-card-submode button:hover:not(:disabled):not(.active),
 .drawing-sheet-tab:hover:not(.active),
 .start-shelf-tabs button:hover:not(.is-active),
 .tweak-sheet-tabs > button:hover:not([aria-pressed='true']) {
@@ -324,7 +322,6 @@ html select:not([multiple]):not(.start-field *):not(.object-filter *):focus {
 .drawing-sheet-list-button:not(.active):not(:hover):not(:focus-visible),
 .keypad-units button:not(.active):not(:hover):not(:focus-visible),
 .command-flyout-more:not(:hover):not(:focus-visible) > span,
-.demo-action:not(:hover):not(:focus-visible),
 .start-shelf-action:not(:hover):not(:focus-visible),
 .start-tile-footer button:not(:hover):not(:focus-visible) {
   background: transparent;
@@ -344,7 +341,6 @@ html select:not([multiple]):not(.start-field *):not(.object-filter *):focus {
 .drawing-sheet-list-button:not(.active):is(:hover, :focus-visible),
 .keypad-units button:not(.active):is(:hover, :focus-visible),
 .command-flyout-more:is(:hover, :focus-visible) > span,
-.demo-action:is(:hover, :focus-visible):not(:disabled),
 .start-shelf-action:is(:hover, :focus-visible):not(:disabled),
 .start-tile-footer button:is(:hover, :focus-visible):not(:disabled) {
   background: var(--color-surface-hover);

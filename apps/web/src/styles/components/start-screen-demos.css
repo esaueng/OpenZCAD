@@ -37,16 +37,11 @@
     transform var(--dur-fast) var(--ease-out);
 }
 
-.demo-card:hover:not(:disabled),
 .demo-card:focus-visible {
   color: var(--color-text);
   border-color: var(--color-accent-border);
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3);
   transform: translateY(-1px);
-}
-
-.demo-card:active:not(:disabled) {
-  transform: translateY(0);
 }
 
 .demo-card-head {
@@ -152,10 +147,6 @@
   font-weight: var(--fw-medium);
 }
 
-.demo-card:hover:not(:disabled) .demo-card-cta {
-  color: var(--color-accent-hi);
-}
-
 @media (max-width: 720px) {
   .demo-list {
     grid-auto-flow: row;
@@ -193,7 +184,6 @@
     transform: none;
   }
 
-  .start-screen:not(.is-fresh) .demo-card:hover:not(:disabled),
   .start-screen:not(.is-fresh) .demo-card:focus-visible {
     background: var(--color-surface-2);
     box-shadow: none;
@@ -223,7 +213,6 @@
     border-radius: var(--radius-md);
   }
 
-  .start-screen:not(.is-fresh) .demo-card:hover:not(:disabled) .demo-card-icon,
   .start-screen:not(.is-fresh) .demo-card:focus-visible .demo-card-icon {
     color: var(--color-accent);
   }
@@ -261,54 +250,181 @@
   }
 }
 
-/* A sample opened before has an edited copy on this device: a copy to keep,
-   and a way back to the original, beside its entry. */
 .demo-item {
+  --demo-action-inset: 50px;
   position: relative;
   display: grid;
   min-width: 0;
 }
 
-.demo-actions {
+.demo-card-head {
+  padding-inline-end: var(--demo-action-inset);
+}
+
+.demo-actions-toggle {
   position: absolute;
-  top: 6px;
-  right: 6px;
-  display: flex;
-  gap: 2px;
-  opacity: 0;
-  transition: opacity var(--dur-fast) var(--ease-out);
+  inset-block-start: 4px;
+  inset-inline-end: 4px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: var(--color-text-subtle);
+  background: var(--color-surface);
+  border: var(--border-thin);
+  border-radius: var(--radius-md);
 }
 
-.demo-item:hover .demo-actions,
-.demo-item:focus-within .demo-actions {
-  opacity: 1;
+.demo-actions {
+  display: none;
 }
 
-@media (hover: none) {
-  .demo-actions {
-    opacity: 1;
-  }
+.demo-actions[data-open='true'] {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--sp-1);
+  padding-block-start: var(--sp-1);
 }
 
 .demo-action {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  color: var(--color-text-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  min-height: 44px;
+  padding: 4px;
+  color: var(--color-text);
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-sm);
 }
 
-.demo-action:hover:not(:disabled) {
-  color: var(--color-text);
+.demo-actions-toggle[aria-expanded='true'],
+.demo-action:focus-visible {
+  background: var(--color-surface-hover);
   border-color: var(--color-border-strong);
 }
 
 @media (min-width: 901px) {
+  .start-screen:not(.is-fresh) .demo-card {
+    min-height: 44px;
+  }
+
+  .start-screen:not(.is-fresh) .demo-actions-toggle {
+    inset-block-start: 0;
+  }
+}
+
+@media (any-hover: hover) and (any-pointer: fine) {
+  .demo-item[data-pointer-hover] .demo-card:hover:not(:disabled) {
+    color: var(--color-text);
+    border-color: var(--color-accent-border);
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3);
+    transform: translateY(-1px);
+  }
+
+  .demo-item[data-pointer-hover] .demo-card:hover:active:not(:disabled) {
+    transform: translateY(0);
+  }
+
+  .demo-item[data-pointer-hover]
+    .demo-card:hover:not(:disabled)
+    .demo-card-cta {
+    color: var(--color-accent-hi);
+  }
+
+  .demo-item {
+    --demo-action-inset: 54px;
+  }
+
+  .demo-actions-toggle {
+    display: none;
+  }
+
+  .demo-actions[data-open='false'] {
+    position: absolute;
+    inset-block-start: 6px;
+    inset-inline-end: 6px;
+    display: flex;
+    gap: 2px;
+    padding: 0;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--dur-fast) var(--ease-out);
+  }
+
+  .start-screen:not(.is-fresh) .demo-card {
+    min-height: 0;
+  }
+
+  .demo-item[data-pointer-hover] .demo-actions[data-open='false'],
+  .demo-item:has(:focus-visible) .demo-actions[data-open='false'] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .demo-actions[data-open='false'] .demo-action {
+    width: 24px;
+    height: 24px;
+    min-height: 0;
+    padding: 0;
+    color: var(--color-text-subtle);
+    background: transparent;
+    border-color: transparent;
+  }
+
+  .demo-action:is(:hover, :focus-visible):not(:disabled) {
+    color: var(--color-text);
+    background: var(--color-surface-hover);
+    border-color: var(--color-border-strong);
+  }
+
+  .demo-actions[data-open='false'] .demo-action svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  .demo-actions[data-open='false'] .demo-action-label {
+    display: none;
+  }
+}
+
+/* A touchscreen with a mouse can use either interaction on the same card. */
+@media (any-hover: hover) and (any-pointer: fine) and (any-pointer: coarse) {
+  .demo-item {
+    --demo-action-inset: 98px;
+  }
+
+  .demo-actions-toggle {
+    display: grid;
+  }
+
+  .demo-actions[data-open='false'] {
+    inset-inline-end: 50px;
+  }
+
+  .start-screen:not(.is-fresh) .demo-card {
+    min-height: 44px;
+  }
+}
+
+@media (min-width: 901px) and (any-hover: hover) and (any-pointer: fine) {
+  .start-screen:not(.is-fresh)
+    .demo-item[data-pointer-hover]
+    .demo-card:hover:not(:disabled) {
+    background: var(--color-surface-2);
+    box-shadow: none;
+    transform: none;
+  }
+
+  .start-screen:not(.is-fresh)
+    .demo-item[data-pointer-hover]
+    .demo-card:hover:not(:disabled)
+    .demo-card-icon {
+    color: var(--color-accent);
+  }
+
   .start-screen:not(.is-fresh) .demo-actions {
-    top: 50%;
-    transform: translateY(-50%);
+    inset-block-start: calc((100% - 24px) / 2);
   }
 }

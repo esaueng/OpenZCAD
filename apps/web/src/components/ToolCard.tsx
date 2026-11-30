@@ -206,7 +206,7 @@ export function ToolCard({
               // Toggle buttons, not tabs: there is no tab panel, and a tablist
               // promises arrow-key movement these never had.
               <span
-                className="tool-card-submode"
+                className="tool-card-submode oz-segmented"
                 role="group"
                 aria-label={`${model.title} mode`}
               >
@@ -223,7 +223,9 @@ export function ToolCard({
                           : action.label
                     }
                     title={action.disabledReason ?? action.note}
-                    className={action.active ? 'active' : undefined}
+                    className={
+                      action.active ? 'oz-segment active' : 'oz-segment'
+                    }
                     disabled={!action.enabled || model.phase === 'validating'}
                     onClick={() => onAction?.(action.id)}
                   >

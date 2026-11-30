@@ -172,7 +172,7 @@ function reportFrames(
 async function openHeatSink(page: Page) {
   await stubApi(page);
   await page.goto('/');
-  await page.getByRole('button', { name: /Heat Sink/ }).click();
+  await page.getByRole('button', { name: /^Open demo: Heat Sink/ }).click();
   const canvas = page.locator('.viewer-host canvas');
   await expect(canvas).toBeVisible({ timeout: 120_000 });
   await expect(page.getByRole('button', { name: /^Fillet/ })).toBeEnabled({
@@ -189,7 +189,7 @@ async function openHeatSink(page: Page) {
 test('interaction probe', async ({ page }) => {
   await stubApi(page);
   await page.goto('/');
-  await page.getByRole('button', { name: /Heat Sink/ }).click();
+  await page.getByRole('button', { name: /^Open demo: Heat Sink/ }).click();
 
   const canvas = page.locator('.viewer-host canvas');
   await expect(canvas).toBeVisible({ timeout: 120_000 });
