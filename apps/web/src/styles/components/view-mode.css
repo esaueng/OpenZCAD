@@ -296,7 +296,7 @@
   cursor: pointer;
 }
 
-.view-mode-button:hover {
+.view-mode-button:hover:not(.active) {
   color: var(--color-text);
   background: var(--color-surface-hover);
 }

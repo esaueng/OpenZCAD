@@ -58,9 +58,10 @@
   .sketch-modify-item,
   .sketch-type-tile,
   .command-tile
-)[class] {
-  /* [class] lifts this over motion.css's list of eased controls, which
-     names .rail-button at a plain class's weight and loads later. */
+) {
+  /* motion.css's eased-controls list no longer names .rail-button, so
+     this beats only the zero-weight :where(button) default, and holds
+     whether or not React leaves a class attribute on the button. */
   transition-property: box-shadow, opacity;
 }
 

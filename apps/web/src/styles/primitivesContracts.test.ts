@@ -314,58 +314,114 @@ describe('rail buttons that are on', () => {
     expect(body).toMatch(/color:\s*var\(--color-on-accent\)/);
   });
 
-  it('lets no later hover or open rule repaint an on button', () => {
-    // Draw's armed tool looked off while the pointer stayed on it: its
-    // hover rule came after the on rule and did not exclude it.
-    const late: string[] = [];
-    for (const [file, on] of RAIL_ON) {
-      const list = rules(readFileSync(join(components, file), 'utf8'));
-      const at = list.findIndex((entry) => entry.selector === on);
-      const token = /(\.active|\[aria-pressed='true'\])$/.exec(on)![1]!;
-      const base = on.slice(0, -token.length);
-      list.slice(at + 1).forEach(({ selector, body }) => {
-        for (const part of selector.split(',').map((p) => p.trim())) {
-          if (
-            part.startsWith(base) &&
-            /:hover|\.open\b/.test(part) &&
-            !part.includes(token) &&
-            !part.includes(token.replace(/^\./, '')) &&
-            /(^|;)\s*(color|background)\s*:/.test(body)
-          ) {
-            late.push(`${file}: ${part}`);
-          }
-        }
-      });
+  /** A selector list split at its top-level commas, not those in :not(). */
+  function parts(selector: string): string[] {
+    const out: string[] = [];
+    let depth = 0;
+    let start = 0;
+    for (let index = 0; index < selector.length; index += 1) {
+      const char = selector[index];
+      if (char === '(') depth += 1;
+      else if (char === ')') depth -= 1;
+      else if (char === ',' && depth === 0) {
+        out.push(selector.slice(start, index).trim());
+        start = index + 1;
+      }
     }
-    expect(late).toEqual([]);
+    return [...out, selector.slice(start).trim()];
+  }
+
+  const ON_TOKEN = /(\.active|\[aria-pressed='true'\])$/;
+  const bases = RAIL_ON.map(([, on]) => on.replace(ON_TOKEN, ''));
+  /** `part` selects `base` itself, not a class that merely shares its
+   *  prefix (.command-tile-pin is not .command-tile). */
+  const startsWithBase = (part: string, base: string) =>
+    part.startsWith(base) && !/^[\w-]/.test(part.slice(base.length));
+
+  it('paints every on button last, in on-state.css', () => {
+    // Host rules of equal weight that came later (the modify flyout's own
+    // item rule) repainted an armed item; on-state.css loads after every
+    // layout's rules.
+    const app = readFileSync(join(src, 'styles/app.css'), 'utf8');
+    expect(app.indexOf("'./components/on-state.css'")).toBeGreaterThan(
+      app.indexOf("'./components/compact-surfaces.css'")
+    );
+    const css = readFileSync(join(components, 'on-state.css'), 'utf8');
+    const paint = rules(css)[0]!;
+    for (const [, on] of RAIL_ON) {
+      expect(parts(paint.selector), on).toContain(on);
+    }
+    expect(parts(paint.selector)).toContain(
+      '.sketch-modify-flyout .sketch-modify-item.active'
+    );
+    expect(paint.body).toMatch(/background:\s*var\(--color-accent\)/);
+    expect(paint.body).toMatch(/color:\s*var\(--color-on-accent\)/);
+    // What an on button holds takes its colour, but for the two parts that
+    // keep their own ground.
+    const held = rules(css).find(({ selector }) =>
+      selector.includes(':not(.rail-count, .sketch-relation-name')
+    );
+    expect(held?.body).toMatch(/color:\s*inherit/);
+  });
+
+  it('lets no hover, open or focus rule repaint an on button', () => {
+    // In any stylesheet and at any weight: a more specific hover rule
+    // replaced an armed point relation's accent while the pointer was on
+    // it, and one after the on rule did the same in Draw.
+    const painting = sheets.flatMap(({ name, css }) =>
+      rules(css).flatMap(({ selector, body }) =>
+        /(^|;)\s*(color|background)\s*:/.test(body)
+          ? parts(selector)
+              .filter(
+                (part) =>
+                  /:hover|\.open\b|:focus-visible/.test(part) &&
+                  bases.some((base) => startsWithBase(part, base)) &&
+                  !/\.active|aria-pressed/.test(part)
+              )
+              .map((part) => `${name}: ${part}`)
+          : []
+      )
+    );
+    expect(painting).toEqual([]);
   });
 
   it('switches an on button at once, in every stylesheet', () => {
     // Colours that swap which is the lighter must not ease through equal
-    // luminance; primitives.css opts these out over motion.css's list.
-    const css = readFileSync(join(components, 'primitives.css'), 'utf8');
-    expect(css).toMatch(
-      /\.command-tile\s*\)\[class\]\s*\{[^}]*transition-property:\s*box-shadow, opacity/
-    );
-    const bases = RAIL_ON.map(([, on]) =>
-      on.replace(/(\.active|\[aria-pressed='true'\])$/, '')
+    // luminance. primitives.css opts these out; no later list may ease them
+    // again, whether or not React leaves a class attribute on the button.
+    const prim = readFileSync(join(components, 'primitives.css'), 'utf8');
+    expect(prim).toMatch(
+      /\.command-tile\s*\)\s*\{[^}]*transition-property:\s*box-shadow, opacity/
     );
     const easing = sheets
-      .filter(({ name }) => !['primitives.css', 'motion.css'].includes(name))
+      .filter(({ name }) => name !== 'primitives.css')
       .flatMap(({ name, css: sheet }) =>
         rules(sheet)
           .filter(
             ({ selector, body }) =>
               /transition(-property)?\s*:/.test(body) &&
-              selector
-                .split(',')
-                .some((part) =>
-                  bases.some((base) => part.trim().startsWith(base))
+              parts(selector).some((part) =>
+                bases.some(
+                  (base) =>
+                    part === base ||
+                    part.startsWith(`${base}:`) ||
+                    part.startsWith(`${base}.`) ||
+                    part.startsWith(`${base}[`)
                 )
+              )
           )
           .map(({ selector }) => `${name}: ${selector}`)
       );
     expect(easing).toEqual([]);
+  });
+
+  it("keeps a sketch relation's outside name on its own surface", () => {
+    const body =
+      rules(readFileSync(join(components, 'quiet-stage.css'), 'utf8')).find(
+        ({ selector }) =>
+          selector === '.sketch-relation.active .sketch-relation-name'
+      )?.body ?? '';
+    expect(body).toMatch(/color:\s*var\(--color-accent\)/);
   });
 
   it('inverts the view rail count badge on an on button', () => {

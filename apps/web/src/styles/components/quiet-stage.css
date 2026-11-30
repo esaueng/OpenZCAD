@@ -4839,7 +4839,7 @@ button.model-panel-grip[aria-expanded='true'] {
   white-space: nowrap;
 }
 
-.sketch-point-relation:hover:not(:disabled) {
+.sketch-point-relation:hover:not(:disabled, .active) {
   color: var(--color-text);
   background: var(--color-surface-2);
 }
@@ -5033,9 +5033,11 @@ button.model-panel-grip[aria-expanded='true'] {
   pointer-events: none;
 }
 
+/* The name hangs outside the button on its own surface, so it keeps
+   accent text there rather than the on-accent the button itself takes. */
 .sketch-relation.active .sketch-relation-name {
-  color: var(--color-on-accent);
-  border-color: transparent;
+  color: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 .visually-hidden {
