@@ -51,7 +51,7 @@ test('natural language selects a measured dimension, previews, applies and survi
     })
   );
   let calls = 0;
-  await page.route('**/api/assistant/proposals', async (route) => {
+  await page.route('**/api/assistant/proposals*', async (route) => {
     calls++;
     const request = route.request().postDataJSON() as {
       digest: { editCatalog: { candidates: EditCandidate[] } };
@@ -153,7 +153,7 @@ test('analyzes independent raised features and runs their direct action without 
     })
   );
   let providerCalls = 0;
-  await page.route('**/api/assistant/proposals', (route) => {
+  await page.route('**/api/assistant/proposals*', (route) => {
     providerCalls++;
     return route.abort();
   });

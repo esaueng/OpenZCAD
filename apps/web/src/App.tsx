@@ -17720,6 +17720,36 @@ export function App() {
     }
   }
 
+  /**
+   * The Worker refused a proposal whose route this page's copy of the
+   * account's settings chose (`ASSISTANT_ROUTE_MISMATCH`): another tab or
+   * device switched the account to or from a personal key. Reads the
+   * settings and the opt-in record again and shows what the account holds:
+   * the account's copy is taken over this device's when nothing here is
+   * waiting to be saved. Nothing is resent.
+   */
+  async function handleAssistantRouteMismatch() {
+    const account = sessionRef.current?.userId ?? null;
+    if (!account) return;
+    refreshBuiltInAssistantConsent(account, { fresh: true });
+    let remoteSettings: AppSettingsResponse;
+    try {
+      remoteSettings = await api.getSettings();
+    } catch {
+      // The refusal already says what happened; the next send asks again.
+      return;
+    }
+    if (sessionRef.current?.userId !== account) return;
+    accountSettingsRef.current = remoteSettings;
+    setAccountSettings(remoteSettings);
+    const controller = cloudSettingsAutosaveRef.current;
+    if (remoteSettings.synced && controller && !controller.hasPendingChanges) {
+      appSettingsRef.current = remoteSettings.settings;
+      setAppSettings(remoteSettings.settings);
+      controller.adoptSyncedSettings(remoteSettings.settings, remoteSettings);
+    }
+  }
+
   async function handleRequestLoginCode(email: string, turnstileToken: string) {
     setSettingsBusy(true);
     setSettingsMessage('Sending a sign-in code…');
@@ -45309,6 +45339,7 @@ export function App() {
               onDataConsentRefused={() =>
                 refreshBuiltInAssistantConsent(session?.userId ?? null)
               }
+              onRouteMismatch={() => void handleAssistantRouteMismatch()}
             />
           </ErrorBoundary>
         ) : null

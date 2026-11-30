@@ -139,6 +139,7 @@ import {
   parseCreateProjectRequest,
   parseAssistantProposalRequest,
   parseAssistantRetryBinding,
+  parseAssistantIntendedRoute,
   parseCompleteMultipartUploadRequest,
   parseCreateUploadSessionRequest,
   parseDuplicateProjectRequest,
@@ -312,6 +313,7 @@ import {
   PROJECT_SHELF_STATE_SEALED_CODE,
   E2EE_MIGRATION_CODES,
   ASSISTANT_DATA_CONSENT_REQUIRED_CODE,
+  ASSISTANT_ROUTE_MISMATCH_CODE,
   ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
   ENCRYPTED_PROJECT_ASSISTANT_UNAVAILABLE_CODE,
   holdsOnlyAccountServerSettings,
@@ -1918,11 +1920,10 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     const { expectedConsent, ...payload } = parseAssistantProposalRequest(
       await readJsonBody(request, MAX_ASSISTANT_PROPOSAL_BODY_BYTES)
     );
+    const query = new URL(request.url).searchParams;
     const { retryOf, retryReason, feedbackAppended } =
-      parseAssistantRetryBinding(
-        new URL(request.url).searchParams,
-        payload.retryAttempt
-      );
+      parseAssistantRetryBinding(query, payload.retryAttempt);
+    const intendedRoute = parseAssistantIntendedRoute(query);
     const consent = await assertAssistantProjectAllowed(
       env,
       identity,
@@ -1940,6 +1941,27 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       );
     }
     const assistant = await resolveUserAssistant(userId, env, identity.email);
+    // The Worker decides the route, from the account's saved settings, and
+    // the client states the one it means (review round 6): a tab whose copy
+    // of the settings is out of date (another tab switched the account to
+    // or from a personal key) is refused here, before any charge or
+    // dispatch, rather than reaching a provider its own gate never asked
+    // about. A request that states none, from an older client, is held to
+    // the built-in AI's opt-in below wherever the settings send it there.
+    if (
+      intendedRoute !== undefined &&
+      intendedRoute !==
+        (assistant.effective.source === 'personal' ? 'personal' : 'builtin')
+    ) {
+      return json(
+        {
+          error:
+            'Your AI assistant settings changed in another tab or on another device. Check them before sending again. Nothing was sent to the provider.',
+          code: ASSISTANT_ROUTE_MISMATCH_CODE
+        },
+        409
+      );
+    }
     if (!assistant.effective.configured) {
       return assistantNotConfigured();
     }

@@ -1231,10 +1231,14 @@ describe('review round 5: a decline always applies on the server', () => {
       consent: 'declined',
       revision: 3
     });
-    // A never-asked account starts its record with the decline.
+    // A never-asked account starts its record with the decline, given
+    // with the ticket its own read returned (review round 6).
     addAccount('user_second', 'second@example.com', 'second-session');
+    const first = await readConsent(route.env, 'second-session');
     expect(
-      await (await decline(route.env, 'second-session')).json()
+      await (
+        await decline(route.env, 'second-session', { ticket: first.ticket })
+      ).json()
     ).toMatchObject({ consent: 'declined', revision: 1 });
   });
 
@@ -1244,7 +1248,11 @@ describe('review round 5: a decline always applies on the server', () => {
     const here = await readConsent(route.env);
     const there = await readConsent(route.env, 'other-device');
     expect(tickets()).toEqual({ n: 2 });
-    expect((await decline(route.env)).status).toBe(200);
+    // With this session's own ticket, as the page sends it: the account
+    // has no record yet (review round 6).
+    expect(
+      (await decline(route.env, TOKEN, { ticket: here.ticket })).status
+    ).toBe(200);
     // Only the decline's own fresh ticket is left.
     expect(tickets()).toEqual({ n: 1 });
     for (const [token, read] of [
@@ -1281,12 +1289,17 @@ describe('review round 5: a decline always applies on the server', () => {
       }
     });
     await stalled.paused;
-    expect((await decline(route.env)).status).toBe(200);
+    // The page's ticket went with the "Use AI", so the decline carries
+    // none: with no record to store over it stores nothing (review round
+    // 6), but it still invalidates the ticket the stalled write holds.
+    const declined = await decline(route.env);
+    expect(declined.status).toBe(200);
+    expect(await declined.json()).toMatchObject({ consent: 'unasked' });
     stalled.release();
     expect((await allow).status).toBe(409);
     expect(await readConsent(route.env)).toMatchObject({
-      consent: 'declined',
-      revision: 1
+      consent: 'unasked',
+      revision: 0
     });
     expect((await propose(route.env)).status).toBe(403);
     expect(route.sent).toEqual([]);
@@ -1345,6 +1358,211 @@ describe('review round 5: a decline always applies on the server', () => {
     expect(
       sqlite!.prepare('SELECT consent, revision FROM ai_data_consents').get()
     ).toEqual({ consent: 'allowed', revision: 1 });
+  });
+});
+
+/**
+ * Review round 6, finding 1: the Worker decides which assistant a request
+ * reaches, from the account's saved settings, and refuses one whose stated
+ * route (`?route=builtin|personal`) they do not select, before any charge
+ * or dispatch.
+ */
+describe('review round 6: the Worker is the authority on the route', () => {
+  const ROUTE_MISMATCH = 'ASSISTANT_ROUTE_MISMATCH';
+  const charges = () =>
+    sqlite!.prepare('SELECT COUNT(*) AS n FROM ai_credit_requests').get();
+
+  it('refuses a stale tab’s personal-key send after another tab switched the account back to built-in AI', async () => {
+    // Tab A saved the switch to a personal key (a decline's save had
+    // failed before it, so the opt-in record still says "Use AI").
+    const route = setup(ZDR_VARS, { personal: true });
+    const baseline = await route.post('?route=personal');
+    expect(baseline.status, await baseline.clone().text()).toBe(200);
+    await baseline.text();
+    expect(route.sent).toHaveLength(1);
+    // Tab B switches the account back to the built-in AI.
+    await saveSettings(route.env, { credentialSource: 'deployment' });
+    // Tab A still holds `personal` and skips the built-in gate.
+    const stale = await route.post('?route=personal');
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ code: ROUTE_MISMATCH });
+    // Nothing reached the built-in provider, and nothing was charged.
+    expect(route.sent).toHaveLength(1);
+    expect(charges()).toEqual({ n: 0 });
+  });
+
+  it.each([
+    ['builtin', 'personal'],
+    ['personal', 'deployment']
+  ] as const)(
+    'refuses route=%s when the saved settings select %s',
+    async (stated, saved) => {
+      const route = setup(ZDR_VARS, { personal: saved === 'personal' });
+      const response = await route.post(`?route=${stated}`);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: ROUTE_MISMATCH });
+      expect(route.sent).toEqual([]);
+      expect(charges()).toEqual({ n: 0 });
+    }
+  );
+
+  it.each([
+    ['builtin', false],
+    ['personal', true]
+  ] as const)(
+    'serves route=%s when the saved settings select it',
+    async (stated, personal) => {
+      const route = setup(ZDR_VARS, { personal });
+      const response = await route.post(`?route=${stated}`);
+      expect(response.status, await response.clone().text()).toBe(200);
+      await response.text();
+      expect(route.sent).toHaveLength(1);
+    }
+  );
+
+  it('still holds a request that states no route, from an older client, to the opt-in', async () => {
+    const allowed = setup(ZDR_VARS);
+    const served = await allowed.post();
+    expect(served.status, await served.clone().text()).toBe(200);
+    await served.text();
+    sqlite?.close();
+    const unasked = setup(ZDR_VARS, { consent: null });
+    const refused = await unasked.post();
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({
+      code: ASSISTANT_DATA_CONSENT_REQUIRED_CODE
+    });
+    expect(unasked.sent).toEqual([]);
+  });
+
+  it('refuses a route it does not know', async () => {
+    const route = setup(ZDR_VARS);
+    const response = await route.post('?route=deployment');
+    expect(response.status).toBe(400);
+    expect(route.sent).toEqual([]);
+  });
+
+  it('checks the opt-in after the route: route=builtin without it is still refused', async () => {
+    const route = setup(ZDR_VARS, {
+      consent: {
+        consent: 'declined',
+        version: BUILT_IN_ASSISTANT_CONSENT_VERSION
+      }
+    });
+    const response = await route.post('?route=builtin');
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      code: ASSISTANT_DATA_CONSENT_REQUIRED_CODE
+    });
+    expect(route.sent).toEqual([]);
+  });
+});
+
+/**
+ * Review round 6, finding 2: a decline without its own credential's ticket
+ * only updates a record the account holds, so one replayed after erasure,
+ * under a later sign-in, never recreates the record or issues a ticket.
+ */
+describe('review round 6: a replayed decline recreates nothing', () => {
+  const rows = () =>
+    sqlite!.prepare('SELECT COUNT(*) AS n FROM ai_data_consents').get();
+  const tickets = () =>
+    sqlite!.prepare('SELECT COUNT(*) AS n FROM ai_data_consent_tickets').get();
+  const declineBody = (ticket?: string) => ({
+    consent: 'declined',
+    version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+    accountId: USER,
+    ...(ticket ? { ticket } : {})
+  });
+
+  it.each(['profile', 'all'] as const)(
+    'drops a native decline replayed after %s erasure and a new sign-in',
+    async (scope) => {
+      const route = setup(ZDR_VARS);
+      const env = {
+        ...route.env,
+        AUTH_OTP_PEPPER: 'free-zdr-otp-pepper',
+        PROJECT_STORAGE: emptyBucket,
+        PROJECT_ROOM: idleRooms
+      };
+      // The body the native host sends, with the ticket its read returned.
+      const { ticket } = await readConsent(env);
+      const deleted = await call(env, '/api/account/delete-data', {
+        method: 'POST',
+        body: { scope, confirmation: EMAIL }
+      });
+      expect(deleted.status, await deleted.clone().text()).toBe(200);
+      expect(rows()).toEqual({ n: 0 });
+      // The decline reaches the Worker after the erasure: 401.
+      const first = await call(env, CONSENT_PATH, {
+        method: 'PUT',
+        body: declineBody(ticket)
+      });
+      expect(first.status).toBe(401);
+      // The same account signs in again with a new credential, and the
+      // host replays the body.
+      signInAgain('fresh-session');
+      const replay = await call(env, CONSENT_PATH, {
+        method: 'PUT',
+        token: 'fresh-session',
+        body: declineBody(ticket)
+      });
+      expect(replay.status, await replay.clone().text()).toBe(200);
+      const body = (await replay.json()) as Record<string, unknown>;
+      expect(body).toMatchObject({ consent: 'unasked', revision: 0 });
+      expect(body).not.toHaveProperty('ticket');
+      expect(rows()).toEqual({ n: 0 });
+      expect(tickets()).toEqual({ n: 0 });
+      // Built-in AI stays blocked: the account is unanswered.
+      expect((await propose(env, 'fresh-session')).status).not.toBe(200);
+      expect(route.sent).toEqual([]);
+    }
+  );
+
+  it('still applies a decline over a record the account holds, ticket or not', async () => {
+    const route = setup(ZDR_VARS);
+    const response = await call(route.env, CONSENT_PATH, {
+      method: 'PUT',
+      body: declineBody()
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      consent: 'declined',
+      revision: 2,
+      ticket: TICKET_SHAPE
+    });
+    expect((await propose(route.env)).status).toBe(403);
+  });
+
+  it('leaves a never-answered account unanswered for a decline without its ticket', async () => {
+    const route = setup(ZDR_VARS, { consent: null });
+    addSession(USER, 'other-device');
+    // Another device's read: its ticket is not this credential's.
+    const elsewhere = await readConsent(route.env, 'other-device');
+    for (const ticket of [undefined, elsewhere.ticket]) {
+      const response = await call(route.env, CONSENT_PATH, {
+        method: 'PUT',
+        body: declineBody(ticket)
+      });
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as Record<string, unknown>;
+      expect(body).toMatchObject({ consent: 'unasked', revision: 0 });
+      expect(body).not.toHaveProperty('ticket');
+      expect(rows()).toEqual({ n: 0 });
+    }
+    // No ticket was issued, and the other device's was invalidated.
+    expect(tickets()).toEqual({ n: 0 });
+    // With this credential's own ticket, the decline starts the record.
+    const own = await readConsent(route.env);
+    const stored = await call(route.env, CONSENT_PATH, {
+      method: 'PUT',
+      body: declineBody(own.ticket)
+    });
+    expect(await stored.json()).toMatchObject({
+      consent: 'declined',
+      revision: 1,
+      ticket: TICKET_SHAPE
+    });
   });
 });
 

@@ -117,6 +117,18 @@ final class NativeSessionTests: XCTestCase {
         XCTAssertNoThrow(try ApiDestination.resolve(method: "GET", path: "/api/projects?cursor=a%20b", shareToken: nil))
     }
 
+    /// The assistant's route and retry binding travel in the query (review
+    /// round 6): the proxy forwards it to the Worker as the page sent it.
+    func testAssistantProposalsKeepTheirRouteQuery() throws {
+        for query in ["route=personal", "route=builtin&retryOf=6f1c2b8e-1d2a-4c3b-9a8f-0e1d2c3b4a59&retryReason=provider"] {
+            let proposal = try ApiDestination.resolve(method: "POST", path: "/api/assistant/proposals?\(query)",
+                                                      shareToken: nil)
+            XCTAssertEqual(proposal.url.absoluteString, "https://zcad.app/api/assistant/proposals?\(query)")
+            XCTAssertEqual(proposal.url.query, query)
+            XCTAssertFalse(proposal.isPublic)
+        }
+    }
+
     func testShareLinkReadsStayAnonymous() throws {
         let token = String(repeating: "s", count: 32)
         let read = try ApiDestination.resolve(method: "GET", path: "/api/share", shareToken: token)

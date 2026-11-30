@@ -284,6 +284,63 @@ describe('the built-in assistant’s opt-in', () => {
 });
 
 /**
+ * Review round 6, finding 1: the Worker refuses a request whose stated
+ * route the account's saved settings do not select. The panel shows why,
+ * resends nothing, and has the settings and the opt-in read again.
+ */
+describe('a route the account no longer selects', () => {
+  it('shows the refusal, sends nothing more, and reads the settings again', async () => {
+    const proposals: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: RequestInfo | URL) => {
+        const target = String(url instanceof Request ? url.url : url);
+        if (target.includes('/api/assistant/status')) {
+          return Response.json({ ...ZDR_STATUS, source: 'personal' });
+        }
+        if (target.includes('/api/assistant/proposals')) {
+          proposals.push(target);
+          return Response.json(
+            {
+              error:
+                'Your AI assistant settings changed in another tab or on another device. Check them before sending again. Nothing was sent to the provider.',
+              code: 'ASSISTANT_ROUTE_MISMATCH'
+            },
+            { status: 409 }
+          );
+        }
+        throw new Error(`unexpected ${target}`);
+      })
+    );
+    resetBuiltInAssistantConsentStore();
+    // This tab's copy of the account's settings says personal key.
+    const builtInGate = createBuiltInAssistantSendGate(() => ({
+      account: 'user_a',
+      selected: 'personal',
+      saved: 'personal'
+    }));
+    const onRouteMismatch = vi.fn();
+    const { rerenderWith } = renderPanel({ builtInGate, onRouteMismatch });
+    await screen.findByRole('region', { name: 'AI modeling assistant' });
+    rerenderWith({
+      builtInGate,
+      onRouteMismatch,
+      request: { id: 3, text: 'Make a box' }
+    });
+    await waitFor(() =>
+      expect(
+        screen.getAllByText(/settings changed in another tab/).length
+      ).toBeGreaterThan(0)
+    );
+    expect(proposals).toHaveLength(1);
+    expect(
+      new URL(proposals[0]!, 'https://zcad.app').searchParams.get('route')
+    ).toBe('personal');
+    expect(onRouteMismatch).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
  * Review round 4, finding 2: while the account's own "Don't use AI" is
  * unresolved (it lost a 409, say), the composer is off and so is every
  * other way the panel can send: one gate decides for all of them.

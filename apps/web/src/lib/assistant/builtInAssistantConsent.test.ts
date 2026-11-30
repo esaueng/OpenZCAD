@@ -58,11 +58,15 @@ const answer = (
   expectedRevision,
   ticket
 });
-/** "Don't use AI" as the client sends it: no ticket, no revision. */
-const decline = (accountId = 'user_a') => ({
+/**
+ * "Don't use AI" as the client sends it: no revision, and the last read's
+ * ticket while it holds one (review round 6).
+ */
+const decline = (accountId = 'user_a', ticket?: string) => ({
   consent: 'declined',
   version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
-  accountId
+  accountId,
+  ...(ticket ? { ticket } : {})
 });
 /** A 409 conflict as the Worker sends it: the record and a fresh ticket. */
 const conflict = (
@@ -142,7 +146,10 @@ describe('the built-in assistant’s opt-in, per account', () => {
     await act(async () => {
       expect(await result.current.retry()).toBe(true);
     });
-    expect(save.mock.calls).toEqual([[decline()], [decline()]]);
+    expect(save.mock.calls).toEqual([
+      [decline('user_a', 'ticket-allowed')],
+      [decline('user_a', 'ticket-allowed')]
+    ]);
     expect(result.current).toMatchObject({
       consent: 'declined',
       declining: false,
@@ -197,7 +204,7 @@ describe('the built-in assistant’s opt-in, per account', () => {
       expect(await result.current.choose(true)).toBe(false);
     });
     expect(save).toHaveBeenCalledTimes(1);
-    expect(save).toHaveBeenCalledWith(decline());
+    expect(save).toHaveBeenCalledWith(decline('user_a', 'ticket-unasked'));
     await act(async () => {
       finish({ ...DECLINED, revision: 1 });
       expect(await first).toBe(true);
@@ -329,7 +336,7 @@ describe('the built-in assistant’s opt-in, per account', () => {
         await answerBuiltInAssistantFromPanel(result.current, false, assistant)
       ).toBe(true);
     });
-    expect(save.mock.calls).toEqual([[decline()]]);
+    expect(save.mock.calls).toEqual([[decline('user_a', 'ticket-unasked')]]);
     expect(turnOff).toHaveBeenCalledTimes(1);
     expect(result.current).toMatchObject({
       consent: 'declined',
@@ -757,5 +764,70 @@ describe('review round 5: a decline needs no record and waits for nothing', () =
       saving: false,
       failedChoice: null
     });
+  });
+});
+
+/**
+ * Review round 6, finding 2: a decline starts a record only with the read's
+ * ticket. Where the account has none and this page holds no ticket the
+ * server takes, nothing is stored: the account stays unanswered, nothing
+ * is turned off, and the choice is asked again.
+ */
+describe('review round 6: a decline with no record to land on', () => {
+  const UNANSWERED: AssistantDataConsentTicketedRecord = {
+    consent: 'unasked',
+    version: 0,
+    updatedAt: null,
+    revision: 0
+  };
+
+  it('sends the read’s ticket with the decline, so a first answer is stored', async () => {
+    vi.spyOn(api, 'getAssistantDataConsent').mockResolvedValue(UNASKED);
+    const save = vi
+      .spyOn(api, 'saveAssistantDataConsent')
+      .mockResolvedValueOnce({ ...DECLINED, revision: 1 });
+    const { result } = renderHook(() =>
+      useBuiltInAssistantConsent('user_a', true)
+    );
+    await waitFor(() => expect(result.current.consent).toBe('unasked'));
+    await act(async () => {
+      expect(await result.current.choose(false)).toBe(true);
+    });
+    expect(save.mock.calls).toEqual([[decline('user_a', 'ticket-unasked')]]);
+    expect(result.current.consent).toBe('declined');
+  });
+
+  it('keeps the account unanswered and asks again when the server stored nothing', async () => {
+    vi.spyOn(api, 'getAssistantDataConsent')
+      .mockResolvedValueOnce(UNASKED)
+      .mockResolvedValueOnce({ ...UNASKED, ticket: 'ticket-fresh' });
+    const save = vi
+      .spyOn(api, 'saveAssistantDataConsent')
+      .mockResolvedValueOnce(UNANSWERED);
+    const turnOff = vi.fn();
+    const assistant = { builtInSelected: () => true, turnOffBuiltIn: turnOff };
+    const { result } = renderHook(() =>
+      useBuiltInAssistantConsent('user_a', true)
+    );
+    await waitFor(() => expect(result.current.consent).toBe('unasked'));
+    await act(async () => {
+      expect(
+        await answerBuiltInAssistantFromPanel(result.current, false, assistant)
+      ).toBe(false);
+    });
+    expect(save).toHaveBeenCalledTimes(1);
+    // Not turned off, not shown as declined: the card asks again, with a
+    // fresh read's ticket for the next answer.
+    expect(turnOff).not.toHaveBeenCalled();
+    await waitFor(() => expect(result.current.stale).toBe(false));
+    expect(result.current).toMatchObject({
+      consent: 'unasked',
+      declining: false,
+      saving: false,
+      failedChoice: null
+    });
+    expect(result.current.error).toMatch(/choose again/);
+    expect(builtInAssistantOptInPending(result.current)).toBe(true);
+    expect(builtInAssistantMaySend(result.current)).toBe(false);
   });
 });

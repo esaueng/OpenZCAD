@@ -13,8 +13,11 @@
  * blocks every send and aborts, through the account's send signal
  * ({@link builtInAssistantSendSignal}), every built-in request in progress
  * or queued, before its save starts. The server always applies a decline
- * (no ticket, no revision), so it can fail only on a network or server
- * error; until the server has confirmed it, nothing is sent.
+ * over an answer the account holds (no ticket, no revision), so it can
+ * fail only on a network or server error; until the server has confirmed
+ * it, nothing is sent. Where the account has no record, the decline starts
+ * one only with the last read's ticket (review round 6); without it the
+ * account stays unanswered and is asked again.
  */
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import {
@@ -26,7 +29,8 @@ import {
   type AssistantCredentialSource,
   type AssistantDataConsent,
   type AssistantDataConsentRecord,
-  type AssistantDataConsentTicketedRecord
+  type AssistantDataConsentTicketedRecord,
+  type AssistantIntendedRoute
 } from '@openzcad/shared';
 import { api, ApiError } from '../api';
 import {
@@ -342,14 +346,38 @@ function declineBuiltInAssistant(account: string): Promise<boolean> {
     saving: true,
     error: null
   });
+  // The last read's ticket, if this page still holds one: the server needs
+  // it only to start a record the account does not have yet. It stays
+  // held: a stored decline replaces it, and one that reached the server
+  // has invalidated it, which a later answer's refusal reports.
+  const { ticket } = appliedFor(account);
   const run = (async () => {
     try {
       const record = await api.saveAssistantDataConsent({
         consent: 'declined',
         version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
-        accountId: account
+        accountId: account,
+        ...(ticket === null ? {} : { ticket })
       });
       declines.delete(account);
+      if (currentAssistantDataConsent(record) !== 'declined') {
+        // The account has no record to decline over and this page held no
+        // ticket the server would start one with (review round 6): nothing
+        // was stored, and the account is unanswered, which blocks the
+        // built-in AI as a decline would. The choice is asked again, with
+        // a fresh read's ticket.
+        apply(account, record, null, 'write');
+        set(account, {
+          declining: false,
+          declineSaving: false,
+          saving: false,
+          stale: true,
+          failedChoice: null,
+          error: CHOOSE_AGAIN
+        });
+        await load(account, { keepError: true, fresh: true });
+        return false;
+      }
       apply(account, record, validTicket(record.ticket), 'write');
       set(account, {
         declining: false,
@@ -602,6 +630,16 @@ export interface BuiltInAssistantSendGate {
    * not reach the built-in AI.
    */
   signal(): AbortSignal | null;
+  /**
+   * The route a request sent now states to the Worker
+   * (`assistantStream.ts`'s `intendedRoute`), as {@link refusal} judged it:
+   * `personal` only once the account's saved settings select the personal
+   * key, `builtin` otherwise, signed out included (the Worker serves an
+   * anonymous caller only the built-in AI). The Worker refuses a request
+   * whose stated route its saved settings do not select, so a tab whose
+   * copy of them is out of date reaches neither provider.
+   */
+  intendedRoute(): AssistantIntendedRoute;
 }
 
 /**
@@ -636,6 +674,11 @@ export function createBuiltInAssistantSendGate(
       return route === 'built-in' || route === 'switching-to-personal'
         ? builtInAssistantSendSignal(input.account as string)
         : null;
+    },
+    intendedRoute() {
+      return builtInAssistantRoute(read()) === 'personal'
+        ? 'personal'
+        : 'builtin';
     }
   };
 }
@@ -701,9 +744,12 @@ export async function answerBuiltInAssistantFromPanel(
  * The account refused a request for want of the opt-in (perhaps answered
  * "Don't use AI" on another device): read its answer again.
  */
-export function refreshBuiltInAssistantConsent(account: string | null) {
+export function refreshBuiltInAssistantConsent(
+  account: string | null,
+  { fresh = false }: { fresh?: boolean } = {}
+) {
   if (!account) return;
-  void load(account);
+  void load(account, { fresh });
 }
 
 /** Reads the account's answer again after a failed read (Reload). */

@@ -41,6 +41,7 @@ import {
 import { createGrowingHolderHoleProposal } from '@openzcad/command-system';
 import {
   ASSISTANT_DATA_CONSENT_REQUIRED_CODE,
+  ASSISTANT_ROUTE_MISMATCH_CODE,
   ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -308,6 +309,12 @@ interface AssistantPanelProps {
    */
   onDataConsentRefused?(): void;
   /**
+   * The Worker refused a request whose route the account's saved settings
+   * do not select (switched in another tab, say): the settings and the
+   * opt-in are read again. Nothing is resent.
+   */
+  onRouteMismatch?(): void;
+  /**
    * The live gate on the built-in AI (`createBuiltInAssistantSendGate`):
    * asked at the moment of every send, and its signal aborts a turn in
    * progress the moment the account says "Don't use AI".
@@ -479,6 +486,7 @@ export function AssistantPanel({
   consent = null,
   optIn = null,
   onDataConsentRefused,
+  onRouteMismatch,
   builtInGate = null
 }: AssistantPanelProps) {
   const hideKey = useKeymap().label('assistant-toggle');
@@ -1216,6 +1224,9 @@ export function AssistantPanel({
             signal: controller.signal,
             // Asked again before every attempt, the free retry included.
             sendBlocked: builtInSendRefusal,
+            // Stated to the Worker, which refuses a route the account's
+            // saved settings do not select (review round 6).
+            intendedRoute: () => builtInGateRef.current?.intendedRoute(),
             // The reply is one JSON object, so until it closes the only honest
             // progress is the fields already on the wire.
             onDelta: (partial) => setProgress(readAssistantProgress(partial)),
@@ -1266,6 +1277,15 @@ export function AssistantPanel({
           onDataConsentRefused?.();
         }
         if (
+          error instanceof AssistantStreamError &&
+          error.code === ASSISTANT_ROUTE_MISMATCH_CODE
+        ) {
+          // The account's settings select another route than this page's
+          // copy: read them and the opt-in again and show what the account
+          // holds. Nothing is resent.
+          onRouteMismatch?.();
+        }
+        if (
           !controller.signal.aborted &&
           error instanceof AssistantStreamError &&
           error.code === ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE
@@ -1311,6 +1331,7 @@ export function AssistantPanel({
       effectiveAssistant,
       refreshCredits,
       onDataConsentRefused,
+      onRouteMismatch,
       builtInSendRefusal
     ]
   );

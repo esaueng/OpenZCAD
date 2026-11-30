@@ -1055,7 +1055,7 @@ export async function stubAssistant(page: Page, gate?: Promise<void>) {
       }
     })
   );
-  await page.route('**/api/assistant/proposals', async (route) => {
+  await page.route('**/api/assistant/proposals*', async (route) => {
     if (gate) {
       await gate;
     }

@@ -1150,11 +1150,14 @@ describe('built-in AI on a zero-data-retention route', () => {
     });
     await user.click(toggle);
     expect(await screen.findByText(/Not allowed/)).toBeVisible();
-    // "Don't use AI" carries no ticket and no revision.
+    // "Don't use AI" carries no revision; it presents the ticket the page
+    // holds, which the server needs only where the account has no record
+    // (review round 6).
     expect(save).toHaveBeenLastCalledWith({
       consent: 'declined',
       version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
-      accountId: 'user_opt_in'
+      accountId: 'user_opt_in',
+      ticket: 'ticket-1'
     });
     // A whole-settings save never carries the answer: the toggle changed
     // no setting at all.

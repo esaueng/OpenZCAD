@@ -14,12 +14,16 @@
 -- milliseconds). `revision` counts the answers stored. Profile data: it goes
 -- with the user on erasure.
 --
--- "Don't use AI" always applies: it needs no ticket or revision, and any
--- live session or desktop token of the account may write it. One batch
--- stores the decline, bumps `revision` (or starts it at 1) and deletes every
--- outstanding ticket of the account, so a "Use AI" read before it writes
--- nothing after it. It writes nothing only while the authenticating
--- credential has ended or the account is erased or being erased.
+-- "Don't use AI" always applies over a row the account has: it needs no
+-- ticket or revision, and any live session or desktop token of the account
+-- may write it. One batch stores the decline, bumps `revision` and deletes
+-- every outstanding ticket of the account, so a "Use AI" read before it
+-- writes nothing after it. It writes nothing only while the authenticating
+-- credential has ended or the account is erased or being erased. Without a
+-- row it starts one (at revision 1) only with the one-time ticket that very
+-- credential read; otherwise it stores nothing, issues no ticket and the
+-- account stays unanswered, so a decline replayed after erasure under a
+-- later sign-in never recreates the row.
 --
 -- "Use AI" names the revision it was based on and applies only while the
 -- row still holds it (compare-and-set), so an older "Use AI", from a slow
@@ -36,8 +40,8 @@
 -- one, so a request that passed authentication and resumes after either
 -- erasure writes nothing, even once the same email has signed in again. A
 -- native host that replays a "Use AI" body after a 401 under a refreshed
--- token presents a ticket bound to the old one, and writes nothing either
--- (a replayed "Don't use AI" applies, as every decline does).
+-- token presents a ticket bound to the old one, and writes nothing either;
+-- a replayed "Don't use AI" applies only over a row the account still has.
 CREATE TABLE IF NOT EXISTS ai_data_consents (
   user_id TEXT PRIMARY KEY,
   consent TEXT NOT NULL CHECK (consent IN ('allowed', 'declined')),
@@ -67,8 +71,9 @@ BEGIN
   SELECT RAISE(ABORT, 'ACCOUNT_ERASURE_IN_PROGRESS');
 END;
 
--- One-time tickets for answering the opt-in "Use AI". GET issues one with
--- the record it read; a "Use AI" PUT must present it. Only its SHA-256 is kept. It is bound to the
+-- One-time tickets for answering the opt-in. GET issues one with the
+-- record it read; a "Use AI" PUT must present it, and a "Don't use AI"
+-- needs it only to start a row the account does not have. Only its SHA-256 is kept. It is bound to the
 -- authenticating credential (`credential_table` names auth_sessions or
 -- desktop_access_tokens, `credential_hash` its token_hash; 'development'
 -- under development authentication, which has neither), the account and the

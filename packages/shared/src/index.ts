@@ -6612,6 +6612,35 @@ export const ASSISTANT_DATA_CONSENT_REQUIRED_CODE =
   'ASSISTANT_DATA_CONSENT_REQUIRED';
 
 /**
+ * Which assistant a proposal request means to reach, as the client states
+ * it in the request URL's query ({@link ASSISTANT_INTENDED_ROUTE_PARAM}):
+ * the built-in AI, or the account's personal key. The Worker routes by the
+ * account's saved settings and refuses a request whose stated route they
+ * do not select ({@link ASSISTANT_ROUTE_MISMATCH_CODE}). A request without
+ * it, from an older client, is held to the built-in AI's opt-in wherever
+ * the settings send it there, as before.
+ */
+export type AssistantIntendedRoute = 'builtin' | 'personal';
+
+/**
+ * The query parameter that carries {@link AssistantIntendedRoute}: in the
+ * query, as the retry binding is, because the macOS bridge and the iPad
+ * proxy forward the query but no request headers, and an encrypted
+ * project's consent fixes the body's fields.
+ */
+export const ASSISTANT_INTENDED_ROUTE_PARAM = 'route';
+
+/**
+ * The Worker refuses a proposal request with this code (409), before any
+ * charge or dispatch, when the route it states is not the one the
+ * account's saved settings select (another tab switched the account
+ * between the built-in AI and a personal key, say). Nothing reaches any
+ * provider; the client reads its settings and the opt-in again and shows
+ * what the account holds, and resends nothing on its own.
+ */
+export const ASSISTANT_ROUTE_MISMATCH_CODE = 'ASSISTANT_ROUTE_MISMATCH';
+
+/**
  * `PUT` and `GET /api/settings/assistant-data-consent` refuse with this
  * code (409) when the answer names another account than the one now signed
  * in: a tab whose card was shown to an account that has since signed out.
@@ -6714,14 +6743,20 @@ export interface AllowAssistantDataConsentRequest {
 }
 
 /**
- * "Don't use AI": needs no ticket and no revision, and applies whatever
- * the record holds, from any live session or desktop token of the account
- * it names. It stores the decline, bumps the revision and invalidates
- * every outstanding ticket of the account, so a "Use AI" given before it
- * and still on its way writes nothing. Refused only for another account
+ * "Don't use AI": needs no revision, and applies over whatever answer the
+ * record holds, from any live session or desktop token of the account it
+ * names. It stores the decline, bumps the revision and invalidates every
+ * outstanding ticket of the account, so a "Use AI" given before it and
+ * still on its way writes nothing. Refused only for another account
  * ({@link ASSISTANT_DATA_CONSENT_ACCOUNT_MISMATCH_CODE}), an ended
  * session, an account erased or being erased, or a network or server
- * error. A body's `expectedRevision` or `ticket` is ignored.
+ * error. A body's `expectedRevision` is ignored.
+ *
+ * Where the account has no record (never answered, or erased), a decline
+ * creates one only with `ticket`, the one-time ticket the same credential
+ * read for it. Without one, or with any other, nothing is written, no
+ * ticket is issued and the reply is the unanswered record: a decline
+ * replayed after erasure under a later sign-in never recreates the record.
  */
 export interface DeclineAssistantDataConsentRequest {
   consent: 'declined';
@@ -6729,6 +6764,11 @@ export interface DeclineAssistantDataConsentRequest {
   version: number;
   /** The account the choice was shown to, as for "Use AI". */
   accountId: string;
+  /**
+   * The ticket the last read returned, if this client still holds one:
+   * needed only to start a record the account does not have yet.
+   */
+  ticket?: string;
 }
 
 /** An answer to an older copy reads as unasked: the account is asked again. */

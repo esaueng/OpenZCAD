@@ -4,7 +4,9 @@ import {
   documentEnvelopeError,
   accountReadFieldsError,
   hasValidImportedMeshSources,
-  hasValidImportedStepSources
+  hasValidImportedStepSources,
+  ASSISTANT_INTENDED_ROUTE_PARAM,
+  type AssistantIntendedRoute
 } from '@openzcad/shared';
 import {
   MAX_ARTIFACT_UPLOAD_PARTS,
@@ -172,6 +174,23 @@ export function parseAssistantRetryBinding(
       : { retryReason: retryReason as AssistantRetryReason }),
     ...(retryFeedback === undefined ? {} : { feedbackAppended: true as const })
   };
+}
+
+/**
+ * The route a proposal request states it means to reach, from the request
+ * URL's query (`route=builtin` or `route=personal`); undefined for an
+ * older client that states none. Anything else is refused.
+ */
+export function parseAssistantIntendedRoute(
+  query: URLSearchParams
+): AssistantIntendedRoute | undefined {
+  const route = query.get(ASSISTANT_INTENDED_ROUTE_PARAM) ?? undefined;
+  if (route === undefined || route === 'builtin' || route === 'personal') {
+    return route;
+  }
+  throw badRequest(
+    `"${ASSISTANT_INTENDED_ROUTE_PARAM}" must be builtin or personal.`
+  );
 }
 
 export interface AssistantProposalRequest {
