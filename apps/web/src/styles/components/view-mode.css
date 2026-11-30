@@ -21,26 +21,35 @@
 }
 
 /* The thumb. TopBar.tsx measures the active segment and hands over its
-   offset and width, since the segments differ; the move is a transform, so
-   it costs no layout, and it collapses to a jump under
-   prefers-reduced-motion with every other transition (tokens.css). It
-   animates only once placed (`data-thumb`), so the first frame does not
-   grow it from nothing. */
+   offset and width, since the segments differ; it is placed with a
+   transform, so it costs no layout, and it jumps rather than slides (see
+   below). */
 .mode-switch::before {
   content: '';
   position: absolute;
   z-index: -1;
   inset: var(--mode-switch-inset, 0) auto var(--mode-switch-inset, 0) 0;
   width: var(--mode-thumb-w, 0px);
-  background: var(--color-selected-fill);
+  /* The chosen mode is the solid accent, as a chosen segment is (U13 owner
+     decision 5): a tint stood 1.2:1 from the island, under 3:1. */
+  background: var(--color-accent);
   border-radius: var(--radius-md);
   transform: translateX(var(--mode-thumb-x, 0px));
 }
 
-.mode-switch[data-thumb='placed']::before {
-  transition:
-    transform var(--dur-base) var(--ease-out),
-    width var(--dur-base) var(--ease-out);
+/* No slide: a solid accent thumb in motion leaves the chosen label, its
+   icon or its focus ring on the wrong ground for a moment (under reduced
+   motion too, and across a relayout), so the thumb and the label change
+   together, at once. `transition-property: none`, not a zero duration:
+   the reduced-motion rule (tokens.css) forces a 0.01ms duration on every
+   element, which would still start one transition per element, finishing
+   on different frames. */
+.mode-switch::before,
+.mode-switch-option,
+.mode-switch-option *,
+.mode-switch-option *::before,
+.mode-switch-option *::after {
+  transition-property: none;
 }
 
 .mode-switch-option {
@@ -59,12 +68,12 @@
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  transition: color var(--dur-fast) var(--ease-out);
+  /* With motion.css's default for every button. */
+  transition: none;
 }
 
 .mode-switch-option svg {
   flex: 0 0 auto;
-  transition: color var(--dur-fast) var(--ease-out);
 }
 
 /* Hover answers in colour only: the thumb is the single fill on the track,
@@ -78,8 +87,14 @@
   outline-offset: -2px;
 }
 
+/* On the accent thumb the ring takes the label's colour, inside it. */
+.mode-switch-option.active:focus-visible {
+  outline-color: var(--color-on-accent);
+  outline-offset: -4px;
+}
+
 .mode-switch-option.active {
-  color: var(--color-selected-text);
+  color: var(--color-on-accent);
   font-weight: var(--fw-medium);
   cursor: default;
 }

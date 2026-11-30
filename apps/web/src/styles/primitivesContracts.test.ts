@@ -31,6 +31,24 @@ const sheets = readdirSync(components)
     css: readFileSync(join(components, name), 'utf8')
   }));
 
+/**
+ * Rules in every stylesheet whose selector matches `target` and that give
+ * it any transition other than exactly `none`.
+ */
+function easing(target: RegExp): string[] {
+  return sheets.flatMap(({ name, css }) =>
+    rules(css)
+      .filter(
+        ({ selector, body }) =>
+          target.test(selector) &&
+          [...body.matchAll(/transition(?:-property)?\s*:\s*([^;]+)/g)].some(
+            (m) => m[1]!.trim() !== 'none'
+          )
+      )
+      .map(({ selector }) => `${name}: ${selector}`)
+  );
+}
+
 function walk(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const path = join(dir, entry.name);
@@ -209,6 +227,56 @@ describe('shared segmented control', () => {
     // motion.css eases every button's colours by default, so the item has
     // to opt out explicitly.
     expect(item?.body).toMatch(/transition:\s*none/);
+    const held = rules(css).find(
+      ({ selector }) =>
+        selector ===
+        '.oz-segment *, .oz-segment *::before, .oz-segment *::after'
+    );
+    expect(held?.body).toMatch(/transition-property:\s*none/);
+    // In any stylesheet: a segment, its contents, or a host's item parts.
+    expect(
+      easing(/\.oz-segment|\.compact-segment-count|\.compact-segment-label/)
+    ).toEqual([]);
+  });
+});
+
+describe('mode switch selection', () => {
+  // The top bar's mode switch draws its choice as a sliding thumb, not as
+  // a filled segment, but follows the same rule (owner decision 5).
+  const css = readFileSync(join(components, 'view-mode.css'), 'utf8');
+  const rule = (selector: string) =>
+    rules(css).find((entry) => entry.selector === selector)?.body ?? '';
+
+  it('slides a solid accent thumb under the chosen mode', () => {
+    expect(rule('.mode-switch::before')).toMatch(
+      /background:\s*var\(--color-accent\)/
+    );
+    expect(rule('.mode-switch-option.active')).toMatch(
+      /color:\s*var\(--color-on-accent\)/
+    );
+  });
+
+  it('rings a focused chosen mode in the label colour, inside the thumb', () => {
+    expect(rule('.mode-switch-option.active:focus-visible')).toMatch(
+      /outline-color:\s*var\(--color-on-accent\)/
+    );
+  });
+
+  it('moves the thumb and the label together, at once', () => {
+    // A sliding accent thumb left the chosen label, icon or focus ring on
+    // the wrong ground mid-slide, under reduced motion and across a
+    // relayout too. No rule may give the thumb, an option or anything in
+    // it a transition, and all three opt out of the reduced-motion rule's
+    // forced duration by property.
+    // In any stylesheet, attribute-qualified thumbs included.
+    expect(
+      easing(/\.mode-switch(\[[^\]]*\])*::before|\.mode-switch-option/)
+    ).toEqual([]);
+    expect(
+      rule(
+        '.mode-switch::before, .mode-switch-option, .mode-switch-option *, .mode-switch-option *::before, .mode-switch-option *::after'
+      )
+    ).toMatch(/transition-property:\s*none/);
   });
 });
 
