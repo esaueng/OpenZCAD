@@ -457,12 +457,16 @@ describe('rail buttons that are on', () => {
   });
 
   it("lights Draw's Select only when it is pressed", () => {
+    // With Detail or Auxiliary armed, Select stayed pressed and lit too.
     const source = readFileSync(
       join(src, 'components/DrawingWorkspace.tsx'),
       'utf8'
     );
     expect(source).toMatch(
-      /className=\{`drawing-rail-button\$\{!tool && !section\.active \? ' active' : ''\}`\}\s*aria-label="Select"\s*aria-pressed=\{!tool && !section\.active\}/
+      /const selectPressed =\s*!tool && !section\.active && !detail\.active && !auxiliary\.active;/
+    );
+    expect(source).toMatch(
+      /className=\{`drawing-rail-button\$\{selectPressed \? ' active' : ''\}`\}\s*aria-label="Select"\s*aria-pressed=\{selectPressed\}/
     );
   });
 

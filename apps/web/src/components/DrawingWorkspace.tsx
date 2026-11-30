@@ -3980,6 +3980,11 @@ function DrawingToolRail(props: {
     // Sheet Properties (and W, Y): a phone-width rail has no row to spare.
     ['datum-feature', 'feature-control-frame']
   ];
+  // Select is pressed only when no tool and no view placement (section,
+  // detail, auxiliary) is armed: Detail and Auxiliary used to leave it lit
+  // and pressed beside them.
+  const selectPressed =
+    !tool && !section.active && !detail.active && !auxiliary.active;
   return (
     <div
       className="drawing-tool-rail"
@@ -3989,9 +3994,9 @@ function DrawingToolRail(props: {
     >
       <button
         type="button"
-        className={`drawing-rail-button${!tool && !section.active ? ' active' : ''}`}
+        className={`drawing-rail-button${selectPressed ? ' active' : ''}`}
         aria-label="Select"
-        aria-pressed={!tool && !section.active}
+        aria-pressed={selectPressed}
         title="Select and move views and annotations (Esc)"
         onClick={() => props.onTool(null)}
       >
