@@ -315,7 +315,7 @@
   }
 }
 
-@media (hover: hover) and (pointer: fine) {
+@media (any-hover: hover) and (any-pointer: fine) {
   .demo-item[data-pointer-hover] .demo-card:hover:not(:disabled) {
     color: var(--color-text);
     border-color: var(--color-accent-border);
@@ -390,7 +390,7 @@
 }
 
 /* A touchscreen with a mouse can use either interaction on the same card. */
-@media (hover: hover) and (pointer: fine) and (any-pointer: coarse) {
+@media (any-hover: hover) and (any-pointer: fine) and (any-pointer: coarse) {
   .demo-item {
     --demo-action-inset: 98px;
   }
@@ -408,7 +408,7 @@
   }
 }
 
-@media (min-width: 901px) and (hover: hover) and (pointer: fine) {
+@media (min-width: 901px) and (any-hover: hover) and (any-pointer: fine) {
   .start-screen:not(.is-fresh)
     .demo-item[data-pointer-hover]
     .demo-card:hover:not(:disabled) {

@@ -179,59 +179,66 @@ test(
   }
 );
 
-test('both pointer hover and the touch menu reach example actions', async ({
-  playwright,
-  baseURL,
-  browserName
-}) => {
-  test.skip(browserName !== 'chromium', 'Uses Chromium pointer settings.');
-  const browser = await playwright.chromium.launch({
-    args: [
-      '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=6'
-    ]
+for (const primary of ['mouse', 'touch'] as const) {
+  test(`both pointer hover and the touch menu reach example actions with primary ${primary}`, async ({
+    playwright,
+    baseURL,
+    browserName
+  }) => {
+    test.skip(browserName !== 'chromium', 'Uses Chromium pointer settings.');
+    const browser = await playwright.chromium.launch({
+      args: [
+        `--blink-settings=primaryHoverType=${primary === 'mouse' ? 2 : 1},availableHoverTypes=3,primaryPointerType=${primary === 'mouse' ? 4 : 2},availablePointerTypes=6`
+      ]
+    });
+    try {
+      const page = await browser.newPage({
+        baseURL,
+        hasTouch: false,
+        isMobile: false,
+        viewport: { width: 1440, height: 900 }
+      });
+      await stubApi(page);
+      await page.goto('/');
+      expect(
+        await page.evaluate(
+          () =>
+            matchMedia(
+              '(any-hover: hover) and (any-pointer: fine) and (any-pointer: coarse)'
+            ).matches
+        )
+      ).toBe(true);
+      expect(
+        await page.evaluate(() => matchMedia('(pointer: coarse)').matches)
+      ).toBe(primary === 'touch');
+      const example = page.getByRole('button', {
+        name: /^Open demo: Mounting Bracket/
+      });
+      const toggle = page.getByRole('button', {
+        name: 'More actions for Mounting Bracket'
+      });
+      const copy = page.getByRole('button', {
+        name: /^Save a copy of Mounting Bracket/
+      });
+      const reset = page.getByRole('button', {
+        name: /^Reset Mounting Bracket/
+      });
+      await expect(example).toBeEnabled();
+      expect((await box(toggle)).width).toBe(44);
+      await expect(copy).toHaveCSS('pointer-events', 'none');
+      await example.hover();
+      await expect(copy.locator('..')).toHaveCSS('opacity', '1');
+      expect(overlaps(await box(reset), await box(toggle))).toBe(false);
+      await example.dispatchEvent('pointerdown', { pointerType: 'touch' });
+      await expect(copy.locator('..')).toHaveCSS('opacity', '0');
+      await toggle.click();
+      await expect(copy).toHaveCSS('min-height', '44px');
+      await expect(reset).toHaveCSS('min-height', '44px');
+    } finally {
+      await browser.close();
+    }
   });
-  try {
-    const page = await browser.newPage({
-      baseURL,
-      hasTouch: false,
-      isMobile: false,
-      viewport: { width: 1440, height: 900 }
-    });
-    await stubApi(page);
-    await page.goto('/');
-    expect(
-      await page.evaluate(
-        () =>
-          matchMedia(
-            '(hover: hover) and (pointer: fine) and (any-pointer: coarse)'
-          ).matches
-      )
-    ).toBe(true);
-    const example = page.getByRole('button', {
-      name: /^Open demo: Mounting Bracket/
-    });
-    const toggle = page.getByRole('button', {
-      name: 'More actions for Mounting Bracket'
-    });
-    const copy = page.getByRole('button', {
-      name: /^Save a copy of Mounting Bracket/
-    });
-    const reset = page.getByRole('button', { name: /^Reset Mounting Bracket/ });
-    await expect(example).toBeEnabled();
-    expect((await box(toggle)).width).toBe(44);
-    await expect(copy).toHaveCSS('pointer-events', 'none');
-    await example.hover();
-    await expect(copy.locator('..')).toHaveCSS('opacity', '1');
-    expect(overlaps(await box(reset), await box(toggle))).toBe(false);
-    await example.dispatchEvent('pointerdown', { pointerType: 'touch' });
-    await expect(copy.locator('..')).toHaveCSS('opacity', '0');
-    await toggle.click();
-    await expect(copy).toHaveCSS('min-height', '44px');
-    await expect(reset).toHaveCSS('min-height', '44px');
-  } finally {
-    await browser.close();
-  }
-});
+}
 
 test('a hidden profile name and email are each a 44 px reveal target', async ({
   page

@@ -69,7 +69,7 @@ async function renderLibrary() {
     onOpen: vi.fn(),
     onOpenDemo: vi.fn(),
     onCopyDemo: vi.fn(),
-    onResetDemo: vi.fn().mockResolvedValue(false),
+    onResetDemo: vi.fn().mockResolvedValue(null),
     onOpenSettings: vi.fn(),
     onDuplicate: vi.fn(),
     loadProperties: vi.fn().mockResolvedValue(null),

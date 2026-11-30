@@ -10,6 +10,7 @@ import {
   type ImportedSourceReference,
   type ProjectCheckpoint,
   type ProjectDocument,
+  type ProjectId,
   type ProjectOrganization,
   type ProjectSummary,
   type RevisionId
@@ -24,6 +25,7 @@ import {
 import type { StoredMeasurementRecord } from './measurementRecord';
 import type { SourceBlobClaim } from './sourceBlobClaims';
 import { retireKernelSession } from './kernelSessionStore';
+import { demoWorkingProjectId } from './demoDefinitions';
 import {
   LOCAL_PROJECT_BLOB_STORE,
   LOCAL_PROJECT_CHECKPOINT_STORE,
@@ -1392,12 +1394,26 @@ export function loadLocalProject(
 export function loadLocalProjectSummary(
   projectId: string
 ): Promise<ProjectSummary | undefined> {
-  return projectTransaction(
+  return transaction(
     'readonly',
-    projectId,
-    SUMMARY_STORE_NAME,
-    (store, id) => store.get(id) as IDBRequest<ProjectSummaryRecord | undefined>
+    (store) =>
+      store.get(projectId) as IDBRequest<ProjectSummaryRecord | undefined>,
+    SUMMARY_STORE_NAME
   );
+}
+
+/** A demo opens a new working copy once account adoption retires its old ID. */
+export function resolveDemoWorkingId(projectId: ProjectId): Promise<ProjectId> {
+  return scopedTransaction('readonly', [ALIAS_STORE_NAME], async (store) => {
+    const aliases = store(ALIAS_STORE_NAME);
+    let generation = 0;
+    let candidate = projectId;
+    while (await settled(aliases.count(candidate))) {
+      generation += 1;
+      candidate = demoWorkingProjectId(projectId, generation);
+    }
+    return candidate;
+  });
 }
 
 /**

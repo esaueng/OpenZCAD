@@ -65,7 +65,7 @@ function startScreenProps(
     onOpen: vi.fn(),
     onOpenDemo: vi.fn(),
     onCopyDemo: vi.fn(),
-    onResetDemo: vi.fn().mockResolvedValue(false),
+    onResetDemo: vi.fn().mockResolvedValue(null),
     onOpenSettings: vi.fn(),
     onDuplicate: vi.fn(),
     loadProperties: vi.fn().mockResolvedValue(null),
@@ -1438,7 +1438,7 @@ describe('StartScreen update notice', () => {
         onOpen={vi.fn()}
         onOpenDemo={vi.fn()}
         onCopyDemo={vi.fn()}
-        onResetDemo={vi.fn().mockResolvedValue(false)}
+        onResetDemo={vi.fn().mockResolvedValue(null)}
         onOpenSettings={vi.fn()}
         onDuplicate={vi.fn()}
         loadProperties={vi.fn().mockResolvedValue(null)}
@@ -2595,7 +2595,7 @@ describe('StartScreen folders and selection', () => {
       revisionCount: 7,
       updatedAt: '2026-10-29T12:00:00.000Z'
     };
-    const onResetDemo = vi.fn().mockResolvedValue(false);
+    const onResetDemo = vi.fn().mockResolvedValue(null);
     const onCopyDemo = vi.fn();
     const props = startScreenProps({
       demos: [demo],
@@ -2848,7 +2848,7 @@ describe('StartScreen sample reset and folders', () => {
   });
 
   it('takes a reset sample out of any folder that still lists it', async () => {
-    const onResetDemo = vi.fn<() => Promise<boolean>>();
+    const onResetDemo = vi.fn<() => Promise<string | null>>();
     const demo = {
       key: 'flange',
       projectId: toProjectId('proj_demo_pipe_flange'),
@@ -2897,12 +2897,12 @@ describe('StartScreen sample reset and folders', () => {
         ) as { folders: Array<{ projectIds: string[] }> }
       ).folders[0]!.projectIds;
     // Declined (or failed): the folder entry stays.
-    onResetDemo.mockResolvedValueOnce(false);
+    onResetDemo.mockResolvedValueOnce(null);
     reset();
     await waitFor(() => expect(onResetDemo).toHaveBeenCalledTimes(1));
     await Promise.resolve();
     expect(members()).toEqual([demo.projectId, localProject.projectId]);
-    onResetDemo.mockResolvedValueOnce(true);
+    onResetDemo.mockResolvedValueOnce(demo.projectId);
     reset();
     await waitFor(() => expect(members()).toEqual([localProject.projectId]));
     const stored = JSON.parse(

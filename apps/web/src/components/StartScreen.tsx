@@ -116,7 +116,7 @@ import { syncRunTotals, type SyncEntry } from '../lib/syncRun';
 import { useMigrationLockedProjects } from '../lib/migrationStatus';
 import { encryptedPinProblem, encryptionHeldHere } from '../lib/api';
 import { pinProblemText, useEncryptedPins } from './encryptedPinsState';
-import type { DemoDefinition } from '../lib/demoDefinitions';
+import { demoBaseProjectId, type DemoDefinition } from '../lib/demoDefinitions';
 import { BrandMark } from './BrandMark';
 import { ChannelTag } from './ChannelTag';
 import { DemoModelIcon } from './DemoModelIcon';
@@ -288,13 +288,12 @@ interface StartScreenProps {
   onDeleteManyForever?(projects: ProjectSummary[]): void;
   /**
    * Discards this device's edited copy of a sample, so the next open builds
-   * it from its definition again. Resolves true once the copy is destroyed;
-   * false when there was no copy or the reset did not finish.
+   * it from its definition again. Resolves to the deleted working ID or null.
    */
   onResetDemo(
     definition: DemoDefinition,
     project: ProjectSummary | undefined
-  ): Promise<boolean>;
+  ): Promise<string | null>;
   onEmptyTrash(projects: ProjectSummary[]): void;
   /**
    * Reads a cached preview image. Deliberately not a document load: the shelf
@@ -1212,9 +1211,9 @@ export function StartScreen({
     };
   }, [openMenu]);
 
-  const demoIds = new Set(demos.map((demo) => demo.projectId));
+  const demoIds = new Set<string>(demos.map((demo) => demo.projectId));
   const userProjects = projects.filter(
-    (project) => !demoIds.has(project.projectId)
+    (project) => !demoIds.has(demoBaseProjectId(project.projectId))
   );
   const shelves = bucketProjectsByShelf(userProjects);
   const shelfProjects = shelves[shelf];
@@ -4599,7 +4598,8 @@ export function StartScreen({
         >
           {demos.map((demo) => {
             const opened = projects.find(
-              (project) => project.projectId === demo.projectId
+              (project) =>
+                demoBaseProjectId(project.projectId) === demo.projectId
             );
             const title = demo.name.replace('Demo · ', '');
             const menuOpen = demoMenu === demo.key;
@@ -4727,10 +4727,11 @@ export function StartScreen({
                     aria-disabled={demoActionPending || undefined}
                     onClick={() =>
                       activateAction(async () => {
-                        if (await onResetDemo(demo, opened)) {
+                        const removed = await onResetDemo(demo, opened);
+                        if (removed) {
                           // A reset example reuses its id and starts outside any folder.
                           updateFolders((state) =>
-                            forgetProjects(state, [demo.projectId])
+                            forgetProjects(state, [removed])
                           );
                         }
                       })

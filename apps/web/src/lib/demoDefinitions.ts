@@ -86,13 +86,25 @@ const DEMO_PROJECT_IDS: ReadonlySet<string> = new Set(
   )
 );
 
+export function demoWorkingProjectId(
+  base: ProjectId,
+  generation: number
+): ProjectId {
+  return generation === 0 ? base : toProjectId(`${base}_working_${generation}`);
+}
+
+export function demoBaseProjectId(projectId: string): string {
+  return projectId.replace(/_working_\d+$/, '');
+}
+
 /**
  * The name a copy of a project starts from. A copy of a sample is the
  * user's own project, so it drops the "Demo · " the sample wears on the
  * shelf: "Mounting Bracket (copy)", not "Demo · Mounting Bracket (copy)".
  */
 export function copyBaseName(projectId: string, name: string): string {
-  return DEMO_PROJECT_IDS.has(projectId) && name.startsWith(DEMO_NAME_PREFIX)
+  return DEMO_PROJECT_IDS.has(demoBaseProjectId(projectId)) &&
+    name.startsWith(DEMO_NAME_PREFIX)
     ? name.slice(DEMO_NAME_PREFIX.length)
     : name;
 }

@@ -870,6 +870,7 @@ import {
 import type { AuthConfigStatus } from './components/SettingsPage';
 import {
   copyBaseName,
+  demoBaseProjectId,
   DEMO_DEFINITIONS,
   VISUAL_SELECTION_ACCEPTANCE_DEMO
 } from './lib/demoDefinitions';
@@ -2176,6 +2177,7 @@ import {
   loadLastSyncedVersion,
   loadLocalProject,
   loadLocalProjectSummary,
+  resolveDemoWorkingId,
   loadLocalSaveState,
   loadProjectMeasurements,
   copyProjectMeasurements,
@@ -8542,7 +8544,7 @@ export function App() {
   // AS01: the Assemble workspace's runtime, commit handlers and playback.
   // Every saved assembly change runs through `executeCommand`.
   const activeDemo = DEMO_DEFINITIONS.find(
-    (demo) => demo.projectId === doc?.projectId
+    (demo) => doc && demo.projectId === demoBaseProjectId(doc.projectId)
   );
   const assembleApp = {
     document: doc,
@@ -18613,9 +18615,10 @@ export function App() {
       const finishBusy = startNavigationBusy();
       try {
         await flushPendingLocalSave();
-        const existing = await loadLocalProject(definition.projectId);
+        const projectId = await resolveDemoWorkingId(definition.projectId);
+        const existing = await loadLocalProject(projectId);
         if (!isCurrent()) return;
-        if (existing) {
+        if (existing?.projectId === projectId) {
           hydrateDocument(existing, {
             activeProjectSince,
             previousUnits: existing.units
@@ -18626,7 +18629,10 @@ export function App() {
           return;
         }
         setStatus(`Building ${definition.name}…`);
-        const { document, saveStates } = await seedDemo(definition);
+        const { document, saveStates } = await seedDemo({
+          ...definition,
+          projectId
+        });
         // Every revision the launcher promises is stored as a save state, so
         // Rev A and Rev B can be restored rather than listed as "not stored".
         await saveLocalSaveStates(saveStates);
@@ -20197,7 +20203,11 @@ export function App() {
           }
         }
       }
-      const localHead = await loadLocalProject(project.projectId);
+      const storedHead = await loadLocalProject(project.projectId);
+      const localHead =
+        options.demo && storedHead?.projectId !== project.projectId
+          ? null
+          : storedHead;
       const demoSeed =
         !localHead && options.demo
           ? await seedDemo(options.demo.definition)
@@ -20292,6 +20302,28 @@ export function App() {
       return null;
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleCopyDemo(
+    definition: DemoDefinition,
+    project: ProjectSummary | undefined
+  ): Promise<void> {
+    try {
+      const projectId = await resolveDemoWorkingId(definition.projectId);
+      const listed = project?.projectId === projectId ? project : undefined;
+      await handleDuplicateProject(
+        listed ?? { projectId, name: definition.name },
+        undefined,
+        {
+          demo: {
+            definition: { ...definition, projectId },
+            listed: Boolean(listed)
+          }
+        }
+      );
+    } catch (error) {
+      reportLibraryFailure(error, 'Could not copy the example.');
     }
   }
 
@@ -20761,21 +20793,24 @@ export function App() {
   async function handleResetDemo(
     definition: DemoDefinition,
     project: ProjectSummary | undefined
-  ): Promise<boolean> {
+  ): Promise<string | null> {
     const name = definition.name.replace('Demo · ', '');
     // Another tab can open or reset an example without refreshing this shelf.
     let saved: ProjectSummary | undefined;
     try {
+      const projectId = await resolveDemoWorkingId(definition.projectId);
       saved =
-        (await loadLocalProjectSummary(definition.projectId)) ??
-        (cloudProjectIds.has(definition.projectId) ? project : undefined);
+        (await loadLocalProjectSummary(projectId)) ??
+        (project?.projectId === projectId && cloudProjectIds.has(projectId)
+          ? project
+          : undefined);
     } catch (error) {
       reportLibraryFailure(error, `Could not reset ${name}.`);
-      return false;
+      return null;
     }
     if (!saved) {
       setStatus(`${name} is already at the original.`);
-      return false;
+      return null;
     }
     if (
       appSettings.general.confirmDestructiveActions &&
@@ -20785,16 +20820,16 @@ export function App() {
         confirmLabel: 'Reset sample'
       }))
     ) {
-      return false;
+      return null;
     }
     setBusy(true);
     try {
       await destroyProjects([saved]);
       setStatus(`Reset ${name}. It opens as the original.`);
-      return true;
+      return saved.projectId;
     } catch (error) {
       reportLibraryFailure(error, `Could not reset ${name}.`);
-      return false;
+      return null;
     } finally {
       setBusy(false);
     }
@@ -40440,16 +40475,7 @@ export function App() {
           onCreate={(name, units) => void handleCreateProject(name, units)}
           onOpen={(projectId) => void handleOpenProject(projectId)}
           onOpenDemo={handleOpenDemo}
-          onCopyDemo={async (definition, project) => {
-            await handleDuplicateProject(
-              project ?? {
-                projectId: definition.projectId,
-                name: definition.name
-              },
-              undefined,
-              { demo: { definition, listed: Boolean(project) } }
-            );
-          }}
+          onCopyDemo={handleCopyDemo}
           onOpenIntent={() => geometry.prepareKernel?.()}
           onOpenSettings={openSettings}
           onSignIn={() => openSettingsAt('account')}
