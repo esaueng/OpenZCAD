@@ -105,7 +105,10 @@ for (const fault of ['missing', 'stalled', 'rejected'] as const) {
       `**/api/projects/${document.projectId}/revisions`,
       (route) => route.fulfill({ json: { revisions: [], maxRevisions: 50 } })
     );
-    let moduleRequests = 0;
+    // Each request's resource type: the module load is a `script`. A failed
+    // load is also re-fetched past the HTTP cache (`refreshFailedChunk`, as
+    // keep-local-chunk-recovery.spec.ts asserts), which is a `fetch`.
+    const moduleRequests: string[] = [];
     let release!: () => void;
     const moduleGate = new Promise<void>((resolve) => {
       release = resolve;
@@ -113,7 +116,7 @@ for (const fault of ['missing', 'stalled', 'rejected'] as const) {
     await page.route(
       '**/assets/collaborationCheckpoint-*.js*',
       async (route) => {
-        moduleRequests += 1;
+        moduleRequests.push(route.request().resourceType());
         if (fault === 'rejected') return route.continue();
         if (fault === 'stalled') {
           await moduleGate;
@@ -179,7 +182,7 @@ for (const fault of ['missing', 'stalled', 'rejected'] as const) {
       await expect(
         page.getByRole('status', { name: 'Saved', exact: true })
       ).toBeVisible();
-      expect(moduleRequests).toBe(0);
+      expect(moduleRequests).toEqual([]);
       await page.keyboard.press('ControlOrMeta+Shift+s');
       const dialog = page.getByRole('dialog', { name: 'Name this save' });
       await dialog.getByLabel('Save name').fill('Offline milestone');
@@ -187,7 +190,13 @@ for (const fault of ['missing', 'stalled', 'rejected'] as const) {
       const named = page.locator('.revision-row').filter({
         has: page.getByText('Offline milestone', { exact: true })
       });
-      await expect.poll(() => moduleRequests).toBe(1);
+      // The save imports the module once; only a missing chunk adds the
+      // stale-chunk cache refresh, which can land before the first sample.
+      const expectedRequests =
+        fault === 'missing' ? ['fetch', 'script'] : ['script'];
+      await expect
+        .poll(() => [...moduleRequests].sort())
+        .toEqual(expectedRequests);
       await expect(named).toBeVisible({
         timeout: fault === 'stalled' ? 20_000 : 10_000
       });
@@ -200,6 +209,7 @@ for (const fault of ['missing', 'stalled', 'rejected'] as const) {
         )
         .toContain('Offline milestone');
       expect(roomWrites).toBe(fault === 'rejected' ? 1 : 0);
+      expect([...moduleRequests].sort()).toEqual(expectedRequests);
       if (fault === 'stalled') {
         const loaded = page.waitForResponse(
           '**/assets/collaborationCheckpoint-*.js*'
