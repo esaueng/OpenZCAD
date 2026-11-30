@@ -40,7 +40,7 @@
 .demo-card:focus-visible {
   color: var(--color-text);
   border-color: var(--color-accent-border);
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3);
+  box-shadow: var(--shadow-2);
   transform: translateY(-1px);
 }
 
@@ -319,7 +319,7 @@
   .demo-item[data-pointer-hover] .demo-card:hover:not(:disabled) {
     color: var(--color-text);
     border-color: var(--color-accent-border);
-    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3);
+    box-shadow: var(--shadow-2);
     transform: translateY(-1px);
   }
 

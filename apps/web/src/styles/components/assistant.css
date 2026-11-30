@@ -34,7 +34,7 @@
   grid-template-rows: auto minmax(0, 1fr) auto;
   color: var(--color-text);
   background: var(--color-surface);
-  border: var(--border-strong);
+  border: var(--border-thin);
   border-bottom: 0;
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   box-shadow: var(--shadow-3);
@@ -106,7 +106,7 @@
    command list. While the list stands there instead, its own rules hold. */
 .workspace.with-assistant .command-bar:not(.listing),
 .workspace.with-assistant .command-bar.open:not(.listing) {
-  border-color: var(--color-border-strong);
+  border-color: var(--color-border);
   box-shadow: var(--shadow-3);
 }
 
@@ -494,7 +494,7 @@
   padding: 4px 8px;
   color: var(--color-text);
   background: var(--color-surface);
-  border: var(--border-strong);
+  border: var(--border-thin);
   border-radius: var(--radius-md);
   font-size: var(--fs-mini);
   box-shadow: var(--shadow-2);
@@ -1245,7 +1245,7 @@
   padding: var(--sp-4);
   color: var(--color-text);
   background: var(--color-surface);
-  border: var(--border-strong);
+  border: var(--border-thin);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-3);
 }

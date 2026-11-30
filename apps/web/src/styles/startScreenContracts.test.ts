@@ -248,7 +248,10 @@ describe('start screen shelf groups', () => {
     // a gap in the grid.
     const label = rule(css, '.start-group-label');
     expect(label).toMatch(/font-family:\s*var\(--font-mono\)/);
-    expect(label).toMatch(/text-transform:\s*uppercase/);
+    // Case and tracking through the eyebrow tokens: sentence case since
+    // U13 slice 1, like every eyebrow.
+    expect(label).toMatch(/text-transform:\s*var\(--tt-eyebrow\)/);
+    expect(label).toMatch(/letter-spacing:\s*var\(--ls-eyebrow\)/);
     // A negative bottom margin would put a folder's tab on the label.
     expect(label).toMatch(/margin:\s*0;/);
   });

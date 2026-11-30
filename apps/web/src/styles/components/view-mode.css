@@ -573,7 +573,7 @@
   background: color-mix(in srgb, var(--color-surface) 96%, transparent);
   border: var(--border-thin);
   border-radius: var(--radius-md);
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.22);
+  box-shadow: var(--shadow-1);
   backdrop-filter: blur(12px);
 }
 

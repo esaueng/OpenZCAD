@@ -1100,9 +1100,9 @@
   max-width: calc(100vw - var(--island-gap) * 3 - var(--rail-w));
   padding: 3px;
   background: var(--color-surface-2);
-  border: 1px solid var(--color-border-strong);
+  border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.48);
+  box-shadow: var(--shadow-popover);
   animation: oz-fade var(--dur-fast) var(--ease-out);
 }
 
@@ -1349,7 +1349,7 @@
   padding: 12px;
   color: var(--color-text);
   background: var(--color-surface-2);
-  border: 1px solid var(--color-border-strong);
+  border: var(--border-thin);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-2);
 }
@@ -1369,7 +1369,12 @@
 .sketch-entity-editor header > div {
   display: grid;
   gap: 2px;
-  text-transform: capitalize;
+}
+
+/* Sentence case: the entity's kind (line, arc, …) starts with a capital.
+   Capitalising every word set the eyebrow as "Sketch Entity". */
+.sketch-entity-editor header > div > strong::first-letter {
+  text-transform: uppercase;
 }
 
 .sketch-entity-editor .eyebrow {
@@ -1418,7 +1423,7 @@
   padding: 10px 12px 12px;
   color: var(--color-text);
   background: var(--color-surface-2);
-  border: 1px solid var(--color-border-strong);
+  border: var(--border-thin);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-2);
 }
@@ -1521,7 +1526,7 @@
   padding: 12px;
   color: var(--color-text);
   background: var(--color-surface-2);
-  border: 1px solid var(--color-border-strong);
+  border: var(--border-thin);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-2);
 }
@@ -1719,7 +1724,7 @@
 .revert-sketch-pill:is(:hover, :focus-visible) {
   background: var(--color-surface-hover);
   border-color: var(--color-border-strong);
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4);
+  box-shadow: var(--shadow-2);
 }
 
 .extrude-controls {

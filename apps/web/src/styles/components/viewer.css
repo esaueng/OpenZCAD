@@ -125,7 +125,7 @@
   width: 272px;
   padding-bottom: 6px;
   border: 1px solid color-mix(in srgb, var(--color-stage-ink) 10%, transparent);
-  border-radius: 9px;
+  border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--color-viewport-bg) 62%, transparent);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
@@ -237,7 +237,7 @@
   gap: 1px;
   margin: 0 6px;
   overflow: hidden;
-  border-radius: 5px;
+  border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--color-stage-ink) 6%, transparent);
 }
 
@@ -1512,7 +1512,7 @@
   overflow-y: auto;
   color: var(--color-text);
   background: var(--color-surface);
-  border: 1px solid var(--color-border-strong);
+  border: var(--border-thin);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-popover);
   pointer-events: auto;

@@ -22,9 +22,9 @@
   width: 296px;
   padding: var(--sp-3) var(--sp-4);
   background: var(--color-surface);
-  border: var(--border-strong);
+  border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
+  box-shadow: var(--shadow-2);
   animation: workspace-tour-in var(--dur-base) var(--ease-out);
 }
 
