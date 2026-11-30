@@ -20,9 +20,13 @@ solved against the row's moved edge has failed. Any part in an export's or
 a check's scope pinned to a failed row refuses the whole STEP, IGES, mesh
 export, Insert Project, interference check or sweep, naming each part, its
 row and the reason; nothing is dropped or written from the active row. A
-part is in scope by every body its material reaches: every body a feature
-makes from a body it reads (both halves of a split, a union whichever
-operand it was, tools kept or consumed, a copy, mirror or pattern). Scope and
+part is in scope by every body that depends on its body, by the walk the
+app validates edits with (`bodyDependents` over `affectedFeatureTargets`,
+now in document-core): a union whichever operand it was, tools kept or
+consumed, a copy, mirror, pattern or split of it, a sketch on its face or a
+datum on it, and what reads a linked projection of it; an unlinked
+projection is not a dependent. Assemble's own resolver decides which body a
+part is drawn as, and its placement. Scope and
 visibility come first: a part outside the export, or one the model and the
 row both hide, does not refuse it, and a sketch the row suppresses is not
 solved, as the build skips it. A named export of a failed row, STEP, IGES or

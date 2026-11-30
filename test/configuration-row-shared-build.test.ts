@@ -25,6 +25,11 @@ import {
 } from '@openzcad/document-core';
 import { commandFactories } from '@openzcad/command-system';
 import {
+  frameForPlaneRef,
+  projectEdgeToSketch,
+  projectableCurveFromTopology
+} from '@openzcad/geometry';
+import {
   createExactKernelAdapter,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
@@ -1770,6 +1775,203 @@ describe(
       expect(swept.positions).toHaveLength(1);
       // An export of the copy carries Boss, so it still refuses.
       await expect(adapter.exportStepBodies(document)).rejects.toThrow(
+        /^Export refused: Boss is shown in configuration “Large”/
+      );
+    });
+  }
+);
+
+describe(
+  'review of #2477 at b69f3d6: dependents, placement and resolution are the document’s own',
+  { timeout: 180_000 },
+  () => {
+    const stlXs = (stl: string) =>
+      [...stl.matchAll(/vertex\s+(\S+)\s+\S+\s+\S+/g)].map((match) =>
+        Number(match[1])
+      );
+
+    /** `document` with part `componentId` moved `x` along X. */
+    function placedAt(
+      document: ProjectDocument,
+      componentId: string,
+      x: number
+    ): ProjectDocument {
+      const set = document.assembly!;
+      return {
+        ...document,
+        assembly: {
+          ...set,
+          components: set.components.map((component) =>
+            component.id === componentId
+              ? {
+                  ...component,
+                  placement: {
+                    ...IDENTITY_PLACEMENT,
+                    translation: { x, y: 0, z: 0 }
+                  }
+                }
+              : component
+          )
+        }
+      };
+    }
+
+    const mirrorX = {
+      origin: { x: 0, y: 0, z: 0 },
+      normal: { x: 1, y: 0, z: 0 }
+    };
+
+    it('places a mirror pinned to a row that builds by its own part, never its hidden source’s (P1)', async () => {
+      // Boss is hidden in both rows and its part sits 200 mm along X. Its
+      // mirror is a part of its own, pinned to Large, which shows it.
+      const { document: base, boss } = fixture({ pinned: false });
+      const hidden = withBodyShown(placedAt(base, 'c_boss', 200), boss, {
+        row_small: false,
+        row_large: false
+      });
+      const mirrored = mirrorBody(hidden, {
+        name: 'Mirror',
+        targetBodyId: boss,
+        plane: mirrorX
+      });
+      const pinned = pinTo(
+        mirrored.document,
+        'c_mirror',
+        'Mirror',
+        mirrored.bodyId,
+        'row_large'
+      );
+      // Boss's part last in display order, where it would win a body both
+      // parts resolve to: the model resolves it to the mirror, as Boss is
+      // hidden, but Assemble draws the mirror for its own part.
+      const set = pinned.assembly!;
+      const document: ProjectDocument = {
+        ...pinned,
+        assembly: {
+          ...set,
+          components: [
+            ...set.components.filter((component) => component.id !== 'c_boss'),
+            set.components.find((component) => component.id === 'c_boss')!
+          ]
+        }
+      };
+      // Large's boss is at x = 45, so its mirror is at -47..-43, unmoved.
+      const xs = stlXs(await adapter.exportStl(document, [mirrored.bodyId]));
+      expect(Math.min(...xs)).toBeCloseTo(-47, 1);
+      expect(Math.max(...xs)).toBeCloseTo(-43, 1);
+      const frames = stepOccurrenceFrames(
+        await adapter.exportStep(document, [mirrored.bodyId])
+      );
+      expect(
+        frames.some(
+          (frame) => Math.abs(Math.abs(frame.origin[0]!) - 200) < 1e-6
+        )
+      ).toBe(false);
+    });
+
+    it('refuses the check for a failing pin whose part the resolver may draw as a shown body down a mirror and split chain (P2)', async () => {
+      // Boss shows Large, which fails. M1 mirrors Boss; a split consumes
+      // Boss; M2 mirrors M1. Everything but M2 is hidden in both rows: once
+      // Boss is consumed, Assemble's resolver may draw the part as M2.
+      const { document: base, boss } = fixture({ conflict: true });
+      const m1 = mirrorBody(base, {
+        name: 'M1',
+        targetBodyId: boss,
+        plane: mirrorX
+      });
+      const split = commandFactories.splitBody({
+        name: 'Halved',
+        targetBodyId: boss,
+        plane: { origin: { x: 30, y: 0, z: 0 }, normal: { x: 1, y: 0, z: 0 } }
+      });
+      split.validate(m1.document);
+      let document = split.apply(m1.document);
+      const splitFeature = listNodesByKind(document, 'feature').find(
+        (node) => node.data.featureKind === 'split'
+      )!;
+      if (splitFeature.data.featureKind !== 'split') throw new Error('split');
+      const halves = [
+        splitFeature.bodyId as BodyId,
+        splitFeature.data.secondBodyId
+      ];
+      document = mirrorBody(document, {
+        name: 'M2',
+        targetBodyId: m1.bodyId,
+        plane: { origin: { x: 0, y: 20, z: 0 }, normal: { x: 0, y: 1, z: 0 } }
+      }).document;
+      for (const bodyId of [boss, m1.bodyId, ...halves])
+        document = withBodyShown(document, bodyId, {
+          row_small: false,
+          row_large: false
+        });
+      const refused =
+        /^Interference check refused: Boss is shown in configuration “Large”, which cannot be built: Distance is /;
+      await expect(interference(adapter, document)).rejects.toThrow(refused);
+      const { live, components, position } = await sweepRequest(
+        adapter,
+        document
+      );
+      await expect(
+        adapter.assemblyInterferenceSweep(
+          live,
+          components,
+          [position],
+          'sweep_mirror_split_chain'
+        )
+      ).rejects.toThrow(refused);
+    });
+
+    it('exports a body drawn from an unlinked projection of a failing pin’s edge, which keeps its own geometry (P2)', async () => {
+      const { document: model, boss } = fixture({
+        pinned: false,
+        conflict: true
+      });
+      const derived = await adapter.syncDocument(model);
+      const rim = (
+        derived.bodyRepresentations[boss]?.topology?.edges ?? []
+      ).find((edge) => {
+        const zs = edge.points.filter((_value, index) => index % 3 === 2);
+        return zs.length > 3 && zs.every((z) => Math.abs(z - 5) < 1e-6);
+      });
+      if (!rim?.reference) throw new Error('no top rim of Boss');
+      const plane = { type: 'canonical', plane: 'XY', offset: 10 } as const;
+      const projected = projectEdgeToSketch(
+        projectableCurveFromTopology(rim),
+        frameForPlaneRef(plane, (value) => Number(value))
+      );
+      if (projected.status !== 'projected') throw new Error(projected.reason);
+      const sketched = addSketchFeature(model, {
+        name: 'Copied rim',
+        planeRef: plane,
+        objects: [
+          {
+            ...projected.data,
+            projection: {
+              mode: 'unlinked',
+              source: { bodyId: boss, edgeReference: rim.reference }
+            }
+          }
+        ]
+      });
+      const copy = extrudeSketch(sketched.document, {
+        name: 'Rim copy',
+        sketchId: sketched.sketchId,
+        distance: 2
+      });
+      const document = updateAssemblyComponent(copy.document, {
+        componentId: 'c_boss',
+        configurationId: 'row_large'
+      });
+      const plan = await adapter.planExactExport(document, {
+        rowId: null,
+        bodyIds: [copy.bodyId]
+      });
+      expect(plan).toMatchObject({ refusal: null, bodyIds: [copy.bodyId] });
+      const xs = stlXs(await adapter.exportStl(document, [copy.bodyId]));
+      expect(Math.min(...xs)).toBeCloseTo(28, 1);
+      expect(Math.max(...xs)).toBeCloseTo(32, 1);
+      // Boss itself still refuses.
+      await expect(adapter.exportStl(document, [boss])).rejects.toThrow(
         /^Export refused: Boss is shown in configuration “Large”/
       );
     });

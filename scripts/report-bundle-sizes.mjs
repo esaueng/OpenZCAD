@@ -83,8 +83,14 @@ const APPROVED_LAZY_ASSETS = [
     // result acceptance gate of #2461 (about 15.7 KB, run synchronously on
     // every cut) takes it to 1,126,182. The launcher entry chunk and every
     // other chunk keep the default.
+    //
+    // 2026-11-30: 8 KiB more at the owner's direction (#2477, F06 #2464):
+    // the affected-feature walk the app validates edits with moved into
+    // document-core, so a pinned configuration row's dependents in an
+    // export or a check are decided by it (about 7.9 KB). Main stood at
+    // 1,146,414 bytes. Every other chunk keeps its budget.
     pattern: /^assets\/exact-[A-Za-z0-9_-]{8}\.js$/,
-    maxBytes: (1024 + 96) * 1024,
+    maxBytes: (1024 + 104) * 1024,
     reason: 'Exact geometry adapter, loaded behind its lazy boundary'
   },
   {
