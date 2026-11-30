@@ -6097,16 +6097,11 @@ button.model-panel-grip[aria-expanded='true'] {
     /* Keep a gap below the viewport controls on narrow portrait phones. */
     max-height: calc(min(440px, 46dvh) - var(--sp-5));
   }
-  .workspace-hint-help {
-    display: none;
-  }
-  .command-bar-lane:has(> .workspace-hint-help) .command-bar:not(.open) {
-    padding-right: 8px;
-  }
-  .command-bar-lane:has(.workspace-hint-help)
-    .workspace-hint:not(.is-selection) {
-    padding-right: 12px;
-  }
+  /* The ⓘ stays at every width the regular workspace draws: with the
+     guidance sentence off the stage (U13 owner decision 7) it is the only
+     way to the whole step ("arrow keys nudge it · Update redraws a stale
+     sheet" behind a Draw chip), and Automatic keeps the regular layout at
+     360px (review of #2546). */
 }
 
 /* The expanded instructions stand over model panels, as the palette does. */

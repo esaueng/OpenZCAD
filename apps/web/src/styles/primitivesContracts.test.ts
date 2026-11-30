@@ -2148,6 +2148,25 @@ describe('step chip (U13 owner decision 7)', () => {
   // phone's tray and the regular workspace's command bar share its look.
   const prim = rules(readFileSync(join(components, 'primitives.css'), 'utf8'));
 
+  it('keeps the ⓘ with the whole step at every regular width', () => {
+    // Review of #2546: under 361px the ⓘ was hidden, and with the sentence
+    // off the stage a chip was all a 360px regular workspace could read.
+    // No width query in the regular sheets hides it.
+    for (const name of ['quiet-stage.css', 'phone-stage.css']) {
+      const css = strip(readFileSync(join(components, name), 'utf8'));
+      for (const [, query, block] of css.matchAll(
+        /@media\s*\(max-width:\s*(\d+)px\)\s*\{((?:[^{}]*\{[^{}]*\})*)\s*\}/g
+      )) {
+        for (const { selector, body } of rules(block!)) {
+          if (!/^\.workspace-hint-help$/.test(selector)) continue;
+          expect(body, `${name} max-width ${query}px`).not.toMatch(
+            /display:\s*none/
+          );
+        }
+      }
+    }
+  });
+
   it('paints the chip once, in primitives.css', () => {
     const chip = prim.find(({ selector }) => selector === '.oz-step-chip');
     expect(chip?.body).toMatch(/background:\s*var\(--color-surface-2\)/);

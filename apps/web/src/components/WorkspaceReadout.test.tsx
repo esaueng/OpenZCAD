@@ -1242,6 +1242,116 @@ describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
     }
   });
 
+  it('lets a retired refusal go: a mode change or cleared pick takes it off', () => {
+    // Review of #2546: a refusal stayed through its retirement (statusAt 0,
+    // set by a workspace switch or a cleared selection) and followed the
+    // user into the next mode, hiding its step chip.
+    const refusal = 'Cannot use Box: This shared project is read-only.';
+    const view = (at: number) => (
+      <WorkspaceReadout
+        {...SUMMARY}
+        status={refusal}
+        statusAt={at}
+        statusImmediate
+        tone="warning"
+        onOpenLog={vi.fn()}
+        step="Pick a plane"
+      />
+    );
+    const { rerender, container } = render(view(Date.now()));
+    const toast = screen.getByRole('contentinfo');
+    expect(toast).not.toHaveClass('hidden');
+    expect(container.querySelector('.oz-step-chip')).toBeNull();
+    rerender(view(0));
+    expect(toast).toHaveClass('hidden');
+    expect(container.querySelector('.oz-step-chip')).toHaveTextContent(
+      'Pick a plane'
+    );
+  });
+
+  it('closes the message on screen, never one still waiting its turn', async () => {
+    // Review of #2546: an outcome with Undo arriving in a refusal's dwell
+    // was the message Dismiss closed, so closing the refusal also hid the
+    // outcome and its Undo before either was read.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({
+        advanceTimers: vi.advanceTimersByTime.bind(vi)
+      });
+      const refusal = 'Cannot use Box: This shared project is read-only.';
+      const view = (status: string, at: number, onUndo?: () => void) => (
+        <WorkspaceReadout
+          {...SUMMARY}
+          status={status}
+          statusAt={at}
+          tone={status === refusal ? 'warning' : 'ready'}
+          onOpenLog={vi.fn()}
+          {...(onUndo ? { onUndo } : {})}
+        />
+      );
+      const { rerender } = render(view(refusal, Date.now()));
+      expect(screen.getByRole('status')).toHaveTextContent(refusal);
+      rerender(view('Added box.', Date.now() + 1, vi.fn()));
+      // Still the refusal's dwell: the refusal is what the card shows.
+      expect(screen.getByRole('status')).toHaveTextContent(refusal);
+      await user.click(screen.getByRole('button', { name: 'Dismiss' }));
+      const toast = screen.getByRole('contentinfo');
+      expect(toast).not.toHaveClass('hidden');
+      expect(screen.getByRole('status')).toHaveTextContent('Added box.');
+      expect(
+        screen.getByRole('button', { name: 'Undo: Added box.' })
+      ).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('offers no close on a sticky operational message (a repair in progress)', () => {
+    // Review of #2546: vertex repair's sticky instructions name the vertex
+    // to pick next and have no action; a close hid them while the repair
+    // still owned the next click.
+    render(
+      <WorkspaceReadout
+        {...SUMMARY}
+        status="Datum repair: pick the vertex that replaces Corner 2 (2 of 3)."
+        statusAt={Date.now()}
+        statusSticky
+        statusImmediate
+        tone="ready"
+        onOpenLog={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('contentinfo')).not.toHaveClass('hidden');
+    expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
+  });
+
+  it('reads a refusal from its system wording, not from a name inside it', () => {
+    // Review of #2546: a feature named "No Change" made its resize's
+    // success read as a refusal, which stayed and offered Why?.
+    vi.useFakeTimers();
+    try {
+      render(
+        <WorkspaceReadout
+          {...SUMMARY}
+          status="Resized “No Change” to 20 mm."
+          statusAt={Date.now()}
+          statusImmediate
+          tone="ready"
+          onOpenLog={vi.fn()}
+        />
+      );
+      const toast = screen.getByRole('contentinfo');
+      expect(toast).not.toHaveClass('is-refusal');
+      expect(screen.queryByRole('button', { name: 'Why?' })).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(STATUS_LIFETIME_MS + 100);
+      });
+      expect(toast).toHaveClass('hidden');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps lasting state on its row, with its control and no close', () => {
     render(
       <WorkspaceReadout

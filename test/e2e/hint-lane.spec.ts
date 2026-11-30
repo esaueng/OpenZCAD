@@ -322,3 +322,37 @@ test('Draw reads the sheet on screen, not any sheet', async ({ page }) => {
   await drawings.getByRole('tab', { name: 'Sheet 2' }).click();
   await expect(hint(page)).toHaveText(resting, { timeout: 20_000 });
 });
+
+// Review of #2546: under 361px the regular workspace hid the ⓘ, and with
+// the sentence off the stage a drawing sheet said only "Drag to place a
+// view": the arrow-key nudge and Update were nowhere to be read. Automatic
+// keeps the regular layout at 360px.
+test(
+  'the whole step stays a press away at 360px',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(180_000);
+    await openDemo(page, { width: 360, height: 640 });
+    await expect(page.locator('.app-shell[data-shell="compact"]')).toHaveCount(
+      0
+    );
+    await switchMode(page, 'Draw');
+    await page
+      .getByRole('button', { name: 'New drawing sheet' })
+      .click({ timeout: 30_000 });
+    const line =
+      'Drag a view to place it · arrow keys nudge it · Update redraws a stale sheet';
+    await expect(hint(page).locator('.oz-step-chip')).toHaveText(
+      'Drag to place a view',
+      { timeout: 30_000 }
+    );
+    const info = page.locator('.workspace-hint-help > summary');
+    await expect(info).toBeVisible();
+    await expect(info).toHaveAccessibleName('Operation instructions');
+    await info.click();
+    const whole = page.locator('.workspace-hint-help > p');
+    await expect(whole).toBeVisible();
+    await expect(whole).toContainText(line);
+    await expect(whole).toBeInViewport({ ratio: 1 });
+  }
+);

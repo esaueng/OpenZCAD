@@ -40,11 +40,19 @@ function isNotableStatus(status: string, tone: StatusTone): boolean {
 /**
  * A refusal ends on what to do instead ("… Keep “Locate vent” before
  * “Subtract 1”."), and names the steps before it gets there. On one line a
- * desktop toast cut it off after the names (#2334), so a refusal wraps and
- * is read whole; every other status keeps its single line.
+ * desktop toast cut it off after the names (#2334); it stays on the stage
+ * until closed, with Why? to read it whole (U13 owner decision 8).
+ *
+ * Read from the refusal's own system-authored lead ("Cannot reorder: …",
+ * "Not created — …", "Edit not applied — …"), never from words anywhere in
+ * the line: a feature named "No Change" made its resize's success
+ * ("Resized “No Change” …") a refusal that stayed (review of #2546).
  */
+const REFUSAL_LEAD =
+  /^(?:cannot|can['’]t|refused|not (?:created|applied|changed)|no change\b|edit not applied)/i;
+
 function isRefusalStatus(status: string): boolean {
-  return REFUSAL_PATTERN.test(status);
+  return REFUSAL_LEAD.test(status);
 }
 
 /** The status row an unwrapped line takes on the stage (quiet-stage.css). */
@@ -294,6 +302,21 @@ export function WorkspaceReadout({
   // A message closed with its × (or Escape) is gone for good; the next one
   // is news again.
   const [closedAt, setClosedAt] = useState<number | null>(null);
+  // Closing a message still in its dwell, with a newer one waiting its
+  // turn behind it, shows the newer one at once rather than closing it
+  // unread (review of #2546).
+  const [flushedAt, setFlushedAt] = useState<number | null>(null);
+  // Each message's stamp and kind by its text. The card draws the paced
+  // message, which in a dwell is not the newest, and its close acts on the
+  // one drawn.
+  const messages = useRef(new Map<string, { at: number; sticky: boolean }>());
+  if (statusAt !== undefined && status !== '') {
+    if (messages.current.size > 32) messages.current.clear();
+    messages.current.set(status, {
+      at: statusAt,
+      sticky: statusSticky ?? false
+    });
+  }
   // A refusal reads on one line; Why? opens the whole of it.
   const [expanded, setExpanded] = useState(false);
   useEffect(() => setExpanded(false), [statusAt]);
@@ -350,10 +373,15 @@ export function WorkspaceReadout({
   useEffect(() => {
     if (repeated && statusAt !== undefined) setSpentAt(statusAt);
   }, [repeated, statusAt]);
+  // A stamp of 0 is the message retired outright (a workspace switch, a
+  // cleared pick): a staying refusal goes with it, or it followed the user
+  // into the next mode and stood over its step chip (review of #2546). Only
+  // a sticky mode line the app set as one outlives it.
   const expired =
     statusAt !== undefined &&
     (statusAt === closedAt ||
       statusAt === expiredAtMount ||
+      (statusAt === 0 && !statusSticky) ||
       (!sticky &&
         (statusAt === 0 ||
           statusAt === expiredAt ||
@@ -416,7 +444,10 @@ export function WorkspaceReadout({
     sectionShown ? 'ready' : tone,
     shown,
     isNotableStatus,
-    statusImmediate || sectionShown || failureArrived,
+    statusImmediate ||
+      sectionShown ||
+      failureArrived ||
+      (flushedAt !== null && flushedAt === statusAt),
     settleGeometry
   );
   const undoShown =
@@ -624,18 +655,26 @@ export function WorkspaceReadout({
         {children}
       </div>
     );
-  // A message the toast says once, with a close; the cut's line, the
-  // geometry line and a remedy are lasting state with their controls, and
-  // stay (decision 7).
+  // A close is for a message the toast says once, a one-off outcome or a
+  // refusal, by its kind: the cut's line, the geometry line, a remedy and
+  // a sticky mode line (a vertex repair naming the vertex to pick next, a
+  // handoff notice) are lasting state, and stay (review of #2546).
+  const displayed = shown ? messages.current.get(paced.status) : undefined;
   const closable =
     !compactShell &&
     shown &&
     !sectionShown &&
     geometryStatus === null &&
-    !statusActionShown;
+    !statusActionShown &&
+    displayed !== undefined &&
+    !displayed.sticky;
   const close = (fromKeyboard: boolean) => {
-    if (statusAt === undefined) return;
-    setClosedAt(statusAt);
+    if (statusAt === undefined || displayed === undefined) return;
+    if (paced.status === line && displayed.at === statusAt) {
+      setClosedAt(statusAt);
+    } else {
+      setFlushedAt(statusAt);
+    }
     setExpanded(false);
     // Focus goes back where it came from rather than down to <body> with
     // the toast; a pointer press leaves it be.

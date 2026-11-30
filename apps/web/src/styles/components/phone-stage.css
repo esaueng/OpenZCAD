@@ -42,12 +42,17 @@
   }
 
   /* The bar's whole guidance, opened from its help glyph, stays in the lane
-     beside the tool rail. At its usual width it reached 30px from the left
-     edge, across the foot of a one-column rail and the Tools button there. */
+     between the rails. At its usual width it reached 30px from the left
+     edge, across the foot of a one-column rail and the Tools button there;
+     at 360px, where the ⓘ now shows too (review of #2546), its right end
+     stood over the instrument rail's foot. It ends short of that rail. */
   .workspace-hint-help > p {
+    right: calc(var(--rail-w) + 8px);
     width: min(
       360px,
-      calc(100vw - var(--column-w) - var(--island-gap) * 2 - 18px)
+      calc(
+        100vw - var(--column-w) - var(--rail-w) - var(--island-gap) * 2 - 26px
+      )
     );
   }
 

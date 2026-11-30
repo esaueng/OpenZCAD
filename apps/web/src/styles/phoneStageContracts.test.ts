@@ -137,9 +137,11 @@ describe('the phone stage', () => {
     expect(block).toMatch(
       /\.stage-empty-actions \{[^}]*flex-direction:\s*row;[^}]*flex-wrap:\s*nowrap/
     );
-    // The bar's help, off the tool rail at every height of the phone.
+    // The bar's help, off the tool rail at every height of the phone, and
+    // short of the instrument rail's foot (review of #2546: at 360px, where
+    // the ⓘ now shows, it stood over it).
     expect(mediaBlock(PHONE)).toMatch(
-      /\.workspace-hint-help > p \{[^}]*width:\s*min\(\s*360px,\s*calc\(100vw - var\(--column-w\)/
+      /\.workspace-hint-help > p \{[^}]*right:\s*calc\(var\(--rail-w\) \+ 8px\);[^}]*width:\s*min\(\s*360px,\s*calc\(\s*100vw - var\(--column-w\) - var\(--rail-w\)/
     );
   });
 
