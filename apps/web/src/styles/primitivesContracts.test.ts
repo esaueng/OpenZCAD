@@ -95,9 +95,8 @@ describe('shared segmented control', () => {
     const at = lines.findIndex((line) =>
       new RegExp(`\\b${host.track}\\b`).test(line)
     );
-    const open = lines
-      .slice(0, at + 1)
-      .findLastIndex((line) => /<(div|span)\b/.test(line));
+    let open = at;
+    while (open > 0 && !/<(div|span)\b/.test(lines[open]!)) open -= 1;
     const indent = /^\s*/.exec(lines[open]!)![0];
     const close = lines.findIndex(
       (line, index) =>
