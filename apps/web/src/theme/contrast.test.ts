@@ -231,6 +231,62 @@ describe.each([
   });
 });
 
+describe('light theme coverage', () => {
+  // A colour, shadow or stage value the light block forgets keeps its dark
+  // value: a missing --shadow-3 would hang a 55% black shadow under every
+  // light dialog, a missing --stage-shadow-opacity a dark slab under the
+  // part. Only these are shared by both themes on purpose.
+  const SHARED = new Set([
+    // Composed from re-themed tokens, so they follow by themselves.
+    '--color-surface-1',
+    '--color-surface-raised',
+    '--shadow-popover',
+    // Destructive confirm, measured in both themes below.
+    '--color-danger-fill',
+    '--color-on-danger',
+    // Viewport hues and HUD cards that keep their dark ground (U10).
+    '--color-construction',
+    '--color-handle-x',
+    '--color-handle-y',
+    '--color-handle-z',
+    '--color-preselect',
+    '--color-preview',
+    '--color-select',
+    '--color-viewport-border',
+    '--color-viewport-text',
+    '--color-viewport-text-muted',
+    '--color-viewport-warning'
+  ]);
+
+  function names(selector: string): string[] {
+    const start = tokens.indexOf(selector);
+    const open = tokens.indexOf('{', start);
+    const block = tokens
+      .slice(open + 1, tokens.indexOf('}', open))
+      .replace(/\/\*[\s\S]*?\*\//g, '');
+    return [
+      ...block.matchAll(
+        /(--(?:color|shadow|stage-shadow|thumbnail)-[\w-]+)\s*:/g
+      )
+    ].map((m) => m[1]!);
+  }
+
+  it('re-declares every themed colour, shadow and stage value for the light theme', () => {
+    const light = new Set(names(":root[data-theme='light'] {"));
+    expect(
+      names(':root {').filter((name) => !SHARED.has(name) && !light.has(name))
+    ).toEqual([]);
+  });
+
+  it('keeps the shared list to tokens the light theme really leaves alone', () => {
+    const light = new Set(names(":root[data-theme='light'] {"));
+    const regular = new Set(names(':root {'));
+    expect(
+      [...SHARED].filter((name) => light.has(name) || !regular.has(name))
+    ).toEqual([]);
+  });
+});
+
 describe('destructive confirm', () => {
   it('labels the danger fill at WCAG AA in both themes', () => {
     // Defined once on :root and not re-themed. White on the error red was
@@ -250,15 +306,12 @@ describe('destructive confirm', () => {
 });
 
 /**
- * The compact workspace (U12) repaints the shell under
- * `[data-shell='compact']`. Its tokens are declared on the shell element and
- * cascade over the theme's own, so each palette is the theme's :root tokens
- * with the compact blocks laid over them in the order the cascade applies
- * them: anything compact leaves alone (the error text, say) keeps its theme
- * value and is measured against the compact surfaces too.
+ * Every layout paints this one palette (U13 slice 1): the compact shell
+ * re-declares shape and type only (compactTokens.test.ts), so the palette
+ * the phone shipped is now the regular one, and its stricter checks hold
+ * for every layout: dim text at 4.5:1, a quiet-to-loud order, the cut hue
+ * and primary text on a selected row.
  */
-const COMPACT = "[data-shell='compact'] {";
-const COMPACT_LIGHT = ":root[data-theme='light'] [data-shell='compact'] {";
 
 function rgbaTokens(selector: string): Record<string, number[]> {
   const start = tokens.indexOf(selector);
@@ -290,9 +343,9 @@ function over(fill: number[], ground: string): string {
 }
 
 describe.each([
-  ['dark', [':root {', COMPACT]],
-  ['light', [':root {', ":root[data-theme='light'] {", COMPACT, COMPACT_LIGHT]]
-])('compact %s contrast', (_name, selectors) => {
+  ['dark', [':root {']],
+  ['light', [':root {', ":root[data-theme='light'] {"]]
+])('shared %s palette', (_name, selectors) => {
   // Later blocks win, as they do in the cascade.
   const palette = Object.fromEntries(
     selectors.flatMap((selector) => Object.entries(tokenBlock(selector)))
@@ -300,30 +353,42 @@ describe.each([
   const fills = Object.fromEntries(
     selectors.flatMap((selector) => Object.entries(rgbaTokens(selector)))
   );
-  const compact = {
-    ...tokenBlock(COMPACT),
-    ...(selectors.includes(COMPACT_LIGHT) ? tokenBlock(COMPACT_LIGHT) : {})
-  };
+  const theme = tokenBlock(selectors.at(-1)!);
 
-  it('repaints every surface and text token it is measured on', () => {
-    // Otherwise the compact checks would quietly measure the regular theme.
+  it('declares every surface and text token it is measured on', () => {
+    // The light checks must not quietly measure a dark value.
     for (const name of [
       ...SURFACES,
-      ...FOREGROUNDS.filter((token) => token !== '--color-error-text'),
+      ...FOREGROUNDS,
       '--color-text-dim',
       '--color-on-accent',
       '--color-selected-text',
       '--color-cut'
     ]) {
-      expect(compact[name], `${name} not re-declared`).toMatch(
-        /^#[0-9a-f]{6}$/
-      );
+      expect(theme[name], `${name} not declared`).toMatch(/^#[0-9a-f]{6}$/);
     }
+  });
+
+  it('labels an accent-tinted control at WCAG AA on every surface', () => {
+    // About forty rules set an on or checked control as accent text on the
+    // accent-dim fill (Settings' segmented choices, the rails' active
+    // buttons, the plane chips), laid over whichever surface holds them.
+    const dim = fills['--color-accent-dim'];
+    expect(dim).toBeDefined();
+    const failures: string[] = [];
+    for (const surface of SURFACES) {
+      const ratio = contrastRatio(
+        palette['--color-accent']!,
+        over(dim!, palette[surface]!)
+      );
+      if (ratio < 4.5) failures.push(`${surface}: ${ratio.toFixed(2)}`);
+    }
+    expect(failures).toEqual([]);
   });
 
   it('clears WCAG AA for text on every surface', () => {
     // Dim is text here too (a suppressed History step's name and value), so
-    // the compact palette holds it to 4.5:1, not the 3:1 of a mark.
+    // the palette holds it to 4.5:1, not the 3:1 of a mark.
     const failures: string[] = [];
     for (const fg of [...FOREGROUNDS, '--color-text-dim']) {
       for (const bg of SURFACES) {

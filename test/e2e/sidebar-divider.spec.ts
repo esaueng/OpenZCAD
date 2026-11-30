@@ -22,7 +22,7 @@ for (const width of [1440, 390]) {
     const column = page.locator('.workspace-column');
     await expect(column).toBeVisible();
     await expect(column).toHaveCSS('border-top-width', '1px');
-    await expect(column).toHaveCSS('border-top-right-radius', '4px');
+    await expect(column).toHaveCSS('border-top-right-radius', '12px');
     // The bar draws no divider of its own; its islands carry the frames.
     await expect(page.locator('.topbar')).toHaveCSS(
       'border-bottom-width',

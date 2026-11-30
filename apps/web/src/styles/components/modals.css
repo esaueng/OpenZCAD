@@ -2054,7 +2054,7 @@
 }
 
 .sharing-invite:focus-within {
-  border-color: var(--color-accent-border);
+  border-color: var(--color-accent);
 }
 
 .sharing-invite input {

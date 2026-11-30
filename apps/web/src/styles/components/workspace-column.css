@@ -493,7 +493,7 @@
   inset: 10px;
   z-index: var(--z-panel-resizer);
   place-items: center;
-  border: 1.5px dashed var(--color-accent-border);
+  border: 1.5px dashed var(--color-accent);
   border-radius: var(--radius-lg);
   background: color-mix(in srgb, var(--color-accent) 6%, transparent);
   pointer-events: none;

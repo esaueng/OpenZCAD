@@ -90,8 +90,10 @@
   border-radius: var(--radius-md);
 }
 
+/* The field draws no border or ring of its own, so this is its only focus
+   mark; the tint alone was about 1.3:1. */
 .compact-library-search:focus-within {
-  box-shadow: 0 0 0 2px var(--color-accent-dim);
+  box-shadow: 0 0 0 2px var(--color-accent);
 }
 
 .compact-library-search input {
@@ -361,10 +363,18 @@
 }
 
 /* No lift under a finger: a touch leaves :hover standing, and the lift's
-   transform would hold the row's fixed action sheet inside the row. */
+   transform would hold the row's fixed action sheet inside the row. The
+   lift's shadow goes too, but not the 2px ring that is the row's only mark
+   of keyboard focus (its Open button draws no outline). */
 .start-screen[data-shell='compact']
   .start-tile.start-tile-project:is(:hover, :active) {
   transform: none;
+}
+
+.start-screen[data-shell='compact']
+  .start-tile.start-tile-project:is(:hover, :active):not(
+    :has(.start-tile-open:focus-visible)
+  ) {
   box-shadow: none;
 }
 

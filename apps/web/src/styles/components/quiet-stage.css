@@ -2326,7 +2326,7 @@ button.command-rail:is(:disabled, [aria-disabled='true']) {
 }
 
 .command-rail-pins.is-drop-target {
-  outline: 1px dashed var(--color-accent-border);
+  outline: 1px dashed var(--color-accent);
   outline-offset: 1px;
 }
 
@@ -2339,7 +2339,7 @@ button.command-rail:is(:disabled, [aria-disabled='true']) {
   height: 30px;
   color: var(--color-accent);
   background: var(--color-accent-dim);
-  border: 1px dashed var(--color-accent-border);
+  border: 1px dashed var(--color-accent);
   border-radius: var(--radius-md);
 }
 
@@ -2638,7 +2638,7 @@ button.command-rail.is-suggested {
 }
 
 .command-flyout-search:focus-within {
-  border-color: var(--color-accent-border);
+  border-color: var(--color-accent);
 }
 
 .command-flyout-search svg {
@@ -4170,7 +4170,7 @@ button.model-panel-grip[aria-expanded='true'] {
   height: 14px;
   box-sizing: border-box;
   padding: 0 3px;
-  border-radius: 7px;
+  border-radius: 999px;
   background: var(--color-warning);
   color: var(--color-surface);
   font-family: var(--font-mono);

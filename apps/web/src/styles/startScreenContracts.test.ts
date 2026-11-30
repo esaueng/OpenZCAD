@@ -408,3 +408,42 @@ describe('start screen folder navigation', () => {
     expect(lit).toMatch(/box-shadow:\s*none/);
   });
 });
+
+describe('start screen keyboard focus', () => {
+  const compact = readFileSync(
+    join(resolve(__dirname, 'components'), 'compact-surfaces.css'),
+    'utf8'
+  ).replace(/\/\*[\s\S]*?\*\//g, '');
+
+  it('rings a focused project tile with a 2px accent shadow', () => {
+    // Its Open button sets outline: none, so this ring is the only mark.
+    const ring = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(
+      (m) =>
+        m[1]!.trim() ===
+          '.start-tile-project:has(.start-tile-open:focus-visible)' &&
+        /box-shadow:\s*0 0 0 2px var\(--color-accent\)/.test(m[2]!)
+    );
+    expect(ring).toHaveLength(1);
+    expect(rule(css, '.start-tile-open:focus-visible')).toMatch(
+      /outline:\s*none/
+    );
+  });
+
+  it('keeps that ring while a phone row is hovered or pressed', () => {
+    // The compact rows drop the hover lift's shadow, since a touch leaves
+    // :hover standing; a rule that cleared every shadow on a hovered row
+    // also wiped the focus ring, so a hovered row looked the same focused.
+    const clearing = [...compact.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(
+      (m) =>
+        m[1]!.includes('.start-tile-project') &&
+        /:hover/.test(m[1]!) &&
+        /box-shadow:\s*none/.test(m[2]!)
+    );
+    expect(clearing.length).toBeGreaterThan(0);
+    for (const m of clearing) {
+      expect(m[1]!.replace(/\s+/g, ''), m[1]!.trim()).toContain(
+        ':not(:has(.start-tile-open:focus-visible))'
+      );
+    }
+  });
+});
