@@ -3024,7 +3024,8 @@
 }
 
 .compact-row.is-selected .compact-row-face {
-  background: var(--color-accent-dim);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .compact-row-grip {
@@ -3114,6 +3115,13 @@
 
 .compact-row.is-suppressed .compact-row-name {
   text-decoration: line-through;
+}
+
+/* Rolled back says so in shape as well as in its dim colour, as a
+   suppressed step's strike does: its status is spoken, not shown, and a
+   selected row's hover gives its text the full on-accent (on-state.css). */
+.compact-row.is-paused :is(.compact-row-name, .compact-row-value) {
+  font-style: italic;
 }
 
 .compact-row.is-paused .compact-row-value,

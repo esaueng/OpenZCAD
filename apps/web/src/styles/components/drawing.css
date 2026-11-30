@@ -274,13 +274,13 @@
   cursor: pointer;
 }
 
-.drawing-sheet-item:hover {
+.drawing-sheet-item:not(.active):hover {
   background: var(--color-surface-hover);
 }
 
 .drawing-sheet-item.active {
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .drawing-field {
@@ -838,9 +838,10 @@
   font-variant-numeric: tabular-nums;
 }
 
-.drawing-sheet-list-item[aria-checked='true'] {
-  color: var(--color-text);
-  background: var(--color-surface-2);
+/* The current sheet is a chosen row: the solid accent (on-state.css). */
+.context-menu-item.drawing-sheet-list-item[aria-checked='true'] {
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .drawing-sheet-new {

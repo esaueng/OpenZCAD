@@ -350,7 +350,7 @@
   border-radius: var(--radius-md);
 }
 
-.assembly-row-line:hover {
+.assembly-row:not(.is-selected) > .assembly-row-line:hover {
   background: var(--color-surface-hover);
 }
 
@@ -359,8 +359,12 @@
   box-shadow: inset 0 0 0 1px var(--color-border);
 }
 
+/* The chosen row's line is the solid accent (owner decision 6); its
+   details below keep the panel's ground. on-state.css holds the paint and
+   what the line holds. */
 .assembly-row.is-selected > .assembly-row-line {
-  background: var(--color-selected-fill);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .assembly-row.is-addable .assembly-row-name {
@@ -386,10 +390,6 @@
 
 .assembly-row-main.is-static {
   cursor: default;
-}
-
-.assembly-row.is-selected .assembly-row-main {
-  color: var(--color-selected-text);
 }
 
 .assembly-row-main:focus-visible,

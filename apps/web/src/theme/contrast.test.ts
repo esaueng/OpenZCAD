@@ -11,6 +11,33 @@ import { resolve } from 'node:path';
  * in both themes, so a future colour edit cannot quietly reintroduce that.
  */
 const tokens = readFileSync(resolve(__dirname, './tokens.css'), 'utf8');
+const onState = readFileSync(
+  resolve(__dirname, '../styles/components/on-state.css'),
+  'utf8'
+);
+
+/** A selector list split at its top-level commas. */
+function topLevel(selector: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let index = 0; index < selector.length; index += 1) {
+    const char = selector[index];
+    if (char === '(') depth += 1;
+    else if (char === ')') depth -= 1;
+    else if (char === ',' && depth === 0) {
+      out.push(selector.slice(start, index).trim());
+      start = index + 1;
+    }
+  }
+  return [...out, selector.slice(start).trim()];
+}
+
+function rules(css: string): { selector: string; body: string }[] {
+  return [
+    ...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)
+  ].map((m) => ({ selector: m[1]!.replace(/\s+/g, ' ').trim(), body: m[2]! }));
+}
 
 function tokenBlock(selector: string): Record<string, string> {
   const start = tokens.indexOf(selector);
@@ -440,6 +467,92 @@ describe.each([
         surface
       ).toBeGreaterThanOrEqual(4.5);
     }
+  });
+
+  it('keeps everything a selected list row holds legible on the accent', () => {
+    // on-state.css: a selected row is the solid accent with on-accent text.
+    const accent = palette['--color-accent']!;
+    const on = palette['--color-on-accent']!;
+    const surface = palette['--color-surface']!;
+    const failures: string[] = [];
+    const check = (label: string, ratio: number, floor: number) => {
+      if (ratio < floor) failures.push(`${label}: ${ratio.toFixed(2)}`);
+    };
+    // Labels, and an on toggle inverted on the row (accent on on-accent).
+    check('on-accent on the accent', contrastRatio(on, accent), 4.5);
+    // A control's hover or open wash: 16% on-accent over the accent.
+    check(
+      'on-accent on the hover wash',
+      contrastRatio(on, mix(on, accent, 0.16)),
+      4.5
+    );
+    // Under the hover wash a quieter label takes the colour on-state.css
+    // gives it there (the 80% mix read 3.5:1 light, 4.1:1 dark).
+    // The colour of the last rule whose selector, read part by part, meets
+    // a hovered hidden View-rail label in a chosen row as the markup has it.
+    const hovered = rules(onState)
+      .filter(({ body }) => /(^|;)\s*color\s*:/.test(body))
+      .filter(({ selector }) =>
+        topLevel(selector).some((part) => {
+          const match =
+            /^:is\((.*)\):is\((.*)\)\s*:is\((.*)\):is\((.*)\)\s*:is\((.*)\)$/.exec(
+              part
+            );
+          if (!match) return false;
+          const [hosts, states, controls, open, labels] = match
+            .slice(1)
+            .map(topLevel);
+          return (
+            hosts!.includes('.view-mode-rail-row.selected') &&
+            states!.includes('.hidden-body') &&
+            controls!.includes('button') &&
+            open!.includes(':hover') &&
+            labels!.includes('.view-mode-rail-label')
+          );
+        })
+      )
+      .at(-1);
+    // The last colour declaration is the one the browser uses.
+    const used = [
+      ...(hovered?.body ?? '').matchAll(/(?:^|;)\s*color:\s*([^;]+)/g)
+    ]
+      .at(-1)?.[1]
+      ?.trim();
+    check(
+      'quiet label under the hover wash',
+      used === 'var(--color-on-accent)'
+        ? contrastRatio(on, mix(on, accent, 0.16))
+        : contrastRatio(mix(on, accent, 0.8), mix(on, accent, 0.16)),
+      4.5
+    );
+    // A step out of the build: the quieter on-accent.
+    check(
+      'quiet on-accent on the accent',
+      contrastRatio(mix(on, accent, 0.8), accent),
+      4.5
+    );
+    // A combined body's icon at 55% opacity is a mark.
+    check(
+      '55% on-accent icon on the accent',
+      contrastRatio(mix(on, accent, 0.55), accent),
+      3
+    );
+    // A warning or error mark's surface chip stands out from the row, and
+    // its hue reads on the chip.
+    check('surface chip on the accent', contrastRatio(surface, accent), 3);
+    for (const fg of [
+      '--color-warning',
+      '--color-error-text',
+      '--color-success',
+      '--color-text-muted'
+    ])
+      check(`${fg} on its chip`, contrastRatio(palette[fg]!, surface), 4.5);
+    check(
+      '--color-error glyph on its chip',
+      contrastRatio(palette['--color-error']!, surface),
+      3
+    );
+    expect(failures).toEqual([]);
   });
 
   it('keeps the History repair chip and the first-failure row legible on their warning tints', () => {

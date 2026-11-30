@@ -59,3 +59,486 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
   background: transparent;
   border-color: currentColor;
 }
+
+/* ── Selected list rows (U13 owner decision 6) ────────────────
+   A chosen row in a list (History, Objects, the View rail, Assemble,
+   Measure, Draw's lists, the phone's History and the Library's list view)
+   is the solid accent, the whole row, and what it holds takes the
+   on-accent colour. Parts that keep their own ground are left out and
+   painted below: fields, editors and action bars keep the panel's;
+   a warning or error mark keeps its hue on a small surface chip; an on
+   toggle inside the row (rollback, isolate, the Library's pick box) is
+   inverted. styles/primitivesContracts.test.ts holds the lists. */
+
+.feature-row.selected,
+.object-row.selected,
+.body-row.selected,
+.history-timeline .feature-row.selected,
+.history-timeline .feature-row.in-batch,
+.assembly-row.is-selected > .assembly-row-line,
+.pick-row.selected,
+.measurement-row.active,
+.view-mode-rail-row.selected,
+.drawing-sheet-item.active,
+.context-menu-item.drawing-sheet-list-item[aria-checked='true'],
+.compact-row.is-selected .compact-row-face,
+.start-tile-grid.is-list .start-tile-project.is-selected {
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+}
+
+:is(
+    .feature-row.selected,
+    .object-row.selected,
+    .body-row.selected,
+    .history-timeline .feature-row.selected,
+    .history-timeline .feature-row.in-batch,
+    .assembly-row.is-selected > .assembly-row-line,
+    .pick-row.selected,
+    .measurement-row.active,
+    .view-mode-rail-row.selected,
+    .drawing-sheet-item.active,
+    .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
+    .compact-row.is-selected .compact-row-face,
+    .start-tile-grid.is-list .start-tile-project.is-selected
+  )
+  :not(
+    input,
+    select,
+    textarea,
+    .feature-flag.error,
+    .feature-flag.error *,
+    .assembly-row-flag,
+    .assembly-row-flag *,
+    .assembly-interference-value.is-interference,
+    .compact-row-alert,
+    .compact-row-alert *,
+    .compact-row-refused,
+    .compact-row-refused *,
+    .measurement-quality,
+    .measurement-status,
+    .measurement-row-actions,
+    .measurement-row-actions *,
+    .measurement-row-editor,
+    .measurement-row-editor *,
+    .pmi-editor,
+    .pmi-editor *,
+    .start-tile-thumb,
+    .start-tile-thumb *,
+    .start-tile-badge,
+    .start-tile-badge *,
+    .start-tile-copies,
+    .start-tile-copies *,
+    .start-tile-action,
+    .start-tile-action *,
+    .start-tile-menu,
+    .start-tile-menu *,
+    .start-tile-merge-hint,
+    .start-tile-merge-hint *,
+    .start-tile-select,
+    .start-tile-select *,
+    .start-tile-mark.is-plaintext,
+    .start-tile-mark.is-plaintext *,
+    .start-folder-rename-field,
+    .start-folder-rename-field *,
+    .row-rollback.is-active,
+    .row-rollback.is-active *,
+    .row-visibility.is-active,
+    .row-visibility.is-active *
+  ) {
+  color: inherit;
+}
+
+/* A warning or error mark keeps its own hue on a small surface chip (the
+   hue on the accent read 1.1:1). The spread draws the chip's margin
+   without moving anything beside it. */
+:is(
+    .feature-row.selected,
+    .object-row.selected,
+    .body-row.selected,
+    .history-timeline .feature-row.selected,
+    .history-timeline .feature-row.in-batch,
+    .assembly-row.is-selected > .assembly-row-line,
+    .measurement-row.active,
+    .compact-row.is-selected .compact-row-face,
+    .start-tile-grid.is-list .start-tile-project.is-selected
+  )
+  :is(
+    .feature-flag.error,
+    .assembly-row-flag,
+    .assembly-interference-value.is-interference,
+    .compact-row-alert,
+    .compact-row-refused,
+    .measurement-quality,
+    .measurement-status,
+    .start-tile-mark.is-plaintext
+  ) {
+  background: var(--color-surface);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 0 0 2px var(--color-surface);
+  opacity: 1;
+}
+
+:is(
+    .feature-row.selected,
+    .object-row.selected,
+    .body-row.selected,
+    .history-timeline .feature-row.selected,
+    .history-timeline .feature-row.in-batch,
+    .compact-row.is-selected .compact-row-face
+  )
+  :is(button.feature-flag.error, button.compact-row-refused):hover {
+  background: var(--color-surface-hover);
+  box-shadow: 0 0 0 2px var(--color-surface-hover);
+}
+
+/* On the chip, the text-grade red: --color-error is 4.1:1 on the dark
+   surface. */
+:is(.measurement-row.active, .compact-row.is-selected .compact-row-face)
+  :is(
+    .compact-row-refused,
+    .measurement-quality.unavailable,
+    .measurement-status.unresolved
+  ) {
+  color: var(--color-error-text);
+}
+
+/* A chip with no hue of its own reads quietly on its surface. */
+:where(.measurement-row.active) :is(.measurement-quality, .measurement-status) {
+  color: var(--color-text-muted);
+}
+
+/* An on toggle inside the row is inverted: the accent on the on-accent. */
+:is(
+    .feature-row.selected,
+    .object-row.selected,
+    .body-row.selected,
+    .history-timeline .feature-row.selected,
+    .history-timeline .feature-row.in-batch,
+    .start-tile-grid.is-list .start-tile-project.is-selected
+  )
+  :is(
+    .row-rollback.is-active,
+    .row-visibility.is-active,
+    .start-tile-select[aria-checked='true']
+  ) {
+  color: var(--color-accent);
+  background: var(--color-on-accent);
+  border-color: var(--color-on-accent);
+}
+
+/* A pinned part's pin rests bare, as a glyph on the row. */
+.start-tile-grid.is-list
+  .start-tile-project.is-selected
+  .start-tile-pin[aria-pressed='true']:not(:hover, :focus-visible) {
+  color: var(--color-on-accent);
+}
+
+/* Fields and editors keep the panel's ground and text. */
+:is(.measurement-row.active, .object-row.selected)
+  :is(.measurement-row-editor, .pmi-editor) {
+  color: var(--color-text);
+  background: var(--color-surface);
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+}
+
+/* A step out of the build, a hidden part or a combined body says so in a
+   quieter on-accent (4.9:1 and up), beside its shape cue (the strike, the
+   italic, the hollow dot). Hosted on the whole paint list, so it weighs
+   what the inherit rule above does and wins by coming after it. */
+:is(
+    .feature-row.selected,
+    .object-row.selected,
+    .body-row.selected,
+    .history-timeline .feature-row.selected,
+    .history-timeline .feature-row.in-batch,
+    .assembly-row.is-selected > .assembly-row-line,
+    .pick-row.selected,
+    .measurement-row.active,
+    .view-mode-rail-row.selected,
+    .drawing-sheet-item.active,
+    .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
+    .compact-row.is-selected .compact-row-face,
+    .start-tile-grid.is-list .start-tile-project.is-selected
+  ):is(.consumed, .suppressed, .paused, .hidden-body, .is-sketch)
+  :is(.feature-name, .history-row-value, .view-mode-rail-label),
+.compact-row:is(.is-suppressed, .is-paused)
+  :is(.compact-row.is-selected .compact-row-face)
+  :is(.compact-row-name, .compact-row-value) {
+  color: color-mix(in srgb, var(--color-on-accent) 80%, var(--color-accent));
+}
+
+/* Chosen outranks rolled back: the row keeps its full strength. */
+.history-timeline .feature-row.paused:is(.selected, .in-batch) {
+  opacity: 1;
+}
+
+/* The rail dot keeps its shape and takes the on-accent colour. */
+:is(
+    .history-timeline .feature-row.selected,
+    .history-timeline .feature-row.in-batch
+  )
+  .history-dot {
+  background-color: var(--color-on-accent);
+  border-color: var(--color-on-accent);
+}
+
+:is(
+    .history-timeline .feature-row.selected,
+    .history-timeline .feature-row.in-batch
+  ):is(.is-sketch, .is-built-on-failed, .suppressed, .paused)
+  .history-dot {
+  background-color: transparent;
+}
+
+:is(
+    .history-timeline .feature-row.selected,
+    .history-timeline .feature-row.in-batch
+  )
+  .history-row-spinner {
+  border-color: color-mix(in srgb, currentColor 35%, transparent);
+  border-top-color: currentColor;
+}
+
+/* A find match is underlined: a wash would lift the light theme's accent
+   under its white text. */
+:is(
+    .history-timeline .feature-row.selected,
+    .history-timeline .feature-row.in-batch
+  )
+  .history-match {
+  background: none;
+  text-decoration: underline 2px;
+  text-underline-offset: 2px;
+}
+
+/* A part's colour keeps an edge against the accent. */
+:is(.body-row.selected, .object-row.selected) .object-color-swatch::before,
+.view-mode-rail-row.selected .view-mode-rail-swatch {
+  box-shadow: inset 0 0 0 1px var(--color-on-accent);
+}
+
+/* A control in the row answers the pointer, or holds its menu open, with a
+   wash of the on-accent (on-accent text on it: 6.0:1 dark, 4.7:1 light),
+   never the panel's hover surface. */
+:is(
+    .feature-row.selected,
+    .object-row.selected,
+    .body-row.selected,
+    .history-timeline .feature-row.selected,
+    .history-timeline .feature-row.in-batch,
+    .assembly-row.is-selected > .assembly-row-line,
+    .measurement-row.active,
+    .view-mode-rail-row.selected,
+    .compact-row.is-selected .compact-row-face,
+    .start-tile-grid.is-list .start-tile-project.is-selected
+  )
+  :is(button, summary, [role='button']):not(
+    :disabled,
+    .feature-flag.error,
+    .compact-row-refused,
+    .measurement-row-actions *,
+    .measurement-row-editor *,
+    .pmi-editor *,
+    .start-tile-action,
+    .start-tile-menu *,
+    .start-tile-select,
+    .start-tile-copies,
+    .row-rollback.is-active,
+    .row-visibility.is-active
+  ):is(:hover, [aria-expanded='true']) {
+  background: color-mix(in srgb, var(--color-on-accent) 16%, transparent);
+}
+
+/* Under the wash, a quieter label takes the full on-accent: the two
+   together read 3.5:1 in the light theme. */
+:is(
+    .feature-row.selected,
+    .object-row.selected,
+    .body-row.selected,
+    .history-timeline .feature-row.selected,
+    .history-timeline .feature-row.in-batch,
+    .view-mode-rail-row.selected,
+    .start-tile-grid.is-list .start-tile-project.is-selected
+  ):is(.consumed, .suppressed, .paused, .hidden-body, .is-sketch)
+  :is(button, summary, [role='button']):is(:hover, [aria-expanded='true'])
+  :is(.feature-name, .history-row-value, .view-mode-rail-label),
+.compact-row:is(.is-suppressed, .is-paused)
+  :is(.compact-row.is-selected .compact-row-face)
+  :is(button, summary, [role='button']):is(:hover, [aria-expanded='true'])
+  :is(.compact-row-name, .compact-row-value) {
+  color: var(--color-on-accent);
+}
+
+/* Keyboard focus is drawn inside a row, clear of a chosen neighbour's
+   fill, and on a chosen row in the on-accent colour (the accent ring
+   vanished into it). */
+:is(
+    .feature-row,
+    .object-row,
+    .body-row,
+    .assembly-row-line,
+    .measurement-row,
+    .view-mode-rail-row,
+    .compact-row-face
+  )
+  :focus-visible,
+.pick-row:focus-visible,
+.drawing-sheet-item:focus-visible,
+.drawing-sheet-list-item:focus-visible {
+  outline-offset: -2px;
+}
+
+:is(
+    .feature-row.selected,
+    .object-row.selected,
+    .body-row.selected,
+    .history-timeline .feature-row.selected,
+    .history-timeline .feature-row.in-batch,
+    .assembly-row.is-selected > .assembly-row-line,
+    .measurement-row.active,
+    .view-mode-rail-row.selected,
+    .compact-row.is-selected .compact-row-face,
+    .start-tile-grid.is-list .start-tile-project.is-selected
+  )
+  :focus-visible:not(
+    .measurement-row-actions *,
+    .measurement-row-editor *,
+    .pmi-editor *,
+    .start-tile-menu *
+  ),
+.pick-row.selected:focus-visible,
+.drawing-sheet-item.active:focus-visible,
+.context-menu-item.drawing-sheet-list-item[aria-checked='true']:focus-visible {
+  outline-color: var(--color-on-accent);
+}
+
+/* An inverted toggle's ring is drawn inside it in the accent: the
+   on-accent ring sat on its on-accent ground at 1:1. */
+:is(
+    .feature-row.selected,
+    .object-row.selected,
+    .body-row.selected,
+    .history-timeline .feature-row.selected,
+    .history-timeline .feature-row.in-batch,
+    .start-tile-grid.is-list .start-tile-project.is-selected
+  )
+  :is(.row-rollback.is-active, .row-visibility.is-active):focus-visible {
+  outline-color: var(--color-accent);
+  outline-offset: -2px;
+}
+
+/* The current sheet in the All sheets menu keeps its fill under the
+   pointer; the menu's hover edge would draw in the border colour on it. */
+.context-menu-item.drawing-sheet-list-item[aria-checked='true']:is(
+    :hover,
+    :focus-visible
+  ) {
+  box-shadow: none;
+}
+
+.start-tile-grid.is-list
+  .start-tile-project.is-selected:has(.start-tile-open:focus-visible) {
+  box-shadow: inset 0 0 0 2px var(--color-on-accent);
+}
+
+/* A drop on a chosen row still shows where it lands. */
+:is(.feature-row.selected, .feature-row.in-batch).is-drop-target {
+  outline-color: var(--color-on-accent);
+}
+
+.object-folder-row.selected.drop-target {
+  box-shadow: inset 0 0 0 2px var(--color-on-accent);
+}
+
+/* Dashed, so an armed drop reads apart from the focus ring. */
+.start-tile-grid.is-list .start-tile-project.is-selected.is-drop-target {
+  outline: 2px dashed var(--color-on-accent);
+  outline-offset: -5px;
+}
+
+/* A new row that arrives chosen skips the accent wash that drains to its
+   ground: its on-accent text would sit on the wash until it drained. */
+:is(
+  .feature-row.selected,
+  .feature-row.in-batch,
+  .object-row.selected,
+  .body-row.selected
+).is-arrival {
+  animation: oz-rise var(--dur-base) var(--ease-out);
+}
+
+/* Selection switches at once. motion.css eases every button's colours (and
+   lists several row parts by name), and reduced motion forces a 0.01ms
+   duration on every element, so a row and what it holds opt out by
+   property: the fill and every label change in the same frame. */
+:is(
+  .feature-row,
+  .object-row,
+  .body-row,
+  .assembly-row-line,
+  .pick-row,
+  .measurement-row,
+  .view-mode-rail-row,
+  .drawing-sheet-item,
+  .drawing-sheet-list-item,
+  .compact-row,
+  .start-tile-grid.is-list .start-tile-project
+),
+:is(
+    .feature-row,
+    .object-row,
+    .body-row,
+    .assembly-row-line,
+    .pick-row,
+    .measurement-row,
+    .view-mode-rail-row,
+    .drawing-sheet-item,
+    .drawing-sheet-list-item,
+    .compact-row,
+    .start-tile-grid.is-list .start-tile-project
+  )
+  *,
+:is(
+    .feature-row,
+    .object-row,
+    .body-row,
+    .assembly-row-line,
+    .pick-row,
+    .measurement-row,
+    .view-mode-rail-row,
+    .drawing-sheet-item,
+    .drawing-sheet-list-item,
+    .compact-row,
+    .start-tile-grid.is-list .start-tile-project
+  )
+  *::before,
+:is(
+    .feature-row,
+    .object-row,
+    .body-row,
+    .assembly-row-line,
+    .pick-row,
+    .measurement-row,
+    .view-mode-rail-row,
+    .drawing-sheet-item,
+    .drawing-sheet-list-item,
+    .compact-row,
+    .start-tile-grid.is-list .start-tile-project
+  )
+  *::after {
+  transition-property: opacity, transform, translate, scale, width, height;
+}
+
+/* A step chosen while rolled back is at full strength at once: the row's
+   staggered dim would hold it at 45% for up to its delay, then fade it in.
+   Picked up for a reorder, a chosen row still fades, without the stagger;
+   put down, it returns to full strength at once (the same state change as
+   being chosen, so it cannot ease without the chosen row fading in). */
+.history-timeline .feature-row:is(.selected, .in-batch):not(.is-dragging) {
+  transition-property: none;
+}
+
+.history-timeline .feature-row:is(.selected, .in-batch).is-dragging {
+  transition-delay: 0s;
+}

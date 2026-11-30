@@ -402,8 +402,8 @@
 .feature-row.selected,
 .object-row.selected,
 .body-row.selected {
-  background: var(--color-accent-dim);
-  border-left-color: var(--color-accent);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 /* Consumed rows only dim: strikethrough is reserved for suppressed, where
@@ -465,16 +465,13 @@
   font-size: var(--fs-sm);
 }
 
-.feature-row:hover .feature-row-main,
-.feature-row.selected .feature-row-main,
-.object-row:hover .body-row-main,
-.object-row.selected .body-row-main,
-.body-row:hover .body-row-main,
-.body-row.selected .body-row-main {
+.feature-row:not(.selected, .in-batch):hover .feature-row-main,
+.object-row:not(.selected):hover .body-row-main,
+.body-row:not(.selected):hover .body-row-main {
   color: var(--color-text);
 }
 
-.feature-row:not(.selected):hover,
+.feature-row:not(.selected, .in-batch):hover,
 .object-row:not(.selected):hover,
 .body-row:not(.selected):hover {
   background: var(--color-surface-hover);
@@ -485,12 +482,6 @@
   place-items: center;
   color: var(--color-text-subtle);
   flex: 0 0 auto;
-}
-
-.feature-row.selected .feature-icon,
-.object-row.selected .feature-icon,
-.body-row.selected .feature-icon {
-  color: var(--color-accent);
 }
 
 .feature-name {
@@ -891,31 +882,18 @@
   padding: 0 6px 0 20px;
   white-space: nowrap;
   /* Paused rows dim one after another away from the handle; the delay is
-     per row (--history-delay) and collapses with the other motion tokens. */
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    opacity var(--dur-base) var(--ease-out) var(--history-delay, 0ms);
+     per row (--history-delay) and collapses with the other motion tokens.
+     Only the dim: a selected row's fill and text switch at once
+     (on-state.css), never through a frame where they do not read. */
+  transition: opacity var(--dur-base) var(--ease-out) var(--history-delay, 0ms);
 }
 
-/* The highlight glides between rows, so the row itself stays clear. */
-.history-timeline .feature-row.selected {
-  background: transparent;
-  border-left-color: transparent;
-}
-
-/* Batched rows (Shift/Ctrl-click) are tinted in place: the gliding
-   highlight follows the one selection, never several rows at once. */
+/* The selected row and the rows batched with it (Shift/Ctrl-click) are
+   the solid accent, painted on the rows themselves (on-state.css). */
+.history-timeline .feature-row.selected,
 .history-timeline .feature-row.in-batch {
-  background: var(--color-accent-dim);
-}
-
-.history-timeline .feature-row.in-batch .feature-row-main {
-  color: var(--color-text);
-}
-
-.history-timeline .feature-row.in-batch .feature-icon {
-  color: var(--color-accent);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .history-batch {
@@ -1103,24 +1081,13 @@
   opacity: 0;
 }
 
+/* Not drawn: the selected row is the solid accent itself (owner decision
+   6). A fill gliding under the rows put the selected row's on-accent text
+   on the plain surface until it arrived, and its height and position were
+   written a frame after the selection changed. placeTimeline() still
+   writes its geometry, which nothing reads now. */
 .history-highlight {
-  --highlight-y: inherit;
-  --highlight-height: inherit;
-  --highlight-opacity: inherit;
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 0;
-  height: var(--highlight-height, 0);
-  transform: translateY(var(--highlight-y, 0));
-  opacity: var(--highlight-opacity, 0);
-  background: var(--color-accent-dim);
-  border-radius: var(--radius-sm);
-  pointer-events: none;
-  transition:
-    transform var(--dur-base) var(--ease-out),
-    height var(--dur-base) var(--ease-out),
-    opacity var(--dur-fast) var(--ease-out);
+  display: none;
 }
 
 /* The rail dot. Filled: this step's own state; hollow: inherited, or out
@@ -1138,11 +1105,10 @@
   border-radius: 50%;
   background: var(--color-text-dim);
   transform: translate(-50%, -50%);
+  /* Its size eases; its colour switches with the row's (on-state.css). */
   transition:
     width var(--dur-fast) var(--ease-out),
-    height var(--dur-fast) var(--ease-out),
-    background-color var(--dur-base) var(--ease-out),
-    border-color var(--dur-base) var(--ease-out);
+    height var(--dur-fast) var(--ease-out);
 }
 
 .feature-row.is-sketch .history-dot {
@@ -1157,11 +1123,13 @@
   color: var(--color-text-subtle);
 }
 
+/* On the selected row's accent: on-state.css draws every dot there in the
+   on-accent colour, its shape kept. */
 .history-timeline .feature-row:is(.selected, .in-batch) .history-dot {
   width: 8px;
   height: 8px;
   border-width: 0;
-  background: var(--color-accent);
+  background: var(--color-on-accent);
 }
 
 .history-timeline .feature-row.is-built-on-failed .history-dot {

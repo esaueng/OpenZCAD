@@ -447,13 +447,13 @@
   border-radius: var(--radius-sm);
 }
 
-.view-mode-rail-row:hover {
+.view-mode-rail-row:not(.selected):hover {
   background: var(--color-surface-hover);
 }
 
 .view-mode-rail-row.selected {
-  background: var(--color-accent-dim);
-  box-shadow: inset 2px 0 0 var(--color-accent);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 /* Hidden parts stay legible — this row is how they come back. */
@@ -956,8 +956,8 @@
 }
 
 .measurement-row.active {
-  box-shadow: inset 2px 0 0 var(--color-accent);
-  background: color-mix(in srgb, var(--color-accent-dim) 55%, transparent);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
 .measurement-row.stale {
@@ -981,7 +981,7 @@
   cursor: pointer;
 }
 
-.measurement-row-main:hover {
+.measurement-row:not(.active) .measurement-row-main:hover {
   background: color-mix(in srgb, var(--color-surface-hover) 60%, transparent);
 }
 

@@ -504,3 +504,754 @@ describe('one icon stroke', () => {
     expect(heavy).toEqual([]);
   });
 });
+
+describe('selected list rows', () => {
+  // Owner decision 6: a chosen row in a list is the solid accent, the whole
+  // row, with the on-accent text (not a tint, not a leading bar). The tints
+  // stood 1.1–1.3:1 from the panel.
+  const onState = readFileSync(join(components, 'on-state.css'), 'utf8');
+  const onRules = rules(onState);
+
+  /** Each row's host stylesheet and its selected rule, as painted. */
+  const ROWS = [
+    ['sidebar.css', '.feature-row.selected'],
+    ['sidebar.css', '.object-row.selected'],
+    ['sidebar.css', '.body-row.selected'],
+    ['sidebar.css', '.history-timeline .feature-row.selected'],
+    ['sidebar.css', '.history-timeline .feature-row.in-batch'],
+    ['assembly.css', '.assembly-row.is-selected > .assembly-row-line'],
+    ['inspector.css', '.pick-row.selected'],
+    ['view-mode.css', '.measurement-row.active'],
+    ['view-mode.css', '.view-mode-rail-row.selected'],
+    ['drawing.css', '.drawing-sheet-item.active'],
+    [
+      'drawing.css',
+      ".context-menu-item.drawing-sheet-list-item[aria-checked='true']"
+    ],
+    ['compact-shell.css', '.compact-row.is-selected .compact-row-face'],
+    [
+      'start-screen.css',
+      '.start-tile-grid.is-list .start-tile-project.is-selected'
+    ]
+  ] as const;
+  const SELECTED = ROWS.map(([, selector]) => selector);
+
+  /** Each row's host class and the classes that mark it chosen. */
+  const HOSTS = [
+    ['feature-row', /\.selected\b.*\.in-batch\b|\.in-batch\b.*\.selected\b/],
+    ['object-row', /\.selected\b/],
+    ['body-row', /\.selected\b/],
+    ['assembly-row', /\.is-selected\b/],
+    ['assembly-row-line', /\.is-selected\b/],
+    ['pick-row', /\.selected\b/],
+    ['measurement-row', /\.active\b/],
+    ['view-mode-rail-row', /\.selected\b/],
+    ['drawing-sheet-item', /\.active\b/],
+    ['drawing-sheet-list-item', /\[aria-checked='true'\]/],
+    ['compact-row', /\.is-selected\b/],
+    ['compact-row-face', /\.is-selected\b/],
+    ['start-tile-project', /\.is-selected\b/]
+  ] as const;
+
+  /** Parts of a selected row that keep their own ground and colours. */
+  const OWN_GROUND = [
+    'input',
+    'select',
+    'textarea',
+    '.feature-flag.error',
+    '.assembly-row-flag',
+    '.assembly-interference-value.is-interference',
+    '.compact-row-alert',
+    '.compact-row-refused',
+    '.measurement-quality',
+    '.measurement-status',
+    '.measurement-row-actions',
+    '.measurement-row-editor',
+    '.pmi-editor',
+    '.start-tile-thumb',
+    '.start-tile-badge',
+    '.start-tile-copies',
+    '.start-tile-action',
+    '.start-tile-menu',
+    '.start-tile-merge-hint',
+    '.start-tile-select',
+    '.start-tile-mark.is-plaintext',
+    '.start-folder-rename-field',
+    '.row-rollback.is-active',
+    '.row-visibility.is-active'
+  ];
+  const ownClass = (part: string) =>
+    OWN_GROUND.filter((own) => own.startsWith('.')).some((own) =>
+      new RegExp(
+        `${own.replace(/\./g, '\\.').replace(/\\\.([\w-]+)/g, '\\.$1(?![\\w-])')}`
+      ).test(part)
+    );
+
+  /** What a row holds and paints itself: its labels, icons and controls. */
+  const CONTENTS = [
+    'feature-row-main',
+    'body-row-main',
+    'feature-row-grip',
+    'feature-icon',
+    'feature-name',
+    'feature-flag',
+    'row-suppression',
+    'row-rollback',
+    'row-more',
+    'row-visibility',
+    'history-row-value',
+    'history-row-status',
+    'history-dot',
+    'object-folder-toggle',
+    'object-color-swatch',
+    'assembly-row-main',
+    'assembly-row-name',
+    'assembly-row-icon',
+    'assembly-row-action',
+    'assembly-row-pin',
+    'assembly-row-item',
+    'assembly-row-value',
+    'pick-order',
+    'measurement-row-main',
+    'measurement-row-label',
+    'measurement-row-value',
+    'measurement-row-note',
+    'measurement-row-user-note',
+    'view-mode-rail-name',
+    'view-mode-rail-label',
+    'view-mode-rail-action',
+    'compact-row-grip',
+    'compact-row-main',
+    'compact-row-icon',
+    'compact-row-name',
+    'compact-row-value',
+    'compact-row-more',
+    'compact-icon-button',
+    'start-tile-open',
+    'start-tile-name',
+    'start-tile-meta',
+    'start-tile-when',
+    'start-tile-mark',
+    'start-tile-rev',
+    'start-tile-size',
+    'start-tile-purge',
+    'start-tile-update'
+  ];
+
+  /** A selector list split at its top-level commas, not those in :is(). */
+  function parts(selector: string): string[] {
+    const out: string[] = [];
+    let depth = 0;
+    let start = 0;
+    for (let index = 0; index < selector.length; index += 1) {
+      const char = selector[index];
+      if (char === '(') depth += 1;
+      else if (char === ')') depth -= 1;
+      else if (char === ',' && depth === 0) {
+        out.push(selector.slice(start, index).trim());
+        start = index + 1;
+      }
+    }
+    return [...out, selector.slice(start).trim()];
+  }
+
+  /** `part` names `name` as a class, not a class that shares its prefix
+   *  (.feature-row-main is not .feature-row). */
+  const names = (part: string, name: string) =>
+    new RegExp(`\\.${name}(?![\\w-])`).test(part);
+
+  /** The last compound of a complex selector, past its combinators. */
+  function subject(part: string): string {
+    let depth = 0;
+    let start = 0;
+    for (let index = 0; index < part.length; index += 1) {
+      const char = part[index]!;
+      if (char === '(') depth += 1;
+      else if (char === ')') depth -= 1;
+      else if (depth === 0 && /[\s>+~]/.test(char)) start = index + 1;
+    }
+    // Its own classes only, not those of a :has() or :not() argument.
+    let compound = part.slice(start);
+    while (/\([^()]*\)/.test(compound))
+      compound = compound.replace(/\([^()]*\)/g, '');
+    return compound;
+  }
+
+  /** [ids, classes, types] of one complex selector, as the cascade weighs
+   *  it: :is/:not/:has take their heaviest argument, :where nothing. */
+  function specificity(selector: string): [number, number, number] {
+    const weight: [number, number, number] = [0, 0, 0];
+    let index = 0;
+    const add = (other: [number, number, number]) => {
+      weight[0] += other[0];
+      weight[1] += other[1];
+      weight[2] += other[2];
+    };
+    const heaviest = (list: string) =>
+      parts(list)
+        .map(specificity)
+        .reduce<[number, number, number]>(
+          (max, next) => (compare(next, max) > 0 ? next : max),
+          [0, 0, 0]
+        );
+    while (index < selector.length) {
+      const char = selector[index]!;
+      if (char === '#') {
+        weight[0] += 1;
+        index += 1;
+        while (index < selector.length && /[\w-]/.test(selector[index]!))
+          index += 1;
+      } else if (char === '.') {
+        weight[1] += 1;
+        index += 1;
+        while (index < selector.length && /[\w-]/.test(selector[index]!))
+          index += 1;
+      } else if (char === '[') {
+        weight[1] += 1;
+        index = selector.indexOf(']', index) + 1;
+      } else if (char === ':') {
+        const element = selector[index + 1] === ':';
+        index += element ? 2 : 1;
+        const start = index;
+        while (index < selector.length && /[\w-]/.test(selector[index]!))
+          index += 1;
+        const name = selector.slice(start, index);
+        if (selector[index] === '(') {
+          let depth = 1;
+          const open = index + 1;
+          index += 1;
+          while (depth > 0) {
+            if (selector[index] === '(') depth += 1;
+            else if (selector[index] === ')') depth -= 1;
+            index += 1;
+          }
+          const inner = selector.slice(open, index - 1);
+          if (name === 'where') continue;
+          if (['is', 'not', 'has', 'matches'].includes(name)) {
+            add(heaviest(inner));
+            continue;
+          }
+        }
+        if (element || name === 'before' || name === 'after') weight[2] += 1;
+        else weight[1] += 1;
+      } else if (/[a-zA-Z]/.test(char)) {
+        weight[2] += 1;
+        while (index < selector.length && /[\w-]/.test(selector[index]!))
+          index += 1;
+      } else {
+        index += 1;
+      }
+    }
+    return weight;
+  }
+  function compare(a: [number, number, number], b: [number, number, number]) {
+    return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+  }
+
+  /** The on-state.css rule whose selector starts with `prefix`. */
+  const onRule = (test: (selector: string) => boolean) =>
+    onRules.find(({ selector }) => test(selector));
+
+  it('weighs a selector as the cascade does', () => {
+    expect(specificity(':is(.a .b.c, .d) :not(input, .e.f *)')).toEqual([
+      0, 5, 0
+    ]);
+    expect(specificity(':where(.a) .b:hover::before')).toEqual([0, 2, 1]);
+    expect(specificity("button.x[aria-pressed='true']:has(> .y .z)")).toEqual([
+      0, 4, 1
+    ]);
+    expect(specificity(inherit!.selector)).toEqual([0, 6, 0]);
+  });
+
+  it.each(ROWS)('%s %s is the solid accent', (file, selector) => {
+    const body =
+      rules(readFileSync(join(components, file), 'utf8')).find((entry) =>
+        parts(entry.selector).includes(selector)
+      )?.body ?? '';
+    expect(body).toMatch(/background:\s*var\(--color-accent\)/);
+    expect(body).toMatch(/color:\s*var\(--color-on-accent\)/);
+  });
+
+  it('paints every selected row last, in on-state.css', () => {
+    // Loaded after every layout's rules, so no host rule of equal weight
+    // (the timeline's first failure, a stale measurement) repaints it.
+    const paint = onRule((selector) =>
+      parts(selector).includes('.feature-row.selected')
+    );
+    expect(paint).toBeDefined();
+    for (const selected of SELECTED) {
+      expect(parts(paint!.selector), selected).toContain(selected);
+    }
+    expect(paint!.body).toMatch(/background:\s*var\(--color-accent\)/);
+    expect(paint!.body).toMatch(/color:\s*var\(--color-on-accent\)/);
+  });
+
+  const inherit = onRule(
+    (selector) =>
+      selector.startsWith(':is(') && /\)\s*:not\(\s*input,/.test(selector)
+  );
+
+  it('hands what a selected row holds the on-accent, but its own-ground parts', () => {
+    expect(inherit?.body).toMatch(/color:\s*inherit/);
+    const [hosts, excluded] = inherit!.selector
+      .match(/^:is\((.*)\)\s*:not\((.*)\)$/)!
+      .slice(1)
+      .map(parts) as [string[], string[]];
+    for (const selected of SELECTED)
+      expect(hosts, selected).toContain(selected);
+    for (const own of OWN_GROUND) {
+      expect(excluded, own).toContain(own);
+      // Its contents too, but for the fields (which hold nothing).
+      if (
+        own.startsWith('.') &&
+        !/^\.(measurement-quality|measurement-status|assembly-interference-value)/.test(
+          own
+        )
+      )
+        expect(excluded, `${own} *`).toContain(`${own} *`);
+    }
+  });
+
+  it('lets no host rule outweigh the inherited on-accent', () => {
+    // The inherit rule weighs its heaviest host; a later host rule of equal
+    // weight would lose to on-state.css's place in the cascade anyway.
+    const limit = specificity(inherit!.selector);
+    const heavier = sheets
+      .filter(({ name }) => name !== 'on-state.css')
+      .flatMap(({ name, css }) =>
+        rules(css).flatMap(({ selector, body }) =>
+          /(^|;)\s*color\s*:/.test(body)
+            ? parts(selector)
+                .filter(
+                  (part) =>
+                    CONTENTS.some((content) => names(part, content)) &&
+                    !ownClass(part) &&
+                    compare(specificity(part), limit) > 0
+                )
+                .map((part) => `${name}: ${part}`)
+            : []
+        )
+      );
+    expect(heavier).toEqual([]);
+  });
+
+  it('lets no hover, open or focus rule repaint a selected row', () => {
+    // In any stylesheet and at any weight: each host's own hover rule names
+    // the row it leaves alone.
+    const painting = sheets
+      .filter(({ name }) => name !== 'on-state.css')
+      .flatMap(({ name, css }) =>
+        rules(css).flatMap(({ selector, body }) =>
+          /(^|;)\s*(color|background(-color)?)\s*:/.test(body)
+            ? parts(selector)
+                .filter((part) => {
+                  if (
+                    !/:hover|:focus-visible|:focus-within|\.open\b|aria-expanded/.test(
+                      part
+                    )
+                  )
+                    return false;
+                  // The subject: the last compound, past any combinator.
+                  if (ownClass(subject(part))) return false;
+                  return HOSTS.some(
+                    ([host, chosen]) => names(part, host) && !chosen.test(part)
+                  );
+                })
+                .map((part) => `${name}: ${part}`)
+            : []
+        )
+      );
+    expect(painting).toEqual([]);
+    // What a row holds answers the pointer with an on-accent wash on a
+    // selected row, heavier than any host's own hover.
+    const wash = onRule((selector) =>
+      /:is\(:hover, \[aria-expanded='true'\]\)$/.test(selector)
+    );
+    expect(wash?.body).toMatch(
+      /background:\s*color-mix\(in srgb, var\(--color-on-accent\) 16%, transparent\)/
+    );
+    const washHosts = parts(
+      wash!.selector.match(/^:is\((.*?)\)\s*:is\(button/)![1]!
+    );
+    for (const selected of SELECTED.filter(
+      (selected) => !/pick-row|drawing-sheet-(list-)?item/.test(selected)
+    ))
+      expect(washHosts, selected).toContain(selected);
+    const limit = specificity(wash!.selector);
+    const heavier = sheets
+      .filter(({ name }) => name !== 'on-state.css')
+      .flatMap(({ name, css }) =>
+        rules(css).flatMap(({ selector, body }) =>
+          /(^|;)\s*background(-color)?\s*:/.test(body)
+            ? parts(selector)
+                .filter(
+                  (part) =>
+                    /:hover|aria-expanded/.test(part) &&
+                    CONTENTS.some((content) => names(subject(part), content)) &&
+                    !ownClass(subject(part)) &&
+                    compare(specificity(part), limit) >= 0
+                )
+                .map((part) => `${name}: ${part}`)
+            : []
+        )
+      );
+    expect(heavier).toEqual([]);
+  });
+
+  it('lets no stylesheet tint a selected row again', () => {
+    const tinted = sheets.flatMap(({ name, css }) =>
+      rules(css).flatMap(({ selector, body }) =>
+        /var\(--color-(selected-fill|accent-dim|selected-text)\)|inset 2px 0 0/.test(
+          body
+        )
+          ? parts(selector)
+              .filter((part) =>
+                HOSTS.some(
+                  ([host, chosen]) => names(part, host) && chosen.test(part)
+                )
+              )
+              .filter((part) => !/:not\(\.(is-)?(selected|active)/.test(part))
+              .map((part) => `${name}: ${part}`)
+          : []
+      )
+    );
+    expect(tinted).toEqual([]);
+    // The timeline's gliding tint is retired: the row paints itself.
+    const sidebar = rules(
+      readFileSync(join(components, 'sidebar.css'), 'utf8')
+    );
+    expect(
+      sidebar.find(({ selector }) => selector === '.history-highlight')?.body
+    ).toMatch(/display:\s*none/);
+    expect(
+      sidebar.some(
+        ({ selector, body }) =>
+          selector === '.history-timeline .feature-row.selected' &&
+          /transparent/.test(body)
+      )
+    ).toBe(false);
+  });
+
+  it('switches a row and what it holds at once', () => {
+    // motion.css eases every button's colours and lists row parts by name;
+    // reduced motion forces 0.01ms on every element. The opt-out is by
+    // property, heavier than any easing of a row or its contents.
+    const optOut = onRule((selector) =>
+      /transition-property:\s*opacity, transform/.test(
+        onRules.find((entry) => entry.selector === selector)!.body
+      )
+    );
+    expect(optOut).toBeDefined();
+    const listed = parts(optOut!.selector);
+    expect(listed.length).toBe(4);
+    expect(listed[1]).toMatch(/\)\s*\*$/);
+    expect(listed[2]).toMatch(/\)\s*\*::before$/);
+    expect(listed[3]).toMatch(/\)\s*\*::after$/);
+    for (const [host] of HOSTS.filter(
+      ([host]) => !/^(assembly-row|compact-row-face)$/.test(host)
+    ))
+      expect(listed[0], host).toMatch(new RegExp(`\\.${host}(?![\\w-])`));
+    expect(optOut!.body).not.toMatch(/color|background|\ball\b/);
+    const limit = specificity(listed[1]!);
+    const easing = sheets
+      .filter(({ name }) => name !== 'on-state.css')
+      .flatMap(({ name, css }) =>
+        rules(css).flatMap(({ selector, body }) =>
+          [...body.matchAll(/transition(?:-property)?\s*:\s*([^;]+)/g)].some(
+            (m) => /color|background|\ball\b/.test(m[1]!)
+          )
+            ? parts(selector)
+                .filter(
+                  (part) =>
+                    [...HOSTS.map(([host]) => host), ...CONTENTS].some((name) =>
+                      names(part, name)
+                    ) && compare(specificity(part), limit) > 0
+                )
+                .map((part) => `${name}: ${part}`)
+            : []
+        )
+      );
+    expect(easing).toEqual([]);
+    // The timeline row keeps its staggered dim, as its only transition.
+    const row = rules(
+      readFileSync(join(components, 'sidebar.css'), 'utf8')
+    ).find(({ selector }) => selector === '.history-timeline .feature-row');
+    expect(row?.body).toMatch(
+      /transition:\s*opacity var\(--dur-base\) var\(--ease-out\) var\(--history-delay, 0ms\);/
+    );
+  });
+
+  it('keeps a warning or error mark on its own surface chip', () => {
+    const chip = onRule((selector) =>
+      /:is\(\s*\.feature-flag\.error,\s*\.assembly-row-flag/.test(selector)
+    );
+    for (const mark of [
+      '.feature-flag.error',
+      '.assembly-row-flag',
+      '.assembly-interference-value.is-interference',
+      '.compact-row-alert',
+      '.compact-row-refused',
+      '.measurement-quality',
+      '.measurement-status',
+      '.start-tile-mark.is-plaintext'
+    ])
+      expect(chip?.selector, mark).toContain(mark);
+    expect(chip?.body).toMatch(/background:\s*var\(--color-surface\)/);
+    expect(chip?.body).toMatch(/opacity:\s*1/);
+    // The red that is text-grade on that surface.
+    const red = onRule((selector) =>
+      /\.measurement-status\.unresolved/.test(selector)
+    );
+    expect(red?.body).toMatch(/color:\s*var\(--color-error-text\)/);
+  });
+
+  it('inverts an on toggle inside a selected row', () => {
+    // Accent on the accent-dim tint, on the accent fill, was 1:1.
+    const inverted = onRule((selector) =>
+      selector.includes(".start-tile-select[aria-checked='true']")
+    );
+    for (const toggle of [
+      '.row-rollback.is-active',
+      '.row-visibility.is-active'
+    ])
+      expect(inverted?.selector, toggle).toContain(toggle);
+    expect(inverted?.body).toMatch(/color:\s*var\(--color-accent\)/);
+    expect(inverted?.body).toMatch(/background:\s*var\(--color-on-accent\)/);
+  });
+
+  it('rings keyboard focus in the on-accent, inside the row', () => {
+    const ring = onRule((selector) =>
+      parts(selector).includes('.drawing-sheet-item.active:focus-visible')
+    );
+    expect(ring?.body).toMatch(/outline-color:\s*var\(--color-on-accent\)/);
+    expect(ring?.selector).toContain(
+      '.compact-row.is-selected .compact-row-face'
+    );
+    const inside = onRule((selector) =>
+      parts(selector).includes('.pick-row:focus-visible')
+    );
+    expect(inside?.body).toMatch(/outline-offset:\s*-2px/);
+    const tile = onRule(
+      (selector) =>
+        selector ===
+        '.start-tile-grid.is-list .start-tile-project.is-selected:has(.start-tile-open:focus-visible)'
+    );
+    expect(tile?.body).toMatch(
+      /box-shadow:\s*inset 0 0 0 2px var\(--color-on-accent\)/
+    );
+  });
+
+  it('dims an out-of-build row in an on-accent that still reads', () => {
+    const dim = onRule((selector) =>
+      /:is\(\.consumed, \.suppressed, \.paused, \.hidden-body, \.is-sketch\)/.test(
+        selector
+      )
+    );
+    expect(dim?.body).toMatch(
+      /color:\s*color-mix\(in srgb, var\(--color-on-accent\) 80%, var\(--color-accent\)\)/
+    );
+    // As heavy as the inherit rule, after it.
+    expect(
+      compare(
+        specificity(parts(dim!.selector)[0]!),
+        specificity(inherit!.selector)
+      )
+    ).toBeGreaterThanOrEqual(0);
+    expect(onRules.indexOf(dim!)).toBeGreaterThan(onRules.indexOf(inherit!));
+  });
+
+  it("keeps Draw's current sheet painted under the menu's hover and focus", () => {
+    // The All sheets menu's items are .context-menu-item rows; that rule's
+    // hover and focus fill must not outweigh the current sheet's paint.
+    const sheet =
+      ".context-menu-item.drawing-sheet-list-item[aria-checked='true']";
+    const limit = specificity(sheet);
+    const heavier = sheets
+      .filter(({ name }) => name !== 'on-state.css')
+      .flatMap(({ name, css }) =>
+        rules(css).flatMap(({ selector, body }) =>
+          /(^|;)\s*(color|background(-color)?)\s*:/.test(body)
+            ? parts(selector)
+                .filter(
+                  (part) =>
+                    /:hover|:focus-visible/.test(part) &&
+                    names(subject(part), 'context-menu-item') &&
+                    !/\.danger|\.is-destructive/.test(part) &&
+                    compare(specificity(part), limit) > 0
+                )
+                .map((part) => `${name}: ${part}`)
+            : []
+        )
+      );
+    expect(heavier).toEqual([]);
+    const edge = onRule((selector) => selector.startsWith(`${sheet}:is(`));
+    expect(edge?.body).toMatch(/box-shadow:\s*none/);
+  });
+
+  it('rings an inverted toggle in the accent, inside it', () => {
+    // An on-accent ring on the on-accent ground read 1:1.
+    const ring = onRule((selector) =>
+      /:is\(\.row-rollback\.is-active, \.row-visibility\.is-active\):focus-visible$/.test(
+        selector
+      )
+    );
+    expect(ring?.body).toMatch(/outline-color:\s*var\(--color-accent\)/);
+    expect(ring?.body).toMatch(/outline-offset:\s*-2px/);
+    const onAccent = onRule((selector) =>
+      /\)\s*:focus-visible:not\(/.test(selector)
+    )!;
+    expect(onRules.indexOf(ring!)).toBeGreaterThan(onRules.indexOf(onAccent));
+    expect(
+      compare(
+        specificity(ring!.selector),
+        specificity(parts(onAccent.selector)[0]!)
+      )
+    ).toBeGreaterThan(0);
+  });
+
+  it('gives a quieter label the full on-accent under a hover wash', () => {
+    // 80% on-accent on the 16% wash read 3.5:1 (light) and 4.1:1 (dark).
+    const dim = onRule((selector) =>
+      /:is\(\.consumed, \.suppressed, \.paused, \.hidden-body, \.is-sketch\)\s*:is\(\.feature-name/.test(
+        selector
+      )
+    )!;
+    // Each part read as the markup meets it: the chosen row, its
+    // out-of-build state, the hovered or open control, the label. An extra
+    // class on any of them would stop it matching the real rows.
+    const HOVERED =
+      /^:is\((.*)\):is\((.*)\)\s*:is\((.*)\):is\((.*)\)\s*:is\((.*)\)$/;
+    const restore = onRules.find(
+      ({ selector }) =>
+        HOVERED.test(parts(selector)[0]!) &&
+        /\.view-mode-rail-label/.test(selector)
+    );
+    expect(restore?.body).toMatch(/color:\s*var\(--color-on-accent\)/);
+    const [regular, compact, ...rest] = parts(restore!.selector);
+    expect(rest).toEqual([]);
+    const [hosts, states, controls, open, labels] = HOVERED.exec(regular!)!
+      .slice(1)
+      .map((list) => parts(list).sort());
+    expect(hosts).toEqual(
+      [
+        '.feature-row.selected',
+        '.object-row.selected',
+        '.body-row.selected',
+        '.history-timeline .feature-row.selected',
+        '.history-timeline .feature-row.in-batch',
+        '.view-mode-rail-row.selected',
+        '.start-tile-grid.is-list .start-tile-project.is-selected'
+      ].sort()
+    );
+    expect(states).toEqual(
+      [
+        '.consumed',
+        '.suppressed',
+        '.paused',
+        '.hidden-body',
+        '.is-sketch'
+      ].sort()
+    );
+    expect(controls).toEqual(["[role='button']", 'button', 'summary']);
+    expect(open).toEqual([':hover', "[aria-expanded='true']"]);
+    expect(labels).toEqual(
+      ['.feature-name', '.history-row-value', '.view-mode-rail-label'].sort()
+    );
+    expect(compact).toBe(
+      ".compact-row:is(.is-suppressed, .is-paused) :is(.compact-row.is-selected .compact-row-face) :is(button, summary, [role='button']):is(:hover, [aria-expanded='true']) :is(.compact-row-name, .compact-row-value)"
+    );
+    expect(
+      compare(specificity(regular!), specificity(parts(dim.selector)[0]!))
+    ).toBeGreaterThan(0);
+  });
+
+  it('shows a chosen History step at full strength at once', () => {
+    // A rolled-back step's staggered dim held it at 45% for up to its delay
+    // after it was chosen, then faded it in.
+    const optOut = onRules.findIndex(({ body }) =>
+      /transition-property:\s*opacity, transform/.test(body)
+    );
+    const now = onRules.findIndex(
+      ({ selector }) =>
+        selector ===
+        '.history-timeline .feature-row:is(.selected, .in-batch):not(.is-dragging)'
+    );
+    expect(now).toBeGreaterThan(optOut);
+    expect(onRules[now]!.body).toMatch(/transition-property:\s*none/);
+    expect(
+      compare(
+        specificity(onRules[now]!.selector),
+        specificity(parts(onRules[optOut]!.selector)[0]!)
+      )
+    ).toBeGreaterThan(0);
+    expect(
+      onRule(
+        (selector) =>
+          selector ===
+          '.history-timeline .feature-row.paused:is(.selected, .in-batch)'
+      )?.body
+    ).toMatch(/opacity:\s*1/);
+    // Picked up for a reorder, a chosen row still fades (motion.css), only
+    // without the stagger: no rule stops its opacity easing.
+    const drag = onRules.find(
+      ({ selector }) =>
+        selector ===
+        '.history-timeline .feature-row:is(.selected, .in-batch).is-dragging'
+    );
+    expect(drag?.body).toMatch(/transition-delay:\s*0s/);
+    expect(
+      onRules.filter(
+        ({ selector, body }) =>
+          /\.feature-row/.test(selector) &&
+          /transition(-property)?\s*:\s*none/.test(body) &&
+          !/:not\(\.is-dragging\)/.test(selector) &&
+          !/::?(before|after)|\s\*/.test(selector)
+      )
+    ).toEqual([]);
+  });
+
+  it('marks a rolled-back step on the phone in shape, not colour alone', () => {
+    // Its status is spoken only; on a chosen row's hover the dim colour is
+    // gone, so the lean has to carry it, as a suppressed step's strike does.
+    const css = rules(
+      readFileSync(join(components, 'compact-shell.css'), 'utf8')
+    );
+    expect(
+      css.find(
+        ({ selector }) =>
+          selector ===
+          '.compact-row.is-paused :is(.compact-row-name, .compact-row-value)'
+      )?.body
+    ).toMatch(/font-style:\s*italic/);
+    expect(
+      css.find(
+        ({ selector }) =>
+          selector === '.compact-row.is-suppressed .compact-row-name'
+      )?.body
+    ).toMatch(/text-decoration:\s*line-through/);
+    // Nothing on a chosen row takes either away.
+    expect(
+      onRules.filter(({ body }) =>
+        /font-style:\s*normal|text-decoration:\s*none/.test(body)
+      )
+    ).toEqual([]);
+  });
+
+  it('marks an armed drop on a picked Library row', () => {
+    // The picked row's box-shadow: none removed the drop target's ring.
+    const drop = onRule(
+      (selector) =>
+        selector ===
+        '.start-tile-grid.is-list .start-tile-project.is-selected.is-drop-target'
+    );
+    expect(drop?.body).toMatch(
+      /outline:\s*2px dashed var\(--color-on-accent\)/
+    );
+  });
+
+  it('lets a chosen row arrive without the accent wash', () => {
+    const arrival = onRule((selector) => /\)\.is-arrival$/.test(selector));
+    expect(arrival?.body).toMatch(/animation:\s*oz-rise/);
+    expect(arrival?.body).not.toMatch(/row-arrival/);
+  });
+});

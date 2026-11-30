@@ -1505,10 +1505,10 @@
   text-align: left;
 }
 
-.start-tile-project:has(
-  > .start-tile-open:not(.is-static):hover:not(:disabled)
-),
-.start-tile-project:has(.start-tile-open:focus-visible) {
+.start-tile-project:not(.is-selected):has(
+    > .start-tile-open:not(.is-static):hover:not(:disabled)
+  ),
+.start-tile-project:not(.is-selected):has(.start-tile-open:focus-visible) {
   color: var(--color-text);
   border-color: var(--color-accent-border);
 }
@@ -1947,10 +1947,38 @@
 }
 
 .start-tile-grid.is-list
-  .start-tile-project:has(
+  .start-tile-project:not(.is-selected):has(
     > .start-tile-open:not(.is-static):hover:not(:disabled)
   ) {
   background: var(--color-surface-hover);
+}
+
+/* A row picked for a bulk action is the solid accent, as a chosen list row
+   is everywhere (owner decision 6); on-state.css holds the paint and what
+   the row holds. A card keeps its ring and check: it is a card on the
+   shelf, not a row in a list. The focus ring is drawn inside a list row, so
+   it stays clear of a picked neighbour's fill. */
+.start-tile-grid.is-list .start-tile-project.is-selected {
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  box-shadow: none;
+}
+
+.start-tile-grid.is-list
+  .start-tile-project:has(.start-tile-open:focus-visible) {
+  box-shadow: inset 0 0 0 2px var(--color-accent);
+}
+
+/* The end rows follow the list's own corners, so a fill on them stays
+   inside its border. */
+.start-tile-grid.is-list > .start-tile:first-child {
+  border-start-start-radius: calc(var(--radius-lg) - 1px);
+  border-start-end-radius: calc(var(--radius-lg) - 1px);
+}
+
+.start-tile-grid.is-list > .start-tile:last-child {
+  border-end-start-radius: calc(var(--radius-lg) - 1px);
+  border-end-end-radius: calc(var(--radius-lg) - 1px);
 }
 
 /* A row starts past its select box (20px at 4px in, then 8px clear), so the
