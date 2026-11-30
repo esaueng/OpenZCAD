@@ -501,21 +501,23 @@ describe(
       expect(nothing.plan.refusal).toBe('Show a body before exporting.');
     });
 
-    it('drops a pinned row that fails to apply, as the exporter always has, and both write the active box (P2)', async () => {
+    it('refuses a pinned row that fails to apply, never writing the active box in its place (#2464)', async () => {
       // Narrow (active) has a valid box; its part is pinned to Wide, whose
-      // width references a name that does not exist.
+      // width references a name that does not exist. The exporter used to
+      // drop the row and write Narrow's box (P2); a failed row now refuses
+      // the export, naming the part, the row and why.
       const { document, box } = pinnedBox('nosuch * 2');
-      const written = await planAndWrite(document, {
+      const refusal =
+        'Export refused: Box is shown in configuration “Wide”, which cannot be built: Configuration "Wide": Parameter "width": Unknown identifier "nosuch" in expression.';
+      const plan = await adapter.planExactExport(document, {
         rowId: null,
         bodyIds: [box]
       });
-      expect(written.plan).toMatchObject({
-        bodyIds: [box],
-        meshReferences: [],
-        refusal: null
-      });
-      expect(written.step).toBe(1);
-      expect(written.iges).toBe(1);
+      expect(plan).toMatchObject({ bodyIds: [], refusal });
+      for (const format of ['step', 'iges'] as const)
+        await expect(
+          adapter.exportExact(format, document, { rowId: null, bodyIds: [box] })
+        ).rejects.toThrow(refusal);
     });
 
     it("refuses a named export of the failed row with that row's error (P2)", async () => {

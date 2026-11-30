@@ -95,8 +95,9 @@ export async function prepareProjectInsert(
       }
     });
     // #2254, F06: read as the main export reads the model, so a failed
-    // step's stand-in, or a part its pinned row failed to build, is left out
-    // and named rather than inserted as it stands.
+    // step's stand-in is left out and named rather than inserted as it
+    // stands, and a part pinned to a row that fails refuses the insert
+    // (#2464), as it refuses the export.
     const exported = await exact.exportStepBodies(document, {
       fileName: `${document.name}.step`,
       failures: exportFailureReader

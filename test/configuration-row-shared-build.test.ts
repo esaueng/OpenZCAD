@@ -405,38 +405,39 @@ describe(
       }
     });
 
-    it('never writes the model for a pinned row whose sketch does not settle: names it, or refuses', async () => {
-      const { document, boss, stop } = fixture({ conflict: true });
+    it('never writes the model for a pinned row whose sketch does not settle: every export and check refuses', async () => {
+      const { document, boss } = fixture({ conflict: true });
 
-      // Assemble: the row is an error, so the part is drawn as the model
-      // has it.
+      // Assemble: the row is an error.
       const refusal = await viewportRow(document, 'row_large').then(
         () => null,
         (error: unknown) => (error as Error).message
       );
       expect(refusal).toMatch(/^Distance is /);
 
-      // The export (round 4): Small's boss at x = 30 is never written for
-      // the part. Without a failure reader, nothing can name it: refused.
-      const unnamed =
+      // Small's boss at x = 30 is never written for the part: with or
+      // without a failure reader, scoped or whole, the export is refused,
+      // naming the part, its row and the reason.
+      const refused =
         'Export refused: Boss is shown in configuration “Large”, which cannot be built: ' +
         refusal!;
       await expect(
         adapter.planExactExport(document, { rowId: null, bodyIds: [boss] })
-      ).resolves.toMatchObject({ bodyIds: [], refusal: unnamed });
-      await expect(adapter.exportStepBodies(document)).rejects.toThrow(unnamed);
-      // With the reader, the part is left out and named by its sketch.
+      ).resolves.toMatchObject({ bodyIds: [], refusal: refused });
+      await expect(adapter.exportStepBodies(document)).rejects.toThrow(refused);
       const plan = await adapter.planExactExport(
         document,
         { rowId: null },
         { failures: exportFailureReader }
       );
-      expect(plan.refusal).toBeNull();
-      expect(plan.bodyIds).toContain(stop);
-      expect(plan.bodyIds).not.toContain(boss);
-      expect(plan.failures?.note).toMatch(
-        /^Boss not exported: “Distance” in Large failed to rebuild/
+      expect(plan).toMatchObject({ bodyIds: [], refusal: refused });
+      // Mesh exports refuse the same way, in the same words.
+      await expect(adapter.exportStl(document, [boss])).rejects.toThrow(
+        refused
       );
+      await expect(
+        adapter.exportStl(document, [bodyOfStop(document), boss])
+      ).rejects.toThrow(refused);
 
       // A named export of the row is refused with the sketch's reason.
       const named = await adapter.planExactExport(document, {
@@ -450,30 +451,34 @@ describe(
         adapter.exportExact('step', document, { rowId: 'row_large' })
       ).rejects.toThrow(named.refusal!);
 
-      // The check: the part's geometry is unknown, never called clear,
-      // and the report alone says it is not final: the row fails as the
-      // model stands, so checking again changes nothing until it is fixed.
-      const report = await interference(adapter, document);
-      expect(verdictOf(report.pairs, 'c_boss', 'c_stop')).toMatchObject({
-        kind: 'unknown',
-        reason: 'configuration_unavailable',
-        message: 'the Large configuration of Boss could not be built'
-      });
-      expect(report).toMatchObject({ provisional: true, unbuilt: true });
+      // The check refuses too, naming the part, the row and the reason.
+      const checkRefused =
+        'Interference check refused: Boss is shown in configuration “Large”, which cannot be built: ' +
+        refusal!;
+      await expect(interference(adapter, document)).rejects.toThrow(
+        checkRefused
+      );
+      const { live, components, position } = await sweepRequest(
+        adapter,
+        document
+      );
+      await expect(
+        adapter.assemblyInterferenceSweep(
+          live,
+          components,
+          [position],
+          'sweep_failed_row'
+        )
+      ).rejects.toThrow(checkRefused);
 
-      // Insert Project reads the backup as the export does: the failed
-      // pin's part is left out and named, never inserted at Small's x = 30
-      // (round 2 inserted it there; round 4 changes that).
-      const inserted = await prepareProjectInsert(
-        backupOf(document),
-        toUserId('user_insert_pinned_row')
-      );
-      const written = (await stepBounds(inserted.stepText)).filter(
-        (box) => box[0]! > 20 && box[0]! < 40
-      );
-      expect(written).toEqual([]);
-      expect(inserted.bodies).toHaveLength(plan.bodyIds.length);
-      expect(inserted.failureNote).toBe(plan.failures!.note);
+      // Insert Project reads the backup as the export does: refused, never
+      // inserted at Small's x = 30.
+      await expect(
+        prepareProjectInsert(
+          backupOf(document),
+          toUserId('user_insert_pinned_row')
+        )
+      ).rejects.toThrow(refused);
     });
 
     it('decides scope and visibility before a failed pin: a part the rows hide is neither refused nor named', async () => {
@@ -510,10 +515,10 @@ describe(
       expect(inserted.failureNote ?? null).toBeNull();
     });
 
-    it('follows a pinned part to the body it shows, as Assemble does, before a failed row is judged', async () => {
+    it('follows a pinned part to the body it shows, as Assemble does, and refuses for its failed row', async () => {
       // Alpha's part was made from body A, which a union consumed into B.
       // Large hides A and shows B, and its unrelated Distance sketch does
-      // not settle. Assemble draws the part as B: B is left out and named.
+      // not settle. Assemble draws the part as B: the export is refused.
       const { document: base } = fixture({ pinned: false, conflict: true });
       let document = addPrimitiveFeature(base, {
         name: 'Alpha',
@@ -552,30 +557,31 @@ describe(
         componentId: 'c_alpha',
         configurationId: 'row_large'
       });
+      const alphaRefused =
+        /^Export refused: Alpha is shown in configuration “Large”, which cannot be built: Distance is /;
       const plan = await adapter.planExactExport(
         document,
         { rowId: null },
         { failures: exportFailureReader }
       );
-      expect(plan.refusal).toBeNull();
-      expect(plan.bodyIds).not.toContain(united.bodyId);
-      expect(plan.failures?.note).toMatch(
-        /^Alpha not exported: “Distance” in Large failed to rebuild/
-      );
-      const inserted = await prepareProjectInsert(
-        backupOf(document),
-        toUserId('user_insert_consumed_pin')
-      );
-      expect(inserted.failureNote).toBe(plan.failures!.note);
-      // A scope naming the part by A, the body it was made from, says the
-      // same: the omission is the part's, under whichever body.
-      const scoped = await adapter.planExactExport(
-        document,
-        { rowId: null, bodyIds: [alpha, bodyOfStop(document)] },
-        { failures: exportFailureReader }
-      );
-      expect(scoped.refusal).toBeNull();
-      expect(scoped.failures?.note).toBe(plan.failures!.note);
+      expect(plan.bodyIds).toEqual([]);
+      expect(plan.refusal).toMatch(alphaRefused);
+      await expect(
+        prepareProjectInsert(
+          backupOf(document),
+          toUserId('user_insert_consumed_pin')
+        )
+      ).rejects.toThrow(alphaRefused);
+      // A scope naming the part by A, the body it was made from, or by B,
+      // the union it shows, refuses the same way.
+      for (const bodyIds of [[alpha, bodyOfStop(document)], [united.bodyId]]) {
+        const scoped = await adapter.planExactExport(
+          document,
+          { rowId: null, bodyIds },
+          { failures: exportFailureReader }
+        );
+        expect(scoped.refusal).toMatch(alphaRefused);
+      }
     });
 
     it('does not take a copy for the part it was made from when a failed pin is scoped', async () => {
@@ -728,30 +734,29 @@ describe(
         ).rejects.toThrow(wide.refusal!);
     });
 
-    it('inserts a project as its export reads it: a part its pinned row cannot build is left out and named', async () => {
+    it('inserts a project as its export reads it: a part its pinned row cannot build refuses both', async () => {
       // Peg is pinned to Wide, whose moved edge its locked sheet cannot
       // follow: Wide builds no Peg.
-      const { document, blockId, pegId } = await pinnedPegDocument(adapter, {
+      const { document } = await pinnedPegDocument(adapter, {
         lockCircle: true
       });
+      const pegRefused =
+        /^Export refused: Peg is shown in configuration “Wide”, which cannot be built: Above cannot be solved: /;
       const plan = await adapter.planExactExport(
         document,
         { rowId: null },
         { failures: exportFailureReader }
       );
-      expect(plan.refusal).toBeNull();
-      expect(plan.bodyIds).toEqual([blockId]);
-      expect(plan.failures?.note).toMatch(/Peg/);
-
-      const inserted = await prepareProjectInsert(
-        backupOf(document),
-        toUserId('user_insert_failed_pin')
-      );
-      // Narrow's Peg is never inserted for the part Wide failed to build.
-      expect(inserted.bodies).toHaveLength(1);
-      expect(await stepBounds(inserted.stepText)).toHaveLength(1);
-      expect(inserted.failureNote).toBe(plan.failures!.note);
-      expect(pegId).not.toBe(blockId);
+      expect(plan.bodyIds).toEqual([]);
+      expect(plan.refusal).toMatch(pegRefused);
+      // Narrow's Peg is never inserted for the part Wide failed to build,
+      // and nothing is inserted without it.
+      await expect(
+        prepareProjectInsert(
+          backupOf(document),
+          toUserId('user_insert_failed_pin')
+        )
+      ).rejects.toThrow(pegRefused);
     });
 
     it('names a mesh reference Insert Project leaves out though only its pinned row shows it', async () => {
@@ -791,11 +796,12 @@ describe(
       expect(inserted.skipped).toEqual([]);
     });
 
-    it('reads a healthy part of a partly built pinned row as it reads a fully built one', async () => {
-      // Peg and Plate show Wide. Unlocked, Wide builds both; locked, its
-      // sheet cannot follow the edge and Wide builds Plate alone. Either
-      // way Plate is an exact body of another row: the same F06 refusal,
-      // which the partial build neither causes nor changes.
+    it('refuses every part of a pinned row whose linked sheet cannot follow its edge, healthy or not', async () => {
+      // Peg and Plate show Wide. Unlocked, Wide builds both, and both are
+      // exact bodies of another row: the F06 refusal. Locked, its sheet
+      // cannot follow the edge, so Wide fails as a whole (#2464): the
+      // refusal names both parts and the reason, and Plate is not taken
+      // from a partial build of the row.
       const refusals: (string | null)[] = [];
       for (const lockCircle of [false, true]) {
         const { document: base } = await pinnedPegDocument(adapter, {
@@ -834,7 +840,7 @@ describe(
         /^Export refused: Assemble shows Peg in Wide and Plate in Wide,/
       );
       expect(refusals[1]).toMatch(
-        /^Export refused: Assemble shows Plate in Wide,/
+        /^Export refused: Peg and Plate are shown in configuration “Wide”, which cannot be built: Above cannot be solved: /
       );
     });
 
@@ -966,10 +972,10 @@ describe(
       }
     });
 
-    it('names a pinned part the model suppresses when its row fails, and refuses on a solver failure', async () => {
+    it('refuses for a pinned part the model suppresses when its row fails, and on a solver failure', async () => {
       // Small suppresses Alpha's box; Large builds and shows it, and Alpha
       // shows Large, whose unrelated Distance sketch does not settle. The
-      // model has no body for Alpha: it is named, never dropped unsaid.
+      // model has no body for Alpha: the export refuses, never drops it.
       const { document: base, stop } = fixture({
         pinned: false,
         conflict: true
@@ -997,16 +1003,16 @@ describe(
         { rowId: null },
         { failures: exportFailureReader }
       );
-      expect(plan.refusal).toBeNull();
-      expect(plan.bodyIds).toContain(stop);
-      expect(plan.failures?.note).toMatch(
-        /^Alpha not exported: “Distance” in Large failed to rebuild/
+      expect(plan.bodyIds).not.toContain(stop);
+      expect(plan.refusal).toMatch(
+        /^Export refused: Alpha is shown in configuration “Large”, which cannot be built: Distance is /
       );
-      const inserted = await prepareProjectInsert(
-        backupOf(document),
-        toUserId('user_insert_suppressed_pin')
-      );
-      expect(inserted.failureNote).toBe(plan.failures!.note);
+      await expect(
+        prepareProjectInsert(
+          backupOf(document),
+          toUserId('user_insert_suppressed_pin')
+        )
+      ).rejects.toThrow(plan.refusal!);
 
       const flaky = await solvingAdapter();
       try {
@@ -1026,11 +1032,11 @@ describe(
       }
     });
 
-    it('names a pinned part its row may show by its source, though the model shows it by another body', async () => {
+    it('refuses for a pinned part its row may show by its source, though the model shows it by another body', async () => {
       // Small splits Alpha's box A and consumes it, so Alpha shows the
       // second half B there. Large suppresses the split, shows A and hides
       // B, and its unrelated Distance sketch does not settle: A is one of
-      // Alpha's bodies, so Alpha is named.
+      // Alpha's bodies, so the export is refused.
       const { document: base } = fixture({ pinned: false, conflict: true });
       let document = addPrimitiveFeature(base, {
         name: 'Alpha',
@@ -1070,10 +1076,9 @@ describe(
         { rowId: null },
         { failures: exportFailureReader }
       );
-      expect(plan.refusal).toBeNull();
-      expect(plan.bodyIds).not.toContain(second);
-      expect(plan.failures?.note).toMatch(
-        /^Alpha not exported: “Distance” in Large failed to rebuild/
+      expect(plan.bodyIds).toEqual([]);
+      expect(plan.refusal).toMatch(
+        /^Export refused: Alpha is shown in configuration “Large”, which cannot be built: Distance is /
       );
     });
 
@@ -1218,12 +1223,7 @@ describe(
         build: async (row) => ({ built: row, clean: true, waiting: false })
       });
       expect(applied[1]).toBe(applied[0]);
-      expect(built).toEqual({
-        row: plain,
-        built: plain,
-        standIn: false,
-        waiting: false
-      });
+      expect(built).toEqual({ kind: 'built', row: plain, built: plain });
 
       const stop = plain.bodyOrder.at(-1) as BodyId;
       const bounds = async (exact: ExactKernelAdapter) => {
@@ -1240,6 +1240,172 @@ describe(
       const stored = await bounds(unsolved);
       expect(solved.plan).toEqual(stored.plan);
       expect(solved.stop).toEqual(stored.stop);
+    });
+  }
+);
+
+describe(
+  'a part pinned to a row that fails refuses every export it is in (#2464)',
+  { timeout: 180_000 },
+  () => {
+    /** The fixture with Large failing, and Alpha, a 6 mm box. */
+    function withAlpha() {
+      const { document: base } = fixture({ pinned: false, conflict: true });
+      const document = addPrimitiveFeature(base, {
+        name: 'Alpha',
+        bodyName: 'Alpha',
+        primitiveKind: 'box',
+        dimensions: { width: 6, height: 6, depth: 6 }
+      });
+      return { document, alpha: document.bodyOrder.at(-1)! };
+    }
+
+    /** `document` with `bodyId` split in two at x = 3: the halves' ids. */
+    function splitAt3(document: ProjectDocument, bodyId: BodyId) {
+      const split = commandFactories.splitBody({
+        name: 'Halved',
+        targetBodyId: bodyId,
+        plane: { origin: { x: 3, y: 0, z: 0 }, normal: { x: 1, y: 0, z: 0 } }
+      });
+      split.validate(document);
+      const next = split.apply(document);
+      const feature = listNodesByKind(next, 'feature').find(
+        (node) => node.data.featureKind === 'split'
+      )!;
+      if (feature.data.featureKind !== 'split') throw new Error('no split');
+      return {
+        document: next,
+        first: feature.bodyId as BodyId,
+        second: feature.data.secondBodyId
+      };
+    }
+
+    const refusedFor = (part: string) =>
+      new RegExp(
+        `^Export refused: ${part} is shown in configuration “Large”, which cannot be built: Distance is `
+      );
+
+    it('refuses a split body whose sibling half is pinned to a failing row, and drops nothing', async () => {
+      const { document: base, alpha } = withAlpha();
+      const halves = splitAt3(base, alpha);
+      // The second half's part shows Large, which fails.
+      const document = pinTo(
+        halves.document,
+        'c_half',
+        'Half',
+        halves.second,
+        'row_large'
+      );
+      const refused = refusedFor('Half');
+      for (const failures of [undefined, exportFailureReader]) {
+        const plan = await adapter.planExactExport(
+          document,
+          { rowId: null },
+          failures ? { failures } : {}
+        );
+        // The first half is never written alone, as if the model were whole.
+        expect(plan.bodyIds).toEqual([]);
+        expect(plan.refusal).toMatch(refused);
+        expect(plan.failures?.note ?? null).toBeNull();
+      }
+      await expect(
+        adapter.exportExact('step', document, {
+          rowId: null,
+          bodyIds: [halves.first, halves.second]
+        })
+      ).rejects.toThrow(refused);
+      await expect(
+        adapter.exportStl(document, [halves.first, halves.second])
+      ).rejects.toThrow(refused);
+      await expect(adapter.exportStepBodies(document)).rejects.toThrow(refused);
+      // The first half alone is not the part: written as the model has it.
+      await expect(
+        adapter.exportStl(document, [halves.first])
+      ).resolves.toMatch(/^solid /);
+
+      // A part made from the body before the split stands for both halves:
+      // either half alone refuses.
+      const whole = pinTo(
+        halves.document,
+        'c_alpha',
+        'Alpha',
+        alpha,
+        'row_large'
+      );
+      for (const half of [halves.first, halves.second])
+        await expect(adapter.exportStl(whole, [half])).rejects.toThrow(
+          refusedFor('Alpha')
+        );
+    });
+
+    it('refuses a union whose second operand is pinned to a failing row, and never writes that operand from the active row', async () => {
+      const { document: base, alpha } = withAlpha();
+      let document = addPrimitiveFeature(base, {
+        name: 'Beta',
+        bodyName: 'Beta',
+        primitiveKind: 'box',
+        dimensions: { width: 3, height: 3, depth: 9 }
+      });
+      const beta = document.bodyOrder.at(-1)!;
+      const united = booleanBodies(document, {
+        name: 'Union',
+        operation: 'union',
+        targetBodyIds: [alpha, beta]
+      });
+      document = pinTo(united.document, 'c_beta', 'Beta', beta, 'row_large');
+      const refused = refusedFor('Beta');
+      // The union holds Beta: STEP, IGES and every mesh format refuse it,
+      // scoped to the union alone or with the model whole, in one wording.
+      const plan = await adapter.planExactExport(
+        document,
+        { rowId: null, bodyIds: [united.bodyId] },
+        { failures: exportFailureReader }
+      );
+      expect(plan.bodyIds).toEqual([]);
+      expect(plan.refusal).toMatch(refused);
+      const step = await adapter
+        .exportExact('step', document, {
+          rowId: null,
+          bodyIds: [united.bodyId]
+        })
+        .then(
+          () => null,
+          (error: unknown) => (error as Error).message
+        );
+      const stl = await adapter.exportStl(document, [united.bodyId]).then(
+        () => null,
+        (error: unknown) => (error as Error).message
+      );
+      expect(step).toMatch(refused);
+      // Mesh and STEP say the same of the same failed row.
+      expect(stl).toBe(step);
+      await expect(
+        adapter.exportExact('iges', document, {
+          rowId: null,
+          bodyIds: [united.bodyId]
+        })
+      ).rejects.toThrow(step!);
+      await expect(adapter.exportStepBodies(document)).rejects.toThrow(refused);
+      // Without the pin, the union is written.
+      await expect(
+        adapter.exportStl(united.document, [united.bodyId])
+      ).resolves.toMatch(/^solid /);
+    });
+
+    it('names every failed part, each with its row and reason, in one refusal', async () => {
+      const { document: base, alpha } = withAlpha();
+      let document = addPrimitiveFeature(base, {
+        name: 'Beta',
+        bodyName: 'Beta',
+        primitiveKind: 'box',
+        dimensions: { width: 3, height: 3, depth: 9 }
+      });
+      const beta = document.bodyOrder.at(-1)!;
+      document = pinTo(document, 'c_alpha', 'Alpha', alpha, 'row_large');
+      document = pinTo(document, 'c_beta', 'Beta', beta, 'row_large');
+      await expect(adapter.exportStl(document, [alpha, beta])).rejects.toThrow(
+        /^Export refused: Alpha and Beta are shown in configuration “Large”, which cannot be built: Distance is /
+      );
     });
   }
 );
@@ -1264,48 +1430,100 @@ describe('buildConfigurationRowWith', () => {
       }
     });
     expect(steps).toEqual(['solve', 'build']);
-    expect(built).toEqual({
-      row: solved,
-      built: 'geometry',
-      standIn: false,
-      waiting: false
-    });
+    expect(built).toEqual({ kind: 'built', row: solved, built: 'geometry' });
   });
 
-  it('builds nothing for a row that cannot be applied or solved', async () => {
+  it('fails a row that cannot be applied, solved or built, with the reason and no geometry', async () => {
     let builds = 0;
     const build = async () => {
       builds += 1;
-      return { built: null, clean: true, waiting: false };
+      return { built: 'geometry', clean: true, waiting: false };
     };
-    await expect(
-      buildConfigurationRowWith(document, 'row_missing', { build })
-    ).rejects.toThrow();
+    const missing = await buildConfigurationRowWith(document, 'row_missing', {
+      build
+    });
+    expect(missing).toMatchObject({
+      kind: 'failed',
+      rowId: 'row_missing',
+      stage: 'apply'
+    });
+    const conflict = new Error('Distance is Constraints conflict.');
+    const unsolved = await buildConfigurationRowWith(document, 'row_large', {
+      solve: async () => {
+        throw conflict;
+      },
+      build
+    });
+    expect(unsolved).toEqual({
+      kind: 'failed',
+      rowId: 'row_large',
+      stage: 'solve',
+      reason: 'Distance is Constraints conflict.',
+      error: conflict
+    });
+    expect(builds).toBe(0);
+    const unbuilt = await buildConfigurationRowWith(document, 'row_large', {
+      build: async () => {
+        throw new Error('Above cannot be solved: the edge moved.');
+      }
+    });
+    expect(unbuilt).toMatchObject({
+      kind: 'failed',
+      stage: 'build',
+      reason: 'Above cannot be solved: the edge moved.'
+    });
+
+    // The type itself: a failed row has a reason and no geometry, so a
+    // caller cannot read one without first ruling `failed` out.
+    if (unsolved.kind === 'failed') {
+      const reason: string = unsolved.reason;
+      expect(reason).toBe('Distance is Constraints conflict.');
+      // @ts-expect-error a failed row carries no geometry
+      expect(unsolved.built).toBeUndefined();
+      // @ts-expect-error nor a row document to build one from
+      expect(unsolved.row).toBeUndefined();
+    }
+    // @ts-expect-error geometry is unreachable before `failed` is ruled out
+    expect(unsolved.built).toBeUndefined();
+    if (unsolved.kind !== 'failed') {
+      const geometry: string = unsolved.built;
+      expect(geometry).toBe('never');
+    }
+  });
+
+  it('rethrows what says nothing of the row, as it is', async () => {
+    const cancelled = new Error('cancelled');
     await expect(
       buildConfigurationRowWith(document, 'row_large', {
-        solve: async () => {
-          throw new Error('Distance is Constraints conflict.');
+        build: async () => {
+          throw cancelled;
         },
-        build
+        rethrow: (error) => error === cancelled
       })
-    ).rejects.toThrow('Distance is Constraints conflict.');
-    expect(builds).toBe(0);
+    ).rejects.toBe(cancelled);
   });
 
   it('marks a build that is not clean, or that waited, as a stand-in', async () => {
     const state = (clean: boolean, waiting: boolean) =>
       buildConfigurationRowWith(document, 'row_large', {
         build: async () => ({ built: null, clean, waiting })
-      }).then(({ standIn, waiting }) => ({ standIn, waiting }));
-    expect(await state(true, false)).toEqual({
-      standIn: false,
-      waiting: false
-    });
+      }).then((result) =>
+        result.kind === 'stand-in'
+          ? { kind: result.kind, waiting: result.waiting }
+          : { kind: result.kind }
+      );
+    expect(await state(true, false)).toEqual({ kind: 'built' });
     expect(await state(false, false)).toEqual({
-      standIn: true,
+      kind: 'stand-in',
       waiting: false
     });
-    expect(await state(true, true)).toEqual({ standIn: true, waiting: true });
-    expect(await state(false, true)).toEqual({ standIn: true, waiting: true });
+    expect(await state(true, true)).toEqual({
+      kind: 'stand-in',
+      waiting: true
+    });
+    expect(await state(false, true)).toEqual({
+      kind: 'stand-in',
+      waiting: true
+    });
   });
 });

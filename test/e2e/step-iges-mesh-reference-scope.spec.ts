@@ -442,12 +442,14 @@ test(
 );
 
 /**
- * #2097, #2102, P2: the kernel's plan decides, and the exporter writes it.
- * Narrow (active) has a valid box, pinned to Wide, whose width names a
- * parameter that does not exist. The exporter drops a pin it cannot apply,
- * so File writes Narrow's box; Wide's own export is refused with its error.
+ * #2097, #2102, #2464: the kernel's plan decides, and the exporter follows
+ * it. Narrow (active) has a valid box, pinned to Wide, whose width names a
+ * parameter that does not exist. A part pinned to a row that fails refuses
+ * File's STEP and IGES, naming the part, the row and the error, rather than
+ * writing Narrow's box in its place (P2 used to); Wide's own export is
+ * refused with its error.
  */
-test('STEP of a part pinned to a failing row writes the active box, and the row refuses with its error', async ({
+test('STEP of a part pinned to a failing row is refused, naming the part, the row and its error', async ({
   page
 }) => {
   test.setTimeout(150_000);
@@ -490,21 +492,21 @@ test('STEP of a part pinned to a failing row writes the active box, and the row 
   });
   await openScanRows(page, document, 'Narrow');
 
-  const menu = page.locator('details.file-menu');
-  const step = menu.getByRole('button', { name: /^Export STEP/ });
-  await menu.locator('summary').click();
-  await expect(step).toBeEnabled();
-  const file = await download(page, () => step.click());
-  expect((await reimportSolids('step', Uint8Array.from(file))).bodyCount).toBe(
-    1
-  );
-  await expect(page.getByRole('contentinfo')).toContainText(
-    /Exported 1 body to .+\.step\./
-  );
-
-  // Wide's own export applies Wide, which fails: refused with its error.
   const refusal =
     'Configuration "Wide": Parameter "width": Unknown identifier "nosuch" in expression.';
+  const menu = page.locator('details.file-menu');
+  const step = menu.getByRole('button', { name: /^Export STEP/ });
+  const iges = menu.getByRole('button', { name: 'Export IGES' });
+  await menu.locator('summary').click();
+  await expect(step).toBeDisabled();
+  await expect(iges).toBeDisabled();
+  await expect(step).toHaveAttribute(
+    'title',
+    `Export refused: Box is shown in configuration “Wide”, which cannot be built: ${refusal}`
+  );
+  await page.keyboard.press('Escape');
+
+  // Wide's own export applies Wide, which fails: refused with its error.
   const wide = page.getByLabel('Export Wide');
   await wide.focus();
   const wideStep = wide.locator('option[value="step"]');

@@ -305,12 +305,17 @@ export interface BodyPieceOutcomes {
 export function bodyPiecesAfter(
   document: ProjectDocument,
   origin: FeatureNode,
-  outcomes: BodyPieceOutcomes
+  outcomes: BodyPieceOutcomes,
+  /**
+   * The body of `origin`'s to follow, when it makes more than one (a
+   * Split's second half); its own result id by default.
+   */
+  start: BodyId | undefined = origin.bodyId
 ): BodyPiece[] {
-  if (!origin.bodyId) return [];
+  if (!start) return [];
   const features = listFeaturesInOrder(document);
   const live = new Map<BodyId, TrackedPiece[]>([
-    [origin.bodyId, [{ transforms: [], merge: null }]]
+    [start, [{ transforms: [], merge: null }]]
   ]);
   const ended: BodyPiece[] = [];
   const take = (bodyId: BodyId): TrackedPiece[] | undefined => {

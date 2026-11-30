@@ -103,8 +103,8 @@ import {
   assemblyExportRowParts,
   assemblyRowDraw,
   assemblyRowDrawnParts,
+  bodyPiecesAfter,
   buildConfigurationRowWith,
-  bodySourceMap,
   documentForConfiguration,
   documentForConfigurationExport,
   updateSketchObjects,
@@ -112,6 +112,9 @@ import {
   type AssemblyRowDraw,
   type AssemblyRowDrawnPart,
   type AssemblyRowFailure,
+  type ConfigurationRowBuild,
+  type FailedConfigurationRow,
+  findBodyNode,
   findSketch,
   isLiveAssemblyBody,
   modelContentHash,
@@ -150,7 +153,6 @@ import {
   rowMajorMatrix,
   type PairwiseClashOperand
 } from './exact-body-clash';
-import { analyzeBodySurfaces } from './exact-surface-analysis';
 import type {
   AssemblyCheckedConfiguration,
   AssemblyInterferenceOperand,
@@ -1527,102 +1529,161 @@ function rowFailureSketchId(error: unknown): SketchId | null {
 }
 
 /**
- * F06 (#2464, #2445): what an export's failure reader is told of a part
- * whose pinned row failed in `sketchId`: the sketch's own feature, as a
- * failed feature of the row (`AssemblyRowFailure`); null when the document
- * holds no such feature.
+ * F06 (#2464): a failure that says nothing of any row: a cancelled build,
+ * or a kernel built without a row solve, which refuses every other row.
+ * `buildConfigurationRowWith` rethrows these rather than fail the row. A
+ * solver that failed this moment (`ConfigurationRowSolveTransientError`)
+ * fails the row, and each reader says it is of the moment.
  */
-function sketchRowFailure(
-  document: ProjectDocument,
-  sketchId: SketchId
-): AssemblyRowFailure | null {
-  const feature = listNodesByKind(document, 'feature').find(
-    (node) =>
-      node.data.featureKind === 'sketch' && node.data.sketchId === sketchId
+function isRowBuildInterruption(error: unknown): boolean {
+  return (
+    isBuildCancelled(error) ||
+    error instanceof ConfigurationRowSolveMissingError
   );
-  return feature
-    ? { featureId: feature.featureId, featureName: feature.name }
-    : null;
+}
+
+/** F06 (#2464): the row failed only because the solver failed this moment. */
+function isTransientRowFailure(row: FailedExportRow): boolean {
+  return row.failure.error instanceof ConfigurationRowSolveTransientError;
+}
+
+/**
+ * F06 (#2464): the bodies row `rowId` of `document` hides by its own cells,
+ * or null when the row cannot even be applied, so nothing is known of it.
+ */
+function failedRowHiddenBodies(
+  document: ProjectDocument,
+  rowId: string
+): ReadonlySet<BodyId> | null {
+  try {
+    return getParameterHiddenBodyIds(documentForConfiguration(document, rowId));
+  } catch {
+    return null;
+  }
 }
 
 /**
  * F06 (#2464): every body a part pinned to a failed row may stand for: the
  * body it was made from, the body the model's own build shows for it
- * (`assemblyComponentBodies`, as Assemble resolves it), and each body made
- * from one of those that the model's build does not keep (a consumed or
- * unbuilt source hands the part on to what was made from it; a source
- * still standing keeps it, so an independent copy is not the part). A
- * failed row says nothing of which one it would show, so none is guessed.
+ * (`assemblyComponentBodies`, as Assemble resolves it), and every body the
+ * later history carries that body's material into (`bodyPiecesAfter`):
+ * both halves of a split, the result of a union or intersect whichever
+ * operand it was, and what a feature that replaces it makes. A copy that
+ * leaves it standing (a mirror, a pattern of it) is not the part. Each
+ * feature is read as if it ran, so a part is in scope wherever any row
+ * could carry it: a failed row says nothing of which body it would show.
  */
 function failedPinCandidates(
+  document: ProjectDocument,
   component: AssemblyComponent,
-  activeBody: BodyId | null,
-  children: ReadonlyMap<BodyId, readonly BodyId[]>,
-  live: (bodyId: BodyId) => boolean
+  activeBody: BodyId | null
 ): Set<BodyId> {
-  const out = new Set<BodyId>([component.bodyId]);
+  const out = pinnedPartLineage(document, component);
   if (activeBody) out.add(activeBody);
-  const queue: BodyId[] = [component.bodyId];
-  while (queue.length > 0) {
-    const parent = queue.shift()!;
-    if (live(parent)) continue;
-    for (const child of children.get(parent) ?? [])
-      if (!out.has(child)) {
-        out.add(child);
-        queue.push(child);
-      }
-  }
   return out;
 }
 
 /**
- * F06 (#2464): the parts pinned to a row that applied but failed to solve
- * or build (`AssemblyExportRows` `failed`) that an export of `scope`
- * (every part, without it) holds. A failed row is never asked which body
- * it would have shown: each part stands for every body it may
- * (`failedPinCandidates`). It is in the export when any of them is in
- * `scope`, and left alone as hidden only when every one of them is hidden
- * both in the model and in the row's own cells. Every other such part is
- * left out and named, or refuses the export (`failedPinError`); never
- * omitted unsaid.
+ * F06 (#2464): the body `component` was made from and every body the later
+ * history carries its material into (`bodyPiecesAfter`), read from the
+ * document alone, each feature as if it ran (see `failedPinCandidates`).
+ */
+function pinnedPartLineage(
+  document: ProjectDocument,
+  component: AssemblyComponent
+): Set<BodyId> {
+  const out = new Set<BodyId>([component.bodyId]);
+  const body = findBodyNode(document, component.bodyId);
+  const origin = body
+    ? listNodesByKind(document, 'feature').find(
+        (feature) => feature.featureId === body.featureId
+      )
+    : undefined;
+  if (origin)
+    for (const piece of bodyPiecesAfter(
+      document,
+      origin,
+      { failed: () => false, inactive: () => false },
+      component.bodyId
+    ))
+      out.add(piece.bodyId);
+  return out;
+}
+
+/**
+ * F06 (#2464): the rows an export of `bodyIds` builds: those of the parts
+ * Assemble draws in it (`assemblyExportRowIds`), and those of the parts
+ * whose material any body in it may carry (`pinnedPartLineage`: a union's
+ * second operand, either half of a split), so a row that fails is known to
+ * the export before it writes a body holding the part.
+ */
+function exportRowIdsFor(
+  document: ProjectDocument,
+  bodyIds: readonly BodyId[] | undefined
+): string[] {
+  const rowIds = new Set(assemblyExportRowIds(document, bodyIds));
+  const set = document.assembly;
+  const table = document.configurations;
+  if (!bodyIds || !set || !table) return [...rowIds];
+  const scope = new Set(bodyIds);
+  for (const component of set.components) {
+    const rowId = component.configurationId;
+    if (
+      rowId === undefined ||
+      rowId === table.activeRowId ||
+      rowIds.has(rowId) ||
+      !table.rows.some((row) => row.id === rowId)
+    )
+      continue;
+    if ([...pinnedPartLineage(document, component)].some((id) => scope.has(id)))
+      rowIds.add(rowId);
+  }
+  return [...rowIds];
+}
+
+/** F06 (#2464): a part in an export's or a check's scope pinned to a failed row. */
+interface FailedPinPart {
+  component: AssemblyComponent;
+  rowId: string;
+  /** The bodies the part may stand for (`failedPinCandidates`). */
+  bodies: Set<BodyId>;
+}
+
+/**
+ * F06 (#2464): the parts pinned to a row that failed
+ * (`AssemblyExportRows.failed`) that an export of `scope` (every part,
+ * without it) holds. A failed row is never asked which body it would have
+ * shown: each part stands for every body it may (`failedPinCandidates`).
+ * It is in the export when any of them is in `scope`, and left alone as
+ * hidden only when every one of them is hidden both in the model and in
+ * the row's own cells, as on main. Every other such part refuses the
+ * export (`failedPinError`).
  */
 function failedPinParts(
   document: ProjectDocument,
   build: ExactBuildResult,
   rows: AssemblyExportRows,
   scope: readonly BodyId[] | undefined
-): { component: AssemblyComponent; rowId: string; bodies: Set<BodyId> }[] {
+): FailedPinPart[] {
   const set = document.assembly;
-  if (!set || ![...rows.values()].some((row) => row.failed)) return [];
-  const live = exportBuiltBody(build);
-  const shown = assemblyComponentBodies(document, live);
-  const children = new Map<BodyId, BodyId[]>();
-  for (const [bodyId, source] of bodySourceMap(document)) {
-    if (!source) continue;
-    const list = children.get(source) ?? [];
-    list.push(bodyId);
-    children.set(source, list);
-  }
+  if (!set || rows.failed.size === 0) return [];
+  const shown = assemblyComponentBodies(document, exportBuiltBody(build));
   const hiddenInModel = getParameterHiddenBodyIds(document);
   const scoped = scope ? new Set(scope) : null;
-  const out: {
-    component: AssemblyComponent;
-    rowId: string;
-    bodies: Set<BodyId>;
-  }[] = [];
+  const out: FailedPinPart[] = [];
   for (const component of set.components) {
     const rowId = component.configurationId;
-    const row = rowId === undefined ? undefined : rows.get(rowId);
-    if (!rowId || !row?.failed) continue;
+    const row = rowId === undefined ? undefined : rows.failed.get(rowId);
+    if (!rowId || !row) continue;
     const bodies = failedPinCandidates(
+      document,
       component,
-      shown.get(component.id) ?? null,
-      children,
-      live
+      shown.get(component.id) ?? null
     );
     if (scoped && ![...bodies].some((bodyId) => scoped.has(bodyId))) continue;
-    const hiddenInRow = getParameterHiddenBodyIds(row.document);
+    const hiddenInRow = row.hidden;
     if (
+      hiddenInRow &&
       [...bodies].every(
         (bodyId) => hiddenInModel.has(bodyId) && hiddenInRow.has(bodyId)
       )
@@ -1634,60 +1695,72 @@ function failedPinParts(
 }
 
 /**
- * F06 (#2464): why an export of `scope` cannot be written for a pinned row
- * that failed (`failedPinParts`), or null: every such part when there is
- * no failure reader, and with one those its row's failure does not name
- * (no sketch explains it, or the solver failed: that error as it is, so a
- * refusal of the moment stays one).
+ * F06 (#2464): why an export of `scope` cannot be written while a part in
+ * it is pinned to a row that failed (`failedPinParts`), or null. Every such
+ * part refuses: the refusal names each part, its row and the row's reason.
+ * When every such row failed only because the solver failed this moment,
+ * that error is the refusal as it is, so the app says to try again.
  */
 function failedPinError(
   document: ProjectDocument,
   build: ExactBuildResult,
   rows: AssemblyExportRows,
-  scope: readonly BodyId[] | undefined,
-  reading: boolean
+  scope: readonly BodyId[] | undefined
 ): Error | null {
-  const parts = failedPinParts(document, build, rows, scope).filter(
-    ({ rowId }) => !reading || !rows.get(rowId)!.failed!.failure
-  );
-  const first = parts[0];
-  if (!first) return null;
-  const { error } = rows.get(first.rowId)!.failed!;
-  if (error instanceof ConfigurationRowSolveTransientError) return error;
-  const reason = error instanceof Error ? error.message : String(error);
+  const parts = failedPinParts(document, build, rows, scope);
+  if (parts.length === 0) return null;
+  const transient = parts.map(({ rowId }) => rows.failed.get(rowId)!);
+  if (transient.every(isTransientRowFailure))
+    return transient[0]!.failure.error as ConfigurationRowSolveTransientError;
   return new Error(
     failedPinRefusal(
+      'Export refused',
       document,
-      first.rowId,
-      reason,
-      parts
-        .filter(({ rowId }) => rowId === first.rowId)
-        .map(({ component }) => component.name)
+      parts.map(({ component, rowId }) => ({
+        name: component.name,
+        rowId,
+        reason: rows.failed.get(rowId)!.failure.reason
+      }))
     ),
-    { cause: error }
+    { cause: rows.failed.get(parts[0]!.rowId)!.failure.error }
   );
 }
 
+/** `text` as a sentence: a full stop at its end. */
+function sentence(text: string): string {
+  const trimmed = text.trim();
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
 /**
- * F06 (#2464): why an export of `document` cannot write the parts pinned
- * to row `rowId`, which applied but failed to solve or build (`reason`),
- * when no failure reader can name them.
+ * F06 (#2464): `lead` (“Export refused”, “Interference check refused”),
+ * then, row by row, the parts in scope pinned to it and why the row cannot
+ * be built.
  */
 function failedPinRefusal(
+  lead: string,
   document: ProjectDocument,
-  rowId: string,
-  reason: string,
-  /** The parts in the export's scope the row would show (`failedPinParts`). */
-  parts: readonly string[]
+  parts: readonly { name: string; rowId: string; reason: string }[]
 ): string {
-  const rowName =
-    document.configurations?.rows.find((entry) => entry.id === rowId)?.name ??
-    rowId;
-  const subject =
-    parts.length === 1
-      ? `${parts[0]} is`
-      : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)} are`;
-  return `Export refused: ${subject} shown in configuration “${rowName}”, which cannot be built: ${reason}`;
+  const byRow = new Map<string, { names: string[]; reason: string }>();
+  for (const { name, rowId, reason } of parts) {
+    const row = byRow.get(rowId) ?? { names: [], reason };
+    if (!row.names.includes(name)) row.names.push(name);
+    byRow.set(rowId, row);
+  }
+  const said = [...byRow].map(([rowId, { names, reason }]) => {
+    const rowName =
+      document.configurations?.rows.find((entry) => entry.id === rowId)?.name ??
+      rowId;
+    const subject =
+      names.length === 1
+        ? `${names[0]} is`
+        : `${names.slice(0, -1).join(', ')} and ${names.at(-1)} are`;
+    return sentence(
+      `${subject} shown in configuration “${rowName}”, which cannot be built: ${reason}`
+    );
+  });
+  return `${lead}: ${said.join(' ')}`;
 }
 
 /**
@@ -1981,36 +2054,37 @@ function transformedPoints(
   return out;
 }
 
+/** F06: a row an export's part names that built (or stood in). */
+interface BuiltExportRow {
+  /** The row's document, its driven sketches solved. */
+  document: ProjectDocument;
+  /** The bodies its exact build holds. */
+  built: ReadonlySet<BodyId>;
+  /** The built bodies that are mesh references (#2102). */
+  meshes: ReadonlySet<BodyId>;
+  /** What the row's build says of itself, for a failure reader. */
+  report?: ExportBuildReport;
+}
+
+/** F06 (#2464): a row an export's part names that failed: no geometry. */
+interface FailedExportRow {
+  failure: FailedConfigurationRow;
+  /**
+   * The bodies the row hides by its own cells, or null when it cannot
+   * even be applied, for `failedPinParts`'s visibility rule.
+   */
+  hidden: ReadonlySet<BodyId> | null;
+}
+
 /**
  * F06: the configuration rows an export's parts name, each built on its own
- * (`assemblyExportRows`): the row's document, and the bodies its exact
- * build holds.
+ * (`assemblyExportRows`). Only `built` rows hold geometry; any part in
+ * scope pinned to a `failed` one refuses the export (`failedPinError`).
  */
-type AssemblyExportRows = ReadonlyMap<
-  string,
-  {
-    document: ProjectDocument;
-    built: ReadonlySet<BodyId>;
-    /** The built bodies that are mesh references (#2102). */
-    meshes: ReadonlySet<BodyId>;
-    /** What the row's build says of itself, for a failure reader. */
-    report?: ExportBuildReport;
-    /**
-     * F06 (#2464): the row applied but failed to solve or build, so it
-     * built nothing (`built` is empty). Which of its parts that keeps out
-     * is decided over the model's own build (`failedPinParts`).
-     */
-    failed?: {
-      /** Why: the row solve's, the solver's or the build's error. */
-      error: unknown;
-      /**
-       * What a failure reader is told of a part it keeps out: the failed
-       * sketch's own feature; null when no sketch explains the failure.
-       */
-      failure: AssemblyRowFailure | null;
-    };
-  }
->;
+interface AssemblyExportRows {
+  built: ReadonlyMap<string, BuiltExportRow>;
+  failed: ReadonlyMap<string, FailedExportRow>;
+}
 
 /**
  * F06: the bodies an export of `bodyIds` writes, as Assemble shows the
@@ -2040,8 +2114,7 @@ function assemblyExportBodyIds(
     document,
     build,
     rows,
-    wholeModel ? undefined : bodyIds,
-    false
+    wholeModel ? undefined : bodyIds
   );
   if (pinned) throw pinned;
   const draw = assemblyExportDraw(document, build, rows);
@@ -2053,9 +2126,10 @@ function assemblyExportBodyIds(
 
 /**
  * F06: what Assemble draws from each part's own row, read over exact
- * builds of the model and of each row (`assemblyExportRows`). A row that
- * could not be applied or built is not in `rows`: its part is pending and
- * left out here, so it is drawn as the model has it, as Assemble shows it.
+ * builds of the model and of each row (`assemblyExportRows`). Only built
+ * rows are read: a part pinned to a failed row has refused the export
+ * already (`failedPinError`) unless it is out of scope or hidden, and is
+ * then pending here, as on main.
  */
 function assemblyExportDraw(
   document: ProjectDocument,
@@ -2068,16 +2142,13 @@ function assemblyExportDraw(
   failures?: ExactExportFailureReader
 ): AssemblyRowDraw {
   const live = exportBuiltBody(build);
-  const rowOf = new Map([...rows.values()].map((row) => [row.document, row]));
-  const failedPins = new Set(
-    failedPinParts(document, build, rows, undefined).map(
-      ({ component }) => component.id
-    )
+  const rowOf = new Map(
+    [...rows.built.values()].map((row) => [row.document, row])
   );
   return assemblyRowDraw(
     assemblyRowDrawnParts(
       document,
-      (rowId) => rows.get(rowId)?.document,
+      (rowId) => rows.built.get(rowId)?.document,
       (built, bodyId) =>
         built === document
           ? live(bodyId)
@@ -2085,8 +2156,6 @@ function assemblyExportDraw(
       failures
         ? (built, component) => {
             const row = rowOf.get(built);
-            if (row?.failed)
-              return failedPins.has(component.id) ? row.failed.failure : null;
             return row?.report
               ? failures.rowFailure(built, row.report, component)
               : null;
@@ -2163,8 +2232,9 @@ interface ExactExportSelection {
  *
  * - A part Assemble draws from its own row is that row's body. A mesh
  *   reference there is left out and named; an exact body there refuses
- *   the file, naming the part (`assemblyExportRowRefusal`). A part whose
- *   row could not be applied or built is drawn as the model has it.
+ *   the file, naming the part (`assemblyExportRowRefusal`). A part in
+ *   scope whose row could not be applied, solved or built refuses the
+ *   file, naming the part, the row and why (`failedPinError`).
  * - A body its part's row does not show, a body a parameter hides, a
  *   consumed body and a suppressed one are not in the file.
  * - A mesh reference has no exact solid: left out and named.
@@ -2188,9 +2258,7 @@ function exactExportSelectionIn(
     unbuilt: null,
     heldOutNote: null
   });
-  const pinned = rows
-    ? failedPinError(document, build, rows, scope, failures !== undefined)
-    : null;
+  const pinned = rows ? failedPinError(document, build, rows, scope) : null;
   if (pinned) throw pinned;
   const draw = rows
     ? assemblyExportDraw(document, build, rows, failures)
@@ -2221,7 +2289,7 @@ function exactExportSelectionIn(
   const exactParts: AssemblyRowDrawnPart[] = [];
   if (draw && rows)
     for (const [bodyId, part] of assemblyExportRowEntries(draw, requested)) {
-      const row = rows.get(part.rowId);
+      const row = rows.built.get(part.rowId);
       if (part.rowBodyId === null || !row?.meshes.has(part.rowBodyId)) {
         exactParts.push(part);
         continue;
@@ -2250,35 +2318,7 @@ function exactExportSelectionIn(
     failedComponents.add(part.componentId);
     rowFailed.push(part);
   };
-  // F06 (#2464): a part whose pinned row failed is named by the part, in
-  // scope by any body it may stand for, not looked up under one of them.
-  const pinFailedBodies = new Set<BodyId>();
-  if (rows && failures)
-    for (const { component, rowId, bodies } of failedPinParts(
-      document,
-      build,
-      rows,
-      scope
-    )) {
-      const failure = rows.get(rowId)!.failed!.failure;
-      if (!failure) continue;
-      for (const bodyId of bodies) pinFailedBodies.add(bodyId);
-      addRowFailed({
-        componentId: component.id,
-        componentName: component.name,
-        rowId,
-        rowName:
-          document.configurations?.rows.find((row) => row.id === rowId)?.name ??
-          rowId,
-        componentBodyId: component.bodyId,
-        liveBodyId: null,
-        rowBodyId: null,
-        pending: false,
-        rowFailure: failure
-      });
-    }
   for (const bodyId of requested) {
-    if (pinFailedBodies.has(bodyId)) continue;
     if (draw?.removed.has(bodyId)) {
       const part = draw.failed.get(bodyId);
       if (part) addRowFailed(part);
@@ -2459,6 +2499,34 @@ interface AssemblyCheckRowPart {
   provisional: boolean;
   /** The row's build waited on a font or source (`ExportBuildState`). */
   waiting: boolean;
+  /**
+   * F06 (#2464): why the row failed as the model stands (it could not be
+   * applied, solved or built); absent for a row that built, and for one
+   * the solver failed in this moment. A check with such a part refuses
+   * (`failedCheckRowError`).
+   */
+  failure?: string;
+}
+
+/**
+ * F06 (#2464): why an interference check cannot run while a part it poses
+ * is pinned to a row that failed as the model stands, naming each part,
+ * its row and the reason; null when none is.
+ */
+function failedCheckRowError(
+  document: ProjectDocument,
+  rows: ReadonlyMap<string, AssemblyCheckRowPart>
+): Error | null {
+  const parts = [...rows.values()].flatMap((part) =>
+    part.failure === undefined
+      ? []
+      : [{ name: part.componentName, rowId: part.rowId, reason: part.failure }]
+  );
+  return parts.length === 0
+    ? null
+    : new Error(
+        failedPinRefusal('Interference check refused', document, parts)
+      );
 }
 
 /** What an export build tells its operation beyond the build itself. */
@@ -7168,11 +7236,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
    * F06 (#2464): `operate` on an exact build of configuration row `rowId`
    * of `document`, built as every reader of another row builds it
    * (`buildConfigurationRowWith`): applied, its driven sketches solved
-   * (`solveConfigurationRow`), then built. Throws when the row cannot be
-   * applied, solved or built, or when its build fails in a sketch it drives
-   * (`drivenSketchFailure`). A missing row solve refuses every caller; a
-   * solver that failed (`ConfigurationRowSolveTransientError`) is never a
-   * failed row.
+   * (`solveConfigurationRow`), then built. The result is the row built, a
+   * stand-in, or failed with the reason: a row that cannot be applied or
+   * solved, whose build throws, or whose build fails in a sketch it drives
+   * (`drivenSketchFailure`). A failed row holds no geometry. A cancelled
+   * build, a missing row solve and a solver that failed this moment
+   * (`ConfigurationRowSolveTransientError`) are never a failed row: they
+   * are thrown as they are.
    */
   private withRowBuild<T>(
     document: ProjectDocument,
@@ -7183,15 +7253,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       state: ExportBuildState,
       row: ProjectDocument
     ) => T,
-    lineageDemand?: readonly BodyId[],
-    /**
-     * #2254: the caller reads the build's failures itself (an export with
-     * a failure reader names the parts a failed feature left unbuilt), so a
-     * failure in a driven sketch is handed to it rather than failing the
-     * row.
-     */
-    readsFailures = false
-  ) {
+    lineageDemand?: readonly BodyId[]
+  ): Promise<ConfigurationRowBuild<T>> {
     let driven: readonly SketchId[] = [];
     return buildConfigurationRowWith(document, rowId, {
       solve: async (source, applied) => {
@@ -7213,12 +7276,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             if (fault) throw fault;
             // A build that waited on a font or a source may yet build
             // otherwise: a stand-in, not a failed row.
-            // With a failure reader, a sheet that failed is the reader's to
-            // name: the row's other parts stay as it built them.
-            const failure =
-              state.waiting || readsFailures
-                ? null
-                : drivenSketchFailure(row, build, driven);
+            const failure = state.waiting
+              ? null
+              : drivenSketchFailure(row, build, driven);
             if (failure !== null) throw failure;
             return {
               built: operate(kernel, build, state, row),
@@ -7227,27 +7287,26 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             };
           },
           lineageDemand
-        )
+        ),
+      rethrow: isRowBuildInterruption
     });
   }
 
   /**
    * F06: each configuration row a part in an export of `bodyIds` names
-   * (every part's, without `bodyIds`), built exactly on its own, for
-   * `assemblyExportBodyIds`; null when no part in it names another row, so
-   * such an export builds nothing more. A row that cannot be applied is
-   * left out: Assemble cannot draw from it either, and shows the part as
-   * the model has it (#2445's P2 rule).
+   * (every part's, without `bodyIds`), built exactly on its own
+   * (`withRowBuild`); null when no part in it names another row, so such
+   * an export builds nothing more.
    *
-   * F06 (#2464): a row that applied but failed to solve or build, the
-   * solver's own failure included, is never replaced by the model's
-   * geometry: it is kept as built nothing (`failed`), with the failed
-   * sketch's feature for a failure reader (`withReport`). Which of its
-   * parts the export holds, and the row shows, is decided over the model's
-   * build (`failedPinParts`): those are left out and named, or the export
-   * is refused (`failedPinError`). An adapter with no row solve refuses
-   * any export with a pinned row. `onTransient` hears of a row build that
-   * holds a failure of this device's moment (`withExportBuild`).
+   * F06 (#2464): a row that fails is kept apart as failed, with its reason
+   * and no geometry (`AssemblyExportRows.failed`). Any part in the export's
+   * scope pinned to one refuses the whole export (`failedPinError`); the
+   * model's geometry is never written in its place, and no part is left
+   * out for it. A solver that failed this moment refuses the export as it
+   * is (`ConfigurationRowSolveTransientError`), and an adapter with no row
+   * solve refuses any export with a pinned row. `onTransient` hears of a
+   * row build that holds a failure of this device's moment
+   * (`withExportBuild`).
    */
   private async assemblyExportRows(
     document: ProjectDocument,
@@ -7256,73 +7315,44 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     /** Keep each row build's report, for a failure reader. */
     withReport = false
   ): Promise<AssemblyExportRows | null> {
-    const rowIds = assemblyExportRowIds(document, bodyIds);
+    const rowIds = exportRowIdsFor(document, bodyIds);
     if (rowIds.length === 0) return null;
-    const rows = new Map<
-      string,
-      AssemblyExportRows extends ReadonlyMap<string, infer Row> ? Row : never
-    >();
+    const built = new Map<string, BuiltExportRow>();
+    const failed = new Map<string, FailedExportRow>();
     for (const rowId of rowIds) {
-      try {
-        // The row as built is `operate`'s fourth argument, never a name of
-        // this scope: it is not bound until the build has returned.
-        const { row: solved, built: read } = await this.withRowBuild(
-          document,
-          rowId,
-          (_kernel, build, state, row) => {
-            if (state.waiting) onTransient?.();
-            const holds = exportBuiltBody(build);
-            const built = new Set([...build.shapes.keys()].filter(holds));
-            const meshes = new Set(
-              [...built].filter(
-                (bodyId) => build.shapes.get(bodyId)!.referenceMesh
-              )
-            );
-            return {
-              built,
-              meshes,
-              ...(withReport ? { report: exportBuildReport(row, build) } : {})
-            };
-          },
-          undefined,
-          withReport
-        );
-        rows.set(rowId, { document: solved, ...read });
-      } catch (error) {
-        // No row solve at all: the adapter cannot build any other row.
-        if (
-          isBuildCancelled(error) ||
-          error instanceof ConfigurationRowSolveMissingError
-        )
-          throw error;
-        let applied: ProjectDocument;
-        try {
-          applied = documentForConfiguration(document, rowId);
-        } catch {
-          // A row that cannot be applied: drawn as the model has it.
-          continue;
+      const result = await this.withRowBuild(
+        document,
+        rowId,
+        (_kernel, build, state, row) => {
+          if (state.waiting) onTransient?.();
+          const holds = exportBuiltBody(build);
+          const bodies = new Set([...build.shapes.keys()].filter(holds));
+          const meshes = new Set(
+            [...bodies].filter(
+              (bodyId) => build.shapes.get(bodyId)!.referenceMesh
+            )
+          );
+          return {
+            built: bodies,
+            meshes,
+            ...(withReport ? { report: exportBuildReport(row, build) } : {})
+          };
         }
-        // Kept as built nothing; whether a part the export holds is kept
-        // out by it, named or refused, is decided over the model's own build
-        // (`failedPinParts`), scope and visibility first. A solver that
-        // failed is kept as its error too, so it refuses only an export it
-        // matters to.
-        const sketchId = rowFailureSketchId(error);
-        rows.set(rowId, {
-          document: applied,
-          built: new Set(),
-          meshes: new Set(),
-          failed: {
-            error,
-            failure:
-              withReport && sketchId
-                ? sketchRowFailure(applied, sketchId)
-                : null
-          }
-        });
+      );
+      switch (result.kind) {
+        case 'built':
+        case 'stand-in':
+          built.set(rowId, { document: result.row, ...result.built });
+          break;
+        case 'failed':
+          failed.set(rowId, {
+            failure: result,
+            hidden: failedRowHiddenBodies(document, rowId)
+          });
+          break;
       }
     }
-    return rows;
+    return { built, failed };
   }
 
   /**
@@ -7376,58 +7406,64 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         waiting: state.waiting
       }
     ];
-    try {
-      const {
-        built: drawn,
-        standIn,
-        waiting
-      } = await this.withRowBuild(
-        document,
-        rowId,
-        (kernel, build, _state, row) => {
-          const holds = exportBuiltBody(build);
-          return assemblyRowDrawnParts(
-            document,
-            (id) => (id === rowId ? row : undefined),
-            (built, bodyId) => (built === row ? holds(bodyId) : true)
+    const result = await this.withRowBuild(
+      document,
+      rowId,
+      (kernel, build, _state, row) => {
+        const holds = exportBuiltBody(build);
+        return assemblyRowDrawnParts(
+          document,
+          (id) => (id === rowId ? row : undefined),
+          (built, bodyId) => (built === row ? holds(bodyId) : true)
+        )
+          .filter(
+            (part) => part.rowId === rowId && componentIds.has(part.componentId)
           )
-            .filter(
-              (part) =>
-                part.rowId === rowId && componentIds.has(part.componentId)
-            )
-            .map((part) => {
-              const shape =
-                part.rowBodyId === null
-                  ? undefined
-                  : build.shapes.get(part.rowBodyId);
-              return {
-                part,
-                solids:
-                  shape && shape.solids.length > 0
-                    ? kernel.serializeSolids(Uint32Array.from(shape.solids))
-                    : null
-              };
-            });
-        },
-        []
-      );
-      return drawn.map(({ part, solids }) =>
-        entry(part, true, solids, { clean: !standIn, waiting })
-      );
-    } catch (error) {
-      if (
-        isBuildCancelled(error) ||
-        error instanceof ConfigurationRowSolveMissingError
-      )
-        throw error;
-      // A failed row leaves its parts unknown and the check not final
-      // (`checkedBuildsState`): unbuilt when the row fails as the model
-      // stands, loading when the solver failed and a check again may build
-      // it.
-      const waiting = error instanceof ConfigurationRowSolveTransientError;
-      return parts.map((part) =>
-        entry(part, false, null, { clean: false, waiting })
-      );
+          .map((part) => {
+            const shape =
+              part.rowBodyId === null
+                ? undefined
+                : build.shapes.get(part.rowBodyId);
+            return {
+              part,
+              solids:
+                shape && shape.solids.length > 0
+                  ? kernel.serializeSolids(Uint32Array.from(shape.solids))
+                  : null
+            };
+          });
+      },
+      []
+    );
+    switch (result.kind) {
+      case 'built':
+      case 'stand-in': {
+        const state = {
+          clean: result.kind === 'built',
+          waiting: result.kind === 'stand-in' && result.waiting
+        };
+        return result.built.map(({ part, solids }) =>
+          entry(part, true, solids, state)
+        );
+      }
+      case 'failed': {
+        // The solver failed this moment: the parts are unknown and the
+        // check not final (`checkedBuildsState`), and checking again may
+        // build the row.
+        if (result.error instanceof ConfigurationRowSolveTransientError)
+          return parts.map((part) =>
+            entry(part, false, null, { clean: false, waiting: true })
+          );
+        // F06 (#2464): the row fails as the model stands. The check
+        // refuses (`failedCheckRowError`), naming each part and the reason.
+        return parts.map((part) => {
+          const [componentId, read] = entry(part, false, null, {
+            clean: false,
+            waiting: false
+          });
+          return [componentId, { ...read, failure: result.reason }];
+        });
+      }
     }
   }
 
@@ -7916,12 +7952,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
   /**
    * #2097, #2102, F06: `operate` on what an export of `target` takes from
    * its builds (`exactExportSelectionIn`), inside the one exact build the
-   * file is written from. Another row is applied here
-   * (`documentForConfigurationExport`) and its sketches solved
-   * (`solveConfigurationRow`), and a row that cannot be applied, solved or
-   * built, or whose build fails in a sketch it drives, is a refusal naming
-   * it, handed to `refused` as no build holds it; a refusal of the moment
-   * (a solver that failed) says so (`transient`). A cancelled build throws.
+   * file is written from. Another row is built by the one row build
+   * (`buildConfigurationRowWith`): applied as its file is written
+   * (`documentForConfigurationExport`), its sketches solved
+   * (`solveConfigurationRow`), then built. A row that fails (it cannot be
+   * applied, solved or built, or its build fails in a sketch it drives) is
+   * a refusal naming it, handed to `refused`; a refusal of the moment (a
+   * solver that failed) says so (`transient`). A cancelled build throws.
    */
   private async withExactExportSelection<T>(
     source: ProjectDocument,
@@ -7957,33 +7994,73 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         transient
       );
     };
-    let document = source;
-    let driven: readonly SketchId[] = [];
     if (row) {
-      try {
-        const solved = await this.solveConfigurationRow(
-          source,
-          documentForConfigurationExport(source, row.id),
-          row.id,
-          'export'
-        );
-        document = solved.document;
-        driven = solved.drivenSketchIds;
-      } catch (error) {
-        if (isBuildCancelled(error)) throw error;
-        return refuse(error);
-      }
+      // F06 (#2464): another row is built as every reader of a row builds
+      // it (`buildConfigurationRowWith`), applied as its file is written
+      // (`documentForConfigurationExport`: no part keeps a pin of its own).
+      // A row that fails is the refusal, with its reason: nothing of the
+      // model is written for it.
+      let driven: readonly SketchId[] = [];
+      const state = { planned: false };
+      const result = await buildConfigurationRowWith(source, row.id, {
+        apply: documentForConfigurationExport,
+        solve: async (from, applied) => {
+          const solved = await this.solveConfigurationRow(
+            from,
+            applied,
+            row.id,
+            'export'
+          );
+          driven = solved.drivenSketchIds;
+          return solved.document;
+        },
+        build: (document) =>
+          this.withExportBuild(document, (kernel, build, built) => {
+            // A sketch the row drives that fails in its build (a linked
+            // sheet that cannot follow the row's edge) fails the row,
+            // never written without the sketch's part.
+            const fault = rowSolverFault(source, row.id, build);
+            if (fault) throw fault;
+            const failure = built.waiting
+              ? null
+              : drivenSketchFailure(document, build, driven);
+            if (failure !== null) throw failure;
+            const selection = exactExportSelectionIn(
+              document,
+              build,
+              null,
+              undefined,
+              options.failures
+            );
+            state.planned = true;
+            return {
+              built: operate(selection, {
+                rowName,
+                transient: built.waiting,
+                document,
+                kernel,
+                build
+              }),
+              clean: built.clean,
+              waiting: built.waiting
+            };
+          }),
+        // What `operate` throws is said as it is.
+        rethrow: (error) => isBuildCancelled(error) || state.planned
+      });
+      return result.kind === 'failed' ? refuse(result.error) : result.built;
     }
-    // Another row writes every body it shows; the active row its scope.
-    const scope = row ? undefined : target.bodyIds;
+    const document = source;
+    const scope = target.bodyIds;
     // #2097, #2102: a build that read a source this device could not reach
     // yet (or a font still loading) plans this moment, not the document:
     // the plan says so (`transient`), and the app does not keep it.
     let transient = false;
     let rows: AssemblyExportRows | null;
     try {
-      // A pinned row that cannot be applied or built is left out here, and
-      // its part is drawn as the model has it (`assemblyExportRows`).
+      // A pinned row that cannot be applied, solved or built is kept as
+      // failed, with no geometry (`assemblyExportRows`): a part in scope
+      // pinned to it refuses the export (`failedPinError`).
       rows = await this.assemblyExportRows(
         document,
         scope,
@@ -7999,17 +8076,6 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     const state = { planned: false };
     try {
       return await this.withExportBuild(document, (kernel, build, built) => {
-        // F06 (#2464): another row whose build fails in a sketch it drives
-        // (a linked sheet that cannot follow the row's edge) is refused
-        // with the sketch's reason, never written without the sketch's
-        // part. Thrown before the selection, so it is the refusal.
-        const fault = row ? rowSolverFault(source, row.id, build) : null;
-        if (fault) throw fault;
-        const failure =
-          row && !built.waiting
-            ? drivenSketchFailure(document, build, driven)
-            : null;
-        if (failure !== null) throw failure;
         const selection = exactExportSelectionIn(
           document,
           build,
@@ -8087,8 +8153,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
   /**
    * #2254, F06 (#2464): `exportStepBodies` read as STEP of the whole model
    * is (`withExactExportSelection`, with `options.failures`): a body a
-   * failure keeps out, and a part its own pinned row failed to build, are
-   * left out and named (`failureNote`) rather than written as they stand.
+   * failure keeps out, and a part a feature failure in its own pinned row
+   * left unbuilt, are left out and named (`failureNote`) rather than
+   * written as they stand. A part pinned to a row that fails as a whole
+   * refuses the export (`failedPinError`).
    */
   private async exportPlannedStepBodies(
     document: ProjectDocument,
@@ -8927,11 +8995,14 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     );
   }
 
-  surfaceAnalysis(
+  async surfaceAnalysis(
     document: ProjectDocument,
     bodyIds: BodyId[],
     request: SurfaceAnalysisRequest
   ): Promise<SurfaceAnalysisReport> {
+    // Loaded on an analysis's request: it imports nothing the exact chunk
+    // runs, so it splits off whole and the chunk does not carry it.
+    const { analyzeBodySurfaces } = await import('./exact-surface-analysis');
     return this.withExportBuild(
       document,
       (kernel, build) => {
@@ -8974,6 +9045,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       document,
       new Set(operands.map((operand) => operand.componentId))
     );
+    const refused = failedCheckRowError(document, rows);
+    if (refused) throw refused;
     return this.withExportBuild(
       document,
       (kernel, build, state) => {
@@ -9048,6 +9121,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       new Set(components.map((component) => component.componentId)),
       sweep
     );
+    const refused = failedCheckRowError(document, rows);
+    if (refused) throw refused;
     return this.withExportBuild(
       document,
       (kernel, build, state) => {

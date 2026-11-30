@@ -165,28 +165,44 @@ export async function buildConfigurationRowState(
 ): Promise<{ document: ProjectDocument; standIn: boolean; waiting: boolean }> {
   // The one row build: an export's and an interference check's pinned rows
   // are built by the same steps in the kernel adapter (`withRowBuild`).
-  const { row, built, standIn, waiting } = await buildConfigurationRowWith(
-    document,
-    rowId,
-    {
-      ...(solve
-        ? {
-            solve: (source, applied) =>
-              resolvedForDisplay(source, applied, solve)
-          }
-        : {}),
-      build: async (row) => {
-        signal.throwIfAborted();
-        const ready = await build(row, { signal });
-        return {
-          built: ready,
-          clean: buildRecordIsClean(ready.featureWarnings),
-          waiting: ready.waiting === true
-        };
-      }
-    }
-  );
-  return { document: rowDocument(row, built), standIn, waiting };
+  const result = await buildConfigurationRowWith(document, rowId, {
+    ...(solve
+      ? {
+          solve: (source, applied) =>
+            resolvedForDisplay(source, applied, solve, signal)
+        }
+      : {}),
+    build: async (row) => {
+      signal.throwIfAborted();
+      const ready = await build(row, { signal });
+      return {
+        built: ready,
+        clean: buildRecordIsClean(ready.featureWarnings),
+        waiting: ready.waiting === true
+      };
+    },
+    rethrow: () => signal.aborted
+  });
+  switch (result.kind) {
+    case 'failed':
+      // Assemble lists the row as refused, with the reason; it draws no
+      // geometry for it.
+      throw result.error instanceof Error
+        ? result.error
+        : new Error(result.reason);
+    case 'stand-in':
+      return {
+        document: rowDocument(result.row, result.built),
+        standIn: true,
+        waiting: result.waiting
+      };
+    case 'built':
+      return {
+        document: rowDocument(result.row, result.built),
+        standIn: false,
+        waiting: false
+      };
+  }
 }
 
 function rowDocument(
