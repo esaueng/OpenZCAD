@@ -46,7 +46,7 @@ const HIGHLIGHTS: ReadonlyArray<{
   {
     Icon: Sparkles,
     title: 'An AI assistant, only if you ask for it',
-    body: 'It asks before anything is sent, and on OpenZCAD’s servers it uses providers that keep no data and don’t train on it.'
+    body: 'The built-in assistant asks before anything is sent and uses providers that keep no data and don’t train on it. With your own key, your provider’s terms apply.'
   }
 ];
 
