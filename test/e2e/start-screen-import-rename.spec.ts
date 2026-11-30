@@ -5,6 +5,7 @@ import {
   expect,
   expectBodyCount,
   promptField,
+  stubAnonymousApi,
   stubApi,
   test
 } from './openzcad-fixtures';
@@ -235,6 +236,44 @@ test('copying an edited example keeps the edits after resetting the example', as
   await expect(
     page.getByRole('button', { name: 'Rename project Demo · Mounting Bracket' })
   ).toBeVisible();
+});
+
+test('example actions read the working copy after another tab opens or resets it', async ({
+  page,
+  context
+}) => {
+  test.setTimeout(120_000);
+  const other = await context.newPage();
+  await Promise.all([stubAnonymousApi(page), stubAnonymousApi(other)]);
+  await Promise.all([page.goto('/'), other.goto('/')]);
+  const demo = (tab: Page) =>
+    tab.getByRole('button', { name: /^Open demo: Mounting Bracket/ });
+  await expect(demo(other)).toBeEnabled();
+  await demo(page).click();
+  await expectBodyCount(page, 1);
+  await page.getByTitle('Back to projects').click();
+
+  await demo(other).hover();
+  await other
+    .getByRole('button', { name: 'Reset Mounting Bracket to the original' })
+    .click();
+  await other
+    .getByRole('alertdialog', { name: 'Reset the Mounting Bracket sample?' })
+    .getByRole('button', { name: 'Reset sample' })
+    .click();
+  await expect(
+    other.getByText('Reset Mounting Bracket. It opens as the original.')
+  ).toBeVisible();
+
+  await demo(page).hover();
+  await page
+    .getByRole('button', {
+      name: 'Save a copy of Mounting Bracket to your projects'
+    })
+    .click();
+  await expect(
+    page.locator('.start-tile-project', { hasText: 'Mounting Bracket (copy)' })
+  ).toHaveCount(1);
 });
 
 // U12 polish: Duplicate project right after a rename in the workspace named

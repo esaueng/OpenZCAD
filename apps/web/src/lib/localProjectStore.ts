@@ -1389,6 +1389,17 @@ export function loadLocalProject(
   });
 }
 
+export function loadLocalProjectSummary(
+  projectId: string
+): Promise<ProjectSummary | undefined> {
+  return projectTransaction(
+    'readonly',
+    projectId,
+    SUMMARY_STORE_NAME,
+    (store, id) => store.get(id) as IDBRequest<ProjectSummaryRecord | undefined>
+  );
+}
+
 /**
  * Restores the cached geometry of a cloud-created duplicate from its source.
  *

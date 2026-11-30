@@ -2175,6 +2175,7 @@ import {
   listLocalSaveStateIds,
   loadLastSyncedVersion,
   loadLocalProject,
+  loadLocalProjectSummary,
   loadLocalSaveState,
   loadProjectMeasurements,
   copyProjectMeasurements,
@@ -19995,8 +19996,8 @@ export function App() {
        * Duplicate passes nothing and records nothing.
        */
       branchReason?: string;
-      /** An example without a library row can be copied straight from its seed. */
-      unopenedDemo?: DemoDefinition;
+      /** The original is available if another tab reset this working example. */
+      demo?: { definition: DemoDefinition; listed: boolean };
       /**
        * The save state was opened by an encrypted recovery read: the branch
        * reads it the same way, since its head's map does not name it.
@@ -20027,7 +20028,7 @@ export function App() {
           (point) => point.checkpointId === saveState.checkpointId
         )
       );
-      if (session && !deviceOnlySaveState && !options.unopenedDemo) {
+      if (session && !deviceOnlySaveState && options.demo?.listed !== false) {
         try {
           // The browser builds the copy and the account stores it (ADR-024
           // Phase 1). Loaded on demand: only Duplicate and Branch get here.
@@ -20198,8 +20199,8 @@ export function App() {
       }
       const localHead = await loadLocalProject(project.projectId);
       const demoSeed =
-        !localHead && options.unopenedDemo
-          ? await seedDemo(options.unopenedDemo)
+        !localHead && options.demo
+          ? await seedDemo(options.demo.definition)
           : null;
       const head = localHead ?? demoSeed?.document;
       if (!head) {
@@ -20762,7 +20763,17 @@ export function App() {
     project: ProjectSummary | undefined
   ): Promise<boolean> {
     const name = definition.name.replace('Demo · ', '');
-    if (!project) {
+    // Another tab can open or reset an example without refreshing this shelf.
+    let saved: ProjectSummary | undefined;
+    try {
+      saved =
+        (await loadLocalProjectSummary(definition.projectId)) ??
+        (cloudProjectIds.has(definition.projectId) ? project : undefined);
+    } catch (error) {
+      reportLibraryFailure(error, `Could not reset ${name}.`);
+      return false;
+    }
+    if (!saved) {
       setStatus(`${name} is already at the original.`);
       return false;
     }
@@ -20778,7 +20789,7 @@ export function App() {
     }
     setBusy(true);
     try {
-      await destroyProjects([project]);
+      await destroyProjects([saved]);
       setStatus(`Reset ${name}. It opens as the original.`);
       return true;
     } catch (error) {
@@ -40436,7 +40447,7 @@ export function App() {
                 name: definition.name
               },
               undefined,
-              project ? undefined : { unopenedDemo: definition }
+              { demo: { definition, listed: Boolean(project) } }
             );
           }}
           onOpenIntent={() => geometry.prepareKernel?.()}

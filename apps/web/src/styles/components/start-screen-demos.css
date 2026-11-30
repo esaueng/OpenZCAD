@@ -316,18 +316,20 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .demo-card:hover:not(:disabled) {
+  .demo-item[data-pointer-hover] .demo-card:hover:not(:disabled) {
     color: var(--color-text);
     border-color: var(--color-accent-border);
     box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3);
     transform: translateY(-1px);
   }
 
-  .demo-card:hover:active:not(:disabled) {
+  .demo-item[data-pointer-hover] .demo-card:hover:active:not(:disabled) {
     transform: translateY(0);
   }
 
-  .demo-card:hover:not(:disabled) .demo-card-cta {
+  .demo-item[data-pointer-hover]
+    .demo-card:hover:not(:disabled)
+    .demo-card-cta {
     color: var(--color-accent-hi);
   }
 
@@ -339,8 +341,7 @@
     display: none;
   }
 
-  .demo-actions,
-  .demo-actions[data-open='true'] {
+  .demo-actions[data-open='false'] {
     position: absolute;
     inset-block-start: 6px;
     inset-inline-end: 6px;
@@ -356,13 +357,13 @@
     min-height: 0;
   }
 
-  .demo-item:hover .demo-actions,
-  .demo-item:has(:focus-visible) .demo-actions {
+  .demo-item[data-pointer-hover] .demo-actions[data-open='false'],
+  .demo-item:has(:focus-visible) .demo-actions[data-open='false'] {
     opacity: 1;
     pointer-events: auto;
   }
 
-  .demo-action {
+  .demo-actions[data-open='false'] .demo-action {
     width: 24px;
     height: 24px;
     min-height: 0;
@@ -378,24 +379,48 @@
     border-color: var(--color-border-strong);
   }
 
-  .demo-action svg {
+  .demo-actions[data-open='false'] .demo-action svg {
     width: 14px;
     height: 14px;
   }
 
-  .demo-action-label {
+  .demo-actions[data-open='false'] .demo-action-label {
     display: none;
   }
 }
 
+/* A touchscreen with a mouse can use either interaction on the same card. */
+@media (hover: hover) and (pointer: fine) and (any-pointer: coarse) {
+  .demo-item {
+    --demo-action-inset: 98px;
+  }
+
+  .demo-actions-toggle {
+    display: grid;
+  }
+
+  .demo-actions[data-open='false'] {
+    inset-inline-end: 50px;
+  }
+
+  .start-screen:not(.is-fresh) .demo-card {
+    min-height: 44px;
+  }
+}
+
 @media (min-width: 901px) and (hover: hover) and (pointer: fine) {
-  .start-screen:not(.is-fresh) .demo-card:hover:not(:disabled) {
+  .start-screen:not(.is-fresh)
+    .demo-item[data-pointer-hover]
+    .demo-card:hover:not(:disabled) {
     background: var(--color-surface-2);
     box-shadow: none;
     transform: none;
   }
 
-  .start-screen:not(.is-fresh) .demo-card:hover:not(:disabled) .demo-card-icon {
+  .start-screen:not(.is-fresh)
+    .demo-item[data-pointer-hover]
+    .demo-card:hover:not(:disabled)
+    .demo-card-icon {
     color: var(--color-accent);
   }
 

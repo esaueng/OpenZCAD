@@ -1952,6 +1952,7 @@ export function StartScreen({
         event.key === 'Escape' &&
         selecting &&
         !openMenu &&
+        !demoMenu &&
         !folderMenu &&
         // An open dialog takes its own Escape.
         !propertiesProject &&
@@ -4611,6 +4612,22 @@ export function StartScreen({
               <div
                 key={demo.key}
                 className="demo-item"
+                onPointerMove={(event) => {
+                  if (
+                    event.pointerType !== 'touch' &&
+                    !event.currentTarget.hasAttribute('data-pointer-hover')
+                  ) {
+                    event.currentTarget.dataset.pointerHover = '';
+                  }
+                }}
+                onPointerLeave={(event) => {
+                  delete event.currentTarget.dataset.pointerHover;
+                }}
+                onPointerDown={(event) => {
+                  if (event.pointerType === 'touch') {
+                    delete event.currentTarget.dataset.pointerHover;
+                  }
+                }}
                 onBlur={(event) => {
                   if (
                     menuOpen &&

@@ -23,7 +23,7 @@ test('explains a failed downstream edit and opens the exact feature for repair',
   await stubApi(page);
   await page.goto('/');
   await expect(page).toHaveTitle(/OpenZCAD/);
-  await page.getByRole('button', { name: /Heat Sink/ }).click();
+  await page.getByRole('button', { name: /^Open demo: Heat Sink/ }).click();
   await expectBodyCount(page, 1);
   // The extrude's edit runs in place; its refusals are said in its bar.
   const extrudeEdit = await editExtrudeFromHistory(
@@ -162,7 +162,7 @@ test('asks before resuming a rollback whose edit breaks a paused feature', async
   page.on('pageerror', (error) => errors.push(error.message));
   await stubApi(page);
   await page.goto('/');
-  await page.getByRole('button', { name: /Heat Sink/ }).click();
+  await page.getByRole('button', { name: /^Open demo: Heat Sink/ }).click();
   await expectBodyCount(page, 1);
   const base = page.locator('.feature-row', { hasText: /^Extrude base/ });
   await base.hover();
@@ -231,7 +231,7 @@ test('asks before resuming a suppressed row that an edit since breaks', async ({
   page.on('pageerror', (error) => errors.push(error.message));
   await stubApi(page);
   await page.goto('/');
-  await page.getByRole('button', { name: /Heat Sink/ }).click();
+  await page.getByRole('button', { name: /^Open demo: Heat Sink/ }).click();
   await expectBodyCount(page, 1);
   const fillets = page.locator('.feature-row', {
     hasText: /^Base corner fillets/
@@ -306,7 +306,7 @@ test('a suppressed feature passes its body through to the features after it', as
   page.on('pageerror', (error) => errors.push(error.message));
   await stubApi(page);
   await page.goto('/');
-  await page.getByRole('button', { name: /Heat Sink/ }).click();
+  await page.getByRole('button', { name: /^Open demo: Heat Sink/ }).click();
   await expectBodyCount(page, 1);
 
   const drill = page.locator('.feature-row', {
@@ -344,7 +344,7 @@ test('refuses suppression with dependent details and keeps the current model and
   await stubApi(page);
   await page.goto('/');
   await expect(page).toHaveTitle(/OpenZCAD/);
-  await page.getByRole('button', { name: /Heat Sink/ }).click();
+  await page.getByRole('button', { name: /^Open demo: Heat Sink/ }).click();
   await expectBodyCount(page, 1);
   const source = page.locator('.feature-row', { hasText: /^Base profile/ });
   await source.hover();
@@ -389,7 +389,7 @@ test("a history row's menu suppresses, rolls back and renames", async ({
   test.setTimeout(90_000);
   await stubApi(page);
   await page.goto('/');
-  await page.getByRole('button', { name: /Heat Sink/ }).click();
+  await page.getByRole('button', { name: /^Open demo: Heat Sink/ }).click();
   // A cold demo build can outlast the 5 s local assertion default.
   await expect(
     page
@@ -475,7 +475,7 @@ test('names a deleted sketch input and restores the dependent model with undo', 
 }) => {
   await stubApi(page);
   await page.goto('/');
-  await page.getByRole('button', { name: /Heat Sink/ }).click();
+  await page.getByRole('button', { name: /^Open demo: Heat Sink/ }).click();
   await expectBodyCount(page, 1);
   await page.locator('.feature-row-main', { hasText: 'Base profile' }).click();
   const details = page.getByRole('region', { name: 'History details' });
@@ -511,7 +511,7 @@ test('undo inside a text field edits the text, not the document', { tag: '@ci-sm
 }) => {
   await stubApi(page);
   await page.goto('/');
-  await page.getByRole('button', { name: /Heat Sink/ }).click();
+  await page.getByRole('button', { name: /^Open demo: Heat Sink/ }).click();
   await expectBodyCount(page, 1);
   const rows = page.locator('.feature-row');
   // The panels' bodies load as their own chunk, so the rows can land a
@@ -608,7 +608,7 @@ test('a failed edit brings a closed History panel forward with its record', asyn
   test.setTimeout(90_000);
   await stubApi(page);
   await page.goto('/');
-  await page.getByRole('button', { name: /Heat Sink/ }).click();
+  await page.getByRole('button', { name: /^Open demo: Heat Sink/ }).click();
   await expectBodyCount(page, 1);
   const edit = await editExtrudeFromHistory(
     page,
