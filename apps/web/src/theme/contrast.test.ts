@@ -231,6 +231,59 @@ describe.each([
   });
 });
 
+describe('light theme coverage', () => {
+  // A colour or shadow the light block forgets keeps its dark value: a
+  // missing --shadow-3 would hang a 55% black shadow under every light
+  // dialog. Only these are shared by both themes on purpose.
+  const SHARED = new Set([
+    // Composed from re-themed tokens, so they follow by themselves.
+    '--color-surface-1',
+    '--color-surface-raised',
+    '--shadow-popover',
+    // Destructive confirm, measured in both themes below.
+    '--color-danger-fill',
+    '--color-on-danger',
+    // Viewport hues and HUD cards that keep their dark ground (U10).
+    '--color-construction',
+    '--color-handle-x',
+    '--color-handle-y',
+    '--color-handle-z',
+    '--color-preselect',
+    '--color-preview',
+    '--color-select',
+    '--color-viewport-border',
+    '--color-viewport-text',
+    '--color-viewport-text-muted',
+    '--color-viewport-warning'
+  ]);
+
+  function names(selector: string): string[] {
+    const start = tokens.indexOf(selector);
+    const open = tokens.indexOf('{', start);
+    const block = tokens
+      .slice(open + 1, tokens.indexOf('}', open))
+      .replace(/\/\*[\s\S]*?\*\//g, '');
+    return [...block.matchAll(/(--(?:color|shadow)-[\w-]+)\s*:/g)].map(
+      (m) => m[1]!
+    );
+  }
+
+  it('re-declares every themed colour and shadow for the light theme', () => {
+    const light = new Set(names(":root[data-theme='light'] {"));
+    expect(
+      names(':root {').filter((name) => !SHARED.has(name) && !light.has(name))
+    ).toEqual([]);
+  });
+
+  it('keeps the shared list to tokens the light theme really leaves alone', () => {
+    const light = new Set(names(":root[data-theme='light'] {"));
+    const regular = new Set(names(':root {'));
+    expect(
+      [...SHARED].filter((name) => light.has(name) || !regular.has(name))
+    ).toEqual([]);
+  });
+});
+
 describe('destructive confirm', () => {
   it('labels the danger fill at WCAG AA in both themes', () => {
     // Defined once on :root and not re-themed. White on the error red was
@@ -311,6 +364,23 @@ describe.each([
     ]) {
       expect(theme[name], `${name} not declared`).toMatch(/^#[0-9a-f]{6}$/);
     }
+  });
+
+  it('labels an accent-tinted control at WCAG AA on every surface', () => {
+    // About forty rules set an on or checked control as accent text on the
+    // accent-dim fill (Settings' segmented choices, the rails' active
+    // buttons, the plane chips), laid over whichever surface holds them.
+    const dim = fills['--color-accent-dim'];
+    expect(dim).toBeDefined();
+    const failures: string[] = [];
+    for (const surface of SURFACES) {
+      const ratio = contrastRatio(
+        palette['--color-accent']!,
+        over(dim!, palette[surface]!)
+      );
+      if (ratio < 4.5) failures.push(`${surface}: ${ratio.toFixed(2)}`);
+    }
+    expect(failures).toEqual([]);
   });
 
   it('clears WCAG AA for text on every surface', () => {

@@ -71,9 +71,11 @@
      the add/cut previews, because it answers "what did I pick". */
   --color-accent: #8db0ff;
   --color-accent-hi: #a6c1ff;
-  --color-accent-dim: rgba(141, 176, 255, 0.16);
+  --color-accent-dim: rgba(141, 176, 255, 0.12);
   /* The selected edge melts into the selected fill, so a selection reads
-     as a tint and not as a box. */
+     as a tint and not as a box. It is no boundary: a focus ring, a drop
+     target or a dashed slot draws from --color-accent instead
+     (compactTokens.test.ts). */
   --color-accent-border: rgba(141, 176, 255, 0.16);
   /* A selected or switched-on control: the active mode, the armed tool, a
      rail toggle that is on. One tinted fill and a pale label, never an
@@ -353,8 +355,8 @@
   --color-text-dim: #68686e;
 
   /* Semantic — deeper hues, so text and borders clear the light ground. */
-  --color-accent: #2860d0;
-  --color-accent-hi: #2154bd;
+  --color-accent: #2256bd;
+  --color-accent-hi: #1d4ba6;
   --color-accent-dim: rgba(47, 107, 228, 0.12);
   --color-accent-border: rgba(47, 107, 228, 0.12);
   --color-selected-fill: rgba(47, 107, 228, 0.14);
@@ -407,8 +409,8 @@
     --color-text-muted: #545359;
     --color-text-subtle: #626167;
     --color-text-dim: #68686e;
-    --color-accent: #2860d0;
-    --color-accent-hi: #2154bd;
+    --color-accent: #2256bd;
+    --color-accent-hi: #1d4ba6;
     --color-accent-dim: rgba(47, 107, 228, 0.12);
     --color-accent-border: rgba(47, 107, 228, 0.12);
     --color-selected-fill: rgba(47, 107, 228, 0.14);

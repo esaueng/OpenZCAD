@@ -121,7 +121,7 @@
 }
 
 .assistant-panel.dragging {
-  outline: 1px dashed var(--color-accent-border);
+  outline: 1px dashed var(--color-accent);
   outline-offset: -3px;
 }
 

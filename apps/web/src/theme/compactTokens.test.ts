@@ -231,6 +231,24 @@ describe('token reach', () => {
     expect(literal).toEqual([]);
   });
 
+  it('draws no outline or dashed boundary from the melted selection edge', () => {
+    // --color-accent-border melts into the selected fill (about 1.2:1 on
+    // the light surfaces), so a focus ring, a drop target or an empty slot
+    // drawn from it all but vanishes; those draw from --color-accent.
+    const faint = stylesheets.flatMap(({ name, css }) =>
+      rules(css).flatMap(({ selector, body }) =>
+        [...body.matchAll(/(outline|border[\w-]*)\s*:\s*([^;]+);/g)]
+          .filter(
+            (m) =>
+              m[2]!.includes('var(--color-accent-border)') &&
+              (m[1] === 'outline' || /\b(dashed|dotted)\b/.test(m[2]!))
+          )
+          .map((m) => `${name}: ${selector} ${m[1]}`)
+      )
+    );
+    expect(faint).toEqual([]);
+  });
+
   it('sets tracked capitals through the eyebrow tokens', () => {
     // The start screen is never compact; a hex value and the Dev tag are
     // capitals by content, not eyebrows.
