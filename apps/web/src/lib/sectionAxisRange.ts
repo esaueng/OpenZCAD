@@ -69,7 +69,12 @@ export function carrySectionOffset(
   // converted back) is that end or the middle; a cut typed a hair inside
   // is not.
   const { min, max } = previous.range;
-  const roundoff = 1e-12 * Math.max(Math.abs(min), Math.abs(max), span);
+  // Never more than a quarter of the span, however far out a narrow range
+  // sits, so one end's allowance cannot reach the other end.
+  const roundoff = Math.min(
+    1e-12 * Math.max(Math.abs(min), Math.abs(max), span),
+    span / 4
+  );
   if (fraction === 0 || previous.offset - min <= roundoff) return range.min;
   if (fraction === 1 || max - previous.offset <= roundoff) return range.max;
   if (Math.abs(previous.offset - (min + max) / 2) <= roundoff) return middle;

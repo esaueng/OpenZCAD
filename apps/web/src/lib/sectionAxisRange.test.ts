@@ -112,6 +112,18 @@ describe('carrying a cut to another plane', () => {
     ).toBe(9.924);
   });
 
+  it('keeps the top end of a narrow range far from the origin at the top', () => {
+    expect(
+      carrySectionOffset(
+        {
+          offset: 900_000_000.00075,
+          range: { min: 900_000_000, max: 900_000_000.00075 }
+        },
+        { min: 2.6, max: 1002.6 }
+      )
+    ).toBe(1002.6);
+  });
+
   it('carries a cut typed just inside an end as an interior cut', () => {
     // 0.05 mm into a 100 m range is a choice, not roundoff.
     expect(
