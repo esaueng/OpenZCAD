@@ -2177,6 +2177,7 @@ import {
   loadLastSyncedVersion,
   loadLocalProject,
   loadLocalProjectSummary,
+  LocalProjectIdentityChangedError,
   resolveDemoWorkingId,
   loadLocalSaveState,
   loadProjectMeasurements,
@@ -2194,7 +2195,6 @@ import {
   saveProjectThumbnail,
   ThumbnailWriteCancelledError,
   saveLocalProject,
-  saveLocalSaveStates,
   sha256Hex,
   withMatchingLocalDerived,
   type LocalProjectOrganizationSnapshot
@@ -18608,6 +18608,35 @@ export function App() {
     );
   }
 
+  async function loadWorkingDemo(
+    definition: DemoDefinition,
+    isCurrent: () => boolean
+  ) {
+    while (isCurrent()) {
+      const projectId = await resolveDemoWorkingId(definition.projectId);
+      const existing = await loadLocalProject(projectId);
+      if (existing) {
+        if (existing.projectId !== projectId) continue;
+        return { document: existing, builtOriginal: false };
+      }
+      if (!isCurrent()) return null;
+      setStatus(`Building ${definition.name}…`);
+      const { document, saveStates } = await seedDemo({
+        ...definition,
+        projectId
+      });
+      if (!isCurrent()) return null;
+      try {
+        await saveLocalProject(document, { inheritedSaveStates: saveStates });
+        return { document, builtOriginal: true };
+      } catch (error) {
+        // Another tab can move the example into its account during the build.
+        if (!(error instanceof LocalProjectIdentityChangedError)) throw error;
+      }
+    }
+    return null;
+  }
+
   async function handleOpenDemo(definition: DemoDefinition) {
     const isCurrent = beginProjectNavigation();
     try {
@@ -18615,32 +18644,19 @@ export function App() {
       const finishBusy = startNavigationBusy();
       try {
         await flushPendingLocalSave();
-        const projectId = await resolveDemoWorkingId(definition.projectId);
-        const existing = await loadLocalProject(projectId);
-        if (!isCurrent()) return;
-        if (existing?.projectId === projectId) {
-          hydrateDocument(existing, {
-            activeProjectSince,
-            previousUnits: existing.units
-          });
-          if (definition.initialWorkspace)
-            setWorkspaceMode(definition.initialWorkspace);
-          setStatus(`Opened ${existing.name}.`);
-          return;
-        }
-        setStatus(`Building ${definition.name}…`);
-        const { document, saveStates } = await seedDemo({
-          ...definition,
-          projectId
+        const loaded = await loadWorkingDemo(definition, isCurrent);
+        if (!loaded || !isCurrent()) return;
+        const { document, builtOriginal } = loaded;
+        hydrateDocument(document, {
+          activeProjectSince,
+          ...(builtOriginal ? {} : { previousUnits: document.units })
         });
-        // Every revision the launcher promises is stored as a save state, so
-        // Rev A and Rev B can be restored rather than listed as "not stored".
-        await saveLocalSaveStates(saveStates);
-        await saveLocalProject(document);
-        if (!isCurrent()) return;
-        hydrateDocument(document, { activeProjectSince });
         if (definition.initialWorkspace)
           setWorkspaceMode(definition.initialWorkspace);
+        if (!builtOriginal) {
+          setStatus(`Opened ${document.name}.`);
+          return;
+        }
         setCloudAvailable(false);
         setProjects((current) => [
           summarizeLocalDocument(document),
@@ -20251,9 +20267,11 @@ export function App() {
       // A device copy or branch of a project this device keeps encrypted
       // (also one the account did not answer for) must stay encrypted:
       // recorded before the copy is written, or nothing is copied.
-      carryEncryptionRequirement(project.projectId, copy.projectId, {
-        account: false
-      });
+      if (!demoSeed) {
+        carryEncryptionRequirement(project.projectId, copy.projectId, {
+          account: false
+        });
+      }
       const organization: ProjectOrganization = {
         ...DEFAULT_PROJECT_ORGANIZATION,
         sortOrder: projectOrganization(project).sortOrder
@@ -20263,11 +20281,12 @@ export function App() {
           duplicateSaveStateDocument(snapshot, copy)
         )
       });
-      const measurementWarning = saveState
-        ? null
-        : await copyDuplicateMeasurements(project.projectId, copy.projectId, {
-            flushed: measurementsFlushed
-          });
+      const measurementWarning =
+        saveState || demoSeed
+          ? null
+          : await copyDuplicateMeasurements(project.projectId, copy.projectId, {
+              flushed: measurementsFlushed
+            });
       if (measurementWarning)
         options.onMeasurementWarning?.(measurementWarning);
       // The copy lists the source's saves; store their documents with it, so
@@ -20276,7 +20295,7 @@ export function App() {
       await saveLocalProjectOrganization(copy.projectId, organization, {
         mirrorPending: true
       }).catch(() => undefined);
-      await seedCopyThumbnail(source, copy);
+      await seedCopyThumbnail(demoSeed ? null : source, copy);
       landProjectCopy(
         summarizeLocalDocument(copy, organization),
         madeBy,

@@ -192,7 +192,9 @@ test('resetting an example preserves the project moved to the account', async ({
       response.status() === 201
   );
   await page.keyboard.press('Control+s');
-  const { project } = await (await adoption).json();
+  const { project } = (await (await adoption).json()) as {
+    project: { projectId: string };
+  };
   expect(project.projectId).not.toBe(definition.projectId);
   await expect(page.getByRole('contentinfo')).toContainText(
     'Saved project and source files to your account.'
@@ -204,6 +206,46 @@ test('resetting an example preserves the project moved to the account', async ({
   const accountCopy = page.locator('.start-tile-project', {
     hasText: 'Account bracket edition'
   });
+  const retireDuringLookup = async (
+    generation: number,
+    watchMeasurements = false
+  ) => {
+    await page.evaluate(
+      ({ sourceId, targetId, watchMeasurements }) => {
+        // Queue the alias write after the launcher's read, as an adoption in
+        // another tab would, before the next transaction can read the document.
+        const count = IDBObjectStore.prototype.count;
+        IDBObjectStore.prototype.count = function (
+          this: IDBObjectStore,
+          ...args
+        ) {
+          const request = count.apply(this, args);
+          if (this.name === 'projectIdentityAliases' && args[0] === sourceId) {
+            IDBObjectStore.prototype.count = count;
+            this.transaction.db
+              .transaction(this.name, 'readwrite')
+              .objectStore(this.name)
+              .put({ projectId: sourceId, targetProjectId: targetId });
+          }
+          return request;
+        };
+        if (watchMeasurements) {
+          const get = IDBObjectStore.prototype.get;
+          IDBObjectStore.prototype.get = function (this: IDBObjectStore, id) {
+            if (this.name === 'projectMeasurements' && id === targetId) {
+              performance.mark('copied-account-measurements');
+            }
+            return get.call(this, id);
+          };
+        }
+      },
+      {
+        sourceId: `${definition.projectId}_working_${generation}`,
+        targetId: project.projectId,
+        watchMeasurements
+      }
+    );
+  };
 
   await example.hover();
   await reset.click();
@@ -212,6 +254,7 @@ test('resetting an example preserves the project moved to the account', async ({
   ).toBeVisible();
   expect(deletedIds).toEqual([]);
   await expect(accountCopy).toHaveCount(1);
+  await retireDuringLookup(1);
   await example.click();
   await expect(originalTitle).toBeVisible();
   await page.getByTitle('Back to projects').click();
@@ -224,6 +267,22 @@ test('resetting an example preserves the project moved to the account', async ({
   await expect(
     page.getByText('Reset Mounting Bracket. It opens as the original.')
   ).toBeVisible();
-  expect(deletedIds).toEqual([`${definition.projectId}_working_1`]);
+  expect(deletedIds).toEqual([`${definition.projectId}_working_2`]);
   await expect(accountCopy).toHaveCount(1);
+
+  await retireDuringLookup(2, true);
+  await example.hover();
+  await page
+    .getByRole('button', {
+      name: 'Save a copy of Mounting Bracket to your projects'
+    })
+    .click();
+  await expect(
+    page.locator('.start-tile-project', { hasText: 'Mounting Bracket (copy)' })
+  ).toHaveCount(1);
+  expect(
+    await page.evaluate(
+      () => performance.getEntriesByName('copied-account-measurements').length
+    )
+  ).toBe(0);
 });
