@@ -484,6 +484,24 @@ describe('rail buttons that are on', () => {
   });
 });
 
+describe('toast close on touch', () => {
+  it('is a 44 px target under a coarse pointer', () => {
+    // At 24 px it failed the workspace touch-target sweep
+    // (test/e2e/touch-targets.spec.ts).
+    const css = readFileSync(join(components, 'primitives.css'), 'utf8');
+    const coarse = [
+      ...strip(css).matchAll(/@media \(pointer: coarse\)\s*\{([\s\S]*?)\n\}/g)
+    ]
+      .map((m) => m[1]!)
+      .join('\n');
+    const close = rules(coarse).find(
+      ({ selector }) => selector === '.oz-toast-close'
+    );
+    expect(close?.body).toMatch(/width:\s*44px/);
+    expect(close?.body).toMatch(/height:\s*44px/);
+  });
+});
+
 describe('one icon stroke', () => {
   it('hands every lucide icon the shared stroke', () => {
     const main = readFileSync(join(src, 'main.tsx'), 'utf8');

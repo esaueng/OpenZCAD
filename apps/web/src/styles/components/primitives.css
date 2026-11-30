@@ -266,6 +266,14 @@ input:disabled + .oz-segment {
   }
 }
 
+/* A finger needs the whole 44 px; the card grows to hold it. */
+@media (pointer: coarse) {
+  .oz-toast-close {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 /* A forced palette drops the shadow: the card keeps a system edge, and the
    close stays in sight. */
 @media (forced-colors: active) {
