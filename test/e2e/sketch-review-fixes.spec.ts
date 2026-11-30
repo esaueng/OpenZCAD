@@ -162,6 +162,8 @@ test('a two-digit DOF count stays inside the state chip (I38)', async ({
     y: bounds.y + bounds.height * fy
   });
   // Three free rectangles: 4 DOF each.
+  const chip = page.getByRole('button', { name: /^Sketch state:/ });
+  let dof = 0;
   for (const [x, y] of [
     [0.45, 0.3],
     [0.6, 0.3],
@@ -176,9 +178,13 @@ test('a two-digit DOF count stays inside the state chip (I38)', async ({
       await page.mouse.click(point.x, point.y);
       await page.waitForTimeout(250);
     }
+    // Each commit lands before the next shape is drawn: while its rebuild
+    // runs the workspace says editing waits until the model is ready, and
+    // a click then is not taken as the next corner.
+    dof += 4;
+    await expect(chip).toHaveText(`${dof} DOF`, { timeout: 30_000 });
   }
   await page.keyboard.press('v');
-  const chip = page.getByRole('button', { name: /^Sketch state:/ });
   await expect(chip).toHaveText(/^\d{2,} DOF$/, { timeout: 30_000 });
   const fit = await chip.evaluate((element) => ({
     overflowX: element.scrollWidth - element.clientWidth,
