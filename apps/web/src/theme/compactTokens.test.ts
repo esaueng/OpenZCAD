@@ -255,7 +255,7 @@ describe('token reach', () => {
   const FOCUS_RING_ELSEWHERE: Record<string, string> = {
     '.demo-card:focus-visible': 'keeps the global 2px accent outline',
     '.start-tile-project:has(.start-tile-open:focus-visible)':
-      'draws a 2px accent box-shadow in the rule after it'
+      'draws a 2px accent box-shadow in the rule after it, which the compact hover rule keeps (startScreenContracts.test.ts)'
   };
 
   it('marks keyboard focus with more than the melted selection edge', () => {
