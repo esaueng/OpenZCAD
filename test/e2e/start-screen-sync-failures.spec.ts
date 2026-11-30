@@ -87,6 +87,10 @@ test(
     const demo = DEMO_DEFINITIONS.find((item) => item.key === 'heatsink')!;
     let deleted = false;
     let creations = 0;
+    let releaseListing!: () => void;
+    const listingReady = new Promise<void>((resolve) => {
+      releaseListing = resolve;
+    });
     await stubApi(page);
     await page.route('**/api/projects', async (route) => {
       if (route.request().method() === 'POST') {
@@ -109,6 +113,7 @@ test(
           }
         });
       }
+      await listingReady;
       return route.fulfill({
         json: {
           projects: deleted
@@ -130,12 +135,21 @@ test(
       deleted = true;
       return route.fulfill({ status: 204 });
     });
-    await page.goto('/');
     const example = page.getByRole('button', { name: /^Open demo: Heat Sink/ });
+    try {
+      await page.goto('/');
+      // Discovery moves the cards from the sidebar to the first-run grid.
+      await expect(example).toBeDisabled();
+    } finally {
+      releaseListing();
+    }
+    await expect(example).toBeEnabled();
     await example.hover();
-    await page
-      .getByRole('button', { name: 'Reset Heat Sink to the original' })
-      .click();
+    const reset = page.getByRole('button', {
+      name: 'Reset Heat Sink to the original'
+    });
+    await expect(reset).toHaveCSS('pointer-events', 'auto');
+    await reset.click();
     await page
       .getByRole('alertdialog', { name: 'Reset the Heat Sink sample?' })
       .getByRole('button', { name: 'Reset sample' })
