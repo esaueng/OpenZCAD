@@ -234,12 +234,15 @@ describe('mode switch selection', () => {
     );
   });
 
-  it('turns the new label light only once the thumb is under it', () => {
-    expect(
-      rule(
-        ".mode-switch[data-thumb='placed'] .mode-switch-option.active, .mode-switch[data-thumb='placed'] .mode-switch-option.active svg"
-      )
-    ).toMatch(/transition:\s*color 0s linear var\(--dur-base\)/);
+  it('moves the thumb and the label together, at once', () => {
+    // A sliding accent thumb left the chosen label, icon or focus ring on
+    // the wrong ground mid-slide, under reduced motion and across a
+    // relayout too.
+    expect(css).not.toMatch(
+      /data-thumb='placed'\]::before\s*\{[^}]*transition/
+    );
+    expect(rule('.mode-switch-option')).toMatch(/transition:\s*none/);
+    expect(css).not.toMatch(/transition:\s*color 0s/);
   });
 });
 

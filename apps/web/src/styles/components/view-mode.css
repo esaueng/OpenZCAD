@@ -21,11 +21,9 @@
 }
 
 /* The thumb. TopBar.tsx measures the active segment and hands over its
-   offset and width, since the segments differ; the move is a transform, so
-   it costs no layout, and it collapses to a jump under
-   prefers-reduced-motion with every other transition (tokens.css). It
-   animates only once placed (`data-thumb`), so the first frame does not
-   grow it from nothing. */
+   offset and width, since the segments differ; it is placed with a
+   transform, so it costs no layout, and it jumps rather than slides (see
+   below). */
 .mode-switch::before {
   content: '';
   position: absolute;
@@ -39,11 +37,10 @@
   transform: translateX(var(--mode-thumb-x, 0px));
 }
 
-.mode-switch[data-thumb='placed']::before {
-  transition:
-    transform var(--dur-base) var(--ease-out),
-    width var(--dur-base) var(--ease-out);
-}
+/* No slide: a solid accent thumb in motion leaves the chosen label, its
+   icon or its focus ring on the wrong ground for a moment (under reduced
+   motion too, and across a relayout), so the thumb and the label change
+   together, at once. */
 
 .mode-switch-option {
   display: inline-flex;
@@ -61,12 +58,12 @@
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  transition: color var(--dur-fast) var(--ease-out);
+  /* With motion.css's default for every button. */
+  transition: none;
 }
 
 .mode-switch-option svg {
   flex: 0 0 auto;
-  transition: color var(--dur-fast) var(--ease-out);
 }
 
 /* Hover answers in colour only: the thumb is the single fill on the track,
@@ -90,14 +87,6 @@
   color: var(--color-on-accent);
   font-weight: var(--fw-medium);
   cursor: default;
-}
-
-/* While the thumb slides, the new mode's label turns light only once the
-   thumb is under it, so it never sits light on the bare island; the old
-   label goes back to muted at once as the thumb leaves. */
-.mode-switch[data-thumb='placed'] .mode-switch-option.active,
-.mode-switch[data-thumb='placed'] .mode-switch-option.active svg {
-  transition: color 0s linear var(--dur-base);
 }
 
 .mode-switch-option:disabled {
