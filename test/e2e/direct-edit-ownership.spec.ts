@@ -291,7 +291,7 @@ for (const refused of [true, false]) {
       await expect(page.getByText('Box Body · Top face')).toBeVisible();
       await expect(chip).toHaveText('8 mm');
       await expect(status).not.toContainText('Try another value');
-      await expect(status).toContainText('Drag the arrow to resize the body');
+      await expect(status).toContainText('Drag to resize');
       // Nor does the top bar post the gear's refusal beside the box's pick.
       await expect(
         page.getByRole('button', { name: 'Edit not applied' })

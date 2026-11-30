@@ -1042,6 +1042,44 @@ describe('AppShell in the compact workspace', () => {
     );
   });
 
+  it('brings More back over a panel opened from More › Panels', async () => {
+    // More stays under the panel it opened: its header button shows it
+    // again, Search first, rather than shutting the sheet.
+    const onSearch = vi.fn();
+    const onOpen = vi.fn();
+    const props = chrome({
+      onSearch,
+      panels: { ...chrome().panels, onOpen }
+    });
+    const { rerender } = render(shell(props));
+    const more = await screen.findByRole('button', { name: 'More' });
+    fireEvent.click(more);
+    expect(await screen.findByRole('heading', { name: 'More' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Panels' }));
+    expect(onOpen).toHaveBeenLastCalledWith('history');
+    rerender(
+      shell(
+        chrome({
+          onSearch,
+          panels: {
+            ...props.panels,
+            open: 'history',
+            content: <p>History body</p>
+          }
+        })
+      )
+    );
+    expect(
+      await screen.findByRole('tabpanel', { name: 'History' })
+    ).toBeVisible();
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(more);
+    expect(await screen.findByRole('heading', { name: 'More' })).toBeVisible();
+    expect(more).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    expect(onSearch).toHaveBeenCalled();
+  });
+
   it('keeps the panel bar live over a full-height sheet, the stage inert', async () => {
     // The sheet draws no segments while the bar stands, so at full height
     // the bar is the only way to change panels: it must not go inert with

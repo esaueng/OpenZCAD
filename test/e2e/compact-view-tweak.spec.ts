@@ -355,16 +355,15 @@ test.describe('View and Tweak in the compact sheet', () => {
         });
         // The page has the room to be used at half, held either way: the
         // side sheet held landscape, where half once left the workbench
-        // about 90 px.
+        // about 90 px. Measured as the sheet's room from the workbench's top
+        // down, not the card's own height, which its one-line hint shrank.
         await expectTidy(page);
         const room = await workbench.evaluate((element) => {
           const body = element
             .closest('.compact-sheet-body')!
             .getBoundingClientRect();
           const box = element.getBoundingClientRect();
-          return (
-            Math.min(box.bottom, body.bottom) - Math.max(box.top, body.top)
-          );
+          return body.bottom - Math.max(box.top, body.top);
         });
         expect(room).toBeGreaterThanOrEqual(180);
         await expect(

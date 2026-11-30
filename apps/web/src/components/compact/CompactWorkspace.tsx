@@ -499,7 +499,10 @@ export default function CompactWorkspace({
   const push = (key: CompactPage, detent?: 'half' | 'full') =>
     dispatch({ type: 'push', page: { key }, ...(detent ? { detent } : {}) });
   const closePages = () => dispatch({ type: 'close' });
-  const moreOpen = state.stack.some((page) => page.key === 'more');
+  // More is open when it is the page in view: under a panel opened from
+  // More › Panels, its button brings More back (with Search) instead of
+  // shutting the sheet.
+  const moreOpen = state.stack.at(-1)?.key === 'more';
   const projectOpen = state.stack.some((page) => page.key === 'project');
   const allToolsOpen = state.stack.some((page) => page.key === 'all-tools');
   // The sheet holds nothing but the mode's tray: no content of the
@@ -1035,7 +1038,9 @@ export default function CompactWorkspace({
               onClick={() => setModeMenuOpen((open) => !open)}
             >
               <currentMode.Icon size={18} aria-hidden="true" />
-              <span aria-hidden="true">{currentMode.label}</span>
+              <span className="compact-mode-label" aria-hidden="true">
+                {currentMode.label}
+              </span>
               <ChevronDown
                 size={16}
                 aria-hidden="true"

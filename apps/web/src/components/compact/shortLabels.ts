@@ -11,11 +11,6 @@ const SHORT_LABELS: Readonly<Record<string, string>> = {
   'Import CAD files': 'Import CAD',
   'Export face outline as DXF': 'Export face DXF',
   'Export CNC cut layout (DXF)': 'Export CNC DXF',
-  'Show lengths in millimetres': 'Use millimetres',
-  'Show lengths in centimetres': 'Use centimetres',
-  'Show lengths in metres': 'Use metres',
-  'Show lengths in meters': 'Use meters',
-  'Show lengths in inches': 'Use inches',
   'Archive local sources': 'Archive sources',
   'Account storage': 'Storage'
 };
@@ -23,5 +18,9 @@ const SHORT_LABELS: Readonly<Record<string, string>> = {
 /** A shared command's label as a phone row shows it: no trailing "…". */
 export function shortLabel(label: string): string {
   const bare = label.replace(/\s*(…|\.\.\.)$/, '');
+  // Every unit, in either spelling: "Show lengths in millimeters" → "Use
+  // millimeters".
+  const unit = /^Show lengths in (.+)$/.exec(bare);
+  if (unit) return `Use ${unit[1]}`;
   return SHORT_LABELS[bare] ?? bare;
 }

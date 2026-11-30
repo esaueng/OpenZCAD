@@ -157,7 +157,9 @@ test('exposes the full measurement workbench in View mode', async ({
   await expect(workbench).toBeVisible();
   // No mode to choose first: the card asks for a pick.
   await expect(
-    workbench.getByText(/Pick an edge, face, hole or body to measure it/)
+    workbench.getByText(
+      /Pick an edge, face, hole or body\. Pick a second to compare/
+    )
   ).toBeVisible();
   await expect(workbench.getByText('Pick A empty')).toBeAttached();
   // Units, precision and Ø/R wait behind one menu named for the unit.

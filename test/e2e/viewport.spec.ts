@@ -1619,7 +1619,7 @@ test('box selection releases the previous direct-edit target', async ({
   // The empty sweep is silent; the released handle's hint going with the
   // chip is what proves the direct-edit target let go.
   await expect(page.locator('.selection-callout-chip')).toHaveCount(0);
-  await expect(status).not.toContainText('resize the body');
+  await expect(status).not.toContainText('Drag to resize');
 });
 
 test('the status bar names the one Escape exit, and one press takes it', async ({

@@ -447,9 +447,11 @@ test.describe('the compact workspace panels', () => {
       const rows = sheet(page).locator('.compact-row');
       await expect(rows).toHaveCount(3);
       // Scrolled to their end, the rows stay in the sheet: none shows
-      // through the panel bar under it.
+      // through the panel bar under it. The page lost its segment strip to
+      // the bar, so three rows scroll a few pixels, not the strip's 20-odd:
+      // what counts is that they scrolled and nothing shows through.
       const around = await aroundTabs(page);
-      expect(around.scrolled).toBeGreaterThan(20);
+      expect(around.scrolled).toBeGreaterThan(0);
       expect(around.hits).toEqual([null, null, null]);
       await page.evaluate(() => {
         document
@@ -503,11 +505,10 @@ test.describe('the compact workspace panels', () => {
       });
       await expect(field).toBeFocused();
       await field.fill('Base plate');
-      // Leaving the field keeps the name, as a phone's keyboard does: a
-      // tap on the sheet's title (the panel bar's History would shut it).
-      await sheet(page)
-        .getByRole('heading', { name: 'History', exact: true })
-        .tap();
+      // Leaving the field keeps the name, as a phone's keyboard does. Not
+      // by a tap on the sheet's title: it sits in the grabber, whose tap
+      // moves the sheet between peek and half.
+      await field.blur();
       await expect(first.locator('.compact-row-name')).toHaveText('Base plate');
       reached('feature-rename');
 
@@ -578,11 +579,11 @@ test.describe('the compact workspace panels', () => {
         panel.getByRole('button', { name: `Rename parameter ${name}` })
       ).toBeVisible();
     }
-    // Away from the rows, so nothing there is hovered: the sheet's title
-    // (the panel bar's Parameters would shut the panel).
-    await sheet(page)
-      .getByRole('heading', { name: 'Parameters', exact: true })
-      .tap();
+    // Away from the rows, so nothing there is hovered: the panel's own
+    // top corner, which neither scrolls it nor holds a control (the
+    // sheet's title is the grabber, whose tap moves the sheet; the panel
+    // bar's Parameters would shut the panel).
+    await panel.tap({ position: { x: 2, y: 2 } });
     expect(
       await smallTargets(page, '.compact-panel-list.is-parameters')
     ).toEqual([]);
@@ -614,6 +615,15 @@ test.describe('the compact workspace panels', () => {
       panel.getByRole('button', { name: 'Rename parameter h' })
     ).toHaveCount(0);
 
+    // The panel bar stands aside while a sheet field takes text, and the
+    // delete moves the focus on to the new parameter's name (on a tick):
+    // typing done, the bar is back, and Revisions is a tap away.
+    const nameField = panel.getByRole('textbox', {
+      name: 'New parameter name'
+    });
+    await expect(nameField).toBeFocused();
+    await nameField.blur();
+    await expect(panelButton(page, 'Revisions')).toBeVisible();
     await panelButton(page, 'Revisions').tap();
     const revisions = sheet(page).getByRole('tabpanel', { name: 'Revisions' });
     await expect(revisions.locator('.revision-row').first()).toBeVisible();

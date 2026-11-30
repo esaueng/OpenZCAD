@@ -149,19 +149,19 @@ test(
     const value = page.getByTestId('direct-manipulation-value');
     await expect(value).toContainText('Ø');
     await expect(instructions).toContainText(
-      'adjust the diameter, or type an exact diameter'
+      'Drag the radial handle, or type the diameter'
     );
     await page.getByRole('button', { name: 'Switch to radius entry' }).click();
     await expect(value).toContainText('R');
     await expect(instructions).toContainText(
-      'adjust the radius, or type an exact radius'
+      'Drag the radial handle, or type the radius'
     );
     await page
       .getByRole('button', { name: 'Switch to diameter entry' })
       .click();
     await expect(value).toContainText('Ø');
     await expect(instructions).toContainText(
-      'adjust the diameter, or type an exact diameter'
+      'Drag the radial handle, or type the diameter'
     );
     await page.getByLabel('Operation instructions').click();
     await expect(instructions).toBeVisible();

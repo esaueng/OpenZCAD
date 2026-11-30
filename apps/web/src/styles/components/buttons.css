@@ -429,11 +429,13 @@ html select:not([multiple]):not(.start-field *):not(.object-filter *):focus {
   .more-text > summary {
     display: flex;
     align-items: center;
+    min-width: 44px;
     min-height: 44px;
   }
 
   /* Keeps its native marker: a list item, a finger's height tall. */
   .setting-details > summary {
+    min-width: 44px;
     min-height: 44px;
     line-height: 44px;
   }

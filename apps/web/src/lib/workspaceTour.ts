@@ -124,9 +124,9 @@ export const WORKSPACE_TOUR_STEPS: readonly WorkspaceTourStep[] = [
     title: 'The history is the model',
     body: 'History on the right lists every feature in build order; open it from the rail. Drag the grip to reorder, right-click a row for actions, and roll back with the clock on a row.',
     touchBody:
-      'History on the right lists every feature in build order; tap History in the rail. Drag the grip to reorder, touch and hold a row for its actions, and roll back with the clock on a row.',
+      'History on the right lists every feature in build order. If it is closed, tap History in the rail. Drag the grip to reorder, touch and hold a row for its actions, and roll back with the clock on a row.',
     compactBody:
-      'History lists every feature in build order; open it from More › Panels. Tap a step to edit, swipe for Suppress, Delete or Roll back, drag the grip to reorder, and touch and hold for the rest.',
+      'History, on the bottom bar, lists every feature in build order. Tap a step to edit, swipe for Suppress, Delete or Roll back, drag the grip to reorder, and touch and hold for the rest.',
     targetSelector: '.rail-panels [aria-label="History panel"]',
     // Never done ahead of time: the step is how the user learns the history
     // is the model, so it is always shown. The tips stay over the open panel
