@@ -2547,6 +2547,7 @@ import {
   saveLocalAppSettings,
   shouldAdoptAccountSettings
 } from './lib/appSettings';
+import { refreshSettingsAfterRouteMismatch } from './lib/cloudSettingsAutosave';
 import { useCommandFold } from './hooks/useCommandFold';
 import { sketchExitEscape } from './lib/interaction/sketchExitConfirm';
 import {
@@ -17725,29 +17726,29 @@ export function App() {
    * account's settings chose (`ASSISTANT_ROUTE_MISMATCH`): another tab or
    * device switched the account to or from a personal key. Reads the
    * settings and the opt-in record again and shows what the account holds:
-   * the account's copy is taken over this device's when nothing here is
-   * waiting to be saved. Nothing is resent.
+   * the account's copy is taken over this device's only when nothing here
+   * is queued, in flight or failed, after a save in flight settles
+   * ({@link refreshSettingsAfterRouteMismatch}). Nothing is resent. A
+   * failed read is dropped: the refusal already says what happened, and
+   * the next send asks again.
    */
   async function handleAssistantRouteMismatch() {
     const account = sessionRef.current?.userId ?? null;
     if (!account) return;
     refreshBuiltInAssistantConsent(account, { fresh: true });
-    let remoteSettings: AppSettingsResponse;
-    try {
-      remoteSettings = await api.getSettings();
-    } catch {
-      // The refusal already says what happened; the next send asks again.
-      return;
-    }
-    if (sessionRef.current?.userId !== account) return;
-    accountSettingsRef.current = remoteSettings;
-    setAccountSettings(remoteSettings);
-    const controller = cloudSettingsAutosaveRef.current;
-    if (remoteSettings.synced && controller && !controller.hasPendingChanges) {
-      appSettingsRef.current = remoteSettings.settings;
-      setAppSettings(remoteSettings.settings);
-      controller.adoptSyncedSettings(remoteSettings.settings, remoteSettings);
-    }
+    await refreshSettingsAfterRouteMismatch({
+      controller: cloudSettingsAutosaveRef.current,
+      getSettings: () => api.getSettings(),
+      isCurrent: () => sessionRef.current?.userId === account,
+      showAccount: (remoteSettings) => {
+        accountSettingsRef.current = remoteSettings;
+        setAccountSettings(remoteSettings);
+      },
+      adoptSettings: (settings) => {
+        appSettingsRef.current = settings;
+        setAppSettings(settings);
+      }
+    });
   }
 
   async function handleRequestLoginCode(email: string, turnstileToken: string) {

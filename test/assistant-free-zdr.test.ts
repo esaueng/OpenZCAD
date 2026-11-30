@@ -1566,6 +1566,83 @@ describe('review round 6: a replayed decline recreates nothing', () => {
   });
 });
 
+describe('review round 7: a decline invalidates tickets whatever its credential does', () => {
+  it('drops every ticket even when its session ends mid-batch, so an earlier allow cannot land after it', async () => {
+    const route = setup(ZDR_VARS, { consent: null });
+    addSession(USER, 'other-device');
+    // Another live session's revision-0 "Use AI", read before the decline.
+    const there = await readConsent(route.env, 'other-device');
+    // The decline's session ends by the database's clock right after the
+    // first statement of its batch, inside the transaction.
+    const expiring = expiringMidDecline(route.env.DB, TOKEN);
+    const declined = await call({ ...route.env, DB: expiring }, CONSENT_PATH, {
+      method: 'PUT',
+      body: {
+        consent: 'declined',
+        version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+        accountId: USER
+      }
+    });
+    // Read from the batch itself: the session ended, nothing was stored.
+    expect(declined.status, await declined.clone().text()).toBe(401);
+    expect(
+      sqlite!.prepare('SELECT COUNT(*) AS n FROM ai_data_consent_tickets').get()
+    ).toEqual({ n: 0 });
+    const late = await putAnswer(route.env, {
+      consent: 'allowed',
+      expectedRevision: there.revision,
+      ticket: there.ticket,
+      token: 'other-device'
+    });
+    expect(late.status).toBe(409);
+    expect(await late.json()).toMatchObject({
+      code: ASSISTANT_DATA_CONSENT_TICKET_CODE
+    });
+    expect(await readConsent(route.env, 'other-device')).toMatchObject({
+      consent: 'unasked',
+      revision: 0
+    });
+    expect((await propose(route.env, 'other-device')).status).toBe(403);
+    expect(route.sent).toEqual([]);
+  });
+});
+
+/**
+ * The binding, with `token`'s session expired by the database's clock as
+ * soon as the first statement of a decline's batch has run: inside the
+ * same transaction, as when its expiry passes between two statements.
+ */
+function expiringMidDecline(db: D1Database, token: string): D1Database {
+  return {
+    ...db,
+    batch(statements) {
+      type Runs = {
+        sql: string;
+        runNow?: () => unknown;
+        allNow?: () => unknown;
+      };
+      const all = statements as unknown as Runs[];
+      if (all.some((statement) => statement.sql.includes("'declined'"))) {
+        const first = all[0]!;
+        for (const method of ['runNow', 'allNow'] as const) {
+          const original = first[method]?.bind(first);
+          if (!original) continue;
+          first[method] = () => {
+            const result = original();
+            sqlite!
+              .prepare(
+                'UPDATE auth_sessions SET expires_at = unixepoch() - 1 WHERE token_hash = ?'
+              )
+              .run(tokenHash(token));
+            return result;
+          };
+        }
+      }
+      return db.batch(statements);
+    }
+  };
+}
+
 function tokenHash(token: string) {
   return createHash('sha256').update(token).digest('hex');
 }

@@ -553,12 +553,13 @@ async function assertAccountAndCredentialLive(
  * transaction, while the credential that authenticated the request is
  * still live (and so the account exists and is not being erased), it
  * stores the decline against the current copy, bumps the revision, and
- * deletes every outstanding ticket of the account, so no "Use AI" read
- * before it can be taken after it. No revision is asked for: a decline
- * can fail only for an ended session (401), an account erased (410) or
- * being erased, or a network or server error, never because another tab
- * or device answered in between. The result carries a fresh ticket for
- * the next answer.
+ * deletes every outstanding ticket of the account, whether or not the
+ * credential is still live, so no "Use AI" read before it can be taken
+ * after it. The response is read from that same batch. No revision is
+ * asked for: a decline can fail only for an ended session (401), an
+ * account erased (410) or being erased, or a network or server error,
+ * never because another tab or device answered in between. The result
+ * carries a fresh ticket for the next answer.
  *
  * Only an existing record is updated without a ticket (review round 6).
  * A decline creates the record only with the one-time ticket this very
@@ -601,8 +602,7 @@ async function writeAssistantDataDecline(
         sql: 'EXISTS (SELECT 1 FROM ai_data_consents WHERE user_id = ?)',
         binds: [userId]
       };
-  const [probe, write, , stored] = await db.batch([
-    db.prepare(`SELECT ${live.sql} AS live`).bind(...live.binds),
+  const [write, , stored, probe] = await db.batch([
     // The WHERE also settles SQLite's INSERT … SELECT … ON CONFLICT parse.
     db
       .prepare(
@@ -626,16 +626,20 @@ async function writeAssistantDataDecline(
     // Every ticket an earlier read issued, to any session or device: a
     // "Use AI" based on one is refused from now on, even where this
     // decline found no record to store over, so a "Use AI" stalled before
-    // its write never lands after it.
+    // its write never lands after it. Unconditional for the authenticated
+    // account (review round 7): dropping tickets only ever refuses an
+    // allow, so it is not held to the credential still being live, which
+    // can end mid-batch by the database's clock.
     db
-      .prepare(
-        `DELETE FROM ai_data_consent_tickets
-         WHERE user_id = ? AND ${live.sql}`
-      )
-      .bind(userId, ...live.binds),
+      .prepare('DELETE FROM ai_data_consent_tickets WHERE user_id = ?')
+      .bind(userId),
     db
       .prepare('SELECT revision FROM ai_data_consents WHERE user_id = ?')
-      .bind(userId)
+      .bind(userId),
+    // Why nothing was written, read last: liveness only ends, so a
+    // credential the write found ended is ended here too, and one this
+    // finds live was live when the write ran.
+    db.prepare(`SELECT ${live.sql} AS live`).bind(...live.binds)
   ]);
   const row = (stored?.results?.[0] ?? null) as { revision: number } | null;
   if (Number(write?.meta?.changes ?? 0) !== 1 || !row) {

@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
 import {
   CloudSettingsAutosave,
+  refreshSettingsAfterRouteMismatch,
   type CloudSettingsAutosaveConnectivity,
   type CloudSettingsAutosaveStatus
 } from './cloudSettingsAutosave';
@@ -374,5 +375,108 @@ describe('cloud settings autosave', () => {
       false
     );
     expect(test.localWrites.at(-1)?.revision).toBeNull();
+  });
+});
+
+describe('review round 7: the refresh after a route mismatch', () => {
+  it('never overwrites a theme change whose save is in flight, and a failed save still shows its error and retries', async () => {
+    const put = deferred<AppSettingsResponse>();
+    const test = harness(async (request) =>
+      test.updateSettings.mock.calls.length === 1
+        ? put.promise
+        : account(request.settings, request.expectedRevision + 1)
+    );
+    // The older server copy the refresh reads.
+    test.getSettings.mockImplementation(async () => account(settings(0), 0));
+    const themed = settings(0);
+    themed.appearance.theme = 'dark';
+    let device = themed;
+    test.autosave.schedule(themed);
+    await vi.advanceTimersByTimeAsync(25);
+    expect(test.updateSettings).toHaveBeenCalledTimes(1);
+
+    const shown: AppSettingsResponse[] = [];
+    const refresh = refreshSettingsAfterRouteMismatch({
+      controller: test.autosave,
+      getSettings: test.getSettings,
+      isCurrent: () => true,
+      showAccount: (response) => shown.push(response),
+      adoptSettings: (value) => {
+        device = value;
+      }
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    put.reject(new Error('network unavailable'));
+    await refresh;
+    await test.autosave.whenIdle();
+
+    expect(device.appearance.theme).toBe('dark');
+    expect(test.localWrites.at(-1)).toMatchObject({
+      settings: { appearance: { theme: 'dark' } },
+      revision: null
+    });
+    expect(test.statuses.at(-1)).toMatchObject({ state: 'error' });
+    expect(test.autosave.hasPendingChanges).toBe(true);
+    expect(test.autosave.syncedRevision).toBeNull();
+    expect(shown).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(test.updateSettings).toHaveBeenCalledTimes(2);
+    expect(
+      test.updateSettings.mock.calls[1]![0].settings.appearance.theme
+    ).toBe('dark');
+    expect(test.statuses.at(-1)).toMatchObject({ state: 'saved' });
+    expect(device.appearance.theme).toBe('dark');
+  });
+
+  it('takes the account copy through the normal reconcile once the save has settled', async () => {
+    const test = harness();
+    const themed = settings(0);
+    themed.appearance.theme = 'dark';
+    test.autosave.schedule(themed);
+    await vi.advanceTimersByTimeAsync(25);
+    await test.autosave.whenIdle();
+    expect(test.autosave.syncedRevision).toBe(1);
+
+    // Another device saved since: the account copy is newer.
+    const remote = deepClone(themed);
+    remote.assistant.customInstructions = 'from another device';
+    test.getSettings.mockImplementation(async () => account(remote, 2));
+    let device = themed;
+    await refreshSettingsAfterRouteMismatch({
+      controller: test.autosave,
+      getSettings: test.getSettings,
+      isCurrent: () => true,
+      showAccount: () => undefined,
+      adoptSettings: (value) => {
+        device = value;
+      }
+    });
+    expect(device).toBe(remote);
+    expect(test.autosave.syncedRevision).toBe(2);
+  });
+
+  it('keeps a saved edit over an older copy the refresh read before the save landed', async () => {
+    const test = harness();
+    const themed = settings(0);
+    themed.appearance.theme = 'dark';
+    test.autosave.schedule(themed);
+    await vi.advanceTimersByTimeAsync(25);
+    await test.autosave.whenIdle();
+    expect(test.autosave.syncedRevision).toBe(1);
+
+    let device = themed;
+    await refreshSettingsAfterRouteMismatch({
+      controller: test.autosave,
+      // Served before the save: revision 0, the light theme.
+      getSettings: async () => account(settings(0), 0),
+      isCurrent: () => true,
+      showAccount: () => undefined,
+      adoptSettings: (value) => {
+        device = value;
+      }
+    });
+    expect(device.appearance.theme).toBe('dark');
+    expect(test.autosave.syncedRevision).toBe(1);
   });
 });
