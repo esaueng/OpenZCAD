@@ -111,8 +111,8 @@
   --color-viewport-bg: #18191c;
   --color-stage-top: #222428;
   --color-stage-bottom: #121315;
-  --color-stage-grid-minor: #5a5e66;
-  --color-stage-grid-major: #878c95;
+  --color-stage-grid-minor: #8f949c;
+  --color-stage-grid-major: #b8bdc6;
   --stage-shadow-opacity: 0.55;
   /* Text and rules drawn straight on the stage, with no card of their own
      (the scale bar, the snap refusal). They re-theme with the stage; the

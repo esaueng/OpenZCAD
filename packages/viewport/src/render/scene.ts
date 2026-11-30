@@ -1452,8 +1452,8 @@ export const DARK_STAGE_PALETTE: Readonly<StagePalette> = {
   backdropTop: '#222428',
   backdropMiddle: '#18191c',
   backdropBottom: '#121315',
-  gridMinor: '#5a5e66',
-  gridMajor: '#878c95',
+  gridMinor: '#8f949c',
+  gridMajor: '#b8bdc6',
   shadowOpacity: 0.55
 };
 
