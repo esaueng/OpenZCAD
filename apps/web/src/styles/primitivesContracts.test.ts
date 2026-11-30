@@ -31,6 +31,24 @@ const sheets = readdirSync(components)
     css: readFileSync(join(components, name), 'utf8')
   }));
 
+/**
+ * Rules in every stylesheet whose selector matches `target` and that give
+ * it any transition other than exactly `none`.
+ */
+function easing(target: RegExp): string[] {
+  return sheets.flatMap(({ name, css }) =>
+    rules(css)
+      .filter(
+        ({ selector, body }) =>
+          target.test(selector) &&
+          [...body.matchAll(/transition(?:-property)?\s*:\s*([^;]+)/g)].some(
+            (m) => m[1]!.trim() !== 'none'
+          )
+      )
+      .map(({ selector }) => `${name}: ${selector}`)
+  );
+}
+
 function walk(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const path = join(dir, entry.name);
@@ -210,15 +228,15 @@ describe('shared segmented control', () => {
     // to opt out explicitly.
     expect(item?.body).toMatch(/transition:\s*none/);
     const held = rules(css).find(
-      ({ selector }) => selector === '.oz-segment *'
+      ({ selector }) =>
+        selector ===
+        '.oz-segment *, .oz-segment *::before, .oz-segment *::after'
     );
     expect(held?.body).toMatch(/transition-property:\s*none/);
-    const moving = rules(css).filter(
-      ({ selector, body }) =>
-        selector.includes('.oz-segment') &&
-        /transition(-property)?\s*:(?!\s*none\b)/.test(body)
-    );
-    expect(moving.map(({ selector }) => selector)).toEqual([]);
+    // In any stylesheet: a segment, its contents, or a host's item parts.
+    expect(
+      easing(/\.oz-segment|\.compact-segment-count|\.compact-segment-label/)
+    ).toEqual([]);
   });
 });
 
@@ -250,14 +268,14 @@ describe('mode switch selection', () => {
     // relayout too. No rule may give the thumb, an option or anything in
     // it a transition, and all three opt out of the reduced-motion rule's
     // forced duration by property.
-    const moving = rules(css).filter(
-      ({ selector, body }) =>
-        /\.mode-switch(::before|-option)/.test(selector) &&
-        /transition(-property)?\s*:(?!\s*none\b)/.test(body)
-    );
-    expect(moving.map(({ selector }) => selector)).toEqual([]);
+    // In any stylesheet, attribute-qualified thumbs included.
     expect(
-      rule('.mode-switch::before, .mode-switch-option, .mode-switch-option *')
+      easing(/\.mode-switch(\[[^\]]*\])*::before|\.mode-switch-option/)
+    ).toEqual([]);
+    expect(
+      rule(
+        '.mode-switch::before, .mode-switch-option, .mode-switch-option *, .mode-switch-option *::before, .mode-switch-option *::after'
+      )
     ).toMatch(/transition-property:\s*none/);
   });
 });

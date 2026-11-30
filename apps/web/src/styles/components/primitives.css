@@ -41,7 +41,9 @@
 /* What an item holds (label, icon, count) inherits its colour and must not
    ease it either: reduced motion's forced 0.01ms duration would otherwise
    start a transition on each, finishing on different frames. */
-.oz-segment * {
+.oz-segment *,
+.oz-segment *::before,
+.oz-segment *::after {
   transition-property: none;
 }
 

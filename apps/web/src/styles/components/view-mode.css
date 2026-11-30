@@ -46,7 +46,9 @@
    on different frames. */
 .mode-switch::before,
 .mode-switch-option,
-.mode-switch-option * {
+.mode-switch-option *,
+.mode-switch-option *::before,
+.mode-switch-option *::after {
   transition-property: none;
 }
 
