@@ -1836,6 +1836,22 @@ describe('selected list rows', () => {
               '.start-tile-project:has(.start-tile-open:focus-visible)'
           )?.body
         ).toMatch(/outline:\s*2px solid CanvasText/);
+        // Outside a grid card (its thumbnail covered an inset ring), inside
+        // a list row.
+        expect(
+          forced.find(
+            ({ selector }) =>
+              selector ===
+              '.start-tile-project:has(.start-tile-open:focus-visible)'
+          )?.body
+        ).toMatch(/outline-offset:\s*2px/);
+        expect(
+          forced.find(
+            ({ selector }) =>
+              selector ===
+              '.start-tile-grid.is-list .start-tile-project:has(.start-tile-open:focus-visible)'
+          )?.body
+        ).toMatch(/outline-offset:\s*-2px/);
         expect(
           forced.find(
             ({ selector }) =>

@@ -1240,9 +1240,15 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
   }
 
   /* Keyboard focus on a Library tile: its Open button draws no outline,
-     and the app's ring is a shadow. */
+     and the app's ring is a shadow. Outside a grid card, whose thumbnail
+     would paint over an inset ring; inside a list row, on its own fill. */
   .start-tile-project:has(.start-tile-open:focus-visible) {
     outline: 2px solid CanvasText;
+    outline-offset: 2px;
+  }
+
+  .start-tile-grid.is-list
+    .start-tile-project:has(.start-tile-open:focus-visible) {
     outline-offset: -2px;
   }
 
