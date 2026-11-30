@@ -1215,7 +1215,7 @@
 }
 
 .sketch-type-sides input:focus-visible {
-  border-color: var(--color-accent-border);
+  border-color: var(--color-accent);
   outline: none;
 }
 

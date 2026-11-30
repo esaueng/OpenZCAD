@@ -311,7 +311,7 @@
 }
 
 .motion-number:focus-within {
-  border-color: var(--color-accent-border);
+  border-color: var(--color-accent);
 }
 
 .motion-number-input {

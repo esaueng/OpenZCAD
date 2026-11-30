@@ -2638,7 +2638,7 @@ button.command-rail.is-suggested {
 }
 
 .command-flyout-search:focus-within {
-  border-color: var(--color-accent-border);
+  border-color: var(--color-accent);
 }
 
 .command-flyout-search svg {

@@ -1767,7 +1767,7 @@
 }
 
 .analysis-number:focus-within {
-  border-color: var(--color-accent-border);
+  border-color: var(--color-accent);
 }
 
 .analysis-unit {

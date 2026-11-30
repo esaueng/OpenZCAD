@@ -249,6 +249,24 @@ describe('token reach', () => {
     expect(faint).toEqual([]);
   });
 
+  it('marks keyboard focus with more than the melted selection edge', () => {
+    // A field whose focus shows only as a border drawn from it reads
+    // about 1.2:1 against its idle border. Rules shared with :hover are
+    // left out: their focus state carries its own ring.
+    const faint = stylesheets.flatMap(({ name, css }) =>
+      rules(css)
+        .filter(
+          ({ selector, body }) =>
+            selectorList(selector).every((part) => part.includes(':focus')) &&
+            /(border[\w-]*|outline)\s*:[^;]*var\(--color-accent-border\)/.test(
+              body
+            )
+        )
+        .map(({ selector }) => `${name}: ${selector.replace(/\s+/g, ' ')}`)
+    );
+    expect(faint).toEqual([]);
+  });
+
   it('sets tracked capitals through the eyebrow tokens', () => {
     // The start screen is never compact; a hex value and the Dev tag are
     // capitals by content, not eyebrows.
