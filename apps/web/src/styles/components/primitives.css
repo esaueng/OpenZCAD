@@ -8,8 +8,10 @@
 
 /* ── Segmented control ─────────────────────────────────────
    A short choice shown whole. The track is a recessed surface and the
-   chosen item a tinted fill, never an outline. A host on a ground the
-   track would melt into sets --oz-segmented-track. */
+   chosen item a solid accent fill (owner decision, 2026-11-30): a tint
+   alone stood 1.2:1 from the track, under the 3:1 a state needs, and
+   read mostly by hue. A host on a ground the track would melt into sets
+   --oz-segmented-track. */
 .oz-segmented {
   display: flex;
   gap: 2px;
@@ -59,14 +61,16 @@
   [aria-checked='true']
 ),
 input:checked + .oz-segment {
-  color: var(--color-selected-text);
-  background: var(--color-selected-fill);
+  /* theme/contrast.test.ts holds the accent to 3:1 on every surface a
+     track takes and the label on it to 4.5:1, in both themes. */
+  color: var(--color-on-accent);
+  background: var(--color-accent);
   font-weight: var(--fw-semibold);
 }
 
 /* Secondary text inside an item (a shelf's count): quieter at rest, and the
-   selected text once its item is chosen, which the contrast test measures
-   on the fill; the subtle grey fell under 4.5:1 there. */
+   item's own label colour once it is chosen; the subtle grey would not
+   hold 4.5:1 on the accent. */
 .oz-segment-detail {
   color: var(--color-text-subtle);
   font-variant-numeric: tabular-nums;
@@ -85,7 +89,8 @@ input:checked + .oz-segment .oz-segment-detail {
 .oz-segment:focus-visible,
 input:focus-visible + .oz-segment {
   outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
+  /* Clear of a chosen item's own accent fill, so the ring still reads. */
+  outline-offset: 2px;
 }
 
 .oz-segment:disabled,

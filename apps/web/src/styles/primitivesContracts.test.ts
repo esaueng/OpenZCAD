@@ -115,7 +115,7 @@ describe('shared segmented control', () => {
 
   it('paints selection only in primitives.css', () => {
     // A host may size and shape its items, but a selected item's colours
-    // come from the primitive, the tinted fill the contrast test measures.
+    // come from the primitive, the accent fill the contrast test measures.
     const selected =
       /(\[aria-(pressed|selected|checked)='true'\]|:checked|\.(is-)?active\b)/;
     const repainted = sheets
@@ -160,14 +160,21 @@ describe('shared segmented control', () => {
     expect(inherit?.body).toMatch(/color:\s*inherit/);
   });
 
-  it('draws the selection as the tested tinted fill', () => {
-    const primitive = rules(
-      readFileSync(join(components, 'primitives.css'), 'utf8')
-    ).find(({ selector }) => selector.includes('input:checked + .oz-segment'));
-    expect(primitive?.body).toMatch(/color:\s*var\(--color-selected-text\)/);
-    expect(primitive?.body).toMatch(
-      /background:\s*var\(--color-selected-fill\)/
+  it('draws the selection as the solid accent, with the tested label', () => {
+    // Owner decision, 2026-11-30: a tint stood 1.2:1 from its track, under
+    // the 3:1 a state needs. contrast.test.ts measures the accent on every
+    // surface (3:1) and --color-on-accent on the accent (4.5:1).
+    const css = readFileSync(join(components, 'primitives.css'), 'utf8');
+    const primitive = rules(css).find(({ selector }) =>
+      selector.includes('input:checked + .oz-segment')
     );
+    expect(primitive?.body).toMatch(/color:\s*var\(--color-on-accent\)/);
+    expect(primitive?.body).toMatch(/background:\s*var\(--color-accent\)/);
+    // The focus ring stands clear of the accent fill it would touch.
+    const focus = rules(css).find(({ selector }) =>
+      selector.includes('.oz-segment:focus-visible')
+    );
+    expect(focus?.body).toMatch(/outline-offset:\s*2px/);
   });
 });
 

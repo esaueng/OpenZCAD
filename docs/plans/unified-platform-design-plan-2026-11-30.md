@@ -61,7 +61,8 @@ stay with [L02](../../ROADMAP.md#l02).
 1. **One design language, three layouts.** Shared everywhere:
    - one token set: the softened palette, rounder radii, surfaces separated
      by tone and soft shadow rather than hairlines, a tinted fill for
-     selection, sentence-case titles, no all-caps or letter-spaced eyebrows;
+     selection (a solid accent in segmented controls, owner decision 5),
+     sentence-case titles, no all-caps or letter-spaced eyebrows;
    - one stroke icon family, filled when active;
    - shared primitives: segmented control, pill button, card, list row,
      toast and step chip;
@@ -246,6 +247,14 @@ Decided 2026-11-30:
 3. Desktop changes visually only: layout, docking and density stay.
 4. The shared tokens ship now, ahead of U12 slice 12, superseding U12 owner
    decision 1.
+5. A chosen option in a segmented control is a solid accent fill with the
+   on-accent label, not a tint (decided after the slice 2a and 2b reviews,
+   comparing tint only, tint with an underline, tint with an edge and a
+   solid accent). A tint stood 1.2:1 (light) and 1.4:1 (dark) from its
+   track, under WCAG 1.4.11's 3:1, and its label changed mostly in hue.
+   The accent holds 5.9:1 and 6.3:1, and its label 6.7:1 and 8.0:1. Other
+   selected states (rails, list rows, the mode switch) keep the tint until
+   slice 3 gives each a mark that clears 3:1.
 
 Reviewed before writing by `gpt-6.2-sol` (high effort). Its five findings
 are folded in as decisions 4–7 and slices 1, 4 and 9.
