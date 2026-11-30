@@ -892,7 +892,7 @@ fieldset.field > legend {
   min-width: 176px;
   padding: 4px;
   background: var(--color-surface);
-  border: var(--border-strong);
+  border: var(--border-thin);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-popover);
 }

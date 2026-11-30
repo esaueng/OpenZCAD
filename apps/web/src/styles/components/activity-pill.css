@@ -83,7 +83,7 @@
   padding: 0 8px 0 12px;
   color: var(--color-text);
   background: var(--color-surface);
-  border: var(--border-strong);
+  border: var(--border-thin);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-2);
   font-size: var(--fs-sm);

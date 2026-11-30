@@ -419,8 +419,8 @@
   color: var(--color-text-subtle);
   font-family: var(--font-mono);
   font-size: var(--fs-mini);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: var(--ls-eyebrow);
+  text-transform: var(--tt-eyebrow);
 }
 
 /* ── Column: launch form ─────────────────────────────────── */
@@ -794,8 +794,8 @@
     font-family: var(--font-mono);
     font-size: var(--fs-mini);
     font-weight: var(--fw-regular);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    letter-spacing: var(--ls-eyebrow);
+    text-transform: var(--tt-eyebrow);
   }
 
   .start-screen:not(.is-fresh) .start-learn-head .start-section-note {
@@ -1437,8 +1437,8 @@
   font-family: var(--font-mono);
   font-size: var(--fs-mini);
   font-weight: var(--fw-regular);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: var(--ls-eyebrow);
+  text-transform: var(--tt-eyebrow);
 }
 
 .start-tile-grid + .start-group-label {
@@ -1912,8 +1912,8 @@
   color: var(--color-text-subtle);
   font-family: var(--font-mono);
   font-size: var(--fs-mini);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: var(--ls-eyebrow);
+  text-transform: var(--tt-eyebrow);
 }
 
 .start-list-head span:first-child {
@@ -2486,7 +2486,7 @@
   overflow-y: auto;
   /* The one menu style: the context and inspector overflow menus match. */
   background: var(--color-surface);
-  border: var(--border-strong);
+  border: var(--border-thin);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-popover);
 }
@@ -2891,7 +2891,7 @@
   max-width: 100%;
   padding: 5px 6px 5px 12px;
   background: var(--color-surface);
-  border: var(--border-strong);
+  border: var(--border-thin);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-popover);
 }
@@ -3184,7 +3184,7 @@
   padding: 6px 12px;
   color: var(--color-text);
   background: var(--color-surface);
-  border: var(--border-strong);
+  border: var(--border-thin);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-popover);
   font-size: var(--fs-xs);
@@ -3675,8 +3675,8 @@
   color: var(--color-text-subtle);
   font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  letter-spacing: var(--ls-eyebrow);
+  text-transform: var(--tt-eyebrow);
 }
 
 .storage-panel-facts {

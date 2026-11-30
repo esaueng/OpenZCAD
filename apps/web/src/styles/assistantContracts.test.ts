@@ -55,7 +55,12 @@ describe('one surface with the bar', () => {
     // as the bar's own surface (toolbar refinement, Oct 2026).
     const panel = rule('.assistant-panel');
     expect(panel).toMatch(/background:\s*var\(--color-surface\)/);
-    expect(panel).toMatch(/border:\s*var\(--border-strong\)/);
+    // The soft card's hairline, which the bar under it takes too (U13
+    // slice 3: elevation and tone separate it, not a hard edge).
+    expect(panel).toMatch(/border:\s*var\(--border-thin\)/);
+    expect(
+      rule('.workspace.with-assistant .command-bar.open:not(.listing)')
+    ).toMatch(/border-color:\s*var\(--color-border\)/);
     expect(panel).toMatch(/border-bottom:\s*0/);
     expect(css).not.toMatch(/mask-image/);
     expect(css).not.toMatch(/\.age-[123]/);
