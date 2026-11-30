@@ -512,7 +512,12 @@ describe.each([
         })
       )
       .at(-1);
-    const used = hovered?.body.match(/color:\s*([^;]+)/)?.[1]?.trim();
+    // The last colour declaration is the one the browser uses.
+    const used = [
+      ...(hovered?.body ?? '').matchAll(/(?:^|;)\s*color:\s*([^;]+)/g)
+    ]
+      .at(-1)?.[1]
+      ?.trim();
     check(
       'quiet label under the hover wash',
       used === 'var(--color-on-accent)'
