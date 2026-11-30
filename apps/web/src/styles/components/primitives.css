@@ -38,6 +38,13 @@
   transition: none;
 }
 
+/* What an item holds (label, icon, count) inherits its colour and must not
+   ease it either: reduced motion's forced 0.01ms duration would otherwise
+   start a transition on each, finishing on different frames. */
+.oz-segment * {
+  transition-property: none;
+}
+
 /* A touch leaves :hover standing, so only a pointer that hovers lights an
    unchosen item it is over. */
 @media (hover: hover) {

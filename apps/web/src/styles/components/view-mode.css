@@ -40,7 +40,15 @@
 /* No slide: a solid accent thumb in motion leaves the chosen label, its
    icon or its focus ring on the wrong ground for a moment (under reduced
    motion too, and across a relayout), so the thumb and the label change
-   together, at once. */
+   together, at once. `transition-property: none`, not a zero duration:
+   the reduced-motion rule (tokens.css) forces a 0.01ms duration on every
+   element, which would still start one transition per element, finishing
+   on different frames. */
+.mode-switch::before,
+.mode-switch-option,
+.mode-switch-option * {
+  transition-property: none;
+}
 
 .mode-switch-option {
   display: inline-flex;

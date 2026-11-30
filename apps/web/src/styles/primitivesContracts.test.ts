@@ -209,6 +209,16 @@ describe('shared segmented control', () => {
     // motion.css eases every button's colours by default, so the item has
     // to opt out explicitly.
     expect(item?.body).toMatch(/transition:\s*none/);
+    const held = rules(css).find(
+      ({ selector }) => selector === '.oz-segment *'
+    );
+    expect(held?.body).toMatch(/transition-property:\s*none/);
+    const moving = rules(css).filter(
+      ({ selector, body }) =>
+        selector.includes('.oz-segment') &&
+        /transition(-property)?\s*:(?!\s*none\b)/.test(body)
+    );
+    expect(moving.map(({ selector }) => selector)).toEqual([]);
   });
 });
 
@@ -237,12 +247,18 @@ describe('mode switch selection', () => {
   it('moves the thumb and the label together, at once', () => {
     // A sliding accent thumb left the chosen label, icon or focus ring on
     // the wrong ground mid-slide, under reduced motion and across a
-    // relayout too.
-    expect(css).not.toMatch(
-      /data-thumb='placed'\]::before\s*\{[^}]*transition/
+    // relayout too. No rule may give the thumb, an option or anything in
+    // it a transition, and all three opt out of the reduced-motion rule's
+    // forced duration by property.
+    const moving = rules(css).filter(
+      ({ selector, body }) =>
+        /\.mode-switch(::before|-option)/.test(selector) &&
+        /transition(-property)?\s*:(?!\s*none\b)/.test(body)
     );
-    expect(rule('.mode-switch-option')).toMatch(/transition:\s*none/);
-    expect(css).not.toMatch(/transition:\s*color 0s/);
+    expect(moving.map(({ selector }) => selector)).toEqual([]);
+    expect(
+      rule('.mode-switch::before, .mode-switch-option, .mode-switch-option *')
+    ).toMatch(/transition-property:\s*none/);
   });
 });
 
