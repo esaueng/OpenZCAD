@@ -4170,7 +4170,7 @@ button.model-panel-grip[aria-expanded='true'] {
   height: 14px;
   box-sizing: border-box;
   padding: 0 3px;
-  border-radius: 7px;
+  border-radius: 999px;
   background: var(--color-warning);
   color: var(--color-surface);
   font-family: var(--font-mono);

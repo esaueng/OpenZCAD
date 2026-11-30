@@ -250,15 +250,12 @@ describe('destructive confirm', () => {
 });
 
 /**
- * The compact workspace (U12) repaints the shell under
- * `[data-shell='compact']`. Its tokens are declared on the shell element and
- * cascade over the theme's own, so each palette is the theme's :root tokens
- * with the compact blocks laid over them in the order the cascade applies
- * them: anything compact leaves alone (the error text, say) keeps its theme
- * value and is measured against the compact surfaces too.
+ * Every layout paints this one palette (U13 slice 1): the compact shell
+ * re-declares shape and type only (compactTokens.test.ts), so the palette
+ * the phone shipped is now the regular one, and its stricter checks hold
+ * for every layout: dim text at 4.5:1, a quiet-to-loud order, the cut hue
+ * and primary text on a selected row.
  */
-const COMPACT = "[data-shell='compact'] {";
-const COMPACT_LIGHT = ":root[data-theme='light'] [data-shell='compact'] {";
 
 function rgbaTokens(selector: string): Record<string, number[]> {
   const start = tokens.indexOf(selector);
@@ -290,9 +287,9 @@ function over(fill: number[], ground: string): string {
 }
 
 describe.each([
-  ['dark', [':root {', COMPACT]],
-  ['light', [':root {', ":root[data-theme='light'] {", COMPACT, COMPACT_LIGHT]]
-])('compact %s contrast', (_name, selectors) => {
+  ['dark', [':root {']],
+  ['light', [':root {', ":root[data-theme='light'] {"]]
+])('shared %s palette', (_name, selectors) => {
   // Later blocks win, as they do in the cascade.
   const palette = Object.fromEntries(
     selectors.flatMap((selector) => Object.entries(tokenBlock(selector)))
@@ -300,30 +297,25 @@ describe.each([
   const fills = Object.fromEntries(
     selectors.flatMap((selector) => Object.entries(rgbaTokens(selector)))
   );
-  const compact = {
-    ...tokenBlock(COMPACT),
-    ...(selectors.includes(COMPACT_LIGHT) ? tokenBlock(COMPACT_LIGHT) : {})
-  };
+  const theme = tokenBlock(selectors.at(-1)!);
 
-  it('repaints every surface and text token it is measured on', () => {
-    // Otherwise the compact checks would quietly measure the regular theme.
+  it('declares every surface and text token it is measured on', () => {
+    // The light checks must not quietly measure a dark value.
     for (const name of [
       ...SURFACES,
-      ...FOREGROUNDS.filter((token) => token !== '--color-error-text'),
+      ...FOREGROUNDS,
       '--color-text-dim',
       '--color-on-accent',
       '--color-selected-text',
       '--color-cut'
     ]) {
-      expect(compact[name], `${name} not re-declared`).toMatch(
-        /^#[0-9a-f]{6}$/
-      );
+      expect(theme[name], `${name} not declared`).toMatch(/^#[0-9a-f]{6}$/);
     }
   });
 
   it('clears WCAG AA for text on every surface', () => {
     // Dim is text here too (a suppressed History step's name and value), so
-    // the compact palette holds it to 4.5:1, not the 3:1 of a mark.
+    // the palette holds it to 4.5:1, not the 3:1 of a mark.
     const failures: string[] = [];
     for (const fg of [...FOREGROUNDS, '--color-text-dim']) {
       for (const bg of SURFACES) {

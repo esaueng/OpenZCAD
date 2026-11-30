@@ -52,7 +52,7 @@
   max-width: min(360px, calc(100% - 36px));
   z-index: var(--z-viewer-overlay);
   padding: 8px 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-viewport-bg);
   color: var(--color-stage-ink);
   font-size: 12px;

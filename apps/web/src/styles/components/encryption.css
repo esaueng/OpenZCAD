@@ -69,7 +69,7 @@
 .encryption-qr {
   width: 168px;
   height: 168px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: #fff;
 }
 
@@ -92,7 +92,7 @@
 
 .encryption-camera video {
   width: 220px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-surface-2);
 }
 

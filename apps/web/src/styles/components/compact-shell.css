@@ -252,7 +252,7 @@
   gap: 2px;
   padding: var(--sp-1) 0;
   border: 0;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--color-text-muted);
   cursor: pointer;
@@ -521,7 +521,7 @@
   align-items: center;
   justify-content: center;
   gap: 4px;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   cursor: grab;
   /* A drag on the grabber moves the sheet, not the page. */
   touch-action: none;
@@ -882,7 +882,7 @@
   gap: var(--sp-3);
   padding: 0 var(--sp-2);
   border: 0;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--color-text);
   font-size: 17px;
@@ -2807,7 +2807,7 @@
 .compact-row {
   position: relative;
   overflow: hidden;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
 }
 
 .compact-row.is-dragging {
@@ -2870,7 +2870,7 @@
   align-items: center;
   min-height: 52px;
   background: var(--color-surface);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   /* Vertical drags scroll the list; horizontal ones swipe the row. */
   touch-action: pan-y;
   transition: transform var(--dur-base) var(--ease-out);
@@ -3247,7 +3247,7 @@
   gap: 4px;
   padding: var(--sp-1);
   border: 0;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--color-text);
   cursor: pointer;
@@ -3341,7 +3341,7 @@
   gap: var(--sp-2);
   overflow: hidden;
   padding: var(--sp-2);
-  border-radius: 24px;
+  border-radius: var(--radius-xl);
   background: var(--color-surface);
   box-shadow: var(--shadow-3);
   color: var(--color-text);
@@ -3382,7 +3382,7 @@
   gap: var(--sp-3);
   padding: var(--sp-1) var(--sp-2);
   border: 0;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--color-text);
   font-size: 17px;

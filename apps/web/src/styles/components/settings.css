@@ -316,7 +316,7 @@
   overflow: hidden;
   background: var(--color-surface);
   border: var(--border-thin);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
 }
 
 .settings-group.danger .settings-card {
@@ -1919,7 +1919,7 @@
   color: var(--color-text-muted);
   background: var(--color-surface);
   border: var(--border-thin);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
 }
 
 .activity-log-list {
@@ -1931,7 +1931,7 @@
   list-style: none;
   background: var(--color-surface);
   border: var(--border-thin);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
 }
 
 .activity-log-list:empty {
