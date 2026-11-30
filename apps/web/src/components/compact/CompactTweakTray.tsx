@@ -339,7 +339,7 @@ function ParametersPage(props: CompactTweakTrayProps) {
           ))}
         </ul>
       ) : (
-        <p className="compact-page-note">No parameters to adjust.</p>
+        <p className="compact-page-note">No parameters yet</p>
       )}
     </>
   );

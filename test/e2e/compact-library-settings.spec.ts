@@ -9,7 +9,11 @@ import {
   toUserId,
   type ProjectDocument
 } from '@openzcad/shared';
-import { dropTapAfterFling } from './compactHelpers';
+import {
+  compactModePill,
+  dropTapAfterFling,
+  openCompactSearch
+} from './compactHelpers';
 import { expect, stubAnonymousApi, stubApi, test } from './openzcad-fixtures';
 import {
   createE2eeServer,
@@ -194,11 +198,9 @@ const tile = (page: Page, name: string) =>
     has: page.getByRole('button', { name: new RegExp(`^${name},`) })
   });
 
-/** Runs a command from the header's search, full-screen, by taps. */
+/** Runs a command from More › Search, full-screen, by taps. */
 async function runCommand(page: Page, name: string) {
-  await page
-    .getByRole('button', { name: 'Open the command bar', exact: true })
-    .tap();
+  await openCompactSearch(page, { tap: true });
   const field = page.getByRole('combobox', { name: 'Search commands' });
   await expect(field).toBeVisible();
   await field.fill(name);
@@ -383,9 +385,7 @@ for (const size of SIZES) {
       });
       await demo.scrollIntoViewIfNeeded();
       await demo.tap();
-      await expect(
-        page.getByRole('group', { name: 'Workspace mode' })
-      ).toBeVisible({ timeout: 120_000 });
+      await expect(compactModePill(page)).toBeVisible({ timeout: 120_000 });
     }
   );
 
@@ -435,11 +435,9 @@ for (const size of SIZES) {
     await sheet.getByRole('button', { name: 'Export STEP', exact: true }).tap();
     expect((await download).suggestedFilename()).toMatch(/\.step$/i);
 
-    // Account storage opens Settings on Account itself, not on its list.
+    // Storage opens Settings on Account itself, not on its list.
     sheet = await openProjectSheet(page, 'Sheet renamed');
-    await sheet
-      .getByRole('button', { name: 'Account storage', exact: true })
-      .tap();
+    await sheet.getByRole('button', { name: 'Storage', exact: true }).tap();
     const settings = page.getByRole('dialog', {
       name: 'Settings',
       exact: true
@@ -453,12 +451,10 @@ for (const size of SIZES) {
     await settings.getByRole('button', { name: /^Close settings/ }).tap();
     await expect(settings).toHaveCount(0);
 
-    // Duplicate project, which the regular workspace has no button for: the
+    // Duplicate, which the regular workspace has no button for: the
     // copy takes the name the project has now, not the library's old one.
     sheet = await openProjectSheet(page, 'Sheet renamed');
-    await sheet
-      .getByRole('button', { name: 'Duplicate project', exact: true })
-      .tap();
+    await sheet.getByRole('button', { name: 'Duplicate', exact: true }).tap();
     await backToLibrary(page);
     await expect
       .poll(
@@ -597,9 +593,7 @@ for (const size of SIZES) {
 
     // The command search, full-screen under the header.
     await newProject(page, 'Search part');
-    await page
-      .getByRole('button', { name: 'Open the command bar', exact: true })
-      .tap();
+    await openCompactSearch(page, { tap: true });
     await expect(
       page.getByRole('combobox', { name: 'Search commands' })
     ).toBeVisible();
@@ -640,7 +634,7 @@ for (const size of SIZES) {
     await guide.getByRole('button', { name: 'Expand modeling guide' }).tap();
     await settled(page);
     const open = await expectOnScreen(page, guide);
-    // Clear of the header, the tabs and the undo pair.
+    // Clear of the header, the panel bar and the undo pair.
     for (const selector of [
       '.compact-header',
       '.compact-tabs',
@@ -663,7 +657,7 @@ for (const size of SIZES) {
     await page.getByRole('button', { name: 'More', exact: true }).tap();
     await page
       .locator('.compact-sheet')
-      .getByRole('button', { name: 'Modeling guide' })
+      .getByRole('button', { name: 'Guide', exact: true })
       .tap();
     await expect(guide).toBeVisible();
     await expectOnScreen(page, guide);
@@ -1047,9 +1041,7 @@ test(
     await holdCopies(page, listing.out);
 
     const sheet = await openProjectSheet(page, 'Race part');
-    await sheet
-      .getByRole('button', { name: 'Duplicate project', exact: true })
-      .tap();
+    await sheet.getByRole('button', { name: 'Duplicate', exact: true }).tap();
     await backToLibrary(page);
     const copies = copyTiles(page, 'Race part (copy)');
     await expect(copies).toHaveCount(1, { timeout: 60_000 });
@@ -1076,9 +1068,7 @@ test(
     const listing = await holdAccountListing(page);
     await holdCopies(page, listing.out);
     const sheet = await openProjectSheet(page, 'Pair part');
-    await sheet
-      .getByRole('button', { name: 'Duplicate project', exact: true })
-      .tap();
+    await sheet.getByRole('button', { name: 'Duplicate', exact: true }).tap();
     await backToLibrary(page);
     const first = copyTiles(page, 'Pair part (copy)');
     await expect(first).toHaveCount(1, { timeout: 60_000 });
@@ -1128,9 +1118,7 @@ test(
           ((await response.json()) as { document: ProjectDocument }).document
       );
     const sheet = await openProjectSheet(page, 'Cloud part');
-    await sheet
-      .getByRole('button', { name: 'Duplicate project', exact: true })
-      .tap();
+    await sheet.getByRole('button', { name: 'Duplicate', exact: true }).tap();
     await backToLibrary(page);
     const copy = await copied;
     const copyTile = copyTiles(page, 'Cloud part (copy)');
@@ -1213,9 +1201,7 @@ test(
     });
 
     const sheet = await openProjectSheet(page, 'Stalled part');
-    await sheet
-      .getByRole('button', { name: 'Duplicate project', exact: true })
-      .tap();
+    await sheet.getByRole('button', { name: 'Duplicate', exact: true }).tap();
     await asked;
     await backToLibrary(page);
     await expect(tile(page, 'Listing marker')).toBeVisible({
@@ -1261,9 +1247,7 @@ test(
           ((await response.json()) as { document: ProjectDocument }).document
       );
     const sheet = await openProjectSheet(page, 'Gone part');
-    await sheet
-      .getByRole('button', { name: 'Duplicate project', exact: true })
-      .tap();
+    await sheet.getByRole('button', { name: 'Duplicate', exact: true }).tap();
     const copy = await copied;
     await page.route(
       `**/api/projects/${encodeURIComponent(copy.projectId)}`,

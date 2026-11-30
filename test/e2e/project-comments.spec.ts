@@ -95,7 +95,7 @@ test(
     await expect(panel).toContainText('No comments yet');
     await panel.getByRole('button', { name: 'Add comment' }).click();
     await expect(panel.getByRole('status')).toContainText(
-      'Click a point on the model'
+      'Click the model to pin your comment'
     );
     // A drag across empty space neither box-selects nor places anything:
     // while placing, a press is the placement and nothing else.
@@ -108,7 +108,7 @@ test(
     });
     await page.mouse.up();
     await expect(panel.getByRole('status')).toContainText(
-      'Click a point on the model'
+      'Click the model to pin your comment'
     );
     await expect(
       panel.getByRole('textbox', { name: 'New comment' })

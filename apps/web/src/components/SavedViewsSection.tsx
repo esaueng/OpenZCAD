@@ -216,7 +216,7 @@ export function SavedViewsSection({
         disabled={full}
         title={
           full
-            ? `A project keeps up to ${MAX_SAVED_VIEWS} saved views. Delete one to save another.`
+            ? `Limit is ${MAX_SAVED_VIEWS} saved views. Delete one to save another.`
             : 'Save the camera, projection, display mode and section'
         }
         onClick={save}

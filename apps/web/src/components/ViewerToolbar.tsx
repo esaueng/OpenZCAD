@@ -900,7 +900,7 @@ export function ViewerToolbar({
           description={
             moreShown
               ? 'Back to the short rail'
-              : 'Measure, grid, projection, orbit, section, display, views and panel layout'
+              : 'Measure, grid, section, display and more'
           }
         >
           <button

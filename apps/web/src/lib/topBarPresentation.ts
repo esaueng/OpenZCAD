@@ -42,25 +42,25 @@ export const WORKSPACE_MODE_OPTIONS: ReadonlyArray<{
   {
     mode: 'view',
     label: 'View',
-    hint: 'Read the model. Measure, orbit, inspect — nothing changes.',
+    hint: 'Orbit, measure and inspect. Nothing changes.',
     Icon: Eye
   },
   {
     mode: 'tweak',
     label: 'Tweak',
-    hint: 'Adjust parameters and export. The design itself stays locked.',
+    hint: 'Change parameters and export. The design stays locked.',
     Icon: SlidersHorizontal
   },
   {
     mode: 'build',
     label: 'Build',
-    hint: 'Full modeling workspace. Sketch, features, history.',
+    hint: 'Sketch, features and history.',
     Icon: Box
   },
   {
     mode: 'assemble',
     label: 'Assemble',
-    hint: 'Join bodies with joints and move them. The model itself stays locked.',
+    hint: 'Join bodies and move them. The model stays locked.',
     Icon: Cog
   },
   {
@@ -68,7 +68,7 @@ export const WORKSPACE_MODE_OPTIONS: ReadonlyArray<{
     // A verb like its neighbours, and no wider than them: the segments are
     // equal, so the longest label sets the whole switch's width.
     label: 'Draw',
-    hint: 'Lay out drawing sheets and export PDF or SVG. The model stays read-only.',
+    hint: 'Drawing sheets and PDF or SVG export.',
     Icon: DraftingCompass
   }
 ];

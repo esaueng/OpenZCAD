@@ -176,7 +176,7 @@ test('analyzes independent raised features and runs their direct action without 
     .getByRole('button', { name: 'Analyze selected geometry', exact: true })
     .click();
   await expect(
-    page.getByText('Analysis complete.', { exact: false })
+    page.getByText('Analysis done.', { exact: false })
   ).toBeVisible({ timeout: 60_000 });
   await page.locator('.assistant-edit-catalog summary').click();
   await page.getByRole('button', { name: /raised-feature visibility/ }).click();

@@ -145,27 +145,41 @@ describe('the compact project sheet', () => {
       'Properties',
       'Share',
       'Comments',
-      'Duplicate project',
-      'Save revision',
-      'Save revision as…',
+      // The shared commands under the phone's short names (shortLabels.ts).
+      'Duplicate',
+      'Save',
+      'Save as',
       'Export STEP',
       'Export IGES',
-      'Export mesh…',
+      'Export mesh',
       'Export project',
-      'Import CAD files…',
-      'Import project…',
+      'Import CAD',
+      'Import project',
       'Export something new',
-      'Archive local sources',
-      'Account storage',
+      'Archive sources',
+      'Storage',
       'bracket.step'
     ]) {
       expect(page.getByRole('button', { name: label }), label).toBeVisible();
     }
+    // The long names, and their trailing "…", are the command bar's alone.
+    for (const label of [
+      'Duplicate project',
+      'Save revision',
+      'Save revision as…',
+      'Export mesh…',
+      'Import CAD files…',
+      'Archive local sources',
+      'Account storage'
+    ]) {
+      expect(page.queryByRole('button', { name: label }), label).toBeNull();
+    }
     // The header's own back button, and the units row, stand for these.
     expect(page.queryByRole('button', { name: 'Back to projects' })).toBeNull();
-    expect(
-      page.queryByRole('button', { name: 'Show lengths in centimetres' })
-    ).toBeNull();
+    expect(page.queryByRole('button', { name: 'All projects' })).toBeNull();
+    for (const label of ['Show lengths in centimetres', 'Use centimetres']) {
+      expect(page.queryByRole('button', { name: label }), label).toBeNull();
+    }
     for (const group of ['Revisions', 'Export', 'Import', 'Units', 'Other']) {
       expect(page.getByRole('heading', { name: group })).toBeVisible();
     }
@@ -216,8 +230,8 @@ describe('the compact project sheet', () => {
       ['Properties', sheet.onProperties],
       ['Share', sheet.share!.run],
       ['Comments', sheet.onComments],
-      ['Account storage', sheet.onStorage],
-      ['Archive local sources', sheet.archiveLocalSources!.run],
+      ['Storage', sheet.onStorage],
+      ['Archive sources', sheet.archiveLocalSources!.run],
       ['Export IGES', sheet.exportIges!.run],
       ['bracket.step', sheet.storedFiles[0]!.download]
     ] as const) {
@@ -288,12 +302,12 @@ describe('the compact project sheet', () => {
       'Share',
       'Comments',
       'Export IGES',
-      'Archive local sources',
-      'Account storage'
+      'Archive sources',
+      'Storage'
     ]) {
       expect(page.queryByRole('button', { name: label }), label).toBeNull();
     }
-    expect(page.getByText('No stored files yet.')).toBeVisible();
+    expect(page.getByText('No files yet')).toBeVisible();
   });
 
   it('reaches the project sheet from More, beside the File drill-in', async () => {
@@ -309,7 +323,7 @@ describe('the compact project sheet', () => {
     const props = chrome();
     render(shell(props));
     fireEvent.click(await screen.findByRole('button', { name: 'More' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Modeling guide' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guide' }));
     expect(props.onGuide).toHaveBeenCalledTimes(1);
   });
 
@@ -320,8 +334,12 @@ describe('the compact project sheet', () => {
       await screen.findByRole('button', { name: 'Close the command bar' })
     );
     expect(props.onCloseSearch).toHaveBeenCalledTimes(1);
+    // The way in is More's Search row, never a second header button.
+    const header = document.querySelector<HTMLElement>('.compact-header')!;
     expect(
-      screen.queryByRole('button', { name: 'Open the command bar' })
+      within(header).queryByRole('button', {
+        name: /^(Search|Open the command bar)$/
+      })
     ).toBeNull();
   });
 });
@@ -347,7 +365,7 @@ describe('slice 10 compact entries open by taps', () => {
     },
     'project-duplicate': async () => {
       const page = within(await openProjectSheet());
-      fireEvent.click(page.getByRole('button', { name: 'Duplicate project' }));
+      fireEvent.click(page.getByRole('button', { name: 'Duplicate' }));
       return () =>
         expect(
           FILE_COMMANDS.find((row) => row.id === 'project-duplicate')!.run
@@ -379,16 +397,16 @@ describe('slice 10 compact entries open by taps', () => {
         }
       ])
     ),
+    // The command bar: More's first row, Search (the header's mode menu
+    // took its button).
     'command-slash': async (props) => {
-      fireEvent.click(
-        await screen.findByRole('button', { name: 'Open the command bar' })
-      );
+      fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
       return () => expect(props.onSearch).toHaveBeenCalledTimes(1);
     },
     'assistant-toggle': async (props) => {
-      fireEvent.click(
-        await screen.findByRole('button', { name: 'Open the command bar' })
-      );
+      fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
       return () => expect(props.onSearch).toHaveBeenCalledTimes(1);
     }
   };

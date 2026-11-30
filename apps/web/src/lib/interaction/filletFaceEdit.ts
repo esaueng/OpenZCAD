@@ -164,13 +164,13 @@ export function canRemoveImportedBlendFace(
 }
 
 export const IMPORTED_BLEND_REMOVABLE_NOTICE =
-  'STEP stores topology, not native Fillet history, so this radius is read-only. Use Remove selected feature for a validated direct edit, then recreate the detail as a native Fillet; Undo restores the imported body.';
+  'Imported blend: the radius is read-only. Remove it, then add a native Fillet. Undo restores it.';
 
 export const IMPORTED_BLEND_READ_ONLY_NOTICE =
-  'This radius is read-only because STEP stores topology, not native Fillet history. The exact kernel has not proved a safe edit path for this face; recreate the detail as a native Fillet to make its radius editable.';
+  'Imported blend: the radius is read-only. Recreate it as a native Fillet to edit it.';
 
 export const IMPORTED_BLEND_EDITABLE_NOTICE =
-  'This analytic STEP blend can be resized by the exact kernel. The edit is stored as replayable history; unsupported band geometry is refused without changing the body.';
+  'The exact kernel can resize this imported blend. Unsupported shapes are refused.';
 
 export interface ImportedBlendSnapshot {
   surfaceClass: 'torus' | 'cylinder';

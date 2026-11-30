@@ -226,8 +226,7 @@ export function StorageUsagePanel({
       ) : (
         <div className="storage-panel-note">
           <span>
-            Projects are kept in this browser. Sign in to keep them in your
-            account, on every device.
+            Projects stay in this browser. Sign in to use them anywhere.
           </span>
         </div>
       )}

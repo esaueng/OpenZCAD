@@ -253,7 +253,7 @@ export function TweakPanel({
         {share && (
           <Tooltip
             label="Make a copy"
-            description="Copy this shared model into a project of your own — parameters, history and all — and edit it in Build mode"
+            description="Copy it into your own project to edit in Build"
           >
             <button
               type="button"

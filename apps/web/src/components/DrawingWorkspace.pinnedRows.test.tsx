@@ -1656,7 +1656,10 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     // Known as soon as the sheet is out of date (#2439), with no Update.
     const reason = narrowUnbuildableReason('Update the sheet to export it');
     await screen.findByText(
-      (text) => reason.test(text.replace(/ Export now writes .*$/, '')),
+      (text) =>
+        reason.test(
+          text.replace(/ Export uses the sheet as last drawn\.$/, '')
+        ),
       { selector: 'p, span, div' }
     );
     // No fence is saved: the sheet stays as it was last verified, and its

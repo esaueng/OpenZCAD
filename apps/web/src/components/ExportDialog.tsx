@@ -851,12 +851,7 @@ export function ExportDialog({
         )}
         <fieldset className="export-dialog-group">
           <legend>Format</legend>
-          {stlOnly && (
-            <p>
-              This selection includes mesh references. Export their original
-              facets as STL.
-            </p>
-          )}
+          {stlOnly && <p>Mesh references export as STL only.</p>}
           {FORMAT_OPTIONS.map((option) => (
             <label key={option.format} className="export-dialog-option">
               {/* Named by the format alone, with the hint as its description,
@@ -1052,10 +1047,7 @@ export function ExportDialog({
             </button>
           </header>
           {stlOnly && (
-            <p>
-              Printability checking requires a CAD shell and is unavailable for
-              mesh references.
-            </p>
+            <p>Mesh references can’t be checked; that needs a CAD shell.</p>
           )}
           {freshReport ? (
             <p className="export-dialog-measure" role="status">
@@ -1095,7 +1087,7 @@ export function ExportDialog({
               <p>
                 {freshReport.refined === 'still-over'
                   ? `Meshed as tight as ${freshReport.meshDeflection} mm, it still measures over the ${freshReport.deflection} mm allowed. Choose a finer quality, or accept the deviation to export.`
-                  : `The mesh strays further from the model than the ${freshReport.deflection} mm you chose. Refine it to remesh tighter until it fits, or accept the deviation to export it as it is.`}
+                  : `The mesh is off by more than the ${freshReport.deflection} mm you chose. Refine it, or accept the deviation to export as is.`}
               </p>
               <div className="export-dialog-overlimit-actions">
                 {tighterMeshDeflection(
@@ -1174,10 +1166,10 @@ export function ExportDialog({
           {freshReport ? null : (
             <p className="export-dialog-hint">
               {staleReason === 'scope'
-                ? 'The bodies being exported changed — re-check to see the new verdict.'
+                ? 'The bodies changed. Check again to update.'
                 : staleReason === 'quality'
-                  ? 'Quality changed — re-check to see the new verdict.'
-                  : 'Optional: verify every body meshes watertight before exporting.'}
+                  ? 'Quality changed. Check again to update.'
+                  : 'Optional: check every body is watertight first.'}
             </p>
           )}
         </section>

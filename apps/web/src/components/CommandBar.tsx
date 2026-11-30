@@ -155,7 +155,7 @@ function completionOf(typed: string, command: PaletteCommand | undefined) {
  */
 export function noMatchMessage(typed: string): string {
   const words = typed.trim();
-  return `No command matches “${words}”. Clear the field and press ↓ to list every command, or search “help” for the keyboard shortcuts.`;
+  return `No command matches “${words}”. Clear it and press ↓ to list all, or search “help”.`;
 }
 
 /**

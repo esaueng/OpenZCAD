@@ -54,7 +54,9 @@ test(
 
     const input = page.getByLabel('Print clearance', { exact: true });
     await expect(input).toHaveValue('');
-    await expect(page.getByText(/Radial gap for printed fits/)).toBeVisible();
+    await expect(
+      page.getByText(/Radial gap for printed threads and gears/)
+    ).toBeVisible();
 
     // An angle is refused, and what was typed stays to be corrected.
     await input.fill('5 deg');
@@ -67,7 +69,7 @@ test(
     await input.fill('0.15 mm');
     await input.press('Enter');
     await expect(
-      page.getByText('0.15 mm radial gap for threads and gears', {
+      page.getByText('0.15 mm radial gap for printed threads and gears', {
         exact: false
       })
     ).toBeVisible();

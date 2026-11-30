@@ -74,8 +74,7 @@ export function ImportUnitsDialog({
           Units for {fileName}
         </h2>
         <p id="import-units-scope" className="export-dialog-scope">
-          This file does not say what unit its numbers are in. Choose how to
-          read them.
+          This file doesn&apos;t say its unit. Choose one.
         </p>
         <fieldset className="export-dialog-group">
           <legend>Read the file as</legend>

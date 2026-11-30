@@ -64,7 +64,7 @@ describe('DiagnosticsPanel', () => {
       screen.getByText('1 step uses a fragile selection.')
     ).toHaveAttribute(
       'title',
-      'Fillet 2: these picks have no stable name and may need re-picking if earlier steps change.'
+      'Fillet 2: these picks may need re-picking if earlier steps change.'
     );
     render(<DiagnosticsPanel warnings={[]} document={box} />);
     expect(screen.getAllByText(/fragile selection/)).toHaveLength(1);

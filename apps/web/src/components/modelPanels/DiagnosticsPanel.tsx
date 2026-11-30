@@ -30,7 +30,7 @@ export function DiagnosticsPanel({
     return summary
       ? {
           summary,
-          detail: `${steps.map((step) => step.featureName).join(', ')}: these picks have no stable name and may need re-picking if earlier steps change.`
+          detail: `${steps.map((step) => step.featureName).join(', ')}: these picks may need re-picking if earlier steps change.`
         }
       : null;
   }, [document]);

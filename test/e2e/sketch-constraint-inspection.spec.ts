@@ -500,10 +500,7 @@ test('explains a refused solver collapse without inventing a conflicting row', a
     constraints.getByText('Solve failed', { exact: true })
   ).toBeVisible();
   await expect(
-    constraints.getByText(
-      'The solver did not identify a conflicting constraint.',
-      { exact: false }
-    )
+    constraints.getByText('No single conflict found.', { exact: false })
   ).toBeVisible();
   await expect(constraints.locator('.sketch-constraint-list > li')).toHaveCount(
     1

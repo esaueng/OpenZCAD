@@ -149,7 +149,7 @@ test('failed account listing finishes refresh with the saved device library', as
   ).toBeVisible();
   await expect(page.getByText('Account unavailable')).toHaveAttribute(
     'title',
-    /Cloud project status is temporarily unavailable\./
+    /Can’t reach your account right now\./
   );
   await expect(
     page.getByRole('status', { name: 'Loading library' })

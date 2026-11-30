@@ -88,7 +88,9 @@ describe('MeasurementDock', () => {
       screen.queryByRole('group', { name: 'Measurement type' })
     ).toBeNull();
     expect(
-      screen.getByText(/Pick an edge, face, hole or body to measure it/)
+      screen.getByText(
+        /Pick an edge, face, hole or body\. Pick a second to compare/
+      )
     ).toHaveAttribute('aria-live', 'polite');
     expect(screen.getByText('Pick A empty')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Keep/ })).toBeNull();

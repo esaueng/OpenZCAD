@@ -2637,7 +2637,8 @@
   font-size: var(--fs-sm);
 }
 
-.share-link-option > .sharing-hint {
+.share-link-option > .sharing-hint,
+.share-link-option > .more-text {
   grid-column: 1 / -1;
 }
 

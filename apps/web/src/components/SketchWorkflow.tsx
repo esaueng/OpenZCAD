@@ -165,10 +165,7 @@ export function SketchWorkflow(props: SketchWorkflowProps) {
         </p>
       )}
       {/* The Shift hint is the palette's footer, under the settings. */}
-      <p className="muted">
-        Select geometry to edit dimensions. Finish Sketch keeps completed
-        geometry.
-      </p>
+      <p className="muted">Select geometry to edit its dimensions.</p>
     </section>
   );
 }

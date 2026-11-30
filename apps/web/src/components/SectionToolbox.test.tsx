@@ -176,7 +176,7 @@ describe('overlap inside the cut (M09 display-only slice)', () => {
   it('names the bodies and labels the highlight as display evidence', () => {
     overlapping();
     expect(screen.getByRole('note')).toHaveTextContent(
-      'Overlap in this cut: Plate and Pin (about 12.5 mm²). Display evidence from the meshes on screen, not an exact clash check.'
+      'Overlap in this cut: Plate and Pin (about 12.5 mm²). From the screen mesh, not an exact clash check.'
     );
   });
 
@@ -192,7 +192,7 @@ describe('overlap inside the cut (M09 display-only slice)', () => {
         'in'
       )
     ).toBe(
-      'Overlap in this cut: A1 and B1 (about 1 in²); A2 and B2 (about 2 in²); A3 and B3 (about 3 in²), and 2 more. Display evidence from the meshes on screen, not an exact clash check.'
+      'Overlap in this cut: A1 and B1 (about 1 in²); A2 and B2 (about 2 in²); A3 and B3 (about 3 in²), and 2 more. From the screen mesh, not an exact clash check.'
     );
     expect(describeSectionOverlap([], 'mm')).toBeNull();
   });

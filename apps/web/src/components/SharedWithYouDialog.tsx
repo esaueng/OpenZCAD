@@ -106,7 +106,7 @@ const notFound = (error: unknown) =>
   (error as { status?: unknown })?.status === 404;
 
 const NO_LONGER_VALID =
-  'This invitation is no longer valid: it was cancelled, it expired or someone else accepted it. Ask the owner to invite you again.';
+  'This invitation is no longer valid. Ask the owner to invite you again.';
 
 /**
  * "Shared with you" (L11 plan of 2026-11-25, §3.2): what an
@@ -505,8 +505,8 @@ export function SharedWithYouDialog({
     case 'signed-out':
       body = (
         <p>
-          Someone shared an end-to-end encrypted project with you. Sign in with
-          the email address the invitation went to, to open it.
+          Someone shared an encrypted project with you. Sign in with the invited
+          email to open it.
         </p>
       );
       footer = (
@@ -522,8 +522,8 @@ export function SharedWithYouDialog({
       body = (
         <>
           <p>
-            Someone shared an end-to-end encrypted project with you. Turn on
-            encryption to open it.
+            Someone shared an encrypted project with you. Turn on encryption to
+            open it.
           </p>
           {setupError ? <p role="alert">{setupError}</p> : null}
         </>
@@ -544,8 +544,8 @@ export function SharedWithYouDialog({
     case 'locked':
       body = (
         <p>
-          Someone shared an end-to-end encrypted project with you. Unlock
-          encryption on this device to open it.
+          Someone shared an encrypted project with you. Unlock encryption on
+          this device to open it.
         </p>
       );
       footer = (

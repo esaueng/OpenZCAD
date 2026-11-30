@@ -414,7 +414,7 @@ describe('CompactDrawTray (U12 slice 9)', () => {
     const onUpdate = vi.fn();
     const onExport = vi.fn();
     const warning =
-      'The model changed since this sheet was drawn. Update it to redraw the views. Export now writes this sheet as drawn, before the latest model change.';
+      'The model changed. Update to redraw the views. Export uses the sheet as last drawn.';
     const sheet = content({
       exports: {
         reason: null,

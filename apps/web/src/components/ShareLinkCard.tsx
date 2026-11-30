@@ -3,11 +3,14 @@ import type { ReactNode } from 'react';
 import { ChevronDown, Copy, Link2 } from 'lucide-react';
 import type { ProjectShareLinkMode } from '@openzcad/shared';
 import { StableLabel } from './StableLabel';
+import { MoreText } from './MoreText';
 import {
   SHARE_LINK_MODE_HINT,
   SHARE_LINK_NO_HISTORY_HINT,
   SHARE_LINK_NO_HISTORY_MODE_HINT,
+  SHARE_LINK_NO_HISTORY_MORE,
   SHARE_LINK_NO_HISTORY_TWEAK_HINT,
+  SHARE_LINK_NO_HISTORY_TWEAK_MORE,
   ShareLinkModePicker
 } from './ShareLinkModePicker';
 
@@ -347,7 +350,7 @@ function QuickShareLink({
       ) : (
         <p id={hintId} className="sharing-hint">
           {canExcludeHistory
-            ? 'View only, the model as it is now without its history.'
+            ? 'View only, as it is now, without history.'
             : 'View only.'}
         </p>
       )}
@@ -450,6 +453,12 @@ function ShareLinkOptionsCard({
                   ? SHARE_LINK_NO_HISTORY_TWEAK_HINT
                   : SHARE_LINK_NO_HISTORY_HINT
             }
+            {...(!history && {
+              more:
+                mode === 'tweak'
+                  ? SHARE_LINK_NO_HISTORY_TWEAK_MORE
+                  : SHARE_LINK_NO_HISTORY_MORE
+            })}
             checked={history}
             disabled={disabled}
             onChange={(next) => {
@@ -496,6 +505,7 @@ function ShareLinkOption({
   id,
   label,
   hint,
+  more,
   checked,
   disabled,
   onChange
@@ -503,6 +513,8 @@ function ShareLinkOption({
   id: string;
   label: string;
   hint: string;
+  /** Detail behind the hint, under a More toggle. */
+  more?: string;
   checked: boolean;
   disabled: boolean;
   onChange(checked: boolean): void;
@@ -524,6 +536,7 @@ function ShareLinkOption({
       <p id={`${id}-hint`} className="sharing-hint">
         {hint}
       </p>
+      {more ? <MoreText>{more}</MoreText> : null}
     </div>
   );
 }

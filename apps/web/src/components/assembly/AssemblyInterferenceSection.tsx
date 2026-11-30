@@ -269,7 +269,7 @@ export function AssemblyInterferenceSection({
       {stale ? (
         <p className="assembly-interference-stale">
           <TriangleAlert size={12} aria-hidden="true" />
-          Out of date: the parts or their positions changed since this check.
+          Out of date: parts moved since this check.
         </p>
       ) : notFinal ? (
         <p className="assembly-interference-stale">

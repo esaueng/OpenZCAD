@@ -25,12 +25,75 @@ export async function expectCompactWorkspace(page: Page) {
   await expect(page.locator('.app-shell[data-shell="compact"]')).toBeVisible({
     timeout: 60_000
   });
-  await expect(page.getByRole('group', { name: 'Workspace mode' })).toBeVisible(
-    { timeout: 60_000 }
-  );
+  await expect(compactModePill(page)).toBeVisible({ timeout: 60_000 });
   await expect(page.locator('.viewer-host canvas')).toBeVisible({
     timeout: 60_000
   });
+}
+
+/**
+ * The header's mode pill, named `Workspace mode: <current mode>`. The
+ * bottom bar is the panels'; the mode is switched from the menu this opens.
+ */
+export function compactModePill(page: Page): Locator {
+  return page
+    .locator('.compact-header')
+    .getByRole('button', { name: /^Workspace mode: / });
+}
+
+/** The header's open mode menu. */
+export function compactModeMenu(page: Page): Locator {
+  return page.getByRole('menu', { name: 'Workspace mode' });
+}
+
+/**
+ * One mode's item in the open mode menu, found by its label alone (its
+ * accessible name also carries the mode's one-line hint).
+ */
+export function compactModeItem(page: Page, label: string): Locator {
+  return compactModeMenu(page)
+    .getByRole('menuitemradio')
+    .filter({
+      has: page.locator('.compact-mode-item-label', {
+        hasText: new RegExp(`^${label}$`)
+      })
+    });
+}
+
+/**
+ * Switches the compact workspace's mode as a phone does: the header's pill,
+ * then the mode's item. The menu closes and the pill names the new mode.
+ */
+export async function chooseCompactMode(
+  page: Page,
+  label: string,
+  { tap = false }: { tap?: boolean } = {}
+) {
+  const pill = compactModePill(page);
+  await (tap ? pill.tap() : pill.click());
+  await expect(compactModeMenu(page)).toBeVisible();
+  const item = compactModeItem(page, label);
+  await (tap ? item.tap() : item.click());
+  await expect(compactModeMenu(page)).toHaveCount(0);
+  await expect(pill).toHaveAccessibleName(`Workspace mode: ${label}`);
+}
+
+/**
+ * Opens the workspace's command bar as a phone does: More, then its first
+ * row, Search (the header has no search button of its own).
+ */
+export async function openCompactSearch(
+  page: Page,
+  { tap = false }: { tap?: boolean } = {}
+) {
+  const more = page
+    .locator('.compact-header')
+    .getByRole('button', { name: 'More', exact: true });
+  await (tap ? more.tap() : more.click());
+  const search = page
+    .locator('.compact-sheet')
+    .getByRole('button', { name: 'Search', exact: true });
+  await (tap ? search.tap() : search.click());
 }
 
 /**

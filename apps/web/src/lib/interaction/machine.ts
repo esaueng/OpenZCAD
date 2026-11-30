@@ -2247,7 +2247,7 @@ export function toolCardFor(
             : state.op === 'resize-cylinder-radius'
               ? `Drag the radial handle or tap the value to set the ${dimensionMode}.`
               : state.target.extrudeFeatureId
-                ? 'Drag the arrow to change the depth, or tap the value to type · click empty space to finish.'
+                ? 'Drag the arrow to set the depth, or tap the value · click away to finish.'
                 : state.target.resizeBodyFeatureId &&
                     !state.target.localFaceOffset
                   ? 'Drag to resize · Tap the value to type.'
@@ -2321,7 +2321,7 @@ export function toolCardFor(
         ...lifecycleHint(
           state,
           state.targets.length > 1
-            ? `Drag any arrow to pull all ${state.targets.length} regions into solids together.`
+            ? `Drag any arrow to extrude all ${state.targets.length} regions.`
             : 'Drag the region to pull it into a solid.'
         )
       };
@@ -2349,18 +2349,18 @@ export function toolCardFor(
               ? 'Select an entity to edit its exact values.'
               : state.session.tool === 'circle'
                 ? state.session.circleMode === 'center-radius'
-                  ? 'Place a center, then set the radius. Hold Shift for free placement.'
+                  ? 'Place a center, then the radius. Shift places freely.'
                   : state.session.circleMode === 'two-point-diameter'
-                    ? 'Place opposite diameter endpoints. Tab cycles overlapping snaps.'
-                    : 'Place three circumference points. Collinear input is rejected.'
+                    ? 'Place both ends of a diameter. Tab cycles snaps.'
+                    : 'Place three points on the circle.'
                 : state.session.tool === 'rectangle'
                   ? (state.session.rectangleMode ?? 'corner') === 'center'
-                    ? 'Place the center, then a corner. The center stays where you put it.'
+                    ? 'Place the center, then a corner.'
                     : state.session.rectangleMode === 'three-point'
                       ? 'Place one side’s two ends, then a third point for the height.'
                       : 'Place two opposite corners. Tab switches width and height.'
                   : state.session.tool === 'polygon'
-                    ? 'Place the center, then a vertex: its distance is the circumradius.'
+                    ? 'Place the center, then a vertex.'
                     : state.session.tool === 'slot'
                       ? 'Place the two end centres, then a point for the radius.'
                       : state.session.tool === 'point'
@@ -2373,7 +2373,7 @@ export function toolCardFor(
                             ? 'Place the center, an axis end, the other radius, then the arc’s start and end.'
                             : 'Place the center, an axis end, then the other radius.'
                           : state.session.tool === 'spline'
-                            ? 'Click the spline’s points. Enter finishes; clicking the first point closes it.'
+                            ? 'Click points. Enter finishes; the first point closes it.'
                             : 'Draw with exact geometry snaps. Esc ends a chain.'
       };
     case 'idle':

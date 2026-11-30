@@ -975,7 +975,7 @@ export function ObjectsPanel({
                   {broken > 0 && !geometryPending ? (
                     <span
                       className="feature-flag error"
-                      title="A linked projection lost its source edge. Open the sketch to re-pick or unlink it."
+                      title="A projection lost its edge. Open the sketch to re-pick or unlink."
                     >
                       broken projection
                     </span>
@@ -1198,7 +1198,7 @@ export function ObjectsPanel({
               title={
                 showConsumed
                   ? 'Hide the earlier bodies this model was built from'
-                  : 'Show the earlier bodies this model was built from — each was combined into a later feature and is no longer separate'
+                  : 'Show the earlier bodies combined into later features'
               }
             >
               <ChevronRight

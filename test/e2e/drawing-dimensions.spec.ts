@@ -342,7 +342,7 @@ test('dimensions a drawing view from the model and follows its Update', async ({
   await mode(page, 'Draw').click();
   const outdated = drawings.locator('.drawing-sync.is-outdated');
   await expect(outdated).toContainText(
-    'The model changed since this sheet was drawn',
+    'The model changed. Update to redraw the views.',
     { timeout: 20_000 }
   );
   await expect(

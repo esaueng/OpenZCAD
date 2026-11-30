@@ -214,6 +214,145 @@
   color: var(--color-accent);
 }
 
+/* ── The header's mode menu ──
+   The bottom bar is the panels'; the mode is a pill beside More that opens
+   a menu of the five, each with what it is for. */
+.compact-header {
+  position: relative;
+}
+
+.compact-mode-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-panel-float) + 2);
+  background: rgb(0 0 0 / 0.12);
+}
+
+.compact-mode-switch {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.compact-mode-button {
+  box-sizing: border-box;
+  height: var(--compact-target);
+  min-width: var(--compact-target);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  font-size: 15px;
+  font-weight: var(--fw-semibold);
+  cursor: pointer;
+}
+
+.compact-mode-button:focus-visible,
+.compact-mode-item:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.compact-mode-chevron {
+  transition: transform 160ms ease-out;
+}
+
+.compact-mode-button[aria-expanded='true'] .compact-mode-chevron {
+  transform: rotate(180deg);
+}
+
+.compact-mode-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: min(280px, calc(100vw - 2 * var(--sp-2)));
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border: var(--border-thin);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-popover);
+  z-index: var(--z-popover);
+  transform-origin: top right;
+  animation: compact-mode-menu-in 140ms ease-out;
+}
+
+@keyframes compact-mode-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(-4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .compact-mode-menu {
+    animation: none;
+  }
+}
+
+.compact-mode-item {
+  box-sizing: border-box;
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--color-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.compact-mode-item > svg {
+  flex: 0 0 auto;
+}
+
+.compact-mode-item:hover {
+  background: var(--color-surface-hover);
+}
+
+.compact-mode-item.active {
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+}
+
+.compact-mode-item:disabled {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
+}
+
+.compact-mode-item-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.compact-mode-item-label {
+  font-size: 15px;
+  font-weight: var(--fw-semibold);
+  line-height: 1.2;
+}
+
+.compact-mode-item-hint {
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--color-text-muted);
+}
+
+.compact-mode-item-check {
+  flex: 0 0 auto;
+}
+
 /* ── Mode tabs ── */
 
 .compact-tabs {
@@ -230,8 +369,8 @@
   transition: opacity 200ms ease-out;
 }
 
-/* Under a full-height sheet the tabs take no taps (the sheet's inert
-   background): they say so, rather than look ready and do nothing. */
+/* The panel bar stays live over a full sheet (it switches the sheet's
+   panel); this dims the bar only if something else ever makes it inert. */
 .compact-tabs[inert] {
   opacity: 0.4;
 }
@@ -2681,6 +2820,21 @@
 }
 
 @container compact-header (max-width: 429.98px) {
+  /* A crowded phone header (a refused edit, a warning count): the mode pill
+     is its icon alone, a finger's width, and its name stays its accessible
+     name; the project name keeps its room. */
+  .compact-header:has(> .compact-refusal-chip, > .compact-warning-badge)
+    :is(.compact-mode-label, .compact-mode-chevron) {
+    display: none;
+  }
+
+  .compact-header:has(> .compact-refusal-chip, > .compact-warning-badge)
+    .compact-mode-button {
+    width: var(--compact-target);
+    justify-content: center;
+    padding: 0;
+  }
+
   .compact-header:has(> .compact-warning-badge) .compact-refusal-chip {
     justify-content: center;
     padding: 0;

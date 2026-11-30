@@ -1327,9 +1327,7 @@ it('distinguishes an unresolved account role from a non-owner role', () => {
     />
   );
   expect(
-    screen.getByText(
-      'Connecting to project sharing. Your cloud access has not been confirmed yet.'
-    )
+    screen.getByText('Checking your access to sharing…')
   ).toBeInTheDocument();
   expect(
     screen.queryByText(
@@ -1450,6 +1448,13 @@ describe('ProjectSharingDialog for an encrypted project (slice 5-3b)', () => {
     fireEvent.click(chip);
     expect(chip).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText(code)).toBeVisible();
+    expect(
+      screen.getByText(
+        'Matching codes mean you both see the same saved version.'
+      )
+    ).toBeVisible();
+    // How to compare is one tap away.
+    fireEvent.click(screen.getByText('How to compare'));
     expect(
       screen.getByText(/compare this code with a collaborator/)
     ).toBeVisible();
