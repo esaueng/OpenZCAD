@@ -634,6 +634,7 @@ import {
 } from './lib/e2ee/useEncryptedMemberRole';
 import { useAssistantConsentGate } from './lib/assistant/consentGate';
 import {
+  answerBuiltInAssistantFromPanel,
   refreshBuiltInAssistantConsent,
   useBuiltInAssistantConsent
 } from './lib/assistant/builtInAssistantConsent';
@@ -16503,18 +16504,22 @@ export function App() {
   /**
    * The answer to the assistant's one-time opt-in, stored as the account's
    * own record (Settings › AI Assistant changes it too), never in its
-   * settings. "Don't use AI" also turns the assistant off, so it leaves the
-   * workspace until the user turns it back on.
+   * settings. A saved "Don't use AI" also turns the assistant off, so it
+   * leaves the workspace until the user turns it back on; until the server
+   * has it, the panel stays open with its save error and Try again.
    */
-  function chooseBuiltInAssistant(allowed: boolean) {
-    void builtInAssistantConsent.choose(allowed);
-    if (!allowed) {
-      const current = appSettingsRef.current;
-      handleAppSettingsChange({
-        ...current,
-        assistant: { ...current.assistant, enabled: false }
-      });
-    }
+  function chooseBuiltInAssistant(answer: boolean | 'retry') {
+    void answerBuiltInAssistantFromPanel(
+      builtInAssistantConsent,
+      answer,
+      () => {
+        const current = appSettingsRef.current;
+        handleAppSettingsChange({
+          ...current,
+          assistant: { ...current.assistant, enabled: false }
+        });
+      }
+    );
   }
 
   function toggleXray() {
@@ -45234,7 +45239,12 @@ export function App() {
                       loading:
                         builtInAssistantConsent.consent === null &&
                         builtInAssistantConsent.error === null,
-                      error: builtInAssistantConsent.error
+                      error: builtInAssistantConsent.error,
+                      saving: builtInAssistantConsent.saving,
+                      onRetry:
+                        builtInAssistantConsent.failedChoice === null
+                          ? undefined
+                          : () => chooseBuiltInAssistant('retry')
                     }
                   : null
               }

@@ -6612,6 +6612,25 @@ export const ASSISTANT_DATA_CONSENT_REQUIRED_CODE =
   'ASSISTANT_DATA_CONSENT_REQUIRED';
 
 /**
+ * `PUT` and `GET /api/settings/assistant-data-consent` refuse with this
+ * code (409) when the answer names another account than the one now signed
+ * in: a tab whose card was shown to an account that has since signed out.
+ * Nothing is read or written; the client reloads for the current account.
+ */
+export const ASSISTANT_DATA_CONSENT_ACCOUNT_MISMATCH_CODE =
+  'ASSISTANT_DATA_CONSENT_ACCOUNT_MISMATCH';
+
+/**
+ * `PUT /api/settings/assistant-data-consent` refuses with this code (409)
+ * when the record has changed since the answer's `expectedRevision`: another
+ * tab or device answered in between. Nothing is written, the body's
+ * `current` is the record the account now holds, and the client shows it, so
+ * an older answer never overwrites a later one.
+ */
+export const ASSISTANT_DATA_CONSENT_CONFLICT_CODE =
+  'ASSISTANT_DATA_CONSENT_CONFLICT';
+
+/**
  * The account's stored answer, as `GET /api/settings/assistant-data-consent`
  * returns it and `PUT` stores it. It is its own server-side record, never
  * part of {@link AppSettings}: a whole-settings save, from any client
@@ -6619,11 +6638,14 @@ export const ASSISTANT_DATA_CONSENT_REQUIRED_CODE =
  * carry one account's answer to another. `version` is the opt-in copy the
  * answer was given to and `updatedAt` when it was given (epoch
  * milliseconds); both are 0 and null while the account is unasked.
+ * `revision` counts the stored answers (0 without one): each write names
+ * the revision it was based on, and applies only while it still holds.
  */
 export interface AssistantDataConsentRecord {
   consent: AssistantDataConsent;
   version: number;
   updatedAt: number | null;
+  revision: number;
 }
 
 /** The body of `PUT /api/settings/assistant-data-consent`. */
@@ -6631,6 +6653,18 @@ export interface UpdateAssistantDataConsentRequest {
   consent: Exclude<AssistantDataConsent, 'unasked'>;
   /** The opt-in copy the answer was given to. */
   version: number;
+  /**
+   * The account the choice was shown to. The Worker refuses the write
+   * ({@link ASSISTANT_DATA_CONSENT_ACCOUNT_MISMATCH_CODE}) when another
+   * account is now signed in.
+   */
+  accountId: string;
+  /**
+   * The record's `revision` the answer was given against. The Worker
+   * applies it only while the record still holds that revision
+   * ({@link ASSISTANT_DATA_CONSENT_CONFLICT_CODE} otherwise).
+   */
+  expectedRevision: number;
 }
 
 /** An answer to an older copy reads as unasked: the account is asked again. */

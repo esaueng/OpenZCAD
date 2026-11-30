@@ -11,12 +11,22 @@
 -- the account answers. `copy_version` is the opt-in copy the answer was given
 -- to (BUILT_IN_ASSISTANT_CONSENT_VERSION); an answer to an older copy reads
 -- as unasked. `updated_at` is when the account last answered (epoch
--- milliseconds). Profile data: it goes with the user on erasure.
+-- milliseconds). `revision` counts the answers stored: each PUT names the
+-- revision it was based on and applies only while the row still holds it
+-- (compare-and-set), so an older answer, from a slow request or another tab,
+-- never overwrites a later one. Profile data: it goes with the user on
+-- erasure.
+--
+-- The Worker writes a row only while the account's users row exists (the
+-- INSERT ... SELECT and UPDATE are conditional on it), so a request that
+-- passed authentication and resumes after full deletion, whose fence is
+-- removed with the last batch, writes nothing.
 CREATE TABLE IF NOT EXISTS ai_data_consents (
   user_id TEXT PRIMARY KEY,
   consent TEXT NOT NULL CHECK (consent IN ('allowed', 'declined')),
   copy_version INTEGER NOT NULL CHECK (copy_version BETWEEN 0 AND 1000),
-  updated_at INTEGER NOT NULL CHECK (updated_at >= 0)
+  updated_at INTEGER NOT NULL CHECK (updated_at >= 0),
+  revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1)
 ) WITHOUT ROWID;
 
 -- Account erasure fences every cloud write before cleanup begins. An UPSERT

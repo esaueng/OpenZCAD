@@ -242,13 +242,26 @@ export function AssistantConnectionSettings({
               body: ASSISTANT_OPT_IN_SENT
             }}
           >
+            {dataConsent.failedChoice !== null ? (
+              // Sends the answer that failed again, never its opposite.
+              <button
+                type="button"
+                className="secondary"
+                disabled={dataConsent.saving}
+                onClick={() => void dataConsent.retry()}
+              >
+                Try again
+              </button>
+            ) : null}
+            {/* The account's answer as the server holds it: a failed
+                opt-out leaves it on, and the hint says so. */}
             <Toggle
               checked={builtInAllowed}
               label="Send requests to the built-in AI"
               disabled={
                 !sessionUserId ||
                 dataConsent.saving ||
-                (dataConsent.consent === null && !dataConsent.error)
+                dataConsent.consent === null
               }
               onChange={(allowed) => void dataConsent.choose(allowed)}
             />

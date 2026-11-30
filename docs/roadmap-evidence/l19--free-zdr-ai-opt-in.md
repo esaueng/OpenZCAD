@@ -18,7 +18,11 @@ Assistant), stored as the account's own record (migration
 `0071_ai_data_consents.sql`, `PUT /api/settings/assistant-data-consent`, with
 its time) rather than in synced settings, so no settings save, stale device or
 other account's sign-in upload can give or restore it; the Worker reads only
-that record and enforces it with `403 ASSISTANT_DATA_CONSENT_REQUIRED`. Strict
+that record and enforces it with `403 ASSISTANT_DATA_CONSENT_REQUIRED`. Each
+answer names the account it was shown to and the revision it was based on, is
+applied by compare-and-set only while that account is signed in and its users
+row exists, and is saved one at a time with Try again resending the same
+answer. Strict
 ZDR also needs the deployment's OpenRouter account set to "ZDR only" (Safety
 Retention excluded), which no request parameter can do.
 Plans, About, Settings, the privacy policy and the docs say all built-in AI is

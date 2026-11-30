@@ -73,6 +73,8 @@ import { shareCapabilityPathname } from './shareCapability';
 import { serveAssetFallback } from './assetFallback';
 import {
   ASSISTANT_DATA_CONSENT_ROUTE,
+  assistantDataConsentAccountMismatch,
+  assistantDataConsentConflict,
   parseAssistantDataConsentRequest,
   readAssistantDataConsent,
   writeAssistantDataConsent
@@ -2510,14 +2512,30 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   // The built-in assistant's opt-in, its own record: only the explicit
   // "Use AI" / "Don't use AI" answer writes it, never a settings save.
   if (pathname === ASSISTANT_DATA_CONSENT_ROUTE) {
+    // Both name the account the client shows the answer for: a tab left
+    // open on an account that has since signed out is refused, never
+    // shown or given this account's answer.
     if (request.method === 'GET') {
-      return json(await readAssistantDataConsent(env.DB, userId));
+      return (
+        assistantDataConsentAccountMismatch(
+          userId,
+          new URL(request.url).searchParams.get('accountId')
+        ) ?? json(await readAssistantDataConsent(env.DB, userId))
+      );
     }
     if (request.method === 'PUT') {
       const answer = parseAssistantDataConsentRequest(
         await readJsonBody(request)
       );
-      return json(await writeAssistantDataConsent(env.DB, userId, answer));
+      const mismatch = assistantDataConsentAccountMismatch(
+        userId,
+        answer.accountId
+      );
+      if (mismatch) return mismatch;
+      const written = await writeAssistantDataConsent(env.DB, userId, answer);
+      return written.ok
+        ? json(written.record)
+        : assistantDataConsentConflict(written.current);
     }
   }
 

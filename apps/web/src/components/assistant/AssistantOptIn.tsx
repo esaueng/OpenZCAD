@@ -20,14 +20,20 @@ export function AssistantOptIn({
   provider,
   model,
   error = null,
-  onChoose
+  saving = false,
+  onChoose,
+  onRetry
 }: {
   zeroDataRetention: boolean;
   provider: string;
   model: string;
   /** Why the account's answer could not be read or saved. */
   error?: string | null;
+  /** An answer is being saved: neither choice is taken meanwhile. */
+  saving?: boolean;
   onChoose(allowed: boolean): void;
+  /** Sends the answer whose save failed again; absent when none did. */
+  onRetry?: () => void;
 }) {
   const titleId = useId();
   return (
@@ -48,10 +54,23 @@ export function AssistantOptIn({
           {error}
         </p>
       ) : null}
+      {onRetry ? (
+        <div className="assistant-optin-actions">
+          <button
+            type="button"
+            className="secondary"
+            disabled={saving}
+            onClick={onRetry}
+          >
+            Try again
+          </button>
+        </div>
+      ) : null}
       <div className="assistant-optin-actions">
         <button
           type="button"
           className="secondary"
+          disabled={saving}
           onClick={() => onChoose(false)}
         >
           {ASSISTANT_OPT_IN_DECLINE}
@@ -59,6 +78,7 @@ export function AssistantOptIn({
         <button
           type="button"
           className="primary"
+          disabled={saving}
           onClick={() => onChoose(true)}
         >
           {ASSISTANT_OPT_IN_ALLOW}

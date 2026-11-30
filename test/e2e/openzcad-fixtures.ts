@@ -285,19 +285,25 @@ export async function stubApi(
   let dataConsent = {
     consent: assistantEnabled ? 'allowed' : 'unasked',
     version: assistantEnabled ? BUILT_IN_ASSISTANT_CONSENT_VERSION : 0,
-    updatedAt: assistantEnabled ? 1 : null
+    updatedAt: assistantEnabled ? 1 : null,
+    revision: assistantEnabled ? 1 : 0
   };
-  await page.route('**/api/settings/assistant-data-consent', (route) => {
-    if (route.request().method() === 'PUT') {
-      const body = route.request().postDataJSON() as { consent: string };
-      dataConsent = {
-        consent: body.consent,
-        version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
-        updatedAt: Date.now()
-      };
+  // Matched by path: reads carry `?accountId=`.
+  await page.route(
+    (url) => url.pathname === '/api/settings/assistant-data-consent',
+    (route) => {
+      if (route.request().method() === 'PUT') {
+        const body = route.request().postDataJSON() as { consent: string };
+        dataConsent = {
+          consent: body.consent,
+          version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+          updatedAt: Date.now(),
+          revision: dataConsent.revision + 1
+        };
+      }
+      return route.fulfill({ json: dataConsent });
     }
-    return route.fulfill({ json: dataConsent });
-  });
+  );
   await page.route('**/api/health', (route) =>
     route.fulfill({
       json: {

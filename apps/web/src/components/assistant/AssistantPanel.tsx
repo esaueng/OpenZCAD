@@ -285,6 +285,10 @@ interface AssistantPanelProps {
     loading?: boolean;
     /** Why the answer could not be read or saved. */
     error?: string | null;
+    /** An answer is being saved: neither choice is taken meanwhile. */
+    saving?: boolean;
+    /** Sends the answer whose save failed again; absent when none did. */
+    onRetry?: () => void;
   } | null;
   /**
    * The Worker refused a request for want of the opt-in (answered "Don't
@@ -2025,7 +2029,9 @@ export function AssistantPanel({
             provider={status?.provider ?? ''}
             model={status?.model ?? ''}
             error={optIn?.error ?? null}
+            saving={optIn?.saving ?? false}
             onChoose={(allowed) => optIn?.onChoose(allowed)}
+            onRetry={optIn?.onRetry}
           />
         ) : (
           !configured &&

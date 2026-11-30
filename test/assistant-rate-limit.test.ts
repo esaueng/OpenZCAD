@@ -57,13 +57,14 @@ function assistantGuardD1(
         // The account answered the built-in assistant's opt-in with "Use
         // AI" (its own record, migration 0071).
         if (query.includes("pragma_table_info('ai_data_consents')")) {
-          return { columns: 4 } as T;
+          return { columns: 5 } as T;
         }
         if (query.includes('FROM ai_data_consents')) {
           return {
             consent: 'allowed',
             copy_version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
-            updated_at: 1
+            updated_at: 1,
+            revision: 1
           } as T;
         }
         if (query.includes('INSERT INTO ai_concurrency_leases')) {

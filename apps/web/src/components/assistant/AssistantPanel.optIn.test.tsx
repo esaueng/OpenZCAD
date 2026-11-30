@@ -153,6 +153,40 @@ describe('the built-in assistant’s opt-in', () => {
     );
   });
 
+  // Review round 2, finding 2: one answer at a time.
+  it('disables both choices while an answer is saving', async () => {
+    serve();
+    renderPanel({ optIn: { onChoose: vi.fn(), saving: true } });
+    expect(
+      (await screen.findByRole('button', { name: 'Use AI' })).hasAttribute(
+        'disabled'
+      )
+    ).toBe(true);
+    expect(
+      screen
+        .getByRole('button', { name: 'Don’t use AI' })
+        .hasAttribute('disabled')
+    ).toBe(true);
+  });
+
+  // Review round 2, finding 4: Try again resends the answer that failed.
+  it('offers Try again with the save error, and hands the retry back', async () => {
+    serve();
+    const onChoose = vi.fn();
+    const onRetry = vi.fn();
+    const user = userEvent.setup();
+    renderPanel({
+      optIn: {
+        onChoose,
+        onRetry,
+        error: 'Couldn’t save “Don’t use AI” to your account.'
+      }
+    });
+    await user.click(await screen.findByRole('button', { name: 'Try again' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onChoose).not.toHaveBeenCalled();
+  });
+
   it('sends nothing while unanswered, and hands a typed question back', async () => {
     const { proposals } = serve();
     const onDraft = vi.fn();

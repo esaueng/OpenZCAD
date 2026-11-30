@@ -1104,14 +1104,16 @@ describe('built-in AI on a zero-data-retention route', () => {
     vi.spyOn(api, 'getAssistantDataConsent').mockResolvedValue({
       consent: 'unasked',
       version: 0,
-      updatedAt: null
+      updatedAt: null,
+      revision: 0
     });
     const save = vi
       .spyOn(api, 'saveAssistantDataConsent')
-      .mockImplementation(async ({ consent }) => ({
+      .mockImplementation(async ({ consent, expectedRevision }) => ({
         consent,
         version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
-        updatedAt: 1
+        updatedAt: 1,
+        revision: expectedRevision + 1
       }));
     const user = userEvent.setup();
     const { commits } = renderStatefulSettings({
@@ -1134,17 +1136,71 @@ describe('built-in AI on a zero-data-retention route', () => {
     await waitFor(() => expect(toggle).toBeChecked());
     expect(save).toHaveBeenLastCalledWith({
       consent: 'allowed',
-      version: BUILT_IN_ASSISTANT_CONSENT_VERSION
+      version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+      accountId: 'user_opt_in',
+      expectedRevision: 0
     });
     await user.click(toggle);
     expect(await screen.findByText(/Not allowed/)).toBeVisible();
     expect(save).toHaveBeenLastCalledWith({
       consent: 'declined',
-      version: BUILT_IN_ASSISTANT_CONSENT_VERSION
+      version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+      accountId: 'user_opt_in',
+      expectedRevision: 1
     });
     // A whole-settings save never carries the answer: the toggle changed
     // no setting at all.
     expect(commits).toEqual([]);
+  });
+
+  // Review round 2, finding 4: a failed opt-out leaves the switch on, as
+  // the account still has it, and Try again sends the opt-out again.
+  it('shows the account’s answer after a failed opt-out, and Try again resends it', async () => {
+    resetBuiltInAssistantConsentStore();
+    vi.spyOn(api, 'getAssistantDataConsent').mockResolvedValue({
+      consent: 'allowed',
+      version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+      updatedAt: 1,
+      revision: 3
+    });
+    let finish!: () => void;
+    const save = vi
+      .spyOn(api, 'saveAssistantDataConsent')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () =>
+              resolve({
+                consent: 'declined',
+                version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+                updatedAt: 2,
+                revision: 4
+              });
+          })
+      );
+    const user = userEvent.setup();
+    renderSettings(null, {
+      session: optInSession,
+      initialSection: 'assistant'
+    });
+    const toggle = screen.getByRole('checkbox', {
+      name: 'Send requests to the built-in AI'
+    });
+    await waitFor(() => expect(toggle).toBeChecked());
+    await user.click(toggle);
+    expect(await screen.findByText(/still on for your account/)).toBeVisible();
+    expect(toggle).toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    // While it saves, neither the switch nor Try again takes another answer.
+    await waitFor(() => expect(toggle).toBeDisabled());
+    finish();
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    expect(save.mock.calls.map(([body]) => body.consent)).toEqual([
+      'declined',
+      'declined'
+    ]);
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 
   it('asks again when the opt-in copy changes', async () => {
@@ -1152,7 +1208,8 @@ describe('built-in AI on a zero-data-retention route', () => {
     vi.spyOn(api, 'getAssistantDataConsent').mockResolvedValue({
       consent: 'allowed',
       version: BUILT_IN_ASSISTANT_CONSENT_VERSION - 1,
-      updatedAt: 1
+      updatedAt: 1,
+      revision: 1
     });
     renderSettings(null, {
       session: optInSession,

@@ -88,9 +88,10 @@ export async function exportAccountData(
       [session.userId]
     ],
     [
-      // The built-in assistant's opt-in and when it was given (0071).
+      // The built-in assistant's opt-in, when it was given, and how many
+      // answers it has had (0071).
       'ai_data_consents',
-      'SELECT consent, copy_version, updated_at FROM ai_data_consents WHERE user_id = ?',
+      'SELECT consent, copy_version, updated_at, revision FROM ai_data_consents WHERE user_id = ?',
       [session.userId]
     ],
     [

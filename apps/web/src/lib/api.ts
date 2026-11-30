@@ -1781,9 +1781,10 @@ export const api = {
    * The account's answer to the built-in assistant's opt-in: its own
    * record, never part of the settings a save sends.
    */
-  getAssistantDataConsent: (signal?: AbortSignal) =>
+  /** `accountId` is the account this page shows: another is refused. */
+  getAssistantDataConsent: (accountId: string, signal?: AbortSignal) =>
     requestJson<AssistantDataConsentRecord>(
-      '/api/settings/assistant-data-consent',
+      `/api/settings/assistant-data-consent?accountId=${encodeURIComponent(accountId)}`,
       { signal }
     ),
   saveAssistantDataConsent: (payload: UpdateAssistantDataConsentRequest) =>
