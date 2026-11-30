@@ -79,6 +79,7 @@ import { ChannelTag } from './ChannelTag';
 import { ExternalAnchor } from './ExternalAnchor';
 import { MoreText } from './MoreText';
 import { AssistantConnectionSettings } from './AssistantConnectionSettings';
+import { currentAssistantStatus } from '../lib/assistantSettingsStatus';
 import { api } from '../lib/api';
 import { APP_BUILD, appBuildDetail, appBuildLabel } from '../lib/appBuild';
 import { APP_SETTINGS_NUMBER_BOUNDS } from '../lib/appSettings';
@@ -1226,7 +1227,12 @@ export function SettingsPage({
     patch({ assistant: { ...settings.assistant, ...next } });
 
   const credential = accountState?.credential;
-  const effective = accountState?.effectiveAssistant;
+  // The personal route's status, once the save of the route shown has
+  // answered (`currentAssistantStatus`).
+  const { effective, pending: assistantStatusPending } = currentAssistantStatus(
+    accountState,
+    settings.assistant
+  );
   const credentialValidated = Boolean(credential?.lastValidatedAt);
   // From the start screen there is no workspace behind Settings to go back to.
   const backLabel = workspaceOpen ? 'Back to workspace' : 'Back to projects';
@@ -2471,16 +2477,20 @@ export function SettingsPage({
                       hint={
                         <Status
                           tone={
-                            effective?.configured && credentialValidated
-                              ? 'good'
-                              : 'warning'
+                            assistantStatusPending
+                              ? undefined
+                              : effective?.configured && credentialValidated
+                                ? 'good'
+                                : 'warning'
                           }
                         >
                           {!session
                             ? 'Sign in to use a personal credential'
-                            : effective?.configured
-                              ? `${credentialValidated ? 'Validated' : 'Configured'} · ${effective.model} · ${effective.reasoningEffort}${credentialValidated ? '' : ' · run Test connection'}`
-                              : 'Personal assistant is not ready'}
+                            : assistantStatusPending
+                              ? 'Checking…'
+                              : effective?.configured
+                                ? `${credentialValidated ? 'Validated' : 'Configured'} · ${effective.model} · ${effective.reasoningEffort}${credentialValidated ? '' : ' · run Test connection'}`
+                                : 'Personal assistant is not ready'}
                         </Status>
                       }
                     >

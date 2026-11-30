@@ -195,6 +195,36 @@ describe('cloud settings autosave', () => {
     expect(test.autosave.syncedRevision).toBe(2);
   });
 
+  it('rebases a save queued behind the request in flight before it is sent', async () => {
+    const first = deferred<AppSettingsResponse>();
+    const update = vi
+      .fn<(request: UpdateAppSettingsRequest) => Promise<AppSettingsResponse>>()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(async (request) =>
+        account(request.settings, request.expectedRevision + 1)
+      );
+    const test = harness(update);
+    test.autosave.schedule(settings(1));
+    await vi.advanceTimersByTimeAsync(25);
+    // A second edit leaves `pending` and queues behind the first request.
+    const queued = settings(2);
+    test.autosave.schedule(queued);
+    await vi.advanceTimersByTimeAsync(25);
+    expect(test.autosave.hasPendingChanges).toBe(false);
+
+    // The first save's merge answers with the account's theme.
+    test.autosave.rebaseUnsent((value) => ({
+      ...value,
+      appearance: { ...value.appearance, theme: 'light' }
+    }));
+    first.resolve(account(settings(1), 1));
+    await test.autosave.whenIdle();
+
+    const sent = update.mock.calls[1]?.[0].settings;
+    expect(sent?.assistant.customInstructions).toBe('edit-2');
+    expect(sent?.appearance.theme).toBe('light');
+  });
+
   it('performs one GET and one revision-safe retry after a 409', async () => {
     const remote = account(settings(90), 7);
     const update = vi

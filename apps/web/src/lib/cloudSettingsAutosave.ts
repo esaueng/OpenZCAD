@@ -103,6 +103,8 @@ export class CloudSettingsAutosave {
   #currentSettings: AppSettings;
   #syncedRevision: number | null;
   #pending: PendingSave | null = null;
+  /** Saves taken off `#pending` and queued behind another, not yet sent. */
+  readonly #queued = new Set<PendingSave>();
   #timer: ReturnType<typeof setTimeout> | null = null;
   #queue: Promise<SaveResult> = Promise.resolve({ state: 'stale' });
   #automaticRetries = 0;
@@ -199,6 +201,20 @@ export class CloudSettingsAutosave {
     this.#options.onLocalSettings?.(settings, account.revision);
   }
 
+  /**
+   * Rewrites every save not yet sent — the pending edit and any queued
+   * behind the request in flight — with `rebase`. A save that merged onto
+   * the account's sealed settings answers with settings the page then
+   * shows; a snapshot taken before that answer would otherwise send the
+   * device's values for fields the merge took from the account.
+   */
+  rebaseUnsent(rebase: (settings: AppSettings) => AppSettings): void {
+    this.#assertUsable();
+    for (const save of this.#queued) save.settings = rebase(save.settings);
+    if (this.#pending) this.#pending.settings = rebase(this.#pending.settings);
+    this.#currentSettings = rebase(this.#currentSettings);
+  }
+
   /** Invalidates every outstanding response, including one for the same user. */
   endSession(): void {
     this.#clearTimer();
@@ -254,6 +270,7 @@ export class CloudSettingsAutosave {
 
     const sessionEpoch = this.#session.epoch;
     this.#pending = null;
+    this.#queued.add(next);
     const savePromise = this.#queue.then(
       () => this.#persist(next, sessionEpoch),
       () => this.#persist(next, sessionEpoch)
@@ -337,6 +354,7 @@ export class CloudSettingsAutosave {
   }
 
   async #persist(next: PendingSave, sessionEpoch: number): Promise<SaveResult> {
+    this.#queued.delete(next);
     if (!this.#isActiveSession(sessionEpoch, next.userId)) {
       return { state: 'stale' };
     }

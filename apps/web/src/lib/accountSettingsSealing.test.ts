@@ -21,8 +21,11 @@ import { desktopFetch } from './desktopBridge';
  * only what the Worker acts on readable, and the rest sealed under its
  * account key, which this page opens again.
  */
+// One function across module reloads, so a reloaded `api` reaches the same
+// Worker stub.
+const fetchStub = vi.hoisted(() => vi.fn());
 vi.mock('./desktopBridge', () => ({
-  desktopFetch: vi.fn(),
+  desktopFetch: fetchStub,
   isDesktopApp: () => false
 }));
 
@@ -317,6 +320,253 @@ describe('settings of an account whose library is encrypted', () => {
         expectedRevision: 2
       });
       expect(merges).toHaveLength(1);
+    } finally {
+      stop();
+    }
+  });
+
+  it('keeps the assistant source the page picks over a base read locked', async () => {
+    // The account's sealed copy uses a personal token. Read while locked,
+    // the page shows that route (it is readable) over this device's own
+    // default, the built-in assistant, which the merge keeps as its base.
+    const account = privateSettings();
+    account.assistant.credentialSource = 'personal';
+    const keys = {
+      accountKey: ACCOUNT_KEY,
+      userId: state.userId,
+      pins: { read: () => 0, write: () => undefined }
+    };
+    const { record } = await sealSettings(keys, account);
+    state.libraryEncrypted = true;
+    const patches = worker(() =>
+      response(accountServerSettings(account), { sealedSettings: record })
+    );
+    const read = await api.getSettings();
+    expect(read.settings.assistant.credentialSource).toBe('personal');
+    state.account = { accountKey: ACCOUNT_KEY };
+    // The user picks Built-in.
+    const picked = structuredClone(read.settings);
+    picked.assistant.credentialSource = 'deployment';
+    const saved = await api.updateSettings({
+      settings: picked,
+      expectedRevision: 1
+    });
+    expect(saved.settings.assistant.credentialSource).toBe('deployment');
+    const readable = patches[0]!.settings as AppSettings;
+    expect(readable.assistant.credentialSource).toBe('deployment');
+    const sealed = await openSettings(
+      keys,
+      patches[0]!.sealedSettings as string
+    );
+    expect(sealed?.assistant.credentialSource).toBe('deployment');
+    // The sealed rest still merges onto the account's copy.
+    expect(sealed?.assistant.customInstructions).toBe(SECRET);
+    expect(sealed?.appearance.theme).toBe('light');
+  });
+
+  it('never resets a route another device changed from a device copy read locked', async () => {
+    const keys = (pin = 0) => ({
+      accountKey: ACCOUNT_KEY,
+      userId: state.userId,
+      pins: { read: () => pin, write: () => undefined }
+    });
+    state.libraryEncrypted = true;
+    const account = privateSettings();
+    account.assistant.provider = 'openrouter';
+    let current = (await sealSettings(keys(), account)).record;
+    let readable = accountServerSettings(account);
+    let revision = 1;
+    const patches = worker(() =>
+      response(readable, { revision, sealedSettings: current })
+    );
+    // Locked: this device keeps its own copy, OpenRouter showing.
+    const read = await api.getSettings();
+    expect(read.settings.assistant.provider).toBe('openrouter');
+    const deviceCopy = structuredClone(read.settings);
+    deviceCopy.general.defaultUnits = 'cm';
+    // Another device switches the account to OpenAI.
+    const later = structuredClone(account);
+    later.assistant.provider = 'openai';
+    current = (await sealSettings(keys(5), later)).record;
+    readable = accountServerSettings(later);
+    revision = 2;
+    // Unlocked, this device reads again and saves its unrelated edit.
+    state.account = { accountKey: ACCOUNT_KEY };
+    await api.getSettings();
+    await api.updateSettings({ settings: deviceCopy, expectedRevision: 2 });
+
+    const sent = patches.at(-1)!;
+    expect((sent.settings as AppSettings).assistant.provider).toBe('openai');
+    const sealed = await openSettings(keys(5), sent.sealedSettings as string);
+    expect(sealed?.assistant.provider).toBe('openai');
+    expect(sealed?.general.defaultUnits).toBe('cm');
+  });
+
+  it('takes the account’s route from its readable copy over an older record', async () => {
+    const keys = {
+      accountKey: ACCOUNT_KEY,
+      userId: state.userId,
+      pins: { read: () => 0, write: () => undefined }
+    };
+    state.libraryEncrypted = true;
+    // The record sealed OpenAI; a locked device then switched the account
+    // to OpenRouter, which the Worker keeps readable beside that record.
+    const sealedCopy = privateSettings();
+    sealedCopy.assistant.provider = 'openai';
+    const { record } = await sealSettings(keys, sealedCopy);
+    const readable = accountServerSettings(sealedCopy);
+    readable.assistant.provider = 'openrouter';
+    const patches = worker(() =>
+      response(readable, { sealedSettings: record })
+    );
+    const read = await api.getSettings();
+    expect(read.settings.assistant.provider).toBe('openrouter');
+    accountSettingsAdopted(state.userId, read);
+    // Unlocked, this device changes only its units.
+    state.account = { accountKey: ACCOUNT_KEY };
+    const edited = structuredClone(read.settings);
+    edited.general.defaultUnits = 'cm';
+    await api.updateSettings({ settings: edited, expectedRevision: 1 });
+
+    const sent = patches.at(-1)!;
+    expect((sent.settings as AppSettings).assistant.provider).toBe(
+      'openrouter'
+    );
+    const sealed = await openSettings(keys, sent.sealedSettings as string);
+    expect(sealed?.assistant.provider).toBe('openrouter');
+    expect(sealed?.assistant.customInstructions).toBe(SECRET);
+  });
+
+  it('reads the account again before merging onto a state stored without its readable copy', async () => {
+    const keys = {
+      accountKey: ACCOUNT_KEY,
+      userId: state.userId,
+      pins: { read: () => 0, write: () => undefined }
+    };
+    state.libraryEncrypted = true;
+    const sealedCopy = privateSettings();
+    sealedCopy.assistant.provider = 'openai';
+    const { record } = await sealSettings(keys, sealedCopy);
+    const readable = accountServerSettings(sealedCopy);
+    readable.assistant.provider = 'openrouter';
+    const patches = worker(() =>
+      response(readable, { sealedSettings: record })
+    );
+    const read = await api.getSettings();
+    // An older client stored this state: no readable copy.
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index)!;
+      if (!key.includes('settings.merge')) continue;
+      const stored = JSON.parse(localStorage.getItem(key)!) as Record<
+        string,
+        unknown
+      >;
+      delete stored.readable;
+      localStorage.setItem(key, JSON.stringify(stored));
+    }
+    vi.resetModules();
+    const upgraded = await import('./api');
+    state.account = { accountKey: ACCOUNT_KEY };
+    const edited = structuredClone(read.settings);
+    edited.general.defaultUnits = 'cm';
+    await upgraded.api.updateSettings({
+      settings: edited,
+      expectedRevision: 1
+    });
+
+    const sent = patches.at(-1)!;
+    expect((sent.settings as AppSettings).assistant.provider).toBe(
+      'openrouter'
+    );
+    const sealed = await openSettings(keys, sent.sealedSettings as string);
+    expect(sealed?.assistant.provider).toBe('openrouter');
+    expect(sealed?.general.defaultUnits).toBe('cm');
+  });
+
+  it('bases the route on what a later locked read shows once adopted', async () => {
+    const keys = (pin = 0) => ({
+      accountKey: ACCOUNT_KEY,
+      userId: state.userId,
+      pins: { read: () => pin, write: () => undefined }
+    });
+    state.libraryEncrypted = true;
+    const account = privateSettings();
+    let current = (await sealSettings(keys(), account)).record;
+    let readable = accountServerSettings(account);
+    let revision = 1;
+    const patches = worker(() =>
+      response(readable, { revision, sealedSettings: current })
+    );
+    // Locked, the page shows Built-in.
+    const first = await api.getSettings();
+    expect(first.settings.assistant.credentialSource).toBe('deployment');
+    accountSettingsAdopted(state.userId, first);
+    // Another device switches the account to a personal token.
+    const later = structuredClone(account);
+    later.assistant.credentialSource = 'personal';
+    current = (await sealSettings(keys(5), later)).record;
+    readable = accountServerSettings(later);
+    revision = 2;
+    // Still locked, a reload shows and adopts that.
+    const second = await api.getSettings();
+    expect(second.settings.assistant.credentialSource).toBe('personal');
+    accountSettingsAdopted(state.userId, second);
+    // Unlocked, the user picks Built-in.
+    state.account = { accountKey: ACCOUNT_KEY };
+    const picked = structuredClone(second.settings);
+    picked.assistant.credentialSource = 'deployment';
+    await api.updateSettings({ settings: picked, expectedRevision: 2 });
+
+    const sent = patches.at(-1)!;
+    expect((sent.settings as AppSettings).assistant.credentialSource).toBe(
+      'deployment'
+    );
+    const sealed = await openSettings(keys(5), sent.sealedSettings as string);
+    expect(sealed?.assistant.credentialSource).toBe('deployment');
+  });
+
+  it('keeps a setting switched back to its sent value once the merge is shown', async () => {
+    const account = privateSettings();
+    const keys = {
+      accountKey: ACCOUNT_KEY,
+      userId: state.userId,
+      pins: { read: () => 0, write: () => undefined }
+    };
+    const { record } = await sealSettings(keys, account);
+    state.libraryEncrypted = true;
+    const patches = worker(() =>
+      response(accountServerSettings(account), { sealedSettings: record })
+    );
+    const read = await api.getSettings();
+    const deviceTheme = read.settings.appearance.theme;
+    expect(deviceTheme).not.toBe('light');
+    const shown: AppSettings[] = [];
+    // The settings hook puts the merged copy on the page and says so.
+    const stop = subscribeAccountSettingsMerged((_, __, saved, done) => {
+      shown.push(saved);
+      done();
+    });
+    try {
+      state.account = { accountKey: ACCOUNT_KEY };
+      // An unrelated edit sends this device's theme; the merge takes the
+      // account's, and the page now shows it.
+      const first = structuredClone(read.settings);
+      first.general.defaultUnits = 'cm';
+      await api.updateSettings({ settings: first, expectedRevision: 1 });
+      expect(shown).toHaveLength(1);
+      expect(shown[0]!.appearance.theme).toBe('light');
+      // The user switches the theme back: the value the first save sent.
+      const second = structuredClone(shown[0]!);
+      second.appearance.theme = deviceTheme;
+      await api.updateSettings({ settings: second, expectedRevision: 2 });
+      const sealed = await openSettings(
+        keys,
+        patches[1]!.sealedSettings as string
+      );
+      expect(sealed?.appearance.theme).toBe(deviceTheme);
+      expect(sealed?.general.defaultUnits).toBe('cm');
+      expect(sealed?.assistant.customInstructions).toBe(SECRET);
+      expect(shown).toHaveLength(1);
     } finally {
       stop();
     }

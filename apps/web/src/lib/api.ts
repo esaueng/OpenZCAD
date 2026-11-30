@@ -1338,6 +1338,14 @@ interface SettingsMergeState {
    * two agree; otherwise it reads the account again first.
    */
   revision: number | null;
+  /**
+   * The readable part (`accountServerSettings`) the Worker held at
+   * `revision`. It is the account's value for those fields, over whatever
+   * `theirs` sealed: a device with locked keys saves the sharing switch and
+   * the assistant's route readable and leaves the record as it was. Absent
+   * from states stored before it was kept.
+   */
+  readable?: AppSettings | null;
 }
 
 const MERGE_STATE_PREFIX = realmStorageName('openzcad.settings.merge.v1');
@@ -1358,7 +1366,10 @@ function loadMergeState(userId: string): SettingsMergeState | null {
             theirs: parsed.theirs ? normalizeAppSettings(parsed.theirs) : null,
             record: typeof parsed.record === 'string' ? parsed.record : null,
             revision:
-              typeof parsed.revision === 'number' ? parsed.revision : null
+              typeof parsed.revision === 'number' ? parsed.revision : null,
+            readable: parsed.readable
+              ? normalizeAppSettings(parsed.readable)
+              : null
           }
         : null;
     mergeStates.set(userId, state);
@@ -1426,14 +1437,37 @@ function noteAccountRecord(
 /**
  * The page adopted the account's settings (`account`) in place of its own:
  * what it shows is now an account copy, so a merge base kept from showing
- * its own values ends, unless the copy was one this device could not open.
+ * its own values ends. When the copy was one this device could not open,
+ * the base stays for the sealed rest, but the readable part the page now
+ * shows is the account's: without it, a route another device changed while
+ * this one was locked looked unchanged, and the next save put the old one
+ * back.
  */
 export function accountSettingsAdopted(
   userId: string,
-  account: Pick<AppSettingsResponse, 'revision'>
+  account: Pick<AppSettingsResponse, 'revision'> &
+    Partial<Pick<AppSettingsResponse, 'settings'>>
 ): void {
   const state = loadMergeState(userId);
-  if (!state?.base || !state.theirs || state.revision !== account.revision)
+  if (!state?.base || state.revision !== account.revision) return;
+  if (state.theirs) {
+    saveMergeState(userId, { ...state, base: null });
+  } else if (account.settings) {
+    saveMergeState(userId, {
+      ...state,
+      base: withAccountServerSettings(state.base, account.settings)
+    });
+  }
+}
+
+/**
+ * The page now shows `shown`, the settings a merging save sealed, and its
+ * next save carries what it shows: a merge base kept from what it sent
+ * ends, so an edit back to a value it sent is not read as no edit.
+ */
+function mergedSettingsShown(userId: string, shown: AppSettings): void {
+  const state = loadMergeState(userId);
+  if (!state?.base || !state.theirs || !sameSettings(state.theirs, shown))
     return;
   saveMergeState(userId, { ...state, base: null });
 }
@@ -1483,12 +1517,21 @@ async function readAccountSettings(): Promise<AppSettingsResponse> {
     // opened (`accountSettingsAdopted`) or a save catches up. Two devices
     // that could both open the record follow last-writer-wins on the whole
     // settings, as accounts that store them readable always have.
-    const base = opened ? (earlier?.base ?? null) : (earlier?.base ?? local);
+    // A locked read still shows the readable part (the sharing switch and
+    // the assistant's route) as the Worker holds it, so that is the base
+    // for it, not the device's own copy: with the device's, choosing the
+    // assistant's Built-in source over the account's personal token
+    // matched the device default, read as no change, and the merge put the
+    // personal token back.
+    const base = opened
+      ? (earlier?.base ?? null)
+      : (earlier?.base ?? withAccountServerSettings(local, response.settings));
     saveMergeState(userId, {
       base,
       theirs: opened,
       record: response.sealedSettings,
-      revision: response.revision
+      revision: response.revision,
+      readable: response.settings
     });
     return {
       ...response,
@@ -1508,7 +1551,8 @@ async function readAccountSettings(): Promise<AppSettingsResponse> {
     base: earlier?.base ?? null,
     theirs: null,
     record: null,
-    revision: response.revision
+    revision: response.revision,
+    readable: response.settings
   });
   if (!response.synced || response.revision === 0) return response;
   const readable = !holdsOnlyAccountServerSettings(response.settings);
@@ -1576,13 +1620,21 @@ async function writeAccountSettings(
   if (userId) dropOtherMergeStates(userId);
   const sealed = await sealedSettingsKeys(userId);
   let state = userId ? loadMergeState(userId) : null;
-  if (sealed && userId && state?.revision !== payload.expectedRevision) {
+  // A record kept without the Worker's readable copy beside it (a state
+  // stored before it was kept) cannot say which route is the account's.
+  const unreadable = (current: SettingsMergeState | null) =>
+    Boolean(current?.record) && !current?.readable;
+  if (
+    sealed &&
+    userId &&
+    (state?.revision !== payload.expectedRevision || unreadable(state))
+  ) {
     // The page's revision came from somewhere this device did not open the
     // record (a credential change answers with the settings too): read the
     // account first, so it never replaces a record it has not opened.
     await readAccountSettings();
     state = loadMergeState(userId);
-    if (state?.revision !== payload.expectedRevision) {
+    if (state?.revision !== payload.expectedRevision || unreadable(state)) {
       // Not refreshed to the revision this save names (the account moved
       // on, or the refresh could not tell whose it was): never seal over a
       // record this device has not opened. A conflict reads and retries.
@@ -1602,6 +1654,13 @@ async function writeAccountSettings(
     theirs =
       state.theirs ??
       (await sealed.sealing.openSettings(sealed.keys, state.record));
+    // The account's sharing switch and route are the Worker's readable
+    // copy, not what the record last sealed: a locked device's save
+    // changes the one and keeps the other, and merging onto the sealed
+    // value put an outdated route back (the Worker then drops the token
+    // saved for the newer one).
+    if (theirs && state.readable)
+      theirs = withAccountServerSettings(theirs, state.readable);
   }
   // The account holds a record this device has not opened: keep it.
   const keepRecord = !sealed || (Boolean(state?.record) && !theirs);
@@ -1641,9 +1700,13 @@ async function writeAccountSettings(
     base: caughtUp ? null : payload.settings,
     theirs: settings,
     record: sealing.record,
-    revision: response.revision
+    revision: response.revision,
+    readable: response.settings
   });
-  if (!caughtUp) accountSettingsMerged(owner, payload.settings, settings);
+  if (!caughtUp)
+    accountSettingsMerged(owner, payload.settings, settings, () =>
+      mergedSettingsShown(owner, settings)
+    );
   return {
     ...response,
     settings: withAccountServerSettings(settings, response.settings)
