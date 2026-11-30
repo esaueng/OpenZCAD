@@ -2363,7 +2363,10 @@ import { describeSyncFailure, type SyncEntry } from './lib/syncRun';
 import { useGeometryWorker } from './hooks/useGeometryWorker';
 import { useProjectView } from './hooks/useProjectView';
 import { useAppSettingsSync } from './hooks/useAppSettingsSync';
-import { useDirectEditCommit } from './hooks/useDirectEditCommit';
+import {
+  DIRECT_EDIT_BUSY,
+  useDirectEditCommit
+} from './hooks/useDirectEditCommit';
 import { useRetakenRelease } from './hooks/useRetakenRelease';
 import { useSettledFlag } from './hooks/useSettledFlag';
 import { useSteadySaveState } from './hooks/useSteadySaveState';
@@ -7652,6 +7655,7 @@ export function App() {
       inferFeatureNodeFor(bodyId);
     },
     onBusy: setBusy,
+    onBlocked: (message) => announce(message, undefined, { tone: 'warning' }),
     onStatus: setStatus
   });
   const executeValidatedDirectEdit = directEditCommit.run;
@@ -34206,6 +34210,11 @@ export function App() {
     ) {
       return false;
     }
+    // As for the offset: an earlier pick's edit may still be validating.
+    if (!directEditCommit.idle()) {
+      announce(DIRECT_EDIT_BUSY, undefined, { tone: 'warning' });
+      return false;
+    }
     const sourceRadius = current.target.radius;
     const plan = buildCylinderRadiusCommand(exact ?? radius);
     // Entering the size it already has is no edit: close quietly, as a
@@ -36035,6 +36044,14 @@ export function App() {
       // One edit at a time: the held handle is locked while it validates.
       current.phase === 'validating'
     ) {
+      return 'blocked';
+    }
+    // An edit on an earlier pick may still be validating: picking this face
+    // took the interaction out of 'validating' without ending that check.
+    // Answer 'blocked' so the handle settles, and say why in a toast: the
+    // open card mutes the status line.
+    if (!directEditCommit.idle()) {
+      announce(DIRECT_EDIT_BUSY, undefined, { tone: 'warning' });
       return 'blocked';
     }
     const rimChoice = options?.ambiguousRim;

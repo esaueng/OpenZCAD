@@ -344,6 +344,81 @@ test('a press on the handle while its release validates changes nothing', async 
   ).toHaveCount(1);
 });
 
+test('a release on another face while the first validates says it was not applied', async ({
+  page
+}) => {
+  test.setTimeout(process.env.CI ? 240_000 : 120_000);
+  await holdValidation(page);
+  const { canvas, handle } = await armedBox(page);
+  await page.evaluate(() => {
+    window.__holdFinal!.hold = true;
+  });
+  await page.mouse.move(handle.x, handle.y);
+  await page.mouse.down();
+  await page.mouse.move(
+    handle.x + handle.dx * handle.pixels * 3,
+    handle.y + handle.dy * handle.pixels * 3,
+    { steps: 12 }
+  );
+  await expect.poll(() => renderedMinimumY(canvas)).toBeCloseTo(-3, 3);
+  await page.mouse.up();
+  await expect
+    .poll(() => page.evaluate(() => window.__holdFinal!.held))
+    .toBe(1);
+  await expect(
+    page.getByRole('region', { name: 'Offset Face operation' })
+  ).toContainText('Validating');
+
+  // Picking another face leaves that check running. A release on the new
+  // pick used to be dropped without a word: its handle snapped back to +0
+  // and every drag looked broken until the first check answered.
+  await selectFace(canvas, { x: 0, y: 0, z: 1 });
+  const offset = page
+    .locator('.selection-rail')
+    .getByRole('button', { name: 'Selection: Offset', exact: true });
+  if (await offset.count()) await offset.click();
+  await expect(
+    page.getByRole('region', { name: 'Offset Face operation' })
+  ).not.toContainText('Validating');
+  await expect(canvas).toHaveAttribute('data-e2e-handle-x', /.+/);
+  const top = await canvas.evaluate((element) => ({
+    x: Number(element.dataset.e2eHandleX),
+    y: Number(element.dataset.e2eHandleY),
+    dx: Number(element.dataset.e2eHandleDx),
+    dy: Number(element.dataset.e2eHandleDy),
+    pixels: Number(element.dataset.e2eHandlePixelsPerUnit)
+  }));
+  const bounds = (await canvas.boundingBox())!;
+  const topX = bounds.x + top.x;
+  const topY = bounds.y + top.y;
+  await page.mouse.move(topX, topY);
+  await page.mouse.down();
+  await page.mouse.move(
+    topX + top.dx * top.pixels * 4,
+    topY + top.dy * top.pixels * 4,
+    { steps: 12 }
+  );
+  await page.mouse.up();
+  // On screen, not just in the DOM: the open card mutes the status line,
+  // which stays in the layout at opacity 0 and so passes toBeVisible.
+  const busy = page.locator('.toast.warning', {
+    hasText: 'Another edit is still being checked'
+  });
+  await expect(busy).toBeVisible();
+  await expect
+    .poll(() => busy.evaluate((element) => getComputedStyle(element).opacity))
+    .toBe('1');
+
+  // The first release still lands, alone.
+  await page.evaluate(() => window.__holdFinal!.release());
+  await expect(page.getByText('Offset face by', { exact: false })).toBeVisible({
+    timeout: 30_000
+  });
+  await expect(
+    page.locator('.feature-row-main', { hasText: 'Offset face' })
+  ).toHaveCount(1);
+});
+
 test(
   'clicking the face and at once dragging its arrow never takes the body',
   { tag: '@ci-smoke' },

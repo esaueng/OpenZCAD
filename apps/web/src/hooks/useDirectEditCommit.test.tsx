@@ -22,7 +22,7 @@ import {
 import { newBlendValidationTarget } from '../lib/interaction/blendPreview';
 import { LivePreview } from '../lib/livePreview';
 import { PreviewRebuilds, predictedPreviewMs } from '../lib/previewRebuilds';
-import { useDirectEditCommit } from './useDirectEditCommit';
+import { DIRECT_EDIT_BUSY, useDirectEditCommit } from './useDirectEditCommit';
 
 function body(bodyId: BodyId, name: string): BodyRepresentation {
   return {
@@ -1000,6 +1000,59 @@ describe('taking a handle again while its release validates', () => {
     await expect(second).resolves.toBe(true);
     expect(edit.host.onBusy).toHaveBeenLastCalledWith(false);
     expect(edit.result.current.idle()).toBe(true);
+  });
+
+  it('says so when a release arrives while another edit still validates', async () => {
+    // A release on another pick while the first still validates (picking a
+    // new face leaves that check running) was dropped without a word: the
+    // handle snapped back and every later drag seemed to do nothing.
+    const edit = validatingRelease();
+    let first: Promise<boolean> = Promise.resolve(false);
+    act(() => {
+      first = edit.release(6.4);
+    });
+    expect(edit.result.current.idle()).toBe(false);
+    let second: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      second = edit.release(7);
+    });
+    await expect(second).resolves.toBe(false);
+    expect(edit.host.onStatus).toHaveBeenLastCalledWith(DIRECT_EDIT_BUSY, {
+      tone: 'warning'
+    });
+    // Neither a second rebuild nor a validation start for the refused one.
+    expect(edit.derive).toHaveBeenCalledTimes(1);
+    expect(edit.host.onValidationStart).toHaveBeenCalledTimes(1);
+    // The first still owns the check and lands as before.
+    await act(async () => {
+      edit.answers[0]!.resolve();
+    });
+    await expect(first).resolves.toBe(true);
+    expect(edit.host.commit).toHaveBeenCalledTimes(1);
+    expect(edit.host.onBusy).toHaveBeenLastCalledWith(false);
+    expect(edit.result.current.idle()).toBe(true);
+  });
+
+  it('hands that refusal to a host surface when the host has one', async () => {
+    const edit = validatingRelease();
+    const onBlocked = vi.fn();
+    Object.assign(edit.host, { onBlocked });
+    let first: Promise<boolean> = Promise.resolve(false);
+    act(() => {
+      first = edit.release(6.4);
+    });
+    await act(async () => {
+      await expect(edit.release(7)).resolves.toBe(false);
+    });
+    expect(onBlocked).toHaveBeenCalledWith(DIRECT_EDIT_BUSY);
+    expect(edit.host.onStatus).not.toHaveBeenCalledWith(
+      DIRECT_EDIT_BUSY,
+      expect.anything()
+    );
+    await act(async () => {
+      edit.answers[0]!.resolve();
+    });
+    await expect(first).resolves.toBe(true);
   });
 
   it('cannot set aside an edit that is not validating', async () => {
