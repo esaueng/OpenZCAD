@@ -200,7 +200,7 @@
      the card keeps to the stage between the two rails: from the tool rail,
      over the reserve the bar leaves the ruler (which stands beside the bar,
      under the card), to the instrument rail. */
-  .command-bar-lane > .workspace-hint:is(.is-selection, .is-raised) {
+  .command-bar-lane > :is(.workspace-hint.is-selection, .workspace-notice) {
     align-self: flex-start;
     width: calc(
       100vw - var(--column-w) - var(--island-gap) * 2 - var(--lane-end)
@@ -334,7 +334,7 @@
       :has(.in-place-command)
     )
     .command-bar-lane
-    > .workspace-hint:is(.is-selection, .is-raised) {
+    > :is(.workspace-hint.is-selection, .workspace-notice) {
     padding-bottom: calc(var(--status-row-h) + 6px);
   }
 
@@ -413,7 +413,7 @@
       :has(.in-place-command)
     )
     .command-bar-lane
-    > .workspace-hint:is(.is-selection, .is-raised) {
+    > :is(.workspace-hint.is-selection, .workspace-notice) {
     padding-bottom: 8px;
   }
 

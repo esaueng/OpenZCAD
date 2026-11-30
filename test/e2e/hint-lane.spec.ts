@@ -11,9 +11,10 @@ import {
  * The guidance at the foot of the stage, from the 12 November review. It was
  * drawn in the search field, some 255px of a 1440px window with both docks
  * in use, so the default line read "Click a body, face, or edge · Shift+Cli…"
- * and Draw's ended "Update redra…". Guidance too long for the field now
- * stands on the card over the bar; these hold it whole at the two widths the
- * review used, and hold each mode to a line that is true of its state.
+ * and Draw's ended "Update redra…". Since U13 owner decision 7 the stage
+ * says the step as a chip of a few words, and the whole line is the status
+ * summary's (and the chip's ⓘ); these hold the chip whole at the two widths
+ * the review used, and hold each mode to a line that is true of its state.
  */
 
 const SIZES = [
@@ -72,6 +73,27 @@ async function expectWholeGuidance(page: Page, text: string | RegExp) {
   expect(reading.top).toBeGreaterThanOrEqual(0);
 }
 
+/**
+ * The step chip is drawn whole and says `chip`; the whole line is the
+ * status summary's, for assistive technology (U13 owner decision 7).
+ */
+async function expectStep(
+  page: Page,
+  chip: string | RegExp,
+  line: string | RegExp
+) {
+  const step = hint(page).locator('.oz-step-chip');
+  await expect(step).toHaveText(chip, { timeout: 20_000 });
+  await expect(step).toBeVisible();
+  expect(
+    await step.evaluate((element) => element.scrollWidth > element.clientWidth),
+    'the step chip ends in an ellipsis'
+  ).toBe(false);
+  await expect(
+    page.getByRole('group', { name: 'Workspace status' })
+  ).toContainText(line);
+}
+
 async function switchMode(page: Page, mode: string) {
   await page
     .getByRole('group', { name: 'Workspace mode' })
@@ -123,7 +145,12 @@ for (const size of SIZES) {
       expect(await pickPlanarFace(page, { x: 0, y: 0, z: 1 })).not.toBeNull();
       const name = page.locator('.selection-readout .selection-callout-name');
       await expect(name).toContainText('Mounting Bracket · ');
-      await expectWholeGuidance(page, /Esc clears the selection/);
+      // The armed face's step; a body's own resize says "Drag to resize".
+      await expectStep(
+        page,
+        /^(Push or pull the face|Drag to resize)$/,
+        /Esc clears the selection/
+      );
       const fit = await name.evaluate((element) => {
         const chip = element.closest<HTMLElement>('.selection-readout')!;
         const row = element.closest<HTMLElement>('.workspace-hint')!;
@@ -171,8 +198,9 @@ for (const size of SIZES) {
       ).not.toContainText('Drag a view');
 
       await start.click();
-      await expectWholeGuidance(
+      await expectStep(
         page,
+        'Drag to place a view',
         'Drag a view to place it · arrow keys nudge it · Update redraws a stale sheet'
       );
     });
@@ -270,7 +298,8 @@ test('Draw reads the sheet on screen, not any sheet', async ({ page }) => {
   await switchMode(page, 'Draw');
   const drawings = page.getByRole('region', { name: 'Drawings' });
   await page.getByRole('button', { name: 'New drawing sheet' }).click();
-  const drag = /^Drag a view to place it/;
+  // The step chip's words (U13 owner decision 7).
+  const drag = 'Drag to place a view';
   const resting = 'Search commands · ? shortcuts';
   await expect(hint(page)).toHaveText(drag, { timeout: 30_000 });
 

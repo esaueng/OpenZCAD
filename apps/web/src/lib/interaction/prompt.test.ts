@@ -14,7 +14,8 @@ import {
   type OperationPhase,
   type SketchToolId
 } from './machine';
-import { commandPrompt, commandPromptText } from './prompt';
+import { commandPrompt, commandPromptChip, commandPromptText } from './prompt';
+import { isStepChip } from '../workspaceGuidance';
 
 function faceState(
   phase: OperationPhase,
@@ -677,5 +678,102 @@ describe('the edit control’s key hints', () => {
     [{ state: 'refused', explaining: true }, 'Esc close']
   ] as const)('reads %o as %s', (editor, text) => {
     expect(hints(editor)).toBe(text);
+  });
+});
+
+describe('the step chip says each step in a few words (U13 owner decision 7)', () => {
+  const EDITORS = [
+    { state: 'ready' as const, explaining: false },
+    { state: 'checking' as const, explaining: false },
+    { state: 'invalid' as const, explaining: false }
+  ];
+  const SLOTS = ['radius', 'exact', 'keypad', undefined] as const;
+  const MOVING: InteractionState[] = (['translate', 'rotate'] as const).map(
+    (handle) => {
+      const state = sketchState('select', false, 'object-1');
+      return {
+        ...state,
+        session: {
+          ...(state as Extract<InteractionState, { mode: 'sketch' }>).session,
+          moving: { handle }
+        }
+      } as InteractionState;
+    }
+  );
+
+  it('has a short form beside every long one, a step and no more', () => {
+    const cases: [InteractionState, Parameters<typeof commandPromptChip>[2]][] =
+      [
+        ...EVERY_STATE.map(
+          (state) => [state, {}] as [InteractionState, object]
+        ),
+        ...EVERY_STATE.map(
+          (state) =>
+            [state, { refusalShown: true }] as [InteractionState, object]
+        ),
+        ...EDITORS.map(
+          (editor) =>
+            [faceState('exact-entry'), { editor }] as [InteractionState, object]
+        ),
+        ...SLOTS.map(
+          (slotStage) =>
+            [sketchState('slot', true), slotStage ? { slotStage } : {}] as [
+              InteractionState,
+              object
+            ]
+        ),
+        ...(['polygon', 'ellipse', 'circle', 'arc'] as SketchToolId[]).map(
+          (tool) => [sketchState(tool, true), {}] as [InteractionState, object]
+        ),
+        ...MOVING.map((state) => [state, {}] as [InteractionState, object])
+      ];
+    for (const [state, context] of cases) {
+      const long = commandPromptText(state, 'diameter', context);
+      const chip = commandPromptChip(state, 'diameter', context);
+      const label = `${JSON.stringify(context)} ${long}`;
+      if (long === null) {
+        expect(chip, label).toBeNull();
+        continue;
+      }
+      // Null only where the line says keys and no step (an open editor's
+      // explanation or an unbuilt value), or is the refusal's, already on
+      // screen in its own row.
+      if (chip === null) {
+        const step = commandPrompt(state, 'diameter', context)?.step ?? '';
+        expect(step === '' || context?.refusalShown === true, label).toBe(true);
+        continue;
+      }
+      expect(isStepChip(chip), `${label} → ${chip}`).toBe(true);
+      expect(chip.length, label).toBeLessThan(long.length);
+    }
+  });
+
+  it('leaves the long form as it was', () => {
+    // The status summary and the chip's ⓘ read these unchanged.
+    expect(commandPromptText(faceState('armed'))).toBe(
+      'Drag the arrow to push or pull the face, or type its Offset or Total · Space views it head-on · Esc clears the selection'
+    );
+    expect(commandPromptChip(faceState('armed'))).toBe('Push or pull the face');
+    expect(commandPromptText(edgeState('armed', 'chamfer', 3))).toBe(
+      'Drag the arrow to set the chamfer on 3 edges, or type a distance · Esc clears the selection'
+    );
+    expect(commandPromptChip(edgeState('armed', 'chamfer', 3))).toBe(
+      'Drag to set the chamfer'
+    );
+    expect(commandPromptText(sketchState('line', true))).toBe(
+      'Click the next point · Enter finishes · Esc ends the chain'
+    );
+    expect(commandPromptChip(sketchState('line', true))).toBe(
+      'Click the next point'
+    );
+    expect(commandPromptText(regionState('armed'))).toBe(
+      'Drag the arrow off the plane to extrude the profile · Esc clears the selection'
+    );
+    expect(commandPromptChip(regionState('armed'))).toBe('Drag to extrude');
+    expect(commandPromptText(faceState('dragging'))).toBe(
+      'Release to apply · type to enter an exact value instead · Esc cancels the drag'
+    );
+    expect(commandPromptChip(faceState('dragging'))).toBe('Release to apply');
+    expect(commandPromptChip(IDLE)).toBeNull();
   });
 });

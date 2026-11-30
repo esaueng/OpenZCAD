@@ -597,7 +597,7 @@ describe('WorkspaceReadout', () => {
       )
     ).toBeInTheDocument();
   });
-  it('exposes the complete operation instructions independently of the clipped hint', async () => {
+  it('exposes the complete operation instructions behind the step chip', async () => {
     const user = userEvent.setup();
     const prompt =
       'Drag to offset · type an exact distance · Space views it head-on · Escape cancels';
@@ -608,6 +608,7 @@ describe('WorkspaceReadout', () => {
         onOpenLog={vi.fn()}
         {...SUMMARY}
         prompt={prompt}
+        step="Push or pull the face"
         instructionDetails="Total can change when a hole lies behind the picked point."
       />
     );
@@ -618,37 +619,42 @@ describe('WorkspaceReadout', () => {
     expect(disclosure.open).toBe(true);
     expect(disclosure.querySelector('p')).toHaveTextContent(prompt);
     expect(disclosure.querySelector('p')).toHaveTextContent('Total can change');
-    expect(document.querySelector('.workspace-hint')).not.toHaveTextContent(
-      'Total can change'
-    );
+    // The stage says the step, not the sentence (U13 owner decision 7).
+    const hint = document.querySelector('.workspace-hint')!;
+    expect(hint).toHaveTextContent('Push or pull the face');
+    expect(hint).not.toHaveTextContent('type an exact distance');
     await user.click(help);
     expect(disclosure.open).toBe(false);
   });
 
-  it('puts the guidance over the search bar while the toast is quiet', () => {
+  it('draws the step chip over the search bar while the toast is quiet', () => {
     const { container, rerender } = render(
       <WorkspaceReadout
         status=""
         tone="ready"
         onOpenLog={vi.fn()}
         {...SUMMARY}
+        step="Pick a plane"
       />
     );
-    // Drawn for sighted users only: the summary already speaks the prompt.
-    const hint = container.querySelector('.workspace-hint');
-    expect(hint).toHaveTextContent('Click a body, face, or edge');
-    expect(hint?.querySelector('.workspace-hint-text')).toHaveAttribute(
-      'aria-hidden',
-      'true'
-    );
-    // The lane stacks the guidance over the bar the host hands in.
+    // Drawn for sighted users only: the summary speaks the whole line.
+    const hint = container.querySelector('.workspace-hint')!;
+    expect(hint).toHaveClass('is-step');
+    const chip = hint.querySelector('.oz-step-chip')!;
+    expect(chip).toHaveTextContent('Pick a plane');
+    expect(chip).toHaveAttribute('aria-hidden', 'true');
+    expect(hint).not.toHaveTextContent('Click a body, face, or edge');
+    expect(
+      container.querySelector('.workspace-status-summary')
+    ).toHaveTextContent(SUMMARY.prompt);
+    // The lane stacks the chip over the bar the host hands in.
     const bar = screen.getByRole('combobox', { name: 'Search commands' });
-    expect(hint?.parentElement).toBe(
+    expect(hint.parentElement).toBe(
       container.querySelector('.command-bar-lane')
     );
-    expect(hint?.nextElementSibling).toBe(bar);
-    expect(hint?.parentElement).toHaveClass('has-guidance');
-    // A live message takes the guidance's place.
+    expect(hint.nextElementSibling).toBe(bar);
+    expect(hint.parentElement).toHaveClass('has-guidance');
+    // A live message takes the chip's place.
     rerender(
       <WorkspaceReadout
         status="Fillet added"
@@ -656,6 +662,7 @@ describe('WorkspaceReadout', () => {
         tone="ready"
         onOpenLog={vi.fn()}
         {...SUMMARY}
+        step="Pick a plane"
       />
     );
     expect(container.querySelector('.workspace-hint')).toBeNull();
@@ -664,16 +671,48 @@ describe('WorkspaceReadout', () => {
     );
   });
 
-  it('folds the bar to its resting width only when it has nothing to say', () => {
-    const lane = (container: HTMLElement) =>
-      container.querySelector('.command-bar-lane');
-    // Guidance in the field keeps the full measure.
+  it('draws nothing at rest, but the resting line in the field', () => {
+    // A line with no chip (View or Tweak at rest) is the summary's alone.
     const { container, rerender } = render(
       <WorkspaceReadout
         status=""
         tone="ready"
         onOpenLog={vi.fn()}
         {...SUMMARY}
+      />
+    );
+    expect(container.querySelector('.workspace-hint')).toBeNull();
+    expect(
+      container.querySelector('.workspace-status-summary')
+    ).toHaveTextContent(SUMMARY.prompt);
+    // The bar's own resting line stays where it was, in the field.
+    rerender(
+      <WorkspaceReadout
+        status=""
+        tone="ready"
+        onOpenLog={vi.fn()}
+        {...SUMMARY}
+        prompt="Search commands · ? shortcuts"
+        promptResting
+        step="never drawn"
+      />
+    );
+    const hint = container.querySelector('.workspace-hint')!;
+    expect(hint).toHaveTextContent('Search commands · ? shortcuts');
+    expect(hint.querySelector('.oz-step-chip')).toBeNull();
+  });
+
+  it('folds the bar to its resting width only when it has nothing to say', () => {
+    const lane = (container: HTMLElement) =>
+      container.querySelector('.command-bar-lane');
+    // A step chip in the field keeps the full measure.
+    const { container, rerender } = render(
+      <WorkspaceReadout
+        status=""
+        tone="ready"
+        onOpenLog={vi.fn()}
+        {...SUMMARY}
+        step="Pick a plane"
       />
     );
     expect(lane(container)).not.toHaveClass('is-resting');
@@ -689,7 +728,16 @@ describe('WorkspaceReadout', () => {
       />
     );
     expect(lane(container)).toHaveClass('is-resting');
-    // So is no guidance at all.
+    // So is a line with no chip, and no guidance at all.
+    rerender(
+      <WorkspaceReadout
+        status=""
+        tone="ready"
+        onOpenLog={vi.fn()}
+        {...SUMMARY}
+      />
+    );
+    expect(lane(container)).toHaveClass('is-resting');
     rerender(
       <WorkspaceReadout
         status=""
@@ -714,151 +762,40 @@ describe('WorkspaceReadout', () => {
     expect(lane(container)).not.toHaveClass('is-resting');
   });
 
-  describe('guidance wider than the field', () => {
-    // The test DOM lays nothing out: the probe's room and ink are given.
-    function layOut(room: number, ink: number, phone = false) {
-      const rect = vi
-        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
-        .mockImplementation(function (this: HTMLElement) {
-          const probe = this.closest('.workspace-hint-probe');
-          const line = probe?.firstElementChild;
-          // The line's box is the room; the run of words in it, the ink.
-          const width =
-            this === line ? room : this.parentElement === line ? ink : 0;
-          return { width, height: 0 } as DOMRect;
-        });
-      const media = vi
-        .spyOn(window, 'matchMedia')
-        .mockImplementation(
-          (query) =>
-            ({ matches: phone && query.includes('520px') }) as MediaQueryList
-        );
-      return () => {
-        rect.mockRestore();
-        media.mockRestore();
-      };
-    }
-    const readout = (
-      props: Partial<Parameters<typeof WorkspaceReadout>[0]>
-    ) => (
-      <div className="viewer-area">
-        <WorkspaceReadout
-          status=""
-          tone="ready"
-          onOpenLog={vi.fn()}
-          {...SUMMARY}
-          {...props}
-        />
-      </div>
+  it('measures nothing: a step chip fits the field', () => {
+    // The probe that raised a long line onto a card went with the line.
+    const { container } = render(
+      <WorkspaceReadout
+        status=""
+        tone="ready"
+        onOpenLog={vi.fn()}
+        {...SUMMARY}
+        step="Drag to place a view"
+      />
     );
+    expect(container.querySelector('.workspace-hint-probe')).toBeNull();
+    expect(container.querySelector('.is-raised')).toBeNull();
+  });
 
-    it('stands on the card over the bar rather than ending in an ellipsis', () => {
-      // "Click a body, face, or edge · Shift+Cli…": some 390px of words in
-      // the 255px a 1440px window's bar had for them.
-      const restore = layOut(255, 390);
-      try {
-        const { container } = render(readout({}));
-        const hint = container.querySelector('.workspace-hint')!;
-        expect(hint).toHaveClass('is-raised');
-        expect(hint).toHaveTextContent(SUMMARY.prompt);
-        // The bar under the card is the search field again, its placeholder
-        // showing, as it is under a pick's card.
-        expect(container.querySelector('.command-bar-lane')).toHaveClass(
-          'has-guidance',
-          'has-selection-hint'
-        );
-        // The probe is measured, never read: out of the tree, and not the
-        // line itself, so the rules that hide the line cannot blind it.
-        const probe = container.querySelector('.workspace-hint-probe')!;
-        expect(probe).toHaveAttribute('aria-hidden', 'true');
-        expect(probe).not.toHaveClass('workspace-hint');
-      } finally {
-        restore();
-      }
-    });
-
-    it('stays in the field while it fits', () => {
-      const restore = layOut(255, 120);
-      try {
-        const { container } = render(readout({ prompt: 'Edit parameters' }));
-        const hint = container.querySelector('.workspace-hint')!;
-        expect(hint).not.toHaveClass('is-raised');
-        expect(container.querySelector('.command-bar-lane')).not.toHaveClass(
-          'has-selection-hint'
-        );
-      } finally {
-        restore();
-      }
-    });
-
-    it('returns to the field when shorter guidance replaces it', () => {
-      let restore = layOut(255, 390);
-      const { container, rerender } = render(readout({}));
-      try {
-        expect(container.querySelector('.workspace-hint')).toHaveClass(
-          'is-raised'
-        );
-        restore();
-        restore = layOut(255, 120);
-        rerender(readout({ prompt: 'Edit parameters' }));
-        expect(container.querySelector('.workspace-hint')).not.toHaveClass(
-          'is-raised'
-        );
-      } finally {
-        restore();
-      }
-    });
-
-    it("leaves the bar's resting line in the field at any width", () => {
-      // A card saying "Search commands" over a bar that says it already.
-      const restore = layOut(120, 203);
-      try {
-        const { container } = render(
-          readout({
-            prompt: 'Search commands · ? shortcuts',
-            promptResting: true
-          })
-        );
-        expect(container.querySelector('.workspace-hint')).not.toHaveClass(
-          'is-raised'
-        );
-        expect(container.querySelector('.workspace-hint-probe')).toBeNull();
-      } finally {
-        restore();
-      }
-    });
-
-    it("keeps a phone's guidance in the bar, where its help glyph opens it", () => {
-      const restore = layOut(150, 390, true);
-      try {
-        const { container } = render(readout({}));
-        expect(container.querySelector('.workspace-hint')).not.toHaveClass(
-          'is-raised'
-        );
-        expect(
-          screen.getByLabelText('Operation instructions')
-        ).toBeInTheDocument();
-      } finally {
-        restore();
-      }
-    });
-
-    it("leaves a pick's card as it is", () => {
-      const restore = layOut(255, 390);
-      try {
-        const { container } = render(
-          readout({
-            pick: <span className="selection-readout">Bracket · Top face</span>
-          })
-        );
-        const hint = container.querySelector('.workspace-hint')!;
-        expect(hint).toHaveClass('is-selection');
-        expect(hint).not.toHaveClass('is-raised');
-        expect(container.querySelector('.workspace-hint-probe')).toBeNull();
-      } finally {
-        restore();
-      }
-    });
+  it('gives a notice its own row, out of the guidance', () => {
+    const { container } = render(
+      <WorkspaceReadout
+        status=""
+        tone="ready"
+        onOpenLog={vi.fn()}
+        {...SUMMARY}
+        step="Try another value"
+        pick={<span className="selection-readout">Bracket · Top face</span>}
+        notice={<span className="edit-refusal">Not built · Why?</span>}
+      />
+    );
+    const notice = container.querySelector('.workspace-notice')!;
+    expect(notice).toHaveTextContent('Not built · Why?');
+    expect(notice.closest('.workspace-hint')).toBeNull();
+    expect(notice.parentElement).toHaveClass('command-bar-lane');
+    expect(
+      container.querySelector('.workspace-hint.is-selection')
+    ).toHaveTextContent('Bracket · Top face');
   });
 
   it('lifts the notice lane only by a guidance row that is drawn', () => {
@@ -885,7 +822,7 @@ describe('WorkspaceReadout', () => {
     expect(viewer.style.getPropertyValue('--workspace-guidance-h')).toBe('0px');
   });
 
-  it('leads the guidance with the pick, which outlasts a live message', () => {
+  it('leads the step chip with the pick, which outlasts a live message', () => {
     const pick = <span className="selection-readout">Bracket · Top face</span>;
     const { container, rerender } = render(
       <WorkspaceReadout
@@ -894,11 +831,13 @@ describe('WorkspaceReadout', () => {
         onOpenLog={vi.fn()}
         {...SUMMARY}
         pick={pick}
+        step="Face selected"
       />
     );
     const hint = container.querySelector('.workspace-hint');
     expect(hint?.firstElementChild).toHaveClass('selection-readout');
-    expect(hint).toHaveTextContent('Click a body, face, or edge');
+    expect(hint).toHaveTextContent('Face selected');
+    expect(hint).not.toHaveTextContent('Click a body, face, or edge');
     rerender(
       <WorkspaceReadout
         status="Fillet added"
@@ -907,11 +846,12 @@ describe('WorkspaceReadout', () => {
         onOpenLog={vi.fn()}
         {...SUMMARY}
         pick={pick}
+        step="Face selected"
       />
     );
     const shown = container.querySelector('.workspace-hint');
     expect(shown).toHaveTextContent('Bracket · Top face');
-    expect(shown).not.toHaveTextContent('Click a body, face, or edge');
+    expect(shown).not.toHaveTextContent('Face selected');
     expect(shown?.parentElement).toHaveClass('has-guidance');
   });
 

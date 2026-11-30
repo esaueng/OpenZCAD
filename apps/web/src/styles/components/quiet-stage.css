@@ -1060,7 +1060,8 @@
 
 /* The resting line is drawn over the field too, and would run under the
    reply: the reply is the bar's line while it shows. */
-.command-bar-lane:has(.command-bar.has-result) > .workspace-hint {
+.command-bar-lane:has(.command-bar.has-result)
+  > :is(.workspace-hint, .workspace-notice) {
   display: none;
 }
 
@@ -1218,18 +1219,14 @@
   box-shadow: var(--shadow-3);
 }
 
-/* The guidance is the bar's resting line: drawn in the field, where the
-   placeholder would be, while the bar is idle, rather than as a second row
-   on a box of its own above it. Pressing the bar puts the placeholder back.
-   It stays out of the tree (the summary carries it) and never takes the
-   pointer, so a press on it lands on the field. Clear of the glyph on the
-   left and the key on the right.
-   Only while it fits: guidance wider than the field stands on the card over
-   the bar instead (`.is-raised`, below), where a pick's guidance already
-   reads, rather than ending in an ellipsis. The probe is this same line laid
-   out and never drawn, which is how the readout knows (WorkspaceReadout). */
-.workspace-hint,
-.workspace-hint-probe {
+/* The bar's resting line, or the step chip while a step is in hand (U13
+   owner decision 7): drawn in the field, where the placeholder would be,
+   while the bar is idle, rather than as a second row on a box of its own
+   above it. Pressing the bar puts the placeholder back. It stays out of
+   the tree (the summary carries the whole line, and the ⓘ shows it) and
+   never takes the pointer, so a press on it lands on the field. Clear of
+   the glyph on the left and the key on the right. */
+.workspace-hint {
   position: absolute;
   bottom: 0;
   left: 50%;
@@ -1249,11 +1246,8 @@
   transform: translateX(-50%);
 }
 
-.workspace-hint-probe {
-  visibility: hidden;
-}
-
-.command-bar-lane:has(.command-bar.open) > .workspace-hint {
+.command-bar-lane:has(.command-bar.open)
+  > :is(.workspace-hint, .workspace-notice) {
   display: none;
 }
 
@@ -1271,6 +1265,14 @@
 /* While the assistant stream stands on the bar, the bar is its composer
    and the hint has no place in it. */
 .workspace.with-assistant .workspace-hint {
+  display: none;
+}
+
+/* The notice row reads with the assistant docked only beside the pick, as
+   it did while it shared the pick's card. */
+.workspace.with-assistant
+  .command-bar-lane:not(:has(> .workspace-hint > .selection-readout))
+  > .workspace-notice {
   display: none;
 }
 
@@ -1372,7 +1374,7 @@
 }
 
 /* The pill has the status row while it is up; the hint waits. */
-.viewer-area:has(.activity-pill) .workspace-hint {
+.viewer-area:has(.activity-pill) :is(.workspace-hint, .workspace-notice) {
   display: none;
 }
 
@@ -1465,7 +1467,7 @@
    card in phone-stage.css, and its compact sheet carries the notice. */
 @media (pointer: fine), (min-width: 521px) {
   .workspace.column-layout
-    .viewer-area:has(.command-bar-lane .workspace-hint.has-notice)
+    .viewer-area:has(.command-bar-lane .workspace-notice)
     .workspace-tour {
     bottom: max(var(--tour-bottom, 60px), var(--lane-base));
   }
@@ -1474,7 +1476,7 @@
 @container viewer-area (max-width: 1239px) {
   @media (pointer: fine), (min-width: 521px) {
     .workspace.column-layout
-      .viewer-area:has(.command-bar-lane .workspace-hint.has-notice)
+      .viewer-area:has(.command-bar-lane .workspace-notice)
       .workspace-tour {
       bottom: max(var(--tour-bottom, 180px), calc(var(--lane-base) + 124px));
     }
@@ -4116,6 +4118,7 @@ button.model-panel-grip[aria-expanded='true'] {
 .model-panel-footer {
   flex: 0 0 auto;
   display: flex;
+  justify-content: flex-end;
   align-items: center;
   gap: 8px;
   padding: 6px 8px 6px 10px;
@@ -4123,11 +4126,6 @@ button.model-panel-grip[aria-expanded='true'] {
   background: var(--color-surface-2);
   color: var(--color-text-muted);
   font-size: var(--fs-xs);
-}
-
-.model-panel-footer > span {
-  flex: 1 1 auto;
-  min-width: 0;
 }
 
 .model-panel-footer-pin {
@@ -5968,14 +5966,20 @@ button.model-panel-grip[aria-expanded='true'] {
    its room goes back to the line: held at 116px, a 290px bar at a 1024px
    window kept 137px for words and cut every line it had. 279px of line is
    that 360px bar less the two paddings. */
-.workspace-hint,
-.workspace-hint-probe {
+.workspace-hint {
   padding-right: 44px;
 }
 
-.workspace-hint:not(.is-selection):not(.is-raised),
-.workspace-hint-probe {
+.workspace-hint:not(.is-selection) {
   container: workspace-hint / inline-size;
+}
+
+/* The regular workspace's step chip, at desktop density: the shared look
+   is primitives.css's (.oz-step-chip), the phone's chip a size larger. */
+.workspace-step-chip {
+  padding: 2px 10px;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-normal);
 }
 
 @media (min-width: 521px) {
@@ -5991,10 +5995,11 @@ button.model-panel-grip[aria-expanded='true'] {
   padding-right: 40px;
 }
 
-/* The card over the bar: a pick's name and guidance, or guidance alone
-   that the field is too narrow for. It wraps rather than cuts. */
+/* The cards over the bar: a pick's name with the step chip, and the
+   notice's own row (lasting state with its controls). They wrap rather
+   than cut. */
 .workspace-hint.is-selection,
-.workspace-hint.is-raised {
+.workspace-notice {
   position: static;
   width: 100%;
   max-width: var(--command-bar-w);
@@ -6014,8 +6019,7 @@ button.model-panel-grip[aria-expanded='true'] {
   transform: none;
 }
 
-.workspace-hint.is-selection .workspace-hint-text,
-.workspace-hint.is-raised .workspace-hint-text {
+.workspace-hint.is-selection .workspace-hint-text {
   flex: 1 0 100%;
   white-space: normal;
   overflow-wrap: anywhere;

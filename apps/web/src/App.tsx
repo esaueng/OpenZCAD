@@ -1061,7 +1061,23 @@ import {
   primitiveBoxFaceAncestor,
   primitiveCylinderRadiusEdit
 } from './lib/interaction/cylinderPrimitiveAncestry';
-import { commandPromptText } from './lib/interaction/prompt';
+import { commandPromptChip, commandPromptText } from './lib/interaction/prompt';
+import {
+  DRAW_PLACE_VIEW_GUIDANCE,
+  EDGE_SELECTED_GUIDANCE,
+  FEATURE_SELECTED_GUIDANCE,
+  PREPARING_MODEL_GUIDANCE,
+  SKETCH_PICK_PLANE_GUIDANCE,
+  TOOL_ARMED_GUIDANCE,
+  TWEAK_AT_REST_GUIDANCE,
+  TWEAK_NO_PARAMETERS_GUIDANCE,
+  VIEW_AT_REST_GUIDANCE,
+  bodiesPickedGuidance,
+  faceSelectedGuidance,
+  measureGuidance,
+  restingGuidance,
+  type Guidance
+} from './lib/workspaceGuidance';
 import { committedEdgesPhrase, edgeSelectionName } from './lib/edgeLoops';
 import {
   offsetPreviewRejection,
@@ -41779,29 +41795,29 @@ export function App() {
     interaction.mode !== 'sketch'
       ? calloutWithOperation
       : null;
+  // Each line comes with its step chip's few words (U13 owner decision 7):
+  // the stage shows the chip, the status summary and the chip's ⓘ the line.
+  const idleGuidance = restingGuidance(idleHint);
   // The readout at the head of the line already names the face.
-  const faceSelectedHint = [
-    railPick ? null : 'Face selected',
+  const faceSelectedHint = faceSelectedGuidance(
+    Boolean(railPick),
     keyHint(keymap, 'view-normal-to-face', 'views it head-on')
-  ]
-    .filter(Boolean)
-    .join(' — ');
-  const viewModeHint = measuring
-    ? measurementSession.second
-      ? 'Enter keeps the reading · click to start over · Esc clears'
-      : measurementSession.first
-        ? `${measurementSession.first.label} selected · pick the second target · Enter keeps · Esc clears`
-        : `Measure · pick geometry · Shift+Click totals edges · ${(modelingLocked && measureKey) || 'Esc'} exits`
+  );
+  const viewModeHint: Guidance = measuring
+    ? measureGuidance(
+        measurementSession,
+        (modelingLocked && measureKey) || 'Esc'
+      )
     : selectedTopology?.kind === 'face'
       ? faceSelectedHint
       : viewerBodies.length > 0
-        ? 'Click a body, face, or edge · Measure records what you pick'
-        : idleHint;
-  const tweakModeHint = measuring
+        ? VIEW_AT_REST_GUIDANCE
+        : idleGuidance;
+  const tweakModeHint: Guidance = measuring
     ? viewModeHint
     : parameters.length > 0
-      ? 'Edit parameters'
-      : 'This model has no parameters · Build mode is where they are defined';
+      ? TWEAK_AT_REST_GUIDANCE
+      : TWEAK_NO_PARAMETERS_GUIDANCE;
   // Measuring writes the lane in Build too: it is the command of the moment.
   const readingHints = viewMode || measuring;
   // Draw's guidance follows what is on the sheet. With no sheet the stage is
@@ -41827,7 +41843,7 @@ export function App() {
   // to Build's lines there, so it read "Click a body, face, or edge" over
   // "Tick the bodies that are parts", and "Drag the arrow to set the fillet
   // on edge" once a part was clicked, with no arrow to drag. It rests.
-  const panelModeHint = assembleMode ? idleHint : tweakModeHint;
+  const panelModeHint = assembleMode ? idleGuidance : tweakModeHint;
   // The section note takes the guidance row's notice slot when nothing with
   // more to say (a save preview, the live session) has it. A refusal shares
   // the slot: its last valid preview stays drawn, and the cut can hide it.
@@ -41837,48 +41853,61 @@ export function App() {
     !modelingLocked &&
     !savePreviewActive &&
     !liveSessionConnecting;
-  const workspacePrompt =
+  const commandPromptContext = {
+    refusalShown: Boolean(calloutWithOperation?.operation?.error),
+    ...((keypad || sketchSlotEntry) && keypadUi ? { editor: keypadUi } : {}),
+    ...(sketchSlotEntry
+      ? { slotStage: 'keypad' as const }
+      : sketchSlotStage
+        ? { slotStage: sketchSlotStage }
+        : {}),
+    ...(edgeSelectionNaming && interaction.mode === 'edges'
+      ? { edgeNoun: edgeSelectionNaming.noun }
+      : {}),
+    ...(offsetTotalOffered !== null ? { offsetTotalOffered } : {})
+  };
+  const commandLine = commandPromptText(
+    interaction,
+    cylinderDimensionMode,
+    commandPromptContext
+  );
+  const workspaceGuidance: Guidance | null =
     !displayedGeometryComplete && !drawingMode
-      ? 'Preparing model · viewing is available; editing waits until it is ready'
+      ? PREPARING_MODEL_GUIDANCE
       : drawingMode
         ? drawingHasViews
-          ? 'Drag a view to place it · arrow keys nudge it · Update redraws a stale sheet'
-          : idleHint
+          ? DRAW_PLACE_VIEW_GUIDANCE
+          : idleGuidance
         : readingHints
           ? viewModeHint
           : tweakMode || assembleMode
             ? panelModeHint
-            : (commandPromptText(interaction, cylinderDimensionMode, {
-                refusalShown: Boolean(calloutWithOperation?.operation?.error),
-                ...((keypad || sketchSlotEntry) && keypadUi
-                  ? { editor: keypadUi }
-                  : {}),
-                ...(sketchSlotEntry
-                  ? { slotStage: 'keypad' }
-                  : sketchSlotStage
-                    ? { slotStage: sketchSlotStage }
-                    : {}),
-                ...(edgeSelectionNaming && interaction.mode === 'edges'
-                  ? { edgeNoun: edgeSelectionNaming.noun }
-                  : {}),
-                ...(offsetTotalOffered !== null ? { offsetTotalOffered } : {})
-              }) ??
-              (tool === 'sketch'
+            : commandLine !== null
+              ? {
+                  text: commandLine,
+                  chip: commandPromptChip(
+                    interaction,
+                    cylinderDimensionMode,
+                    commandPromptContext
+                  )
+                }
+              : tool === 'sketch'
                 ? sketchPlaneCardShown
                   ? null
-                  : 'Pick a plane or a flat face to sketch on · Esc cancels'
+                  : SKETCH_PICK_PLANE_GUIDANCE
                 : tool
-                  ? 'Enter creates · Esc cancels'
+                  ? TOOL_ARMED_GUIDANCE
                   : selectedBodyIds.length >= 2
-                    ? `${selectedBodyIds.length} bodies picked${booleanKeyHints() ? ` — ${booleanKeyHints()}` : ''}`
+                    ? bodiesPickedGuidance(
+                        selectedBodyIds.length,
+                        booleanKeyHints() ?? null
+                      )
                     : selectedTopology?.kind === 'face'
                       ? faceSelectedHint
                       : selectedTopology?.kind === 'edge'
-                        ? // Neither tool has a shortcut, so the rail is the only
-                          // route: name it the way the rail names itself.
-                          'Edge selected — Fillet or Chamfer in Feature tools'
+                        ? EDGE_SELECTED_GUIDANCE
                         : selectedFeature
-                          ? 'Edit in the panel · Del deletes · Esc closes'
+                          ? FEATURE_SELECTED_GUIDANCE
                           : // Nothing picked and no tool: the bar rests,
                             // folded under its own name. "Click a body,
                             // face, or edge · Shift+Click adds to
@@ -41886,7 +41915,8 @@ export function App() {
                             // stood on a card over the bar, the widest thing
                             // at the foot of the stage when nothing was
                             // happening.
-                            idleHint));
+                            idleGuidance;
+  const workspacePrompt = workspaceGuidance?.text ?? null;
   const openReferenceImageEntry =
     (openReferenceImageId &&
       doc?.referenceImages?.images.find(
@@ -45611,6 +45641,7 @@ export function App() {
             }
             prompt={workspacePrompt}
             promptResting={workspacePrompt === idleHint}
+            step={workspaceGuidance?.chip ?? null}
             instructionDetails={
               displayedGeometryComplete && offsetHandleTarget
                 ? `Offset is how far this edit moves the face, + out, − in. ${

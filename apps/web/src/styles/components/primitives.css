@@ -166,3 +166,19 @@ input:disabled + .oz-segment {
   opacity: var(--opacity-disabled);
   cursor: not-allowed;
 }
+
+/* ── Step chip (U13 owner decision 7) ──
+   One step in a few words ("Pick a plane", "Drag to place a view"), read
+   where guidance used to stand as a sentence: the phone's tray and the
+   regular workspace's command bar. Each host sets the size; the full
+   sentence stays its status for assistive technology. */
+.oz-step-chip {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text);
+  background: var(--color-surface-2);
+  border-radius: 999px;
+  font-weight: var(--fw-semibold);
+}

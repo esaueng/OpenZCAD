@@ -131,7 +131,7 @@ describe('the phone stage', () => {
     // A pick's card: from the tool rail to the instrument rail, not on to
     // the window's edge under the rail's foot.
     expect(block).toMatch(
-      /\.command-bar-lane > \.workspace-hint:is\(\.is-selection, \.is-raised\) \{[^}]*width:\s*calc\(\s*100vw - var\(--column-w\) - var\(--island-gap\) \* 2 - var\(--lane-end\)\s*\)/
+      /\.command-bar-lane > :is\(\.workspace-hint\.is-selection, \.workspace-notice\) \{[^}]*width:\s*calc\(\s*100vw - var\(--column-w\) - var\(--island-gap\) \* 2 - var\(--lane-end\)\s*\)/
     );
     // An empty project's actions: a row, which ends above the cube.
     expect(block).toMatch(

@@ -52,7 +52,7 @@ describe('the pick in the bar', () => {
     expect(
       rule(
         rail,
-        '.command-bar-lane:has(.command-bar-input:not(:placeholder-shown))\n  > .workspace-hint'
+        '.command-bar-lane:has(.command-bar-input:not(:placeholder-shown))\n  > :is(.workspace-hint, .workspace-notice)'
       )
     ).toMatch(/display:\s*none/);
   });
@@ -82,33 +82,22 @@ describe('the pick in the bar', () => {
   });
 });
 
-describe('guidance too long for the field', () => {
-  it("stands on the pick's card, wrapping rather than cutting", () => {
+describe('the step chip and the rows over the bar', () => {
+  // U13 owner decision 7: the guidance sentence left the stage for a step
+  // chip, which fits the field, so nothing is measured or raised any more.
+  it("stands the pick's card and the notice row over the bar, wrapping", () => {
     const card = rule(
       stage,
-      '.workspace-hint.is-selection,\n.workspace-hint.is-raised'
+      '.workspace-hint.is-selection,\n.workspace-notice'
     );
     expect(card).toMatch(/position:\s*static/);
     expect(card).toMatch(/white-space:\s*normal/);
-    expect(
-      rule(
-        stage,
-        '.workspace-hint.is-selection .workspace-hint-text,\n.workspace-hint.is-raised .workspace-hint-text'
-      )
-    ).toMatch(/white-space:\s*normal/);
   });
 
-  it("is measured on a probe laid out as the field's line is", () => {
-    // One rule for both, so the probe cannot drift from the line it stands
-    // in for; hidden by visibility, never display, so it keeps its layout.
-    const line = rule(stage, '.workspace-hint,\n.workspace-hint-probe');
+  it('reads the chip in the field, where the placeholder would be', () => {
+    const line = rule(stage, '.workspace-hint');
     expect(line).toMatch(/position:\s*absolute/);
     expect(line).toMatch(/white-space:\s*nowrap/);
-    expect(stage).toMatch(
-      /\n\.workspace-hint-probe \{\s*visibility:\s*hidden;\s*\}/
-    );
-    expect(stage).not.toMatch(
-      /\.workspace-hint-probe[^{]*\{[^}]*display:\s*none/
-    );
+    expect(stage).not.toMatch(/workspace-hint-probe|is-raised/);
   });
 });

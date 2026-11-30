@@ -49,33 +49,6 @@ function isRefusalStatus(status: string): boolean {
 /** The status row an unwrapped line takes on the stage (quiet-stage.css). */
 const STATUS_ROW_PX = 28;
 
-/** Phones keep the guidance in the bar; its help glyph opens the whole text. */
-const PHONE_QUERY = '(max-width: 520px)';
-
-/**
- * Whether guidance is wider than the field it would read in. The probe is the
- * field's line laid out without being drawn: its text box is the room, its
- * ink the words. Unlaid out (a hidden lane, a test DOM) it has no room to
- * outgrow.
- */
-function hintOutgrowsField(probe: HTMLElement): boolean {
-  if (
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia(PHONE_QUERY).matches
-  ) {
-    return false;
-  }
-  // The line's box, and the inline run of words inside it: the box is cut
-  // to the room, the run never is.
-  const line = probe.firstElementChild;
-  const room = line?.getBoundingClientRect().width;
-  const ink = line?.firstElementChild?.getBoundingClientRect().width;
-  if (!room || !ink) return false;
-  // A hair of slack: the ellipsis appears as soon as the ink overflows at
-  // all, and sub-pixel layout rounds either way.
-  return ink > room - 0.5;
-}
-
 /** A section cut on screen whose controls are put away. */
 export interface SectionStatus {
   /** "Section · XY plane". */
@@ -135,6 +108,13 @@ interface WorkspaceReadoutProps {
    * over the bar would only repeat the bar's own name.
    */
   promptResting?: boolean;
+  /**
+   * The step chip (U13 owner decision 7): the prompt in about five words,
+   * read where the guidance line stood. The line itself stays the status
+   * summary's for assistive technology and opens from the chip's ⓘ. Null,
+   * nothing is drawn but the resting line.
+   */
+  step?: string | null;
   /** Additional measurement guidance, exposed with the full instructions. */
   instructionDetails?: string | null;
   /**
@@ -213,6 +193,7 @@ export function WorkspaceReadout({
   statusAction = null,
   prompt,
   promptResting = false,
+  step = null,
   instructionDetails = null,
   pick = null,
   notice: givenNotice = null,
@@ -248,12 +229,8 @@ export function WorkspaceReadout({
   const statusHost = useCompactStatusHost();
   const notice = compactRowHost && sheetNotice !== null ? null : givenNotice;
   const hasCommandRow = commandRow !== null;
-  const hasSelectionGuidance =
-    !hasCommandRow && (pick !== null || notice !== null);
-  // Guidance too long for the field stands on a card over the bar, in the
-  // pick's place (measured below, once the toast's state is known).
-  const [raised, setRaised] = useState(false);
-  const hasGuidanceCard = hasSelectionGuidance || (!hasCommandRow && raised);
+  // The rows over the bar: the pick's card and the notice's own row.
+  const hasGuidanceCard = !hasCommandRow && (pick !== null || notice !== null);
   useLayoutEffect(() => {
     const lane = laneRef.current;
     const viewer = lane?.closest<HTMLElement>('.viewer-area');
@@ -267,19 +244,18 @@ export function WorkspaceReadout({
           `${Math.ceil(height)}px`
         );
       }
-      const guidance = lane.querySelector<HTMLElement>(
-        '.workspace-hint.is-selection, .workspace-hint.is-raised'
-      );
       // The gap belongs to a row that is drawn. A guidance element with no
       // height (the pick's row while an operation is armed) still added it,
       // and the notice lane stood 8px up, over the handle's value chip.
-      const guidanceHeight = guidance
-        ? Math.ceil(guidance.getBoundingClientRect().height)
-        : 0;
-      viewer.style.setProperty(
-        '--workspace-guidance-h',
-        `${guidanceHeight > 0 ? guidanceHeight + 8 : 0}px`
-      );
+      const guidanceHeight = Array.from(
+        lane.querySelectorAll<HTMLElement>(
+          ':scope > .workspace-hint.is-selection, :scope > .workspace-notice'
+        )
+      )
+        .map((row) => Math.ceil(row.getBoundingClientRect().height))
+        .filter((height) => height > 0)
+        .reduce((sum, height) => sum + height + 8, 0);
+      viewer.style.setProperty('--workspace-guidance-h', `${guidanceHeight}px`);
     };
     measure();
     // Watching the lane also handles a lazy command replacing its fallback,
@@ -568,45 +544,29 @@ export function WorkspaceReadout({
   const bodyLabel = `${bodyCount} ${bodyCount === 1 ? 'body' : 'bodies'}`;
   const workspaceSummary = `${projectName ?? 'Project'} · ${featureLabel} · ${bodyLabel}`;
   const syncLabel = WORKSPACE_SAVE_STATE_PRESENTATION[saveState].statusBarLabel;
+  // The bar's resting line, drawn in the field where the placeholder would
+  // be; and the step chip, there while a step is in hand. Nothing else is
+  // drawn at rest: the line is the status summary's (below) and the ⓘ's.
+  const restingLine =
+    commandRow == null && !notice && !pick && promptResting && prompt && !shown
+      ? prompt
+      : null;
+  const chip =
+    commandRow == null && !promptResting && step && !shown ? (
+      <span className="oz-step-chip workspace-step-chip" aria-hidden="true">
+        {step}
+      </span>
+    ) : null;
   const hasGuidance =
-    commandRow == null && Boolean((prompt && !shown) || pick || notice);
+    commandRow == null && Boolean(restingLine || chip || pick || notice);
   // Mirrors `.workspace-hint.is-selection` below as a lane class, so the
   // stylesheet need not ask `:has()`: that rule restyled the whole workspace
   // on every chip update during a drag.
   const hasSelectionHint = commandRow == null && Boolean(notice || pick);
-  // Guidance alone in the field, where the placeholder would be: the one
-  // case with a width to outgrow. A pick or a notice already has the card.
-  const fieldPrompt =
-    commandRow == null && !notice && !pick && prompt && !shown ? prompt : null;
-  const probedPrompt = promptResting ? null : fieldPrompt;
   // Nothing to say but the bar's own name: the idle bar folds to its short
   // resting width (quiet-stage.css) rather than spanning the stage, and
   // widens again when it takes focus or the conversation stands on it.
-  const resting =
-    commandRow == null &&
-    !notice &&
-    !pick &&
-    (fieldPrompt === null || promptResting);
-  const probeRef = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    const probe = probeRef.current;
-    if (!probe || probedPrompt === null) {
-      setRaised(false);
-      return;
-    }
-    const measure = () => setRaised(hintOutgrowsField(probe));
-    measure();
-    // The bar narrows with the window and the docks, and loses its key badge
-    // under 360px: the probe is laid out as the field's line is, so watching
-    // it follows all three.
-    const observer =
-      typeof ResizeObserver === 'undefined'
-        ? null
-        : new ResizeObserver(measure);
-    observer?.observe(probe);
-    return () => observer?.disconnect();
-  }, [probedPrompt]);
-  const hintRaised = raised && probedPrompt !== null;
+  const resting = commandRow == null && !notice && !pick && chip === null;
   // While the compact sheet stands at full height the stage is inert, and
   // the status line's Undo could be neither tapped nor focused there: the
   // compact workspace then draws the line on its sheet's layer, as it does
@@ -651,53 +611,34 @@ export function WorkspaceReadout({
           toast is up. */}
       <div
         className={`command-bar-lane${hasGuidance ? ' has-guidance' : ''}${
-          hasSelectionHint || hintRaised ? ' has-selection-hint' : ''
+          hasSelectionHint ? ' has-selection-hint' : ''
         }${resting ? ' is-resting' : ''}`}
         ref={laneRef}
       >
-        {commandRow ??
-          (notice ? (
-            // A block, not the hint's paragraph: the notice holds buttons and
-            // an explanation that opens above the row.
-            <div className="workspace-hint is-selection has-notice">
-              {pick}
-              {notice}
-              {prompt && !shown ? (
+        {commandRow ?? (
+          <>
+            {/* Lasting state with its controls (a refused edit's "Not built
+                · Why?", a save preview, the live session): a row of its
+                own, above the pick. A block: it holds buttons and an
+                explanation that opens above the row. */}
+            {notice ? <div className="workspace-notice">{notice}</div> : null}
+            {pick ? (
+              <p className="workspace-hint is-selection">
+                {pick}
+                {chip}
+              </p>
+            ) : restingLine !== null ? (
+              <p className="workspace-hint">
                 <span className="workspace-hint-text" aria-hidden="true">
-                  {prompt}
+                  {restingLine}
                 </span>
-              ) : null}
-            </div>
-          ) : (prompt && !shown) || pick ? (
-            <p
-              className={`workspace-hint${
-                pick ? ' is-selection' : hintRaised ? ' is-raised' : ''
-              }`}
-            >
-              {pick}
-              {prompt && !shown ? (
-                <span className="workspace-hint-text" aria-hidden="true">
-                  {prompt}
-                </span>
-              ) : null}
-            </p>
-          ) : null)}
-        {searchBar}
-        {probedPrompt !== null && (
-          // The field's line, laid out and never drawn: whether the guidance
-          // fits it is read here, so the answer does not depend on which of
-          // the two places the guidance is standing in, or on the bar being
-          // open and the line hidden.
-          <span
-            className="workspace-hint-probe"
-            aria-hidden="true"
-            ref={probeRef}
-          >
-            <span className="workspace-hint-text">
-              <span>{probedPrompt}</span>
-            </span>
-          </span>
+              </p>
+            ) : chip ? (
+              <p className="workspace-hint is-step">{chip}</p>
+            ) : null}
+          </>
         )}
+        {searchBar}
         {!commandRow && prompt && (
           <details
             className="workspace-hint-help"

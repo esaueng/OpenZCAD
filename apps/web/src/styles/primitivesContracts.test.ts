@@ -2142,3 +2142,60 @@ describe('selected list rows', () => {
     });
   });
 });
+
+describe('step chip (U13 owner decision 7)', () => {
+  // One step in a few words, read where guidance stood as a sentence: the
+  // phone's tray and the regular workspace's command bar share its look.
+  const prim = rules(readFileSync(join(components, 'primitives.css'), 'utf8'));
+
+  it('paints the chip once, in primitives.css', () => {
+    const chip = prim.find(({ selector }) => selector === '.oz-step-chip');
+    expect(chip?.body).toMatch(/background:\s*var\(--color-surface-2\)/);
+    expect(chip?.body).toMatch(/color:\s*var\(--color-text\)/);
+    expect(chip?.body).toMatch(/border-radius:\s*999px/);
+    expect(chip?.body).toMatch(/font-weight:\s*var\(--fw-semibold\)/);
+    expect(chip?.body).toMatch(/text-overflow:\s*ellipsis/);
+    // A host sets the size, never the look (the phone's refused step keeps
+    // its warning colour, which is the step's state).
+    const repainted = sheets
+      .filter(({ name }) => name !== 'primitives.css')
+      .flatMap(({ name, css }) =>
+        rules(css)
+          .filter(
+            ({ selector, body }) =>
+              /\.(compact|workspace)-step-chip(?![\w-])|\.oz-step-chip/.test(
+                selector
+              ) &&
+              !/\.refused/.test(selector) &&
+              /(^|;)\s*(color|background(-color)?|border-radius|font-weight)\s*:/.test(
+                body
+              )
+          )
+          .map(({ selector }) => `${name}: ${selector}`)
+      );
+    expect(repainted).toEqual([]);
+  });
+
+  it('is the one chip every step chip in the markup wears', () => {
+    const sources = walk(src).filter((path) =>
+      /step-chip/.test(readFileSync(path, 'utf8'))
+    );
+    expect(sources.length).toBeGreaterThan(0);
+    for (const path of sources) {
+      const source = readFileSync(path, 'utf8');
+      for (const match of source.matchAll(
+        /className=\{?["'`][^"'`]*step-chip[^"'`]*["'`]/g
+      ))
+        expect(match[0], path).toMatch(/\boz-step-chip\b/);
+    }
+  });
+
+  it('keeps the phone chip the size it was', () => {
+    // The look moved into the primitive; the phone keeps its 15px chip.
+    const phone = rules(
+      readFileSync(join(components, 'compact-shell.css'), 'utf8')
+    ).find(({ selector }) => selector === '.compact-step-chip');
+    expect(phone?.body).toMatch(/padding:\s*6px 12px/);
+    expect(phone?.body).toMatch(/font-size:\s*15px/);
+  });
+});
