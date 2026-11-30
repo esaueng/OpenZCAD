@@ -116,7 +116,7 @@ import { syncRunTotals, type SyncEntry } from '../lib/syncRun';
 import { useMigrationLockedProjects } from '../lib/migrationStatus';
 import { encryptedPinProblem, encryptionHeldHere } from '../lib/api';
 import { pinProblemText, useEncryptedPins } from './encryptedPinsState';
-import type { DemoDefinition } from '../lib/demoDefinitions';
+import { demoBaseProjectId, type DemoDefinition } from '../lib/demoDefinitions';
 import { BrandMark } from './BrandMark';
 import { ChannelTag } from './ChannelTag';
 import { DemoModelIcon } from './DemoModelIcon';
@@ -203,7 +203,11 @@ interface StartScreenProps {
   onImportFiles?(files: File[], units: UnitSystem): void;
   onCreate(name: string, units: UnitSystem): void;
   onOpen(projectId: string): void;
-  onOpenDemo(definition: DemoDefinition): void;
+  onOpenDemo(definition: DemoDefinition): void | Promise<void>;
+  onCopyDemo(
+    definition: DemoDefinition,
+    project: ProjectSummary | undefined
+  ): void | Promise<void>;
   /**
    * A pointer or keyboard focus reached a project tile or demo card: an open
    * is likely, so the workspace may start loading what it will need.
@@ -284,13 +288,12 @@ interface StartScreenProps {
   onDeleteManyForever?(projects: ProjectSummary[]): void;
   /**
    * Discards this device's edited copy of a sample, so the next open builds
-   * it from its definition again. Resolves true once the copy is destroyed;
-   * false when the reset was declined or failed.
+   * it from its definition again. Resolves to the deleted working ID or null.
    */
-  onResetDemo?(
+  onResetDemo(
     definition: DemoDefinition,
-    project: ProjectSummary
-  ): Promise<boolean>;
+    project: ProjectSummary | undefined
+  ): Promise<string | null>;
   onEmptyTrash(projects: ProjectSummary[]): void;
   /**
    * Reads a cached preview image. Deliberately not a document load: the shelf
@@ -825,6 +828,7 @@ export function StartScreen({
   onCreate,
   onOpen,
   onOpenDemo,
+  onCopyDemo,
   onOpenIntent,
   onOpenSettings,
   onSignIn,
@@ -990,6 +994,42 @@ export function StartScreen({
   );
   const [previousLayout] = useState(readLibraryLayout);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
+  const [demoMenu, setDemoMenu] = useState<string | null>(null);
+  const demoMenuButton = useRef<HTMLButtonElement>(null);
+  const [demoActionPending, setDemoActionPending] = useState(false);
+
+  useEffect(() => {
+    if (!demoMenu) return;
+    const dismiss = (event: PointerEvent) => {
+      const row = demoMenuButton.current?.closest('.demo-item');
+      if (event.target instanceof Node && !row?.contains(event.target)) {
+        setDemoMenu(null);
+      }
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      demoMenuButton.current?.focus();
+      setDemoMenu(null);
+    };
+    document.addEventListener('pointerdown', dismiss, true);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss, true);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [demoMenu]);
+
+  async function runDemoAction(action: () => void | Promise<void>) {
+    if (busy || demoActionPending) return;
+    setDemoMenu(null);
+    setDemoActionPending(true);
+    try {
+      await action();
+    } finally {
+      setDemoActionPending(false);
+    }
+  }
   const [propertiesProject, setPropertiesProject] =
     useState<ProjectSummary | null>(null);
   const tileRefs = useRef(new Map<string, HTMLElement>());
@@ -1171,9 +1211,9 @@ export function StartScreen({
     };
   }, [openMenu]);
 
-  const demoIds = new Set(demos.map((demo) => demo.projectId));
+  const demoIds = new Set<string>(demos.map((demo) => demo.projectId));
   const userProjects = projects.filter(
-    (project) => !demoIds.has(project.projectId)
+    (project) => !demoIds.has(demoBaseProjectId(project.projectId))
   );
   const shelves = bucketProjectsByShelf(userProjects);
   const shelfProjects = shelves[shelf];
@@ -1911,6 +1951,7 @@ export function StartScreen({
         event.key === 'Escape' &&
         selecting &&
         !openMenu &&
+        !demoMenu &&
         !folderMenu &&
         // An open dialog takes its own Escape.
         !propertiesProject &&
@@ -4519,6 +4560,7 @@ export function StartScreen({
                 aria-controls={`${instanceId}-demo-list`}
                 onClick={() => {
                   const next = !examplesCollapsed;
+                  setDemoMenu(null);
                   setExamplesCollapsed(next);
                   writeExamplesCollapsed(next);
                 }}
@@ -4544,32 +4586,66 @@ export function StartScreen({
           hidden={!showExamples}
         >
           {demos.map((demo) => {
-            // Opened before: this device holds an edited copy, which the
-            // sample opens as until it is reset.
             const opened = projects.find(
-              (project) => project.projectId === demo.projectId
+              (project) =>
+                demoBaseProjectId(project.projectId) === demo.projectId
             );
             const title = demo.name.replace('Demo · ', '');
+            const menuOpen = demoMenu === demo.key;
+            const actionsId = `${instanceId}-demo-actions-${demo.key}`;
+            const activateAction = (action: () => void | Promise<void>) => {
+              if (menuOpen) demoMenuButton.current?.focus();
+              void runDemoAction(action);
+            };
             return (
-              <div key={demo.key} className="demo-item">
+              <div
+                key={demo.key}
+                className="demo-item"
+                onPointerMove={(event) => {
+                  if (
+                    event.pointerType !== 'touch' &&
+                    !event.currentTarget.hasAttribute('data-pointer-hover')
+                  ) {
+                    event.currentTarget.dataset.pointerHover = '';
+                  }
+                }}
+                onPointerLeave={(event) => {
+                  delete event.currentTarget.dataset.pointerHover;
+                }}
+                onPointerDown={(event) => {
+                  if (event.pointerType === 'touch') {
+                    delete event.currentTarget.dataset.pointerHover;
+                  }
+                }}
+                onBlur={(event) => {
+                  if (
+                    menuOpen &&
+                    event.relatedTarget instanceof Node &&
+                    !event.currentTarget.contains(event.relatedTarget)
+                  ) {
+                    setDemoMenu(null);
+                  }
+                }}
+              >
                 <button
                   type="button"
                   className="demo-card"
                   disabled={busy}
+                  aria-disabled={demoActionPending || undefined}
                   // Named as one thing, because that is what it is: a card whose
                   // name was otherwise assembled from its heading, its tagline
                   // and three loose revision chips read in sequence.
-                  aria-label={`Open demo: ${demo.name.replace('Demo · ', '')} — ${demo.tagline}`}
+                  aria-label={`Open demo: ${title} — ${demo.tagline}`}
                   onPointerEnter={onOpenIntent}
                   onFocus={onOpenIntent}
-                  onClick={() => onOpenDemo(demo)}
+                  onClick={() => void runDemoAction(() => onOpenDemo(demo))}
                 >
                   <span className="demo-card-head">
                     <span className="demo-card-icon">
                       <DemoModelIcon demoKey={demo.key} />
                     </span>
                     <span className="demo-card-title">
-                      <strong>{demo.name.replace('Demo · ', '')}</strong>
+                      <strong>{title}</strong>
                       <span className="demo-card-tagline">{demo.tagline}</span>
                       <span className="demo-card-summary">
                         {demo.summary ?? demo.tagline}
@@ -4596,43 +4672,64 @@ export function StartScreen({
                     <ArrowRight size={13} aria-hidden="true" />
                   </span>
                 </button>
-                {opened && (
-                  <div className="demo-actions">
-                    <button
-                      type="button"
-                      className="demo-action"
-                      aria-label={`Save a copy of ${title} to your projects`}
-                      title="Save a copy to your projects"
-                      disabled={busy}
-                      onClick={() => onDuplicate(opened)}
-                    >
-                      <Copy size={12} aria-hidden="true" />
-                    </button>
-                    {onResetDemo && (
-                      <button
-                        type="button"
-                        className="demo-action"
-                        aria-label={`Reset ${title} to the original`}
-                        title="Reset to the original"
-                        disabled={busy}
-                        onClick={() => {
-                          // A reset sample comes back under the same id; it
-                          // must not come back filed where the old one was.
-                          // Only once it really was reset, though.
-                          void onResetDemo(demo, opened).then((reset) => {
-                            if (reset) {
-                              updateFolders((state) =>
-                                forgetProjects(state, [demo.projectId])
-                              );
-                            }
-                          });
-                        }}
-                      >
-                        <RotateCcw size={12} aria-hidden="true" />
-                      </button>
-                    )}
-                  </div>
-                )}
+                <button
+                  type="button"
+                  className="demo-actions-toggle"
+                  ref={menuOpen ? demoMenuButton : null}
+                  aria-label={`More actions for ${title}`}
+                  aria-expanded={menuOpen}
+                  aria-controls={actionsId}
+                  disabled={busy}
+                  aria-disabled={demoActionPending || undefined}
+                  onClick={() => {
+                    if (!demoActionPending)
+                      setDemoMenu(menuOpen ? null : demo.key);
+                  }}
+                >
+                  <MoreHorizontal size={18} aria-hidden="true" />
+                </button>
+                <div
+                  id={actionsId}
+                  className="demo-actions"
+                  data-open={menuOpen}
+                >
+                  <button
+                    type="button"
+                    className="demo-action"
+                    aria-label={`Save a copy of ${title} to your projects`}
+                    title="Save a copy to your projects"
+                    disabled={busy}
+                    aria-disabled={demoActionPending || undefined}
+                    onClick={() =>
+                      activateAction(() => onCopyDemo(demo, opened))
+                    }
+                  >
+                    <Copy size={16} aria-hidden="true" />
+                    <span className="demo-action-label">Save a copy</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="demo-action"
+                    aria-label={`Reset ${title} to the original`}
+                    title="Reset to the original"
+                    disabled={busy}
+                    aria-disabled={demoActionPending || undefined}
+                    onClick={() =>
+                      activateAction(async () => {
+                        const removed = await onResetDemo(demo, opened);
+                        if (removed) {
+                          // A reset example reuses its id and starts outside any folder.
+                          updateFolders((state) =>
+                            forgetProjects(state, [removed])
+                          );
+                        }
+                      })
+                    }
+                  >
+                    <RotateCcw size={16} aria-hidden="true" />
+                    <span className="demo-action-label">Reset</span>
+                  </button>
+                </div>
               </div>
             );
           })}

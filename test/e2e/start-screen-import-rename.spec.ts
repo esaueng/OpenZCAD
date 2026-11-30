@@ -5,6 +5,7 @@ import {
   expect,
   expectBodyCount,
   promptField,
+  stubAnonymousApi,
   stubApi,
   test
 } from './openzcad-fixtures';
@@ -135,29 +136,144 @@ test(
 
 // I14 and I17: a sample's copy was "Demo · Mounting Bracket (copy)", and a
 // copy showed the bare placeholder cube until it was opened.
-test('a copy of a sample drops "Demo ·" and wears its picture', async ({
+test('an unopened example exposes both actions and copies its original revisions', async ({
   page
 }) => {
   test.setTimeout(120_000);
   await stubApi(page);
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto('/');
-  await page
-    .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
-    .click();
-  await expectBodyCount(page, 1);
-  await page.getByTitle('Back to projects').click();
-  await page
-    .getByRole('button', {
-      name: 'Save a copy of Mounting Bracket to your projects'
-    })
-    .click();
+  const example = page.getByRole('button', {
+    name: /^Open demo: Mounting Bracket/
+  });
+  const reset = page.getByRole('button', {
+    name: 'Reset Mounting Bracket to the original'
+  });
+  const saveCopy = page.getByRole('button', {
+    name: 'Save a copy of Mounting Bracket to your projects'
+  });
+  await expect(example).toBeEnabled();
+  await expect(saveCopy).toHaveCSS('pointer-events', 'none');
+  await example.hover();
+  await expect(saveCopy.locator('..')).toHaveCSS('opacity', '1');
+  await reset.click();
+  await expect(
+    page.getByText('Mounting Bracket is already at the original.')
+  ).toBeVisible();
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  await page.getByRole('heading', { name: 'Example projects' }).hover();
+  await expect(saveCopy.locator('..')).toHaveCSS('opacity', '0');
+  await example.focus();
+  await page.keyboard.press('Tab');
+  await expect(saveCopy).toBeFocused();
+  await expect(saveCopy.locator('..')).toHaveCSS('opacity', '1');
+  await page.keyboard.press('Enter');
   const copy = page.locator('.start-tile-project', {
     hasText: 'Mounting Bracket (copy)'
   });
   await expect(copy).toHaveCount(1);
   await expect(copy).not.toContainText('Demo ·');
   await expect(copy.locator('.start-tile-thumb img')).toHaveCount(1);
+  await example.hover();
+  await reset.click();
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  await copy.locator('.start-tile-open').click();
+  await expectBodyCount(page, 1);
+  await expect(
+    page.getByRole('button', { name: 'Restore Rev A — L-bracket blank' })
+  ).toBeVisible();
+});
+
+test('copying an edited example keeps the edits after resetting the example', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await stubApi(page);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto('/');
+  const example = page.getByRole('button', {
+    name: /^Open demo: Mounting Bracket/
+  });
+  await example.click();
+  await expectBodyCount(page, 1);
+  await page
+    .getByRole('button', { name: 'Rename project Demo · Mounting Bracket' })
+    .click();
+  const field = page.getByRole('textbox', {
+    name: 'Project name',
+    exact: true
+  });
+  await field.fill('Edited mounting bracket');
+  await field.press('Enter');
+  await expect(
+    page.getByRole('button', { name: 'Rename project Edited mounting bracket' })
+  ).toBeVisible();
+
+  await page.getByTitle('Back to projects').click();
+  await example.hover();
+  await page
+    .getByRole('button', {
+      name: 'Save a copy of Mounting Bracket to your projects'
+    })
+    .click();
+  const copy = page.locator('.start-tile-project', {
+    hasText: 'Edited mounting bracket (copy)'
+  });
+  await expect(copy).toHaveCount(1);
+  await example.hover();
+  await page
+    .getByRole('button', { name: 'Reset Mounting Bracket to the original' })
+    .click();
+  await page
+    .getByRole('alertdialog', { name: 'Reset the Mounting Bracket sample?' })
+    .getByRole('button', { name: 'Reset sample' })
+    .click();
+  await expect(
+    page.getByText('Reset Mounting Bracket. It opens as the original.')
+  ).toBeVisible();
+  await expect(copy).toHaveCount(1);
+  await example.click();
+  await expect(
+    page.getByRole('button', { name: 'Rename project Demo · Mounting Bracket' })
+  ).toBeVisible();
+});
+
+test('example actions read the working copy after another tab opens or resets it', async ({
+  page,
+  context
+}) => {
+  test.setTimeout(120_000);
+  const other = await context.newPage();
+  await Promise.all([stubAnonymousApi(page), stubAnonymousApi(other)]);
+  await Promise.all([page.goto('/'), other.goto('/')]);
+  const demo = (tab: Page) =>
+    tab.getByRole('button', { name: /^Open demo: Mounting Bracket/ });
+  await expect(demo(other)).toBeEnabled();
+  await demo(page).click();
+  await expectBodyCount(page, 1);
+  await page.getByTitle('Back to projects').click();
+
+  await demo(other).hover();
+  await other
+    .getByRole('button', { name: 'Reset Mounting Bracket to the original' })
+    .click();
+  await other
+    .getByRole('alertdialog', { name: 'Reset the Mounting Bracket sample?' })
+    .getByRole('button', { name: 'Reset sample' })
+    .click();
+  await expect(
+    other.getByText('Reset Mounting Bracket. It opens as the original.')
+  ).toBeVisible();
+
+  await demo(page).hover();
+  await page
+    .getByRole('button', {
+      name: 'Save a copy of Mounting Bracket to your projects'
+    })
+    .click();
+  await expect(
+    page.locator('.start-tile-project', { hasText: 'Mounting Bracket (copy)' })
+  ).toHaveCount(1);
 });
 
 // U12 polish: Duplicate project right after a rename in the workspace named
@@ -218,6 +334,9 @@ test(
       .click();
     await expectBodyCount(page, 1);
     await page.getByTitle('Back to projects').click();
+    await page
+      .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
+      .hover();
     await page
       .getByRole('button', {
         name: 'Save a copy of Mounting Bracket to your projects'

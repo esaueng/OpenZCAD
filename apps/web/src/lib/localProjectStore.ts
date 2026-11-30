@@ -10,6 +10,7 @@ import {
   type ImportedSourceReference,
   type ProjectCheckpoint,
   type ProjectDocument,
+  type ProjectId,
   type ProjectOrganization,
   type ProjectSummary,
   type RevisionId
@@ -24,6 +25,7 @@ import {
 import type { StoredMeasurementRecord } from './measurementRecord';
 import type { SourceBlobClaim } from './sourceBlobClaims';
 import { retireKernelSession } from './kernelSessionStore';
+import { demoWorkingProjectId } from './demoDefinitions';
 import {
   LOCAL_PROJECT_BLOB_STORE,
   LOCAL_PROJECT_CHECKPOINT_STORE,
@@ -1054,6 +1056,8 @@ export function saveLocalProject(
      * next owner opens after, so it cannot land on top of that owner's.
      */
     fence?: () => boolean;
+    /** Earlier snapshots supplied with a new copy of a built-in example. */
+    inheritedSaveStates?: readonly ProjectDocument[];
   } = {}
 ): Promise<void> {
   return scopedTransaction(
@@ -1067,6 +1071,19 @@ export function saveLocalProject(
       await assertCurrentProjectId(store(ALIAS_STORE_NAME), document.projectId);
       store(STORE_NAME).put(document);
       store(SUMMARY_STORE_NAME).put(summarizeProjectDocument(document));
+      for (const snapshot of options.inheritedSaveStates ?? []) {
+        if (snapshot.projectId !== document.projectId) {
+          throw new Error('A save state must belong to the stored project.');
+        }
+        assertSafeLocalDocument(snapshot, 'saved');
+        const checkpoint = unstoredSaveState(snapshot);
+        if (checkpoint)
+          await putSaveState(
+            store(CHECKPOINT_STORE_NAME),
+            snapshot,
+            checkpoint
+          );
+      }
       // Inspected here rather than before the transaction opens, so a document
       // this function cannot make sense of still fails where it always did —
       // inside, with the writes above rolled back — instead of throwing early
@@ -1371,6 +1388,31 @@ export function loadLocalProject(
     if (!document) return null;
     assertSafeLocalDocument(document, 'opened');
     return document;
+  });
+}
+
+export function loadLocalProjectSummary(
+  projectId: string
+): Promise<ProjectSummary | undefined> {
+  return transaction(
+    'readonly',
+    (store) =>
+      store.get(projectId) as IDBRequest<ProjectSummaryRecord | undefined>,
+    SUMMARY_STORE_NAME
+  );
+}
+
+/** A demo opens a new working copy once account adoption retires its old ID. */
+export function resolveDemoWorkingId(projectId: ProjectId): Promise<ProjectId> {
+  return scopedTransaction('readonly', [ALIAS_STORE_NAME], async (store) => {
+    const aliases = store(ALIAS_STORE_NAME);
+    let generation = 0;
+    let candidate = projectId;
+    while (await settled(aliases.count(candidate))) {
+      generation += 1;
+      candidate = demoWorkingProjectId(projectId, generation);
+    }
+    return candidate;
   });
 }
 

@@ -87,6 +87,10 @@ test(
     const demo = DEMO_DEFINITIONS.find((item) => item.key === 'heatsink')!;
     let deleted = false;
     let creations = 0;
+    let releaseListing!: () => void;
+    const listingReady = new Promise<void>((resolve) => {
+      releaseListing = resolve;
+    });
     await stubApi(page);
     await page.route('**/api/projects', async (route) => {
       if (route.request().method() === 'POST') {
@@ -109,6 +113,7 @@ test(
           }
         });
       }
+      await listingReady;
       return route.fulfill({
         json: {
           projects: deleted
@@ -130,19 +135,30 @@ test(
       deleted = true;
       return route.fulfill({ status: 204 });
     });
-    await page.goto('/');
-    await page
-      .getByRole('button', { name: 'Reset Heat Sink to the original' })
-      .click();
+    const example = page.getByRole('button', { name: /^Open demo: Heat Sink/ });
+    try {
+      await page.goto('/');
+      // Discovery moves the cards from the sidebar to the first-run grid.
+      await expect(example).toBeDisabled();
+    } finally {
+      releaseListing();
+    }
+    await expect(example).toBeEnabled();
+    await example.hover();
+    const reset = page.getByRole('button', {
+      name: 'Reset Heat Sink to the original'
+    });
+    await expect(reset).toHaveCSS('pointer-events', 'auto');
+    await reset.click();
     await page
       .getByRole('alertdialog', { name: 'Reset the Heat Sink sample?' })
       .getByRole('button', { name: 'Reset sample' })
       .click();
     await expect.poll(() => deleted).toBe(true);
     await expect(
-      page.getByRole('button', { name: 'Reset Heat Sink to the original' })
-    ).toHaveCount(0);
-    await page.getByRole('button', { name: /^Open demo: Heat Sink/ }).click();
+      page.getByText('Reset Heat Sink. It opens as the original.')
+    ).toBeVisible();
+    await example.click();
     await expect(page.locator('.viewer-host canvas')).toBeVisible();
     await page.keyboard.press('Control+s');
     await expect.poll(() => creations).toBe(1);
@@ -151,3 +167,136 @@ test(
     );
   }
 );
+
+test('resetting an example preserves the project moved to the account', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  const definition = DEMO_DEFINITIONS.find((demo) => demo.key === 'bracket')!;
+  const deletedIds: string[] = [];
+  await stubApi(page);
+  await page.route('**/api/projects/*', (route) => {
+    if (route.request().method() !== 'DELETE') return route.fallback();
+    deletedIds.push(new URL(route.request().url()).pathname.split('/').at(-1)!);
+    return route.fulfill({
+      status: 404,
+      json: { error: 'Project not found.' }
+    });
+  });
+  await page.goto('/');
+  const example = page.getByRole('button', {
+    name: /^Open demo: Mounting Bracket/
+  });
+  await example.click();
+  const originalTitle = page.getByRole('button', {
+    name: 'Rename project Demo · Mounting Bracket'
+  });
+  await originalTitle.click();
+  const name = page.getByRole('textbox', { name: 'Project name', exact: true });
+  await name.fill('Account bracket edition');
+  await name.press('Enter');
+  await expect(
+    page.getByRole('button', { name: 'Rename project Account bracket edition' })
+  ).toBeVisible();
+
+  const adoption = page.waitForResponse(
+    (response) =>
+      response.url().endsWith('/api/projects') &&
+      response.request().method() === 'POST' &&
+      response.status() === 201
+  );
+  await page.keyboard.press('Control+s');
+  const { project } = (await (await adoption).json()) as {
+    project: { projectId: string };
+  };
+  expect(project.projectId).not.toBe(definition.projectId);
+  await expect(page.getByRole('contentinfo')).toContainText(
+    'Saved project and source files to your account.'
+  );
+  await page.getByTitle('Back to projects').click();
+  const reset = page.getByRole('button', {
+    name: 'Reset Mounting Bracket to the original'
+  });
+  const accountCopy = page.locator('.start-tile-project', {
+    hasText: 'Account bracket edition'
+  });
+  const retireDuringLookup = async (
+    generation: number,
+    watchMeasurements = false
+  ) => {
+    await page.evaluate(
+      ({ sourceId, targetId, watchMeasurements }) => {
+        // Queue the alias write after the launcher's read, as an adoption in
+        // another tab would, before the next transaction can read the document.
+        const count = IDBObjectStore.prototype.count;
+        IDBObjectStore.prototype.count = function (
+          this: IDBObjectStore,
+          ...args
+        ) {
+          const request = count.apply(this, args);
+          if (this.name === 'projectIdentityAliases' && args[0] === sourceId) {
+            IDBObjectStore.prototype.count = count;
+            this.transaction.db
+              .transaction(this.name, 'readwrite')
+              .objectStore(this.name)
+              .put({ projectId: sourceId, targetProjectId: targetId });
+          }
+          return request;
+        };
+        if (watchMeasurements) {
+          const get = IDBObjectStore.prototype.get;
+          IDBObjectStore.prototype.get = function (this: IDBObjectStore, id) {
+            if (this.name === 'projectMeasurements' && id === targetId) {
+              performance.mark('copied-account-measurements');
+            }
+            return get.call(this, id);
+          };
+        }
+      },
+      {
+        sourceId: `${definition.projectId}_working_${generation}`,
+        targetId: project.projectId,
+        watchMeasurements
+      }
+    );
+  };
+
+  await example.hover();
+  await reset.click();
+  await expect(
+    page.getByText('Mounting Bracket is already at the original.')
+  ).toBeVisible();
+  expect(deletedIds).toEqual([]);
+  await expect(accountCopy).toHaveCount(1);
+  await retireDuringLookup(1);
+  await example.click();
+  await expect(originalTitle).toBeVisible();
+  await page.getByTitle('Back to projects').click();
+  await example.hover();
+  await reset.click();
+  await page
+    .getByRole('alertdialog', { name: 'Reset the Mounting Bracket sample?' })
+    .getByRole('button', { name: 'Reset sample' })
+    .click();
+  await expect(
+    page.getByText('Reset Mounting Bracket. It opens as the original.')
+  ).toBeVisible();
+  expect(deletedIds).toEqual([`${definition.projectId}_working_2`]);
+  await expect(accountCopy).toHaveCount(1);
+
+  await retireDuringLookup(2, true);
+  await example.hover();
+  await page
+    .getByRole('button', {
+      name: 'Save a copy of Mounting Bracket to your projects'
+    })
+    .click();
+  await expect(
+    page.locator('.start-tile-project', { hasText: 'Mounting Bracket (copy)' })
+  ).toHaveCount(1);
+  expect(
+    await page.evaluate(
+      () => performance.getEntriesByName('copied-account-measurements').length
+    )
+  ).toBe(0);
+});

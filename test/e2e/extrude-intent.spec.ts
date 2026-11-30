@@ -600,7 +600,7 @@ test('refuses an extrusion edit that invalidates a downstream fillet without sav
 }) => {
   await stubApi(page);
   await page.goto('/');
-  await page.getByRole('button', { name: /Heat Sink/ }).click();
+  await page.getByRole('button', { name: /^Open demo: Heat Sink/ }).click();
   await expectBodyCount(page, 1);
   const feature = page.locator('.feature-row-main', {
     hasText: 'Extrude base'
