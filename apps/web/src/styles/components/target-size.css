@@ -4,8 +4,11 @@
    Controls drawn side by side (history-row and revision icons, parameter
    row icons) are simply 24 px (sidebar.css, revisions.css), and the rename
    button is 24 px tall (topbar.css): a reaching hit area there would only
-   take room from a neighbour. The controls below sit alone — the brand,
-   14 px section headers and an 8 px timeline thumb.
+   take room from a neighbour. Their rounded corners (--radius-sm, 6 px
+   since U13 slice 1) still cut into that square and passed a corner press
+   to the row beneath, so each fills its own box with a square, invisible
+   ::after that reaches no further (below). The controls further down sit
+   alone — the brand, 14 px section headers and an 8 px timeline thumb.
    Each keeps its drawn size; an invisible ::after
    reaches out to 24 px on any axis that is shorter, centred on the control,
    so nothing in the layout moves. An axis already 24 px or longer gets an
@@ -27,6 +30,35 @@
   .history-handle
 ) {
   position: relative;
+}
+
+/* The side-by-side icons: a square of exactly their own box, so a press in
+   a rounded corner still lands on the control, not on the row behind it.
+   None of them draws an ::after of its own. */
+:where(
+  .row-suppression,
+  .row-rollback,
+  .row-more,
+  .history-timeline .feature-row-grip,
+  .revision-action,
+  .param-row .param-expose,
+  .param-row .row-delete
+) {
+  position: relative;
+}
+
+:where(
+  .row-suppression,
+  .row-rollback,
+  .row-more,
+  .history-timeline .feature-row-grip,
+  .revision-action,
+  .param-row .param-expose,
+  .param-row .row-delete
+)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
 }
 
 /* Larger touch targets need a second column before they run out of height.
