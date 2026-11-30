@@ -636,9 +636,12 @@ import { useAssistantConsentGate } from './lib/assistant/consentGate';
 import {
   answerBuiltInAssistantFromPanel,
   builtInAssistantOptInPending,
+  builtInAssistantRoute,
+  createBuiltInAssistantSendGate,
   refreshBuiltInAssistantConsent,
   useBuiltInAssistantConsent
 } from './lib/assistant/builtInAssistantConsent';
+import { ASSISTANT_PERSONAL_KEY_SWITCH_PENDING } from './lib/assistant/dataConsentCopy';
 import {
   retainEncryptionStatus,
   useEncryptionStatus
@@ -4903,11 +4906,35 @@ export function App() {
   // The signed-in account's own answer to the built-in assistant's opt-in,
   // from its server record: never carried in settings, so another account
   // signing in on this device starts unasked.
+  // Which assistant a request reaches is the Worker's choice, from the
+  // account's saved settings: a switch to a personal key keeps the
+  // built-in gate in force until that save has landed.
+  const builtInAssistantRouteNow = builtInAssistantRoute({
+    account: session?.userId,
+    selected: appSettings.assistant.credentialSource,
+    saved: accountSettings?.settings.assistant.credentialSource
+  });
   const builtInAssistantConsent = useBuiltInAssistantConsent(
     session?.userId,
     cloudFunctionsEnabled &&
       appSettings.assistant.enabled &&
-      appSettings.assistant.credentialSource === 'deployment'
+      (builtInAssistantRouteNow === 'built-in' ||
+        builtInAssistantRouteNow === 'switching-to-personal')
+  );
+  // The panel's live gate on the built-in AI, read at every send: the
+  // account, this device's selection and the saved one, all from refs.
+  const builtInAssistantGate = useMemo(
+    () =>
+      createBuiltInAssistantSendGate(() => ({
+        account: sessionRef.current?.userId,
+        selected: appSettingsRef.current.assistant.credentialSource,
+        saved:
+          accountSettingsRef.current?.settings.assistant.credentialSource ??
+          null
+      })),
+    // The refs are stable; the gate reads them at each call.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
   );
   /**
    * A saved session, and then its account settings, still being restored —
@@ -45230,30 +45257,44 @@ export function App() {
               disabledReason={
                 assistantHeldEncrypted
                   ? UNSETTLED_ENCRYPTED_PROJECT_ASSISTANT_NOTICE
-                  : assistantDisabledReason(assistantProject, assistantConsent)
+                  : builtInAssistantRouteNow === 'switching-to-personal'
+                    ? // The Worker still reads the built-in AI from the
+                      // account's settings: nothing is sent until the
+                      // switch is saved there.
+                      ASSISTANT_PERSONAL_KEY_SWITCH_PENDING
+                    : assistantDisabledReason(
+                        assistantProject,
+                        assistantConsent
+                      )
               }
               consent={assistantHeldEncrypted ? null : assistantConsent}
+              builtInGate={builtInAssistantGate}
               optIn={
                 // Signed out there is nothing to ask: the Worker serves the
                 // built-in assistant only to accounts.
                 // The one send gate (`builtInAssistantMaySend`): the panel
                 // sends nothing to the built-in AI while this is set.
-                session &&
-                appSettings.assistant.credentialSource === 'deployment' &&
+                builtInAssistantRouteNow === 'built-in' &&
                 builtInAssistantOptInPending(builtInAssistantConsent)
                   ? {
                       onChoose: chooseBuiltInAssistant,
                       loading:
                         builtInAssistantConsent.consent === null &&
-                        builtInAssistantConsent.error === null,
+                        builtInAssistantConsent.error === null &&
+                        !builtInAssistantConsent.declining,
                       error: builtInAssistantConsent.error,
-                      // Neither choice nor Try again is sent while the
-                      // record it would be based on is unknown or being
-                      // read again.
-                      saving:
-                        builtInAssistantConsent.saving ||
+                      saving: builtInAssistantConsent.saving,
+                      declineSaving: builtInAssistantConsent.declineSaving,
+                      // "Use AI" is not sent while the record it would be
+                      // based on is unknown or being read again; "Don't
+                      // use AI" needs no record.
+                      allowUnavailable:
                         builtInAssistantConsent.stale ||
                         builtInAssistantConsent.consent === null,
+                      retryUnavailable:
+                        builtInAssistantConsent.failedChoice === true &&
+                        (builtInAssistantConsent.stale ||
+                          builtInAssistantConsent.consent === null),
                       onRetry:
                         builtInAssistantConsent.failedChoice === null
                           ? undefined

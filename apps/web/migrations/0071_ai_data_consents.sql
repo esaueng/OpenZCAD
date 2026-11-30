@@ -11,25 +11,33 @@
 -- the account answers. `copy_version` is the opt-in copy the answer was given
 -- to (BUILT_IN_ASSISTANT_CONSENT_VERSION); an answer to an older copy reads
 -- as unasked. `updated_at` is when the account last answered (epoch
--- milliseconds). `revision` counts the answers stored: each PUT names the
--- revision it was based on and applies only while the row still holds it
--- (compare-and-set), so an older answer, from a slow request or another tab,
--- never overwrites a later one. Profile data: it goes with the user on
--- erasure.
+-- milliseconds). `revision` counts the answers stored. Profile data: it goes
+-- with the user on erasure.
 --
--- Every answer presents a one-time ticket (ai_data_consent_tickets below)
--- that a read of the record issued. The Worker writes a row only if, in the
--- same transaction, that ticket is unused and unexpired by the database's
--- clock and was issued to this account, at this revision, for the very
--- session or desktop token that authenticated the PUT, and that credential
--- still exists and is unexpired; the same batch uses the ticket up.
+-- "Don't use AI" always applies: it needs no ticket or revision, and any
+-- live session or desktop token of the account may write it. One batch
+-- stores the decline, bumps `revision` (or starts it at 1) and deletes every
+-- outstanding ticket of the account, so a "Use AI" read before it writes
+-- nothing after it. It writes nothing only while the authenticating
+-- credential has ended or the account is erased or being erased.
+--
+-- "Use AI" names the revision it was based on and applies only while the
+-- row still holds it (compare-and-set), so an older "Use AI", from a slow
+-- request or another tab, never overwrites a later answer. It presents a
+-- one-time ticket (ai_data_consent_tickets below) that a read of the record
+-- issued. The Worker writes it only if, in the same transaction, that ticket
+-- is unused and unexpired by the database's clock and was issued to this
+-- account, at this revision, for the very session or desktop token that
+-- authenticated the PUT, and that credential still exists and is unexpired;
+-- the same batch uses the ticket up.
 -- Profile deletion and full deletion delete every one of the account's
 -- sessions, tokens and tickets, and their fence is removed with the last
 -- batch, but a later sign-in mints a new token rather than restoring that
 -- one, so a request that passed authentication and resumes after either
 -- erasure writes nothing, even once the same email has signed in again. A
--- native host that replays the body after a 401 under a refreshed token
--- presents a ticket bound to the old one, and writes nothing either.
+-- native host that replays a "Use AI" body after a 401 under a refreshed
+-- token presents a ticket bound to the old one, and writes nothing either
+-- (a replayed "Don't use AI" applies, as every decline does).
 CREATE TABLE IF NOT EXISTS ai_data_consents (
   user_id TEXT PRIMARY KEY,
   consent TEXT NOT NULL CHECK (consent IN ('allowed', 'declined')),
@@ -59,15 +67,16 @@ BEGIN
   SELECT RAISE(ABORT, 'ACCOUNT_ERASURE_IN_PROGRESS');
 END;
 
--- One-time tickets for answering the opt-in. GET issues one with the record
--- it read; PUT must present it. Only its SHA-256 is kept. It is bound to the
+-- One-time tickets for answering the opt-in "Use AI". GET issues one with
+-- the record it read; a "Use AI" PUT must present it. Only its SHA-256 is kept. It is bound to the
 -- authenticating credential (`credential_table` names auth_sessions or
 -- desktop_access_tokens, `credential_hash` its token_hash; 'development'
 -- under development authentication, which has neither), the account and the
 -- record's `revision` when it was read, and expires `expires_at` (Unix
 -- seconds, set and compared with the database's own unixepoch()). A write
 -- deletes the ticket it presented in the same batch, whether or not the
--- write applied, so each ticket is taken at most once; the issuing route
+-- write applied, so each ticket is taken at most once; a "Don't use AI"
+-- deletes every ticket of the account in its batch; the issuing route
 -- deletes the account's expired tickets and keeps the newest few. Profile
 -- data: erased with ai_data_consents.
 CREATE TABLE IF NOT EXISTS ai_data_consent_tickets (

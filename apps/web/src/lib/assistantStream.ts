@@ -59,7 +59,8 @@ interface AssistantStreamOptions {
   /**
    * The caller's gate, asked before every attempt (the free retry
    * included): why nothing may be sent now, or null. A refusal sends
-   * nothing and throws `AI_SEND_BLOCKED`.
+   * nothing and throws `AI_SEND_BLOCKED`. A decline also aborts `signal`,
+   * which stops an attempt already past this check before it is sent.
    */
   sendBlocked?(): string | null;
 }
@@ -830,6 +831,12 @@ async function streamAssistantReplyAttempt(
   const refusal = options.sendBlocked?.() ?? null;
   if (refusal !== null) {
     throw new AssistantStreamError('AI_SEND_BLOCKED', refusal);
+  }
+  // Stopped (a "Don't use AI" trips the caller's signal): nothing is sent.
+  // `desktopFetch` checks the signal again immediately before the send,
+  // after readying a native credential and before a retry after a 401.
+  if (options.signal?.aborted) {
+    throw new DOMException('The operation was aborted.', 'AbortError');
   }
   // Left as it was when the failure text does not fit, or there is none.
   const prompt = retryPrompt(request.prompt, retry?.feedback);

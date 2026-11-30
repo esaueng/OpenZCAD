@@ -4,6 +4,7 @@ import {
   ASSISTANT_OPT_IN_ALLOW,
   ASSISTANT_OPT_IN_CHOICE,
   ASSISTANT_OPT_IN_DECLINE,
+  ASSISTANT_OPT_IN_DECLINE_SAVING,
   ASSISTANT_OPT_IN_SENT,
   ASSISTANT_OPT_IN_TITLE,
   ASSISTANT_OPT_IN_ZERO_DATA_RETENTION,
@@ -21,6 +22,9 @@ export function AssistantOptIn({
   model,
   error = null,
   saving = false,
+  allowUnavailable = false,
+  retryUnavailable = false,
+  declineSaving = false,
   onChoose,
   onRetry,
   onReload
@@ -32,6 +36,16 @@ export function AssistantOptIn({
   error?: string | null;
   /** An answer is being saved: neither choice is taken meanwhile. */
   saving?: boolean;
+  /**
+   * "Use AI" cannot be taken yet: the record it would be based on is
+   * unknown or being read again. "Don't use AI" needs no record, and is
+   * taken whatever this says.
+   */
+  allowUnavailable?: boolean;
+  /** Try again cannot be taken yet (it would resend a "Use AI"). */
+  retryUnavailable?: boolean;
+  /** A "Don't use AI" is on its way: the AI is already off here. */
+  declineSaving?: boolean;
   onChoose(allowed: boolean): void;
   /** Sends the answer whose save failed again; absent when none did. */
   onRetry?: () => void;
@@ -55,6 +69,11 @@ export function AssistantOptIn({
           : assistantOptInProvider(provider, model)}
       </p>
       <p>{ASSISTANT_OPT_IN_CHOICE}</p>
+      {declineSaving ? (
+        <p className="assistant-optin-status" role="status">
+          {ASSISTANT_OPT_IN_DECLINE_SAVING}
+        </p>
+      ) : null}
       {error ? (
         <p className="assistant-optin-error" role="alert">
           {error}
@@ -72,7 +91,7 @@ export function AssistantOptIn({
           <button
             type="button"
             className="secondary"
-            disabled={saving}
+            disabled={saving || retryUnavailable}
             onClick={onRetry}
           >
             Try again
@@ -91,7 +110,7 @@ export function AssistantOptIn({
         <button
           type="button"
           className="primary"
-          disabled={saving}
+          disabled={saving || allowUnavailable}
           onClick={() => onChoose(true)}
         >
           {ASSISTANT_OPT_IN_ALLOW}

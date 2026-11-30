@@ -1108,15 +1108,20 @@ describe('built-in AI on a zero-data-retention route', () => {
       revision: 0,
       ticket: 'ticket-0'
     });
+    let revision = 0;
     const save = vi
       .spyOn(api, 'saveAssistantDataConsent')
-      .mockImplementation(async ({ consent, expectedRevision }) => ({
-        consent,
-        version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
-        updatedAt: 1,
-        revision: expectedRevision + 1,
-        ticket: `ticket-${expectedRevision + 1}`
-      }));
+      .mockImplementation(async ({ consent }) => {
+        // A decline needs no revision: the server bumps whatever it holds.
+        revision += 1;
+        return {
+          consent,
+          version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+          updatedAt: 1,
+          revision,
+          ticket: `ticket-${revision}`
+        };
+      });
     const user = userEvent.setup();
     const { commits } = renderStatefulSettings({
       initialSection: 'assistant',
@@ -1145,21 +1150,21 @@ describe('built-in AI on a zero-data-retention route', () => {
     });
     await user.click(toggle);
     expect(await screen.findByText(/Not allowed/)).toBeVisible();
+    // "Don't use AI" carries no ticket and no revision.
     expect(save).toHaveBeenLastCalledWith({
       consent: 'declined',
       version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
-      accountId: 'user_opt_in',
-      expectedRevision: 1,
-      ticket: 'ticket-1'
+      accountId: 'user_opt_in'
     });
     // A whole-settings save never carries the answer: the toggle changed
     // no setting at all.
     expect(commits).toEqual([]);
   });
 
-  // Review round 2, finding 4: a failed opt-out leaves the switch on, as
-  // the account still has it, and Try again sends the opt-out again.
-  it('shows the account’s answer after a failed opt-out, and Try again resends it', async () => {
+  // Review round 2, finding 4, as round 5 settles it: an opt-out is off on
+  // this device at once, shows Saving… and then the save error, and Try
+  // again sends the opt-out again.
+  it('turns the switch off at once on an opt-out, shows a failed save, and Try again resends it', async () => {
     resetBuiltInAssistantConsentStore();
     vi.spyOn(api, 'getAssistantDataConsent').mockResolvedValue({
       consent: 'allowed',
@@ -1195,11 +1200,15 @@ describe('built-in AI on a zero-data-retention route', () => {
     });
     await waitFor(() => expect(toggle).toBeChecked());
     await user.click(toggle);
-    expect(await screen.findByText(/still on for your account/)).toBeVisible();
-    expect(toggle).toBeChecked();
+    expect(
+      await screen.findByText(/stays off on this device and nothing is sent/)
+    ).toBeVisible();
+    // Off here although the server still holds "allowed".
+    expect(toggle).not.toBeChecked();
     await user.click(screen.getByRole('button', { name: 'Try again' }));
     // While it saves, neither the switch nor Try again takes another answer.
     await waitFor(() => expect(toggle).toBeDisabled());
+    expect(screen.getByText(/Saving “Don’t use AI”…/)).toBeVisible();
     finish();
     await waitFor(() => expect(toggle).not.toBeChecked());
     expect(save.mock.calls.map(([body]) => body.consent)).toEqual([

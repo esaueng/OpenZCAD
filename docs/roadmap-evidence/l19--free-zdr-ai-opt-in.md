@@ -19,14 +19,19 @@ Assistant), stored as the account's own record (migration
 its time) rather than in synced settings, so no settings save, stale device or
 other account's sign-in upload can give or restore it; the Worker reads only
 that record and enforces it with `403 ASSISTANT_DATA_CONSENT_REQUIRED`. Each
-answer names the account it was shown to and the revision it was based on, is
-applied by compare-and-set only while that account is signed in and its users
-row exists, and is saved one at a time with Try again resending the same
-answer. Each answer also presents a one-time ticket from its read, bound to
-the reading session or desktop token, the account and the revision and
-checked and used up in the write's own batch by the database's clock, so a
-native host's replay after a 401 under a new credential writes nothing; one
-gate (`builtInAssistantMaySend`) holds every panel send path. Strict
+answer names the account it was shown to and applies only while that account
+is signed in and its users row exists. "Don’t use AI" always applies at once:
+no ticket or revision, it bumps the revision and invalidates every
+outstanding ticket, and on the client it blocks every send and aborts every
+built-in request in progress, native credential preparation and 401 retries
+included, before its save starts. "Use AI" is applied by compare-and-set
+against the revision it was based on and presents a one-time ticket from its
+read, bound to the reading session or desktop token, the account and the
+revision and checked and used up in the write's own batch by the database's
+clock, so a native host's replay after a 401 under a new credential writes
+nothing; one gate (`builtInAssistantMaySend`) holds every panel send path,
+and stays in force through a switch to a personal key until that switch is
+saved to the account's settings. Strict
 ZDR also needs the deployment's OpenRouter account set to "ZDR only" (Safety
 Retention excluded), which no request parameter can do.
 Plans, About, Settings, the privacy policy and the docs say all built-in AI is
@@ -34,4 +39,5 @@ private (`assistant-free-zdr.test.ts`, `assistant-zdr-routing.test.ts`,
 `e2ee-assistant-consent.test.ts`, `plan-allowances.test.ts`,
 `AssistantPanel.optIn.test.tsx`, `SettingsPage.test.tsx`,
 `privacyPolicyPage.test.ts`, `builtInAssistantConsent.test.ts`,
+`builtInAssistantDecline.test.ts`,
 `app-settings.test.ts`; docs/ai-assistant.md).

@@ -7,6 +7,7 @@ import {
 import { assistantPersonalRowsShown } from '../lib/settingsSections';
 import {
   ASSISTANT_OPT_IN_CHOICE,
+  ASSISTANT_OPT_IN_DECLINE_SAVING,
   ASSISTANT_OPT_IN_SENT
 } from '../lib/assistant/dataConsentCopy';
 import { useBuiltInAssistantConsent } from '../lib/assistant/builtInAssistantConsent';
@@ -108,7 +109,12 @@ export function AssistantConnectionSettings({
   const zeroDataRetention = status?.zeroDataRetention === true;
   // The account's own record, not a setting: the toggle writes only it.
   const dataConsent = useBuiltInAssistantConsent(sessionUserId, !personal);
-  const builtInAllowed = dataConsent.consent === 'allowed';
+  // A "Don't use AI" given here is off at once, before the server has it.
+  const builtInAllowed =
+    dataConsent.consent === 'allowed' && !dataConsent.declining;
+  // "Use AI" (and its Try again) needs a fresh record; "Don't use AI"
+  // needs none.
+  const allowUnavailable = dataConsent.stale || dataConsent.consent === null;
   const policy = zeroDataRetention
     ? { text: ZERO_DATA_RETENTION_POLICY, ...OPENROUTER_DATA_POLICIES }
     : status?.provider === 'openrouter'
@@ -225,17 +231,19 @@ export function AssistantConnectionSettings({
           <SettingRow
             title="Send requests to the built-in AI"
             hint={
-              dataConsent.error
-                ? dataConsent.error
-                : !sessionUserId
-                  ? 'Sign in to choose: the built-in AI serves signed-in accounts.'
-                  : dataConsent.consent === null
-                    ? 'Checking…'
-                    : builtInAllowed
-                      ? `Allowed. ${ASSISTANT_OPT_IN_CHOICE}`
-                      : dataConsent.consent === 'declined'
-                        ? 'Not allowed: nothing is sent to the built-in AI.'
-                        : 'Not asked yet: the assistant asks before its first request.'
+              dataConsent.declineSaving
+                ? ASSISTANT_OPT_IN_DECLINE_SAVING
+                : dataConsent.error
+                  ? dataConsent.error
+                  : !sessionUserId
+                    ? 'Sign in to choose: the built-in AI serves signed-in accounts.'
+                    : dataConsent.consent === null
+                      ? 'Checking…'
+                      : builtInAllowed
+                        ? `Allowed. ${ASSISTANT_OPT_IN_CHOICE}`
+                        : dataConsent.consent === 'declined'
+                          ? 'Not allowed: nothing is sent to the built-in AI.'
+                          : 'Not asked yet: the assistant asks before its first request.'
             }
             details={{
               summary: 'What is sent',
@@ -257,22 +265,25 @@ export function AssistantConnectionSettings({
               <button
                 type="button"
                 className="secondary"
-                disabled={dataConsent.saving || dataConsent.stale}
+                disabled={
+                  dataConsent.saving ||
+                  (dataConsent.failedChoice === true && allowUnavailable)
+                }
                 onClick={() => void dataConsent.retry()}
               >
                 Try again
               </button>
             ) : null}
-            {/* The account's answer as the server holds it: a failed
-                opt-out leaves it on, and the hint says so. */}
+            {/* Off the moment "Don't use AI" is given here: nothing is
+                sent while its save is on its way or after it failed, and
+                the hint says which. Turning it on needs a fresh record. */}
             <Toggle
               checked={builtInAllowed}
               label="Send requests to the built-in AI"
               disabled={
                 !sessionUserId ||
                 dataConsent.saving ||
-                dataConsent.stale ||
-                dataConsent.consent === null
+                (!builtInAllowed && allowUnavailable)
               }
               onChange={(allowed) => void dataConsent.choose(allowed)}
             />

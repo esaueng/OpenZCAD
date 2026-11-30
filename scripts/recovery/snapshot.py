@@ -163,8 +163,8 @@ def required_objects(db):
     # or keys.
     # 0071 adds ai_data_consents (an account's built-in AI opt-in answer, its
     # copy version, time and write revision) and ai_data_consent_tickets
-    # (short-lived hashes of the one-time tickets its answers present): no
-    # stored objects or keys.
+    # (short-lived hashes of the one-time tickets its "Use AI" answers
+    # present; a "Don't use AI" needs none): no stored objects or keys.
     # 0051-0052 are intentionally unused.
     if any(int(name[:4]) > 50 and int(name[:4]) not in REVIEWED_AFTER_0050
            for name in migrations):

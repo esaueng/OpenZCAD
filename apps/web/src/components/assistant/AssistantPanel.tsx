@@ -129,6 +129,7 @@ import {
   AssistantConsentDialog
 } from './AssistantConsentDialog';
 import { AssistantOptIn } from './AssistantOptIn';
+import type { BuiltInAssistantSendGate } from '../../lib/assistant/builtInAssistantConsent';
 import {
   ASSISTANT_OPT_IN_CHECKING,
   ASSISTANT_OPT_IN_PENDING
@@ -287,6 +288,12 @@ interface AssistantPanelProps {
     error?: string | null;
     /** An answer is being saved: neither choice is taken meanwhile. */
     saving?: boolean;
+    /** "Use AI" cannot be taken yet (`AssistantOptIn`). */
+    allowUnavailable?: boolean;
+    /** Try again cannot be taken yet (`AssistantOptIn`). */
+    retryUnavailable?: boolean;
+    /** A "Don't use AI" is on its way: shown as Saving…. */
+    declineSaving?: boolean;
     /** Sends the answer whose save failed again; absent when none did. */
     onRetry?: () => void;
     /**
@@ -300,6 +307,12 @@ interface AssistantPanelProps {
    * use AI" on another device, say): the account's answer is read again.
    */
   onDataConsentRefused?(): void;
+  /**
+   * The live gate on the built-in AI (`createBuiltInAssistantSendGate`):
+   * asked at the moment of every send, and its signal aborts a turn in
+   * progress the moment the account says "Don't use AI".
+   */
+  builtInGate?: BuiltInAssistantSendGate | null;
 }
 
 function withDrawing(
@@ -465,7 +478,8 @@ export function AssistantPanel({
   disabledReason = null,
   consent = null,
   optIn = null,
-  onDataConsentRefused
+  onDataConsentRefused,
+  builtInGate = null
 }: AssistantPanelProps) {
   const hideKey = useKeymap().label('assistant-toggle');
   const [analyzedDocument, setAnalyzedDocument] =
@@ -581,19 +595,26 @@ export function AssistantPanel({
   consentRef.current = consent;
   const optInRef = useRef(optIn);
   optInRef.current = optIn;
+  const builtInGateRef = useRef(builtInGate);
+  builtInGateRef.current = builtInGate;
   /**
    * The panel's one gate on reaching the built-in AI: why nothing may be
-   * sent to the provider now, or null when it may. App sets `optIn` from
-   * `builtInAssistantMaySend` (`builtInAssistantConsent.ts`), so this is
-   * that one decision, read at the moment of sending. Every path that can
-   * reach the provider goes through `send`, which asks it before the
-   * request, and the stream asks it again before each attempt, the free
-   * retry included; every button that sends is disabled while it refuses.
-   * The send entry points are enumerated in AssistantPanel.optIn.test.tsx.
+   * sent to the provider now, or null when it may. It is
+   * `builtInAssistantMaySend` (`builtInAssistantConsent.ts`), read live
+   * from the store through `builtInGate` at the moment of sending, and
+   * from the last render's `optIn` as well. Every path that can reach the
+   * provider goes through `send`, which asks it before the request and
+   * sends under the gate's signal, and the stream asks it again before
+   * each attempt, the free retry included; every button that sends is
+   * disabled while it refuses. The send entry points are enumerated in
+   * AssistantPanel.optIn.test.tsx.
    */
   const builtInSendRefusal = useCallback(
     (): string | null =>
-      optInRef.current ? `${ASSISTANT_OPT_IN_PENDING} Nothing was sent.` : null,
+      builtInGateRef.current?.refusal() ??
+      (optInRef.current
+        ? `${ASSISTANT_OPT_IN_PENDING} Nothing was sent.`
+        : null),
     []
   );
   const sendBlocked = optIn !== null;
@@ -1079,6 +1100,14 @@ export function AssistantPanel({
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
+      // "Don't use AI" stops this turn wherever it is: before the send,
+      // while a native credential is readied, before any retry, or while
+      // the reply streams.
+      const gateSignal = builtInGateRef.current?.signal() ?? null;
+      const stopForDecline = () => controller.abort(gateSignal?.reason);
+      if (gateSignal?.aborted) stopForDecline();
+      else
+        gateSignal?.addEventListener('abort', stopForDecline, { once: true });
       setNotice(null);
       setProgress({ stage: 'reading', text: '' });
       // Drop any live preview: it belongs to a proposal this turn supersedes.
@@ -1266,6 +1295,7 @@ export function AssistantPanel({
         });
         setAnnouncement(`Failed. ${message.split('\n')[0]}`);
       } finally {
+        gateSignal?.removeEventListener('abort', stopForDecline);
         // Charged, retried or refunded: the line says what is left now.
         if (reachedProvider && !controller.signal.aborted) refreshCredits();
       }
@@ -2063,6 +2093,9 @@ export function AssistantPanel({
             model={status?.model ?? ''}
             error={optIn?.error ?? null}
             saving={optIn?.saving ?? false}
+            allowUnavailable={optIn?.allowUnavailable ?? false}
+            retryUnavailable={optIn?.retryUnavailable ?? false}
+            declineSaving={optIn?.declineSaving ?? false}
             onChoose={(allowed) => optIn?.onChoose(allowed)}
             onRetry={optIn?.onRetry}
             onReload={optIn?.onReload}

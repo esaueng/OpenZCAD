@@ -25,6 +25,13 @@ import {
   AssistantStreamError,
   streamAssistantReply
 } from '../../lib/assistantStream';
+import { api } from '../../lib/api';
+import {
+  chooseBuiltInAssistantConsent,
+  createBuiltInAssistantSendGate,
+  reloadBuiltInAssistantConsent,
+  resetBuiltInAssistantConsentStore
+} from '../../lib/assistant/builtInAssistantConsent';
 import { AssistantPanel } from './AssistantPanel';
 
 /**
@@ -456,5 +463,68 @@ describe('the one send gate', () => {
         error.code === 'AI_SEND_BLOCKED'
     );
     expect(proposals).toEqual([]);
+  });
+});
+
+/**
+ * Review round 5 (decline-first): "Don't use AI" stops a turn already on
+ * its way, through the gate's signal, and nothing more is sent for it.
+ */
+describe('a decline during a turn', () => {
+  it('aborts the turn in progress the moment the account declines, and sends no retry', async () => {
+    resetBuiltInAssistantConsentStore();
+    vi.spyOn(api, 'getAssistantDataConsent').mockResolvedValue({
+      consent: 'allowed',
+      version: 1,
+      updatedAt: 1,
+      revision: 1,
+      ticket: 'ticket-allowed'
+    });
+    // The decline's save is still on its way throughout.
+    vi.spyOn(api, 'saveAssistantDataConsent').mockImplementation(
+      () => new Promise(() => {})
+    );
+    await reloadBuiltInAssistantConsent('user_a');
+    const sent: AbortSignal[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+        const target = String(url instanceof Request ? url.url : url);
+        if (target.includes('/api/assistant/status')) {
+          return Response.json(ZDR_STATUS);
+        }
+        if (target.includes('/api/assistant/proposals')) {
+          const signal = init?.signal as AbortSignal;
+          sent.push(signal);
+          // The reply is slow; an abort ends it, as fetch does.
+          return new Promise<Response>((_resolve, reject) =>
+            signal.addEventListener('abort', () =>
+              reject(new DOMException('Aborted', 'AbortError'))
+            )
+          );
+        }
+        throw new Error(`unexpected ${target}`);
+      })
+    );
+    const builtInGate = createBuiltInAssistantSendGate(() => ({
+      account: 'user_a',
+      selected: 'deployment',
+      saved: 'deployment'
+    }));
+    const { rerenderWith } = renderPanel({ optIn: null, builtInGate });
+    await screen.findByRole('region', { name: 'AI modeling assistant' });
+    rerenderWith({
+      optIn: null,
+      builtInGate,
+      request: { id: 3, text: 'Make a box' }
+    });
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.aborted).toBe(false);
+    void chooseBuiltInAssistantConsent('user_a', false);
+    expect(sent[0]?.aborted).toBe(true);
+    await waitFor(() =>
+      expect(screen.getAllByText('Stopped.').length).toBeGreaterThan(0)
+    );
+    expect(sent).toHaveLength(1);
   });
 });

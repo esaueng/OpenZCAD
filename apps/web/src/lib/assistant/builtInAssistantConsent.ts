@@ -8,6 +8,13 @@
  *
  * One store per page, keyed by account, so the assistant panel and
  * Settings › AI Assistant read and change the same answer.
+ *
+ * "Don't use AI" takes effect on this device at once (review round 5): it
+ * blocks every send and aborts, through the account's send signal
+ * ({@link builtInAssistantSendSignal}), every built-in request in progress
+ * or queued, before its save starts. The server always applies a decline
+ * (no ticket, no revision), so it can fail only on a network or server
+ * error; until the server has confirmed it, nothing is sent.
  */
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import {
@@ -16,19 +23,33 @@ import {
   ASSISTANT_DATA_CONSENT_TICKET_CODE,
   BUILT_IN_ASSISTANT_CONSENT_VERSION,
   currentAssistantDataConsent,
+  type AssistantCredentialSource,
   type AssistantDataConsent,
   type AssistantDataConsentRecord,
   type AssistantDataConsentTicketedRecord
 } from '@openzcad/shared';
 import { api, ApiError } from '../api';
+import {
+  ASSISTANT_OPT_IN_DECLINED_HERE,
+  ASSISTANT_OPT_IN_PENDING,
+  ASSISTANT_PERSONAL_KEY_SWITCH_PENDING
+} from './dataConsentCopy';
 
 export interface BuiltInAssistantConsentState {
   /**
    * The answer the server holds, null until it has been read. Never set
-   * ahead of the server: a "Don't use AI" that has not been saved leaves
-   * the account's answer as it was, and says so in `error`.
+   * ahead of the server: a "Don't use AI" that has not been saved yet is
+   * `declining`, and the account's answer reads as the server holds it.
    */
   consent: AssistantDataConsent | null;
+  /**
+   * "Don't use AI" was given on this device and the server has not
+   * confirmed it yet (it is saving, or its save failed): the built-in AI is
+   * off here meanwhile, and nothing is sent to it.
+   */
+  declining: boolean;
+  /** A "Don't use AI" is on its way to the server ("Saving…"). */
+  declineSaving: boolean;
   /** The record's revision, which the next answer is based on. */
   revision: number;
   /**
@@ -55,6 +76,8 @@ export interface BuiltInAssistantConsentState {
 
 const EMPTY: BuiltInAssistantConsentState = {
   consent: null,
+  declining: false,
+  declineSaving: false,
   revision: 0,
   stale: false,
   error: null,
@@ -66,9 +89,9 @@ const EMPTY: BuiltInAssistantConsentState = {
 const READ_FAILED = 'Couldn’t check whether this account uses the built-in AI.';
 const CONFLICT =
   'Your answer changed in another tab or on another device. Check it and choose again.';
-/** A "Don't use AI" that lost to a "Use AI" given elsewhere first. */
-const DECLINE_OVERRULED =
-  'AI was turned on from another tab or device. Your choice wasn’t saved.';
+/** A "Don't use AI" whose save failed: only a network or server error. */
+const DECLINE_FAILED =
+  'Couldn’t save “Don’t use AI” to your account. The built-in AI stays off on this device and nothing is sent; try again.';
 /** The answer's one-time ticket was refused: read again and choose again. */
 const CHOOSE_AGAIN = 'Your answer wasn’t saved. Check it and choose again.';
 const ACCOUNT_CHANGED =
@@ -77,6 +100,47 @@ const ACCOUNT_CHANGED =
 const entries = new Map<string, BuiltInAssistantConsentState>();
 const loading = new Map<string, Promise<void>>();
 const listeners = new Set<() => void>();
+/** Per account, the "Don't use AI" on its way to the server. */
+const declines = new Map<string, Promise<boolean>>();
+/**
+ * Per account, how many times "Don't use AI" was given on this page: a
+ * "Use AI" whose save settles after a later decline leaves that decline's
+ * state alone.
+ */
+const declineEpochs = new Map<string, number>();
+/**
+ * Per account, the signal every built-in request is sent under. A decline
+ * (or a record read that no longer allows AI) aborts it and starts a new
+ * one, so whatever was in progress or queued stops where it is: the
+ * stream's fetch, a native credential being readied, a retry after a 401
+ * and the stream's own retry all check it immediately before they send.
+ */
+const sendControllers = new Map<string, AbortController>();
+
+/**
+ * The signal a built-in request for `account` is sent under, as it is
+ * now. Aborted the moment the account says "Don't use AI" on this page.
+ */
+export function builtInAssistantSendSignal(account: string): AbortSignal {
+  let controller = sendControllers.get(account);
+  if (!controller) {
+    controller = new AbortController();
+    sendControllers.set(account, controller);
+  }
+  return controller.signal;
+}
+
+/** Aborts every built-in request of `account` in progress or queued. */
+function tripBuiltInAssistantSends(account: string) {
+  const controller = sendControllers.get(account);
+  sendControllers.delete(account);
+  controller?.abort(
+    new DOMException(
+      'The built-in AI was turned off. Nothing more was sent.',
+      'AbortError'
+    )
+  );
+}
 
 /**
  * Per account, what the shown record came with: its one-time ticket, which
@@ -153,11 +217,18 @@ function apply(
   if (!newer) return false;
   applied.set(account, { ticket, revision, seq: Math.max(seq, shown.seq) });
   const consent = currentAssistantDataConsent(record);
+  // Declined elsewhere, or no longer allowed for any reason: whatever this
+  // page still has on its way to the built-in AI stops.
+  if (consent !== 'allowed') tripBuiltInAssistantSends(account);
   // A failed answer the account now holds anyway (given in another tab,
-  // say) is resolved: nothing is left to retry.
-  const failed = entries.get(account)?.failedChoice ?? null;
+  // say) is resolved: nothing is left to retry. A decline still saving
+  // waits for its own response.
+  const current = entries.get(account);
+  const failed = current?.failedChoice ?? null;
   const resolved =
-    failed !== null && consent === (failed ? 'allowed' : 'declined');
+    failed !== null &&
+    consent === (failed ? 'allowed' : 'declined') &&
+    !declines.has(account);
   set(account, {
     consent,
     revision,
@@ -165,7 +236,7 @@ function apply(
     stale: ticket === null,
     readFailed: false,
     ...extra,
-    ...(resolved ? { failedChoice: null, error: null } : {})
+    ...(resolved ? { failedChoice: null, error: null, declining: false } : {})
   });
   return true;
 }
@@ -252,26 +323,92 @@ function load(
 }
 
 /**
- * Stores the account's explicit answer, for the account it was shown to,
- * based on the revision last read and presenting that read's one-time
- * ticket. Nothing changes on this device until the server has stored it:
- * a failed "Don't use AI" leaves the account's answer as the server holds
- * it, shown with the error, and `failedChoice` keeps the answer for Try
- * again. Nothing is ever resent on its own: a refused ticket or a conflict
- * reads the record again (or takes it from the 409) and the account
- * chooses again. Only one answer is saved at a time. True when the server
- * stored it.
+ * "Don't use AI", for the account it was shown to. Before anything is
+ * awaited it aborts every built-in request of the account in progress or
+ * queued and marks the account `declining`, which blocks every send; then
+ * it saves the decline, which needs no ticket and no revision. Until the
+ * server confirms it the built-in AI stays off here: a failed save keeps
+ * `declining`, says so, and keeps the decline for Try again. A decline
+ * already saving is not sent twice. True when the server stored it.
+ */
+function declineBuiltInAssistant(account: string): Promise<boolean> {
+  tripBuiltInAssistantSends(account);
+  declineEpochs.set(account, (declineEpochs.get(account) ?? 0) + 1);
+  const pending = declines.get(account);
+  if (pending) return pending;
+  set(account, {
+    declining: true,
+    declineSaving: true,
+    saving: true,
+    error: null
+  });
+  const run = (async () => {
+    try {
+      const record = await api.saveAssistantDataConsent({
+        consent: 'declined',
+        version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+        accountId: account
+      });
+      declines.delete(account);
+      apply(account, record, validTicket(record.ticket), 'write');
+      set(account, {
+        declining: false,
+        declineSaving: false,
+        saving: false,
+        error: null,
+        failedChoice: null
+      });
+      return true;
+    } catch (error) {
+      declines.delete(account);
+      if (isAccountMismatch(error)) {
+        // Another account signed in since this choice was shown: the page
+        // reloads for it. Nothing is sent meanwhile.
+        set(account, {
+          declineSaving: false,
+          saving: false,
+          failedChoice: null,
+          error: ACCOUNT_CHANGED
+        });
+        accountChanged();
+        return false;
+      }
+      // Only a network or server error: the server takes every decline.
+      set(account, {
+        declineSaving: false,
+        saving: false,
+        failedChoice: false,
+        error: DECLINE_FAILED
+      });
+      return false;
+    }
+  })();
+  declines.set(account, run);
+  return run;
+}
+
+/**
+ * Stores the account's explicit answer, for the account it was shown to.
+ * "Don't use AI" applies at once ({@link declineBuiltInAssistant}). "Use
+ * AI" is based on the revision last read and presents that read's
+ * one-time ticket, and nothing changes on this device until the server
+ * has stored it; `failedChoice` keeps a failed answer for Try again.
+ * Nothing is ever resent on its own: a refused ticket or a conflict reads
+ * the record again (or takes it from the 409) and the account chooses
+ * again. Only one "Use AI" is saved at a time, and never while a decline
+ * is saving. True when the server stored it.
  */
 export async function chooseBuiltInAssistantConsent(
   account: string,
   allowed: boolean
 ): Promise<boolean> {
+  if (!allowed) return declineBuiltInAssistant(account);
   const current = entries.get(account) ?? EMPTY;
   const { ticket } = appliedFor(account);
-  // Not read yet, another answer still on its way, or a record or ticket
-  // known to be out of date: nothing is sent, so answers reach the server
-  // one at a time, in the order they were given, each based on the record
-  // it saw.
+  // Not read yet, another answer (a decline included) still on its way,
+  // or a record or ticket known to be out of date: nothing is sent, so
+  // answers reach the server one at a time, in the order they were given,
+  // each based on the record it saw.
   if (current.saving || current.stale || current.consent === null) {
     return false;
   }
@@ -283,18 +420,41 @@ export async function chooseBuiltInAssistantConsent(
   // The ticket is used by this answer whatever comes of it.
   applied.set(account, { ...appliedFor(account), ticket: null });
   set(account, { saving: true, error: null });
+  const epoch = declineEpochs.get(account) ?? 0;
+  // A "Don't use AI" given since this answer was sent stands: this one's
+  // outcome changes nothing the decline set.
+  const superseded = () => (declineEpochs.get(account) ?? 0) !== epoch;
+  const settledSaving = () => ({ saving: declines.has(account) });
   try {
     const record = await api.saveAssistantDataConsent({
-      consent: allowed ? 'allowed' : 'declined',
+      consent: 'allowed',
       version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
       accountId: account,
       expectedRevision: current.revision,
       ticket
     });
     apply(account, record, validTicket(record.ticket), 'write');
-    set(account, { saving: false, error: null, failedChoice: null });
-    return true;
+    set(
+      account,
+      superseded()
+        ? settledSaving()
+        : {
+            saving: false,
+            error: null,
+            failedChoice: null,
+            // A later explicit "Use AI" replaces a decline that failed.
+            declining: false
+          }
+    );
+    return !superseded();
   } catch (error) {
+    if (superseded()) {
+      // The decline given since decides; this answer is simply dropped,
+      // and the record is read again for the next one.
+      set(account, { ...settledSaving(), stale: true });
+      await load(account, { keepError: true, fresh: true });
+      return false;
+    }
     if (isAccountMismatch(error)) {
       // Another account signed in since this choice was shown: it is not
       // this page's to answer, and the page reloads for it.
@@ -319,17 +479,11 @@ export async function chooseBuiltInAssistantConsent(
       const took = record ? apply(account, record, nextTicket, 'write') : false;
       const holds = record ? currentAssistantDataConsent(record) : null;
       // The account already holds this very answer: nothing is left to do.
-      const settled = took && holds === (allowed ? 'allowed' : 'declined');
+      const settled = took && holds === 'allowed';
       set(account, {
         saving: false,
-        failedChoice: settled ? null : allowed,
-        // A decline that lost to "Use AI" says so: the assistant is on for
-        // the account, and this choice did not change that.
-        error: settled
-          ? null
-          : !allowed && holds === 'allowed'
-            ? DECLINE_OVERRULED
-            : CONFLICT,
+        failedChoice: settled ? null : true,
+        error: settled ? null : CONFLICT,
         ...(took ? {} : { stale: true })
       });
       if (!took || nextTicket === null) {
@@ -347,7 +501,7 @@ export async function chooseBuiltInAssistantConsent(
       set(account, {
         saving: false,
         stale: true,
-        failedChoice: allowed,
+        failedChoice: true,
         error: CHOOSE_AGAIN
       });
       await load(account, { keepError: true, fresh: true });
@@ -355,14 +509,10 @@ export async function chooseBuiltInAssistantConsent(
     }
     set(account, {
       saving: false,
-      failedChoice: allowed,
+      failedChoice: true,
       // The ticket is spent: the next answer needs a fresh read's.
       stale: true,
-      error: allowed
-        ? 'Couldn’t save your answer. Nothing was sent; try again.'
-        : current.consent === 'allowed'
-          ? 'Couldn’t turn off the built-in AI: it is still on for your account. Try again.'
-          : 'Couldn’t save “Don’t use AI” to your account. Nothing is sent meanwhile; try again.'
+      error: 'Couldn’t save your answer. Nothing was sent; try again.'
     });
     await load(account, { keepError: true, fresh: true });
     return false;
@@ -382,14 +532,112 @@ export function builtInAssistantMaySend(
   state: Pick<
     BuiltInAssistantConsentState,
     'consent' | 'failedChoice' | 'saving' | 'stale'
-  >
+  > &
+    Partial<Pick<BuiltInAssistantConsentState, 'declining'>>
 ): boolean {
   return (
     state.consent === 'allowed' &&
+    state.declining !== true &&
     state.failedChoice === null &&
     !state.saving &&
     !state.stale
   );
+}
+
+/**
+ * {@link builtInAssistantMaySend} for `account` as the store holds it at
+ * this very moment, not as the last render saw it: what a send asks
+ * immediately before it goes.
+ */
+export function builtInAssistantMaySendNow(account: string): boolean {
+  return builtInAssistantMaySend(entries.get(account) ?? EMPTY);
+}
+
+/** Whether "Don't use AI" was given here and is not confirmed yet. */
+export function builtInAssistantDecliningNow(account: string): boolean {
+  return (entries.get(account) ?? EMPTY).declining;
+}
+
+/**
+ * Which assistant a request from this page reaches, as the Worker decides
+ * it: from the account's saved settings, not this device's selection.
+ * `switching-to-personal`: a personal key is selected here, but the
+ * account's settings the Worker reads do not say so yet (the save is on
+ * its way, stalled or failed, or the account's settings are not read
+ * yet), so a request would still reach the built-in AI. Signed out there
+ * is no built-in AI to reach: the Worker serves it only to accounts.
+ */
+export type BuiltInAssistantRoute =
+  'signed-out' | 'built-in' | 'switching-to-personal' | 'personal';
+
+export function builtInAssistantRoute({
+  account,
+  selected,
+  saved
+}: {
+  account: string | null | undefined;
+  /** This device's selection (`appSettings.assistant.credentialSource`). */
+  selected: AssistantCredentialSource;
+  /**
+   * The account's saved selection, as the last settings response from the
+   * server holds it; null while unknown.
+   */
+  saved: AssistantCredentialSource | null | undefined;
+}): BuiltInAssistantRoute {
+  if (!account) return 'signed-out';
+  if (selected === 'deployment') return 'built-in';
+  return saved === 'personal' ? 'personal' : 'switching-to-personal';
+}
+
+/**
+ * The assistant panel's live gate on the built-in AI, read at the moment
+ * of each send rather than from the last render.
+ */
+export interface BuiltInAssistantSendGate {
+  /** Why nothing may go to the built-in AI now, or null when it may. */
+  refusal(): string | null;
+  /**
+   * The signal a request sent now goes under: aborted the moment the
+   * account says "Don't use AI" on this page. Null when the request would
+   * not reach the built-in AI.
+   */
+  signal(): AbortSignal | null;
+}
+
+/**
+ * The gate, reading the account and both selections fresh on every call
+ * (`read`), so a switch or a decline made since the last render counts.
+ * The built-in gate stays in force until a switch to a personal key has
+ * been saved to the account's settings: until then the Worker would still
+ * use the built-in AI, so nothing is sent at all.
+ */
+export function createBuiltInAssistantSendGate(
+  read: () => Parameters<typeof builtInAssistantRoute>[0]
+): BuiltInAssistantSendGate {
+  return {
+    refusal() {
+      const input = read();
+      const route = builtInAssistantRoute(input);
+      if (route === 'signed-out' || route === 'personal') return null;
+      if (route === 'switching-to-personal') {
+        return ASSISTANT_PERSONAL_KEY_SWITCH_PENDING;
+      }
+      const account = input.account as string;
+      if (builtInAssistantDecliningNow(account)) {
+        return ASSISTANT_OPT_IN_DECLINED_HERE;
+      }
+      return builtInAssistantMaySendNow(account)
+        ? null
+        : `${ASSISTANT_OPT_IN_PENDING} Nothing was sent.`;
+    },
+    signal() {
+      const input = read();
+      const route = builtInAssistantRoute(input);
+      return route === 'built-in' || route === 'switching-to-personal'
+        ? builtInAssistantSendSignal(input.account as string)
+        : null;
+    }
+  };
 }
 
 /**
@@ -403,7 +651,8 @@ export function builtInAssistantOptInPending(
   state: Pick<
     BuiltInAssistantConsentState,
     'consent' | 'failedChoice' | 'saving' | 'stale'
-  >
+  > &
+    Partial<Pick<BuiltInAssistantConsentState, 'declining'>>
 ): boolean {
   return !builtInAssistantMaySend(state);
 }
@@ -470,6 +719,11 @@ export function resetBuiltInAssistantConsentStore() {
   entries.clear();
   loading.clear();
   applied.clear();
+  declines.clear();
+  declineEpochs.clear();
+  for (const account of [...sendControllers.keys()]) {
+    tripBuiltInAssistantSends(account);
+  }
   sequence = 0;
   for (const listener of listeners) listener();
 }

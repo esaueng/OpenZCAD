@@ -41,3 +41,18 @@ export const ASSISTANT_OPT_IN_PENDING =
 /** While the account's answer is being read. */
 export const ASSISTANT_OPT_IN_CHECKING =
   'Checking whether this account uses the built-in AI…';
+
+/** While a "Don't use AI" is being saved: AI is already off here. */
+export const ASSISTANT_OPT_IN_DECLINE_SAVING =
+  'Saving “Don’t use AI”… Nothing is sent meanwhile.';
+
+/** Why nothing is sent once this device was told "Don't use AI". */
+export const ASSISTANT_OPT_IN_DECLINED_HERE =
+  'You chose not to use the built-in AI. Nothing is sent to it.';
+
+/**
+ * While a switch to the account's own API key is not saved to its
+ * settings yet: the Worker would still use the built-in AI.
+ */
+export const ASSISTANT_PERSONAL_KEY_SWITCH_PENDING =
+  'Your switch to your own API key isn’t saved to your account yet. Nothing is sent until it is.';

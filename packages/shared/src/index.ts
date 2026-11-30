@@ -6621,9 +6621,9 @@ export const ASSISTANT_DATA_CONSENT_ACCOUNT_MISMATCH_CODE =
   'ASSISTANT_DATA_CONSENT_ACCOUNT_MISMATCH';
 
 /**
- * `PUT /api/settings/assistant-data-consent` refuses with this code (409)
- * when the record has changed since the answer's `expectedRevision`: another
- * tab or device answered in between. Nothing is written, the body's
+ * `PUT /api/settings/assistant-data-consent` refuses a "Use AI" with this
+ * code (409) when the record has changed since the answer's
+ * `expectedRevision`: another tab or device answered in between. Nothing is written, the body's
  * `current` is the record the account now holds, and the client shows it, so
  * an older answer never overwrites a later one.
  */
@@ -6631,10 +6631,10 @@ export const ASSISTANT_DATA_CONSENT_CONFLICT_CODE =
   'ASSISTANT_DATA_CONSENT_CONFLICT';
 
 /**
- * `PUT /api/settings/assistant-data-consent` refuses with this code (409)
- * when the answer's `ticket` is not one the Worker will take: unknown,
- * already used, expired, or issued to another session, desktop token,
- * account or revision. Nothing is written. The client never resends the
+ * `PUT /api/settings/assistant-data-consent` refuses a "Use AI" with this
+ * code (409) when its `ticket` is not one the Worker will take: unknown,
+ * already used, expired, invalidated by a "Don't use AI" since, or issued
+ * to another session, desktop token, account or revision. Nothing is written. The client never resends the
  * answer: it reads the record again (with a fresh ticket) and the account
  * chooses again. A native host replaying the body after a 401 under a new
  * credential therefore writes nothing.
@@ -6669,7 +6669,8 @@ export interface AssistantDataConsentRecord {
  * answer or a conflict returns it again). The ticket is random and
  * single-use; the Worker keeps only its hash, bound to the session or
  * desktop token that read it, the account and this `revision`, for
- * {@link ASSISTANT_DATA_CONSENT_TICKET_TTL_SECONDS}. A `PUT` must present it.
+ * {@link ASSISTANT_DATA_CONSENT_TICKET_TTL_SECONDS}. A "Use AI" must present
+ * it; a "Don't use AI" needs none, and invalidates every outstanding one.
  * Absent only when the Worker could not issue one; the client then reads
  * again before it takes an answer.
  */
@@ -6677,9 +6678,18 @@ export interface AssistantDataConsentTicketedRecord extends AssistantDataConsent
   ticket?: string;
 }
 
-/** The body of `PUT /api/settings/assistant-data-consent`. */
-export interface UpdateAssistantDataConsentRequest {
-  consent: Exclude<AssistantDataConsent, 'unasked'>;
+/**
+ * The body of `PUT /api/settings/assistant-data-consent`: a "Use AI"
+ * ({@link AllowAssistantDataConsentRequest}) or a "Don't use AI"
+ * ({@link DeclineAssistantDataConsentRequest}). Only "Use AI" is checked
+ * against a ticket and a revision: saying no always applies.
+ */
+export type UpdateAssistantDataConsentRequest =
+  AllowAssistantDataConsentRequest | DeclineAssistantDataConsentRequest;
+
+/** "Use AI": taken only against the record and ticket it was given to. */
+export interface AllowAssistantDataConsentRequest {
+  consent: 'allowed';
   /** The opt-in copy the answer was given to. */
   version: number;
   /**
@@ -6701,6 +6711,24 @@ export interface UpdateAssistantDataConsentRequest {
    * ({@link ASSISTANT_DATA_CONSENT_TICKET_CODE} otherwise).
    */
   ticket: string;
+}
+
+/**
+ * "Don't use AI": needs no ticket and no revision, and applies whatever
+ * the record holds, from any live session or desktop token of the account
+ * it names. It stores the decline, bumps the revision and invalidates
+ * every outstanding ticket of the account, so a "Use AI" given before it
+ * and still on its way writes nothing. Refused only for another account
+ * ({@link ASSISTANT_DATA_CONSENT_ACCOUNT_MISMATCH_CODE}), an ended
+ * session, an account erased or being erased, or a network or server
+ * error. A body's `expectedRevision` or `ticket` is ignored.
+ */
+export interface DeclineAssistantDataConsentRequest {
+  consent: 'declined';
+  /** The opt-in copy the answer was given to (any: no is always taken). */
+  version: number;
+  /** The account the choice was shown to, as for "Use AI". */
+  accountId: string;
 }
 
 /** An answer to an older copy reads as unasked: the account is asked again. */

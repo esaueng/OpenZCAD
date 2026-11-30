@@ -6,31 +6,40 @@
  * card or the Settings › AI Assistant toggle, through
  *   GET /api/settings/assistant-data-consent   the account's answer
  *   PUT /api/settings/assistant-data-consent
- *       {consent, version, accountId, expectedRevision}
+ *       {consent: 'allowed', version, accountId, expectedRevision, ticket}
+ *       {consent: 'declined', version, accountId}
  * A whole-settings save never touches it, so a stale device's resubmit, a
  * client from before the opt-in, or the device-to-account upload when
  * another account signs in cannot give, restore or carry permission. The
  * proposal route reads only this record.
  *
- * A write names the account its choice was shown to and the revision it
- * was based on: one for another account than the session's is refused, so
- * a stale tab cannot answer for whoever signed in since, and one based on
- * an older revision is refused too (compare-and-set), so answers apply in
- * the order they were given and an older "Use AI" never overwrites a later
- * "Don't use AI".
+ * Every write names the account its choice was shown to: one for another
+ * account than the session's is refused, so a stale tab cannot answer for
+ * whoever signed in since.
  *
- * A write must also present the one-time ticket the read returned
- * (migration 0071's ai_data_consent_tickets). The Worker keeps only its
- * hash, bound to the session or desktop token that read it, the account
- * and the revision read, for ten minutes by the database's clock. One
- * batch checks, in its write statement, that the ticket is unused,
- * unexpired and bound to exactly this request's credential, account and
- * revision and that the credential is still live, and uses the ticket up.
- * So a body replayed under another credential (a native host's automatic
- * retry after a 401, through a refreshed token or a sign-in after
- * erasure), a reused ticket or one for an older revision writes nothing:
- * the client reads again and the account chooses again. Every expiry is
- * compared with the database's own clock inside the statement.
+ * "Don't use AI" always applies, at once (review round 5): it needs no
+ * ticket and no revision, and any live session or desktop token of the
+ * account may write it. One batch stores the decline, bumps the revision
+ * and deletes every outstanding ticket of the account, so a "Use AI" still
+ * on its way, from this tab or any other, writes nothing after it. It
+ * fails only when the credential has ended, the account is erased or being
+ * erased (so a write after deletion recreates nothing), or on a network or
+ * server error.
+ *
+ * "Use AI" is taken only against the revision it was based on
+ * (compare-and-set), so an older "Use AI" never overwrites a later "Don't
+ * use AI", and only with the one-time ticket the read returned (migration
+ * 0071's ai_data_consent_tickets). The Worker keeps only its hash, bound
+ * to the session or desktop token that read it, the account and the
+ * revision read, for ten minutes by the database's clock. One batch
+ * checks, in its write statement, that the ticket is unused, unexpired and
+ * bound to exactly this request's credential, account and revision and
+ * that the credential is still live, and uses the ticket up. So a body
+ * replayed under another credential (a native host's automatic retry
+ * after a 401, through a refreshed token or a sign-in after erasure), a
+ * reused ticket or one for an older revision writes nothing: the client
+ * reads again and the account chooses again. Every expiry is compared
+ * with the database's own clock inside the statement.
  */
 import { cachedSchemaProbe } from '@openzcad/cloudflare-adapters';
 import {
@@ -144,6 +153,9 @@ export function parseAssistantDataConsentRequest(
   if (typeof accountId !== 'string' || accountId.length === 0) {
     throw new HttpError(400, '"accountId" must name the account answering.');
   }
+  // Saying no needs no ticket or revision, and honours whatever copy it
+  // answered: what a body carries of either is ignored.
+  if (consent === 'declined') return { consent, version, accountId };
   if (
     typeof expectedRevision !== 'number' ||
     !Number.isSafeInteger(expectedRevision) ||
@@ -160,10 +172,8 @@ export function parseAssistantDataConsentRequest(
       '"ticket" must be the one-time ticket the read of the answer returned.'
     );
   }
-  // Permission is given only to the copy this Worker shows. A decline is
-  // honoured whatever copy it answered: saying no never needs the newest
-  // wording.
-  if (consent === 'allowed' && version !== BUILT_IN_ASSISTANT_CONSENT_VERSION) {
+  // Permission is given only to the copy this Worker shows.
+  if (version !== BUILT_IN_ASSISTANT_CONSENT_VERSION) {
     throw new HttpError(
       409,
       'The built-in AI’s opt-in has changed. Reload OpenZCAD and choose again.'
@@ -362,8 +372,9 @@ interface WriteProbe {
 }
 
 /**
- * Stores the account's answer, with the time it was given, if, in one
- * transaction: the presented ticket is unused, unexpired by the database's
+ * Stores the account's answer, with the time it was given. A "Don't use
+ * AI" always applies ({@link writeAssistantDataDecline}). A "Use AI" is
+ * stored only if, in one transaction: the presented ticket is unused, unexpired by the database's
  * clock and was issued to this credential, this account and the revision
  * the answer names; the record still holds that revision; and the
  * credential that authenticated the request is still live. The same batch
@@ -391,6 +402,9 @@ export async function writeAssistantDataConsent(
       'The built-in AI’s opt-in cannot be saved on this deployment yet.'
     );
   }
+  if (request.consent === 'declined') {
+    return writeAssistantDataDecline(db, userId, credential, now);
+  }
   const revision = request.expectedRevision + 1;
   const ticketHash = await sha256(request.ticket);
   const binding = ticketBinding(credential);
@@ -416,8 +430,7 @@ export async function writeAssistantDataConsent(
   const live = liveSql(credential, userId);
   // One transaction: why nothing was written is read from the same state
   // the write saw, before the ticket is used up. Stored against the
-  // current copy, which an allowed answer must have named and a decline
-  // needs no newer wording for.
+  // current copy, which the answer must have named.
   const [probe, write] = await db.batch([
     db
       .prepare(`SELECT ${ticket.sql} AS ticket_ok, ${live.sql} AS live`)
@@ -481,6 +494,32 @@ export async function writeAssistantDataConsent(
   // Nothing was written. Say why, most final first: an erasure under way,
   // the account gone, the session ended, a ticket not to take, or a later
   // answer.
+  await assertAccountAndCredentialLive(
+    db,
+    userId,
+    credential,
+    Number(seen?.live ?? 0) === 1
+  );
+  if (Number(seen?.ticket_ok ?? 0) !== 1)
+    return { ok: false, reason: 'ticket' };
+  return {
+    ok: false,
+    reason: 'conflict',
+    current: await readAssistantDataConsentWithTicket(db, userId, credential)
+  };
+}
+
+/**
+ * Why a write that stored nothing stored nothing, most final first: an
+ * erasure under way, the account gone, or the session ended. Returns when
+ * none of them holds.
+ */
+async function assertAccountAndCredentialLive(
+  db: D1Database,
+  userId: UserId,
+  credential: SessionWriteCredential | null,
+  live: boolean
+): Promise<void> {
   await assertAccountNotErasing(db, userId);
   const exists = await db
     .prepare('SELECT 1 AS present FROM users WHERE id = ?')
@@ -489,16 +528,84 @@ export async function writeAssistantDataConsent(
   if (!exists) {
     throw new HttpError(410, 'This account no longer exists.');
   }
-  if (credential && Number(seen?.live ?? 0) !== 1) {
+  if (credential && !live) {
     throw new HttpError(401, 'Your session ended. Sign in again.');
   }
-  if (Number(seen?.ticket_ok ?? 0) !== 1)
-    return { ok: false, reason: 'ticket' };
-  return {
-    ok: false,
-    reason: 'conflict',
-    current: await readAssistantDataConsentWithTicket(db, userId, credential)
-  };
+}
+
+/**
+ * "Don't use AI", applied whatever the record holds: in one transaction,
+ * while the credential that authenticated the request is still live (and
+ * so the account exists and is not being erased), it stores the decline
+ * against the current copy, bumps the revision (or starts it at 1), and
+ * deletes every outstanding ticket of the account, so no "Use AI" read
+ * before it can be taken after it. No ticket or revision is asked for:
+ * a decline can fail only for an ended session (401), an account erased
+ * (410) or being erased, or a network or server error, never because
+ * another tab or device answered in between. The result carries a fresh
+ * ticket for the next answer.
+ */
+async function writeAssistantDataDecline(
+  db: D1Database,
+  userId: UserId,
+  credential: SessionWriteCredential | null,
+  now: number
+): Promise<AssistantDataConsentWrite> {
+  const live = liveSql(credential, userId);
+  const [probe, write, , stored] = await db.batch([
+    db.prepare(`SELECT ${live.sql} AS live`).bind(...live.binds),
+    // The WHERE also settles SQLite's INSERT … SELECT … ON CONFLICT parse.
+    db
+      .prepare(
+        `INSERT INTO ai_data_consents
+           (user_id, consent, copy_version, updated_at, revision)
+         SELECT ?, 'declined', ?, ?, 1
+         WHERE ${live.sql}
+         ON CONFLICT (user_id) DO UPDATE SET
+           consent = 'declined',
+           copy_version = excluded.copy_version,
+           updated_at = excluded.updated_at,
+           revision = ai_data_consents.revision + 1`
+      )
+      .bind(userId, BUILT_IN_ASSISTANT_CONSENT_VERSION, now, ...live.binds),
+    // Every ticket an earlier read issued, to any session or device: a
+    // "Use AI" based on one is refused from now on.
+    db
+      .prepare(
+        `DELETE FROM ai_data_consent_tickets
+         WHERE user_id = ? AND ${live.sql}`
+      )
+      .bind(userId, ...live.binds),
+    db
+      .prepare('SELECT revision FROM ai_data_consents WHERE user_id = ?')
+      .bind(userId)
+  ]);
+  const row = (stored?.results?.[0] ?? null) as { revision: number } | null;
+  if (Number(write?.meta?.changes ?? 0) !== 1 || !row) {
+    const seen = (probe?.results?.[0] ?? null) as { live: number } | null;
+    await assertAccountAndCredentialLive(
+      db,
+      userId,
+      credential,
+      Number(seen?.live ?? 0) === 1
+    );
+    throw new HttpError(503, 'Couldn’t save “Don’t use AI”. Try again.');
+  }
+  const record = {
+    consent: 'declined',
+    version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+    updatedAt: now,
+    revision: Number(row.revision)
+  } as const;
+  // The next answer's ticket. The decline is stored either way; without
+  // one the client reads again before it takes a "Use AI".
+  const next = await issueAssistantDataConsentTicket(
+    db,
+    userId,
+    credential,
+    record.revision
+  ).catch(() => null);
+  return { ok: true, record: next ? { ...record, ticket: next } : record };
 }
 
 /** Profile data: erased with the profile, when the table exists. */

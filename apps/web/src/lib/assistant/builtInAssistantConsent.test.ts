@@ -58,6 +58,12 @@ const answer = (
   expectedRevision,
   ticket
 });
+/** "Don't use AI" as the client sends it: no ticket, no revision. */
+const decline = (accountId = 'user_a') => ({
+  consent: 'declined',
+  version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+  accountId
+});
 /** A 409 conflict as the Worker sends it: the record and a fresh ticket. */
 const conflict = (
   current: AssistantDataConsentTicketedRecord,
@@ -110,7 +116,7 @@ describe('the built-in assistant’s opt-in, per account', () => {
 
   // Review round 2, finding 4: a failed opt-out never reads as off, and
   // trying again sends the same answer, not its opposite.
-  it('keeps the server’s answer after a failed save, and Try again resends the same answer', async () => {
+  it('turns AI off here at once on “Don’t use AI”, keeps it off after a failed save, and Try again resends the decline', async () => {
     vi.spyOn(api, 'getAssistantDataConsent').mockResolvedValue(ALLOWED);
     const save = vi
       .spyOn(api, 'saveAssistantDataConsent')
@@ -123,19 +129,23 @@ describe('the built-in assistant’s opt-in, per account', () => {
     await act(async () => {
       expect(await result.current.choose(false)).toBe(false);
     });
-    // Still on for the account, and saying so.
-    expect(result.current.consent).toBe('allowed');
-    expect(result.current.failedChoice).toBe(false);
-    expect(result.current.error).toMatch(/still on/);
+    // The server still holds "allowed", but this device is off and says
+    // so: nothing is sent until the decline is confirmed.
+    expect(result.current).toMatchObject({
+      consent: 'allowed',
+      declining: true,
+      declineSaving: false,
+      failedChoice: false
+    });
+    expect(builtInAssistantMaySend(result.current)).toBe(false);
+    expect(result.current.error).toMatch(/stays off on this device/);
     await act(async () => {
       expect(await result.current.retry()).toBe(true);
     });
-    expect(save.mock.calls).toEqual([
-      [answer('declined', 1)],
-      [answer('declined', 1)]
-    ]);
+    expect(save.mock.calls).toEqual([[decline()], [decline()]]);
     expect(result.current).toMatchObject({
       consent: 'declined',
+      declining: false,
       failedChoice: null,
       error: null
     });
@@ -187,7 +197,7 @@ describe('the built-in assistant’s opt-in, per account', () => {
       expect(await result.current.choose(true)).toBe(false);
     });
     expect(save).toHaveBeenCalledTimes(1);
-    expect(save).toHaveBeenCalledWith(answer('declined', 0));
+    expect(save).toHaveBeenCalledWith(decline());
     await act(async () => {
       finish({ ...DECLINED, revision: 1 });
       expect(await first).toBe(true);
@@ -267,25 +277,25 @@ describe('the built-in assistant’s opt-in, per account', () => {
       .mockRejectedValueOnce(
         new ApiError(409, 'changed', ASSISTANT_DATA_CONSENT_CONFLICT_CODE)
       )
-      .mockResolvedValueOnce({ ...DECLINED, revision: 2 });
+      .mockResolvedValueOnce({ ...ALLOWED, revision: 2 });
     const { result } = renderHook(() =>
       useBuiltInAssistantConsent('user_a', true)
     );
     await waitFor(() => expect(result.current.consent).toBe('unasked'));
     let first!: Promise<boolean>;
     act(() => {
-      first = result.current.choose(false);
+      first = result.current.choose(true);
     });
     await waitFor(() => expect(result.current.stale).toBe(true));
     // The revision it would be based on is known to be out of date.
     await act(async () => {
       expect(await result.current.retry()).toBe(false);
-      expect(await result.current.choose(false)).toBe(false);
+      expect(await result.current.choose(true)).toBe(false);
     });
     expect(save).toHaveBeenCalledTimes(1);
     await act(async () => {
-      // Another tab had turned AI on.
-      reread({ ...ALLOWED, revision: 1 });
+      // Another tab had answered.
+      reread({ ...DECLINED, revision: 1 });
       await first;
     });
     expect(result.current).toMatchObject({ stale: false, revision: 1 });
@@ -294,18 +304,19 @@ describe('the built-in assistant’s opt-in, per account', () => {
       expect(await result.current.retry()).toBe(true);
     });
     expect(save.mock.calls).toEqual([
-      [answer('declined', 0)],
-      [answer('declined', 1)]
+      [answer('allowed', 0)],
+      [answer('allowed', 1)]
     ]);
   });
 
-  // Review round 3, finding 2: the user's own decline is never dropped in
-  // silence when another tab turned AI on first.
-  it('keeps a decline that lost to “Use AI” elsewhere on show, with Try again', async () => {
+  // Review round 3, finding 2, as round 5 settles it: a decline never
+  // loses to an answer given elsewhere. It names no revision, so another
+  // tab's "Use AI" cannot refuse it, and it is never dropped in silence.
+  it('lands a decline over a “Use AI” another tab gave first, and turns the assistant off', async () => {
     vi.spyOn(api, 'getAssistantDataConsent').mockResolvedValue(UNASKED);
+    // Another tab allowed (revision 1); the decline lands over it.
     const save = vi
       .spyOn(api, 'saveAssistantDataConsent')
-      .mockRejectedValueOnce(conflict({ ...ALLOWED, revision: 1 }))
       .mockResolvedValueOnce({ ...DECLINED, revision: 2 });
     const turnOff = vi.fn();
     const assistant = { builtInSelected: () => true, turnOffBuiltIn: turnOff };
@@ -314,28 +325,16 @@ describe('the built-in assistant’s opt-in, per account', () => {
     );
     await waitFor(() => expect(result.current.consent).toBe('unasked'));
     await act(async () => {
-      await answerBuiltInAssistantFromPanel(result.current, false, assistant);
+      expect(
+        await answerBuiltInAssistantFromPanel(result.current, false, assistant)
+      ).toBe(true);
     });
-    // The account has AI on now, and the card still says what happened:
-    // the composer stays off and the decline is offered again.
-    expect(result.current).toMatchObject({
-      consent: 'allowed',
-      revision: 1,
-      failedChoice: false
-    });
-    expect(result.current.error).toBe(
-      'AI was turned on from another tab or device. Your choice wasn’t saved.'
-    );
-    expect(builtInAssistantOptInPending(result.current)).toBe(true);
-    expect(turnOff).not.toHaveBeenCalled();
-    await act(async () => {
-      await answerBuiltInAssistantFromPanel(result.current, 'retry', assistant);
-    });
-    expect(save.mock.calls[1]).toEqual([answer('declined', 1)]);
+    expect(save.mock.calls).toEqual([[decline()]]);
     expect(turnOff).toHaveBeenCalledTimes(1);
-    expect(builtInAssistantOptInPending(result.current)).toBe(true);
     expect(result.current).toMatchObject({
       consent: 'declined',
+      revision: 2,
+      declining: false,
       failedChoice: null,
       error: null
     });
@@ -500,8 +499,8 @@ describe('review round 4: the one-time ticket on the client', () => {
       .mockImplementationOnce(() => older.promise);
     const save = vi
       .spyOn(api, 'saveAssistantDataConsent')
-      .mockRejectedValueOnce(conflict({ ...ALLOWED, revision: 2 }))
-      .mockResolvedValueOnce({ ...DECLINED, revision: 3 });
+      .mockRejectedValueOnce(conflict({ ...DECLINED, revision: 2 }))
+      .mockResolvedValueOnce({ ...ALLOWED, revision: 3 });
     const { result } = renderHook(() =>
       useBuiltInAssistantConsent('user_a', true)
     );
@@ -509,25 +508,25 @@ describe('review round 4: the one-time ticket on the client', () => {
     // A refusal elsewhere asks for the record again; that read is slow.
     act(() => refreshBuiltInAssistantConsent('user_a'));
     await act(async () => {
-      expect(await result.current.choose(false)).toBe(false);
+      expect(await result.current.choose(true)).toBe(false);
     });
-    expect(result.current).toMatchObject({ consent: 'allowed', revision: 2 });
+    expect(result.current).toMatchObject({ consent: 'declined', revision: 2 });
     // The older read lands: revision 1, from before the 409's record.
     await act(async () => {
-      older.resolve({ ...DECLINED, revision: 1, ticket: 'ticket-old' });
+      older.resolve({ ...ALLOWED, revision: 1, ticket: 'ticket-old' });
       await older.promise;
     });
     expect(result.current).toMatchObject({
-      consent: 'allowed',
+      consent: 'declined',
       revision: 2,
-      failedChoice: false
+      failedChoice: true
     });
     // Try again presents the 409's ticket, not the older read's.
     await act(async () => {
       expect(await result.current.retry()).toBe(true);
     });
     expect(save.mock.calls[1]).toEqual([
-      answer('declined', 2, 'user_a', 'ticket-conflict')
+      answer('allowed', 2, 'user_a', 'ticket-conflict')
     ]);
   });
 
@@ -538,7 +537,7 @@ describe('review round 4: the one-time ticket on the client', () => {
       .mockImplementationOnce(() => older.promise);
     const save = vi
       .spyOn(api, 'saveAssistantDataConsent')
-      .mockRejectedValueOnce(conflict({ ...ALLOWED, revision: 2 }))
+      .mockRejectedValueOnce(conflict({ ...DECLINED, revision: 2 }))
       .mockResolvedValueOnce({ ...ALLOWED, revision: 3 });
     const { result } = renderHook(() =>
       useBuiltInAssistantConsent('user_a', true)
@@ -546,10 +545,10 @@ describe('review round 4: the one-time ticket on the client', () => {
     await waitFor(() => expect(result.current.consent).toBe('unasked'));
     act(() => refreshBuiltInAssistantConsent('user_a'));
     await act(async () => {
-      await result.current.choose(false);
+      await result.current.choose(true);
     });
     await act(async () => {
-      older.resolve({ ...ALLOWED, revision: 2, ticket: 'ticket-old' });
+      older.resolve({ ...DECLINED, revision: 2, ticket: 'ticket-old' });
       await older.promise;
     });
     await act(async () => {
@@ -588,34 +587,34 @@ describe('review round 4: the one-time ticket on the client', () => {
 
   it('offers Reload when the read after a refusal fails, and the answer stays unresolved', async () => {
     vi.spyOn(api, 'getAssistantDataConsent')
-      .mockResolvedValueOnce(ALLOWED)
+      .mockResolvedValueOnce(UNASKED)
       .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValueOnce({ ...ALLOWED, revision: 2 });
+      .mockResolvedValueOnce({ ...DECLINED, revision: 2 });
     vi.spyOn(api, 'saveAssistantDataConsent').mockRejectedValueOnce(
       new ApiError(409, 'refused', ASSISTANT_DATA_CONSENT_TICKET_CODE)
     );
     const { result } = renderHook(() =>
       useBuiltInAssistantConsent('user_a', true)
     );
-    await waitFor(() => expect(result.current.consent).toBe('allowed'));
+    await waitFor(() => expect(result.current.consent).toBe('unasked'));
     await act(async () => {
-      await result.current.choose(false);
+      await result.current.choose(true);
     });
     expect(result.current).toMatchObject({
       readFailed: true,
       stale: true,
-      failedChoice: false
+      failedChoice: true
     });
     expect(builtInAssistantMaySend(result.current)).toBe(false);
     await act(async () => {
       await result.current.reload();
     });
     expect(result.current).toMatchObject({
-      consent: 'allowed',
+      consent: 'declined',
       revision: 2,
       stale: false,
       readFailed: false,
-      failedChoice: false
+      failedChoice: true
     });
     expect(builtInAssistantMaySend(result.current)).toBe(false);
   });
@@ -672,5 +671,91 @@ describe('review round 4: the one-time ticket on the client', () => {
     await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(result.current.stale).toBe(false));
     expect(save).not.toHaveBeenCalled();
+  });
+});
+
+describe('review round 5: a decline needs no record and waits for nothing', () => {
+  it('sends a decline at once while the record is being read again, with no ticket', async () => {
+    const reread = deferred();
+    vi.spyOn(api, 'getAssistantDataConsent')
+      .mockResolvedValueOnce(ALLOWED)
+      .mockImplementationOnce(() => reread.promise);
+    const save = vi
+      .spyOn(api, 'saveAssistantDataConsent')
+      .mockRejectedValueOnce(
+        new ApiError(409, 'refused', ASSISTANT_DATA_CONSENT_TICKET_CODE)
+      )
+      .mockResolvedValueOnce(DECLINED);
+    const { result } = renderHook(() =>
+      useBuiltInAssistantConsent('user_a', true)
+    );
+    await waitFor(() => expect(result.current.consent).toBe('allowed'));
+    // A refused "Use AI" leaves the record stale while it is read again.
+    let refused!: Promise<boolean>;
+    act(() => {
+      refused = result.current.choose(true);
+    });
+    await waitFor(() => expect(result.current.stale).toBe(true));
+    await waitFor(() => expect(result.current.saving).toBe(false));
+    await act(async () => {
+      expect(await result.current.choose(false)).toBe(true);
+    });
+    expect(save.mock.calls[1]).toEqual([decline()]);
+    expect(result.current).toMatchObject({
+      consent: 'declined',
+      declining: false
+    });
+    reread.resolve({ ...DECLINED, ticket: 'ticket-reread' });
+    await act(async () => {
+      await refused;
+    });
+  });
+
+  it('lets a decline overtake a “Use AI” still saving, and keeps AI off throughout', async () => {
+    vi.spyOn(api, 'getAssistantDataConsent').mockResolvedValue(UNASKED);
+    let allowLands!: (record: AssistantDataConsentTicketedRecord) => void;
+    let declineLands!: (record: AssistantDataConsentTicketedRecord) => void;
+    vi.spyOn(api, 'saveAssistantDataConsent')
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (allowLands = resolve))
+      )
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (declineLands = resolve))
+      );
+    const { result } = renderHook(() =>
+      useBuiltInAssistantConsent('user_a', true)
+    );
+    await waitFor(() => expect(result.current.consent).toBe('unasked'));
+    let allow!: Promise<boolean>;
+    let declined!: Promise<boolean>;
+    act(() => {
+      allow = result.current.choose(true);
+    });
+    act(() => {
+      declined = result.current.choose(false);
+    });
+    expect(result.current.declining).toBe(true);
+    // The server took the "Use AI" first; the decline still decides here.
+    await act(async () => {
+      allowLands({ ...ALLOWED, revision: 1 });
+      expect(await allow).toBe(false);
+    });
+    expect(result.current).toMatchObject({
+      consent: 'allowed',
+      declining: true,
+      saving: true
+    });
+    expect(builtInAssistantMaySend(result.current)).toBe(false);
+    await act(async () => {
+      declineLands({ ...DECLINED, revision: 2 });
+      expect(await declined).toBe(true);
+    });
+    expect(result.current).toMatchObject({
+      consent: 'declined',
+      revision: 2,
+      declining: false,
+      saving: false,
+      failedChoice: null
+    });
   });
 });

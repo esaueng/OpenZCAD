@@ -584,19 +584,22 @@ describe('the built-in assistant’s opt-in, on the server', () => {
     });
     expect(malformed.status).toBe(400);
     for (const body of [
+      // Every answer names its account.
       { consent: 'declined', version: 1, expectedRevision: 0, ticket },
-      { consent: 'declined', version: 1, accountId: USER, ticket },
+      { consent: 'allowed', version: 1, expectedRevision: 0, ticket },
+      // "Use AI" names its revision and presents its ticket.
+      { consent: 'allowed', version: 1, accountId: USER, ticket },
       {
-        consent: 'declined',
+        consent: 'allowed',
         version: 1,
         accountId: USER,
         expectedRevision: -1,
         ticket
       },
       // No ticket, or not one the Worker could have issued.
-      { consent: 'declined', version: 1, accountId: USER, expectedRevision: 0 },
+      { consent: 'allowed', version: 1, accountId: USER, expectedRevision: 0 },
       {
-        consent: 'declined',
+        consent: 'allowed',
         version: 1,
         accountId: USER,
         expectedRevision: 0,
@@ -727,22 +730,32 @@ describe('the built-in assistant’s opt-in, on the server', () => {
     expect(declined.status, await declined.clone().text()).toBe(200);
     const afterDecline = (await declined.json()) as { ticket: string };
     expect(afterDecline).toMatchObject({ consent: 'declined', revision: 1 });
+    // Review round 5: the decline invalidated every ticket read before it.
     const stale = await put('allowed', 0, tabB.ticket);
     expect(stale.status).toBe(409);
-    const conflict = (await stale.json()) as { ticket: string };
-    expect(conflict).toMatchObject({
-      code: ASSISTANT_DATA_CONSENT_CONFLICT_CODE,
-      current: { consent: 'declined', revision: 1 }
+    expect(await stale.json()).toMatchObject({
+      code: ASSISTANT_DATA_CONSENT_TICKET_CODE
     });
     expect((await propose(route.env)).status).toBe(403);
     expect(route.sent).toEqual([]);
-    // An answer based on the record it now holds applies, in order.
-    const allowed = await put('allowed', 1, conflict.ticket);
+    // An allow based on the record it now holds applies, in order.
+    const allowed = await put('allowed', 1, afterDecline.ticket);
     expect(allowed.status).toBe(200);
     const afterAllow = (await allowed.json()) as { ticket: string };
     expect(afterAllow).toMatchObject({ consent: 'allowed', revision: 2 });
-    expect((await put('declined', 1, afterDecline.ticket)).status).toBe(409);
-    expect((await put('declined', 2, afterAllow.ticket)).status).toBe(200);
+    // A second tab's allow on the revision it read loses to the first.
+    const tabC = await readConsent(route.env);
+    const tabD = await readConsent(route.env);
+    expect((await put('allowed', 2, tabC.ticket)).status).toBe(200);
+    const conflict = await put('allowed', 2, tabD.ticket);
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toMatchObject({
+      code: ASSISTANT_DATA_CONSENT_CONFLICT_CODE,
+      current: { consent: 'allowed', revision: 3 }
+    });
+    // A decline based on an old revision, or none, still applies.
+    expect((await put('declined', 1, afterDecline.ticket)).status).toBe(200);
+    expect((await readConsent(route.env)).revision).toBe(4);
     expect((await propose(route.env)).status).toBe(403);
   });
 
@@ -846,7 +859,7 @@ describe('the built-in assistant’s opt-in, on the server', () => {
   it('drops a delayed change of answer after the session that gave it signs out', async () => {
     const route = setup(ZDR_VARS);
     addSession(USER, 'second-device');
-    const stalled = pausingAt(route.env.DB, 'UPDATE ai_data_consents');
+    const stalled = pausingAt(route.env.DB, 'INSERT INTO ai_data_consents');
     const current = await readConsent(route.env);
     const pending = call({ ...route.env, DB: stalled.db }, CONSENT_PATH, {
       method: 'PUT',
@@ -1009,7 +1022,7 @@ describe('the opt-in’s one-time consent ticket', () => {
     });
     expect(rows()).toEqual({ n: 0 });
     // A ticket spent on a refused write is spent too.
-    await answer(route.env, 'declined');
+    await answer(route.env, 'allowed');
     const conflicted = await putAnswer(route.env, {
       consent: 'allowed',
       expectedRevision: 0,
@@ -1118,7 +1131,7 @@ describe('the opt-in’s one-time consent ticket', () => {
     const tabA = await readConsent(route.env);
     const tabB = await readConsent(route.env);
     await putAnswer(route.env, {
-      consent: 'declined',
+      consent: 'allowed',
       expectedRevision: 0,
       ticket: tabA.ticket
     });
@@ -1133,7 +1146,7 @@ describe('the opt-in’s one-time consent ticket', () => {
       error: ANY_TEXT,
       code: ASSISTANT_DATA_CONSENT_CONFLICT_CODE,
       current: {
-        consent: 'declined',
+        consent: 'allowed',
         version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
         updatedAt: ANY_NUMBER,
         revision: 1
@@ -1160,6 +1173,178 @@ describe('the opt-in’s one-time consent ticket', () => {
     expect(
       sqlite!.prepare('SELECT COUNT(*) AS n FROM ai_data_consent_tickets').get()
     ).toEqual({ n: 16 });
+  });
+});
+
+/**
+ * Review round 5 (decline-first): "Don't use AI" needs no ticket and no
+ * revision, applies whatever the record holds, from any live session of
+ * the account, and invalidates every outstanding ticket, so it can fail
+ * only on a network or server error (or for an ended session or an erased
+ * account), never because the ticket or revision moved under it.
+ */
+describe('review round 5: a decline always applies on the server', () => {
+  const decline = (
+    env: Record<string, unknown>,
+    token = TOKEN,
+    extra: Record<string, unknown> = {}
+  ) =>
+    call(env, CONSENT_PATH, {
+      method: 'PUT',
+      token,
+      body: {
+        consent: 'declined',
+        version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+        accountId: ACCOUNTS[token],
+        ...extra
+      }
+    });
+  const tickets = () =>
+    sqlite!
+      .prepare('SELECT COUNT(*) AS n FROM ai_data_consent_tickets')
+      .get() as { n: number };
+
+  it('applies a decline with no ticket or revision, from any session of the account, over any record', async () => {
+    const route = setup(ZDR_VARS);
+    addSession(USER, 'other-device');
+    expect((await propose(route.env)).status).toBe(200);
+    // The other device never read the record: no ticket, no revision.
+    const response = await decline(route.env, 'other-device');
+    expect(response.status, await response.clone().text()).toBe(200);
+    const stored = (await response.json()) as { revision: number };
+    expect(stored).toMatchObject({
+      consent: 'declined',
+      version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+      revision: 2,
+      ticket: TICKET_SHAPE
+    });
+    expect((await propose(route.env)).status).toBe(403);
+    expect(route.sent).toHaveLength(1);
+    // A stale body's revision and ticket are ignored, and it still bumps
+    // the revision.
+    const again = await decline(route.env, TOKEN, {
+      expectedRevision: 0,
+      ticket: 'not-a-ticket'
+    });
+    expect(again.status).toBe(200);
+    expect(await again.json()).toMatchObject({
+      consent: 'declined',
+      revision: 3
+    });
+    // A never-asked account starts its record with the decline.
+    addAccount('user_second', 'second@example.com', 'second-session');
+    expect(
+      await (await decline(route.env, 'second-session')).json()
+    ).toMatchObject({ consent: 'declined', revision: 1 });
+  });
+
+  it('invalidates every outstanding ticket, so a “Use AI” read before the decline writes nothing', async () => {
+    const route = setup(ZDR_VARS, { consent: null });
+    addSession(USER, 'other-device');
+    const here = await readConsent(route.env);
+    const there = await readConsent(route.env, 'other-device');
+    expect(tickets()).toEqual({ n: 2 });
+    expect((await decline(route.env)).status).toBe(200);
+    // Only the decline's own fresh ticket is left.
+    expect(tickets()).toEqual({ n: 1 });
+    for (const [token, read] of [
+      [TOKEN, here],
+      ['other-device', there]
+    ] as const) {
+      const late = await putAnswer(route.env, {
+        consent: 'allowed',
+        expectedRevision: read.revision,
+        ticket: read.ticket,
+        token
+      });
+      expect(late.status).toBe(409);
+      expect(await late.json()).toMatchObject({
+        code: ASSISTANT_DATA_CONSENT_TICKET_CODE
+      });
+    }
+    expect((await readConsent(route.env)).consent).toBe('declined');
+    expect((await propose(route.env)).status).toBe(403);
+  });
+
+  it('lands a decline over a “Use AI” stalled before its write, whichever reaches D1 first', async () => {
+    const route = setup(ZDR_VARS, { consent: null });
+    const read = await readConsent(route.env);
+    const stalled = pausingAt(route.env.DB, 'INSERT INTO ai_data_consents');
+    const allow = call({ ...route.env, DB: stalled.db }, CONSENT_PATH, {
+      method: 'PUT',
+      body: {
+        consent: 'allowed',
+        version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+        accountId: USER,
+        expectedRevision: read.revision,
+        ticket: read.ticket
+      }
+    });
+    await stalled.paused;
+    expect((await decline(route.env)).status).toBe(200);
+    stalled.release();
+    expect((await allow).status).toBe(409);
+    expect(await readConsent(route.env)).toMatchObject({
+      consent: 'declined',
+      revision: 1
+    });
+    expect((await propose(route.env)).status).toBe(403);
+    expect(route.sent).toEqual([]);
+  });
+
+  it('keeps the account check: a stale tab’s decline for another account writes nothing', async () => {
+    const route = setup(ZDR_VARS);
+    const response = await call(route.env, CONSENT_PATH, {
+      method: 'PUT',
+      body: {
+        consent: 'declined',
+        version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+        accountId: 'user_signed_out_earlier'
+      }
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      code: ASSISTANT_DATA_CONSENT_ACCOUNT_MISMATCH_CODE
+    });
+    expect((await readConsent(route.env)).consent).toBe('allowed');
+  });
+
+  it('recreates nothing when a decline lands after the account is deleted', async () => {
+    const route = setup(ZDR_VARS, { consent: null });
+    for (const table of ['auth_sessions', 'user_settings']) {
+      sqlite!.prepare(`DELETE FROM ${table} WHERE user_id = ?`).run(USER);
+    }
+    sqlite!.prepare('DELETE FROM users WHERE id = ?').run(USER);
+    await expect(
+      writeAssistantDataConsent(
+        route.env.DB,
+        toUserId(USER),
+        { table: 'auth_sessions', tokenHash: tokenHash(TOKEN) },
+        {
+          consent: 'declined',
+          version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
+          accountId: USER
+        }
+      )
+    ).rejects.toMatchObject({ status: 410 });
+    expect(
+      sqlite!.prepare('SELECT COUNT(*) AS n FROM ai_data_consents').get()
+    ).toEqual({ n: 0 });
+  });
+
+  it('writes nothing while the account is being erased', async () => {
+    const route = setup(ZDR_VARS);
+    sqlite!
+      .prepare(
+        `INSERT INTO account_erasure_requests (user_id, scope, started_at, updated_at)
+         VALUES (?, 'profile', ?, ?)`
+      )
+      .run(USER, Date.now(), Date.now());
+    const response = await decline(route.env);
+    expect(response.status).toBeGreaterThanOrEqual(400);
+    expect(
+      sqlite!.prepare('SELECT consent, revision FROM ai_data_consents').get()
+    ).toEqual({ consent: 'allowed', revision: 1 });
   });
 });
 

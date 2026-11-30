@@ -1355,3 +1355,8 @@
 .assistant-optin p.assistant-optin-error {
   color: var(--color-error-text);
 }
+
+/* "Saving “Don’t use AI”…": the AI is already off on this device. */
+.assistant-optin p.assistant-optin-status {
+  color: var(--color-text);
+}
