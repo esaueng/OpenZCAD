@@ -107,7 +107,7 @@ def load_sql(data: bytes):
 
 
 # Migrations above 0050 reviewed one by one (other numbers are still in review).
-REVIEWED_AFTER_0050 = frozenset({53, 54, 55, 56, 57, 58, 59, 60, 61, 64, 65, 66, 67, 68, 69, 70})
+REVIEWED_AFTER_0050 = frozenset({53, 54, 55, 56, 57, 58, 59, 60, 61, 64, 65, 66, 67, 68, 69, 70, 71})
 
 
 def required_objects(db):
@@ -161,6 +161,8 @@ def required_objects(db):
     # 0070 adds ai_credit_usage and ai_credit_requests (per-account monthly AI
     # credit counters, spend and per-message request rows): no stored objects
     # or keys.
+    # 0071 adds ai_data_consents (an account's built-in AI opt-in answer, its
+    # copy version and time): no stored objects or keys.
     # 0051-0052 are intentionally unused.
     if any(int(name[:4]) > 50 and int(name[:4]) not in REVIEWED_AFTER_0050
            for name in migrations):
