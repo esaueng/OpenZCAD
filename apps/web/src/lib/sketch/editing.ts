@@ -9,14 +9,16 @@ import type {
   SketchSolveAnchor,
   SketchSolveOutcome
 } from '@openzcad/kernel-adapter/exact';
-import { ownEntry } from '@openzcad/shared';
+import { MODEL_LENGTH_TOLERANCE, ownEntry } from '@openzcad/shared';
 import type {
   EntityId,
+  ParamValue,
   ProjectDocument,
   SketchId,
   SketchObjectData
 } from '@openzcad/shared';
 import { affectedFeatureTargets } from '../affectedFeatureTargets';
+import { formatDocumentLength } from '../displayUnits';
 import {
   FeatureBuildError,
   validatedFeatureRejection
@@ -179,35 +181,72 @@ export async function sketchEntitiesEditCommands(
     );
   }
   const solved = solvedSketchCommands(prospective, sketchId, outcome);
-  if (keepsRequested(prospective, solved, updates, befores)) {
-    return [...commands, ...solved];
-  }
+  const firstMiss = unkeptRequest(prospective, solved, updates, befores);
+  if (!firstMiss) return [...commands, ...solved];
   // A free solve settled by moving what the user changed, say a pattern's
   // source back toward its instances. Hold the edited entities where they
   // were put and let the rest follow; refuse only if that cannot settle.
   const held = await solve(prospective, sketchId, {
     objectIds: updates.map(({ objectId }) => objectId)
   });
+  let miss = firstMiss;
   if (held.converged && !held.rolledBack) {
     const followed = solvedSketchCommands(prospective, sketchId, held);
-    if (keepsRequested(prospective, followed, updates, befores)) {
-      return [...commands, ...followed];
-    }
+    const heldMiss = unkeptRequest(prospective, followed, updates, befores);
+    if (!heldMiss) return [...commands, ...followed];
+    miss = heldMiss;
   }
-  throw new Error(
-    'A constraint controls a value you changed. Edit its dimension below or remove that constraint; no change was saved.'
-  );
+  throw new Error(unkeptRequestMessage(prospective, miss));
 }
 
-/** Every value the edit asked for survives the solve's commands. */
-function keepsRequested(
+/** A requested value the solve did not keep, and where it landed. */
+interface UnkeptRequest {
+  /** `Point 1 Y` for a spline point; absent for a top-level field. */
+  label?: string;
+  requested: number;
+  /** Absent when the solve left no such point at all. */
+  actual?: number;
+}
+
+function unkeptRequestMessage(
+  document: ProjectDocument,
+  miss: UnkeptRequest
+): string {
+  if (!miss.label) {
+    return 'A constraint controls a value you changed. Edit its dimension below or remove that constraint; no change was saved.';
+  }
+  const requested = formatDocumentLength(document, miss.requested);
+  const landed =
+    miss.actual === undefined
+      ? undefined
+      : formatDocumentLength(document, miss.actual);
+  // Two values that print alike would read as a contradiction: name the
+  // point and axis without the pair.
+  const where =
+    landed === undefined
+      ? `${requested} was not kept`
+      : landed === requested
+        ? 'the requested value was not kept'
+        : `it stays at ${landed}, not the requested ${requested}`;
+  return `A constraint controls ${miss.label}: ${where}. Edit or remove that constraint; no change was saved.`;
+}
+
+/**
+ * The first value the edit asked for that the solve's commands did not
+ * keep, or undefined when every one survives. Spline points are compared
+ * one coordinate at a time: a solve that restores one constrained point
+ * while keeping the others has still discarded part of the edit (#2173).
+ */
+function unkeptRequest(
   prospective: ProjectDocument,
   solved: AnyCommand[],
   updates: readonly { objectId: EntityId; data: SketchObjectData }[],
   befores: readonly { data: SketchObjectData }[]
-): boolean {
+): UnkeptRequest | undefined {
   const after = apply(prospective, solved);
   const scope = getParameterScope(prospective).scope;
+  const resolve = (value: ParamValue) =>
+    resolveParamValue(value, scope, undefined, prospective.units);
   for (const [index, { objectId, data }] of updates.entries()) {
     const before = befores[index]!;
     const result = ownEntry(after.nodes, objectId);
@@ -215,6 +254,20 @@ function keepsRequested(
     for (const [key, requested] of Object.entries(data)) {
       const previous = (before.data as unknown as Record<string, unknown>)[key];
       const actual = (result.data as unknown as Record<string, unknown>)[key];
+      if (
+        key === 'points' &&
+        data.objectKind === 'spline' &&
+        result.data.objectKind === 'spline'
+      ) {
+        const miss = unkeptSplinePoint(
+          data.points,
+          before.data.objectKind === 'spline' ? before.data.points : [],
+          result.data.points,
+          resolve
+        );
+        if (miss) return miss;
+        continue;
+      }
       if (
         requested === previous ||
         requested === actual ||
@@ -224,15 +277,41 @@ function keepsRequested(
         continue;
       // Match the solve-to-command boundary's tolerance. Expressions which
       // resolve to the requested result remain valid driving inputs.
-      if (
-        Math.abs(
-          resolveParamValue(requested, scope, undefined, prospective.units) -
-            resolveParamValue(actual, scope, undefined, prospective.units)
-        ) > 1e-9
-      ) {
-        return false;
+      const wanted = resolve(requested);
+      const landed = resolve(actual);
+      if (Math.abs(wanted - landed) > 1e-9) {
+        return { requested: wanted, actual: landed };
       }
     }
   }
-  return true;
+  return undefined;
+}
+
+/**
+ * The first spline coordinate the user changed that did not land within the
+ * model's length tolerance. A coordinate the user left alone may follow the
+ * solve; a point count the solve changed keeps nothing that was asked for.
+ */
+function unkeptSplinePoint(
+  requested: readonly { x: ParamValue; y: ParamValue }[],
+  previous: readonly { x: ParamValue; y: ParamValue }[],
+  actual: readonly { x: ParamValue; y: ParamValue }[],
+  resolve: (value: ParamValue) => number
+): UnkeptRequest | undefined {
+  for (const [index, point] of requested.entries()) {
+    for (const axis of ['x', 'y'] as const) {
+      const wanted = point[axis];
+      if (wanted === previous[index]?.[axis]) continue;
+      const landed = actual[index]?.[axis];
+      const label = `Point ${index + 1} ${axis.toUpperCase()}`;
+      const wantedValue = resolve(wanted);
+      if (landed === undefined) return { label, requested: wantedValue };
+      if (wanted === landed) continue;
+      const landedValue = resolve(landed);
+      if (!(Math.abs(wantedValue - landedValue) <= MODEL_LENGTH_TOLERANCE)) {
+        return { label, requested: wantedValue, actual: landedValue };
+      }
+    }
+  }
+  return undefined;
 }
