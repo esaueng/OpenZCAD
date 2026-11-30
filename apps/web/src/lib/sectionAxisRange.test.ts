@@ -90,6 +90,16 @@ describe('carrying a cut to another plane', () => {
     expect(
       carrySectionOffset({ offset: 40, range: { min: 0, max: 40 } }, range)
     ).toBe(9.924);
+    // An end that came back from another unit a float tail off the range.
+    expect(
+      carrySectionOffset(
+        {
+          offset: 0.023437500000000003,
+          range: { min: 0.0234375, max: 40 }
+        },
+        { min: 0.03125, max: 10 }
+      )
+    ).toBe(0.03125);
   });
 
   it('falls back to the middle when the old range is gone or empty', () => {

@@ -159,10 +159,12 @@ export const SECTION_CLIP_CLEARANCE = 1e-4;
 
 /**
  * How close to the plane a display vertex must lie to count as on it, as a
- * fraction of the model's scale: float32 vertex positions round at about
- * 6e-8 of their magnitude, so a face built on the plane lands within this.
+ * fraction of the vertex's own coordinate magnitude: two float32 units in
+ * the last place (2^-22). A display vertex is stored as float32, so a face
+ * built on the plane lands within half a unit of it; anything farther is a
+ * real offset, however far from the origin the model sits.
  */
-export const SECTION_COPLANAR_TOLERANCE = 1e-6;
+export const SECTION_COPLANAR_TOLERANCE = 2 ** -22;
 
 /**
  * The plane the materials clip with. It is `plane` itself unless a display
@@ -187,21 +189,29 @@ export function sectionRenderPlane(
     bounds.expandByObject(child);
   });
   if (bounds.isEmpty()) return render;
-  const scale = Math.max(
-    bounds.getSize(new THREE.Vector3()).length(),
-    Math.abs(render.constant) / length,
-    1e-9
-  );
-  const tolerance = scale * SECTION_COPLANAR_TOLERANCE;
+  const scale = Math.max(bounds.getSize(new THREE.Vector3()).length(), 1e-9);
+  // A floor for a vertex at the origin, whose own magnitude says nothing.
+  const floor = scale * 1e-9;
   let onPlane = false;
   let nearestBeyond = Infinity;
+  const local = new THREE.Vector3();
   const point = new THREE.Vector3();
   for (const mesh of meshes) {
     const positions = mesh.geometry.getAttribute('position');
     if (!positions) continue;
     for (let i = 0; i < positions.count; i++) {
-      point.fromBufferAttribute(positions, i).applyMatrix4(mesh.matrixWorld);
+      local.fromBufferAttribute(positions, i);
+      point.copy(local).applyMatrix4(mesh.matrixWorld);
       const distance = render.distanceToPoint(point) / length;
+      const magnitude = Math.max(
+        Math.abs(local.x),
+        Math.abs(local.y),
+        Math.abs(local.z),
+        Math.abs(point.x),
+        Math.abs(point.y),
+        Math.abs(point.z)
+      );
+      const tolerance = Math.max(magnitude * SECTION_COPLANAR_TOLERANCE, floor);
       if (Math.abs(distance) <= tolerance) onPlane = true;
       else if (distance < 0) nearestBeyond = Math.min(nearestBeyond, -distance);
     }
