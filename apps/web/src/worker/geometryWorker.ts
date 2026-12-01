@@ -42,6 +42,8 @@ import type {
   kernelSnapshotBuildId,
   MeshQualityReport,
   MassPropertiesRead,
+  DrawRowRequest,
+  DrawRowResult,
   ExportBodySummary,
   ExactExportFailures,
   ExactExportPlan,
@@ -351,6 +353,18 @@ export type GeometryWorkerRequest =
     }
   | {
       /**
+       * F06 (#2463): everything Draw reads of row `rowId`, from one build
+       * of it (`drawConfigurationRow`): its status, display bodies, the
+       * views' tessellations and section cuts, and the bodies' mass.
+       */
+      type: 'draw-row';
+      requestId: string;
+      document: ProjectDocument;
+      rowId: string;
+      request: DrawRowRequest;
+    }
+  | {
+      /**
        * M16: a sheet-metal feature folded to a fraction of every bend, as a
        * view-only mesh (the adapter's `sheetMetalFoldPreview`).
        */
@@ -657,6 +671,15 @@ export type GeometryExportBodiesResult =
     }
   | { type: 'export-bodies'; ok: false; requestId: string; error: string };
 
+export type GeometryRowStatusResult =
+  | {
+      type: 'draw-row';
+      ok: true;
+      requestId: string;
+      result: DrawRowResult;
+    }
+  | { type: 'draw-row'; ok: false; requestId: string; error: string };
+
 export type GeometrySheetMetalFoldResult =
   | {
       type: 'sheet-metal-fold';
@@ -872,6 +895,7 @@ export type GeometryWorkerResult =
   | GeometryDrawingTessellationResult
   | GeometryMassPropertiesResult
   | GeometryExportBodiesResult
+  | GeometryRowStatusResult
   | GeometryExactExportPlanResult
   | GeometrySheetMetalFoldResult
   | GeometrySectionResult
@@ -1514,6 +1538,69 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         requestId: request.requestId,
         bodies
       });
+      post(stateFor('ready', request, { stale: false }));
+      return;
+    }
+
+    if (request.type === 'draw-row') {
+      if (exactKernelStatus !== 'ready')
+        post(stateFor('loading-remus', request, { stale: true }));
+      const exact = await loadExactKernel();
+      if (!exact) {
+        throw exactKernelError instanceof Error
+          ? exactKernelError
+          : new Error('The exact Remus kernel failed to load.');
+      }
+      post(stateFor('rebuilding', request, { stale: true }));
+      await preloadDocumentFonts(document);
+      // A face that outlived the budget may land after this row was built
+      // without it: said, as a preview's is, so Draw builds it again.
+      void documentFontsArrived(document).then(
+        (arrived) => {
+          if (arrived) self.postMessage({ type: 'fonts-arrived' });
+        },
+        () => undefined
+      );
+      const result = await exact.drawConfigurationRow(
+        document,
+        request.rowId,
+        request.request,
+        {
+          cancellation: {
+            isCancelled: () => cancelledRequests.has(request.requestId)
+          }
+        }
+      );
+      if (cancelledRequests.has(request.requestId)) return;
+      // Geometry-only work, as a preview's: no live mass epoch survives it.
+      lastExactSyncKey = null;
+      lastExactSyncEpoch = null;
+      const transfer = new Set<ArrayBuffer>();
+      if (result.kind !== 'failed') {
+        for (const buffer of derivedMeshTransferables(result.geometry))
+          transfer.add(buffer);
+        const meshes = [
+          ...Object.values(result.tessellations),
+          ...Object.values(result.sections).flatMap((section) =>
+            'bodies' in section ? Object.values(section.bodies) : []
+          )
+        ];
+        for (const body of meshes) {
+          transfer.add(body.vertices.buffer as ArrayBuffer);
+          transfer.add(body.indices.buffer as ArrayBuffer);
+          for (const edge of body.edges)
+            transfer.add(edge.buffer as ArrayBuffer);
+        }
+      }
+      post(
+        {
+          type: 'draw-row',
+          ok: true,
+          requestId: request.requestId,
+          result
+        },
+        [...transfer]
+      );
       post(stateFor('ready', request, { stale: false }));
       return;
     }
@@ -2393,6 +2480,13 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
     } else if (request.type === 'export-bodies') {
       post({
         type: 'export-bodies',
+        ok: false,
+        requestId: request.requestId,
+        error: message
+      });
+    } else if (request.type === 'draw-row') {
+      post({
+        type: 'draw-row',
         ok: false,
         requestId: request.requestId,
         error: message

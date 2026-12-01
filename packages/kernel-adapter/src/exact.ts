@@ -939,6 +939,27 @@ export interface ExactKernelAdapter {
   /** Restores exact history for an older derived-cache hit without measuring meshes. */
   prepareMassPropertiesForDocument(document: ProjectDocument): Promise<number>;
   /**
+   * F06 (#2463): everything Draw reads of configuration row `rowId` of
+   * `document`, from ONE build of it, by the one row build an export and an
+   * interference check run (`withRowBuild`: applied, its driven sketches
+   * solved, built and classified by the same steps, on the clean retry
+   * too): its status; and, when it builds, the display bodies its views'
+   * dimensions and hole tables measure, the drawing tessellation of each
+   * body its plain views project, each section view's cut, each drawn
+   * body's mass properties, and whether it waited on a font or a source.
+   * Nothing Draw draws of a row is built apart from the rest. A row whose
+   * build fails a sketch it drives fails here as it fails an export, with
+   * nothing else. A cancelled build and a kernel built without a row solve
+   * throw; a solver that failed this moment is a failure marked
+   * `transient`, which says nothing of the row.
+   */
+  drawConfigurationRow(
+    document: ProjectDocument,
+    rowId: string,
+    request: DrawRowRequest,
+    options?: { cancellation?: BuildCancellationSignal }
+  ): Promise<DrawRowResult>;
+  /**
    * STEP (AP214) of the given bodies, in millimetres unless `options.units`
    * names another unit — then the geometry is scaled to it and the file's
    * length unit says so. The product is the document, each solid carries its
@@ -1352,13 +1373,70 @@ export interface ExactKernelAdapter {
 }
 
 export type MassPropertiesRead =
-  | { status: 'ready'; properties: BodyMassProperties; epoch: number }
+  | {
+      status: 'ready';
+      properties: BodyMassProperties;
+      epoch: number;
+    }
   | {
       status: 'unavailable';
       code: 'stale' | 'unsupported' | 'integration-failed';
       reason: string;
       epoch: number | null;
     };
+
+/** What Draw asks of a configuration row (`drawConfigurationRow`). */
+export interface DrawRowRequest {
+  /**
+   * The bodies the row's views draw: each one's display body, drawing
+   * tessellation and mass properties are read.
+   */
+  bodyIds: BodyId[];
+  /** Each section view's cut, by its plane's key (`sectionPlaneKey`). */
+  sections: { key: string; plane: DrawingSectionPlane; bodyIds: BodyId[] }[];
+}
+
+/** What `ExactKernelAdapter.drawConfigurationRow` makes of a row. */
+export type DrawRowResult =
+  | {
+      kind: 'built' | 'stand-in';
+      /** The row applied, with its driven sketches solved. */
+      row: ProjectDocument;
+      /** A stand-in that waited on a font or a source. */
+      waiting: boolean;
+      /**
+       * The display geometry of the build, holding only the bodies asked
+       * for (as many as the build has): what dimensions measure.
+       */
+      geometry: GeometryReadyState;
+      /** Each asked body's drawing tessellation, as `drawingTessellation`. */
+      tessellations: Record<BodyId, DrawingBodyTessellation>;
+      /** Why the tessellations could not be made (too large, say). */
+      tessellationError?: string;
+      /** Each section's cut bodies, or why it cannot be cut. */
+      sections: Record<
+        string,
+        { bodies: Record<BodyId, DrawingSectionBody> } | { refusal: string }
+      >;
+      /** Each asked body's mass properties and exact volume. */
+      mass: Record<BodyId, DocumentMassRead>;
+    }
+  | {
+      kind: 'failed';
+      stage: 'apply' | 'solve' | 'build';
+      reason: string;
+      /** The sketch the failure names, if any. */
+      sketchId?: string;
+      /** That sketch's status, as the sketch panel says it. */
+      status?: string;
+      /** The solver failed this moment: nothing is known of the row. */
+      transient: boolean;
+    };
+
+/** One body's mass in `DrawRowResult.mass`. */
+export type DocumentMassRead =
+  | { status: 'ready'; properties: BodyMassProperties; volume: number }
+  | { status: 'unavailable'; reason: string };
 
 /**
  * Ceiling on retained exact import arena bytes, including the active document.
@@ -1519,7 +1597,9 @@ export class ConfigurationRowSolveTransientError extends Error {
 class ConfigurationRowSketchFailure extends Error {
   constructor(
     message: string,
-    readonly sketchId: SketchId
+    readonly sketchId: SketchId,
+    /** Why the sketch could not follow, as its status says it. */
+    readonly status?: string
   ) {
     super(message);
   }
@@ -1548,6 +1628,13 @@ function isRowBuildInterruption(error: unknown): boolean {
     isBuildCancelled(error) ||
     error instanceof ConfigurationRowSolveMissingError
   );
+}
+
+/** F06 (#2463): a failed row solve's status, as the sketch panel says it. */
+function rowFailureStatus(error: unknown): string | null {
+  if (!(error instanceof Error)) return null;
+  const status = (error as Error & { status?: unknown }).status;
+  return typeof status === 'string' ? status : null;
 }
 
 /** F06 (#2464): the row failed only because the solver failed this moment. */
@@ -1827,7 +1914,8 @@ function drivenSketchFailure(
     const sketch = findSketch(document, sketchId);
     return new ConfigurationRowSketchFailure(
       `${sketch?.name ?? 'A sketch'} cannot be solved: ${failed}`,
-      sketchId
+      sketchId,
+      failed
     );
   }
   return null;
@@ -1859,7 +1947,7 @@ type HeldRowSketchSolve =
       drivenSketchIds: readonly SketchId[];
       updates: readonly SketchObjectUpdateInput[];
     }
-  | { failure: string; sketchId?: SketchId };
+  | { failure: string; sketchId?: SketchId; status?: string };
 
 /** Bodies whose exact geometry descends from an imported STEP feature. */
 function importedExactBodyIds(document: ProjectDocument): Set<BodyId> {
@@ -1913,7 +2001,8 @@ const OPENING_NEEDS_RIGID_IMPORT =
 const MAX_MEASURED_SHAPE_CACHE_BYTES = 128 * 1024 * 1024;
 
 /** A cache proof failed; retry once in an empty kernel, never publish the hit. */
-class HistoryCacheIntegrityError extends Error {}
+/** Exported for tests: a retained history that a build cannot trust. */
+export class HistoryCacheIntegrityError extends Error {}
 
 function isCheckpointHandle(handle: number): boolean {
   return Number.isSafeInteger(handle) && handle >= 0 && handle <= 0xffff_ffff;
@@ -3531,6 +3620,254 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     );
   }
 
+  /** F06 (#2463): one body's mass properties in `build`, as Draw weighs it. */
+  private bodyMass(
+    kernel: RemusKernel,
+    build: ExactBuildResult,
+    hidden: ReadonlySet<BodyId>,
+    bodyId: BodyId
+  ): DocumentMassRead {
+    const shape = build.shapes.get(bodyId);
+    if (
+      !shape ||
+      shape.referenceMesh ||
+      build.consumed.has(bodyId) ||
+      hidden.has(bodyId) ||
+      shape.solids.length !== 1 ||
+      countFaceHandles(kernel, shape.solids) > MAX_MASS_PROPERTY_QUERY_FACES
+    )
+      return {
+        status: 'unavailable',
+        reason: 'Mass properties are unavailable for this body.'
+      };
+    const solid = shape.solids[0]!;
+    const properties = readBodyMassProperties(kernel, solid);
+    return properties
+      ? {
+          status: 'ready',
+          properties,
+          volume: kernel.volume(solid, MEASUREMENT_DEFLECTION)
+        }
+      : {
+          status: 'unavailable',
+          reason: 'The exact kernel could not integrate this body.'
+        };
+  }
+
+  /**
+   * F06 (#2463): what Draw reads of `request`'s bodies and sections in
+   * `build`, read inside that build.
+   */
+  private drawRowPieces(
+    kernel: RemusKernel,
+    build: ExactBuildResult,
+    row: ProjectDocument,
+    request: DrawRowRequest
+  ): Pick<
+    Exclude<DrawRowResult, { kind: 'failed' }>,
+    'tessellations' | 'tessellationError' | 'sections' | 'mass'
+  > {
+    const hidden = getParameterHiddenBodyIds(row);
+    const drawable = (bodyId: BodyId) => {
+      const shape = build.shapes.get(bodyId);
+      return shape && !hidden.has(bodyId) && !build.consumed.has(bodyId)
+        ? shape
+        : null;
+    };
+    const tessellations: Record<BodyId, DrawingBodyTessellation> = {};
+    let tessellationError: string | undefined;
+    // #2463: one allowance for the whole reply, its bodies and every cut
+    // alike, as `drawingTessellation` has one for its request.
+    const budget = { remainingBytes: MAX_DRAWING_TESSELLATION_BYTES };
+    try {
+      for (const bodyId of request.bodyIds) {
+        const shape = drawable(bodyId);
+        if (shape)
+          tessellations[bodyId] = drawingTessellationOfShape(
+            kernel,
+            shape,
+            budget
+          );
+      }
+    } catch (error) {
+      tessellationError =
+        error instanceof Error ? error.message : String(error);
+    }
+    const sections: Exclude<DrawRowResult, { kind: 'failed' }>['sections'] = {};
+    for (const section of request.sections) {
+      try {
+        const bodies: Record<BodyId, DrawingSectionBody> = {};
+        let cut = false;
+        for (const bodyId of section.bodyIds) {
+          const shape = drawable(bodyId);
+          if (!shape)
+            throw new Error(`Body ${bodyId} has no exact geometry to draw.`);
+          const body = drawingSectionOfShape(
+            kernel,
+            shape,
+            section.plane,
+            budget
+          );
+          if (body?.cut) cut = true;
+          bodies[bodyId] = body
+            ? {
+                vertices: body.vertices,
+                indices: body.indices,
+                faces: body.faces,
+                edges: body.edges,
+                ...(body.edgeCurves ? { edgeCurves: body.edgeCurves } : {}),
+                cutFaces: body.cutFaces,
+                edgeTopology: body.edgeTopology,
+                ...(body.approximate ? { approximate: body.approximate } : {})
+              }
+            : {
+                vertices: new Float32Array(),
+                indices: new Uint32Array(),
+                faces: [],
+                edges: [],
+                cutFaces: [],
+                edgeTopology: []
+              };
+        }
+        if (!cut)
+          throw new DrawingSectionError(
+            'The section line does not cut any body in this view.'
+          );
+        sections[section.key] = { bodies };
+      } catch (error) {
+        sections[section.key] = {
+          refusal:
+            error instanceof Error
+              ? error.message
+              : 'The section could not be cut.'
+        };
+      }
+    }
+    const mass: Record<BodyId, DocumentMassRead> = {};
+    for (const bodyId of request.bodyIds)
+      mass[bodyId] = this.bodyMass(kernel, build, hidden, bodyId);
+    return {
+      tessellations,
+      ...(tessellationError !== undefined ? { tessellationError } : {}),
+      sections,
+      mass
+    };
+  }
+
+  async drawConfigurationRow(
+    document: ProjectDocument,
+    rowId: string,
+    request: DrawRowRequest,
+    options?: { cancellation?: BuildCancellationSignal }
+  ): Promise<DrawRowResult> {
+    type Pieces = ReturnType<RemusKernelAdapter['drawRowPieces']>;
+    let drawn: { geometry: GeometryReadyState; pieces: Pieces } | null = null;
+    // The row's ONE build is Draw's display build: classified inside it as
+    // an export's is (`withRowBuild`), and everything Draw reads of the row
+    // is read from it, inside the same job.
+    const result = await this.withRowBuild(
+      document,
+      rowId,
+      () => null,
+      undefined,
+      (row, classify) =>
+        this.runHistoryJob(async () => {
+          type Classified = { value: ReturnType<typeof classify> };
+          // Set afresh on each build the sync makes: the clean retry after
+          // a broken history cache classifies its own build.
+          let seen: {
+            kernel: RemusKernel;
+            build: ExactBuildResult;
+            classified: Classified | null;
+            refused: { error: unknown } | null;
+          } | null = null;
+          const ready = await this.syncMeasuredDocument(
+            row,
+            undefined,
+            undefined,
+            undefined,
+            true,
+            undefined,
+            options?.cancellation,
+            undefined,
+            undefined,
+            true,
+            false,
+            false,
+            false,
+            (kernel, build, transient) => {
+              seen = { kernel, build, classified: null, refused: null };
+              try {
+                seen.classified = {
+                  value: classify(kernel, build, {
+                    clean:
+                      !transient && buildRecordIsClean(build.featureWarnings),
+                    waiting: transient
+                  })
+                };
+              } catch (error) {
+                seen.refused = { error };
+              }
+            },
+            // As STEP export builds it: no display-only blend.
+            true
+          );
+          const last = seen as {
+            kernel: RemusKernel;
+            build: ExactBuildResult;
+            classified: Classified | null;
+            refused: { error: unknown } | null;
+          } | null;
+          if (last?.refused) throw last.refused.error;
+          if (!last?.classified || !('analysis' in ready))
+            throw new Error('The configuration row was not built.');
+          let pieces: Pieces;
+          try {
+            pieces = this.drawRowPieces(last.kernel, last.build, row, request);
+          } finally {
+            // The cuts' copies are this operation's own: retired, and the
+            // history left as an export's build leaves it.
+            this.retireOperationScratch(last.kernel);
+          }
+          const asked = new Set<string>([
+            ...request.bodyIds,
+            ...request.sections.flatMap((section) => section.bodyIds)
+          ]);
+          const bodyRepresentations: GeometryReadyState['bodyRepresentations'] =
+            {};
+          for (const [bodyId, body] of Object.entries(
+            ready.bodyRepresentations
+          ))
+            if (asked.has(bodyId)) bodyRepresentations[body.bodyId] = body;
+          drawn = {
+            geometry: { ...ready, bodyRepresentations },
+            pieces
+          };
+          return last.classified.value;
+        })
+    );
+    if (result.kind !== 'failed') {
+      const { geometry, pieces } = drawn!;
+      return {
+        kind: result.kind,
+        row: result.row,
+        waiting: result.kind === 'stand-in' && result.waiting,
+        geometry,
+        ...pieces
+      };
+    }
+    const sketchId = rowFailureSketchId(result.error);
+    const status = rowFailureStatus(result.error);
+    return {
+      kind: 'failed',
+      stage: result.stage,
+      reason: result.reason,
+      ...(sketchId ? { sketchId } : {}),
+      ...(status ? { status } : {}),
+      transient: result.error instanceof ConfigurationRowSolveTransientError
+    };
+  }
+
   private async prepareMassPropertiesInHistory(
     document: ProjectDocument
   ): Promise<number> {
@@ -3965,8 +4302,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // was not checkpointed) is built checked, so its checkpoint is one the
     // release's checked sync restores, together with the edit the preview
     // prepared on it, instead of replaying that prefix and the edit afresh.
+    // A checked build is checked to its last step: the step after the last
+    // feature (which closes the build) is never display-only either.
     const displayOnlyFrom = !displayOnlyBlends
-      ? features.length
+      ? Number.POSITIVE_INFINITY
       : deferredDirectEditFeatureId
         ? features.length - 1
         : 0;
@@ -6134,7 +6473,25 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     geometryOnly = false,
     deferTopology = false,
     fullDisplayQuality = false,
-    proposeCarry = false
+    proposeCarry = false,
+    /**
+     * F06 (#2463): reads the build this sync made, inside it, before any
+     * geometry is measured from it: a configuration row's status is read
+     * from the very build its geometry comes from. It must not throw.
+     */
+    onBuild?: (
+      kernel: RemusKernel,
+      build: ExactBuildResult,
+      transient: boolean
+    ) => void,
+    /**
+     * F06 (#2463): build every blend on the checked path STEP export
+     * replays (its crossed-loop and volume checks), never the display-only
+     * one a geometry-only preview of the live model may take: a
+     * configuration row Draw reads is classified and weighed as an export
+     * of it would be.
+     */
+    checkedBlends = false
   ): Promise<DerivedState | GeometryReadyState> {
     cancellation = this.historySignal(cancellation);
     if (
@@ -6193,10 +6550,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         cancellation,
         yieldControl,
         geometryOnly && deferTopology,
-        geometryOnly && displayOnlyBlendsSupported(RemusKernel),
+        geometryOnly &&
+          !checkedBlends &&
+          displayOnlyBlendsSupported(RemusKernel),
         proposeCarry
       );
       historyDone();
+      onBuild?.(kernel, build, transient);
       // A face drag's frames are as disposable as a prepared group edit's:
       // they mesh at the drag tessellation, and the worker's at-rest
       // refinement (`refineEditPreview`) meshes the resting frame at full
@@ -7258,7 +7618,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           geometryOnly,
           deferTopology,
           false,
-          proposeCarry
+          proposeCarry,
+          // #2463: the retry's own build is the one a row is classified by.
+          onBuild,
+          checkedBlends
         );
       }
       throw error;
@@ -7315,23 +7678,31 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         waiting: transient
       });
     } finally {
-      const last = this.historyCheckpoints.length - 1;
-      if (last >= 0) {
-        try {
-          this.clearCurrentMassSnapshot();
-          kernel.restore(this.historyCheckpoints[last]!.checkpointId);
-          this.primitiveBuildCache.restoredThrough(
-            this.historyCheckpoints[last]!.featureIndex
-          );
-          // The operation's own copies (unit-scaled export solids) are
-          // retired by this restore, which replays nothing.
-          this.refreshArenaWear(kernel);
-        } catch {
-          this.invalidateHistoryCache();
-        }
-      } else {
+      this.retireOperationScratch(kernel);
+    }
+  }
+
+  /**
+   * Restores the history kernel to its last retained checkpoint after an
+   * operation on a build: the operation's own copies (unit-scaled export
+   * solids, a section's cut) are retired, and nothing is replayed. With no
+   * checkpoint the cache is invalidated, as a thrown sync would leave it.
+   */
+  private retireOperationScratch(kernel: RemusKernel): void {
+    const last = this.historyCheckpoints.length - 1;
+    if (last >= 0) {
+      try {
+        this.clearCurrentMassSnapshot();
+        kernel.restore(this.historyCheckpoints[last]!.checkpointId);
+        this.primitiveBuildCache.restoredThrough(
+          this.historyCheckpoints[last]!.featureIndex
+        );
+        this.refreshArenaWear(kernel);
+      } catch {
         this.invalidateHistoryCache();
       }
+    } else {
+      this.invalidateHistoryCache();
     }
   }
 
@@ -7391,7 +7762,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       if ('failure' in held)
         throw Object.assign(
           new Error(held.failure),
-          held.sketchId ? { sketchId: held.sketchId } : {}
+          held.sketchId ? { sketchId: held.sketchId } : {},
+          held.status ? { status: held.status } : {}
         );
       return {
         document: updateSketchObjects(applied, held.updates),
@@ -7429,9 +7801,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // Whatever the store made of it, the solver failed: never held.
       if (solver.failed) throw solver.failed;
       const sketchId = rowFailureSketchId(error);
+      const status = rowFailureStatus(error);
       this.holdRowSketchSolve(key, {
         failure: error instanceof Error ? error.message : String(error),
-        ...(sketchId ? { sketchId } : {})
+        ...(sketchId ? { sketchId } : {}),
+        ...(status ? { status } : {})
       });
       throw error;
     }
@@ -7475,7 +7849,22 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       state: ExportBuildState,
       row: ProjectDocument
     ) => T,
-    lineageDemand?: readonly BodyId[]
+    lineageDemand?: readonly BodyId[],
+    /**
+     * Runs the row's build and `classify` inside it: the export's own
+     * build (`withExportBuild`) unless a caller builds the row otherwise
+     * (`drawConfigurationRow`, Draw's display build). Either way the row
+     * is solved, classified and built by these same steps.
+     */
+    runBuild: <R>(
+      row: ProjectDocument,
+      classify: (
+        kernel: RemusKernel,
+        build: ExactBuildResult,
+        state: ExportBuildState
+      ) => R
+    ) => Promise<R> = (row, classify) =>
+      this.withExportBuild(row, classify, lineageDemand)
   ): Promise<ConfigurationRowBuild<T>> {
     let driven: readonly SketchId[] = [];
     return buildConfigurationRowWith(document, rowId, {
@@ -7490,26 +7879,22 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         return solved.document;
       },
       build: (row) =>
-        this.withExportBuild(
-          row,
-          (kernel, build, state) => {
-            // A solver that threw while the row built: not a failed row.
-            const fault = rowSolverFault(document, rowId, build);
-            if (fault) throw fault;
-            // A build that waited on a font or a source may yet build
-            // otherwise: a stand-in, not a failed row.
-            const failure = state.waiting
-              ? null
-              : drivenSketchFailure(row, build, driven);
-            if (failure !== null) throw failure;
-            return {
-              built: operate(kernel, build, state, row),
-              clean: state.clean,
-              waiting: state.waiting
-            };
-          },
-          lineageDemand
-        ),
+        runBuild(row, (kernel, build, state) => {
+          // A solver that threw while the row built: not a failed row.
+          const fault = rowSolverFault(document, rowId, build);
+          if (fault) throw fault;
+          // A build that waited on a font or a source may yet build
+          // otherwise: a stand-in, not a failed row.
+          const failure = state.waiting
+            ? null
+            : drivenSketchFailure(row, build, driven);
+          if (failure !== null) throw failure;
+          return {
+            built: operate(kernel, build, state, row),
+            clean: state.clean,
+            waiting: state.waiting
+          };
+        }),
       rethrow: isRowBuildInterruption
     });
   }

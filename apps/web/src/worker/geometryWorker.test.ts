@@ -535,6 +535,45 @@ describe('geometry worker rebuild coordination', () => {
       vi.doUnmock('../lib/textFonts');
     }
   });
+  it('answers everything Draw reads of a row from one row build (#2463)', async () => {
+    const drawConfigurationRow = vi.fn(async () => ({
+      kind: 'failed',
+      stage: 'build',
+      reason: 'Above cannot be solved: the edge moved.',
+      sketchId: 'sketch_above',
+      transient: false
+    }));
+    const { scope } = await installWorker(async () => derived('exact'), {
+      drawConfigurationRow
+    });
+    const document = createProjectDocument('Row status', toUserId('user'));
+    post(scope, {
+      type: 'draw-row',
+      document,
+      rowId: 'row_wide',
+      request: { bodyIds: [], sections: [] },
+      requestId: 'draw-row'
+    });
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'draw-row',
+          ok: true,
+          requestId: 'draw-row',
+          result: expect.objectContaining<Record<string, unknown>>({
+            kind: 'failed',
+            stage: 'build'
+          }) as unknown
+        })
+      )
+    );
+    expect(drawConfigurationRow).toHaveBeenCalledWith(
+      document,
+      'row_wide',
+      { bodyIds: [], sections: [] },
+      expect.objectContaining({ cancellation: expect.anything() as unknown })
+    );
+  });
   it('reads current mass without replay and prepares exact history after a cached undo or export', async () => {
     let epoch: number | null = 1;
     const syncDocument = vi.fn(async () => derived('exact'));

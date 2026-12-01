@@ -123,6 +123,11 @@
   vector-effect: non-scaling-stroke;
 }
 
+/* F06 (#2463): a view whose configuration has no build: an outline only. */
+.drawing-view.is-not-built .drawing-view-outline {
+  fill: none;
+}
+
 .drawing-view-label {
   fill: #6b7380;
   font-family: var(--font-ui);
@@ -1182,4 +1187,25 @@
 
 .drawing-workspace.is-dark-paper .drawing-view-label {
   fill: #8f97a2;
+}
+
+/* F06 (#2463): a view's configuration row, weighed from its own build. */
+.drawing-row-mass .kv-grid {
+  margin: 4px 0 0;
+}
+
+.drawing-row-mass-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--color-text);
+  font-size: var(--fs-sm);
+}
+
+.drawing-row-mass-body > b {
+  font-weight: var(--fw-medium);
+}
+
+.drawing-row-mass-failed {
+  color: var(--color-error-text);
 }

@@ -24161,34 +24161,6 @@ export function App() {
     return document === target.document ? target : { ...target, document };
   }
 
-  /**
-   * F06: a drawing view on another configuration row draws that row's
-   * document (`documentForConfiguration`). Its sketches are solved for the
-   * row's parameter values against the model they came from, so the view
-   * shows the row's sizes. The model itself, or a row whose values drive no
-   * sketch, is drawn as it is. Once `signal` aborts, no further sketch is
-   * solved (#2439).
-   */
-  function solvedDrawingSource(
-    source: ProjectDocument,
-    signal?: AbortSignal
-  ): Promise<ProjectDocument> {
-    const live = managerRef.current?.document;
-    if (
-      !live ||
-      source === live ||
-      source.projectId !== live.projectId ||
-      source.configurations?.activeRowId === live.configurations?.activeRowId
-    )
-      return Promise.resolve(source);
-    return resolvedForDisplay(
-      live,
-      source,
-      (candidate, sketchId) => geometry.solveSketch(candidate, sketchId),
-      signal
-    );
-  }
-
   /** The file stem of an export, naming a configuration that is not active. */
   function exportStemFor(rowName: string | null): string {
     return exportFileStem(
@@ -45643,36 +45615,18 @@ export function App() {
                 }
                 defaultBodyIds={drawingDefaultBodyIds}
                 requestTessellation={(source, bodyIds, signal) =>
-                  solvedDrawingSource(source, signal).then((solved) =>
-                    geometry.drawingTessellation(solved, bodyIds, { signal })
-                  )
+                  geometry.drawingTessellation(source, bodyIds, { signal })
                 }
                 requestSection={(source, bodyIds, plane, signal) =>
-                  solvedDrawingSource(source, signal).then((solved) =>
-                    geometry.drawingSection(solved, bodyIds, plane, {
-                      signal
-                    })
-                  )
+                  geometry.drawingSection(source, bodyIds, plane, { signal })
                 }
-                requestBodies={(source, signal) =>
-                  solvedDrawingSource(source, signal).then((solved) =>
-                    geometry
-                      .syncOnce(solved, undefined, undefined, { signal })
-                      .then((derived) => ({
-                        bodies: derived.bodyRepresentations,
-                        // #2382: this row's own failed features, as
-                        // `failedHistoryBodies` reads the active row's.
-                        failedBodies: failedHistoryExportBodies(
-                          { ...solved, derived },
-                          derived.featureWarnings
-                        ),
-                        // And every failure, with a stand-in body or not.
-                        failedFeatures: failedHistoryFeatures(
-                          derived.featureWarnings
-                        ).map((entry) => entry.featureName)
-                      }))
-                  )
+                // F06 (#2463): a view on another row reads everything it
+                // draws from one worker build of its row (`drawConfigurationRow`).
+                requestDrawRow={(source, rowId, request, signal) =>
+                  geometry.drawRow(source, rowId, request, { signal })
                 }
+                resources={String(geometry.fontsArrived)}
+                workerSpawns={geometry.workerSpawns}
                 editDisabledReason={drawingEditDisabledReason}
                 onCommand={(command) => requestCommand(command)}
                 onStatus={(message, options) => setStatus(message, options)}

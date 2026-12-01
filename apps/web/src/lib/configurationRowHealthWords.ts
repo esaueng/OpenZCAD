@@ -144,10 +144,18 @@ export function describeRowHealth(
             `${rowName}: its values can't be applied — ${reason.trim()}`
           );
         }
-        case 'build':
+        case 'build': {
+          // A sketch the row drives failed in its rebuild (a linked sheet
+          // that cannot follow the row's moved edge): named as a solve is.
+          const name = failure.sketchId ? sketchName(features, failure) : null;
+          if (name !== null && failure.status)
+            return sentence(
+              `${rowName}: sketch ${name} can't be solved — ${midSentence(failure.status)}`
+            );
           return sentence(
             `${rowName}: the model can't be built — ${midSentence(failure.reason)}`
           );
+        }
       }
     }
   }

@@ -19,6 +19,7 @@ import {
 import {
   addConfigurationRow,
   addPrimitiveFeature,
+  buildConfigurationRowWith,
   createConfigurations,
   createProjectDocument
 } from '@openzcad/document-core';
@@ -38,6 +39,7 @@ import {
   type UnitSystem,
   type ProjectDocument
 } from '@openzcad/shared';
+import type { DrawRowResult } from '@openzcad/kernel-adapter/exact';
 import {
   DrawingWorkspace,
   keptDrawingWhen,
@@ -273,6 +275,63 @@ function starter(fingerprint: string): DrawingSheet {
     projectionAngle: 'first',
     fingerprint
   });
+}
+
+/**
+ * F06 (#2463): a host's row build, through the one row build: each row
+ * builds `bodies`, except that `failSolve` fails its sketch solve.
+ */
+function rowBuildOf(
+  bodies: Record<string, BodyRepresentation>,
+  failSolve: ReadonlySet<string> = new Set()
+) {
+  return async (
+    document: ProjectDocument,
+    rowId: string,
+    ask: { bodyIds: BodyId[] }
+  ): Promise<DrawRowResult> => {
+    const landed = await buildConfigurationRowWith(document, rowId, {
+      solve: async (_source, row) => {
+        if (failSolve.has(rowId))
+          throw Object.assign(new Error('Pegs is Constraints conflict.'), {
+            sketchId: 'sketch_pegs',
+            status: 'Constraints conflict'
+          });
+        return row;
+      },
+      build: async () => ({ built: null, clean: true, waiting: false })
+    });
+    if (landed.kind === 'failed')
+      return {
+        kind: 'failed',
+        stage: landed.stage,
+        reason: landed.reason,
+        sketchId: 'sketch_pegs',
+        status: 'Constraints conflict',
+        transient: false
+      };
+    const tessellations = await displayTessellation(bodies)(
+      landed.row,
+      ask.bodyIds
+    );
+    return {
+      kind: 'built',
+      row: landed.row,
+      waiting: false,
+      geometry: {
+        bodyRepresentations: Object.fromEntries(
+          ask.bodyIds.flatMap((id) => (bodies[id] ? [[id, bodies[id]]] : []))
+        ),
+        warnings: [],
+        featureWarnings: [],
+        updatedAt: '2026-12-01T00:00:00.000Z',
+        analysis: 'pending'
+      },
+      tessellations,
+      sections: {},
+      mass: {}
+    } as unknown as DrawRowResult;
+  };
 }
 
 describe('DrawingWorkspace', () => {
@@ -1281,12 +1340,7 @@ describe('DrawingWorkspace', () => {
     };
     const bodies = { [bodyId]: cube() };
     const mesh = displayTessellation(bodies);
-    const requestTessellation = vi.fn(
-      (document: ProjectDocument, ids: BodyId[]) =>
-        document.configurations?.activeRowId === 'row_large'
-          ? Promise.reject(new Error('Pegs is Constraints conflict.'))
-          : mesh(document, ids)
-    );
+    const requestTessellation = vi.fn(mesh);
     render(
       <DrawingWorkspace
         document={{
@@ -1298,17 +1352,26 @@ describe('DrawingWorkspace', () => {
         geometryPending={false}
         defaultBodyIds={[bodyId]}
         requestTessellation={requestTessellation}
+        requestDrawRow={rowBuildOf(bodies, new Set(['row_large']))}
         editDisabledReason={null}
         onCommand={vi.fn(() => true)}
         onStatus={vi.fn()}
       />
     );
     const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
-    // The Large view says why, after its own retries.
+    // F06 (#2463): the one row build fails Large's sketch solve. Its views
+    // say so at once, labelled "Not built" with the reason in the
+    // configuration table's words as their tooltip: building it again
+    // cannot change it.
     await waitFor(() =>
       expect(
-        within(canvas).getAllByText(/Constraints conflict/).length
+        within(canvas).getAllByText(
+          /Failed — Large: sketch Pegs can't be solved — constraints conflict\./
+        ).length
       ).toBeGreaterThan(0)
+    );
+    expect(within(canvas).getAllByText(/— Not built$/).length).toBeGreaterThan(
+      0
     );
     // The active row's views are drawn all the same; only Large's (the
     // view and those projected from it) wait.
@@ -1323,10 +1386,11 @@ describe('DrawingWorkspace', () => {
     expect(
       canvas.querySelectorAll('.drawing-strokes.is-visible polyline').length
     ).toBeGreaterThan(0);
+    // Nothing of a failed row is meshed: no geometry stands in for it.
     const largeCalls = requestTessellation.mock.calls.filter(
       ([document]) => document.configurations?.activeRowId === 'row_large'
     );
-    expect(largeCalls).toHaveLength(3);
+    expect(largeCalls).toHaveLength(0);
   });
 
   it('fails only the active row’s views when the active row cannot be meshed', async () => {
@@ -1374,6 +1438,7 @@ describe('DrawingWorkspace', () => {
         geometryPending={false}
         defaultBodyIds={[bodyId]}
         requestTessellation={requestTessellation}
+        requestDrawRow={rowBuildOf(bodies)}
         editDisabledReason={null}
         onCommand={vi.fn(() => true)}
         onStatus={vi.fn()}

@@ -60,6 +60,8 @@ import type {
   ExactSectionPlane,
   MeshQualityReport,
   MassPropertiesRead,
+  DrawRowRequest,
+  DrawRowResult,
   ExportBodySummary,
   ExactExportPlan,
   ExactExportTarget,
@@ -427,6 +429,21 @@ export interface GeometryWorkerApi {
    */
   exportBodies(document: ProjectDocument): Promise<ExportBodySummary[]>;
   /**
+   * F06 (#2463): everything Draw reads of row `rowId`, from one build of it
+   * (`drawConfigurationRow`). `signal` cancels it in the worker.
+   */
+  drawRow(
+    document: ProjectDocument,
+    rowId: string,
+    request: DrawRowRequest,
+    options?: { signal?: AbortSignal }
+  ): Promise<DrawRowResult>;
+  /**
+   * Counts the geometry worker's respawns (a crash, a stall): what it
+   * could not answer before is worth asking again when it changes.
+   */
+  workerSpawns: number;
+  /**
    * M16: a sheet-metal feature folded to `fraction` of every bend (0 flat,
    * 1 as stored), as a view-only mesh; later features are not applied.
    */
@@ -593,6 +610,9 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
   const exportBodiesRequests = useRef(
     new Map<string, PendingRequest<ExportBodySummary[]>>()
   );
+  const drawRowRequests = useRef(
+    new Map<string, PendingRequest<DrawRowResult>>()
+  );
   const exactExportPlanRequests = useRef(
     new Map<string, PendingRequest<ExactExportPlan>>()
   );
@@ -695,6 +715,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
     stale: true
   });
   const [fontsArrived, setFontsArrived] = useState(0);
+  const [workerSpawns, setWorkerSpawns] = useState(0);
 
   // The host closes over React state that changes every render; reading it
   // through a ref keeps the worker from being torn down and rebuilt.
@@ -708,6 +729,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       drawingTessellationRequests.current,
       massPropertiesRequests.current,
       exportBodiesRequests.current,
+      drawRowRequests.current,
       exactExportPlanRequests.current,
       sheetMetalFoldRequests.current,
       solveSketchRequests.current,
@@ -773,6 +795,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
     const respawnAndResync = () => {
       setState({ type: 'state', phase: 'starting', stale: true });
       spawn();
+      setWorkerSpawns((count) => count + 1);
       // The replacement worker owes the visible document a rebuild: a
       // respawn used to sit idle at "starting" until the next edit
       // happened to post a sync again.
@@ -1226,6 +1249,14 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           else pending.reject(new Error(message.error));
           return;
         }
+        if (message.type === 'draw-row') {
+          const pending = drawRowRequests.current.get(message.requestId);
+          if (!pending) return;
+          drawRowRequests.current.delete(message.requestId);
+          if (message.ok) pending.resolve(message.result);
+          else pending.reject(new Error(message.error));
+          return;
+        }
         if (message.type === 'exact-export-plan') {
           const pending = exactExportPlanRequests.current.get(
             message.requestId
@@ -1601,6 +1632,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
   return {
     state,
     fontsArrived,
+    workerSpawns,
     foregroundWork: foreground.current.work,
     prepareKernel() {
       const worker = workerRef.current;
@@ -1903,6 +1935,24 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       return posted.ok
         ? posted.promise
         : Promise.reject(new Error('Geometry worker is unavailable.'));
+    },
+    drawRow(document, rowId, request, options) {
+      if (options?.signal?.aborted)
+        return Promise.reject(abortError('Row build cancelled.'));
+      const posted = postRequest(drawRowRequests.current, {
+        type: 'draw-row',
+        document: documentForWorker(document),
+        rowId,
+        request
+      });
+      if (!posted.ok)
+        return Promise.reject(workerOutage('Geometry worker unavailable.'));
+      return dropOnAbort(
+        drawRowRequests.current,
+        posted,
+        options?.signal,
+        'Row build cancelled.'
+      );
     },
     planExactExport(document, target) {
       const posted = postRequest(exactExportPlanRequests.current, {
