@@ -48,6 +48,7 @@ import {
   RemusKernel,
   loadRemusTranslators
 } from '../packages/kernel-adapter/src/remus-runtime';
+import { solvedConfigurationRow } from '../apps/web/src/lib/sketch/parameterResolve';
 
 /**
  * #2254, #2255 through the kernel's export plan (#2456). The plan reads the
@@ -62,7 +63,9 @@ const reading: ExactExportPlanOptions = { failures: exportFailureReader };
 let adapter: ExactKernelAdapter;
 let kernel: RemusKernel;
 beforeAll(async () => {
-  adapter = await createExactKernelAdapter();
+  adapter = await createExactKernelAdapter({
+    solveConfigurationRowSketches: solvedConfigurationRow
+  });
   kernel = new RemusKernel();
 }, 120_000);
 afterAll(() => {
@@ -612,7 +615,7 @@ function narrowAndWide() {
 }
 
 describe('the cut layout, scoped as STEP is', () => {
-  it('refuses a part pinned to another row rather than lay out the active row’s (P2)', async () => {
+  it('lays out a part pinned to another row as that row builds it, never the active row’s (P2, #2464)', async () => {
     const { document: model, box } = narrowAndWide();
     // Unpinned, the layout is the active row's box.
     const narrow = await adapter.exportCncLayoutDxf(model, [box]);
@@ -632,19 +635,19 @@ describe('the cut layout, scoped as STEP is', () => {
       componentId: 'c_box',
       configurationId: 'wide'
     });
-    // Assemble shows the 40 mm box; a layout of the 20 mm one is another
-    // part. STEP refuses it by name, and so does the layout.
-    const refusal =
-      /^Export refused: Assemble shows Box in Wide, but an export writes every part in the active configuration, Narrow\./;
-    await expect(adapter.exportStepReport(document, [box])).rejects.toThrow(
-      refusal
-    );
-    await expect(adapter.exportCncLayoutDxf(document, [box])).rejects.toThrow(
-      refusal
-    );
-    await expect(
-      adapter.exportCncLayout(document, { rowId: null, bodyIds: [box] })
-    ).rejects.toThrow(refusal);
+    // Assemble shows the 40 mm box: the layout of the part is Wide's 40 mm
+    // box, as its own row builds it, never the active row's 20 mm one.
+    const widthOf = (layout: {
+      placements: readonly { width: number; height: number }[];
+    }) => Math.max(layout.placements[0]!.width, layout.placements[0]!.height);
+    const pinnedLayout = await adapter.exportCncLayoutDxf(document, [box]);
+    expect(pinnedLayout.placements).toHaveLength(1);
+    expect(widthOf(pinnedLayout)).toBeCloseTo(40, 6);
+    const planned = await adapter.exportCncLayout(document, {
+      rowId: null,
+      bodyIds: [box]
+    });
+    expect(widthOf(planned)).toBeCloseTo(40, 6);
     // The row named outright is laid out as that row.
     const wide = await adapter.exportCncLayout(document, { rowId: 'wide' });
     expect(wide.rowName).toBe('Wide');

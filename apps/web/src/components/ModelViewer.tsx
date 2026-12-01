@@ -14591,6 +14591,19 @@ export function ModelViewer({
         lastTouchEndAt = performance.now();
       }
     };
+    const cancelTouchEndingOutsideCanvas = (event: PointerEvent) => {
+      // Navigation can release the first finger's capture before it lifts.
+      // If it lifts over a tray or another overlay, retire that contact
+      // without turning the off-canvas release into a pick or history tap.
+      if (
+        event.pointerType === 'touch' &&
+        event.target !== renderer.domElement &&
+        touchNavigation.cancel(event) &&
+        !touchNavigation.active
+      ) {
+        lastTouchEndAt = performance.now();
+      }
+    };
     const routeDoubleClick = (event: MouseEvent) => {
       // A double tap already ran as one; this is the browser's echo of it.
       if (
@@ -14613,6 +14626,16 @@ export function ModelViewer({
     renderer.domElement.addEventListener(
       'pointercancel',
       routePointerCancel,
+      true
+    );
+    document.addEventListener(
+      'pointerup',
+      cancelTouchEndingOutsideCanvas,
+      true
+    );
+    document.addEventListener(
+      'pointercancel',
+      cancelTouchEndingOutsideCanvas,
       true
     );
     renderer.domElement.addEventListener('pointerleave', handlePointerLeave);
@@ -15430,6 +15453,16 @@ export function ModelViewer({
       renderer.domElement.removeEventListener(
         'pointercancel',
         routePointerCancel,
+        true
+      );
+      document.removeEventListener(
+        'pointerup',
+        cancelTouchEndingOutsideCanvas,
+        true
+      );
+      document.removeEventListener(
+        'pointercancel',
+        cancelTouchEndingOutsideCanvas,
         true
       );
       renderer.domElement.removeEventListener(

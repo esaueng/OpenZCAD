@@ -31,6 +31,7 @@ import {
   loadRemusTranslators
 } from '../packages/kernel-adapter/src/remus-runtime';
 import { coincidentBoxSoup } from './support/mesh-import-fixtures';
+import { solvedConfigurationRow } from '../apps/web/src/lib/sketch/parameterResolve';
 
 /**
  * #2102, #2097, F06: STEP and IGES write every exact solid in scope and
@@ -153,7 +154,9 @@ describe(
     let adapter: ExactKernelAdapter;
     let kernel: RemusKernel;
     beforeAll(async () => {
-      adapter = await createExactKernelAdapter();
+      adapter = await createExactKernelAdapter({
+        solveConfigurationRowSketches: solvedConfigurationRow
+      });
       kernel = new RemusKernel();
     });
     afterAll(() => {
@@ -310,14 +313,18 @@ describe(
         refusal: null
       });
       expect(scan.step).toBe(2);
-      // An exact body its part shows from Wide refuses the file, naming it.
+      // An exact body its part shows from Wide is written as Wide builds
+      // it (#2464); the reference is still left out and named.
       const both = await planAndWrite(pinned(['c_scan', 'c_block']), {
         rowId: null,
         bodyIds: scope
       });
-      expect(both.plan.refusal).toMatch(
-        /^Export refused: Assemble shows Datum block in Wide/
-      );
+      expect(both.plan).toMatchObject({
+        bodyIds: [spindle, block],
+        meshReferences: ['Scan'],
+        refusal: null
+      });
+      expect(both.step).toBe(2);
     });
 
     it('reads a pinned row the active row suppresses the reference in, building it itself (F06)', async () => {
@@ -498,21 +505,23 @@ describe(
       expect(nothing.plan.refusal).toBe('Show a body before exporting.');
     });
 
-    it('drops a pinned row that fails to apply, as the exporter always has, and both write the active box (P2)', async () => {
+    it('refuses a pinned row that fails to apply, never writing the active box in its place (#2464)', async () => {
       // Narrow (active) has a valid box; its part is pinned to Wide, whose
-      // width references a name that does not exist.
+      // width references a name that does not exist. The exporter used to
+      // drop the row and write Narrow's box (P2); a failed row now refuses
+      // the export, naming the part, the row and why.
       const { document, box } = pinnedBox('nosuch * 2');
-      const written = await planAndWrite(document, {
+      const refusal =
+        'Export refused: Box is shown in configuration “Wide”, which cannot be built: Configuration "Wide": Parameter "width": Unknown identifier "nosuch" in expression.';
+      const plan = await adapter.planExactExport(document, {
         rowId: null,
         bodyIds: [box]
       });
-      expect(written.plan).toMatchObject({
-        bodyIds: [box],
-        meshReferences: [],
-        refusal: null
-      });
-      expect(written.step).toBe(1);
-      expect(written.iges).toBe(1);
+      expect(plan).toMatchObject({ bodyIds: [], refusal });
+      for (const format of ['step', 'iges'] as const)
+        await expect(
+          adapter.exportExact(format, document, { rowId: null, bodyIds: [box] })
+        ).rejects.toThrow(refusal);
     });
 
     it("refuses a named export of the failed row with that row's error (P2)", async () => {
@@ -535,16 +544,14 @@ describe(
         refusal: null,
         rowName: 'Wide'
       });
-      // Pinned, the part's row is read by that id too: an exact body drawn
-      // from it refuses the active row's file, naming the part.
+      // Pinned, the part's row is read by that id too: the active row's
+      // file writes the part as that row builds it (#2464).
       const pinned = pinnedBox('45', rowId);
       const active = await adapter.planExactExport(pinned.document, {
         rowId: null,
         bodyIds: [pinned.box]
       });
-      expect(active.refusal).toMatch(
-        /^Export refused: Assemble shows Box in Wide/
-      );
+      expect(active).toMatchObject({ bodyIds: [pinned.box], refusal: null });
     });
 
     it('marks a plan read while an import source is unreachable as transient (P2)', async () => {
@@ -582,6 +589,7 @@ describe(
       // stalled download; the source is reachable again after it.
       let reachable = false;
       const sourced = await createExactKernelAdapter({
+        solveConfigurationRowSketches: solvedConfigurationRow,
         resolveSourceBytes: async () => {
           if (!reachable)
             throw new Error(

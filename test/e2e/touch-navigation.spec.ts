@@ -5,6 +5,7 @@ import {
 } from '@openzcad/document-core';
 import { toUserId } from '@openzcad/shared';
 import type { CDPSession, Locator, Page } from '@playwright/test';
+import { LAYOUT_PREFERENCE_STORAGE_KEY } from '../../apps/web/src/lib/layoutPreference';
 import {
   createHoleInPlace,
   enableFullRender,
@@ -277,6 +278,57 @@ test.describe('touch on the 3D viewport', () => {
       expect(frames.length).toBeGreaterThan(0);
       expect(angleBetween(frames[0]!, frames.at(-1)!)).toBeLessThan(1e-3);
       await expect(page.locator('.selection-callout')).toHaveCount(0);
+    }
+  );
+
+  test(
+    'tapping and orbiting recover after a pinch ends over the phone tray',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.addInitScript(
+        (key) => localStorage.setItem(key, 'compact'),
+        LAYOUT_PREFERENCE_STORAGE_KEY
+      );
+      const canvas = await openBlock(page);
+      const tray = page.locator('.compact-sheet.is-row');
+      await expect(tray).toBeVisible();
+      const bounds = (await tray.boundingBox())!;
+      const left = bounds.x + bounds.width * 0.4;
+      const right = bounds.x + bounds.width * 0.8;
+      const startY = bounds.y - 26;
+      await tray.evaluate((element) => {
+        element.addEventListener(
+          'pointerup',
+          () => element.setAttribute('data-e2e-touch-ended', 'true'),
+          { once: true }
+        );
+      });
+      const cdp = await page.context().newCDPSession(page);
+      await swipe(
+        cdp,
+        [
+          [left, startY],
+          [right, startY]
+        ],
+        [
+          [left, startY + 40],
+          [right, startY - 40]
+        ]
+      );
+      await expect(tray).toHaveAttribute('data-e2e-touch-ended', 'true');
+      await waitForStillViewport(page);
+
+      const { body, empty } = await points(canvas);
+      await page.touchscreen.tap(...body);
+      await expect(page.locator('.compact-selection-chip')).toBeVisible();
+
+      await recordOrientation(canvas);
+      await swipe(cdp, [empty], [[empty[0] + 100, empty[1] + 25]]);
+      await waitForStillViewport(page);
+      const frames = (await cameraState(canvas)).orientations;
+      expect(frames.length).toBeGreaterThan(1);
+      expect(angleBetween(frames[0]!, frames.at(-1)!)).toBeGreaterThan(0.2);
     }
   );
 

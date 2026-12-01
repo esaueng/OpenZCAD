@@ -57,12 +57,19 @@ async function renderedBounds(canvas: Locator) {
   return canvas.evaluate(
     (element) =>
       new Promise<{ min: number[]; max: number[] } | null>((resolve) => {
+        // Just after a reload the locator can reach a canvas the viewer then
+        // replaces, which never answers: read nothing, so the poll asks the
+        // canvas that stands instead of waiting on this one for good.
+        const unanswered = setTimeout(() => resolve(null), 2_000);
         element.dispatchEvent(
           new CustomEvent('openzcad:e2e-render-policy', {
             detail: {
               resolve: (state: {
                 bodyFaces: { bounds?: { min: number[]; max: number[] } }[];
-              }) => resolve(state.bodyFaces[0]?.bounds ?? null)
+              }) => {
+                clearTimeout(unanswered);
+                resolve(state.bodyFaces[0]?.bounds ?? null);
+              }
             }
           })
         );

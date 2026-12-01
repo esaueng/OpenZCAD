@@ -3,6 +3,7 @@ import type { ExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 
 import { resolveExactSourceBytes } from '../lib/exactSourceResolver';
 import { preloadDocumentFonts } from '../lib/textFonts';
+import { solvedConfigurationRow } from '../lib/sketch/parameterResolve';
 
 export interface ImportRebuildWorkerRequest {
   type: 'rebuild';
@@ -40,7 +41,10 @@ self.onmessage = async (event: MessageEvent<ImportRebuildWorkerRequest>) => {
     const { createExactKernelAdapter } =
       await import('@openzcad/kernel-adapter/exact');
     exact = await createExactKernelAdapter({
-      resolveSourceBytes: resolveExactSourceBytes
+      resolveSourceBytes: resolveExactSourceBytes,
+      // F06 (#2464): any build of another configuration row solves its
+      // sketches; an adapter without it builds no other row.
+      solveConfigurationRowSketches: solvedConfigurationRow
     });
     const result: ImportRebuildWorkerResult = {
       type: 'result',
