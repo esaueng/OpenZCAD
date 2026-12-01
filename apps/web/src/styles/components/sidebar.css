@@ -2076,8 +2076,10 @@ button.history-row-refused.is-reopen:focus-visible {
   width: 14ch;
 }
 
+/* Sized to show "Export…" whole beside the health icon; never shrinks. */
 .configuration-export {
-  max-width: 9ch;
+  flex: none;
+  width: 11.5ch;
   font-size: var(--fs-xs);
 }
 
@@ -2094,6 +2096,12 @@ button.history-row-refused.is-reopen:focus-visible {
   background: transparent;
   border: 0;
   border-radius: var(--radius-sm);
+}
+
+.configuration-health-slot {
+  width: 20px;
+  height: 20px;
+  flex: none;
 }
 
 .configuration-health:hover {

@@ -506,12 +506,21 @@ export function ConfigurationTable({
                           run(() => actions!.renameRow(row.id, name))
                         }
                       />
-                      {health && (
+                      {health ? (
                         <RowHealthIndicator
                           rowName={row.name}
                           view={health}
                           onReveal={onRevealRowIssue}
                         />
+                      ) : (
+                        // The active row has no health; its slot stays so
+                        // every row's Export lines up.
+                        healthViews && (
+                          <span
+                            className="configuration-health-slot"
+                            aria-hidden="true"
+                          />
+                        )
                       )}
                       {onExportRow && (
                         <select
