@@ -61,7 +61,12 @@ async function settledSpot(page: Page, scope: string): Promise<BrandSpot> {
   return spot!;
 }
 
-for (const width of [1440, 900]) {
+// Below 1200px the workspace folds its wordmark to the mark alone, so 900px
+// compares the mark; 1440px must show the wordmark everywhere and compare it.
+for (const { width, wordmark } of [
+  { width: 1440, wordmark: true },
+  { width: 900, wordmark: false }
+]) {
   test(`the logo sits on the same pixels in the library, the workspace and Settings at ${width}px`, async ({
     page
   }) => {
@@ -82,8 +87,9 @@ for (const width of [1440, 900]) {
     for (const spot of [library, settings]) {
       expect(spot.markX).toBeCloseTo(workspace.markX, 0);
       expect(spot.markY).toBeCloseTo(workspace.markY, 0);
-      // Below 1200px the workspace folds its wordmark to the mark alone.
-      if (workspace.wordW > 0) {
+      if (wordmark) {
+        expect(workspace.wordW).toBeGreaterThan(0);
+        expect(spot.wordW).toBeGreaterThan(0);
         expect(spot.wordX).toBeCloseTo(workspace.wordX, 0);
         expect(spot.wordY).toBeCloseTo(workspace.wordY, 0);
       }
