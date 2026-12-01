@@ -2072,7 +2072,8 @@ describe('DrawingWorkspace: pinned rows read the one row build', () => {
       volume: 40 * 28 * 7,
       epoch: -1,
       properties: {
-        centerOfMass: { x: 20, y: 14, z: 3.5 },
+        // Round-off about an axis the body is centred on reads as 0.
+        centerOfMass: { x: 20, y: -1.332e-15, z: 3.5 },
         inertia: [1, 1, 1, 0, 0, 0],
         principalMoments: [1, 1, 1],
         principalAxes: [
@@ -2097,7 +2098,7 @@ describe('DrawingWorkspace: pinned rows read the one row build', () => {
     });
     await within(readout).findByText('volume');
     expect(readout).toHaveTextContent('volume7840 mm³');
-    expect(readout).toHaveTextContent('center of mass20, 14, 3.5 mm');
+    expect(readout).toHaveTextContent('center of mass20, 0, 3.5 mm');
     expect(requestMassProperties).toHaveBeenCalledTimes(1);
     const [weighed, weighedBody] = requestMassProperties.mock.calls[0]!;
     expect(weighed.name).toBe(`${NARROW} as solved`);

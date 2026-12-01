@@ -23,6 +23,14 @@ import {
   type RequestDrawingRowBuild
 } from '../lib/drawing/rowBuild';
 
+/**
+ * A coordinate as read: the integration's round-off about an axis the body
+ * is centred on (1e-15 of a millimetre) reads as 0.
+ */
+function coordinate(value: number): number {
+  return Math.abs(value) < 1e-9 ? 0 : value;
+}
+
 /** One body's line of the readout. */
 type BodyMass =
   | { bodyId: BodyId; name: string; state: 'pending' }
@@ -235,15 +243,21 @@ export function RowMassReadout({
                   <b>center of mass</b>
                   <span>
                     {formatNumber(
-                      shown.length(entry.read.properties.centerOfMass.x)
+                      shown.length(
+                        coordinate(entry.read.properties.centerOfMass.x)
+                      )
                     )}
                     ,{' '}
                     {formatNumber(
-                      shown.length(entry.read.properties.centerOfMass.y)
+                      shown.length(
+                        coordinate(entry.read.properties.centerOfMass.y)
+                      )
                     )}
                     ,{' '}
                     {formatNumber(
-                      shown.length(entry.read.properties.centerOfMass.z)
+                      shown.length(
+                        coordinate(entry.read.properties.centerOfMass.z)
+                      )
                     )}{' '}
                     {unitLabel('length', shown.shown)}
                   </span>
