@@ -3334,6 +3334,11 @@
   font-size: 15px;
 }
 
+/* Level with the first finger-sized action, as revisions.css's 24px is. */
+.compact-panel-list .revision-time {
+  line-height: var(--compact-target);
+}
+
 .compact-panel-list .revision-actions {
   gap: 0;
   opacity: 1;

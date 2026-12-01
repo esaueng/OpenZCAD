@@ -52,6 +52,19 @@ describe('revision list', () => {
     );
   });
 
+  it('wraps the actions rather than drawing them over the date', () => {
+    // An `auto` actions track squeezed the nowrap date in a narrow panel.
+    const css = sheet('revisions.css');
+    expect(rule(css, '\n.revision-row')).toMatch(
+      /grid-template-columns:\s*max-content minmax\(0, 1fr\)/
+    );
+    expect(rule(css, '\n.revision-actions')).toMatch(/flex-wrap:\s*wrap/);
+    // Level with the first action at the compact, finger-sized height too.
+    expect(
+      rule(sheet('compact-shell.css'), '\n.compact-panel-list .revision-time')
+    ).toMatch(/line-height:\s*var\(--compact-target\)/);
+  });
+
   it('shows Restore and Branch on touch screens, where nothing hovers', () => {
     expect(touchBlock(sheet('revisions.css'))).toMatch(
       /\.revision-actions\s*\{\s*opacity:\s*1;/
