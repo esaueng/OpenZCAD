@@ -1,0 +1,156 @@
+import type {
+  ConfigurationRowBuild,
+  ConfigurationRowBuildStage
+} from '@openzcad/document-core';
+import type {
+  FeatureId,
+  FeatureWarning,
+  GeometryReadyState,
+  ProjectDocument
+} from '@openzcad/shared';
+import type { ConfigurationRowGeometry } from './configurationRowGeometry';
+
+/**
+ * F06 (#2463, PR 2): each configuration row's health, read at edit time
+ * rather than at export. A row is built through the one row build
+ * (`buildConfigurationRowWith`) and lands as one of three things: it
+ * builds, it builds as a stand-in (a feature failed in it, or it waited on a
+ * font or a source), or it fails to apply, solve or build, with a reason
+ * and no geometry. The configuration table shows which, and Assemble names
+ * it on a part pinned to the row.
+ *
+ * This module holds what App reads synchronously. The background check
+ * (`rowValidation`) and the wording (`configurationRowHealthWords`) load on
+ * their own, so neither sits in the entry chunk.
+ */
+
+/** Why a row failed: the step, its words, and the sketch it names, if any. */
+export interface ConfigurationRowFailure {
+  stage: ConfigurationRowBuildStage;
+  reason: string;
+  /** The sketch whose solve failed (`stage: 'solve'`). */
+  sketchId?: string;
+  /** That sketch's solve status, as the sketch panel words it. */
+  status?: string;
+}
+
+/** A feature a stand-in row could not build. */
+export interface ConfigurationRowFailedFeature {
+  featureId: FeatureId;
+  name: string;
+  message: string;
+}
+
+export type ConfigurationRowHealth =
+  | { kind: 'ok' }
+  | {
+      kind: 'stand-in';
+      /** It waited on a font or a source: another try may settle it. */
+      waiting: boolean;
+      features: ConfigurationRowFailedFeature[];
+    }
+  | { kind: 'failed'; failure: ConfigurationRowFailure }
+  /** Being checked for the model as it now stands. */
+  | { kind: 'checking' }
+  /** Nothing shows this row, so it is not built in the background. */
+  | { kind: 'unchecked' };
+
+/** Builds a row and reads its health; only a cancelled build rejects. */
+export type EvaluateRowHealth = (
+  document: ProjectDocument,
+  rowId: string,
+  signal: AbortSignal
+) => Promise<ConfigurationRowHealth>;
+
+/** The failure a failed row build carries, as the table words it. */
+export function configurationRowFailureOf(
+  result: Extract<ConfigurationRowBuild<unknown>, { kind: 'failed' }>
+): ConfigurationRowFailure {
+  const error = result.error as
+    { sketchId?: unknown; status?: unknown } | null | undefined;
+  const sketchId =
+    error && typeof error === 'object' && typeof error.sketchId === 'string'
+      ? error.sketchId
+      : undefined;
+  const status =
+    error && typeof error === 'object' && typeof error.status === 'string'
+      ? error.status
+      : undefined;
+  return {
+    stage: result.stage,
+    reason: result.reason,
+    ...(sketchId ? { sketchId } : {}),
+    ...(status ? { status } : {})
+  };
+}
+
+/** The features a build's own record says failed or were refused. */
+export function failedFeaturesOf(
+  warnings: readonly FeatureWarning[] | undefined
+): ConfigurationRowFailedFeature[] {
+  const seen = new Set<FeatureId>();
+  const features: ConfigurationRowFailedFeature[] = [];
+  for (const warning of warnings ?? [])
+    if (
+      (warning.kind === 'build-failed' || warning.kind === 'refusal') &&
+      !seen.has(warning.featureId)
+    ) {
+      seen.add(warning.featureId);
+      features.push({
+        featureId: warning.featureId,
+        name: warning.featureName,
+        message: warning.message
+      });
+    }
+  return features;
+}
+
+/** A row build's health: built, stand-in (with its features) or failed. */
+export function rowHealthFromBuild(
+  result: ConfigurationRowBuild<Pick<GeometryReadyState, 'featureWarnings'>>
+): ConfigurationRowHealth {
+  switch (result.kind) {
+    case 'built':
+      return { kind: 'ok' };
+    case 'stand-in':
+      return {
+        kind: 'stand-in',
+        waiting: result.waiting,
+        features: failedFeaturesOf(result.built.featureWarnings)
+      };
+    case 'failed':
+      return { kind: 'failed', failure: configurationRowFailureOf(result) };
+  }
+}
+
+/**
+ * A row's health as Assemble's or View's own row build has it, for the
+ * model as it now stands: those rows are not built again to check them.
+ */
+export function rowHealthFromDisplay(
+  geometry: Pick<
+    ConfigurationRowGeometry,
+    'builds' | 'errors' | 'failures' | 'contentKey'
+  >,
+  rowId: string
+): ConfigurationRowHealth {
+  const failure = geometry.failures?.get(rowId);
+  if (failure) return { kind: 'failed', failure };
+  const error = geometry.errors.get(rowId);
+  if (error !== undefined)
+    return { kind: 'failed', failure: { stage: 'build', reason: error } };
+  const build = geometry.builds.get(rowId);
+  if (
+    !build ||
+    geometry.contentKey === '' ||
+    build.contentKey !== geometry.contentKey
+  )
+    return { kind: 'checking' };
+  return build.standIn
+    ? {
+        kind: 'stand-in',
+        waiting: build.waiting,
+        features: failedFeaturesOf(build.document.derived.featureWarnings)
+      }
+    : { kind: 'ok' };
+}

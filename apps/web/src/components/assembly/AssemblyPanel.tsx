@@ -42,6 +42,7 @@ import {
   useAssemblyRuntime
 } from '../../lib/assembly/assemblyRuntime';
 import type { InterferenceRows } from '../../lib/assembly/interferenceRows';
+import type { AssemblyUnavailablePart } from '../../lib/assembly/componentRowDraw';
 import {
   assemblyStatusChip,
   jointValueSummary,
@@ -59,7 +60,8 @@ import {
 import {
   AssemblyPositions,
   ComponentDetails,
-  JointDetails
+  JointDetails,
+  unavailablePartMessage
 } from './AssemblyDetails';
 import { AssemblyExplodedSection } from './AssemblyExplodedSection';
 import {
@@ -127,6 +129,11 @@ export interface AssemblyPanelProps {
    * interference result is tied to (`interferenceRows`).
    */
   interferenceRows?: InterferenceRows;
+  /**
+   * F06 (#2463): parts pinned to a configuration row that failed to build,
+   * by part id. The view leaves them out; their row says why.
+   */
+  unavailableParts?: ReadonlyMap<string, AssemblyUnavailablePart>;
   /** AS04: a check or sweep was asked for (the view retries its rows). */
   onInterferenceCheckStart?(): void;
   /**
@@ -252,6 +259,7 @@ function AssemblyLists({
   checkInterference,
   checkInterferenceSweep,
   interferenceRows,
+  unavailableParts,
   onInterferenceCheckStart,
   sections,
   touch = false
@@ -494,6 +502,7 @@ function AssemblyLists({
           <ul className="assembly-list">
             {set.components.map((component) => {
               const missing = bodyByComponent.get(component.id) === null;
+              const unavailable = unavailableParts?.get(component.id);
               const selected = selectedComponentIds.includes(component.id);
               const expanded = component.id === selectedComponentId;
               const role = solution.roles.get(component.id) ?? 'free';
@@ -565,6 +574,17 @@ function AssemblyLists({
                             <TriangleAlert size={12} aria-hidden="true" />
                             Body deleted
                           </span>
+                        ) : unavailable ? (
+                          <span
+                            className="assembly-row-flag"
+                            title={unavailablePartMessage(
+                              document,
+                              unavailable
+                            )}
+                          >
+                            <TriangleAlert size={12} aria-hidden="true" />
+                            Not built
+                          </span>
                         ) : role === 'driven' && via ? (
                           <span className="assembly-row-value">{via}</span>
                         ) : role === 'free' ? (
@@ -595,6 +615,7 @@ function AssemblyLists({
                     <ComponentDetails
                       {...detailProps}
                       component={component}
+                      {...(unavailable ? { unavailable } : {})}
                       {...(touch
                         ? {
                             onRename: () =>

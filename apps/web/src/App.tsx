@@ -319,8 +319,6 @@ import {
   findBodyNode,
   listObjectFolders,
   getParameterHiddenBodyIds,
-  assemblyRowDraw,
-  assemblyRowDrawnParts,
   findFeature,
   standardPartHoleSource,
   findSketch,
@@ -903,12 +901,27 @@ import {
 } from './lib/projectShareLink';
 import { sharedDocumentOnRow } from './lib/sharedConfiguration';
 import {
+  configurationRowsToBuild,
   currentConfigurationRow,
   displayedConfigurationRowIds,
+  evaluateConfigurationRow,
   useConfigurationRowGeometry,
   type BuildRowGeometry
 } from './lib/configurationRowGeometry';
 import { interferenceRows } from './lib/assembly/interferenceRows';
+import {
+  rowHealthFromBuild,
+  rowHealthFromDisplay,
+  type EvaluateRowHealth
+} from './lib/configurationRowHealth';
+import {
+  useConfigurationRowHealth,
+  useStableRowIds
+} from './hooks/useConfigurationRowHealth';
+import {
+  NO_COMPONENT_ROWS,
+  assemblyComponentRows
+} from './lib/assembly/componentRowDraw';
 import type {
   ExportProgress,
   MeshExportDialogFormat,
@@ -8503,18 +8516,60 @@ export function App() {
   const configurationRowRecover = `${geometry.fontsArrived}:${liveBuildFingerprint}`;
   // Rows named by this view and, in Assemble, by each component. STEP and
   // IGES build no row here: they read the kernel's plan on demand.
+  const displayedRowIds = displayedConfigurationRowIds(doc ?? null, {
+    viewRowId: viewMode ? viewerRowId : null,
+    assemble: assembleMode
+  });
   const configurationRows = useConfigurationRowGeometry(
     viewMode || assembleMode ? (doc ?? null) : null,
-    displayedConfigurationRowIds(doc ?? null, {
-      viewRowId: viewMode ? viewerRowId : null,
-      assemble: assembleMode
-    }),
+    displayedRowIds,
     buildConfigurationRowGeometry,
     exactGeometryReady,
     solveConfigurationRowSketch,
     configurationRowRetry,
     configurationRowRecover
   );
+  /**
+   * F06 (#2463): each configuration row's health, for the table and the
+   * parts pinned to it. Rows this view already builds are read from those
+   * builds; the other checked rows (pinned, named by a drawing view) are
+   * built in the background once an edit settles (`useConfigurationRowHealth`).
+   */
+  const evaluateRowHealth = useCallback<EvaluateRowHealth>(
+    async (rowDocument, rowId, signal) =>
+      rowHealthFromBuild(
+        await evaluateConfigurationRow(
+          rowDocument,
+          rowId,
+          buildConfigurationRowGeometry,
+          signal,
+          solveConfigurationRowSketch
+        )
+      ),
+    [buildConfigurationRowGeometry, solveConfigurationRowSketch]
+  );
+  const drawnRowIds = useStableRowIds(
+    configurationRowsToBuild(
+      viewMode || assembleMode ? (doc ?? null) : null,
+      displayedRowIds
+    )
+  );
+  const knownRowHealth = useMemo(
+    () =>
+      new Map(
+        drawnRowIds.map(
+          (rowId) =>
+            [rowId, rowHealthFromDisplay(configurationRows, rowId)] as const
+        )
+      ),
+    [configurationRows, drawnRowIds]
+  );
+  const configurationRowHealth = useConfigurationRowHealth(doc ?? null, {
+    viewerRowId: viewMode ? viewerRowId : null,
+    evaluate: evaluateRowHealth,
+    ready: exactGeometryReady,
+    known: knownRowHealth
+  });
   /** AS04: the pinned rows as drawn, which an interference result is of. */
   const assemblyInterferenceRows = useMemo(
     () =>
@@ -11297,39 +11352,18 @@ export function App() {
     ]
   );
   /**
-   * F06: Assemble parts that show another configuration. `swaps` maps the
-   * live body a part stands for to that row's body, drawn at the part's
-   * place, or to null when the row does not build it (suppressed, hidden or
-   * consumed there). `added` holds a part's row body when the active row
-   * builds no body for it at all. Membership is read from the current
-   * assembly, never from the cached row, which only lends its geometry.
+   * F06: Assemble parts that show another configuration
+   * (`assemblyComponentRows`): each drawn from its own row, and a part
+   * whose row failed to build left out and named, never drawn from the
+   * active row.
    */
-  const componentRows = useMemo(() => {
-    const swaps = new Map<string, BodyRepresentation | null>();
-    const added: BodyRepresentation[] = [];
-    if (!assembleMode || !doc || configurationRows.builds.size === 0)
-      return { swaps, added, draw: NO_ROW_DRAW };
-    // `assemblyRowDrawnParts` decides what each part draws; an export reads
-    // the same answer (`exportDraw`), so a file cannot differ from this.
-    const parts = assemblyRowDrawnParts(
-      doc,
-      (rowId) => configurationRows.builds.get(rowId)?.document
-    ).filter((part) => !part.pending);
-    for (const part of parts) {
-      const shown =
-        part.rowBodyId !== null
-          ? configurationRows.builds.get(part.rowId)?.document.derived
-              .bodyRepresentations[part.rowBodyId]
-          : undefined;
-      if (part.liveBodyId !== null)
-        swaps.set(
-          part.liveBodyId,
-          shown ? { ...shown, bodyId: part.liveBodyId } : null
-        );
-      else if (shown) added.push(shown);
-    }
-    return { swaps, added, draw: assemblyRowDraw(parts) };
-  }, [assembleMode, configurationRows.builds, doc]);
+  const componentRows = useMemo(
+    () =>
+      assembleMode && doc
+        ? assemblyComponentRows(doc, configurationRows)
+        : NO_COMPONENT_ROWS,
+    [assembleMode, configurationRows, doc]
+  );
   /**
    * The document the viewport draws in Assemble while parts show other
    * rows: the model's own, with the bodies only those rows build, so the
@@ -42467,6 +42501,16 @@ export function App() {
     configurationTable: {
       configurations: configurationView,
       features,
+      // F06 (#2463): each row's health, checked as the model is edited.
+      rowHealth: configurationRowHealth,
+      onRevealRowIssue: (featureId) => {
+        const node = doc
+          ? listNodesByKind(doc, 'feature').find(
+              (feature) => feature.featureId === featureId
+            )
+          : undefined;
+        if (node) handleSelectFeatureFromTree(node.id, false);
+      },
       onExportRow: handleExportConfigurationRow,
       // #2097, #2102: each row's STEP reads the kernel's plan of that row's
       // export once its selector is opened, gated as File and the palette
@@ -43075,6 +43119,7 @@ export function App() {
               ...(assemblyInterferenceRows
                 ? { interferenceRows: assemblyInterferenceRows }
                 : {}),
+              unavailableParts: componentRows.unavailable,
               onInterferenceCheckStart: noteInterferenceCheck
             }}
             onStageCovered={requestClearStage}
@@ -45003,6 +45048,7 @@ export function App() {
                 {...(assemblyInterferenceRows
                   ? { interferenceRows: assemblyInterferenceRows }
                   : {})}
+                unavailableParts={componentRows.unavailable}
                 onInterferenceCheckStart={noteInterferenceCheck}
               />
             </div>

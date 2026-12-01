@@ -1,11 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { buildConfigurationRowWith } from '@openzcad/document-core';
+import {
+  buildConfigurationRowWith,
+  type ConfigurationRowBuild as RowBuildResult
+} from '@openzcad/document-core';
 import {
   buildRecordIsClean,
   type GeometryReadyState,
   type ProjectDocument
 } from '@openzcad/shared';
 import { geometryContentKey } from '../worker/exactRebuildCache';
+import {
+  configurationRowFailureOf,
+  type ConfigurationRowFailure
+} from './configurationRowHealth';
 import {
   resolvedForDisplay,
   type SolveSketch
@@ -68,6 +75,12 @@ export interface ConfigurationRowGeometry {
    * here: the row is built again for this one.
    */
   errors: ReadonlyMap<string, string>;
+  /**
+   * The rows in `errors` whose row build failed, with the step and the
+   * reason (`ConfigurationRowFailure`); a row that failed otherwise (the
+   * worker could not take it) is in `errors` alone.
+   */
+  failures?: ReadonlyMap<string, ConfigurationRowFailure>;
   /**
    * `geometryContentKey` of the live document, or '' while no row is named.
    * A build whose own key differs is the last good one kept on screen.
@@ -163,9 +176,27 @@ export async function buildConfigurationRowState(
   signal: AbortSignal,
   solve?: SolveSketch
 ): Promise<{ document: ProjectDocument; standIn: boolean; waiting: boolean }> {
+  return rowStateOf(
+    await evaluateConfigurationRow(document, rowId, build, signal, solve)
+  );
+}
+
+/**
+ * The one row build as the app runs it, with its typed result: built,
+ * stand-in or failed (`buildConfigurationRowWith`). Only a cancelled build
+ * rejects. The viewport draws it (`buildConfigurationRowState`) and the
+ * background check reads its health (`rowHealthFromBuild`).
+ */
+export async function evaluateConfigurationRow(
+  document: ProjectDocument,
+  rowId: string,
+  build: BuildRowGeometry,
+  signal: AbortSignal,
+  solve?: SolveSketch
+): Promise<RowBuildResult<GeometryReadyState>> {
   // The one row build: an export's and an interference check's pinned rows
   // are built by the same steps in the kernel adapter (`withRowBuild`).
-  const result = await buildConfigurationRowWith(document, rowId, {
+  return buildConfigurationRowWith(document, rowId, {
     ...(solve
       ? {
           solve: (source, applied) =>
@@ -183,6 +214,14 @@ export async function buildConfigurationRowState(
     },
     rethrow: () => signal.aborted
   });
+}
+
+/** A row build's document to draw, or the failed row's own error. */
+function rowStateOf(result: RowBuildResult<GeometryReadyState>): {
+  document: ProjectDocument;
+  standIn: boolean;
+  waiting: boolean;
+} {
   switch (result.kind) {
     case 'failed':
       // Assemble lists the row as refused, with the reason; it draws no
@@ -298,6 +337,7 @@ export function useConfigurationRowGeometry(
         retry: string;
         epoch: number;
         recoveries: number;
+        failure?: ConfigurationRowFailure;
       }
     >;
   }>(() => ({ builds: new Map(), errors: new Map() }));
@@ -390,14 +430,19 @@ export function useConfigurationRowGeometry(
           const before = landed.get(rowId);
           const recoveries =
             before && recovering(before) ? before.recoveries + 1 : 0;
+          // The failed row build's step and reason, kept beside its error.
+          let failure: ConfigurationRowFailure | undefined;
           try {
-            const built = await buildConfigurationRowState(
+            const result = await evaluateConfigurationRow(
               document,
               rowId,
               build,
               abort.signal,
               solveRef.current
             );
+            if (result.kind === 'failed')
+              failure = configurationRowFailureOf(result);
+            const built = rowStateOf(result);
             if (abort.signal.aborted) return;
             landed.set(rowId, {
               retry: answered,
@@ -438,7 +483,8 @@ export function useConfigurationRowGeometry(
                 contentKey,
                 retry: answered,
                 epoch,
-                recoveries
+                recoveries,
+                ...(failure ? { failure } : {})
               });
               return { builds, errors };
             });
@@ -477,16 +523,18 @@ export function useConfigurationRowGeometry(
     );
     // The content key holds the project id, so an error of another state
     // or project is never this one's.
-    const errors = new Map(
-      [...state.errors]
-        .filter(
-          ([rowId, entry]) =>
-            keep.has(rowId) &&
-            contentKey !== '' &&
-            entry.contentKey === contentKey
-        )
-        .map(([rowId, entry]) => [rowId, entry.message] as const)
+    const current = [...state.errors].filter(
+      ([rowId, entry]) =>
+        keep.has(rowId) && contentKey !== '' && entry.contentKey === contentKey
     );
-    return { builds, errors, contentKey };
+    const errors = new Map(
+      current.map(([rowId, entry]) => [rowId, entry.message] as const)
+    );
+    const failures = new Map(
+      current.flatMap(([rowId, entry]) =>
+        entry.failure ? [[rowId, entry.failure] as const] : []
+      )
+    );
+    return { builds, errors, failures, contentKey };
   }, [state, wanted, document?.projectId, contentKey]);
 }

@@ -11,6 +11,7 @@ import {
   X
 } from 'lucide-react';
 import { commandFactories } from '@openzcad/command-system';
+import { listNodesByKind } from '@openzcad/document-core';
 import {
   ownEntry,
   ASSEMBLY_JOINT_DOFS,
@@ -37,6 +38,8 @@ import {
   useAssemblyRuntime
 } from '../../lib/assembly/assemblyRuntime';
 import type { AssemblyViewModel } from '../../lib/assembly/assemblyView';
+import type { AssemblyUnavailablePart } from '../../lib/assembly/componentRowDraw';
+import { describeRowHealth } from '../../lib/configurationRowHealthWords';
 import { gearCouplingMismatch } from '../../lib/assembly/gearCouplingCheck';
 import {
   assemblyLengthScale,
@@ -425,6 +428,33 @@ export function JointDetails({
   );
 }
 
+/**
+ * F06 (#2463): why a part pinned to a failed row is not shown, in the
+ * configuration table's words ("Large: sketch Boss can't be solved — …").
+ */
+export function unavailablePartMessage(
+  document: ProjectDocument,
+  { rowName, failure }: AssemblyUnavailablePart
+): string {
+  return describeRowHealth(listNodesByKind(document, 'feature'), rowName, {
+    kind: 'failed',
+    failure
+  });
+}
+
+/** A failed row's detail without the row's name it leads with. */
+function unavailableDetail(
+  document: ProjectDocument,
+  part: AssemblyUnavailablePart
+) {
+  const { rowName } = part;
+  const message = unavailablePartMessage(document, part);
+  const prefix = `${rowName}: `;
+  if (!message.startsWith(prefix)) return message;
+  const detail = message.slice(prefix.length);
+  return detail.charAt(0).toUpperCase() + detail.slice(1);
+}
+
 /** A selected part, opened under its row: fixed or not, and how it moves. */
 export function ComponentDetails({
   document,
@@ -432,9 +462,15 @@ export function ComponentDetails({
   onStatus,
   model,
   component,
+  unavailable,
   onRename
 }: AssemblyDetailsProps & {
   component: AssemblyComponent;
+  /**
+   * F06 (#2463): the part's own configuration row failed to build, so the
+   * view leaves it out rather than draw the active row in its place.
+   */
+  unavailable?: AssemblyUnavailablePart;
   /** Renames it in its row: touch's way to the row's double-click. */
   onRename?(): void;
 }) {
@@ -465,6 +501,14 @@ export function ComponentDetails({
         <p className="assembly-banner" role="status">
           <TriangleAlert size={14} aria-hidden="true" />
           <span>Its body was deleted in Build.</span>
+        </p>
+      ) : unavailable ? (
+        <p className="assembly-banner" role="status">
+          <TriangleAlert size={14} aria-hidden="true" />
+          <span>
+            Not shown: configuration “{unavailable.rowName}” can't be built.{' '}
+            {unavailableDetail(document, unavailable)}
+          </span>
         </p>
       ) : bodyName !== component.name ? (
         <p className="assembly-muted">Body: {bodyName}</p>

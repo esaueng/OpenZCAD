@@ -1,5 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
-import { Plus, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CircleCheck,
+  CircleX,
+  LoaderCircle,
+  Minus,
+  Plus,
+  Trash2,
+  TriangleAlert,
+  X
+} from 'lucide-react';
 import {
   MATERIAL_DENSITY_PRESETS,
   configurationColumnKey,
@@ -7,11 +16,18 @@ import {
   type ConfigurationColumn,
   type ConfigurationRow,
   type ConfigurationSet,
+  type FeatureId,
   type FeatureNode,
   type MassDensitySelection,
   type ParameterNode
 } from '@openzcad/shared';
 import type { ConfigurationCellValue } from '@openzcad/document-core';
+import type { ConfigurationRowHealth } from '../lib/configurationRowHealth';
+import {
+  rowHealthViews,
+  type ConfigurationRowHealthView
+} from '../lib/configurationRowHealthWords';
+import { Tooltip } from './Tooltip';
 
 /**
  * What the table can do. Each action answers with a refusal, or null when
@@ -67,6 +83,76 @@ export interface ConfigurationTableProps {
    * handed back as it is.
    */
   onStepExportShown?(rowId: string): () => void;
+  /**
+   * F06 (#2463): each row's health, by row id, as the background check has
+   * it for the model as it stands. The active row has none: it is the
+   * model, built as it is.
+   */
+  rowHealth?: ReadonlyMap<string, ConfigurationRowHealth>;
+  /** Goes to the sketch or feature a row's health names. */
+  onRevealRowIssue?(featureId: FeatureId): void;
+}
+
+const HEALTH_ICONS = {
+  ok: CircleCheck,
+  'stand-in': TriangleAlert,
+  failed: CircleX,
+  checking: LoaderCircle,
+  unchecked: Minus
+} as const;
+
+/** What a row's indicator says it goes to: "sketch Boss", "Fillet 2". */
+function revealLabel(view: ConfigurationRowHealthView): string | null {
+  const target = view.target;
+  if (!target) return null;
+  return target.kind === 'sketch' ? `sketch ${target.name}` : target.name;
+}
+
+/**
+ * A row's health: OK, stand-in, failed, checking or not checked. Hover or
+ * focus gives the detail; a stand-in's or failed row's goes to the sketch
+ * or feature at fault when there is one.
+ */
+function RowHealthIndicator({
+  rowName,
+  view,
+  onReveal
+}: {
+  rowName: string;
+  view: ConfigurationRowHealthView;
+  onReveal: ((featureId: FeatureId) => void) | undefined;
+}) {
+  const Icon = HEALTH_ICONS[view.health.kind];
+  const goTo = onReveal ? revealLabel(view) : null;
+  const description = goTo
+    ? `${view.message} Select to go to ${goTo}.`
+    : view.message;
+  return (
+    <Tooltip
+      label={`${rowName} · ${view.label}`}
+      description={description}
+      multiline
+    >
+      <button
+        type="button"
+        className={`configuration-health is-${view.health.kind}`}
+        aria-label={`${rowName}: ${view.label}`}
+        aria-description={description}
+        // Empty, so no native title shows under the tooltip.
+        title=""
+        data-health={view.health.kind}
+        onClick={() => {
+          if (goTo && view.target) onReveal?.(view.target.featureId);
+        }}
+      >
+        <Icon
+          size={13}
+          aria-hidden="true"
+          className={view.health.kind === 'checking' ? 'spin' : undefined}
+        />
+      </button>
+    </Tooltip>
+  );
 }
 
 function materialValue(selection: MassDensitySelection | undefined): string {
@@ -141,7 +227,9 @@ export function ConfigurationTable({
   actions,
   onExportRow,
   stepExport,
-  onStepExportShown
+  onStepExportShown,
+  rowHealth,
+  onRevealRowIssue
 }: ConfigurationTableProps) {
   const [error, setError] = useState<string | null>(null);
   // The export selectors open now, by row, each with what closes it.
@@ -159,6 +247,14 @@ export function ConfigurationTable({
   };
   const [adding, setAdding] = useState('');
   const readOnly = !actions;
+  // Each row's health in words, with the sketch or feature it names.
+  const healthViews = useMemo(
+    () =>
+      rowHealth && configurations
+        ? rowHealthViews(configurations.rows, features, rowHealth)
+        : null,
+    [rowHealth, configurations, features]
+  );
 
   async function run(
     action: () => string | null | Promise<string | null>
@@ -223,6 +319,17 @@ export function ConfigurationTable({
     }
   };
   const used = new Set(configurations.columns.map(configurationColumnKey));
+  // Rows that fail or stand in, listed under the table with their detail.
+  const issues = configurations.rows.flatMap((row) => {
+    const view =
+      row.id === configurations.activeRowId
+        ? undefined
+        : healthViews?.get(row.id);
+    return view &&
+      (view.health.kind === 'failed' || view.health.kind === 'stand-in')
+      ? [{ row, view }]
+      : [];
+  });
   const candidate = (column: ConfigurationColumn, label: string) => ({
     column,
     label,
@@ -369,6 +476,7 @@ export function ConfigurationTable({
             {configurations.rows.map((row) => {
               const active = row.id === configurations.activeRowId;
               const step = onExportRow ? (stepExport?.(row.id) ?? null) : null;
+              const health = active ? undefined : healthViews?.get(row.id);
               return (
                 <tr key={row.id} className={active ? 'active' : undefined}>
                   <th scope="row">
@@ -398,6 +506,13 @@ export function ConfigurationTable({
                           run(() => actions!.renameRow(row.id, name))
                         }
                       />
+                      {health && (
+                        <RowHealthIndicator
+                          rowName={row.name}
+                          view={health}
+                          onReveal={onRevealRowIssue}
+                        />
+                      )}
                       {onExportRow && (
                         <select
                           className="configuration-export"
@@ -457,6 +572,35 @@ export function ConfigurationTable({
           </tbody>
         </table>
       </div>
+      {issues.length > 0 && (
+        <ul
+          className="configuration-health-list"
+          aria-label="Configuration problems"
+        >
+          {issues.map(({ row, view }) => {
+            const Icon = HEALTH_ICONS[view.health.kind];
+            const goTo = onRevealRowIssue ? revealLabel(view) : null;
+            return (
+              <li
+                key={row.id}
+                className={`configuration-health-issue is-${view.health.kind}`}
+              >
+                <Icon size={12} aria-hidden="true" />
+                <span>{view.message}</span>
+                {goTo && view.target && (
+                  <button
+                    type="button"
+                    className="configuration-health-go"
+                    onClick={() => onRevealRowIssue?.(view.target!.featureId)}
+                  >
+                    Go to {goTo}
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {actions && (
         <div className="configuration-actions">
           <button

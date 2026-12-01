@@ -130,7 +130,9 @@ export async function resolveSketchesForValueChange(
     solve,
     isCurrent
   );
-  if (!solved?.ok) return solved;
+  if (!solved) return null;
+  if (!solved.ok)
+    return { ok: false, sketch: solved.sketch, reason: solved.reason };
   return {
     ok: true,
     document: solved.document,
@@ -153,7 +155,7 @@ async function solveDrivenSketches(
   isCurrent: () => boolean
 ): Promise<
   | { ok: true; document: ProjectDocument; updates: SketchObjectUpdateInput[] }
-  | { ok: false; sketch: SketchNode; reason: string }
+  | { ok: false; sketch: SketchNode; reason: string; status: string }
   | null
 > {
   let document = after;
@@ -166,7 +168,8 @@ async function solveDrivenSketches(
       return {
         ok: false,
         sketch,
-        reason: `${sketch.name} is ${solveStatusLabel(outcome)}.`
+        reason: `${sketch.name} is ${solveStatusLabel(outcome)}.`,
+        status: solveStatusLabel(outcome)
       };
     }
     const moved = solvedSketchUpdates(document, sketch.sketchId, outcome);
@@ -251,7 +254,8 @@ export async function solvedConfigurationRow(
   // leaves out by that sketch (`ConfigurationRowSketchSolve`).
   if (!outcome.ok)
     throw Object.assign(new Error(outcome.reason), {
-      sketchId: outcome.sketch.sketchId
+      sketchId: outcome.sketch.sketchId,
+      status: outcome.status
     });
   return {
     document: outcome.document,
