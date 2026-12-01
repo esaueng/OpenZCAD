@@ -51,8 +51,10 @@ function setup({ claim = false, canOrbit = true } = {}) {
     pointerId: number,
     clientX: number,
     clientY: number,
-    pointerType = 'touch'
-  ) => ({ pointerId, clientX, clientY, pointerType }) as PointerEvent;
+    pointerType = 'touch',
+    isPrimary = false
+  ) =>
+    ({ pointerId, clientX, clientY, pointerType, isPrimary }) as PointerEvent;
   return {
     calls,
     touch,
@@ -67,6 +69,8 @@ function setup({ claim = false, canOrbit = true } = {}) {
     },
     down: (id: number, x: number, y: number, type?: string) =>
       touch.down(event(id, x, y, type)),
+    primaryDown: (id: number, x: number, y: number) =>
+      touch.down(event(id, x, y, 'touch', true)),
     move: (id: number, x: number, y: number) => touch.move(event(id, x, y)),
     up: (id: number, x: number, y: number) => touch.up(event(id, x, y)),
     cancel: (id: number, x: number, y: number) => touch.cancel(event(id, x, y))
@@ -93,11 +97,11 @@ describe('touch navigation', () => {
 
   it('runs a double click after the second tap’s own click', () => {
     const t = setup();
-    t.down(1, 100, 100);
+    t.primaryDown(1, 100, 100);
     t.advance(40);
     t.up(1, 100, 100);
     t.advance(80);
-    t.down(2, 104, 100);
+    t.primaryDown(2, 104, 100);
     t.advance(40);
     t.up(2, 104, 100);
     expect(t.calls).toEqual([
@@ -141,7 +145,7 @@ describe('touch navigation', () => {
 
   it('pans and zooms two fingers, and drops the first finger’s click', () => {
     const t = setup();
-    t.down(1, 100, 100);
+    t.primaryDown(1, 100, 100);
     t.down(2, 200, 100);
     t.move(2, 300, 100);
     t.up(2, 300, 100);
@@ -157,6 +161,38 @@ describe('touch navigation', () => {
     ]);
   });
 
+  it('restarts a pinch missing its last release when a new primary finger lands', () => {
+    const t = setup();
+    t.primaryDown(1, 100, 100);
+    t.down(2, 200, 100);
+    t.move(2, 250, 100);
+    t.up(2, 250, 100);
+    expect(t.touch.active).toBe(true);
+    t.calls.length = 0;
+
+    t.primaryDown(3, 150, 100);
+    t.up(3, 150, 100);
+    expect(t.calls).toEqual(['pressDown', 'pressUp']);
+    expect(t.touch.active).toBe(false);
+  });
+
+  it('cancels an orphaned claimed drag before a new primary press reuses its ID', () => {
+    const t = setup({ claim: true });
+    t.primaryDown(1, 100, 100);
+    t.move(1, 150, 100);
+
+    t.primaryDown(1, 100, 200);
+    t.up(1, 100, 200);
+    expect(t.calls).toEqual([
+      'pressDown',
+      'pressMove',
+      'pressCancel',
+      'pressDown',
+      'pressUp'
+    ]);
+    expect(t.touch.active).toBe(false);
+  });
+
   it('opens the context menu for a held finger, and never clicks it', () => {
     const t = setup();
     t.down(1, 100, 100);
@@ -169,13 +205,13 @@ describe('touch navigation', () => {
 
   it('steps history for two- and three-finger taps', () => {
     const t = setup();
-    t.down(1, 100, 100);
+    t.primaryDown(1, 100, 100);
     t.down(2, 200, 100);
     t.advance(80);
     t.up(1, 100, 100);
     t.up(2, 200, 100);
     t.advance(500);
-    t.down(3, 100, 100);
+    t.primaryDown(3, 100, 100);
     t.down(4, 150, 100);
     t.down(5, 200, 100);
     t.advance(80);
