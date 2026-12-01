@@ -132,7 +132,14 @@ export function recordIgesStartLines(
   ];
   const at = terminate + added.length;
   const end = out[at]!;
-  if (!/^S[ 0-9]{7}/.test(end)) {
+  // The Terminate record's first field: `S`, then the Start count in seven
+  // columns, read by position as the format lays it out.
+  const startCount = end.slice(1, 8).trim();
+  if (
+    end.charAt(0) !== 'S' ||
+    startCount === '' ||
+    ![...startCount].every((digit) => digit >= '0' && digit <= '9')
+  ) {
     throw new Error(
       'The IGES writer produced a Terminate section without a Start count; export refused.'
     );
