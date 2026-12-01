@@ -201,14 +201,21 @@ test(
       timeout: 30_000
     });
     await expect(chip).toHaveAttribute('data-state', 'warning');
+    // The keypad carries the refusal ("Not built · Can’t move this face
+    // here") and its Why? opens the reason. The stage's toast steps aside
+    // for it (muted), and with the cut on its row is the cut's own line
+    // (U13 owner decisions 7 and 8): the sentence read here before was the
+    // muted toast's, drawn at opacity 0.
+    // A refused Total is said in Totals there (U11, #1771).
+    await pad.getByRole('button', { name: 'Why?', exact: true }).click();
     await expect(
-      page
-        .getByText(
-          'The conical end would collapse at that distance. Try a smaller offset.',
-          { exact: true }
-        )
-        .first()
+      page.locator('.edit-refusal-card').getByText(
+        'The conical end would collapse at that distance. Try a Total nearer 31.5 mm.',
+        { exact: true }
+      )
     ).toBeVisible();
+    // Escape closes the explanation first, then the edit.
+    await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
     await featureCount(page, 6);
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
