@@ -212,6 +212,22 @@ describe('start screen folder tab', () => {
       /--start-folder-tab:\s*var\(--color-accent\)/
     );
   });
+
+  it('runs the tab straight into a square card corner, with a curved slope', () => {
+    // 1 Dec 2026: the card's rounded top-left curved away under the tab and
+    // left a notch, and the straight-cut slope read as jagged.
+    expect(rule(css, '.start-tile-folder')).toMatch(
+      /border-top-left-radius:\s*0;/
+    );
+    expect(rule(css, '.start-tile-folder .start-folder-thumb')).toMatch(
+      /border-top-left-radius:\s*0;/
+    );
+    const tab = rule(css, '.start-tile-folder::before');
+    expect(tab).toMatch(/mask:/);
+    // A mask hides paint but still hit-tests: the clip-path keeps a drop in
+    // the transparent corner beyond the slope from filing into the folder.
+    expect(tab).toMatch(/clip-path:\s*polygon\(/);
+  });
 });
 
 describe('start screen launch form', () => {
