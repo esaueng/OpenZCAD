@@ -1715,6 +1715,41 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     expect(onCommand).not.toHaveBeenCalled();
   });
 
+  it('never lets an export’s substitution of a failed row offer the Update (#2463, review P2)', async () => {
+    // Out of date, with the view pinned to Narrow, whose bore fails: the
+    // export is refused, and offers to draw Narrow's views from Wide.
+    const onCommand = vi.fn<Props['onCommand']>(() => true);
+    render(
+      sizedWorkspace(resized(), fronts(null, NARROW), {
+        onCommand,
+        requestBodies: boreFailsInNarrow()
+      })
+    );
+    await screen.findByText(narrowFailure('Update the sheet to export it'));
+    await userEvent.click(
+      screen.getByRole('button', {
+        name: 'Export using the active configuration…'
+      })
+    );
+    const offer = screen.getByRole('dialog', {
+      name: 'Drawing export refused'
+    });
+    await userEvent.click(within(offer).getByRole('checkbox'));
+    await userEvent.click(
+      within(offer).getByRole('button', { name: /^Draw with “/ })
+    );
+    // The sheet now holds the substitution for its next export.
+    await waitFor(() =>
+      expect(document.querySelector('.drawing-banner.is-substituting')).not.toBeNull()
+    );
+    // The choice is the export's alone: Update still reads Narrow as it
+    // is, so none is offered, nothing is saved, and the sheet is not
+    // called up to date.
+    expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
+    expect(screen.queryByText('Drawing up to date')).toBeNull();
+    expect(onCommand).not.toHaveBeenCalled();
+  });
+
   it('refuses the Update that would fence a sheet to a pinned row’s failed feature (#2382)', async () => {
     const sheet = fronts(null, NARROW);
     const first = render(sizedWorkspace(sized.document, sheet));

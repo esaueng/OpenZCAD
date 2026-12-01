@@ -1,4 +1,5 @@
 import type { BodyId } from '@openzcad/shared';
+import type { ActiveRowOverride, RowSubstitution } from './row-substitution';
 
 /**
  * #2097, #2102, F06: what a STEP or IGES export of a document writes, as
@@ -25,6 +26,14 @@ export interface ExactExportTarget {
    * Omitted, every body the document shows. Ignored for another row.
    */
   bodyIds?: readonly BodyId[];
+  /**
+   * #2463: the parts the user chose, for this export only, to write using
+   * the active configuration instead of a pinned row that cannot be built.
+   * Only those that would otherwise refuse the export are substituted
+   * (`ExactExportPlan.substitutions`). Ignored for another row, whose file
+   * keeps no part's pin.
+   */
+  activeRowFor?: readonly ActiveRowOverride[];
 }
 
 /** What STEP and IGES of an {@link ExactExportTarget} write. */
@@ -59,6 +68,17 @@ export interface ExactExportPlan {
    * loading. The plan holds for this read only; a cache must not keep it.
    */
   transient?: true;
+  /**
+   * #2463: on a refusal, the parts pinned to a row that cannot be built
+   * which the user may choose to export using the active configuration
+   * instead (`ExactExportTarget.activeRowFor`). Absent when none may.
+   */
+  substitutable?: readonly RowSubstitution[];
+  /**
+   * #2463: the parts this plan writes using the active configuration, as
+   * the target chose; the file records each (`rowSubstitutionLines`).
+   */
+  substitutions?: readonly RowSubstitution[];
 }
 
 /**

@@ -4,6 +4,7 @@ import type {
   ExactExportPlan,
   ExactExportTarget
 } from '@openzcad/kernel-adapter/exact';
+import type { ActiveRowOverride } from '@openzcad/kernel-adapter/row-substitution';
 import { canonicalProjectContentKey } from '../worker/exactRebuildCache';
 
 /**
@@ -20,6 +21,11 @@ export interface ExactExportRequest {
    * plan leaves out and names. Empty for another row.
    */
   bodyIds: readonly BodyId[];
+  /**
+   * #2463: the parts the user chose, for this one export, to write using
+   * the active configuration (`ExactExportTarget.activeRowFor`).
+   */
+  activeRowFor?: readonly ActiveRowOverride[];
 }
 
 /**
@@ -45,6 +51,8 @@ interface Entry {
   contentKey: string;
   rowId: string | null;
   bodyIds: readonly BodyId[];
+  /** `overrideKey` of the request's `activeRowFor`. */
+  override: string;
   /** Null while the kernel reads it, or once the read failed. */
   plan: ExactExportPlan | null;
   /** Why the read failed after its retries; null otherwise. */
@@ -78,6 +86,13 @@ export function exactExportContentKey(document: ProjectDocument): string {
   return key;
 }
 
+/** #2463: a request's substitution choice, as one comparable string. */
+function overrideKey(request: ExactExportRequest): string {
+  return (request.activeRowFor ?? [])
+    .map(({ componentId, rowId }) => `${componentId}@${rowId}`)
+    .join();
+}
+
 function sameBodies(a: readonly BodyId[], b: readonly BodyId[]): boolean {
   return a.length === b.length && a.every((bodyId, i) => bodyId === b[i]);
 }
@@ -87,13 +102,20 @@ function sameRequest(a: ExactExportRequest, b: ExactExportRequest): boolean {
   return (
     a.document === b.document &&
     a.rowId === b.rowId &&
-    sameBodies(a.bodyIds, b.bodyIds)
+    sameBodies(a.bodyIds, b.bodyIds) &&
+    overrideKey(a) === overrideKey(b)
   );
 }
 
 function targetOf(request: ExactExportRequest): ExactExportTarget {
   return request.rowId === null
-    ? { rowId: null, bodyIds: [...request.bodyIds] }
+    ? {
+        rowId: null,
+        bodyIds: [...request.bodyIds],
+        ...(request.activeRowFor?.length
+          ? { activeRowFor: request.activeRowFor }
+          : {})
+      }
     : { rowId: request.rowId };
 }
 
@@ -170,7 +192,8 @@ export function useExactExportPlans(
       if (
         entry.projectId !== document.projectId ||
         entry.rowId !== request.rowId ||
-        !sameBodies(entry.bodyIds, request.bodyIds)
+        !sameBodies(entry.bodyIds, request.bodyIds) ||
+        entry.override !== overrideKey(request)
       )
         return false;
       if (
@@ -233,6 +256,7 @@ export function useExactExportPlans(
         contentKey: exactExportContentKey(request.document),
         rowId: request.rowId,
         bodyIds: [...request.bodyIds],
+        override: overrideKey(request),
         plan: null,
         failure: null,
         promise: Promise.resolve(null as never),

@@ -59,6 +59,11 @@ import type {
   SketchSolveOutcome
 } from '@openzcad/kernel-adapter/exact';
 import {
+  substitutableOf,
+  type ActiveRowOverride,
+  type RowSubstitution
+} from '@openzcad/kernel-adapter/row-substitution';
+import {
   ExactRebuildCache,
   LatestBroadcastGate,
   geometryContentKey,
@@ -276,6 +281,12 @@ export type GeometryWorkerRequest =
        * it, or gives the same refusal (`exportConfigurationRow`, #2464).
        */
       rowId?: string;
+      /**
+       * #2463: STEP, IGES and 3MF of the active row: the parts the user
+       * chose, for this export only, to write using the active
+       * configuration instead of a pinned row that cannot be built.
+       */
+      activeRowFor?: ActiveRowOverride[];
     }
   | {
       /**
@@ -567,6 +578,8 @@ export type GeometryExportResult =
       format: 'step' | 'iges' | 'stl' | 'dxf' | 'svg';
       text: string;
       warnings: string[];
+      /** #2463: the parts written using the active configuration. */
+      substitutions?: readonly RowSubstitution[];
       /**
        * #2102, 'step'/'iges': the names of the mesh references the file
        * leaves out, which have no exact solid, and what the export says of
@@ -602,6 +615,8 @@ export type GeometryExportResult =
       /** Transferred, not copied — a fine mesh export can be tens of MB. */
       data: Uint8Array<ArrayBuffer>;
       warnings: string[];
+      /** #2463: the parts written using the active configuration. */
+      substitutions?: readonly RowSubstitution[];
       /** A configuration row's file: how many bodies it holds. */
       bodyCount?: number;
       /** A configuration row's file: as for a text export's `scope`. */
@@ -613,6 +628,11 @@ export type GeometryExportResult =
       requestId: string;
       format: GeometryExportFormat;
       error: string;
+      /**
+       * #2463: the parts pinned to a row that cannot be built which the
+       * user may choose to export using the active configuration.
+       */
+      substitutable?: readonly RowSubstitution[];
     };
 
 export type GeometryMeshQualityResult =
@@ -2027,7 +2047,10 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         // refuse with its reason.
         const target: ExactExportTarget = {
           rowId: request.rowId ?? null,
-          ...(request.allShownBodies ? {} : { bodyIds: request.bodyIds })
+          ...(request.allShownBodies ? {} : { bodyIds: request.bodyIds }),
+          ...(request.activeRowFor
+            ? { activeRowFor: request.activeRowFor }
+            : {})
         };
         const written = await exact.exportExact(
           request.format,
@@ -2066,6 +2089,9 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
           ...(plan.failures ? { scope: plan.failures } : {}),
           ...(report.shellWarnings.length > 0
             ? { shellWarnings: report.shellWarnings }
+            : {}),
+          ...(plan.substitutions?.length
+            ? { substitutions: plan.substitutions }
             : {})
         };
         post(result);
@@ -2104,8 +2130,20 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
             }
           }
         : {};
+      // #2463: the parts the user chose to write using the active
+      // configuration, and the ones the kernel did.
+      let substitutions: readonly RowSubstitution[] = [];
+      const override = request.activeRowFor
+        ? {
+            activeRowFor: request.activeRowFor,
+            onSubstituted: (parts: readonly RowSubstitution[]) => {
+              substitutions = parts;
+            }
+          }
+        : {};
       if (request.format !== 'stl') {
         const data = await exact.exportMesh(meshDocument, exportBodyIds, {
+          ...override,
           format: request.format,
           deflection: request.deflection ?? DEFAULT_EXPORT_DEFLECTION,
           ...(request.objMaterials
@@ -2124,7 +2162,8 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
             format: request.format,
             data,
             warnings: [],
-            ...rowResult
+            ...rowResult,
+            ...(substitutions.length > 0 ? { substitutions } : {})
           },
           [data.buffer]
         );
@@ -2136,6 +2175,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         exportBodyIds,
         request.deflection,
         {
+          ...override,
           ...(request.units ? { units: request.units } : {}),
           ...(request.angularTolerance !== undefined
             ? { angularTolerance: request.angularTolerance }
@@ -2462,6 +2502,8 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         format: request.format,
         error: message
       };
+      const substitutable = substitutableOf(error);
+      if (substitutable.length > 0) result.substitutable = substitutable;
       post(result);
     } else if (request.type === 'mass-properties') {
       post({

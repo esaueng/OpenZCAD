@@ -34,6 +34,7 @@
   "compact-view-tweak.spec.ts": 24,
   "configuration-export.spec.ts": 14,
   "configuration-instances.spec.ts": 12,
+  "configuration-row-active-override.spec.ts": 12,
   "configuration-row-drawings.spec.ts": 16,
   "configuration-row-health.spec.ts": 16,
   "configuration-sketch-resolve.spec.ts": 28,

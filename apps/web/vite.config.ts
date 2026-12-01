@@ -522,6 +522,14 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
             import.meta.url
           )
         ),
+        // #2463: what an export's active-configuration substitution says,
+        // a leaf module with no kernel code, by the rule above.
+        '@openzcad/kernel-adapter/row-substitution': fileURLToPath(
+          new URL(
+            '../../packages/kernel-adapter/src/row-substitution.ts',
+            import.meta.url
+          )
+        ),
         '@openzcad/kernel-adapter/topology-lineage': fileURLToPath(
           new URL(
             '../../packages/kernel-adapter/src/topology-lineage.ts',

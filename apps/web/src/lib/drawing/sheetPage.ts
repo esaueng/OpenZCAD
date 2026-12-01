@@ -110,6 +110,13 @@ export interface SheetPage {
    * Absent when every note has a place of its own.
    */
   crowdedSectionNotes?: { viewId: DrawingViewId; label: string }[];
+  /**
+   * #2463: the views this page draws using the active configuration in
+   * place of a pinned row that cannot be built, as the export the user
+   * chose it for records them: printed on the sheet (`substitutionNote`)
+   * and written into the file's metadata by each writer.
+   */
+  substitution?: readonly string[];
 }
 
 /** A page's print weight for `kind`. */
@@ -463,6 +470,55 @@ export interface SheetPageContext {
    * from the model the view was drawn from. Absent draws none.
    */
   cosmeticThreads?: (view: DrawingView) => ViewCosmeticThreads;
+  /** #2463: the substitution record to print and keep (`SheetPage`). */
+  substitution?: readonly string[];
+}
+
+/** #2463: the substitution note's cap height and line pitch. */
+const SUBSTITUTION_NOTE_MM = 2.5;
+const SUBSTITUTION_NOTE_PITCH_MM = 4;
+
+/**
+ * #2463: the substitution record as text on the sheet: inside the border's
+ * lower left, beside the title block, each line wrapped to that width and
+ * stacked up from the border so the last line sits lowest.
+ */
+export function substitutionNote(
+  sheet: Pick<DrawingSheet, 'paper' | 'titleBlockLayout'>,
+  lines: readonly string[]
+): SheetText[] {
+  const block = titleBlockBox(sheet);
+  const x = SHEET_MARGIN_MM + 3;
+  const width = Math.max(40, block.x - 3 - x);
+  // The heading (the first line) in bold, each line wrapped as it prints.
+  const wrapped = lines.flatMap((line, lineIndex) => {
+    const bold = lineIndex === 0;
+    const out: { text: string; bold: boolean }[] = [];
+    let current = '';
+    for (const word of sheetSafeText(line).split(' ')) {
+      const next = current ? `${current} ${word}` : word;
+      if (current && textWidthMm(next, SUBSTITUTION_NOTE_MM, bold) > width) {
+        out.push({ text: current, bold });
+        current = word;
+      } else current = next;
+    }
+    if (current)
+      out.push({
+        text: fitText(current, SUBSTITUTION_NOTE_MM, width, bold),
+        bold
+      });
+    return out;
+  });
+  return wrapped.map(({ text, bold }, index) => ({
+    x,
+    y:
+      SHEET_MARGIN_MM +
+      3 +
+      (wrapped.length - 1 - index) * SUBSTITUTION_NOTE_PITCH_MM,
+    sizeMm: SUBSTITUTION_NOTE_MM,
+    text,
+    ...(bold ? { bold: true } : {})
+  }));
 }
 
 /** The ISO date (YYYY-MM-DD) of the project's latest revision, if any. */
@@ -2599,6 +2655,9 @@ export function composeSheetPage(
       : {}),
     ...(images.length > 0 ? { images } : {}),
     ...(crowded.length > 0 ? { crowdedSectionNotes: crowded } : {}),
+    ...(context.substitution?.length
+      ? { substitution: context.substitution }
+      : {}),
     strokes: [
       ...strokes,
       ...marks.strokes,
@@ -2617,7 +2676,10 @@ export function composeSheetPage(
       ...details.texts,
       ...auxiliaries.texts,
       ...(annotations?.texts ?? []),
-      ...block.texts
+      ...block.texts,
+      ...(context.substitution?.length
+        ? substitutionNote(sheet, context.substitution)
+        : [])
     ]
       .filter((text) => insideRect(onPaper, text.x, text.y))
       .map((text) => {
