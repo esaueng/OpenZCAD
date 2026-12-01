@@ -223,10 +223,37 @@ describe('start screen folder tab', () => {
       /border-top-left-radius:\s*0;/
     );
     const tab = rule(css, '.start-tile-folder::before');
-    expect(tab).toMatch(/mask:/);
+    expect(tab).toMatch(/mask-image:/);
     // A mask hides paint but still hit-tests: the clip-path keeps a drop in
     // the transparent corner beyond the slope from filing into the folder.
     expect(tab).toMatch(/clip-path:\s*polygon\(/);
+    // Its corner turns vertical above the card: rounded by the card's full
+    // radius, taller than the tab, it met the card edge in a notch.
+    expect(tab).toMatch(
+      /border-radius:\s*calc\(var\(--radius-lg\) \/ 2\) 0 0 0;/
+    );
+  });
+
+  it('widens the tab over the 2px ring a drop target or focus draws', () => {
+    // 1 Dec 2026: flush with the 1px border only, the 2px ring stepped out
+    // below the tab's left side.
+    const ring = Number(
+      /box-shadow:\s*0 0 0 (\d+)px/.exec(
+        rule(css, '.start-tile-project.is-drop-target')
+      )?.[1]
+    );
+    const tab = rule(css, '.start-tile-folder::before');
+    expect(tab).toMatch(/left:\s*calc\(-1px - var\(--start-folder-ring\)\)/);
+    expect(tab).toMatch(/width:\s*calc\(40% \+ var\(--start-folder-ring\)\)/);
+    expect(rule(css, '.start-tile-folder.is-drop-target')).toMatch(
+      new RegExp(`--start-folder-ring:\\s*${ring}px`)
+    );
+    expect(
+      rule(
+        css,
+        '.start-tile-folder:not(.is-selected):has(.start-tile-open:focus-visible)'
+      )
+    ).toMatch(new RegExp(`--start-folder-ring:\\s*${ring}px`));
   });
 });
 

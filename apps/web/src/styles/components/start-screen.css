@@ -684,9 +684,11 @@
   background: var(--color-accent);
 }
 
-/* Mid-drag, Archive and Trash say they take the part; the one under the
-   pointer lights up (Trash in the danger tone). */
-.start-shelf-tabs button.is-drop-ready {
+/* Mid-drag, Archive and Trash say they take the part, once the pointer has
+   left the shelf for the column: shown for every drag, a reorder inside the
+   shelf drew the eye to the corner. The one under the pointer lights up
+   (Trash in the danger tone). */
+:root.is-tile-dragging-out .start-shelf-tabs button.is-drop-ready {
   outline: 1px dashed var(--color-border-strong);
   outline-offset: -1px;
 }
@@ -1529,8 +1531,15 @@
   border-color: var(--color-accent-border);
   box-shadow: var(--shadow-popover);
   scale: 1.02;
-  /* It moves with the pointer, never behind it. */
-  transition: none;
+  /* It moves with the pointer, never behind it: only its size eases. */
+  transition: scale var(--dur-fast) var(--ease-out);
+}
+
+/* Over a folder, or a part it would make one with, it shrinks toward the
+   pointer (its transform-origin is the grab point) so the target and its
+   name show around it; full size, it covered the target whole. */
+.start-tile-project.is-dragging.is-over-target {
+  scale: 0.5;
 }
 
 :root.is-tile-dragging,
@@ -2999,6 +3008,8 @@
    (1 Dec 2026). */
 .start-tile-folder {
   --start-folder-tab: var(--color-border-strong);
+  /* How far a ring drawn round the card reaches past its border. */
+  --start-folder-ring: 0px;
   background: var(--color-surface-2);
   border-color: var(--color-border-strong);
   border-top-left-radius: 0;
@@ -3013,48 +3024,68 @@
    that edge, so tab and top edge read as one folder back: drawn as an
    outline in the card's own fill, 7px tall, it all but vanished against
    the page (14 Nov 2026). The sloped side is a folder's, not a browser
-   tab's: a soft S-curve masked onto its last 16px, where a straight cut
-   read as jagged. A mask only hides paint, so the clip-path traces the same
+   tab's: an S-curve masked onto its last 24px, level where it leaves the
+   tab's top and where it meets the card's, so the outline runs on smoothly
+   (a straight cut read as jagged, and a steeper 16px curve as a kink). A mask only hides paint, so the clip-path traces the same
    curve: without it the transparent corner beyond the slope still took a
-   dragged part's drop and filed it into the folder. */
+   dragged part's drop and filed it into the folder. Under a ring the tab
+   widens by the ring's width, so its left side runs on into the ring's:
+   flush with the border only, the ring stepped out below it. */
 .start-tile-folder::before {
-  --start-folder-tab-slope: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 10' preserveAspectRatio='none'%3E%3Cpath d='M0 0h2c4 0 6 2 8 5s4 5 6 5H0z'/%3E%3C/svg%3E");
+  --start-folder-tab-slope: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 10' preserveAspectRatio='none'%3E%3Cpath d='M0 0C12 0 12 10 24 10H0z'/%3E%3C/svg%3E");
 
   content: '';
   position: absolute;
   top: -10px;
-  left: -1px;
-  width: 40%;
+  left: calc(-1px - var(--start-folder-ring));
+  width: calc(40% + var(--start-folder-ring));
   height: 10px;
   background: var(--start-folder-tab);
-  border-radius: var(--radius-lg) 0 0 0;
+  /* Shorter than the tab, so the corner turns vertical above the card
+     and a straight edge runs into its side: at the card's full radius it
+     turned only at the tab's foot and left a notch against the ring. */
+  border-radius: calc(var(--radius-lg) / 2) 0 0 0;
   clip-path: polygon(
     0 0,
-    calc(100% - 14px) 0,
-    calc(100% - 11.3px) 0.4px,
-    calc(100% - 9.3px) 1.4px,
-    calc(100% - 7.5px) 3px,
-    calc(100% - 6px) 5px,
-    calc(100% - 4.5px) 7px,
-    calc(100% - 3px) 8.6px,
-    calc(100% - 1.5px) 9.6px,
+    calc(100% - 24px) 0,
+    calc(100% - 20px) 0.4px,
+    calc(100% - 16.9px) 1.6px,
+    calc(100% - 14.3px) 3.2px,
+    calc(100% - 12px) 5px,
+    calc(100% - 9.7px) 6.8px,
+    calc(100% - 7.1px) 8.4px,
+    calc(100% - 4px) 9.6px,
     100% 100%,
     0 100%
   );
-  mask:
-    linear-gradient(#000 0 0) left / calc(100% - 16px) 100% no-repeat,
-    var(--start-folder-tab-slope) right / 16px 100% no-repeat;
+  mask-image: linear-gradient(#000 0 0), var(--start-folder-tab-slope);
+  mask-position: left, right;
+  mask-size:
+    calc(100% - 24px) 100%,
+    24px 100%;
+  mask-repeat: no-repeat;
 }
 
 /* Lit with the card's edge, in the colour that edge shows: the accent
    border over the folder's own fill. */
-.start-tile-folder:has(> .start-tile-open:not(.is-static):hover:not(:disabled)),
-.start-tile-folder:has(.start-tile-open:focus-visible) {
+.start-tile-folder:has(
+  > .start-tile-open:not(.is-static):hover:not(:disabled)
+) {
   --start-folder-tab: color-mix(
     in srgb,
     var(--color-accent) 45%,
     var(--color-surface-2)
   );
+}
+
+/* Focused, it wears the 2px accent ring every card does: the tab takes the
+   ring's colour and width so the two read as one outline. */
+.start-tile-folder:not(.is-selected):has(.start-tile-open:focus-visible) {
+  --start-folder-tab: var(--color-accent);
+  --start-folder-ring: 2px;
+  /* As a drop target's, over the shared focus rule's dimmer edge (hence
+     its :not): that line inside the ring showed where the slope ends. */
+  border-color: var(--color-accent);
 }
 
 .start-folder-thumb {
@@ -3102,6 +3133,7 @@
 
 .start-tile-folder.is-drop-target {
   --start-folder-tab: var(--color-accent);
+  --start-folder-ring: 2px;
 }
 
 .start-tile-project.is-drop-pending {
@@ -3135,6 +3167,20 @@
 .start-tile-merge-hint.is-below {
   top: calc(100% + 6px);
   bottom: auto;
+}
+
+/* On the shrunk card the hint keeps its own size and gap: scaled back up
+   from the edge it rides on, with the gap doubled to match. */
+.is-over-target > .start-tile-merge-hint {
+  bottom: calc(100% + 2 * 6px);
+  scale: 2;
+  transform-origin: 50% 100%;
+}
+
+.is-over-target > .start-tile-merge-hint.is-below {
+  top: calc(100% + 2 * 6px);
+  bottom: auto;
+  transform-origin: 50% 0;
 }
 
 .start-tile-merge-hint.is-armed {

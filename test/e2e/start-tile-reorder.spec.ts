@@ -176,6 +176,85 @@ test('the folder hint stays inside the shelf over the first row', async ({
   await page.keyboard.press('Escape');
 });
 
+test('a dragged card stays inside the shelf when the pointer leaves it', async ({
+  page
+}) => {
+  // 1 Dec 2026 recording: dragged toward the edge, the card ran under the
+  // shelf's clip and lost its border and corners.
+  const shelf = await page.locator('.start-body').evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const left = box.left + element.clientLeft;
+    const top = box.top + element.clientTop;
+    return {
+      left,
+      top,
+      right: left + element.clientWidth,
+      bottom: top + element.clientHeight
+    };
+  });
+  const source = (await card(page, names[1]!)
+    .locator('.start-tile-thumb')
+    .boundingBox())!;
+  await page.mouse.move(
+    source.x + source.width / 2,
+    source.y + source.height / 2
+  );
+  await page.mouse.down();
+  const trash = page.getByRole('tab', { name: /Trash/ });
+  for (const [x, towardColumn] of [
+    [shelf.right + 120, false],
+    [shelf.left - 120, true]
+  ] as const) {
+    await page.mouse.move(x, source.y + source.height / 2, { steps: 8 });
+    const dragged = (await card(page, names[1]!).boundingBox())!;
+    expect(dragged.x).toBeGreaterThanOrEqual(shelf.left);
+    expect(dragged.x + dragged.width).toBeLessThanOrEqual(shelf.right);
+    expect(dragged.y).toBeGreaterThanOrEqual(shelf.top);
+    // Only past the edge toward the column do its targets say they take
+    // the part.
+    await expect(trash).toHaveCSS(
+      'outline-style',
+      towardColumn ? 'dashed' : 'none'
+    );
+  }
+  await page.keyboard.press('Escape');
+  await expect(trash).toHaveCSS('outline-style', 'none');
+  await expect.poll(() => cardOrder(page)).toEqual(names);
+});
+
+test('a card held over another shrinks so the target shows', async ({
+  page
+}) => {
+  await dragCard(page, names[0]!, names[2]!, 'middle');
+  await expect(card(page, names[2]!)).toHaveClass(/is-drop-target/);
+  const dragged = card(page, names[0]!);
+  await expect(dragged).toHaveClass(/is-over-target/);
+  const target = (await card(page, names[2]!).boundingBox())!;
+  await expect
+    .poll(async () => (await dragged.boundingBox())!.width)
+    .toBeLessThan(target.width * 0.6);
+  // The hint keeps its size, clear above the shrunk card.
+  const hint = dragged.locator('.start-tile-merge-hint');
+  await expect
+    .poll(async () => (await hint.boundingBox())!.height)
+    .toBeGreaterThan(20);
+  const hintBox = (await hint.boundingBox())!;
+  const draggedBox = (await dragged.boundingBox())!;
+  expect(hintBox.y + hintBox.height).toBeLessThanOrEqual(draggedBox.y);
+  // It shrinks about the point it is held by, so it stays under the pointer
+  // (dragCard holds it at its preview's centre, over the target's middle).
+  const pointer = {
+    x: target.x + target.width / 2,
+    y: target.y + target.height / 2
+  };
+  expect(draggedBox.x).toBeLessThan(pointer.x);
+  expect(draggedBox.x + draggedBox.width).toBeGreaterThan(pointer.x);
+  expect(draggedBox.y).toBeLessThan(pointer.y);
+  expect(draggedBox.y + draggedBox.height).toBeGreaterThan(pointer.y);
+  await page.keyboard.press('Escape');
+  await expect(dragged).not.toHaveClass(/is-over-target/);
+});
+
 test('selects several cards and trashes them together', async ({ page }) => {
   await page.getByRole('checkbox', { name: `Select ${names[0]}` }).click();
   await page
@@ -313,8 +392,10 @@ test('drops a dragged card on Trash', async ({ page }) => {
   await page.mouse.move(source.x + source.width / 2 + 20, source.y + 20, {
     steps: 4
   });
-  // Mid-drag, Archive and Trash say they take the part.
+  // Mid-drag, Archive and Trash say they take the part, but show it only
+  // once the pointer leaves the shelf: a reorder inside it stays quiet.
   await expect(trash).toHaveClass(/is-drop-ready/);
+  await expect(trash).toHaveCSS('outline-style', 'none');
   await page.mouse.move(
     target.x + target.width / 2,
     target.y + target.height / 2,

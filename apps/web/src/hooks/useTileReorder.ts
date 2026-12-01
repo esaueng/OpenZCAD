@@ -21,6 +21,10 @@ const SETTLE_TIMEOUT_MS = 2000;
 const NO_DRAG_SELECTOR =
   'button:not([data-tile-drag]), a, input, select, textarea, [role="menu"]';
 const DRAGGING_ROOT_CLASS = 'is-tile-dragging';
+/** Set while a grid tile's pointer has left its shelf for the column. */
+const DRAGGING_OUT_ROOT_CLASS = 'is-tile-dragging-out';
+/** Space a dragged grid tile keeps from its shelf's clipped edges. */
+const CLIP_MARGIN_PX = 4;
 
 interface DragSession {
   id: string;
@@ -46,6 +50,8 @@ interface DragSession {
   initialGroup: string;
   group: string;
   scroller: HTMLElement | null;
+  /** The nearest ancestor that clips the tile: a grid tile stays inside it. */
+  clip: HTMLElement | null;
   frame: number;
   /** What the tile would be dropped into, and whether its hold has armed. */
   into: { target: string; armed: boolean; timer: number | null } | null;
@@ -484,6 +490,7 @@ export function useTileReorder({
       initialGroup: shownGroup(id),
       group: shownGroup(id),
       scroller: scrollParent(tile),
+      clip: clipParent(tile),
       frame: 0,
       into: null
     };
@@ -496,14 +503,15 @@ export function useTileReorder({
       }
       const tile = tileRefs.current.get(current.id);
       if (tile) {
-        const from = tile.style.transform;
-        tile.style.transform = '';
+        tile.style.transformOrigin = '';
+        const from = tile.style.translate;
+        tile.style.translate = '';
         if (
           from &&
           !prefersReducedMotion() &&
           typeof tile.animate === 'function'
         ) {
-          tile.animate([{ transform: from }, { transform: 'none' }], {
+          tile.animate([{ translate: from }, { translate: 'none' }], {
             duration: REFLOW_MS,
             easing: REFLOW_EASING
           });
@@ -600,6 +608,11 @@ export function useTileReorder({
         }
         document.getSelection()?.removeAllRanges();
         document.documentElement.classList.add(DRAGGING_ROOT_CLASS);
+        // Shrinking over a drop target, the tile closes in on the pointer.
+        const lifted = tileRefs.current.get(current.id);
+        if (lifted) {
+          lifted.style.transformOrigin = `${current.grabX}px ${current.grabY}px`;
+        }
         setDraggingId(current.id);
         setOrder(current.order);
         autoScroll(current);
@@ -631,7 +644,10 @@ export function useTileReorder({
       if (document.documentElement.hasPointerCapture?.(current.pointerId)) {
         document.documentElement.releasePointerCapture(current.pointerId);
       }
-      document.documentElement.classList.remove(DRAGGING_ROOT_CLASS);
+      document.documentElement.classList.remove(
+        DRAGGING_ROOT_CLASS,
+        DRAGGING_OUT_ROOT_CLASS
+      );
       session.current = null;
       stop.current = null;
     };
@@ -651,8 +667,11 @@ export function useTileReorder({
  * Down a column (`y`) the tile only slides up and down, and never past the
  * list's visible box: a list that scrolls counts a transformed child in its
  * scroll area, so a row pulled past its edge or sideways would grow it and
- * raise scrollbars mid-drag. A grid tile roams freely, since it can be
- * dropped into a folder outside its grid.
+ * raise scrollbars mid-drag. A grid tile follows the pointer anywhere in
+ * its shelf but stops at the shelf's edge: the shelf clips it, and a card
+ * cut off there read as broken. The pointer goes on alone to the folders and
+ * shelves in the column, which light up under it; the root class says it
+ * has left, so the column's targets show only then.
  */
 function followPointer(
   tile: HTMLElement | undefined,
@@ -663,8 +682,12 @@ function followPointer(
     return;
   }
   const box = tile.getBoundingClientRect();
-  const slotLeft = box.left - current.tx;
-  const slotTop = box.top - current.ty;
+  // The drawn box is scaled about the grab point (lifted, or shrunk over a
+  // target): undo that to find the slot, or a shrunk tile drifts off the
+  // pointer by the part of the grab offset the scale took away.
+  const scale = Number.parseFloat(getComputedStyle(tile).scale) || 1;
+  const slotLeft = box.left - current.tx - current.grabX * (1 - scale);
+  const slotTop = box.top - current.ty - current.grabY * (1 - scale);
   let tx = current.x - current.grabX - slotLeft;
   let ty = current.y - current.grabY - slotTop;
   const list = axis === 'y' ? tile.parentElement : null;
@@ -673,10 +696,30 @@ function followPointer(
     const top = list.getBoundingClientRect().top + list.clientTop;
     const bottom = top + list.clientHeight;
     ty = Math.max(top - slotTop, Math.min(ty, bottom - box.height - slotTop));
+  } else if (current.clip) {
+    const edge = current.clip.getBoundingClientRect();
+    const left = edge.left + current.clip.clientLeft;
+    const top = edge.top + current.clip.clientTop;
+    const right = left + current.clip.clientWidth;
+    const bottom = top + current.clip.clientHeight;
+    // The drawn box (lifted, or shrunk over a target) less the current
+    // translation: the same offset holds for the next translation.
+    const drawnLeft = box.left - current.tx;
+    const drawnTop = box.top - current.ty;
+    tx = clampInto(tx, left - drawnLeft, right - box.width - drawnLeft);
+    ty = clampInto(ty, top - drawnTop, bottom - box.height - drawnTop);
+    // The column lies to the shelf's left (a strip above it when narrow):
+    // only past those edges is the pointer heading for its targets.
+    document.documentElement.classList.toggle(
+      DRAGGING_OUT_ROOT_CLASS,
+      current.x < left || current.y < top
+    );
   }
   current.tx = tx;
   current.ty = ty;
-  tile.style.transform = `translate(${tx}px, ${ty}px)`;
+  // The translate property, not transform: it applies outside the tile's
+  // CSS scale, so a shrunk tile moves the full distance the pointer does.
+  tile.style.translate = `${tx}px ${ty}px`;
 }
 
 /** Disarms a timeout held in a ref, such as a dropped order's fallback. */
@@ -685,6 +728,16 @@ function clearTimer(timer: { current: number | null }) {
     window.clearTimeout(timer.current);
     timer.current = null;
   }
+}
+
+/** Keeps `value` inside the margins, or centred when there is no room. */
+function clampInto(value: number, min: number, max: number): number {
+  const low = min + CLIP_MARGIN_PX;
+  const high = max - CLIP_MARGIN_PX;
+  if (low > high) {
+    return (min + max) / 2;
+  }
+  return Math.max(low, Math.min(value, high));
 }
 
 function scrollStep(depth: number): number {
@@ -702,6 +755,20 @@ function scrollParent(element: HTMLElement): HTMLElement | null {
       (overflowY === 'auto' || overflowY === 'scroll') &&
       node.scrollHeight > node.clientHeight
     ) {
+      return node;
+    }
+  }
+  return null;
+}
+
+function clipParent(element: HTMLElement): HTMLElement | null {
+  for (
+    let node = element.parentElement;
+    node && node !== document.body;
+    node = node.parentElement
+  ) {
+    const { overflowX, overflowY } = getComputedStyle(node);
+    if (overflowX !== 'visible' || overflowY !== 'visible') {
       return node;
     }
   }

@@ -2111,9 +2111,7 @@ describe('StartScreen folders and selection', () => {
       list.getBoundingClientRect = () => rect(100, 90);
       Object.defineProperty(list, 'clientHeight', { value: 90 });
       row.getBoundingClientRect = () => {
-        const shift = /translate\([^,]+,\s*(-?[\d.]+)px\)/.exec(
-          row.style.transform
-        );
+        const shift = /^\S+\s+(-?[\d.]+)px$/.exec(row.style.translate);
         return rect(100 + (shift ? Number(shift[1]) : 0), 28);
       };
       const original = document.elementFromPoint;
@@ -2136,13 +2134,13 @@ describe('StartScreen folders and selection', () => {
         // bottom edge and does not leave the column sideways.
         moveTo(400, 600);
         expect(row).toHaveClass('is-dragging');
-        expect(row.style.transform).toBe('translate(0px, 62px)');
+        expect(row.style.translate).toBe('0px 62px');
         // Far above: it stops at the top edge.
         moveTo(-50, -300);
-        expect(row.style.transform).toBe('translate(0px, 0px)');
+        expect(row.style.translate).toBe('0px 0px');
         // Inside the list it still follows the pointer.
         moveTo(20, 140);
-        expect(row.style.transform).toBe('translate(0px, 30px)');
+        expect(row.style.translate).toBe('0px 30px');
         act(() => {
           window.dispatchEvent(
             new PointerEvent('pointerup', {
@@ -2157,7 +2155,7 @@ describe('StartScreen folders and selection', () => {
       }
       // Released over no other row: nothing moves, and the row lets go.
       fireEvent.click(link);
-      expect(row.style.transform).toBe('');
+      expect(row.style.translate).toBe('');
       expect(rowNames()).toEqual(['Alpha', 'Bravo', 'Charlie']);
     });
   });
