@@ -1,15 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { buildConfigurationRowWith } from '@openzcad/document-core';
+import type { GeometryReadyState, ProjectDocument } from '@openzcad/shared';
 import {
-  buildRecordIsClean,
-  type GeometryReadyState,
-  type ProjectDocument
-} from '@openzcad/shared';
-import { geometryContentKey } from '../worker/exactRebuildCache';
-import {
-  resolvedForDisplay,
-  type SolveSketch
-} from './sketch/parameterResolve';
+  NO_COMPONENT_ROWS,
+  pendingComponentRows,
+  type AssemblyComponentRows
+} from './assembly/componentRows';
+import type { InterferenceRows } from './assembly/interferenceRows';
+import type {
+  ConfigurationRowFailure,
+  ConfigurationRowHealth
+} from './configurationRowHealth';
 
 /**
  * F06 slice 4: configuration rows shown beside the active one. A view or an
@@ -69,6 +68,12 @@ export interface ConfigurationRowGeometry {
    */
   errors: ReadonlyMap<string, string>;
   /**
+   * The rows in `errors` whose row build failed, with the step and the
+   * reason (`ConfigurationRowFailure`); a row that failed otherwise (the
+   * worker could not take it) is in `errors` alone.
+   */
+  failures?: ReadonlyMap<string, ConfigurationRowFailure>;
+  /**
    * `geometryContentKey` of the live document, or '' while no row is named.
    * A build whose own key differs is the last good one kept on screen.
    */
@@ -95,7 +100,8 @@ export function currentConfigurationRow(
 
 export type BuildRowGeometry = (
   document: ProjectDocument,
-  options: { signal: AbortSignal }
+  /** `background`: a row's background check, run behind all other work. */
+  options: { signal: AbortSignal; background?: boolean }
 ) => Promise<GeometryReadyState>;
 
 /** The rows to build: named, in the table, not the active one, once each. */
@@ -136,357 +142,88 @@ export function displayedConfigurationRowIds(
   ];
 }
 
-/** One row's document with its geometry, or the reason it has none. */
-export async function buildConfigurationRow(
-  document: ProjectDocument,
-  rowId: string,
-  build: BuildRowGeometry,
-  signal: AbortSignal,
-  /** Solves the sketches the row's parameter values drive, for display. */
-  solve?: SolveSketch
-): Promise<ProjectDocument> {
-  return (
-    await buildConfigurationRowState(document, rowId, build, signal, solve)
-  ).document;
+/**
+ * F06 (#2463): what `ConfigurationRowsHost` reports to App: the rows built
+ * beside the active one, each row's health, and, while Assemble is open
+ * (`assemble`), what it draws for its pinned parts and what an
+ * interference result beside them is of; all of `document`.
+ */
+export interface ConfigurationRowsReport {
+  document: ProjectDocument | null;
+  geometry: ConfigurationRowGeometry;
+  health: ReadonlyMap<string, ConfigurationRowHealth>;
+  assemble: boolean;
+  componentRows: AssemblyComponentRows;
+  interference?: InterferenceRows;
+}
+
+export const NO_CONFIGURATION_ROWS: ConfigurationRowGeometry = {
+  builds: new Map(),
+  errors: new Map(),
+  contentKey: ''
+};
+
+/**
+ * The rows App draws from for `document` (null while no workspace draws
+ * another row). A report of another document (the one render before the
+ * host reports again) keeps its builds drawn, as the last good ones of
+ * their rows, but none of it is current: no build, error or failure is
+ * taken as `document`'s.
+ */
+export function reportedConfigurationRows(
+  report: ConfigurationRowsReport | null,
+  document: ProjectDocument | null
+): ConfigurationRowGeometry {
+  if (!report || !document || report.document?.projectId !== document.projectId)
+    return NO_CONFIGURATION_ROWS;
+  return report.document === document
+    ? report.geometry
+    : { builds: report.geometry.builds, errors: new Map(), contentKey: '' };
+}
+
+const NO_ROW_HEALTH: ReadonlyMap<string, ConfigurationRowHealth> = new Map();
+
+/**
+ * What Assemble draws for its pinned parts in `document` (null outside
+ * Assemble). Until the host reports for Assemble, every pinned part is
+ * left out as still being built. A report of another state of the same
+ * model (the one render before the host reports again) is drawn as it
+ * stands: each part from its own row, never from the active one.
+ */
+export function reportedComponentRows(
+  report: ConfigurationRowsReport | null,
+  document: ProjectDocument | null,
+  /** Why the host is not there to report (its chunk did not load). */
+  stalled?: string
+): AssemblyComponentRows {
+  if (!document) return NO_COMPONENT_ROWS;
+  return report?.assemble && report.document?.projectId === document.projectId
+    ? report.componentRows
+    : pendingComponentRows(document, stalled);
 }
 
 /**
- * {@link buildConfigurationRow}, with whether the build is a stand-in: its
- * own record (`GeometryReadyState.featureWarnings`, which the document does
- * not keep) was not clean, or it waited on a font or a source. `waiting`
- * says which: only then can the same row build otherwise.
+ * AS04: the pinned rows an interference result in `document` is of (null
+ * outside Assemble), only from a report of `document` itself; until then
+ * a result beside a pinned part is not final.
  */
-export async function buildConfigurationRowState(
-  document: ProjectDocument,
-  rowId: string,
-  build: BuildRowGeometry,
-  signal: AbortSignal,
-  solve?: SolveSketch
-): Promise<{ document: ProjectDocument; standIn: boolean; waiting: boolean }> {
-  // The one row build: an export's and an interference check's pinned rows
-  // are built by the same steps in the kernel adapter (`withRowBuild`).
-  const result = await buildConfigurationRowWith(document, rowId, {
-    ...(solve
-      ? {
-          solve: (source, applied) =>
-            resolvedForDisplay(source, applied, solve, signal)
-        }
-      : {}),
-    build: async (row) => {
-      signal.throwIfAborted();
-      const ready = await build(row, { signal });
-      return {
-        built: ready,
-        clean: buildRecordIsClean(ready.featureWarnings),
-        waiting: ready.waiting === true
-      };
-    },
-    rethrow: () => signal.aborted
-  });
-  switch (result.kind) {
-    case 'failed':
-      // Assemble lists the row as refused, with the reason; it draws no
-      // geometry for it.
-      throw result.error instanceof Error
-        ? result.error
-        : new Error(result.reason);
-    case 'stand-in':
-      return {
-        document: rowDocument(result.row, result.built),
-        standIn: true,
-        waiting: result.waiting
-      };
-    case 'built':
-      return {
-        document: rowDocument(result.row, result.built),
-        standIn: false,
-        waiting: false
-      };
-  }
-}
-
-function rowDocument(
-  row: ProjectDocument,
-  ready: GeometryReadyState
-): ProjectDocument {
-  // The active row's solve never stands in for this row's.
-  const { sketchGeometry: _activeGeometry, ...derived } = row.derived;
-  return {
-    ...row,
-    derived: {
-      ...derived,
-      // Display geometry: drawn, picked and measured, never weighed. A row's
-      // volume and mass come from its exact export or the Inspector's own
-      // request, so the analysis fields a preview build leaves out are never
-      // read from these.
-      bodyRepresentations:
-        ready.bodyRepresentations as ProjectDocument['derived']['bodyRepresentations'],
-      warnings: ready.warnings,
-      // The row's own attribution: Assemble's export scope reads which
-      // feature left a part unbuilt in its row (`exportRowDraw`). Session
-      // advice, as on the model: `attachDerivedState` would strip it.
-      ...(ready.featureWarnings
-        ? { featureWarnings: ready.featureWarnings }
-        : {}),
-      // The build's own solve: sketches tied to a linked projection are
-      // solved against the row's re-projected edge only here, so the
-      // overlays (`resolvedSketchDocument`) draw them where the solids are.
-      ...(ready.sketchGeometry ? { sketchGeometry: ready.sketchGeometry } : {})
-    }
-  };
-}
-
-export function useConfigurationRowGeometry(
+export function reportedInterferenceRows(
+  report: ConfigurationRowsReport | null,
   document: ProjectDocument | null,
-  rowIds: readonly (string | null | undefined)[],
-  build: BuildRowGeometry | null,
-  /**
-   * Whether the model itself is built. Rows wait for it: a row asked for
-   * while the worker is still building the model (just after a reload, say)
-   * would be dropped or refused, and is asked for again once it is ready.
-   */
-  ready = true,
-  /**
-   * Solves a sketch. A row's parameter values can drive a sketch the active
-   * row solved to other sizes; each row's build solves those again, so it
-   * shows the row's geometry rather than the active row's.
-   */
-  solve?: SolveSketch,
-  /**
-   * Builds each stand-in or refused row again when it changes: someone
-   * asked for a result beside the rows (Check, Sweep). Every change is a
-   * try. A clean row is never rebuilt for it, and a build under way is
-   * never stopped for it. Nobody waits for the retry: a row is read as it
-   * stands (`interferenceRows`).
-   */
-  retry = '',
-  /**
-   * Says a font or a source may have arrived, or the model built to other
-   * geometry. Like the model coming back built, a change of it is a
-   * recovery: a stand-in or refused row gets one such try per geometry, so
-   * a row that wedges the worker (whose restart lands fonts again) cannot
-   * restart it for ever.
-   */
-  recover = ''
-): ConfigurationRowGeometry {
-  // Row ids are opaque: the list is compared entry by entry, never joined
-  // into one string, so an id holding any character is built as itself.
-  const listed = configurationRowsToBuild(document, rowIds);
-  const wantedRef = useRef<readonly string[]>([]);
-  if (
-    listed.length !== wantedRef.current.length ||
-    listed.some((rowId, i) => rowId !== wantedRef.current[i])
-  )
-    wantedRef.current = listed;
-  const wanted = wantedRef.current;
-  // Only paid for while a row is named.
-  const contentKey = useMemo(
-    () => (document && wanted.length > 0 ? geometryContentKey(document) : ''),
-    [document, wanted]
-  );
-  const latest = useRef(document);
-  latest.current = document;
-  const solveRef = useRef(solve);
-  solveRef.current = solve;
-  const [state, setState] = useState<{
-    builds: Map<string, ConfigurationRowBuild>;
-    errors: Map<
-      string,
-      {
-        message: string;
-        contentKey: string;
-        retry: string;
-        epoch: number;
-        recoveries: number;
-      }
-    >;
-  }>(() => ({ builds: new Map(), errors: new Map() }));
-  const current = useRef(state);
-  current.current = state;
-  const retryRef = useRef(retry);
-  retryRef.current = retry;
-  // Whether the model is built, read as each row starts: a live rebuild
-  // (a font or a source recovering) holds off the next row, but never stops
-  // one under way.
-  const readyRef = useRef(ready);
-  // Counts the model coming back built (after a live rebuild or a worker
-  // restart): a row whose last try failed or stood in is tried again then,
-  // as when another try is asked for.
-  const readyEpoch = useRef(0);
-  const wasReady = useRef(ready);
-  const lastRecover = useRef(recover);
-  // The rows the last run named: a row named afresh (View reselecting it,
-  // say) is a new request, owed its tries again.
-  const named = useRef<readonly string[]>([]);
-  readyRef.current = ready;
-  // Starts whatever the rows of this geometry still need; the effect below
-  // sets it, and it is null while there is nothing to build for.
-  const pump = useRef<(() => void) | null>(null);
+  shown: AssemblyComponentRows
+): InterferenceRows | undefined {
+  if (!document) return undefined;
+  if (report?.assemble && report.document === document)
+    return report.interference;
+  return { notFinal: shown === NO_COMPONENT_ROWS ? null : 'loading' };
+}
 
-  useEffect(() => {
-    const document = latest.current;
-    if (!document || !build || wanted.length === 0) {
-      named.current = wanted;
-      return;
-    }
-    const rows = wanted;
-    // Each row's last build of this geometry: the `retry` it answered, and
-    // whether another try is worth it (a stand-in, or refused). A row
-    // already built for this geometry stays as it is.
-    type Landed = {
-      retry: string;
-      epoch: number;
-      recoveries: number;
-      again: boolean;
-    };
-    const landed = new Map<string, Landed>();
-    const before = named.current;
-    named.current = rows;
-    for (const rowId of rows) {
-      // A clean build stays; a stand-in or a failure of a row named afresh
-      // is tried again.
-      const fresh = !before.includes(rowId);
-      const held = current.current.builds.get(rowId);
-      const failed = current.current.errors.get(rowId);
-      if (held?.contentKey === contentKey && (!held.standIn || !fresh))
-        landed.set(rowId, {
-          retry: held.retry,
-          epoch: held.epoch,
-          recoveries: held.recoveries,
-          again: held.standIn
-        });
-      else if (failed?.contentKey === contentKey && !fresh)
-        landed.set(rowId, {
-          retry: failed.retry,
-          epoch: failed.epoch,
-          recoveries: failed.recoveries,
-          again: true
-        });
-    }
-    /** Whether the row's next try would be a recovery's, not a retry's. */
-    const recovering = (last: Landed) =>
-      last.retry === retryRef.current && last.epoch !== readyEpoch.current;
-    const due = (rowId: string) => {
-      const last = landed.get(rowId);
-      if (!last) return true;
-      if (!last.again) return false;
-      if (last.retry !== retryRef.current) return true;
-      return recovering(last) && last.recoveries < 1;
-    };
-    const abort = new AbortController();
-    let running = false;
-    // One row at a time. A retry that arrives while a row builds leaves
-    // that build alone: the loop reads `retry` again once it has landed.
-    const run = async () => {
-      if (running) return;
-      running = true;
-      try {
-        for (;;) {
-          if (abort.signal.aborted || !readyRef.current) return;
-          const rowId = rows.find(due);
-          if (rowId === undefined) return;
-          const answered = retryRef.current;
-          const epoch = readyEpoch.current;
-          const before = landed.get(rowId);
-          const recoveries =
-            before && recovering(before) ? before.recoveries + 1 : 0;
-          try {
-            const built = await buildConfigurationRowState(
-              document,
-              rowId,
-              build,
-              abort.signal,
-              solveRef.current
-            );
-            if (abort.signal.aborted) return;
-            landed.set(rowId, {
-              retry: answered,
-              epoch,
-              recoveries,
-              again: built.standIn
-            });
-            setState((current) => {
-              const builds = new Map(current.builds);
-              builds.set(rowId, {
-                ...built,
-                contentKey,
-                retry: answered,
-                epoch,
-                recoveries
-              });
-              const errors = new Map(current.errors);
-              errors.delete(rowId);
-              return { builds, errors };
-            });
-          } catch (error) {
-            if (abort.signal.aborted) return;
-            landed.set(rowId, {
-              retry: answered,
-              epoch,
-              recoveries,
-              again: true
-            });
-            setState((current) => {
-              const builds = new Map(current.builds);
-              builds.delete(rowId);
-              const errors = new Map(current.errors);
-              errors.set(rowId, {
-                message:
-                  error instanceof Error
-                    ? error.message
-                    : 'The configuration could not be built.',
-                contentKey,
-                retry: answered,
-                epoch,
-                recoveries
-              });
-              return { builds, errors };
-            });
-          }
-        }
-      } finally {
-        running = false;
-      }
-    };
-    pump.current = () => void run();
-    void run();
-    return () => {
-      pump.current = null;
-      abort.abort();
-    };
-  }, [contentKey, build, wanted]);
-
-  // Another try was asked for, or the model is built again: the rows that
-  // are not being built take it up now, and the one that is, when it lands.
-  useEffect(() => {
-    if (ready && !wasReady.current) readyEpoch.current += 1;
-    if (recover !== lastRecover.current) readyEpoch.current += 1;
-    wasReady.current = ready;
-    lastRecover.current = recover;
-    if (ready) pump.current?.();
-  }, [retry, recover, ready]);
-
-  // Rows no longer named, or of another project, are not shown.
-  return useMemo(() => {
-    const keep = new Set(wanted);
-    const builds = new Map(
-      [...state.builds].filter(
-        ([rowId, entry]) =>
-          keep.has(rowId) && entry.document.projectId === document?.projectId
-      )
-    );
-    // The content key holds the project id, so an error of another state
-    // or project is never this one's.
-    const errors = new Map(
-      [...state.errors]
-        .filter(
-          ([rowId, entry]) =>
-            keep.has(rowId) &&
-            contentKey !== '' &&
-            entry.contentKey === contentKey
-        )
-        .map(([rowId, entry]) => [rowId, entry.message] as const)
-    );
-    return { builds, errors, contentKey };
-  }, [state, wanted, document?.projectId, contentKey]);
+/** Each row's health, only from a report of `document` itself. */
+export function reportedRowHealth(
+  report: ConfigurationRowsReport | null,
+  document: ProjectDocument | null
+): ReadonlyMap<string, ConfigurationRowHealth> {
+  return report && document && report.document === document
+    ? report.health
+    : NO_ROW_HEALTH;
 }

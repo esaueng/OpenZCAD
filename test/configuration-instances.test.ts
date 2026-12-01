@@ -24,10 +24,8 @@ import {
   type GeometryReadyState,
   type ProjectDocument
 } from '@openzcad/shared';
-import {
-  buildConfigurationRow,
-  configurationRowsToBuild
-} from '../apps/web/src/lib/configurationRowGeometry';
+import { configurationRowsToBuild } from '../apps/web/src/lib/configurationRowGeometry';
+import { buildConfigurationRow } from '../apps/web/src/lib/useConfigurationRowGeometry';
 
 /**
  * F06 slice 4: one configuration per assembly instance (schema v90). A

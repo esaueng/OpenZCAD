@@ -42,6 +42,7 @@ import {
   useAssemblyRuntime
 } from '../../lib/assembly/assemblyRuntime';
 import type { InterferenceRows } from '../../lib/assembly/interferenceRows';
+import type { AssemblyUnavailablePart } from '../../lib/assembly/componentRows';
 import {
   assemblyStatusChip,
   jointValueSummary,
@@ -59,7 +60,8 @@ import {
 import {
   AssemblyPositions,
   ComponentDetails,
-  JointDetails
+  JointDetails,
+  unavailablePartMessage
 } from './AssemblyDetails';
 import { AssemblyExplodedSection } from './AssemblyExplodedSection';
 import {
@@ -127,6 +129,22 @@ export interface AssemblyPanelProps {
    * interference result is tied to (`interferenceRows`).
    */
   interferenceRows?: InterferenceRows;
+  /**
+   * F06 (#2463): parts pinned to a configuration row that failed to build,
+   * by part id. The view leaves them out; their row says why.
+   */
+  unavailableParts?: ReadonlyMap<string, AssemblyUnavailablePart>;
+  /**
+   * F06 (#2463): parts pinned to a configuration row that is still being
+   * built, by part id. The view leaves them out until it lands rather than
+   * draw the active row in its place.
+   */
+  checkingParts?: ReadonlySet<string>;
+  /**
+   * Why the `checkingParts` cannot be built for now (the configuration
+   * rows did not load); they say it rather than "Checking".
+   */
+  checkingStalled?: string;
   /** AS04: a check or sweep was asked for (the view retries its rows). */
   onInterferenceCheckStart?(): void;
   /**
@@ -252,6 +270,9 @@ function AssemblyLists({
   checkInterference,
   checkInterferenceSweep,
   interferenceRows,
+  unavailableParts,
+  checkingParts,
+  checkingStalled,
   onInterferenceCheckStart,
   sections,
   touch = false
@@ -494,6 +515,7 @@ function AssemblyLists({
           <ul className="assembly-list">
             {set.components.map((component) => {
               const missing = bodyByComponent.get(component.id) === null;
+              const unavailable = unavailableParts?.get(component.id);
               const selected = selectedComponentIds.includes(component.id);
               const expanded = component.id === selectedComponentId;
               const role = solution.roles.get(component.id) ?? 'free';
@@ -565,6 +587,34 @@ function AssemblyLists({
                             <TriangleAlert size={12} aria-hidden="true" />
                             Body deleted
                           </span>
+                        ) : unavailable ? (
+                          <span
+                            className="assembly-row-flag"
+                            title={unavailablePartMessage(
+                              document,
+                              unavailable
+                            )}
+                          >
+                            <TriangleAlert size={12} aria-hidden="true" />
+                            Not built
+                          </span>
+                        ) : checkingParts?.has(component.id) ? (
+                          checkingStalled ? (
+                            <span
+                              className="assembly-row-flag"
+                              title={checkingStalled}
+                            >
+                              <TriangleAlert size={12} aria-hidden="true" />
+                              Not loaded
+                            </span>
+                          ) : (
+                            <span
+                              className="assembly-row-value"
+                              title="Its configuration is still being built; the part shows once it is"
+                            >
+                              Checking
+                            </span>
+                          )
                         ) : role === 'driven' && via ? (
                           <span className="assembly-row-value">{via}</span>
                         ) : role === 'free' ? (
@@ -595,6 +645,7 @@ function AssemblyLists({
                     <ComponentDetails
                       {...detailProps}
                       component={component}
+                      {...(unavailable ? { unavailable } : {})}
                       {...(touch
                         ? {
                             onRename: () =>

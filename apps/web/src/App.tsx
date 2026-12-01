@@ -225,6 +225,7 @@ import {
   type ComponentProps,
   type JSXElementConstructor
 } from 'react';
+import { useRetryingImport } from './hooks/useRetryingImport';
 import { ExportDialogBoundary } from './components/ExportDialogBoundary';
 import {
   Box,
@@ -319,8 +320,6 @@ import {
   findBodyNode,
   listObjectFolders,
   getParameterHiddenBodyIds,
-  assemblyRowDraw,
-  assemblyRowDrawnParts,
   findFeature,
   standardPartHoleSource,
   findSketch,
@@ -904,11 +903,13 @@ import {
 import { sharedDocumentOnRow } from './lib/sharedConfiguration';
 import {
   currentConfigurationRow,
-  displayedConfigurationRowIds,
-  useConfigurationRowGeometry,
-  type BuildRowGeometry
+  reportedComponentRows,
+  reportedConfigurationRows,
+  reportedInterferenceRows,
+  reportedRowHealth,
+  type BuildRowGeometry,
+  type ConfigurationRowsReport
 } from './lib/configurationRowGeometry';
-import { interferenceRows } from './lib/assembly/interferenceRows';
 import type {
   ExportProgress,
   MeshExportDialogFormat,
@@ -1625,6 +1626,13 @@ function MoveOverlay(props: ComponentProps<typeof LazyMoveOverlay>) {
     </ErrorBoundary>
   );
 }
+// F06 (#2463): the configuration rows built beside the active one and each
+// row's background check, which draw nothing themselves; loaded once a model
+// has a configuration table (`useRetryingImport`). Until it loads no row is
+// built, and Assemble shows its pinned parts as not built yet, never as the
+// model's; a load that fails is tried again, and the parts say so.
+const loadConfigurationRowsHost = () =>
+  import('./components/ConfigurationRowsHost');
 // The compact workspace's View and Tweak trays (U12 slice 7): loaded only
 // where the compact workspace is in force, off the entry chunk.
 const LazyCompactModeTray = lazyWithStaleChunkNotice(
@@ -8504,8 +8512,12 @@ export function App() {
   const [viewerRowId, setViewerRowId] = useState<string | null>(null);
   if (viewerRowId !== null && !viewMode) setViewerRowId(null);
   const solveConfigurationRowSketch = useCallback(
-    (rowDocument: ProjectDocument, sketchId: SketchId) =>
-      geometryRef.current.solveSketch(rowDocument, sketchId),
+    (
+      rowDocument: ProjectDocument,
+      sketchId: SketchId,
+      options?: { signal?: AbortSignal; background?: boolean }
+    ): Promise<SketchSolveOutcome> =>
+      geometryRef.current.solveSketch(rowDocument, sketchId, options),
     []
   );
   const buildConfigurationRowGeometry = useCallback<BuildRowGeometry>(
@@ -8531,27 +8543,62 @@ export function App() {
   );
   const configurationRowRetry = String(interferenceChecks);
   const configurationRowRecover = `${geometry.fontsArrived}:${liveBuildFingerprint}`;
-  // Rows named by this view and, in Assemble, by each component. STEP and
-  // IGES build no row here: they read the kernel's plan on demand.
-  const configurationRows = useConfigurationRowGeometry(
-    viewMode || assembleMode ? (doc ?? null) : null,
-    displayedConfigurationRowIds(doc ?? null, {
-      viewRowId: viewMode ? viewerRowId : null,
-      assemble: assembleMode
-    }),
-    buildConfigurationRowGeometry,
-    exactGeometryReady,
-    solveConfigurationRowSketch,
-    configurationRowRetry,
-    configurationRowRecover
+  /**
+   * F06: the rows named by this view and, in Assemble, by each component,
+   * built beside the active one, and (#2463) each row's health for the
+   * table and the parts pinned to it, checked in the background once an
+   * edit settles. `ConfigurationRowsHost` runs both and reports here; only
+   * a report of this very document is current. STEP and IGES build no row
+   * here: they read the kernel's plan on demand.
+   */
+  const [configurationRowsReport, setConfigurationRowsReport] =
+    useState<ConfigurationRowsReport | null>(null);
+  const configurationRowsHost = useRetryingImport(
+    Boolean(doc?.configurations),
+    loadConfigurationRowsHost,
+    doc?.projectId
+  );
+  // The host did not load: what it would report is not there, and is said.
+  const configurationRowsStalled =
+    configurationRowsHost.failed && !configurationRowsHost.module
+      ? 'The configurations could not be loaded. Trying again…'
+      : undefined;
+  const configurationRows = useMemo(
+    () =>
+      reportedConfigurationRows(
+        configurationRowsReport,
+        viewMode || assembleMode ? (doc ?? null) : null
+      ),
+    [configurationRowsReport, viewMode, assembleMode, doc]
+  );
+  const configurationRowHealth = reportedRowHealth(
+    configurationRowsReport,
+    doc ?? null
+  );
+  /**
+   * F06: Assemble parts that show another configuration
+   * (`assemblyComponentRows`): each drawn from its own row, and a part
+   * whose row is still being built, or failed to build, left out and named,
+   * never drawn from the active row.
+   */
+  const componentRows = useMemo(
+    () =>
+      reportedComponentRows(
+        configurationRowsReport,
+        assembleMode ? (doc ?? null) : null,
+        configurationRowsStalled
+      ),
+    [configurationRowsReport, assembleMode, doc, configurationRowsStalled]
   );
   /** AS04: the pinned rows as drawn, which an interference result is of. */
   const assemblyInterferenceRows = useMemo(
     () =>
-      assembleMode && doc
-        ? interferenceRows(doc, configurationRows)
-        : undefined,
-    [assembleMode, doc, configurationRows]
+      reportedInterferenceRows(
+        configurationRowsReport,
+        assembleMode ? (doc ?? null) : null,
+        componentRows
+      ),
+    [configurationRowsReport, assembleMode, doc, componentRows]
   );
   /** The row View shows in place of the active one, once it is built. */
   const viewerRowDocument =
@@ -11327,40 +11374,6 @@ export function App() {
       viewerRowDocument
     ]
   );
-  /**
-   * F06: Assemble parts that show another configuration. `swaps` maps the
-   * live body a part stands for to that row's body, drawn at the part's
-   * place, or to null when the row does not build it (suppressed, hidden or
-   * consumed there). `added` holds a part's row body when the active row
-   * builds no body for it at all. Membership is read from the current
-   * assembly, never from the cached row, which only lends its geometry.
-   */
-  const componentRows = useMemo(() => {
-    const swaps = new Map<string, BodyRepresentation | null>();
-    const added: BodyRepresentation[] = [];
-    if (!assembleMode || !doc || configurationRows.builds.size === 0)
-      return { swaps, added, draw: NO_ROW_DRAW };
-    // `assemblyRowDrawnParts` decides what each part draws; an export reads
-    // the same answer (`exportDraw`), so a file cannot differ from this.
-    const parts = assemblyRowDrawnParts(
-      doc,
-      (rowId) => configurationRows.builds.get(rowId)?.document
-    ).filter((part) => !part.pending);
-    for (const part of parts) {
-      const shown =
-        part.rowBodyId !== null
-          ? configurationRows.builds.get(part.rowId)?.document.derived
-              .bodyRepresentations[part.rowBodyId]
-          : undefined;
-      if (part.liveBodyId !== null)
-        swaps.set(
-          part.liveBodyId,
-          shown ? { ...shown, bodyId: part.liveBodyId } : null
-        );
-      else if (shown) added.push(shown);
-    }
-    return { swaps, added, draw: assemblyRowDraw(parts) };
-  }, [assembleMode, configurationRows.builds, doc]);
   /**
    * The document the viewport draws in Assemble while parts show other
    * rows: the model's own, with the bodies only those rows build, so the
@@ -42601,6 +42614,16 @@ export function App() {
     configurationTable: {
       configurations: configurationView,
       features,
+      // F06 (#2463): each row's health, checked as the model is edited.
+      rowHealth: configurationRowHealth,
+      onRevealRowIssue: (featureId) => {
+        const node = doc
+          ? listNodesByKind(doc, 'feature').find(
+              (feature) => feature.featureId === featureId
+            )
+          : undefined;
+        if (node) handleSelectFeatureFromTree(node.id, false);
+      },
       onExportRow: handleExportConfigurationRow,
       // #2097, #2102: each row's STEP reads the kernel's plan of that row's
       // export once its selector is opened, gated as File and the palette
@@ -43211,6 +43234,11 @@ export function App() {
               checkInterferenceSweep: geometry.assemblyInterferenceSweep,
               ...(assemblyInterferenceRows
                 ? { interferenceRows: assemblyInterferenceRows }
+                : {}),
+              unavailableParts: componentRows.unavailable,
+              checkingParts: componentRows.checking,
+              ...(componentRows.stalled
+                ? { checkingStalled: componentRows.stalled }
                 : {}),
               onInterferenceCheckStart: noteInterferenceCheck
             }}
@@ -45139,6 +45167,11 @@ export function App() {
                 checkInterferenceSweep={geometry.assemblyInterferenceSweep}
                 {...(assemblyInterferenceRows
                   ? { interferenceRows: assemblyInterferenceRows }
+                  : {})}
+                unavailableParts={componentRows.unavailable}
+                checkingParts={componentRows.checking}
+                {...(componentRows.stalled
+                  ? { checkingStalled: componentRows.stalled }
                   : {})}
                 onInterferenceCheckStart={noteInterferenceCheck}
               />
@@ -47125,6 +47158,24 @@ export function App() {
     <DisplayUnitsProvider units={doc ? documentDisplayUnits(doc) : null}>
       {workspace}
       {shareDestination}
+      {doc?.configurations && configurationRowsHost.module && (
+        <configurationRowsHost.module.default
+          document={doc}
+          shown={viewMode || assembleMode}
+          viewRowId={viewMode ? viewerRowId : null}
+          assemble={assembleMode}
+          build={buildConfigurationRowGeometry}
+          solve={solveConfigurationRowSketch}
+          ready={exactGeometryReady}
+          retry={configurationRowRetry}
+          recover={configurationRowRecover}
+          resources={String(geometry.fontsArrived)}
+          {...(geometry.foregroundWork
+            ? { foreground: geometry.foregroundWork }
+            : {})}
+          onReport={setConfigurationRowsReport}
+        />
+      )}
     </DisplayUnitsProvider>
   );
 }

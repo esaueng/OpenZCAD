@@ -13,6 +13,7 @@ import { useGeometryWorker } from './useGeometryWorker';
 import { ProjectionSender } from '../lib/projectionStream';
 import { STALE_CHUNK_MESSAGE } from '../lib/staleChunk';
 import { geometryContentKey } from '../worker/exactRebuildCache';
+import { isWorkerDown, isWorkerOutage } from '../lib/backgroundWork';
 
 class FakeWorker {
   static instances: FakeWorker[] = [];
@@ -598,6 +599,93 @@ describe('useGeometryWorker', () => {
       })
     ).rejects.toMatchObject({ name: 'AbortError' });
     expect(worker.postMessage).toHaveBeenCalledTimes(posts);
+  });
+  it('drops a cancelled background solve in the worker before the user’s own solve is posted', async () => {
+    installWorker();
+    const document = createProjectDocument('Rows', toUserId('user'));
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    const worker = FakeWorker.instances[0]!;
+    const foreground = result.current.foregroundWork!;
+    // A configuration row's check, which gives way to the user's solves.
+    const check = new AbortController();
+    const unsubscribe = foreground.subscribe(() => {
+      if (foreground.busy()) check.abort();
+    });
+    const background = result.current.solveSketch(document, 'sk_row' as never, {
+      signal: check.signal,
+      background: true
+    });
+    expect(foreground.busy()).toBe(false);
+    const queued = worker.postMessage.mock.calls.at(-1)![0] as {
+      requestId: string;
+    };
+    // Marked, so the worker runs it behind the user's work.
+    expect(queued).toMatchObject({
+      type: 'solve-sketch',
+      sketchId: 'sk_row',
+      background: true
+    });
+    // The user activates another row, whose sketch is solved.
+    const user = result.current.solveSketch(document, 'sk_user' as never);
+    expect(foreground.busy()).toBe(true);
+    await expect(background).rejects.toMatchObject({ name: 'AbortError' });
+    // The worker skips the queued check before it reaches the user's solve.
+    const posted = worker.postMessage.mock.calls
+      .slice(-2)
+      .map(([message]) => message as { type: string; requestId: string });
+    expect(posted[0]).toEqual({ type: 'cancel', requestId: queued.requestId });
+    expect(posted[1]).toMatchObject({
+      type: 'solve-sketch',
+      sketchId: 'sk_user'
+    });
+    const outcome = { converged: true } as never;
+    act(() => {
+      worker.emit({
+        type: 'solve-sketch',
+        ok: true,
+        requestId: posted[1]!.requestId,
+        outcome
+      });
+    });
+    await expect(user).resolves.toBe(outcome);
+    expect(foreground.busy()).toBe(false);
+    unsubscribe();
+  });
+  it('rejects what a closing worker leaves as an outage, never the request’s own failure', async () => {
+    installWorker();
+    const document = createProjectDocument('Rows', toUserId('user'));
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result, unmount } = renderHook(() => useGeometryWorker(host));
+    const solve = result.current.solveSketch(document, 'sk_row' as never, {
+      background: true
+    });
+    const preview = result.current.previewGeometry(document, {
+      signal: new AbortController().signal
+    });
+    unmount();
+    await expect(solve).rejects.toSatisfy(isWorkerOutage);
+    await expect(preview).rejects.toSatisfy(isWorkerOutage);
+    // Closed with the page: not the worker going down under the request.
+    await expect(solve).rejects.not.toSatisfy(isWorkerDown);
+  });
+  it('says the worker went down under what was in flight when it crashed', async () => {
+    installWorker();
+    const document = createProjectDocument('Rows', toUserId('user'));
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    const preview = result.current.previewGeometry(document, {
+      signal: new AbortController().signal,
+      background: true
+    });
+    expect(
+      FakeWorker.instances[0]!.postMessage.mock.calls.at(-1)![0]
+    ).toMatchObject({ type: 'preview-geometry', background: true });
+    const rejected = expect(preview).rejects.toSatisfy(isWorkerDown);
+    await act(async () => {
+      FakeWorker.instances[0]!.onerror?.({} as ErrorEvent);
+    });
+    await rejected;
   });
   it('only prepares pattern meshes for the current document or a pending preview', async () => {
     installWorker();

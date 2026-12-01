@@ -41,9 +41,15 @@ import { isFeatureSuppressed, ownEntry } from '@openzcad/shared';
 import { solveStatusLabel, solvedSketchUpdates } from './applySolve';
 import { sketchesDrivenByParameterEdit } from './constraints';
 
+/**
+ * Solves one sketch. `signal`, when given, drops the solve once the caller
+ * has left (a configuration row's background check, cancelled): a solve
+ * still queued in the worker never runs.
+ */
 export type SolveSketch = (
   document: ProjectDocument,
-  sketchId: SketchId
+  sketchId: SketchId,
+  options?: { signal?: AbortSignal }
 ) => Promise<SketchSolveOutcome>;
 
 export type ParameterResolveOutcome =
@@ -130,7 +136,9 @@ export async function resolveSketchesForValueChange(
     solve,
     isCurrent
   );
-  if (!solved?.ok) return solved;
+  if (!solved) return null;
+  if (!solved.ok)
+    return { ok: false, sketch: solved.sketch, reason: solved.reason };
   return {
     ok: true,
     document: solved.document,
@@ -150,23 +158,27 @@ async function solveDrivenSketches(
   sketches: readonly SketchNode[],
   after: ProjectDocument,
   solve: SolveSketch,
-  isCurrent: () => boolean
+  isCurrent: () => boolean,
+  signal?: AbortSignal
 ): Promise<
   | { ok: true; document: ProjectDocument; updates: SketchObjectUpdateInput[] }
-  | { ok: false; sketch: SketchNode; reason: string }
+  | { ok: false; sketch: SketchNode; reason: string; status: string }
   | null
 > {
   let document = after;
   const updates: SketchObjectUpdateInput[] = [];
   for (const sketch of sketches) {
     if (!isCurrent()) return null;
-    const outcome = await solve(document, sketch.sketchId);
+    const outcome = await (signal
+      ? solve(document, sketch.sketchId, { signal })
+      : solve(document, sketch.sketchId));
     if (!isCurrent()) return null;
     if (!outcome.converged || outcome.rolledBack) {
       return {
         ok: false,
         sketch,
-        reason: `${sketch.name} is ${solveStatusLabel(outcome)}.`
+        reason: `${sketch.name} is ${solveStatusLabel(outcome)}.`,
+        status: solveStatusLabel(outcome)
       };
     }
     const moved = solvedSketchUpdates(document, sketch.sketchId, outcome);
@@ -239,7 +251,8 @@ export async function solvedConfigurationRow(
     solving,
     after,
     solve,
-    () => !signal?.aborted
+    () => !signal?.aborted,
+    signal
   );
   if (signal?.aborted) {
     const aborted = new Error('The build was cancelled.');
@@ -251,7 +264,8 @@ export async function solvedConfigurationRow(
   // leaves out by that sketch (`ConfigurationRowSketchSolve`).
   if (!outcome.ok)
     throw Object.assign(new Error(outcome.reason), {
-      sketchId: outcome.sketch.sketchId
+      sketchId: outcome.sketch.sketchId,
+      status: outcome.status
     });
   return {
     document: outcome.document,

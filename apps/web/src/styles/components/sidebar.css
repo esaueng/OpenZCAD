@@ -2076,7 +2076,94 @@ button.history-row-refused.is-reopen:focus-visible {
   width: 14ch;
 }
 
+/* Sized to show "Export…" whole beside the health icon; never shrinks. */
 .configuration-export {
-  max-width: 9ch;
+  flex: none;
+  width: 11.5ch;
   font-size: var(--fs-xs);
+}
+
+/* F06 (#2463): a row's health beside its name. Color is on the glyph only:
+   flat, no fill, so a failed row reads from its icon and its words. */
+.configuration-health {
+  width: 20px;
+  height: 20px;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  padding: 0;
+  color: var(--color-text-subtle);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+}
+
+.configuration-health-slot {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+
+.configuration-health:hover {
+  background: var(--color-surface-hover);
+}
+
+.configuration-health.is-ok {
+  color: var(--color-success);
+}
+
+.configuration-health.is-stand-in {
+  color: var(--color-warning);
+}
+
+.configuration-health.is-failed {
+  color: var(--color-error);
+}
+
+/* Each row that fails or stands in, in words, under the table. */
+.configuration-health-list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-normal);
+}
+
+/* Icon, then the words; "Go to" under the words, never beside them. */
+.configuration-health-issue {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr);
+  align-items: start;
+  gap: 2px 6px;
+  color: var(--color-text);
+}
+
+.configuration-health-issue > svg {
+  margin-top: 2px;
+}
+
+.configuration-health-issue > span {
+  overflow-wrap: anywhere;
+}
+
+.configuration-health-issue.is-failed > svg {
+  color: var(--color-error);
+}
+
+.configuration-health-issue.is-stand-in > svg {
+  color: var(--color-warning);
+}
+
+.configuration-health-go {
+  grid-column: 2;
+  justify-self: start;
+  padding: 0;
+  color: var(--color-accent);
+  background: transparent;
+  border: 0;
+  font-size: var(--fs-xs);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
