@@ -1875,9 +1875,7 @@ function failedPinError(
         override.get(component.id) !== rowId
       )
         return true;
-      substituted.push(
-        rowSubstitution(document, component, rowId, 'failed', row.failure.reason)
-      );
+      substituted.push(rowSubstitution(document, component, rowId, row.failure));
       return false;
     }
   );
@@ -1904,13 +1902,7 @@ function failedPinError(
         return isTransientRowFailure(row)
           ? []
           : [
-              rowSubstitution(
-                document,
-                component,
-                rowId,
-                'failed',
-                row.failure.reason
-              )
+              rowSubstitution(document, component, rowId, row.failure)
             ];
       }),
       { cause: rows.failed.get(parts[0]!.rowId)!.failure.error }
@@ -1936,16 +1928,24 @@ function rowOverrideSet(
     : NO_ROW_OVERRIDE;
 }
 
-/** #2463: `component`, pinned to `rowId`, as an export substitutes it. */
+/**
+ * #2463: `component`, pinned to `rowId`, as an export substitutes it: a
+ * stand-in with no more than `failure`'s words, or a failed row with its
+ * stage and the sketch and solve status a failed solve names, so the app
+ * says it as the configuration table does (`describeRowHealth`).
+ */
 function rowSubstitution(
   document: ProjectDocument,
   component: Pick<AssemblyComponent, 'id' | 'name'>,
   rowId: string,
-  kind: RowSubstitution['kind'],
-  reason: string
+  failure: FailedConfigurationRow | string
 ): RowSubstitution {
   const rows = document.configurations?.rows ?? [];
   const activeRowId = document.configurations?.activeRowId;
+  const named = (typeof failure === 'string' ? null : failure.error) as {
+    sketchId?: unknown;
+    status?: unknown;
+  } | null;
   return {
     componentId: component.id,
     componentName: component.name,
@@ -1953,8 +1953,21 @@ function rowSubstitution(
     rowName: rows.find((row) => row.id === rowId)?.name ?? rowId,
     activeRowName:
       rows.find((row) => row.id === activeRowId)?.name ?? 'the model',
-    kind,
-    reason
+    ...(typeof failure === 'string'
+      ? { kind: 'stand-in' as const, reason: failure }
+      : {
+          kind: 'failed' as const,
+          reason: failure.reason,
+          failure: {
+            stage: failure.stage,
+            ...(typeof named?.sketchId === 'string'
+              ? { sketchId: named.sketchId }
+              : {}),
+            ...(typeof named?.status === 'string'
+              ? { status: named.status }
+              : {})
+          }
+        })
   };
 }
 
@@ -2016,7 +2029,6 @@ function pinnedRowGate(
       document,
       { id: part.componentId, name: part.componentName },
       part.rowId,
-      'stand-in',
       STAND_IN_ROW_REASON
     );
     if (override.get(part.componentId) === part.rowId) substituted.push(said);

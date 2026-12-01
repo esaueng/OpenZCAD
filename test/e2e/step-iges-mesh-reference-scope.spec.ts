@@ -513,7 +513,10 @@ test('STEP of a part pinned to a failing row is refused, naming the part, the ro
   page.on('download', (file) => downloads.push(file));
   await step.click();
   const offer = page.getByRole('dialog', { name: 'STEP export refused' });
-  await expect(offer.locator('#row-override-refusal')).toHaveText(said);
+  // The dialog says why as the configuration table does.
+  await expect(offer.locator('#row-override-refusal')).toHaveText(
+    `Export refused: Box is shown in configuration “Wide”, which cannot be built: its values can't be applied — Parameter "width": Unknown identifier "nosuch" in expression.`
+  );
   await expect(offer.getByRole('checkbox')).not.toBeChecked();
   await offer.getByRole('button', { name: 'Cancel' }).click();
   expect(downloads).toEqual([]);

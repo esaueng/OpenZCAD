@@ -39,6 +39,16 @@ export interface RowSubstitution {
   kind: 'failed' | 'stand-in';
   /** Why the row cannot be exported, in the refusal's words. */
   reason: string;
+  /**
+   * A failed row's build failure, for the app to say as the configuration
+   * table does: the stage it failed at and, for a sketch that could not be
+   * solved, the sketch and its solve status.
+   */
+  failure?: {
+    stage: 'apply' | 'solve' | 'build';
+    sketchId?: string;
+    status?: string;
+  };
 }
 
 /**

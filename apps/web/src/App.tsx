@@ -24509,6 +24509,7 @@ export function App() {
         format,
         refusal,
         parts,
+        document: doc,
         confirm: () =>
           again(parts.map(({ componentId, rowId }) => ({ componentId, rowId })))
       });

@@ -52,9 +52,6 @@ async function exportStep(page: Page) {
   await step.click();
 }
 
-const REFUSAL =
-  /^Export refused: Boss is shown in configuration “Large”, which cannot be built: /;
-
 test(
   'STEP refused for a part on a failed row exports the active row only when chosen, and says so in the file',
   { tag: '@ci-smoke' },
@@ -71,7 +68,10 @@ test(
     await exportStep(page);
     const dialog = page.getByRole('dialog', { name: 'STEP export refused' });
     await expect(dialog).toBeVisible(BUILT);
-    await expect(dialog.locator('#row-override-refusal')).toHaveText(REFUSAL);
+    // Said as the configuration table says it, not the solver's words.
+    await expect(dialog.locator('#row-override-refusal')).toHaveText(
+      "Export refused: Boss is shown in configuration “Large”, which cannot be built: sketch Distance can't be solved — constraints conflict."
+    );
     await expect(dialog.getByRole('listitem')).toHaveText([
       'Bosspinned to “Large”, which cannot be built. The file would hold it as in “Small”.'
     ]);

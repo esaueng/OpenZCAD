@@ -1,10 +1,13 @@
 import { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { TriangleAlert } from 'lucide-react';
+import { listFeaturesInOrder } from '@openzcad/document-core';
 import {
   rowSubstitutionList,
   type RowSubstitution
 } from '@openzcad/kernel-adapter/row-substitution';
+import type { FeatureNode, ProjectDocument } from '@openzcad/shared';
+import { describeRowHealth } from '../lib/configurationRowHealthWords';
 import { useModalFocus } from '../lib/useModalFocus';
 
 /**
@@ -23,6 +26,59 @@ export interface RowOverrideOffer {
   parts: readonly RowSubstitution[];
   /** Exports once, substituting exactly `parts`. */
   confirm(): void;
+  /**
+   * The document refused, whose features name a failed row's sketch as the
+   * configuration table names it (`describeRowHealth`).
+   */
+  document?: ProjectDocument | null;
+}
+
+/**
+ * Why `part`'s row cannot be built, in the configuration table's words
+ * less the row's name ("sketch Distance can't be solved — constraints
+ * conflict."), or the refusal's own words when the part carries no build
+ * failure (a stand-in, or a drawing view, already worded so).
+ */
+export function rowOverrideReason(
+  part: RowSubstitution,
+  features: readonly FeatureNode[]
+): string {
+  if (part.kind !== 'failed' || !part.failure) return part.reason;
+  const said = describeRowHealth(features, part.rowName, {
+    kind: 'failed',
+    failure: { ...part.failure, reason: part.reason }
+  });
+  const lead = `${part.rowName}: `;
+  return said.startsWith(lead) ? said.slice(lead.length) : said;
+}
+
+/**
+ * The refusal as the dialog says it: for parts whose rows failed to build,
+ * each row once with its parts and why, in the configuration table's words;
+ * otherwise the export's own refusal.
+ */
+export function rowOverrideRefusal(
+  offer: Pick<RowOverrideOffer, 'refusal' | 'parts'>,
+  features: readonly FeatureNode[]
+): string {
+  if (!offer.parts.some((part) => part.failure)) return offer.refusal;
+  const byRow = new Map<string, { names: string[]; part: RowSubstitution }>();
+  for (const part of offer.parts) {
+    const row = byRow.get(part.rowId) ?? { names: [], part };
+    row.names.push(part.componentName);
+    byRow.set(part.rowId, row);
+  }
+  return `Export refused: ${[...byRow.values()]
+    .map(({ names, part }) => {
+      const subject =
+        names.length === 1
+          ? `${names[0]} is`
+          : `${names.slice(0, -1).join(', ')} and ${names.at(-1)} are`;
+      return `${subject} shown in configuration “${part.rowName}”, which ${
+        part.kind === 'failed' ? 'cannot be built' : 'cannot be exported'
+      }: ${rowOverrideReason(part, features)}`;
+    })
+    .join(' ')}`;
 }
 
 /**
@@ -77,6 +133,7 @@ export function RowOverrideDialog({
   const [chosen, setChosen] = useState(false);
   useModalFocus(dialogRef, { autoFocus: true, initialFocusRef: cancelRef });
   const active = offer.parts[0]?.activeRowName ?? 'the active configuration';
+  const features = offer.document ? listFeaturesInOrder(offer.document) : [];
   const recordedIn = ROW_OVERRIDE_RECORDS[offer.format];
   // A sheet is drawn with the substitution first, then exported as any
   // format: its views, not parts, are substituted.
@@ -107,7 +164,7 @@ export function RowOverrideDialog({
           {offer.format} export refused
         </h2>
         <p id="row-override-refusal" className="export-dialog-scope">
-          {offer.refusal}
+          {rowOverrideRefusal(offer, features)}
         </p>
         <section aria-labelledby="row-override-parts">
           <h3 id="row-override-parts">

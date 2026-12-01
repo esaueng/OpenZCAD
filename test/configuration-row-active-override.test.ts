@@ -187,6 +187,12 @@ describe(
           kind: 'failed'
         })
       ]);
+      // The solve's sketch and status, for the configuration table's words
+      // ("sketch Distance can't be solved — …").
+      const failure = plan.substitutable?.[0]?.failure;
+      expect(failure?.stage).toMatch(/^(solve|build)$/);
+      expect(typeof failure?.sketchId).toBe('string');
+      expect(typeof failure?.status).toBe('string');
       const step = await refusalOf(
         adapter.exportExact('step', document, { rowId: null, bodyIds: [boss] })
       );

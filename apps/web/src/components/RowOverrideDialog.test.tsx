@@ -2,7 +2,12 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { RowSubstitution } from '@openzcad/kernel-adapter/row-substitution';
-import { RowOverrideDialog, type RowOverrideOffer } from './RowOverrideDialog';
+import type { ProjectDocument } from '@openzcad/shared';
+import {
+  RowOverrideDialog,
+  rowOverrideReason,
+  type RowOverrideOffer
+} from './RowOverrideDialog';
 
 const boss: RowSubstitution = {
   componentId: 'c_boss',
@@ -34,6 +39,60 @@ function offer(overrides: Partial<RowOverrideOffer> = {}): RowOverrideOffer {
     ...overrides
   };
 }
+
+/** A document whose one feature is the sketch Distance, `sk_distance`. */
+const withDistance = {
+  featureOrder: ['f_distance'],
+  nodes: {
+    n_distance: {
+      kind: 'feature',
+      featureId: 'f_distance',
+      name: 'Distance',
+      data: { featureKind: 'sketch', sketchId: 'sk_distance' }
+    }
+  }
+} as unknown as ProjectDocument;
+
+/** Boss as the kernel offers it: Large's sketch Distance did not solve. */
+const solved: RowSubstitution = {
+  ...boss,
+  reason: 'Distance is Constraints conflict.',
+  failure: {
+    stage: 'solve',
+    sketchId: 'sk_distance',
+    status: 'Constraints conflict'
+  }
+};
+
+describe('the override dialog says why as the configuration table does', () => {
+  it('words a failed solve with the health column’s formatter', () => {
+    const features = Object.values(withDistance.nodes) as never;
+    expect(rowOverrideReason(solved, features)).toBe(
+      "sketch Distance can't be solved — constraints conflict."
+    );
+    // A part with no build failure keeps the words it came with.
+    expect(rowOverrideReason(peg, features)).toBe(peg.reason);
+  });
+
+  it('shows the refusal in those words, never the solver’s “is Constraints conflict”', () => {
+    render(
+      <RowOverrideDialog
+        offer={offer({
+          refusal:
+            'Export refused: Boss is shown in configuration “Large”, which cannot be built: Distance is Constraints conflict.',
+          parts: [solved],
+          document: withDistance
+        })}
+        onClose={vi.fn()}
+      />
+    );
+    expect(
+      screen.getByRole('dialog', { name: 'STEP export refused' })
+    ).toHaveAccessibleDescription(
+      "Export refused: Boss is shown in configuration “Large”, which cannot be built: sketch Distance can't be solved — constraints conflict."
+    );
+  });
+});
 
 describe('RowOverrideDialog (#2463)', () => {
   it('states the refusal and exactly which parts would be substituted, with nothing chosen', () => {
