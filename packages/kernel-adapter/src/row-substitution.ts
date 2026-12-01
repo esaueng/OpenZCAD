@@ -118,3 +118,22 @@ export function rowSubstitutionList(parts: readonly RowSubstitution[]): string {
     ? (said[0] ?? '')
     : `${said.slice(0, -1).join(', ')} and ${said.at(-1)!}`;
 }
+
+/**
+ * `text` in printable ASCII, losing nothing: a backslash is written twice,
+ * and any other character outside printable ASCII as `\uXXXX` (UTF-16
+ * code units, so a character past U+FFFF is two), as JSON escapes it.
+ */
+export function asciiRecord(text: string): string {
+  let out = '';
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    out +=
+      code === 0x5c
+        ? '\\\\'
+        : code >= 0x20 && code <= 0x7e
+          ? text[index]!
+          : `\\u${code.toString(16).toUpperCase().padStart(4, '0')}`;
+  }
+  return out;
+}

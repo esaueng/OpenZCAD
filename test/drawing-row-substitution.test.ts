@@ -40,6 +40,7 @@ const front: RowSubstitution = {
   kind: 'failed',
   reason: 'Distance is over-constrained.'
 };
+const BS = String.fromCharCode(92);
 const lines = rowSubstitutionLines([front]);
 const FRONT_LINE =
   'Front view: pinned to configuration "Large", which cannot be built; exported using the active configuration "Small".';
@@ -89,7 +90,7 @@ describe('a drawing sheet exported using the active configuration (#2463)', () =
       sheetPageToPdf(substituted, sheet.name)
     );
     expect(pdf).toMatch(
-      /\/Subject \(Configuration substitution: [^)]*\) \/Keywords \(configuration substitution\)/
+      /\/Subject <FEFF[0-9A-F]+> \/Keywords \(configuration substitution\)/
     );
     expect(pdf).toContain(FRONT_LINE.slice(0, 40));
     const dxf = sheetPageToDxf(substituted);
@@ -98,6 +99,36 @@ describe('a drawing sheet exported using the active configuration (#2463)', () =
     );
     // The note is on the sheet's text layer too.
     expect(dxf).toContain('Front view: pinned to configuration');
+  });
+
+  it('keeps a name the print font cannot set, in every file (review P2)', () => {
+    const named = rowSubstitutionLines([
+      { ...front, componentName: 'Fr\u00f6nt \u2713 view', rowName: '\u5927' }
+    ]);
+    const substituted = page(named);
+    // SVG: the original text, as XML.
+    const svg = sheetPageToSvg(substituted, sheet.name);
+    const desc = /<desc>([^<]*)<\/desc>/.exec(svg)![1]!.replace(/&quot;/g, '"');
+    expect(desc).toBe(named.join('\n'));
+    // PDF: the subject as UTF-16BE, read back whole.
+    const pdf = new TextDecoder('latin1').decode(
+      sheetPageToPdf(substituted, sheet.name)
+    );
+    const hex = /\/Subject <FEFF([0-9A-F]*)>/.exec(pdf)![1]!;
+    const units: number[] = [];
+    for (let at = 0; at < hex.length; at += 4)
+      units.push(parseInt(hex.slice(at, at + 4), 16));
+    expect(String.fromCharCode(...units)).toBe(named.join(' '));
+    // DXF: ASCII comments, escaped as JSON reads them back.
+    const dxf = sheetPageToDxf(substituted);
+    const comment = dxf.split('\r\n')[3]!;
+    expect(comment).toMatch(/^[\x20-\x7e]*$/);
+    const decoded = comment.replace(
+      /\\(u[0-9A-F]{4}|\\)/g,
+      (_, escape: string) =>
+        escape === BS ? BS : String.fromCharCode(parseInt(escape.slice(1), 16))
+    );
+    expect(decoded).toBe(named[1]);
   });
 
   it('writes nothing of the kind without a substitution', () => {

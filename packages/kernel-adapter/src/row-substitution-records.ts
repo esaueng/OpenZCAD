@@ -15,6 +15,8 @@
 
 import type { MeshExportFormat } from './exact-shape-utils';
 
+import { asciiRecord } from './row-substitution';
+
 export { rowSubstitutionLines } from './row-substitution';
 
 const MESH_FORMAT_NAMES: Record<MeshExportFormat, string> = {
@@ -39,7 +41,7 @@ export const THREE_MF_SUBSTITUTION_METADATA = 'openzcad:ConfigurationSubstitutio
 
 function escapeXmlText(value: string): string {
   return value
-    .replace(/[^\t\n\r -퟿-�\u{10000}-\u{10ffff}]/gu, '')
+    .replace(/[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -105,7 +107,7 @@ export function recordIgesStartLines(
   const number = (value: number) =>
     String(value).padStart(7, zeroPadded ? '0' : ' ');
   const wrapped = lines.flatMap((line) => {
-    const ascii = line.replace(/[^\x20-\x7e]/g, '?');
+    const ascii = asciiRecord(line);
     const out: string[] = [];
     let rest = ascii;
     while (rest.length > IGES_DATA_COLUMNS) {

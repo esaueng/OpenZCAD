@@ -5254,52 +5254,76 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
    * geometry.
    */
   const { failedBodies, failedFeatures } = props;
-  const sourceFailures = useMemo((): {
+  /**
+   * #2463: the sheet's source failures twice over: as the sheet is (`real`:
+   * what Update, a pin move and a kept drawing are held to) and as the next
+   * export draws it (`drawn`: a substitution's rows drawn from the active
+   * row). A substitution is the export's alone: it never lets an Update,
+   * or a fence, past a row that cannot be built.
+   */
+  type SourceFailures = {
     failed: SheetFailedBody[];
     errors: SheetRowError[];
     unavailable?: { rowName: string; message: string }[];
+  };
+  const sourceFailureSets = useMemo((): {
+    real: SourceFailures;
+    drawn: SourceFailures;
   } => {
-    if (
-      !sheet ||
-      !status ||
-      (status.kind !== 'ready' &&
-        status.kind !== 'stale' &&
-        status.kind !== 'replaced')
-    )
-      return { failed: [], errors: [] };
-    const targets =
-      status.kind === 'replaced'
-        ? new Map(status.replacements.map(({ from, to }) => [from, to]))
-        : null;
-    const drawnIds = (ids: readonly BodyId[]) =>
-      targets ? ids.map((id) => targets.get(id) ?? id) : ids;
-    // The active build, held to the rule each other row's is, when a view
-    // draws it: a sheet whose views all draw other rows draws none of it.
-    const activeViews = activeRowSheet(sheet, drawnViewRows(sheet));
-    const active =
-      activeViews.views.length > 0
-        ? buildFailures(
-            drawnIds(sheetBodyIds(activeViews)),
-            { failed: failedBodies, failedFeatures },
-            (id) => bodies[id]?.name ?? 'A body'
-          )
-        : { failed: [], errors: [] };
-    // Each other row a view draws, once, in view order.
-    const rows = new Map<string, BodyId[]>();
-    for (const view of drawKeySheets.get(sheet.sheetId)?.views ?? []) {
-      const key = projectionViewCacheKey(view);
-      if (key) rows.set(key, [...(rows.get(key) ?? []), ...view.bodyIds]);
-    }
-    const inRows = rowBuildFailures(
-      [...rows].map(([key, ids]) => [key, drawnIds(ids)] as const),
-      liveRowBodies,
-      document,
-      (id, built) => built[id]?.name ?? bodies[id]?.name ?? 'A body'
+    const of = (
+      viewRows: (entry: DrawingSheet) => Map<DrawingViewId, string>,
+      keyed: ReadonlyMap<DrawingSheetId, DrawingSheet>
+    ): SourceFailures => {
+      if (
+        !sheet ||
+        !status ||
+        (status.kind !== 'ready' &&
+          status.kind !== 'stale' &&
+          status.kind !== 'replaced')
+      )
+        return { failed: [], errors: [] };
+      const targets =
+        status.kind === 'replaced'
+          ? new Map(status.replacements.map(({ from, to }) => [from, to]))
+          : null;
+      const drawnIds = (ids: readonly BodyId[]) =>
+        targets ? ids.map((id) => targets.get(id) ?? id) : ids;
+      // The active build, held to the rule each other row's is, when a view
+      // draws it: a sheet whose views all draw other rows draws none of it.
+      const activeViews = activeRowSheet(sheet, viewRows(sheet));
+      const active =
+        activeViews.views.length > 0
+          ? buildFailures(
+              drawnIds(sheetBodyIds(activeViews)),
+              { failed: failedBodies, failedFeatures },
+              (id) => bodies[id]?.name ?? 'A body'
+            )
+          : { failed: [], errors: [] };
+      // Each other row a view draws, once, in view order.
+      const rows = new Map<string, BodyId[]>();
+      for (const view of keyed.get(sheet.sheetId)?.views ?? []) {
+        const key = projectionViewCacheKey(view);
+        if (key) rows.set(key, [...(rows.get(key) ?? []), ...view.bodyIds]);
+      }
+      const inRows = rowBuildFailures(
+        [...rows].map(([key, ids]) => [key, drawnIds(ids)] as const),
+        liveRowBodies,
+        document,
+        (id, built) => built[id]?.name ?? bodies[id]?.name ?? 'A body'
+      );
+      return {
+        failed: [...active.failed, ...inRows.failed],
+        errors: [...active.errors, ...inRows.errors],
+        unavailable: inRows.unavailable
+      };
+    };
+    const real = of(
+      (entry) => viewConfigurationRows(entry, document),
+      keySheets
     );
     return {
-      failed: [...active.failed, ...inRows.failed],
-      errors: [...active.errors, ...inRows.errors],
-      unavailable: inRows.unavailable
+      real,
+      drawn: substituting ? of(drawnViewRows, drawKeySheets) : real
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -5309,10 +5333,13 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     failedFeatures,
     bodies,
     document.configurations,
+    keySheets,
     drawKeySheets,
     drawnViewRows,
+    substituting,
     liveRowBodies
   ]);
+  const sourceFailures = sourceFailureSets.real;
   const sourceFailure = sourceFailures.failed;
   /** #2463: what the sheet's file records of its substitution, if any. */
   const substitutionRecord = useMemo(
@@ -5331,6 +5358,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     sheetSourceFailureMessage(sourceFailure, step) ??
     sheetRowErrorMessage(rowErrors, step) ??
     rowsUnavailableMessage(sourceFailures.unavailable);
+  /** #2463: why the next export is held back, a substitution's rows aside. */
+  const exportSourceRefusal = (step: boolean): string | null => {
+    const { drawn } = sourceFailureSets;
+    return (
+      sheetSourceFailureMessage(drawn.failed, step) ??
+      sheetRowErrorMessage(drawn.errors, step) ??
+      rowsUnavailableMessage(drawn.unavailable)
+    );
+  };
   /**
    * Whether every other row the sheet on screen draws has been built, or
    * refused: what a row check waits for. True with no such row.
@@ -6611,7 +6647,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     // #2382: never the drawing of a failed feature's input; a kept drawing
     // of the earlier, sound model still exports, as outdated.
     const failure =
-      keptDrawing === null ? sourceRefusal(status?.kind !== 'ready') : null;
+      keptDrawing === null ? exportSourceRefusal(status?.kind !== 'ready') : null;
     if (failure) {
       props.onStatus(failure);
       return;
@@ -8276,7 +8312,12 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   // #2382: the model this sheet draws failed to rebuild. Without a kept
   // drawing of the earlier model, nothing on screen is the design.
   const sourceFailureReason = sourceRefusal(status.kind !== 'ready');
-  const failureBlocks = sourceFailureReason !== null && keptDrawing === null;
+  // #2463: the export alone reads the sheet as a substitution draws it;
+  // Update and the sheet's status read it as it is.
+  const exportFailureReason = substituting
+    ? exportSourceRefusal(status.kind !== 'ready')
+    : sourceFailureReason;
+  const failureBlocks = exportFailureReason !== null && keptDrawing === null;
   // A view that cannot be drawn (a section the kernel cannot cut, a model
   // that cannot be meshed) says so by name: it will not finish drawing.
   const refusedView = sheet.views.find(
@@ -8288,7 +8329,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       ? `${viewLabel(refusedView)} cannot be drawn: ${refusedState.message}`
       : null;
   const exportReason = failureBlocks
-    ? sourceFailureReason
+    ? exportFailureReason
     : !sheetReady
       ? message
       : refusalReason

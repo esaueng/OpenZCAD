@@ -115,13 +115,32 @@ function rowState(part: RowSubstitution): string {
     : 'where a feature failed to rebuild';
 }
 
+/** Each offer's own key: a new offer is a new dialog, never the last one's. */
+const offerKeys = new WeakMap<RowOverrideOffer, number>();
+let lastOfferKey = 0;
+
 /**
  * The offer: the refusal and the parts it names, then one unticked choice
  * to export them using the active configuration. Nothing is exported until
  * the box is ticked and the export button pressed; Cancel, the default,
  * leaves the refusal standing. The choice applies to this export only.
+ *
+ * Each offer is a dialog of its own (keyed by the offer): one that replaces
+ * an open offer starts unticked, Cancel focused, whatever the last showed.
  */
-export function RowOverrideDialog({
+export function RowOverrideDialog(props: {
+  offer: RowOverrideOffer;
+  onClose(): void;
+}) {
+  let key = offerKeys.get(props.offer);
+  if (key === undefined) {
+    key = ++lastOfferKey;
+    offerKeys.set(props.offer, key);
+  }
+  return <RowOverrideChoice key={key} {...props} />;
+}
+
+function RowOverrideChoice({
   offer,
   onClose
 }: {

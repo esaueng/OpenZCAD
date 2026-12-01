@@ -138,6 +138,30 @@ describe('RowOverrideDialog (#2463)', () => {
     expect(shown.confirm).toHaveBeenCalledOnce();
   });
 
+  it('starts a replacing offer unticked, Cancel focused (review P1)', async () => {
+    const user = userEvent.setup();
+    const first = offer();
+    const { rerender } = render(
+      <RowOverrideDialog offer={first} onClose={vi.fn()} />
+    );
+    await user.click(screen.getByRole('checkbox'));
+    expect(screen.getByRole('checkbox')).toBeChecked();
+    // A second refusal replaces the open offer.
+    const second = offer({ parts: [peg] });
+    rerender(<RowOverrideDialog offer={second} onClose={vi.fn()} />);
+    expect(
+      screen.getByRole('checkbox', {
+        name: 'Export using the active configuration for Peg (Wide)'
+      })
+    ).not.toBeChecked();
+    expect(
+      screen.getByRole('button', { name: 'Export STEP using “Small”' })
+    ).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    expect(first.confirm).not.toHaveBeenCalled();
+    expect(second.confirm).not.toHaveBeenCalled();
+  });
+
   it('offers no substitution for STL, which cannot record it', () => {
     const shown = offer({ format: 'STL', parts: [boss] });
     render(<RowOverrideDialog offer={shown} onClose={vi.fn()} />);

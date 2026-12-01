@@ -173,7 +173,14 @@ test('a drawing view on a failed row is drawn from the active row for one export
   await expect(pdf).toBeEnabled(BUILT);
   await pdf.click();
   const file = await text(await pending);
-  expect(file).toContain('/Subject (Configuration substitution: ');
+  // The subject is UTF-16 (a name keeps every character): read it back.
+  const subject = /\/Subject <FEFF([0-9A-F]*)>/.exec(file)?.[1] ?? '';
+  const units: number[] = [];
+  for (let at = 0; at < subject.length; at += 4)
+    units.push(parseInt(subject.slice(at, at + 4), 16));
+  expect(String.fromCharCode(...units)).toMatch(
+    /^Configuration substitution: .* Front view: pinned to configuration "Large"/
+  );
   expect(file).toContain('(Front view: pinned to configuration');
 
   // One export: the sheet is refused again afterwards.

@@ -2,7 +2,9 @@ import { createRequire } from 'node:module';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   addAssemblyComponents,
+  addConfigurationColumn,
   addPrimitiveFeature,
+  setConfigurationCell,
   addSketchConstraint,
   assemblyInterferenceOperands,
   attachDerivedState,
@@ -276,6 +278,58 @@ describe(
       const text = start.map((line) => line.slice(0, 72).trimEnd()).join(' ');
       expect(text).toContain(ROW_SUBSTITUTION_HEADING);
       expect(text).toContain(BOSS_LINE);
+    });
+
+    it('records no substitution for a part the file leaves out (review P2)', async () => {
+      // Boss is hidden in Small, the active row, and shown in Large, which
+      // fails: the export refuses and offers Boss. Substituted, Boss is
+      // written as Small has it, hidden: the file holds Stop alone, and
+      // must not claim to hold Boss.
+      const { document: base, boss, stop } = fixture();
+      const column = { kind: 'body', bodyId: boss } as const;
+      let document = addConfigurationColumn(base, { column });
+      document = setConfigurationCell(document, {
+        rowId: 'row_small',
+        column,
+        value: false
+      });
+      document = setConfigurationCell(document, {
+        rowId: 'row_large',
+        column,
+        value: true
+      });
+      const refusedPlan = await adapter.planExactExport(document, {
+        rowId: null,
+        bodyIds: [boss, stop]
+      });
+      expect(refusedPlan.substitutable?.map((part) => part.componentId)).toEqual(
+        ['c_boss']
+      );
+      const written = await adapter.exportExact('step', document, {
+        rowId: null,
+        bodyIds: [boss, stop],
+        activeRowFor: [BOSS]
+      });
+      expect(written.plan.bodyIds).toEqual([stop]);
+      expect(written.plan.substitutions).toBeUndefined();
+      expect(stepFileDescription(written.report.text)).toEqual([
+        'OpenZCAD STEP export'
+      ]);
+      let reported: readonly unknown[] = [];
+      const data = await adapter.exportMesh(document, [boss, stop], {
+        format: '3mf',
+        deflection: 0.2,
+        activeRowFor: [BOSS],
+        onSubstituted: (parts) => {
+          reported = parts;
+        }
+      });
+      // The package holds Stop alone.
+      expect(threeMfModel(data).match(/<object /g)).toHaveLength(1);
+      expect(reported).toEqual([]);
+      expect(
+        threeMfMetadata(threeMfModel(data)).has(THREE_MF_SUBSTITUTION_METADATA)
+      ).toBe(false);
     });
 
     it('refuses STL with the substitution chosen, which it could not record', async () => {

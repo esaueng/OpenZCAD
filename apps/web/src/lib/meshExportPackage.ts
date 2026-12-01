@@ -282,7 +282,7 @@ export interface MeshExportRequest {
    * #2463: the parts the user chose, for this one file, to write using the
    * active configuration. A package of files never substitutes.
    */
-  activeRowFor?: ActiveRowOverride[];
+  activeRowFor?: ActiveRowOverride[] | undefined;
   /** #2463: offers the parts a refusal names to substitute. */
   offer?(refusal: string, parts: readonly RowSubstitution[]): void;
 }

@@ -1865,17 +1865,20 @@ function failedPinError(
    * (`substituted`), unless its row failed only for this moment.
    */
   override: RowOverrideSet = NO_ROW_OVERRIDE
-): { error: Error | null; substituted: RowSubstitution[] } {
-  const substituted: RowSubstitution[] = [];
+): { error: Error | null; substituted: SubstitutedPart[] } {
+  const substituted: SubstitutedPart[] = [];
   const parts = failedPinParts(document, build, rows, scope).filter(
-    ({ component, rowId }) => {
+    ({ component, rowId, bodies }) => {
       const row = rows.failed.get(rowId)!;
       if (
         isTransientRowFailure(row) ||
         override.get(component.id) !== rowId
       )
         return true;
-      substituted.push(rowSubstitution(document, component, rowId, row.failure));
+      substituted.push({
+        part: rowSubstitution(document, component, rowId, row.failure),
+        bodies
+      });
       return false;
     }
   );
@@ -1909,6 +1912,27 @@ function failedPinError(
     ),
     substituted
   };
+}
+
+/**
+ * #2463: a part an export writes using the active configuration, with every
+ * body it may stand for (its own and its dependents, `failedPinCandidates`):
+ * the file records it only when one of them is written.
+ */
+interface SubstitutedPart {
+  part: RowSubstitution;
+  bodies: ReadonlySet<BodyId>;
+}
+
+/** #2463: the substituted parts a file of `written` holds, to record. */
+function writtenSubstitutions(
+  substituted: readonly SubstitutedPart[],
+  written: readonly BodyId[]
+): RowSubstitution[] {
+  const held = new Set(written);
+  return substituted
+    .filter(({ bodies }) => [...bodies].some((bodyId) => held.has(bodyId)))
+    .map(({ part }) => part);
 }
 
 /**
@@ -2004,7 +2028,7 @@ function pinnedRowGate(
   failures?: ExactExportFailureReader
 ): {
   draw: AssemblyRowDraw;
-  substituted: RowSubstitution[];
+  substituted: SubstitutedPart[];
   standInSubstitutable: RowSubstitution[];
 } {
   const pinned = failedPinError(document, build, rows, scope, override);
@@ -2031,8 +2055,17 @@ function pinnedRowGate(
       part.rowId,
       STAND_IN_ROW_REASON
     );
-    if (override.get(part.componentId) === part.rowId) substituted.push(said);
-    else standIns.push(said);
+    if (override.get(part.componentId) === part.rowId) {
+      const component = document.assembly?.components.find(
+        (entry) => entry.id === part.componentId
+      );
+      substituted.push({
+        part: said,
+        bodies: component
+          ? failedPinCandidates(document, component, part.liveBodyId)
+          : new Set([part.liveBodyId])
+      });
+    } else standIns.push(said);
   }
   if (pinned.error instanceof PinnedRowRefusalError)
     throw new PinnedRowRefusalError(
@@ -2043,8 +2076,8 @@ function pinnedRowGate(
   if (pinned.error) throw pinned.error;
   const left = new Set(
     substituted
-      .filter((part) => part.kind === 'stand-in')
-      .map((part) => part.componentId)
+      .filter(({ part }) => part.kind === 'stand-in')
+      .map(({ part }) => part.componentId)
   );
   if (left.size > 0)
     draw = assemblyExportDraw(document, build, rows, failures, left);
@@ -2599,7 +2632,21 @@ function assemblyExportBodyIds(
     const as = written.writtenAs.get(bodyId) ?? bodyId;
     if (!out.includes(as)) out.push(as);
   }
-  return { bodyIds: out, rowSolids: written.solids, substitutions: substituted };
+  // #2463: recorded only for parts the writers then write: they skip a
+  // body the model hides or consumes (`exportBodySolidsFor`).
+  const hidden = getParameterHiddenBodyIds(document);
+  return {
+    bodyIds: out,
+    rowSolids: written.solids,
+    substitutions: writtenSubstitutions(
+      substituted,
+      out.filter(
+        (bodyId) =>
+          written.solids.has(bodyId) ||
+          (!hidden.has(bodyId) && !build.consumed.has(bodyId))
+      )
+    )
+  };
 }
 
 /**
@@ -2762,9 +2809,11 @@ function exactExportSelectionIn(
     ? pinnedRowGate(document, build, rows, scope, override, failures)
     : null;
   const draw = gate?.draw ?? null;
-  const substitutions = gate?.substituted.length
-    ? { substitutions: gate.substituted }
-    : {};
+  // #2463: recorded only for the parts the file ends up holding.
+  const substitutionsIn = (written: readonly BodyId[]) => {
+    const said = gate ? writtenSubstitutions(gate.substituted, written) : [];
+    return said.length > 0 ? { substitutions: said } : {};
+  };
   const requested = scope
     ? [...new Set(scope)]
     : [
@@ -2855,7 +2904,7 @@ function exactExportSelectionIn(
       unbuilt: unbuilt[0] ?? null,
       heldOutNote: null,
       rowSolids,
-      ...substitutions,
+      ...substitutionsIn(exact),
       ...(draw ? { rowRemoved: draw.removed } : {})
     };
   // A whole-model export owes a note for every body the document records
@@ -2908,7 +2957,7 @@ function exactExportSelectionIn(
     refusal: null,
     unbuilt: unbuilt.find((bodyId) => !omitted.has(bodyId)) ?? null,
     rowSolids,
-    ...substitutions,
+    ...substitutionsIn(kept),
     ...(draw ? { rowRemoved: draw.removed } : {}),
     failures: said(first),
     heldOutNote: first.heldOutNote,

@@ -16,6 +16,7 @@ import {
   type DxfLayer
 } from '@openzcad/io-dxf';
 import { exportFileStem } from '../model';
+import { asciiRecord } from '@openzcad/kernel-adapter/row-substitution';
 
 /** The longest file name the desktop save dialog accepts, in bytes. */
 export const MAX_EXPORT_FILE_NAME_BYTES = 160;
@@ -112,7 +113,7 @@ export function sheetPageToSvg(
     // #2463: the views drawn using the active configuration, for a reader.
     ...(page.substitution?.length
       ? [
-          `<desc>${escapeXml(page.substitution.map(sheetSafeText).join('\n'))}</desc>`
+          `<desc>${escapeXml(xmlText(page.substitution.join('\n')))}</desc>`
         ]
       : []),
     `<rect width="${num(page.widthMm)}" height="${num(h)}" fill="#ffffff"/>`
@@ -220,6 +221,26 @@ export function jpegInfo(bytes: Uint8Array): {
   throw refuse();
 }
 
+/**
+ * #2463: a PDF text string for metadata, losing nothing: UTF-16BE with its
+ * byte order mark, as hex (the Info dictionary is not drawn, so the print
+ * font's character set does not apply).
+ */
+function pdfTextString(text: string): string {
+  let hex = 'FEFF';
+  for (let index = 0; index < text.length; index += 1)
+    hex += text.charCodeAt(index).toString(16).toUpperCase().padStart(4, '0');
+  return `<${hex}>`;
+}
+
+/** #2463: text as XML 1.0 can carry it, every other character kept. */
+function xmlText(text: string): string {
+  return text.replace(
+    /[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu,
+    ''
+  );
+}
+
 /** A PDF literal string for WinAnsi text: Latin-1 bytes, escaped. */
 function pdfString(text: string): string {
   let out = '(';
@@ -321,7 +342,7 @@ export function sheetPageToPdf(
     `<< /Title ${pdfString(sheetSafeText(title))}${
       // #2463: the views drawn using the active configuration.
       page.substitution?.length
-        ? ` /Subject ${pdfString(page.substitution.map(sheetSafeText).join(' '))} /Keywords (configuration substitution)`
+        ? ` /Subject ${pdfTextString(page.substitution.join(' '))} /Keywords (configuration substitution)`
         : ''
     } /Producer (OpenZCAD) >>`
   ];
@@ -483,7 +504,7 @@ export function sheetPageToDxf(page: SheetPage): string {
     ? `${page.substitution
         .map(
           (line) =>
-            `999\r\n${sheetSafeText(line).replace(/[^\x20-\x7e]/g, '?')}\r\n`
+            `999\r\n${asciiRecord(line)}\r\n`
         )
         .join('')}${dxf}`
     : dxf;

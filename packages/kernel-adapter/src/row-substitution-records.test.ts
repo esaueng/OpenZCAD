@@ -7,12 +7,15 @@ import {
 } from './row-substitution-records';
 import {
   PinnedRowRefusalError,
+  asciiRecord,
   overrideFor,
   rowSubstitutionLines,
   rowSubstitutionList,
   substitutableOf,
   type RowSubstitution
 } from './row-substitution';
+
+const BS = String.fromCharCode(92);
 
 const boss: RowSubstitution = {
   componentId: 'c_boss',
@@ -59,6 +62,19 @@ describe('#2463: the substitution record', () => {
         Object.assign(new Error('x'), { substitutable: [peg] })
       )
     ).toEqual([peg]);
+  });
+});
+
+describe('#2463: an ASCII record loses nothing (review P2)', () => {
+  it('escapes every character outside printable ASCII, and a backslash', () => {
+    const name = 'B\u00f8ss \u2713 \u{1F527} a' + String.fromCharCode(92) + 'b';
+    const said = asciiRecord(name);
+    expect(said).toMatch(/^[\x20-\x7e]*$/);
+    expect(said).toBe(
+      'B' + BS + 'u00F8ss ' + BS + 'u2713 ' + BS + 'uD83D' + BS + 'uDD27 a' + BS + BS + 'b'
+    );
+    // As JSON reads it back: the name, whole.
+    expect(JSON.parse(`"${said}"`)).toBe(name);
   });
 });
 
@@ -125,7 +141,7 @@ describe('#2463: the IGES start section', () => {
           .slice(2)
           .map((record) => record.slice(0, 72).trimEnd())
           .join(' ')
-      ).toBe(`${'word '.repeat(30)}end ? ?`);
+      ).toBe(`${'word '.repeat(30)}end \\u2014 \\u00E9`);
       // The Start section stays ahead of the Global section.
       expect(records.findIndex((record) => record[72] === 'G')).toBe(5);
       const terminate = records.find((record) => record[72] === 'T')!;
