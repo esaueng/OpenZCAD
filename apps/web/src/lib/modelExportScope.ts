@@ -189,6 +189,26 @@ export interface ExportTarget {
   allShownBodies: boolean;
   /** The row's name, for another row than the active one. */
   rowName: string | null;
+  /**
+   * F06 (#2464): set when `document` is the model and the worker builds
+   * this row from it (`rowExportTarget`), as a mesh export of a row does.
+   */
+  rowId?: string;
+}
+
+/**
+ * F06 (#2464): `target` of row `rowId`, handed to the worker as the model
+ * and the row's id, so the worker builds the row by the one row build and
+ * refuses it as STEP does; the active row's target as it is.
+ */
+export function rowExportTarget(
+  target: ExportTarget,
+  source: ProjectDocument,
+  rowId: string | null
+): ExportTarget {
+  return target.allShownBodies && rowId !== null
+    ? { ...target, document: source, rowId }
+    : target;
 }
 
 /**

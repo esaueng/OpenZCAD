@@ -700,6 +700,42 @@ export function setAssemblyExplode(
  * descends from it (the body was deleted). `isLive` says whether a body is
  * shown (not consumed); without it every listed body counts as live.
  */
+/** The bodies made from each body (`bodySourceMap`), as parts follow them. */
+function componentBodyChildren(
+  document: ProjectDocument
+): Map<BodyId, BodyId[]> {
+  const children = new Map<BodyId, BodyId[]>();
+  for (const [bodyId, source] of bodySourceMap(document)) {
+    if (!source) continue;
+    const list = children.get(source) ?? [];
+    list.push(bodyId);
+    children.set(source, list);
+  }
+  return children;
+}
+
+/**
+ * The bodies `assemblyComponentBodies` searches for a part made from
+ * `bodyId` once that body no longer stands: each body made from it in turn,
+ * in the order it visits them.
+ */
+function componentBodySearch(
+  children: ReadonlyMap<BodyId, readonly BodyId[]>,
+  bodyId: BodyId
+): BodyId[] {
+  const out: BodyId[] = [];
+  const seen = new Set<BodyId>([bodyId]);
+  const queue = [...(children.get(bodyId) ?? [])];
+  while (queue.length > 0) {
+    const next = queue.shift() as BodyId;
+    if (seen.has(next)) continue;
+    seen.add(next);
+    out.push(next);
+    queue.push(...(children.get(next) ?? []));
+  }
+  return out;
+}
+
 export function assemblyComponentBodies(
   document: ProjectDocument,
   isLive: (bodyId: BodyId) => boolean = () => true
@@ -708,34 +744,42 @@ export function assemblyComponentBodies(
   const set = document.assembly;
   if (!set) return result;
   const order = new Map(document.bodyOrder.map((id, index) => [id, index]));
-  const children = new Map<BodyId, BodyId[]>();
-  for (const [bodyId, source] of bodySourceMap(document)) {
-    if (!source) continue;
-    const list = children.get(source) ?? [];
-    list.push(bodyId);
-    children.set(source, list);
-  }
+  const children = componentBodyChildren(document);
   const resolve = (bodyId: BodyId): BodyId | null => {
     if (order.has(bodyId) && isLive(bodyId)) return bodyId;
     let best: BodyId | null = null;
-    const seen = new Set<BodyId>([bodyId]);
-    const queue = [...(children.get(bodyId) ?? [])];
-    while (queue.length > 0) {
-      const next = queue.shift() as BodyId;
-      if (seen.has(next)) continue;
-      seen.add(next);
+    for (const next of componentBodySearch(children, bodyId))
       if (
         order.has(next) &&
         isLive(next) &&
         (best === null || (order.get(next) ?? -1) > (order.get(best) ?? -1))
       )
         best = next;
-      queue.push(...(children.get(next) ?? []));
-    }
     return best;
   };
   for (const c of set.components) result.set(c.id, resolve(c.bodyId));
   return result;
+}
+
+/**
+ * F06 (#2464): every body `assemblyComponentBodies` may resolve a part made
+ * from `bodyId` to, where it is not known which bodies a build holds (a
+ * configuration row that failed): the body itself while `stands` says it
+ * does, and otherwise every body its search visits.
+ */
+export function assemblyComponentBodyCandidates(
+  document: ProjectDocument,
+  bodyId: BodyId,
+  stands: (bodyId: BodyId) => boolean
+): Set<BodyId> {
+  return new Set<BodyId>(
+    stands(bodyId)
+      ? [bodyId]
+      : [
+          bodyId,
+          ...componentBodySearch(componentBodyChildren(document), bodyId)
+        ]
+  );
 }
 
 /**

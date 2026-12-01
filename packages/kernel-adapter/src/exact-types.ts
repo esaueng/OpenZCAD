@@ -160,6 +160,15 @@ export interface ExactBuildResult {
    */
   sketchProjectionFailures?: Map<SketchId, string>;
   /**
+   * F06 (#2464): sketches whose linked-projection solve threw (the solver
+   * itself failed, twice), by the solver's message. A failure of this
+   * moment, not of the document: the build is never checkpointed from the
+   * feature on, and another configuration row built with one is refused
+   * as transient rather than read as failed. Subset of
+   * `sketchProjectionFailures`.
+   */
+  sketchSolverFaults?: Map<SketchId, string>;
+  /**
    * M02: the edges each fillet or chamfer rounded, measured on its target as
    * its build found them (after any upstream edit moved them), keyed by
    * feature id. A feature pattern repeating it moves these onto each copy.

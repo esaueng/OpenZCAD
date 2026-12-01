@@ -75,6 +75,33 @@ export function sketchProjectionBodies(
 }
 
 /**
+ * F06 (#2464): `solveDocumentSketchWithGcs` of a sketch with linked
+ * projections, each attempt on a scratch kernel of its own. A solve that
+ * throws is tried once more; a second throw is reported to `onFault` (the
+ * solver's message) and rethrown. A solve that returns, settled or not,
+ * is the sketch's answer.
+ */
+function solveProjectedSketch(
+  document: ProjectDocument,
+  sketch: SketchNode,
+  onFault: (message: string) => void
+): ReturnType<typeof solveDocumentSketchWithGcs> {
+  for (let attempt = 0; ; attempt += 1) {
+    const solver = new RemusKernel();
+    try {
+      return solveDocumentSketchWithGcs(solver, document, sketch);
+    } catch (error) {
+      if (attempt >= 1) {
+        onFault(error instanceof Error ? error.message : String(error));
+        throw error;
+      }
+    } finally {
+      solver.free();
+    }
+  }
+}
+
+/**
  * I01 (schema v33): re-project every linked projection of `sketch` at the
  * sketch's history position.
  *
@@ -134,33 +161,32 @@ export function resolveSketchProjectionsAtHistory(
       }
       const projected = { ...document, nodes };
       // GCS sketches live until their kernel is freed; keep scratch out of the
-      // retained history kernel and its checkpoints.
-      const solver = new RemusKernel();
-      try {
-        const solved = solveDocumentSketchWithGcs(solver, projected, sketch);
-        if (
-          !solved.converged ||
-          solved.rolledBack ||
-          solved.classification === 'unsatisfied'
-        )
-          throw new Error(
-            'Persistent sketch relations cannot follow the linked projections. No projected geometry was applied.'
-          );
-        const { scope } = getParameterScope(projected);
-        for (const object of solved.objects) {
-          if (linked.has(object.objectId)) continue;
-          const node = nodes[object.objectId];
-          if (node?.kind !== 'sketch-object') continue;
-          const data = sketchDataFromSolvedObject(
-            node.data,
-            object,
-            (value, label) =>
-              resolveParamValue(value, scope, label, document.units)
-          );
-          if (data !== node.data) overrides.set(object.objectId, data);
-        }
-      } finally {
-        solver.free();
+      // retained history kernel and its checkpoints. F06 (#2464): a solver
+      // that throws says nothing of the sketch: once more on a fresh kernel,
+      // then the failure is this moment's (`sketchSolverFaults`).
+      const solved = solveProjectedSketch(projected, sketch, (fault) =>
+        (result.sketchSolverFaults ??= new Map()).set(sketch.sketchId, fault)
+      );
+      if (
+        !solved.converged ||
+        solved.rolledBack ||
+        solved.classification === 'unsatisfied'
+      )
+        throw new Error(
+          'Persistent sketch relations cannot follow the linked projections. No projected geometry was applied.'
+        );
+      const { scope } = getParameterScope(projected);
+      for (const object of solved.objects) {
+        if (linked.has(object.objectId)) continue;
+        const node = nodes[object.objectId];
+        if (node?.kind !== 'sketch-object') continue;
+        const data = sketchDataFromSolvedObject(
+          node.data,
+          object,
+          (value, label) =>
+            resolveParamValue(value, scope, label, document.units)
+        );
+        if (data !== node.data) overrides.set(object.objectId, data);
       }
     }
   } catch (error) {
@@ -178,6 +204,7 @@ export function resolveSketchProjectionsAtHistory(
     throw error;
   }
   result.sketchProjectionFailures?.delete(sketch.sketchId);
+  result.sketchSolverFaults?.delete(sketch.sketchId);
   (result.sketchProjectionBodies ??= new Map()).set(sketch.sketchId, bodies);
   for (const objectId of sketch.objectIds) {
     const data = overrides.get(objectId);

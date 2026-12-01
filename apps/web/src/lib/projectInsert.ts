@@ -155,7 +155,7 @@ const SKIP_REASONS = {
 
 /** What was left behind, as one sentence, or '' when nothing was. */
 export function projectInsertLeftOut(
-  prepared: Pick<PreparedProjectInsert, 'skipped'>,
+  prepared: Pick<PreparedProjectInsert, 'skipped' | 'failureNote'>,
   dropped: readonly string[]
 ): string {
   const parts = [
@@ -164,5 +164,7 @@ export function projectInsertLeftOut(
     ),
     ...dropped.map((name) => `${name} (its solid did not read back)`)
   ];
-  return parts.length === 0 ? '' : ` Left out: ${parts.join('; ')}.`;
+  const leftOut = parts.length === 0 ? '' : ` Left out: ${parts.join('; ')}.`;
+  // #2254, F06: what the other project's failed steps kept out.
+  return prepared.failureNote ? `${leftOut} ${prepared.failureNote}` : leftOut;
 }

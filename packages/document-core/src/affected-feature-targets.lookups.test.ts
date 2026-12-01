@@ -5,17 +5,17 @@ import {
   createProjectDocument,
   listFeaturesInOrder,
   transformBody
-} from '@openzcad/document-core';
+} from './index';
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
-import type * as DocumentCore from '@openzcad/document-core';
-import { affectedFeatureTargets } from './affectedFeatureTargets';
-import type * as SketchReadProvenance from './sketchReadProvenance';
+import type * as NodeQueries from './node-queries';
+import { affectedFeatureTargets } from './affected-feature-targets';
+import type * as SketchReadProvenance from './sketch-read-provenance';
 
 /** Each whole-document sketch lookup and stale-read check the walk makes. */
 const counts = vi.hoisted(() => ({ scans: 0, reads: 0 }));
 
-vi.mock('@openzcad/document-core', async (importOriginal) => {
-  const actual = await importOriginal<typeof DocumentCore>();
+vi.mock('./node-queries', async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeQueries>();
   return {
     ...actual,
     findSketch: (...args: Parameters<typeof actual.findSketch>) => {
@@ -28,7 +28,7 @@ vi.mock('@openzcad/document-core', async (importOriginal) => {
     }
   };
 });
-vi.mock('./sketchReadProvenance', async (importOriginal) => {
+vi.mock('./sketch-read-provenance', async (importOriginal) => {
   const actual = await importOriginal<typeof SketchReadProvenance>();
   return {
     ...actual,
@@ -111,7 +111,8 @@ describe('the affected-feature walk over many projecting sketches (#2445)', () =
     // One index of the sketches, not one scan per sketch per later feature
     // (62,750 before #2445), and no stale-read check for a feature that
     // names none of the projecting sketches.
-    expect(counts.scans).toBeLessThanOrEqual(1);
+    // Exactly one: the mocks reach the walk's own imports.
+    expect(counts.scans).toBe(1);
     expect(counts.reads).toBe(0);
   });
 });

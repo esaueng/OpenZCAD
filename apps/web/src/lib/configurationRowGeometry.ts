@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { documentForConfiguration } from '@openzcad/document-core';
+import { buildConfigurationRowWith } from '@openzcad/document-core';
 import {
   buildRecordIsClean,
   type GeometryReadyState,
@@ -163,18 +163,46 @@ export async function buildConfigurationRowState(
   signal: AbortSignal,
   solve?: SolveSketch
 ): Promise<{ document: ProjectDocument; standIn: boolean; waiting: boolean }> {
-  const switched = documentForConfiguration(document, rowId);
-  const row = solve
-    ? await resolvedForDisplay(document, switched, solve)
-    : switched;
-  signal.throwIfAborted();
-  const ready = await build(row, { signal });
-  const waiting = ready.waiting === true;
-  return {
-    document: rowDocument(row, ready),
-    standIn: waiting || !buildRecordIsClean(ready.featureWarnings),
-    waiting
-  };
+  // The one row build: an export's and an interference check's pinned rows
+  // are built by the same steps in the kernel adapter (`withRowBuild`).
+  const result = await buildConfigurationRowWith(document, rowId, {
+    ...(solve
+      ? {
+          solve: (source, applied) =>
+            resolvedForDisplay(source, applied, solve, signal)
+        }
+      : {}),
+    build: async (row) => {
+      signal.throwIfAborted();
+      const ready = await build(row, { signal });
+      return {
+        built: ready,
+        clean: buildRecordIsClean(ready.featureWarnings),
+        waiting: ready.waiting === true
+      };
+    },
+    rethrow: () => signal.aborted
+  });
+  switch (result.kind) {
+    case 'failed':
+      // Assemble lists the row as refused, with the reason; it draws no
+      // geometry for it.
+      throw result.error instanceof Error
+        ? result.error
+        : new Error(result.reason);
+    case 'stand-in':
+      return {
+        document: rowDocument(result.row, result.built),
+        standIn: true,
+        waiting: result.waiting
+      };
+    case 'built':
+      return {
+        document: rowDocument(result.row, result.built),
+        standIn: false,
+        waiting: false
+      };
+  }
 }
 
 function rowDocument(

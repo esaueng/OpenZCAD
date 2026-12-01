@@ -83,7 +83,7 @@ import { resolveExactSourceBytes } from '../lib/exactSourceResolver';
 import { workerRefusalOf, type WorkerRefusal } from '../lib/workerRefusal';
 import { documentFontsArrived, preloadDocumentFonts } from '../lib/textFonts';
 import { KERNEL_BUILD } from '../lib/kernelBuild';
-import { resolvedForDisplay } from '../lib/sketch/parameterResolve';
+import { solvedConfigurationRow } from '../lib/sketch/parameterResolve';
 import { exportFailureReader, rowExportScope } from '../lib/rowExportScope';
 import {
   kernelSessionIdentity,
@@ -264,11 +264,12 @@ export type GeometryWorkerRequest =
        */
       allShownBodies?: boolean;
       /**
-       * #2097, #2102, F06, 'step', 'iges' and the cut layout: another
-       * configuration row of `document` to write, applied and solved here,
-       * as an opaque id. The file is the kernel's plan of it (`exportExact`,
+       * #2097, #2102, F06: another configuration row of `document` to
+       * write, applied and solved here, as an opaque id. STEP, IGES and the
+       * cut layout write the kernel's plan of it (`exportExact`,
        * `exportCncLayout`), as 'exact-export-plan' reads it before the
-       * export.
+       * export; a mesh format writes the row as the same row build makes
+       * it, or gives the same refusal (`exportConfigurationRow`, #2464).
        */
       rowId?: string;
     }
@@ -882,22 +883,14 @@ export type GeometryWorkerResult =
 type ExactKernel = Awaited<ReturnType<typeof createExactKernelAdapter>>;
 
 /**
- * F06: another row's STEP and IGES are written with the sketches its
- * parameter values drive solved again, as View draws that row, so a plan
- * and its export read the same row geometry. #2254, #2255: the plan reads
- * its builds' failures as the model on screen is read
- * (`exportFailureReader`), so the plan a control shows and the file both
- * leave out, count and name the same bodies.
+ * #2254, #2255: the plan reads its builds' failures as the model on screen
+ * is read (`exportFailureReader`), so the plan a control shows and the
+ * file both leave out, count and name the same bodies. F06 (#2464):
+ * another row's sketches are solved by the adapter itself
+ * (`solveConfigurationRowSketches`), for the plan, the file and its pinned
+ * rows alike.
  */
-function exactExportRowPreparer(exact: ExactKernel) {
-  return {
-    prepareRow: (source: ProjectDocument, row: ProjectDocument) =>
-      resolvedForDisplay(source, row, (candidate, sketchId) =>
-        exact.solveSketch(candidate, sketchId)
-      ),
-    failures: exportFailureReader
-  };
-}
+const EXACT_EXPORT_PLAN_OPTIONS = { failures: exportFailureReader };
 let exactKernelStatus: 'idle' | 'loading' | 'ready' | 'failed' = 'idle';
 let exactKernelError: unknown;
 let exactKernelPromise: Promise<ExactKernel | null> | null = null;
@@ -934,6 +927,11 @@ function loadExactKernel(): Promise<ExactKernel | null> {
     sessionModule = module;
     return module.createExactKernelAdapter({
       resolveSourceBytes: resolveExactSourceBytes,
+      // F06 (#2464): every build of another configuration row (an export's
+      // named or pinned rows, an interference check's pinned rows) solves
+      // the sketches that row's values drive, as Assemble's viewport builds
+      // it. An adapter without it builds no other row.
+      solveConfigurationRowSketches: solvedConfigurationRow,
       // Unchanged bodies keep their buffer identity from sync to sync, so the
       // projection diff and the result cache skip them; see
       // `cloneDerivedSharingBodyGeometry` for the immutability this needs.
@@ -1481,7 +1479,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       const plan = await exact.planExactExport(
         document,
         request.target,
-        exactExportRowPreparer(exact)
+        EXACT_EXPORT_PLAN_OPTIONS
       );
       post({
         type: 'exact-export-plan',
@@ -1862,7 +1860,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
               : { bodyIds: request.bodyIds })
           },
           {
-            ...exactExportRowPreparer(exact),
+            ...EXACT_EXPORT_PLAN_OPTIONS,
             ...(request.units ? { units: request.units } : {}),
             ...(request.cncLayout.gapMm !== undefined
               ? { gapMm: request.cncLayout.gapMm }
@@ -1944,7 +1942,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
           document,
           target,
           {
-            ...exactExportRowPreparer(exact),
+            ...EXACT_EXPORT_PLAN_OPTIONS,
             ...(request.units ? { units: request.units } : {}),
             ...(request.fileName ? { fileName: request.fileName } : {}),
             ...(request.format === 'step' && request.stepProtocol
@@ -1982,14 +1980,22 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         post(stateFor('ready', request, { stale: false }));
         return;
       }
+      // F06 (#2464): another row's mesh file is that row as the one row
+      // build makes it (`exportConfigurationRow`), as STEP and IGES of the
+      // row are: a row that fails is refused with the same reason, never
+      // written from what its build left.
+      const meshDocument =
+        request.rowId !== undefined
+          ? await exact.exportConfigurationRow(document, request.rowId)
+          : document;
       // F06, #2254, #2255: a configuration row's mesh file is every body the
       // row shows, less the ones its own build holds back: read from that
       // build here, with the reader the exact plan uses, and returned with
       // the file. A row a failure leaves nothing of is refused, by reason.
       const row = request.allShownBodies
-        ? await exact.documentExportBuild(document)
+        ? await exact.documentExportBuild(meshDocument)
         : null;
-      const rowScope = row ? rowExportScope(document, row) : null;
+      const rowScope = row ? rowExportScope(meshDocument, row) : null;
       const exportBodyIds =
         row && rowScope
           ? row.bodies
@@ -2007,7 +2013,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
           }
         : {};
       if (request.format !== 'stl') {
-        const data = await exact.exportMesh(document, exportBodyIds, {
+        const data = await exact.exportMesh(meshDocument, exportBodyIds, {
           format: request.format,
           deflection: request.deflection ?? DEFAULT_EXPORT_DEFLECTION,
           ...(request.objMaterials
@@ -2034,7 +2040,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         return;
       }
       const text = await exact.exportStl(
-        document,
+        meshDocument,
         exportBodyIds,
         request.deflection,
         {

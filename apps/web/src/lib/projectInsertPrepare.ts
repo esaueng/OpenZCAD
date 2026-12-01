@@ -10,7 +10,7 @@ import {
   chosenBodyColor,
   type UserId
 } from '@openzcad/shared';
-import { listNodesByKind } from '@openzcad/document-core';
+import { assemblyExportRowIds, listNodesByKind } from '@openzcad/document-core';
 import type {
   ExactKernelAdapter,
   StepBodySkipReason
@@ -23,6 +23,8 @@ import {
   readProjectBackupText
 } from './projectBackup';
 import { preloadDocumentFonts } from './textFonts';
+import { solvedConfigurationRow } from './sketch/parameterResolve';
+import { exportFailureReader } from './rowExportScope';
 
 /** One source body as it will be inserted. */
 export interface ProjectInsertBody {
@@ -48,6 +50,11 @@ export interface PreparedProjectInsert {
   bodies: ProjectInsertBody[];
   /** Shown bodies with nothing to write, by name. */
   skipped: { name: string; reason: StepBodySkipReason }[];
+  /**
+   * What the other project's failed steps kept out, named as its own
+   * export names them (`exportFailureReader`); null or absent for none.
+   */
+  failureNote?: string | null;
 }
 
 /**
@@ -75,6 +82,9 @@ export async function prepareProjectInsert(
   let exact: ExactKernelAdapter | undefined;
   try {
     exact = await createExactKernelAdapter({
+      // F06 (#2464): a part pinned to another row is written as that row
+      // solves, as the main export writes it.
+      solveConfigurationRowSketches: solvedConfigurationRow,
       resolveSourceBytes: (ref, { sourceName }) => {
         const bytes = sources.get(ref.checksumSha256);
         return bytes
@@ -84,8 +94,15 @@ export async function prepareProjectInsert(
             );
       }
     });
+    // F06 (#2464): a part pinned to another row is read as the main export
+    // reads it: a part its row draws is named where it is a mesh
+    // reference, and a part pinned to a row that fails refuses the insert,
+    // as it refuses the export. A project that pins no part to another row
+    // is inserted as it always was, a failed step's stand-in included.
+    const pinsRows = assemblyExportRowIds(document).length > 0;
     const exported = await exact.exportStepBodies(document, {
-      fileName: `${document.name}.step`
+      fileName: `${document.name}.step`,
+      ...(pinsRows ? { failures: exportFailureReader } : {})
     });
     const bodyNodes = new Map(
       listNodesByKind(document, 'body').map((node) => [node.bodyId, node])
@@ -116,7 +133,8 @@ export async function prepareProjectInsert(
       skipped: exported.skipped.map(({ bodyId, reason }) => ({
         name: bodyNodes.get(bodyId)?.name ?? 'Body',
         reason
-      }))
+      })),
+      failureNote: exported.failureNote ?? null
     };
   } finally {
     exact?.dispose();

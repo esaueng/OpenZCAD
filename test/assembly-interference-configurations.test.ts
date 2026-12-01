@@ -41,6 +41,7 @@ import {
 } from '@openzcad/shared';
 import { FontLibrary } from '../packages/geometry/src/text/loader';
 import { nodeFontDataSource } from '../packages/geometry/src/text/nodeFontSource';
+import { solvedConfigurationRow } from '../apps/web/src/lib/sketch/parameterResolve';
 
 /** Text faces, loaded only when a test lets its font land. */
 const fonts = new FontLibrary(nodeFontDataSource());
@@ -54,7 +55,9 @@ const fonts = new FontLibrary(nodeFontDataSource());
  */
 let adapter: ExactKernelAdapter;
 beforeAll(async () => {
-  adapter = await createExactKernelAdapter();
+  adapter = await createExactKernelAdapter({
+    solveConfigurationRowSketches: solvedConfigurationRow
+  });
 }, 120_000);
 afterAll(() => adapter.dispose());
 
@@ -270,7 +273,7 @@ describe('AS04 interference of parts in another configuration (#2388)', () => {
     });
   }, 120_000);
 
-  it('leaves every pair of a part whose row cannot be built unknown, never clear', async () => {
+  it('refuses the check while a part it poses shows a row that cannot be built, never clear (#2464)', async () => {
     let document = fixture();
     const width = listParameters(document)[0]!.parameterId;
     // Wide no longer evaluates: nothing can say what the part looks like.
@@ -283,22 +286,12 @@ describe('AS04 interference of parts in another configuration (#2388)', () => {
       componentId: 'c_plate',
       configurationId: 'wide'
     });
-    const report = await interference(document);
-    const unknown = {
-      kind: 'unknown',
-      reason: 'configuration_unavailable',
-      message: 'the Wide configuration of Plate could not be built'
-    };
-    expect(verdictOf(report.pairs, 'c_plate', 'c_stop')).toEqual(unknown);
-    expect(verdictOf(report.pairs, 'c_plate', 'c_lug')).toEqual(unknown);
-    // The pair that does not involve it is still decided.
-    expect(verdictOf(report.pairs, 'c_stop', 'c_lug').kind).toBe('clear');
-    expect(summarizeInterference(report)).toMatchObject({
-      interfering: 0,
-      unknown: 2,
-      clear: 1,
-      missing: 0
-    });
+    // No pair is decided on geometry the row never built, the pair that
+    // does not involve the part included: the check names the part, the
+    // row and the reason instead.
+    await expect(interference(document)).rejects.toThrow(
+      /^Interference check refused: Plate is shown in configuration “Wide”, which cannot be built: ./
+    );
   }, 120_000);
 
   it('sweeps a part in another row as that row builds it', async () => {
@@ -416,24 +409,23 @@ describe('AS04 interference of parts in another configuration (#2388)', () => {
     expect(requests).toBe(1 + SWEEP_REFINEMENTS);
     expect(rowBuilds).toBe(1);
 
-    // A row that cannot be built: unknown at every position, and the
-    // details keep which configuration of which part it was.
+    // A row that cannot be built (#2464): the sweep is refused, naming the
+    // part, its row and why, rather than reported at any position.
     const width = listParameters(moving)[0]!.parameterId;
-    const unbuilt = await sweep(
-      updateAssemblyComponent(
-        setConfigurationCell(moving, {
-          rowId: 'wide',
-          column: { kind: 'parameter', parameterId: width },
-          value: '1/0'
-        }),
-        { componentId: 'c_plate', configurationId: 'wide' }
+    await expect(
+      sweep(
+        updateAssemblyComponent(
+          setConfigurationCell(moving, {
+            rowId: 'wide',
+            column: { kind: 'parameter', parameterId: width },
+            value: '1/0'
+          }),
+          { componentId: 'c_plate', configurationId: 'wide' }
+        )
       )
+    ).rejects.toThrow(
+      /^Interference check refused: Plate is shown in configuration “Wide”, which cannot be built: ./
     );
-    expect(unbuilt.pair.overlaps).toEqual([]);
-    expect(unbuilt.pair.unknownAt).toHaveLength(unbuilt.pair.checked);
-    expect(unbuilt.pair.unknownReasons).toEqual([
-      'the Wide configuration of Plate could not be built'
-    ]);
   }, 240_000);
 
   /** The plate checked as its own row, whose width is `width`. */

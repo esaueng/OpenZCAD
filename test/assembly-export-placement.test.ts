@@ -47,6 +47,7 @@ import {
   exportTargetFor,
   rowDrawnHiddenBodyIds
 } from '../apps/web/src/lib/modelExportScope';
+import { solvedConfigurationRow } from '../apps/web/src/lib/sketch/parameterResolve';
 
 /**
  * AS04 (#2391): IGES and the mesh formats have no product structure, so an
@@ -68,7 +69,9 @@ type Box = [number, number, number, number, number, number];
 let adapter: ExactKernelAdapter;
 let kernel: RemusKernel;
 beforeAll(async () => {
-  adapter = await createExactKernelAdapter();
+  adapter = await createExactKernelAdapter({
+    solveConfigurationRowSketches: solvedConfigurationRow
+  });
   kernel = new RemusKernel();
 });
 afterAll(() => {
@@ -547,19 +550,20 @@ async function everyExport(document: ProjectDocument, ids: BodyId[]) {
 }
 
 describe('assembly parts in another configuration (F06, #2389)', () => {
-  it('refuses every export while a part shows a row the model is not in', async () => {
+  it('writes a part that shows another row as that row builds it, in every export (#2464)', async () => {
     const { document: start, ids } = configuredPlate();
     const document = updateAssemblyComponent(start, {
       componentId: 'c_plate',
       configurationId: 'wide'
     });
     const before = JSON.stringify(document);
-    for (const result of await everyExport(document, ids)) {
-      expect(result.status).toBe('rejected');
-      expect(String((result as PromiseRejectedResult).reason)).toMatch(
-        /Export refused: Assemble shows Plate in Wide, but an export writes every part in the active configuration, Narrow\. Set its Configuration to follow the model, or make Wide the active configuration/
-      );
-    }
+    for (const result of await everyExport(document, ids))
+      expect(result.status).toBe('fulfilled');
+    // The plate is Wide's 45 mm, never Narrow's 20 mm.
+    const boxes = await igesSolidBoxes(await adapter.exportIges(document, ids));
+    expect(
+      boxes.map((box) => box[3] - box[0]).sort((a, b) => b - a)[0]
+    ).toBeCloseTo(45, 4);
     // The model's own active row is untouched.
     expect(JSON.stringify(document)).toBe(before);
     expect(document.configurations?.activeRowId).toBe('narrow');
@@ -583,9 +587,11 @@ describe('assembly parts in another configuration (F06, #2389)', () => {
     const { synced, ids: scoped } = await appScope(document);
     expect(scoped).toEqual(ids);
     expect((await appScope(document, false)).ids).toEqual(ids);
+    // The plate is written from Narrow (#2464); the lug, which the active
+    // row builds no body for, has nothing in the file to be written as.
     for (const result of await everyExport(synced, scoped))
       expect(String((result as PromiseRejectedResult).reason)).toMatch(
-        /Assemble shows Plate in Narrow and Indicator lug in Narrow, but an export writes every part in the active configuration, Wide\. Set their Configuration to follow the model, or make Narrow the active configuration/
+        /Assemble shows Indicator lug in Narrow, but an export writes every part in the active configuration, Wide\. Set its Configuration to follow the model, or make Narrow the active configuration/
       );
     // The lug alone, which the active row does not build, is still named.
     await expect(adapter.exportStep(synced, [ids[1]!])).rejects.toThrow(
@@ -593,7 +599,7 @@ describe('assembly parts in another configuration (F06, #2389)', () => {
     );
   }, 120_000);
 
-  it('refuses only for parts inside the export scope', async () => {
+  it('builds a pinned row only for parts inside the export scope', async () => {
     const { document: start, ids } = configuredPlate();
     const document = updateAssemblyComponent(start, {
       componentId: 'c_plate',
@@ -615,13 +621,13 @@ describe('assembly parts in another configuration (F06, #2389)', () => {
     // No row is built for a part outside the scope.
     expect(assemblyExportRowIds(document, [lug])).toEqual([]);
     expect(assemblyExportRowIds(document, [plate])).toEqual(['wide']);
-    await expect(adapter.exportStep(document, [plate])).rejects.toThrow(
-      /Assemble shows Plate in Wide/
+    // The plate is written from its own row (#2464), alone or with the
+    // whole model.
+    await expect(adapter.exportStep(document, [plate])).resolves.toMatch(
+      /^ISO-10303-21;/
     );
-    // A whole-model export holds every part.
-    await expect(adapter.exportStepBodies(document)).rejects.toThrow(
-      /Assemble shows Plate in Wide/
-    );
+    const whole = await adapter.exportStepBodies(document);
+    expect(whole.bodies.map((body) => body.bodyId)).toEqual([plate, lug]);
   }, 120_000);
 
   it('exports another row with every part in it, pinned or not', async () => {
@@ -659,7 +665,7 @@ describe('assembly parts in another configuration (F06, #2389)', () => {
     expect(documentForConfigurationExport(document, 'narrow')).toBe(document);
   }, 240_000);
 
-  it('refuses a part the active row hides while its own row shows it', async () => {
+  it('writes a part the active row hides while its own row shows it (#2464)', async () => {
     // Narrow active hides the lug through its Visible cell; the lug's part
     // is set to Wide, which builds and shows it, so Assemble draws it.
     const { document: start, ids, lugFeature } = configuredPlate();
@@ -679,17 +685,12 @@ describe('assembly parts in another configuration (F06, #2389)', () => {
     for (const rows of [true, false]) {
       const { synced, ids: scoped } = await appScope(document, rows);
       expect(scoped).toEqual([plate, lug]);
-      for (const result of await scopedExports(synced, scoped)) {
-        expect(result.status).toBe('rejected');
-        expect(String((result as PromiseRejectedResult).reason)).toMatch(
-          /Export refused: Assemble shows Indicator lug in Wide, but an export writes every part in the active configuration, Narrow\./
-        );
-      }
+      for (const result of await scopedExports(synced, scoped))
+        expect(result.status).toBe('fulfilled');
     }
-    // A whole-model export holds it too; the plate alone is not refused.
-    await expect(adapter.exportStepBodies(document)).rejects.toThrow(
-      /Assemble shows Indicator lug in Wide/
-    );
+    // A whole-model export holds it too, as Wide builds it.
+    const whole = await adapter.exportStepBodies(document);
+    expect(whole.bodies.map((body) => body.bodyId)).toEqual([plate, lug]);
     for (const result of await scopedExports(document, [plate]))
       expect(result.status).toBe('fulfilled');
     // Following the model, the lug is hidden and the plate exports alone.

@@ -164,6 +164,7 @@ import {
   exportScopeBodyName,
   exportTargetEmpty,
   exportTargetFor,
+  rowExportTarget,
   rowDrawnHiddenBodyIds,
   type ExportTarget
 } from './lib/modelExportScope';
@@ -24386,16 +24387,18 @@ export function App() {
       return;
     }
     const source = doc;
+    const rowId = exportRowId;
     // #2080: the unit is read at the click, the one the dialog showed and any
     // accepted deviation was measured in, never after the solve.
     void startMeshExportAtClick({
       overLimit: tolerances.overLimit,
       preferredUnits: () => exportUnitsFor(source.units),
+      // F06 (#2464): another row is built in the worker by the one row
+      // build, from the model, and refused there as STEP is.
       solve: () =>
-        Promise.all([
-          import('./lib/meshExportPackage'),
-          solvedExportTarget(target, source)
-        ]),
+        import('./lib/meshExportPackage').then(
+          (lazy) => [lazy, rowExportTarget(target, source, rowId)] as const
+        ),
       write: ([lazy, solved], units) =>
         lazy.exportMesh({
           format,
@@ -24434,6 +24437,7 @@ export function App() {
     }
     const source = doc;
     const { bodyIds, allShownBodies, rowName } = written;
+    const rowTarget = rowExportTarget(written, source, exportRowId);
     const slicer = DESKTOP_SLICERS.find((entry) => entry.id === target);
     if (!slicer && target !== 'download') return;
     const info = MESH_EXPORT_FILE_INFO['3mf'];
@@ -24450,12 +24454,14 @@ export function App() {
       produce: meshProducerAtClick({
         overLimit,
         preferredUnits: () => exportUnitsFor(source.units),
-        solve: () => solvedExportTarget(written, source),
-        write: async ({ document: exported }, units, options) => {
+        // F06 (#2464): another row is built in the worker, as STEP is.
+        solve: () => Promise.resolve(rowTarget),
+        write: async ({ document: exported, rowId }, units, options) => {
           const result = await geometry.exportModel('3mf', exported, bodyIds, {
             deflection,
             ...tolerances,
             ...(allShownBodies ? { allShownBodies: true } : {}),
+            ...(rowId !== undefined ? { rowId } : {}),
             units,
             ...options
           });
