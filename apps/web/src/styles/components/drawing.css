@@ -123,6 +123,11 @@
   vector-effect: non-scaling-stroke;
 }
 
+/* F06 (#2463): a view whose configuration has no build: an outline only. */
+.drawing-view.is-not-built .drawing-view-outline {
+  fill: none;
+}
+
 .drawing-view-label {
   fill: #6b7380;
   font-family: var(--font-ui);

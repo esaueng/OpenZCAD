@@ -564,7 +564,17 @@ type SheetStatus =
 type ViewState =
   | { state: 'ready'; projection: ViewProjection }
   | { state: 'projecting' }
-  | { state: 'error'; message: string };
+  | {
+      state: 'error';
+      message: string;
+      /**
+       * F06 (#2463): its configuration row has no build to draw (it failed,
+       * or this host builds no other row). The sheet labels the view only
+       * "Not built", so a long reason never runs off the paper; the reason
+       * is its tooltip, and the banner, readout and panel say it in full.
+       */
+      notBuilt?: true;
+    };
 
 function sheetStatus(
   document: ProjectDocument,
@@ -1138,7 +1148,11 @@ function useViewProjections(
         // Being built: drawn by the pass after its build lands.
         if (!source) continue;
         if (!source.ok) {
-          cache.current.set(key, { state: 'error', message: source.message });
+          cache.current.set(key, {
+            state: 'error',
+            message: source.message,
+            notBuilt: true
+          });
           answered = true;
           continue;
         }
@@ -5301,7 +5315,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         states.set(
           view.viewId,
           rows?.state === 'error'
-            ? { state: 'error', message: rows.message }
+            ? { state: 'error', message: rows.message, notBuilt: true }
             : { state: 'projecting' }
         );
       }
@@ -9780,9 +9794,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               const pad = 3;
               const ready = state?.state === 'ready';
               const label = viewLabel(view);
+              const notBuilt =
+                state?.state === 'error' && state.notBuilt === true;
               const shownLabel =
                 state?.state === 'error'
-                  ? `${label} — ${state.message}`
+                  ? `${label} — ${notBuilt ? 'Not built' : state.message}`
                   : ready
                     ? label
                     : status.kind === 'ready'
@@ -9802,13 +9818,17 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               return (
                 <g
                   key={view.viewId}
-                  className={`drawing-view${view.viewId === selectedViewId ? ' is-selected' : ''}${ready ? '' : ' is-placeholder'}`}
+                  className={`drawing-view${view.viewId === selectedViewId ? ' is-selected' : ''}${ready ? '' : ' is-placeholder'}${notBuilt ? ' is-not-built' : ''}`}
                   data-view={
                     view.section
                       ? `section-${view.section.label}`
                       : view.orientation
                   }
                 >
+                  {notBuilt && state?.state === 'error' && (
+                    // The full reason, as the view's tooltip.
+                    <title>{`${label} — ${state.message}`}</title>
+                  )}
                   {!ready && !ghostView && (
                     <rect
                       className="drawing-view-outline"

@@ -1328,14 +1328,18 @@ describe('DrawingWorkspace', () => {
     );
     const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
     // F06 (#2463): the one row build fails Large's sketch solve. Its views
-    // say so at once, in the configuration table's words: building it
-    // again cannot change it.
+    // say so at once, labelled "Not built" with the reason in the
+    // configuration table's words as their tooltip: building it again
+    // cannot change it.
     await waitFor(() =>
       expect(
         within(canvas).getAllByText(
           /Failed — Large: sketch Pegs can't be solved — constraints conflict\./
         ).length
       ).toBeGreaterThan(0)
+    );
+    expect(within(canvas).getAllByText(/— Not built$/).length).toBeGreaterThan(
+      0
     );
     // The active row's views are drawn all the same; only Large's (the
     // view and those projected from it) wait.

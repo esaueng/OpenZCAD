@@ -487,9 +487,15 @@ describe('DrawingWorkspace: views pinned to a configuration row', () => {
     });
     // F06 (#2463): with no row build, Narrow's view is not drawn at all
     // and says why: nothing applies, solves or builds a row on its own.
-    await within(canvas).findByText(
-      'Front — This view shows another configuration, which cannot be built here.'
-    );
+    // Labelled short on the sheet; the reason is the view's tooltip.
+    await within(canvas).findByText('Front — Not built');
+    expect(
+      within(canvas)
+        .getByText(
+          'Front — This view shows another configuration, which cannot be built here.'
+        )
+        .tagName.toLowerCase()
+    ).toBe('title');
     // Broken, not 70: the active row is no stand-in for Narrow.
     expect(
       within(canvas).queryAllByRole('button', {
@@ -956,9 +962,12 @@ describe('DrawingWorkspace: pinned rows read, key, fail and keep their own row',
     });
     // The Narrow view says why it is not, in the configuration table's
     // words (#2463): the one row build could not apply its values.
-    await within(canvas).findByText(
-      /^Front — Failed — Narrow: its values can't be applied — /
-    );
+    await within(canvas).findByText('Front — Not built');
+    expect(
+      within(canvas)
+        .getByText(/^Front — Failed — Narrow: its values can't be applied — /)
+        .tagName.toLowerCase()
+    ).toBe('title');
     // Nor is a sheet whose export that holds back called up to date.
     expect(screen.queryByText('Drawing up to date')).toBeNull();
     expect(
@@ -2034,7 +2043,22 @@ describe('DrawingWorkspace: pinned rows read the one row build', () => {
     const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
     const reason =
       "Failed — Narrow: sketch Profile can't be solved — over-constrained.";
-    await within(canvas).findByText(`Front — ${reason}`);
+    // On the sheet the view says only that it is not built, outlined with
+    // no tint; its tooltip and readout give the reason.
+    await within(canvas).findByText('Front — Not built');
+    expect(
+      within(canvas).getByText(`Front — ${reason}`).tagName.toLowerCase()
+    ).toBe('title');
+    // Narrow's Front, of the sheet's two: the active row's is no placeholder.
+    expect(
+      within(canvas)
+        .getByText('Front — Not built')
+        .closest('.drawing-view')!
+        .classList.contains('is-not-built')
+    ).toBe(true);
+    expect(canvas.querySelectorAll('.drawing-view.is-not-built')).toHaveLength(
+      1
+    );
     // The active row's view draws; Narrow's draws nothing, not Wide's plate.
     await within(canvas).findByRole('button', {
       name: 'Horizontal dimension 70'

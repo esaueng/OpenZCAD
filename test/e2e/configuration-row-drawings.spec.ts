@@ -198,8 +198,18 @@ test(
     const front = canvas.locator('[data-view="front"]');
     // The view says why, in the configuration table's words, and draws
     // nothing: never the model's own Small boss in Large's place.
-    await expect(front).toContainText(`Front — ${reason}`, BUILT);
+    // Labelled short, so it never runs off the paper; the reason is the
+    // view's tooltip. Outlined only, with no tint.
+    await expect(front.locator('.drawing-view-label')).toHaveText(
+      'Front — Not built',
+      BUILT
+    );
+    await expect(front.locator('title')).toContainText(`Front — ${reason}`);
     await expect(front).toHaveClass(/is-placeholder/);
+    await expect(front.locator('.drawing-view-outline')).toHaveCSS(
+      'fill',
+      'none'
+    );
     await expect(front.locator('polyline')).toHaveCount(0);
     // The Top view, projected from it, follows it; the isometric view,
     // on the model's own row, draws the model as ever.
