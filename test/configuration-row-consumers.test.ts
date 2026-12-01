@@ -1,12 +1,18 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  addConfigurationColumn,
   addConfigurationRow,
   addSketchConstraint,
-  setConfigurationCell
+  createConfigurations,
+  filletEdges,
+  listParameters,
+  setConfigurationCell,
+  setParameter
 } from '@openzcad/document-core';
 import {
   HistoryCacheIntegrityError,
   createExactKernelAdapter,
+  type DrawRowRequest,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import type {
@@ -32,6 +38,12 @@ import {
   loadRemusTranslators
 } from '../packages/kernel-adapter/src/remus-runtime';
 import { drivenSketchesDocument } from './support/driven-sketches';
+import {
+  ARC_RADIUS,
+  onPlateTop,
+  plateDocument
+} from './support/crossed-fillet';
+import { exportFailureReader } from '../apps/web/src/lib/rowExportScope';
 import { projectedEdgeDocument } from './support/projected-edge';
 import { rowExportScopeModel } from './support/row-export-scope-fixture';
 
@@ -246,6 +258,8 @@ async function assembleReading(
  */
 let drawRequests = 0;
 const answers = new Map<string, Promise<DrawingRowBuild>>();
+/** The section views a test's Draw request cuts, as Draw asks for them. */
+let drawSections: DrawRowRequest['sections'] = [];
 function drawRow(
   document: ProjectDocument,
   rowId: string,
@@ -258,7 +272,7 @@ function drawRow(
     answer = adapter
       .drawConfigurationRow(document, rowId, {
         bodyIds: [...bodyIds],
-        sections: []
+        sections: drawSections
       })
       .then((result) => readDrawRow(result, rowId));
     answers.set(key, answer);
@@ -328,6 +342,14 @@ describe(
       answers.clear();
       drawRequests = 0;
       const { document, boss, copy } = fixture();
+      // A section view across the boss's axis, as Draw asks for it.
+      drawSections = [
+        {
+          key: 'boss-x',
+          plane: { normal: { x: 1, y: 0, z: 0 }, depth: 30 },
+          bodyIds: [boss]
+        }
+      ];
       const bodyIds = [boss, copy];
       expect(document.configurations!.activeRowId).toBe('row_small');
 
@@ -347,6 +369,15 @@ describe(
       // The drawing and its mass readout read one answer: one build.
       expect(pitch.weighed.row).toBe(pitch.drawn.row);
       expect(drawRequests).toBe(1);
+      // And its section view's cut is of that build: the boss cut at x = 30.
+      const answer = await drawRow(document, 'row_pitch', bodyIds);
+      expect(answer.kind).toBe('built');
+      if (answer.kind === 'built') {
+        const cut = answer.built.sections['boss-x'];
+        expect(cut && 'bodies' in cut).toBe(true);
+        if (cut && 'bodies' in cut)
+          expect(cut.bodies[boss]!.cutFaces.length).toBeGreaterThan(0);
+      }
 
       for (const bodyId of bodyIds) {
         const exported = pitch.exported.bodies.get(bodyId)!;
@@ -414,6 +445,7 @@ describe(
       expect(large.weighed.reason).toBe(large.drawn.reason);
       // Draw built each row once, for the view and its readout together.
       expect(drawRequests).toBe(2);
+      drawSections = [];
     });
 
     it('fails a row for Draw and its mass readout as STEP export fails it, when a sketch fails after the rebuild through a linked edge', async () => {
@@ -519,6 +551,130 @@ describe(
       } finally {
         internals.buildWithHistoryCache = original;
       }
+    });
+
+    it('classifies a crossed fillet as STEP export does: Draw never weighs a blend the checked replay rejects (#2463)', async () => {
+      answers.clear();
+      // A fillet on the plate's S-curve, `r` in each row: Small's 0.1 builds,
+      // Large's 0.5 crosses the fused hub, which the checked blend path
+      // STEP export replays refuses.
+      const { document: plate, bodyId } = plateDocument();
+      const base = await adapter.syncDocument(plate);
+      const sCurve = base.bodyRepresentations[bodyId]!.topology!.edges.filter(
+        (edge) =>
+          onPlateTop(edge) &&
+          edge.curve?.type === 'CIRCLE' &&
+          Math.abs((edge.curve.circle?.radius ?? 0) - ARC_RADIUS) < 1e-6
+      );
+      expect(sCurve).toHaveLength(2);
+      let document = setParameter(plate, { name: 'r', expression: '0.1' });
+      const filleted = filletEdges(document, {
+        name: 'S-curve fillet',
+        targetBodyId: bodyId,
+        edgeHashes: sCurve.map((edge) => edge.hash),
+        size: 'r'
+      });
+      document = createConfigurations(filleted.document, {
+        rowId: 'row_small',
+        name: 'Small'
+      });
+      const column = {
+        kind: 'parameter' as const,
+        parameterId: listParameters(document).find((p) => p.name === 'r')!
+          .parameterId
+      };
+      document = addConfigurationColumn(document, { column });
+      document = addConfigurationRow(document, {
+        rowId: 'row_large',
+        name: 'Large'
+      });
+      document = setConfigurationCell(document, {
+        rowId: 'row_large',
+        column,
+        value: '0.5'
+      });
+      const body = filleted.bodyId;
+      // Export's status of the row: the checked replay's.
+      const plan = await adapter.planExactExport(
+        document,
+        { rowId: 'row_large' },
+        { failures: exportFailureReader }
+      );
+      // Export's words for its row build: a row that cannot be built is
+      // refused as such; a feature that failed in it withholds its body
+      // (a stand-in); otherwise it writes the row.
+      const exported = /cannot be built/.test(plan.refusal ?? '')
+        ? 'failed'
+        : plan.refusal !== null || plan.failures?.note
+          ? 'stand-in'
+          : 'built';
+      expect(plan.refusal ?? '').toContain(
+        '“S-curve fillet” failed to rebuild'
+      );
+      // The row's one build for Draw takes the checked blend path, as the
+      // export's does: the display-only switch a live drag uses, which skips
+      // the crossed-loop and volume checks, is never turned on for it.
+      const blends = RemusKernel.prototype as unknown as {
+        setDisplayOnlyBlends: (enabled: boolean) => void;
+      };
+      const original = blends.setDisplayOnlyBlends;
+      const switched: boolean[] = [];
+      blends.setDisplayOnlyBlends = function (this: unknown, enabled: boolean) {
+        switched.push(enabled);
+        return original.call(this, enabled);
+      };
+      let drawn: DrawingRowBuild;
+      try {
+        drawn = await drawRow(document, 'row_large', [body]);
+      } finally {
+        blends.setDisplayOnlyBlends = original;
+      }
+      expect(switched).not.toContain(true);
+      expect(drawn.kind).toBe(exported);
+      // Not a sound row for either: the blend is refused, not weighed as
+      // a valid solid.
+      expect(drawn.kind).not.toBe('built');
+      if (drawn.kind === 'stand-in')
+        expect(drawn.built.failedFeatures).toContain('S-curve fillet');
+      // Small builds for both.
+      const small = await drawRow(document, 'row_small', [body]);
+      expect(small.kind).toBe('built');
+    });
+
+    it('leaves the live model and its export as they were after a draw-row request with a cut (#2463)', async () => {
+      const { document, boss, copy } = fixture();
+      const stamp = { timestamp: '2026-12-01T00:00:00', fileName: 'live' };
+      const before = await adapter.exportExact(
+        'step',
+        document,
+        { rowId: null },
+        stamp
+      );
+      const live = await adapter.syncDocument(document);
+      const answer = await adapter.drawConfigurationRow(document, 'row_pitch', {
+        bodyIds: [boss, copy],
+        sections: [
+          {
+            key: 'boss-x',
+            plane: { normal: { x: 1, y: 0, z: 0 }, depth: 30 },
+            bodyIds: [boss]
+          }
+        ]
+      });
+      expect(answer.kind).toBe('built');
+      // The live model builds as before, and exports the same bytes.
+      const again = await adapter.syncDocument(document);
+      for (const id of [boss, copy])
+        expect(again.bodyRepresentations[id]!.bbox).toEqual(
+          live.bodyRepresentations[id]!.bbox
+        );
+      const after = await adapter.exportExact(
+        'step',
+        document,
+        { rowId: null },
+        stamp
+      );
+      expect(after.report.text).toBe(before.report.text);
     });
   }
 );

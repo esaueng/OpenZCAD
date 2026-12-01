@@ -15,7 +15,7 @@ import {
   standInRowMessage
 } from './rowBuild';
 import { drawingRowBuildOf, readDrawRow } from './evaluateDrawingRow';
-import { drawRowKey } from './drawRows';
+import { drawRowBytes, drawRowKey } from './drawRows';
 
 const project = (() => {
   let document = createConfigurations(
@@ -227,5 +227,38 @@ describe('drawRowKey (#2463)', () => {
     expect(same).toBe(one);
     expect(more).not.toBe(one);
     expect(cut).not.toBe(one);
+  });
+});
+
+describe('drawRowBytes (#2463)', () => {
+  it('counts every buffer an answer keeps, and its document, not just its bodies', () => {
+    const mesh = (bytes: number) => ({
+      vertices: new Float32Array(bytes / 4),
+      indices: new Uint32Array(bytes / 4),
+      faces: [],
+      edges: [new Float32Array(bytes / 4)]
+    });
+    const read = {
+      kind: 'built' as const,
+      row: project,
+      built: {
+        bodies: {},
+        failedBodies: new Map(),
+        failedFeatures: [],
+        tessellations: { body_a: mesh(4000) },
+        sections: {
+          cut: {
+            bodies: {
+              body_a: { ...mesh(8000), cutFaces: [1, 2], edgeTopology: [] }
+            }
+          },
+          missed: { refusal: 'It misses.' }
+        },
+        mass: {}
+      }
+    };
+    const nodes = Object.keys(project.nodes).length;
+    // Three buffers a mesh; the cut's two faces; an allowance per node.
+    expect(drawRowBytes(read)).toBe(3 * 4000 + 3 * 8000 + 2 * 8 + nodes * 1024);
   });
 });

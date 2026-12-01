@@ -1187,6 +1187,30 @@ function useViewProjections(
           answered = true;
           continue;
         }
+        // #2463: a body the row's answer has no mesh for (the row hides
+        // it, say) leaves only the views drawing it undrawn: never another
+        // view of the row.
+        if (!view.section) {
+          const built = entry.read.built;
+          const unbuilt = view.bodyIds.filter((id) => !built.tessellations[id]);
+          if (unbuilt.length > 0) {
+            cache.current.set(key, {
+              state: 'error',
+              message:
+                built.tessellationError ??
+                `${unbuilt
+                  .map(
+                    (id) => model.derived.bodyRepresentations[id]?.name ?? id
+                  )
+                  .join(', ')} ${
+                  unbuilt.length === 1 ? 'is' : 'are'
+                } not built in this configuration.`,
+              notBuilt: true
+            });
+            answered = true;
+            continue;
+          }
+        }
         rowReads.set(row, entry.read);
         if (entry.waitingAt !== undefined)
           viewWaiting.set(key, entry.waitingAt);
@@ -1723,6 +1747,13 @@ function rowsUnavailableMessage(
     names.length === 1 ? '' : 's'
   } ${names.join(', ')} (${rows[0]!.message.trim().replace(/[.\s]+$/, '')}). Try again once it is back.`;
 }
+
+/**
+ * #2463: why a sheet is not exported while a view is drawn from a row build
+ * that waited on a font or a source: what it shows may not be the row.
+ */
+const WAITING_ROW_REASON =
+  'A configuration this sheet draws is still waiting for a font or an imported file. Export once it has built.';
 
 /** A view's name in the editor: its orientation, or "Section A-A". */
 function viewLabel(view: DrawingView): string {
@@ -8155,15 +8186,17 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       ? message
       : refusalReason
         ? refusalReason
-        : sheet.views.some(
-              (view) => projections.get(view.viewId)?.state !== 'ready'
-            )
-          ? outdated
-            ? 'Update the sheet to draw every view, then export.'
-            : 'Drawing the views…'
-          : brokenCount > 0
-            ? `${brokenCount === 1 ? 'An annotation has' : `${brokenCount} annotations have`} lost what ${brokenCount === 1 ? 'it measures' : 'they measure'}. Re-pick or delete ${brokenCount === 1 ? 'it' : 'them'} to export.`
-            : offPaper;
+        : drawsWaiting
+          ? WAITING_ROW_REASON
+          : sheet.views.some(
+                (view) => projections.get(view.viewId)?.state !== 'ready'
+              )
+            ? outdated
+              ? 'Update the sheet to draw every view, then export.'
+              : 'Drawing the views…'
+            : brokenCount > 0
+              ? `${brokenCount === 1 ? 'An annotation has' : `${brokenCount} annotations have`} lost what ${brokenCount === 1 ? 'it measures' : 'they measure'}. Re-pick or delete ${brokenCount === 1 ? 'it' : 'them'} to export.`
+              : offPaper;
   // Not blocking: on the paper, but over the border or the title block.
   const layoutWarning = (() => {
     const names = sheet.views
@@ -8378,7 +8411,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const syncLabel =
     status.kind !== 'ready' || sourceFailureReason !== null
       ? null
-      : exportReason === 'Drawing the views…'
+      : exportReason === 'Drawing the views…' ||
+          exportReason === WAITING_ROW_REASON
         ? 'Drawing the views…'
         : 'Drawing up to date';
   // #2382: an Update would mark the drawing of a failed feature's input

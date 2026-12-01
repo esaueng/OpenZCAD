@@ -101,8 +101,46 @@ export function heldDrawRowBodies(projectId: string): Record<string, string[]> {
   return held;
 }
 
+/** A mesh's buffers, in bytes. */
+function meshBytes(mesh: {
+  vertices: ArrayBufferView;
+  indices: ArrayBufferView;
+  edges: readonly ArrayBufferView[];
+}): number {
+  return (
+    mesh.vertices.byteLength +
+    mesh.indices.byteLength +
+    mesh.edges.reduce((sum, edge) => sum + edge.byteLength, 0)
+  );
+}
+
+/**
+ * About what a row's document holds, in bytes: a flat allowance per node.
+ * Approximate, as `rowBodiesBytes`' record allowance is.
+ */
+const DOCUMENT_NODE_BYTES = 1024;
+
+/**
+ * #2463: everything an answer keeps alive, in bytes: its display bodies
+ * (`rowBodiesBytes`), every tessellation and every cut's buffers, and an
+ * estimate for its row document.
+ */
+export function drawRowBytes(
+  read: Exclude<DrawingRowBuild, { kind: 'failed' }>
+): number {
+  let bytes = rowBodiesBytes(read.built.bodies);
+  for (const mesh of Object.values(read.built.tessellations))
+    bytes += meshBytes(mesh);
+  for (const section of Object.values(read.built.sections))
+    if ('bodies' in section)
+      for (const body of Object.values(section.bodies))
+        bytes += meshBytes(body) + body.cutFaces.length * 8;
+  bytes += Object.keys(read.row.nodes).length * DOCUMENT_NODE_BYTES;
+  return bytes;
+}
+
 function storedBytes(entry: Stored): number {
-  return entry.state === 'ready' ? rowBodiesBytes(entry.read.built.bodies) : 0;
+  return entry.state === 'ready' ? drawRowBytes(entry.read) : 0;
 }
 
 /**
@@ -268,9 +306,20 @@ export function useDrawRows(
       };
       attempt(1);
     }
-    // The key list stands for the requests.
+    // The key list stands for the requests. Run again as each answer
+    // settles (`revision`): one that waited on a font, and settled after a
+    // font landed under it, no longer stands for its row and is asked for
+    // again at once. A settled answer is not asked for again by this.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signature, active, hasRequest, resources, workerSpawns, projectId]);
+  }, [
+    signature,
+    active,
+    hasRequest,
+    resources,
+    workerSpawns,
+    projectId,
+    revision
+  ]);
   return useMemo(
     () =>
       new Map(

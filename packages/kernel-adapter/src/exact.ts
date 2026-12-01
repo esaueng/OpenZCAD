@@ -3676,9 +3676,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     };
     const tessellations: Record<BodyId, DrawingBodyTessellation> = {};
     let tessellationError: string | undefined;
+    // #2463: one allowance for the whole reply, its bodies and every cut
+    // alike, as `drawingTessellation` has one for its request.
+    const budget = { remainingBytes: MAX_DRAWING_TESSELLATION_BYTES };
     try {
-      // One budget for the whole request, as `drawingTessellation`'s.
-      const budget = { remainingBytes: MAX_DRAWING_TESSELLATION_BYTES };
       for (const bodyId of request.bodyIds) {
         const shape = drawable(bodyId);
         if (shape)
@@ -3695,7 +3696,6 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     const sections: Exclude<DrawRowResult, { kind: 'failed' }>['sections'] = {};
     for (const section of request.sections) {
       try {
-        const budget = { remainingBytes: MAX_DRAWING_TESSELLATION_BYTES };
         const bodies: Record<BodyId, DrawingSectionBody> = {};
         let cut = false;
         for (const bodyId of section.bodyIds) {
@@ -3808,7 +3808,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               } catch (error) {
                 seen.refused = { error };
               }
-            }
+            },
+            // As STEP export builds it: no display-only blend.
+            true
           );
           const last = seen as {
             kernel: RemusKernel;
@@ -4300,8 +4302,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // was not checkpointed) is built checked, so its checkpoint is one the
     // release's checked sync restores, together with the edit the preview
     // prepared on it, instead of replaying that prefix and the edit afresh.
+    // A checked build is checked to its last step: the step after the last
+    // feature (which closes the build) is never display-only either.
     const displayOnlyFrom = !displayOnlyBlends
-      ? features.length
+      ? Number.POSITIVE_INFINITY
       : deferredDirectEditFeatureId
         ? features.length - 1
         : 0;
@@ -6479,7 +6483,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       kernel: RemusKernel,
       build: ExactBuildResult,
       transient: boolean
-    ) => void
+    ) => void,
+    /**
+     * F06 (#2463): build every blend on the checked path STEP export
+     * replays (its crossed-loop and volume checks), never the display-only
+     * one a geometry-only preview of the live model may take: a
+     * configuration row Draw reads is classified and weighed as an export
+     * of it would be.
+     */
+    checkedBlends = false
   ): Promise<DerivedState | GeometryReadyState> {
     cancellation = this.historySignal(cancellation);
     if (
@@ -6538,7 +6550,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         cancellation,
         yieldControl,
         geometryOnly && deferTopology,
-        geometryOnly && displayOnlyBlendsSupported(RemusKernel),
+        geometryOnly &&
+          !checkedBlends &&
+          displayOnlyBlendsSupported(RemusKernel),
         proposeCarry
       );
       historyDone();
@@ -7606,7 +7620,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           false,
           proposeCarry,
           // #2463: the retry's own build is the one a row is classified by.
-          onBuild
+          onBuild,
+          checkedBlends
         );
       }
       throw error;

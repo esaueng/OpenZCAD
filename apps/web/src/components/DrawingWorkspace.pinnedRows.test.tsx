@@ -51,6 +51,7 @@ import {
   sheetFenceParts
 } from '../lib/drawing/sheetSources';
 import { rowFencedFingerprint } from '../lib/drawing/viewConfigurations';
+import { rowBodiesBytes } from '../lib/drawing/rowBodies';
 import type { ProjectionBodyInput } from '../lib/drawing/projectView';
 import type { RequestDrawRow } from '../lib/drawing/rowBuild';
 import type { DrawRowResult } from '@openzcad/kernel-adapter/exact';
@@ -2547,5 +2548,167 @@ describe('DrawingWorkspace: pinned rows read one answer per row', () => {
       name: 'Horizontal dimension 28'
     });
     expect(requestSection.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+  it('asks again for a row whose answer waited on a font that landed while it was being built (#2463)', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const waited = answer({ waiting: () => true });
+    const built = answer();
+    let calls = 0;
+    const requestDrawRow = vi.fn<NonNullable<Props['requestDrawRow']>>(
+      async (...args) => {
+        calls += 1;
+        if (calls === 1) {
+          await gate;
+          return waited(...args);
+        }
+        return built(...args);
+      }
+    );
+    const document = {
+      ...configured(WIDE),
+      drawings: { sheets: [twoFronts()] }
+    };
+    const view = render(
+      workspace(document, { requestDrawRow, resources: '0' })
+    );
+    await waitFor(() => expect(requestDrawRow).toHaveBeenCalledTimes(1));
+    // The font lands while the row is being built without it.
+    view.rerender(workspace(document, { requestDrawRow, resources: '1' }));
+    await act(async () => {
+      release();
+      await gate;
+    });
+    // Its answer waited on the font that has since landed: asked again at
+    // once, never left loading.
+    const canvas = await drawn();
+    await within(canvas).findByRole('button', {
+      name: 'Horizontal dimension 40'
+    });
+    expect(requestDrawRow).toHaveBeenCalledTimes(2);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Export SVG' })).toBeEnabled()
+    );
+  });
+
+  it('never exports a view drawn from an answer that waited on a font, nor calls the sheet up to date (#2463)', async () => {
+    render(
+      workspace(
+        { ...configured(WIDE), drawings: { sheets: [twoFronts()] } },
+        { requestDrawRow: answer({ waiting: () => true }), resources: '0' }
+      )
+    );
+    const canvas = await drawn();
+    await within(canvas).findByRole('button', {
+      name: 'Horizontal dimension 40'
+    });
+    const reason =
+      'A configuration this sheet draws is still waiting for a font or an imported file. Export once it has built.';
+    for (const format of ['PDF', 'SVG', 'DXF'])
+      await waitFor(() => {
+        const button = screen.getByRole('button', {
+          name: `Export ${format}`
+        });
+        expect(button).toBeDisabled();
+        expect(button.title).toBe(reason);
+      });
+    expect(screen.queryByText('Drawing up to date')).toBeNull();
+  });
+
+  it('leaves only the view whose body its row does not build undrawn, and draws the others (#2463)', async () => {
+    // Narrow hides Other: of two views on Narrow, the one drawing Other is
+    // not built, and the one drawing the plate is drawn and measured.
+    const other = 'body_other' as BodyId;
+    const build = (row: ProjectDocument): Record<string, BodyRepresentation> =>
+      row.configurations!.activeRowId === NARROW
+        ? { [bodyId]: plate(40) }
+        : {
+            [bodyId]: plate(70),
+            [other]: { ...plate(30), bodyId: other, name: 'Other' }
+          };
+    const [first, second] = twoFronts().views;
+    const plateView: DrawingView = { ...first!, configurationId: NARROW };
+    const otherView: DrawingView = {
+      ...second!,
+      configurationId: NARROW,
+      bodyIds: [other]
+    };
+    const model = { ...configured(WIDE), bodyOrder: [bodyId, other] };
+    const sheet = fenced(
+      {
+        ...twoFronts(),
+        source: { fingerprint: 'v1:any' },
+        views: [plateView, otherView],
+        annotations: [across(plateView.viewId, 'dann_plate')]
+      },
+      model
+    );
+    render(workspace({ ...model, drawings: { sheets: [sheet] } }, { build }));
+    const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
+    await within(canvas).findByRole('button', {
+      name: 'Horizontal dimension 40'
+    });
+    await within(canvas).findByText('Front — Not built');
+    expect(canvas.querySelectorAll('.drawing-view.is-not-built')).toHaveLength(
+      1
+    );
+    expect(
+      within(canvas)
+        .getByText('Front — Not built')
+        .closest('.drawing-view')!
+        .querySelector('title')
+    ).toHaveTextContent(/is not built in this configuration\.$/);
+  });
+
+  it('counts all an answer keeps (meshes, cuts and its document) against the budget, not just its bodies (#2463)', async () => {
+    // A budget the plate alone fits, but not the plate with its mesh and
+    // its document: Narrow's answer is let go once its sheet is off screen.
+    resetRetainedProjections({
+      inactiveRowBodiesBytes: rowBodiesBytes({ [bodyId]: plate(40) }) + 64
+    });
+    const front = twoFronts().views[0]!;
+    const sheetOf = (name: string, row: string, dimension: string) => {
+      const view: DrawingView = {
+        ...front,
+        viewId: `dview_${row}` as DrawingViewId,
+        configurationId: row
+      };
+      return fenced({
+        ...twoFronts(),
+        sheetId: `dsht_${row}` as DrawingSheetId,
+        name,
+        source: { fingerprint: 'v1:any' },
+        views: [view],
+        annotations: [across(view.viewId, dimension)]
+      });
+    };
+    render(
+      workspace(
+        {
+          ...configured(BARE),
+          drawings: {
+            sheets: [
+              sheetOf('Sheet 1', NARROW, 'dann_n'),
+              sheetOf('Sheet 2', WIDE, 'dann_w')
+            ]
+          }
+        },
+        { requestDrawRow: answer() }
+      )
+    );
+    await within(await drawn(1)).findByRole('button', {
+      name: 'Horizontal dimension 40'
+    });
+    await userEvent.click(screen.getByRole('tab', { name: 'Sheet 2' }));
+    await within(await drawn(1, 'Sheet 2')).findByRole('button', {
+      name: 'Horizontal dimension 70'
+    });
+    await waitFor(() => {
+      const held = Object.keys(retainedRowBodyIds(project.projectId).cached);
+      expect(held).toHaveLength(1);
+      expect(held[0]).toContain(WIDE);
+    });
   });
 });
