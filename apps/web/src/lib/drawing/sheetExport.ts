@@ -16,7 +16,7 @@ import {
   type DxfLayer
 } from '@openzcad/io-dxf';
 import { exportFileStem } from '../model';
-import { asciiRecord } from '@openzcad/kernel-adapter/row-substitution';
+import { asciiRecordPieces } from '@openzcad/kernel-adapter/row-substitution';
 
 /** The longest file name the desktop save dialog accepts, in bytes. */
 export const MAX_EXPORT_FILE_NAME_BYTES = 160;
@@ -502,10 +502,10 @@ export function sheetPageToDxf(page: SheetPage): string {
   // (group 999) ahead of the header, beside the note on the sheet.
   return page.substitution?.length
     ? `${page.substitution
-        .map(
-          (line) =>
-            `999\r\n${asciiRecord(line)}\r\n`
-        )
+        // A group value holds at most 255 characters: a long line is
+        // several comments, cut where nothing is lost.
+        .flatMap((line) => asciiRecordPieces(line, 255))
+        .map((piece) => `999\r\n${piece}\r\n`)
         .join('')}${dxf}`
     : dxf;
 }

@@ -15,7 +15,7 @@
 
 import type { MeshExportFormat } from './exact-shape-utils';
 
-import { asciiRecord } from './row-substitution';
+import { asciiRecordPieces } from './row-substitution';
 
 export { rowSubstitutionLines } from './row-substitution';
 
@@ -106,19 +106,10 @@ export function recordIgesStartLines(
   const zeroPadded = first.slice(73, 80).startsWith('0');
   const number = (value: number) =>
     String(value).padStart(7, zeroPadded ? '0' : ' ');
-  const wrapped = lines.flatMap((line) => {
-    const ascii = asciiRecord(line);
-    const out: string[] = [];
-    let rest = ascii;
-    while (rest.length > IGES_DATA_COLUMNS) {
-      const cut = rest.lastIndexOf(' ', IGES_DATA_COLUMNS);
-      const at = cut > 0 ? cut : IGES_DATA_COLUMNS;
-      out.push(rest.slice(0, at));
-      rest = rest.slice(at).trimStart();
-    }
-    out.push(rest);
-    return out;
-  });
+  // Lossless: no escape split, no significant space trimmed.
+  const wrapped = lines.flatMap((line) =>
+    asciiRecordPieces(line, IGES_DATA_COLUMNS)
+  );
   const added = wrapped.map(
     (data, index) =>
       `${data.padEnd(IGES_DATA_COLUMNS)}S${number(starts.length + index + 1)}`

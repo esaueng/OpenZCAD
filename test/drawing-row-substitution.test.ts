@@ -131,6 +131,33 @@ describe('a drawing sheet exported using the active configuration (#2463)', () =
     expect(decoded).toBe(named[1]);
   });
 
+  it('cuts a long DXF comment into groups of at most 255 characters (re-check P2)', () => {
+    const named = rowSubstitutionLines([
+      {
+        ...front,
+        componentName: `${'\u5927'.repeat(40)} view`,
+        rowName: '\u00e9'.repeat(20)
+      }
+    ]);
+    const dxf = sheetPageToDxf(page(named));
+    const records = dxf.split('\r\n');
+    const comments: string[] = [];
+    for (let at = 0; records[at] === '999'; at += 2) comments.push(records[at + 1]!);
+    expect(comments.length).toBeGreaterThan(named.length);
+    for (const comment of comments) {
+      expect(comment.length).toBeLessThanOrEqual(255);
+      expect(comment).toMatch(/^[\x20-\x7e]*$/);
+      expect(comment).toMatch(/^(?:[^\\]|\\\\|\\u[0-9A-F]{4})*$/);
+    }
+    // The pieces joined and read back are the record, whole.
+    const decoded = comments
+      .join('')
+      .replace(/\\(u[0-9A-F]{4}|\\)/g, (_, escape: string) =>
+        escape === BS ? BS : String.fromCharCode(parseInt(escape.slice(1), 16))
+      );
+    expect(decoded).toBe(named.join(''));
+  });
+
   it('writes nothing of the kind without a substitution', () => {
     const plain = page();
     expect(sheetPageToSvg(plain, sheet.name)).not.toContain('<desc>');

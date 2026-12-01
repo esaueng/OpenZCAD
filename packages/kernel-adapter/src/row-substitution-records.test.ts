@@ -8,6 +8,7 @@ import {
 import {
   PinnedRowRefusalError,
   asciiRecord,
+  asciiRecordPieces,
   overrideFor,
   rowSubstitutionLines,
   rowSubstitutionList,
@@ -140,7 +141,7 @@ describe('#2463: the IGES start section', () => {
         start
           .slice(2)
           .map((record) => record.slice(0, 72).trimEnd())
-          .join(' ')
+          .join('')
       ).toBe(`${'word '.repeat(30)}end \\u2014 \\u00E9`);
       // The Start section stays ahead of the Global section.
       expect(records.findIndex((record) => record[72] === 'G')).toBe(5);
@@ -148,6 +149,48 @@ describe('#2463: the IGES start section', () => {
       expect(terminate.slice(0, 8)).toBe(`S${String(5).padStart(7, pad)}`);
       expect(terminate.slice(8, 16)).toBe(`G${String(1).padStart(7, pad)}`);
     });
+
+  it('keeps every space and never splits an escape (re-check P2)', () => {
+    const iges = [
+      line('OpenZCAD IGES export', 'S', 1),
+      line('', 'G', 1),
+      `S${String(1).padStart(7, '0')}G${String(1).padStart(7, '0')}`.padEnd(72) +
+        `T${String(1).padStart(7, '0')}`,
+      ''
+    ].join('\n');
+    const startData = (text: string) =>
+      text
+        .split('\n')
+        .filter((record) => record[72] === 'S')
+        .slice(1)
+        .map((record) => record.slice(0, 72));
+    // Two names one internal space apart record differently.
+    const one = startData(recordIgesStartLines(iges, ['Boss  Plate: x']));
+    const two = startData(recordIgesStartLines(iges, ['Boss Plate: x']));
+    expect(one).not.toEqual(two);
+    // A long run of escapes across the 72-column edge: none is split, no
+    // piece ends in a space, and the pieces joined are the escaped record.
+    const name = `${'a'.repeat(69)}${'\u00e9'.repeat(10)} ${' '.repeat(80)}z`;
+    const pieces = startData(recordIgesStartLines(iges, [name])).map((piece) =>
+      piece.trimEnd()
+    );
+    expect(pieces.length).toBeGreaterThan(1);
+    for (const piece of pieces) {
+      expect(piece.length).toBeLessThanOrEqual(72);
+      expect(piece.endsWith(' ')).toBe(false);
+      // Every backslash starts a whole escape within the piece.
+      expect(piece).toMatch(/^(?:[^\\]|\\\\|\\u[0-9A-F]{4})*$/);
+    }
+    // Read back: the escapes undone, the name whole.
+    expect(
+      pieces
+        .join('')
+        .replace(/\\(u[0-9A-F]{4}|\\)/g, (_, escape: string) =>
+          escape === BS ? BS : String.fromCharCode(parseInt(escape.slice(1), 16))
+        )
+    ).toBe(name);
+    expect(asciiRecordPieces(name, 72)).toEqual(pieces);
+  });
 
   it('refuses a file with no Start or Terminate section', () => {
     expect(() => recordIgesStartLines('nonsense\n', ['a'])).toThrow(

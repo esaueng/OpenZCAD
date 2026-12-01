@@ -3974,17 +3974,17 @@ export function App() {
     {} as {
       step(
         rowId: string | null | undefined,
-        parts: readonly RowSubstitution[]
+        parts?: readonly RowSubstitution[]
       ): Promise<void>;
       iges(
         rowId: string | null | undefined,
-        parts: readonly RowSubstitution[]
+        parts?: readonly RowSubstitution[]
       ): Promise<void>;
       mesh(
         format: MeshExportDialogFormat,
         deflection: number,
         tolerances: MeshExportDialogOptions,
-        parts: readonly RowSubstitution[]
+        parts?: readonly RowSubstitution[]
       ): void;
     }
   );
@@ -24350,6 +24350,7 @@ export function App() {
             parts: plan.substitutable,
             chosen,
             document: doc,
+            current: () => managerRef.current?.document ?? null,
             rerun: (parts) =>
               void rowOverrideRunRef.current[iges ? 'iges' : 'step'](
                 rowId,
@@ -24588,6 +24589,7 @@ export function App() {
                 parts,
                 chosen,
                 document: doc,
+                current: () => managerRef.current?.document ?? null,
                 rerun: (confirmed) =>
                   rowOverrideRunRef.current.mesh(
                     format,

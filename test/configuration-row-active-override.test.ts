@@ -3,7 +3,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   addAssemblyComponents,
   addConfigurationColumn,
+  addConfigurationRow,
   addPrimitiveFeature,
+  mirrorBody,
   setConfigurationCell,
   addSketchConstraint,
   assemblyInterferenceOperands,
@@ -275,7 +277,8 @@ describe(
       );
       const terminate = lines.find((line) => line[72] === 'T')!;
       expect(Number(terminate.slice(1, 8))).toBe(start.length);
-      const text = start.map((line) => line.slice(0, 72).trimEnd()).join(' ');
+      // The Start lines read back as written: pieces joined as they are.
+      const text = start.map((line) => line.slice(0, 72).trimEnd()).join('');
       expect(text).toContain(ROW_SUBSTITUTION_HEADING);
       expect(text).toContain(BOSS_LINE);
     });
@@ -326,6 +329,63 @@ describe(
       });
       // The package holds Stop alone.
       expect(threeMfModel(data).match(/<object /g)).toHaveLength(1);
+      expect(reported).toEqual([]);
+      expect(
+        threeMfMetadata(threeMfModel(data)).has(THREE_MF_SUBSTITUTION_METADATA)
+      ).toBe(false);
+    });
+
+    it('records no substitution for a body written from its own healthy row (re-check P2)', async () => {
+      // Boss is pinned to Large, which fails; Mirror, made from Boss, is a
+      // part of its own pinned to Medium, which builds. A file of Mirror
+      // alone is written from Medium's build: none of its geometry comes
+      // from the active row, so substituting Boss must not be claimed.
+      const { document: base, boss } = fixture();
+      const medium = addConfigurationRow(base, {
+        rowId: 'row_medium',
+        name: 'Medium'
+      });
+      const mirrored = mirrorBody(medium, {
+        name: 'Mirror',
+        targetBodyId: boss,
+        plane: { origin: { x: 0, y: 0, z: 0 }, normal: { x: 1, y: 0, z: 0 } }
+      });
+      const mirror = mirrored.bodyId;
+      let document = addAssemblyComponents(mirrored.document, {
+        components: [
+          { componentId: 'c_mirror', name: 'Mirror', bodyId: mirror, grounded: true }
+        ]
+      });
+      document = updateAssemblyComponent(document, {
+        componentId: 'c_mirror',
+        configurationId: 'row_medium'
+      });
+      const refusedPlan = await adapter.planExactExport(document, {
+        rowId: null,
+        bodyIds: [mirror]
+      });
+      expect(refusedPlan.substitutable?.map((part) => part.componentId)).toEqual(
+        ['c_boss']
+      );
+      const written = await adapter.exportExact('step', document, {
+        rowId: null,
+        bodyIds: [mirror],
+        activeRowFor: [BOSS]
+      });
+      expect(written.plan.bodyIds).toEqual([mirror]);
+      expect(written.plan.substitutions).toBeUndefined();
+      expect(stepFileDescription(written.report.text)).toEqual([
+        'OpenZCAD STEP export'
+      ]);
+      let reported: readonly unknown[] = [];
+      const data = await adapter.exportMesh(document, [mirror], {
+        format: '3mf',
+        deflection: 0.2,
+        activeRowFor: [BOSS],
+        onSubstituted: (parts) => {
+          reported = parts;
+        }
+      });
       expect(reported).toEqual([]);
       expect(
         threeMfMetadata(threeMfModel(data)).has(THREE_MF_SUBSTITUTION_METADATA)

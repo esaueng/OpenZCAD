@@ -118,6 +118,56 @@ test(
   }
 );
 
+test('a 3MF refusal confirmed after another configuration became active asks again, and writes nothing (re-check P1)', async ({
+  page
+}) => {
+  test.setTimeout(240_000);
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await importProject(page, pinnedBossDocument());
+  const downloads: Download[] = [];
+  page.on('download', (file) => downloads.push(file));
+
+  // The real path: the mesh dialog hands the export to its job, which the
+  // worker refuses later, offering Boss as in Small.
+  const fileMenu = page.locator('details.file-menu');
+  await fileMenu.locator('summary').click();
+  await fileMenu.getByRole('button', { name: /Export mesh/ }).click();
+  const meshDialog = page.getByRole('dialog', { name: 'Export mesh' });
+  await meshDialog.getByRole('radio', { name: '3MF', exact: true }).check();
+  await meshDialog
+    .getByRole('button', { name: 'Export 3MF', exact: true })
+    .click();
+  const offer = page.getByRole('dialog', { name: '3MF export refused' });
+  await expect(offer).toBeVisible(BUILT);
+  await expect(
+    offer.getByRole('button', { name: 'Export 3MF using “Small”' })
+  ).toBeVisible();
+
+  // Pitch is made active before the offer is answered, as a late refusal
+  // would find it.
+  await page.evaluate(() =>
+    (
+      document.querySelector('[aria-label="Use Pitch"]') as HTMLInputElement
+    ).click()
+  );
+  await expect(page.locator('[aria-label="Use Pitch"]')).toBeChecked(BUILT);
+
+  // The consent named Small: confirmed now, nothing is written as Pitch,
+  // and the export asks again in Pitch's words.
+  await offer.getByRole('checkbox').check();
+  await offer.getByRole('button', { name: 'Export 3MF using “Small”' }).click();
+  const again = page.getByRole('dialog', { name: '3MF export refused' });
+  await expect(
+    again.getByRole('button', { name: 'Export 3MF using “Pitch”' })
+  ).toBeVisible(BUILT);
+  await expect(again.getByRole('checkbox')).not.toBeChecked();
+  await again.getByRole('button', { name: 'Cancel' }).click();
+  expect(downloads).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
 test('a drawing view on a failed row is drawn from the active row for one export, with the note on the sheet', async ({
   page
 }) => {

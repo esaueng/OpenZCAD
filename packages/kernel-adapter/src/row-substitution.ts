@@ -33,6 +33,11 @@ export interface RowSubstitution {
   /** The configuration whose geometry the file holds instead. */
   activeRowName: string;
   /**
+   * That configuration's id (null: a model with no table): what a consent
+   * is bound to, so a confirmation after the active row changed asks again.
+   */
+  activeRowId?: string | null;
+  /**
    * `failed`: the row cannot be applied, solved or built. `stand-in`: it
    * built only around a feature that failed in it.
    */
@@ -136,4 +141,51 @@ export function asciiRecord(text: string): string {
           : `\\u${code.toString(16).toUpperCase().padStart(4, '0')}`;
   }
   return out;
+}
+
+/**
+ * `text` as `asciiRecord` writes it, cut into pieces of at most `width`
+ * characters for a format with a line or field limit, losing nothing: the
+ * pieces joined are the record exactly. An escape is never split. A piece
+ * breaks before a space where it can (that space starts the next piece),
+ * and never ends in one, since a reader that pads or trims lines could not
+ * tell it from padding: a piece that would hold only spaces writes its
+ * last one as its escape.
+ */
+export function asciiRecordPieces(text: string, width: number): string[] {
+  const tokens: string[] = [];
+  const escaped = asciiRecord(text);
+  for (let at = 0; at < escaped.length; ) {
+    const length =
+      escaped[at] !== '\\' ? 1 : escaped[at + 1] === 'u' ? 6 : 2;
+    tokens.push(escaped.slice(at, at + length));
+    at += length;
+  }
+  const pieces: string[] = [];
+  let at = 0;
+  while (at < tokens.length) {
+    let end = at;
+    let used = 0;
+    while (end < tokens.length && used + tokens[end]!.length <= width) {
+      used += tokens[end]!.length;
+      end += 1;
+    }
+    if (end < tokens.length) {
+      let space = end - 1;
+      while (space > at && tokens[space] !== ' ') space -= 1;
+      if (space > at) end = space;
+    }
+    while (end > at && tokens[end - 1] === ' ') end -= 1;
+    if (end === at) {
+      // Only spaces fit: all but the last as they are, the last escaped.
+      let run = 0;
+      while (run + 7 <= width && tokens[at + run + 1] === ' ') run += 1;
+      pieces.push(`${' '.repeat(run)}\\u0020`);
+      at += run + 1;
+      continue;
+    }
+    pieces.push(tokens.slice(at, end).join(''));
+    at = end;
+  }
+  return pieces;
 }

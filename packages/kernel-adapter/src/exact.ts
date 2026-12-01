@@ -1977,6 +1977,7 @@ function rowSubstitution(
     rowName: rows.find((row) => row.id === rowId)?.name ?? rowId,
     activeRowName:
       rows.find((row) => row.id === activeRowId)?.name ?? 'the model',
+    activeRowId: activeRowId ?? null,
     ...(typeof failure === 'string'
       ? { kind: 'stand-in' as const, reason: failure }
       : {
@@ -2632,8 +2633,10 @@ function assemblyExportBodyIds(
     const as = written.writtenAs.get(bodyId) ?? bodyId;
     if (!out.includes(as)) out.push(as);
   }
-  // #2463: recorded only for parts the writers then write: they skip a
-  // body the model hides or consumes (`exportBodySolidsFor`).
+  // #2463: recorded only for parts whose geometry the file holds as the
+  // active row builds it: a body the writers skip (hidden or consumed,
+  // `exportBodySolidsFor`) holds none, and nor does one written from its
+  // own part's row, whatever that row's sources are.
   const hidden = getParameterHiddenBodyIds(document);
   return {
     bodyIds: out,
@@ -2642,8 +2645,9 @@ function assemblyExportBodyIds(
       substituted,
       out.filter(
         (bodyId) =>
-          written.solids.has(bodyId) ||
-          (!hidden.has(bodyId) && !build.consumed.has(bodyId))
+          !written.solids.has(bodyId) &&
+          !hidden.has(bodyId) &&
+          !build.consumed.has(bodyId)
       )
     )
   };
@@ -2809,9 +2813,15 @@ function exactExportSelectionIn(
     ? pinnedRowGate(document, build, rows, scope, override, failures)
     : null;
   const draw = gate?.draw ?? null;
-  // #2463: recorded only for the parts the file ends up holding.
+  // #2463: recorded only for the parts whose active-row geometry the file
+  // ends up holding: never through a body written from its own row.
   const substitutionsIn = (written: readonly BodyId[]) => {
-    const said = gate ? writtenSubstitutions(gate.substituted, written) : [];
+    const said = gate
+      ? writtenSubstitutions(
+          gate.substituted,
+          written.filter((bodyId) => !rowSolids.has(bodyId))
+        )
+      : [];
     return said.length > 0 ? { substitutions: said } : {};
   };
   const requested = scope
