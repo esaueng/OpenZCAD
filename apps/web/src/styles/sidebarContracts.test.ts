@@ -59,6 +59,10 @@ describe('revision list', () => {
       /grid-template-columns:\s*max-content minmax\(0, 1fr\)/
     );
     expect(rule(css, '\n.revision-actions')).toMatch(/flex-wrap:\s*wrap/);
+    // Level with the first action at the compact, finger-sized height too.
+    expect(
+      rule(sheet('compact-shell.css'), '\n.compact-panel-list .revision-time')
+    ).toMatch(/line-height:\s*var\(--compact-target\)/);
   });
 
   it('shows Restore and Branch on touch screens, where nothing hovers', () => {
