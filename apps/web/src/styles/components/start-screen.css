@@ -2993,11 +2993,19 @@
 /* ── Folders ─────────────────────────────────────────────── */
 
 /* A folder is a card with a tab: the same tile, so the shelf stays one grid,
-   but it reads as something that holds parts rather than as a part. */
+   but it reads as something that holds parts rather than as a part. Its
+   top-left corner is square, so the tab's left side runs straight down into
+   the card's: a rounded corner curved away under the tab and left a notch
+   (1 Dec 2026). */
 .start-tile-folder {
   --start-folder-tab: var(--color-border-strong);
   background: var(--color-surface-2);
   border-color: var(--color-border-strong);
+  border-top-left-radius: 0;
+}
+
+.start-tile-folder .start-folder-thumb {
+  border-top-left-radius: 0;
 }
 
 /* The tab rides in the grid's row gap, so a folder lines up with the parts
@@ -3005,8 +3013,11 @@
    that edge, so tab and top edge read as one folder back: drawn as an
    outline in the card's own fill, 7px tall, it all but vanished against
    the page (14 Nov 2026). The sloped side is a folder's, not a browser
-   tab's. */
+   tab's: a soft S-curve masked onto its last 16px, where a straight cut
+   read as jagged. */
 .start-tile-folder::before {
+  --start-folder-tab-slope: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 10' preserveAspectRatio='none'%3E%3Cpath d='M0 0h2c4 0 6 2 8 5s4 5 6 5H0z'/%3E%3C/svg%3E");
+
   content: '';
   position: absolute;
   top: -10px;
@@ -3015,7 +3026,9 @@
   height: 10px;
   background: var(--start-folder-tab);
   border-radius: var(--radius-lg) 0 0 0;
-  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 100%, 0 100%);
+  mask:
+    linear-gradient(#000 0 0) left / calc(100% - 16px) 100% no-repeat,
+    var(--start-folder-tab-slope) right / 16px 100% no-repeat;
 }
 
 /* Lit with the card's edge, in the colour that edge shows: the accent
