@@ -17,7 +17,8 @@
 .revision-row {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  /* The date at full width; the actions wrap in what is left, never over it. */
+  grid-template-columns: max-content minmax(0, 1fr);
   align-items: center;
   gap: 2px 8px;
   min-height: 44px;
@@ -74,7 +75,6 @@
 .revision-reason {
   grid-column: 1 / -1;
   min-width: 0;
-  flex: 1;
   overflow: hidden;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -204,7 +204,9 @@
 .revision-time {
   grid-column: 1;
   grid-row: 2;
-  flex: none;
+  /* Level with the first line of actions (24px) when they wrap. */
+  align-self: start;
+  line-height: 24px;
   white-space: nowrap;
   color: var(--color-text-subtle);
   font-size: var(--fs-mini);
@@ -216,14 +218,13 @@
    keyboard, where "hover" has no meaning. */
 .revision-actions {
   display: flex;
-  flex: none;
+  flex-wrap: wrap;
   gap: 2px;
   opacity: 0;
   transition: opacity var(--dur-base) var(--ease-out);
 }
 
-/* Both actions' width whatever a row holds (the save point the document is
-   on has no Restore; an unstored one has neither), so every date lines up. */
+/* Right-aligned beside the date, whatever a row holds. */
 .revision-actions,
 .revision-unavailable {
   grid-column: 2;
@@ -281,7 +282,6 @@
 
 /* A save point whose model is no longer stored anywhere reachable. */
 .revision-unavailable {
-  flex: none;
   color: var(--color-text-subtle);
   font-size: var(--fs-mini);
   font-style: italic;
