@@ -12,6 +12,7 @@ import {
 } from '@openzcad/shared';
 import {
   failedRowMessage,
+  failedRowReason,
   forgetDrawingRowBuild,
   peekDrawingRowBuild,
   resetDrawingRowBuilds,
@@ -147,6 +148,16 @@ describe('a drawing row’s words (#2463)', () => {
         })
       })
     ).toBe("Failed — Large: sketch Pegs can't be solved — over-constrained.");
+    // Less the row's name, for a sentence that names it already.
+    expect(
+      failedRowReason(project, {
+        kind: 'failed',
+        rowId: 'row_large',
+        stage: 'build',
+        reason: 'The kernel refused the boss.',
+        error: new Error('x')
+      })
+    ).toBe("the model can't be built — the kernel refused the boss.");
     expect(
       failedRowMessage(project, {
         kind: 'failed',

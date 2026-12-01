@@ -84,6 +84,19 @@ export function failedRowMessage(
 }
 
 /**
+ * Why a row failed, in the same words less the row's name: for a sentence
+ * that names the row itself (`sheetRowErrorMessage`).
+ */
+export function failedRowReason(
+  document: ProjectDocument,
+  failed: FailedConfigurationRow
+): string {
+  const lead = `Failed — ${rowNameOf(document, failed.rowId)}: `;
+  const message = failedRowMessage(document, failed);
+  return message.startsWith(lead) ? message.slice(lead.length) : message;
+}
+
+/**
  * A stand-in row in the table's words: drawn and measured as built, as
  * Assemble draws it and an export writes it, and said to be a stand-in.
  */

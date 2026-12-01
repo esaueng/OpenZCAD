@@ -353,6 +353,7 @@ import {
   resetDrawingRowBuilds,
   sharedDrawingRowBuild,
   failedRowMessage,
+  failedRowReason,
   type DrawingRowBuild,
   type RequestDrawingRowBuild
 } from '../lib/drawing/rowBuild';
@@ -1653,9 +1654,10 @@ function useRowBodies(
       sharedDrawingRowBuild(current, key, build, signal).then(
         (result) => {
           if (result.kind === 'failed') {
+            // The sheet names the row itself (`sheetRowErrorMessage`).
             settle({
               state: 'error',
-              message: failedRowMessage(current, result)
+              message: failedRowReason(current, result)
             });
             return;
           }
