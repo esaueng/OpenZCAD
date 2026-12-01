@@ -122,6 +122,27 @@ describe('sharedDrawingRowBuild (#2463)', () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
+  it('answers a stand-in that waited on a font, but never holds it (#2463)', async () => {
+    const request = vi
+      .fn<RequestDrawingRowBuild>()
+      .mockImplementationOnce(async (document) => ({
+        kind: 'stand-in',
+        waiting: true,
+        row: document,
+        built: { bodies: {}, failedBodies: new Map(), failedFeatures: [] }
+      }))
+      .mockImplementation(async (document) => built(document));
+    const signal = new AbortController().signal;
+    const first = await sharedDrawingRowBuild(project, KEY, request, signal);
+    expect(first).toMatchObject({ kind: 'stand-in', waiting: true });
+    expect(peekDrawingRowBuild(project.projectId, KEY)).toBeUndefined();
+    // Asked again (a font landed): built again, and held now it is final.
+    const second = await sharedDrawingRowBuild(project, KEY, request, signal);
+    expect(second.kind).toBe('built');
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(peekDrawingRowBuild(project.projectId, KEY)).toBe(second);
+  });
+
   it('keeps each project’s rows apart', async () => {
     const request = vi.fn<RequestDrawingRowBuild>(async (document) =>
       built(document)
@@ -213,43 +234,103 @@ describe('evaluateDrawingRow (#2463)', () => {
     analysis: 'pending'
   });
 
-  it('builds the row by the one row build: applied, solved, then built from what the solve returned', async () => {
-    const solved: ProjectDocument[] = [];
-    const build = vi.fn(async (row: ProjectDocument) => {
-      solved.push(row);
-      return ready();
-    });
+  /** The row's status as the export's row build lands it. */
+  const landed = (
+    row: ProjectDocument,
+    kind: 'built' | 'stand-in' = 'built',
+    waiting = false
+  ) => vi.fn(async () => ({ kind, row, waiting }) as const);
+
+  it('takes the export’s status for the row, and draws the document it returned', async () => {
+    const solved = { ...project, name: 'solved by the row build' };
+    const status = landed(solved);
+    const build = vi.fn(async (_row: ProjectDocument) => ready());
     const result = await evaluateDrawingRow(
       project,
       'row_large',
+      status,
       build,
-      async (document) =>
-        ({
-          status: 'solved',
-          document
-        }) as never,
       new AbortController().signal
+    );
+    expect(status).toHaveBeenCalledWith(
+      project,
+      'row_large',
+      expect.any(AbortSignal)
     );
     expect(result.kind).toBe('built');
     if (result.kind !== 'built') return;
-    expect(result.row.configurations!.activeRowId).toBe('row_large');
-    // What Draw projects is the document the build was given.
+    // What Draw projects is the document the export's row build returned.
+    expect(result.row).toBe(solved);
     expect(build).toHaveBeenCalledTimes(1);
-    expect(solved[0]).toBe(result.row);
+    expect(build.mock.calls[0]![0]).toBe(solved);
   });
 
-  it('fails a row it cannot apply, with no geometry', async () => {
-    const build = vi.fn(async () => ready());
+  it('classifies nothing itself: a row the export fails is failed, though Draw’s own build would stand in', async () => {
+    // #2463: a linked sheet that cannot follow the row's moved edge fails
+    // the export's row build after its rebuild. Draw's display build of
+    // that row would only have warned (a stand-in); it is never asked.
+    const build = vi.fn(async () =>
+      ready([
+        {
+          kind: 'build-failed',
+          featureId: 'feature_above' as FeatureId,
+          featureName: 'Above',
+          message: 'The sketch cannot follow its linked edge.'
+        } as never
+      ])
+    );
     const result = await evaluateDrawingRow(
       project,
-      'row_missing',
+      'row_large',
+      async () => ({
+        kind: 'failed',
+        stage: 'build',
+        reason: 'Above cannot be solved: the edge moved.',
+        sketchId: 'sketch_above',
+        status: 'the edge moved',
+        transient: false
+      }),
       build,
-      undefined,
       new AbortController().signal
     );
     expect(result.kind).toBe('failed');
     expect(build).not.toHaveBeenCalled();
-    expect('built' in result).toBe(false);
+    if (result.kind !== 'failed') return;
+    expect(result.stage).toBe('build');
+    expect(result.reason).toBe('Above cannot be solved: the edge moved.');
+    expect(result.error).toMatchObject({
+      sketchId: 'sketch_above',
+      status: 'the edge moved'
+    });
+    // And the stand-in is the export's, not Draw's: a clean display build
+    // of a row the export calls a stand-in is a stand-in.
+    const standIn = await evaluateDrawingRow(
+      project,
+      'row_large',
+      landed(project, 'stand-in', true),
+      vi.fn(async () => ready()),
+      new AbortController().signal
+    );
+    expect(standIn).toMatchObject({ kind: 'stand-in', waiting: true });
+  });
+
+  it('rejects, as the worker could not take it, when the solver failed this moment', async () => {
+    const build = vi.fn(async () => ready());
+    await expect(
+      evaluateDrawingRow(
+        project,
+        'row_large',
+        async () => ({
+          kind: 'failed',
+          stage: 'solve',
+          reason: 'The solver stopped.',
+          transient: true
+        }),
+        build,
+        new AbortController().signal
+      )
+    ).rejects.toMatchObject({ workerOutage: true });
+    expect(build).not.toHaveBeenCalled();
   });
 
   it('reads a stand-in build’s failed features from its own record', () => {

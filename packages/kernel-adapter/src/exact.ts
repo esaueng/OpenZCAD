@@ -953,6 +953,21 @@ export interface ExactKernelAdapter {
     bodyIds: readonly BodyId[]
   ): Promise<Record<BodyId, DocumentMassRead>>;
   /**
+   * F06 (#2463): row `rowId` of `document` as the one row build lands it,
+   * exactly as an export and an interference check read it
+   * (`withRowBuild`): built, a stand-in, or failed with the step and the
+   * reason. A row whose build fails a sketch it drives (a linked sheet
+   * that cannot follow the row's moved edge) fails here as it fails an
+   * export. Draw reads its rows' status from this, never from a
+   * classification of its own. A cancelled build and a kernel built
+   * without a row solve throw; a solver that failed this moment is a
+   * failure marked `transient`, which says nothing of the row.
+   */
+  configurationRowStatus(
+    document: ProjectDocument,
+    rowId: string
+  ): Promise<ConfigurationRowStatus>;
+  /**
    * STEP (AP214) of the given bodies, in millimetres unless `options.units`
    * names another unit — then the geometry is scaled to it and the file's
    * length unit says so. The product is the document, each solid carries its
@@ -1384,6 +1399,27 @@ export type MassPropertiesRead =
       epoch: number | null;
     };
 
+/** What `ExactKernelAdapter.configurationRowStatus` makes of a row. */
+export type ConfigurationRowStatus =
+  | {
+      kind: 'built' | 'stand-in';
+      /** The row applied, with its driven sketches solved. */
+      row: ProjectDocument;
+      /** A stand-in that waited on a font or a source. */
+      waiting: boolean;
+    }
+  | {
+      kind: 'failed';
+      stage: 'apply' | 'solve' | 'build';
+      reason: string;
+      /** The sketch the failure names, if any. */
+      sketchId?: string;
+      /** That sketch's status, as the sketch panel says it. */
+      status?: string;
+      /** The solver failed this moment: nothing is known of the row. */
+      transient: boolean;
+    };
+
 /** One body of `ExactKernelAdapter.documentMassProperties`. */
 export type DocumentMassRead =
   | { status: 'ready'; properties: BodyMassProperties; volume: number }
@@ -1548,7 +1584,9 @@ export class ConfigurationRowSolveTransientError extends Error {
 class ConfigurationRowSketchFailure extends Error {
   constructor(
     message: string,
-    readonly sketchId: SketchId
+    readonly sketchId: SketchId,
+    /** Why the sketch could not follow, as its status says it. */
+    readonly status?: string
   ) {
     super(message);
   }
@@ -1577,6 +1615,13 @@ function isRowBuildInterruption(error: unknown): boolean {
     isBuildCancelled(error) ||
     error instanceof ConfigurationRowSolveMissingError
   );
+}
+
+/** F06 (#2463): a failed row solve's status, as the sketch panel says it. */
+function rowFailureStatus(error: unknown): string | null {
+  if (!(error instanceof Error)) return null;
+  const status = (error as Error & { status?: unknown }).status;
+  return typeof status === 'string' ? status : null;
 }
 
 /** F06 (#2464): the row failed only because the solver failed this moment. */
@@ -1856,7 +1901,8 @@ function drivenSketchFailure(
     const sketch = findSketch(document, sketchId);
     return new ConfigurationRowSketchFailure(
       `${sketch?.name ?? 'A sketch'} cannot be solved: ${failed}`,
-      sketchId
+      sketchId,
+      failed
     );
   }
   return null;
@@ -1888,7 +1934,7 @@ type HeldRowSketchSolve =
       drivenSketchIds: readonly SketchId[];
       updates: readonly SketchObjectUpdateInput[];
     }
-  | { failure: string; sketchId?: SketchId };
+  | { failure: string; sketchId?: SketchId; status?: string };
 
 /** Bodies whose exact geometry descends from an imported STEP feature. */
 function importedExactBodyIds(document: ProjectDocument): Set<BodyId> {
@@ -3603,6 +3649,31 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       },
       []
     );
+  }
+
+  async configurationRowStatus(
+    document: ProjectDocument,
+    rowId: string
+  ): Promise<ConfigurationRowStatus> {
+    // The geometry is Draw's own build of the document this returns; only
+    // the row's status, and that document, are read here.
+    const result = await this.withRowBuild(document, rowId, () => null, []);
+    if (result.kind !== 'failed')
+      return {
+        kind: result.kind,
+        row: result.row,
+        waiting: result.kind === 'stand-in' && result.waiting
+      };
+    const sketchId = rowFailureSketchId(result.error);
+    const status = rowFailureStatus(result.error);
+    return {
+      kind: 'failed',
+      stage: result.stage,
+      reason: result.reason,
+      ...(sketchId ? { sketchId } : {}),
+      ...(status ? { status } : {}),
+      transient: result.error instanceof ConfigurationRowSolveTransientError
+    };
   }
 
   private async prepareMassPropertiesInHistory(
@@ -7465,7 +7536,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       if ('failure' in held)
         throw Object.assign(
           new Error(held.failure),
-          held.sketchId ? { sketchId: held.sketchId } : {}
+          held.sketchId ? { sketchId: held.sketchId } : {},
+          held.status ? { status: held.status } : {}
         );
       return {
         document: updateSketchObjects(applied, held.updates),
@@ -7503,9 +7575,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // Whatever the store made of it, the solver failed: never held.
       if (solver.failed) throw solver.failed;
       const sketchId = rowFailureSketchId(error);
+      const status = rowFailureStatus(error);
       this.holdRowSketchSolve(key, {
         failure: error instanceof Error ? error.message : String(error),
-        ...(sketchId ? { sketchId } : {})
+        ...(sketchId ? { sketchId } : {}),
+        ...(status ? { status } : {})
       });
       throw error;
     }

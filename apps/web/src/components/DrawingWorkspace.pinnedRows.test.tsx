@@ -51,6 +51,7 @@ import {
 import { rowFencedFingerprint } from '../lib/drawing/viewConfigurations';
 import type { ProjectionBodyInput } from '../lib/drawing/projectView';
 import type { RequestDrawingRowBuild } from '../lib/drawing/rowBuild';
+import { isWorkerOutage, workerOutage } from '../lib/backgroundWork';
 import type * as DesktopBridge from '../lib/desktopBridge';
 
 /**
@@ -315,7 +316,9 @@ const rowBuildFrom =
           waiting: false
         };
       },
-      rethrow: (error) => error instanceof Error && error.name === 'AbortError'
+      rethrow: (error) =>
+        (error instanceof Error && error.name === 'AbortError') ||
+        isWorkerOutage(error)
     });
 
 function workspace(
@@ -328,7 +331,8 @@ function workspace(
     build = rowBodies,
     failedFeatures,
     requestRowBuild,
-    requestMassProperties
+    requestMassProperties,
+    resources
   }: {
     /** False for none; a function to answer a row's bodies another way. */
     requestBodies?: boolean | RowBodiesRequest;
@@ -342,6 +346,8 @@ function workspace(
     /** The host's row build itself, in place of `requestBodies`. */
     requestRowBuild?: Props['requestRowBuild'];
     requestMassProperties?: Props['requestMassProperties'];
+    /** Changes as a font lands in the worker. */
+    resources?: string;
   } = {}
 ) {
   return (
@@ -354,6 +360,7 @@ function workspace(
       requestTessellation={tessellateWith(build)}
       {...(requestSection ? { requestSection } : {})}
       {...(requestMassProperties ? { requestMassProperties } : {})}
+      {...(resources !== undefined ? { resources } : {})}
       {...(requestRowBuild
         ? { requestRowBuild }
         : requestBodies
@@ -1932,6 +1939,151 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       ).toHaveTextContent('Front: its configuration does not build Plate')
     );
     expect(screen.queryByText(/Every size and position/)).toBeNull();
+  });
+  /** A mass read of one body, at `volume`. */
+  const massOf = (volume: number) =>
+    vi.fn<NonNullable<Props['requestMassProperties']>>(async () => ({
+      status: 'ready',
+      volume,
+      epoch: -1,
+      properties: {
+        centerOfMass: { x: 1, y: 2, z: 3 },
+        inertia: [1, 1, 1, 0, 0, 0],
+        principalMoments: [1, 1, 1],
+        principalAxes: [
+          { x: 1, y: 0, z: 0 },
+          { x: 0, y: 1, z: 0 },
+          { x: 0, y: 0, z: 1 }
+        ]
+      }
+    }));
+
+  it('weighs nothing of a stale sheet’s row until it is Updated (#2463)', async () => {
+    // Drawn with Narrow at 40 mm; Narrow is then made 55 mm. The sheet
+    // still shows the 40 mm plate, so the 55 mm build is not weighed.
+    const sheet = fronts(null, NARROW);
+    const first = render(sizedWorkspace(sized.document, sheet));
+    await drawn();
+    first.unmount();
+    const edited = setConfigurationCell(sized.document, {
+      rowId: NARROW,
+      column: sized.column,
+      value: '55'
+    });
+    const requestMassProperties = massOf(55 * 28 * 7);
+    render(sizedWorkspace(edited, sheet, { requestMassProperties }));
+    await screen.findByText('Model changed');
+    const canvas = await drawn();
+    expect(dimension(canvas, 40)).toBeTruthy();
+    await userEvent.click(
+      within(canvas).getAllByRole('button', { name: 'Front view' })[1]!
+    );
+    const readout = await screen.findByRole('group', {
+      name: 'Mass properties · Narrow'
+    });
+    expect(readout).toHaveTextContent(
+      'Update the sheet to measure Narrow as the model now stands.'
+    );
+    expect(within(readout).queryByText('volume')).toBeNull();
+    expect(requestMassProperties).not.toHaveBeenCalled();
+  });
+
+  it('builds a row that waited on a font again once one lands (#2463)', async () => {
+    let fontLanded = false;
+    const results: string[] = [];
+    const requestRowBuild = vi.fn<NonNullable<Props['requestRowBuild']>>(
+      (document, rowId) =>
+        buildConfigurationRowWith(document, rowId, {
+          build: async (row) => {
+            const waiting = !fontLanded;
+            results.push(waiting ? 'waiting' : 'built');
+            return {
+              built: {
+                bodies: sizedBodies(row),
+                failedBodies: new Map(),
+                failedFeatures: []
+              },
+              clean: true,
+              waiting
+            };
+          }
+        })
+    );
+    const sheet = fronts(null, NARROW);
+    const view = render(
+      sizedWorkspace(sized.document, sheet, { requestRowBuild, resources: '0' })
+    );
+    await drawn();
+    await waitFor(() => expect(results).toContain('waiting'));
+    expect(results).not.toContain('built');
+    // A font lands: the row that waited is built again, and holds.
+    fontLanded = true;
+    view.rerender(
+      sizedWorkspace(sized.document, sheet, { requestRowBuild, resources: '1' })
+    );
+    await waitFor(() => expect(results).toContain('built'));
+    await drawn();
+    const settled = requestRowBuild.mock.calls.length;
+    // A build that did not wait is not built again for another landing.
+    view.rerender(
+      sizedWorkspace(sized.document, sheet, { requestRowBuild, resources: '2' })
+    );
+    await drawn();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(requestRowBuild.mock.calls.length).toBe(settled);
+  });
+
+  it('weighs a stand-in body the view draws, and says it is one (#2463)', async () => {
+    // Narrow's third bore fails: its plate is the bore's unfinished input,
+    // drawn under the bore's body, as Assemble draws it. So it is weighed,
+    // and said to be a stand-in.
+    const requestMassProperties = massOf(40 * 28 * 7);
+    render(
+      sizedWorkspace(sized.document, fronts(null, NARROW), {
+        requestBodies: boreFailsInNarrow(),
+        requestMassProperties
+      })
+    );
+    const canvas = await drawn();
+    await userEvent.click(
+      within(canvas).getAllByRole('button', { name: 'Front view' })[1]!
+    );
+    const readout = await screen.findByRole('group', {
+      name: 'Mass properties · Narrow'
+    });
+    await within(readout).findByText('volume');
+    expect(readout).toHaveTextContent(
+      "Stand-in: Bore 3 doesn't build in this configuration, so this is its unfinished input, as drawn."
+    );
+    expect(readout).toHaveTextContent('volume7840 mm³');
+    expect(requestMassProperties).toHaveBeenCalledTimes(1);
+    expect(requestMassProperties.mock.calls[0]![1]).toBe(bodyId);
+  });
+
+  it('builds a row again after the worker could not take it, and holds nothing against it (#2463)', async () => {
+    // The worker restarts under the first build of Narrow.
+    let calls = 0;
+    const requestBodies = vi.fn((row: ProjectDocument) => {
+      calls += 1;
+      return calls === 1
+        ? Promise.reject(workerOutage('Geometry worker restarted.', true))
+        : Promise.resolve({ bodies: sizedBodies(row) });
+    });
+    render(
+      sizedWorkspace(sized.document, fronts(null, NARROW), { requestBodies })
+    );
+    const canvas = await drawn();
+    // Drawn and measured from the build that followed: never "Not built",
+    // and the sheet is current and exports.
+    await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+    expect(within(canvas).queryByText(/Not built/)).toBeNull();
+    await screen.findByText('Drawing up to date');
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Export SVG' })).toBeEnabled()
+    );
+    expect(requestBodies.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 });
 

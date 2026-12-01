@@ -42,6 +42,7 @@ import type {
   kernelSnapshotBuildId,
   MeshQualityReport,
   MassPropertiesRead,
+  ConfigurationRowStatus,
   ExportBodySummary,
   ExactExportFailures,
   ExactExportPlan,
@@ -357,6 +358,16 @@ export type GeometryWorkerRequest =
     }
   | {
       /**
+       * F06 (#2463): row `rowId`'s status as the one row build lands it for
+       * an export (`configurationRowStatus`): what Draw reads a row by.
+       */
+      type: 'row-status';
+      requestId: string;
+      document: ProjectDocument;
+      rowId: string;
+    }
+  | {
+      /**
        * M16: a sheet-metal feature folded to a fraction of every bend, as a
        * view-only mesh (the adapter's `sheetMetalFoldPreview`).
        */
@@ -663,6 +674,15 @@ export type GeometryExportBodiesResult =
     }
   | { type: 'export-bodies'; ok: false; requestId: string; error: string };
 
+export type GeometryRowStatusResult =
+  | {
+      type: 'row-status';
+      ok: true;
+      requestId: string;
+      status: ConfigurationRowStatus;
+    }
+  | { type: 'row-status'; ok: false; requestId: string; error: string };
+
 export type GeometrySheetMetalFoldResult =
   | {
       type: 'sheet-metal-fold';
@@ -878,6 +898,7 @@ export type GeometryWorkerResult =
   | GeometryDrawingTessellationResult
   | GeometryMassPropertiesResult
   | GeometryExportBodiesResult
+  | GeometryRowStatusResult
   | GeometryExactExportPlanResult
   | GeometrySheetMetalFoldResult
   | GeometrySectionResult
@@ -1519,6 +1540,31 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         ok: true,
         requestId: request.requestId,
         bodies
+      });
+      post(stateFor('ready', request, { stale: false }));
+      return;
+    }
+
+    if (request.type === 'row-status') {
+      if (exactKernelStatus !== 'ready')
+        post(stateFor('loading-remus', request, { stale: true }));
+      const exact = await loadExactKernel();
+      if (!exact) {
+        throw exactKernelError instanceof Error
+          ? exactKernelError
+          : new Error('The exact Remus kernel failed to load.');
+      }
+      post(stateFor('rebuilding', request, { stale: true }));
+      await preloadDocumentFonts(document);
+      const status = await exact.configurationRowStatus(
+        document,
+        request.rowId
+      );
+      post({
+        type: 'row-status',
+        ok: true,
+        requestId: request.requestId,
+        status
       });
       post(stateFor('ready', request, { stale: false }));
       return;
@@ -2449,6 +2495,13 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
     } else if (request.type === 'export-bodies') {
       post({
         type: 'export-bodies',
+        ok: false,
+        requestId: request.requestId,
+        error: message
+      });
+    } else if (request.type === 'row-status') {
+      post({
+        type: 'row-status',
         ok: false,
         requestId: request.requestId,
         error: message

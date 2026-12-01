@@ -173,6 +173,13 @@ export function sharedDrawingRowBuild(
     created.promise.then(
       (result) => {
         created.settled = true;
+        // A stand-in that waited on a font or a source may build otherwise
+        // with nothing changed: answered, but never held, so the next
+        // reader (after a font lands, say) builds the row again.
+        if (isWaiting(result)) {
+          if (shared.get(id) === created) shared.delete(id);
+          return;
+        }
         created.result = result;
         const settled = [...shared].filter(([, held]) => held.settled);
         for (const [held] of settled.slice(
@@ -224,6 +231,11 @@ export function sharedDrawingRowBuild(
       }
     );
   });
+}
+
+/** A stand-in that waited on a font or a source: another try may differ. */
+export function isWaiting(build: DrawingRowBuild): boolean {
+  return build.kind === 'stand-in' && build.waiting;
 }
 
 /** Lets go of a row build a key no longer needs (`sharedDrawingRowBuild`). */

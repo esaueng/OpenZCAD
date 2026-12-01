@@ -60,6 +60,7 @@ import type {
   ExactSectionPlane,
   MeshQualityReport,
   MassPropertiesRead,
+  ConfigurationRowStatus,
   ExportBodySummary,
   ExactExportPlan,
   ExactExportTarget,
@@ -431,6 +432,15 @@ export interface GeometryWorkerApi {
    */
   exportBodies(document: ProjectDocument): Promise<ExportBodySummary[]>;
   /**
+   * F06 (#2463): row `rowId`'s status as the one row build lands it for an
+   * export: what Draw reads a row by. `signal` drops it unread.
+   */
+  rowStatus(
+    document: ProjectDocument,
+    rowId: string,
+    options?: { signal?: AbortSignal }
+  ): Promise<ConfigurationRowStatus>;
+  /**
    * M16: a sheet-metal feature folded to `fraction` of every bend (0 flat,
    * 1 as stored), as a view-only mesh; later features are not applied.
    */
@@ -597,6 +607,9 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
   const exportBodiesRequests = useRef(
     new Map<string, PendingRequest<ExportBodySummary[]>>()
   );
+  const rowStatusRequests = useRef(
+    new Map<string, PendingRequest<ConfigurationRowStatus>>()
+  );
   const exactExportPlanRequests = useRef(
     new Map<string, PendingRequest<ExactExportPlan>>()
   );
@@ -712,6 +725,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       drawingTessellationRequests.current,
       massPropertiesRequests.current,
       exportBodiesRequests.current,
+      rowStatusRequests.current,
       exactExportPlanRequests.current,
       sheetMetalFoldRequests.current,
       solveSketchRequests.current,
@@ -1227,6 +1241,14 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           if (!pending) return;
           exportBodiesRequests.current.delete(message.requestId);
           if (message.ok) pending.resolve(message.bodies);
+          else pending.reject(new Error(message.error));
+          return;
+        }
+        if (message.type === 'row-status') {
+          const pending = rowStatusRequests.current.get(message.requestId);
+          if (!pending) return;
+          rowStatusRequests.current.delete(message.requestId);
+          if (message.ok) pending.resolve(message.status);
           else pending.reject(new Error(message.error));
           return;
         }
@@ -1907,6 +1929,23 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       return posted.ok
         ? posted.promise
         : Promise.reject(new Error('Geometry worker is unavailable.'));
+    },
+    rowStatus(document, rowId, options) {
+      if (options?.signal?.aborted)
+        return Promise.reject(abortError('Row build cancelled.'));
+      const posted = postRequest(rowStatusRequests.current, {
+        type: 'row-status',
+        document: documentForWorker(document),
+        rowId
+      });
+      if (!posted.ok)
+        return Promise.reject(workerOutage('Geometry worker unavailable.'));
+      return dropOnAbort(
+        rowStatusRequests.current,
+        posted,
+        options?.signal,
+        'Row build cancelled.'
+      );
     },
     planExactExport(document, target) {
       const posted = postRequest(exactExportPlanRequests.current, {

@@ -33,6 +33,8 @@ import {
   loadRemusTranslators
 } from '../packages/kernel-adapter/src/remus-runtime';
 import { drivenSketchesDocument } from './support/driven-sketches';
+import { projectedEdgeDocument } from './support/projected-edge';
+import { rowExportScopeModel } from './support/row-export-scope-fixture';
 
 /**
  * F06 (#2463, PR 3): every reader of a configuration row other than the
@@ -242,7 +244,15 @@ async function assembleReading(
 let drawRequests = 0;
 const drawRowBuild: RequestDrawingRowBuild = (document, rowId, signal) => {
   drawRequests += 1;
-  return evaluateDrawingRow(document, rowId, viewportBuild, solve, signal);
+  // The export's own status (`configurationRowStatus`), then the worker's
+  // display build of the document it returned, as App hands them to Draw.
+  return evaluateDrawingRow(
+    document,
+    rowId,
+    (row, id) => adapter.configurationRowStatus(row, id),
+    viewportBuild,
+    signal
+  );
 };
 
 /** A drawing view on the row: what it projects, as Draw asks for it. */
@@ -408,6 +418,73 @@ describe(
       expect(large.weighed.reason).toBe(large.drawn.reason);
       // Draw built each row once, for the view and its readout together.
       expect(drawRequests).toBe(2);
+    });
+
+    it('fails a row for Draw and its mass readout as STEP export fails it, when a sketch fails after the rebuild through a linked edge', async () => {
+      resetDrawingRowBuilds();
+      // Wide moves the Block's edge 12 mm past the circle the sketch Above
+      // locks: Above solves for the row's values, then cannot follow the
+      // moved edge in the row's rebuild. STEP export refuses the row.
+      const { document, blockId, pegId } = await projectedEdgeDocument(
+        adapter,
+        { lockCircle: true }
+      );
+      const bodyIds = [blockId, pegId];
+      const exported = await exportReading(document, 'row_wide', bodyIds);
+      expect(exported.status).toBe('failed');
+      expect(exported.reason).toMatch(/Above cannot be solved: /);
+      // Draw and the readout fail it too, with nothing drawn or weighed:
+      // never the upstream Block as a stand-in.
+      const drawn = await drawingReading(document, 'row_wide', bodyIds);
+      const weighed = await massReading(document, 'row_wide', bodyIds);
+      for (const reading of [drawn, weighed]) {
+        expect(reading.status).toBe('failed');
+        expect(reading.row).toBeNull();
+        expect(reading.bodies.size).toBe(0);
+      }
+      expect(drawn.reason).toMatch(
+        /^Failed — Wide: sketch Above can't be solved — /
+      );
+      expect(weighed.reason).toBe(drawn.reason);
+      // The model's own row builds, for all of them.
+      const narrow = await adapter.planExactExport(document, { rowId: null });
+      expect(narrow.refusal).toBeNull();
+    });
+
+    it('draws and weighs a stand-in solid as Assemble draws it, and says it is one', async () => {
+      resetDrawingRowBuilds();
+      // Broken's Pocket cut fails (`h` is 0): the uncut Stock stands under
+      // Pocket's id. Draw draws it, as Assemble does, so the readout weighs
+      // it: the Stock's 20 × 10 × 6, uncut.
+      const { document, pocket } = rowExportScopeModel();
+      const assembled = await evaluateConfigurationRow(
+        document,
+        'broken',
+        viewportBuild,
+        new AbortController().signal,
+        solve
+      );
+      const key = `broken\u0001${rowContentKey(document)}`;
+      const drawn = await sharedDrawingRowBuild(
+        document,
+        key,
+        drawRowBuild,
+        new AbortController().signal
+      );
+      expect(assembled.kind).toBe('stand-in');
+      expect(drawn.kind).toBe('stand-in');
+      if (assembled.kind !== 'stand-in' || drawn.kind !== 'stand-in') return;
+      // Drawn by both, under Pocket's id, and marked as Pocket's stand-in.
+      expect(assembled.built.bodyRepresentations[pocket]).toBeDefined();
+      expect(drawn.built.bodies[pocket]?.consumed).toBe(false);
+      expect(drawn.built.failedBodies.get(pocket)?.featureName).toBe('Pocket');
+      // Weighed as drawn.
+      const read = (await adapter.documentMassProperties(drawn.row, [pocket]))[
+        pocket
+      ]!;
+      expect(read.status).toBe('ready');
+      if (read.status === 'ready')
+        expect(read.volume).toBeCloseTo(20 * 10 * 6, 3);
     });
   }
 );

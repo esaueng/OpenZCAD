@@ -16,6 +16,7 @@ import { unitLabel } from '../lib/measurements';
 import { formatMeasuredQuantity, formatNumber } from '../lib/model';
 import {
   failedRowMessage,
+  isWaiting,
   rowNameOf,
   sharedDrawingRowBuild,
   standInRowMessage,
@@ -31,11 +32,20 @@ function coordinate(value: number): number {
   return Math.abs(value) < 1e-9 ? 0 : value;
 }
 
-/** One body's line of the readout. */
+/**
+ * One body's line of the readout. `standIn`: the feature that failed on its
+ * branch, when the row's view draws it as that feature's unfinished input.
+ */
 type BodyMass =
-  | { bodyId: BodyId; name: string; state: 'pending' }
+  | { bodyId: BodyId; name: string; state: 'pending'; standIn?: string }
   | { bodyId: BodyId; name: string; state: 'not-built'; message: string }
-  | { bodyId: BodyId; name: string; state: 'read'; read: MassPropertiesRead };
+  | {
+      bodyId: BodyId;
+      name: string;
+      state: 'read';
+      read: MassPropertiesRead;
+      standIn?: string;
+    };
 
 type Readout =
   | { state: 'building' }
@@ -52,8 +62,13 @@ type Readout =
  * (`sharedDrawingRowBuild`, the build its projection and dimensions read):
  * a failed row shows its reason in the configuration table's words and no
  * number; a stand-in row is measured as built and said to be a stand-in,
- * as Assemble draws it and an export writes it, and a body that stands in
- * for a failed feature is not measured. Each body is weighed on an exact
+ * as Assemble draws it and an export writes it. It weighs what the view
+ * draws: a body that stands in for a failed feature (its unfinished input)
+ * is drawn there, as Assemble draws it, so it is weighed too and labelled a
+ * stand-in, naming the feature; a body the view does not draw is not
+ * weighed. While the sheet shows a drawing of an earlier model
+ * (`outOfDate`) nothing is weighed: the row as the model now stands is not
+ * what the sheet shows. Each body is weighed on an exact
  * build of the row's own document (`requestMassProperties`), never the
  * active row's: the live mass snapshot is the active row's.
  */
@@ -62,7 +77,9 @@ export function RowMassReadout({
   rowKey,
   bodyIds,
   requestRowBuild,
-  requestMassProperties
+  requestMassProperties,
+  outOfDate = false,
+  resources = ''
 }: {
   document: ProjectDocument;
   /** The view's row and model content (`projectionViewCacheKey`). */
@@ -74,6 +91,10 @@ export function RowMassReadout({
     bodyId: BodyId,
     signal: AbortSignal
   ) => Promise<MassPropertiesRead>;
+  /** The sheet shows a drawing of an earlier model, or none: weigh nothing. */
+  outOfDate?: boolean;
+  /** Changes as a text font or a source lands in the worker. */
+  resources?: string;
 }) {
   const [readout, setReadout] = useState<{
     key: string;
@@ -81,9 +102,19 @@ export function RowMassReadout({
   } | null>(null);
   const latest = useRef({ document, requestRowBuild, requestMassProperties });
   latest.current = { document, requestRowBuild, requestMassProperties };
-  const ids = [...new Set(bodyIds)].sort().join('\n');
-  const readKey = `${rowKey}\n${ids}`;
+  // A build that waited on a font or a source is read again once one lands.
+  const [again, setAgain] = useState(0);
+  const waited = useRef(false);
+  const lastResources = useRef(resources);
   useEffect(() => {
+    if (lastResources.current === resources) return;
+    lastResources.current = resources;
+    if (waited.current) setAgain((value) => value + 1);
+  }, [resources]);
+  const ids = [...new Set(bodyIds)].sort().join('\n');
+  const readKey = `${rowKey}\n${ids}\n${again}`;
+  useEffect(() => {
+    if (outOfDate) return;
     const controller = new AbortController();
     const { signal } = controller;
     const { document: source, requestRowBuild: build } = latest.current;
@@ -106,6 +137,7 @@ export function RowMassReadout({
           });
         return;
       }
+      waited.current = isWaiting(result);
       if (result.kind === 'failed') {
         show({ state: 'failed', message: failedRowMessage(source, result) });
         return;
@@ -118,14 +150,7 @@ export function RowMassReadout({
             body?.name ??
             source.derived.bodyRepresentations[bodyId]?.name ??
             'Body';
-          const failed = result.built.failedBodies.get(bodyId);
-          if (failed)
-            return {
-              bodyId,
-              name,
-              state: 'not-built',
-              message: `${failed.featureName} doesn't build in this configuration.`
-            };
+          // Not drawn by the view: not weighed either.
           if (!body || body.consumed)
             return {
               bodyId,
@@ -133,7 +158,12 @@ export function RowMassReadout({
               state: 'not-built',
               message: 'Not built in this configuration.'
             };
-          return { bodyId, name, state: 'pending' };
+          // Drawn as a failed feature's unfinished input: weighed as drawn,
+          // and said to be a stand-in.
+          const failed = result.built.failedBodies.get(bodyId);
+          return failed
+            ? { bodyId, name, state: 'pending', standIn: failed.featureName }
+            : { bodyId, name, state: 'pending' };
         }
       );
       show({ state: 'built', build: result, bodies });
@@ -166,7 +196,7 @@ export function RowMassReadout({
     return () => controller.abort();
     // `readKey` stands for the row, its content and the bodies.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readKey]);
+  }, [readKey, outOfDate]);
 
   const shown = useLengthReadout(document.units);
   const rowName = rowNameOf(document, rowKey.split('\u0001')[0]!);
@@ -182,7 +212,11 @@ export function RowMassReadout({
   return (
     <fieldset className="drawing-bodies drawing-row-mass">
       <legend>{`Mass properties · ${rowName}`}</legend>
-      {!current || current.state === 'building' ? (
+      {outOfDate ? (
+        <p className="drawing-hint">
+          Update the sheet to measure {rowName} as the model now stands.
+        </p>
+      ) : !current || current.state === 'building' ? (
         <p className="drawing-hint" role="status">
           Building {rowName}…
         </p>
@@ -205,6 +239,12 @@ export function RowMassReadout({
           {current.bodies.map((entry) => (
             <div key={entry.bodyId} className="drawing-row-mass-body">
               <b>{entry.name}</b>
+              {entry.state !== 'not-built' && entry.standIn !== undefined && (
+                <span className="drawing-hint" role="note">
+                  Stand-in: {entry.standIn} doesn&apos;t build in this
+                  configuration, so this is its unfinished input, as drawn.
+                </span>
+              )}
               {entry.state === 'pending' ? (
                 <span className="drawing-hint">Measuring…</span>
               ) : entry.state === 'not-built' ? (
