@@ -2815,6 +2815,47 @@ describe('geometry worker rebuild coordination', () => {
     expect(meshBMessages).toHaveLength(0);
   });
 
+  it('keeps no record of a cancel that arrives after its job finished', async () => {
+    const exportMesh = vi
+      .fn<() => Promise<Uint8Array>>()
+      .mockImplementation(async () => new Uint8Array([1]));
+    const { scope } = await installWorker(async () => derived('unused'), {
+      exportMesh
+    });
+    const document = addPrimitiveFeature(
+      createProjectDocument('Late Cancel', toUserId('user')),
+      {
+        name: 'Box',
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 20, depth: 30 }
+      }
+    );
+    const exportRequest = {
+      type: 'export',
+      requestId: 'mesh-late',
+      document,
+      bodyIds: document.bodyOrder,
+      format: '3mf',
+      deflection: 0.05
+    } as const;
+    const answers = () =>
+      scope.postMessage.mock.calls.filter(
+        ([message]) =>
+          (message as { type?: string; requestId?: string }).type ===
+            'export' &&
+          (message as { requestId?: string }).requestId === 'mesh-late'
+      );
+    post(scope, exportRequest);
+    await vi.waitFor(() => expect(answers()).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Too late: the job has finished. Kept, the id stayed in the cancelled
+    // set for the session, and would skip a later job of the same id.
+    post(scope, { type: 'cancel', requestId: 'mesh-late' });
+    post(scope, exportRequest);
+    await vi.waitFor(() => expect(answers()).toHaveLength(2));
+    expect(exportMesh).toHaveBeenCalledTimes(2);
+  });
+
   it('answers solve-sketch requests with the adapter outcome', async () => {
     const outcome = {
       classification: 'solved',

@@ -52,8 +52,23 @@ export function createForegroundWork(): {
  * it restarted, or it closed. Such an error says nothing of the request, so
  * a row's check never takes it for the row's own failure.
  */
-export function workerOutage(message: string): Error {
-  return Object.assign(new Error(message), { workerOutage: true });
+export function workerOutage(message: string, down = false): Error {
+  return Object.assign(new Error(message), {
+    workerOutage: true,
+    workerDown: down
+  });
+}
+
+/**
+ * The worker went down (crashed, or went silent) while the request was out:
+ * it may be what took the worker down. A worker that was simply not there,
+ * or closed with the page, is not.
+ */
+export function isWorkerDown(error: unknown): boolean {
+  return (
+    isWorkerOutage(error) &&
+    (error as { workerDown?: unknown }).workerDown === true
+  );
 }
 
 export function isWorkerOutage(error: unknown): boolean {

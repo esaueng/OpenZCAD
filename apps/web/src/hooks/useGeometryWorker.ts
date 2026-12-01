@@ -310,6 +310,11 @@ export interface GeometryWorkerApi {
       prepareBodyId?: BodyId;
       /** An edit's live preview: see `syncOnce`. */
       proposeCarry?: boolean;
+      /**
+       * F06 (#2463): a configuration row's background check, which the
+       * worker runs behind every other job (`GeometryWorkerQueue`).
+       */
+      background?: boolean;
     }
   ): Promise<GeometryReadyState>;
   releaseEditPreview?(document: ProjectDocument): void;
@@ -801,7 +806,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       if (failed && workerRef.current !== failed) {
         return; // A stale handler from an already-replaced worker.
       }
-      rejectOutstanding(workerOutage(message));
+      rejectOutstanding(workerOutage(message, true));
       lastSyncedKey.current = null;
       readyDocument.current = null;
       readyDerived.current = null;
@@ -1773,7 +1778,8 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           ...(options?.prepareBodyId
             ? { prepareBodyId: options.prepareBodyId }
             : {}),
-          ...(options?.proposeCarry ? { proposeCarry: true } : {})
+          ...(options?.proposeCarry ? { proposeCarry: true } : {}),
+          ...(options?.background ? { background: true } : {})
         });
         const entry = geometryPreviewRequests.current.get(requestId);
         if (entry) {
@@ -1968,7 +1974,8 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         type: 'solve-sketch',
         document: documentForWorker(document),
         sketchId,
-        ...(options?.anchor ? { anchor: options.anchor } : {})
+        ...(options?.anchor ? { anchor: options.anchor } : {}),
+        ...(options?.background ? { background: true } : {})
       });
       if (!posted.ok) {
         end?.();

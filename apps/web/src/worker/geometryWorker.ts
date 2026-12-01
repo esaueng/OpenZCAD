@@ -177,6 +177,8 @@ export type GeometryWorkerRequest =
       type: 'preview-geometry';
       document: ProjectDocument;
       requestId: string;
+      /** F06 (#2463): a configuration row's background check. */
+      background?: boolean;
       deferTopology?: boolean;
       prepareBodyId?: BodyId;
       profile?: boolean;
@@ -364,6 +366,8 @@ export type GeometryWorkerRequest =
       document: ProjectDocument;
       sketchId: SketchId;
       anchor?: SketchSolveAnchor;
+      /** F06 (#2463): a configuration row's background check. */
+      background?: boolean;
     }
   | {
       /**
@@ -1171,6 +1175,7 @@ interface GeometryWorkerJob {
   refinementGeneration?: number;
   request: GeometryWorkerWorkRequest;
   requestId?: string;
+  background?: boolean;
   broadcastToken: number | null;
   queuedAtMs: number;
 }
@@ -2896,9 +2901,12 @@ self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
   clearTimeout(displayRefinementTimer);
   displayRefinementTimer = undefined;
   if (request.type === 'cancel') {
-    if (request.requestId !== undefined)
-      cancelledRequests.add(request.requestId);
-    else {
+    if (request.requestId !== undefined) {
+      // A cancel that arrives after its job finished has nothing to stop:
+      // kept, it would stay in the set for the rest of the session.
+      if (queue.holds(request.requestId))
+        cancelledRequests.add(request.requestId);
+    } else {
       clearEnvironmentRetry();
       latestBroadcast = null;
       broadcastAwaitsEnvironment = environmentRecovered = false;
@@ -2967,6 +2975,13 @@ self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
     refinementGeneration,
     queuedAtMs: performance.now(),
     ...(request.requestId ? { requestId: request.requestId } : {}),
+    // Behind everything else, and only once the messages already sent
+    // have been read (`GeometryWorkerQueue`).
+    ...((request.type === 'solve-sketch' ||
+      request.type === 'preview-geometry') &&
+    request.background === true
+      ? { background: true }
+      : {}),
     broadcastToken: broadcastGate.issue(isBroadcast)
   });
 };

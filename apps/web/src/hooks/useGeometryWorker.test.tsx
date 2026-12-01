@@ -13,7 +13,7 @@ import { useGeometryWorker } from './useGeometryWorker';
 import { ProjectionSender } from '../lib/projectionStream';
 import { STALE_CHUNK_MESSAGE } from '../lib/staleChunk';
 import { geometryContentKey } from '../worker/exactRebuildCache';
-import { isWorkerOutage } from '../lib/backgroundWork';
+import { isWorkerDown, isWorkerOutage } from '../lib/backgroundWork';
 
 class FakeWorker {
   static instances: FakeWorker[] = [];
@@ -620,7 +620,12 @@ describe('useGeometryWorker', () => {
     const queued = worker.postMessage.mock.calls.at(-1)![0] as {
       requestId: string;
     };
-    expect(queued).toMatchObject({ type: 'solve-sketch', sketchId: 'sk_row' });
+    // Marked, so the worker runs it behind the user's work.
+    expect(queued).toMatchObject({
+      type: 'solve-sketch',
+      sketchId: 'sk_row',
+      background: true
+    });
     // The user activates another row, whose sketch is solved.
     const user = result.current.solveSketch(document, 'sk_user' as never);
     expect(foreground.busy()).toBe(true);
@@ -661,6 +666,26 @@ describe('useGeometryWorker', () => {
     unmount();
     await expect(solve).rejects.toSatisfy(isWorkerOutage);
     await expect(preview).rejects.toSatisfy(isWorkerOutage);
+    // Closed with the page: not the worker going down under the request.
+    await expect(solve).rejects.not.toSatisfy(isWorkerDown);
+  });
+  it('says the worker went down under what was in flight when it crashed', async () => {
+    installWorker();
+    const document = createProjectDocument('Rows', toUserId('user'));
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    const preview = result.current.previewGeometry(document, {
+      signal: new AbortController().signal,
+      background: true
+    });
+    expect(
+      FakeWorker.instances[0]!.postMessage.mock.calls.at(-1)![0]
+    ).toMatchObject({ type: 'preview-geometry', background: true });
+    const rejected = expect(preview).rejects.toSatisfy(isWorkerDown);
+    await act(async () => {
+      FakeWorker.instances[0]!.onerror?.({} as ErrorEvent);
+    });
+    await rejected;
   });
   it('only prepares pattern meshes for the current document or a pending preview', async () => {
     installWorker();
