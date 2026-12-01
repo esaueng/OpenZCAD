@@ -555,7 +555,7 @@ export function InPlaceCommandBar({
               {icon}
             </span>
           ) : null}
-          <span className="compact-step-chip" aria-hidden="true">
+          <span className="oz-step-chip compact-step-chip" aria-hidden="true">
             {step}
           </span>
           {hasOptions ? (

@@ -269,5 +269,28 @@ Decided 2026-11-30:
    longer slides, since a moving accent thumb left its label, icon or ring
    on the wrong ground for a moment.
 
+7. **Hint lines become a step chip** (decided from a mockup, option A). The
+   regular workspace's guidance paragraph over the command bar is removed.
+   While a step is in hand the bar shows a step chip of about five words
+   ("Pick a plane", "Drag to place a view"), the phone's chip as a shared
+   primitive, with an ⓘ that shows the full sentence; nothing shows at rest
+   but the bar's own resting line. The sentence stays in the status summary,
+   so accessible names and screen-reader output do not change. A refused
+   edit's notice ("Not built · Why?") keeps a row of its own; in-place
+   command steps and Draw's tool status already are step chips. "Panels
+   share this space." goes, as the phone plan removed it.
+8. **A refusal is a minimal toast that stays** (option A). It stays until it
+   is closed or the next message replaces it, with Why? to read the whole
+   of it and a close. The toast is redesigned to be minimal and shares one
+   look with the action notice: one line on a soft card from the shared
+   tokens, a small warning glyph instead of a coloured edge, the action a
+   quiet link, a close that shows on hover or focus (always on a touch
+   screen), no shadow beyond `--shadow-1`. One-off outcomes keep their 8 s
+   toast and Undo; lasting state with a control (a section cut and Turn
+   off, a remedy, progress, a failed rebuild) stays on its row (decision 7).
+9. **The search field's resting text and the warnings counter stay**
+   (option A): "Search commands · ? shortcuts" in the idle bar, and "N
+   warnings in log" small beside the toast.
+
 Reviewed before writing by `gpt-6.2-sol` (high effort). Its five findings
 are folded in as decisions 4–7 and slices 1, 4 and 9.

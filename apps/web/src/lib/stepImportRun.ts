@@ -152,7 +152,10 @@ export const localStepImportSourceStore: StepImportSourceStore = {
 /** Where a refusal goes. Both surfaces, because either alone has been wrong. */
 export interface StepImportStatusSink {
   /** The status bar: one clipped line, always present. */
-  setStatus(message: string, options?: { detail?: string }): void;
+  setStatus(
+    message: string,
+    options?: { detail?: string; refusal?: boolean }
+  ): void;
   /**
    * Inline on whichever surface the user is looking at. A refusal that reached
    * only the status bar read as the import having silently done nothing.
@@ -525,7 +528,8 @@ export async function runStepImport(
 
   if (file.size > maxSourceBytes) {
     status.setStatus(
-      `STEP import is limited to ${megabytes(maxSourceBytes)} MB.`
+      `STEP import is limited to ${megabytes(maxSourceBytes)} MB.`,
+      { refusal: true }
     );
     return declined();
   }
@@ -543,7 +547,7 @@ export async function runStepImport(
   // lock exists.
   const readiness = await store.ensureLocalProjectStorage();
   if (readiness === 'blocked') {
-    status.setStatus(LOCAL_STORAGE_BLOCKED_MESSAGE);
+    status.setStatus(LOCAL_STORAGE_BLOCKED_MESSAGE, { refusal: true });
     status.setFeatureFormError(LOCAL_STORAGE_BLOCKED_MESSAGE);
     return declined();
   }
@@ -552,7 +556,9 @@ export async function runStepImport(
   // storage-denied session has always imported. Past that cap there is nowhere
   // for the bytes to go, and there is no point taking the lock to find out.
   if (readiness === 'unavailable' && file.size > maxEmbeddedBytes) {
-    status.setStatus(storageUnavailableMessage(maxEmbeddedBytes));
+    status.setStatus(storageUnavailableMessage(maxEmbeddedBytes), {
+      refusal: true
+    });
     status.setFeatureFormError(storageUnavailableMessage(maxEmbeddedBytes));
     return declined();
   }
@@ -570,7 +576,7 @@ export async function runStepImport(
   // away, which is exactly the outcome this is here to prevent.
   const commitLock = deps.validatedFeature.reserve();
   if (!commitLock) {
-    status.setStatus(VALIDATED_FEATURE_BUSY_STATUS);
+    status.setStatus(VALIDATED_FEATURE_BUSY_STATUS, { refusal: true });
     status.setFeatureFormError(VALIDATED_FEATURE_BUSY_STATUS);
     return declined();
   }
@@ -668,7 +674,9 @@ export async function runStepImport(
           throw error;
         }
         if (file.size > maxEmbeddedBytes) {
-          status.setStatus(storageUnavailableMessage(maxEmbeddedBytes));
+          status.setStatus(storageUnavailableMessage(maxEmbeddedBytes), {
+            refusal: true
+          });
           progress?.finish({
             tone: 'error',
             message: storageUnavailableMessage(maxEmbeddedBytes)
@@ -889,7 +897,10 @@ export async function runStepImport(
         const refusal = stepImportRefusal(message);
         rejection = refusal.message;
         if (refusal.detail) {
-          status.setStatus(refusal.message, { detail: refusal.detail });
+          status.setStatus(refusal.message, {
+            detail: refusal.detail,
+            refusal: true
+          });
         }
       }
     });
@@ -902,9 +913,9 @@ export async function runStepImport(
       );
       thrown = refusal.message;
       if (refusal.detail) {
-        status.setStatus(thrown, { detail: refusal.detail });
+        status.setStatus(thrown, { detail: refusal.detail, refusal: true });
       } else {
-        status.setStatus(thrown);
+        status.setStatus(thrown, { refusal: true });
       }
     }
   } finally {

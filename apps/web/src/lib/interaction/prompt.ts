@@ -27,6 +27,12 @@ export interface CommandPrompt {
   /** The next move, in the imperative. */
   step: string;
   /**
+   * The same move as the stage's step chip says it: about five words. The
+   * full step stays the status line's (and the chip's ⓘ) for assistive
+   * technology. Null where the chip has nothing to add.
+   */
+  short: string | null;
+  /**
    * What Escape leaves from here, phrased to complete "Esc ___". Null when
    * Escape is deliberately inert, so nothing promises an exit that is not
    * there.
@@ -82,6 +88,16 @@ const ESCAPE_LABELS: Record<ReturnType<typeof escapeTarget>, string | null> = {
   none: null
 };
 
+/** Each sketch tool's step as the step chip says it. */
+const SKETCH_TOOL_SHORT: Record<string, string> = {
+  select: 'Pick an entity',
+  line: 'Click to start a line',
+  arc: 'Click the centre',
+  circle: 'Drag out the radius',
+  rectangle: 'Drag corner to corner',
+  slot: 'Pick the first center'
+};
+
 const SKETCH_TOOL_STEPS: Record<string, string> = {
   select: 'Click an entity to edit it, or pick a draw tool',
   line: 'Click to start a line, then click each point',
@@ -102,6 +118,54 @@ const SKETCH_DRAWING_STEPS: Record<string, string> = {
   ellipse: 'Click to set the next radius',
   arc: 'Click the next point of the arc'
 };
+
+/** Each half-drawn shape's step as the step chip says it. */
+const SKETCH_DRAWING_SHORT: Record<string, string> = {
+  rectangle: 'Click the opposite corner',
+  polygon: 'Click to set the size',
+  circle: 'Click to set the size',
+  ellipse: 'Click the next radius',
+  arc: 'Click the next point'
+};
+
+/** The armed step as the step chip says it. */
+function armedShort(
+  state: InteractionState,
+  dimensionMode: DimensionMode
+): string {
+  if (state.mode === 'face') {
+    switch (state.op) {
+      case 'resize-cylinder-radius':
+        return `Drag or type the ${dimensionMode}`;
+      case 'edit-fillet':
+        return 'Drag or type a radius';
+      case 'remove-face-feature':
+        return 'Remove the blend';
+      case 'offset-face':
+        return state.target.resizeBodyFeatureId && !state.target.localFaceOffset
+          ? 'Drag to resize'
+          : 'Push or pull the face';
+    }
+  }
+  if (state.mode === 'edges') return `Drag to set the ${state.op}`;
+  if (state.mode === 'region') {
+    return state.targets.length > 1 ? 'Drag an arrow' : 'Drag to extrude';
+  }
+  return 'Pick geometry';
+}
+
+/** The drag's step as the step chip says it. */
+function draggingShort(state: InteractionState): string {
+  if (isOperationState(state)) {
+    const refusal = state.error ?? state.priorRefusal;
+    if (refusal) {
+      return commitParksRefusal(state)
+        ? 'Release won’t apply'
+        : 'Release checks this';
+    }
+  }
+  return 'Release to apply';
+}
 
 /** The armed step for an operation, before any drag has begun. */
 function armedStep(
@@ -232,45 +296,67 @@ export function commandPrompt(
       return editorHints(context.editor);
     }
     if (state.session.moving) {
+      const rotate = state.session.moving.handle === 'rotate';
       return {
-        step:
-          state.session.moving.handle === 'rotate'
-            ? 'Release to set the rotation · Enter sets it here'
-            : 'Release to place · Enter places it here',
+        step: rotate
+          ? 'Release to set the rotation · Enter sets it here'
+          : 'Release to place · Enter places it here',
+        short: rotate ? 'Release to rotate' : 'Release to place',
         escape
       };
     }
     if (state.session.drawing) {
       if (state.session.tool === 'slot') {
         if (context.slotStage === 'keypad') {
-          return { step: 'Enter an exact size', escape: 'closes exact entry' };
+          return {
+            step: 'Enter an exact size',
+            short: 'Enter a size',
+            escape: 'closes exact entry'
+          };
         }
         if (context.slotStage === 'exact') {
           return {
             step: 'Tab switches size · Enter places',
+            short: 'Enter places',
             escape: 'closes exact entry'
           };
         }
+        const radius = context.slotStage === 'radius';
         return {
-          step:
-            context.slotStage === 'radius'
-              ? 'Pick the radius · or type center spacing, Tab, radius'
-              : 'Pick the second center',
+          step: radius
+            ? 'Pick the radius · or type center spacing, Tab, radius'
+            : 'Pick the second center',
+          short: radius ? 'Pick the radius' : 'Pick the second center',
           escape: 'cancels the slot'
         };
       }
       const shapeStep = SKETCH_DRAWING_STEPS[state.session.tool];
       return shapeStep
-        ? { step: shapeStep, escape: 'cancels the shape' }
-        : { step: 'Click the next point · Enter finishes', escape };
+        ? {
+            step: shapeStep,
+            short:
+              SKETCH_DRAWING_SHORT[state.session.tool] ??
+              'Click the next point',
+            escape: 'cancels the shape'
+          }
+        : {
+            step: 'Click the next point · Enter finishes',
+            short: 'Click the next point',
+            escape
+          };
     }
     if (state.session.pendingConstraint) {
-      return { step: 'Pick geometry for the constraint', escape };
+      return {
+        step: 'Pick geometry for the constraint',
+        short: 'Pick geometry',
+        escape
+      };
     }
     return {
       step:
         SKETCH_TOOL_STEPS[state.session.tool] ??
         'Draw on the plane, or pick an entity to edit',
+      short: SKETCH_TOOL_SHORT[state.session.tool] ?? 'Draw on the plane',
       escape
     };
   }
@@ -278,16 +364,25 @@ export function commandPrompt(
     return editorHints(context.editor);
   }
   if (state.phase === 'validating') {
-    return { step: 'Checking the exact result…', escape };
+    return { step: 'Checking the exact result…', short: 'Checking…', escape };
   }
   if (state.phase === 'failed') {
-    return { step: failedStep(state.error, context.refusalShown), escape };
+    // Shown, the refusal is its own row (Not built · Why?): no chip.
+    return {
+      step: failedStep(state.error, context.refusalShown),
+      short: context.refusalShown ? null : 'Try another value',
+      escape
+    };
   }
   if (state.phase === 'exact-entry') {
-    return { step: 'Type a value · Enter applies', escape };
+    return {
+      step: 'Type a value · Enter applies',
+      short: 'Type a value',
+      escape
+    };
   }
   if (state.phase === 'dragging') {
-    return { step: draggingStep(state), escape };
+    return { step: draggingStep(state), short: draggingShort(state), escape };
   }
   return {
     step: armedStep(
@@ -296,6 +391,7 @@ export function commandPrompt(
       context.edgeNoun,
       context.offsetTotalOffered
     ),
+    short: armedShort(state, dimensionMode),
     escape
   };
 }
@@ -308,14 +404,14 @@ export function commandPrompt(
 function editorHints(
   editor: NonNullable<CommandPromptContext['editor']>
 ): CommandPrompt {
-  if (editor.explaining) return { step: '', escape: 'close' };
+  if (editor.explaining) return { step: '', short: null, escape: 'close' };
   switch (editor.state) {
     case 'ready':
-      return { step: 'Enter apply', escape: 'cancel' };
+      return { step: 'Enter apply', short: 'Enter applies', escape: 'cancel' };
     case 'checking':
-      return { step: 'Checking…', escape: 'cancel' };
+      return { step: 'Checking…', short: 'Checking…', escape: 'cancel' };
     default:
-      return { step: '', escape: 'cancel' };
+      return { step: '', short: null, escape: 'cancel' };
   }
 }
 
@@ -352,4 +448,18 @@ export function commandPromptText(
   return prompt.step
     ? `${prompt.step} · Esc ${prompt.escape}`
     : `Esc ${prompt.escape}`;
+}
+
+/**
+ * The prompt as the stage's step chip says it (U13 owner decision 7): about
+ * five words, or null while nothing is armed or the chip has nothing to add.
+ * The full line (`commandPromptText`) stays the status summary's and the
+ * chip's ⓘ.
+ */
+export function commandPromptChip(
+  state: InteractionState,
+  dimensionMode: DimensionMode = 'diameter',
+  context: CommandPromptContext = {}
+): string | null {
+  return commandPrompt(state, dimensionMode, context)?.short ?? null;
 }

@@ -95,7 +95,8 @@ function stageReport(page: Page): Promise<StageReport> {
       ['search bar', '.command-bar-row'],
       [
         'guidance card',
-        '.workspace-hint.is-selection, .workspace-hint.is-raised'
+        // The pick's card and the notice's own row (U13 owner decision 7).
+        '.workspace-hint.is-selection, .workspace-notice'
       ],
       ['help', '.workspace-hint-help[open] > p'],
       ['toast', '.workspace-toast:not(.hidden) .workspace-toast-body'],

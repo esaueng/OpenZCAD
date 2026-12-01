@@ -11,9 +11,10 @@ import {
  * The guidance at the foot of the stage, from the 12 November review. It was
  * drawn in the search field, some 255px of a 1440px window with both docks
  * in use, so the default line read "Click a body, face, or edge · Shift+Cli…"
- * and Draw's ended "Update redra…". Guidance too long for the field now
- * stands on the card over the bar; these hold it whole at the two widths the
- * review used, and hold each mode to a line that is true of its state.
+ * and Draw's ended "Update redra…". Since U13 owner decision 7 the stage
+ * says the step as a chip of a few words, and the whole line is the status
+ * summary's (and the chip's ⓘ); these hold the chip whole at the two widths
+ * the review used, and hold each mode to a line that is true of its state.
  */
 
 const SIZES = [
@@ -72,6 +73,27 @@ async function expectWholeGuidance(page: Page, text: string | RegExp) {
   expect(reading.top).toBeGreaterThanOrEqual(0);
 }
 
+/**
+ * The step chip is drawn whole and says `chip`; the whole line is the
+ * status summary's, for assistive technology (U13 owner decision 7).
+ */
+async function expectStep(
+  page: Page,
+  chip: string | RegExp,
+  line: string | RegExp
+) {
+  const step = hint(page).locator('.oz-step-chip');
+  await expect(step).toHaveText(chip, { timeout: 20_000 });
+  await expect(step).toBeVisible();
+  expect(
+    await step.evaluate((element) => element.scrollWidth > element.clientWidth),
+    'the step chip ends in an ellipsis'
+  ).toBe(false);
+  await expect(
+    page.getByRole('group', { name: 'Workspace status' })
+  ).toContainText(line);
+}
+
 async function switchMode(page: Page, mode: string) {
   await page
     .getByRole('group', { name: 'Workspace mode' })
@@ -123,7 +145,12 @@ for (const size of SIZES) {
       expect(await pickPlanarFace(page, { x: 0, y: 0, z: 1 })).not.toBeNull();
       const name = page.locator('.selection-readout .selection-callout-name');
       await expect(name).toContainText('Mounting Bracket · ');
-      await expectWholeGuidance(page, /Esc clears the selection/);
+      // The armed face's step; a body's own resize says "Drag to resize".
+      await expectStep(
+        page,
+        /^(Push or pull the face|Drag to resize)$/,
+        /Esc clears the selection/
+      );
       const fit = await name.evaluate((element) => {
         const chip = element.closest<HTMLElement>('.selection-readout')!;
         const row = element.closest<HTMLElement>('.workspace-hint')!;
@@ -171,8 +198,9 @@ for (const size of SIZES) {
       ).not.toContainText('Drag a view');
 
       await start.click();
-      await expectWholeGuidance(
+      await expectStep(
         page,
+        'Drag to place a view',
         'Drag a view to place it · arrow keys nudge it · Update redraws a stale sheet'
       );
     });
@@ -215,7 +243,11 @@ for (const size of SIZES) {
       // draw on." a second time; the lane neither repeats it nor runs ahead
       // to the drawing keys, which mean nothing before a plane is chosen.
       await expect(page.locator('.workspace-toast')).toHaveClass(/\bhidden\b/);
-      await expect(hint(page)).toHaveCount(0);
+      // The step as a chip, not the sentence again: the owner's mockup put
+      // "Pick a plane" over the bar here, with its ⓘ (U13 decision 7;
+      // preview check of #2546).
+      await expect(hint(page)).toHaveText('Pick a plane');
+      await expect(hint(page).locator('.oz-step-chip')).toHaveCount(1);
       await expect(
         page.getByRole('group', { name: 'Workspace status' })
       ).not.toContainText('Drag to draw');
@@ -270,7 +302,8 @@ test('Draw reads the sheet on screen, not any sheet', async ({ page }) => {
   await switchMode(page, 'Draw');
   const drawings = page.getByRole('region', { name: 'Drawings' });
   await page.getByRole('button', { name: 'New drawing sheet' }).click();
-  const drag = /^Drag a view to place it/;
+  // The step chip's words (U13 owner decision 7).
+  const drag = 'Drag to place a view';
   const resting = 'Search commands · ? shortcuts';
   await expect(hint(page)).toHaveText(drag, { timeout: 30_000 });
 
@@ -292,4 +325,87 @@ test('Draw reads the sheet on screen, not any sheet', async ({ page }) => {
   await expect(hint(page)).toHaveText(drag, { timeout: 20_000 });
   await drawings.getByRole('tab', { name: 'Sheet 2' }).click();
   await expect(hint(page)).toHaveText(resting, { timeout: 20_000 });
+});
+
+// Review of #2546: under 361px the regular workspace hid the ⓘ, and with
+// the sentence off the stage a drawing sheet said only "Drag to place a
+// view": the arrow-key nudge and Update were nowhere to be read. Automatic
+// keeps the regular layout at 360px.
+test(
+  'the whole step stays a press away at 360px',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(180_000);
+    await openDemo(page, { width: 360, height: 640 });
+    await expect(page.locator('.app-shell[data-shell="compact"]')).toHaveCount(
+      0
+    );
+    await switchMode(page, 'Draw');
+    await page
+      .getByRole('button', { name: 'New drawing sheet' })
+      .click({ timeout: 30_000 });
+    const line =
+      'Drag a view to place it · arrow keys nudge it · Update redraws a stale sheet';
+    await expect(hint(page).locator('.oz-step-chip')).toHaveText(
+      'Drag to place a view',
+      { timeout: 30_000 }
+    );
+    const info = page.locator('.workspace-hint-help > summary');
+    await expect(info).toBeVisible();
+    await expect(info).toHaveAccessibleName('Operation instructions');
+    await info.click();
+    const whole = page.locator('.workspace-hint-help > p');
+    await expect(whole).toBeVisible();
+    await expect(whole).toContainText(line);
+    await expect(whole).toBeInViewport({ ratio: 1 });
+  }
+);
+
+// Re-check of #2546: on a 320 × 568 touch phone Draw's guidance panel took
+// its width less a 180px sidebar Draw does not have, and stood 16px wide,
+// one word to a line, 845px tall. It reads as lines of words between the
+// rails there are.
+test.describe('on a 320 × 568 touch phone', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test(
+    'Draw’s whole step reads in lines, not a word to a line',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(180_000);
+      await openDemo(page, { width: 320, height: 568 });
+      await expect(
+        page.locator('.app-shell[data-shell="compact"]')
+      ).toHaveCount(0);
+      await switchMode(page, 'Draw');
+      await page
+        .getByRole('button', { name: 'New drawing sheet' })
+        .click({ timeout: 30_000 });
+      await expect(hint(page).locator('.oz-step-chip')).toHaveText(
+        'Drag to place a view',
+        { timeout: 30_000 }
+      );
+      await page.locator('.workspace-hint-help > summary').tap();
+      const whole = page.locator('.workspace-hint-help > p');
+      await expect(whole).toContainText('arrow keys nudge it');
+      await expect(whole).toBeInViewport({ ratio: 1 });
+      const reading = await whole.evaluate((element) => {
+        const style = getComputedStyle(element);
+        const text =
+          element.clientWidth -
+          parseFloat(style.paddingLeft) -
+          parseFloat(style.paddingRight);
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const lines = new Set(
+          [...range.getClientRects()].map((rect) => Math.round(rect.top))
+        ).size;
+        const words = (element.textContent ?? '').trim().split(/\s+/).length;
+        return { text, lines, words };
+      });
+      expect(reading.text).toBeGreaterThanOrEqual(200);
+      // A few words to each line at the least.
+      expect(reading.lines * 3).toBeLessThanOrEqual(reading.words);
+    }
+  );
 });

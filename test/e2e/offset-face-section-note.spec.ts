@@ -354,7 +354,7 @@ test(
     const past = grab.at(-30);
     await page.mouse.move(past.x, past.y);
     await page.mouse.up();
-    const refusal = page.locator('.workspace-hint .edit-refusal');
+    const refusal = page.locator('.workspace-notice .edit-refusal');
     await expect(refusal).toBeVisible(ready);
     await expect(refusal).toContainText('Not built');
     await expect

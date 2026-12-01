@@ -602,8 +602,10 @@ test('a radius let go while another pick validates is not applied, and leaves no
   await set('holdChecks', true);
   await page.mouse.up();
   await expect.poll(() => held('heldChecks')).toBe(1);
+  // The stage says the step as a chip (U13 decision 7); the whole sentence
+  // stays in the status summary for assistive tech.
   await expect(
-    page.getByText('Checking the exact result').first()
+    page.locator('.workspace-step-chip', { hasText: 'Checking…' })
   ).toBeVisible();
 
   // The radius drawn under the hand: the refused release takes it down.

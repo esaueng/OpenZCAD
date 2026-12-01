@@ -1064,7 +1064,12 @@ export interface SketchEditAnswers {
  * lazily loaded sketch rail.
  */
 export interface SketchEditHost {
-  setStatus(message: string): void;
+  /**
+   * `refusal`: the planner refused the edit (its `refuse` outcome, a value
+   * it cannot build). The classification is the planner's, carried through
+   * rather than read back from the words (StatusEntry.refusal).
+   */
+  setStatus(message: string, options?: { refusal?: boolean }): void;
   setError(message: string | null): void;
   setBusy(busy: boolean): void;
   /** Resolve a stored dimension against the document's parameter scope. */
@@ -1179,7 +1184,7 @@ export function advanceSketchEdit(
     return;
   }
   if (outcome.status === 'refuse') {
-    host.setStatus(outcome.reason);
+    host.setStatus(outcome.reason, { refusal: true });
     return;
   }
   if (outcome.status === 'hint') {
@@ -1256,7 +1261,7 @@ export async function runSketchEdit(
     pattern
   );
   if ('error' in steps) {
-    host.setStatus(steps.error);
+    host.setStatus(steps.error, { refusal: true });
     return;
   }
   const values = steps.length === 0 ? [] : [...(earlier?.values ?? []), value];
@@ -1317,7 +1322,7 @@ async function commitSketchEditPlan(
   plan: SketchEditPlan
 ): Promise<void> {
   if (plan.status === 'refuse') {
-    host.setStatus(plan.reason);
+    host.setStatus(plan.reason, { refusal: true });
     return;
   }
   host.setBusy(true);
@@ -1352,7 +1357,7 @@ async function commitSketchEditPlan(
       `The ${plan.label.toLowerCase()} could not be built.`
     );
     host.setError(message);
-    host.setStatus(message);
+    host.setStatus(message, { refusal: true });
   } finally {
     host.setBusy(false);
   }

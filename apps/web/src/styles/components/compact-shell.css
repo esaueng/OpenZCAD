@@ -84,6 +84,7 @@
 }
 
 .app-shell[data-shell='compact'] .command-bar-lane > .workspace-hint,
+.app-shell[data-shell='compact'] .command-bar-lane > .workspace-notice,
 .app-shell[data-shell='compact'] .command-bar-lane > .workspace-hint-help {
   display: none;
 }
@@ -1248,19 +1249,13 @@
   color: var(--color-text-muted);
 }
 
+/* The phone's step chip: the shared look is primitives.css's
+   (.oz-step-chip); the phone sets it a size up. */
 .compact-step-chip {
   flex: 0 1 auto;
-  min-width: 0;
   margin-right: auto;
   padding: 6px 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--color-text);
-  background: var(--color-surface-2);
-  border-radius: 999px;
   font-size: 15px;
-  font-weight: var(--fw-semibold);
 }
 
 .in-place-command.refused .compact-step-chip {

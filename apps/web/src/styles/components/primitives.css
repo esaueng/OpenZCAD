@@ -166,3 +166,132 @@ input:disabled + .oz-segment {
   opacity: var(--opacity-disabled);
   cursor: not-allowed;
 }
+
+/* ── Step chip (U13 owner decision 7) ──
+   One step in a few words ("Pick a plane", "Drag to place a view"), read
+   where guidance used to stand as a sentence: the phone's tray and the
+   regular workspace's command bar. Each host sets the size; the full
+   sentence stays its status for assistive technology. */
+.oz-step-chip {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text);
+  background: var(--color-surface-2);
+  border-radius: 999px;
+  font-weight: var(--fw-semibold);
+}
+
+/* ── Toast (U13 owner decision 8) ──
+   One look for every toast: the action notice (a delete's Undo) and the
+   stage's status line. One line on a soft card, in the step chip's family;
+   a small warning glyph rather than a coloured edge; the action a quiet
+   link; a close that shows on hover or focus, and always on a touch
+   screen, and is always in the tab order. */
+.oz-toast {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  min-height: 28px;
+  padding: 0 4px 0 10px;
+  color: var(--color-text);
+  background: color-mix(in srgb, var(--color-surface-2) 94%, transparent);
+  border: var(--border-thin);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-1);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+.oz-toast-glyph {
+  flex: 0 0 auto;
+  color: var(--color-warning);
+}
+
+.oz-toast-message {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.oz-toast-action {
+  flex: 0 0 auto;
+  min-height: 24px;
+  padding: 0 6px;
+  color: var(--color-accent);
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.oz-toast-action:hover {
+  text-decoration: underline;
+}
+
+.oz-toast-close {
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--color-text-muted);
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  opacity: 0;
+  cursor: pointer;
+}
+
+.oz-toast:is(:hover, :focus-within) .oz-toast-close,
+.oz-toast-close:focus-visible {
+  opacity: 1;
+}
+
+.oz-toast-close:hover {
+  color: var(--color-text);
+  background: var(--color-surface-hover);
+}
+
+/* No hover to reveal it with. */
+@media (hover: none), (pointer: coarse) {
+  .oz-toast-close {
+    opacity: 1;
+  }
+}
+
+/* A finger needs the whole 44 px, but the card keeps its 28 px row: grown
+   to hold a 44 px button, it stood over a phone's parameter sheet. The
+   drawn 24 px close reaches 44 px with an invisible ::after, as
+   touch-targets.css does, and stands 10 px further from the action before
+   it, so that reach takes nothing of the action's own. */
+@media (pointer: coarse) {
+  .oz-toast-close {
+    position: relative;
+    margin-left: 10px;
+  }
+
+  .oz-toast-close::after {
+    content: '';
+    position: absolute;
+    inset: min(0px, calc((100% - 44px) / 2));
+  }
+}
+
+/* A forced palette drops the shadow: the card keeps a system edge, and the
+   close stays in sight. */
+@media (forced-colors: active) {
+  .oz-toast {
+    border-color: CanvasText;
+  }
+
+  .oz-toast-close {
+    opacity: 1;
+  }
+}

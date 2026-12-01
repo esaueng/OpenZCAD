@@ -390,7 +390,7 @@ async function refusedGearDrag(
   });
   await expect(page.locator('.topbar')).toContainText('Edit not applied');
   await expect(
-    page.locator('.workspace-hint .edit-refusal.is-bar')
+    page.locator('.workspace-notice .edit-refusal.is-bar')
   ).toBeVisible();
   return canvas;
 }
@@ -405,12 +405,13 @@ test(
     // "Keep 13 mm" for a value that cannot be built (#1596).
     await expect(page.getByRole('button', { name: /^Keep \d/ })).toHaveCount(0);
 
+    // The refusal's own row, out of the guidance (U13 owner decision 7).
     const why = page
-      .locator('.workspace-hint')
+      .locator('.workspace-notice')
       .getByRole('button', { name: 'Why?' });
     for (let attempt = 0; attempt < 3; attempt++) {
       await why.click();
-      const card = page.locator('.workspace-hint .edit-refusal-card');
+      const card = page.locator('.workspace-notice .edit-refusal-card');
       await expect(card).toContainText('The solid is unchanged.');
       // Visibility alone ignores overflow clipping. A real card control must
       // receive a pointer above the row that owns it, at both window widths.
@@ -432,12 +433,14 @@ test(
     await why.click();
     await page.keyboard.press('Escape');
     await expect(page.locator('.edit-refusal-card')).toHaveCount(0);
-    await expect(page.locator('.workspace-hint .edit-refusal')).toBeVisible();
+    await expect(page.locator('.workspace-notice .edit-refusal')).toBeVisible();
     // Undo over the failure discards it and leaves history alone (#1597):
     // the failed edit was never committed, so stepping history would revert
     // older work behind the failure's back.
     await page.keyboard.press('ControlOrMeta+z');
-    await expect(page.locator('.workspace-hint .edit-refusal')).toHaveCount(0);
+    await expect(page.locator('.workspace-notice .edit-refusal')).toHaveCount(
+      0
+    );
     await expect(
       page.getByRole('button', { name: 'Edit not applied' })
     ).toHaveCount(0);
@@ -461,7 +464,7 @@ test(
     test.setTimeout(120_000);
     const canvas = await refusedGearDrag(page);
     const notice = page.getByRole('button', { name: 'Edit not applied' });
-    const refusal = page.locator('.workspace-hint .edit-refusal');
+    const refusal = page.locator('.workspace-notice .edit-refusal');
     const box = (await canvas.boundingBox())!;
     // Empty space above the framed model: the pick clears.
     await page.mouse.click(box.x + box.width / 2, box.y + 110);
@@ -477,7 +480,7 @@ test(
     // The same pick, card and refusal, with its Why open.
     await expect(refusal).toBeVisible();
     await expect(
-      page.locator('.workspace-hint .edit-refusal-card')
+      page.locator('.workspace-notice .edit-refusal-card')
     ).toContainText('The solid is unchanged.');
     await expect(canvas).toHaveAttribute('data-e2e-handle-x', /.+/);
     // Escape closes the Why, then cancels the failed edit and its notice.
@@ -503,7 +506,9 @@ test(
     const notice = page.getByRole('button', { name: 'Edit not applied' });
     const box = (await canvas.boundingBox())!;
     await page.mouse.click(box.x + box.width / 2, box.y + 110);
-    await expect(page.locator('.workspace-hint .edit-refusal')).toHaveCount(0);
+    await expect(page.locator('.workspace-notice .edit-refusal')).toHaveCount(
+      0
+    );
     await expect(notice).toBeVisible();
     // Nothing is picked now, so the set-aside failure is the rung Esc takes.
     await page.keyboard.press('Escape');
@@ -606,7 +611,7 @@ test('the chip does not reopen a refused edit over a running command', async ({
   const notice = page.getByRole('button', { name: 'Edit not applied' });
   const box = (await canvas.boundingBox())!;
   await page.mouse.click(box.x + box.width / 2, box.y + 110);
-  await expect(page.locator('.workspace-hint .edit-refusal')).toHaveCount(0);
+  await expect(page.locator('.workspace-notice .edit-refusal')).toHaveCount(0);
   const moreTools = page.getByRole('button', { name: /^More tools/ });
   if ((await moreTools.getAttribute('aria-expanded')) !== 'true') {
     await moreTools.click();
@@ -622,7 +627,7 @@ test('the chip does not reopen a refused edit over a running command', async ({
     'Finish or cancel the edit in progress'
   );
   await expect(bar).toBeVisible();
-  await expect(page.locator('.workspace-hint .edit-refusal')).toHaveCount(0);
+  await expect(page.locator('.workspace-notice .edit-refusal')).toHaveCount(0);
   await expect(notice).toBeVisible();
 });
 
@@ -630,7 +635,7 @@ test('the chip does not reopen a refused edit over a running command', async ({
 async function parkRefusal(page: Page, canvas: Locator) {
   const box = (await canvas.boundingBox())!;
   await page.mouse.click(box.x + box.width / 2, box.y + 110);
-  await expect(page.locator('.workspace-hint .edit-refusal')).toHaveCount(0);
+  await expect(page.locator('.workspace-notice .edit-refusal')).toHaveCount(0);
   await expect(
     page.getByRole('button', { name: 'Edit not applied' })
   ).toBeVisible();
@@ -671,7 +676,7 @@ test(
       );
       await expect(bar).toBeVisible();
       await expectBodyCount(page, 2);
-      await expect(page.locator('.workspace-hint .edit-refusal')).toHaveCount(
+      await expect(page.locator('.workspace-notice .edit-refusal')).toHaveCount(
         0
       );
     }
@@ -707,7 +712,9 @@ test(
     );
     await expect(bar).toBeVisible();
     await expect(operation).toBeVisible();
-    await expect(page.locator('.workspace-hint .edit-refusal')).toHaveCount(0);
+    await expect(page.locator('.workspace-notice .edit-refusal')).toHaveCount(
+      0
+    );
     await expectBarChoice(bar, 'Operation', 'Cut');
     await expect(notice).toBeVisible();
   }
@@ -736,7 +743,7 @@ test('the chip does not reopen a refused edit over an Assistant preview', async 
   // The preview is still drawn, and its proposal still says so once the
   // stream the press tucked away is brought back.
   await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '3');
-  await expect(page.locator('.workspace-hint .edit-refusal')).toHaveCount(0);
+  await expect(page.locator('.workspace-notice .edit-refusal')).toHaveCount(0);
   await promptField(page).click();
   await expect(hide).toBeVisible();
   await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '3');

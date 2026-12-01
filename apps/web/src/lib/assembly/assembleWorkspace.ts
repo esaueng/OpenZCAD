@@ -57,7 +57,8 @@ export interface AssembleWorkspaceApp {
    */
   initialPlayback?: InitialPlayback;
   execute: AssemblyExecute;
-  onStatus(message: string): void;
+  /** `refusal`: the source refused what was asked (StatusEntry.refusal). */
+  onStatus(message: string, options?: { refusal?: boolean }): void;
 }
 
 /** The joint the tool's Create makes, or why it cannot. */
@@ -103,7 +104,7 @@ export function createJointFromTool(
     createId<'AssemblyJoint'>('joint')
   );
   if ('error' in result) {
-    app.onStatus(result.error);
+    app.onStatus(result.error, { refusal: true });
     return false;
   }
   if (!app.execute(commandFactories.addAssemblyJoint({ joint: result.joint })))
@@ -126,7 +127,7 @@ export function createMotionFromSetup(
   const id = createId<'AssemblyJoint'>('joint');
   const result = motionSetupJoint(context, draft, id);
   if ('error' in result) {
-    app.onStatus(result.error);
+    app.onStatus(result.error, { refusal: true });
     return null;
   }
   if (
@@ -363,7 +364,7 @@ export function runAssembleKey(
       if (!tool || tool.step !== 'review') return false;
       const result = jointFromToolState(set, tool, 'probe');
       if ('error' in result) {
-        app.onStatus(result.error);
+        app.onStatus(result.error, { refusal: true });
         return true;
       }
       assemblyRuntime.createJoint();

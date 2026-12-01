@@ -59,8 +59,14 @@ export interface ValidatedFeatureCommitOptions {
     derived: ProjectDocument['derived'] | null
   ): boolean;
   onBusy(busy: boolean): void;
-  /** `tone`, when given, is the outcome's own (StatusEntry.tone). */
-  onStatus(message: string, options?: { tone?: StatusTone }): void;
+  /**
+   * `tone`, when given, is the outcome's own (StatusEntry.tone); `refusal`
+   * says the exact rebuild refused the operation (StatusEntry.refusal).
+   */
+  onStatus(
+    message: string,
+    options?: { tone?: StatusTone; refusal?: boolean }
+  ): void;
   /**
    * A refusal, verbatim, for the surface the user is actually looking at.
    *
@@ -626,7 +632,7 @@ export function useValidatedFeatureCommit(
       if (error instanceof FeatureBuildError && !documentMovedFrom(current))
         host.onRejection?.(error);
       const message = errorMessage(error, 'Operation was not applied.');
-      host.onStatus(message);
+      host.onStatus(message, { refusal: true });
       if (input.onFailure) {
         input.onFailure(message);
       } else {

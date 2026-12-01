@@ -1062,7 +1062,23 @@ import {
   primitiveBoxFaceAncestor,
   primitiveCylinderRadiusEdit
 } from './lib/interaction/cylinderPrimitiveAncestry';
-import { commandPromptText } from './lib/interaction/prompt';
+import { commandPromptChip, commandPromptText } from './lib/interaction/prompt';
+import {
+  DRAW_PLACE_VIEW_GUIDANCE,
+  EDGE_SELECTED_GUIDANCE,
+  FEATURE_SELECTED_GUIDANCE,
+  PREPARING_MODEL_GUIDANCE,
+  SKETCH_PICK_PLANE_GUIDANCE,
+  TOOL_ARMED_GUIDANCE,
+  TWEAK_AT_REST_GUIDANCE,
+  TWEAK_NO_PARAMETERS_GUIDANCE,
+  VIEW_AT_REST_GUIDANCE,
+  bodiesPickedGuidance,
+  faceSelectedGuidance,
+  measureGuidance,
+  restingGuidance,
+  type Guidance
+} from './lib/workspaceGuidance';
 import { committedEdgesPhrase, edgeSelectionName } from './lib/edgeLoops';
 import {
   offsetPreviewRejection,
@@ -1094,8 +1110,11 @@ import {
   idleWorkspaceHint,
   platformShortcutLabel
 } from './lib/platformShortcut';
+import { askedCommand, askedTransaction } from './lib/userRequest';
 import {
+  nextStatusEntry,
   retireStatus,
+  statusMuted,
   withdrawStatus,
   statusEntryTone,
   type StatusEntry
@@ -4429,19 +4448,26 @@ export function App() {
         unlogged?: boolean;
         immediate?: boolean;
         tone?: 'ready' | 'warning';
+        /** Set by a source that refused what was asked (StatusEntry). */
+        refusal?: boolean;
+        /** The refusal the tool card shows itself (StatusEntry.onCard). */
+        onCard?: boolean;
       }
     ) => {
       const at = Date.now();
       lastStatusAtRef.current = at;
-      setStatusEntry({
+      const next: StatusEntry = {
         text,
         ...(options?.detail ? { detail: options.detail } : {}),
         ...(options?.unlogged ? { unlogged: true } : {}),
         ...(options?.tone ? { tone: options.tone } : {}),
+        ...(options?.refusal ? { refusal: true } : {}),
+        ...(options?.onCard ? { onCard: true } : {}),
         at,
         sticky: options?.sticky ?? false,
         ...(options?.immediate || options?.sticky ? { immediate: true } : {})
-      });
+      };
+      setStatusEntry((current) => nextStatusEntry(current, next));
     },
     []
   );
@@ -5239,7 +5265,9 @@ export function App() {
       if (!progress) return;
       setStatus(
         compactSplineStatus(progress),
-        progress.refusal ? undefined : { unlogged: true, immediate: true }
+        progress.refusal
+          ? { refusal: true }
+          : { unlogged: true, immediate: true }
       );
     },
     [setStatus]
@@ -6033,7 +6061,8 @@ export function App() {
       geometry.isReadyFor(managerRef.current?.document ?? null);
     if (!ready) {
       setStatus(
-        'Edit not applied — the model is still preparing. Try again when it is ready.'
+        'Edit not applied — the model is still preparing. Try again when it is ready.',
+        { refusal: true }
       );
     }
     return ready;
@@ -6629,7 +6658,7 @@ export function App() {
       departing: () => navigationPause.departing()?.document.projectId ?? null,
       copies: departureRecoveryCopies,
       host: recovery.host,
-      onRefused: (refused) => setStatus(refused.message),
+      onRefused: (refused) => setStatus(refused.message, { refusal: true }),
       onKept: (copy, source) =>
         departureRecoveryRef.current?.kept(copy, source),
       onCopyFailed: (failure) => {
@@ -7530,7 +7559,7 @@ export function App() {
           : undefined
       );
     },
-    commit: (command, derived) => executeCommand(command, derived),
+    commit: (command, derived) => requestCommand(command, derived),
     onValidationStart: (value) => {
       stopCylinderRadiusRestCheck();
       cylinderRadiusPreview.stop();
@@ -7632,10 +7661,10 @@ export function App() {
         // edit's. Marking the new selection failed showed it beside a value
         // and a refusal that were never its own.
         const name = directEditBodyName(pending);
-        setStatus(
-          name ? `${name}: ${shownMessage}` : shownMessage,
-          diagnostic.detail ? { detail: diagnostic.detail } : undefined
-        );
+        setStatus(name ? `${name}: ${shownMessage}` : shownMessage, {
+          refusal: true,
+          ...(diagnostic.detail ? { detail: diagnostic.detail } : {})
+        });
         return;
       }
       dispatchInteraction({
@@ -7646,10 +7675,11 @@ export function App() {
       // The card owns the compact visible refusal, while the status entry
       // retains the same diagnostic for the Activity log even when the bar is
       // muted behind that card.
-      setStatus(
-        shownMessage,
-        diagnostic.detail ? { detail: diagnostic.detail } : undefined
-      );
+      setStatus(shownMessage, {
+        refusal: true,
+        onCard: true,
+        ...(diagnostic.detail ? { detail: diagnostic.detail } : {})
+      });
     },
     onCommitted: (bodyId) => {
       const pending = pendingDirectEditRef.current;
@@ -7773,9 +7803,9 @@ export function App() {
               : {})
           }
         : null,
-    commit: (command, derived) => executeCommand(command, derived ?? undefined),
+    commit: (command, derived) => requestCommand(command, derived ?? undefined),
     commitTransaction: (label, commands, derived) =>
-      executeTransaction(label, commands, derived ?? undefined),
+      requestTransaction(label, commands, derived ?? undefined),
     onBusy: handleValidatedBusy,
     onStatus: setStatus,
     onFailure: setFeatureFormError,
@@ -8602,8 +8632,9 @@ export function App() {
     initialPlayback: reducesMotion(appSettings.appearance.reducedMotion)
       ? undefined
       : activeDemo?.initialPlayback,
-    execute: (command: AnyCommand) => executeCommand(command),
-    onStatus: (message: string) => setStatus(message)
+    execute: (command: AnyCommand) => requestCommand(command),
+    onStatus: (message: string, options?: { refusal?: boolean }) =>
+      setStatus(message, options)
   };
   useAssembleWorkspace(assembleMode, assembleApp);
   // The activity log is a Settings page; every "details" link opens it there.
@@ -8842,7 +8873,7 @@ export function App() {
       }
       return false;
     }
-    setStatus(cannotSentence(action, reason));
+    setStatus(cannotSentence(action, reason), { refusal: true });
     return false;
   }
 
@@ -8868,7 +8899,7 @@ export function App() {
       }
       return false;
     }
-    setStatus(cannotSentence(action, reason));
+    setStatus(cannotSentence(action, reason), { refusal: true });
     return false;
   }
 
@@ -8895,7 +8926,7 @@ export function App() {
       }
       return false;
     }
-    setStatus(cannotSentence(action, reason));
+    setStatus(cannotSentence(action, reason), { refusal: true });
     return false;
   }
 
@@ -8914,7 +8945,7 @@ export function App() {
       }
       return false;
     }
-    setStatus(cannotSentence(action, reason));
+    setStatus(cannotSentence(action, reason), { refusal: true });
     return false;
   }
 
@@ -8944,7 +8975,7 @@ export function App() {
     if (!reason) {
       return true;
     }
-    setStatus(`Cannot rename this project: ${reason}.`);
+    setStatus(`Cannot rename this project: ${reason}.`, { refusal: true });
     return false;
   }
 
@@ -13678,10 +13709,43 @@ export function App() {
       });
   }
 
-  function executeCommand(
+  /**
+   * `executeCommand` for something the user asked for: a command it refuses
+   * is a refusal (StatusEntry.refusal), which stays with Why?. A background
+   * or automatic run (a first import's rename, a configuration refresh)
+   * calls `executeCommand` itself, and its failure is an ordinary status
+   * (re-check of #2546).
+   */
+  function requestCommand(
     command: AnyCommand,
     derived?: ProjectDocument['derived'],
     permission: 'edit' | 'rename' = 'edit'
+  ): boolean {
+    return askedCommand(executeCommand, command, derived, permission);
+  }
+
+  /** `executeTransaction` for something the user asked for (see above). */
+  function requestTransaction(
+    label: string,
+    commands: AnyCommand[],
+    derived?: ProjectDocument['derived'],
+    permission: 'edit' | 'parameters' = 'edit'
+  ): boolean {
+    return askedTransaction(
+      executeTransaction,
+      label,
+      commands,
+      derived,
+      permission
+    );
+  }
+
+  function executeCommand(
+    command: AnyCommand,
+    derived?: ProjectDocument['derived'],
+    permission: 'edit' | 'rename' = 'edit',
+    /** The user asked for it: a refusal is said as one. */
+    asked = false
   ): boolean {
     if (
       !managerRef.current ||
@@ -13701,7 +13765,7 @@ export function App() {
         ? withCarriedSelections(beforeDocument, [command], derived)
         : null;
       if (carried && 'refusal' in carried) {
-        setStatus(carried.refusal);
+        setStatus(carried.refusal, asked ? { refusal: true } : undefined);
         return false;
       }
       let next =
@@ -13751,7 +13815,10 @@ export function App() {
       return true;
     } catch (error) {
       trackDetail('error_feature');
-      setStatus(errorMessage(error, 'Command failed.'));
+      setStatus(
+        errorMessage(error, 'Command failed.'),
+        asked ? { refusal: true } : undefined
+      );
       return false;
     }
   }
@@ -13760,7 +13827,9 @@ export function App() {
     label: string,
     commands: AnyCommand[],
     derived?: ProjectDocument['derived'],
-    permission: 'edit' | 'parameters' = 'edit'
+    permission: 'edit' | 'parameters' = 'edit',
+    /** The user asked for it: a refusal is said as one. */
+    asked = false
   ): boolean {
     if (
       !managerRef.current ||
@@ -13783,7 +13852,7 @@ export function App() {
         ? withCarriedSelections(beforeDocument, commands, derived)
         : null;
       if (carried && 'refusal' in carried) {
-        setStatus(carried.refusal);
+        setStatus(carried.refusal, asked ? { refusal: true } : undefined);
         return false;
       }
       let next = managerRef.current.runTransaction(
@@ -13821,7 +13890,10 @@ export function App() {
       return true;
     } catch (error) {
       trackDetail('error_feature');
-      setStatus(errorMessage(error, 'Edit failed.'));
+      setStatus(
+        errorMessage(error, 'Edit failed.'),
+        asked ? { refusal: true } : undefined
+      );
       return false;
     }
   }
@@ -13946,7 +14018,7 @@ export function App() {
   }
 
   function createFeature(command: AnyCommand): boolean {
-    if (executeCommand(command)) {
+    if (requestCommand(command)) {
       finishFeatureCreation();
       return true;
     }
@@ -13998,7 +14070,7 @@ export function App() {
   ): void {
     const editSession = editCardSessionRef.current;
     if (!doc || !resultBodyId) {
-      const committed = executeCommand(command);
+      const committed = requestCommand(command);
       if (committed) finishFeatureEdit(feature, editSession);
       settled?.(Boolean(committed));
       return;
@@ -14396,7 +14468,7 @@ export function App() {
       if (!document || inPlaceRef.current.tool !== tool) return;
       const ref = make(picks, document);
       if ('reason' in ref) {
-        setStatus(ref.reason);
+        setStatus(ref.reason, { refusal: true });
         return;
       }
       inPlaceRef.current.pickRef(ref);
@@ -14455,7 +14527,7 @@ export function App() {
         command.editing
       )
     ) {
-      setStatus(refusedLine(command.editing));
+      setStatus(refusedLine(command.editing), { refusal: true });
       return true;
     }
     // A direction is stored as its numbers, so it may be read off the
@@ -14504,7 +14576,7 @@ export function App() {
       reference &&
       !inPlaceEditMayUse(reference.producingFeatureId, editing)
     ) {
-      setStatus(refusedLine(editing));
+      setStatus(refusedLine(editing), { refusal: true });
       return true;
     }
     const picked = { ...selection };
@@ -14517,7 +14589,8 @@ export function App() {
           picked.kind === 'edge'
             ? picks.edgeDirection(shown, picked)
             : picks.faceNormal(shown, picked);
-        if ('reason' in direction) setStatus(direction.reason);
+        if ('reason' in direction)
+          setStatus(direction.reason, { refusal: true });
         else current.pickDirection(direction);
         return;
       }
@@ -14525,7 +14598,7 @@ export function App() {
         picked.kind === 'edge'
           ? picks.edgeAxisLine(shown, picked)
           : picks.faceAxisLine(shown, picked);
-      if ('reason' in line) setStatus(line.reason);
+      if ('reason' in line) setStatus(line.reason, { refusal: true });
       else current.pickAxisLine(line);
     });
     return true;
@@ -14901,7 +14974,9 @@ export function App() {
     try {
       command = inPlaceEditCommand(request, named);
     } catch (error) {
-      setStatus(errorMessage(error, `${feature.name} could not be edited.`));
+      setStatus(errorMessage(error, `${feature.name} could not be edited.`), {
+        refusal: true
+      });
       inPlaceRef.current.settleEdit(edit, false);
       return;
     }
@@ -15026,7 +15101,8 @@ export function App() {
       setStatus(
         refused.consumer
           ? `${name} is already combined into ${refused.consumer.name}, so ${editing.name} cannot use it.`
-          : `${name} is already combined into another feature, so ${editing.name} cannot use it.`
+          : `${name} is already combined into another feature, so ${editing.name} cannot use it.`,
+        { refusal: true }
       );
       return false;
     }
@@ -15640,7 +15716,8 @@ export function App() {
       const placement = referenceImageInsertPlane(selected);
       if ('refusal' in placement) {
         setStatus(
-          `${TOOL_META['reference-image'].label}: ${placement.refusal}`
+          `${TOOL_META['reference-image'].label}: ${placement.refusal}`,
+          { refusal: true }
         );
         return false;
       }
@@ -15835,7 +15912,8 @@ export function App() {
       })
     ) {
       setStatus(
-        `Finish or cancel the edit in progress to return to the ${failure.title} that was not applied.`
+        `Finish or cancel the edit in progress to return to the ${failure.title} that was not applied.`,
+        { refusal: true }
       );
       return;
     }
@@ -16023,7 +16101,8 @@ export function App() {
       setStatus(
         sketch
           ? `Could not move ${sketch.name}: its plane cannot be placed right now.`
-          : 'Could not move the sketch: it is no longer in the model.'
+          : 'Could not move the sketch: it is no longer in the model.',
+        { refusal: true }
       );
       return false;
     }
@@ -16046,7 +16125,7 @@ export function App() {
       return true;
     }
     if (
-      executeCommand(
+      requestCommand(
         commandFactories.translateSketch(
           { sketchId: preview.bodyId as SketchId, du, dv, dn },
           `Move ${sketch.name}`
@@ -16236,7 +16315,8 @@ export function App() {
         ))
     ) {
       setStatus(
-        'Could not apply Move: its resulting transform must be finite.'
+        'Could not apply Move: its resulting transform must be finite.',
+        { refusal: true }
       );
       return false;
     }
@@ -17177,7 +17257,7 @@ export function App() {
   function commitInPlaceImage(image: ReferenceImage) {
     const prepared = pendingReferenceImageRef.current;
     pendingReferenceImageRef.current = null;
-    if (executeCommand(commandFactories.addReferenceImage({ image }))) {
+    if (requestCommand(commandFactories.addReferenceImage({ image }))) {
       setStatus(`${image.name} placed.`);
       return;
     }
@@ -17185,11 +17265,11 @@ export function App() {
   }
 
   function applyReferenceImage(update: ReferenceImageUpdateInput): boolean {
-    return executeCommand(commandFactories.updateReferenceImage(update));
+    return requestCommand(commandFactories.updateReferenceImage(update));
   }
 
   function deleteReferenceImage(imageId: ReferenceImageId) {
-    if (executeCommand(commandFactories.deleteReferenceImage({ imageId }))) {
+    if (requestCommand(commandFactories.deleteReferenceImage({ imageId }))) {
       closeReferenceImage();
     }
   }
@@ -17310,7 +17390,7 @@ export function App() {
     // The drag-phase preview has already shown this value; clearing it before
     // the commit lets the rebuild arrive as the new committed look.
     setBodyAppearancePreview(null);
-    executeCommand(
+    requestCommand(
       commandFactories.setNodeMetadata(
         { nodeId: bodyNode.id, metadata },
         `Set ${bodyNode.name} appearance`
@@ -18512,7 +18592,7 @@ export function App() {
     if (project.projectId === managerRef.current?.document.projectId) {
       const refusal = previewLiveOutputReason('save-to-account');
       if (refusal !== null) {
-        setStatus(refusal);
+        setStatus(refusal, { refusal: true });
         if (reportToDialog) throw new Error(refusal);
         return;
       }
@@ -19732,7 +19812,7 @@ export function App() {
       const { LibraryRenameRefusal } =
         await import('./lib/libraryProjectRename');
       if (error instanceof LibraryRenameRefusal) {
-        setStatus(error.message);
+        setStatus(error.message, { refusal: true });
         announce(error.message, undefined, { tone: 'warning' });
       } else if (error instanceof ApiError && error.status === 409) {
         const message = `${project.name} changed in your account since this list was loaded. Open it to rename it.`;
@@ -21061,7 +21141,7 @@ export function App() {
     if (unitsOnly) {
       const reason = projectRenameDisabledReasonRef.current;
       if (reason) {
-        setStatus(cannotSentence('undo', reason));
+        setStatus(cannotSentence('undo', reason), { refusal: true });
         return;
       }
     } else if (drawingOnly) {
@@ -21152,7 +21232,7 @@ export function App() {
     if (unitsOnly) {
       const reason = projectRenameDisabledReasonRef.current;
       if (reason) {
-        setStatus(cannotSentence('redo', reason));
+        setStatus(cannotSentence('redo', reason), { refusal: true });
         return;
       }
     } else if (drawingOnly) {
@@ -22068,7 +22148,7 @@ export function App() {
       }
       setPreviewDoc(null);
       const reason = errorMessage(error, 'Patch preview failed.');
-      setStatus(reason);
+      setStatus(reason, { refusal: true });
       return {
         ok: false,
         reason,
@@ -22117,7 +22197,7 @@ export function App() {
           proposal,
           drawingModeRef.current ? drawingAssistantRef.current : null
         ).commands;
-      const applied = executeTransaction('Apply AI annotations', commands);
+      const applied = requestTransaction('Apply AI annotations', commands);
       if (applied) setDrawingPreview(null);
       return applied;
     } catch (error) {
@@ -22193,7 +22273,7 @@ export function App() {
           return checked;
         },
         commit: (preflight) =>
-          executeTransaction(
+          requestTransaction(
             source?.label ?? 'Apply AI patch',
             preflight.commands
           )
@@ -22208,7 +22288,9 @@ export function App() {
       return applied;
     } catch (error) {
       if (report().status) {
-        setStatus(errorMessage(error, 'Patch could not be applied.'));
+        setStatus(errorMessage(error, 'Patch could not be applied.'), {
+          refusal: true
+        });
       }
       return false;
     } finally {
@@ -22354,7 +22436,7 @@ export function App() {
           newFeatureName,
           reading
         );
-        if (executeCommand(plan.command)) setStatus(plan.status);
+        if (requestCommand(plan.command)) setStatus(plan.status);
       } catch (error) {
         setStatus(errorMessage(error, `Could not import ${file.name}.`));
       }
@@ -22778,7 +22860,7 @@ export function App() {
         setStatus('The project changed while the import finished.');
         return;
       }
-      created = executeCommand(
+      created = requestCommand(
         meshImport.importedMeshCommand(mesh, hold.form, archived.artifactId)
       );
       if (created) {
@@ -22839,7 +22921,7 @@ export function App() {
    * while this refusal went only to the status line (review I4).
    */
   function refuseImportOnCard(fileName: string, message: string) {
-    setStatus(message);
+    setStatus(message, { refusal: true });
     const sink = createImportProgressSink();
     sink.start({ fileName, phases: ['reading'], cancellable: false });
     sink.finish({ tone: 'error', message });
@@ -22898,7 +22980,7 @@ export function App() {
     const { planStartScreenImport } = await import('./lib/startScreenImport');
     const plan = planStartScreenImport(files);
     if (plan.kind === 'refuse') {
-      setStatus(plan.message);
+      setStatus(plan.message, { refusal: true });
       announce(plan.message, undefined, { tone: 'warning' });
       return;
     }
@@ -23307,7 +23389,7 @@ export function App() {
     if (!current || previewBlocksLiveOutput('export-flat-pattern')) return;
     const target = flatPatternTarget(current, featureId);
     if ('error' in target) {
-      setStatus(target.error);
+      setStatus(target.error, { refusal: true });
       return;
     }
     setFlatPatternFeatureId(target.featureId);
@@ -24117,7 +24199,7 @@ export function App() {
   function previewBlocksLiveOutput(output: PreviewLiveOutput) {
     const reason = previewLiveOutputReason(output);
     if (reason === null) return false;
-    setStatus(reason);
+    setStatus(reason, { refusal: true });
     return true;
   }
 
@@ -24152,7 +24234,9 @@ export function App() {
     try {
       target = exportTarget(rowId);
     } catch (error) {
-      setStatus(errorMessage(error, 'That configuration cannot be exported.'));
+      setStatus(errorMessage(error, 'That configuration cannot be exported.'), {
+        refusal: true
+      });
       return null;
     }
     if (!doc || !target || exportTargetEmpty(target)) {
@@ -24214,7 +24298,7 @@ export function App() {
       ensure: exactPlans.ensure,
       request,
       load,
-      refuse: (refusal) => setStatus(refusal),
+      refuse: (refusal) => setStatus(refusal, { refusal: true }),
       unloaded: (error) =>
         setStatus(
           errorMessage(
@@ -24413,7 +24497,10 @@ export function App() {
           exportModel: geometry.exportModel
         }),
       fail: (error) =>
-        setStatus(errorMessage(error, 'That configuration cannot be exported.'))
+        setStatus(
+          errorMessage(error, 'That configuration cannot be exported.'),
+          { refusal: true }
+        )
     });
   }
 
@@ -24897,7 +24984,7 @@ export function App() {
       face: faceTopology
     });
     if (!attachment.ok) {
-      setStatus(attachment.reason);
+      setStatus(attachment.reason, { refusal: true });
       return null;
     }
     dispatchInteraction({
@@ -25042,7 +25129,8 @@ export function App() {
       if (remapped === 'reshaped') {
         if (editing) {
           setStatus(
-            `${editing.name} reshaped that edge, so it cannot be matched to the body ${editing.name} rounds · only edges its rounds do not touch can be added here.`
+            `${editing.name} reshaped that edge, so it cannot be matched to the body ${editing.name} rounds · only edges its rounds do not touch can be added here.`,
+            { refusal: true }
           );
         }
         return null;
@@ -25101,7 +25189,8 @@ export function App() {
       if (!edge) {
         if (!toggle) {
           setStatus(
-            'This edge run could not be matched to the original body. Pick another edge or clear the edge selection.'
+            'This edge run could not be matched to the original body. Pick another edge or clear the edge selection.',
+            { refusal: true }
           );
         }
         return true;
@@ -25296,7 +25385,7 @@ export function App() {
       if (image && selection?.kind === 'face') {
         const plane = faceImagePlane(selection);
         if (!plane || 'reason' in plane) {
-          if (plane) setStatus(plane.reason);
+          if (plane) setStatus(plane.reason, { refusal: true });
           return true;
         }
         return command.placeImage({
@@ -25642,7 +25731,7 @@ export function App() {
                   error,
                   'That pick cannot replace this datum vertex.'
                 ),
-                { sticky: true }
+                { sticky: true, refusal: true }
               );
             }
           }
@@ -25666,11 +25755,14 @@ export function App() {
                 validateDerived: edit.validateDerived,
                 successMessage: `"${repair.name}" follows the re-picked edge.`,
                 onSuccess: () => setDatumRepair(null),
-                onFailure: (message) => setStatus(message)
+                // The run has said its refusal, marked; written again here
+                // it lost the mark (re-check of #2546). No form to fill.
+                onFailure: () => {}
               });
             } catch (error) {
               setStatus(
-                errorMessage(error, 'That pick cannot carry this plane.')
+                errorMessage(error, 'That pick cannot carry this plane.'),
+                { refusal: true }
               );
             }
           }
@@ -25693,10 +25785,16 @@ export function App() {
               validateDerived: edit.validateDerived,
               successMessage: `"${repair.name}" follows the re-picked source.`,
               onSuccess: () => setDatumRepair(null),
-              onFailure: (message) => setStatus(message)
+              // The run has said its refusal, marked (re-check of #2546).
+              onFailure: () => {}
             });
           } catch (error) {
-            setStatus(errorMessage(error, 'That pick cannot carry this axis.'));
+            setStatus(
+              errorMessage(error, 'That pick cannot carry this axis.'),
+              {
+                refusal: true
+              }
+            );
           }
         });
         return;
@@ -25740,7 +25838,8 @@ export function App() {
             });
           } catch (error) {
             setStatus(
-              errorMessage(error, 'That face cannot carry this plane.')
+              errorMessage(error, 'That face cannot carry this plane.'),
+              { refusal: true }
             );
           }
         }
@@ -26935,7 +27034,7 @@ export function App() {
       await commitDrawnEntity(drawn, hints);
       return;
     }
-    if (!executeTransaction(plan.label, commands)) return;
+    if (!requestTransaction(plan.label, commands)) return;
     const inferred = commands.flatMap((command) => {
       const kind = plan.kinds.get(command);
       return kind ? [kind] : [];
@@ -26987,7 +27086,7 @@ export function App() {
         ? textPlacementBudgetError(doc, session.sketchId, committedObject.text)
         : null;
     if (textRefusal) {
-      setStatus(textRefusal);
+      setStatus(textRefusal, { refusal: true });
       return;
     }
     /**
@@ -27015,7 +27114,7 @@ export function App() {
     if (!session.sketchId) {
       const name = `Sketch ${String(sketchOptions.length + 1).padStart(2, '0')}`;
       if (
-        !executeCommand(
+        !requestCommand(
           commandFactories.addSketch({
             name,
             planeRef: session.plane,
@@ -27034,7 +27133,7 @@ export function App() {
       return;
     }
     if (
-      executeCommand(
+      requestCommand(
         commandFactories.addSketchObjects(
           {
             sketchId: session.sketchId as SketchId,
@@ -27156,8 +27255,9 @@ export function App() {
                 objectId: repair.objectId
               });
             },
-            // Stay armed: the next pick can try another edge.
-            onFailure: (message) => setStatus(message)
+            // Stay armed: the next pick can try another edge. The run has
+            // said its refusal, marked (re-check of #2546).
+            onFailure: () => {}
           }
         );
         return;
@@ -27180,7 +27280,7 @@ export function App() {
         }
       };
       if (mode === 'unlinked') {
-        if (executeCommand(commit.command)) {
+        if (requestCommand(commit.command)) {
           done();
           setStatus(
             `Copied ${pick.objects.length} projected ${pick.objects.length === 1 ? 'edge' : 'edges'} into the sketch.${left}`,
@@ -27197,10 +27297,13 @@ export function App() {
         successMessage: `Projected ${pick.objects.length} linked ${pick.objects.length === 1 ? 'edge' : 'edges'}.${left}`,
         successTone: left === '' ? 'ready' : 'warning',
         onSuccess: done,
-        onFailure: (message) => setStatus(message)
+        // The run has said its refusal, marked (re-check of #2546).
+        onFailure: () => {}
       });
     } catch (error) {
-      setStatus(errorMessage(error, 'That pick cannot be projected.'));
+      setStatus(errorMessage(error, 'That pick cannot be projected.'), {
+        refusal: true
+      });
     }
   }
 
@@ -27225,7 +27328,7 @@ export function App() {
     if (managerRef.current?.document !== base) return;
     const sketchId = target.sketchId as SketchId;
     if (
-      executeTransaction('Unlink projection', [
+      requestTransaction('Unlink projection', [
         ...retainSketchGeometryCommands(base, sketchId, [target.objectId]),
         commandFactories.updateSketchObject(
           {
@@ -27358,10 +27461,10 @@ export function App() {
       // selection move). Nothing was committed — say so, or the typed edit
       // silently vanishes.
       setSketchEditError(refusal);
-      setStatus(refusal);
+      setStatus(refusal, { refusal: true });
       return false;
     }
-    return executeTransaction(label, commands, derived);
+    return requestTransaction(label, commands, derived);
   }
 
   /**
@@ -27380,7 +27483,7 @@ export function App() {
   ): void {
     const targets = doc ? affectedFeatureTargets(doc, feature.featureId) : [];
     if (targets.length === 0) {
-      if (executeTransaction(label, commands)) {
+      if (requestTransaction(label, commands)) {
         finishFeatureEdit(feature, editSession);
       }
       return;
@@ -27772,7 +27875,7 @@ export function App() {
             );
       if (plan.status === 'refuse') {
         setSketchEditError(plan.reason);
-        setStatus(plan.reason);
+        setStatus(plan.reason, { refusal: true });
       } else if (
         await commitSketchEdit(
           base,
@@ -27868,7 +27971,7 @@ export function App() {
       !source ||
       affectedFeatureTargets(base, source.featureId).length === 0
     ) {
-      committed = executeTransaction(label, commands);
+      committed = requestTransaction(label, commands);
     } else {
       setSketchEditError(null);
       setSketchSolving(true);
@@ -27912,7 +28015,7 @@ export function App() {
       .find(Boolean);
     if (refusal) {
       setSketchEditError(refusal);
-      setStatus(refusal);
+      setStatus(refusal, { refusal: true });
       return;
     }
     const base = managerRef.current?.document;
@@ -27940,7 +28043,7 @@ export function App() {
       !source ||
       affectedFeatureTargets(base, source.featureId).length === 0
     ) {
-      if (executeTransaction('Delete sketch entity', commands)) {
+      if (requestTransaction('Delete sketch entity', commands)) {
         dispatchInteraction({ type: 'sketch-select-object', objectId: null });
         setStatus(
           objectIds.length > 1
@@ -28736,7 +28839,7 @@ export function App() {
         evalParamValue(value, parameterScope.scope, doc.units) ?? undefined
     );
     if ('error' in measured) {
-      setStatus(measured.error);
+      setStatus(measured.error, { refusal: true });
       return;
     }
     dispatchInteraction({ type: 'sketch-constraint-tool', kind: null });
@@ -28801,7 +28904,7 @@ export function App() {
       selectedSketchEntity.id
     );
     if (plan.action === 'refuse') {
-      setStatus(plan.reason);
+      setStatus(plan.reason, { refusal: true });
       return;
     }
     if (plan.action === 'add') {
@@ -28852,7 +28955,7 @@ export function App() {
           evalParamValue(value, parameterScope.scope, doc.units) ?? undefined
       );
       if ('error' in measured) {
-        setStatus(measured.error);
+        setStatus(measured.error, { refusal: true });
       } else {
         setSketchDimensionDraft({
           kind: pending.kind as DrivingDimensionKind,
@@ -28881,16 +28984,17 @@ export function App() {
           ? { kind: 'object', objectId }
           : null;
     if (!pick) {
-      setStatus(
-        (expectedPickKind !== 'object' && unreferencedSnap
+      const snapRefusal =
+        expectedPickKind !== 'object' && unreferencedSnap
           ? unreferencedSnapRefusal(
               doc,
               editingSketchNode,
               pending.kind,
               unreferencedSnap
             )
-          : null) ?? spec.hint
-      );
+          : null;
+      if (snapRefusal) setStatus(snapRefusal, { refusal: true });
+      else setStatus(spec.hint);
       return true;
     }
     const refusal = refusePick(
@@ -28901,7 +29005,7 @@ export function App() {
       pick
     );
     if (refusal) {
-      setStatus(refusal);
+      setStatus(refusal, { refusal: true });
       return true;
     }
     const picks = [...pending.picks, pick];
@@ -28937,7 +29041,7 @@ export function App() {
               ? 'Unlock entity'
               : 'Unlock point';
         if (
-          executeTransaction(verb, [
+          requestTransaction(verb, [
             ...retainSketchGeometryCommands(
               managerRef.current?.document ?? doc,
               editingSketchNode.sketchId
@@ -28980,7 +29084,7 @@ export function App() {
         evalParamValue(value, parameterScope.scope, doc.units) ?? undefined
     );
     if ('error' in built) {
-      setStatus(built.error);
+      setStatus(built.error, { refusal: true });
     } else {
       void applySketchRelation(
         built.data,
@@ -29036,7 +29140,8 @@ export function App() {
     );
     setSketchEditError(constraintRefusalMessage(refused, culprits));
     setStatus(
-      `${refused} was not added: it conflicts with ${culprits[0] ?? 'the existing constraints'}.`
+      `${refused} was not added: it conflicts with ${culprits[0] ?? 'the existing constraints'}.`,
+      { refusal: true }
     );
   }
 
@@ -29063,7 +29168,8 @@ export function App() {
       return;
     if (sketchSolving) {
       setStatus(
-        `${label} not added: the sketch is still solving. Try again when it finishes.`
+        `${label} not added: the sketch is still solving. Try again when it finishes.`,
+        { refusal: true }
       );
       return;
     }
@@ -29153,7 +29259,8 @@ export function App() {
       if (error instanceof FeatureBuildError) recordHistoryFailure(error, base);
       setSketchEditError(errorMessage(error, `${label} could not be applied.`));
       setStatus(
-        `${label} could not be applied: ${errorMessage(error, 'solve failed')}; no change was applied.`
+        `${label} could not be applied: ${errorMessage(error, 'solve failed')}; no change was applied.`,
+        { refusal: true }
       );
     } finally {
       setSketchSolving(false);
@@ -29401,7 +29508,7 @@ export function App() {
     const sketchId = session.session.sketchId as SketchId;
     const sketch = findSketch(base, sketchId);
     if (identity.kind === 'reference') {
-      executeCommand(
+      requestCommand(
         commandFactories.setSketchReferenceLabelPosition({
           sketchId,
           annotationId: identity.annotationId,
@@ -29418,7 +29525,7 @@ export function App() {
     ) {
       return;
     }
-    executeCommand(
+    requestCommand(
       commandFactories.setSketchDimensionLabelPosition(
         {
           sketchId,
@@ -29494,7 +29601,7 @@ export function App() {
             storedValue
           );
     if ('error' in built) {
-      setStatus(built.error);
+      setStatus(built.error, { refusal: true });
       return;
     }
     const spec =
@@ -29684,6 +29791,8 @@ export function App() {
     return runResolvedConfigurationCommand(command, {
       manager: () => managerRef.current,
       solve: (document, sketchId) => geometry.solveSketch(document, sketchId),
+      // A row switch says its own refusal (it returns it, and the caller
+      // marks it); the same runner also refreshes rows in the background.
       execute: (single) => executeCommand(single),
       executeTransaction: (label, commands, permission) =>
         executeTransaction(label, commands, undefined, permission),
@@ -29701,6 +29810,8 @@ export function App() {
     try {
       target = documentForConfigurationExport(exportRowDocument, exportRowId);
     } catch (error) {
+      // A refresh the user did not ask for (a collaborator removed the row
+      // behind an open dialog): a status, not a refusal (re-check of #2546).
       setStatus(errorMessage(error, 'That configuration cannot be built.'));
       setExportRowBodies({
         rowId: exportRowId,
@@ -29825,10 +29936,10 @@ export function App() {
     if (documentDisplayUnits(manager.document) === target) return true;
     const reason = projectRenameDisabledReasonRef.current;
     if (reason) {
-      setStatus(cannotSentence('change the units', reason));
+      setStatus(cannotSentence('change the units', reason), { refusal: true });
       return false;
     }
-    const changed = executeCommand(
+    const changed = requestCommand(
       commandFactories.setDisplayUnits({ units }),
       undefined,
       'rename'
@@ -30069,7 +30180,7 @@ export function App() {
         ? error.message
         : 'The print clearance could not be changed.';
     }
-    return executeCommand(command)
+    return requestCommand(command)
       ? null
       : 'The print clearance was not changed.';
   }
@@ -30100,7 +30211,7 @@ export function App() {
           existing
             ? `Parameter ${parameterDisplayName(name, existing.description)} was not changed.`
             : `Parameter ${name} was not added.`,
-          { detail: message }
+          { detail: message, refusal: true }
         );
       return message;
     };
@@ -30198,7 +30309,7 @@ export function App() {
       const buildError = parameterBuildError(base, derived);
       if (buildError) return { kind: 'refused', message: buildError };
       if (
-        !executeTransaction(
+        !requestTransaction(
           `Set parameter ${name}`,
           commands,
           derived,
@@ -30308,7 +30419,7 @@ export function App() {
       setStatus(message);
       return message;
     }
-    return executeCommand(command)
+    return requestCommand(command)
       ? null
       : 'The parameter could not be renamed.';
   }
@@ -30408,7 +30519,7 @@ export function App() {
     }
     if (!requireCurrentSketchGeometry(editingSketchNode.sketchId)) return;
     if (
-      executeTransaction('Delete constraint', [
+      requestTransaction('Delete constraint', [
         ...retainSketchGeometryCommands(base, editingSketchNode.sketchId),
         commandFactories.deleteSketchConstraint(
           {
@@ -35947,7 +36058,8 @@ export function App() {
       start = faceSetOffsetStart(base, faces);
     } catch (error) {
       setStatus(errorMessage(error, 'These faces cannot be offset together.'), {
-        sticky: true
+        sticky: true,
+        refusal: true
       });
       return;
     }
@@ -36291,7 +36403,7 @@ export function App() {
     }
     if (plan.preflightRejection) {
       if (retaking) {
-        setStatus(plan.preflightRejection);
+        setStatus(plan.preflightRejection, { refusal: true });
         return 'blocked';
       }
       reportPreviewFailure(plan.preflightRejection, offset);
@@ -36595,7 +36707,7 @@ export function App() {
       `Resize ${feature.name} ${dimension}`
     );
     if (!feature.bodyId) {
-      executeCommand(command);
+      requestCommand(command);
       return;
     }
     // The same command the Inspector's dimension field builds, so it takes
@@ -37188,7 +37300,7 @@ export function App() {
     if (next.length === 0) {
       return;
     }
-    executeCommand(
+    requestCommand(
       commandFactories.updateFeature(
         { featureId, data: { solidIndices: next } },
         excluding ? 'Exclude imported solid' : 'Include imported solid'
@@ -37255,8 +37367,10 @@ export function App() {
       base,
       isCurrent: () => managerRef.current === manager,
       runTransaction: validatedFeature.runTransaction,
-      executeTransaction,
-      setStatus: (message: string) => setStatus(message),
+      // A delete is asked for: a refused one says so.
+      executeTransaction: requestTransaction,
+      setStatus: (message: string, options?: { refusal?: boolean }) =>
+        setStatus(message, options),
       announce: (message: string) => announce(message),
       healed: (message: string) => {
         clearSelection();
@@ -37386,7 +37500,7 @@ export function App() {
       return;
     }
     if (
-      executeCommand(
+      requestCommand(
         commandFactories.deleteFeature({ featureId }, `Delete ${name}`)
       )
     )
@@ -37513,7 +37627,7 @@ export function App() {
       live.data.featureKind === 'sketch'
         ? findSketch(current, live.data.sketchId)
         : undefined;
-    const renamed = executeTransaction(`Rename ${live.name} to ${next}`, [
+    const renamed = requestTransaction(`Rename ${live.name} to ${next}`, [
       commandFactories.renameNode({ nodeId: live.id, name: next }),
       ...(sketch
         ? [commandFactories.renameNode({ nodeId: sketch.id, name: next })]
@@ -37542,7 +37656,7 @@ export function App() {
     const body = current && findBodyNode(current, bodyId);
     const next = name.trim();
     if (!body || !next || next === body.name) return;
-    executeTransaction(`Rename ${body.name} to ${next}`, [
+    requestTransaction(`Rename ${body.name} to ${next}`, [
       commandFactories.renameNode({ nodeId: body.id, name: next })
     ]);
   }
@@ -37565,12 +37679,12 @@ export function App() {
     // The rows offer filing only where the edit guard would accept it.
     editable: !editDisabledReason,
     create: (input) =>
-      executeCommand(commandFactories.createObjectFolder(input)),
+      requestCommand(commandFactories.createObjectFolder(input)),
     rename(folderId, name) {
       const before = folderName(folderId);
       const next = name.trim();
       if (!next || next === before) return;
-      executeCommand(
+      requestCommand(
         commandFactories.renameObjectFolder(
           { folderId, name: next },
           `Rename ${before} to ${next}`
@@ -37578,7 +37692,7 @@ export function App() {
       );
     },
     remove(folderId) {
-      executeCommand(
+      requestCommand(
         commandFactories.deleteObjectFolder(
           { folderId },
           `Delete folder ${folderName(folderId)}`
@@ -37594,7 +37708,7 @@ export function App() {
           : count === 1 && input.folderIds?.length === 1
             ? folderName(input.folderIds[0]!)
             : `${count} objects`;
-      executeCommand(
+      requestCommand(
         commandFactories.moveToObjectFolder(
           input,
           input.parentId
@@ -37693,7 +37807,7 @@ export function App() {
       canEdit: () => ensureCanEdit(`reorder ${name ?? 'this feature'}`),
       geometryReady: (document) => geometry.isReadyFor(document)
     });
-    if (plan.kind === 'direct') executeCommand(command);
+    if (plan.kind === 'direct') requestCommand(command);
     // A refused reorder is a notice, not a status line: the status line
     // expires while the History row still sits where it was, and the user
     // pressing the arrow again needs to know why nothing moved.
@@ -37762,7 +37876,7 @@ export function App() {
       geometry.isReadyFor(owner.document),
       attributedFeatureWarnings()
     );
-    const toggled = executeCommand(
+    const toggled = requestCommand(
       commandFactories.setNodeMetadata(
         {
           nodeId: liveFeature.id,
@@ -38030,7 +38144,7 @@ export function App() {
         repeatsStatusAt: lastStatusAtRef.current
       });
     if (move.resumed.length === 0) {
-      if (executeTransaction(label, move.commands)) announceMove();
+      if (requestTransaction(label, move.commands)) announceMove();
       return;
     }
     if (!ensureCanExecute(move.commands, 'resume history')) return;
@@ -38103,7 +38217,7 @@ export function App() {
       );
       return;
     }
-    if (executeTransaction(pending.label, pending.commands, pending.derived)) {
+    if (requestTransaction(pending.label, pending.commands, pending.derived)) {
       announce(
         `${pending.message} ${pending.failures.length} ${pending.failures.length === 1 ? 'feature needs' : 'features need'} repair.`,
         { label: 'Undo', run: handleUndo },
@@ -38662,7 +38776,9 @@ export function App() {
         `The extrusion reaches ${toFaceTargetLabel(doc, target)} · ${armed.kind === 'create' ? 'Create' : 'Apply'} saves it.`
       );
     } catch (error) {
-      setStatus(errorMessage(error, 'That face cannot be reached.'));
+      setStatus(errorMessage(error, 'That face cannot be reached.'), {
+        refusal: true
+      });
     }
   }
 
@@ -38821,7 +38937,9 @@ export function App() {
         }
       );
     } catch (error) {
-      setStatus(errorMessage(error, 'That face cannot carry this edit.'));
+      setStatus(errorMessage(error, 'That face cannot carry this edit.'), {
+        refusal: true
+      });
     }
   }
 
@@ -40170,7 +40288,8 @@ export function App() {
             event.preventDefault();
             if (new Set(boxSelectedFaces.map((face) => face.bodyId)).size > 1) {
               setStatus(
-                'Faces on different bodies cannot be deleted together. Select faces on one body.'
+                'Faces on different bodies cannot be deleted together. Select faces on one body.',
+                { refusal: true }
               );
               return;
             }
@@ -41785,29 +41904,29 @@ export function App() {
     interaction.mode !== 'sketch'
       ? calloutWithOperation
       : null;
+  // Each line comes with its step chip's few words (U13 owner decision 7):
+  // the stage shows the chip, the status summary and the chip's ⓘ the line.
+  const idleGuidance = restingGuidance(idleHint);
   // The readout at the head of the line already names the face.
-  const faceSelectedHint = [
-    railPick ? null : 'Face selected',
+  const faceSelectedHint = faceSelectedGuidance(
+    Boolean(railPick),
     keyHint(keymap, 'view-normal-to-face', 'views it head-on')
-  ]
-    .filter(Boolean)
-    .join(' — ');
-  const viewModeHint = measuring
-    ? measurementSession.second
-      ? 'Enter keeps the reading · click to start over · Esc clears'
-      : measurementSession.first
-        ? `${measurementSession.first.label} selected · pick the second target · Enter keeps · Esc clears`
-        : `Measure · pick geometry · Shift+Click totals edges · ${(modelingLocked && measureKey) || 'Esc'} exits`
+  );
+  const viewModeHint: Guidance = measuring
+    ? measureGuidance(
+        measurementSession,
+        (modelingLocked && measureKey) || 'Esc'
+      )
     : selectedTopology?.kind === 'face'
       ? faceSelectedHint
       : viewerBodies.length > 0
-        ? 'Click a body, face, or edge · Measure records what you pick'
-        : idleHint;
-  const tweakModeHint = measuring
+        ? VIEW_AT_REST_GUIDANCE
+        : idleGuidance;
+  const tweakModeHint: Guidance = measuring
     ? viewModeHint
     : parameters.length > 0
-      ? 'Edit parameters'
-      : 'This model has no parameters · Build mode is where they are defined';
+      ? TWEAK_AT_REST_GUIDANCE
+      : TWEAK_NO_PARAMETERS_GUIDANCE;
   // Measuring writes the lane in Build too: it is the command of the moment.
   const readingHints = viewMode || measuring;
   // Draw's guidance follows what is on the sheet. With no sheet the stage is
@@ -41833,7 +41952,7 @@ export function App() {
   // to Build's lines there, so it read "Click a body, face, or edge" over
   // "Tick the bodies that are parts", and "Drag the arrow to set the fillet
   // on edge" once a part was clicked, with no arrow to drag. It rests.
-  const panelModeHint = assembleMode ? idleHint : tweakModeHint;
+  const panelModeHint = assembleMode ? idleGuidance : tweakModeHint;
   // The section note takes the guidance row's notice slot when nothing with
   // more to say (a save preview, the live session) has it. A refusal shares
   // the slot: its last valid preview stays drawn, and the cut can hide it.
@@ -41843,48 +41962,62 @@ export function App() {
     !modelingLocked &&
     !savePreviewActive &&
     !liveSessionConnecting;
-  const workspacePrompt =
+  const commandPromptContext = {
+    refusalShown: Boolean(calloutWithOperation?.operation?.error),
+    ...((keypad || sketchSlotEntry) && keypadUi ? { editor: keypadUi } : {}),
+    ...(sketchSlotEntry
+      ? { slotStage: 'keypad' as const }
+      : sketchSlotStage
+        ? { slotStage: sketchSlotStage }
+        : {}),
+    ...(edgeSelectionNaming && interaction.mode === 'edges'
+      ? { edgeNoun: edgeSelectionNaming.noun }
+      : {}),
+    ...(offsetTotalOffered !== null ? { offsetTotalOffered } : {})
+  };
+  const commandLine = commandPromptText(
+    interaction,
+    cylinderDimensionMode,
+    commandPromptContext
+  );
+  const workspaceGuidance: Guidance | null =
     !displayedGeometryComplete && !drawingMode
-      ? 'Preparing model · viewing is available; editing waits until it is ready'
+      ? PREPARING_MODEL_GUIDANCE
       : drawingMode
         ? drawingHasViews
-          ? 'Drag a view to place it · arrow keys nudge it · Update redraws a stale sheet'
-          : idleHint
+          ? DRAW_PLACE_VIEW_GUIDANCE
+          : idleGuidance
         : readingHints
           ? viewModeHint
           : tweakMode || assembleMode
             ? panelModeHint
-            : (commandPromptText(interaction, cylinderDimensionMode, {
-                refusalShown: Boolean(calloutWithOperation?.operation?.error),
-                ...((keypad || sketchSlotEntry) && keypadUi
-                  ? { editor: keypadUi }
-                  : {}),
-                ...(sketchSlotEntry
-                  ? { slotStage: 'keypad' }
-                  : sketchSlotStage
-                    ? { slotStage: sketchSlotStage }
-                    : {}),
-                ...(edgeSelectionNaming && interaction.mode === 'edges'
-                  ? { edgeNoun: edgeSelectionNaming.noun }
-                  : {}),
-                ...(offsetTotalOffered !== null ? { offsetTotalOffered } : {})
-              }) ??
-              (tool === 'sketch'
-                ? sketchPlaneCardShown
-                  ? null
-                  : 'Pick a plane or a flat face to sketch on · Esc cancels'
+            : commandLine !== null
+              ? {
+                  text: commandLine,
+                  chip: commandPromptChip(
+                    interaction,
+                    cylinderDimensionMode,
+                    commandPromptContext
+                  )
+                }
+              : tool === 'sketch'
+                ? // The plane chooser says it too; the chip and its ⓘ are the
+                  // stage's step all the same (the owner's mockup, U13
+                  // decision 7).
+                  SKETCH_PICK_PLANE_GUIDANCE
                 : tool
-                  ? 'Enter creates · Esc cancels'
+                  ? TOOL_ARMED_GUIDANCE
                   : selectedBodyIds.length >= 2
-                    ? `${selectedBodyIds.length} bodies picked${booleanKeyHints() ? ` — ${booleanKeyHints()}` : ''}`
+                    ? bodiesPickedGuidance(
+                        selectedBodyIds.length,
+                        booleanKeyHints() ?? null
+                      )
                     : selectedTopology?.kind === 'face'
                       ? faceSelectedHint
                       : selectedTopology?.kind === 'edge'
-                        ? // Neither tool has a shortcut, so the rail is the only
-                          // route: name it the way the rail names itself.
-                          'Edge selected — Fillet or Chamfer in Feature tools'
+                        ? EDGE_SELECTED_GUIDANCE
                         : selectedFeature
-                          ? 'Edit in the panel · Del deletes · Esc closes'
+                          ? FEATURE_SELECTED_GUIDANCE
                           : // Nothing picked and no tool: the bar rests,
                             // folded under its own name. "Click a body,
                             // face, or edge · Shift+Click adds to
@@ -41892,7 +42025,8 @@ export function App() {
                             // stood on a card over the bar, the widest thing
                             // at the foot of the stage when nothing was
                             // happening.
-                            idleHint));
+                            idleGuidance;
+  const workspacePrompt = workspaceGuidance?.text ?? null;
   const openReferenceImageEntry =
     (openReferenceImageId &&
       doc?.referenceImages?.images.find(
@@ -42116,7 +42250,7 @@ export function App() {
       units={doc.units}
       resolve={resolveDocumentValue}
       disabled={sketchSolving || geometryBusy}
-      onCommand={executeCommand}
+      onCommand={requestCommand}
       displayUnit={appSettings.sketching.referenceDisplayUnit}
       onDisplayUnitChange={(referenceDisplayUnit) => {
         const current = appSettingsRef.current;
@@ -42385,7 +42519,7 @@ export function App() {
       tool === 'reference-image' ? openReferenceImageId : null,
     onSelectReferenceImage: (imageId) =>
       openReferenceImage(imageId as ReferenceImageId),
-    onPmiCommand: executeCommand,
+    onPmiCommand: requestCommand,
     warnings: diagnostics,
     pendingHistoryStep:
       pendingHistoryStepFor(commandSession) ??
@@ -42456,7 +42590,7 @@ export function App() {
     units: doc?.units ?? 'mm',
     onConfigureToggle: (name, bodyIds) => {
       if (ensureCanEdit('configure an on/off parameter')) {
-        executeCommand(
+        requestCommand(
           commandFactories.configureParameterToggle({ name, bodyIds })
         );
       }
@@ -42494,7 +42628,10 @@ export function App() {
       ? undefined
       : handleSetPrintClearance,
     onParameterAddRefused: (name, message) =>
-      setStatus(`Parameter ${name} was not added.`, { detail: message }),
+      setStatus(`Parameter ${name} was not added.`, {
+        detail: message,
+        refusal: true
+      }),
     onSetParameterQuantity: (name, quantity, expression) => {
       const current = parameters.find((entry) => entry.name === name);
       return current
@@ -42511,12 +42648,12 @@ export function App() {
     refusalReproductionFor: (name, message) =>
       saveRefusalReproduction(`parameter:${name}`, message),
     onDeleteParameter: (name) =>
-      executeCommand(commandFactories.deleteParameter({ name })),
+      requestCommand(commandFactories.deleteParameter({ name })),
     onRenameParameter: handleRenameParameter,
     onExposeParameter: (name, exposed) =>
-      executeCommand(commandFactories.setParameterExposed({ name, exposed })),
+      requestCommand(commandFactories.setParameterExposed({ name, exposed })),
     onDescribeParameter: (name, description) =>
-      executeCommand(
+      requestCommand(
         commandFactories.setParameterDescription({ name, description })
       ),
     exposedParameterNames,
@@ -42954,7 +43091,7 @@ export function App() {
             ? 'A shared link cannot rename the project'
             : projectRenameDisabledReason,
           onRename: (name) =>
-            executeCommand(
+            requestCommand(
               commandFactories.renameNode({ nodeId: doc.rootNodeId, name }),
               undefined,
               'rename'
@@ -43165,7 +43302,7 @@ export function App() {
                       Promise.resolve(
                         configurationActions.activate(rowId)
                       ).then((refused) => {
-                        if (refused) setStatus(refused);
+                        if (refused) setStatus(refused, { refusal: true });
                       })
                   }
                 : null
@@ -43530,7 +43667,7 @@ export function App() {
             : {})}
           onArchiveLocalSources={() => void handleArchiveLocalSources()}
           onRenameProject={(name) =>
-            executeCommand(
+            requestCommand(
               commandFactories.renameNode({ nodeId: doc.rootNodeId, name }),
               undefined,
               'rename'
@@ -43634,7 +43771,7 @@ export function App() {
                       Promise.resolve(
                         configurationActions.activate(rowId)
                       ).then((refused) => {
-                        if (refused) setStatus(refused);
+                        if (refused) setStatus(refused, { refusal: true });
                       })
                   }
                 : null
@@ -44446,7 +44583,7 @@ export function App() {
                       floating
                       assembly={doc.assembly}
                       lengthUnit={doc.units}
-                      execute={executeCommand}
+                      execute={requestCommand}
                     />
                   )}
                   {compactModeTray ? null : measurementDock}
@@ -45172,7 +45309,7 @@ export function App() {
                 onApplyPrimitive={(feature, name, command) => {
                   const editSession = editCardSessionRef.current;
                   if (!doc || !feature.bodyId) {
-                    if (executeCommand(command))
+                    if (requestCommand(command))
                       finishFeatureEdit(feature, editSession);
                     return;
                   }
@@ -45239,7 +45376,7 @@ export function App() {
                     );
                     return;
                   }
-                  executeCommand(
+                  requestCommand(
                     commandFactories.updateSketch(
                       { sketchId: sketch.sketchId, planeRef },
                       `Convert ${sketch.name} to fixed plane`
@@ -45504,7 +45641,7 @@ export function App() {
                   )
                 }
                 editDisabledReason={drawingEditDisabledReason}
-                onCommand={(command) => executeCommand(command)}
+                onCommand={(command) => requestCommand(command)}
                 onStatus={(message, options) => setStatus(message, options)}
                 onAnnounceUndoable={(message) =>
                   announce(message, { label: 'Undo', run: handleUndo })
@@ -45574,21 +45711,42 @@ export function App() {
               statusEntry.sticky ||
               (parameterPreview !== null && !exactGeometryReady)
             }
+            // The refusal is the source's to say (StatusEntry.refusal), never
+            // the words': the text outline budget's refusal replaces the
+            // line, and a parameter preview is a mode, not a refusal.
+            // The source's longer word, which Why? opens; only while the
+            // line is the entry's own.
+            statusDetail={
+              visibleStatus === statusEntry.text
+                ? statusEntry.detail
+                : undefined
+            }
+            statusRefusal={
+              textOutlineBudgetError
+                ? true
+                : parameterPreview
+                  ? false
+                  : Boolean(statusEntry.refusal)
+            }
             geometryStatus={geometryStatus}
-            // A cut left on says so on the status line once its controls
-            // are put away: View and Assemble have none, and Build's are
-            // closed with Escape or the rail button (I49).
+            // A cut left on is lasting state: its line with Turn off stays
+            // on the status row (I49; U13 decisions 7 and 8). While Build's
+            // section panel is open the message that turned it on reads
+            // first, and the line takes the row when it has gone.
             section={
-              viewerSettings.sectionView &&
-              (modelingLocked ||
-                panelState.sectionPanelOpen === false ||
-                sectionAxisRange(viewerSettings.sectionView.plane) === null)
+              viewerSettings.sectionView
                 ? {
                     label: `Section · ${
                       SECTION_PLANE_LABELS[viewerSettings.sectionView.plane]
                     }`,
                     note: sectionOverlapNote,
-                    onTurnOff: toggleSectionView
+                    onTurnOff: toggleSectionView,
+                    controlsShown: !(
+                      modelingLocked ||
+                      panelState.sectionPanelOpen === false ||
+                      sectionAxisRange(viewerSettings.sectionView.plane) ===
+                        null
+                    )
                   }
                 : null
             }
@@ -45596,10 +45754,17 @@ export function App() {
             // The plane chooser carries the Sketch tool's instruction too:
             // the toast under it said the same sentence a second time. The
             // status is still set, for the log and for assistive tech.
-            muted={
-              (contextualToolCard !== null && !hideSketchToolCard) ||
-              sketchPlaneCardShown
-            }
+            // A refusal is never muted, unless it is the one the card shows
+            // (StatusEntry.onCard): a Parameters refusal with a pick's card
+            // up, or with a failed offset left on its card, went unseen
+            // (preview check and re-check of #2546).
+            muted={statusMuted({
+              cardUp:
+                (contextualToolCard !== null && !hideSketchToolCard) ||
+                sketchPlaneCardShown,
+              cardShowsError: Boolean(contextualToolCard?.error),
+              entry: statusEntry
+            })}
             onOpenLog={openActivityLog}
             onUndo={
               undoableStatusAt === statusEntry.at && managerRef.current?.canUndo
@@ -45617,6 +45782,7 @@ export function App() {
             }
             prompt={workspacePrompt}
             promptResting={workspacePrompt === idleHint}
+            step={workspaceGuidance?.chip ?? null}
             instructionDetails={
               displayedGeometryComplete && offsetHandleTarget
                 ? `Offset is how far this edit moves the face, + out, − in. ${
@@ -46430,7 +46596,7 @@ export function App() {
                 {...(canRenameProject && !shareSession
                   ? {
                       onRename: (name: string) => {
-                        executeCommand(
+                        requestCommand(
                           commandFactories.renameNode({
                             nodeId: doc.rootNodeId,
                             name
