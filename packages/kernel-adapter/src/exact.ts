@@ -953,20 +953,21 @@ export interface ExactKernelAdapter {
     bodyIds: readonly BodyId[]
   ): Promise<Record<BodyId, DocumentMassRead>>;
   /**
-   * F06 (#2463): row `rowId` of `document` as the one row build lands it,
-   * exactly as an export and an interference check read it
-   * (`withRowBuild`): built, a stand-in, or failed with the step and the
-   * reason. A row whose build fails a sketch it drives (a linked sheet
-   * that cannot follow the row's moved edge) fails here as it fails an
-   * export. Draw reads its rows' status from this, never from a
-   * classification of its own. A cancelled build and a kernel built
-   * without a row solve throw; a solver that failed this moment is a
-   * failure marked `transient`, which says nothing of the row.
+   * F06 (#2463): row `rowId` of `document` built once, by the one row build
+   * an export and an interference check run (`withRowBuild`: applied, its
+   * driven sketches solved, built and classified by the same steps), with
+   * its status and its display geometry both read from that one build.
+   * A row whose build fails a sketch it drives (a linked sheet that cannot
+   * follow the row's moved edge) fails here as it fails an export, with no
+   * geometry. Draw reads its rows from this alone. A cancelled build and a
+   * kernel built without a row solve throw; a solver that failed this
+   * moment is a failure marked `transient`, which says nothing of the row.
    */
-  configurationRowStatus(
+  configurationRowBuild(
     document: ProjectDocument,
-    rowId: string
-  ): Promise<ConfigurationRowStatus>;
+    rowId: string,
+    options?: { cancellation?: BuildCancellationSignal }
+  ): Promise<ConfigurationRowDisplay>;
   /**
    * STEP (AP214) of the given bodies, in millimetres unless `options.units`
    * names another unit — then the geometry is scaled to it and the file's
@@ -1399,14 +1400,16 @@ export type MassPropertiesRead =
       epoch: number | null;
     };
 
-/** What `ExactKernelAdapter.configurationRowStatus` makes of a row. */
-export type ConfigurationRowStatus =
+/** What `ExactKernelAdapter.configurationRowBuild` makes of a row. */
+export type ConfigurationRowDisplay =
   | {
       kind: 'built' | 'stand-in';
       /** The row applied, with its driven sketches solved. */
       row: ProjectDocument;
       /** A stand-in that waited on a font or a source. */
       waiting: boolean;
+      /** The display geometry of the very build the status is of. */
+      geometry: GeometryReadyState;
     }
   | {
       kind: 'failed';
@@ -3651,18 +3654,64 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     );
   }
 
-  async configurationRowStatus(
+  async configurationRowBuild(
     document: ProjectDocument,
-    rowId: string
-  ): Promise<ConfigurationRowStatus> {
-    // The geometry is Draw's own build of the document this returns; only
-    // the row's status, and that document, are read here.
-    const result = await this.withRowBuild(document, rowId, () => null, []);
+    rowId: string,
+    options?: { cancellation?: BuildCancellationSignal }
+  ): Promise<ConfigurationRowDisplay> {
+    let geometry: GeometryReadyState | null = null;
+    // The row's one build is Draw's display build: classified inside it,
+    // as an export's is (`withRowBuild`), and measured from it.
+    const result = await this.withRowBuild(
+      document,
+      rowId,
+      () => null,
+      undefined,
+      (row, classify) =>
+        this.runHistoryJob(async () => {
+          let classified: { value: ReturnType<typeof classify> } | null = null;
+          let refused: { error: unknown } | null = null;
+          const ready = await this.syncMeasuredDocument(
+            row,
+            undefined,
+            undefined,
+            undefined,
+            true,
+            undefined,
+            options?.cancellation,
+            undefined,
+            undefined,
+            true,
+            false,
+            false,
+            false,
+            (kernel, build, transient) => {
+              try {
+                classified = {
+                  value: classify(kernel, build, {
+                    clean:
+                      !transient && buildRecordIsClean(build.featureWarnings),
+                    waiting: transient
+                  })
+                };
+              } catch (error) {
+                refused = { error };
+              }
+            }
+          );
+          if (refused) throw (refused as { error: unknown }).error;
+          if (!classified || !('analysis' in ready))
+            throw new Error('The configuration row was not built.');
+          geometry = ready;
+          return (classified as { value: ReturnType<typeof classify> }).value;
+        })
+    );
     if (result.kind !== 'failed')
       return {
         kind: result.kind,
         row: result.row,
-        waiting: result.kind === 'stand-in' && result.waiting
+        waiting: result.kind === 'stand-in' && result.waiting,
+        geometry: geometry!
       };
     const sketchId = rowFailureSketchId(result.error);
     const status = rowFailureStatus(result.error);
@@ -6279,7 +6328,17 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     geometryOnly = false,
     deferTopology = false,
     fullDisplayQuality = false,
-    proposeCarry = false
+    proposeCarry = false,
+    /**
+     * F06 (#2463): reads the build this sync made, inside it, before any
+     * geometry is measured from it: a configuration row's status is read
+     * from the very build its geometry comes from. It must not throw.
+     */
+    onBuild?: (
+      kernel: RemusKernel,
+      build: ExactBuildResult,
+      transient: boolean
+    ) => void
   ): Promise<DerivedState | GeometryReadyState> {
     cancellation = this.historySignal(cancellation);
     if (
@@ -6342,6 +6401,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         proposeCarry
       );
       historyDone();
+      onBuild?.(kernel, build, transient);
       // A face drag's frames are as disposable as a prepared group edit's:
       // they mesh at the drag tessellation, and the worker's at-rest
       // refinement (`refineEditPreview`) meshes the resting frame at full
@@ -7623,7 +7683,22 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       state: ExportBuildState,
       row: ProjectDocument
     ) => T,
-    lineageDemand?: readonly BodyId[]
+    lineageDemand?: readonly BodyId[],
+    /**
+     * Runs the row's build and `classify` inside it: the export's own
+     * build (`withExportBuild`) unless a caller builds the row otherwise
+     * (`configurationRowBuild`, Draw's display build). Either way the row
+     * is solved, classified and built by these same steps.
+     */
+    runBuild: <R>(
+      row: ProjectDocument,
+      classify: (
+        kernel: RemusKernel,
+        build: ExactBuildResult,
+        state: ExportBuildState
+      ) => R
+    ) => Promise<R> = (row, classify) =>
+      this.withExportBuild(row, classify, lineageDemand)
   ): Promise<ConfigurationRowBuild<T>> {
     let driven: readonly SketchId[] = [];
     return buildConfigurationRowWith(document, rowId, {
@@ -7638,26 +7713,22 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         return solved.document;
       },
       build: (row) =>
-        this.withExportBuild(
-          row,
-          (kernel, build, state) => {
-            // A solver that threw while the row built: not a failed row.
-            const fault = rowSolverFault(document, rowId, build);
-            if (fault) throw fault;
-            // A build that waited on a font or a source may yet build
-            // otherwise: a stand-in, not a failed row.
-            const failure = state.waiting
-              ? null
-              : drivenSketchFailure(row, build, driven);
-            if (failure !== null) throw failure;
-            return {
-              built: operate(kernel, build, state, row),
-              clean: state.clean,
-              waiting: state.waiting
-            };
-          },
-          lineageDemand
-        ),
+        runBuild(row, (kernel, build, state) => {
+          // A solver that threw while the row built: not a failed row.
+          const fault = rowSolverFault(document, rowId, build);
+          if (fault) throw fault;
+          // A build that waited on a font or a source may yet build
+          // otherwise: a stand-in, not a failed row.
+          const failure = state.waiting
+            ? null
+            : drivenSketchFailure(row, build, driven);
+          if (failure !== null) throw failure;
+          return {
+            built: operate(kernel, build, state, row),
+            clean: state.clean,
+            waiting: state.waiting
+          };
+        }),
       rethrow: isRowBuildInterruption
     });
   }

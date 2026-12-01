@@ -332,7 +332,9 @@ function workspace(
     failedFeatures,
     requestRowBuild,
     requestMassProperties,
-    resources
+    resources,
+    geometryPending = false,
+    requestTessellation
   }: {
     /** False for none; a function to answer a row's bodies another way. */
     requestBodies?: boolean | RowBodiesRequest;
@@ -348,16 +350,19 @@ function workspace(
     requestMassProperties?: Props['requestMassProperties'];
     /** Changes as a font lands in the worker. */
     resources?: string;
+    /** The model is being built (a worker restart, say). */
+    geometryPending?: boolean;
+    requestTessellation?: Props['requestTessellation'];
   } = {}
 ) {
   return (
     <DrawingWorkspace
       document={document}
       bodies={build(document)}
-      geometryPending={false}
+      geometryPending={geometryPending}
       defaultBodyIds={[bodyId]}
       {...(failedFeatures ? { failedFeatures } : {})}
-      requestTessellation={tessellateWith(build)}
+      requestTessellation={requestTessellation ?? tessellateWith(build)}
       {...(requestSection ? { requestSection } : {})}
       {...(requestMassProperties ? { requestMassProperties } : {})}
       {...(resources !== undefined ? { resources } : {})}
@@ -2085,6 +2090,45 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     );
     expect(requestBodies.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
+  it('settles a sheet the worker cannot build a row for, says so, and builds it once the worker is back (#2463)', async () => {
+    let down = true;
+    const sheet: DrawingSheet = {
+      ...fronts(NARROW),
+      source: { fingerprint: 'v1:any' }
+    };
+    const requestBodies = vi.fn((row: ProjectDocument) =>
+      down
+        ? Promise.reject(workerOutage('Geometry worker unavailable.', true))
+        : Promise.resolve({ bodies: sizedBodies(row) })
+    );
+    const view = render(
+      sizedWorkspace(sized.document, sheet, { requestBodies })
+    );
+    await screen.findByText('Model changed');
+    // Three tries, then the row is the worker's: settled, and said, so the
+    // Update is not left waiting for ever; never the row's own failure.
+    await waitFor(() => expect(requestBodies).toHaveBeenCalledTimes(3));
+    await screen.findByText(
+      'The geometry worker could not build the configuration “Narrow” (Geometry worker unavailable). Try again once it is back.'
+    );
+    expect(screen.queryByText(/cannot be built/)).toBeNull();
+    // The worker comes back (the model is built again): the row is built
+    // again, and the Update is offered.
+    down = false;
+    view.rerender(
+      sizedWorkspace(sized.document, sheet, {
+        requestBodies,
+        geometryPending: true
+      })
+    );
+    view.rerender(sizedWorkspace(sized.document, sheet, { requestBodies }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Update' })).toBeEnabled()
+    );
+    expect(
+      screen.queryByText(/The geometry worker could not build/)
+    ).toBeNull();
+  });
 });
 
 /**
@@ -2288,5 +2332,217 @@ describe('DrawingWorkspace: pinned rows read the one row build', () => {
         screen.queryByRole('group', { name: /^Mass properties/ })
       ).toBeNull()
     );
+  });
+});
+
+/**
+ * #2463 (re-check): a row's status and geometry come from one build, and
+ * nothing Draw keeps of a row outlives the build it came from: a font that
+ * lands supersedes a build that waited on it, and the worker's moments are
+ * never kept as anything's answer.
+ */
+describe('DrawingWorkspace: pinned rows keep nothing of another build', () => {
+  beforeEach(() => {
+    resetRetainedProjections();
+    saved.length = 0;
+  });
+  afterEach(cleanup);
+
+  /** A sheet whose one Front view shows `row`, as in the budget test. */
+  const sheetOf = (name: string, row: string, dimension: string) => {
+    const front = twoFronts().views[0]!;
+    const view: DrawingView = {
+      ...front,
+      viewId: `dview_${row}` as DrawingViewId,
+      configurationId: row
+    };
+    return fenced({
+      ...twoFronts(),
+      sheetId: `dsht_${row}` as DrawingSheetId,
+      name,
+      source: { fingerprint: 'v1:any' },
+      views: [view],
+      annotations: [across(view.viewId, dimension)]
+    });
+  };
+
+  it('draws a row again, off screen too, once the font its build waited on lands', async () => {
+    // Narrow's text cut waits on a font: until it lands Narrow builds 40
+    // wide, then 45. Its sheet is left for another before the font lands.
+    let fontLanded = false;
+    const widthOf = (row: ProjectDocument) =>
+      row.configurations!.activeRowId === NARROW ? (fontLanded ? 45 : 40) : 70;
+    const build = (row: ProjectDocument): Record<string, BodyRepresentation> =>
+      row.configurations!.activeRowId === BARE
+        ? {}
+        : { [bodyId]: plate(widthOf(row)) };
+    const meshedAfterFont = vi.fn();
+    const requestTessellation: Props['requestTessellation'] = (
+      document,
+      ids
+    ) => {
+      if (fontLanded && document.configurations!.activeRowId === NARROW)
+        meshedAfterFont();
+      return tessellateWith(build)(document, ids);
+    };
+    const requestRowBuild: NonNullable<Props['requestRowBuild']> = (
+      document,
+      rowId
+    ) =>
+      buildConfigurationRowWith(document, rowId, {
+        build: async (row) => ({
+          built: {
+            bodies: build(row),
+            failedBodies: new Map(),
+            failedFeatures: []
+          },
+          clean: true,
+          waiting: !fontLanded && rowId === NARROW
+        })
+      });
+    const document = {
+      ...configured(BARE),
+      drawings: {
+        sheets: [
+          sheetOf('Sheet 1', NARROW, 'dann_n'),
+          sheetOf('Sheet 2', WIDE, 'dann_w')
+        ]
+      }
+    };
+    const shown = (resources: string) =>
+      workspace(document, {
+        build,
+        requestRowBuild,
+        requestTessellation,
+        resources
+      });
+    const view = render(shown('0'));
+    await within(await drawn(1)).findByRole('button', {
+      name: 'Horizontal dimension 40'
+    });
+    await userEvent.click(screen.getByRole('tab', { name: 'Sheet 2' }));
+    await within(await drawn(1, 'Sheet 2')).findByRole('button', {
+      name: 'Horizontal dimension 70'
+    });
+    // The font lands while Sheet 1 is off screen.
+    fontLanded = true;
+    view.rerender(shown('1'));
+    await userEvent.click(screen.getByRole('tab', { name: 'Sheet 1' }));
+    const canvas = await drawn(1);
+    // Its outlines are drawn again from the new build, not kept from the
+    // one that waited, and its dimension measures that same build.
+    await within(canvas).findByRole('button', {
+      name: 'Horizontal dimension 45'
+    });
+    expect(meshedAfterFont).toHaveBeenCalled();
+    const svg = svgTexts(await exported('SVG'));
+    expect(svg).toContain('45');
+    expect(svg).not.toContain('40');
+  });
+
+  it('draws a view again once the worker is back, though it could not build its row before (#2463)', async () => {
+    let down = true;
+    const requestRowBuild = vi.fn<NonNullable<Props['requestRowBuild']>>(
+      (document, rowId) =>
+        down
+          ? Promise.reject(workerOutage('Geometry worker restarted.', true))
+          : buildConfigurationRowWith(document, rowId, {
+              build: async (row) => ({
+                built: {
+                  bodies: rowBodies(row),
+                  failedBodies: new Map(),
+                  failedFeatures: []
+                },
+                clean: true,
+                waiting: false
+              })
+            })
+    );
+    const document = {
+      ...configured(WIDE),
+      drawings: { sheets: [twoFronts()] }
+    };
+    const view = render(workspace(document, { requestRowBuild }));
+    const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
+    // Three tries, then the view says the worker's words: never "Not built".
+    await within(canvas).findByText('Front — Geometry worker restarted.');
+    expect(within(canvas).queryByText(/Not built/)).toBeNull();
+    // The worker comes back: the model is built again, and so is the row.
+    down = false;
+    view.rerender(
+      workspace(document, { requestRowBuild, geometryPending: true })
+    );
+    view.rerender(workspace(document, { requestRowBuild }));
+    await within(await drawn()).findByRole('button', {
+      name: 'Horizontal dimension 40'
+    });
+  });
+
+  it('weighs a row once the worker is back, after it could not build it (#2463)', async () => {
+    let down = true;
+    const requestRowBuild = vi.fn<NonNullable<Props['requestRowBuild']>>(
+      (document, rowId) =>
+        down
+          ? Promise.reject(workerOutage('Geometry worker restarted.', true))
+          : buildConfigurationRowWith(document, rowId, {
+              build: async (row) => ({
+                built: {
+                  bodies: rowBodies(row),
+                  failedBodies: new Map(),
+                  failedFeatures: []
+                },
+                clean: true,
+                waiting: false
+              })
+            })
+    );
+    const requestMassProperties = vi.fn<
+      NonNullable<Props['requestMassProperties']>
+    >(async () => ({
+      status: 'ready',
+      volume: 40 * 28 * 7,
+      epoch: -1,
+      properties: {
+        centerOfMass: { x: 20, y: 14, z: 3.5 },
+        inertia: [1, 1, 1, 0, 0, 0],
+        principalMoments: [1, 1, 1],
+        principalAxes: [
+          { x: 1, y: 0, z: 0 },
+          { x: 0, y: 1, z: 0 },
+          { x: 0, y: 0, z: 1 }
+        ]
+      }
+    }));
+    const document = {
+      ...configured(WIDE),
+      drawings: { sheets: [twoFronts()] }
+    };
+    const view = render(
+      workspace(document, { requestRowBuild, requestMassProperties })
+    );
+    const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
+    await userEvent.click(
+      within(canvas).getAllByRole('button', { name: 'Front view' })[1]!
+    );
+    const readout = await screen.findByRole('group', {
+      name: 'Mass properties · Narrow'
+    });
+    // Of this moment, not the row's: no final "No mass properties".
+    await within(readout).findByText("Couldn't measure — worker unavailable.");
+    expect(readout).not.toHaveTextContent('No mass properties');
+    // The worker comes back: the view is drawn, and the readout weighs it.
+    down = false;
+    view.rerender(
+      workspace(document, {
+        requestRowBuild,
+        requestMassProperties,
+        geometryPending: true
+      })
+    );
+    view.rerender(
+      workspace(document, { requestRowBuild, requestMassProperties })
+    );
+    await within(readout).findByText('volume');
+    expect(readout).toHaveTextContent('volume7840 mm³');
   });
 });

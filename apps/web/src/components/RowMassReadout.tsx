@@ -14,8 +14,11 @@ import { useLengthReadout } from '../lib/displayUnits';
 import { loadMassDensitySelection } from '../lib/massDensityPreference';
 import { unitLabel } from '../lib/measurements';
 import { formatMeasuredQuantity, formatNumber } from '../lib/model';
+import { isWorkerOutage } from '../lib/backgroundWork';
 import {
   failedRowMessage,
+  onDrawingRowBuild,
+  peekDrawingRowBuild,
   isWaiting,
   rowNameOf,
   sharedDrawingRowBuild,
@@ -31,6 +34,9 @@ import {
 function coordinate(value: number): number {
   return Math.abs(value) < 1e-9 ? 0 : value;
 }
+
+/** Said while the worker cannot build or weigh the row. */
+const WORKER_UNAVAILABLE = "Couldn't measure — worker unavailable.";
 
 /**
  * One body's line of the readout. `standIn`: the feature that failed on its
@@ -50,6 +56,8 @@ type BodyMass =
 type Readout =
   | { state: 'building' }
   | { state: 'failed'; message: string }
+  /** #2463: the worker could not build or weigh it: of the moment. */
+  | { state: 'unavailable' }
   | {
       state: 'built';
       build: Exclude<DrawingRowBuild, { kind: 'failed' }>;
@@ -79,7 +87,8 @@ export function RowMassReadout({
   requestRowBuild,
   requestMassProperties,
   outOfDate = false,
-  resources = ''
+  resources = '',
+  recover = ''
 }: {
   document: ProjectDocument;
   /** The view's row and model content (`projectionViewCacheKey`). */
@@ -95,6 +104,8 @@ export function RowMassReadout({
   outOfDate?: boolean;
   /** Changes as a text font or a source lands in the worker. */
   resources?: string;
+  /** Changes as the worker comes back (the model built again). */
+  recover?: string;
 }) {
   const [readout, setReadout] = useState<{
     key: string;
@@ -102,15 +113,35 @@ export function RowMassReadout({
   } | null>(null);
   const latest = useRef({ document, requestRowBuild, requestMassProperties });
   latest.current = { document, requestRowBuild, requestMassProperties };
-  // A build that waited on a font or a source is read again once one lands.
+  // A build that waited on a font or a source is read again once one lands;
+  // one the worker could not take, once it is back or the row's build lands
+  // for another reader (its view); and the readout follows any newer build
+  // of its row, so it never weighs another build than the view draws.
   const [again, setAgain] = useState(0);
   const waited = useRef(false);
+  const unanswered = useRef(false);
+  const shownBuild = useRef<string | undefined>(undefined);
   const lastResources = useRef(resources);
+  const lastRecover = useRef(recover);
   useEffect(() => {
-    if (lastResources.current === resources) return;
+    const landed = lastResources.current !== resources;
+    const back = lastRecover.current !== recover;
     lastResources.current = resources;
-    if (waited.current) setAgain((value) => value + 1);
-  }, [resources]);
+    lastRecover.current = recover;
+    if ((landed && waited.current) || ((landed || back) && unanswered.current))
+      setAgain((value) => value + 1);
+  }, [resources, recover]);
+  useEffect(
+    () =>
+      onDrawingRowBuild(document.projectId, rowKey, () => {
+        const held = peekDrawingRowBuild(document.projectId, rowKey, resources);
+        const buildId =
+          held && held.kind !== 'failed' ? held.built.buildId : undefined;
+        if (unanswered.current || buildId !== shownBuild.current)
+          setAgain((value) => value + 1);
+      }),
+    [document.projectId, rowKey, resources]
+  );
   const ids = [...new Set(bodyIds)].sort().join('\n');
   const readKey = `${rowKey}\n${ids}\n${again}`;
   useEffect(() => {
@@ -122,22 +153,29 @@ export function RowMassReadout({
       if (!signal.aborted) setReadout({ key: readKey, readout: next });
     };
     show({ state: 'building' });
+    unanswered.current = false;
     void (async () => {
       let result: DrawingRowBuild;
       try {
-        result = await sharedDrawingRowBuild(source, rowKey, build, signal);
-      } catch (error) {
-        if (!signal.aborted)
-          show({
-            state: 'failed',
-            message:
-              error instanceof Error
-                ? error.message
-                : 'The configuration could not be built.'
-          });
+        result = await sharedDrawingRowBuild(
+          source,
+          rowKey,
+          build,
+          signal,
+          resources
+        );
+      } catch {
+        // Cancelled, or the worker could not take it: never the row's
+        // answer, and asked again once the worker is back.
+        if (!signal.aborted) {
+          unanswered.current = true;
+          show({ state: 'unavailable' });
+        }
         return;
       }
       waited.current = isWaiting(result);
+      shownBuild.current =
+        result.kind === 'failed' ? undefined : result.built.buildId;
       if (result.kind === 'failed') {
         show({ state: 'failed', message: failedRowMessage(source, result) });
         return;
@@ -179,11 +217,16 @@ export function RowMassReadout({
           );
         } catch (error) {
           if (signal.aborted) return;
+          // #2463: the worker could not weigh it: of the moment, and
+          // weighed again once the worker is back.
+          const outage = isWorkerOutage(error);
+          if (outage) unanswered.current = true;
           read = {
             status: 'unavailable',
             code: 'unsupported',
-            reason:
-              error instanceof Error
+            reason: outage
+              ? WORKER_UNAVAILABLE
+              : error instanceof Error
                 ? error.message
                 : 'Mass measurement failed.',
             epoch: null
@@ -223,6 +266,10 @@ export function RowMassReadout({
       ) : current.state === 'failed' ? (
         <p className="drawing-hint drawing-row-mass-failed" role="alert">
           {current.message} No mass properties.
+        </p>
+      ) : current.state === 'unavailable' ? (
+        <p className="drawing-hint" role="status">
+          {WORKER_UNAVAILABLE}
         </p>
       ) : (
         <>

@@ -38,6 +38,12 @@ export interface DrawingRowGeometry {
   failedFeatures: readonly string[];
   /** The same features as the row's health names them (`failedFeaturesOf`). */
   standInFeatures?: readonly ConfigurationRowFailedFeature[];
+  /**
+   * The identity of the one build this came from. Whatever Draw keeps of
+   * a row (its views' outlines, the bodies their dimensions measure, its
+   * mass) carries it, and nothing of two builds is drawn together.
+   */
+  buildId?: string;
 }
 
 /** A row as the one row build lands it, read for a drawing. */
@@ -123,6 +129,40 @@ interface SharedRowBuild {
   settled: boolean;
   /** What it landed as, once settled. */
   result?: DrawingRowBuild;
+  /** The fonts and sources it was asked for with (`resources`). */
+  resources: string;
+}
+
+/** Told the id of each row build as it lands (`onDrawingRowBuild`). */
+const landings = new Set<(id: string) => void>();
+
+/**
+ * Hears of each row build that lands, by its project and key: a reader that
+ * could not be answered (the worker was down) asks again then.
+ */
+export function onDrawingRowBuild(
+  projectId: ProjectDocument['projectId'],
+  key: string,
+  listener: () => void
+): () => void {
+  const id = `${projectId}${ROW_SEPARATOR}${key}`;
+  const heard = (landed: string) => {
+    if (landed === id) listener();
+  };
+  landings.add(heard);
+  return () => landings.delete(heard);
+}
+
+/**
+ * Whether a held build no longer stands for its row: it waited on a font or
+ * a source, and one has landed since (`resources` moved on).
+ */
+function superseded(entry: SharedRowBuild, resources: string): boolean {
+  return (
+    entry.result !== undefined &&
+    isWaiting(entry.result) &&
+    entry.resources !== resources
+  );
 }
 
 /** Settled row builds kept for reuse, newest last. */
@@ -143,17 +183,25 @@ function abortError(): Error {
  * their hole callouts and the row's mass readout. A key is built once per
  * project while its build is held; a caller that aborts stops waiting, and
  * the build is cancelled when no caller is left. A cancelled or refused
- * request is not held, so the next caller asks again.
+ * request is not held, so the next caller asks again. A stand-in that
+ * waited on a font or a source is held only until one lands (`resources`
+ * moves on): then it is built again, and every reader of it hears so.
  */
 export function sharedDrawingRowBuild(
   document: ProjectDocument,
   key: string,
   request: RequestDrawingRowBuild,
-  signal: AbortSignal
+  signal: AbortSignal,
+  /** Changes as a text font or a source lands in the worker. */
+  resources = ''
 ): Promise<DrawingRowBuild> {
   if (signal.aborted) return Promise.reject(abortError());
   const id = `${document.projectId}${ROW_SEPARATOR}${key}`;
   let entry = shared.get(id);
+  if (entry && superseded(entry, resources)) {
+    shared.delete(id);
+    entry = undefined;
+  }
   if (entry?.settled) {
     // Most recently used last.
     shared.delete(id);
@@ -166,6 +214,7 @@ export function sharedDrawingRowBuild(
       controller,
       waiters: 0,
       settled: false,
+      resources,
       promise: new Promise<DrawingRowBuild>((resolve) =>
         resolve(request(document, rowId, controller.signal))
       )
@@ -173,14 +222,8 @@ export function sharedDrawingRowBuild(
     created.promise.then(
       (result) => {
         created.settled = true;
-        // A stand-in that waited on a font or a source may build otherwise
-        // with nothing changed: answered, but never held, so the next
-        // reader (after a font lands, say) builds the row again.
-        if (isWaiting(result)) {
-          if (shared.get(id) === created) shared.delete(id);
-          return;
-        }
         created.result = result;
+        for (const heard of [...landings]) heard(id);
         const settled = [...shared].filter(([, held]) => held.settled);
         for (const [held] of settled.slice(
           0,
@@ -261,7 +304,17 @@ export function resetDrawingRowBuilds(): void {
  */
 export function peekDrawingRowBuild(
   projectId: ProjectDocument['projectId'],
-  key: string
+  key: string,
+  resources = ''
 ): DrawingRowBuild | undefined {
-  return shared.get(`${projectId}${ROW_SEPARATOR}${key}`)?.result;
+  const entry = shared.get(`${projectId}${ROW_SEPARATOR}${key}`);
+  return entry && !superseded(entry, resources) ? entry.result : undefined;
+}
+
+/** Whether two things Draw keeps of a row are of one build (`buildId`). */
+export function sameRowBuild(
+  a: { buildId?: string } | undefined,
+  b: { buildId?: string } | undefined
+): boolean {
+  return a?.buildId === b?.buildId;
 }

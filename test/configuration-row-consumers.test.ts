@@ -244,13 +244,12 @@ async function assembleReading(
 let drawRequests = 0;
 const drawRowBuild: RequestDrawingRowBuild = (document, rowId, signal) => {
   drawRequests += 1;
-  // The export's own status (`configurationRowStatus`), then the worker's
-  // display build of the document it returned, as App hands them to Draw.
+  // One build, classified as an export's is and measured for display
+  // (`configurationRowBuild`), as the worker hands it to Draw.
   return evaluateDrawingRow(
     document,
     rowId,
-    (row, id) => adapter.configurationRowStatus(row, id),
-    viewportBuild,
+    (row, id) => adapter.configurationRowBuild(row, id),
     signal
   );
 };

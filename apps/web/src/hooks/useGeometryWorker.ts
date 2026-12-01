@@ -60,7 +60,7 @@ import type {
   ExactSectionPlane,
   MeshQualityReport,
   MassPropertiesRead,
-  ConfigurationRowStatus,
+  ConfigurationRowDisplay,
   ExportBodySummary,
   ExactExportPlan,
   ExactExportTarget,
@@ -432,14 +432,15 @@ export interface GeometryWorkerApi {
    */
   exportBodies(document: ProjectDocument): Promise<ExportBodySummary[]>;
   /**
-   * F06 (#2463): row `rowId`'s status as the one row build lands it for an
-   * export: what Draw reads a row by. `signal` drops it unread.
+   * F06 (#2463): row `rowId` built once by the one row build, with its
+   * status and display geometry from that build: what Draw reads a row by.
+   * `signal` cancels it in the worker.
    */
   rowStatus(
     document: ProjectDocument,
     rowId: string,
     options?: { signal?: AbortSignal }
-  ): Promise<ConfigurationRowStatus>;
+  ): Promise<ConfigurationRowDisplay>;
   /**
    * M16: a sheet-metal feature folded to `fraction` of every bend (0 flat,
    * 1 as stored), as a view-only mesh; later features are not applied.
@@ -608,7 +609,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
     new Map<string, PendingRequest<ExportBodySummary[]>>()
   );
   const rowStatusRequests = useRef(
-    new Map<string, PendingRequest<ConfigurationRowStatus>>()
+    new Map<string, PendingRequest<ConfigurationRowDisplay>>()
   );
   const exactExportPlanRequests = useRef(
     new Map<string, PendingRequest<ExactExportPlan>>()

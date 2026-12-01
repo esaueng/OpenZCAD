@@ -535,8 +535,8 @@ describe('geometry worker rebuild coordination', () => {
       vi.doUnmock('../lib/textFonts');
     }
   });
-  it('answers a row’s status from the export’s own row build (#2463)', async () => {
-    const configurationRowStatus = vi.fn(async () => ({
+  it('answers a row’s status and geometry from one row build (#2463)', async () => {
+    const configurationRowBuild = vi.fn(async () => ({
       kind: 'failed',
       stage: 'build',
       reason: 'Above cannot be solved: the edge moved.',
@@ -544,7 +544,7 @@ describe('geometry worker rebuild coordination', () => {
       transient: false
     }));
     const { scope } = await installWorker(async () => derived('exact'), {
-      configurationRowStatus
+      configurationRowBuild
     });
     const document = createProjectDocument('Row status', toUserId('user'));
     post(scope, {
@@ -566,7 +566,11 @@ describe('geometry worker rebuild coordination', () => {
         })
       )
     );
-    expect(configurationRowStatus).toHaveBeenCalledWith(document, 'row_wide');
+    expect(configurationRowBuild).toHaveBeenCalledWith(
+      document,
+      'row_wide',
+      expect.objectContaining({ cancellation: expect.anything() as unknown })
+    );
   });
   it('weighs a configuration row’s own document on a build of its own, never the live snapshot (#2463)', async () => {
     const documentMassProperties = vi.fn(

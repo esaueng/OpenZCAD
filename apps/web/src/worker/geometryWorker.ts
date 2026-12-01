@@ -42,7 +42,7 @@ import type {
   kernelSnapshotBuildId,
   MeshQualityReport,
   MassPropertiesRead,
-  ConfigurationRowStatus,
+  ConfigurationRowDisplay,
   ExportBodySummary,
   ExactExportFailures,
   ExactExportPlan,
@@ -358,8 +358,9 @@ export type GeometryWorkerRequest =
     }
   | {
       /**
-       * F06 (#2463): row `rowId`'s status as the one row build lands it for
-       * an export (`configurationRowStatus`): what Draw reads a row by.
+       * F06 (#2463): row `rowId` built once by the one row build, with its
+       * status and display geometry from that build
+       * (`configurationRowBuild`): what Draw reads a row by.
        */
       type: 'row-status';
       requestId: string;
@@ -679,7 +680,7 @@ export type GeometryRowStatusResult =
       type: 'row-status';
       ok: true;
       requestId: string;
-      status: ConfigurationRowStatus;
+      status: ConfigurationRowDisplay;
     }
   | { type: 'row-status'; ok: false; requestId: string; error: string };
 
@@ -1556,16 +1557,38 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       }
       post(stateFor('rebuilding', request, { stale: true }));
       await preloadDocumentFonts(document);
-      const status = await exact.configurationRowStatus(
-        document,
-        request.rowId
+      // A face that outlived the budget may land after this row was built
+      // without it: said, as a preview's is, so Draw builds it again.
+      void documentFontsArrived(document).then(
+        (arrived) => {
+          if (arrived) self.postMessage({ type: 'fonts-arrived' });
+        },
+        () => undefined
       );
-      post({
-        type: 'row-status',
-        ok: true,
-        requestId: request.requestId,
-        status
-      });
+      const result = await exact.configurationRowBuild(
+        document,
+        request.rowId,
+        {
+          cancellation: {
+            isCancelled: () => cancelledRequests.has(request.requestId)
+          }
+        }
+      );
+      if (cancelledRequests.has(request.requestId)) return;
+      // Geometry-only work, as a preview's: no live mass epoch survives it.
+      lastExactSyncKey = null;
+      lastExactSyncEpoch = null;
+      post(
+        {
+          type: 'row-status',
+          ok: true,
+          requestId: request.requestId,
+          status: result
+        },
+        result.kind === 'failed'
+          ? []
+          : [...new Set(derivedMeshTransferables(result.geometry))]
+      );
       post(stateFor('ready', request, { stale: false }));
       return;
     }

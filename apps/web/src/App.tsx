@@ -45622,7 +45622,7 @@ export function App() {
                   geometry.drawingSection(source, bodyIds, plane, { signal })
                 }
                 // F06 (#2463): a view on another row reads the one row
-                // build, with the export's own status (`evaluateDrawingRow`).
+                // build: status and geometry of one build (`evaluateDrawingRow`).
                 requestRowBuild={(source, rowId, signal) =>
                   loadDrawingRowBuild().then((module) =>
                     module.evaluateDrawingRow(
@@ -45630,7 +45630,6 @@ export function App() {
                       rowId,
                       (row, id, aborted) =>
                         geometry.rowStatus(row, id, { signal: aborted }),
-                      buildConfigurationRowGeometry,
                       signal
                     )
                   )
