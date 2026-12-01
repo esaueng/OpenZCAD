@@ -223,8 +223,10 @@ describe('start screen folder tab', () => {
       /border-top-left-radius:\s*0;/
     );
     const tab = rule(css, '.start-tile-folder::before');
-    expect(tab).not.toMatch(/clip-path:/);
     expect(tab).toMatch(/mask:/);
+    // A mask hides paint but still hit-tests: the clip-path keeps a drop in
+    // the transparent corner beyond the slope from filing into the folder.
+    expect(tab).toMatch(/clip-path:\s*polygon\(/);
   });
 });
 
