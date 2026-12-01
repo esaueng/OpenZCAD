@@ -13,12 +13,14 @@ import type { RowOverrideOffer } from '../components/RowOverrideDialog';
  *   again is the refusal's, with its row now), so the dialog says every
  *   part the next export would substitute, and nothing is substituted that
  *   was not confirmed in it.
- * - `rerun`: runs the export again. The caller passes its latest handler,
- *   so a confirmation reads the document as it is then, never the one the
- *   refused export started from.
- * - The offer belongs to `document`'s project: confirmed while another
- *   project (or none) is open, it does nothing but close, so it never
- *   exports a project other than the one it named.
+ * - `runner`: read once, at the confirmation, it is the export as the
+ *   latest handler would run it: the document that handler exports, and
+ *   the call that runs it. The check below and the export read that one
+ *   snapshot, so they cannot disagree (a project switch the command
+ *   manager has made but the handler not yet seen exports nothing).
+ * - The offer belongs to `document`'s project: confirmed while the runner
+ *   exports another project (or none), it does nothing but close, so it
+ *   never exports a project other than the one it named.
  * - The consent is bound to each part's pinned row and the active row the
  *   dialog named (`consentHolds`): when either changed by the confirmation
  *   (another row made active while the refused export built, a pin moved),
@@ -31,9 +33,8 @@ export function rowOverrideOffer(input: {
   parts: readonly RowSubstitution[] | undefined;
   chosen?: readonly RowSubstitution[] | undefined;
   document: ProjectDocument | null;
-  /** The document as it is now, read at the confirmation. */
-  current(): ProjectDocument | null;
-  rerun(parts: readonly RowSubstitution[] | undefined): void;
+  /** The export as it would run now: see above. */
+  runner(): RowOverrideRunner;
 }): RowOverrideOffer | null {
   const parts = input.parts ?? [];
   if (parts.length === 0) return null;
@@ -48,11 +49,19 @@ export function rowOverrideOffer(input: {
     parts: all,
     document: input.document,
     confirm: () => {
-      const now = input.current();
+      const run = input.runner();
+      const now = run.document;
       if (!now || now.projectId !== input.document?.projectId) return;
-      input.rerun(consentHolds(all, input.document, now) ? all : undefined);
+      run.rerun(consentHolds(all, input.document, now) ? all : undefined);
     }
   };
+}
+
+/** An export as a handler would run it: its document, and the run. */
+export interface RowOverrideRunner {
+  /** The document the handler exports. */
+  document: ProjectDocument | null;
+  rerun(parts: readonly RowSubstitution[] | undefined): void;
 }
 
 /**

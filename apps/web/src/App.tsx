@@ -3972,6 +3972,8 @@ export function App() {
   );
   const rowOverrideRunRef = useRef(
     {} as {
+      /** The document these handlers export. */
+      document: ProjectDocument | null;
       step(
         rowId: string | null | undefined,
         parts?: readonly RowSubstitution[]
@@ -24350,12 +24352,13 @@ export function App() {
             parts: plan.substitutable,
             chosen,
             document: doc,
-            current: () => managerRef.current?.document ?? null,
-            rerun: (parts) =>
-              void rowOverrideRunRef.current[iges ? 'iges' : 'step'](
-                rowId,
-                parts
-              )
+            runner: () => {
+              const run = rowOverrideRunRef.current;
+              return {
+                document: run.document,
+                rerun: (parts) => void run[iges ? 'iges' : 'step'](rowId, parts)
+              };
+            }
           })
         );
       },
@@ -24534,6 +24537,7 @@ export function App() {
    * confirmed later: it runs on the document as it is then.
    */
   rowOverrideRunRef.current = {
+    document: doc,
     step: handleExportStep,
     iges: handleExportIges,
     mesh: handleExportMesh
@@ -24589,14 +24593,14 @@ export function App() {
                 parts,
                 chosen,
                 document: doc,
-                current: () => managerRef.current?.document ?? null,
-                rerun: (confirmed) =>
-                  rowOverrideRunRef.current.mesh(
-                    format,
-                    deflection,
-                    tolerances,
-                    confirmed
-                  )
+                runner: () => {
+                  const run = rowOverrideRunRef.current;
+                  return {
+                    document: run.document,
+                    rerun: (confirmed) =>
+                      run.mesh(format, deflection, tolerances, confirmed)
+                  };
+                }
               })
             )
         }),

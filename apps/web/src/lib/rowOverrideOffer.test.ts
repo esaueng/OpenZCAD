@@ -50,8 +50,7 @@ describe('the offer a refusal makes (#2463, review P1)', () => {
           refusal: 'Export refused.',
           parts,
           document: null,
-          current: () => null,
-          rerun
+          runner: () => ({ document: null, rerun })
         })
       ).toBeNull();
   });
@@ -65,8 +64,7 @@ describe('the offer a refusal makes (#2463, review P1)', () => {
       refusal: 'Export refused.',
       parts: [boss],
       document: pinned,
-      current: () => pinned,
-      rerun
+      runner: () => ({ document: pinned, rerun })
     })!;
     expect(rerun).not.toHaveBeenCalled();
     offer.confirm();
@@ -90,8 +88,7 @@ describe('the offer a refusal makes (#2463, review P1)', () => {
       parts: [peg, bossNow],
       chosen: [boss],
       document: now,
-      current: () => now,
-      rerun
+      runner: () => ({ document: now, rerun })
     })!;
     expect(offer.parts).toEqual([peg, bossNow]);
     // A part not refused again stays named, so the dialog says it.
@@ -101,8 +98,7 @@ describe('the offer a refusal makes (#2463, review P1)', () => {
       parts: [peg],
       chosen: [boss],
       document: now,
-      current: () => now,
-      rerun
+      runner: () => ({ document: now, rerun })
     })!;
     expect(again.parts).toEqual([boss, peg]);
     again.confirm();
@@ -147,8 +143,7 @@ describe('a consent is bound to what the dialog named (#2463, re-check P1)', () 
       refusal: 'Export refused.',
       parts: [boss],
       document: offered,
-      current: () => now,
-      rerun
+      runner: () => ({ document: now, rerun })
     })!;
     // Project B opened while A's refused export was still in the worker.
     now = project({}, 'row_small', 'project_b');
@@ -159,6 +154,40 @@ describe('a consent is bound to what the dialog named (#2463, re-check P1)', () 
     expect(rerun).not.toHaveBeenCalled();
   });
 
+  it('decides and exports from one snapshot of the handler: the manager back on A, the handler still on B, exports nothing (b9e44b3 re-check P2)', () => {
+    // As App holds them: the command manager's document, and the export
+    // handlers with the document each render bound them to.
+    const projectA = offered;
+    const projectB = project({}, 'row_small', 'project_b');
+    const exported: string[] = [];
+    // Hydration has switched the manager back to A ...
+    const manager: ProjectDocument = projectA;
+    const handlers = {
+      document: projectB as ProjectDocument | null,
+      mesh: (parts: readonly RowSubstitution[] | undefined) =>
+        exported.push(`${handlers.document!.projectId}:${parts ? 'substituted' : 'plain'}`)
+    };
+    const offer = rowOverrideOffer({
+      format: '3MF',
+      refusal: 'Export refused.',
+      parts: [boss],
+      document: projectA,
+      runner: () => {
+        const run = { ...handlers };
+        return { document: run.document, rerun: (parts) => run.mesh(parts) };
+      }
+    })!;
+    // ... but React has not rendered the handlers again: they export B.
+    expect(manager.projectId).toBe('project_a');
+    expect(handlers.document!.projectId).toBe('project_b');
+    offer.confirm();
+    expect(exported).toEqual([]);
+    // Once the handlers are A's again, the confirmation exports A.
+    handlers.document = project({ c_boss: 'row_large' });
+    offer.confirm();
+    expect(exported).toEqual(['project_a:substituted']);
+  });
+
   it('runs the export again with nothing substituted once it lapsed, so it asks afresh', () => {
     const rerun = vi.fn();
     let now = offered;
@@ -167,8 +196,7 @@ describe('a consent is bound to what the dialog named (#2463, re-check P1)', () 
       refusal: 'Export refused.',
       parts: [boss],
       document: offered,
-      current: () => now,
-      rerun
+      runner: () => ({ document: now, rerun })
     })!;
     now = project({ c_boss: 'row_large' }, 'row_medium');
     offer.confirm();
