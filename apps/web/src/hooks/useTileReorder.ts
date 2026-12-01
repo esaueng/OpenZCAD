@@ -23,8 +23,12 @@ const NO_DRAG_SELECTOR =
 const DRAGGING_ROOT_CLASS = 'is-tile-dragging';
 /** Set while a grid tile's pointer has left its shelf for the column. */
 const DRAGGING_OUT_ROOT_CLASS = 'is-tile-dragging-out';
+/** Where the dragged tile is held, for its transform-origin. */
+const DRAG_ORIGIN_PROPERTY = '--tile-drag-origin';
 /** Space a dragged grid tile keeps from its shelf's clipped edges. */
 const CLIP_MARGIN_PX = 4;
+/** More above it: a folder's tab stands 10px over the tile's box. */
+const CLIP_TOP_ROOM_PX = 8;
 
 interface DragSession {
   id: string;
@@ -435,6 +439,9 @@ export function useTileReorder({
           ? scrollStep(current.y - (bottom - AUTO_SCROLL_EDGE_PX))
           : 0;
     if (step === 0) {
+      // The tile can still change size with the pointer at rest (it grows
+      // back on leaving a target), so it is kept inside its shelf each frame.
+      follow(current);
       return;
     }
     const target = scroller ?? document.scrollingElement;
@@ -503,7 +510,6 @@ export function useTileReorder({
       }
       const tile = tileRefs.current.get(current.id);
       if (tile) {
-        tile.style.transformOrigin = '';
         const from = tile.style.translate;
         tile.style.translate = '';
         if (
@@ -609,10 +615,12 @@ export function useTileReorder({
         document.getSelection()?.removeAllRanges();
         document.documentElement.classList.add(DRAGGING_ROOT_CLASS);
         // Shrinking over a drop target, the tile closes in on the pointer.
-        const lifted = tileRefs.current.get(current.id);
-        if (lifted) {
-          lifted.style.transformOrigin = `${current.grabX}px ${current.grabY}px`;
-        }
+        // Set on the root, not the tile: moved into another group, the tile
+        // is a new element.
+        document.documentElement.style.setProperty(
+          DRAG_ORIGIN_PROPERTY,
+          `${current.grabX}px ${current.grabY}px`
+        );
         setDraggingId(current.id);
         setOrder(current.order);
         autoScroll(current);
@@ -648,6 +656,7 @@ export function useTileReorder({
         DRAGGING_ROOT_CLASS,
         DRAGGING_OUT_ROOT_CLASS
       );
+      document.documentElement.style.removeProperty(DRAG_ORIGIN_PROPERTY);
       session.current = null;
       stop.current = null;
     };
@@ -707,7 +716,11 @@ function followPointer(
     const drawnLeft = box.left - current.tx;
     const drawnTop = box.top - current.ty;
     tx = clampInto(tx, left - drawnLeft, right - box.width - drawnLeft);
-    ty = clampInto(ty, top - drawnTop, bottom - box.height - drawnTop);
+    ty = clampInto(
+      ty,
+      top + CLIP_TOP_ROOM_PX - drawnTop,
+      bottom - box.height - drawnTop
+    );
     // The column lies to the shelf's left (a strip above it when narrow):
     // only past those edges is the pointer heading for its targets.
     document.documentElement.classList.toggle(

@@ -222,6 +222,42 @@ test('a dragged card stays inside the shelf when the pointer leaves it', async (
   await expect.poll(() => cardOrder(page)).toEqual(names);
 });
 
+test('a card that grows back off a target stays inside the shelf', async ({
+  page
+}) => {
+  // Shrunk over Trash, then held still past the shelf: it grows back to
+  // full size with no pointer event, and must not grow past the shelf.
+  const trash = page.getByRole('tab', { name: /Trash/ });
+  const source = (await card(page, names[1]!)
+    .locator('.start-tile-thumb')
+    .boundingBox())!;
+  const target = (await trash.boundingBox())!;
+  await page.mouse.move(
+    source.x + source.width / 2,
+    source.y + source.height / 2
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    target.x + target.width / 2,
+    target.y + target.height / 2,
+    { steps: 12 }
+  );
+  await expect(card(page, names[1]!)).toHaveClass(/is-over-target/);
+  // One event: nothing after it re-clamps the card as it grows.
+  await page.mouse.move(target.x + target.width / 2, 600);
+  await expect(card(page, names[1]!)).not.toHaveClass(/is-over-target/);
+  await page.waitForTimeout(400);
+  const shelfLeft = await page
+    .locator('.start-body')
+    .evaluate(
+      (element) => element.getBoundingClientRect().left + element.clientLeft
+    );
+  const dragged = (await card(page, names[1]!).boundingBox())!;
+  expect(dragged.x).toBeGreaterThanOrEqual(shelfLeft);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+});
+
 test('a card held over another shrinks so the target shows', async ({
   page
 }) => {
@@ -458,6 +494,41 @@ test.describe('with a pinned part', () => {
     await expect(
       page.getByRole('button', { name: `Unpin ${names[0]}`, exact: true })
     ).toBeVisible();
+  });
+
+  test('a card moved into Pinned still shrinks about its grab point', async ({
+    page
+  }) => {
+    // Moved into another group, the dragged card is a new element: the
+    // grab point it shrinks about must not be left on the old one.
+    const thumb = (await card(page, names[2]!)
+      .locator('.start-tile-thumb')
+      .boundingBox())!;
+    const box = (await card(page, names[2]!).boundingBox())!;
+    const grab = { x: thumb.x + 16, y: thumb.y + thumb.height / 2 };
+    await page.mouse.move(grab.x, grab.y);
+    await page.mouse.down();
+    const target = (await card(page, names[0]!).boundingBox())!;
+    await page.mouse.move(
+      target.x + target.width * 0.9,
+      target.y + target.height / 2,
+      {
+        steps: 12
+      }
+    );
+    const dragged = page.locator('[data-tile-group="pinned"] .is-dragging');
+    await expect(dragged).toHaveCount(1);
+    const origin = (
+      await dragged.evaluate(
+        (element) => getComputedStyle(element).transformOrigin
+      )
+    )
+      .split(' ')
+      .map((value) => Number.parseFloat(value));
+    expect(origin[0]).toBeCloseTo(grab.x - box.x, 1);
+    expect(origin[1]).toBeCloseTo(grab.y - box.y, 1);
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
   });
 
   test('pins a part dropped onto a pinned one', async ({ page }) => {

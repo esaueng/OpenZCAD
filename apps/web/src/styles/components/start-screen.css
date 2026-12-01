@@ -688,7 +688,9 @@
    left the shelf for the column: shown for every drag, a reorder inside the
    shelf drew the eye to the corner. The one under the pointer lights up
    (Trash in the danger tone). */
-:root.is-tile-dragging-out .start-shelf-tabs button.is-drop-ready {
+:root.is-tile-dragging-out
+  .start-shelf-tabs
+  button.is-drop-ready:not(.is-drop-target) {
   outline: 1px dashed var(--color-border-strong);
   outline-offset: -1px;
 }
@@ -1527,6 +1529,8 @@
    looks through it to the card it would take the place of. */
 .start-tile-project.is-dragging {
   z-index: 5;
+  /* The grab point (set on the root by useTileReorder): it shrinks there. */
+  transform-origin: var(--tile-drag-origin, center);
   pointer-events: none;
   border-color: var(--color-accent-border);
   box-shadow: var(--shadow-popover);
@@ -3394,6 +3398,14 @@
      shelf as tiles. */
   .start-folders {
     display: none;
+  }
+
+  /* The strip sits inside the screen the shelf scrolls with, so the
+     pointer never "leaves the shelf" for it: Archive and Trash say they
+     take the part for the whole drag here. */
+  .start-shelf-tabs button.is-drop-ready:not(.is-drop-target) {
+    outline: 1px dashed var(--color-border-strong);
+    outline-offset: -1px;
   }
 
   /* With no folder row to carry it, Projects stays lit while one of its
