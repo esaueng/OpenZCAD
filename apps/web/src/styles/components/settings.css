@@ -1612,7 +1612,9 @@
      down, on the head's line (the workspace logo's and the library's). */
   min-height: 22px;
   margin-bottom: var(--sp-3);
-  padding: 0 6px;
+  /* No inset: the column's own 10px gap, 1px border and 8px padding put the
+     logo 19px in, where the workspace island and the library put it. */
+  padding: 0;
 }
 
 .settings-nav-head .brand {

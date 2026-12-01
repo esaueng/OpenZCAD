@@ -352,11 +352,16 @@
 /* The column's head: the logo where the workspace's top bar puts it. */
 .start-brand {
   grid-area: brand;
+  /* Its own height, not the row's: the row grows when the column below it
+     fills, and a stretched head carried the centred logo 6px down. */
+  align-self: start;
   display: flex;
   align-items: center;
   /* Centred 30px down: the workspace logo's line, and the shelf line's. */
   min-height: calc(12px + var(--topbar-island-h));
-  padding: 12px 10px 0 16px;
+  /* 19px in: where the workspace island's logo starts (10px gap, 1px
+     border, 8px padding), so the logo does not move between screens. */
+  padding: 12px 10px 0 19px;
 }
 
 .start-brand .brand {
@@ -366,6 +371,9 @@
      name beside it, so the wordmark stays at every width. */
   gap: 7px;
   font-size: var(--fs-md);
+  /* The buttons' line, not the heading's 1.5: the wordmark sits on the
+     same baseline as the workspace's and Settings'. */
+  line-height: normal;
 }
 
 .start-brand .brand .channel-tag {
