@@ -3347,10 +3347,11 @@
 
   /* One scrolling page: the logo with Settings beside it, then the account
      line, then the rest. The row is 48px, so the logo centres on Settings'
-     line (30px down) and nothing runs under it. */
+     line (30px down) and nothing runs under it. It stays 19px in, as the
+     workspace island's logo does at this width. */
   .start-brand {
     min-height: calc(12px + var(--topbar-island-h));
-    padding: var(--sp-3) var(--sp-3) 0;
+    padding: var(--sp-3) var(--sp-3) 0 19px;
   }
 
   /* Beside the logo it keeps the page's gutter. */

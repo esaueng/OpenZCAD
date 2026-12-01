@@ -14,51 +14,79 @@ interface BrandSpot {
   markY: number;
   wordX: number;
   wordY: number;
+  wordW: number;
 }
 
-async function brandSpot(page: Page, scope: string): Promise<BrandSpot> {
+function readSpot(el: Element): BrandSpot {
+  const mark = el.querySelector('svg')!.getBoundingClientRect();
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let word: Text | null = null;
+  while (walker.nextNode()) {
+    if (walker.currentNode.textContent?.includes('OpenZCAD')) {
+      word = walker.currentNode as Text;
+      break;
+    }
+  }
+  const range = document.createRange();
+  range.selectNodeContents(word!);
+  const text = range.getBoundingClientRect();
+  return {
+    markX: mark.x,
+    markY: mark.y,
+    wordX: text.x,
+    wordY: text.y,
+    wordW: text.width
+  };
+}
+
+/** The spot once the fonts are in and two reads 150ms apart agree. */
+async function settledSpot(page: Page, scope: string): Promise<BrandSpot> {
   const brand = page.locator(`${scope} .brand`).first();
   await expect(brand).toBeVisible();
-  return brand.evaluate((el) => {
-    const mark = el.querySelector('svg')!.getBoundingClientRect();
-    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-    let word: Text | null = null;
-    while (walker.nextNode()) {
-      if (walker.currentNode.textContent?.includes('OpenZCAD')) {
-        word = walker.currentNode as Text;
-        break;
-      }
-    }
-    const range = document.createRange();
-    range.selectNodeContents(word!);
-    const text = range.getBoundingClientRect();
-    return { markX: mark.x, markY: mark.y, wordX: text.x, wordY: text.y };
-  });
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  let last = '';
+  let spot: BrandSpot | undefined;
+  await expect
+    .poll(
+      async () => {
+        spot = await brand.evaluate(readSpot);
+        const key = JSON.stringify(spot);
+        const stable = key === last;
+        last = key;
+        return stable;
+      },
+      { intervals: [150] }
+    )
+    .toBe(true);
+  return spot!;
 }
 
-test('the logo sits on the same pixels in the library, the workspace and Settings', async ({
-  page
-}) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await stubApi(page);
-  await page.goto('/');
-  await expect(page.locator('.start-library')).toBeVisible();
-  // Let the column fill: the stretch came after the first frame.
-  await page.waitForTimeout(300);
-  const library = await brandSpot(page, '.start-brand');
+for (const width of [1440, 900]) {
+  test(`the logo sits on the same pixels in the library, the workspace and Settings at ${width}px`, async ({
+    page
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await stubApi(page);
+    await page.goto('/');
+    await expect(page.locator('.start-library')).toBeVisible();
+    const library = await settledSpot(page, '.start-brand');
 
-  await page.getByLabel('Project name').fill('Brand Spot');
-  await page.getByRole('button', { name: 'New project' }).click();
-  await expect(page.locator('.breadcrumb')).toBeVisible();
-  const workspace = await brandSpot(page, '.topbar');
+    await page.getByLabel('Project name').fill('Brand Spot');
+    await page.getByRole('button', { name: 'New project' }).click();
+    await expect(page.locator('.breadcrumb')).toBeVisible();
+    const workspace = await settledSpot(page, '.topbar');
 
-  await page.getByRole('button', { name: 'Open settings' }).click();
-  const settings = await brandSpot(page, '.settings-nav-head');
+    await page.getByRole('button', { name: 'Open settings' }).click();
+    const settings = await settledSpot(page, '.settings-nav-head');
 
-  for (const spot of [library, settings]) {
-    expect(spot.markX).toBeCloseTo(workspace.markX, 0);
-    expect(spot.markY).toBeCloseTo(workspace.markY, 0);
-    expect(spot.wordX).toBeCloseTo(workspace.wordX, 0);
-    expect(spot.wordY).toBeCloseTo(workspace.wordY, 0);
-  }
-});
+    for (const spot of [library, settings]) {
+      expect(spot.markX).toBeCloseTo(workspace.markX, 0);
+      expect(spot.markY).toBeCloseTo(workspace.markY, 0);
+      // Below 1200px the workspace folds its wordmark to the mark alone.
+      if (workspace.wordW > 0) {
+        expect(spot.wordX).toBeCloseTo(workspace.wordX, 0);
+        expect(spot.wordY).toBeCloseTo(workspace.wordY, 0);
+      }
+    }
+  });
+}
