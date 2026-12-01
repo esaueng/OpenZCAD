@@ -281,56 +281,70 @@ test.describe('touch on the 3D viewport', () => {
     }
   );
 
-  test(
-    'tapping and orbiting recover after a pinch ends over the phone tray',
-    { tag: '@ci-smoke' },
-    async ({ page }) => {
-      await page.setViewportSize({ width: 390, height: 844 });
-      await page.addInitScript(
-        (key) => localStorage.setItem(key, 'compact'),
-        LAYOUT_PREFERENCE_STORAGE_KEY
-      );
-      const canvas = await openBlock(page);
-      const tray = page.locator('.compact-sheet.is-row');
-      await expect(tray).toBeVisible();
-      const bounds = (await tray.boundingBox())!;
-      const left = bounds.x + bounds.width * 0.4;
-      const right = bounds.x + bounds.width * 0.8;
-      const startY = bounds.y - 26;
-      await tray.evaluate((element) => {
-        element.addEventListener(
-          'pointerup',
-          () => element.setAttribute('data-e2e-touch-ended', 'true'),
-          { once: true }
+  for (const dropEnding of [false, true]) {
+    test(
+      dropEnding
+        ? 'tapping and orbiting recover when the last pinch release is missing'
+        : 'tapping and orbiting recover after a pinch ends over the phone tray',
+      { tag: '@ci-smoke' },
+      async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.addInitScript(
+          (key) => localStorage.setItem(key, 'compact'),
+          LAYOUT_PREFERENCE_STORAGE_KEY
         );
-      });
-      const cdp = await page.context().newCDPSession(page);
-      await swipe(
-        cdp,
-        [
-          [left, startY],
-          [right, startY]
-        ],
-        [
-          [left, startY + 40],
-          [right, startY - 40]
-        ]
-      );
-      await expect(tray).toHaveAttribute('data-e2e-touch-ended', 'true');
-      await waitForStillViewport(page);
+        const canvas = await openBlock(page);
+        const tray = page.locator('.compact-sheet.is-row');
+        await expect(tray).toBeVisible();
+        const bounds = (await tray.boundingBox())!;
+        const left = bounds.x + bounds.width * 0.4;
+        const right = bounds.x + bounds.width * 0.8;
+        const startY = bounds.y - 26;
+        await tray.evaluate((element, dropEnding) => {
+          // Observe the real release before it reaches the viewport's document
+          // listener. Drop it in one run to model a missing terminal event.
+          window.addEventListener(
+            'pointerup',
+            (event) => {
+              if (
+                event.pointerType !== 'touch' ||
+                !element.contains(event.target as Node)
+              )
+                return;
+              element.setAttribute('data-e2e-touch-ended', 'true');
+              if (dropEnding) event.stopImmediatePropagation();
+            },
+            { capture: true }
+          );
+        }, dropEnding);
+        const cdp = await page.context().newCDPSession(page);
+        await swipe(
+          cdp,
+          [
+            [left, startY],
+            [right, startY]
+          ],
+          [
+            [left, startY + 40],
+            [right, startY - 40]
+          ]
+        );
+        await expect(tray).toHaveAttribute('data-e2e-touch-ended', 'true');
+        await waitForStillViewport(page);
 
-      const { body, empty } = await points(canvas);
-      await page.touchscreen.tap(...body);
-      await expect(page.locator('.compact-selection-chip')).toBeVisible();
+        const { body, empty } = await points(canvas);
+        await page.touchscreen.tap(...body);
+        await expect(page.locator('.compact-selection-chip')).toBeVisible();
 
-      await recordOrientation(canvas);
-      await swipe(cdp, [empty], [[empty[0] + 100, empty[1] + 25]]);
-      await waitForStillViewport(page);
-      const frames = (await cameraState(canvas)).orientations;
-      expect(frames.length).toBeGreaterThan(1);
-      expect(angleBetween(frames[0]!, frames.at(-1)!)).toBeGreaterThan(0.2);
-    }
-  );
+        await recordOrientation(canvas);
+        await swipe(cdp, [empty], [[empty[0] + 100, empty[1] + 25]]);
+        await waitForStillViewport(page);
+        const frames = (await cameraState(canvas)).orientations;
+        expect(frames.length).toBeGreaterThan(1);
+        expect(angleBetween(frames[0]!, frames.at(-1)!)).toBeGreaterThan(0.2);
+      }
+    );
+  }
 
   test('a tap on the block selects it', async ({ page }) => {
     await page.setViewportSize({ width: 1180, height: 820 });

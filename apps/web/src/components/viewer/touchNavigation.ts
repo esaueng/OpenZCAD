@@ -189,6 +189,24 @@ export function createTouchNavigation(
     schedule();
   };
 
+  const abandon = () => {
+    const pointers = [...routes.keys()];
+    // A finger the viewport was dragging with is cancelled there too.
+    for (const [pointerId, route] of routes) {
+      const event = latest.get(pointerId);
+      if (route === 'claimed' && event) host.pressCancel(event);
+    }
+    if (timer !== null) host.clearTimer(timer);
+    timer = null;
+    apply(recognizer.reset(), null);
+    giveUpPress();
+    endNavigation();
+    routes.clear();
+    latest.clear();
+    pressEvent = null;
+    return pointers;
+  };
+
   return {
     get active() {
       return routes.size > 0;
@@ -196,6 +214,9 @@ export function createTouchNavigation(
 
     down(event) {
       if (event.pointerType !== 'touch') return false;
+      // A new primary touch means the browser has no earlier active touches.
+      // If we're still tracking any, their up/cancel never reached us.
+      if (event.isPrimary && routes.size > 0) abandon();
       const first = routes.size === 0;
       latest.set(event.pointerId, event);
       const gestures = recognizer.down(sample(event));
@@ -254,26 +275,10 @@ export function createTouchNavigation(
       return true;
     },
 
-    abandon() {
-      const pointers = [...routes.keys()];
-      // A finger the viewport was dragging with is cancelled there too.
-      for (const [pointerId, route] of routes) {
-        const event = latest.get(pointerId);
-        if (route === 'claimed' && event) host.pressCancel(event);
-      }
-      if (timer !== null) host.clearTimer(timer);
-      timer = null;
-      apply(recognizer.reset(), null);
-      giveUpPress();
-      endNavigation();
-      routes.clear();
-      latest.clear();
-      pressEvent = null;
-      return pointers;
-    },
+    abandon,
 
     dispose() {
-      this.abandon();
+      abandon();
     }
   };
 }
