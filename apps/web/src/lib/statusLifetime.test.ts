@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   nextStatusEntry,
+  statusMuted,
   statusEntryTone,
   advanceStatusClock,
   retireStatus,
@@ -86,6 +87,28 @@ describe('status lifetime', () => {
     // A write that says what it is keeps its own say.
     const said = { ...again, refusal: false };
     expect(nextStatusEntry(refused, said)).toBe(said);
+  });
+
+  it('mutes behind a card only the refusal that card shows', () => {
+    // Re-check of #2546: a failed offset left on its card muted a later
+    // duplicate-name refusal from Parameters, and its Why?.
+    const card = { cardUp: true, cardShowsError: true };
+    expect(
+      statusMuted({ ...card, entry: { refusal: true, onCard: true } })
+    ).toBe(true);
+    expect(statusMuted({ ...card, entry: { refusal: true } })).toBe(false);
+    // A card with no error mutes only what is not a refusal.
+    expect(
+      statusMuted({
+        cardUp: true,
+        cardShowsError: false,
+        entry: { refusal: true, onCard: true }
+      })
+    ).toBe(false);
+    expect(statusMuted({ ...card, entry: {} })).toBe(true);
+    expect(
+      statusMuted({ cardUp: false, cardShowsError: false, entry: {} })
+    ).toBe(false);
   });
 
   it('counts a stalled page as one late step, not the length of the stall', () => {

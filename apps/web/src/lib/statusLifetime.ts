@@ -64,6 +64,12 @@ export interface StatusEntry {
    * was set sticky, since it describes an attempt, not a mode.
    */
   refusal?: boolean;
+  /**
+   * The refusal the tool card on screen shows itself (a direct edit's
+   * failed release, drawn on the card): the toast stays muted behind it
+   * rather than saying it twice. Any other refusal shows over the card.
+   */
+  onCard?: boolean;
 }
 
 /** What reads as a refusal or a failure in a status with no tone of its own. */
@@ -124,6 +130,23 @@ export function nextStatusEntry(
     return { ...next, refusal: true };
   }
   return next;
+}
+
+/**
+ * Whether the stage's toast steps aside for a tool card (or the sketch
+ * plane chooser) that says the step itself. A refusal never does, unless
+ * it is the very refusal the card shows: a card left holding a failed
+ * offset muted a duplicate-name refusal from Parameters, and its Why?
+ * (re-check of #2546).
+ */
+export function statusMuted(input: {
+  cardUp: boolean;
+  cardShowsError: boolean;
+  entry: Pick<StatusEntry, 'refusal' | 'onCard'>;
+}): boolean {
+  if (!input.cardUp) return false;
+  if (!input.entry.refusal) return true;
+  return Boolean(input.entry.onCard) && input.cardShowsError;
 }
 
 export function retireStatus(entry: StatusEntry, now: number): StatusEntry {

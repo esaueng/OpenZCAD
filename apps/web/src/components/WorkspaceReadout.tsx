@@ -971,15 +971,7 @@ export function WorkspaceReadout({
                   {toastBody}
                 </button>
               )}
-              {whyShown && expanded && shownDetail ? (
-                // What Why? opens: the source's longer word, read next after
-                // the line as text of its own. Inside the log button its
-                // label left it unread (re-check of #2546); outside the live
-                // region, opening it is not announced again as news.
-                <p id={detailId} className="workspace-toast-detail">
-                  {shownDetail}
-                </p>
-              ) : null}
+
               {section && turnOffShown ? (
                 <>
                   {sectionShown && section.note ? (
@@ -1031,6 +1023,17 @@ export function WorkspaceReadout({
                 >
                   Why?
                 </button>
+              ) : null}
+              {whyShown && expanded && shownDetail ? (
+                // What Why? opens: the source's longer word, as text of its
+                // own read next after Why? (before Dismiss), and drawn under
+                // the card's line and actions (CSS order). Inside the log
+                // button its label left it unread; after Dismiss, reading on
+                // from Why? met Dismiss first (re-check of #2546). Outside the
+                // live region, opening it is not announced again as news.
+                <p id={detailId} className="workspace-toast-detail">
+                  {shownDetail}
+                </p>
               ) : null}
               {closable ? (
                 <button

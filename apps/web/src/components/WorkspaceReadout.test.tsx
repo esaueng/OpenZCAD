@@ -1545,6 +1545,14 @@ describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
       shown.id
     );
     expect(screen.getByRole('status')).not.toHaveTextContent(reason);
+    // Read on from Why?, the reason comes before Dismiss (re-check of
+    // #2546: it came after, so reading forward met Dismiss first).
+    const why = screen.getByRole('button', { name: 'Why?' });
+    const dismiss = screen.getByRole('button', { name: 'Dismiss' });
+    const follows = (a: Element, b: Element) =>
+      Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(why, shown)).toBe(true);
+    expect(follows(shown, dismiss)).toBe(true);
   });
 
   it('asks whether the line is cut short as if Why? were not beside it', () => {

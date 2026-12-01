@@ -1113,6 +1113,7 @@ import { askedCommand, askedTransaction } from './lib/userRequest';
 import {
   nextStatusEntry,
   retireStatus,
+  statusMuted,
   withdrawStatus,
   statusEntryTone,
   type StatusEntry
@@ -4448,6 +4449,8 @@ export function App() {
         tone?: 'ready' | 'warning';
         /** Set by a source that refused what was asked (StatusEntry). */
         refusal?: boolean;
+        /** The refusal the tool card shows itself (StatusEntry.onCard). */
+        onCard?: boolean;
       }
     ) => {
       const at = Date.now();
@@ -4458,6 +4461,7 @@ export function App() {
         ...(options?.unlogged ? { unlogged: true } : {}),
         ...(options?.tone ? { tone: options.tone } : {}),
         ...(options?.refusal ? { refusal: true } : {}),
+        ...(options?.onCard ? { onCard: true } : {}),
         at,
         sticky: options?.sticky ?? false,
         ...(options?.immediate || options?.sticky ? { immediate: true } : {})
@@ -7672,6 +7676,7 @@ export function App() {
       // muted behind that card.
       setStatus(shownMessage, {
         refusal: true,
+        onCard: true,
         ...(diagnostic.detail ? { detail: diagnostic.detail } : {})
       });
     },
@@ -45743,14 +45748,17 @@ export function App() {
             // The plane chooser carries the Sketch tool's instruction too:
             // the toast under it said the same sentence a second time. The
             // status is still set, for the log and for assistive tech.
-            // A refusal is never muted, unless the card carries it: a
-            // Parameters refusal with an edge's Fillet card up went unseen
-            // (preview check of #2546).
-            muted={
-              ((contextualToolCard !== null && !hideSketchToolCard) ||
-                sketchPlaneCardShown) &&
-              !(statusEntry.refusal && !contextualToolCard?.error)
-            }
+            // A refusal is never muted, unless it is the one the card shows
+            // (StatusEntry.onCard): a Parameters refusal with a pick's card
+            // up, or with a failed offset left on its card, went unseen
+            // (preview check and re-check of #2546).
+            muted={statusMuted({
+              cardUp:
+                (contextualToolCard !== null && !hideSketchToolCard) ||
+                sketchPlaneCardShown,
+              cardShowsError: Boolean(contextualToolCard?.error),
+              entry: statusEntry
+            })}
             onOpenLog={openActivityLog}
             onUndo={
               undoableStatusAt === statusEntry.at && managerRef.current?.canUndo

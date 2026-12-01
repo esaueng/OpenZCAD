@@ -147,56 +147,60 @@ test.describe('on a touch phone', () => {
     { width: 320, height: 568 },
     { width: 360, height: 640 }
   ])
-    test(`the ⓘ’s instructions fold at a mode switch, clear of a refusal, at ${size.width}×${size.height}`, async ({
-      page
-    }) => {
-      test.setTimeout(180_000);
-      await openDemo(page, size);
-      await expect(
-        page.locator('.app-shell[data-shell="compact"]')
-      ).toHaveCount(0);
-      await page
-        .getByRole('group', { name: 'Workspace mode' })
-        .getByRole('button', { name: 'Draw', exact: true })
-        .click();
-      await page
-        .getByRole('button', { name: 'New drawing sheet' })
-        .click({ timeout: 30_000 });
-      const help = page.locator('.workspace-hint-help');
-      await help.locator('summary').tap();
-      await expect(help).toHaveAttribute('open', '');
-      await page
-        .getByRole('group', { name: 'Workspace mode' })
-        .getByRole('button', { name: 'Tweak', exact: true })
-        .click();
-      await expect(help).not.toHaveAttribute('open', '');
+    test(
+      `the ⓘ’s instructions fold at a mode switch, clear of a refusal, at ${size.width}×${size.height}`,
+      { tag: '@ci-smoke' },
+      async ({ page }) => {
+        test.setTimeout(180_000);
+        await openDemo(page, size);
+        await expect(
+          page.locator('.app-shell[data-shell="compact"]')
+        ).toHaveCount(0);
+        await page
+          .getByRole('group', { name: 'Workspace mode' })
+          .getByRole('button', { name: 'Draw', exact: true })
+          .click();
+        await page
+          .getByRole('button', { name: 'New drawing sheet' })
+          .click({ timeout: 30_000 });
+        const help = page.locator('.workspace-hint-help');
+        await help.locator('summary').tap();
+        await expect(help).toHaveAttribute('open', '');
+        await page
+          .getByRole('group', { name: 'Workspace mode' })
+          .getByRole('button', { name: 'Tweak', exact: true })
+          .click();
+        await expect(help).not.toHaveAttribute('open', '');
 
-      // Re-check of #2546: opened, the refusal grew up behind the
-      // Parameters sheet, which took the taps on its Dismiss.
-      await expect(
-        page.getByRole('complementary', { name: 'Parameters', exact: true })
-      ).toBeVisible({ timeout: 30_000 });
-      await refuseFilletRadius(page, null);
-      const why = toast(page).getByRole('button', {
-        name: 'Why?',
-        exact: true
-      });
-      await why.tap();
-      await expect(why).toHaveAttribute('aria-expanded', 'true');
-      await expect(
-        toast(page).locator('.workspace-toast-detail')
-      ).toBeVisible();
-      const dismiss = toast(page).getByRole('button', {
-        name: 'Dismiss',
-        exact: true
-      });
-      for (const control of [why, dismiss]) {
-        await expect(control).toBeInViewport({ ratio: 1 });
-        expect(await pressable(control)).toBe(true);
+        // Re-check of #2546: opened, the refusal grew up behind the
+        // Parameters sheet, which took the taps on its Dismiss.
+        await expect(
+          page.getByRole('complementary', { name: 'Parameters', exact: true })
+        ).toBeVisible({ timeout: 30_000 });
+        await refuseFilletRadius(page, null);
+        const why = toast(page).getByRole('button', {
+          name: 'Why?',
+          exact: true
+        });
+        await why.tap();
+        await expect(why).toHaveAttribute('aria-expanded', 'true');
+        await expect(
+          toast(page).locator('.workspace-toast-detail')
+        ).toBeVisible();
+        const dismiss = toast(page).getByRole('button', {
+          name: 'Dismiss',
+          exact: true
+        });
+        for (const control of [why, dismiss]) {
+          await expect(control).toBeInViewport({ ratio: 1 });
+          expect(await pressable(control)).toBe(true);
+        }
+        await dismiss.tap();
+        await expect(page.locator('.workspace-toast')).toHaveClass(
+          /\bhidden\b/
+        );
       }
-      await dismiss.tap();
-      await expect(page.locator('.workspace-toast')).toHaveClass(/\bhidden\b/);
-    });
+    );
 });
 
 /** Whether a press at `control`'s centre lands on it. */
