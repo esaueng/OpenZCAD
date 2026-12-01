@@ -42,7 +42,8 @@ import type {
   kernelSnapshotBuildId,
   MeshQualityReport,
   MassPropertiesRead,
-  ConfigurationRowDisplay,
+  DrawRowRequest,
+  DrawRowResult,
   ExportBodySummary,
   ExactExportFailures,
   ExactExportPlan,
@@ -339,12 +340,6 @@ export type GeometryWorkerRequest =
       requestId: string;
       document: ProjectDocument;
       bodyId: BodyId;
-      /**
-       * F06 (#2463): `document` is not the live model but a document of its
-       * own (a configuration row as the one row build made it), measured on
-       * a build of its own (`documentMassProperties`) with its exact volume.
-       */
-      standalone?: true;
     }
   | {
       /**
@@ -358,14 +353,15 @@ export type GeometryWorkerRequest =
     }
   | {
       /**
-       * F06 (#2463): row `rowId` built once by the one row build, with its
-       * status and display geometry from that build
-       * (`configurationRowBuild`): what Draw reads a row by.
+       * F06 (#2463): everything Draw reads of row `rowId`, from one build
+       * of it (`drawConfigurationRow`): its status, display bodies, the
+       * views' tessellations and section cuts, and the bodies' mass.
        */
-      type: 'row-status';
+      type: 'draw-row';
       requestId: string;
       document: ProjectDocument;
       rowId: string;
+      request: DrawRowRequest;
     }
   | {
       /**
@@ -677,12 +673,12 @@ export type GeometryExportBodiesResult =
 
 export type GeometryRowStatusResult =
   | {
-      type: 'row-status';
+      type: 'draw-row';
       ok: true;
       requestId: string;
-      status: ConfigurationRowDisplay;
+      result: DrawRowResult;
     }
-  | { type: 'row-status'; ok: false; requestId: string; error: string };
+  | { type: 'draw-row'; ok: false; requestId: string; error: string };
 
 export type GeometrySheetMetalFoldResult =
   | {
@@ -1546,7 +1542,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       return;
     }
 
-    if (request.type === 'row-status') {
+    if (request.type === 'draw-row') {
       if (exactKernelStatus !== 'ready')
         post(stateFor('loading-remus', request, { stale: true }));
       const exact = await loadExactKernel();
@@ -1565,9 +1561,10 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         },
         () => undefined
       );
-      const result = await exact.configurationRowBuild(
+      const result = await exact.drawConfigurationRow(
         document,
         request.rowId,
+        request.request,
         {
           cancellation: {
             isCancelled: () => cancelledRequests.has(request.requestId)
@@ -1578,67 +1575,32 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       // Geometry-only work, as a preview's: no live mass epoch survives it.
       lastExactSyncKey = null;
       lastExactSyncEpoch = null;
+      const transfer = new Set<ArrayBuffer>();
+      if (result.kind !== 'failed') {
+        for (const buffer of derivedMeshTransferables(result.geometry))
+          transfer.add(buffer);
+        const meshes = [
+          ...Object.values(result.tessellations),
+          ...Object.values(result.sections).flatMap((section) =>
+            'bodies' in section ? Object.values(section.bodies) : []
+          )
+        ];
+        for (const body of meshes) {
+          transfer.add(body.vertices.buffer as ArrayBuffer);
+          transfer.add(body.indices.buffer as ArrayBuffer);
+          for (const edge of body.edges)
+            transfer.add(edge.buffer as ArrayBuffer);
+        }
+      }
       post(
         {
-          type: 'row-status',
+          type: 'draw-row',
           ok: true,
           requestId: request.requestId,
-          status: result
+          result
         },
-        result.kind === 'failed'
-          ? []
-          : [...new Set(derivedMeshTransferables(result.geometry))]
+        [...transfer]
       );
-      post(stateFor('ready', request, { stale: false }));
-      return;
-    }
-
-    if (request.type === 'mass-properties' && request.standalone) {
-      let result: MassPropertiesRead;
-      if (!document.bodyOrder.includes(request.bodyId)) {
-        result = {
-          status: 'unavailable',
-          code: 'unsupported',
-          reason: 'Mass properties are unavailable for this body.',
-          epoch: null
-        };
-      } else {
-        if (exactKernelStatus !== 'ready')
-          post(stateFor('loading-remus', request, { stale: true }));
-        const exact = await loadExactKernel();
-        if (!exact) {
-          throw exactKernelError instanceof Error
-            ? exactKernelError
-            : new Error('The exact Remus kernel failed to load.');
-        }
-        post(stateFor('rebuilding', request, { stale: true }));
-        await preloadDocumentFonts(document);
-        const read = (
-          await exact.documentMassProperties(document, [request.bodyId])
-        )[request.bodyId];
-        result =
-          read?.status === 'ready'
-            ? {
-                status: 'ready',
-                properties: read.properties,
-                volume: read.volume,
-                epoch: -1
-              }
-            : {
-                status: 'unavailable',
-                code: 'unsupported',
-                reason:
-                  read?.reason ??
-                  'Mass properties are unavailable for this body.',
-                epoch: null
-              };
-      }
-      post({
-        type: 'mass-properties',
-        ok: true,
-        requestId: request.requestId,
-        result
-      });
       post(stateFor('ready', request, { stale: false }));
       return;
     }
@@ -2522,9 +2484,9 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         requestId: request.requestId,
         error: message
       });
-    } else if (request.type === 'row-status') {
+    } else if (request.type === 'draw-row') {
       post({
-        type: 'row-status',
+        type: 'draw-row',
         ok: false,
         requestId: request.requestId,
         error: message

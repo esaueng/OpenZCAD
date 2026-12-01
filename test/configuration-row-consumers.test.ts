@@ -5,6 +5,7 @@ import {
   setConfigurationCell
 } from '@openzcad/document-core';
 import {
+  HistoryCacheIntegrityError,
   createExactKernelAdapter,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
@@ -16,12 +17,10 @@ import type {
 import { geometryContentKey } from '../apps/web/src/worker/exactRebuildCache';
 import { rowHealthFromBuild } from '../apps/web/src/lib/configurationRowHealth';
 import { evaluateConfigurationRow } from '../apps/web/src/lib/useConfigurationRowGeometry';
-import { evaluateDrawingRow } from '../apps/web/src/lib/drawing/evaluateDrawingRow';
+import { readDrawRow } from '../apps/web/src/lib/drawing/evaluateDrawingRow';
 import {
   failedRowMessage,
-  resetDrawingRowBuilds,
-  sharedDrawingRowBuild,
-  type RequestDrawingRowBuild
+  type DrawingRowBuild
 } from '../apps/web/src/lib/drawing/rowBuild';
 import { rowContentKey } from '../apps/web/src/lib/drawing/viewConfigurations';
 import {
@@ -240,33 +239,40 @@ async function assembleReading(
   return { status: result.kind, reason: null, row: result.row, bodies };
 }
 
-/** Draw's request of a row: the one row build, as App hands it to Draw. */
+/**
+ * Draw's request of a row, as the worker answers it: ONE build of the row
+ * (`drawConfigurationRow`), with its status, its views' meshes and its
+ * bodies' mass all from that build.
+ */
 let drawRequests = 0;
-const drawRowBuild: RequestDrawingRowBuild = (document, rowId, signal) => {
-  drawRequests += 1;
-  // One build, classified as an export's is and measured for display
-  // (`configurationRowBuild`), as the worker hands it to Draw.
-  return evaluateDrawingRow(
-    document,
-    rowId,
-    (row, id) => adapter.configurationRowBuild(row, id),
-    signal
-  );
-};
+const answers = new Map<string, Promise<DrawingRowBuild>>();
+function drawRow(
+  document: ProjectDocument,
+  rowId: string,
+  bodyIds: readonly BodyId[]
+): Promise<DrawingRowBuild> {
+  const key = `${rowId}\u0001${rowContentKey(document)}`;
+  let answer = answers.get(key);
+  if (!answer) {
+    drawRequests += 1;
+    answer = adapter
+      .drawConfigurationRow(document, rowId, {
+        bodyIds: [...bodyIds],
+        sections: []
+      })
+      .then((result) => readDrawRow(result, rowId));
+    answers.set(key, answer);
+  }
+  return answer;
+}
 
-/** A drawing view on the row: what it projects, as Draw asks for it. */
+/** A drawing view on the row: what it projects, from the row's answer. */
 async function drawingReading(
   document: ProjectDocument,
   rowId: string,
   bodyIds: readonly BodyId[]
 ): Promise<Reading> {
-  const key = `${rowId}\u0001${rowContentKey(document)}`;
-  const result = await sharedDrawingRowBuild(
-    document,
-    key,
-    drawRowBuild,
-    new AbortController().signal
-  );
+  const result = await drawRow(document, rowId, bodyIds);
   if (result.kind === 'failed')
     return {
       status: 'failed',
@@ -274,30 +280,22 @@ async function drawingReading(
       row: null,
       bodies: new Map()
     };
-  // The canonical drawing tessellation of the row's own document.
-  const meshed = await adapter.drawingTessellation(result.row, [...bodyIds]);
+  // The canonical drawing tessellation the answer holds.
   const bodies = new Map<BodyId, Shape>();
-  for (const bodyId of bodyIds)
-    bodies.set(
-      bodyId,
-      meshShape(meshed[bodyId]!.vertices, meshed[bodyId]!.indices)
-    );
+  for (const bodyId of bodyIds) {
+    const meshed = result.built.tessellations[bodyId]!;
+    bodies.set(bodyId, meshShape(meshed.vertices, meshed.indices));
+  }
   return { status: result.kind, reason: null, row: result.row, bodies };
 }
 
-/** The mass readout of a view on the row: the same build, weighed. */
+/** The mass readout of a view on the row: the same answer, weighed. */
 async function massReading(
   document: ProjectDocument,
   rowId: string,
   bodyIds: readonly BodyId[]
 ): Promise<Reading> {
-  const key = `${rowId}\u0001${rowContentKey(document)}`;
-  const result = await sharedDrawingRowBuild(
-    document,
-    key,
-    drawRowBuild,
-    new AbortController().signal
-  );
+  const result = await drawRow(document, rowId, bodyIds);
   if (result.kind === 'failed')
     return {
       status: 'failed',
@@ -305,10 +303,9 @@ async function massReading(
       row: null,
       bodies: new Map()
     };
-  const reads = await adapter.documentMassProperties(result.row, bodyIds);
   const bodies = new Map<BodyId, Shape>();
   for (const bodyId of bodyIds) {
-    const read = reads[bodyId]!;
+    const read = result.built.mass[bodyId]!;
     if (read.status !== 'ready') throw new Error(read.reason);
     // Bounds from the centre of mass: a round boss centres on its axis.
     const { x, y, z } = read.properties.centerOfMass;
@@ -328,7 +325,7 @@ describe(
   { timeout: 300_000 },
   () => {
     it('gives export, Assemble, a drawing view and the mass readout the same status and bodies per row', async () => {
-      resetDrawingRowBuilds();
+      answers.clear();
       drawRequests = 0;
       const { document, boss, copy } = fixture();
       const bodyIds = [boss, copy];
@@ -347,7 +344,7 @@ describe(
       expect(geometryContentKey(pitch.drawn.row!)).toBe(
         geometryContentKey(pitch.assembled.row!)
       );
-      // The drawing and its mass readout share that one build.
+      // The drawing and its mass readout read one answer: one build.
       expect(pitch.weighed.row).toBe(pitch.drawn.row);
       expect(drawRequests).toBe(1);
 
@@ -420,7 +417,7 @@ describe(
     });
 
     it('fails a row for Draw and its mass readout as STEP export fails it, when a sketch fails after the rebuild through a linked edge', async () => {
-      resetDrawingRowBuilds();
+      answers.clear();
       // Wide moves the Block's edge 12 mm past the circle the sketch Above
       // locks: Above solves for the row's values, then cannot follow the
       // moved edge in the row's rebuild. STEP export refuses the row.
@@ -451,10 +448,10 @@ describe(
     });
 
     it('draws and weighs a stand-in solid as Assemble draws it, and says it is one', async () => {
-      resetDrawingRowBuilds();
+      answers.clear();
       // Broken's Pocket cut fails (`h` is 0): the uncut Stock stands under
       // Pocket's id. Draw draws it, as Assemble does, so the readout weighs
-      // it: the Stock's 20 × 10 × 6, uncut.
+      // it, from the same answer: the Stock's 20 × 10 × 6, uncut.
       const { document, pocket } = rowExportScopeModel();
       const assembled = await evaluateConfigurationRow(
         document,
@@ -463,27 +460,65 @@ describe(
         new AbortController().signal,
         solve
       );
-      const key = `broken\u0001${rowContentKey(document)}`;
-      const drawn = await sharedDrawingRowBuild(
-        document,
-        key,
-        drawRowBuild,
-        new AbortController().signal
-      );
+      const drawn = await drawRow(document, 'broken', [pocket]);
       expect(assembled.kind).toBe('stand-in');
       expect(drawn.kind).toBe('stand-in');
       if (assembled.kind !== 'stand-in' || drawn.kind !== 'stand-in') return;
-      // Drawn by both, under Pocket's id, and marked as Pocket's stand-in.
       expect(assembled.built.bodyRepresentations[pocket]).toBeDefined();
       expect(drawn.built.bodies[pocket]?.consumed).toBe(false);
+      expect(drawn.built.tessellations[pocket]).toBeDefined();
       expect(drawn.built.failedBodies.get(pocket)?.featureName).toBe('Pocket');
-      // Weighed as drawn.
-      const read = (await adapter.documentMassProperties(drawn.row, [pocket]))[
-        pocket
-      ]!;
+      const read = drawn.built.mass[pocket]!;
       expect(read.status).toBe('ready');
       if (read.status === 'ready')
         expect(read.volume).toBeCloseTo(20 * 10 * 6, 3);
+    });
+
+    it('classifies the clean retry’s own build when a broken history cache is rebuilt (#2463)', async () => {
+      // The first build of the row finds the history cache it would reuse
+      // broken; the sync drops it and builds again from scratch. The row is
+      // classified by that retry's build, as STEP export classifies it: the
+      // linked-edge row still fails, and Pitch still builds.
+      const { document: linked, blockId } = await projectedEdgeDocument(
+        adapter,
+        { lockCircle: true }
+      );
+      const { document: pitched, copy } = fixture();
+      const internals = adapter as unknown as {
+        buildWithHistoryCache: (...args: unknown[]) => Promise<unknown>;
+      };
+      const original = internals.buildWithHistoryCache.bind(adapter);
+      let broken = 0;
+      internals.buildWithHistoryCache = (...args: unknown[]) => {
+        if (broken < 2) {
+          broken += 1;
+          return Promise.reject(
+            new HistoryCacheIntegrityError('The retained history is broken.')
+          );
+        }
+        return original(...args);
+      };
+      try {
+        broken = 1;
+        const failed = await adapter.drawConfigurationRow(linked, 'row_wide', {
+          bodyIds: [blockId],
+          sections: []
+        });
+        expect(failed.kind).toBe('failed');
+        if (failed.kind === 'failed')
+          expect(failed.reason).toMatch(/Above cannot be solved: /);
+        broken = 1;
+        const built = await adapter.drawConfigurationRow(pitched, 'row_pitch', {
+          bodyIds: [copy],
+          sections: []
+        });
+        expect(built.kind).toBe('built');
+        if (built.kind !== 'failed')
+          expect(built.mass[copy]).toMatchObject({ status: 'ready' });
+        expect(broken).toBe(2);
+      } finally {
+        internals.buildWithHistoryCache = original;
+      }
     });
   }
 );

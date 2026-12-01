@@ -1633,7 +1633,6 @@ function MoveOverlay(props: ComponentProps<typeof LazyMoveOverlay>) {
 // model's; a load that fails is tried again, and the parts say so.
 const loadConfigurationRowsHost = () =>
   import('./components/ConfigurationRowsHost');
-const loadDrawingRowBuild = () => import('./lib/drawing/evaluateDrawingRow');
 // The compact workspace's View and Tweak trays (U12 slice 7): loaded only
 // where the compact workspace is in force, off the entry chunk.
 const LazyCompactModeTray = lazyWithStaleChunkNotice(
@@ -45621,26 +45620,13 @@ export function App() {
                 requestSection={(source, bodyIds, plane, signal) =>
                   geometry.drawingSection(source, bodyIds, plane, { signal })
                 }
-                // F06 (#2463): a view on another row reads the one row
-                // build: status and geometry of one build (`evaluateDrawingRow`).
-                requestRowBuild={(source, rowId, signal) =>
-                  loadDrawingRowBuild().then((module) =>
-                    module.evaluateDrawingRow(
-                      source,
-                      rowId,
-                      (row, id, aborted) =>
-                        geometry.rowStatus(row, id, { signal: aborted }),
-                      signal
-                    )
-                  )
+                // F06 (#2463): a view on another row reads everything it
+                // draws from one worker build of its row (`drawConfigurationRow`).
+                requestDrawRow={(source, rowId, request, signal) =>
+                  geometry.drawRow(source, rowId, request, { signal })
                 }
                 resources={String(geometry.fontsArrived)}
-                requestMassProperties={(source, bodyId, signal) =>
-                  geometry.massProperties(source, bodyId, {
-                    signal,
-                    standalone: true
-                  })
-                }
+                workerSpawns={geometry.workerSpawns}
                 editDisabledReason={drawingEditDisabledReason}
                 onCommand={(command) => requestCommand(command)}
                 onStatus={(message, options) => setStatus(message, options)}

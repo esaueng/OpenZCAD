@@ -39,6 +39,7 @@ import {
   type UnitSystem,
   type ProjectDocument
 } from '@openzcad/shared';
+import type { DrawRowResult } from '@openzcad/kernel-adapter/exact';
 import {
   DrawingWorkspace,
   keptDrawingWhen,
@@ -284,8 +285,12 @@ function rowBuildOf(
   bodies: Record<string, BodyRepresentation>,
   failSolve: ReadonlySet<string> = new Set()
 ) {
-  return (document: ProjectDocument, rowId: string) =>
-    buildConfigurationRowWith(document, rowId, {
+  return async (
+    document: ProjectDocument,
+    rowId: string,
+    ask: { bodyIds: BodyId[] }
+  ): Promise<DrawRowResult> => {
+    const landed = await buildConfigurationRowWith(document, rowId, {
       solve: async (_source, row) => {
         if (failSolve.has(rowId))
           throw Object.assign(new Error('Pegs is Constraints conflict.'), {
@@ -294,12 +299,39 @@ function rowBuildOf(
           });
         return row;
       },
-      build: async () => ({
-        built: { bodies, failedBodies: new Map(), failedFeatures: [] },
-        clean: true,
-        waiting: false
-      })
+      build: async () => ({ built: null, clean: true, waiting: false })
     });
+    if (landed.kind === 'failed')
+      return {
+        kind: 'failed',
+        stage: landed.stage,
+        reason: landed.reason,
+        sketchId: 'sketch_pegs',
+        status: 'Constraints conflict',
+        transient: false
+      };
+    const tessellations = await displayTessellation(bodies)(
+      landed.row,
+      ask.bodyIds
+    );
+    return {
+      kind: 'built',
+      row: landed.row,
+      waiting: false,
+      geometry: {
+        bodyRepresentations: Object.fromEntries(
+          ask.bodyIds.flatMap((id) => (bodies[id] ? [[id, bodies[id]]] : []))
+        ),
+        warnings: [],
+        featureWarnings: [],
+        updatedAt: '2026-12-01T00:00:00.000Z',
+        analysis: 'pending'
+      },
+      tessellations,
+      sections: {},
+      mass: {}
+    } as unknown as DrawRowResult;
+  };
 }
 
 describe('DrawingWorkspace', () => {
@@ -1320,7 +1352,7 @@ describe('DrawingWorkspace', () => {
         geometryPending={false}
         defaultBodyIds={[bodyId]}
         requestTessellation={requestTessellation}
-        requestRowBuild={rowBuildOf(bodies, new Set(['row_large']))}
+        requestDrawRow={rowBuildOf(bodies, new Set(['row_large']))}
         editDisabledReason={null}
         onCommand={vi.fn(() => true)}
         onStatus={vi.fn()}
@@ -1406,7 +1438,7 @@ describe('DrawingWorkspace', () => {
         geometryPending={false}
         defaultBodyIds={[bodyId]}
         requestTessellation={requestTessellation}
-        requestRowBuild={rowBuildOf(bodies)}
+        requestDrawRow={rowBuildOf(bodies)}
         editDisabledReason={null}
         onCommand={vi.fn(() => true)}
         onStatus={vi.fn()}

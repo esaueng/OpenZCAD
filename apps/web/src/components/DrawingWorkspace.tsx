@@ -254,11 +254,8 @@ import {
   type DrawingAudit
 } from '../lib/drawing/dimensionAudit';
 import {
-  rowBodiesBytes,
-  rowBodiesCover,
   rowBodiesEvictions,
   rowBodiesScope,
-  scopedRowBodies,
   type RowBodies
 } from '../lib/drawing/rowBodies';
 import {
@@ -340,7 +337,6 @@ import {
   projectionViewRow,
   rowBodyKey,
   rowContentKey,
-  type RowDocument,
   rowFenceKey,
   rowSheetFingerprint,
   sheetNamedRows,
@@ -348,17 +344,20 @@ import {
 } from '../lib/drawing/viewConfigurations';
 import {
   NO_ROW_BUILD,
-  peekDrawingRowBuild,
-  forgetDrawingRowBuild,
-  resetDrawingRowBuilds,
-  sharedDrawingRowBuild,
   failedRowMessage,
   failedRowReason,
   isWaiting,
-  sameRowBuild,
   type DrawingRowBuild,
-  type RequestDrawingRowBuild
+  type RequestDrawRow
 } from '../lib/drawing/rowBuild';
+import {
+  drawRowKey,
+  heldDrawRowBodies,
+  resetDrawRows,
+  useDrawRows,
+  type DrawRowAsk,
+  type DrawRowEntry
+} from '../lib/drawing/drawRows';
 import { isWorkerOutage } from '../lib/backgroundWork';
 import { RowMassReadout } from './RowMassReadout';
 import { saveCadBinaryFile, saveCadTextFile } from '../lib/desktopBridge';
@@ -486,8 +485,11 @@ export interface DrawingWorkspaceProps {
     signal: AbortSignal
   ) => Promise<Record<string, SectionBodyInput>>;
   /**
-   * F06 (#2463): builds a configuration row other than the active one
-   * through the one row build (`buildConfigurationRowWith`), as Assemble
+   * F06 (#2463): asks the worker for a configuration row other than the
+   * active one, built once by the one row build (`drawConfigurationRow`),
+   * with everything its views draw: its status, its views' tessellations
+   * and cuts, the bodies their dimensions measure and their mass. Draw
+   * keeps one cache of these answers (`useDrawRows`). Formerly, as Assemble
    * draws it and an export writes it. A view on that row projects and cuts
    * the document the build returns (`requestTessellation`,
    * `requestSection`) and measures its bodies, as `bodies` holds the
@@ -499,12 +501,17 @@ export interface DrawingWorkspaceProps {
    * that build, and every feature that failed there, hold the sheet back as
    * `failedBodies` and `failedFeatures` do the active row's.
    */
-  requestRowBuild?: RequestDrawingRowBuild;
+  requestDrawRow?: RequestDrawRow;
   /**
    * Changes as a text font or an imported source lands in the geometry
    * worker: a row build that waited on one is built again.
    */
   resources?: string;
+  /**
+   * Counts the geometry worker's respawns: a row the worker could not
+   * answer is asked again when it changes, edit or no edit.
+   */
+  workerSpawns?: number;
   /**
    * F06 (#2463): the mass properties and exact volume of one body of a
    * configuration row's own document, as the one row build made it,
@@ -574,12 +581,10 @@ type ViewState =
       state: 'ready';
       projection: ViewProjection;
       /**
-       * F06 (#2463): of a view on another row, the one row build it was
-       * drawn from (`DrawingRowGeometry.buildId`), and, when that build
-       * waited on a font or a source, the fonts it was drawn with: once one
-       * lands the view is drawn again, whether or not Draw is open then.
+       * F06 (#2463): of a view on another row whose one build waited on a
+       * font or a source, the fonts it was drawn with: once one lands the
+       * view is drawn again, whether or not Draw is open then.
        */
-      buildId?: string;
       waitingAt?: string;
     }
   | { state: 'projecting' }
@@ -751,8 +756,6 @@ let retainedProjections: {
   selectedSheetId?: DrawingSheetId;
   cache: Map<string, ViewState>;
   kept: Map<DrawingSheetId, KeptDrawing[]>;
-  /** F06: other configuration rows' bodies, by cache key (`useRowBodies`). */
-  rowBodies: Map<string, RowBodiesState>;
 } | null = null;
 
 /**
@@ -884,8 +887,7 @@ function retainedFor(projectId: string) {
     retainedProjections = {
       projectId,
       cache: new Map(),
-      kept: new Map(),
-      rowBodies: new Map()
+      kept: new Map()
     };
   return retainedProjections;
 }
@@ -915,7 +917,7 @@ export function resetRetainedProjections(
   } = {}
 ): void {
   retainedProjections = null;
-  resetDrawingRowBuilds();
+  resetDrawRows();
   inactiveRowBodiesBytes =
     options.inactiveRowBodiesBytes ?? INACTIVE_ROW_BODIES_BYTES;
 }
@@ -931,11 +933,7 @@ export function retainedRowBodyIds(projectId: string): {
   const retained = retainedFor(projectId);
   const ids = (bodies: RowBodies) => Object.keys(bodies).sort();
   return {
-    cached: Object.fromEntries(
-      [...retained.rowBodies].flatMap(([key, entry]) =>
-        entry.state === 'ready' ? [[key, ids(entry.bodies)] as const] : []
-      )
-    ),
+    cached: heldDrawRowBodies(projectId),
     kept: [...retained.kept.values()]
       .flat()
       .map((drawing) =>
@@ -957,10 +955,17 @@ function useViewProjections(
   requestSection: DrawingWorkspaceProps['requestSection'],
   /** AS03 (v114): where exploded views draw each assembly body. */
   explodedMatrices: ReadonlyMap<BodyId, readonly number[]> | null = null,
-  /** F06 (#2463): the one row build, for views on other rows. */
-  requestRowBuild?: RequestDrawingRowBuild,
+  /**
+   * F06 (#2463): each row the sheet's views draw, by row key, as Draw's one
+   * row cache holds it (`useDrawRows`): a row view is projected from its
+   * row's one answer and from nothing else. Null: a host that builds no
+   * other row, so such a view draws nothing.
+   */
+  drawRows: ReadonlyMap<string, DrawRowEntry> | null = null,
   /** Changes as a text font or a source lands in the worker. */
-  resources = ''
+  resources = '',
+  /** Counts the geometry worker's respawns. */
+  workerSpawns = 0
 ): Map<DrawingViewId, ViewState> {
   const client = useRef<DrawingProjectionClient | null>(null);
   /** Aborted on close: abandons tessellations still queued or running. */
@@ -992,38 +997,26 @@ function useViewProjections(
     requestTessellation,
     requestSection,
     explodedMatrices,
-    requestRowBuild
+    drawRows
   });
   latest.current = {
     document,
     requestTessellation,
     requestSection,
     explodedMatrices,
-    requestRowBuild
+    drawRows
   };
   /** Failed requests per view, so a worker that keeps failing is not retried forever. */
   const failures = useRef(new Map<string, number>());
-  /**
-   * F06 (#2463): each row's one row build as it landed, by its view cache
-   * key; the keys being built; and the builds the worker could not take,
-   * counted like `failures`. A pass never waits on a row's build: its views
-   * are left for the pass that follows the build's landing.
-   */
-  const rowResults = useRef(new Map<string, DrawingRowBuild>());
-  const rowWaits = useRef(new Set<string>());
-  const rowTries = useRef(
-    new Map<string, { tries: number; message: string }>()
-  );
   const lastResources = useRef(resources);
-  /** #2463: the fonts each row's held build was asked with. */
-  const rowWaitingAt = useRef(new Map<string, string>());
   /**
    * #2463: views the worker could not draw, three times, with why: shown,
-   * but never kept under the view's key, and cleared once the worker is
-   * back (the model built again) or a font lands.
+   * never kept under the view's key, and never asked for again by a pass:
+   * cleared only when the worker respawns, a font lands, or the model is
+   * built again.
    */
   const outages = useRef(new Map<string, string>());
-  const outageResources = useRef(resources);
+  const outageTrigger = useRef(`${workerSpawns}|${resources}`);
   const lastFingerprint = useRef<string | null>(null);
   const mounted = useRef(false);
   /**
@@ -1073,14 +1066,14 @@ function useViewProjections(
       if (!wanted.has(key)) failures.current.delete(key);
     // #2463: the worker is back (the model built again, or a font landed):
     // what it could not take is asked again.
+    const trigger = `${workerSpawns}|${resources}`;
     if (
       (fingerprint !== null && lastFingerprint.current === null) ||
-      outageResources.current !== resources
+      outageTrigger.current !== trigger
     ) {
-      rowTries.current.clear();
       for (const key of outages.current.keys()) failures.current.delete(key);
       outages.current.clear();
-      outageResources.current = resources;
+      outageTrigger.current = trigger;
     }
     lastFingerprint.current = fingerprint;
     if (
@@ -1111,6 +1104,8 @@ function useViewProjections(
       {
         plane: ReturnType<typeof drawingSectionCut>;
         row: string | null;
+        /** The plane's own key (`sectionPlaneKey`), as a row's answer has it. */
+        plainKey: string;
         bodyIds: Set<BodyId>;
         views: DrawingView[];
       }
@@ -1127,24 +1122,17 @@ function useViewProjections(
     const passMarkers = new Map<string, ViewState>();
     /** F06: the plain (not section) views of this pass, by their row. */
     const viewKeysByRow = new Map<string, string[]>();
-    // F06 (#2463): each configuration row a view draws, as the one row
-    // build made it: its views project and cut the document that build
-    // returns. A row still being built is not waited on here; a row that
-    // fails (a value naming a parameter since deleted, a sketch its values
-    // leave unsolvable) fails its own views for good, in the configuration
-    // table's words, and nothing is drawn for it.
-    const { document: model, requestRowBuild: rowBuild } = latest.current;
-    const sheetRowKeys = new Set(
-      sheet.views.flatMap((view) => projectionViewCacheKey(view) ?? [])
-    );
-    for (const map of [rowResults.current, rowTries.current])
-      for (const rowKey of [...map.keys()])
-        if (!sheetRowKeys.has(rowKey)) map.delete(rowKey);
+    // F06 (#2463): each configuration row a view draws, from its one
+    // answer in Draw's row cache: its views are projected from the
+    // tessellations and cuts that answer holds. A row still being asked
+    // for, or that the worker could not answer, is not drawn by this pass
+    // (nor asked for: the cache asks); a row that fails fails its views for
+    // good, in the configuration table's words.
+    const { document: model, drawRows: rows } = latest.current;
     // #2463: a font or a source landed. Every view drawn from a build that
     // waited on one is drawn again, on any sheet, open or not (the cache
-    // outlives this workspace, and is swept whenever it is read), and the
-    // rows' meshes and builds are made again. Never exported meanwhile:
-    // such a view is not drawn until its new build is.
+    // outlives this workspace, and is swept whenever it is read). Never
+    // exported meanwhile: such a view is not drawn until its new build is.
     for (const [key, entry] of [...cache.current])
       if (
         entry.state === 'ready' &&
@@ -1152,9 +1140,6 @@ function useViewProjections(
         entry.waitingAt !== resources
       )
         cache.current.delete(key);
-    for (const [rowKey, held] of [...rowResults.current])
-      if (isWaiting(held) && rowWaitingAt.current.get(rowKey) !== resources)
-        rowResults.current.delete(rowKey);
     if (lastResources.current !== resources) {
       lastResources.current = resources;
       const known = tessellations.current;
@@ -1163,99 +1148,48 @@ function useViewProjections(
           for (const key of [...map.keys()])
             if (key.includes(ROW_SEPARATOR)) map.delete(key);
     }
-    const rowSourceNow = (
-      rowKey: string
-    ):
-      | (RowDocument & {
-          outage?: true;
-          build?: Exclude<DrawingRowBuild, { kind: 'failed' }>;
-        })
-      | null => {
-      if (!rowBuild) return { ok: false, message: NO_ROW_BUILD };
-      const held =
-        rowResults.current.get(rowKey) ??
-        peekDrawingRowBuild(model.projectId, rowKey, resources);
-      if (held)
-        return held.kind === 'failed'
-          ? { ok: false, message: failedRowMessage(model, held) }
-          : { ok: true, document: held.row, build: held };
-      // The worker could not take it, three times: said, but not "Not
-      // built", which is the row's own answer.
-      const refused = rowTries.current.get(rowKey);
-      if (refused && refused.tries >= 3)
-        return { ok: false, message: refused.message, outage: true };
-      if (!rowWaits.current.has(rowKey) && closed.current) {
-        rowWaits.current.add(rowKey);
-        sharedDrawingRowBuild(
-          model,
-          rowKey,
-          rowBuild,
-          closed.current.signal,
-          resources
-        )
-          .then(
-            (result) => {
-              rowResults.current.set(rowKey, result);
-              rowWaitingAt.current.set(rowKey, resources);
-            },
-            (error: unknown) => {
-              if (error instanceof Error && error.name === 'AbortError') return;
-              // The worker could not take it: tried again, twice, then said.
-              rowTries.current.set(rowKey, {
-                tries: (rowTries.current.get(rowKey)?.tries ?? 0) + 1,
-                message:
-                  error instanceof Error
-                    ? error.message
-                    : 'This configuration could not be built.'
-              });
-            }
-          )
-          .finally(() => {
-            rowWaits.current.delete(rowKey);
-            if (mounted.current) setRevision((value) => value + 1);
-          });
-      }
-      return null;
-    };
-    /** F06: the document each row's views draw this pass. */
-    const rowSources = new Map<string, ProjectDocument>();
-    /** #2463: the row build each row view of this pass is drawn from. */
-    const viewBuilds = new Map<
+    /** F06: each row's one answer this pass draws from. */
+    const rowReads = new Map<
       string,
-      { buildId?: string; waitingAt?: string }
+      Exclude<DrawingRowBuild, { kind: 'failed' }>
     >();
+    /** #2463: the fonts a row view's waiting build was drawn with. */
+    const viewWaiting = new Map<string, string>();
     /** Whether this pass answered a view itself, with no request. */
     let answered = false;
     for (const view of sheet.views) {
       const key = projectionKey(fingerprint, view);
       if (cache.current.has(key) || passMarkers.has(key)) continue;
+      // #2463: the worker could not draw it: never asked again by a pass.
+      if (outages.current.has(key)) continue;
       const planeKey = planeOf(view);
       const row = projectionViewRow(view);
       if (row) {
-        const source = rowSourceNow(projectionViewCacheKey(view)!);
-        // Being built: drawn by the pass after its build lands.
-        if (!source) continue;
-        if (!source.ok) {
-          // #2463: the worker could not take it: said, but never kept under
-          // the view's key, so the row is drawn once the worker is back.
-          if ('outage' in source) outages.current.set(key, source.message);
-          else
-            cache.current.set(key, {
-              state: 'error',
-              message: source.message,
-              notBuilt: true
-            });
+        const entry = rows?.get(projectionViewCacheKey(view)!);
+        if (!rows) {
+          cache.current.set(key, {
+            state: 'error',
+            message: NO_ROW_BUILD,
+            notBuilt: true
+          });
           answered = true;
           continue;
         }
-        rowSources.set(row, source.document);
-        if (source.build)
-          viewBuilds.set(key, {
-            ...(source.build.built.buildId !== undefined
-              ? { buildId: source.build.built.buildId }
-              : {}),
-            ...(isWaiting(source.build) ? { waitingAt: resources } : {})
+        // Being asked for, or the worker could not answer: not drawn now.
+        if (!entry || entry.state === 'loading' || entry.state === 'outage')
+          continue;
+        if (entry.state === 'failed') {
+          cache.current.set(key, {
+            state: 'error',
+            message: failedRowMessage(model, entry.read),
+            notBuilt: true
           });
+          answered = true;
+          continue;
+        }
+        rowReads.set(row, entry.read);
+        if (entry.waitingAt !== undefined)
+          viewWaiting.set(key, entry.waitingAt);
       }
       if (planeKey && view.section) {
         const cut = cuts.get(planeKey) ?? {
@@ -1267,6 +1201,7 @@ function useViewProjections(
             )?.orientation
           ),
           row,
+          plainKey: sectionPlaneKey(view)!,
           bodyIds: new Set<BodyId>(),
           views: []
         };
@@ -1333,15 +1268,25 @@ function useViewProjections(
           const cut = key.lastIndexOf(ROW_SEPARATOR);
           if (cut >= 0 && !rowKeys.has(key.slice(0, cut))) cache.delete(key);
         }
-      const missing = [...bodyIds].filter((id) => !known.bodies.has(id));
+      // F06 (#2463): a row view's bodies are its row's answer's meshes,
+      // asked for nowhere else.
+      for (const id of bodyIds) {
+        const { row, id: bodyId } = bodyOf.get(id)!;
+        const input = row
+          ? rowReads.get(row)?.built.tessellations[bodyId]
+          : undefined;
+        if (input) known.bodies.set(id, input);
+      }
+      const missing = [...bodyIds].filter(
+        (id) => !known.bodies.has(id) && bodyOf.get(id)!.row === null
+      );
       const {
         document: current,
         requestTessellation: tessellate,
         requestSection: section
       } = latest.current;
-      /** The document a view on `row` draws (`rowSources`), or the model. */
-      const documentFor = (row: string | null): ProjectDocument =>
-        (row ? rowSources.get(row) : undefined) ?? current;
+      /** #2463: cuts the worker could not make: of the moment, not final. */
+      const cutOutages = new Map<string, unknown>();
       /** A section refused by the kernel: final, not a transport failure. */
       const refusals = new Map<string, string>();
       /** F06: rows whose bodies could not be meshed, with why. */
@@ -1377,12 +1322,25 @@ function useViewProjections(
       };
       const sectioned = [...cuts].map(([planeKey, cut]) => {
         if (known.sections.has(planeKey)) return Promise.resolve();
+        if (cut.row) {
+          // F06 (#2463): a row's cut is its row's answer's, made in its one
+          // build: final either way.
+          const made = rowReads.get(cut.row)?.built.sections[cut.plainKey];
+          if (made && 'bodies' in made)
+            known.sections.set(planeKey, made.bodies);
+          else
+            refusals.set(
+              planeKey,
+              made?.refusal ?? 'The section could not be cut.'
+            );
+          return Promise.resolve();
+        }
         if (!section)
           return Promise.resolve(
             refusals.set(planeKey, 'Section views cannot be drawn here.')
           ).then(() => undefined);
         return section(
-          documentFor(cut.row),
+          current,
           [...cut.bodyIds].sort(),
           cut.plane,
           signal
@@ -1393,6 +1351,12 @@ function useViewProjections(
           (error: unknown) => {
             if (error instanceof Error && error.name === 'AbortError')
               throw error;
+            // #2463: the worker went away under the cut: of the moment, so
+            // its views are tried again, never refused for good.
+            if (isWorkerOutage(error)) {
+              cutOutages.set(planeKey, error);
+              return;
+            }
             refusals.set(
               planeKey,
               error instanceof Error
@@ -1416,7 +1380,7 @@ function useViewProjections(
                 let meshed: Record<string, ProjectionBodyInput>;
                 try {
                   meshed = await tessellate(
-                    documentFor(row || null),
+                    current,
                     keys.map((key) => bodyOf.get(key)!.id).sort(),
                     signal
                   );
@@ -1488,6 +1452,11 @@ function useViewProjections(
           // is shown on its view at once: retrying cannot change it.
           for (const [key, view] of sectionKeys) {
             const planeKey = planeOf(view)!;
+            const outage = cutOutages.get(planeKey);
+            if (outage !== undefined) {
+              failView(key, outage);
+              continue;
+            }
             const refusal = refusals.get(planeKey);
             const cut = known.sections.get(planeKey);
             if (refusal || !cut) {
@@ -1559,7 +1528,9 @@ function useViewProjections(
                   ? {
                       state: 'ready',
                       projection: withSection(key, result.projection),
-                      ...viewBuilds.get(key)
+                      ...(viewWaiting.has(key)
+                        ? { waitingAt: viewWaiting.get(key)! }
+                        : {})
                     }
                   : { state: 'error', message: result.error }
               );
@@ -1583,7 +1554,9 @@ function useViewProjections(
                   ? {
                       state: 'ready',
                       projection: withSection(view.key, result.projection),
-                      ...viewBuilds.get(view.key)
+                      ...(viewWaiting.has(view.key)
+                        ? { waitingAt: viewWaiting.get(view.key)! }
+                        : {})
                     }
                   : {
                       state: 'error',
@@ -1609,13 +1582,19 @@ function useViewProjections(
     }
     // `revision` re-runs this pass after each answer, which re-requests any
     // view whose request was dropped.
-  }, [sheet, wanted, fingerprint, revision, resources]);
+  }, [sheet, wanted, fingerprint, revision, resources, drawRows, workerSpawns]);
   const states = new Map<DrawingViewId, ViewState>();
   if (sheet && fingerprint)
     for (const view of sheet.views) {
       const key = projectionKey(fingerprint, view);
       const entry = cache.current.get(key);
-      const outage = outages.current.get(key);
+      const outage =
+        outages.current.get(key) ??
+        (() => {
+          const rowKey = projectionViewCacheKey(view);
+          const row = rowKey ? drawRows?.get(rowKey) : undefined;
+          return row?.state === 'outage' ? row.message : undefined;
+        })();
       if (entry) states.set(view.viewId, entry);
       // #2463: the worker could not take it: said, never kept.
       else if (outage !== undefined)
@@ -1676,235 +1655,6 @@ function rowHoleCallouts(row: ProjectDocument): HoleCalloutLookup | null {
   return lookup;
 }
 
-function rowBodiesStateBytes(entry: RowBodiesState): number {
-  return entry.state === 'ready' ? rowBodiesBytes(entry.bodies) : 0;
-}
-
-/**
- * F06: the bodies of each other configuration row the sheet on screen
- * draws, by its views' cache key (`projectionViewCacheKey`: the row and
- * the model content): what dimensions on those views measure, as `bodies`
- * is for the active row's. Only the bodies views of that key draw are kept
- * of a build, which answers with the whole model, and a body its views stop
- * drawing is let go. Kept with the projections while Draw is closed; a key no
- * sheet draws any more is dropped, so a model edit builds again, and the
- * keys of sheets not on screen are kept within a budget
- * (`INACTIVE_ROW_BODIES_BYTES`), whenever a build comes in as well as when
- * the sheet on screen changes, and built again when their sheet is shown.
- */
-function useRowBodies(
-  /** The keys the sheet on screen draws, each with the bodies it needs. */
-  keys: ReadonlyMap<string, string>,
-  /** The keys any sheet draws, which the cache keeps, likewise. */
-  retained: ReadonlyMap<string, string>,
-  ready: boolean,
-  document: ProjectDocument,
-  request: DrawingWorkspaceProps['requestRowBuild'],
-  /** Changes as a text font or a source lands in the worker. */
-  resources = ''
-): ReadonlyMap<string, RowBodiesState> {
-  const cache = retainedFor(document.projectId).rowBodies;
-  const latest = useRef({ document, request, keys, retained });
-  latest.current = { document, request, keys, retained };
-  const lifetime = useRef<AbortController | null>(null);
-  /** The loading markers this workspace put in the cache (see `markers`). */
-  const markers = useRef(new Set<RowBodiesState>());
-  const [revision, setRevision] = useState(0);
-  /**
-   * #2463: tries of a key the worker could not take (down, restarted, or
-   * a solver that failed this moment), in a row. None is the row's answer,
-   * so none is kept as its error: the key is asked again, twice, and then
-   * once the model is built again.
-   */
-  const outages = useRef(new Map<string, number>());
-  const [retry, setRetry] = useState(0);
-  const lastResources = useRef(resources);
-  const lastReady = useRef(ready);
-  useEffect(() => {
-    const owned = new AbortController();
-    lifetime.current = owned;
-    const own = markers.current;
-    return () => {
-      owned.abort();
-      lifetime.current = null;
-      for (const [key, entry] of cache) if (own.has(entry)) cache.delete(key);
-      own.clear();
-    };
-  }, [cache]);
-  const wanted = JSON.stringify([...keys].sort());
-  const kept = JSON.stringify([...retained].sort());
-  const hasRequest = latest.current.request !== undefined;
-  useEffect(() => {
-    /**
-     * Keeps the cache to the keys some sheet draws, and what sheets not on
-     * screen hold within the budget, by the sheets as they are when it runs:
-     * a build that comes in after its sheet left the screen is counted then,
-     * not when its marker (which weighs nothing) was.
-     */
-    const prune = () => {
-      const before = [...cache.keys()];
-      pruneProjectionCache(
-        cache,
-        new Set(latest.current.retained.keys()),
-        new Set(latest.current.keys.keys()),
-        inactiveRowBodiesBytes,
-        rowBodiesStateBytes
-      );
-      // A build let go here is let go by the shared row build as well, so
-      // the row is built again when its sheet is shown.
-      for (const key of before)
-        if (!cache.has(key))
-          forgetDrawingRowBuild(latest.current.document.projectId, key);
-    };
-    prune();
-    let answered = false;
-    // #2463: a font or a source landed: a build that waited on one may
-    // build otherwise now, so it is built again (`isWaiting`).
-    if (lastResources.current !== resources) {
-      lastResources.current = resources;
-      for (const [key, held] of [...cache])
-        if (held.state === 'ready' && held.waiting) {
-          cache.delete(key);
-          answered = true;
-        }
-    }
-    // #2463: the worker is back (the model built again, or a font landed):
-    // rows it could not build are built again.
-    if ((ready && !lastReady.current) || answered) {
-      for (const [key, held] of [...cache])
-        if (held.state === 'unavailable') {
-          cache.delete(key);
-          answered = true;
-        }
-      outages.current.clear();
-    }
-    lastReady.current = ready;
-    // A build holds what its views draw now and no more: a body the last
-    // view drawing it stopped drawing (or that view went) is let go.
-    for (const [key, scope] of retained) {
-      const held = cache.get(key);
-      if (
-        held?.state !== 'ready' ||
-        held.scope === scope ||
-        !rowBodiesCover(held.scope, scope)
-      )
-        continue;
-      cache.set(key, { ...held, bodies: scopedRowBodies(held.bodies, scope) });
-      answered = true;
-    }
-    const { document: current, request: build } = latest.current;
-    if (!ready || !build || !lifetime.current) {
-      if (answered) setRevision((value) => value + 1);
-      return;
-    }
-    const { signal } = lifetime.current;
-    for (const [key, needed] of keys) {
-      const held = cache.get(key);
-      // A build kept for fewer bodies than its views now draw is made again.
-      if (
-        held &&
-        (held.state !== 'ready' || rowBodiesCover(held.scope, needed))
-      )
-        continue;
-      const marker: RowBodiesState = { state: 'loading' };
-      cache.set(key, marker);
-      markers.current.add(marker);
-      const settle = (entry: RowBodiesState | null) => {
-        markers.current.delete(marker);
-        if (cache.get(key) !== marker) return;
-        if (entry) cache.set(key, entry);
-        else cache.delete(key);
-        // Its sheet may have left the screen while it was being built.
-        if (entry) prune();
-        if (!signal.aborted) setRevision((value) => value + 1);
-      };
-      // F06 (#2463): the one row build, shared with the row's views'
-      // projections and its mass readout (`sharedDrawingRowBuild`). A row
-      // it fails is that row's views' error, said once in the table's words.
-      sharedDrawingRowBuild(current, key, build, signal, resources).then(
-        (result) => {
-          if (result.kind === 'failed') {
-            // The sheet names the row itself (`sheetRowErrorMessage`).
-            settle({
-              state: 'error',
-              message: failedRowReason(current, result)
-            });
-            return;
-          }
-          outages.current.delete(key);
-          const built = result.built;
-          // What its views draw by now, should they have changed meanwhile.
-          const scope = latest.current.retained.get(key) ?? needed;
-          settle({
-            state: 'ready',
-            bodies: scopedRowBodies(built.bodies, scope),
-            scope,
-            failed: built.failedBodies,
-            failedFeatures: [
-              ...built.failedFeatures,
-              ...[...built.failedBodies.values()].map(
-                (entry) => entry.featureName
-              )
-            ],
-            row: result.row,
-            standIn: result.kind === 'stand-in',
-            waiting: isWaiting(result),
-            ...(built.buildId !== undefined ? { buildId: built.buildId } : {})
-          });
-        },
-        (error: unknown) => {
-          // #2463: a rejection is never the row's answer (a failed row
-          // resolves as one): cancelled, or the worker could not take it.
-          // Nothing is kept for it, so no error of this moment holds the
-          // sheet back once the worker is back (as the row check, #2549).
-          if (error instanceof Error && error.name === 'AbortError') {
-            settle(null);
-            return;
-          }
-          const tries = (outages.current.get(key) ?? 0) + 1;
-          outages.current.set(key, tries);
-          if (tries < 3) {
-            settle(null);
-            if (!signal.aborted) setRetry((value) => value + 1);
-            return;
-          }
-          // Out of tries: settled as the worker's, never the row's, so an
-          // Update says so rather than wait for ever.
-          settle({
-            state: 'unavailable',
-            message:
-              error instanceof Error
-                ? error.message
-                : 'The geometry worker is unavailable.'
-          });
-        }
-      );
-    }
-    if (answered) setRevision((value) => value + 1);
-    // The key lists stand for the sets.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wanted, kept, ready, hasRequest, cache, retry, resources]);
-  return useMemo(
-    () =>
-      new Map(
-        [...keys].flatMap(([key, needed]) => {
-          const entry = cache.get(key);
-          if (!entry) return [];
-          // Not what its views draw now: being built again, not measured.
-          return [
-            [
-              key,
-              entry.state === 'ready' && !rowBodiesCover(entry.scope, needed)
-                ? ({ state: 'loading' } as const)
-                : entry
-            ] as const
-          ];
-        })
-      ),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [wanted, revision, cache]
-  );
-}
 
 /**
  * #2382: what the builds of the configuration rows in `rows` (each cache
@@ -5205,22 +4955,6 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       storedFence
     ]
   );
-  const liveProjections = useViewProjections(
-    sheet
-      ? {
-          ...sheet,
-          views: sheet.views.map((view) => keyView(sheet.sheetId, view))
-        }
-      : null,
-    wanted,
-    status,
-    document,
-    props.requestTessellation,
-    props.requestSection,
-    explodedMatrices,
-    props.requestRowBuild,
-    props.resources
-  );
   // F06: what the sheet's views on other configuration rows measure, by
   // their cache key: each row's own bodies, never the active row's.
   // Each key with the bodies its views draw, on whichever sheet: all a
@@ -5302,18 +5036,115 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     () => (pinScopes ? new Map([...rowScopes, ...pinScopes]) : rowScopes),
     [rowScopes, pinScopes]
   );
-  // Built for an out-of-date sheet too: a failure in a row a view draws
+  // F06 (#2463): what Draw asks of each row the sheet draws (or a move
+  // being checked would draw): the bodies every sheet's views of it draw,
+  // and every section view's cut. One request per row and model content;
+  // another view on the row asks again for the whole set, under a new key.
+  const drawRowAsks = useMemo(() => {
+    const asks = new Map<string, DrawRowAsk>();
+    for (const [rowKey, scope] of builtKeys) {
+      const cuts = new Map<
+        string,
+        {
+          plane: ReturnType<typeof drawingSectionCut>;
+          bodyIds: Set<BodyId>;
+        }
+      >();
+      for (const entry of keySheets.values())
+        for (const view of entry.views) {
+          const plain = view.section ? sectionPlaneKey(view) : null;
+          if (!plain || projectionViewCacheKey(view) !== rowKey) continue;
+          const cut = cuts.get(plain) ?? {
+            plane: drawingSectionCut(
+              { ...view, section: view.section! },
+              entry.views.find(
+                (source) => source.viewId === view.section!.sourceViewId
+              )?.orientation
+            ),
+            bodyIds: new Set<BodyId>()
+          };
+          for (const id of view.bodyIds) cut.bodyIds.add(id);
+          cuts.set(plain, cut);
+        }
+      const request = {
+        bodyIds: (builtScopes.get(rowKey) ?? scope)
+          .split('\n')
+          .filter((id) => id !== '') as BodyId[],
+        sections: [...cuts].map(([key, cut]) => ({
+          key,
+          plane: cut.plane,
+          bodyIds: [...cut.bodyIds].sort()
+        }))
+      };
+      asks.set(rowKey, { key: drawRowKey(rowKey, request), request });
+    }
+    return asks;
+  }, [builtKeys, builtScopes, keySheets]);
+  // Asked for an out-of-date sheet too: a failure in a row a view draws
   // holds the sheet back, and names itself, as one in the active row does.
-  const builtRowBodies = useRowBodies(
-    builtKeys,
-    builtScopes,
+  const drawRows = useDrawRows(
+    drawRowAsks,
     status?.kind === 'ready' ||
       status?.kind === 'stale' ||
       status?.kind === 'replaced' ||
       checkingRows,
     document,
-    props.requestRowBuild,
-    props.resources
+    props.requestDrawRow,
+    props.resources ?? '',
+    props.workerSpawns ?? 0,
+    inactiveRowBodiesBytes
+  );
+  /** Each row's bodies, as the rest of Draw reads them, from its answer. */
+  const builtRowBodies = useMemo(() => {
+    const states = new Map<string, RowBodiesState>();
+    if (!props.requestDrawRow) return states;
+    for (const [rowKey, entry] of drawRows) {
+      if (entry.state === 'ready') {
+        const built = entry.read.built;
+        states.set(rowKey, {
+          state: 'ready',
+          bodies: built.bodies,
+          scope: builtScopes.get(rowKey) ?? builtKeys.get(rowKey) ?? '',
+          failed: built.failedBodies,
+          failedFeatures: [
+            ...built.failedFeatures,
+            ...[...built.failedBodies.values()].map(
+              (failed) => failed.featureName
+            )
+          ],
+          row: entry.read.row,
+          standIn: entry.read.kind === 'stand-in',
+          waiting: isWaiting(entry.read)
+        });
+      } else if (entry.state === 'failed')
+        // The sheet names the row itself (`sheetRowErrorMessage`).
+        states.set(rowKey, {
+          state: 'error',
+          message: failedRowReason(document, entry.read)
+        });
+      else if (entry.state === 'outage')
+        states.set(rowKey, { state: 'unavailable', message: entry.message });
+      else states.set(rowKey, { state: 'loading' });
+    }
+    return states;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drawRows, builtScopes, builtKeys, props.requestDrawRow]);
+  const liveProjections = useViewProjections(
+    sheet
+      ? {
+          ...sheet,
+          views: sheet.views.map((view) => keyView(sheet.sheetId, view))
+        }
+      : null,
+    wanted,
+    status,
+    document,
+    props.requestTessellation,
+    props.requestSection,
+    explodedMatrices,
+    props.requestDrawRow ? drawRows : null,
+    props.resources,
+    props.workerSpawns
   );
   // The rows the sheet draws now: never one a move still being checked asks.
   const liveRowBodies = useMemo(
@@ -5502,7 +5333,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     },
     [keptKeySheet, sheet, keyView]
   );
-  const hasRowBodies = props.requestRowBuild !== undefined;
+  const hasRowBodies = props.requestDrawRow !== undefined;
   const projections = useMemo(() => {
     if (!sheet) return liveProjections;
     if (!keptDrawing) {
@@ -5514,15 +5345,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         const key = projectionViewCacheKey(keyView(sheet.sheetId, view));
         if (!key || states.get(view.viewId)?.state !== 'ready') continue;
         const rows = liveRowBodies.get(key);
-        const drawn = states.get(view.viewId);
-        // #2463: outlines and bodies of one build, or the view waits for
-        // its builds to agree.
-        if (
-          rows?.state === 'ready' &&
-          drawn?.state === 'ready' &&
-          sameRowBuild(drawn, rows)
-        )
-          continue;
+        if (rows?.state === 'ready') continue;
         states.set(
           view.viewId,
           rows?.state === 'error'
@@ -5791,11 +5614,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         ...previous.filter((entry) => entry.fingerprint !== status.fingerprint)
       ].slice(0, KEPT_DRAWINGS_PER_SHEET)
     );
-    pruneKeptRowBodies(
-      keptDrawings,
-      drawing,
-      retainedFor(document.projectId).rowBodies
-    );
+    pruneKeptRowBodies(keptDrawings, drawing, builtRowBodies);
   }, [
     shownSheet,
     status,
@@ -8992,21 +8811,16 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           const rowKey = projectionViewCacheKey(
             keyView(sheet.sheetId, selectedView)
           );
-          return rowKey &&
-            props.requestRowBuild &&
-            props.requestMassProperties ? (
+          return rowKey && props.requestDrawRow ? (
             <RowMassReadout
               document={document}
               rowKey={rowKey}
               bodyIds={selectedView.bodyIds}
-              requestRowBuild={props.requestRowBuild}
-              requestMassProperties={props.requestMassProperties}
+              entry={drawRows.get(rowKey)}
               // #2463: the sheet shows a drawing of an earlier model (or
               // none): the model's row now is not what it shows, so nothing
               // is weighed until the sheet is Updated.
               outOfDate={status?.kind !== 'ready'}
-              resources={props.resources ?? ''}
-              recover={props.geometryPending ? 'pending' : 'ready'}
             />
           ) : null;
         })()}

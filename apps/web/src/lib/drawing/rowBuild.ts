@@ -9,18 +9,25 @@ import {
   type ConfigurationRowFailedFeature
 } from '../configurationRowHealth';
 import { describeRowHealth } from '../configurationRowHealthWords';
+import type {
+  DocumentMassRead,
+  DrawRowRequest,
+  DrawRowResult,
+  DrawingBodyTessellation,
+  DrawingSectionBody
+} from '@openzcad/kernel-adapter/exact';
 import type { RowBodies } from './rowBodies';
-import { ROW_SEPARATOR } from './viewConfigurations';
 
 /**
  * F06 (#2463, PR 3): a drawing reads a configuration row other than the
- * active one from the one row build (`buildConfigurationRowWith`), as
- * Assemble draws it and an export writes it: applied, its driven sketches
- * solved, built, and landed as built, a stand-in or failed. A view on the
- * row projects, cuts and measures that build's own document and bodies; a
+ * active one from ONE build of it (`drawConfigurationRow`, in the worker),
+ * by the one row build an export and an interference check run: applied,
+ * its driven sketches solved, built and classified as built, a stand-in or
+ * failed. Its views' outlines and cuts, the bodies their dimensions
+ * measure and the bodies' mass all come from that build, in one answer. A
  * failed row draws nothing and says why, in the configuration table's words
- * (`describeRowHealth`). Nothing in Draw applies, solves or builds a row
- * on its own.
+ * (`describeRowHealth`). Nothing in Draw applies, solves or builds a row on
+ * its own, or pieces a row together from separate builds.
  *
  * Loaded with Draw's own chunk, never the entry chunk.
  */
@@ -38,27 +45,35 @@ export interface DrawingRowGeometry {
   failedFeatures: readonly string[];
   /** The same features as the row's health names them (`failedFeaturesOf`). */
   standInFeatures?: readonly ConfigurationRowFailedFeature[];
-  /**
-   * The identity of the one build this came from. Whatever Draw keeps of
-   * a row (its views' outlines, the bodies their dimensions measure, its
-   * mass) carries it, and nothing of two builds is drawn together.
-   */
-  buildId?: string;
+  /** Each drawn body's drawing tessellation, which plain views project. */
+  tessellations: Readonly<Record<string, DrawingBodyTessellation>>;
+  /** Why the tessellations could not be made, if so. */
+  tessellationError?: string;
+  /** Each section view's cut, by its plane's key, or why it has none. */
+  sections: Readonly<
+    Record<
+      string,
+      { bodies: Record<string, DrawingSectionBody> } | { refusal: string }
+    >
+  >;
+  /** Each drawn body's mass properties and exact volume. */
+  mass: Readonly<Record<string, DocumentMassRead>>;
 }
 
 /** A row as the one row build lands it, read for a drawing. */
 export type DrawingRowBuild = ConfigurationRowBuild<DrawingRowGeometry>;
 
 /**
- * Builds row `rowId` of `document` through the one row build. Only a
- * cancelled build, or one the geometry worker could not take at all,
- * rejects: neither is the row's answer.
+ * Asks the worker for row `rowId` of `document`, built once, with what
+ * `request` names of it (`drawConfigurationRow`). Only a cancelled build,
+ * or one the worker could not take, rejects.
  */
-export type RequestDrawingRowBuild = (
+export type RequestDrawRow = (
   document: ProjectDocument,
   rowId: string,
+  request: DrawRowRequest,
   signal: AbortSignal
-) => Promise<DrawingRowBuild>;
+) => Promise<DrawRowResult>;
 
 /** Said of a row view in a host that builds no other row. */
 export const NO_ROW_BUILD =
@@ -121,200 +136,7 @@ export function standInRowMessage(
   )}`;
 }
 
-interface SharedRowBuild {
-  promise: Promise<DrawingRowBuild>;
-  controller: AbortController;
-  /** Callers waiting on it: the last to give up cancels it. */
-  waiters: number;
-  settled: boolean;
-  /** What it landed as, once settled. */
-  result?: DrawingRowBuild;
-  /** The fonts and sources it was asked for with (`resources`). */
-  resources: string;
-}
-
-/** Told the id of each row build as it lands (`onDrawingRowBuild`). */
-const landings = new Set<(id: string) => void>();
-
-/**
- * Hears of each row build that lands, by its project and key: a reader that
- * could not be answered (the worker was down) asks again then.
- */
-export function onDrawingRowBuild(
-  projectId: ProjectDocument['projectId'],
-  key: string,
-  listener: () => void
-): () => void {
-  const id = `${projectId}${ROW_SEPARATOR}${key}`;
-  const heard = (landed: string) => {
-    if (landed === id) listener();
-  };
-  landings.add(heard);
-  return () => landings.delete(heard);
-}
-
-/**
- * Whether a held build no longer stands for its row: it waited on a font or
- * a source, and one has landed since (`resources` moved on).
- */
-function superseded(entry: SharedRowBuild, resources: string): boolean {
-  return (
-    entry.result !== undefined &&
-    isWaiting(entry.result) &&
-    entry.resources !== resources
-  );
-}
-
-/** Settled row builds kept for reuse, newest last. */
-const SETTLED_ROW_BUILDS = 6;
-
-const shared = new Map<string, SharedRowBuild>();
-
-function abortError(): Error {
-  const error = new Error('The configuration build was cancelled.');
-  error.name = 'AbortError';
-  return error;
-}
-
-/**
- * The one build of the row a view cache key names (`projectionViewCacheKey`:
- * the row and the model content), shared by everything Draw reads of it:
- * the views' projections and sections, the bodies their dimensions measure,
- * their hole callouts and the row's mass readout. A key is built once per
- * project while its build is held; a caller that aborts stops waiting, and
- * the build is cancelled when no caller is left. A cancelled or refused
- * request is not held, so the next caller asks again. A stand-in that
- * waited on a font or a source is held only until one lands (`resources`
- * moves on): then it is built again, and every reader of it hears so.
- */
-export function sharedDrawingRowBuild(
-  document: ProjectDocument,
-  key: string,
-  request: RequestDrawingRowBuild,
-  signal: AbortSignal,
-  /** Changes as a text font or a source lands in the worker. */
-  resources = ''
-): Promise<DrawingRowBuild> {
-  if (signal.aborted) return Promise.reject(abortError());
-  const id = `${document.projectId}${ROW_SEPARATOR}${key}`;
-  let entry = shared.get(id);
-  if (entry && superseded(entry, resources)) {
-    shared.delete(id);
-    entry = undefined;
-  }
-  if (entry?.settled) {
-    // Most recently used last.
-    shared.delete(id);
-    shared.set(id, entry);
-  }
-  if (!entry) {
-    const controller = new AbortController();
-    const rowId = key.split(ROW_SEPARATOR)[0]!;
-    const created: SharedRowBuild = {
-      controller,
-      waiters: 0,
-      settled: false,
-      resources,
-      promise: new Promise<DrawingRowBuild>((resolve) =>
-        resolve(request(document, rowId, controller.signal))
-      )
-    };
-    created.promise.then(
-      (result) => {
-        created.settled = true;
-        created.result = result;
-        for (const heard of [...landings]) heard(id);
-        const settled = [...shared].filter(([, held]) => held.settled);
-        for (const [held] of settled.slice(
-          0,
-          Math.max(0, settled.length - SETTLED_ROW_BUILDS)
-        ))
-          shared.delete(held);
-      },
-      () => {
-        if (shared.get(id) === created) shared.delete(id);
-      }
-    );
-    shared.set(id, created);
-    entry = created;
-  }
-  const held = entry;
-  held.waiters += 1;
-  return new Promise<DrawingRowBuild>((resolve, reject) => {
-    let done = false;
-    const release = () => {
-      done = true;
-      held.waiters -= 1;
-      signal.removeEventListener('abort', onAbort);
-    };
-    const onAbort = () => {
-      if (done) return;
-      release();
-      if (held.waiters === 0 && !held.settled) {
-        held.controller.abort();
-        if (shared.get(id) === held) shared.delete(id);
-      }
-      reject(abortError());
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-    held.promise.then(
-      (result) => {
-        if (done) return;
-        release();
-        resolve(result);
-      },
-      (error: unknown) => {
-        if (done) return;
-        release();
-        reject(
-          error instanceof Error
-            ? error
-            : new Error('This configuration could not be built.')
-        );
-      }
-    );
-  });
-}
-
 /** A stand-in that waited on a font or a source: another try may differ. */
 export function isWaiting(build: DrawingRowBuild): boolean {
   return build.kind === 'stand-in' && build.waiting;
-}
-
-/** Lets go of a row build a key no longer needs (`sharedDrawingRowBuild`). */
-export function forgetDrawingRowBuild(
-  projectId: ProjectDocument['projectId'],
-  key: string
-): void {
-  const id = `${projectId}${ROW_SEPARATOR}${key}`;
-  const entry = shared.get(id);
-  if (entry?.settled) shared.delete(id);
-}
-
-/** Forgets every held row build (tests, and a reset of Draw's caches). */
-export function resetDrawingRowBuilds(): void {
-  for (const entry of shared.values())
-    if (!entry.settled) entry.controller.abort();
-  shared.clear();
-}
-
-/**
- * The row build a key holds once it has landed (`sharedDrawingRowBuild`),
- * or undefined while it is being built or not held.
- */
-export function peekDrawingRowBuild(
-  projectId: ProjectDocument['projectId'],
-  key: string,
-  resources = ''
-): DrawingRowBuild | undefined {
-  const entry = shared.get(`${projectId}${ROW_SEPARATOR}${key}`);
-  return entry && !superseded(entry, resources) ? entry.result : undefined;
-}
-
-/** Whether two things Draw keeps of a row are of one build (`buildId`). */
-export function sameRowBuild(
-  a: { buildId?: string } | undefined,
-  b: { buildId?: string } | undefined
-): boolean {
-  return a?.buildId === b?.buildId;
 }
