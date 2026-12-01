@@ -222,41 +222,48 @@ test('a dragged card stays inside the shelf when the pointer leaves it', async (
   await expect.poll(() => cardOrder(page)).toEqual(names);
 });
 
-test('a card that grows back off a target stays inside the shelf', async ({
-  page
-}) => {
-  // Shrunk over Trash, then held still past the shelf: it grows back to
-  // full size with no pointer event, and must not grow past the shelf.
-  const trash = page.getByRole('tab', { name: /Trash/ });
-  const source = (await card(page, names[1]!)
-    .locator('.start-tile-thumb')
-    .boundingBox())!;
-  const target = (await trash.boundingBox())!;
-  await page.mouse.move(
-    source.x + source.width / 2,
-    source.y + source.height / 2
-  );
-  await page.mouse.down();
-  await page.mouse.move(
-    target.x + target.width / 2,
-    target.y + target.height / 2,
-    { steps: 12 }
-  );
-  await expect(card(page, names[1]!)).toHaveClass(/is-over-target/);
-  // One event: nothing after it re-clamps the card as it grows.
-  await page.mouse.move(target.x + target.width / 2, 600);
-  await expect(card(page, names[1]!)).not.toHaveClass(/is-over-target/);
-  await page.waitForTimeout(400);
-  const shelfLeft = await page
-    .locator('.start-body')
-    .evaluate(
-      (element) => element.getBoundingClientRect().left + element.clientLeft
+for (const [where, parkY] of [
+  ['in the column', 600],
+  // In the top auto-scroll band of a shelf with nothing to scroll: the
+  // frame loop must still keep the card in.
+  ['at the top edge', 4]
+] as const) {
+  test(`a card that grows back off a target stays inside the shelf ${where}`, async ({
+    page
+  }) => {
+    // Shrunk over Trash, then held still past the shelf: it grows back to
+    // full size with no pointer event, and must not grow past the shelf.
+    const trash = page.getByRole('tab', { name: /Trash/ });
+    const source = (await card(page, names[1]!)
+      .locator('.start-tile-thumb')
+      .boundingBox())!;
+    const target = (await trash.boundingBox())!;
+    await page.mouse.move(
+      source.x + source.width / 2,
+      source.y + source.height / 2
     );
-  const dragged = (await card(page, names[1]!).boundingBox())!;
-  expect(dragged.x).toBeGreaterThanOrEqual(shelfLeft);
-  await page.keyboard.press('Escape');
-  await page.mouse.up();
-});
+    await page.mouse.down();
+    await page.mouse.move(
+      target.x + target.width / 2,
+      target.y + target.height / 2,
+      { steps: 12 }
+    );
+    await expect(card(page, names[1]!)).toHaveClass(/is-over-target/);
+    // One event: nothing after it re-clamps the card as it grows.
+    await page.mouse.move(target.x + target.width / 2, parkY);
+    await expect(card(page, names[1]!)).not.toHaveClass(/is-over-target/);
+    await page.waitForTimeout(400);
+    const shelfLeft = await page
+      .locator('.start-body')
+      .evaluate(
+        (element) => element.getBoundingClientRect().left + element.clientLeft
+      );
+    const dragged = (await card(page, names[1]!).boundingBox())!;
+    expect(dragged.x).toBeGreaterThanOrEqual(shelfLeft);
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+  });
+}
 
 test('a card held over another shrinks so the target shows', async ({
   page

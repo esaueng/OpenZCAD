@@ -438,22 +438,18 @@ export function useTileReorder({
         : current.y > bottom - AUTO_SCROLL_EDGE_PX
           ? scrollStep(current.y - (bottom - AUTO_SCROLL_EDGE_PX))
           : 0;
-    if (step === 0) {
-      // The tile can still change size with the pointer at rest (it grows
-      // back on leaving a target), so it is kept inside its shelf each frame.
-      follow(current);
-      return;
+    const target = step === 0 ? null : (scroller ?? document.scrollingElement);
+    if (target) {
+      const was = target.scrollTop;
+      target.scrollTop += step;
+      if (target.scrollTop !== was) {
+        retarget(current);
+      }
     }
-    const target = scroller ?? document.scrollingElement;
-    if (!target) {
-      return;
-    }
-    const was = target.scrollTop;
-    target.scrollTop += step;
-    if (target.scrollTop !== was) {
-      follow(current);
-      retarget(current);
-    }
+    // Every frame, scrolled or not: the tile can change size with the
+    // pointer at rest (it grows back on leaving a target), including in an
+    // edge band that has nothing left to scroll, and must stay in its shelf.
+    follow(current);
   }
 
   function onPointerDown(id: string, event: ReactPointerEvent<HTMLElement>) {
