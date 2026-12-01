@@ -2236,6 +2236,9 @@ export function StartScreen({
           pinnedNow ? 'is-pinned' : '',
           canReorder ? 'is-reorderable' : '',
           reorder.draggingId === key ? 'is-dragging' : '',
+          reorder.draggingId === key && reorder.dropTarget?.armed
+            ? 'is-over-target'
+            : '',
           dropping ? 'is-drop-target' : ''
         ]
           .filter(Boolean)
@@ -2851,6 +2854,9 @@ export function StartScreen({
           recoveryOf !== null ? 'is-recovery' : '',
           canReorder ? 'is-reorderable' : '',
           dragging ? 'is-dragging' : '',
+          // Shrunk toward the pointer, so the folder or part it would go
+          // into shows (and its name reads) around it.
+          dragging && reorder.dropTarget?.armed ? 'is-over-target' : '',
           isSelected ? 'is-selected' : '',
           mergeTarget?.armed ? 'is-drop-target' : '',
           mergeTarget && !mergeTarget.armed ? 'is-drop-pending' : ''

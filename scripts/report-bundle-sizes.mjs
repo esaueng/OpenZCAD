@@ -75,7 +75,13 @@ const CHECK = process.argv.includes('--check');
 // 1,097,106 bytes, 622 under the edge, after the multi-face offset slices
 // already moved their face-set ordering and reproduction recording into
 // lazy modules to fit. The tripwire stays a tripwire.
-const DEFAULT_RAW_BUDGET = (1024 + 72) * 1024;
+//
+// 2026-12-01: raised by 8 KiB at the maintainer's direction. Main stood at
+// 1,122,040 bytes, 264 under the edge; keeping a dragged library card inside
+// its shelf and shrinking it over a drop target (useTileReorder, which the
+// start screen runs at first paint) adds about 930. The tripwire stays a
+// tripwire.
+const DEFAULT_RAW_BUDGET = (1024 + 80) * 1024;
 const APPROVED_LAZY_ASSETS = [
   {
     // 2026-11-28: 24 KiB above the default at the maintainer's direction,
