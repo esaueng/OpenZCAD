@@ -54,8 +54,12 @@ export type ConfigurationRowHealth =
   | { kind: 'failed'; failure: ConfigurationRowFailure }
   /** Being checked for the model as it now stands. */
   | { kind: 'checking' }
-  /** Nothing shows this row, so it is not built in the background. */
-  | { kind: 'unchecked' };
+  /**
+   * Not built in the background. With a `reason`, it could not be: the
+   * geometry worker went down while it was being built, so it is not built
+   * again for the model as it stands (it may be what took the worker down).
+   */
+  | { kind: 'unchecked'; reason?: string };
 
 /**
  * Builds a row and reads its health. Only a cancelled build, or one the

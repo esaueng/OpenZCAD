@@ -100,7 +100,8 @@ export function currentConfigurationRow(
 
 export type BuildRowGeometry = (
   document: ProjectDocument,
-  options: { signal: AbortSignal }
+  /** `background`: a row's background check, run behind all other work. */
+  options: { signal: AbortSignal; background?: boolean }
 ) => Promise<GeometryReadyState>;
 
 /** The rows to build: named, in the table, not the active one, once each. */
@@ -191,12 +192,14 @@ const NO_ROW_HEALTH: ReadonlyMap<string, ConfigurationRowHealth> = new Map();
  */
 export function reportedComponentRows(
   report: ConfigurationRowsReport | null,
-  document: ProjectDocument | null
+  document: ProjectDocument | null,
+  /** Why the host is not there to report (its chunk did not load). */
+  stalled?: string
 ): AssemblyComponentRows {
   if (!document) return NO_COMPONENT_ROWS;
   return report?.assemble && report.document?.projectId === document.projectId
     ? report.componentRows
-    : pendingComponentRows(document);
+    : pendingComponentRows(document, stalled);
 }
 
 /**

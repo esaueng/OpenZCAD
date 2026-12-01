@@ -102,7 +102,7 @@ function ConfigurationRowsHost({
         await evaluateConfigurationRow(
           rowDocument,
           rowId,
-          build,
+          (row, options) => build(row, { ...options, background: true }),
           signal,
           (solved, sketchId, options) =>
             solve(solved, sketchId, { ...options, background: true })

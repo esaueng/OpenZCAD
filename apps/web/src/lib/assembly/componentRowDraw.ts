@@ -29,7 +29,10 @@ export {
  */
 export function assemblyComponentRows(
   document: ProjectDocument,
-  geometry: Pick<ConfigurationRowGeometry, 'builds' | 'failures'>,
+  geometry: Pick<
+    ConfigurationRowGeometry,
+    'builds' | 'failures' | 'contentKey'
+  >,
   /** Each row's health for the model as it stands (the table's answer). */
   health?: ReadonlyMap<string, ConfigurationRowHealth>
 ): AssemblyComponentRows {
@@ -37,12 +40,23 @@ export function assemblyComponentRows(
   const added: BodyRepresentation[] = [];
   const unavailable = new Map<string, AssemblyUnavailablePart>();
   const checking = new Set<string>();
+  // Only a build of the model as it stands is drawn: one kept from before
+  // an edit is not this model's row, and a row the check found failing for
+  // this model is not drawn from any build.
+  const current = (rowId: string) => {
+    const build = geometry.builds.get(rowId);
+    if (
+      !build ||
+      geometry.contentKey === '' ||
+      build.contentKey !== geometry.contentKey ||
+      health?.get(rowId)?.kind === 'failed'
+    )
+      return undefined;
+    return build.document;
+  };
   // `assemblyRowDrawnParts` decides what each part draws; an export reads
   // the same answer (`exportDraw`), so a file cannot differ from this.
-  const parts = assemblyRowDrawnParts(
-    document,
-    (rowId) => geometry.builds.get(rowId)?.document
-  ).map((part) => {
+  const parts = assemblyRowDrawnParts(document, current).map((part) => {
     if (!part.pending) return part;
     // `failures` holds only rows whose build failed for the model as it
     // stands; a row the worker could not take is still being built.
@@ -64,9 +78,7 @@ export function assemblyComponentRows(
   for (const part of parts) {
     const shown =
       part.rowBodyId !== null
-        ? geometry.builds.get(part.rowId)?.document.derived.bodyRepresentations[
-            part.rowBodyId
-          ]
+        ? current(part.rowId)?.derived.bodyRepresentations[part.rowBodyId]
         : undefined;
     if (part.liveBodyId !== null)
       swaps.set(

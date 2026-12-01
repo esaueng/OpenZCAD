@@ -306,6 +306,63 @@ describe('Assemble’s view of a part pinned to another row (#2463)', () => {
     ).toEqual(new Set(['c_plate']));
   });
 
+  it('never draws a build kept from before an edit (P2)', () => {
+    const { document, plate, stop } = fixture();
+    const kept: ConfigurationRowBuild = {
+      document: built(documentForConfiguration(document, 'large'), {
+        [plate]: 45,
+        [stop]: 4
+      }),
+      contentKey: 'before-the-edit',
+      standIn: false,
+      waiting: false,
+      retry: '',
+      epoch: 0,
+      recoveries: 0
+    };
+    const result = drawn(
+      document,
+      geometry({ builds: new Map([['large', kept]]) })
+    );
+    expect(result.widths).toEqual({ [stop]: 4 });
+    expect(result.checking).toEqual(new Set(['c_plate']));
+  });
+
+  it('names a part Not built when the check finds its row failing, over a build of it (P2)', () => {
+    // Assemble built Large; the user left, an edit broke Large, and the
+    // check says so. Back in Assemble, the build it holds is not drawn.
+    const { document, plate, stop } = fixture();
+    const row: ConfigurationRowBuild = {
+      document: built(documentForConfiguration(document, 'large'), {
+        [plate]: 45,
+        [stop]: 4
+      }),
+      contentKey: 'k',
+      standIn: false,
+      waiting: false,
+      retry: '',
+      epoch: 0,
+      recoveries: 0
+    };
+    const failure = { stage: 'build' as const, reason: 'Boss is gone.' };
+    const result = drawn(
+      document,
+      geometry({ builds: new Map([['large', row]]) }),
+      new Map<string, ConfigurationRowHealth>([
+        ['large', { kind: 'failed', failure }]
+      ])
+    );
+    expect(result.widths).toEqual({ [stop]: 4 });
+    expect(result.unavailable.get('c_plate')?.failure).toEqual(failure);
+  });
+
+  it('says why parts wait when the configuration rows did not load', () => {
+    const { document } = fixture();
+    const rows = reportedComponentRows(null, document, 'Not loaded.');
+    expect(rows.checking).toEqual(new Set(['c_plate']));
+    expect(rows.stalled).toBe('Not loaded.');
+  });
+
   it('changes nothing for an assembly with no part pinned to another row', () => {
     const { document } = fixture();
     const unpinned = updateAssemblyComponent(document, {

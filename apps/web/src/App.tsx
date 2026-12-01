@@ -213,7 +213,6 @@ import {
 } from './lib/localProjectStore';
 import {
   Suspense,
-  lazy,
   startTransition,
   useCallback,
   useEffect,
@@ -224,10 +223,9 @@ import {
   useState,
   type ChangeEvent,
   type ComponentProps,
-  type ComponentType,
   type JSXElementConstructor
 } from 'react';
-import type { ConfigurationRowsHostProps } from './components/ConfigurationRowsHost';
+import { useRetryingImport } from './hooks/useRetryingImport';
 import { ExportDialogBoundary } from './components/ExportDialogBoundary';
 import {
   Box,
@@ -1630,15 +1628,11 @@ function MoveOverlay(props: ComponentProps<typeof LazyMoveOverlay>) {
 }
 // F06 (#2463): the configuration rows built beside the active one and each
 // row's background check, which draw nothing themselves; loaded once a model
-// has a configuration table. A chunk that fails to load builds no row, so
-// Assemble shows its pinned parts as still being built, never the model's.
-const LazyConfigurationRowsHost = lazy<
-  ComponentType<ConfigurationRowsHostProps>
->(() =>
-  import('./components/ConfigurationRowsHost').catch(() => ({
-    default: () => null
-  }))
-);
+// has a configuration table (`useRetryingImport`). Until it loads no row is
+// built, and Assemble shows its pinned parts as not built yet, never as the
+// model's; a load that fails is tried again, and the parts say so.
+const loadConfigurationRowsHost = () =>
+  import('./components/ConfigurationRowsHost');
 // The compact workspace's View and Tweak trays (U12 slice 7): loaded only
 // where the compact workspace is in force, off the entry chunk.
 const LazyCompactModeTray = lazyWithStaleChunkNotice(
@@ -8559,6 +8553,16 @@ export function App() {
    */
   const [configurationRowsReport, setConfigurationRowsReport] =
     useState<ConfigurationRowsReport | null>(null);
+  const configurationRowsHost = useRetryingImport(
+    Boolean(doc?.configurations),
+    loadConfigurationRowsHost,
+    doc?.projectId
+  );
+  // The host did not load: what it would report is not there, and is said.
+  const configurationRowsStalled =
+    configurationRowsHost.failed && !configurationRowsHost.module
+      ? 'The configurations could not be loaded. Trying again…'
+      : undefined;
   const configurationRows = useMemo(
     () =>
       reportedConfigurationRows(
@@ -8581,9 +8585,10 @@ export function App() {
     () =>
       reportedComponentRows(
         configurationRowsReport,
-        assembleMode ? (doc ?? null) : null
+        assembleMode ? (doc ?? null) : null,
+        configurationRowsStalled
       ),
-    [configurationRowsReport, assembleMode, doc]
+    [configurationRowsReport, assembleMode, doc, configurationRowsStalled]
   );
   /** AS04: the pinned rows as drawn, which an interference result is of. */
   const assemblyInterferenceRows = useMemo(
@@ -43232,6 +43237,9 @@ export function App() {
                 : {}),
               unavailableParts: componentRows.unavailable,
               checkingParts: componentRows.checking,
+              ...(componentRows.stalled
+                ? { checkingStalled: componentRows.stalled }
+                : {}),
               onInterferenceCheckStart: noteInterferenceCheck
             }}
             onStageCovered={requestClearStage}
@@ -45162,6 +45170,9 @@ export function App() {
                   : {})}
                 unavailableParts={componentRows.unavailable}
                 checkingParts={componentRows.checking}
+                {...(componentRows.stalled
+                  ? { checkingStalled: componentRows.stalled }
+                  : {})}
                 onInterferenceCheckStart={noteInterferenceCheck}
               />
             </div>
@@ -47147,25 +47158,23 @@ export function App() {
     <DisplayUnitsProvider units={doc ? documentDisplayUnits(doc) : null}>
       {workspace}
       {shareDestination}
-      {doc?.configurations && (
-        <Suspense fallback={null}>
-          <LazyConfigurationRowsHost
-            document={doc}
-            shown={viewMode || assembleMode}
-            viewRowId={viewMode ? viewerRowId : null}
-            assemble={assembleMode}
-            build={buildConfigurationRowGeometry}
-            solve={solveConfigurationRowSketch}
-            ready={exactGeometryReady}
-            retry={configurationRowRetry}
-            recover={configurationRowRecover}
-            resources={String(geometry.fontsArrived)}
-            {...(geometry.foregroundWork
-              ? { foreground: geometry.foregroundWork }
-              : {})}
-            onReport={setConfigurationRowsReport}
-          />
-        </Suspense>
+      {doc?.configurations && configurationRowsHost.module && (
+        <configurationRowsHost.module.default
+          document={doc}
+          shown={viewMode || assembleMode}
+          viewRowId={viewMode ? viewerRowId : null}
+          assemble={assembleMode}
+          build={buildConfigurationRowGeometry}
+          solve={solveConfigurationRowSketch}
+          ready={exactGeometryReady}
+          retry={configurationRowRetry}
+          recover={configurationRowRecover}
+          resources={String(geometry.fontsArrived)}
+          {...(geometry.foregroundWork
+            ? { foreground: geometry.foregroundWork }
+            : {})}
+          onReport={setConfigurationRowsReport}
+        />
       )}
     </DisplayUnitsProvider>
   );

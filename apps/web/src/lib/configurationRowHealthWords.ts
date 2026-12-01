@@ -102,7 +102,11 @@ export function describeRowHealth(
     case 'checking':
       return `Checking ${rowName} after the last change…`;
     case 'unchecked':
-      return `${rowName} is not checked: no assembly part or drawing view shows it.`;
+      return health.reason
+        ? sentence(
+            `${rowName} couldn't be checked — ${midSentence(health.reason)}`
+          )
+        : `${rowName} is not checked: no assembly part or drawing view shows it.`;
     case 'stand-in': {
       const [first, ...rest] = health.features;
       if (!first)
@@ -161,7 +165,7 @@ export function rowHealthLabel(health: ConfigurationRowHealth): string {
     case 'checking':
       return 'Checking';
     case 'unchecked':
-      return 'Not checked';
+      return health.reason ? "Couldn't check" : 'Not checked';
   }
 }
 

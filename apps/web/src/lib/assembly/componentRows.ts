@@ -36,6 +36,12 @@ export interface AssemblyComponentRows {
   unavailable: Map<string, AssemblyUnavailablePart>;
   /** Parts left out while their row is still being built, by part id. */
   checking: Set<string>;
+  /**
+   * Why no row can be built for now (the configuration rows' own chunk
+   * did not load, and is being tried again): the `checking` parts say it
+   * rather than wait for ever.
+   */
+  stalled?: string;
 }
 
 export const NO_COMPONENT_ROWS: AssemblyComponentRows = {
@@ -52,7 +58,8 @@ export const NO_COMPONENT_ROWS: AssemblyComponentRows = {
  * being built, never drawn from the active row.
  */
 export function pendingComponentRows(
-  document: ProjectDocument
+  document: ProjectDocument,
+  stalled?: string
 ): AssemblyComponentRows {
   const parts = assemblyRowDrawnParts(document, () => undefined).map(
     (part) => ({ ...part, pending: false, rowBodyId: null })
@@ -67,6 +74,7 @@ export function pendingComponentRows(
     added: [],
     draw: assemblyRowDraw(parts),
     unavailable: new Map(),
-    checking: new Set(parts.map((part) => part.componentId))
+    checking: new Set(parts.map((part) => part.componentId)),
+    ...(stalled ? { stalled } : {})
   };
 }

@@ -140,6 +140,11 @@ export interface AssemblyPanelProps {
    * draw the active row in its place.
    */
   checkingParts?: ReadonlySet<string>;
+  /**
+   * Why the `checkingParts` cannot be built for now (the configuration
+   * rows did not load); they say it rather than "Checking".
+   */
+  checkingStalled?: string;
   /** AS04: a check or sweep was asked for (the view retries its rows). */
   onInterferenceCheckStart?(): void;
   /**
@@ -267,6 +272,7 @@ function AssemblyLists({
   interferenceRows,
   unavailableParts,
   checkingParts,
+  checkingStalled,
   onInterferenceCheckStart,
   sections,
   touch = false
@@ -593,12 +599,22 @@ function AssemblyLists({
                             Not built
                           </span>
                         ) : checkingParts?.has(component.id) ? (
-                          <span
-                            className="assembly-row-value"
-                            title="Its configuration is still being built; the part shows once it is"
-                          >
-                            Checking
-                          </span>
+                          checkingStalled ? (
+                            <span
+                              className="assembly-row-flag"
+                              title={checkingStalled}
+                            >
+                              <TriangleAlert size={12} aria-hidden="true" />
+                              Not loaded
+                            </span>
+                          ) : (
+                            <span
+                              className="assembly-row-value"
+                              title="Its configuration is still being built; the part shows once it is"
+                            >
+                              Checking
+                            </span>
+                          )
                         ) : role === 'driven' && via ? (
                           <span className="assembly-row-value">{via}</span>
                         ) : role === 'free' ? (

@@ -38,6 +38,7 @@ import {
 } from './configurationRowHealthWords';
 import {
   RowValidationScheduler,
+  WORKER_DOWN,
   configurationRowsToValidate
 } from './rowValidation';
 
@@ -595,6 +596,52 @@ describe('the background row check', () => {
     await vi.advanceTimersByTimeAsync(10);
     expect(evaluate).toHaveBeenCalledTimes(2);
     expect(scheduler.health(next, 'large')).toEqual({ kind: 'ok' });
+  });
+
+  it('never builds a row that took the worker down again for the same content (P1)', async () => {
+    // Before: the row's build crashed the worker, the restarted worker
+    // built the model, the restart budget reset, and the check built the
+    // same row again: a restart loop that never ended.
+    const evaluate = vi
+      .fn<EvaluateRowHealth>()
+      .mockImplementation(async (_document, rowId) => {
+        if (rowId === 'large')
+          throw workerOutage('Geometry worker crashed.', true);
+        return { kind: 'ok' };
+      });
+    const scheduler = new RowValidationScheduler({
+      evaluate,
+      contentKeyOf: (document) => document.name,
+      onChange: () => {},
+      debounceMs: 10
+    });
+    const document = model('a');
+    scheduler.schedule(document, ['large', 'wide'], true);
+    await vi.advanceTimersByTimeAsync(10);
+    const crashed = scheduler.health(document, 'large');
+    // Said, and never as the row's failure.
+    expect(crashed.kind).toBe('unchecked');
+    expect(crashed).toEqual(WORKER_DOWN);
+    expect(describeRowHealth(document, 'Large', crashed)).toBe(
+      "Large couldn't be checked — the geometry worker stopped while building it. It is checked again after the next change to the model."
+    );
+    expect(scheduler.health(document, 'wide')).toEqual({ kind: 'ok' });
+    // The worker restarts and the model is built again, more than once.
+    for (let restart = 0; restart < 3; restart += 1) {
+      scheduler.schedule(document, ['large', 'wide'], false);
+      scheduler.schedule(document, ['large', 'wide'], true);
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    expect(
+      evaluate.mock.calls.filter((call) => call[1] === 'large')
+    ).toHaveLength(1);
+    // Other content is checked again, once.
+    const edited = model('b');
+    scheduler.schedule(edited, ['large', 'wide'], true);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(
+      evaluate.mock.calls.filter((call) => call[1] === 'large')
+    ).toHaveLength(2);
   });
 
   it('builds a row that waited on a font again once fonts land, and keeps a final answer', async () => {

@@ -1,5 +1,5 @@
 import type { ProjectDocument } from '@openzcad/shared';
-import type { ForegroundWork } from './backgroundWork';
+import { isWorkerDown, type ForegroundWork } from './backgroundWork';
 import type {
   ConfigurationRowHealth,
   EvaluateRowHealth
@@ -64,6 +64,13 @@ export const ROW_VALIDATION_DEBOUNCE_MS = 750;
 export const ROW_VALIDATION_CACHE_LIMIT = 400;
 
 const CHECKING: ConfigurationRowHealth = { kind: 'checking' };
+
+/** A row whose build the geometry worker went down during. */
+export const WORKER_DOWN: ConfigurationRowHealth = {
+  kind: 'unchecked',
+  reason:
+    'the geometry worker stopped while building it. It is checked again after the next change to the model.'
+};
 
 /**
  * A row's answer that another try may change with nothing edited: a
@@ -265,7 +272,17 @@ export class RowValidationScheduler {
             rowId,
             abort.signal
           );
-        } catch {
+        } catch (error) {
+          // The worker went down while this row was being built: it may be
+          // what took it down, so it is not built again for this content.
+          // Built again on every restart, a row that crashes the worker would
+          // restart it for ever. Never the row's failure: nothing is known.
+          if (isWorkerDown(error)) {
+            this.remember(key, WORKER_DOWN);
+            this.options.onChange();
+            if (abort.signal.aborted) return;
+            continue;
+          }
           // Cancelled, or the worker could not take it: nothing is cached,
           // and the next change tries the row again.
           if (abort.signal.aborted) return;
