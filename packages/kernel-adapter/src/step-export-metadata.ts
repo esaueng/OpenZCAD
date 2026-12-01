@@ -34,6 +34,12 @@ export interface StepExportOptions extends ExportUnitOptions {
    * or did not build (#2258).
    */
   bodySelection?: boolean;
+  /**
+   * #2463: more lines for the header's FILE_DESCRIPTION: the record of the
+   * parts the user chose to write using the active configuration in place
+   * of a pinned row that cannot be built (`rowSubstitutionLines`).
+   */
+  description?: readonly string[];
 }
 
 /** Why a body was left out of a whole-document STEP. */
@@ -96,6 +102,12 @@ export interface StepExportMetadata {
    * AP242 and one product (no Objects folders). Absent writes none.
    */
   pmi?: readonly StepPmiEntry[];
+  /**
+   * #2463: more lines for the header's FILE_DESCRIPTION after "OpenZCAD
+   * STEP export": what a reader must know of how the file was made (each
+   * part written using the active configuration in place of its row).
+   */
+  description?: readonly string[];
 }
 
 /**
@@ -543,7 +555,10 @@ export function finishStepExport(
     header,
     /^FILE_DESCRIPTION\(\('remus STEP export'\), '2;1'\);$/,
     'file description',
-    () => "FILE_DESCRIPTION(('OpenZCAD STEP export'), '2;1');"
+    () =>
+      `FILE_DESCRIPTION((${['OpenZCAD STEP export', ...(metadata.description ?? [])]
+        .map(stepStringLiteral)
+        .join(', ')}), '2;1');`
   );
   replaceOnly(
     header,

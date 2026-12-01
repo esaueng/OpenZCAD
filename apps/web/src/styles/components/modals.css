@@ -1461,6 +1461,63 @@
   }
 }
 
+/* #2463: an export refused for parts pinned to a configuration that cannot
+   be built, offering to export them using the active configuration. The
+   export dialog's frame; the part list wraps long names. */
+.row-override-dialog {
+  width: min(500px, 100%);
+}
+
+.row-override-dialog section {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.row-override-dialog h3 {
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+
+.row-override-dialog ul {
+  display: grid;
+  gap: var(--sp-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row-override-dialog li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--sp-2);
+  min-width: 0;
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
+.row-override-dialog li strong {
+  font-weight: 600;
+}
+
+.row-override-choice {
+  padding: var(--sp-2) var(--sp-3);
+  border: var(--border-thin);
+  border-radius: var(--radius-md);
+}
+
+/* A long list of parts wraps under its box instead of running off. */
+.row-override-choice > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.row-override-confirm {
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+
 /* ── Sheet-metal flat pattern (M16) ── */
 
 .flat-pattern-dialog {

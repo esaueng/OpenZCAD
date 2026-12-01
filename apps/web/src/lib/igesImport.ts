@@ -12,6 +12,7 @@ import type { BodyId, ProjectDocument } from '@openzcad/shared';
 import type { GeometryWorkerApi } from '../hooks/useGeometryWorker';
 import type { IgesConversionResult } from '../worker/igesImportWorker';
 import type { MeshExportJob } from './meshExportPackage';
+import type { ActiveRowOverride } from '@openzcad/kernel-adapter/row-substitution';
 
 /** The IGES file as the STEP file the import reads, keeping its name. */
 export function igesAsStepFile(
@@ -83,6 +84,8 @@ export function exportIges(input: {
      * active row's `bodyIds`.
      */
     rowId: string | null;
+    /** #2463: the parts the user chose to write using the active row. */
+    activeRowFor?: readonly ActiveRowOverride[] | undefined;
   };
   fileName: string;
   /** The unit to write. */
@@ -104,6 +107,9 @@ export function exportIges(input: {
           ...options,
           ...(target.allShownBodies ? { allShownBodies: true } : {}),
           ...(target.rowId !== null ? { rowId: target.rowId } : {}),
+          ...(target.activeRowFor
+            ? { activeRowFor: [...target.activeRowFor] }
+            : {}),
           fileName,
           units: input.units
         }
@@ -124,7 +130,8 @@ export function exportIges(input: {
         ...(result.meshReferenceNote
           ? { meshReferenceNote: result.meshReferenceNote }
           : {}),
-        ...(result.scope ? { scope: result.scope } : {})
+        ...(result.scope ? { scope: result.scope } : {}),
+        substitutions: result.substitutions
       };
     }
   });

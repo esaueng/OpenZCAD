@@ -18,6 +18,11 @@ import {
 
 import type { BodyId, ProjectDocument, UnitSystem } from '@openzcad/shared';
 import type { ExactExportFailures } from '@openzcad/kernel-adapter/exact';
+import {
+  substitutableOf,
+  type ActiveRowOverride,
+  type RowSubstitution
+} from '@openzcad/kernel-adapter/row-substitution';
 import type { MeshExportDialogFormat } from '../components/ExportDialog';
 import type { MeshToleranceOverrun } from './meshTolerance';
 import type { GeometryWorkerApi } from '../hooks/useGeometryWorker';
@@ -222,7 +227,11 @@ export interface MeshExportJob {
     scope?: ExactExportFailures;
     /** An exact file's bodies written with a shell in separate parts. */
     shellWarnings?: readonly string[];
+    /** #2463: the parts written using the active configuration. */
+    substitutions?: readonly RowSubstitution[] | undefined;
   }>;
+  /** #2463: hears the export's refusal, to offer a substitution. */
+  refused?(error: unknown): void;
 }
 
 /**
@@ -269,6 +278,13 @@ export interface MeshExportRequest {
   setStatus(message: string): void;
   runExportJob(job: MeshExportJob): Promise<void>;
   exportModel: GeometryWorkerApi['exportModel'];
+  /**
+   * #2463: the parts the user chose, for this one file, to write using the
+   * active configuration. A package of files never substitutes.
+   */
+  activeRowFor?: ActiveRowOverride[];
+  /** #2463: offers the parts a refusal names to substitute. */
+  offer?(refusal: string, parts: readonly RowSubstitution[]): void;
 }
 
 /**
@@ -295,6 +311,15 @@ export function exportMesh(input: MeshExportRequest): void {
           completed: () => `Exported configuration ${rowName} to ${fileName}.`
         }
       : {}),
+    ...(input.offer
+      ? {
+          refused: (error: unknown) =>
+            input.offer!(
+              error instanceof Error ? error.message : String(error),
+              substitutableOf(error)
+            )
+        }
+      : {}),
     produce: async (options) => {
       const result = await input.exportModel(
         format,
@@ -305,6 +330,7 @@ export function exportMesh(input: MeshExportRequest): void {
           angularTolerance,
           ...(target.allShownBodies ? { allShownBodies: true } : {}),
           ...(target.rowId !== undefined ? { rowId: target.rowId } : {}),
+          ...(input.activeRowFor ? { activeRowFor: input.activeRowFor } : {}),
           units: input.units,
           ...options
         }
@@ -315,7 +341,8 @@ export function exportMesh(input: MeshExportRequest): void {
               saveCadBinaryFile(fileName, info.binaryFormat, result.data),
             warnings: result.warnings.length,
             ...fileScope(result),
-            ...(overLimit ? { overLimit } : {})
+            ...(overLimit ? { overLimit } : {}),
+            substitutions: result.substitutions
           }
         : {
             save: () => saveCadTextFile(fileName, 'stl', result.text),

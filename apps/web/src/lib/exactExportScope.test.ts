@@ -4,6 +4,7 @@ import type { ExactExportPlan } from '@openzcad/kernel-adapter/exact';
 import { exportScope } from './exportScope';
 import {
   EXACT_EXPORT_CHECKING,
+  EXACT_EXPORT_SUBSTITUTE_HINT,
   exactExportControls,
   exactExportFailureNote,
   readExactExportPlanAtClick,
@@ -124,6 +125,52 @@ describe('STEP and IGES controls read the kernel plan (#2097, #2102)', () => {
       note: null,
       scopeLabel: null
     });
+  });
+});
+
+const pinnedRefusal =
+  'Export refused: Boss is shown in configuration “Large”, which cannot be built: Distance is over-constrained.';
+const boss = {
+  componentId: 'c_boss',
+  componentName: 'Boss',
+  rowId: 'row_large',
+  rowName: 'Large',
+  activeRowName: 'Small',
+  kind: 'failed' as const,
+  reason: 'Distance is over-constrained.'
+};
+
+describe('a refusal the user may answer with the active row (#2463)', () => {
+  it('leaves STEP and IGES on, the refusal said beside them', () => {
+    expect(
+      exactExportControls(
+        {
+          status: 'ready',
+          plan: plan({
+            bodyIds: [],
+            refusal: pinnedRefusal,
+            substitutable: [boss]
+          })
+        },
+        scopeOf(['a'])
+      )
+    ).toEqual({
+      unavailableReason: null,
+      note: `${pinnedRefusal} ${EXACT_EXPORT_SUBSTITUTE_HINT}`,
+      scopeLabel: null
+    });
+  });
+
+  it('keeps a refusal that offers nothing off', () => {
+    expect(
+      exactExportControls(
+        {
+          status: 'ready',
+          plan: plan({ bodyIds: [], refusal: pinnedRefusal })
+        },
+        scopeOf(['a'])
+      )?.unavailableReason
+    ).toBe(pinnedRefusal);
   });
 });
 
@@ -437,13 +484,29 @@ describe('one token guards every await of a STEP or IGES click', () => {
     }
   });
 
+  it('hands a refusal that offers a substitution to the click, and writes nothing (#2463)', async () => {
+    const offered = plan({
+      bodyIds: [],
+      refusal: pinnedRefusal,
+      substitutable: [boss]
+    });
+    const refused = click({ token: atClick }, { ensure: async () => offered });
+    await expect(refused.run).resolves.toBe('refused');
+    expect(refused.refuse).toHaveBeenCalledWith(pinnedRefusal, offered);
+    // Without the explicit choice, nothing is written.
+    expect(refused.write).not.toHaveBeenCalled();
+  });
+
   it('says a refusal or a failed load only while the click holds', async () => {
     const refused = click(
       { token: atClick },
       { ensure: async () => plan({ refusal: 'Nothing to export.' }) }
     );
     await expect(refused.run).resolves.toBe('refused');
-    expect(refused.refuse).toHaveBeenCalledWith('Nothing to export.');
+    expect(refused.refuse).toHaveBeenCalledWith(
+      'Nothing to export.',
+      expect.objectContaining({ refusal: 'Nothing to export.' })
+    );
     expect(refused.write).not.toHaveBeenCalled();
     const failed = click(
       { token: atClick },

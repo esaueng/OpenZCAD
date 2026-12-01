@@ -402,6 +402,25 @@ import {
   type ExactExportTarget
 } from './exact-export-plan';
 export * from './exact-export-plan';
+import {
+  PinnedRowRefusalError,
+  substitutableOf,
+  type ActiveRowOverride,
+  type RowSubstitution
+} from './row-substitution';
+export * from './row-substitution';
+
+/**
+ * #2463: how files record a substitution, loaded only by an export the
+ * user chose one for: every other export reads none of it.
+ */
+function substitutionRecords(
+  override: readonly ActiveRowOverride[] | undefined
+) {
+  return override?.length
+    ? import('./row-substitution-records')
+    : Promise.resolve(null);
+}
 export {
   DEFAULT_MESH_ANGULAR_TOLERANCE,
   type ExportUnitOptions,
@@ -1130,7 +1149,7 @@ export interface ExactKernelAdapter {
     document: ProjectDocument,
     bodyIds: BodyId[],
     deflection?: number,
-    options?: MeshExportTolerances
+    options?: MeshExportTolerances & MeshRowOverrideOptions
   ): Promise<string>;
   /**
    * Tessellated mesh export at a caller-chosen deflection (millimetres,
@@ -1149,7 +1168,8 @@ export interface ExactKernelAdapter {
        * return a ZIP holding `<stem>.obj` and `<stem>.mtl`.
        */
       objMaterials?: { stem: string };
-    } & MeshExportTolerances
+    } & MeshExportTolerances &
+      MeshRowOverrideOptions
   ): Promise<Uint8Array<ArrayBuffer>>;
   /**
    * Pre-export check of the mesh the export would write: welded-mesh
@@ -1838,25 +1858,185 @@ function failedPinError(
   document: ProjectDocument,
   build: ExactBuildResult,
   rows: AssemblyExportRows,
-  scope: readonly BodyId[] | undefined
-): Error | null {
-  const parts = failedPinParts(document, build, rows, scope);
-  if (parts.length === 0) return null;
+  scope: readonly BodyId[] | undefined,
+  /**
+   * #2463: the parts the user chose to export using the active
+   * configuration: each one here that would refuse is substituted instead
+   * (`substituted`), unless its row failed only for this moment.
+   */
+  override: RowOverrideSet = NO_ROW_OVERRIDE
+): { error: Error | null; substituted: RowSubstitution[] } {
+  const substituted: RowSubstitution[] = [];
+  const parts = failedPinParts(document, build, rows, scope).filter(
+    ({ component, rowId }) => {
+      const row = rows.failed.get(rowId)!;
+      if (
+        isTransientRowFailure(row) ||
+        override.get(component.id) !== rowId
+      )
+        return true;
+      substituted.push(
+        rowSubstitution(document, component, rowId, 'failed', row.failure.reason)
+      );
+      return false;
+    }
+  );
+  if (parts.length === 0) return { error: null, substituted };
   const transient = parts.map(({ rowId }) => rows.failed.get(rowId)!);
   if (transient.every(isTransientRowFailure))
-    return transient[0]!.failure.error as ConfigurationRowSolveTransientError;
-  return new Error(
-    failedPinRefusal(
-      'Export refused',
-      document,
-      parts.map(({ component, rowId }) => ({
-        name: component.name,
-        rowId,
-        reason: rows.failed.get(rowId)!.failure.reason
-      }))
+    return {
+      error: transient[0]!.failure.error as ConfigurationRowSolveTransientError,
+      substituted
+    };
+  return {
+    error: new PinnedRowRefusalError(
+      failedPinRefusal(
+        'Export refused',
+        document,
+        parts.map(({ component, rowId }) => ({
+          name: component.name,
+          rowId,
+          reason: rows.failed.get(rowId)!.failure.reason
+        }))
+      ),
+      parts.flatMap(({ component, rowId }) => {
+        const row = rows.failed.get(rowId)!;
+        return isTransientRowFailure(row)
+          ? []
+          : [
+              rowSubstitution(
+                document,
+                component,
+                rowId,
+                'failed',
+                row.failure.reason
+              )
+            ];
+      }),
+      { cause: rows.failed.get(parts[0]!.rowId)!.failure.error }
     ),
-    { cause: rows.failed.get(parts[0]!.rowId)!.failure.error }
+    substituted
+  };
+}
+
+/**
+ * #2463: the parts an export was told to write using the active
+ * configuration (`ExactExportTarget.activeRowFor`), each by the row it
+ * names: a part pinned elsewhere now is not substituted.
+ */
+type RowOverrideSet = ReadonlyMap<string, string>;
+
+const NO_ROW_OVERRIDE: RowOverrideSet = new Map();
+
+function rowOverrideSet(
+  override: readonly ActiveRowOverride[] | undefined
+): RowOverrideSet {
+  return override && override.length > 0
+    ? new Map(override.map(({ componentId, rowId }) => [componentId, rowId]))
+    : NO_ROW_OVERRIDE;
+}
+
+/** #2463: `component`, pinned to `rowId`, as an export substitutes it. */
+function rowSubstitution(
+  document: ProjectDocument,
+  component: Pick<AssemblyComponent, 'id' | 'name'>,
+  rowId: string,
+  kind: RowSubstitution['kind'],
+  reason: string
+): RowSubstitution {
+  const rows = document.configurations?.rows ?? [];
+  const activeRowId = document.configurations?.activeRowId;
+  return {
+    componentId: component.id,
+    componentName: component.name,
+    rowId,
+    rowName: rows.find((row) => row.id === rowId)?.name ?? rowId,
+    activeRowName:
+      rows.find((row) => row.id === activeRowId)?.name ?? 'the model',
+    kind,
+    reason
+  };
+}
+
+/**
+ * #2463: a mesh export may be told which parts to write using the active
+ * configuration (`activeRowFor`), and says which it did (`onSubstituted`).
+ */
+export interface MeshRowOverrideOptions {
+  activeRowFor?: readonly ActiveRowOverride[];
+  onSubstituted?(substitutions: readonly RowSubstitution[]): void;
+}
+
+/** Why a stand-in row refuses an export, in the refusal's words. */
+const STAND_IN_ROW_REASON =
+  'a feature failed to rebuild in it. Fix or suppress the failed feature in that configuration to export it';
+
+/**
+ * #2463: what an export of `scope` makes of the parts pinned to rows that
+ * cannot be built (`AssemblyExportRows`): the draw it writes from, the parts
+ * the user chose to write using the active configuration, and the stand-in
+ * parts still refusing it, which the user may choose to substitute.
+ *
+ * A part pinned to a failed row refuses the export (`failedPinError`),
+ * offering every non-transient such part and every stand-in part in scope.
+ * A substituted part is left out of the draw: the file takes it as the
+ * model has it, in the active configuration, like a part that follows it.
+ */
+function pinnedRowGate(
+  document: ProjectDocument,
+  build: ExactBuildResult,
+  rows: AssemblyExportRows,
+  scope: readonly BodyId[] | undefined,
+  override: RowOverrideSet,
+  failures?: ExactExportFailureReader
+): {
+  draw: AssemblyRowDraw;
+  substituted: RowSubstitution[];
+  standInSubstitutable: RowSubstitution[];
+} {
+  const pinned = failedPinError(document, build, rows, scope, override);
+  let draw = assemblyExportDraw(document, build, rows, failures);
+  const substituted = [...pinned.substituted];
+  const standIns: RowSubstitution[] = [];
+  const seen = new Set<string>();
+  for (const [, part] of assemblyExportRowEntries(draw, scope)) {
+    const row = rows.built.get(part.rowId);
+    if (
+      !row?.standIn ||
+      row.waiting ||
+      seen.has(part.componentId) ||
+      part.liveBodyId === null ||
+      part.rowBodyId === null ||
+      row.meshes.has(part.rowBodyId) ||
+      !row.solids.has(part.rowBodyId)
+    )
+      continue;
+    seen.add(part.componentId);
+    const said = rowSubstitution(
+      document,
+      { id: part.componentId, name: part.componentName },
+      part.rowId,
+      'stand-in',
+      STAND_IN_ROW_REASON
+    );
+    if (override.get(part.componentId) === part.rowId) substituted.push(said);
+    else standIns.push(said);
+  }
+  if (pinned.error instanceof PinnedRowRefusalError)
+    throw new PinnedRowRefusalError(
+      pinned.error.message,
+      [...pinned.error.substitutable, ...standIns],
+      { cause: pinned.error.cause }
+    );
+  if (pinned.error) throw pinned.error;
+  const left = new Set(
+    substituted
+      .filter((part) => part.kind === 'stand-in')
+      .map((part) => part.componentId)
   );
+  if (left.size > 0)
+    draw = assemblyExportDraw(document, build, rows, failures, left);
+  return { draw, substituted, standInSubstitutable: standIns };
 }
 
 /** `text` as a sentence: a full stop at its end. */
@@ -2275,6 +2455,8 @@ interface RowWrittenParts {
   /** Mesh-reference parts drawn from a row, by every id they answer to. */
   meshes: Map<BodyId, AssemblyRowDrawnPart>;
   refusal: string | null;
+  /** #2463: the refusal is of parts whose row only stood in. */
+  standIn: boolean;
 }
 
 function rowWrittenParts(
@@ -2325,13 +2507,19 @@ function rowWrittenParts(
             rowId: part.rowId,
             reason: rows.built.get(part.rowId)!.waiting
               ? 'it is still waiting on a font or an imported file. Try again in a moment'
-              : 'a feature failed to rebuild in it. Fix or suppress the failed feature in that configuration to export it'
+              : STAND_IN_ROW_REASON
           }))
         )
       : unwritable.length > 0
         ? assemblyExportRowRefusal(document, unwritable)
         : null;
-  return { solids, writtenAs, meshes, refusal };
+  return {
+    solids,
+    writtenAs,
+    meshes,
+    refusal,
+    standIn: unfinished.length > 0
+  };
 }
 
 /** The bodies an export writes, and the row solids some of them take. */
@@ -2339,6 +2527,8 @@ interface ExportBodies {
   bodyIds: BodyId[];
   /** By the model body id each is written under (`rowWrittenParts`). */
   rowSolids: ReadonlyMap<BodyId, RowWrittenBody>;
+  /** #2463: the parts written using the active configuration. */
+  substitutions: readonly RowSubstitution[];
 }
 
 const NO_ROW_SOLIDS: ReadonlyMap<BodyId, RowWrittenBody> = new Map();
@@ -2365,17 +2555,19 @@ function assemblyExportBodyIds(
   rows: AssemblyExportRows | null,
   bodyIds: readonly BodyId[],
   /** A whole-model export: every part Assemble draws is in it. */
-  wholeModel = false
+  wholeModel = false,
+  /** #2463: the parts to write using the active configuration. */
+  override: RowOverrideSet = NO_ROW_OVERRIDE
 ): ExportBodies {
-  if (!rows) return { bodyIds: [...bodyIds], rowSolids: NO_ROW_SOLIDS };
-  const pinned = failedPinError(
+  if (!rows)
+    return { bodyIds: [...bodyIds], rowSolids: NO_ROW_SOLIDS, substitutions: [] };
+  const { draw, substituted, standInSubstitutable } = pinnedRowGate(
     document,
     build,
     rows,
-    wholeModel ? undefined : bodyIds
+    wholeModel ? undefined : bodyIds,
+    override
   );
-  if (pinned) throw pinned;
-  const draw = assemblyExportDraw(document, build, rows);
   const written = rowWrittenParts(
     document,
     rows,
@@ -2383,7 +2575,10 @@ function assemblyExportBodyIds(
     wholeModel ? undefined : bodyIds,
     false
   );
-  if (written.refusal !== null) throw new Error(written.refusal);
+  if (written.refusal !== null)
+    throw written.standIn
+      ? new PinnedRowRefusalError(written.refusal, standInSubstitutable)
+      : new Error(written.refusal);
   const out: BodyId[] = [];
   for (const bodyId of wholeModel
     ? [...bodyIds, ...written.solids.keys()]
@@ -2392,7 +2587,7 @@ function assemblyExportBodyIds(
     const as = written.writtenAs.get(bodyId) ?? bodyId;
     if (!out.includes(as)) out.push(as);
   }
-  return { bodyIds: out, rowSolids: written.solids };
+  return { bodyIds: out, rowSolids: written.solids, substitutions: substituted };
 }
 
 /**
@@ -2410,7 +2605,12 @@ function assemblyExportDraw(
    * #2254: says which feature's failure in a part's own row left the part
    * unbuilt (`AssemblyRowDraw.failed`), from that row's build report.
    */
-  failures?: ExactExportFailureReader
+  failures?: ExactExportFailureReader,
+  /**
+   * #2463: parts the export writes using the active configuration: drawn
+   * as the model has them, like a part that follows it.
+   */
+  substituted?: ReadonlySet<string>
 ): AssemblyRowDraw {
   const live = exportBuiltBody(build);
   const rowOf = new Map(
@@ -2432,7 +2632,9 @@ function assemblyExportDraw(
               : null;
           }
         : undefined
-    ).filter((part) => !part.pending)
+    ).filter(
+      (part) => !part.pending && !substituted?.has(part.componentId)
+    )
   );
 }
 
@@ -2476,6 +2678,10 @@ interface ExactExportSelection {
   meshes: { bodyId: BodyId; name: string }[];
   /** Why no writer has a file to write, or null. */
   refusal: string | null;
+  /** #2463: with `refusal`, the parts the user may choose to substitute. */
+  substitutable?: readonly RowSubstitution[];
+  /** #2463: the parts written using the active configuration. */
+  substitutions?: readonly RowSubstitution[];
   /** A scoped body the build holds nothing for, and no failure explains. */
   unbuilt: BodyId | null;
   /** What the build's failures keep out or mark, with a reader. */
@@ -2525,20 +2731,28 @@ function exactExportSelectionIn(
   build: ExactBuildResult,
   rows: AssemblyExportRows | null,
   scope: readonly BodyId[] | undefined,
-  failures: ExactExportFailureReader | undefined
+  failures: ExactExportFailureReader | undefined,
+  /** #2463: the parts to write using the active configuration. */
+  override: RowOverrideSet = NO_ROW_OVERRIDE
 ): ExactExportSelection {
-  const refuse = (refusal: string): ExactExportSelection => ({
+  const refuse = (
+    refusal: string,
+    substitutable?: readonly RowSubstitution[]
+  ): ExactExportSelection => ({
     bodyIds: [],
     meshes: [],
     refusal,
+    ...(substitutable?.length ? { substitutable } : {}),
     unbuilt: null,
     heldOutNote: null
   });
-  const pinned = rows ? failedPinError(document, build, rows, scope) : null;
-  if (pinned) throw pinned;
-  const draw = rows
-    ? assemblyExportDraw(document, build, rows, failures)
+  const gate = rows
+    ? pinnedRowGate(document, build, rows, scope, override, failures)
     : null;
+  const draw = gate?.draw ?? null;
+  const substitutions = gate?.substituted.length
+    ? { substitutions: gate.substituted }
+    : {};
   const requested = scope
     ? [...new Set(scope)]
     : [
@@ -2566,7 +2780,11 @@ function exactExportSelectionIn(
     draw && rows
       ? rowWrittenParts(document, rows, draw, requested, true)
       : null;
-  if (written?.refusal) return refuse(written.refusal);
+  if (written?.refusal)
+    return refuse(
+      written.refusal,
+      written.standIn ? gate?.standInSubstitutable : undefined
+    );
   const fromRow = written?.meshes ?? new Map<BodyId, AssemblyRowDrawnPart>();
   const writtenAs = written?.writtenAs ?? new Map<BodyId, BodyId>();
   const rowSolids = written?.solids ?? NO_ROW_SOLIDS;
@@ -2625,6 +2843,7 @@ function exactExportSelectionIn(
       unbuilt: unbuilt[0] ?? null,
       heldOutNote: null,
       rowSolids,
+      ...substitutions,
       ...(draw ? { rowRemoved: draw.removed } : {})
     };
   // A whole-model export owes a note for every body the document records
@@ -2677,6 +2896,7 @@ function exactExportSelectionIn(
     refusal: null,
     unbuilt: unbuilt.find((bodyId) => !omitted.has(bodyId)) ?? null,
     rowSolids,
+    ...substitutions,
     ...(draw ? { rowRemoved: draw.removed } : {}),
     failures: said(first),
     heldOutNote: first.heldOutNote,
@@ -2712,7 +2932,10 @@ function exactExportPlanOf(
     refusal,
     rowName
   });
-  if (selection.refusal !== null) return refuse(selection.refusal);
+  if (selection.refusal !== null)
+    return selection.substitutable
+      ? { ...refuse(selection.refusal), substitutable: selection.substitutable }
+      : refuse(selection.refusal);
   if (selection.unbuilt !== null)
     return refuse(`Body ${selection.unbuilt} has no exact geometry.`);
   const meshReferences = selection.meshes.map((mesh) => mesh.name);
@@ -2730,7 +2953,10 @@ function exactExportPlanOf(
     note: meshReferenceOmissionMessage(meshReferences),
     refusal: null,
     rowName,
-    ...(selection.failures ? { failures: selection.failures } : {})
+    ...(selection.failures ? { failures: selection.failures } : {}),
+    ...(selection.substitutions
+      ? { substitutions: selection.substitutions }
+      : {})
   };
 }
 
@@ -3293,7 +3519,12 @@ function writeStepBodies(
     fileName: options.fileName ?? `${document.name}.step`,
     timestamp: options.timestamp ?? stepTimestamp(new Date()),
     solids: exportSolidLabels(document, bodies),
-    ...(options.protocol ? { protocol: options.protocol } : {})
+    ...(options.protocol ? { protocol: options.protocol } : {}),
+    // #2463: each part written using the active configuration, named in
+    // the header's file description.
+    ...(options.description?.length
+      ? { description: options.description }
+      : {})
   };
   const assembly = exportAssembly(
     document,
@@ -8557,12 +8788,21 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
   ): Promise<ExactExportResult> {
     const units = options.units ?? 'mm';
     const io = await loadRemusTranslators();
+    const records = await substitutionRecords(target.activeRowFor);
     return this.withExactExportPlan(
       document,
       target,
       options,
       (plan, written, kernel, build, rowSolids) => {
-        if (plan.refusal !== null) throw new Error(plan.refusal);
+        if (plan.refusal !== null)
+          throw new PinnedRowRefusalError(
+            plan.refusal,
+            plan.substitutable ?? []
+          );
+        // #2463: what the file records of the parts it writes using the
+        // active configuration (only a target that chose some has any).
+        const recorded =
+          records?.rowSubstitutionLines(plan.substitutions ?? []) ?? [];
         if (format === 'step') {
           const report = writeStepBodies(
             kernel,
@@ -8577,35 +8817,45 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               false,
               rowSolids
             ),
-            options,
+            { ...options, description: recorded },
             build,
             rowSolids
           );
           return { plan, format, report };
         }
+        const report = this.writeIgesBodies(
+          kernel,
+          io,
+          written,
+          this.exportBodySolidsFor(
+            kernel,
+            build,
+            written,
+            plan.bodyIds,
+            units,
+            true,
+            rowSolids
+          ),
+          units,
+          options.fileName
+        );
         return {
           plan,
           format,
-          report: this.writeIgesBodies(
-            kernel,
-            io,
-            written,
-            this.exportBodySolidsFor(
-              kernel,
-              build,
-              written,
-              plan.bodyIds,
-              units,
-              true,
-              rowSolids
-            ),
-            units,
-            options.fileName
-          )
+          report:
+            records && recorded.length > 0
+              ? {
+                  ...report,
+                  text: records.recordIgesStartLines(report.text, recorded)
+                }
+              : report
         };
       },
       (plan) => {
-        throw new Error(plan.refusal!);
+        throw new PinnedRowRefusalError(
+          plan.refusal!,
+          plan.substitutable ?? []
+        );
       }
     );
   }
@@ -8645,14 +8895,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           selection.rowSolids ?? NO_ROW_SOLIDS
         );
       },
-      (refusal, rowName, transient) =>
+      (refusal, rowName, transient, substitutable) =>
         refused({
           bodyIds: [],
           meshReferences: [],
           note: null,
           refusal,
           rowName,
-          ...(transient ? { transient: true as const } : {})
+          ...(transient ? { transient: true as const } : {}),
+          ...(substitutable?.length ? { substitutable } : {})
         })
     );
   }
@@ -8762,7 +9013,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         build: ExactBuildResult;
       }
     ) => T,
-    refused: (refusal: string, rowName: string | null, transient?: boolean) => T
+    refused: (
+      refusal: string,
+      rowName: string | null,
+      transient?: boolean,
+      /** #2463: the parts the user may choose to substitute. */
+      substitutable?: readonly RowSubstitution[]
+    ) => T
   ): Promise<T> {
     const table = source.configurations;
     const row =
@@ -8778,7 +9035,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       return refused(
         row && !transient ? exactExportRowRefusal(row.name, text) : text,
         rowName,
-        transient
+        transient,
+        row ? undefined : substitutableOf(error)
       );
     };
     if (row) {
@@ -8844,7 +9102,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           build,
           rows,
           scope,
-          options.failures
+          options.failures,
+          rowOverrideSet(target.activeRowFor)
         );
         state.planned = true;
         return operate(selection, {
@@ -9552,7 +9811,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     document: ProjectDocument,
     requested: BodyId[],
     deflection: number = STL_EXPORT_DEFLECTION,
-    options: MeshExportTolerances = {}
+    options: MeshExportTolerances & MeshRowOverrideOptions = {}
   ): Promise<string> {
     const rows = await this.assemblyExportRows(document, requested);
     const units = options.units ?? 'mm';
@@ -9560,13 +9819,19 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // The deflection is physical millimetres; the solids are in `units`.
     const unitDeflection = deflection / millimetresPerUnit(units);
     const io = await loadRemusTranslators();
+    const records = await substitutionRecords(options.activeRowFor);
     return this.withExportBuild(document, (kernel, build) => {
-      const { bodyIds, rowSolids } = assemblyExportBodyIds(
+      const { bodyIds, rowSolids, substitutions } = assemblyExportBodyIds(
         document,
         build,
         rows,
-        requested
+        requested,
+        false,
+        rowOverrideSet(options.activeRowFor)
       );
+      // #2463: STL keeps no record a reader reads, so nothing may stand in.
+      if (records && substitutions.length > 0)
+        throw new Error(records.unrecordedSubstitutionRefusal('stl-ascii'));
       const referenceMeshes = this.referenceExportMeshes(
         kernel,
         build,
@@ -9638,7 +9903,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
        * return a ZIP holding `<stem>.obj` and `<stem>.mtl`.
        */
       objMaterials?: { stem: string };
-    } & MeshExportTolerances
+    } & MeshExportTolerances &
+      MeshRowOverrideOptions
   ): Promise<Uint8Array<ArrayBuffer>> {
     const { format, deflection } = options;
     if (!Number.isFinite(deflection) || deflection <= 0) {
@@ -9652,20 +9918,31 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       return new TextEncoder().encode(
         await this.exportStl(document, requested, deflection, {
           units,
-          ...(angular === null ? {} : { angularTolerance: angular })
+          ...(angular === null ? {} : { angularTolerance: angular }),
+          ...(options.activeRowFor
+            ? { activeRowFor: options.activeRowFor }
+            : {})
         })
       );
     }
     const rows = await this.assemblyExportRows(document, requested);
     const unitDeflection = deflection / millimetresPerUnit(units);
     const io = await loadRemusTranslators();
+    const records = await substitutionRecords(options.activeRowFor);
     return this.withExportBuild(document, (kernel, build) => {
-      const { bodyIds, rowSolids } = assemblyExportBodyIds(
+      const { bodyIds, rowSolids, substitutions } = assemblyExportBodyIds(
         document,
         build,
         rows,
-        requested
+        requested,
+        false,
+        rowOverrideSet(options.activeRowFor)
       );
+      // #2463: only 3MF records the parts written using the active
+      // configuration (its metadata); no other mesh format may hold one.
+      if (records && substitutions.length > 0 && format !== '3mf')
+        throw new Error(records.unrecordedSubstitutionRefusal(format));
+      if (substitutions.length > 0) options.onSubstituted?.(substitutions);
       const meshes =
         format === 'stl-binary'
           ? this.referenceExportMeshes(
@@ -9756,10 +10033,18 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // 3MF objects carry their body's name and display colour.
       return format === '3mf'
         ? sanitizeThreeMf(bytes, (model) =>
-            labelThreeMfObjects(
-              declareThreeMfUnit(sanitizeThreeMfModel(model), units),
-              exportSolidLabels(document, grouped)
-            )
+            records
+              ? records.recordThreeMfRowSubstitution(
+                  labelThreeMfObjects(
+                    declareThreeMfUnit(sanitizeThreeMfModel(model), units),
+                    exportSolidLabels(document, grouped)
+                  ),
+                  records.rowSubstitutionLines(substitutions)
+                )
+              : labelThreeMfObjects(
+                  declareThreeMfUnit(sanitizeThreeMfModel(model), units),
+                  exportSolidLabels(document, grouped)
+                )
           )
         : format === 'stl-binary'
           ? sanitizeBinaryStl(bytes)

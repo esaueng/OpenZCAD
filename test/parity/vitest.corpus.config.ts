@@ -78,6 +78,9 @@ export default defineConfig({
           REPO_ROOT
         )
       ),
+      '@openzcad/kernel-adapter/row-substitution': fileURLToPath(
+        new URL('packages/kernel-adapter/src/row-substitution.ts', REPO_ROOT)
+      ),
       ...workspaceAliases,
       'cloudflare:workers': fileURLToPath(
         new URL('test/cloudflare-workers.mock.ts', REPO_ROOT)

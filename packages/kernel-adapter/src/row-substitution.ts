@@ -1,0 +1,110 @@
+/**
+ * #2463 (PR 4): an export the user explicitly chose to write with the
+ * active configuration in place of a part's pinned row that cannot be
+ * built. This module holds what the kernel, the worker and the app share,
+ * and no kernel code: the app imports it from lazy chunks only.
+ *
+ * The choice is never made for the user and never remembered: each export
+ * that wants it names the parts (`ActiveRowOverride`), and the kernel
+ * substitutes only those of them that would otherwise refuse that export.
+ * A part named whose row now builds is written from its row, as always.
+ */
+
+/** One part the user chose to export using the active configuration. */
+export interface ActiveRowOverride {
+  /** The assembly part. */
+  componentId: string;
+  /** The row it is pinned to; the choice lapses if the pin changed. */
+  rowId: string;
+}
+
+/**
+ * A part an export wrote (or would write) with the active configuration's
+ * geometry instead of its pinned row's: named in the refusal that offers the
+ * choice, in the dialog that confirms it, and in the file itself.
+ */
+export interface RowSubstitution {
+  componentId: string;
+  /** The part's name, as Assemble shows it. */
+  componentName: string;
+  /** The row the part is pinned to. */
+  rowId: string;
+  rowName: string;
+  /** The configuration whose geometry the file holds instead. */
+  activeRowName: string;
+  /**
+   * `failed`: the row cannot be applied, solved or built. `stand-in`: it
+   * built only around a feature that failed in it.
+   */
+  kind: 'failed' | 'stand-in';
+  /** Why the row cannot be exported, in the refusal's words. */
+  reason: string;
+}
+
+/**
+ * An export refused because parts in it are pinned to rows that cannot be
+ * built: its message is the refusal as before, and `substitutable` the parts
+ * the user may choose to export using the active configuration instead.
+ */
+export class PinnedRowRefusalError extends Error {
+  readonly substitutable: readonly RowSubstitution[];
+  constructor(
+    message: string,
+    substitutable: readonly RowSubstitution[],
+    options?: { cause?: unknown }
+  ) {
+    super(message, options);
+    this.name = 'PinnedRowRefusalError';
+    this.substitutable = substitutable;
+  }
+}
+
+/** The parts an error offers to substitute, or none. */
+export function substitutableOf(error: unknown): readonly RowSubstitution[] {
+  const parts = (error as { substitutable?: unknown } | null)?.substitutable;
+  return Array.isArray(parts) ? (parts as RowSubstitution[]) : [];
+}
+
+/** The override that substitutes exactly `parts`. */
+export function overrideFor(
+  parts: readonly RowSubstitution[]
+): ActiveRowOverride[] {
+  return parts.map(({ componentId, rowId }) => ({ componentId, rowId }));
+}
+
+/** What a part's pinned row is, in a file's plain words. */
+function rowState(kind: RowSubstitution['kind']): string {
+  return kind === 'failed'
+    ? 'which cannot be built'
+    : 'where a feature failed to rebuild';
+}
+
+/**
+ * One line a file records for one substituted part, in plain ASCII quotes
+ * so every format can carry it: "Boss: pinned to configuration "Large",
+ * which cannot be built; exported using the active configuration "Small"."
+ */
+export function rowSubstitutionLine(part: RowSubstitution): string {
+  return `${part.componentName}: pinned to configuration "${part.rowName}", ${rowState(part.kind)}; exported using the active configuration "${part.activeRowName}".`;
+}
+
+/** The heading a file's substitution record opens with. */
+export const ROW_SUBSTITUTION_HEADING =
+  'Configuration substitution: exported using the active configuration in place of a pinned configuration that cannot be built.';
+
+/** The lines a file records: the heading, then one line per part. */
+export function rowSubstitutionLines(
+  parts: readonly RowSubstitution[]
+): string[] {
+  return parts.length === 0
+    ? []
+    : [ROW_SUBSTITUTION_HEADING, ...parts.map(rowSubstitutionLine)];
+}
+
+/** The parts, as a sentence: "Boss (Large)", "Boss (Large) and Peg (Wide)". */
+export function rowSubstitutionList(parts: readonly RowSubstitution[]): string {
+  const said = parts.map((part) => `${part.componentName} (${part.rowName})`);
+  return said.length <= 1
+    ? (said[0] ?? '')
+    : `${said.slice(0, -1).join(', ')} and ${said.at(-1)!}`;
+}

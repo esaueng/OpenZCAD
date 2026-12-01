@@ -20,6 +20,10 @@ export interface ExactExportControls {
   scopeLabel: string | null;
 }
 
+/** #2463: said after a refusal the export dialog can answer. */
+export const EXACT_EXPORT_SUBSTITUTE_HINT =
+  'Export to choose whether to use the active configuration for them.';
+
 /** Said for the moment between an entry point opening and its plan. */
 export const EXACT_EXPORT_CHECKING = 'Checking…';
 
@@ -73,6 +77,14 @@ export function exactExportControls(
     };
   const { plan } = state;
   if (plan.refusal === null && plan.note === null) return null;
+  // #2463: a refusal the user may answer by exporting parts using the
+  // active configuration leaves STEP and IGES on: the click asks.
+  if (plan.substitutable?.length)
+    return {
+      unavailableReason: null,
+      note: `${plan.refusal} ${EXACT_EXPORT_SUBSTITUTE_HINT}`,
+      scopeLabel: null
+    };
   return {
     unavailableReason: plan.refusal,
     note: plan.refusal === null ? plan.note : null,
@@ -239,8 +251,8 @@ export async function runExactExportClick<M>(input: {
   request: ExactExportRequest;
   /** The module that writes the file, imported on demand. */
   load: () => PromiseLike<M>;
-  /** Says the plan's refusal. */
-  refuse: (reason: string) => void;
+  /** Says the plan's refusal; `plan` may offer a substitution (#2463). */
+  refuse: (reason: string, plan: ExactExportPlan) => void;
   /** Says why the module could not be loaded. */
   unloaded: (error: unknown) => void;
   /** Starts the export job of the click's `request` with the module. */
@@ -257,7 +269,7 @@ export async function runExactExportClick<M>(input: {
   // again, and says what stops it.
   if (read.status === 'plan' && read.plan.refusal !== null) {
     if (!click.current()) return 'left';
-    input.refuse(read.plan.refusal);
+    input.refuse(read.plan.refusal, read.plan);
     return 'refused';
   }
   const loaded = await click.step(input.load);

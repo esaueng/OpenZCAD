@@ -371,6 +371,11 @@ import type {
   UnitsConversionPreparation
 } from '@openzcad/kernel-adapter/exact';
 import type {
+  ActiveRowOverride,
+  RowSubstitution
+} from '@openzcad/kernel-adapter/row-substitution';
+import type { RowOverrideOffer } from './components/RowOverrideDialog';
+import type {
   ArtifactKind,
   AccountDeletionScope,
   ArtifactRecord,
@@ -2006,6 +2011,11 @@ const LazyConvertUnitsDialog = lazyWithStaleChunkNotice(() =>
     default: module.ConvertUnitsDialog
   }))
 );
+const LazyRowOverrideDialog = lazyWithStaleChunkNotice(() =>
+  import('./components/RowOverrideDialog').then((module) => ({
+    default: module.RowOverrideDialog
+  }))
+);
 /**
  * The edit panel, which only exists while something is being edited.
  *
@@ -2181,6 +2191,7 @@ const ShaprImportDialog = withSuspense(LazyShaprImportDialog);
 
 const ImportUnitsDialog = withSuspense(LazyImportUnitsDialog);
 const ConvertUnitsDialog = withSuspense(LazyConvertUnitsDialog);
+const RowOverrideDialog = withSuspense(LazyRowOverrideDialog);
 
 function Inspector(props: ComponentProps<typeof LazyInspector>) {
   return (
@@ -3953,6 +3964,14 @@ export function App() {
    */
   const [convertUnitsStored, setConvertUnitsStored] =
     useState<UnitSystem | null>(null);
+  /**
+   * #2463: an export refused for parts pinned to a row that cannot be
+   * built, offered to the user once to export using the active
+   * configuration. Never kept past that one export.
+   */
+  const [rowOverride, setRowOverride] = useState<RowOverrideOffer | null>(
+    null
+  );
   /**
    * Its "Convert a copy" run. Held here, not in the dialog: opening the copy
    * shows the opening screen in place of the workspace, dialog included.
@@ -23781,9 +23800,13 @@ export function App() {
        * notes, and the card waits to be read.
        */
       shellWarnings?: readonly string[];
+      /** #2463: the parts written using the active configuration. */
+      substitutions?: readonly RowSubstitution[] | undefined;
     }>;
     /** The status once the file is saved, when not the export's own. */
     completed?(bodies: string): string;
+    /** #2463: hears the export's refusal, to offer a substitution. */
+    refused?(error: unknown): void;
     /**
      * What the job writes. Another configuration row's bodies are the
      * kernel's to list, so the active row's own scope never stops its job.
@@ -23884,8 +23907,16 @@ export function App() {
       const shellWarnings = produced.shellWarnings ?? [];
       const shellNote = exportShellNote(shellWarnings);
       const shellClause = exportShellClause(shellWarnings);
+      // #2463: the parts the file holds as in the active configuration,
+      // which it records.
+      const substituted = produced.substitutions?.length
+        ? `Exported using the active configuration for ${produced.substitutions
+            .map((part) => `${part.componentName} (${part.rowName})`)
+            .join(', ')}, as the file records.`
+        : null;
       const said = [
         outcome,
+        substituted,
         pmiNote,
         shellNote,
         failures?.note ?? null,
@@ -23899,6 +23930,7 @@ export function App() {
       // The activity card says the file is partial or built from retained
       // geometry, not a plain success; the status names which.
       const caveats = [
+        substituted && 'active configuration substituted',
         shellClause,
         meshesLeftOut > 0
           ? `${countLabel(meshesLeftOut, 'mesh reference', 'mesh references')} not exported`
@@ -23911,6 +23943,7 @@ export function App() {
       ].filter((part) => part);
       sink.finish({
         tone:
+          substituted ||
           pmiNote ||
           shellNote ||
           meshesLeftOut > 0 ||
@@ -23933,6 +23966,7 @@ export function App() {
       const message = errorMessage(error, `${input.label} export failed.`);
       setStatus(message);
       sink.finish({ tone: 'error', message });
+      input.refused?.(error);
     } finally {
       finishImportAbort(abort);
     }
@@ -24251,11 +24285,15 @@ export function App() {
     write: (
       ready: { request: ExactExportRequest; target: ExportTarget },
       module: M
-    ) => Promise<void>
+    ) => Promise<void>,
+    /** #2463: the parts the user chose to write using the active row. */
+    activeRowFor?: ActiveRowOverride[]
   ): Promise<void> {
     if (previewBlocksLiveOutput(output) || exportBlockedByUpdate()) return;
     const row = rowId === undefined ? shownExportRowId : rowId;
-    const request = exactExportRequest(row);
+    const asked = exactExportRequest(row);
+    const request =
+      asked && activeRowFor ? { ...asked, activeRowFor } : asked;
     const reason = exactExportSyncReason(row);
     if (!managerRef.current) return;
     if (!doc || !request || reason !== null) {
@@ -24283,7 +24321,16 @@ export function App() {
       ensure: exactPlans.ensure,
       request,
       load,
-      refuse: (refusal) => setStatus(refusal, { refusal: true }),
+      refuse: (refusal, plan) => {
+        setStatus(refusal, { refusal: true });
+        if (!activeRowFor)
+          offerRowOverride(
+            output === 'export-iges' ? 'IGES' : 'STEP',
+            refusal,
+            plan.substitutable,
+            (chosen) => void runExactExport(output, rowId, load, write, chosen)
+          );
+      },
       unloaded: (error) =>
         setStatus(
           errorMessage(
@@ -24359,7 +24406,8 @@ export function App() {
             document: request.document,
             bodyIds: target.bodyIds,
             allShownBodies: target.allShownBodies,
-            rowId: request.rowId
+            rowId: request.rowId,
+            activeRowFor: request.activeRowFor
           },
           fileName: `${exportStemFor(target.rowName)}.igs`,
           units: exportUnitsFor(units),
@@ -24412,6 +24460,9 @@ export function App() {
             ...(allShownBodies ? { allShownBodies: true } : {}),
             ...(request.rowId !== null ? { rowId: request.rowId } : {}),
             ...(bodySelection ? { bodySelection: true } : {}),
+            ...(request.activeRowFor
+              ? { activeRowFor: [...request.activeRowFor] }
+              : {}),
             fileName,
             units: exportUnitsFor(request.document.units),
             stepProtocol: appSettingsRef.current.files.stepProtocol
@@ -24435,10 +24486,32 @@ export function App() {
           ...(result.meshReferenceNote
             ? { meshReferenceNote: result.meshReferenceNote }
             : {}),
-          ...(result.scope ? { scope: result.scope } : {})
+          ...(result.scope ? { scope: result.scope } : {}),
+          substitutions: result.substitutions
         };
       }
     });
+  }
+
+  /**
+   * #2463: offers to export once more using the active configuration for
+   * `parts`, the parts an export of `format` was refused for (none: no
+   * offer). `again` runs that export with exactly those parts chosen.
+   */
+  function offerRowOverride(
+    format: string,
+    refusal: string,
+    parts: readonly RowSubstitution[] | undefined,
+    again: (activeRowFor: ActiveRowOverride[]) => void
+  ) {
+    if (parts?.length)
+      setRowOverride({
+        format,
+        refusal,
+        parts,
+        confirm: () =>
+          again(parts.map(({ componentId, rowId }) => ({ componentId, rowId })))
+      });
   }
 
   /**
@@ -24449,7 +24522,9 @@ export function App() {
   function handleExportMesh(
     format: MeshExportDialogFormat,
     deflection: number,
-    tolerances: MeshExportDialogOptions = {}
+    tolerances: MeshExportDialogOptions = {},
+    /** #2463: the parts the user chose to write using the active row. */
+    activeRowFor?: ActiveRowOverride[]
   ) {
     const target = readyExportTarget('export-mesh', exportRowId);
     if (!target || !doc) {
@@ -24479,7 +24554,19 @@ export function App() {
           stemOf: exportStemFor,
           setStatus,
           runExportJob,
-          exportModel: geometry.exportModel
+          exportModel: geometry.exportModel,
+          ...(activeRowFor
+            ? { activeRowFor }
+            : {
+                offer: (refusal, parts) =>
+                  offerRowOverride(
+                    MESH_EXPORT_FILE_INFO[format].label,
+                    refusal,
+                    parts,
+                    (chosen) =>
+                      handleExportMesh(format, deflection, tolerances, chosen)
+                  )
+              })
         }),
       fail: (error) =>
         setStatus(
@@ -46905,6 +46992,12 @@ export function App() {
                 onClose={() => setDismissedAccountConflict(accountConflict)}
               />
             )}
+          {rowOverride && (
+            <RowOverrideDialog
+              offer={rowOverride}
+              onClose={() => setRowOverride(null)}
+            />
+          )}
           {convertUnitsStored && (
             <ConvertUnitsDialog
               stored={doc?.units ?? convertUnitsStored}

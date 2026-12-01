@@ -109,6 +109,12 @@ export function sheetPageToSvg(
     // Sheet names come from saved documents; only text an XML parser
     // accepts goes into the file (the same rule as the page's own text).
     `<title>${escapeXml(sheetSafeText(title))}</title>`,
+    // #2463: the views drawn using the active configuration, for a reader.
+    ...(page.substitution?.length
+      ? [
+          `<desc>${escapeXml(page.substitution.map(sheetSafeText).join('\n'))}</desc>`
+        ]
+      : []),
     `<rect width="${num(page.widthMm)}" height="${num(h)}" fill="#ffffff"/>`
   ];
   for (const image of page.images ?? []) {
@@ -312,7 +318,12 @@ export function sheetPageToPdf(
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>',
     ...xobjects.map((entry) => entry.object),
-    `<< /Title ${pdfString(sheetSafeText(title))} /Producer (OpenZCAD) >>`
+    `<< /Title ${pdfString(sheetSafeText(title))}${
+      // #2463: the views drawn using the active configuration.
+      page.substitution?.length
+        ? ` /Subject ${pdfString(page.substitution.map(sheetSafeText).join(' '))} /Keywords (configuration substitution)`
+        : ''
+    } /Producer (OpenZCAD) >>`
   ];
   // Every character is one Latin-1 byte (strings escape the rest), so byte
   // offsets are string lengths.
@@ -465,5 +476,15 @@ export function sheetPageToDxf(page: SheetPage): string {
     ),
     ...(page.texts.length > 0 ? [DXF_TEXT_LAYER] : [])
   ];
-  return writeDxf(entities, { units: 'mm', layers });
+  const dxf = writeDxf(entities, { units: 'mm', layers });
+  // #2463: the views drawn using the active configuration, as DXF comments
+  // (group 999) ahead of the header, beside the note on the sheet.
+  return page.substitution?.length
+    ? `${page.substitution
+        .map(
+          (line) =>
+            `999\r\n${sheetSafeText(line).replace(/[^\x20-\x7e]/g, '?')}\r\n`
+        )
+        .join('')}${dxf}`
+    : dxf;
 }

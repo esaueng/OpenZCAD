@@ -123,6 +123,13 @@ export interface CompactDrawSheet {
     broken: number;
     canDeleteBroken: boolean;
     onDeleteBroken(): void;
+    /**
+     * #2463: offers to draw views on a row that cannot be built using the
+     * active configuration for the next export; null when none can be.
+     */
+    onSubstitute?: (() => void) | null;
+    /** #2463: the substitution chosen for the next export, said. */
+    substituting?: string | null;
   };
   /** The workspace asks for the properties (a note just placed). */
   propertiesRequested: boolean;
@@ -644,8 +651,19 @@ function ExportPage({ sheet }: { sheet: CompactDrawSheet }) {
           </li>
         ) : null}
       </ul>
-      {exports.reason ? (
+      {exports.substituting ? (
+        <p className="compact-page-note">{exports.substituting}</p>
+      ) : exports.reason ? (
         <p className="compact-page-note">{exports.reason}</p>
+      ) : null}
+      {exports.onSubstitute ? (
+        <button
+          type="button"
+          className="secondary"
+          onClick={exports.onSubstitute}
+        >
+          Export using the active configuration…
+        </button>
       ) : null}
     </div>
   );

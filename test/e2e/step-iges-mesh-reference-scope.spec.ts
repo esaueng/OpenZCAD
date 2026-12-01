@@ -447,7 +447,9 @@ test(
  * parameter that does not exist. A part pinned to a row that fails refuses
  * File's STEP and IGES, naming the part, the row and the error, rather than
  * writing Narrow's box in its place (P2 used to); Wide's own export is
- * refused with its error.
+ * refused with its error. #2463: the refusal is said beside STEP and IGES,
+ * which stay on so a click can offer to export using the active row; that
+ * offer is never taken without the user's choice.
  */
 test('STEP of a part pinned to a failing row is refused, naming the part, the row and its error', async ({
   page
@@ -498,13 +500,23 @@ test('STEP of a part pinned to a failing row is refused, naming the part, the ro
   const step = menu.getByRole('button', { name: /^Export STEP/ });
   const iges = menu.getByRole('button', { name: 'Export IGES' });
   await menu.locator('summary').click();
-  await expect(step).toBeDisabled();
-  await expect(iges).toBeDisabled();
-  await expect(step).toHaveAttribute(
-    'title',
-    `Export refused: Box is shown in configuration “Wide”, which cannot be built: ${refusal}`
-  );
-  await page.keyboard.press('Escape');
+  const said = `Export refused: Box is shown in configuration “Wide”, which cannot be built: ${refusal}`;
+  await expect
+    .poll(() => step.getAttribute('title'))
+    .toContain(
+      `${said} Export to choose whether to use the active configuration for them.`
+    );
+  await expect(iges).toBeEnabled();
+  // The click is refused, naming the part, and writes nothing unless the
+  // user chooses to export it using Narrow.
+  const downloads: unknown[] = [];
+  page.on('download', (file) => downloads.push(file));
+  await step.click();
+  const offer = page.getByRole('dialog', { name: 'STEP export refused' });
+  await expect(offer.locator('#row-override-refusal')).toHaveText(said);
+  await expect(offer.getByRole('checkbox')).not.toBeChecked();
+  await offer.getByRole('button', { name: 'Cancel' }).click();
+  expect(downloads).toEqual([]);
 
   // Wide's own export applies Wide, which fails: refused with its error.
   const wide = page.getByLabel('Export Wide');

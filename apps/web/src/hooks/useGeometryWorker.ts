@@ -74,6 +74,7 @@ import type {
   DxfFaceSelector,
   SheetMetalFoldPreview
 } from '@openzcad/kernel-adapter/exact';
+import type { ActiveRowOverride } from '@openzcad/kernel-adapter/row-substitution';
 import type {
   GeometryExportFormat,
   GeometryExportResult,
@@ -366,6 +367,11 @@ export interface GeometryWorkerApi {
        * build makes it (#2464).
        */
       rowId?: string;
+      /**
+       * #2463: the parts the user chose, for this export only, to write
+       * using the active configuration (STEP, IGES and 3MF).
+       */
+      activeRowFor?: ActiveRowOverride[];
       signal?: AbortSignal;
       onState?(state: GeometryWorkerState): void;
     }
@@ -1213,7 +1219,12 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           if (message.ok) {
             pending.resolve(message);
           } else {
-            pending.reject(new Error(message.error));
+            // #2463: a refusal keeps the parts it offers to substitute.
+            pending.reject(
+              Object.assign(new Error(message.error), {
+                substitutable: message.substitutable
+              })
+            );
           }
           return;
         }
@@ -1892,7 +1903,10 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
             : {}),
           ...(options?.bodySelection ? { bodySelection: true } : {}),
           ...(options?.allShownBodies ? { allShownBodies: true } : {}),
-          ...(options?.rowId !== undefined ? { rowId: options.rowId } : {})
+          ...(options?.rowId !== undefined ? { rowId: options.rowId } : {}),
+          ...(options?.activeRowFor
+            ? { activeRowFor: options.activeRowFor }
+            : {})
         });
       });
     },
