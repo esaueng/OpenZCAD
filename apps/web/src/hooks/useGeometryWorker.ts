@@ -31,6 +31,11 @@ import {
 } from '@openzcad/document-core';
 import { describeWorkerFailure } from '../lib/workerFailure';
 import {
+  createForegroundWork,
+  workerOutage,
+  type ForegroundWork
+} from '../lib/backgroundWork';
+import {
   observeWorker,
   trackOutOfMemory,
   trackWorkerFailure
@@ -232,6 +237,11 @@ export interface GeometryWorkerApi {
    * configuration row) is worth asking for again when it changes.
    */
   fontsArrived: number;
+  /**
+   * F06 (#2463): the user's sketch solves under way. A configuration row's
+   * background check yields to them (`solveSketch`'s `background`).
+   */
+  foregroundWork?: ForegroundWork;
   /**
    * The user is about to open a project: the worker starts loading the exact
    * kernel now rather than on the first rebuild. Once per worker, and never
@@ -436,11 +446,19 @@ export interface GeometryWorkerApi {
   /**
    * Solves one sketch's persisted constraints via the kernel's GCS and
    * returns solved geometry plus classification and DOF diagnostics.
+   * `signal` drops the request: a queued solve is skipped in the worker, a
+   * running one finishes unread. A `background` solve (a configuration
+   * row's check) is not the user's: every other solve is, and counts as
+   * `foregroundWork` until it settles.
    */
   solveSketch(
     document: ProjectDocument,
     sketchId: SketchId,
-    options?: { anchor?: SketchSolveAnchor }
+    options?: {
+      anchor?: SketchSolveAnchor;
+      signal?: AbortSignal;
+      background?: boolean;
+    }
   ): Promise<SketchSolveOutcome>;
   /**
    * S03: each named entity's remaining freedom, from held solves of the
@@ -579,6 +597,10 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
   const solveSketchRequests = useRef(
     new Map<string, PendingRequest<SketchSolveOutcome>>()
   );
+  const foreground = useRef<ReturnType<typeof createForegroundWork> | null>(
+    null
+  );
+  foreground.current ??= createForegroundWork();
   const entityFreedomRequests = useRef(
     new Map<string, PendingRequest<SketchEntityFreedomReport | null>>()
   );
@@ -779,7 +801,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       if (failed && workerRef.current !== failed) {
         return; // A stale handler from an already-replaced worker.
       }
-      rejectOutstanding(new Error(message));
+      rejectOutstanding(workerOutage(message));
       lastSyncedKey.current = null;
       readyDocument.current = null;
       readyDerived.current = null;
@@ -1484,7 +1506,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       preparedImport.current = null;
       window.removeEventListener('online', respawnOnline);
       clearInterval(watchdog);
-      const closed = new Error('Geometry worker closed.');
+      const closed = workerOutage('Geometry worker closed.');
       rejectOutstanding(closed);
       workerRef.current?.terminate();
       workerRef.current = null;
@@ -1515,6 +1537,36 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
     return { ok: true, requestId, promise };
   };
 
+  /**
+   * `posted`'s answer, dropped once `signal` aborts: a queued job is skipped
+   * in the worker, a running one finishes and its answer is dropped, so the
+   * viewport's own rebuilds stop waiting behind it, and the promise rejects
+   * with an `AbortError` saying `message`.
+   */
+  const dropOnAbort = <T>(
+    pending: Map<string, PendingRequest<T>>,
+    posted: { requestId: string; promise: Promise<T> },
+    signal: AbortSignal | undefined,
+    message: string
+  ): Promise<T> => {
+    if (!signal) return posted.promise;
+    const onAbort = () => {
+      const entry = pending.get(posted.requestId);
+      if (!entry) return;
+      pending.delete(posted.requestId);
+      armedRef.current = true;
+      workerRef.current?.postMessage({
+        type: 'cancel',
+        requestId: posted.requestId
+      });
+      entry.reject(abortError(message));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    return posted.promise.finally(() => {
+      signal.removeEventListener('abort', onAbort);
+    });
+  };
+
   /** One drawing-tessellation request, cut by `section` when given (D03). */
   const drawingRequest = (
     document: ProjectDocument,
@@ -1532,30 +1584,19 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
     });
     if (!posted.ok)
       return Promise.reject(new Error('Geometry worker is unavailable.'));
-    if (!signal) return posted.promise;
-    // Its only consumer left Draw: a queued job is skipped, a running one
-    // finishes and its answer is dropped, so the viewport's own rebuilds
-    // stop waiting behind it.
-    const onAbort = () => {
-      const pending = drawingTessellationRequests.current.get(posted.requestId);
-      if (!pending) return;
-      drawingTessellationRequests.current.delete(posted.requestId);
-      armedRef.current = true;
-      workerRef.current?.postMessage({
-        type: 'cancel',
-        requestId: posted.requestId
-      });
-      pending.reject(abortError('Drawing tessellation cancelled.'));
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-    return posted.promise.finally(() => {
-      signal.removeEventListener('abort', onAbort);
-    });
+    // Its only consumer left Draw.
+    return dropOnAbort(
+      drawingTessellationRequests.current,
+      posted,
+      signal,
+      'Drawing tessellation cancelled.'
+    );
   };
 
   return {
     state,
     fontsArrived,
+    foregroundWork: foreground.current.work,
     prepareKernel() {
       const worker = workerRef.current;
       if (
@@ -1701,7 +1742,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         return Promise.reject(abortError('Preview cancelled.'));
       const worker = workerRef.current;
       if (!worker)
-        return Promise.reject(new Error('Geometry worker unavailable.'));
+        return Promise.reject(workerOutage('Geometry worker unavailable.'));
       const requestId = crypto.randomUUID();
       return new Promise((resolve, reject) => {
         const onAbort = () => {
@@ -1879,23 +1920,12 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       if (!posted.ok) {
         return Promise.reject(new Error('Geometry worker is unavailable.'));
       }
-      const signal = options?.signal;
-      if (!signal) return posted.promise;
-      const onAbort = () => {
-        const pending = massPropertiesRequests.current.get(posted.requestId);
-        if (!pending) return;
-        massPropertiesRequests.current.delete(posted.requestId);
-        armedRef.current = true;
-        workerRef.current?.postMessage({
-          type: 'cancel',
-          requestId: posted.requestId
-        });
-        pending.reject(abortError('Mass measurement cancelled.'));
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-      return posted.promise.finally(() => {
-        signal.removeEventListener('abort', onAbort);
-      });
+      return dropOnAbort(
+        massPropertiesRequests.current,
+        posted,
+        options?.signal,
+        'Mass measurement cancelled.'
+      );
     },
     sheetMetalFoldPreview(document, featureId, fraction) {
       const posted = postRequest(sheetMetalFoldRequests.current, {
@@ -1928,15 +1958,29 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       });
     },
     solveSketch(document, sketchId, options) {
+      const signal = options?.signal;
+      if (signal?.aborted)
+        return Promise.reject(abortError('Sketch solve cancelled.'));
+      // Before the post: background work cancels what it queued first, so
+      // the worker reaches this solve without solving or building for it.
+      const end = options?.background ? null : foreground.current!.begin();
       const posted = postRequest(solveSketchRequests.current, {
         type: 'solve-sketch',
         document: documentForWorker(document),
         sketchId,
         ...(options?.anchor ? { anchor: options.anchor } : {})
       });
-      return posted.ok
-        ? posted.promise
-        : Promise.reject(new Error('Geometry worker is unavailable.'));
+      if (!posted.ok) {
+        end?.();
+        return Promise.reject(workerOutage('Geometry worker is unavailable.'));
+      }
+      const promise = dropOnAbort(
+        solveSketchRequests.current,
+        posted,
+        signal,
+        'Sketch solve cancelled.'
+      );
+      return end ? promise.finally(end) : promise;
     },
     sketchEntityFreedom(document, sketchId, objectIds) {
       const posted = postRequest(entityFreedomRequests.current, {

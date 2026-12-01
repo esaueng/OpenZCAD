@@ -41,9 +41,15 @@ import { isFeatureSuppressed, ownEntry } from '@openzcad/shared';
 import { solveStatusLabel, solvedSketchUpdates } from './applySolve';
 import { sketchesDrivenByParameterEdit } from './constraints';
 
+/**
+ * Solves one sketch. `signal`, when given, drops the solve once the caller
+ * has left (a configuration row's background check, cancelled): a solve
+ * still queued in the worker never runs.
+ */
 export type SolveSketch = (
   document: ProjectDocument,
-  sketchId: SketchId
+  sketchId: SketchId,
+  options?: { signal?: AbortSignal }
 ) => Promise<SketchSolveOutcome>;
 
 export type ParameterResolveOutcome =
@@ -152,7 +158,8 @@ async function solveDrivenSketches(
   sketches: readonly SketchNode[],
   after: ProjectDocument,
   solve: SolveSketch,
-  isCurrent: () => boolean
+  isCurrent: () => boolean,
+  signal?: AbortSignal
 ): Promise<
   | { ok: true; document: ProjectDocument; updates: SketchObjectUpdateInput[] }
   | { ok: false; sketch: SketchNode; reason: string; status: string }
@@ -162,7 +169,9 @@ async function solveDrivenSketches(
   const updates: SketchObjectUpdateInput[] = [];
   for (const sketch of sketches) {
     if (!isCurrent()) return null;
-    const outcome = await solve(document, sketch.sketchId);
+    const outcome = await (signal
+      ? solve(document, sketch.sketchId, { signal })
+      : solve(document, sketch.sketchId));
     if (!isCurrent()) return null;
     if (!outcome.converged || outcome.rolledBack) {
       return {
@@ -242,7 +251,8 @@ export async function solvedConfigurationRow(
     solving,
     after,
     solve,
-    () => !signal?.aborted
+    () => !signal?.aborted,
+    signal
   );
   if (signal?.aborted) {
     const aborted = new Error('The build was cancelled.');
