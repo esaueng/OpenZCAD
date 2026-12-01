@@ -153,6 +153,11 @@ export function asciiRecord(text: string): string {
  * last one as its escape.
  */
 export function asciiRecordPieces(text: string, width: number): string[] {
+  // The longest token, an escape, must fit a piece whole.
+  if (!(width >= 6))
+    throw new RangeError(
+      `A record piece must hold at least 6 characters, not ${width}.`
+    );
   const tokens: string[] = [];
   const escaped = asciiRecord(text);
   for (let at = 0; at < escaped.length; ) {

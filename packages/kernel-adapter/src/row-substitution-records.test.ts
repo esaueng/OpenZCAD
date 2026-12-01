@@ -192,6 +192,15 @@ describe('#2463: the IGES start section', () => {
     expect(asciiRecordPieces(name, 72)).toEqual(pieces);
   });
 
+  it('refuses a piece too narrow for an escape (dc45055 re-check P3)', () => {
+    for (const width of [0, 1, 5, Number.NaN])
+      expect(() => asciiRecordPieces('B\u00f8ss', width)).toThrow(RangeError);
+    // Six holds an escape whole: nothing is replaced.
+    expect(asciiRecordPieces('\u00f8 x', 6).join('')).toBe(
+      asciiRecord('\u00f8 x')
+    );
+  });
+
   it('refuses a file with no Start or Terminate section', () => {
     expect(() => recordIgesStartLines('nonsense\n', ['a'])).toThrow(
       /no Start or Terminate section/

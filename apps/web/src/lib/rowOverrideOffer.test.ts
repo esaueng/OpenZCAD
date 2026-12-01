@@ -139,6 +139,26 @@ describe('a consent is bound to what the dialog named (#2463, re-check P1)', () 
     expect(consentHolds([boss], offered, null)).toBe(false);
   });
 
+  it('does nothing when confirmed in another project: never exports it (dc45055 re-check P2)', () => {
+    const rerun = vi.fn();
+    let now: ProjectDocument | null = offered;
+    const offer = rowOverrideOffer({
+      format: '3MF',
+      refusal: 'Export refused.',
+      parts: [boss],
+      document: offered,
+      current: () => now,
+      rerun
+    })!;
+    // Project B opened while A's refused export was still in the worker.
+    now = project({}, 'row_small', 'project_b');
+    offer.confirm();
+    // No project open at all.
+    now = null;
+    offer.confirm();
+    expect(rerun).not.toHaveBeenCalled();
+  });
+
   it('runs the export again with nothing substituted once it lapsed, so it asks afresh', () => {
     const rerun = vi.fn();
     let now = offered;

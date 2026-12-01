@@ -16,12 +16,14 @@ import type { RowOverrideOffer } from '../components/RowOverrideDialog';
  * - `rerun`: runs the export again. The caller passes its latest handler,
  *   so a confirmation reads the document as it is then, never the one the
  *   refused export started from.
- * - The consent is bound to `document`'s project and to each part's pinned
- *   row and the active row the dialog named (`consentHolds`): when any of
- *   them changed by the confirmation (another row made active while the
- *   refused export built, a pin moved, another project open), the export
- *   runs again with nothing substituted, so whatever still refuses is
- *   offered afresh, in the words of the document as it is.
+ * - The offer belongs to `document`'s project: confirmed while another
+ *   project (or none) is open, it does nothing but close, so it never
+ *   exports a project other than the one it named.
+ * - The consent is bound to each part's pinned row and the active row the
+ *   dialog named (`consentHolds`): when either changed by the confirmation
+ *   (another row made active while the refused export built, a pin moved),
+ *   the export runs again with nothing substituted, so whatever still
+ *   refuses is offered afresh, in the words of the document as it is.
  */
 export function rowOverrideOffer(input: {
   format: string;
@@ -45,10 +47,11 @@ export function rowOverrideOffer(input: {
     refusal: input.refusal,
     parts: all,
     document: input.document,
-    confirm: () =>
-      input.rerun(
-        consentHolds(all, input.document, input.current()) ? all : undefined
-      )
+    confirm: () => {
+      const now = input.current();
+      if (!now || now.projectId !== input.document?.projectId) return;
+      input.rerun(consentHolds(all, input.document, now) ? all : undefined);
+    }
   };
 }
 
