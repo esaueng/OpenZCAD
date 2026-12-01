@@ -338,6 +338,12 @@ export type GeometryWorkerRequest =
       requestId: string;
       document: ProjectDocument;
       bodyId: BodyId;
+      /**
+       * F06 (#2463): `document` is not the live model but a document of its
+       * own (a configuration row as the one row build made it), measured on
+       * a build of its own (`documentMassProperties`) with its exact volume.
+       */
+      standalone?: true;
     }
   | {
       /**
@@ -1513,6 +1519,56 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         ok: true,
         requestId: request.requestId,
         bodies
+      });
+      post(stateFor('ready', request, { stale: false }));
+      return;
+    }
+
+    if (request.type === 'mass-properties' && request.standalone) {
+      let result: MassPropertiesRead;
+      if (!document.bodyOrder.includes(request.bodyId)) {
+        result = {
+          status: 'unavailable',
+          code: 'unsupported',
+          reason: 'Mass properties are unavailable for this body.',
+          epoch: null
+        };
+      } else {
+        if (exactKernelStatus !== 'ready')
+          post(stateFor('loading-remus', request, { stale: true }));
+        const exact = await loadExactKernel();
+        if (!exact) {
+          throw exactKernelError instanceof Error
+            ? exactKernelError
+            : new Error('The exact Remus kernel failed to load.');
+        }
+        post(stateFor('rebuilding', request, { stale: true }));
+        await preloadDocumentFonts(document);
+        const read = (
+          await exact.documentMassProperties(document, [request.bodyId])
+        )[request.bodyId];
+        result =
+          read?.status === 'ready'
+            ? {
+                status: 'ready',
+                properties: read.properties,
+                volume: read.volume,
+                epoch: -1
+              }
+            : {
+                status: 'unavailable',
+                code: 'unsupported',
+                reason:
+                  read?.reason ??
+                  'Mass properties are unavailable for this body.',
+                epoch: null
+              };
+      }
+      post({
+        type: 'mass-properties',
+        ok: true,
+        requestId: request.requestId,
+        result
       });
       post(stateFor('ready', request, { stale: false }));
       return;

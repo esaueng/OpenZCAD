@@ -419,7 +419,11 @@ export interface GeometryWorkerApi {
   massProperties(
     document: ProjectDocument,
     bodyId: BodyId,
-    options?: { signal?: AbortSignal }
+    /**
+     * `standalone`: `document` is a configuration row's own document, not
+     * the live model, measured on a build of its own, with its volume.
+     */
+    options?: { signal?: AbortSignal; standalone?: boolean }
   ): Promise<MassPropertiesRead>;
   /**
    * F06: the bodies an export of `document` writes, named and marked when
@@ -1921,7 +1925,8 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       const posted = postRequest(massPropertiesRequests.current, {
         type: 'mass-properties',
         document: documentForWorker(document),
-        bodyId
+        bodyId,
+        ...(options?.standalone ? { standalone: true as const } : {})
       });
       if (!posted.ok) {
         return Promise.reject(new Error('Geometry worker is unavailable.'));

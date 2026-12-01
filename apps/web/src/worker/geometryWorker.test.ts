@@ -535,6 +535,61 @@ describe('geometry worker rebuild coordination', () => {
       vi.doUnmock('../lib/textFonts');
     }
   });
+  it('weighs a configuration row’s own document on a build of its own, never the live snapshot (#2463)', async () => {
+    const documentMassProperties = vi.fn(
+      async (): Promise<Record<string, unknown>> => ({})
+    );
+    const prepareMassPropertiesForDocument = vi.fn(async () => 3);
+    const readCurrentMassProperties = vi.fn();
+    const { scope } = await installWorker(async () => derived('exact'), {
+      documentMassProperties,
+      prepareMassPropertiesForDocument,
+      readCurrentMassProperties
+    });
+    const document = {
+      ...addPrimitiveFeature(
+        createProjectDocument('Row mass', toUserId('user')),
+        {
+          name: 'Box',
+          primitiveKind: 'box',
+          dimensions: { width: 1, height: 1, depth: 1 }
+        }
+      )
+    };
+    const bodyId = document.bodyOrder[0]!;
+    documentMassProperties.mockImplementation(async () => ({
+      [bodyId]: {
+        status: 'ready',
+        volume: 12,
+        properties: { centerOfMass: { x: 1, y: 2, z: 3 } }
+      }
+    }));
+    post(scope, {
+      type: 'mass-properties',
+      document,
+      bodyId,
+      requestId: 'row-mass',
+      standalone: true
+    });
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'mass-properties',
+          ok: true,
+          requestId: 'row-mass',
+          result: expect.objectContaining<Record<string, unknown>>({
+            status: 'ready',
+            volume: 12,
+            epoch: -1
+          }) as unknown
+        })
+      )
+    );
+    expect(documentMassProperties).toHaveBeenCalledWith(document, [bodyId]);
+    // The live model's history and snapshot are not touched for it.
+    expect(prepareMassPropertiesForDocument).not.toHaveBeenCalled();
+    expect(readCurrentMassProperties).not.toHaveBeenCalled();
+  });
   it('reads current mass without replay and prepares exact history after a cached undo or export', async () => {
     let epoch: number | null = 1;
     const syncDocument = vi.fn(async () => derived('exact'));

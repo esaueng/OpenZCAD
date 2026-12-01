@@ -13,6 +13,7 @@ import {
   addConfigurationColumn,
   addConfigurationRow,
   addPrimitiveFeature,
+  buildConfigurationRowWith,
   createConfigurations,
   createProjectDocument,
   getParameterScope,
@@ -49,6 +50,7 @@ import {
 } from '../lib/drawing/sheetSources';
 import { rowFencedFingerprint } from '../lib/drawing/viewConfigurations';
 import type { ProjectionBodyInput } from '../lib/drawing/projectView';
+import type { RequestDrawingRowBuild } from '../lib/drawing/rowBuild';
 import type * as DesktopBridge from '../lib/desktopBridge';
 
 /**
@@ -283,6 +285,39 @@ function twoFronts(activeRow = WIDE): DrawingSheet {
 
 type Props = Parameters<typeof DrawingWorkspace>[0];
 
+/** What a test says a row's document builds. */
+type RowBodiesRequest = (
+  row: ProjectDocument,
+  signal?: AbortSignal
+) => Promise<{
+  bodies: Readonly<Record<string, BodyRepresentation | undefined>>;
+  failedBodies?: ReadonlyMap<BodyId, { featureName: string }>;
+  failedFeatures?: readonly string[];
+}>;
+
+/**
+ * `request` as the host's row build: through the one row build
+ * (`buildConfigurationRowWith`), a stand-in where a feature failed, and
+ * failed with the reason where the row cannot be applied or `request`
+ * throws.
+ */
+const rowBuildFrom =
+  (request: RowBodiesRequest): RequestDrawingRowBuild =>
+  (document, rowId, signal) =>
+    buildConfigurationRowWith(document, rowId, {
+      build: async (row) => {
+        const built = await request(row, signal);
+        const failedBodies = built.failedBodies ?? new Map();
+        const failedFeatures = built.failedFeatures ?? [];
+        return {
+          built: { bodies: built.bodies, failedBodies, failedFeatures },
+          clean: failedBodies.size === 0 && failedFeatures.length === 0,
+          waiting: false
+        };
+      },
+      rethrow: (error) => error instanceof Error && error.name === 'AbortError'
+    });
+
 function workspace(
   document: ProjectDocument,
   {
@@ -291,10 +326,12 @@ function workspace(
     onCommand = vi.fn(() => true),
     onStatus = vi.fn(),
     build = rowBodies,
-    failedFeatures
+    failedFeatures,
+    requestRowBuild,
+    requestMassProperties
   }: {
     /** False for none; a function to answer a row's bodies another way. */
-    requestBodies?: boolean | NonNullable<Props['requestBodies']>;
+    requestBodies?: boolean | RowBodiesRequest;
     requestSection?: Props['requestSection'];
     onCommand?: Props['onCommand'];
     onStatus?: Props['onStatus'];
@@ -302,6 +339,9 @@ function workspace(
     build?: Build;
     /** The features the active build failed, by name. */
     failedFeatures?: readonly string[];
+    /** The host's row build itself, in place of `requestBodies`. */
+    requestRowBuild?: Props['requestRowBuild'];
+    requestMassProperties?: Props['requestMassProperties'];
   } = {}
 ) {
   return (
@@ -313,15 +353,19 @@ function workspace(
       {...(failedFeatures ? { failedFeatures } : {})}
       requestTessellation={tessellateWith(build)}
       {...(requestSection ? { requestSection } : {})}
-      {...(requestBodies
-        ? {
-            requestBodies:
-              typeof requestBodies === 'function'
-                ? requestBodies
-                : (row: ProjectDocument) =>
-                    Promise.resolve({ bodies: build(row) })
-          }
-        : {})}
+      {...(requestMassProperties ? { requestMassProperties } : {})}
+      {...(requestRowBuild
+        ? { requestRowBuild }
+        : requestBodies
+          ? {
+              requestRowBuild: rowBuildFrom(
+                typeof requestBodies === 'function'
+                  ? requestBodies
+                  : (row: ProjectDocument) =>
+                      Promise.resolve({ bodies: build(row) })
+              )
+            }
+          : {})}
       editDisabledReason={null}
       onCommand={onCommand}
       onStatus={onStatus}
@@ -430,17 +474,22 @@ describe('DrawingWorkspace: views pinned to a configuration row', () => {
     );
   });
 
-  it('never measures a pinned view from the active row when its row’s bodies are unavailable', async () => {
+  it('never draws or measures a pinned view from the active row when no row build is available', async () => {
     render(
       workspace(
         { ...configured(WIDE), drawings: { sheets: [twoFronts()] } },
         { requestBodies: false }
       )
     );
-    const canvas = await drawn();
+    const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
     await within(canvas).findByRole('button', {
       name: 'Horizontal dimension 70'
     });
+    // F06 (#2463): with no row build, Narrow's view is not drawn at all
+    // and says why: nothing applies, solves or builds a row on its own.
+    await within(canvas).findByText(
+      'Front — This view shows another configuration, which cannot be built here.'
+    );
     // Broken, not 70: the active row is no stand-in for Narrow.
     expect(
       within(canvas).queryAllByRole('button', {
@@ -905,8 +954,11 @@ describe('DrawingWorkspace: pinned rows read, key, fail and keep their own row',
     await within(canvas).findByRole('button', {
       name: 'Horizontal dimension 70'
     });
-    // The Narrow view says why it is not, by its row.
-    await within(canvas).findByText(/Front — Configuration "Narrow"/);
+    // The Narrow view says why it is not, in the configuration table's
+    // words (#2463): the one row build could not apply its values.
+    await within(canvas).findByText(
+      /^Front — Failed — Narrow: its values can't be applied — /
+    );
     // Nor is a sheet whose export that holds back called up to date.
     expect(screen.queryByText('Drawing up to date')).toBeNull();
     expect(
@@ -1281,7 +1333,7 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
    * while `fails` says the bore fails there (#2382).
    */
   const boreFailsInNarrow =
-    (fails: () => boolean = () => true): NonNullable<Props['requestBodies']> =>
+    (fails: () => boolean = () => true): RowBodiesRequest =>
     (row) =>
       Promise.resolve({
         bodies: sizedBodies(row),
@@ -1339,7 +1391,7 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
   it('holds a sheet back for a pinned row’s feature that failed with no body (#2382)', async () => {
     // A revolve swept through no angle fails in Narrow and leaves nothing
     // standing in for it on a view: the row is still not the design.
-    const revolveFailsInNarrow: NonNullable<Props['requestBodies']> = (row) =>
+    const revolveFailsInNarrow: RowBodiesRequest = (row) =>
       Promise.resolve({
         bodies: sizedBodies(row),
         ...(row.configurations!.activeRowId === NARROW
@@ -1384,7 +1436,7 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
 
   it('holds a view pinned to the active row back for a failure with no body, as it would any other row (#2382)', async () => {
     // A revolve swept through no angle fails in Narrow and leaves no body.
-    const revolveFailsInNarrow: NonNullable<Props['requestBodies']> = (row) =>
+    const revolveFailsInNarrow: RowBodiesRequest = (row) =>
       Promise.resolve({
         bodies: sizedBodies(row),
         ...(row.configurations!.activeRowId === NARROW
@@ -1871,5 +1923,193 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       ).toHaveTextContent('Front: its configuration does not build Plate')
     );
     expect(screen.queryByText(/Every size and position/)).toBeNull();
+  });
+});
+
+/**
+ * #2463 (PR 3): a view pinned to a row draws, measures and weighs that
+ * row's one row build, the build Assemble draws and an export writes, and
+ * a row that build fails is drawn and weighed as nothing, with its reason.
+ */
+describe('DrawingWorkspace: pinned rows read the one row build', () => {
+  beforeEach(() => {
+    resetRetainedProjections();
+    saved.length = 0;
+  });
+  afterEach(cleanup);
+
+  /** The row build's own document for `rowId`: what its solve returned. */
+  const solvedRow = (document: ProjectDocument, rowId: string) => ({
+    ...document,
+    name: `${rowId} as solved`,
+    configurations: { ...document.configurations!, activeRowId: rowId }
+  });
+
+  /** The host's row build, solving each row to `solvedRow`. */
+  const solvingRowBuild: NonNullable<Props['requestRowBuild']> = (
+    document,
+    rowId
+  ) =>
+    buildConfigurationRowWith(document, rowId, {
+      solve: async (_source, applied) => solvedRow(applied, rowId),
+      build: async (row) => ({
+        built: {
+          bodies: rowBodies(row),
+          failedBodies: new Map(),
+          failedFeatures: []
+        },
+        clean: true,
+        waiting: false
+      })
+    });
+
+  it('projects and measures a pinned view from the document its row build returned', async () => {
+    const tessellated: ProjectDocument[] = [];
+    const requestRowBuild = vi.fn(solvingRowBuild);
+    render(
+      <DrawingWorkspace
+        document={{ ...configured(WIDE), drawings: { sheets: [twoFronts()] } }}
+        bodies={rowBodies(configured(WIDE))}
+        geometryPending={false}
+        defaultBodyIds={[bodyId]}
+        requestTessellation={(document, ids) => {
+          tessellated.push(document);
+          return tessellateWith(rowBodies)(document, ids);
+        }}
+        requestRowBuild={requestRowBuild}
+        editDisabledReason={null}
+        onCommand={vi.fn(() => true)}
+        onStatus={vi.fn()}
+      />
+    );
+    const canvas = await drawn();
+    await within(canvas).findByRole('button', {
+      name: 'Horizontal dimension 40'
+    });
+    // Narrow's view meshed the row build's own document, never one
+    // applied again beside it.
+    const narrow = tessellated.filter(
+      (document) => document.configurations!.activeRowId === NARROW
+    );
+    expect(narrow.length).toBeGreaterThan(0);
+    for (const document of narrow)
+      expect(document.name).toBe(`${NARROW} as solved`);
+    // One build of the row, for its projection and its dimensions both.
+    expect(requestRowBuild).toHaveBeenCalledTimes(1);
+  });
+
+  it('draws nothing of a failed row, says why on its view, and weighs nothing', async () => {
+    const tessellated: ProjectDocument[] = [];
+    const requestMassProperties =
+      vi.fn<NonNullable<Props['requestMassProperties']>>();
+    render(
+      <DrawingWorkspace
+        document={{ ...configured(WIDE), drawings: { sheets: [twoFronts()] } }}
+        bodies={rowBodies(configured(WIDE))}
+        geometryPending={false}
+        defaultBodyIds={[bodyId]}
+        requestTessellation={(document, ids) => {
+          tessellated.push(document);
+          return tessellateWith(rowBodies)(document, ids);
+        }}
+        requestRowBuild={(document, rowId) =>
+          buildConfigurationRowWith(document, rowId, {
+            solve: async () => {
+              throw Object.assign(new Error('Profile is Over-constrained.'), {
+                sketchId: 'sketch_profile',
+                status: 'Over-constrained'
+              });
+            },
+            build: async () => {
+              throw new Error('never built');
+            }
+          })
+        }
+        requestMassProperties={requestMassProperties}
+        editDisabledReason={null}
+        onCommand={vi.fn(() => true)}
+        onStatus={vi.fn()}
+      />
+    );
+    const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
+    const reason =
+      "Failed — Narrow: sketch Profile can't be solved — over-constrained.";
+    await within(canvas).findByText(`Front — ${reason}`);
+    // The active row's view draws; Narrow's draws nothing, not Wide's plate.
+    await within(canvas).findByRole('button', {
+      name: 'Horizontal dimension 70'
+    });
+    expect(
+      within(canvas).queryAllByRole('button', {
+        name: 'Horizontal dimension 70'
+      })
+    ).toHaveLength(1);
+    expect(
+      tessellated.filter(
+        (document) => document.configurations!.activeRowId === NARROW
+      )
+    ).toHaveLength(0);
+    expect(screen.getByRole('button', { name: 'Export SVG' })).toBeDisabled();
+    // Its mass readout says so too, with no number.
+    await userEvent.click(
+      within(canvas).getAllByRole('button', { name: 'Front view' })[1]!
+    );
+    const readout = await screen.findByRole('group', {
+      name: 'Mass properties · Narrow'
+    });
+    expect(await within(readout).findByRole('alert')).toHaveTextContent(
+      `${reason} No mass properties.`
+    );
+    expect(within(readout).queryByText('volume')).toBeNull();
+    expect(requestMassProperties).not.toHaveBeenCalled();
+  });
+
+  it('weighs a pinned view’s bodies on its row build’s own document', async () => {
+    const requestMassProperties = vi.fn<
+      NonNullable<Props['requestMassProperties']>
+    >(async () => ({
+      status: 'ready',
+      volume: 40 * 28 * 7,
+      epoch: -1,
+      properties: {
+        centerOfMass: { x: 20, y: 14, z: 3.5 },
+        inertia: [1, 1, 1, 0, 0, 0],
+        principalMoments: [1, 1, 1],
+        principalAxes: [
+          { x: 1, y: 0, z: 0 },
+          { x: 0, y: 1, z: 0 },
+          { x: 0, y: 0, z: 1 }
+        ]
+      }
+    }));
+    render(
+      workspace(
+        { ...configured(WIDE), drawings: { sheets: [twoFronts()] } },
+        { requestRowBuild: solvingRowBuild, requestMassProperties }
+      )
+    );
+    const canvas = await drawn();
+    await userEvent.click(
+      within(canvas).getAllByRole('button', { name: 'Front view' })[1]!
+    );
+    const readout = await screen.findByRole('group', {
+      name: 'Mass properties · Narrow'
+    });
+    await within(readout).findByText('volume');
+    expect(readout).toHaveTextContent('volume7840 mm³');
+    expect(readout).toHaveTextContent('center of mass20, 14, 3.5 mm');
+    expect(requestMassProperties).toHaveBeenCalledTimes(1);
+    const [weighed, weighedBody] = requestMassProperties.mock.calls[0]!;
+    expect(weighed.name).toBe(`${NARROW} as solved`);
+    expect(weighedBody).toBe(bodyId);
+    // The active row's view has no readout: its mass is the model's.
+    await userEvent.click(
+      within(canvas).getAllByRole('button', { name: 'Front view' })[0]!
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('group', { name: /^Mass properties/ })
+      ).toBeNull()
+    );
   });
 });

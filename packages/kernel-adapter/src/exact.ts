@@ -939,6 +939,20 @@ export interface ExactKernelAdapter {
   /** Restores exact history for an older derived-cache hit without measuring meshes. */
   prepareMassPropertiesForDocument(document: ProjectDocument): Promise<number>;
   /**
+   * F06 (#2463): the mass properties and exact volume of `bodyIds` in
+   * `document`, measured on an exact build of that document which leaves the
+   * live model's history as it was (`withExportBuild`). For a configuration
+   * row's own document as the one row build made it
+   * (`buildConfigurationRowWith`): a row's display build carries no volume
+   * and no mass, and the live mass snapshot is the active row's. A body
+   * the build does not hold, or holds as more than one solid or with too
+   * many faces to integrate, is unavailable with the reason.
+   */
+  documentMassProperties(
+    document: ProjectDocument,
+    bodyIds: readonly BodyId[]
+  ): Promise<Record<BodyId, DocumentMassRead>>;
+  /**
    * STEP (AP214) of the given bodies, in millimetres unless `options.units`
    * names another unit — then the geometry is scaled to it and the file's
    * length unit says so. The product is the document, each solid carries its
@@ -1352,13 +1366,28 @@ export interface ExactKernelAdapter {
 }
 
 export type MassPropertiesRead =
-  | { status: 'ready'; properties: BodyMassProperties; epoch: number }
+  | {
+      status: 'ready';
+      properties: BodyMassProperties;
+      /**
+       * The live sync's epoch; -1 for a read of a document of its own
+       * (`documentMassProperties`), which belongs to no live sync.
+       */
+      epoch: number;
+      /** The body's exact volume, only on a read of a document of its own. */
+      volume?: number;
+    }
   | {
       status: 'unavailable';
       code: 'stale' | 'unsupported' | 'integration-failed';
       reason: string;
       epoch: number | null;
     };
+
+/** One body of `ExactKernelAdapter.documentMassProperties`. */
+export type DocumentMassRead =
+  | { status: 'ready'; properties: BodyMassProperties; volume: number }
+  | { status: 'unavailable'; reason: string };
 
 /**
  * Ceiling on retained exact import arena bytes, including the active document.
@@ -3528,6 +3557,51 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
   ): Promise<number> {
     return this.runHistoryJob(() =>
       this.prepareMassPropertiesInHistory(document)
+    );
+  }
+
+  documentMassProperties(
+    document: ProjectDocument,
+    bodyIds: readonly BodyId[]
+  ): Promise<Record<BodyId, DocumentMassRead>> {
+    return this.withExportBuild(
+      document,
+      (kernel, build) => {
+        const hidden = getParameterHiddenBodyIds(document);
+        const out: Record<BodyId, DocumentMassRead> = {};
+        for (const bodyId of bodyIds) {
+          const shape = build.shapes.get(bodyId);
+          if (
+            !shape ||
+            shape.referenceMesh ||
+            build.consumed.has(bodyId) ||
+            hidden.has(bodyId) ||
+            shape.solids.length !== 1 ||
+            countFaceHandles(kernel, shape.solids) >
+              MAX_MASS_PROPERTY_QUERY_FACES
+          ) {
+            out[bodyId] = {
+              status: 'unavailable',
+              reason: 'Mass properties are unavailable for this body.'
+            };
+            continue;
+          }
+          const solid = shape.solids[0]!;
+          const properties = readBodyMassProperties(kernel, solid);
+          out[bodyId] = properties
+            ? {
+                status: 'ready',
+                properties,
+                volume: kernel.volume(solid, MEASUREMENT_DEFLECTION)
+              }
+            : {
+                status: 'unavailable',
+                reason: 'The exact kernel could not integrate this body.'
+              };
+        }
+        return out;
+      },
+      []
     );
   }
 

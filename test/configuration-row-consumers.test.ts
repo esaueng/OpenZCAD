@@ -1,0 +1,413 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  addConfigurationRow,
+  addSketchConstraint,
+  setConfigurationCell
+} from '@openzcad/document-core';
+import {
+  createExactKernelAdapter,
+  type ExactKernelAdapter
+} from '@openzcad/kernel-adapter/exact';
+import type {
+  BodyId,
+  GeometryReadyState,
+  ProjectDocument
+} from '@openzcad/shared';
+import { geometryContentKey } from '../apps/web/src/worker/exactRebuildCache';
+import { rowHealthFromBuild } from '../apps/web/src/lib/configurationRowHealth';
+import { evaluateConfigurationRow } from '../apps/web/src/lib/useConfigurationRowGeometry';
+import { evaluateDrawingRow } from '../apps/web/src/lib/drawing/evaluateDrawingRow';
+import {
+  failedRowMessage,
+  resetDrawingRowBuilds,
+  sharedDrawingRowBuild,
+  type RequestDrawingRowBuild
+} from '../apps/web/src/lib/drawing/rowBuild';
+import { rowContentKey } from '../apps/web/src/lib/drawing/viewConfigurations';
+import {
+  solvedConfigurationRow,
+  type SolveSketch
+} from '../apps/web/src/lib/sketch/parameterResolve';
+import {
+  RemusKernel,
+  loadRemusTranslators
+} from '../packages/kernel-adapter/src/remus-runtime';
+import { drivenSketchesDocument } from './support/driven-sketches';
+
+/**
+ * F06 (#2463, PR 3): every reader of a configuration row other than the
+ * active one gets that row from the one row build
+ * (`buildConfigurationRowWith`): an export writes it, Assemble draws it, a
+ * drawing view projects it and the mass readout weighs it. For one model
+ * with several rows, each reader gets the same status for each row and, for
+ * a row that builds, the same bodies: the same row document, the same
+ * bounds and the same volume. None of them falls back to the active row's
+ * geometry for a row that fails.
+ *
+ * The model: Boss, a circle held `gap` from a locked origin and extruded,
+ * and Copy, the last copy of a circle patterned at `pitch * 2`, both under
+ * a table of three rows. The Boss circle is also locked where Small has it
+ * (x = 30), so:
+ * - Small (active): gap 30, pitch 12. Copy at x = 58.
+ * - Pitch: gap 30, pitch 15. Its pattern sketch must be solved again: Copy
+ *   moves to x = 70, which the active row's stored geometry does not say.
+ * - Large: gap 45, pitch 15. The lock holds the circle at 30: its sketch
+ *   cannot be solved, so the row fails, with the solver's reason.
+ */
+
+let adapter: ExactKernelAdapter;
+let kernel: RemusKernel;
+const solve: SolveSketch = (document, sketchId) =>
+  adapter.solveSketch(document, sketchId);
+
+beforeAll(async () => {
+  adapter = await createExactKernelAdapter({
+    solveConfigurationRowSketches: solvedConfigurationRow
+  });
+  kernel = new RemusKernel();
+}, 120_000);
+
+afterAll(() => {
+  adapter.dispose();
+  kernel.free();
+});
+
+function fixture() {
+  const driven = drivenSketchesDocument();
+  let document = addSketchConstraint(driven.document, {
+    sketchId: driven.distanceSketch,
+    constraint: {
+      constraintKind: 'lock',
+      point: { objectId: driven.circleId as never, point: 'center' },
+      x: 30,
+      y: 0
+    }
+  }).document;
+  document = addConfigurationRow(document, {
+    rowId: 'row_pitch',
+    name: 'Pitch'
+  });
+  document = setConfigurationCell(document, {
+    rowId: 'row_pitch',
+    column: driven.columnOf('gap'),
+    value: '30 mm'
+  });
+  document = setConfigurationCell(document, {
+    rowId: 'row_pitch',
+    column: driven.columnOf('pitch'),
+    value: '15 mm'
+  });
+  return {
+    document,
+    boss: driven.circleBody,
+    copy: driven.copyBody
+  };
+}
+
+/** The app's worker build of a row, over the exact kernel. */
+async function viewportBuild(
+  row: ProjectDocument
+): Promise<GeometryReadyState> {
+  const derived = await adapter.syncDocument(row);
+  return {
+    bodyRepresentations: derived.bodyRepresentations,
+    warnings: derived.warnings,
+    ...(derived.featureWarnings
+      ? { featureWarnings: derived.featureWarnings }
+      : {}),
+    updatedAt: derived.updatedAt,
+    analysis: 'pending'
+  };
+}
+
+interface Shape {
+  /** [minX, minY, minZ, maxX, maxY, maxZ]. */
+  bounds: number[];
+  volume: number;
+}
+
+/** Bounds and enclosed volume of an indexed triangle mesh. */
+function meshShape(
+  vertices: ArrayLike<number>,
+  indices: ArrayLike<number>
+): Shape {
+  const bounds = [
+    Infinity,
+    Infinity,
+    Infinity,
+    -Infinity,
+    -Infinity,
+    -Infinity
+  ];
+  for (let i = 0; i < vertices.length; i += 3)
+    for (let axis = 0; axis < 3; axis += 1) {
+      bounds[axis] = Math.min(bounds[axis]!, vertices[i + axis]!);
+      bounds[axis + 3] = Math.max(bounds[axis + 3]!, vertices[i + axis]!);
+    }
+  let volume = 0;
+  for (let t = 0; t < indices.length; t += 3) {
+    const [a, b, c] = [indices[t]!, indices[t + 1]!, indices[t + 2]!].map(
+      (index) => [
+        vertices[index * 3]!,
+        vertices[index * 3 + 1]!,
+        vertices[index * 3 + 2]!
+      ]
+    ) as [number[], number[], number[]];
+    volume +=
+      (a[0]! * (b[1]! * c[2]! - b[2]! * c[1]!) -
+        a[1]! * (b[0]! * c[2]! - b[2]! * c[0]!) +
+        a[2]! * (b[0]! * c[1]! - b[1]! * c[0]!)) /
+      6;
+  }
+  return { bounds, volume: Math.abs(volume) };
+}
+
+/** What each reader made of one row. */
+interface Reading {
+  status: 'built' | 'stand-in' | 'failed';
+  reason: string | null;
+  /** The row's document, as the reader built it (none for a failed row). */
+  row: ProjectDocument | null;
+  bodies: Map<BodyId, Shape>;
+}
+
+/** The export: a STEP of the row, as Export writes it. */
+async function exportReading(
+  document: ProjectDocument,
+  rowId: string,
+  bodyIds: readonly BodyId[]
+): Promise<Reading> {
+  const plan = await adapter.planExactExport(document, { rowId });
+  if (plan.refusal !== null)
+    return {
+      status: 'failed',
+      reason: plan.refusal,
+      row: null,
+      bodies: new Map()
+    };
+  const step = await adapter.exportExact('step', document, { rowId });
+  const io = await loadRemusTranslators();
+  const solids = [
+    ...kernel.deserializeSolids(
+      io.importStep(new TextEncoder().encode(step.report.text))
+    )
+  ];
+  const bodies = new Map<BodyId, Shape>();
+  for (const bodyId of bodyIds) {
+    const index = step.plan.bodyIds.indexOf(bodyId);
+    const solid = solids[index]!;
+    bodies.set(bodyId, {
+      bounds: Array.from(kernel.boundingBox(solid)),
+      volume: kernel.volume(solid, 0.001)
+    });
+  }
+  return {
+    status: step.plan.failures?.note ? 'stand-in' : 'built',
+    reason: null,
+    row: null,
+    bodies
+  };
+}
+
+/** Assemble: the viewport's build of the row, as it draws a pinned part. */
+async function assembleReading(
+  document: ProjectDocument,
+  rowId: string,
+  bodyIds: readonly BodyId[]
+): Promise<Reading> {
+  const result = await evaluateConfigurationRow(
+    document,
+    rowId,
+    viewportBuild,
+    new AbortController().signal,
+    solve
+  );
+  const health = rowHealthFromBuild(result);
+  if (result.kind === 'failed')
+    return {
+      status: 'failed',
+      reason: health.kind === 'failed' ? health.failure.reason : null,
+      row: null,
+      bodies: new Map()
+    };
+  const bodies = new Map<BodyId, Shape>();
+  for (const bodyId of bodyIds) {
+    const body = result.built.bodyRepresentations[bodyId]!;
+    bodies.set(bodyId, meshShape(body.mesh.vertices, body.mesh.indices));
+  }
+  return { status: result.kind, reason: null, row: result.row, bodies };
+}
+
+/** Draw's request of a row: the one row build, as App hands it to Draw. */
+let drawRequests = 0;
+const drawRowBuild: RequestDrawingRowBuild = (document, rowId, signal) => {
+  drawRequests += 1;
+  return evaluateDrawingRow(document, rowId, viewportBuild, solve, signal);
+};
+
+/** A drawing view on the row: what it projects, as Draw asks for it. */
+async function drawingReading(
+  document: ProjectDocument,
+  rowId: string,
+  bodyIds: readonly BodyId[]
+): Promise<Reading> {
+  const key = `${rowId}\u0001${rowContentKey(document)}`;
+  const result = await sharedDrawingRowBuild(
+    document,
+    key,
+    drawRowBuild,
+    new AbortController().signal
+  );
+  if (result.kind === 'failed')
+    return {
+      status: 'failed',
+      reason: failedRowMessage(document, result),
+      row: null,
+      bodies: new Map()
+    };
+  // The canonical drawing tessellation of the row's own document.
+  const meshed = await adapter.drawingTessellation(result.row, [...bodyIds]);
+  const bodies = new Map<BodyId, Shape>();
+  for (const bodyId of bodyIds)
+    bodies.set(
+      bodyId,
+      meshShape(meshed[bodyId]!.vertices, meshed[bodyId]!.indices)
+    );
+  return { status: result.kind, reason: null, row: result.row, bodies };
+}
+
+/** The mass readout of a view on the row: the same build, weighed. */
+async function massReading(
+  document: ProjectDocument,
+  rowId: string,
+  bodyIds: readonly BodyId[]
+): Promise<Reading> {
+  const key = `${rowId}\u0001${rowContentKey(document)}`;
+  const result = await sharedDrawingRowBuild(
+    document,
+    key,
+    drawRowBuild,
+    new AbortController().signal
+  );
+  if (result.kind === 'failed')
+    return {
+      status: 'failed',
+      reason: failedRowMessage(document, result),
+      row: null,
+      bodies: new Map()
+    };
+  const reads = await adapter.documentMassProperties(result.row, bodyIds);
+  const bodies = new Map<BodyId, Shape>();
+  for (const bodyId of bodyIds) {
+    const read = reads[bodyId]!;
+    if (read.status !== 'ready') throw new Error(read.reason);
+    // Bounds from the centre of mass: a round boss centres on its axis.
+    const { x, y, z } = read.properties.centerOfMass;
+    bodies.set(bodyId, { bounds: [x, y, z], volume: read.volume });
+  }
+  return { status: result.kind, reason: null, row: result.row, bodies };
+}
+
+const center = (bounds: number[]) => [
+  (bounds[0]! + bounds[3]!) / 2,
+  (bounds[1]! + bounds[4]!) / 2,
+  (bounds[2]! + bounds[5]!) / 2
+];
+
+describe(
+  'every reader of a configuration row gets the one row build (#2463)',
+  { timeout: 300_000 },
+  () => {
+    it('gives export, Assemble, a drawing view and the mass readout the same status and bodies per row', async () => {
+      resetDrawingRowBuilds();
+      drawRequests = 0;
+      const { document, boss, copy } = fixture();
+      const bodyIds = [boss, copy];
+      expect(document.configurations!.activeRowId).toBe('row_small');
+
+      // Pitch: built, with its pattern solved again.
+      const pitch = {
+        exported: await exportReading(document, 'row_pitch', bodyIds),
+        assembled: await assembleReading(document, 'row_pitch', bodyIds),
+        drawn: await drawingReading(document, 'row_pitch', bodyIds),
+        weighed: await massReading(document, 'row_pitch', bodyIds)
+      };
+      for (const reading of Object.values(pitch))
+        expect(reading.status).toBe('built');
+      // Assemble and Draw build the same row document: one row build.
+      expect(geometryContentKey(pitch.drawn.row!)).toBe(
+        geometryContentKey(pitch.assembled.row!)
+      );
+      // The drawing and its mass readout share that one build.
+      expect(pitch.weighed.row).toBe(pitch.drawn.row);
+      expect(drawRequests).toBe(1);
+
+      for (const bodyId of bodyIds) {
+        const exported = pitch.exported.bodies.get(bodyId)!;
+        const assembled = pitch.assembled.bodies.get(bodyId)!;
+        const drawn = pitch.drawn.bodies.get(bodyId)!;
+        const weighed = pitch.weighed.bodies.get(bodyId)!;
+        // The same place: bounds agree to the mesh's chord, and the
+        // centre of mass is the solid's centre.
+        for (const mesh of [assembled, drawn])
+          for (let axis = 0; axis < 6; axis += 1)
+            expect(mesh.bounds[axis]!).toBeCloseTo(exported.bounds[axis]!, 2);
+        const middle = center(exported.bounds);
+        for (let axis = 0; axis < 3; axis += 1)
+          expect(weighed.bounds[axis]!).toBeCloseTo(middle[axis]!, 3);
+        // The same volume: the exact readings agree, and the meshes come
+        // within their chords of it.
+        expect(weighed.volume).toBeCloseTo(exported.volume, 2);
+        for (const mesh of [assembled, drawn])
+          expect(Math.abs(mesh.volume - exported.volume)).toBeLessThan(
+            exported.volume * 0.02
+          );
+      }
+      // The Pitch row's own geometry, not the active row's: Copy at
+      // x = 10 + 4 × 15 = 70 (Small's is at 58), and Boss at x = 30.
+      expect(center(pitch.exported.bodies.get(copy)!.bounds)[0]).toBeCloseTo(
+        70,
+        3
+      );
+      expect(center(pitch.drawn.bodies.get(copy)!.bounds)[0]).toBeCloseTo(
+        70,
+        1
+      );
+      expect(pitch.weighed.bodies.get(copy)!.bounds[0]!).toBeCloseTo(70, 3);
+      expect(pitch.weighed.bodies.get(boss)!.bounds[0]!).toBeCloseTo(30, 3);
+      // Boss: π · 2² · 5; Copy: π · 1² · 5.
+      expect(pitch.weighed.bodies.get(boss)!.volume).toBeCloseTo(
+        Math.PI * 20,
+        2
+      );
+      expect(pitch.weighed.bodies.get(copy)!.volume).toBeCloseTo(
+        Math.PI * 5,
+        2
+      );
+
+      // Large: failed by every reader, with no geometry from any of them.
+      const large = {
+        exported: await exportReading(document, 'row_large', bodyIds),
+        assembled: await assembleReading(document, 'row_large', bodyIds),
+        drawn: await drawingReading(document, 'row_large', bodyIds),
+        weighed: await massReading(document, 'row_large', bodyIds)
+      };
+      for (const reading of Object.values(large)) {
+        expect(reading.status).toBe('failed');
+        expect(reading.row).toBeNull();
+        expect(reading.bodies.size).toBe(0);
+      }
+      // One reason, the solver's, whoever says it.
+      const reason = large.assembled.reason!;
+      expect(reason).toMatch(/^Distance is /);
+      expect(large.exported.reason).toContain(reason);
+      // Draw words it as the configuration table does.
+      expect(large.drawn.reason).toMatch(
+        /^Failed — Large: sketch Distance can't be solved — /
+      );
+      expect(large.weighed.reason).toBe(large.drawn.reason);
+      // Draw built each row once, for the view and its readout together.
+      expect(drawRequests).toBe(2);
+    });
+  }
+);

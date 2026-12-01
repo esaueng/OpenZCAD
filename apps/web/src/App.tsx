@@ -1633,6 +1633,7 @@ function MoveOverlay(props: ComponentProps<typeof LazyMoveOverlay>) {
 // model's; a load that fails is tried again, and the parts say so.
 const loadConfigurationRowsHost = () =>
   import('./components/ConfigurationRowsHost');
+const loadDrawingRowBuild = () => import('./lib/drawing/evaluateDrawingRow');
 // The compact workspace's View and Tweak trays (U12 slice 7): loaded only
 // where the compact workspace is in force, off the entry chunk.
 const LazyCompactModeTray = lazyWithStaleChunkNotice(
@@ -24161,34 +24162,6 @@ export function App() {
     return document === target.document ? target : { ...target, document };
   }
 
-  /**
-   * F06: a drawing view on another configuration row draws that row's
-   * document (`documentForConfiguration`). Its sketches are solved for the
-   * row's parameter values against the model they came from, so the view
-   * shows the row's sizes. The model itself, or a row whose values drive no
-   * sketch, is drawn as it is. Once `signal` aborts, no further sketch is
-   * solved (#2439).
-   */
-  function solvedDrawingSource(
-    source: ProjectDocument,
-    signal?: AbortSignal
-  ): Promise<ProjectDocument> {
-    const live = managerRef.current?.document;
-    if (
-      !live ||
-      source === live ||
-      source.projectId !== live.projectId ||
-      source.configurations?.activeRowId === live.configurations?.activeRowId
-    )
-      return Promise.resolve(source);
-    return resolvedForDisplay(
-      live,
-      source,
-      (candidate, sketchId) => geometry.solveSketch(candidate, sketchId),
-      signal
-    );
-  }
-
   /** The file stem of an export, naming a configuration that is not active. */
   function exportStemFor(rowName: string | null): string {
     return exportFileStem(
@@ -45643,35 +45616,29 @@ export function App() {
                 }
                 defaultBodyIds={drawingDefaultBodyIds}
                 requestTessellation={(source, bodyIds, signal) =>
-                  solvedDrawingSource(source, signal).then((solved) =>
-                    geometry.drawingTessellation(solved, bodyIds, { signal })
-                  )
+                  geometry.drawingTessellation(source, bodyIds, { signal })
                 }
                 requestSection={(source, bodyIds, plane, signal) =>
-                  solvedDrawingSource(source, signal).then((solved) =>
-                    geometry.drawingSection(solved, bodyIds, plane, {
+                  geometry.drawingSection(source, bodyIds, plane, { signal })
+                }
+                // F06 (#2463): a view on another row reads the one row
+                // build, as Assemble draws it (`evaluateDrawingRow`).
+                requestRowBuild={(source, rowId, signal) =>
+                  loadDrawingRowBuild().then((module) =>
+                    module.evaluateDrawingRow(
+                      source,
+                      rowId,
+                      buildConfigurationRowGeometry,
+                      solveConfigurationRowSketch,
                       signal
-                    })
+                    )
                   )
                 }
-                requestBodies={(source, signal) =>
-                  solvedDrawingSource(source, signal).then((solved) =>
-                    geometry
-                      .syncOnce(solved, undefined, undefined, { signal })
-                      .then((derived) => ({
-                        bodies: derived.bodyRepresentations,
-                        // #2382: this row's own failed features, as
-                        // `failedHistoryBodies` reads the active row's.
-                        failedBodies: failedHistoryExportBodies(
-                          { ...solved, derived },
-                          derived.featureWarnings
-                        ),
-                        // And every failure, with a stand-in body or not.
-                        failedFeatures: failedHistoryFeatures(
-                          derived.featureWarnings
-                        ).map((entry) => entry.featureName)
-                      }))
-                  )
+                requestMassProperties={(source, bodyId, signal) =>
+                  geometry.massProperties(source, bodyId, {
+                    signal,
+                    standalone: true
+                  })
                 }
                 editDisabledReason={drawingEditDisabledReason}
                 onCommand={(command) => requestCommand(command)}
