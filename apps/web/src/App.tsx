@@ -1109,6 +1109,7 @@ import {
   idleWorkspaceHint,
   platformShortcutLabel
 } from './lib/platformShortcut';
+import { askedCommand, askedTransaction } from './lib/userRequest';
 import {
   nextStatusEntry,
   retireStatus,
@@ -13714,7 +13715,7 @@ export function App() {
     derived?: ProjectDocument['derived'],
     permission: 'edit' | 'rename' = 'edit'
   ): boolean {
-    return executeCommand(command, derived, permission, true);
+    return askedCommand(executeCommand, command, derived, permission);
   }
 
   /** `executeTransaction` for something the user asked for (see above). */
@@ -13724,7 +13725,13 @@ export function App() {
     derived?: ProjectDocument['derived'],
     permission: 'edit' | 'parameters' = 'edit'
   ): boolean {
-    return executeTransaction(label, commands, derived, permission, true);
+    return askedTransaction(
+      executeTransaction,
+      label,
+      commands,
+      derived,
+      permission
+    );
   }
 
   function executeCommand(
@@ -41983,9 +41990,10 @@ export function App() {
                   )
                 }
               : tool === 'sketch'
-                ? sketchPlaneCardShown
-                  ? null
-                  : SKETCH_PICK_PLANE_GUIDANCE
+                ? // The plane chooser says it too; the chip and its ⓘ are the
+                  // stage's step all the same (the owner's mockup, U13
+                  // decision 7).
+                  SKETCH_PICK_PLANE_GUIDANCE
                 : tool
                   ? TOOL_ARMED_GUIDANCE
                   : selectedBodyIds.length >= 2
@@ -42231,7 +42239,7 @@ export function App() {
       units={doc.units}
       resolve={resolveDocumentValue}
       disabled={sketchSolving || geometryBusy}
-      onCommand={executeCommand}
+      onCommand={requestCommand}
       displayUnit={appSettings.sketching.referenceDisplayUnit}
       onDisplayUnitChange={(referenceDisplayUnit) => {
         const current = appSettingsRef.current;
@@ -42500,7 +42508,7 @@ export function App() {
       tool === 'reference-image' ? openReferenceImageId : null,
     onSelectReferenceImage: (imageId) =>
       openReferenceImage(imageId as ReferenceImageId),
-    onPmiCommand: executeCommand,
+    onPmiCommand: requestCommand,
     warnings: diagnostics,
     pendingHistoryStep:
       pendingHistoryStepFor(commandSession) ??
@@ -44564,7 +44572,7 @@ export function App() {
                       floating
                       assembly={doc.assembly}
                       lengthUnit={doc.units}
-                      execute={executeCommand}
+                      execute={requestCommand}
                     />
                   )}
                   {compactModeTray ? null : measurementDock}
@@ -45695,6 +45703,13 @@ export function App() {
             // The refusal is the source's to say (StatusEntry.refusal), never
             // the words': the text outline budget's refusal replaces the
             // line, and a parameter preview is a mode, not a refusal.
+            // The source's longer word, which Why? opens; only while the
+            // line is the entry's own.
+            statusDetail={
+              visibleStatus === statusEntry.text
+                ? statusEntry.detail
+                : undefined
+            }
             statusRefusal={
               textOutlineBudgetError
                 ? true
@@ -45703,20 +45718,24 @@ export function App() {
                   : Boolean(statusEntry.refusal)
             }
             geometryStatus={geometryStatus}
-            // A cut left on says so on the status line once its controls
-            // are put away: View and Assemble have none, and Build's are
-            // closed with Escape or the rail button (I49).
+            // A cut left on is lasting state: its line with Turn off stays
+            // on the status row (I49; U13 decisions 7 and 8). While Build's
+            // section panel is open the message that turned it on reads
+            // first, and the line takes the row when it has gone.
             section={
-              viewerSettings.sectionView &&
-              (modelingLocked ||
-                panelState.sectionPanelOpen === false ||
-                sectionAxisRange(viewerSettings.sectionView.plane) === null)
+              viewerSettings.sectionView
                 ? {
                     label: `Section · ${
                       SECTION_PLANE_LABELS[viewerSettings.sectionView.plane]
                     }`,
                     note: sectionOverlapNote,
-                    onTurnOff: toggleSectionView
+                    onTurnOff: toggleSectionView,
+                    controlsShown: !(
+                      modelingLocked ||
+                      panelState.sectionPanelOpen === false ||
+                      sectionAxisRange(viewerSettings.sectionView.plane) ===
+                        null
+                    )
                   }
                 : null
             }
@@ -45724,9 +45743,13 @@ export function App() {
             // The plane chooser carries the Sketch tool's instruction too:
             // the toast under it said the same sentence a second time. The
             // status is still set, for the log and for assistive tech.
+            // A refusal is never muted, unless the card carries it: a
+            // Parameters refusal with an edge's Fillet card up went unseen
+            // (preview check of #2546).
             muted={
-              (contextualToolCard !== null && !hideSketchToolCard) ||
-              sketchPlaneCardShown
+              ((contextualToolCard !== null && !hideSketchToolCard) ||
+                sketchPlaneCardShown) &&
+              !(statusEntry.refusal && !contextualToolCard?.error)
             }
             onOpenLog={openActivityLog}
             onUndo={

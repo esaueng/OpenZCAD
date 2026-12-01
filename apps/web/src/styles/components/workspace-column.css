@@ -416,6 +416,20 @@
   white-space: normal;
 }
 
+/* What Why? opens: the refusal's reason, on its own lines under the line
+   it explains, in the card's quieter text. */
+.workspace-toast.is-expanded .workspace-toast-pill .workspace-toast-body {
+  flex-wrap: wrap;
+}
+
+.workspace-toast-detail {
+  flex: 1 1 100%;
+  min-width: 0;
+  color: var(--color-text-muted);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 /* Off-screen but present: the workspace summary for assistive tech. */
 .workspace-status-summary {
   position: absolute;

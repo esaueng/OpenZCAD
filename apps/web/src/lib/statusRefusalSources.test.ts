@@ -260,9 +260,13 @@ describe('only what the user asked for is a refusal', () => {
 
   it('marks a refused command only on the paths the user drives', () => {
     // executeCommand's catch marks only when asked; the user's paths go
-    // through requestCommand / requestTransaction.
+    // through requestCommand / requestTransaction, which hand the executors
+    // to lib/userRequest (its own test holds that they pass asked = true).
     expect(app).toMatch(
-      /function requestCommand\([\s\S]*?return executeCommand\(command, derived, permission, true\)/
+      /function requestCommand\([\s\S]*?return askedCommand\(executeCommand, command, derived, permission\)/
+    );
+    expect(app).toMatch(
+      /function requestTransaction\([\s\S]*?return askedTransaction\(\s*executeTransaction,\s*label,\s*commands,\s*derived,\s*permission\s*\)/
     );
     expect(app).toMatch(
       /errorMessage\(error, 'Command failed\.'\),\s*asked \? \{ refusal: true \} : undefined/
@@ -273,12 +277,16 @@ describe('only what the user asked for is a refusal', () => {
       /projectRenameDisabledReasonRef\.current === null\) \{\s*executeCommand\(/
     );
     expect(app).toMatch(/execute: \(single\) => executeCommand\(single\)/);
-    // Every other caller asks.
-    const direct = [
-      ...app.matchAll(/(?<![\w.])execute(?:Command|Transaction)\(/g)
-    ];
-    // The two definitions, the two wrappers, the automatic rename and the
+    // Every other use asks: calls and handed-on references alike (re-check
+    // of #2546: PMI edits, reference dimensions and the motion study were
+    // handed executeCommand itself). Object keys and comments aside, the
+    // two definitions, the two wrappers, the automatic rename and the
     // configuration runner's two.
-    expect(direct.length).toBe(7);
+    const uses = [
+      ...uncommented(app).matchAll(
+        /(?<![\w.$])execute(?:Command|Transaction)\b(?!\s*:)/g
+      )
+    ];
+    expect(uses.length).toBe(7);
   });
 });

@@ -45,6 +45,8 @@ interface KeptMessage {
   at: number;
   sticky: boolean;
   refusal: boolean;
+  /** The source's longer word (StatusEntry.detail), which Why? opens. */
+  detail?: string;
 }
 
 /**
@@ -80,6 +82,12 @@ export interface SectionStatus {
   /** M09: the overlap note for the cut, or null when nothing overlaps. */
   note: string | null;
   onTurnOff(): void;
+  /**
+   * Build's section panel is open beside the rail: the message that turned
+   * the cut on reads first, and the cut's line takes the row once it has
+   * gone. Put away (or with no panel), the line stands at once.
+   */
+  controlsShown?: boolean;
 }
 
 interface WorkspaceReadoutProps {
@@ -93,6 +101,13 @@ interface WorkspaceReadoutProps {
    * for even when set sticky. Never read from the words.
    */
   statusRefusal?: boolean;
+  /**
+   * The source's longer word for the message (StatusEntry.detail): the
+   * reason a parameter edit was refused, a kernel's diagnostic. It is what
+   * a refusal's Why? opens; a refusal with none offers Why? only while its
+   * line is cut short.
+   */
+  statusDetail?: string;
   statusImmediate?: boolean;
   /**
    * The exact-geometry line while the model is not ready: the worker phase
@@ -215,6 +230,7 @@ export function WorkspaceReadout({
   statusAt,
   statusSticky,
   statusRefusal = false,
+  statusDetail,
   statusImmediate = false,
   geometryStatus = null,
   section = null,
@@ -341,7 +357,8 @@ export function WorkspaceReadout({
       {
         at: statusAt ?? 0,
         sticky: statusSticky ?? false,
-        refusal: statusRefusal
+        refusal: statusRefusal,
+        ...(statusDetail ? { detail: statusDetail } : {})
       },
       [drawnRef.current]
     );
@@ -352,6 +369,8 @@ export function WorkspaceReadout({
   const pillRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const messageId = useId();
+  const detailId = useId();
+  const messageRef = useRef<HTMLSpanElement>(null);
   // The lifetime is counted in steps on the page's own timers, so time the
   // page could not draw — a viewer frame holding the main thread — does not
   // use it up (lib/statusLifetime).
@@ -428,7 +447,9 @@ export function WorkspaceReadout({
   const sectionShown =
     geometryStatus === null &&
     sectionLine !== null &&
-    (!messageLive || Boolean(muted) || status.startsWith('Section view on:'));
+    (!messageLive ||
+      Boolean(muted) ||
+      (status.startsWith('Section view on:') && !section?.controlsShown));
   // The geometry line is the floor under the message: it carries the live
   // message ahead of the phase, and the projection note once it has gone.
   const line = sectionShown
@@ -528,6 +549,26 @@ export function WorkspaceReadout({
   // Held through the fade once a refusal expires: the text stays drawn for
   // that 100ms, wrapped, and the rows above keep clear of it until it goes.
   const refusal = isRefusalStatus(shownStatus) && (shown || quiet);
+  // What Why? opens (preview check of #2546: it opened nothing more than
+  // the line). The full text of a refusal is its source's longer word
+  // (StatusEntry.detail: a parameter's reason, a kernel's diagnostic) when
+  // it gave one, and otherwise the line itself where one line cut it
+  // short. A refusal with no more to say than its whole line offers none.
+  const shownDetail = keptFor(shownStatus)?.detail ?? null;
+  const [cutShort, setCutShort] = useState(false);
+  useLayoutEffect(() => {
+    const message = messageRef.current;
+    if (!message || compactShell || !refusal || expanded) return;
+    const measure = () =>
+      setCutShort(message.scrollWidth > message.clientWidth + 1);
+    measure();
+    const observer =
+      typeof ResizeObserver === 'undefined'
+        ? null
+        : new ResizeObserver(measure);
+    observer?.observe(message);
+    return () => observer?.disconnect();
+  }, [compactShell, refusal, expanded, shownStatus]);
   // A refusal or a warning is news to read whatever covers the stage: over
   // a full compact sheet, where an ordinary status with nothing to tap steps
   // aside, it keeps its place under the action notice (compact-shell.css,
@@ -712,14 +753,18 @@ export function WorkspaceReadout({
     // The geometry line alone is lasting state, kept nowhere here; a message
     // drawn ahead of its phase is the message's, and closes as it does.
     displayed !== undefined &&
-    (displayed.refusal || !displayed.sticky);
+    (displayed.refusal || !displayed.sticky) &&
+    // The message that turned a cut on announces lasting state: the cut's
+    // line follows it with Turn off, and nothing closes it.
+    !(section !== null && paced.status.startsWith('Section view on:'));
   const close = (fromKeyboard: boolean) => {
     if (statusAt === undefined || displayed === undefined) return;
-    if (paced.status === line && displayed.at === statusAt) {
-      setClosedAt(statusAt);
-    } else {
-      setFlushedAt(statusAt);
-    }
+    // The message drawn is the current one, alone or ahead of a geometry
+    // phase: it is closed, and the line under it shows at once, not after
+    // the rest of its dwell or behind a phase that came meanwhile (re-check
+    // of #2546). An older one still in its dwell gives way to the newer.
+    if (displayed.at === statusAt) setClosedAt(statusAt);
+    setFlushedAt(statusAt);
     setExpanded(false);
     // Focus goes back where it came from rather than down to <body> with
     // the toast; a pointer press leaves it be.
@@ -729,6 +774,22 @@ export function WorkspaceReadout({
     }
     returnFocusRef.current = null;
   };
+  // The ⓘ's instructions are the step's: a new step (a mode switch, Draw's
+  // sheet to Tweak's "Edit parameters") folds them, and so does a refusal,
+  // which they stood over on a phone, taking its Why? and Dismiss (preview
+  // check of #2546).
+  const helpRef = useRef<HTMLDetailsElement>(null);
+  const refusalUp = refusal && shown;
+  useEffect(() => {
+    const help = helpRef.current;
+    if (help?.open) help.open = false;
+  }, [prompt, refusalUp]);
+  const whyShown =
+    !compactShell &&
+    refusal &&
+    shown &&
+    !sectionShown &&
+    (shownDetail !== null || cutShort || expanded);
   const toastBody = (
     <>
       {!compactShell && paced.tone === 'warning' ? (
@@ -740,9 +801,22 @@ export function WorkspaceReadout({
       ) : (
         <i aria-hidden="true" />
       )}
-      <span id={messageId} role="status" aria-live="polite" aria-atomic="true">
+      <span
+        ref={messageRef}
+        id={messageId}
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+      >
         {shownStatus}
       </span>
+      {/* What Why? opens: the source's longer word, outside the live
+          region so opening it is not read out again as news. */}
+      {whyShown && expanded && shownDetail ? (
+        <span id={detailId} className="workspace-toast-detail">
+          {shownDetail}
+        </span>
+      ) : null}
       {/* Says what it counts: a bare "+11" after every status read as
           jargon. The title above carries the same for the tooltip. */}
       {shown && missed ? (
@@ -808,6 +882,7 @@ export function WorkspaceReadout({
         {searchBar}
         {!commandRow && prompt && (
           <details
+            ref={helpRef}
             className="workspace-hint-help"
             onKeyDown={(event) => {
               if (event.key === 'Escape' && event.currentTarget.open) {
@@ -929,13 +1004,13 @@ export function WorkspaceReadout({
                   {statusAction.label}
                 </button>
               ) : null}
-              {!compactShell && refusal && shown && !sectionShown ? (
-                // The whole refusal, which the line cuts to one.
+              {whyShown ? (
+                // The whole refusal: its reason, or the line the card cut.
                 <button
                   type="button"
                   className="oz-toast-action workspace-toast-why"
                   aria-expanded={expanded}
-                  aria-controls={messageId}
+                  aria-controls={shownDetail ? detailId : messageId}
                   onClick={() => setExpanded((open) => !open)}
                 >
                   Why?

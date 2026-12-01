@@ -122,6 +122,12 @@ describe('WorkspaceReadout', () => {
           this.classList.contains('workspace-toast-pill') ? 62.4 : 0
         );
       });
+    // One line cuts it short: Why? opens the rest.
+    const cut = vi
+      .spyOn(HTMLElement.prototype, 'scrollWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.getAttribute('role') === 'status' ? 900 : 0;
+      });
     try {
       const view = (status: string) => (
         <div className="viewer-area">
@@ -156,6 +162,7 @@ describe('WorkspaceReadout', () => {
       );
     } finally {
       rect.mockRestore();
+      cut.mockRestore();
     }
   });
 
@@ -1227,6 +1234,9 @@ describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
           statusImmediate
           tone="warning"
           statusRefusal={status === refusal}
+          statusDetail={
+            status === refusal ? 'Box needs an editable project.' : undefined
+          }
           onOpenLog={vi.fn()}
         />
       );
@@ -1382,6 +1392,7 @@ describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
           statusAt={Date.now()}
           statusImmediate
           statusRefusal
+          statusDetail="Subtract 1 consumed Lug; pick a body it leaves."
           tone="warning"
           onOpenLog={vi.fn()}
         />
@@ -1440,6 +1451,7 @@ describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
         statusAt={Date.now()}
         statusImmediate
         statusRefusal
+        statusDetail="Radius 12 mm is larger than the edge allows."
         tone="warning"
         geometryStatus={{
           phase: 'Rebuilding exact geometry',
@@ -1454,6 +1466,187 @@ describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
     expect(screen.getByRole('contentinfo')).toHaveClass('is-refusal');
     expect(screen.getByRole('button', { name: 'Why?' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
+  });
+
+  it('opens the refusal’s reason from Why?, and offers none with no more to say', async () => {
+    // Preview check of #2546: Why? reported itself open and showed nothing
+    // more; the reason was only in the Parameters panel.
+    const user = userEvent.setup();
+    const refusal = 'Parameter Fillet radius was not changed.';
+    const reason = 'fillet_r: Radius 999 mm is larger than the edge allows.';
+    const view = (detail?: string) => (
+      <WorkspaceReadout
+        {...SUMMARY}
+        status={refusal}
+        statusAt={Date.now()}
+        statusImmediate
+        statusRefusal
+        {...(detail ? { statusDetail: detail } : {})}
+        tone="warning"
+        onOpenLog={vi.fn()}
+      />
+    );
+    const { rerender } = render(view(reason));
+    const why = screen.getByRole('button', { name: 'Why?' });
+    expect(screen.queryByText(reason)).toBeNull();
+    await user.click(why);
+    expect(why).toHaveAttribute('aria-expanded', 'true');
+    const shown = screen.getByText(reason);
+    expect(why).toHaveAttribute('aria-controls', shown.id);
+    // Outside the live region: opening it is not news read out again.
+    expect(screen.getByRole('status')).not.toHaveTextContent(reason);
+    // The same refusal with no reason, whole on its line: nothing to open.
+    rerender(view());
+    rerender(
+      <WorkspaceReadout
+        {...SUMMARY}
+        status="Cannot use Box."
+        statusAt={Date.now() + 1}
+        statusImmediate
+        statusRefusal
+        tone="warning"
+        onOpenLog={vi.fn()}
+      />
+    );
+    expect(screen.queryByRole('button', { name: 'Why?' })).toBeNull();
+  });
+
+  it('folds the ⓘ’s instructions at a new step and under a refusal', async () => {
+    // Preview check of #2546: opened in Draw, the instructions stayed open
+    // into Tweak and stood over a refusal, taking its Why? and Dismiss.
+    const user = userEvent.setup();
+    const view = (prompt: string, status = '', refusal = false) => (
+      <WorkspaceReadout
+        {...SUMMARY}
+        status={status}
+        statusAt={Date.now()}
+        statusImmediate
+        statusRefusal={refusal}
+        tone={refusal ? 'warning' : 'ready'}
+        prompt={prompt}
+        step="Drag to place a view"
+        onOpenLog={vi.fn()}
+      />
+    );
+    const draw =
+      'Drag a view to place it · arrow keys nudge it · Update redraws a stale sheet';
+    const { rerender, container } = render(view(draw));
+    const help = container.querySelector('details.workspace-hint-help')!;
+    await user.click(
+      container.querySelector('details.workspace-hint-help > summary')!
+    );
+    expect(help).toHaveAttribute('open');
+    rerender(view('Edit parameters'));
+    expect(help).not.toHaveAttribute('open');
+    (help as HTMLDetailsElement).open = true;
+    rerender(
+      view('Edit parameters', 'Parameter Fillet radius was not changed.', true)
+    );
+    expect(help).not.toHaveAttribute('open');
+  });
+
+  it('removes a refusal drawn ahead of a phase at once, a new phase queued or not', async () => {
+    // Re-check of #2546: with a new phase queued the first Dismiss drew the
+    // same refusal ahead of the new phase; with a steady one the refusal
+    // stayed for the rest of its dwell.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({
+        advanceTimers: vi.advanceTimersByTime.bind(vi)
+      });
+      const refusal = 'Fillet not applied: the radius is too large.';
+      const at = Date.now();
+      const view = (phase: string) => (
+        <WorkspaceReadout
+          {...SUMMARY}
+          status={refusal}
+          statusAt={at}
+          statusRefusal
+          tone="warning"
+          geometryStatus={{
+            phase,
+            projection: 'the model shows its last build'
+          }}
+          onOpenLog={vi.fn()}
+        />
+      );
+      const { rerender } = render(view('Rebuilding exact geometry'));
+      expect(screen.getByRole('status')).toHaveTextContent(refusal);
+      // A new phase arrives while the line is drawn.
+      rerender(view('Tessellating'));
+      expect(screen.getByRole('status')).toHaveTextContent(refusal);
+      await user.click(screen.getByRole('button', { name: 'Dismiss' }));
+      expect(screen.getByRole('status')).not.toHaveTextContent(refusal);
+      expect(screen.queryByRole('button', { name: 'Why?' })).toBeNull();
+      // With a steady phase too: gone at the press, not after its dwell.
+      const again = Date.now();
+      rerender(
+        <WorkspaceReadout
+          {...SUMMARY}
+          status="Chamfer not applied: the distance is too large."
+          statusAt={again}
+          statusRefusal
+          statusImmediate
+          tone="warning"
+          geometryStatus={{
+            phase: 'Tessellating',
+            projection: 'the model shows its last build'
+          }}
+          onOpenLog={vi.fn()}
+        />
+      );
+      expect(screen.getByRole('status')).toHaveTextContent(
+        'Chamfer not applied'
+      );
+      await user.click(screen.getByRole('button', { name: 'Dismiss' }));
+      expect(screen.getByRole('status')).not.toHaveTextContent('Chamfer');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a cut on as lasting state: its line stays with Turn off and no close', () => {
+    // Preview check of #2546: with Build's section panel open, the message
+    // that turned the cut on had a Dismiss and faded with its lifetime,
+    // leaving the cut on with no line and no Turn off on the row.
+    vi.useFakeTimers();
+    try {
+      const section = {
+        label: 'Section · XZ plane',
+        note: null,
+        onTurnOff: vi.fn(),
+        controlsShown: true
+      };
+      render(
+        <WorkspaceReadout
+          {...SUMMARY}
+          status="Section view on: XZ plane · the model is untouched."
+          statusAt={Date.now()}
+          statusImmediate
+          tone="ready"
+          section={section}
+          onOpenLog={vi.fn()}
+        />
+      );
+      // The message reads first, with nothing to close.
+      expect(screen.getByRole('status')).toHaveTextContent('Section view on:');
+      expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(STATUS_LIFETIME_MS * 2);
+      });
+      // Past its lifetime the cut's own line holds the row.
+      const toast = screen.getByRole('contentinfo');
+      expect(toast).not.toHaveClass('hidden');
+      expect(screen.getByRole('status')).toHaveTextContent(
+        'Section · XZ plane'
+      );
+      expect(
+        screen.getByRole('button', { name: 'Turn off section view' })
+      ).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps the drawn message’s close however many pass it by', () => {

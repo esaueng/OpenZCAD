@@ -243,7 +243,11 @@ for (const size of SIZES) {
       // draw on." a second time; the lane neither repeats it nor runs ahead
       // to the drawing keys, which mean nothing before a plane is chosen.
       await expect(page.locator('.workspace-toast')).toHaveClass(/\bhidden\b/);
-      await expect(hint(page)).toHaveCount(0);
+      // The step as a chip, not the sentence again: the owner's mockup put
+      // "Pick a plane" over the bar here, with its ⓘ (U13 decision 7;
+      // preview check of #2546).
+      await expect(hint(page)).toHaveText('Pick a plane');
+      await expect(hint(page).locator('.oz-step-chip')).toHaveCount(1);
       await expect(
         page.getByRole('group', { name: 'Workspace status' })
       ).not.toContainText('Drag to draw');
