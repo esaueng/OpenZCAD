@@ -103,6 +103,29 @@ export function withdrawStatus(entry: StatusEntry, text: string): StatusEntry {
   return { ...entry, at: 0 };
 }
 
+/**
+ * The entry a write leaves. A refusal stays one when the same words are
+ * written again unmarked within the settle window: a validated run publishes
+ * its refusal marked, and a caller republishing the failure it was handed
+ * (the run's `onFailure`) downgraded it, so it expired with no Why?
+ * (re-check of #2546). A different message, or a later one, is its own.
+ */
+export function nextStatusEntry(
+  current: StatusEntry,
+  next: StatusEntry
+): StatusEntry {
+  if (
+    next.refusal === undefined &&
+    current.refusal &&
+    current.text === next.text &&
+    current.at !== 0 &&
+    next.at - current.at < STATUS_SETTLE_MS
+  ) {
+    return { ...next, refusal: true };
+  }
+  return next;
+}
+
 export function retireStatus(entry: StatusEntry, now: number): StatusEntry {
   // A refusal set sticky (a face set Offset refused) is the attempt's, not
   // a mode's: a cleared pick or Escape retires it like any other message.

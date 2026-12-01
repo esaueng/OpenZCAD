@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  nextStatusEntry,
   statusEntryTone,
   advanceStatusClock,
   retireStatus,
@@ -56,6 +57,35 @@ describe('status lifetime', () => {
     };
     expect(retireStatus(repair, 10_000)).toBe(repair);
     expect(withdrawStatus(repair, repair.text)).toBe(repair);
+  });
+
+  it('keeps a refusal one when its words are written again unmarked', () => {
+    // Re-check of #2546: a validated run said its refusal, marked, and the
+    // caller's onFailure wrote the same words again without the mark: the
+    // refusal expired with no Why?.
+    const refused = {
+      text: 'That pick cannot carry this plane.',
+      at: 1000,
+      sticky: false,
+      refusal: true
+    };
+    const again = { text: refused.text, at: 1001, sticky: false };
+    expect(nextStatusEntry(refused, again)).toEqual({
+      ...again,
+      refusal: true
+    });
+    // Other words, or the same ones later, are their own message.
+    const other = {
+      text: 'Projected 2 linked edges.',
+      at: 1001,
+      sticky: false
+    };
+    expect(nextStatusEntry(refused, other)).toBe(other);
+    const later = { ...again, at: 1000 + STATUS_SETTLE_MS };
+    expect(nextStatusEntry(refused, later)).toBe(later);
+    // A write that says what it is keeps its own say.
+    const said = { ...again, refusal: false };
+    expect(nextStatusEntry(refused, said)).toBe(said);
   });
 
   it('counts a stalled page as one late step, not the length of the stall', () => {

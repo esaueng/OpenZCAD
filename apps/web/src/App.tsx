@@ -1110,6 +1110,7 @@ import {
   platformShortcutLabel
 } from './lib/platformShortcut';
 import {
+  nextStatusEntry,
   retireStatus,
   withdrawStatus,
   statusEntryTone,
@@ -4450,7 +4451,7 @@ export function App() {
     ) => {
       const at = Date.now();
       lastStatusAtRef.current = at;
-      setStatusEntry({
+      const next: StatusEntry = {
         text,
         ...(options?.detail ? { detail: options.detail } : {}),
         ...(options?.unlogged ? { unlogged: true } : {}),
@@ -4459,7 +4460,8 @@ export function App() {
         at,
         sticky: options?.sticky ?? false,
         ...(options?.immediate || options?.sticky ? { immediate: true } : {})
-      });
+      };
+      setStatusEntry((current) => nextStatusEntry(current, next));
     },
     []
   );
@@ -7551,7 +7553,7 @@ export function App() {
           : undefined
       );
     },
-    commit: (command, derived) => executeCommand(command, derived),
+    commit: (command, derived) => requestCommand(command, derived),
     onValidationStart: (value) => {
       stopCylinderRadiusRestCheck();
       cylinderRadiusPreview.stop();
@@ -7794,9 +7796,9 @@ export function App() {
               : {})
           }
         : null,
-    commit: (command, derived) => executeCommand(command, derived ?? undefined),
+    commit: (command, derived) => requestCommand(command, derived ?? undefined),
     commitTransaction: (label, commands, derived) =>
-      executeTransaction(label, commands, derived ?? undefined),
+      requestTransaction(label, commands, derived ?? undefined),
     onBusy: handleValidatedBusy,
     onStatus: setStatus,
     onFailure: setFeatureFormError,
@@ -8623,7 +8625,7 @@ export function App() {
     initialPlayback: reducesMotion(appSettings.appearance.reducedMotion)
       ? undefined
       : activeDemo?.initialPlayback,
-    execute: (command: AnyCommand) => executeCommand(command),
+    execute: (command: AnyCommand) => requestCommand(command),
     onStatus: (message: string, options?: { refusal?: boolean }) =>
       setStatus(message, options)
   };
@@ -8966,7 +8968,7 @@ export function App() {
     if (!reason) {
       return true;
     }
-    setStatus(`Cannot rename this project: ${reason}.`);
+    setStatus(`Cannot rename this project: ${reason}.`, { refusal: true });
     return false;
   }
 
@@ -13700,10 +13702,37 @@ export function App() {
       });
   }
 
-  function executeCommand(
+  /**
+   * `executeCommand` for something the user asked for: a command it refuses
+   * is a refusal (StatusEntry.refusal), which stays with Why?. A background
+   * or automatic run (a first import's rename, a configuration refresh)
+   * calls `executeCommand` itself, and its failure is an ordinary status
+   * (re-check of #2546).
+   */
+  function requestCommand(
     command: AnyCommand,
     derived?: ProjectDocument['derived'],
     permission: 'edit' | 'rename' = 'edit'
+  ): boolean {
+    return executeCommand(command, derived, permission, true);
+  }
+
+  /** `executeTransaction` for something the user asked for (see above). */
+  function requestTransaction(
+    label: string,
+    commands: AnyCommand[],
+    derived?: ProjectDocument['derived'],
+    permission: 'edit' | 'parameters' = 'edit'
+  ): boolean {
+    return executeTransaction(label, commands, derived, permission, true);
+  }
+
+  function executeCommand(
+    command: AnyCommand,
+    derived?: ProjectDocument['derived'],
+    permission: 'edit' | 'rename' = 'edit',
+    /** The user asked for it: a refusal is said as one. */
+    asked = false
   ): boolean {
     if (
       !managerRef.current ||
@@ -13723,7 +13752,7 @@ export function App() {
         ? withCarriedSelections(beforeDocument, [command], derived)
         : null;
       if (carried && 'refusal' in carried) {
-        setStatus(carried.refusal, { refusal: true });
+        setStatus(carried.refusal, asked ? { refusal: true } : undefined);
         return false;
       }
       let next =
@@ -13773,7 +13802,10 @@ export function App() {
       return true;
     } catch (error) {
       trackDetail('error_feature');
-      setStatus(errorMessage(error, 'Command failed.'), { refusal: true });
+      setStatus(
+        errorMessage(error, 'Command failed.'),
+        asked ? { refusal: true } : undefined
+      );
       return false;
     }
   }
@@ -13782,7 +13814,9 @@ export function App() {
     label: string,
     commands: AnyCommand[],
     derived?: ProjectDocument['derived'],
-    permission: 'edit' | 'parameters' = 'edit'
+    permission: 'edit' | 'parameters' = 'edit',
+    /** The user asked for it: a refusal is said as one. */
+    asked = false
   ): boolean {
     if (
       !managerRef.current ||
@@ -13805,7 +13839,7 @@ export function App() {
         ? withCarriedSelections(beforeDocument, commands, derived)
         : null;
       if (carried && 'refusal' in carried) {
-        setStatus(carried.refusal, { refusal: true });
+        setStatus(carried.refusal, asked ? { refusal: true } : undefined);
         return false;
       }
       let next = managerRef.current.runTransaction(
@@ -13843,7 +13877,10 @@ export function App() {
       return true;
     } catch (error) {
       trackDetail('error_feature');
-      setStatus(errorMessage(error, 'Edit failed.'), { refusal: true });
+      setStatus(
+        errorMessage(error, 'Edit failed.'),
+        asked ? { refusal: true } : undefined
+      );
       return false;
     }
   }
@@ -13968,7 +14005,7 @@ export function App() {
   }
 
   function createFeature(command: AnyCommand): boolean {
-    if (executeCommand(command)) {
+    if (requestCommand(command)) {
       finishFeatureCreation();
       return true;
     }
@@ -14020,7 +14057,7 @@ export function App() {
   ): void {
     const editSession = editCardSessionRef.current;
     if (!doc || !resultBodyId) {
-      const committed = executeCommand(command);
+      const committed = requestCommand(command);
       if (committed) finishFeatureEdit(feature, editSession);
       settled?.(Boolean(committed));
       return;
@@ -16075,7 +16112,7 @@ export function App() {
       return true;
     }
     if (
-      executeCommand(
+      requestCommand(
         commandFactories.translateSketch(
           { sketchId: preview.bodyId as SketchId, du, dv, dn },
           `Move ${sketch.name}`
@@ -16265,7 +16302,8 @@ export function App() {
         ))
     ) {
       setStatus(
-        'Could not apply Move: its resulting transform must be finite.'
+        'Could not apply Move: its resulting transform must be finite.',
+        { refusal: true }
       );
       return false;
     }
@@ -17206,7 +17244,7 @@ export function App() {
   function commitInPlaceImage(image: ReferenceImage) {
     const prepared = pendingReferenceImageRef.current;
     pendingReferenceImageRef.current = null;
-    if (executeCommand(commandFactories.addReferenceImage({ image }))) {
+    if (requestCommand(commandFactories.addReferenceImage({ image }))) {
       setStatus(`${image.name} placed.`);
       return;
     }
@@ -17214,11 +17252,11 @@ export function App() {
   }
 
   function applyReferenceImage(update: ReferenceImageUpdateInput): boolean {
-    return executeCommand(commandFactories.updateReferenceImage(update));
+    return requestCommand(commandFactories.updateReferenceImage(update));
   }
 
   function deleteReferenceImage(imageId: ReferenceImageId) {
-    if (executeCommand(commandFactories.deleteReferenceImage({ imageId }))) {
+    if (requestCommand(commandFactories.deleteReferenceImage({ imageId }))) {
       closeReferenceImage();
     }
   }
@@ -17339,7 +17377,7 @@ export function App() {
     // The drag-phase preview has already shown this value; clearing it before
     // the commit lets the rebuild arrive as the new committed look.
     setBodyAppearancePreview(null);
-    executeCommand(
+    requestCommand(
       commandFactories.setNodeMetadata(
         { nodeId: bodyNode.id, metadata },
         `Set ${bodyNode.name} appearance`
@@ -22146,7 +22184,7 @@ export function App() {
           proposal,
           drawingModeRef.current ? drawingAssistantRef.current : null
         ).commands;
-      const applied = executeTransaction('Apply AI annotations', commands);
+      const applied = requestTransaction('Apply AI annotations', commands);
       if (applied) setDrawingPreview(null);
       return applied;
     } catch (error) {
@@ -22222,7 +22260,7 @@ export function App() {
           return checked;
         },
         commit: (preflight) =>
-          executeTransaction(
+          requestTransaction(
             source?.label ?? 'Apply AI patch',
             preflight.commands
           )
@@ -22385,7 +22423,7 @@ export function App() {
           newFeatureName,
           reading
         );
-        if (executeCommand(plan.command)) setStatus(plan.status);
+        if (requestCommand(plan.command)) setStatus(plan.status);
       } catch (error) {
         setStatus(errorMessage(error, `Could not import ${file.name}.`));
       }
@@ -22809,7 +22847,7 @@ export function App() {
         setStatus('The project changed while the import finished.');
         return;
       }
-      created = executeCommand(
+      created = requestCommand(
         meshImport.importedMeshCommand(mesh, hold.form, archived.artifactId)
       );
       if (created) {
@@ -22870,7 +22908,7 @@ export function App() {
    * while this refusal went only to the status line (review I4).
    */
   function refuseImportOnCard(fileName: string, message: string) {
-    setStatus(message);
+    setStatus(message, { refusal: true });
     const sink = createImportProgressSink();
     sink.start({ fileName, phases: ['reading'], cancellable: false });
     sink.finish({ tone: 'error', message });
@@ -24148,7 +24186,7 @@ export function App() {
   function previewBlocksLiveOutput(output: PreviewLiveOutput) {
     const reason = previewLiveOutputReason(output);
     if (reason === null) return false;
-    setStatus(reason);
+    setStatus(reason, { refusal: true });
     return true;
   }
 
@@ -25133,7 +25171,8 @@ export function App() {
       if (!edge) {
         if (!toggle) {
           setStatus(
-            'This edge run could not be matched to the original body. Pick another edge or clear the edge selection.'
+            'This edge run could not be matched to the original body. Pick another edge or clear the edge selection.',
+            { refusal: true }
           );
         }
         return true;
@@ -25698,7 +25737,9 @@ export function App() {
                 validateDerived: edit.validateDerived,
                 successMessage: `"${repair.name}" follows the re-picked edge.`,
                 onSuccess: () => setDatumRepair(null),
-                onFailure: (message) => setStatus(message)
+                // The run has said its refusal, marked; written again here
+                // it lost the mark (re-check of #2546). No form to fill.
+                onFailure: () => {}
               });
             } catch (error) {
               setStatus(
@@ -25726,7 +25767,8 @@ export function App() {
               validateDerived: edit.validateDerived,
               successMessage: `"${repair.name}" follows the re-picked source.`,
               onSuccess: () => setDatumRepair(null),
-              onFailure: (message) => setStatus(message)
+              // The run has said its refusal, marked (re-check of #2546).
+              onFailure: () => {}
             });
           } catch (error) {
             setStatus(
@@ -26974,7 +27016,7 @@ export function App() {
       await commitDrawnEntity(drawn, hints);
       return;
     }
-    if (!executeTransaction(plan.label, commands)) return;
+    if (!requestTransaction(plan.label, commands)) return;
     const inferred = commands.flatMap((command) => {
       const kind = plan.kinds.get(command);
       return kind ? [kind] : [];
@@ -27026,7 +27068,7 @@ export function App() {
         ? textPlacementBudgetError(doc, session.sketchId, committedObject.text)
         : null;
     if (textRefusal) {
-      setStatus(textRefusal);
+      setStatus(textRefusal, { refusal: true });
       return;
     }
     /**
@@ -27054,7 +27096,7 @@ export function App() {
     if (!session.sketchId) {
       const name = `Sketch ${String(sketchOptions.length + 1).padStart(2, '0')}`;
       if (
-        !executeCommand(
+        !requestCommand(
           commandFactories.addSketch({
             name,
             planeRef: session.plane,
@@ -27073,7 +27115,7 @@ export function App() {
       return;
     }
     if (
-      executeCommand(
+      requestCommand(
         commandFactories.addSketchObjects(
           {
             sketchId: session.sketchId as SketchId,
@@ -27195,8 +27237,9 @@ export function App() {
                 objectId: repair.objectId
               });
             },
-            // Stay armed: the next pick can try another edge.
-            onFailure: (message) => setStatus(message)
+            // Stay armed: the next pick can try another edge. The run has
+            // said its refusal, marked (re-check of #2546).
+            onFailure: () => {}
           }
         );
         return;
@@ -27219,7 +27262,7 @@ export function App() {
         }
       };
       if (mode === 'unlinked') {
-        if (executeCommand(commit.command)) {
+        if (requestCommand(commit.command)) {
           done();
           setStatus(
             `Copied ${pick.objects.length} projected ${pick.objects.length === 1 ? 'edge' : 'edges'} into the sketch.${left}`,
@@ -27236,7 +27279,8 @@ export function App() {
         successMessage: `Projected ${pick.objects.length} linked ${pick.objects.length === 1 ? 'edge' : 'edges'}.${left}`,
         successTone: left === '' ? 'ready' : 'warning',
         onSuccess: done,
-        onFailure: (message) => setStatus(message)
+        // The run has said its refusal, marked (re-check of #2546).
+        onFailure: () => {}
       });
     } catch (error) {
       setStatus(errorMessage(error, 'That pick cannot be projected.'), {
@@ -27266,7 +27310,7 @@ export function App() {
     if (managerRef.current?.document !== base) return;
     const sketchId = target.sketchId as SketchId;
     if (
-      executeTransaction('Unlink projection', [
+      requestTransaction('Unlink projection', [
         ...retainSketchGeometryCommands(base, sketchId, [target.objectId]),
         commandFactories.updateSketchObject(
           {
@@ -27402,7 +27446,7 @@ export function App() {
       setStatus(refusal, { refusal: true });
       return false;
     }
-    return executeTransaction(label, commands, derived);
+    return requestTransaction(label, commands, derived);
   }
 
   /**
@@ -27421,7 +27465,7 @@ export function App() {
   ): void {
     const targets = doc ? affectedFeatureTargets(doc, feature.featureId) : [];
     if (targets.length === 0) {
-      if (executeTransaction(label, commands)) {
+      if (requestTransaction(label, commands)) {
         finishFeatureEdit(feature, editSession);
       }
       return;
@@ -27909,7 +27953,7 @@ export function App() {
       !source ||
       affectedFeatureTargets(base, source.featureId).length === 0
     ) {
-      committed = executeTransaction(label, commands);
+      committed = requestTransaction(label, commands);
     } else {
       setSketchEditError(null);
       setSketchSolving(true);
@@ -27981,7 +28025,7 @@ export function App() {
       !source ||
       affectedFeatureTargets(base, source.featureId).length === 0
     ) {
-      if (executeTransaction('Delete sketch entity', commands)) {
+      if (requestTransaction('Delete sketch entity', commands)) {
         dispatchInteraction({ type: 'sketch-select-object', objectId: null });
         setStatus(
           objectIds.length > 1
@@ -28922,16 +28966,17 @@ export function App() {
           ? { kind: 'object', objectId }
           : null;
     if (!pick) {
-      setStatus(
-        (expectedPickKind !== 'object' && unreferencedSnap
+      const snapRefusal =
+        expectedPickKind !== 'object' && unreferencedSnap
           ? unreferencedSnapRefusal(
               doc,
               editingSketchNode,
               pending.kind,
               unreferencedSnap
             )
-          : null) ?? spec.hint
-      );
+          : null;
+      if (snapRefusal) setStatus(snapRefusal, { refusal: true });
+      else setStatus(spec.hint);
       return true;
     }
     const refusal = refusePick(
@@ -28978,7 +29023,7 @@ export function App() {
               ? 'Unlock entity'
               : 'Unlock point';
         if (
-          executeTransaction(verb, [
+          requestTransaction(verb, [
             ...retainSketchGeometryCommands(
               managerRef.current?.document ?? doc,
               editingSketchNode.sketchId
@@ -29105,7 +29150,8 @@ export function App() {
       return;
     if (sketchSolving) {
       setStatus(
-        `${label} not added: the sketch is still solving. Try again when it finishes.`
+        `${label} not added: the sketch is still solving. Try again when it finishes.`,
+        { refusal: true }
       );
       return;
     }
@@ -29444,7 +29490,7 @@ export function App() {
     const sketchId = session.session.sketchId as SketchId;
     const sketch = findSketch(base, sketchId);
     if (identity.kind === 'reference') {
-      executeCommand(
+      requestCommand(
         commandFactories.setSketchReferenceLabelPosition({
           sketchId,
           annotationId: identity.annotationId,
@@ -29461,7 +29507,7 @@ export function App() {
     ) {
       return;
     }
-    executeCommand(
+    requestCommand(
       commandFactories.setSketchDimensionLabelPosition(
         {
           sketchId,
@@ -29727,6 +29773,8 @@ export function App() {
     return runResolvedConfigurationCommand(command, {
       manager: () => managerRef.current,
       solve: (document, sketchId) => geometry.solveSketch(document, sketchId),
+      // A row switch says its own refusal (it returns it, and the caller
+      // marks it); the same runner also refreshes rows in the background.
       execute: (single) => executeCommand(single),
       executeTransaction: (label, commands, permission) =>
         executeTransaction(label, commands, undefined, permission),
@@ -29744,9 +29792,9 @@ export function App() {
     try {
       target = documentForConfigurationExport(exportRowDocument, exportRowId);
     } catch (error) {
-      setStatus(errorMessage(error, 'That configuration cannot be built.'), {
-        refusal: true
-      });
+      // A refresh the user did not ask for (a collaborator removed the row
+      // behind an open dialog): a status, not a refusal (re-check of #2546).
+      setStatus(errorMessage(error, 'That configuration cannot be built.'));
       setExportRowBodies({
         rowId: exportRowId,
         version: exportRowDocument.version,
@@ -29873,7 +29921,7 @@ export function App() {
       setStatus(cannotSentence('change the units', reason), { refusal: true });
       return false;
     }
-    const changed = executeCommand(
+    const changed = requestCommand(
       commandFactories.setDisplayUnits({ units }),
       undefined,
       'rename'
@@ -30114,7 +30162,7 @@ export function App() {
         ? error.message
         : 'The print clearance could not be changed.';
     }
-    return executeCommand(command)
+    return requestCommand(command)
       ? null
       : 'The print clearance was not changed.';
   }
@@ -30243,7 +30291,7 @@ export function App() {
       const buildError = parameterBuildError(base, derived);
       if (buildError) return { kind: 'refused', message: buildError };
       if (
-        !executeTransaction(
+        !requestTransaction(
           `Set parameter ${name}`,
           commands,
           derived,
@@ -30353,7 +30401,7 @@ export function App() {
       setStatus(message);
       return message;
     }
-    return executeCommand(command)
+    return requestCommand(command)
       ? null
       : 'The parameter could not be renamed.';
   }
@@ -30453,7 +30501,7 @@ export function App() {
     }
     if (!requireCurrentSketchGeometry(editingSketchNode.sketchId)) return;
     if (
-      executeTransaction('Delete constraint', [
+      requestTransaction('Delete constraint', [
         ...retainSketchGeometryCommands(base, editingSketchNode.sketchId),
         commandFactories.deleteSketchConstraint(
           {
@@ -36641,7 +36689,7 @@ export function App() {
       `Resize ${feature.name} ${dimension}`
     );
     if (!feature.bodyId) {
-      executeCommand(command);
+      requestCommand(command);
       return;
     }
     // The same command the Inspector's dimension field builds, so it takes
@@ -37234,7 +37282,7 @@ export function App() {
     if (next.length === 0) {
       return;
     }
-    executeCommand(
+    requestCommand(
       commandFactories.updateFeature(
         { featureId, data: { solidIndices: next } },
         excluding ? 'Exclude imported solid' : 'Include imported solid'
@@ -37301,8 +37349,10 @@ export function App() {
       base,
       isCurrent: () => managerRef.current === manager,
       runTransaction: validatedFeature.runTransaction,
-      executeTransaction,
-      setStatus: (message: string) => setStatus(message),
+      // A delete is asked for: a refused one says so.
+      executeTransaction: requestTransaction,
+      setStatus: (message: string, options?: { refusal?: boolean }) =>
+        setStatus(message, options),
       announce: (message: string) => announce(message),
       healed: (message: string) => {
         clearSelection();
@@ -37432,7 +37482,7 @@ export function App() {
       return;
     }
     if (
-      executeCommand(
+      requestCommand(
         commandFactories.deleteFeature({ featureId }, `Delete ${name}`)
       )
     )
@@ -37559,7 +37609,7 @@ export function App() {
       live.data.featureKind === 'sketch'
         ? findSketch(current, live.data.sketchId)
         : undefined;
-    const renamed = executeTransaction(`Rename ${live.name} to ${next}`, [
+    const renamed = requestTransaction(`Rename ${live.name} to ${next}`, [
       commandFactories.renameNode({ nodeId: live.id, name: next }),
       ...(sketch
         ? [commandFactories.renameNode({ nodeId: sketch.id, name: next })]
@@ -37588,7 +37638,7 @@ export function App() {
     const body = current && findBodyNode(current, bodyId);
     const next = name.trim();
     if (!body || !next || next === body.name) return;
-    executeTransaction(`Rename ${body.name} to ${next}`, [
+    requestTransaction(`Rename ${body.name} to ${next}`, [
       commandFactories.renameNode({ nodeId: body.id, name: next })
     ]);
   }
@@ -37611,12 +37661,12 @@ export function App() {
     // The rows offer filing only where the edit guard would accept it.
     editable: !editDisabledReason,
     create: (input) =>
-      executeCommand(commandFactories.createObjectFolder(input)),
+      requestCommand(commandFactories.createObjectFolder(input)),
     rename(folderId, name) {
       const before = folderName(folderId);
       const next = name.trim();
       if (!next || next === before) return;
-      executeCommand(
+      requestCommand(
         commandFactories.renameObjectFolder(
           { folderId, name: next },
           `Rename ${before} to ${next}`
@@ -37624,7 +37674,7 @@ export function App() {
       );
     },
     remove(folderId) {
-      executeCommand(
+      requestCommand(
         commandFactories.deleteObjectFolder(
           { folderId },
           `Delete folder ${folderName(folderId)}`
@@ -37640,7 +37690,7 @@ export function App() {
           : count === 1 && input.folderIds?.length === 1
             ? folderName(input.folderIds[0]!)
             : `${count} objects`;
-      executeCommand(
+      requestCommand(
         commandFactories.moveToObjectFolder(
           input,
           input.parentId
@@ -37739,7 +37789,7 @@ export function App() {
       canEdit: () => ensureCanEdit(`reorder ${name ?? 'this feature'}`),
       geometryReady: (document) => geometry.isReadyFor(document)
     });
-    if (plan.kind === 'direct') executeCommand(command);
+    if (plan.kind === 'direct') requestCommand(command);
     // A refused reorder is a notice, not a status line: the status line
     // expires while the History row still sits where it was, and the user
     // pressing the arrow again needs to know why nothing moved.
@@ -37808,7 +37858,7 @@ export function App() {
       geometry.isReadyFor(owner.document),
       attributedFeatureWarnings()
     );
-    const toggled = executeCommand(
+    const toggled = requestCommand(
       commandFactories.setNodeMetadata(
         {
           nodeId: liveFeature.id,
@@ -38076,7 +38126,7 @@ export function App() {
         repeatsStatusAt: lastStatusAtRef.current
       });
     if (move.resumed.length === 0) {
-      if (executeTransaction(label, move.commands)) announceMove();
+      if (requestTransaction(label, move.commands)) announceMove();
       return;
     }
     if (!ensureCanExecute(move.commands, 'resume history')) return;
@@ -38149,7 +38199,7 @@ export function App() {
       );
       return;
     }
-    if (executeTransaction(pending.label, pending.commands, pending.derived)) {
+    if (requestTransaction(pending.label, pending.commands, pending.derived)) {
       announce(
         `${pending.message} ${pending.failures.length} ${pending.failures.length === 1 ? 'feature needs' : 'features need'} repair.`,
         { label: 'Undo', run: handleUndo },
@@ -42521,7 +42571,7 @@ export function App() {
     units: doc?.units ?? 'mm',
     onConfigureToggle: (name, bodyIds) => {
       if (ensureCanEdit('configure an on/off parameter')) {
-        executeCommand(
+        requestCommand(
           commandFactories.configureParameterToggle({ name, bodyIds })
         );
       }
@@ -42579,12 +42629,12 @@ export function App() {
     refusalReproductionFor: (name, message) =>
       saveRefusalReproduction(`parameter:${name}`, message),
     onDeleteParameter: (name) =>
-      executeCommand(commandFactories.deleteParameter({ name })),
+      requestCommand(commandFactories.deleteParameter({ name })),
     onRenameParameter: handleRenameParameter,
     onExposeParameter: (name, exposed) =>
-      executeCommand(commandFactories.setParameterExposed({ name, exposed })),
+      requestCommand(commandFactories.setParameterExposed({ name, exposed })),
     onDescribeParameter: (name, description) =>
-      executeCommand(
+      requestCommand(
         commandFactories.setParameterDescription({ name, description })
       ),
     exposedParameterNames,
@@ -43022,7 +43072,7 @@ export function App() {
             ? 'A shared link cannot rename the project'
             : projectRenameDisabledReason,
           onRename: (name) =>
-            executeCommand(
+            requestCommand(
               commandFactories.renameNode({ nodeId: doc.rootNodeId, name }),
               undefined,
               'rename'
@@ -43598,7 +43648,7 @@ export function App() {
             : {})}
           onArchiveLocalSources={() => void handleArchiveLocalSources()}
           onRenameProject={(name) =>
-            executeCommand(
+            requestCommand(
               commandFactories.renameNode({ nodeId: doc.rootNodeId, name }),
               undefined,
               'rename'
@@ -45240,7 +45290,7 @@ export function App() {
                 onApplyPrimitive={(feature, name, command) => {
                   const editSession = editCardSessionRef.current;
                   if (!doc || !feature.bodyId) {
-                    if (executeCommand(command))
+                    if (requestCommand(command))
                       finishFeatureEdit(feature, editSession);
                     return;
                   }
@@ -45307,7 +45357,7 @@ export function App() {
                     );
                     return;
                   }
-                  executeCommand(
+                  requestCommand(
                     commandFactories.updateSketch(
                       { sketchId: sketch.sketchId, planeRef },
                       `Convert ${sketch.name} to fixed plane`
@@ -45572,7 +45622,7 @@ export function App() {
                   )
                 }
                 editDisabledReason={drawingEditDisabledReason}
-                onCommand={(command) => executeCommand(command)}
+                onCommand={(command) => requestCommand(command)}
                 onStatus={(message, options) => setStatus(message, options)}
                 onAnnounceUndoable={(message) =>
                   announce(message, { label: 'Undo', run: handleUndo })
@@ -46509,7 +46559,7 @@ export function App() {
                 {...(canRenameProject && !shareSession
                   ? {
                       onRename: (name: string) => {
-                        executeCommand(
+                        requestCommand(
                           commandFactories.renameNode({
                             nodeId: doc.rootNodeId,
                             name

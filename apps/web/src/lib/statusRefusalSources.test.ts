@@ -88,8 +88,116 @@ const FAMILIES: Array<[string, string, string]> = [
     'lib/projectInsertRun.ts',
     'an insert refused',
     'was not inserted. ${refusal}'
-  ]
+  ],
+  // Re-check of #2546, round 3.
+  ['lib/sketch/edits.ts', 'a sketch planner refusal', 'outcome.reason'],
+  ['lib/sketch/edits.ts', 'a sketch plan refused', 'plan.reason'],
+  ['lib/sketch/edits.ts', 'a sketch value refused', 'steps.error'],
+  ['App.tsx', 'an unmatched blend edge run', 'could not be matched to the'],
+  ['App.tsx', 'an invalid Move transform', 'transform must be finite'],
+  ['App.tsx', 'a constraint during a solve', 'the sketch is still solving'],
+  [
+    'App.tsx',
+    'the saved-version export gate',
+    'previewLiveOutputReason(output)'
+  ],
+  [
+    'App.tsx',
+    'a file refused before it was read',
+    'function refuseImportOnCard'
+  ],
+  ['App.tsx', 'a project rename refused', 'Cannot rename this project'],
+  ['App.tsx', 'a text over its budget', 'setStatus(textRefusal'],
+  ['App.tsx', 'a snap a dimension cannot use', 'setStatus(snapRefusal'],
+  ['lib/stepImportRun.ts', 'a STEP over its size', 'STEP import is limited to'],
+  ['lib/stepImportRun.ts', 'storage blocked', 'LOCAL_STORAGE_BLOCKED_MESSAGE'],
+  ['lib/stepImportRun.ts', 'no storage for it', 'storageUnavailableMessage('],
+  [
+    'lib/stepImportRun.ts',
+    'the commit lock held',
+    'VALIDATED_FEATURE_BUSY_STATUS'
+  ],
+  ['lib/projectInsertRun.ts', 'an insert that failed', 'Project insert failed.']
 ];
+
+/**
+ * Every status call whose words speak of refusing (the vocabulary below)
+ * is marked, or is here with the reason it is not one. A new unmarked
+ * refusal fails this sweep; so does an entry that no longer matches.
+ */
+const SWEPT = [
+  'App.tsx',
+  'lib/stepImportRun.ts',
+  'lib/projectInsertRun.ts',
+  'lib/sketch/edits.ts',
+  'hooks/useValidatedFeatureCommit.ts',
+  'lib/assembly/assembleWorkspace.ts',
+  'lib/assembly/gearCoupling.ts',
+  'lib/assembly/gearMeshJoint.ts',
+  'lib/featureDeletionRun.ts',
+  'lib/meshExportPackage.ts',
+  'hooks/useMeasurementWorkbench.ts',
+  'hooks/useInPlaceCommand.ts',
+  'hooks/useDirectEditCommit.ts',
+  'hooks/useRetakenRelease.ts'
+];
+
+const VOCABULARY =
+  /refus|cannot|can['’]t|not (?:created|applied|changed|added|inserted|imported)|no change|is limited to/i;
+
+const REVIEWED: ReadonlyArray<{ snippet: string; reason: string }> = [
+  {
+    snippet: 'canceled; no change was applied.',
+    reason: 'the user cancelled: an outcome, not a refusal'
+  },
+  {
+    snippet: 'you cancelled it.',
+    reason: 'the user cancelled: an outcome, not a refusal'
+  },
+  {
+    snippet: 'discardedRefusalMessage(',
+    reason: 'the user discarded a parked refusal: an outcome'
+  },
+  {
+    snippet: 'Discarded the failed',
+    reason: 'the user discarded a parked refusal: an outcome'
+  },
+  {
+    snippet: 'There is no refused rebuild to save',
+    reason: 'an answer that there is nothing to save, not a refusal'
+  },
+  {
+    snippet:
+      "setStatus(errorMessage(error, 'That configuration cannot be built.'))",
+    reason:
+      'the mesh dialog’s background row refresh: nobody asked for it (re-check of #2546)'
+  },
+  {
+    snippet: 'the model kept changing while it rebuilt',
+    reason: 'superseded by the user’s own edits, as a validated run is'
+  }
+];
+
+/** Source with comments blanked, offsets kept. */
+function uncommented(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (comment) =>
+    comment.replace(/[^\n]/g, ' ')
+  );
+}
+
+/** Every status call in `source`: `setStatus(…)`, `host.onStatus(…)`. */
+function statusCalls(source: string): string[] {
+  const calls: string[] = [];
+  const opener = /(?<![\w$])(?:[A-Za-z_$][\w$]*\.)*(?:setStatus|onStatus)\(/g;
+  for (const match of source.matchAll(opener)) {
+    const call = callFrom(source, match.index);
+    const args = call.slice(match[0].length, -1).trim();
+    // A declaration's parameters, not a call.
+    if (args === '' || /^[\w$]+\??\s*:\s/.test(args)) continue;
+    calls.push(call.replace(/\s+/g, ' '));
+  }
+  return calls;
+}
 
 describe('refusals are marked at their source', () => {
   it.each(FAMILIES)('%s: %s', (file, _family, snippet) => {
@@ -126,5 +234,51 @@ describe('refusals are marked at their source', () => {
     );
     expect(readout).not.toMatch(/REFUSAL_LEAD/);
     expect(readout.match(/REFUSAL_PATTERN\.test/g)).toHaveLength(1);
+  });
+
+  it('sweeps every status call that speaks of refusing', () => {
+    const unexplained: string[] = [];
+    const used = new Set<string>();
+    for (const file of SWEPT) {
+      for (const call of statusCalls(uncommented(read(file)))) {
+        if (!VOCABULARY.test(call) || /refusal: true/.test(call)) continue;
+        const reviewed = REVIEWED.find(({ snippet }) => call.includes(snippet));
+        if (reviewed) used.add(reviewed.snippet);
+        else unexplained.push(`${file}: ${call.slice(0, 160)}`);
+      }
+    }
+    expect(unexplained).toEqual([]);
+    // No stale entry: each still answers for a call.
+    expect(
+      REVIEWED.map(({ snippet }) => snippet).filter((s) => !used.has(s))
+    ).toEqual([]);
+  });
+});
+
+describe('only what the user asked for is a refusal', () => {
+  const app = read('App.tsx');
+
+  it('marks a refused command only on the paths the user drives', () => {
+    // executeCommand's catch marks only when asked; the user's paths go
+    // through requestCommand / requestTransaction.
+    expect(app).toMatch(
+      /function requestCommand\([\s\S]*?return executeCommand\(command, derived, permission, true\)/
+    );
+    expect(app).toMatch(
+      /errorMessage\(error, 'Command failed\.'\),\s*asked \? \{ refusal: true \} : undefined/
+    );
+    // A first import's automatic rename and the configuration runner (a
+    // background row refresh among its callers) stay unmarked.
+    expect(app).toMatch(
+      /projectRenameDisabledReasonRef\.current === null\) \{\s*executeCommand\(/
+    );
+    expect(app).toMatch(/execute: \(single\) => executeCommand\(single\)/);
+    // Every other caller asks.
+    const direct = [
+      ...app.matchAll(/(?<![\w.])execute(?:Command|Transaction)\(/g)
+    ];
+    // The two definitions, the two wrappers, the automatic rename and the
+    // configuration runner's two.
+    expect(direct.length).toBe(7);
   });
 });

@@ -346,8 +346,6 @@ export function WorkspaceReadout({
       [drawnRef.current]
     );
   }
-  const isRefusalStatus = (text: string) =>
-    messages.current.get(text)?.refusal ?? false;
   // A refusal reads on one line; Why? opens the whole of it.
   const [expanded, setExpanded] = useState(false);
   useEffect(() => setExpanded(false), [statusAt]);
@@ -451,9 +449,22 @@ export function WorkspaceReadout({
   // still waits its turn behind the message alone.
   const phaseLines = useRef(new Map<string, string>());
   if (!sectionShown && geometryStatus && messageLive) {
-    if (phaseLines.current.size > 32) phaseLines.current.clear();
+    phaseLines.current.delete(line);
     phaseLines.current.set(line, status);
+    for (const key of phaseLines.current.keys()) {
+      if (phaseLines.current.size <= KEPT_MESSAGES) break;
+      if (key !== line && key !== drawnRef.current)
+        phaseLines.current.delete(key);
+    }
   }
+  // What the readout keeps of the message a drawn line says: the line may
+  // carry a geometry phase after the message ("Fillet … · Rebuilding…"),
+  // and the message's stamp and kind are its own, not the decorated
+  // line's (re-check of #2546: Why? and Dismiss left while the phase
+  // showed).
+  const keptFor = (drawn: string) =>
+    messages.current.get(phaseLines.current.get(drawn) ?? drawn);
+  const isRefusalStatus = (drawn: string) => keptFor(drawn)?.refusal ?? false;
   const geometryReady = geometryStatus === null;
   const settleGeometry = (shownLine: string, next: string) => {
     const message = phaseLines.current.get(shownLine);
@@ -692,13 +703,14 @@ export function WorkspaceReadout({
   // refusal, by its kind: the cut's line, the geometry line, a remedy and
   // a sticky mode line (a vertex repair naming the vertex to pick next, a
   // handoff notice) are lasting state, and stay (review of #2546).
-  const displayed = shown ? messages.current.get(paced.status) : undefined;
+  const displayed = shown ? keptFor(paced.status) : undefined;
   const closable =
     !compactShell &&
     shown &&
     !sectionShown &&
-    geometryStatus === null &&
     !statusActionShown &&
+    // The geometry line alone is lasting state, kept nowhere here; a message
+    // drawn ahead of its phase is the message's, and closes as it does.
     displayed !== undefined &&
     (displayed.refusal || !displayed.sticky);
   const close = (fromKeyboard: boolean) => {

@@ -1428,6 +1428,34 @@ describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
     expect(toast).toHaveClass('hidden');
   });
 
+  it('keeps a refusal’s Why? and close while a geometry phase follows it', () => {
+    // Re-check of #2546: "Fillet … · Rebuilding exact geometry" is the
+    // message with the phase after it; looked up by the drawn line, the
+    // refusal lost its Why? and close while the phase showed.
+    const refusal = 'Fillet not applied: the radius is too large.';
+    render(
+      <WorkspaceReadout
+        {...SUMMARY}
+        status={refusal}
+        statusAt={Date.now()}
+        statusImmediate
+        statusRefusal
+        tone="warning"
+        geometryStatus={{
+          phase: 'Rebuilding exact geometry',
+          projection: 'the model shows its last build'
+        }}
+        onOpenLog={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(
+      `${refusal} · Rebuilding exact geometry`
+    );
+    expect(screen.getByRole('contentinfo')).toHaveClass('is-refusal');
+    expect(screen.getByRole('button', { name: 'Why?' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
+  });
+
   it('keeps the drawn message’s close however many pass it by', () => {
     // Re-check of #2546: at the 33rd distinct message set inside the drawn
     // one's dwell, the kept messages were cleared under it, and its close

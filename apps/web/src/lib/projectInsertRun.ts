@@ -162,9 +162,9 @@ export async function runProjectInsert(
     deps.onFailure?.();
     const plain = await describeProjectImportFailure(error, file);
     progress.finish({ tone: 'error', message: plain.message });
-    setStatus(
-      `Project insert failed. ${plain.message}`,
-      plain.detail ? { detail: plain.detail } : {}
-    );
+    setStatus(`Project insert failed. ${plain.message}`, {
+      refusal: true,
+      ...(plain.detail ? { detail: plain.detail } : {})
+    });
   }
 }
