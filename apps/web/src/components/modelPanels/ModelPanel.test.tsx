@@ -917,7 +917,8 @@ describe('ModelPanel', () => {
     renderPanels(['history'], {}, frame);
     const region = within(screen.getByRole('region', { name: 'History' }));
     expect(region.queryByRole('button', { name: 'Pin History' })).toBeNull();
-    expect(region.getByText('Panels share this space.')).toBeVisible();
+    // U13 owner decision 7: no sentence on the stage.
+    expect(region.queryByText('Panels share this space.')).toBeNull();
     expect(frame.onPin).not.toHaveBeenCalled();
     expect(frame.onUnpin).not.toHaveBeenCalled();
   });

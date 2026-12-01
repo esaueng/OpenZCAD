@@ -10,7 +10,11 @@ import {
   STATUS_CLOCK_STEP_MS,
   STATUS_LIFETIME_MS
 } from '../lib/statusLifetime';
-import { ViewportDockExtras, WorkspaceReadout } from './WorkspaceReadout';
+import {
+  keepMessage,
+  ViewportDockExtras,
+  WorkspaceReadout
+} from './WorkspaceReadout';
 import {
   CompactCommandRowContext,
   CompactNoticeHostContext,
@@ -27,6 +31,9 @@ const SUMMARY = {
   saveState: 'synced' as const,
   searchBar: <input role="combobox" aria-label="Search commands" />
 };
+
+/** The phone's shell, as its sheet provides it: the readout draws its row. */
+const COMPACT = { host: null, report() {} };
 
 describe('WorkspaceReadout', () => {
   it('opens and closes the compact refusal without clearing the pick', async () => {
@@ -99,8 +106,10 @@ describe('WorkspaceReadout', () => {
       document.querySelector('.workspace-toast-body')
     ).not.toHaveTextContent('Section view off.');
   });
-  it('lets a refusal wrap and lifts the rows above it by its height', () => {
+  it('lifts the rows above a refusal by its card, opening the whole of it from Why?', async () => {
     // #2334: the refusal ends on what to do instead, which one line cut off.
+    // Since U13 owner decision 8 it reads on one line, and Why? opens the
+    // whole of it; the card is what the rows above it clear.
     const refusal =
       'Cannot reorder: “Locate Offset vent” would run after “Subtract pocket and vent” already replaced “Offset vent”, which branches the history. Keep “Locate Offset vent” before “Subtract pocket and vent”.';
     const rect = vi
@@ -110,8 +119,14 @@ describe('WorkspaceReadout', () => {
           0,
           0,
           0,
-          this.classList.contains('workspace-toast-body') ? 62.4 : 0
+          this.classList.contains('workspace-toast-pill') ? 62.4 : 0
         );
+      });
+    // One line cuts it short: Why? opens the rest.
+    const cut = vi
+      .spyOn(HTMLElement.prototype, 'scrollWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.getAttribute('role') === 'status' ? 900 : 0;
       });
     try {
       const view = (status: string) => (
@@ -121,6 +136,7 @@ describe('WorkspaceReadout', () => {
             status={status}
             statusImmediate
             tone="warning"
+            statusRefusal={status === refusal}
             onOpenLog={vi.fn()}
           />
         </div>
@@ -133,6 +149,11 @@ describe('WorkspaceReadout', () => {
       expect(viewer.style.getPropertyValue('--workspace-toast-live-h')).toBe(
         '63px'
       );
+      const why = screen.getByRole('button', { name: 'Why?' });
+      expect(why).toHaveAttribute('aria-expanded', 'false');
+      await userEvent.setup().click(why);
+      expect(why).toHaveAttribute('aria-expanded', 'true');
+      expect(toast).toHaveClass('is-expanded');
       // An ordinary warning keeps its single line and the lane's fixed row.
       rerender(view('Rebuild finished with 1 warning.'));
       expect(toast).not.toHaveClass('is-refusal');
@@ -141,6 +162,7 @@ describe('WorkspaceReadout', () => {
       );
     } finally {
       rect.mockRestore();
+      cut.mockRestore();
     }
   });
 
@@ -175,19 +197,22 @@ describe('WorkspaceReadout', () => {
     document.body.append(host);
     try {
       const view = (full: boolean) => (
-        <CompactNoticeHostContext.Provider value={host}>
-          <CompactStatusHostContext.Provider value={full ? host : null}>
-            <div className="viewer-area">
-              <WorkspaceReadout
-                {...SUMMARY}
-                status={refusal}
-                statusImmediate
-                tone="warning"
-                onOpenLog={vi.fn()}
-              />
-            </div>
-          </CompactStatusHostContext.Provider>
-        </CompactNoticeHostContext.Provider>
+        <CompactCommandRowContext.Provider value={COMPACT}>
+          <CompactNoticeHostContext.Provider value={host}>
+            <CompactStatusHostContext.Provider value={full ? host : null}>
+              <div className="viewer-area">
+                <WorkspaceReadout
+                  {...SUMMARY}
+                  status={refusal}
+                  statusImmediate
+                  tone="warning"
+                  statusRefusal
+                  onOpenLog={vi.fn()}
+                />
+              </div>
+            </CompactStatusHostContext.Provider>
+          </CompactNoticeHostContext.Provider>
+        </CompactCommandRowContext.Provider>
       );
       const { rerender, container } = render(view(false));
       const viewer = container.querySelector<HTMLElement>('.viewer-area')!;
@@ -218,9 +243,10 @@ describe('WorkspaceReadout', () => {
     }
   });
 
-  it('keeps an expiring refusal wrapped and its row reserved through the fade', () => {
+  it('keeps a refusal until it is closed, and its row reserved through the fade', () => {
     // Dropped at once, the Undo above came down over the refusal's last
-    // lines while they were still fading out.
+    // lines while they were still fading out. A refusal stays until it is
+    // closed (U13 owner decision 8), however long it has been up.
     vi.useFakeTimers();
     const refusal =
       'Cannot reorder: “Locate vent” would run after “Subtract 1” already replaced “vent”. Keep “Locate vent” before “Subtract 1”.';
@@ -231,7 +257,7 @@ describe('WorkspaceReadout', () => {
           0,
           0,
           0,
-          this.classList.contains('workspace-toast-body') ? 62 : 0
+          this.classList.contains('workspace-toast-pill') ? 62 : 0
         );
       });
     try {
@@ -243,16 +269,23 @@ describe('WorkspaceReadout', () => {
             statusAt={statusAt}
             statusImmediate
             tone="warning"
+            statusRefusal
             onOpenLog={vi.fn()}
           />
         </div>
       );
-      const { rerender, container } = render(view(Date.now()));
+      const { container } = render(view(Date.now()));
       const viewer = container.querySelector<HTMLElement>('.viewer-area')!;
       const toast = screen.getByRole('contentinfo');
       expect(toast).toHaveClass('is-refusal');
-      // Expired: hidden, and fading out with its text still drawn.
-      rerender(view(0));
+      act(() => {
+        vi.advanceTimersByTime(STATUS_LIFETIME_MS * 2);
+      });
+      expect(toast).not.toHaveClass('hidden');
+      // Closed: hidden, and fading out with its text still drawn.
+      act(() => {
+        screen.getByRole('button', { name: 'Dismiss' }).click();
+      });
       expect(toast).toHaveClass('hidden');
       expect(toast).toHaveTextContent(refusal);
       expect(toast).toHaveClass('is-refusal');
@@ -297,20 +330,22 @@ describe('WorkspaceReadout', () => {
         tone: 'ready' | 'warning',
         statusAt: number
       ) => (
-        <CompactNoticeHostContext.Provider value={host}>
-          <CompactStatusHostContext.Provider value={host}>
-            <div className="viewer-area">
-              <WorkspaceReadout
-                {...SUMMARY}
-                status={status}
-                statusAt={statusAt}
-                statusImmediate
-                tone={tone}
-                onOpenLog={vi.fn()}
-              />
-            </div>
-          </CompactStatusHostContext.Provider>
-        </CompactNoticeHostContext.Provider>
+        <CompactCommandRowContext.Provider value={COMPACT}>
+          <CompactNoticeHostContext.Provider value={host}>
+            <CompactStatusHostContext.Provider value={host}>
+              <div className="viewer-area">
+                <WorkspaceReadout
+                  {...SUMMARY}
+                  status={status}
+                  statusAt={statusAt}
+                  statusImmediate
+                  tone={tone}
+                  onOpenLog={vi.fn()}
+                />
+              </div>
+            </CompactStatusHostContext.Provider>
+          </CompactNoticeHostContext.Provider>
+        </CompactCommandRowContext.Provider>
       );
       const warning = 'Rebuild finished with 1 warning.';
       const { rerender } = render(view(warning, 'warning', Date.now()));
@@ -425,32 +460,34 @@ describe('WorkspaceReadout', () => {
     document.body.append(host);
     try {
       const view = (geometry: boolean, status = 'Deleted Long name.') => (
-        <CompactNoticeHostContext.Provider value={host}>
-          <CompactStatusHostContext.Provider value={host}>
-            <div className="viewer-area">
-              <WorkspaceReadout
-                {...SUMMARY}
-                status={status}
-                statusImmediate
-                tone="running"
-                geometryStatus={
-                  geometry
-                    ? {
-                        phase: 'Rebuilding geometry…',
-                        projection: 'showing the previous result'
-                      }
-                    : null
-                }
-                section={{
-                  label: 'Section · XY',
-                  note: null,
-                  onTurnOff: vi.fn()
-                }}
-                onOpenLog={vi.fn()}
-              />
-            </div>
-          </CompactStatusHostContext.Provider>
-        </CompactNoticeHostContext.Provider>
+        <CompactCommandRowContext.Provider value={COMPACT}>
+          <CompactNoticeHostContext.Provider value={host}>
+            <CompactStatusHostContext.Provider value={host}>
+              <div className="viewer-area">
+                <WorkspaceReadout
+                  {...SUMMARY}
+                  status={status}
+                  statusImmediate
+                  tone="running"
+                  geometryStatus={
+                    geometry
+                      ? {
+                          phase: 'Rebuilding geometry…',
+                          projection: 'showing the previous result'
+                        }
+                      : null
+                  }
+                  section={{
+                    label: 'Section · XY',
+                    note: null,
+                    onTurnOff: vi.fn()
+                  }}
+                  onOpenLog={vi.fn()}
+                />
+              </div>
+            </CompactStatusHostContext.Provider>
+          </CompactNoticeHostContext.Provider>
+        </CompactCommandRowContext.Provider>
       );
       const { rerender } = render(view(true));
       const toast = screen.getByRole('contentinfo');
@@ -517,6 +554,7 @@ describe('WorkspaceReadout', () => {
             statusAt={statusAt}
             statusImmediate
             tone="warning"
+            statusRefusal={status.startsWith('Cannot')}
             onOpenLog={vi.fn()}
           />
         </div>
@@ -597,7 +635,7 @@ describe('WorkspaceReadout', () => {
       )
     ).toBeInTheDocument();
   });
-  it('exposes the complete operation instructions independently of the clipped hint', async () => {
+  it('exposes the complete operation instructions behind the step chip', async () => {
     const user = userEvent.setup();
     const prompt =
       'Drag to offset · type an exact distance · Space views it head-on · Escape cancels';
@@ -608,6 +646,7 @@ describe('WorkspaceReadout', () => {
         onOpenLog={vi.fn()}
         {...SUMMARY}
         prompt={prompt}
+        step="Push or pull the face"
         instructionDetails="Total can change when a hole lies behind the picked point."
       />
     );
@@ -618,37 +657,42 @@ describe('WorkspaceReadout', () => {
     expect(disclosure.open).toBe(true);
     expect(disclosure.querySelector('p')).toHaveTextContent(prompt);
     expect(disclosure.querySelector('p')).toHaveTextContent('Total can change');
-    expect(document.querySelector('.workspace-hint')).not.toHaveTextContent(
-      'Total can change'
-    );
+    // The stage says the step, not the sentence (U13 owner decision 7).
+    const hint = document.querySelector('.workspace-hint')!;
+    expect(hint).toHaveTextContent('Push or pull the face');
+    expect(hint).not.toHaveTextContent('type an exact distance');
     await user.click(help);
     expect(disclosure.open).toBe(false);
   });
 
-  it('puts the guidance over the search bar while the toast is quiet', () => {
+  it('draws the step chip over the search bar while the toast is quiet', () => {
     const { container, rerender } = render(
       <WorkspaceReadout
         status=""
         tone="ready"
         onOpenLog={vi.fn()}
         {...SUMMARY}
+        step="Pick a plane"
       />
     );
-    // Drawn for sighted users only: the summary already speaks the prompt.
-    const hint = container.querySelector('.workspace-hint');
-    expect(hint).toHaveTextContent('Click a body, face, or edge');
-    expect(hint?.querySelector('.workspace-hint-text')).toHaveAttribute(
-      'aria-hidden',
-      'true'
-    );
-    // The lane stacks the guidance over the bar the host hands in.
+    // Drawn for sighted users only: the summary speaks the whole line.
+    const hint = container.querySelector('.workspace-hint')!;
+    expect(hint).toHaveClass('is-step');
+    const chip = hint.querySelector('.oz-step-chip')!;
+    expect(chip).toHaveTextContent('Pick a plane');
+    expect(chip).toHaveAttribute('aria-hidden', 'true');
+    expect(hint).not.toHaveTextContent('Click a body, face, or edge');
+    expect(
+      container.querySelector('.workspace-status-summary')
+    ).toHaveTextContent(SUMMARY.prompt);
+    // The lane stacks the chip over the bar the host hands in.
     const bar = screen.getByRole('combobox', { name: 'Search commands' });
-    expect(hint?.parentElement).toBe(
+    expect(hint.parentElement).toBe(
       container.querySelector('.command-bar-lane')
     );
-    expect(hint?.nextElementSibling).toBe(bar);
-    expect(hint?.parentElement).toHaveClass('has-guidance');
-    // A live message takes the guidance's place.
+    expect(hint.nextElementSibling).toBe(bar);
+    expect(hint.parentElement).toHaveClass('has-guidance');
+    // A live message takes the chip's place.
     rerender(
       <WorkspaceReadout
         status="Fillet added"
@@ -656,6 +700,7 @@ describe('WorkspaceReadout', () => {
         tone="ready"
         onOpenLog={vi.fn()}
         {...SUMMARY}
+        step="Pick a plane"
       />
     );
     expect(container.querySelector('.workspace-hint')).toBeNull();
@@ -664,16 +709,48 @@ describe('WorkspaceReadout', () => {
     );
   });
 
-  it('folds the bar to its resting width only when it has nothing to say', () => {
-    const lane = (container: HTMLElement) =>
-      container.querySelector('.command-bar-lane');
-    // Guidance in the field keeps the full measure.
+  it('draws nothing at rest, but the resting line in the field', () => {
+    // A line with no chip (View or Tweak at rest) is the summary's alone.
     const { container, rerender } = render(
       <WorkspaceReadout
         status=""
         tone="ready"
         onOpenLog={vi.fn()}
         {...SUMMARY}
+      />
+    );
+    expect(container.querySelector('.workspace-hint')).toBeNull();
+    expect(
+      container.querySelector('.workspace-status-summary')
+    ).toHaveTextContent(SUMMARY.prompt);
+    // The bar's own resting line stays where it was, in the field.
+    rerender(
+      <WorkspaceReadout
+        status=""
+        tone="ready"
+        onOpenLog={vi.fn()}
+        {...SUMMARY}
+        prompt="Search commands · ? shortcuts"
+        promptResting
+        step="never drawn"
+      />
+    );
+    const hint = container.querySelector('.workspace-hint')!;
+    expect(hint).toHaveTextContent('Search commands · ? shortcuts');
+    expect(hint.querySelector('.oz-step-chip')).toBeNull();
+  });
+
+  it('folds the bar to its resting width only when it has nothing to say', () => {
+    const lane = (container: HTMLElement) =>
+      container.querySelector('.command-bar-lane');
+    // A step chip in the field keeps the full measure.
+    const { container, rerender } = render(
+      <WorkspaceReadout
+        status=""
+        tone="ready"
+        onOpenLog={vi.fn()}
+        {...SUMMARY}
+        step="Pick a plane"
       />
     );
     expect(lane(container)).not.toHaveClass('is-resting');
@@ -689,7 +766,16 @@ describe('WorkspaceReadout', () => {
       />
     );
     expect(lane(container)).toHaveClass('is-resting');
-    // So is no guidance at all.
+    // So is a line with no chip, and no guidance at all.
+    rerender(
+      <WorkspaceReadout
+        status=""
+        tone="ready"
+        onOpenLog={vi.fn()}
+        {...SUMMARY}
+      />
+    );
+    expect(lane(container)).toHaveClass('is-resting');
     rerender(
       <WorkspaceReadout
         status=""
@@ -714,151 +800,42 @@ describe('WorkspaceReadout', () => {
     expect(lane(container)).not.toHaveClass('is-resting');
   });
 
-  describe('guidance wider than the field', () => {
-    // The test DOM lays nothing out: the probe's room and ink are given.
-    function layOut(room: number, ink: number, phone = false) {
-      const rect = vi
-        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
-        .mockImplementation(function (this: HTMLElement) {
-          const probe = this.closest('.workspace-hint-probe');
-          const line = probe?.firstElementChild;
-          // The line's box is the room; the run of words in it, the ink.
-          const width =
-            this === line ? room : this.parentElement === line ? ink : 0;
-          return { width, height: 0 } as DOMRect;
-        });
-      const media = vi
-        .spyOn(window, 'matchMedia')
-        .mockImplementation(
-          (query) =>
-            ({ matches: phone && query.includes('520px') }) as MediaQueryList
-        );
-      return () => {
-        rect.mockRestore();
-        media.mockRestore();
-      };
-    }
-    const readout = (
-      props: Partial<Parameters<typeof WorkspaceReadout>[0]>
-    ) => (
-      <div className="viewer-area">
-        <WorkspaceReadout
-          status=""
-          tone="ready"
-          onOpenLog={vi.fn()}
-          {...SUMMARY}
-          {...props}
-        />
-      </div>
+  it('measures nothing: a step chip fits the field', () => {
+    // The probe that raised a long line onto a card went with the line.
+    const { container } = render(
+      <WorkspaceReadout
+        status=""
+        tone="ready"
+        onOpenLog={vi.fn()}
+        {...SUMMARY}
+        step="Drag to place a view"
+      />
     );
+    expect(container.querySelector('.workspace-hint-probe')).toBeNull();
+    expect(container.querySelector('.is-raised')).toBeNull();
+  });
 
-    it('stands on the card over the bar rather than ending in an ellipsis', () => {
-      // "Click a body, face, or edge · Shift+Cli…": some 390px of words in
-      // the 255px a 1440px window's bar had for them.
-      const restore = layOut(255, 390);
-      try {
-        const { container } = render(readout({}));
-        const hint = container.querySelector('.workspace-hint')!;
-        expect(hint).toHaveClass('is-raised');
-        expect(hint).toHaveTextContent(SUMMARY.prompt);
-        // The bar under the card is the search field again, its placeholder
-        // showing, as it is under a pick's card.
-        expect(container.querySelector('.command-bar-lane')).toHaveClass(
-          'has-guidance',
-          'has-selection-hint'
-        );
-        // The probe is measured, never read: out of the tree, and not the
-        // line itself, so the rules that hide the line cannot blind it.
-        const probe = container.querySelector('.workspace-hint-probe')!;
-        expect(probe).toHaveAttribute('aria-hidden', 'true');
-        expect(probe).not.toHaveClass('workspace-hint');
-      } finally {
-        restore();
-      }
-    });
-
-    it('stays in the field while it fits', () => {
-      const restore = layOut(255, 120);
-      try {
-        const { container } = render(readout({ prompt: 'Edit parameters' }));
-        const hint = container.querySelector('.workspace-hint')!;
-        expect(hint).not.toHaveClass('is-raised');
-        expect(container.querySelector('.command-bar-lane')).not.toHaveClass(
-          'has-selection-hint'
-        );
-      } finally {
-        restore();
-      }
-    });
-
-    it('returns to the field when shorter guidance replaces it', () => {
-      let restore = layOut(255, 390);
-      const { container, rerender } = render(readout({}));
-      try {
-        expect(container.querySelector('.workspace-hint')).toHaveClass(
-          'is-raised'
-        );
-        restore();
-        restore = layOut(255, 120);
-        rerender(readout({ prompt: 'Edit parameters' }));
-        expect(container.querySelector('.workspace-hint')).not.toHaveClass(
-          'is-raised'
-        );
-      } finally {
-        restore();
-      }
-    });
-
-    it("leaves the bar's resting line in the field at any width", () => {
-      // A card saying "Search commands" over a bar that says it already.
-      const restore = layOut(120, 203);
-      try {
-        const { container } = render(
-          readout({
-            prompt: 'Search commands · ? shortcuts',
-            promptResting: true
-          })
-        );
-        expect(container.querySelector('.workspace-hint')).not.toHaveClass(
-          'is-raised'
-        );
-        expect(container.querySelector('.workspace-hint-probe')).toBeNull();
-      } finally {
-        restore();
-      }
-    });
-
-    it("keeps a phone's guidance in the bar, where its help glyph opens it", () => {
-      const restore = layOut(150, 390, true);
-      try {
-        const { container } = render(readout({}));
-        expect(container.querySelector('.workspace-hint')).not.toHaveClass(
-          'is-raised'
-        );
-        expect(
-          screen.getByLabelText('Operation instructions')
-        ).toBeInTheDocument();
-      } finally {
-        restore();
-      }
-    });
-
-    it("leaves a pick's card as it is", () => {
-      const restore = layOut(255, 390);
-      try {
-        const { container } = render(
-          readout({
-            pick: <span className="selection-readout">Bracket · Top face</span>
-          })
-        );
-        const hint = container.querySelector('.workspace-hint')!;
-        expect(hint).toHaveClass('is-selection');
-        expect(hint).not.toHaveClass('is-raised');
-        expect(container.querySelector('.workspace-hint-probe')).toBeNull();
-      } finally {
-        restore();
-      }
-    });
+  it('gives a notice its own row, out of the guidance', () => {
+    const { container } = render(
+      <WorkspaceReadout
+        status=""
+        tone="ready"
+        onOpenLog={vi.fn()}
+        {...SUMMARY}
+        step="Try another value"
+        pick={<span className="selection-readout">Bracket · Top face</span>}
+        notice={<span className="edit-refusal">Not built · Why?</span>}
+      />
+    );
+    const notice = container.querySelector('.workspace-notice')!;
+    expect(notice).toHaveTextContent('Not built · Why?');
+    expect(notice.closest('.workspace-hint')).toBeNull();
+    expect(notice.parentElement).toHaveClass('command-bar-lane');
+    const card = container.querySelector('.workspace-hint.is-selection')!;
+    expect(card).toHaveTextContent('Bracket · Top face');
+    // Read after the pick, nearest the bar: above it, a wrapped section
+    // note stood under an open Tools drawer at 1024 × 768.
+    expect(card.nextElementSibling).toBe(notice);
   });
 
   it('lifts the notice lane only by a guidance row that is drawn', () => {
@@ -885,7 +862,7 @@ describe('WorkspaceReadout', () => {
     expect(viewer.style.getPropertyValue('--workspace-guidance-h')).toBe('0px');
   });
 
-  it('leads the guidance with the pick, which outlasts a live message', () => {
+  it('leads the step chip with the pick, which outlasts a live message', () => {
     const pick = <span className="selection-readout">Bracket · Top face</span>;
     const { container, rerender } = render(
       <WorkspaceReadout
@@ -894,11 +871,13 @@ describe('WorkspaceReadout', () => {
         onOpenLog={vi.fn()}
         {...SUMMARY}
         pick={pick}
+        step="Face selected"
       />
     );
     const hint = container.querySelector('.workspace-hint');
     expect(hint?.firstElementChild).toHaveClass('selection-readout');
-    expect(hint).toHaveTextContent('Click a body, face, or edge');
+    expect(hint).toHaveTextContent('Face selected');
+    expect(hint).not.toHaveTextContent('Click a body, face, or edge');
     rerender(
       <WorkspaceReadout
         status="Fillet added"
@@ -907,11 +886,12 @@ describe('WorkspaceReadout', () => {
         onOpenLog={vi.fn()}
         {...SUMMARY}
         pick={pick}
+        step="Face selected"
       />
     );
     const shown = container.querySelector('.workspace-hint');
     expect(shown).toHaveTextContent('Bracket · Top face');
-    expect(shown).not.toHaveTextContent('Click a body, face, or edge');
+    expect(shown).not.toHaveTextContent('Face selected');
     expect(shown?.parentElement).toHaveClass('has-guidance');
   });
 
@@ -1178,6 +1158,685 @@ describe('WorkspaceReadout', () => {
   });
 });
 
+describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
+  it('draws a one-off message as one card with its Undo and a close', async () => {
+    const user = userEvent.setup();
+    const onUndo = vi.fn();
+    render(
+      <WorkspaceReadout
+        {...SUMMARY}
+        status="Added box."
+        statusAt={Date.now()}
+        statusImmediate
+        tone="ready"
+        onOpenLog={vi.fn()}
+        onUndo={onUndo}
+      />
+    );
+    const toast = screen.getByRole('contentinfo');
+    const card = toast.querySelector('.workspace-toast-pill')!;
+    expect(card).toHaveClass('oz-toast');
+    // The landmark and its log button keep their names (decision 8 keeps
+    // the accessible names the specs use).
+    expect(
+      screen.getByRole('button', {
+        name: 'Open activity log — current status: Added box.'
+      })
+    ).toBeInTheDocument();
+    const undo = screen.getByRole('button', { name: 'Undo: Added box.' });
+    expect(card).toContainElement(undo);
+    expect(undo).toHaveClass('oz-toast-action');
+    await user.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(toast).toHaveClass('hidden');
+  });
+
+  it('closes from Escape and hands focus back', async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <button type="button">Before</button>
+        <WorkspaceReadout
+          {...SUMMARY}
+          status="Exported Bracket.step"
+          statusAt={Date.now()}
+          statusImmediate
+          tone="ready"
+          onOpenLog={vi.fn()}
+        />
+      </>
+    );
+    const before = screen.getByRole('button', { name: 'Before' });
+    before.focus();
+    act(() => {
+      screen
+        .getByRole('button', {
+          name: 'Open activity log — current status: Exported Bracket.step'
+        })
+        .focus();
+    });
+    expect(screen.getByRole('contentinfo')).toContainElement(
+      document.activeElement as HTMLElement
+    );
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('contentinfo')).toHaveClass('hidden');
+    expect(before).toHaveFocus();
+  });
+
+  it('keeps a refusal until it is closed or the next message comes', () => {
+    vi.useFakeTimers();
+    try {
+      const refusal = 'Cannot use Box: This shared project is read-only.';
+      const view = (status: string, at: number) => (
+        <WorkspaceReadout
+          {...SUMMARY}
+          status={status}
+          statusAt={at}
+          statusImmediate
+          tone="warning"
+          statusRefusal={status === refusal}
+          statusDetail={
+            status === refusal ? 'Box needs an editable project.' : undefined
+          }
+          onOpenLog={vi.fn()}
+        />
+      );
+      const { rerender } = render(view(refusal, Date.now()));
+      const toast = screen.getByRole('contentinfo');
+      // A glyph, not a coloured edge; one live region, polite.
+      expect(toast.querySelector('.oz-toast-glyph')).not.toBeNull();
+      expect(screen.getAllByRole('status')).toHaveLength(1);
+      act(() => {
+        vi.advanceTimersByTime(STATUS_LIFETIME_MS * 3);
+      });
+      expect(toast).not.toHaveClass('hidden');
+      expect(screen.getByRole('button', { name: 'Why?' })).toBeInTheDocument();
+      rerender(view('Added box.', Date.now()));
+      act(() => {
+        vi.advanceTimersByTime(STATUS_MIN_DWELL_MS);
+      });
+      expect(screen.getByRole('status')).toHaveTextContent('Added box.');
+      expect(screen.queryByRole('button', { name: 'Why?' })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets a retired refusal go: a mode change or cleared pick takes it off', () => {
+    // Review of #2546: a refusal stayed through its retirement (statusAt 0,
+    // set by a workspace switch or a cleared selection) and followed the
+    // user into the next mode, hiding its step chip.
+    const refusal = 'Cannot use Box: This shared project is read-only.';
+    const view = (at: number) => (
+      <WorkspaceReadout
+        {...SUMMARY}
+        status={refusal}
+        statusAt={at}
+        statusImmediate
+        tone="warning"
+        onOpenLog={vi.fn()}
+        step="Pick a plane"
+      />
+    );
+    const { rerender, container } = render(view(Date.now()));
+    const toast = screen.getByRole('contentinfo');
+    expect(toast).not.toHaveClass('hidden');
+    expect(container.querySelector('.oz-step-chip')).toBeNull();
+    rerender(view(0));
+    expect(toast).toHaveClass('hidden');
+    expect(container.querySelector('.oz-step-chip')).toHaveTextContent(
+      'Pick a plane'
+    );
+  });
+
+  it('closes the message on screen, never one still waiting its turn', async () => {
+    // Review of #2546: an outcome with Undo arriving in a refusal's dwell
+    // was the message Dismiss closed, so closing the refusal also hid the
+    // outcome and its Undo before either was read.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({
+        advanceTimers: vi.advanceTimersByTime.bind(vi)
+      });
+      const refusal = 'Cannot use Box: This shared project is read-only.';
+      const view = (status: string, at: number, onUndo?: () => void) => (
+        <WorkspaceReadout
+          {...SUMMARY}
+          status={status}
+          statusAt={at}
+          tone={status === refusal ? 'warning' : 'ready'}
+          onOpenLog={vi.fn()}
+          {...(onUndo ? { onUndo } : {})}
+        />
+      );
+      const { rerender } = render(view(refusal, Date.now()));
+      expect(screen.getByRole('status')).toHaveTextContent(refusal);
+      rerender(view('Added box.', Date.now() + 1, vi.fn()));
+      // Still the refusal's dwell: the refusal is what the card shows.
+      expect(screen.getByRole('status')).toHaveTextContent(refusal);
+      await user.click(screen.getByRole('button', { name: 'Dismiss' }));
+      const toast = screen.getByRole('contentinfo');
+      expect(toast).not.toHaveClass('hidden');
+      expect(screen.getByRole('status')).toHaveTextContent('Added box.');
+      expect(
+        screen.getByRole('button', { name: 'Undo: Added box.' })
+      ).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('offers no close on a sticky operational message (a repair in progress)', () => {
+    // Review of #2546: vertex repair's sticky instructions name the vertex
+    // to pick next and have no action; a close hid them while the repair
+    // still owned the next click.
+    render(
+      <WorkspaceReadout
+        {...SUMMARY}
+        status="Datum repair: pick the vertex that replaces Corner 2 (2 of 3)."
+        statusAt={Date.now()}
+        statusSticky
+        statusImmediate
+        tone="ready"
+        onOpenLog={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('contentinfo')).not.toHaveClass('hidden');
+    expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
+  });
+
+  it.each([
+    'Resized “No Change” to 20 mm.',
+    // Re-check of #2546: a saved view's name is the whole status.
+    'No Change.',
+    'Cannot.',
+    'Refused.',
+    'Deleted Cannot reorder: Lug.'
+  ])('never reads a success as a refusal from a name in it: %s', (status) => {
+    // Review of #2546: a feature named "No Change" made its resize's
+    // success a refusal, which stayed and offered Why?. A refusal is the
+    // source's to say (StatusEntry.refusal), never the words'.
+    vi.useFakeTimers();
+    try {
+      render(
+        <WorkspaceReadout
+          {...SUMMARY}
+          status={status}
+          statusAt={Date.now()}
+          statusImmediate
+          tone="ready"
+          onOpenLog={vi.fn()}
+        />
+      );
+      const toast = screen.getByRole('contentinfo');
+      expect(toast).not.toHaveClass('is-refusal');
+      expect(screen.queryByRole('button', { name: 'Why?' })).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(STATUS_LIFETIME_MS + 100);
+      });
+      expect(toast).toHaveClass('hidden');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('treats a refusal its source marks as one, whatever its words', () => {
+    vi.useFakeTimers();
+    try {
+      // Name-led, as a consumed operand's or a direct edit's refusal is.
+      const refusal =
+        'Lug is already combined into Subtract 1, so Hole 2 cannot use it.';
+      render(
+        <WorkspaceReadout
+          {...SUMMARY}
+          status={refusal}
+          statusAt={Date.now()}
+          statusImmediate
+          statusRefusal
+          statusDetail="Subtract 1 consumed Lug; pick a body it leaves."
+          tone="warning"
+          onOpenLog={vi.fn()}
+        />
+      );
+      const toast = screen.getByRole('contentinfo');
+      expect(toast).toHaveClass('is-refusal');
+      expect(screen.getByRole('button', { name: 'Why?' })).toBeInTheDocument();
+      act(() => {
+        vi.advanceTimersByTime(STATUS_LIFETIME_MS * 2);
+      });
+      expect(toast).not.toHaveClass('hidden');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes a refusal set sticky, and lets it go when it is retired', async () => {
+    // Re-check of #2546: a face set's Offset refused with a sticky warning
+    // and armed nothing. Sticky, it had no close, and Escape (which clears
+    // the picks and retires the message) left it standing.
+    const refusal = 'These faces cannot be offset together.';
+    const view = (at: number) => (
+      <WorkspaceReadout
+        {...SUMMARY}
+        status={refusal}
+        statusAt={at}
+        statusSticky
+        statusRefusal
+        statusImmediate
+        tone="warning"
+        onOpenLog={vi.fn()}
+      />
+    );
+    const { rerender } = render(view(Date.now()));
+    const toast = screen.getByRole('contentinfo');
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
+    rerender(view(0));
+    expect(toast).toHaveClass('hidden');
+    rerender(view(Date.now() + 1));
+    expect(toast).not.toHaveClass('hidden');
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(toast).toHaveClass('hidden');
+  });
+
+  it('keeps a refusal’s Why? and close while a geometry phase follows it', () => {
+    // Re-check of #2546: "Fillet … · Rebuilding exact geometry" is the
+    // message with the phase after it; looked up by the drawn line, the
+    // refusal lost its Why? and close while the phase showed.
+    const refusal = 'Fillet not applied: the radius is too large.';
+    render(
+      <WorkspaceReadout
+        {...SUMMARY}
+        status={refusal}
+        statusAt={Date.now()}
+        statusImmediate
+        statusRefusal
+        statusDetail="Radius 12 mm is larger than the edge allows."
+        tone="warning"
+        geometryStatus={{
+          phase: 'Rebuilding exact geometry',
+          projection: 'the model shows its last build'
+        }}
+        onOpenLog={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(
+      `${refusal} · Rebuilding exact geometry`
+    );
+    expect(screen.getByRole('contentinfo')).toHaveClass('is-refusal');
+    expect(screen.getByRole('button', { name: 'Why?' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
+  });
+
+  it('opens the refusal’s reason from Why?, and offers none with no more to say', async () => {
+    // Preview check of #2546: Why? reported itself open and showed nothing
+    // more; the reason was only in the Parameters panel.
+    const user = userEvent.setup();
+    const refusal = 'Parameter Fillet radius was not changed.';
+    const reason = 'fillet_r: Radius 999 mm is larger than the edge allows.';
+    const view = (detail?: string) => (
+      <WorkspaceReadout
+        {...SUMMARY}
+        status={refusal}
+        statusAt={Date.now()}
+        statusImmediate
+        statusRefusal
+        {...(detail ? { statusDetail: detail } : {})}
+        tone="warning"
+        onOpenLog={vi.fn()}
+      />
+    );
+    const { rerender } = render(view(reason));
+    const why = screen.getByRole('button', { name: 'Why?' });
+    expect(screen.queryByText(reason)).toBeNull();
+    await user.click(why);
+    expect(why).toHaveAttribute('aria-expanded', 'true');
+    const shown = screen.getByText(reason);
+    expect(why).toHaveAttribute('aria-controls', shown.id);
+    // Outside the live region: opening it is not news read out again.
+    expect(screen.getByRole('status')).not.toHaveTextContent(reason);
+    // The same refusal with no reason, whole on its line: nothing to open.
+    rerender(view());
+    rerender(
+      <WorkspaceReadout
+        {...SUMMARY}
+        status="Cannot use Box."
+        statusAt={Date.now() + 1}
+        statusImmediate
+        statusRefusal
+        tone="warning"
+        onOpenLog={vi.fn()}
+      />
+    );
+    expect(screen.queryByRole('button', { name: 'Why?' })).toBeNull();
+  });
+
+  it('reads the reason Why? opens as text of its own, after the line', async () => {
+    // Re-check of #2546: the reason opened inside the activity log button,
+    // whose label left it out, so a screen reader heard "expanded" and
+    // never the reason.
+    const user = userEvent.setup();
+    const reason = 'fillet_r: Radius 999 mm is larger than the edge allows.';
+    render(
+      <WorkspaceReadout
+        {...SUMMARY}
+        status="Parameter Fillet radius was not changed."
+        statusAt={Date.now()}
+        statusImmediate
+        statusRefusal
+        statusDetail={reason}
+        tone="warning"
+        onOpenLog={vi.fn()}
+      />
+    );
+    await user.click(screen.getByRole('button', { name: 'Why?' }));
+    const shown = screen.getByText(reason);
+    const log = screen.getByRole('button', {
+      name: /^Open activity log — current status:/
+    });
+    expect(log).not.toContainElement(shown);
+    expect(screen.getByRole('contentinfo')).toContainElement(shown);
+    // Next after the line in the reading order.
+    expect(
+      log.compareDocumentPosition(shown) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Why?' })).toHaveAttribute(
+      'aria-controls',
+      shown.id
+    );
+    expect(screen.getByRole('status')).not.toHaveTextContent(reason);
+    // Read on from Why?, the reason comes before Dismiss (re-check of
+    // #2546: it came after, so reading forward met Dismiss first).
+    const why = screen.getByRole('button', { name: 'Why?' });
+    const dismiss = screen.getByRole('button', { name: 'Dismiss' });
+    const follows = (a: Element, b: Element) =>
+      Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(why, shown)).toBe(true);
+    expect(follows(shown, dismiss)).toBe(true);
+  });
+
+  it('asks whether the line is cut short as if Why? were not beside it', () => {
+    // Re-check of #2546: a line cut only by the room Why? itself took kept
+    // its Why? after a widening, where a fresh card would offer none.
+    let wide = false;
+    let notify = () => {};
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          notify = callback;
+        }
+        observe() {}
+        disconnect() {}
+      }
+    );
+    const why = () => document.querySelector('.workspace-toast-why');
+    const scroll = vi
+      .spyOn(HTMLElement.prototype, 'scrollWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.getAttribute('role') === 'status' ? 230 : 0;
+      });
+    const client = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.getAttribute('role') !== 'status') return 0;
+        const room = wide ? 250 : 180;
+        return why() ? room - 50 : room;
+      });
+    const offset = vi
+      .spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains('workspace-toast-why') ? 44 : 0;
+      });
+    try {
+      render(
+        <WorkspaceReadout
+          {...SUMMARY}
+          status="Cannot reorder: Lug would run before Plate."
+          statusAt={Date.now()}
+          statusImmediate
+          statusRefusal
+          tone="warning"
+          onOpenLog={vi.fn()}
+        />
+      );
+      // Narrow: the line is cut short, and Why? opens it.
+      expect(screen.getByRole('button', { name: 'Why?' })).toBeInTheDocument();
+      // Widened: the line fits once Why? is not taking its room.
+      wide = true;
+      act(() => notify());
+      expect(screen.queryByRole('button', { name: 'Why?' })).toBeNull();
+    } finally {
+      scroll.mockRestore();
+      client.mockRestore();
+      offset.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('folds the ⓘ’s instructions at a new step and under a refusal', async () => {
+    // Preview check of #2546: opened in Draw, the instructions stayed open
+    // into Tweak and stood over a refusal, taking its Why? and Dismiss.
+    const user = userEvent.setup();
+    const view = (prompt: string, status = '', refusal = false) => (
+      <WorkspaceReadout
+        {...SUMMARY}
+        status={status}
+        statusAt={Date.now()}
+        statusImmediate
+        statusRefusal={refusal}
+        tone={refusal ? 'warning' : 'ready'}
+        prompt={prompt}
+        step="Drag to place a view"
+        onOpenLog={vi.fn()}
+      />
+    );
+    const draw =
+      'Drag a view to place it · arrow keys nudge it · Update redraws a stale sheet';
+    const { rerender, container } = render(view(draw));
+    const help = container.querySelector('details.workspace-hint-help')!;
+    await user.click(
+      container.querySelector('details.workspace-hint-help > summary')!
+    );
+    expect(help).toHaveAttribute('open');
+    rerender(view('Edit parameters'));
+    expect(help).not.toHaveAttribute('open');
+    (help as HTMLDetailsElement).open = true;
+    rerender(
+      view('Edit parameters', 'Parameter Fillet radius was not changed.', true)
+    );
+    expect(help).not.toHaveAttribute('open');
+  });
+
+  it('removes a refusal drawn ahead of a phase at once, a new phase queued or not', async () => {
+    // Re-check of #2546: with a new phase queued the first Dismiss drew the
+    // same refusal ahead of the new phase; with a steady one the refusal
+    // stayed for the rest of its dwell.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({
+        advanceTimers: vi.advanceTimersByTime.bind(vi)
+      });
+      const refusal = 'Fillet not applied: the radius is too large.';
+      const at = Date.now();
+      const view = (phase: string) => (
+        <WorkspaceReadout
+          {...SUMMARY}
+          status={refusal}
+          statusAt={at}
+          statusRefusal
+          tone="warning"
+          geometryStatus={{
+            phase,
+            projection: 'the model shows its last build'
+          }}
+          onOpenLog={vi.fn()}
+        />
+      );
+      const { rerender } = render(view('Rebuilding exact geometry'));
+      expect(screen.getByRole('status')).toHaveTextContent(refusal);
+      // A new phase arrives while the line is drawn.
+      rerender(view('Tessellating'));
+      expect(screen.getByRole('status')).toHaveTextContent(refusal);
+      await user.click(screen.getByRole('button', { name: 'Dismiss' }));
+      expect(screen.getByRole('status')).not.toHaveTextContent(refusal);
+      expect(screen.queryByRole('button', { name: 'Why?' })).toBeNull();
+      // With a steady phase too: gone at the press, not after its dwell.
+      const again = Date.now();
+      rerender(
+        <WorkspaceReadout
+          {...SUMMARY}
+          status="Chamfer not applied: the distance is too large."
+          statusAt={again}
+          statusRefusal
+          statusImmediate
+          tone="warning"
+          geometryStatus={{
+            phase: 'Tessellating',
+            projection: 'the model shows its last build'
+          }}
+          onOpenLog={vi.fn()}
+        />
+      );
+      expect(screen.getByRole('status')).toHaveTextContent(
+        'Chamfer not applied'
+      );
+      await user.click(screen.getByRole('button', { name: 'Dismiss' }));
+      expect(screen.getByRole('status')).not.toHaveTextContent('Chamfer');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a cut on as lasting state: its line stays with Turn off and no close', () => {
+    // Preview check of #2546: with Build's section panel open, the message
+    // that turned the cut on had a Dismiss and faded with its lifetime,
+    // leaving the cut on with no line and no Turn off on the row.
+    vi.useFakeTimers();
+    try {
+      const section = {
+        label: 'Section · XZ plane',
+        note: null,
+        onTurnOff: vi.fn(),
+        controlsShown: true
+      };
+      render(
+        <WorkspaceReadout
+          {...SUMMARY}
+          status="Section view on: XZ plane · the model is untouched."
+          statusAt={Date.now()}
+          statusImmediate
+          tone="ready"
+          section={section}
+          onOpenLog={vi.fn()}
+        />
+      );
+      // The message reads first, with nothing to close.
+      expect(screen.getByRole('status')).toHaveTextContent('Section view on:');
+      expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(STATUS_LIFETIME_MS * 2);
+      });
+      // Past its lifetime the cut's own line holds the row.
+      const toast = screen.getByRole('contentinfo');
+      expect(toast).not.toHaveClass('hidden');
+      expect(screen.getByRole('status')).toHaveTextContent(
+        'Section · XZ plane'
+      );
+      expect(
+        screen.getByRole('button', { name: 'Turn off section view' })
+      ).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the drawn message’s close however many pass it by', () => {
+    // Re-check of #2546: at the 33rd distinct message set inside the drawn
+    // one's dwell, the kept messages were cleared under it, and its close
+    // (and Escape) went with them.
+    vi.useFakeTimers();
+    try {
+      const view = (status: string, at: number) => (
+        <WorkspaceReadout
+          {...SUMMARY}
+          status={status}
+          statusAt={at}
+          tone="ready"
+          onOpenLog={vi.fn()}
+        />
+      );
+      const start = Date.now();
+      const { rerender } = render(view('Added box.', start));
+      expect(screen.getByRole('status')).toHaveTextContent('Added box.');
+      for (let index = 1; index <= 40; index += 1)
+        rerender(view(`Rebuilding step ${index}`, start + index));
+      // Still inside the dwell: the box's message is the one drawn.
+      expect(screen.getByRole('status')).toHaveTextContent('Added box.');
+      expect(
+        screen.getByRole('button', { name: 'Dismiss' })
+      ).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps at most a bounded number of messages, never the pinned ones', () => {
+    const kept = new Map<
+      string,
+      { at: number; sticky: boolean; refusal: boolean }
+    >();
+    const entry = (at: number) => ({ at, sticky: false, refusal: false });
+    keepMessage(kept, 'drawn', entry(0), []);
+    for (let index = 1; index <= 100; index += 1)
+      keepMessage(kept, `m${index}`, entry(index), ['drawn']);
+    expect(kept.size).toBe(32);
+    expect(kept.has('drawn')).toBe(true);
+    expect(kept.has('m100')).toBe(true);
+    expect(kept.has('m1')).toBe(false);
+  });
+
+  it('keeps lasting state on its row, with its control and no close', () => {
+    render(
+      <WorkspaceReadout
+        {...SUMMARY}
+        status=""
+        tone="ready"
+        onOpenLog={vi.fn()}
+        section={{
+          label: 'Section · XY plane',
+          note: null,
+          onTurnOff: vi.fn()
+        }}
+      />
+    );
+    expect(
+      screen.getByRole('button', { name: 'Turn off section view' })
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
+  });
+
+  it('keeps the phone row as it was', () => {
+    render(
+      <CompactCommandRowContext.Provider value={COMPACT}>
+        <WorkspaceReadout
+          {...SUMMARY}
+          status="Cannot use Box: This shared project is read-only."
+          statusAt={Date.now()}
+          statusImmediate
+          tone="warning"
+          onOpenLog={vi.fn()}
+        />
+      </CompactCommandRowContext.Provider>
+    );
+    const toast = screen.getByRole('contentinfo');
+    expect(toast.querySelector('.workspace-toast-pill')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Why?' })).toBeNull();
+  });
+});
+
 describe('WorkspaceReadout pacing', () => {
   const readout = (status: string, tone: 'ready' | 'warning' = 'ready') => (
     <WorkspaceReadout
@@ -1287,6 +1946,8 @@ describe('WorkspaceReadout message lifetime', () => {
         statusAt={statusAt}
         geometryStatus={geometryStatus}
         tone={geometryStatus ? 'running' : 'ready'}
+        // The refusal is the source's to say, never read from the words.
+        statusRefusal={status === REFUSAL}
         onOpenLog={vi.fn()}
         {...SUMMARY}
       />
@@ -1294,9 +1955,11 @@ describe('WorkspaceReadout message lifetime', () => {
   }
 
   it('counts only the time the page could draw toward the lifetime', () => {
+    // A plain message: a refusal stays until it is closed (decision 8).
+    const MESSAGE = 'Opened Bracket.';
     vi.useFakeTimers();
     try {
-      render(readout(REFUSAL, Date.now()));
+      render(readout(MESSAGE, Date.now()));
       const toast = screen.getByRole('contentinfo');
       act(() => {
         vi.advanceTimersByTime(1000);
@@ -1305,7 +1968,7 @@ describe('WorkspaceReadout message lifetime', () => {
       // thread for longer than a message lives. The refusal used to come out
       // of that already expired, never drawn.
       blockMainThread(STATUS_LIFETIME_MS + 2000);
-      expect(screen.getByRole('status')).toHaveTextContent(REFUSAL);
+      expect(screen.getByRole('status')).toHaveTextContent(MESSAGE);
       expect(toast).not.toHaveClass('hidden');
       // The stall counted as one late step; the rest of the lifetime is the
       // reader's, and no more.
@@ -1654,19 +2317,23 @@ describe('WorkspaceReadout message lifetime', () => {
         })
       ).toBeInTheDocument();
 
-      // The message expires on its own clock; the boot line, a state rather
-      // than a message, stays up on its own.
+      // A refusal stays (U13 owner decision 8): past its lifetime it still
+      // leads the boot line, a state that stays up on its own.
       act(() => {
         vi.advanceTimersByTime(STATUS_LIFETIME_MS);
       });
       expect(screen.getByRole('status')).toHaveTextContent(
-        'Starting geometry worker · the model appears when it is ready'
+        `${REFUSAL} · Starting geometry worker`
       );
-      expect(screen.getByRole('status')).not.toHaveTextContent('Cannot use');
       expect(toast).not.toHaveClass('hidden');
 
-      // Geometry ready with the message long gone: the toast goes quiet.
+      // Geometry ready: the refusal alone, until it is closed.
       rerender(readout(REFUSAL, refusedAt));
+      expect(screen.getByRole('status')).toHaveTextContent(REFUSAL);
+      expect(toast).not.toHaveClass('hidden');
+      act(() => {
+        screen.getByRole('button', { name: 'Dismiss' }).click();
+      });
       expect(toast).toHaveClass('hidden');
     } finally {
       vi.useRealTimers();

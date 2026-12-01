@@ -391,7 +391,7 @@ export function MoveOverlay({
           <span className="compact-tray-tool" aria-hidden="true">
             {TOOL_META.transform.icon}
           </span>
-          <span className="compact-step-chip" aria-hidden="true">
+          <span className="oz-step-chip compact-step-chip" aria-hidden="true">
             {step}
           </span>
           <button

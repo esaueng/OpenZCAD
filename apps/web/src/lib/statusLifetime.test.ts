@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  nextStatusEntry,
+  statusMuted,
   statusEntryTone,
   advanceStatusClock,
   retireStatus,
@@ -28,6 +30,85 @@ describe('status lifetime', () => {
     expect(retireStatus(fresh, 1000 + STATUS_SETTLE_MS - 1)).toBe(fresh);
     const mode = { text: 'Sketching on the XY plane', at: 1000, sticky: true };
     expect(retireStatus(mode, 10_000)).toBe(mode);
+  });
+
+  it('retires a refusal set sticky, as a cleared pick or Escape asks', () => {
+    // Re-check of #2546: a face set's Offset refused with a sticky warning
+    // and armed nothing; Escape cleared the picks, and the obsolete
+    // refusal stayed with no close until another status came.
+    const refused = {
+      text: 'These faces cannot be offset together.',
+      at: 1000,
+      sticky: true,
+      refusal: true
+    };
+    expect(retireStatus(refused, 1000 + STATUS_SETTLE_MS)).toEqual({
+      ...refused,
+      at: 0
+    });
+    expect(withdrawStatus(refused, refused.text)).toEqual({
+      ...refused,
+      at: 0
+    });
+    // A sticky mode line that is no refusal stays, as before.
+    const repair = {
+      text: 'Datum repair: pick the vertex that replaces Corner 2.',
+      at: 1000,
+      sticky: true
+    };
+    expect(retireStatus(repair, 10_000)).toBe(repair);
+    expect(withdrawStatus(repair, repair.text)).toBe(repair);
+  });
+
+  it('keeps a refusal one when its words are written again unmarked', () => {
+    // Re-check of #2546: a validated run said its refusal, marked, and the
+    // caller's onFailure wrote the same words again without the mark: the
+    // refusal expired with no Why?.
+    const refused = {
+      text: 'That pick cannot carry this plane.',
+      at: 1000,
+      sticky: false,
+      refusal: true
+    };
+    const again = { text: refused.text, at: 1001, sticky: false };
+    expect(nextStatusEntry(refused, again)).toEqual({
+      ...again,
+      refusal: true
+    });
+    // Other words, or the same ones later, are their own message.
+    const other = {
+      text: 'Projected 2 linked edges.',
+      at: 1001,
+      sticky: false
+    };
+    expect(nextStatusEntry(refused, other)).toBe(other);
+    const later = { ...again, at: 1000 + STATUS_SETTLE_MS };
+    expect(nextStatusEntry(refused, later)).toBe(later);
+    // A write that says what it is keeps its own say.
+    const said = { ...again, refusal: false };
+    expect(nextStatusEntry(refused, said)).toBe(said);
+  });
+
+  it('mutes behind a card only the refusal that card shows', () => {
+    // Re-check of #2546: a failed offset left on its card muted a later
+    // duplicate-name refusal from Parameters, and its Why?.
+    const card = { cardUp: true, cardShowsError: true };
+    expect(
+      statusMuted({ ...card, entry: { refusal: true, onCard: true } })
+    ).toBe(true);
+    expect(statusMuted({ ...card, entry: { refusal: true } })).toBe(false);
+    // A card with no error mutes only what is not a refusal.
+    expect(
+      statusMuted({
+        cardUp: true,
+        cardShowsError: false,
+        entry: { refusal: true, onCard: true }
+      })
+    ).toBe(false);
+    expect(statusMuted({ ...card, entry: {} })).toBe(true);
+    expect(
+      statusMuted({ cardUp: false, cardShowsError: false, entry: {} })
+    ).toBe(false);
   });
 
   it('counts a stalled page as one late step, not the length of the stall', () => {

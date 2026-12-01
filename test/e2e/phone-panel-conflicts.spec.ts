@@ -1177,9 +1177,10 @@ for (const [width, height] of [
     await expect(drawer).toBeVisible();
     await shot(page, `pill-guidance-${width}x${height}`);
     await expectPillClear(page, pill);
-    // The card's words end above the pill, which stands on its foot.
+    // The card's step chip ends above the pill, which stands on its foot
+    // (the chip took the guidance words' place, U13 owner decision 7).
     const pillBox = (await pill.boundingBox())!;
-    const text = (await card.locator('.workspace-hint-text').boundingBox())!;
+    const text = (await card.locator('.oz-step-chip').boundingBox())!;
     expect(overlap(pillBox, text), 'pill over the guidance').toBe(false);
     await expect(show).toBeInViewport({ ratio: 1 });
     await expect.poll(() => reachable(show)).toBe(true);

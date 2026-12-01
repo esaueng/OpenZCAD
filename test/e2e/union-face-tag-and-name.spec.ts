@@ -93,12 +93,17 @@ test(
       'title',
       /^Offset: a typed value is how far the face moves/
     );
-    // The hint offers only what the tag does.
-    const hint = page.locator('.workspace-hint');
+    // The guidance offers only what the tag does. The stage says the step
+    // as a chip; the whole line is the status summary's (U13 owner
+    // decision 7).
+    const hint = page.getByRole('group', { name: 'Workspace status' });
     await expect(hint).toContainText(
       'Drag the arrow to push or pull the face, or type its Offset'
     );
     await expect(hint).not.toContainText('Offset or Total');
+    await expect(page.locator('.workspace-hint .oz-step-chip')).toHaveText(
+      'Push or pull the face'
+    );
 
     // With nothing to switch to, the tag is the way into exact entry.
     const keypad = page.getByRole('dialog', { name: 'Offset value' });

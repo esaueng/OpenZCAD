@@ -700,7 +700,11 @@ function RunRow({ run }: { run: CompactDrawRun }) {
       <span className="compact-tray-tool" aria-hidden="true">
         {run.icon}
       </span>
-      <span className="compact-step-chip" title={run.hint} aria-hidden="true">
+      <span
+        className="oz-step-chip compact-step-chip"
+        title={run.hint}
+        aria-hidden="true"
+      >
         {run.step}
       </span>
       <span className="visually-hidden" role="status">

@@ -175,6 +175,15 @@ test('a two-digit DOF count stays inside the state chip (I38)', async ({
     const b = at(x + 0.08, y + 0.1);
     for (const point of [a, b]) {
       await page.mouse.move(point.x, point.y, { steps: 2 });
+      // On the stage: the step chip, the toast and the lane over the bar
+      // stand clear of it (U13 decisions 7 and 8).
+      expect(
+        await page.evaluate(
+          ({ x, y }) => document.elementFromPoint(x, y)?.tagName,
+          point
+        ),
+        `the click at ${Math.round(point.x)},${Math.round(point.y)} lands on the stage`
+      ).toBe('CANVAS');
       await page.mouse.click(point.x, point.y);
       await page.waitForTimeout(250);
     }

@@ -55,6 +55,21 @@ export interface StatusEntry {
    * words in that name. Without it the tone is read from the text.
    */
   tone?: 'ready' | 'warning';
+  /**
+   * Set by the source that refused what was asked (a refused command, edit,
+   * pick or placement), never read from the words: a success naming a
+   * feature "No Change" is not a refusal for that name. On the regular
+   * stage a refusal stays until closed or replaced, with Why? to read it
+   * whole (U13 owner decision 8); a retirement takes it off even when it
+   * was set sticky, since it describes an attempt, not a mode.
+   */
+  refusal?: boolean;
+  /**
+   * The refusal the tool card on screen shows itself (a direct edit's
+   * failed release, drawn on the card): the toast stays muted behind it
+   * rather than saying it twice. Any other refusal shows over the card.
+   */
+  onCard?: boolean;
 }
 
 /** What reads as a refusal or a failure in a status with no tone of its own. */
@@ -89,12 +104,55 @@ export function statusExpiresAt(entry: {
  * sticky mode line is never withdrawn this way.
  */
 export function withdrawStatus(entry: StatusEntry, text: string): StatusEntry {
-  if (entry.sticky || entry.text !== text || entry.at === 0) return entry;
+  if ((entry.sticky && !entry.refusal) || entry.text !== text || entry.at === 0)
+    return entry;
   return { ...entry, at: 0 };
 }
 
+/**
+ * The entry a write leaves. A refusal stays one when the same words are
+ * written again unmarked within the settle window: a validated run publishes
+ * its refusal marked, and a caller republishing the failure it was handed
+ * (the run's `onFailure`) downgraded it, so it expired with no Why?
+ * (re-check of #2546). A different message, or a later one, is its own.
+ */
+export function nextStatusEntry(
+  current: StatusEntry,
+  next: StatusEntry
+): StatusEntry {
+  if (
+    next.refusal === undefined &&
+    current.refusal &&
+    current.text === next.text &&
+    current.at !== 0 &&
+    next.at - current.at < STATUS_SETTLE_MS
+  ) {
+    return { ...next, refusal: true };
+  }
+  return next;
+}
+
+/**
+ * Whether the stage's toast steps aside for a tool card (or the sketch
+ * plane chooser) that says the step itself. A refusal never does, unless
+ * it is the very refusal the card shows: a card left holding a failed
+ * offset muted a duplicate-name refusal from Parameters, and its Why?
+ * (re-check of #2546).
+ */
+export function statusMuted(input: {
+  cardUp: boolean;
+  cardShowsError: boolean;
+  entry: Pick<StatusEntry, 'refusal' | 'onCard'>;
+}): boolean {
+  if (!input.cardUp) return false;
+  if (!input.entry.refusal) return true;
+  return Boolean(input.entry.onCard) && input.cardShowsError;
+}
+
 export function retireStatus(entry: StatusEntry, now: number): StatusEntry {
-  if (entry.sticky || now - entry.at < STATUS_SETTLE_MS) {
+  // A refusal set sticky (a face set Offset refused) is the attempt's, not
+  // a mode's: a cleared pick or Escape retires it like any other message.
+  if ((entry.sticky && !entry.refusal) || now - entry.at < STATUS_SETTLE_MS) {
     return entry;
   }
   return entry.at === 0 ? entry : { ...entry, at: 0 };

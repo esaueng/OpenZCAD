@@ -345,18 +345,17 @@ export function PanelFrame({
           {children}
         </div>
       </div>
-      {controls.placement === 'phone' && (
+      {/* No "Panels share this space.": the stage keeps to the step chip
+          and the controls (U13 owner decision 7, as the phone plan did). */}
+      {controls.placement === 'phone' && controls.onHidePanels && (
         <footer className="model-panel-footer">
-          <span>Panels share this space.</span>
-          {controls.onHidePanels && (
-            <button
-              type="button"
-              className="model-panel-footer-pin"
-              onClick={controls.onHidePanels}
-            >
-              Hide panels
-            </button>
-          )}
+          <button
+            type="button"
+            className="model-panel-footer-pin"
+            onClick={controls.onHidePanels}
+          >
+            Hide panels
+          </button>
         </footer>
       )}
       {/* In the body, so the menu stands over every island rather than

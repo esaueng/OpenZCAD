@@ -131,15 +131,24 @@ describe('the phone stage', () => {
     // A pick's card: from the tool rail to the instrument rail, not on to
     // the window's edge under the rail's foot.
     expect(block).toMatch(
-      /\.command-bar-lane > \.workspace-hint:is\(\.is-selection, \.is-raised\) \{[^}]*width:\s*calc\(\s*100vw - var\(--column-w\) - var\(--island-gap\) \* 2 - var\(--lane-end\)\s*\)/
+      /\.command-bar-lane > :is\(\.workspace-hint\.is-selection, \.workspace-notice\) \{[^}]*width:\s*calc\(\s*100vw - var\(--column-w\) - var\(--island-gap\) \* 2 - var\(--lane-end\)\s*\)/
     );
     // An empty project's actions: a row, which ends above the cube.
     expect(block).toMatch(
       /\.stage-empty-actions \{[^}]*flex-direction:\s*row;[^}]*flex-wrap:\s*nowrap/
     );
-    // The bar's help, off the tool rail at every height of the phone.
+    // The bar's help, between the rails the workspace draws (re-check of
+    // #2546): after the tool column only where there is one, and short of
+    // the instrument rail only where its one-column foot reaches the bar.
+    // Less a 180px sidebar Draw does not have, its text stood 16px wide.
     expect(mediaBlock(PHONE)).toMatch(
-      /\.workspace-hint-help > p \{[^}]*width:\s*min\(\s*360px,\s*calc\(100vw - var\(--column-w\)/
+      /\.workspace-hint-help > p \{[^}]*--help-start:\s*calc\(var\(--island-gap\) \+ 8px\);[^}]*--help-end:\s*0px;[^}]*right:\s*var\(--help-end\);[^}]*width:\s*min\(\s*360px,\s*calc\(100vw - var\(--island-gap\) - var\(--help-end\) - var\(--help-start\)\)/
+    );
+    expect(mediaBlock(PHONE)).toMatch(
+      /\.workspace\.has-column \.workspace-hint-help > p \{\s*--help-start:\s*calc\(var\(--column-w\) \+ var\(--island-gap\) \* 2 \+ 8px\)/
+    );
+    expect(css).toMatch(
+      /@media \(pointer: coarse\) and \(max-width: 520px\) and \(min-height: 621px\) \{[^@]*\.viewer-area:has\(\.instrument-rail\) \.workspace-hint-help > p \{\s*--help-end:\s*calc\(var\(--rail-w\) \+ 8px\)/
     );
   });
 

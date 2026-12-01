@@ -1246,7 +1246,8 @@ for (const viewport of [
     await expect(
       lane.getByRole('button', { name: 'Pin Parameters' })
     ).toHaveCount(0);
-    await expect(lane).toContainText('Panels share this space.');
+    // U13 owner decision 7: the lane says no sentence of its own.
+    await expect(lane).not.toContainText('Panels share this space.');
     await expect(page.locator('.panel-column')).toHaveCount(0);
     await railPanelButton(page, 'Parameters').click();
     await expect(page.locator('.model-panel')).toHaveCount(0);

@@ -53,6 +53,39 @@ describe('ToastHost', () => {
     expect(card()).not.toHaveClass('warning');
   });
 
+  it('wears the one toast look, a glyph for a warning (U13 owner decision 8)', () => {
+    const { rerender } = render(
+      <ToastHost toast={toast()} onDismiss={vi.fn()} />
+    );
+    expect(card()).toHaveClass('oz-toast');
+    expect(card()!.querySelector('.oz-toast-glyph')).toBeNull();
+    expect(card()!.querySelector('.toast-message')).toHaveClass(
+      'oz-toast-message'
+    );
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toHaveClass(
+      'oz-toast-close'
+    );
+    rerender(
+      <ToastHost
+        toast={toast({
+          id: 2,
+          tone: 'warning',
+          message: 'Import failed',
+          action: { label: 'Retry', run: vi.fn() }
+        })}
+        onDismiss={vi.fn()}
+      />
+    );
+    // A small glyph, not a coloured edge, says it is not a success.
+    expect(card()!.querySelector('.oz-toast-glyph')).toHaveAttribute(
+      'aria-hidden',
+      'true'
+    );
+    expect(screen.getByRole('button', { name: 'Retry' })).toHaveClass(
+      'oz-toast-action'
+    );
+  });
+
   it('waits while the pointer is on it', () => {
     const onDismiss = vi.fn();
     render(<ToastHost toast={toast()} onDismiss={onDismiss} />);

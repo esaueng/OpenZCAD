@@ -142,7 +142,8 @@ describe('PanelFrame in a dock', () => {
     expect(region.queryByRole('button', { name: /Pop out/ })).toBeNull();
     expect(region.queryByRole('button', { name: 'Pin panel' })).toBeNull();
     expect(region.queryByRole('button', { name: 'Pin History' })).toBeNull();
-    expect(region.getByText('Panels share this space.')).toBeVisible();
+    // U13 owner decision 7: no sentence on the stage.
+    expect(region.queryByText('Panels share this space.')).toBeNull();
   });
 });
 

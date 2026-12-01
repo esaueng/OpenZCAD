@@ -173,8 +173,7 @@ button.command-rail.selection-rail-verb[aria-pressed='true'] {
    Its name and measurement lead the line, as one quiet chip; the guidance
    follows it. The line never takes the pointer, so neither does the chip. */
 
-.workspace-hint,
-.workspace-hint-probe {
+.workspace-hint {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -195,7 +194,7 @@ button.command-rail.selection-rail-verb[aria-pressed='true'] {
 }
 
 .command-bar-lane:has(.command-bar-input:not(:placeholder-shown))
-  > .workspace-hint {
+  > :is(.workspace-hint, .workspace-notice) {
   display: none;
 }
 

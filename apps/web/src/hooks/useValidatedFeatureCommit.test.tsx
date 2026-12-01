@@ -244,7 +244,9 @@ describe('validated feature commit', () => {
     expect(commit).not.toHaveBeenCalled();
     expect(manager.document).toEqual(before);
     expect(manager.canUndo).toBe(false);
-    expect(onStatus).toHaveBeenLastCalledWith(TANGENT_BOSS_DIAGNOSTIC);
+    expect(onStatus).toHaveBeenLastCalledWith(TANGENT_BOSS_DIAGNOSTIC, {
+      refusal: true
+    });
   });
 
   it('commits a valid body whose builder raised an advisory warning', async () => {
@@ -423,7 +425,8 @@ describe('validated feature commit', () => {
     expect(manager.canUndo).toBe(false);
     // In the document's unit, as the bar and History word it.
     expect(onStatus).toHaveBeenLastCalledWith(
-      'Fillet could not be created on 2 selected edges with radius 1 mm.'
+      'Fillet could not be created on 2 selected edges with radius 1 mm.',
+      { refusal: true }
     );
   });
 
@@ -518,7 +521,8 @@ describe('validated feature commit', () => {
     expect(manager.document).toEqual(before);
     expect(manager.canUndo).toBe(false);
     expect(onStatus).toHaveBeenLastCalledWith(
-      'Fillet could not be created on 2 selected edges with radius 0.699 in. Try a smaller radius: radius 0.492 in builds here.'
+      'Fillet could not be created on 2 selected edges with radius 0.699 in. Try a smaller radius: radius 0.492 in builds here.',
+      { refusal: true }
     );
   });
 });
@@ -685,7 +689,8 @@ describe('an edit ahead of a feature that already failed', () => {
     expect(outcome).toBe('rejected');
     expect(commit).not.toHaveBeenCalled();
     expect(onStatus).toHaveBeenLastCalledWith(
-      'Hole could not be created on the selected face.'
+      'Hole could not be created on the selected face.',
+      { refusal: true }
     );
   });
 
@@ -741,7 +746,8 @@ describe('an edit ahead of a feature that already failed', () => {
     expect(other.outcome).toBe('rejected');
     expect(other.commit).not.toHaveBeenCalled();
     expect(other.onStatus).toHaveBeenLastCalledWith(
-      'Hole is deeper than its body.'
+      'Hole is deeper than its body.',
+      { refusal: true }
     );
     // The standing failure plus a new one is refused as well.
     const added = await rename({
@@ -1155,7 +1161,8 @@ describe('validated edit that consumes a dependent body (M11)', () => {
     expect(applied).toBe('rejected');
     expect(commit).not.toHaveBeenCalled();
     expect(onStatus).toHaveBeenLastCalledWith(
-      'Move A would lose its body: this change consumes it.'
+      'Move A would lose its body: this change consumes it.',
+      { refusal: true }
     );
   });
 });
@@ -1239,7 +1246,9 @@ describe('validated STEP import', () => {
     expect(manager.canRedo).toBe(false);
     // Verbatim, prefix stripped: a paraphrase would cost the entity number
     // that says which line of the file to look at.
-    expect(onStatus).toHaveBeenLastCalledWith(DANGLING_REFERENCE_PARSE_ERROR);
+    expect(onStatus).toHaveBeenLastCalledWith(DANGLING_REFERENCE_PARSE_ERROR, {
+      refusal: true
+    });
     expect(onStatus.mock.calls[0]).toEqual([
       'Rebuilding frame.step with the exact geometry kernel…'
     ]);
@@ -1758,7 +1767,8 @@ describe('the validated commit lock', () => {
     expect(commit).not.toHaveBeenCalled();
     expect(listFeaturesInOrder(manager.document)).toHaveLength(0);
     expect(onStatus).toHaveBeenLastCalledWith(
-      'Cannot import geometry: View mode is read-only.'
+      'Cannot import geometry: View mode is read-only.',
+      { refusal: true }
     );
   });
 
@@ -1805,7 +1815,8 @@ describe('the validated commit lock', () => {
     expect(outcome).toBe('rejected');
     expect(commit).not.toHaveBeenCalled();
     expect(onStatus).toHaveBeenLastCalledWith(
-      'The project changed while inserting.'
+      'The project changed while inserting.',
+      { refusal: true }
     );
   });
 
@@ -2244,7 +2255,8 @@ describe('an unrelated edit while a run validates', () => {
     expect(derives).toBe(1);
     expect(commitDeriveds).toHaveLength(0);
     expect(onStatus).toHaveBeenLastCalledWith(
-      'The document changed while the operation validated.'
+      'The document changed while the operation validated.',
+      { refusal: true }
     );
   });
 });
@@ -4017,7 +4029,8 @@ describe('what an import reports while it runs', () => {
       'This STEP file could not be read. Export a fresh STEP file from the source CAD project and try again.';
     expect(progress.ended?.message).toBe(message);
     expect(onStatus).toHaveBeenLastCalledWith(message, {
-      detail: DANGLING_REFERENCE_PARSE_ERROR
+      detail: DANGLING_REFERENCE_PARSE_ERROR,
+      refusal: true
     });
     expect(progress.ended?.action).toBeUndefined();
   });
@@ -4044,7 +4057,8 @@ describe('what an import reports while it runs', () => {
       'This STEP file could not be read. Export a fresh STEP file from the source CAD project and try again.';
     expect(progress.ended).toEqual({ tone: 'error', message });
     expect(onStatus).toHaveBeenLastCalledWith(message, {
-      detail: DANGLING_REFERENCE_PARSE_ERROR
+      detail: DANGLING_REFERENCE_PARSE_ERROR,
+      refusal: true
     });
     expect(listFeaturesInOrder(manager.document)).toHaveLength(0);
     expect(manager.document.bodyOrder).toHaveLength(0);

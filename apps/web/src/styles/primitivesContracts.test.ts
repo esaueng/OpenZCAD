@@ -484,6 +484,40 @@ describe('rail buttons that are on', () => {
   });
 });
 
+describe('toast close on touch', () => {
+  // At 24 px it failed the workspace touch-target sweep
+  // (test/e2e/touch-targets.spec.ts); drawn at 44 px it grew the card,
+  // which then stood over a phone's parameter sheet
+  // (deep-design-polish.spec.ts). It reaches 44 px without growing it.
+  const css = readFileSync(join(components, 'primitives.css'), 'utf8');
+  const coarse = rules(
+    [...strip(css).matchAll(/@media \(pointer: coarse\)\s*\{([\s\S]*?)\n\}/g)]
+      .map((m) => m[1]!)
+      .join('\n')
+  );
+  const body = (selector: string) =>
+    coarse.find((entry) => entry.selector === selector)?.body ?? '';
+
+  it('reaches 44 px under a coarse pointer with an invisible ::after', () => {
+    expect(body('.oz-toast-close')).toMatch(/position:\s*relative/);
+    const reach = body('.oz-toast-close::after');
+    expect(reach).toMatch(/content:\s*''/);
+    expect(reach).toMatch(/position:\s*absolute/);
+    expect(reach).toMatch(
+      /inset:\s*min\(0px,\s*calc\(\(100% - 44px\) \/ 2\)\)/
+    );
+  });
+
+  it('keeps the card its height: no drawn size on touch', () => {
+    expect(body('.oz-toast-close')).not.toMatch(/(^|;)\s*(width|height):/);
+  });
+
+  it('stands clear of the action before it by the reach it adds', () => {
+    // 10 px of reach each side; 10 px of margin plus the card's 6 px gap.
+    expect(body('.oz-toast-close')).toMatch(/margin-left:\s*10px/);
+  });
+});
+
 describe('one icon stroke', () => {
   it('hands every lucide icon the shared stroke', () => {
     const main = readFileSync(join(src, 'main.tsx'), 'utf8');
@@ -2140,5 +2174,194 @@ describe('selected list rows', () => {
       );
       expect(tinted).toEqual([]);
     });
+  });
+});
+
+describe('step chip (U13 owner decision 7)', () => {
+  // One step in a few words, read where guidance stood as a sentence: the
+  // phone's tray and the regular workspace's command bar share its look.
+  const prim = rules(readFileSync(join(components, 'primitives.css'), 'utf8'));
+
+  it('keeps the ⓘ with the whole step at every regular width', () => {
+    // Review of #2546: under 361px the ⓘ was hidden, and with the sentence
+    // off the stage a chip was all a 360px regular workspace could read.
+    // No width query in the regular sheets hides it.
+    for (const name of ['quiet-stage.css', 'phone-stage.css']) {
+      const css = strip(readFileSync(join(components, name), 'utf8'));
+      for (const [, query, block] of css.matchAll(
+        /@media\s*\(max-width:\s*(\d+)px\)\s*\{((?:[^{}]*\{[^{}]*\})*)\s*\}/g
+      )) {
+        for (const { selector, body } of rules(block!)) {
+          if (!/^\.workspace-hint-help$/.test(selector)) continue;
+          expect(body, `${name} max-width ${query}px`).not.toMatch(
+            /display:\s*none/
+          );
+        }
+      }
+    }
+  });
+
+  it('paints the chip once, in primitives.css', () => {
+    const chip = prim.find(({ selector }) => selector === '.oz-step-chip');
+    expect(chip?.body).toMatch(/background:\s*var\(--color-surface-2\)/);
+    expect(chip?.body).toMatch(/color:\s*var\(--color-text\)/);
+    expect(chip?.body).toMatch(/border-radius:\s*999px/);
+    expect(chip?.body).toMatch(/font-weight:\s*var\(--fw-semibold\)/);
+    expect(chip?.body).toMatch(/text-overflow:\s*ellipsis/);
+    // A host sets the size, never the look (the phone's refused step keeps
+    // its warning colour, which is the step's state).
+    const repainted = sheets
+      .filter(({ name }) => name !== 'primitives.css')
+      .flatMap(({ name, css }) =>
+        rules(css)
+          .filter(
+            ({ selector, body }) =>
+              /\.(compact|workspace)-step-chip(?![\w-])|\.oz-step-chip/.test(
+                selector
+              ) &&
+              !/\.refused/.test(selector) &&
+              /(^|;)\s*(color|background(-color)?|border-radius|font-weight)\s*:/.test(
+                body
+              )
+          )
+          .map(({ selector }) => `${name}: ${selector}`)
+      );
+    expect(repainted).toEqual([]);
+  });
+
+  it('is the one chip every step chip in the markup wears', () => {
+    const sources = walk(src).filter((path) =>
+      /step-chip/.test(readFileSync(path, 'utf8'))
+    );
+    expect(sources.length).toBeGreaterThan(0);
+    for (const path of sources) {
+      const source = readFileSync(path, 'utf8');
+      for (const match of source.matchAll(
+        /className=\{?["'`][^"'`]*step-chip[^"'`]*["'`]/g
+      ))
+        expect(match[0], path).toMatch(/\boz-step-chip\b/);
+    }
+  });
+
+  it('keeps the phone chip the size it was', () => {
+    // The look moved into the primitive; the phone keeps its 15px chip.
+    const phone = rules(
+      readFileSync(join(components, 'compact-shell.css'), 'utf8')
+    ).find(({ selector }) => selector === '.compact-step-chip');
+    expect(phone?.body).toMatch(/padding:\s*6px 12px/);
+    expect(phone?.body).toMatch(/font-size:\s*15px/);
+  });
+});
+
+describe('toast (U13 owner decision 8)', () => {
+  // One minimal look for every toast: the action notice (ToastHost) and the
+  // stage's status card (WorkspaceReadout). One line on a soft card, a
+  // glyph for a warning, a quiet action, a close shown on hover or focus.
+  const primCss = readFileSync(join(components, 'primitives.css'), 'utf8');
+  const prim = rules(primCss);
+  const body = (selector: string) =>
+    prim.find((entry) => entry.selector === selector)?.body ?? '';
+
+  it('draws the card from the shared surface tokens, no heavier than a popover', () => {
+    const card = body('.oz-toast');
+    expect(card).toMatch(/border:\s*var\(--border-thin\)/);
+    expect(card).toMatch(/border-radius:\s*var\(--radius-md\)/);
+    expect(card).toMatch(/box-shadow:\s*var\(--shadow-(1|2)\)/);
+    expect(card).toMatch(/white-space:\s*nowrap/);
+    expect(body('.oz-toast-glyph')).toMatch(/color:\s*var\(--color-warning\)/);
+    expect(body('.oz-toast-message')).toMatch(/text-overflow:\s*ellipsis/);
+    const action = body('.oz-toast-action');
+    expect(action).toMatch(/color:\s*var\(--color-accent\)/);
+    expect(action).toMatch(/background:\s*none/);
+    expect(body('.oz-toast-action:hover')).toMatch(
+      /text-decoration:\s*underline/
+    );
+  });
+
+  it('shows the close on hover or focus, and always on touch or in forced colours', () => {
+    expect(body('.oz-toast-close')).toMatch(/opacity:\s*0/);
+    expect(
+      body(
+        '.oz-toast:is(:hover, :focus-within) .oz-toast-close, .oz-toast-close:focus-visible'
+      )
+    ).toMatch(/opacity:\s*1/);
+    expect(primCss).toMatch(
+      /@media \(hover: none\), \(pointer: coarse\) \{\s*\.oz-toast-close \{\s*opacity:\s*1;/
+    );
+    // Forced colours drop the shadow: a system edge carries the card.
+    expect(primCss).toMatch(
+      /@media \(forced-colors: active\) \{\s*\.oz-toast \{\s*border-color:\s*CanvasText;/
+    );
+  });
+
+  it('leaves the look to the primitive: no host repaints a toast', () => {
+    // The old notice drew a strong edge and a 3px warning bar; the status
+    // line's body and Undo drew pills of their own inside the card.
+    const viewer = rules(readFileSync(join(components, 'viewer.css'), 'utf8'));
+    for (const selector of ['.toast', '.toast.warning']) {
+      const host = viewer.find((entry) => entry.selector === selector)?.body;
+      expect(host, selector).toBeDefined();
+      expect(host, selector).not.toMatch(
+        /(^|;)\s*(background|border[\w-]*|box-shadow|color)\s*:/
+      );
+    }
+    expect(
+      viewer.some(({ selector }) =>
+        /^\.toast-(action|dismiss|message)/.test(selector)
+      )
+    ).toBe(false);
+    const column = rules(
+      readFileSync(join(components, 'workspace-column.css'), 'utf8')
+    );
+    const inner = column.find(
+      ({ selector }) =>
+        selector ===
+        '.workspace-toast .workspace-toast-pill .workspace-toast-body'
+    )?.body;
+    expect(inner).toMatch(/background:\s*none/);
+    expect(inner).toMatch(/border:\s*0/);
+    expect(inner).toMatch(/box-shadow:\s*none/);
+    const undo = column.find(
+      ({ selector }) =>
+        selector ===
+        '.workspace-toast .workspace-toast-pill .workspace-toast-undo'
+    )?.body;
+    expect(undo).toMatch(/background:\s*none/);
+    expect(undo).toMatch(/box-shadow:\s*none/);
+  });
+
+  it('keeps the stage card to one line at every width until Why? opens it', () => {
+    // A phone wraps a bare status line (quiet-stage.css, max-width 720px);
+    // wrapped in the card at 360 × 640 it stood over the instrument rail's
+    // foot. The card's own rule is top level and outranks that one.
+    const column = rules(
+      readFileSync(join(components, 'workspace-column.css'), 'utf8')
+    );
+    const line = column.find(
+      ({ selector }) =>
+        selector ===
+        '.workspace-toast:not(.is-expanded) .workspace-toast-pill .workspace-toast-body > span'
+    )?.body;
+    expect(line).toMatch(/white-space:\s*nowrap/);
+    const opened = column.find(
+      ({ selector }) =>
+        selector === '.workspace-toast.is-expanded .workspace-toast-pill'
+    )?.body;
+    expect(opened).toMatch(/white-space:\s*normal/);
+  });
+
+  it('wears the classes in the markup', () => {
+    const toast = readFileSync(join(src, 'components/Toast.tsx'), 'utf8');
+    expect(toast).toMatch(/className=\{`toast oz-toast/);
+    expect(toast).toMatch(/className="toast-action oz-toast-action"/);
+    expect(toast).toMatch(/className="toast-dismiss oz-toast-close"/);
+    expect(toast).toMatch(/<TriangleAlert\s+className="oz-toast-glyph"/);
+    const readout = readFileSync(
+      join(src, 'components/WorkspaceReadout.tsx'),
+      'utf8'
+    );
+    expect(readout).toMatch(/className="oz-toast workspace-toast-pill"/);
+    expect(readout).toMatch(/className="oz-toast-close"/);
+    expect(readout).toMatch(/className="oz-toast-action workspace-toast-why"/);
   });
 });

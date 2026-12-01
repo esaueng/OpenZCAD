@@ -209,7 +209,7 @@ describe('a refusal in the bottom lane', () => {
   // over "Choice required" in a row that never wrapped.
   it('keeps a phone-width explanation and rim choice inside the card', () => {
     const css = sheet('edit-control.css');
-    const card = '.workspace-hint:is(.is-selection, .is-raised)';
+    const card = ':is(.workspace-hint.is-selection, .workspace-notice)';
     expect(
       rules(css, `${card}\n  .edit-refusal.is-bar\n  .edit-refusal-row`).join(
         '\n'
@@ -235,7 +235,7 @@ describe('a refusal in the bottom lane', () => {
 
   it('lets the explanation extend above the guidance row', () => {
     expect(
-      rules(sheet('edit-control.css'), '.workspace-hint.has-notice').join('\n')
+      rules(sheet('edit-control.css'), '.workspace-notice').join('\n')
     ).toMatch(/overflow:\s*visible/);
   });
 

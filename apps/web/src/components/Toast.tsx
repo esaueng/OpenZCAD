@@ -1,4 +1,4 @@
-import { X } from 'lucide-react';
+import { TriangleAlert, X } from 'lucide-react';
 import {
   useEffect,
   useRef,
@@ -93,7 +93,10 @@ export function ToastHost({ toast, onDismiss }: ToastHostProps) {
             noticeHost,
             <div
               ref={cardRef}
-              className={`toast${rendered.tone === 'warning' ? ' warning' : ''}${closing ? ' closing' : ''}`}
+              // The one toast look (primitives.css, U13 owner decision 8):
+              // a line on a soft card, a glyph for a warning, a quiet
+              // action and a close that shows on hover or focus.
+              className={`toast oz-toast${rendered.tone === 'warning' ? ' warning' : ''}${closing ? ' closing' : ''}`}
               inert={closing}
               onMouseEnter={() => setHeld(true)}
               onMouseLeave={() => setHeld(false)}
@@ -110,13 +113,23 @@ export function ToastHost({ toast, onDismiss }: ToastHostProps) {
               onBlur={() => setHeld(false)}
               onKeyDown={onKeyDown}
             >
-              <span className="toast-message" title={rendered.message}>
+              {rendered.tone === 'warning' ? (
+                <TriangleAlert
+                  className="oz-toast-glyph"
+                  size={14}
+                  aria-hidden="true"
+                />
+              ) : null}
+              <span
+                className="toast-message oz-toast-message"
+                title={rendered.message}
+              >
                 {rendered.message}
               </span>
               {rendered.action && (
                 <button
                   type="button"
-                  className="toast-action"
+                  className="toast-action oz-toast-action"
                   onClick={(event) => {
                     if (closing || actedRef.current === rendered.id) {
                       return;
@@ -132,7 +145,7 @@ export function ToastHost({ toast, onDismiss }: ToastHostProps) {
               )}
               <button
                 type="button"
-                className="toast-dismiss"
+                className="toast-dismiss oz-toast-close"
                 aria-label="Dismiss"
                 onClick={(event) => dismiss(event.detail === 0)}
               >

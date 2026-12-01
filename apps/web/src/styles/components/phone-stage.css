@@ -42,13 +42,26 @@
   }
 
   /* The bar's whole guidance, opened from its help glyph, stays in the lane
-     beside the tool rail. At its usual width it reached 30px from the left
-     edge, across the foot of a one-column rail and the Tools button there. */
+     between the rails that are there. At its usual width it reached 30px
+     from the left edge, across the foot of a one-column rail and the Tools
+     button there; at 360px, where the ⓘ now shows too (review of #2546),
+     its right end stood over the instrument rail's foot. It starts after
+     the tool column and ends short of the instrument rail, each only where
+     the workspace draws one: Draw has neither, and less a 180px sidebar it
+     does not have, its text stood 16px wide at 320 × 568. */
   .workspace-hint-help > p {
+    --help-start: calc(var(--island-gap) + 8px);
+    --help-end: 0px;
+
+    right: var(--help-end);
     width: min(
       360px,
-      calc(100vw - var(--column-w) - var(--island-gap) * 2 - 18px)
+      calc(100vw - var(--island-gap) - var(--help-end) - var(--help-start))
     );
+  }
+
+  .workspace.has-column .workspace-hint-help > p {
+    --help-start: calc(var(--column-w) + var(--island-gap) * 2 + 8px);
   }
 
   /* The short set. Everything else in the viewer bar's View group, Free
@@ -200,7 +213,7 @@
      the card keeps to the stage between the two rails: from the tool rail,
      over the reserve the bar leaves the ruler (which stands beside the bar,
      under the card), to the instrument rail. */
-  .command-bar-lane > .workspace-hint:is(.is-selection, .is-raised) {
+  .command-bar-lane > :is(.workspace-hint.is-selection, .workspace-notice) {
     align-self: flex-start;
     width: calc(
       100vw - var(--column-w) - var(--island-gap) * 2 - var(--lane-end)
@@ -315,6 +328,12 @@
     display: none;
   }
 
+  /* From 621px the one-column instrument rail reaches down beside the bar:
+     the guidance opened from the ⓘ ends short of it. */
+  .viewer-area:has(.instrument-rail) .workspace-hint-help > p {
+    --help-end: calc(var(--rail-w) + 8px);
+  }
+
   .workspace.column-layout .viewer-area {
     --panels-pill-w: 104px;
   }
@@ -334,7 +353,7 @@
       :has(.in-place-command)
     )
     .command-bar-lane
-    > .workspace-hint:is(.is-selection, .is-raised) {
+    > :is(.workspace-hint.is-selection, .workspace-notice) {
     padding-bottom: calc(var(--status-row-h) + 6px);
   }
 
@@ -413,7 +432,7 @@
       :has(.in-place-command)
     )
     .command-bar-lane
-    > .workspace-hint:is(.is-selection, .is-raised) {
+    > :is(.workspace-hint.is-selection, .workspace-notice) {
     padding-bottom: 8px;
   }
 
