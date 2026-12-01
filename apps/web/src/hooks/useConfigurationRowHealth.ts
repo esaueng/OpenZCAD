@@ -1,15 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { ProjectDocument } from '@openzcad/shared';
+import type { ForegroundWork } from '../lib/backgroundWork';
 import type {
   ConfigurationRowHealth,
   EvaluateRowHealth
 } from '../lib/configurationRowHealth';
-import type * as RowValidationModule from '../lib/rowValidation';
-
-type RowValidation = typeof RowValidationModule;
+import {
+  RowValidationScheduler,
+  configurationRowsToValidate
+} from '../lib/rowValidation';
 
 export interface ConfigurationRowHealthOptions {
-  /** The row View shows, which is checked like a pinned one. */
+  /** The row View shows, checked among the first. */
   viewerRowId: string | null;
   /** Builds a row and reads its health; null while there is no worker. */
   evaluate: EvaluateRowHealth | null;
@@ -18,88 +20,92 @@ export interface ConfigurationRowHealthOptions {
   /**
    * Rows another build already answers for (Assemble's and View's own row
    * builds, `rowHealthFromDisplay`), so the same row is never built twice.
+   * While that build is still `checking`, the answer the background check
+   * already has for the model as it stands is given instead.
    */
   known?: ReadonlyMap<string, ConfigurationRowHealth>;
+  /**
+   * Changes as a text font or an imported file lands in the worker: rows
+   * whose answer waited on one are built again.
+   */
+  resources?: string;
+  /** The user's own solves, which the check gives way to. */
+  foreground?: ForegroundWork;
 }
 
 /**
  * F06 (#2463): each configuration row's health for the table and Assemble,
  * checked in the background after an edit (`RowValidationScheduler`). Every
- * row of the table is in the answer except the active one: the rows checked
- * (pinned, named by a drawing view, shown in View) with their health, and
- * the others `unchecked`. The check loads on its own the first time a table
- * is open; until then the answer is empty.
+ * row of the table is in the answer except the active one, and every one
+ * of them is checked: the rows something shows first. An answer is only
+ * ever of `document` as it stands; until its content is read and the row
+ * built for it, the row is `checking`.
  */
 export function useConfigurationRowHealth(
   document: ProjectDocument | null,
-  { viewerRowId, evaluate, ready, known }: ConfigurationRowHealthOptions
+  {
+    viewerRowId,
+    evaluate,
+    ready,
+    known,
+    resources = '',
+    foreground
+  }: ConfigurationRowHealthOptions
 ): ReadonlyMap<string, ConfigurationRowHealth> {
   const evaluateRef = useRef(evaluate);
   evaluateRef.current = evaluate;
   const wanted = Boolean(document?.configurations && evaluate);
-  const [validation, setValidation] = useState<RowValidation | null>(null);
-  useEffect(() => {
-    if (!wanted || validation) return;
-    let live = true;
-    import('../lib/rowValidation').then(
-      (module) => {
-        if (live) setValidation(module);
-      },
-      // A chunk that failed to load leaves the table without health; the
-      // next model with a table asks again.
-      () => undefined
-    );
-    return () => {
-      live = false;
-    };
-  }, [wanted, validation]);
-
-  const [answers, setAnswers] = useState<
-    ReadonlyMap<string, ConfigurationRowHealth>
-  >(() => new Map());
-  const scheduler = useMemo(() => {
-    if (!validation) return null;
-    const created: InstanceType<RowValidation['RowValidationScheduler']> =
-      new validation.RowValidationScheduler({
+  // Counts the scheduler's changes: its answers are read again on each.
+  const [version, changed] = useReducer((count: number) => count + 1, 0);
+  const [scheduler] = useState(
+    () =>
+      new RowValidationScheduler({
         evaluate: (row, rowId, signal) => {
           const run = evaluateRef.current;
           return run
             ? run(row, rowId, signal)
             : Promise.reject(new Error('Geometry worker unavailable.'));
         },
-        onChange: () => setAnswers(created.answers())
-      });
-    return created;
-  }, [validation]);
+        onChange: changed,
+        ...(foreground ? { foreground } : {})
+      })
+  );
   // Cancelled, not dropped, on unmount: a StrictMode remount reuses it.
-  useEffect(() => () => scheduler?.cancel(), [scheduler]);
+  useEffect(() => {
+    const detach = scheduler.attach();
+    return () => {
+      detach();
+      scheduler.cancel();
+    };
+  }, [scheduler]);
 
   const rows = useStableRowIds(
-    validation
-      ? validation
-          .configurationRowsToValidate(document, viewerRowId)
-          .filter((rowId) => !known?.has(rowId))
-      : []
+    configurationRowsToValidate(document, viewerRowId).filter(
+      (rowId) => !known?.has(rowId)
+    )
   );
 
   useEffect(() => {
-    scheduler?.schedule(wanted ? document : null, rows, ready);
-  }, [scheduler, document, rows, ready, wanted]);
+    scheduler.schedule(wanted ? document : null, rows, ready, resources);
+  }, [scheduler, document, rows, ready, wanted, resources]);
 
   return useMemo(() => {
+    void version;
     const health = new Map<string, ConfigurationRowHealth>();
     const set = document?.configurations;
-    if (!set || !validation) return health;
+    if (!set || !wanted) return health;
     for (const row of set.rows) {
       if (row.id === set.activeRowId) continue;
       const answer = known?.get(row.id);
-      if (answer) health.set(row.id, answer);
-      else if (rows.includes(row.id))
-        health.set(row.id, answers.get(row.id) ?? { kind: 'checking' });
-      else health.set(row.id, { kind: 'unchecked' });
+      health.set(
+        row.id,
+        answer && answer.kind !== 'checking'
+          ? answer
+          : scheduler.health(document, row.id)
+      );
     }
     return health;
-  }, [document?.configurations, validation, known, rows, answers]);
+  }, [document, wanted, known, scheduler, version]);
 }
 
 /**

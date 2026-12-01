@@ -42,7 +42,7 @@ import {
   useAssemblyRuntime
 } from '../../lib/assembly/assemblyRuntime';
 import type { InterferenceRows } from '../../lib/assembly/interferenceRows';
-import type { AssemblyUnavailablePart } from '../../lib/assembly/componentRowDraw';
+import type { AssemblyUnavailablePart } from '../../lib/assembly/componentRows';
 import {
   assemblyStatusChip,
   jointValueSummary,
@@ -134,6 +134,12 @@ export interface AssemblyPanelProps {
    * by part id. The view leaves them out; their row says why.
    */
   unavailableParts?: ReadonlyMap<string, AssemblyUnavailablePart>;
+  /**
+   * F06 (#2463): parts pinned to a configuration row that is still being
+   * built, by part id. The view leaves them out until it lands rather than
+   * draw the active row in its place.
+   */
+  checkingParts?: ReadonlySet<string>;
   /** AS04: a check or sweep was asked for (the view retries its rows). */
   onInterferenceCheckStart?(): void;
   /**
@@ -260,6 +266,7 @@ function AssemblyLists({
   checkInterferenceSweep,
   interferenceRows,
   unavailableParts,
+  checkingParts,
   onInterferenceCheckStart,
   sections,
   touch = false
@@ -584,6 +591,13 @@ function AssemblyLists({
                           >
                             <TriangleAlert size={12} aria-hidden="true" />
                             Not built
+                          </span>
+                        ) : checkingParts?.has(component.id) ? (
+                          <span
+                            className="assembly-row-value"
+                            title="Its configuration is still being built; the part shows once it is"
+                          >
+                            Checking
                           </span>
                         ) : role === 'driven' && via ? (
                           <span className="assembly-row-value">{via}</span>

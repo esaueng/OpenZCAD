@@ -1,4 +1,5 @@
 import type { ProjectDocument } from '@openzcad/shared';
+import type { ForegroundWork } from './backgroundWork';
 import type {
   ConfigurationRowHealth,
   EvaluateRowHealth
@@ -7,14 +8,15 @@ import { rowContentKey, sheetNamedRows } from './drawing/viewConfigurations';
 
 /**
  * F06 (#2463): the background check of configuration rows after an edit.
- * Loaded on its own the first time a model with a configuration table is
- * open (`useConfigurationRowHealth`), so it stays out of the entry chunk.
+ * Loaded with the configuration rows' own chunk (`ConfigurationRowsHost`),
+ * so it stays out of the entry chunk.
  */
 
 /**
- * The rows checked in the background: every row an assembly part is pinned
- * to, every row a drawing view names, and the row View shows, in the
- * table's order. The active row is the model itself, built as it is.
+ * The rows checked in the background: every row but the active one, which
+ * is the model itself, built as it is. The rows something shows come first
+ * (an assembly part is pinned to it, a drawing view names it, View shows
+ * it), then the others, each group in the table's order.
  */
 export function configurationRowsToValidate(
   document: ProjectDocument | null,
@@ -28,9 +30,13 @@ export function configurationRowsToValidate(
   for (const sheet of document.drawings?.sheets ?? [])
     for (const rowId of sheetNamedRows(sheet, document)) named.add(rowId);
   if (viewerRowId) named.add(viewerRowId);
-  return set.rows
+  const rows = set.rows
     .map((row) => row.id)
-    .filter((rowId) => rowId !== set.activeRowId && named.has(rowId));
+    .filter((rowId) => rowId !== set.activeRowId);
+  return [
+    ...rows.filter((rowId) => named.has(rowId)),
+    ...rows.filter((rowId) => !named.has(rowId))
+  ];
 }
 
 export interface RowValidationOptions {
@@ -46,11 +52,29 @@ export interface RowValidationOptions {
   debounceMs?: number;
   /** The most results kept, oldest dropped first. */
   cacheLimit?: number;
+  /**
+   * The user's own solves (`ForegroundWork`): while one is under way no row
+   * is built, and the row being built gives way at once (`attach`).
+   */
+  foreground?: ForegroundWork;
 }
 
 export const ROW_VALIDATION_DEBOUNCE_MS = 750;
 /** A table holds at most 100 rows: a few edits' worth of every row. */
 export const ROW_VALIDATION_CACHE_LIMIT = 400;
+
+const CHECKING: ConfigurationRowHealth = { kind: 'checking' };
+
+/**
+ * A row's answer that another try may change with nothing edited: a
+ * stand-in that waited on a text font or an imported file. It is shown,
+ * since it is what the row builds to for now, but never taken as the row's
+ * verdict: the row is built again on the next quiet spell, and a font or a
+ * file landing (`resources`) asks for one.
+ */
+function isFinal(health: ConfigurationRowHealth): boolean {
+  return !(health.kind === 'stand-in' && health.waiting);
+}
 
 /**
  * Builds a document's checked rows in the background, one at a time, once
@@ -59,26 +83,40 @@ export const ROW_VALIDATION_CACHE_LIMIT = 400;
  * edit that leaves the geometry alone (moving a part, renaming a sheet), or
  * an undo back to a state already checked, builds nothing.
  *
+ * An answer is only ever given for the document it is of: `health` takes
+ * the document asked about, and a document whose content key has not been
+ * read yet (an edit still settling, or its rebuild) answers `checking` for
+ * every row, never the previous content's answer.
+ *
  * The model being built (`ready: false`, an edit's own rebuild) cancels the
  * row under way at once, so a check never holds up that rebuild in the
  * worker; the rows still owed start again after the next quiet spell. So
- * does a quiet spell that settles on other content or other rows. A row's
- * build that rejects for another reason than the abort (the worker
- * restarted, say) is not cached, and is tried again with the next change.
+ * does one of the user's own solves starting (`foreground`), and a quiet
+ * spell that settles on other content or other rows. A row's build that
+ * rejects for another reason than the abort (the worker restarted, say) is
+ * not cached, and is tried again with the next change.
  */
 export class RowValidationScheduler {
-  private readonly cache = new Map<string, ConfigurationRowHealth>();
-  private readonly options: Required<RowValidationOptions>;
+  private readonly cache = new Map<
+    string,
+    { health: ConfigurationRowHealth; final: boolean }
+  >();
+  /** Each document's content key, once a quiet spell has read it. */
+  private readonly keys = new WeakMap<ProjectDocument, string>();
+  private readonly options: Required<Omit<RowValidationOptions, 'foreground'>> &
+    Pick<RowValidationOptions, 'foreground'>;
   /** The newest model asked about, while it waits for quiet. */
   private pending: {
     document: ProjectDocument;
     rowIds: readonly string[];
+    resources: string;
   } | null = null;
-  /** The model the answers are of, once it settled. */
+  /** The model the rows are built for, once it settled. */
   private current: {
     document: ProjectDocument;
     contentKey: string;
     rowIds: readonly string[];
+    resources: string;
   } | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running: AbortController | null = null;
@@ -93,44 +131,36 @@ export class RowValidationScheduler {
   }
 
   /**
-   * `rowId`'s health for the model as it last settled: the cached result,
-   * or `checking` while it is owed.
+   * `rowId`'s health in `document`: the answer for its content, or
+   * `checking` while that content's key is unread or the row is owed.
    */
-  health(rowId: string): ConfigurationRowHealth {
-    const current = this.current;
-    if (!current || !current.rowIds.includes(rowId))
-      return { kind: 'checking' };
-    return (
-      this.cache.get(cacheKey(current.contentKey, rowId)) ?? {
-        kind: 'checking'
-      }
-    );
-  }
-
-  /** Every checked row's `health`, as a new map each time. */
-  answers(): Map<string, ConfigurationRowHealth> {
-    return new Map(
-      (this.current?.rowIds ?? []).map((rowId) => [rowId, this.health(rowId)])
-    );
+  health(
+    document: ProjectDocument | null,
+    rowId: string
+  ): ConfigurationRowHealth {
+    const contentKey = document ? this.keys.get(document) : undefined;
+    if (contentKey === undefined) return CHECKING;
+    return this.cache.get(cacheKey(contentKey, rowId))?.health ?? CHECKING;
   }
 
   /**
    * Asks for `rowIds` of `document` to be checked once it stays the model
-   * for `debounceMs`. The same document and rows again change nothing.
-   * `ready: false` (the model itself is being built) cancels the row being
-   * built and waits until it is ready again.
+   * for `debounceMs`. The same document, rows and `resources` again change
+   * nothing; other `resources` (a text font landed in the worker) build the
+   * rows whose answer was not final again. `ready: false` (the model itself
+   * is being built) cancels the row being built and waits until it is
+   * ready again. A document with no row to build is still settled, so its
+   * answers for rows built before can be read.
    */
   schedule(
     document: ProjectDocument | null,
     rowIds: readonly string[],
-    ready: boolean
+    ready: boolean,
+    resources = ''
   ): void {
-    if (!document || rowIds.length === 0) {
+    if (!document) {
       this.cancel();
-      if (this.current) {
-        this.current = null;
-        this.options.onChange();
-      }
+      this.current = null;
       return;
     }
     if (!ready) {
@@ -139,15 +169,12 @@ export class RowValidationScheduler {
     }
     if (
       this.pending?.document === document &&
+      this.pending.resources === resources &&
       sameRows(this.pending.rowIds, rowIds)
     )
       return;
-    this.pending = { document, rowIds };
-    if (this.timer !== null) clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      this.settle();
-    }, this.options.debounceMs);
+    this.pending = { document, rowIds, resources };
+    this.wait();
   }
 
   /**
@@ -164,27 +191,58 @@ export class RowValidationScheduler {
     this.running = null;
   }
 
+  /**
+   * Follows `foreground`: the row under way gives way as the user's first
+   * solve starts, before that solve is posted, and the rows still owed
+   * start again a quiet spell after the last one settles. Returns the way
+   * to stop following it.
+   */
+  attach(): () => void {
+    const foreground = this.options.foreground;
+    if (!foreground) return () => undefined;
+    return foreground.subscribe(() => {
+      if (foreground.busy()) {
+        this.running?.abort();
+        this.running = null;
+      } else if (this.pending) this.wait();
+    });
+  }
+
   /** Whether a row is being built now. */
   get busy(): boolean {
     return this.running !== null;
   }
 
+  private wait(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.settle();
+    }, this.options.debounceMs);
+  }
+
   private settle(): void {
     const pending = this.pending;
     if (!pending) return;
-    const contentKey = this.options.contentKeyOf(pending.document);
+    let contentKey = this.keys.get(pending.document);
+    const fresh = contentKey === undefined;
+    if (contentKey === undefined) {
+      contentKey = this.options.contentKeyOf(pending.document);
+      this.keys.set(pending.document, contentKey);
+    }
     const previous = this.current;
     const changed =
       !previous ||
       previous.contentKey !== contentKey ||
       !sameRows(previous.rowIds, pending.rowIds);
     this.current = { ...pending, contentKey };
-    if (changed) {
+    if (changed || previous?.resources !== pending.resources) {
       this.running?.abort();
       this.running = null;
-      this.options.onChange();
     }
-    if (!this.running) void this.run();
+    // A document whose key is new answers now from the cache.
+    if (fresh) this.options.onChange();
+    if (!this.running && !this.options.foreground?.busy()) void this.run();
   }
 
   private async run(): Promise<void> {
@@ -194,8 +252,9 @@ export class RowValidationScheduler {
     this.running = abort;
     try {
       for (const rowId of request.rowIds) {
+        if (this.options.foreground?.busy()) return;
         const key = cacheKey(request.contentKey, rowId);
-        if (this.cache.has(key)) continue;
+        if (this.cache.get(key)?.final) continue;
         let health: ConfigurationRowHealth;
         try {
           health = await this.options.evaluate(
@@ -223,7 +282,7 @@ export class RowValidationScheduler {
 
   private remember(key: string, health: ConfigurationRowHealth) {
     this.cache.delete(key);
-    this.cache.set(key, health);
+    this.cache.set(key, { health, final: isFinal(health) });
     while (this.cache.size > this.options.cacheLimit) {
       const oldest = this.cache.keys().next().value;
       if (oldest === undefined) break;

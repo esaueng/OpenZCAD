@@ -38,7 +38,7 @@ import {
   useAssemblyRuntime
 } from '../../lib/assembly/assemblyRuntime';
 import type { AssemblyViewModel } from '../../lib/assembly/assemblyView';
-import type { AssemblyUnavailablePart } from '../../lib/assembly/componentRowDraw';
+import type { AssemblyUnavailablePart } from '../../lib/assembly/componentRows';
 import { describeRowHealth } from '../../lib/configurationRowHealthWords';
 import { gearCouplingMismatch } from '../../lib/assembly/gearCouplingCheck';
 import {

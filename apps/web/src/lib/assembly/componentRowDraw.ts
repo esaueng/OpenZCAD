@@ -1,79 +1,66 @@
 import {
   assemblyRowDraw,
-  assemblyRowDrawnParts,
-  type AssemblyRowDraw
+  assemblyRowDrawnParts
 } from '@openzcad/document-core';
 import type { BodyRepresentation, ProjectDocument } from '@openzcad/shared';
 import type { ConfigurationRowGeometry } from '../configurationRowGeometry';
-import type { ConfigurationRowFailure } from '../configurationRowHealth';
-import { NO_ROW_DRAW } from '../modelExportScope';
+import type { ConfigurationRowHealth } from '../configurationRowHealth';
+import {
+  NO_COMPONENT_ROWS,
+  type AssemblyComponentRows,
+  type AssemblyUnavailablePart
+} from './componentRows';
 
-/** A part Assemble does not draw, because its own row failed to build. */
-export interface AssemblyUnavailablePart {
-  rowId: string;
-  rowName: string;
-  /** Why the row failed (`describeRowHealth` words it). */
-  failure: ConfigurationRowFailure;
-}
+export {
+  NO_COMPONENT_ROWS,
+  type AssemblyComponentRows,
+  type AssemblyUnavailablePart
+} from './componentRows';
 
 /**
- * F06: what Assemble draws for parts that show another configuration.
- * `swaps` maps the live body a part stands for to that row's body, drawn at
- * the part's place, or to null when the row does not build it (suppressed,
- * hidden or consumed there, or the row failed). `added` holds a part's row
- * body when the active row builds no body for it at all. `draw` says which
- * live bodies the viewport leaves out (`rowDrawnHiddenBodyIds`).
- *
- * A part pinned to a row whose build failed is never drawn from the model
- * as it is: the active row's geometry is not that row's. It is left out of
- * the view and listed in `unavailable`, with the row's failure, for the
- * part's own status. Membership is read from the current assembly, never
- * from the cached row, which only lends its geometry.
+ * F06: what Assemble draws for each part pinned to another configuration
+ * (`AssemblyComponentRows`). A part whose row is known to have failed,
+ * from Assemble's own build or from the background check of the model as
+ * it stands (`health`), is `unavailable`; one whose row has no build yet
+ * is `checking`; both are left out, never drawn from the active row.
+ * Membership is read from the current assembly, never from the cached row,
+ * which only lends its geometry. Runs in the configuration rows' own chunk
+ * (`ConfigurationRowsHost`).
  */
-export interface AssemblyComponentRows {
-  swaps: Map<string, BodyRepresentation | null>;
-  added: BodyRepresentation[];
-  draw: AssemblyRowDraw;
-  unavailable: Map<string, AssemblyUnavailablePart>;
-}
-
-export const NO_COMPONENT_ROWS: AssemblyComponentRows = {
-  swaps: new Map(),
-  added: [],
-  draw: NO_ROW_DRAW,
-  unavailable: new Map()
-};
-
 export function assemblyComponentRows(
   document: ProjectDocument,
-  geometry: ConfigurationRowGeometry
+  geometry: Pick<ConfigurationRowGeometry, 'builds' | 'failures'>,
+  /** Each row's health for the model as it stands (the table's answer). */
+  health?: ReadonlyMap<string, ConfigurationRowHealth>
 ): AssemblyComponentRows {
-  if (geometry.builds.size === 0 && geometry.errors.size === 0)
-    return NO_COMPONENT_ROWS;
   const swaps = new Map<string, BodyRepresentation | null>();
   const added: BodyRepresentation[] = [];
   const unavailable = new Map<string, AssemblyUnavailablePart>();
+  const checking = new Set<string>();
   // `assemblyRowDrawnParts` decides what each part draws; an export reads
   // the same answer (`exportDraw`), so a file cannot differ from this.
   const parts = assemblyRowDrawnParts(
     document,
     (rowId) => geometry.builds.get(rowId)?.document
-  ).flatMap((part) => {
-    if (!part.pending) return [part];
-    // `errors` holds only rows refused for the model as it stands.
-    const error = geometry.errors.get(part.rowId);
-    if (error === undefined) return [];
-    unavailable.set(part.componentId, {
-      rowId: part.rowId,
-      rowName: part.rowName,
-      failure: geometry.failures?.get(part.rowId) ?? {
-        stage: 'build',
-        reason: error
-      }
-    });
+  ).map((part) => {
+    if (!part.pending) return part;
+    // `failures` holds only rows whose build failed for the model as it
+    // stands; a row the worker could not take is still being built.
+    const answer = health?.get(part.rowId);
+    const failure =
+      geometry.failures?.get(part.rowId) ??
+      (answer?.kind === 'failed' ? answer.failure : undefined);
+    if (failure)
+      unavailable.set(part.componentId, {
+        rowId: part.rowId,
+        rowName: part.rowName,
+        failure
+      });
+    else checking.add(part.componentId);
     // Drawn as the row shows nothing for it: left out, never the model's.
-    return [{ ...part, pending: false, rowBodyId: null }];
+    return { ...part, pending: false, rowBodyId: null };
   });
+  if (parts.length === 0) return NO_COMPONENT_ROWS;
   for (const part of parts) {
     const shown =
       part.rowBodyId !== null
@@ -88,5 +75,11 @@ export function assemblyComponentRows(
       );
     else if (shown) added.push(shown);
   }
-  return { swaps, added, draw: assemblyRowDraw(parts), unavailable };
+  return {
+    swaps,
+    added,
+    draw: assemblyRowDraw(parts),
+    unavailable,
+    checking
+  };
 }

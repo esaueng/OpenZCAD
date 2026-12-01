@@ -29,11 +29,11 @@ import {
   interferenceRows,
   type InterferenceRows
 } from '../../lib/assembly/interferenceRows';
-import {
-  useConfigurationRowGeometry,
-  type BuildRowGeometry,
-  type ConfigurationRowGeometry
+import type {
+  BuildRowGeometry,
+  ConfigurationRowGeometry
 } from '../../lib/configurationRowGeometry';
+import { useConfigurationRowGeometry } from '../../lib/useConfigurationRowGeometry';
 import { AssemblyPanel } from './AssemblyPanel';
 import type { CheckInterference } from './AssemblyInterferenceSection';
 

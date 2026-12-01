@@ -21,6 +21,11 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import {
+  createForegroundWork,
+  workerOutage,
+  type ForegroundWork
+} from './backgroundWork';
+import {
   rowHealthFromBuild,
   rowHealthFromDisplay,
   type ConfigurationRowHealth,
@@ -104,17 +109,23 @@ const warning = (
 ): FeatureWarning => ({ featureId, featureName: 'Fillet 1', message, kind });
 
 describe('which configuration rows are checked in the background', () => {
-  it('takes each pinned row and the row View shows, never the active one, in table order', () => {
+  it('takes every row but the active one, those something shows first, each in table order', () => {
     const document = pinned(plate(), 'wide');
-    expect(configurationRowsToValidate(document)).toEqual(['wide']);
+    expect(configurationRowsToValidate(document)).toEqual(['wide', 'large']);
     expect(configurationRowsToValidate(document, 'large')).toEqual([
       'large',
       'wide'
     ]);
-    expect(configurationRowsToValidate(document, 'small')).toEqual(['wide']);
-    // Nothing named: nothing built.
-    expect(configurationRowsToValidate(plate())).toEqual([]);
+    expect(configurationRowsToValidate(document, 'small')).toEqual([
+      'wide',
+      'large'
+    ]);
     expect(configurationRowsToValidate(null)).toEqual([]);
+  });
+
+  it('takes a row nothing shows, so a value it cannot take is found', () => {
+    // Before: neither row pinned nor named, so neither was ever checked.
+    expect(configurationRowsToValidate(plate())).toEqual(['large', 'wide']);
   });
 
   it('takes the row a drawing view names', () => {
@@ -129,7 +140,7 @@ describe('which configuration rows are checked in the background', () => {
         ]
       } as unknown as ProjectDocument['drawings']
     };
-    expect(configurationRowsToValidate(document)).toEqual(['large']);
+    expect(configurationRowsToValidate(document)).toEqual(['large', 'wide']);
   });
 });
 
@@ -247,15 +258,21 @@ describe('a row build’s health', () => {
   it('reads Assemble’s own row build for the model as it stands', () => {
     const base = {
       builds: new Map(),
-      errors: new Map<string, string>(),
       contentKey: 'k'
     };
     expect(rowHealthFromDisplay(base, 'large')).toEqual({ kind: 'checking' });
+    // A row the worker could not take (its error alone) is not failed.
+    const crashed = {
+      ...base,
+      errors: new Map([['large', 'Geometry worker crashed.']])
+    };
+    expect(rowHealthFromDisplay(crashed, 'large')).toEqual({
+      kind: 'checking'
+    });
     expect(
       rowHealthFromDisplay(
         {
           ...base,
-          errors: new Map([['large', 'Boss is Over-constrained.']]),
           failures: new Map([
             [
               'large',
@@ -331,7 +348,11 @@ describe('the background row check', () => {
   afterEach(() => vi.useRealTimers());
 
   /** A scheduler whose builds wait for the test to finish them. */
-  function harness(debounceMs = 100, cacheLimit = 400) {
+  function harness(
+    debounceMs = 100,
+    cacheLimit = 400,
+    foreground?: ForegroundWork
+  ) {
     const calls: { rowId: string; signal: AbortSignal; key: string }[] = [];
     const finish = new Map<string, (health: ConfigurationRowHealth) => void>();
     const evaluate: EvaluateRowHealth = (document, rowId, signal) =>
@@ -349,7 +370,8 @@ describe('the background row check', () => {
       contentKeyOf,
       onChange,
       debounceMs,
-      cacheLimit
+      cacheLimit,
+      ...(foreground ? { foreground } : {})
     });
     const settle = async (rowId: string, health: ConfigurationRowHealth) => {
       finish.get(rowId)!(health);
@@ -361,14 +383,16 @@ describe('the background row check', () => {
 
   it('waits for the model to stay unchanged before building, and hashes it once then', async () => {
     const { scheduler, calls, contentKeyOf } = harness();
-    scheduler.schedule(model('a'), ['large'], true);
+    const a = model('a');
+    const b = model('b');
+    scheduler.schedule(a, ['large'], true);
     await vi.advanceTimersByTimeAsync(60);
-    scheduler.schedule(model('b'), ['large'], true);
+    scheduler.schedule(b, ['large'], true);
     await vi.advanceTimersByTimeAsync(60);
     // Each edit restarts the wait: nothing yet.
     expect(calls).toHaveLength(0);
     expect(contentKeyOf).not.toHaveBeenCalled();
-    expect(scheduler.health('large')).toEqual({ kind: 'checking' });
+    expect(scheduler.health(b, 'large')).toEqual({ kind: 'checking' });
     await vi.advanceTimersByTimeAsync(40);
     expect(calls.map((call) => [call.rowId, call.key])).toEqual([
       ['large', 'b']
@@ -378,18 +402,19 @@ describe('the background row check', () => {
 
   it('builds one row at a time, in order, and caches each by content and row', async () => {
     const { scheduler, calls, settle, onChange } = harness();
-    scheduler.schedule(model('a'), ['large', 'wide'], true);
+    const a = model('a');
+    scheduler.schedule(a, ['large', 'wide'], true);
     await vi.advanceTimersByTimeAsync(100);
     expect(calls.map((call) => call.rowId)).toEqual(['large']);
     await settle('large', { kind: 'ok' });
     expect(calls.map((call) => call.rowId)).toEqual(['large', 'wide']);
-    expect(scheduler.health('large')).toEqual({ kind: 'ok' });
-    expect(scheduler.health('wide')).toEqual({ kind: 'checking' });
+    expect(scheduler.health(a, 'large')).toEqual({ kind: 'ok' });
+    expect(scheduler.health(a, 'wide')).toEqual({ kind: 'checking' });
     await settle('wide', {
       kind: 'failed',
       failure: { stage: 'build', reason: 'no' }
     });
-    expect(scheduler.health('wide').kind).toBe('failed');
+    expect(scheduler.health(a, 'wide').kind).toBe('failed');
     expect(onChange).toHaveBeenCalled();
     expect(scheduler.busy).toBe(false);
   });
@@ -404,10 +429,11 @@ describe('the background row check', () => {
     await vi.advanceTimersByTimeAsync(100);
     await settle('large', { kind: 'ok' });
     expect(calls).toHaveLength(2);
-    scheduler.schedule(model('a'), ['large'], true);
+    const undone = model('a');
+    scheduler.schedule(undone, ['large'], true);
     await vi.advanceTimersByTimeAsync(100);
     expect(calls).toHaveLength(2);
-    expect(scheduler.health('large')).toEqual({ kind: 'ok' });
+    expect(scheduler.health(undone, 'large')).toEqual({ kind: 'ok' });
     // The same model object again is not even a new request.
     const same = model('c');
     scheduler.schedule(same, ['large'], true);
@@ -416,6 +442,47 @@ describe('the background row check', () => {
     scheduler.schedule(same, ['large'], true);
     await vi.advanceTimersByTimeAsync(100);
     expect(calls).toHaveLength(3);
+  });
+
+  it('never gives an edited model the answer of the content before it', async () => {
+    const { scheduler, settle } = harness();
+    const before = model('a');
+    scheduler.schedule(before, ['large'], true);
+    await vi.advanceTimersByTimeAsync(100);
+    await settle('large', { kind: 'ok' });
+    expect(scheduler.health(before, 'large')).toEqual({ kind: 'ok' });
+    // A cell edit leaves Large's sketch unsolvable. Through its rebuild
+    // and the quiet spell after it, Large is being checked, not OK.
+    const edited = model('b');
+    scheduler.schedule(edited, ['large'], false);
+    expect(scheduler.health(edited, 'large')).toEqual({ kind: 'checking' });
+    scheduler.schedule(edited, ['large'], true);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(scheduler.health(edited, 'large')).toEqual({ kind: 'checking' });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(scheduler.health(edited, 'large')).toEqual({ kind: 'checking' });
+    const failed: ConfigurationRowHealth = {
+      kind: 'failed',
+      failure: { stage: 'solve', reason: 'Boss is Over-constrained.' }
+    };
+    await settle('large', failed);
+    expect(scheduler.health(edited, 'large')).toEqual(failed);
+    // The earlier model's answer stays its own.
+    expect(scheduler.health(before, 'large')).toEqual({ kind: 'ok' });
+  });
+
+  it('answers a model of content already checked only once its content is read', async () => {
+    const { scheduler, calls, settle } = harness();
+    scheduler.schedule(model('a'), ['large'], true);
+    await vi.advanceTimersByTimeAsync(100);
+    await settle('large', { kind: 'ok' });
+    // A part moved: a new model of the same content.
+    const moved = model('a');
+    scheduler.schedule(moved, ['large'], true);
+    expect(scheduler.health(moved, 'large')).toEqual({ kind: 'checking' });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(scheduler.health(moved, 'large')).toEqual({ kind: 'ok' });
+    expect(calls).toHaveLength(1);
   });
 
   it('cancels the row under way when the model is being built, and builds it again after', async () => {
@@ -435,7 +502,53 @@ describe('the background row check', () => {
     expect(calls).toHaveLength(2);
     expect(calls[1]!.signal.aborted).toBe(false);
     await settle('large', { kind: 'ok' });
-    expect(scheduler.health('large')).toEqual({ kind: 'ok' });
+    expect(scheduler.health(document, 'large')).toEqual({ kind: 'ok' });
+  });
+
+  it('gives way to the user’s own solve at once, and starts nothing until it settles', async () => {
+    const foreground = createForegroundWork();
+    const { scheduler, calls, settle } = harness(100, 400, foreground.work);
+    const detach = scheduler.attach();
+    const document = model('a');
+    scheduler.schedule(document, ['large', 'wide'], true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(calls.map((call) => call.rowId)).toEqual(['large']);
+    // The user picks another row: its solve starts, and the row being
+    // checked is cancelled before that solve reaches the worker.
+    const end = foreground.begin();
+    expect(calls[0]!.signal.aborted).toBe(true);
+    expect(scheduler.busy).toBe(false);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls).toHaveLength(1);
+    // A quiet spell after the last of the user's solves, the check goes on.
+    end();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(calls.map((call) => call.rowId)).toEqual(['large', 'large']);
+    await settle('large', { kind: 'ok' });
+    expect(calls.map((call) => call.rowId)).toEqual(['large', 'large', 'wide']);
+    const again = foreground.begin();
+    expect(calls[2]!.signal.aborted).toBe(true);
+    detach();
+    again();
+    await vi.advanceTimersByTimeAsync(500);
+    // No longer following it: the check waits for the next request.
+    expect(calls).toHaveLength(3);
+    expect(scheduler.health(document, 'large')).toEqual({ kind: 'ok' });
+  });
+
+  it('starts no row while one of the user’s solves is under way', async () => {
+    const foreground = createForegroundWork();
+    const { scheduler, calls } = harness(100, 400, foreground.work);
+    scheduler.attach();
+    const end = foreground.begin();
+    scheduler.schedule(model('a'), ['large'], true);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(calls).toHaveLength(0);
+    end();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(calls.map((call) => call.rowId)).toEqual(['large']);
   });
 
   it('cancels a build of content an edit has replaced once the edit settles', async () => {
@@ -464,7 +577,7 @@ describe('the background row check', () => {
   it('does not cache a build the worker could not take, and tries it with the next change', async () => {
     const evaluate = vi
       .fn<EvaluateRowHealth>()
-      .mockRejectedValueOnce(new Error('Geometry worker unavailable.'))
+      .mockRejectedValueOnce(workerOutage('Geometry worker crashed.'))
       .mockResolvedValue({ kind: 'ok' });
     const scheduler = new RowValidationScheduler({
       evaluate,
@@ -472,13 +585,52 @@ describe('the background row check', () => {
       onChange: () => {},
       debounceMs: 10
     });
-    scheduler.schedule(model('a'), ['large'], true);
+    const first = model('a');
+    scheduler.schedule(first, ['large'], true);
     await vi.advanceTimersByTimeAsync(10);
-    expect(scheduler.health('large')).toEqual({ kind: 'checking' });
-    scheduler.schedule(model('a'), ['large'], true);
+    // Never failed: the worker said nothing of the row.
+    expect(scheduler.health(first, 'large')).toEqual({ kind: 'checking' });
+    const next = model('a');
+    scheduler.schedule(next, ['large'], true);
     await vi.advanceTimersByTimeAsync(10);
     expect(evaluate).toHaveBeenCalledTimes(2);
-    expect(scheduler.health('large')).toEqual({ kind: 'ok' });
+    expect(scheduler.health(next, 'large')).toEqual({ kind: 'ok' });
+  });
+
+  it('builds a row that waited on a font again once fonts land, and keeps a final answer', async () => {
+    const waiting: ConfigurationRowHealth = {
+      kind: 'stand-in',
+      waiting: true,
+      features: []
+    };
+    const evaluate = vi
+      .fn<EvaluateRowHealth>()
+      .mockResolvedValueOnce(waiting)
+      .mockResolvedValue({ kind: 'ok' });
+    const scheduler = new RowValidationScheduler({
+      evaluate,
+      contentKeyOf: (document) => document.name,
+      onChange: () => {},
+      debounceMs: 10
+    });
+    const document = model('a');
+    scheduler.schedule(document, ['large'], true, '0');
+    await vi.advanceTimersByTimeAsync(10);
+    // Shown as it builds for now, but not the row's verdict.
+    expect(scheduler.health(document, 'large')).toEqual(waiting);
+    // The same request again changes nothing.
+    scheduler.schedule(document, ['large'], true, '0');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(evaluate).toHaveBeenCalledTimes(1);
+    // The font lands: the row is built again, with the model unchanged.
+    scheduler.schedule(document, ['large'], true, '1');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(evaluate).toHaveBeenCalledTimes(2);
+    expect(scheduler.health(document, 'large')).toEqual({ kind: 'ok' });
+    // Another font landing builds nothing whose answer is final.
+    scheduler.schedule(document, ['large'], true, '2');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(evaluate).toHaveBeenCalledTimes(2);
   });
 
   it('keeps at most its cache limit, dropping the oldest', async () => {
@@ -506,13 +658,17 @@ describe('the background row check', () => {
     expect(evaluate).toHaveBeenCalledTimes(4);
   });
 
-  it('forgets its answers when no row is to be checked', async () => {
+  it('stops the row under way when it is no longer to be checked', async () => {
     const { scheduler, settle, calls } = harness();
-    scheduler.schedule(model('a'), ['large'], true);
+    const document = model('a');
+    scheduler.schedule(document, ['large'], true);
     await vi.advanceTimersByTimeAsync(100);
-    scheduler.schedule(model('a'), [], true);
+    scheduler.schedule(document, [], true);
+    await vi.advanceTimersByTimeAsync(100);
     expect(calls[0]!.signal.aborted).toBe(true);
     await settle('large', { kind: 'ok' });
-    expect(scheduler.health('large')).toEqual({ kind: 'checking' });
+    expect(scheduler.health(document, 'large')).toEqual({ kind: 'checking' });
+    scheduler.schedule(null, [], true);
+    expect(scheduler.busy).toBe(false);
   });
 });

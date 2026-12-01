@@ -19,9 +19,11 @@ import type { ConfigurationRowGeometry } from './configurationRowGeometry';
  * and no geometry. The configuration table shows which, and Assemble names
  * it on a part pinned to the row.
  *
- * This module holds what App reads synchronously. The background check
- * (`rowValidation`) and the wording (`configurationRowHealthWords`) load on
- * their own, so neither sits in the entry chunk.
+ * This module, the background check (`rowValidation`) and the hooks that
+ * run them load with the configuration rows' own chunk
+ * (`ConfigurationRowsHost`), and the wording
+ * (`configurationRowHealthWords`) on its own, so none sits in the entry
+ * chunk.
  */
 
 /** Why a row failed: the step, its words, and the sketch it names, if any. */
@@ -55,7 +57,10 @@ export type ConfigurationRowHealth =
   /** Nothing shows this row, so it is not built in the background. */
   | { kind: 'unchecked' };
 
-/** Builds a row and reads its health; only a cancelled build rejects. */
+/**
+ * Builds a row and reads its health. Only a cancelled build, or one the
+ * worker could not take at all, rejects: neither is the row's answer.
+ */
 export type EvaluateRowHealth = (
   document: ProjectDocument,
   rowId: string,
@@ -126,19 +131,18 @@ export function rowHealthFromBuild(
 /**
  * A row's health as Assemble's or View's own row build has it, for the
  * model as it now stands: those rows are not built again to check them.
+ * A row in `errors` without a failure of its own was not built at all (the
+ * worker could not take it): it is still `checking`, never failed.
  */
 export function rowHealthFromDisplay(
   geometry: Pick<
     ConfigurationRowGeometry,
-    'builds' | 'errors' | 'failures' | 'contentKey'
+    'builds' | 'failures' | 'contentKey'
   >,
   rowId: string
 ): ConfigurationRowHealth {
   const failure = geometry.failures?.get(rowId);
   if (failure) return { kind: 'failed', failure };
-  const error = geometry.errors.get(rowId);
-  if (error !== undefined)
-    return { kind: 'failed', failure: { stage: 'build', reason: error } };
   const build = geometry.builds.get(rowId);
   if (
     !build ||

@@ -21,7 +21,7 @@ import {
   type SerializedCommand
 } from '@openzcad/shared';
 import { preflightCadPatch } from '../apps/web/src/lib/aiPatchPreflight';
-import { buildConfigurationRow } from '../apps/web/src/lib/configurationRowGeometry';
+import { buildConfigurationRow } from '../apps/web/src/lib/useConfigurationRowGeometry';
 import { sharedDocumentOnRow } from '../apps/web/src/lib/sharedConfiguration';
 import {
   resolveSketchesForValueChange,
@@ -383,12 +383,14 @@ describe('a parameter value changed outside the Parameters table', () => {
       expect(all).toHaveLength(2);
       const controller = new AbortController();
       const asked: string[] = [];
+      const signals: (AbortSignal | undefined)[] = [];
       await expect(
         resolvedForDisplay(
           base,
           both,
-          async (candidate, sketchId) => {
+          async (candidate, sketchId, options) => {
             asked.push(sketchId);
+            signals.push(options?.signal);
             const outcome = await solve(candidate, sketchId);
             controller.abort();
             return outcome;
@@ -397,6 +399,9 @@ describe('a parameter value changed outside the Parameters table', () => {
         )
       ).rejects.toMatchObject({ name: 'AbortError' });
       expect(asked).toEqual(all.slice(0, 1));
+      // The solve itself carries the signal, so the worker drops a solve
+      // still queued once the caller leaves (#2463).
+      expect(signals).toEqual([controller.signal]);
     }
   );
 });

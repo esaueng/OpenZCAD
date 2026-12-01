@@ -22,6 +22,14 @@ import type {
   ConfigurationRowBuild,
   ConfigurationRowGeometry
 } from '../configurationRowGeometry';
+import type { ConfigurationRowHealth } from '../configurationRowHealth';
+import {
+  reportedComponentRows,
+  reportedConfigurationRows,
+  reportedInterferenceRows,
+  reportedRowHealth,
+  type ConfigurationRowsReport
+} from '../configurationRowGeometry';
 import { rowDrawnHiddenBodyIds } from '../modelExportScope';
 import { assemblyComponentRows, NO_COMPONENT_ROWS } from './componentRowDraw';
 
@@ -103,8 +111,12 @@ function geometry(
 }
 
 /** What the viewport draws, as App folds it: each shown body's width. */
-function drawn(document: ProjectDocument, rows: ConfigurationRowGeometry) {
-  const parts = assemblyComponentRows(document, rows);
+function drawn(
+  document: ProjectDocument,
+  rows: ConfigurationRowGeometry,
+  health?: ReadonlyMap<string, ConfigurationRowHealth>
+) {
+  const parts = assemblyComponentRows(document, rows, health);
   const hidden = rowDrawnHiddenBodyIds(new Set(), new Set(), parts.draw);
   const bodies = Object.values(document.derived.bodyRepresentations)
     .filter((body) => !hidden.has(body.bodyId))
@@ -116,7 +128,8 @@ function drawn(document: ProjectDocument, rows: ConfigurationRowGeometry) {
         (body as unknown as { width: number }).width
       ])
     ),
-    unavailable: parts.unavailable
+    unavailable: parts.unavailable,
+    checking: parts.checking
   };
 }
 
@@ -137,7 +150,11 @@ describe('Assemble’s view of a part pinned to another row (#2463)', () => {
     };
     expect(
       drawn(document, geometry({ builds: new Map([['large', row]]) }))
-    ).toEqual({ widths: { [plate]: 45, [stop]: 4 }, unavailable: new Map() });
+    ).toEqual({
+      widths: { [plate]: 45, [stop]: 4 },
+      unavailable: new Map(),
+      checking: new Set()
+    });
   });
 
   it('never draws the active row’s geometry for a part whose row failed', () => {
@@ -182,22 +199,120 @@ describe('Assemble’s view of a part pinned to another row (#2463)', () => {
     );
   });
 
-  it('names a row that failed without a stage by its error', () => {
-    const { document, stop } = fixture();
+  it('never names a row the worker could not take as failed: it is still being built', () => {
+    const { document, plate, stop } = fixture();
     const result = drawn(
       document,
-      geometry({ errors: new Map([['large', 'Geometry worker unavailable.']]) })
+      geometry({ errors: new Map([['large', 'Geometry worker crashed.']]) })
     );
     expect(result.widths).toEqual({ [stop]: 4 });
-    expect(result.unavailable.get('c_plate')?.failure).toEqual({
-      stage: 'build',
-      reason: 'Geometry worker unavailable.'
-    });
+    expect(result.widths[plate]).toBeUndefined();
+    expect(result.unavailable.size).toBe(0);
+    expect(result.checking).toEqual(new Set(['c_plate']));
   });
 
-  it('draws nothing of its own while no row has landed', () => {
+  it('leaves a pinned part out, as still being built, until its row lands', () => {
+    // Before: the active row's plate (20 wide) was drawn in its place.
+    const { document, plate, stop } = fixture();
+    const result = drawn(document, geometry({}));
+    expect(result.widths).toEqual({ [stop]: 4 });
+    expect(result.widths[plate]).toBeUndefined();
+    expect(result.checking).toEqual(new Set(['c_plate']));
+    expect(result.unavailable.size).toBe(0);
+    const ok = new Map<string, ConfigurationRowHealth>([
+      ['large', { kind: 'ok' }]
+    ]);
+    // The check saying the row builds does not draw it: only its build can.
+    expect(drawn(document, geometry({}), ok).widths).toEqual({ [stop]: 4 });
+  });
+
+  it('names a part Not built at once when the check already found its row failing', () => {
+    const { document, plate, stop } = fixture();
+    const failure = {
+      stage: 'solve' as const,
+      reason: 'Boss is Over-constrained.',
+      sketchId: 'sk_boss',
+      status: 'Over-constrained'
+    };
+    // Assemble's own build of the row has not landed yet.
+    const result = drawn(
+      document,
+      geometry({}),
+      new Map<string, ConfigurationRowHealth>([
+        ['large', { kind: 'failed', failure }]
+      ])
+    );
+    expect(result.widths).toEqual({ [stop]: 4 });
+    expect(result.widths[plate]).toBeUndefined();
+    expect(result.checking.size).toBe(0);
+    expect(result.unavailable).toEqual(
+      new Map([['c_plate', { rowId: 'large', rowName: 'Large', failure }]])
+    );
+  });
+
+  it('leaves every pinned part out before the rows’ own chunk reports', () => {
+    const { document, plate, stop } = fixture();
+    const rows = reportedComponentRows(null, document);
+    const hidden = rowDrawnHiddenBodyIds(new Set(), new Set(), rows.draw);
+    expect(hidden.has(plate)).toBe(true);
+    expect(hidden.has(stop)).toBe(false);
+    expect(rows.swaps.get(plate)).toBeNull();
+    expect(rows.checking).toEqual(new Set(['c_plate']));
+    // An interference result beside it is not final yet.
+    expect(reportedInterferenceRows(null, document, rows)).toEqual({
+      notFinal: 'loading'
+    });
+    // Outside Assemble nothing is read.
+    expect(reportedComponentRows(null, null)).toBe(NO_COMPONENT_ROWS);
+  });
+
+  it('takes the rows, their errors and each row’s health only from a report of the model itself', () => {
+    const { document, plate } = fixture();
+    const failure = { stage: 'build' as const, reason: 'no' };
+    const report: ConfigurationRowsReport = {
+      document,
+      geometry: geometry({
+        errors: new Map([['large', 'no']]),
+        failures: new Map([['large', failure]])
+      }),
+      health: new Map([['large', { kind: 'failed', failure }]]),
+      assemble: true,
+      componentRows: assemblyComponentRows(
+        document,
+        geometry({ failures: new Map([['large', failure]]) })
+      ),
+      interference: { notFinal: 'unbuilt' }
+    };
+    expect(reportedConfigurationRows(report, document)).toBe(report.geometry);
+    expect(reportedRowHealth(report, document)).toBe(report.health);
+    expect(reportedComponentRows(report, document)).toBe(report.componentRows);
+    expect(
+      reportedInterferenceRows(report, document, report.componentRows)
+    ).toEqual({ notFinal: 'unbuilt' });
+    // The model was edited and the host has not reported again: nothing of
+    // the report is current, and no part is drawn from the active row.
+    const edited = { ...document, version: document.version + 1 };
+    const stale = reportedConfigurationRows(report, edited);
+    expect(stale.errors.size).toBe(0);
+    expect(stale.contentKey).toBe('');
+    expect(reportedRowHealth(report, edited).size).toBe(0);
+    expect(reportedComponentRows(report, edited).swaps.get(plate)).toBeNull();
+    // A report made outside Assemble draws nothing for it.
+    expect(
+      reportedComponentRows(
+        { ...report, assemble: false, componentRows: NO_COMPONENT_ROWS },
+        document
+      ).checking
+    ).toEqual(new Set(['c_plate']));
+  });
+
+  it('changes nothing for an assembly with no part pinned to another row', () => {
     const { document } = fixture();
-    expect(assemblyComponentRows(document, geometry({}))).toBe(
+    const unpinned = updateAssemblyComponent(document, {
+      componentId: 'c_plate',
+      configurationId: null
+    });
+    expect(assemblyComponentRows(unpinned, geometry({}))).toBe(
       NO_COMPONENT_ROWS
     );
   });

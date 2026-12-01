@@ -19,12 +19,16 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import {
-  buildConfigurationRowState,
   currentConfigurationRow,
   displayedConfigurationRowIds,
-  useConfigurationRowGeometry,
   type BuildRowGeometry
 } from './configurationRowGeometry';
+import { isWorkerOutage, workerOutage } from './backgroundWork';
+import {
+  buildConfigurationRowState,
+  evaluateConfigurationRow,
+  useConfigurationRowGeometry
+} from './useConfigurationRowGeometry';
 import { planarFaceTarget, selectionBodies } from './planarFaceTarget';
 
 function plate(): ProjectDocument {
@@ -134,6 +138,47 @@ describe('a configuration row build', () => {
     expect(
       currentConfigurationRow(result.current, 'large')!.derived.featureWarnings
     ).toEqual(featureWarnings);
+  });
+});
+
+describe('a configuration row the worker could not take', () => {
+  it('is never the row’s failure: the build rejects, and only a real failure is one', async () => {
+    const document = plate();
+    const crashed: BuildRowGeometry = () =>
+      Promise.reject(workerOutage('Geometry worker crashed.'));
+    await expect(
+      evaluateConfigurationRow(
+        document,
+        'large',
+        crashed,
+        new AbortController().signal
+      )
+    ).rejects.toSatisfy(isWorkerOutage);
+    const refused: BuildRowGeometry = () =>
+      Promise.reject(new Error('The fillet radius is too large.'));
+    await expect(
+      evaluateConfigurationRow(
+        document,
+        'large',
+        refused,
+        new AbortController().signal
+      )
+    ).resolves.toMatchObject({
+      kind: 'failed',
+      stage: 'build',
+      reason: 'The fillet radius is too large.'
+    });
+  });
+
+  it('is shown in Assemble as still being built, with no failure of its own', async () => {
+    const document = plate();
+    const build: BuildRowGeometry = () =>
+      Promise.reject(workerOutage('Geometry worker crashed.'));
+    const { result } = renderHook(() =>
+      useConfigurationRowGeometry(document, ['large'], build)
+    );
+    await waitFor(() => expect(result.current.errors.has('large')).toBe(true));
+    expect(result.current.failures?.has('large')).toBe(false);
   });
 });
 

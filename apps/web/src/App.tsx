@@ -213,6 +213,7 @@ import {
 } from './lib/localProjectStore';
 import {
   Suspense,
+  lazy,
   startTransition,
   useCallback,
   useEffect,
@@ -223,8 +224,10 @@ import {
   useState,
   type ChangeEvent,
   type ComponentProps,
+  type ComponentType,
   type JSXElementConstructor
 } from 'react';
+import type { ConfigurationRowsHostProps } from './components/ConfigurationRowsHost';
 import { ExportDialogBoundary } from './components/ExportDialogBoundary';
 import {
   Box,
@@ -901,27 +904,14 @@ import {
 } from './lib/projectShareLink';
 import { sharedDocumentOnRow } from './lib/sharedConfiguration';
 import {
-  configurationRowsToBuild,
   currentConfigurationRow,
-  displayedConfigurationRowIds,
-  evaluateConfigurationRow,
-  useConfigurationRowGeometry,
-  type BuildRowGeometry
+  reportedComponentRows,
+  reportedConfigurationRows,
+  reportedInterferenceRows,
+  reportedRowHealth,
+  type BuildRowGeometry,
+  type ConfigurationRowsReport
 } from './lib/configurationRowGeometry';
-import { interferenceRows } from './lib/assembly/interferenceRows';
-import {
-  rowHealthFromBuild,
-  rowHealthFromDisplay,
-  type EvaluateRowHealth
-} from './lib/configurationRowHealth';
-import {
-  useConfigurationRowHealth,
-  useStableRowIds
-} from './hooks/useConfigurationRowHealth';
-import {
-  NO_COMPONENT_ROWS,
-  assemblyComponentRows
-} from './lib/assembly/componentRowDraw';
 import type {
   ExportProgress,
   MeshExportDialogFormat,
@@ -1638,6 +1628,17 @@ function MoveOverlay(props: ComponentProps<typeof LazyMoveOverlay>) {
     </ErrorBoundary>
   );
 }
+// F06 (#2463): the configuration rows built beside the active one and each
+// row's background check, which draw nothing themselves; loaded once a model
+// has a configuration table. A chunk that fails to load builds no row, so
+// Assemble shows its pinned parts as still being built, never the model's.
+const LazyConfigurationRowsHost = lazy<
+  ComponentType<ConfigurationRowsHostProps>
+>(() =>
+  import('./components/ConfigurationRowsHost').catch(() => ({
+    default: () => null
+  }))
+);
 // The compact workspace's View and Tweak trays (U12 slice 7): loaded only
 // where the compact workspace is in force, off the entry chunk.
 const LazyCompactModeTray = lazyWithStaleChunkNotice(
@@ -8517,8 +8518,12 @@ export function App() {
   const [viewerRowId, setViewerRowId] = useState<string | null>(null);
   if (viewerRowId !== null && !viewMode) setViewerRowId(null);
   const solveConfigurationRowSketch = useCallback(
-    (rowDocument: ProjectDocument, sketchId: SketchId) =>
-      geometryRef.current.solveSketch(rowDocument, sketchId),
+    (
+      rowDocument: ProjectDocument,
+      sketchId: SketchId,
+      options?: { signal?: AbortSignal; background?: boolean }
+    ): Promise<SketchSolveOutcome> =>
+      geometryRef.current.solveSketch(rowDocument, sketchId, options),
     []
   );
   const buildConfigurationRowGeometry = useCallback<BuildRowGeometry>(
@@ -8544,69 +8549,51 @@ export function App() {
   );
   const configurationRowRetry = String(interferenceChecks);
   const configurationRowRecover = `${geometry.fontsArrived}:${liveBuildFingerprint}`;
-  // Rows named by this view and, in Assemble, by each component. STEP and
-  // IGES build no row here: they read the kernel's plan on demand.
-  const displayedRowIds = displayedConfigurationRowIds(doc ?? null, {
-    viewRowId: viewMode ? viewerRowId : null,
-    assemble: assembleMode
-  });
-  const configurationRows = useConfigurationRowGeometry(
-    viewMode || assembleMode ? (doc ?? null) : null,
-    displayedRowIds,
-    buildConfigurationRowGeometry,
-    exactGeometryReady,
-    solveConfigurationRowSketch,
-    configurationRowRetry,
-    configurationRowRecover
+  /**
+   * F06: the rows named by this view and, in Assemble, by each component,
+   * built beside the active one, and (#2463) each row's health for the
+   * table and the parts pinned to it, checked in the background once an
+   * edit settles. `ConfigurationRowsHost` runs both and reports here; only
+   * a report of this very document is current. STEP and IGES build no row
+   * here: they read the kernel's plan on demand.
+   */
+  const [configurationRowsReport, setConfigurationRowsReport] =
+    useState<ConfigurationRowsReport | null>(null);
+  const configurationRows = useMemo(
+    () =>
+      reportedConfigurationRows(
+        configurationRowsReport,
+        viewMode || assembleMode ? (doc ?? null) : null
+      ),
+    [configurationRowsReport, viewMode, assembleMode, doc]
+  );
+  const configurationRowHealth = reportedRowHealth(
+    configurationRowsReport,
+    doc ?? null
   );
   /**
-   * F06 (#2463): each configuration row's health, for the table and the
-   * parts pinned to it. Rows this view already builds are read from those
-   * builds; the other checked rows (pinned, named by a drawing view) are
-   * built in the background once an edit settles (`useConfigurationRowHealth`).
+   * F06: Assemble parts that show another configuration
+   * (`assemblyComponentRows`): each drawn from its own row, and a part
+   * whose row is still being built, or failed to build, left out and named,
+   * never drawn from the active row.
    */
-  const evaluateRowHealth = useCallback<EvaluateRowHealth>(
-    async (rowDocument, rowId, signal) =>
-      rowHealthFromBuild(
-        await evaluateConfigurationRow(
-          rowDocument,
-          rowId,
-          buildConfigurationRowGeometry,
-          signal,
-          solveConfigurationRowSketch
-        )
-      ),
-    [buildConfigurationRowGeometry, solveConfigurationRowSketch]
-  );
-  const drawnRowIds = useStableRowIds(
-    configurationRowsToBuild(
-      viewMode || assembleMode ? (doc ?? null) : null,
-      displayedRowIds
-    )
-  );
-  const knownRowHealth = useMemo(
+  const componentRows = useMemo(
     () =>
-      new Map(
-        drawnRowIds.map(
-          (rowId) =>
-            [rowId, rowHealthFromDisplay(configurationRows, rowId)] as const
-        )
+      reportedComponentRows(
+        configurationRowsReport,
+        assembleMode ? (doc ?? null) : null
       ),
-    [configurationRows, drawnRowIds]
+    [configurationRowsReport, assembleMode, doc]
   );
-  const configurationRowHealth = useConfigurationRowHealth(doc ?? null, {
-    viewerRowId: viewMode ? viewerRowId : null,
-    evaluate: evaluateRowHealth,
-    ready: exactGeometryReady,
-    known: knownRowHealth
-  });
   /** AS04: the pinned rows as drawn, which an interference result is of. */
   const assemblyInterferenceRows = useMemo(
     () =>
-      assembleMode && doc
-        ? interferenceRows(doc, configurationRows)
-        : undefined,
-    [assembleMode, doc, configurationRows]
+      reportedInterferenceRows(
+        configurationRowsReport,
+        assembleMode ? (doc ?? null) : null,
+        componentRows
+      ),
+    [configurationRowsReport, assembleMode, doc, componentRows]
   );
   /** The row View shows in place of the active one, once it is built. */
   const viewerRowDocument =
@@ -11381,19 +11368,6 @@ export function App() {
       renderedRepresentations,
       viewerRowDocument
     ]
-  );
-  /**
-   * F06: Assemble parts that show another configuration
-   * (`assemblyComponentRows`): each drawn from its own row, and a part
-   * whose row failed to build left out and named, never drawn from the
-   * active row.
-   */
-  const componentRows = useMemo(
-    () =>
-      assembleMode && doc
-        ? assemblyComponentRows(doc, configurationRows)
-        : NO_COMPONENT_ROWS,
-    [assembleMode, configurationRows, doc]
   );
   /**
    * The document the viewport draws in Assemble while parts show other
@@ -43257,6 +43231,7 @@ export function App() {
                 ? { interferenceRows: assemblyInterferenceRows }
                 : {}),
               unavailableParts: componentRows.unavailable,
+              checkingParts: componentRows.checking,
               onInterferenceCheckStart: noteInterferenceCheck
             }}
             onStageCovered={requestClearStage}
@@ -45186,6 +45161,7 @@ export function App() {
                   ? { interferenceRows: assemblyInterferenceRows }
                   : {})}
                 unavailableParts={componentRows.unavailable}
+                checkingParts={componentRows.checking}
                 onInterferenceCheckStart={noteInterferenceCheck}
               />
             </div>
@@ -47171,6 +47147,26 @@ export function App() {
     <DisplayUnitsProvider units={doc ? documentDisplayUnits(doc) : null}>
       {workspace}
       {shareDestination}
+      {doc?.configurations && (
+        <Suspense fallback={null}>
+          <LazyConfigurationRowsHost
+            document={doc}
+            shown={viewMode || assembleMode}
+            viewRowId={viewMode ? viewerRowId : null}
+            assemble={assembleMode}
+            build={buildConfigurationRowGeometry}
+            solve={solveConfigurationRowSketch}
+            ready={exactGeometryReady}
+            retry={configurationRowRetry}
+            recover={configurationRowRecover}
+            resources={String(geometry.fontsArrived)}
+            {...(geometry.foregroundWork
+              ? { foreground: geometry.foregroundWork }
+              : {})}
+            onReport={setConfigurationRowsReport}
+          />
+        </Suspense>
+      )}
     </DisplayUnitsProvider>
   );
 }
