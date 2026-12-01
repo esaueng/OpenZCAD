@@ -416,15 +416,27 @@
   white-space: normal;
 }
 
+/* Opened, a refusal grows up its lane, and on a phone the Parameters sheet
+   stood over it and took the taps on its Why? and Dismiss (re-check of
+   #2546). The card the user opened stands over the stage's islands until
+   it is closed again. */
+.workspace-toast.is-expanded {
+  z-index: calc(var(--z-inspector-float) + 4);
+}
+
 /* What Why? opens: the refusal's reason, on its own lines under the line
-   it explains, in the card's quieter text. */
-.workspace-toast.is-expanded .workspace-toast-pill .workspace-toast-body {
+   and its actions, in the card's quieter text. Next after the line in the
+   reading order; drawn last, across the card. */
+.workspace-toast.is-expanded .workspace-toast-pill {
   flex-wrap: wrap;
 }
 
 .workspace-toast-detail {
+  order: 1;
   flex: 1 1 100%;
   min-width: 0;
+  margin: 0;
+  padding: 0 0 2px;
   color: var(--color-text-muted);
   white-space: normal;
   overflow-wrap: anywhere;

@@ -1511,6 +1511,101 @@ describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
     expect(screen.queryByRole('button', { name: 'Why?' })).toBeNull();
   });
 
+  it('reads the reason Why? opens as text of its own, after the line', async () => {
+    // Re-check of #2546: the reason opened inside the activity log button,
+    // whose label left it out, so a screen reader heard "expanded" and
+    // never the reason.
+    const user = userEvent.setup();
+    const reason = 'fillet_r: Radius 999 mm is larger than the edge allows.';
+    render(
+      <WorkspaceReadout
+        {...SUMMARY}
+        status="Parameter Fillet radius was not changed."
+        statusAt={Date.now()}
+        statusImmediate
+        statusRefusal
+        statusDetail={reason}
+        tone="warning"
+        onOpenLog={vi.fn()}
+      />
+    );
+    await user.click(screen.getByRole('button', { name: 'Why?' }));
+    const shown = screen.getByText(reason);
+    const log = screen.getByRole('button', {
+      name: /^Open activity log — current status:/
+    });
+    expect(log).not.toContainElement(shown);
+    expect(screen.getByRole('contentinfo')).toContainElement(shown);
+    // Next after the line in the reading order.
+    expect(
+      log.compareDocumentPosition(shown) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Why?' })).toHaveAttribute(
+      'aria-controls',
+      shown.id
+    );
+    expect(screen.getByRole('status')).not.toHaveTextContent(reason);
+  });
+
+  it('asks whether the line is cut short as if Why? were not beside it', () => {
+    // Re-check of #2546: a line cut only by the room Why? itself took kept
+    // its Why? after a widening, where a fresh card would offer none.
+    let wide = false;
+    let notify = () => {};
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          notify = callback;
+        }
+        observe() {}
+        disconnect() {}
+      }
+    );
+    const why = () => document.querySelector('.workspace-toast-why');
+    const scroll = vi
+      .spyOn(HTMLElement.prototype, 'scrollWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.getAttribute('role') === 'status' ? 230 : 0;
+      });
+    const client = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.getAttribute('role') !== 'status') return 0;
+        const room = wide ? 250 : 180;
+        return why() ? room - 50 : room;
+      });
+    const offset = vi
+      .spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains('workspace-toast-why') ? 44 : 0;
+      });
+    try {
+      render(
+        <WorkspaceReadout
+          {...SUMMARY}
+          status="Cannot reorder: Lug would run before Plate."
+          statusAt={Date.now()}
+          statusImmediate
+          statusRefusal
+          tone="warning"
+          onOpenLog={vi.fn()}
+        />
+      );
+      // Narrow: the line is cut short, and Why? opens it.
+      expect(screen.getByRole('button', { name: 'Why?' })).toBeInTheDocument();
+      // Widened: the line fits once Why? is not taking its room.
+      wide = true;
+      act(() => notify());
+      expect(screen.queryByRole('button', { name: 'Why?' })).toBeNull();
+    } finally {
+      scroll.mockRestore();
+      client.mockRestore();
+      offset.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('folds the ⓘ’s instructions at a new step and under a refusal', async () => {
     // Preview check of #2546: opened in Draw, the instructions stayed open
     // into Tweak and stood over a refusal, taking its Why? and Dismiss.

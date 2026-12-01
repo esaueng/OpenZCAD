@@ -556,11 +556,19 @@ export function WorkspaceReadout({
   // short. A refusal with no more to say than its whole line offers none.
   const shownDetail = keptFor(shownStatus)?.detail ?? null;
   const [cutShort, setCutShort] = useState(false);
+  const whyRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     const message = messageRef.current;
     if (!message || compactShell || !refusal || expanded) return;
-    const measure = () =>
-      setCutShort(message.scrollWidth > message.clientWidth + 1);
+    // Measured as if Why? were not there: the button takes room from the
+    // line, and a line cut only by Why? itself kept it at widths where a
+    // fresh card would offer none (re-check of #2546). The card's 6 px gap
+    // goes with it.
+    const measure = () => {
+      const why = whyRef.current;
+      const room = why ? why.offsetWidth + 6 : 0;
+      setCutShort(message.scrollWidth > message.clientWidth + room + 1);
+    };
     measure();
     const observer =
       typeof ResizeObserver === 'undefined'
@@ -693,8 +701,12 @@ export function WorkspaceReadout({
     commandRow == null && !notice && !pick && promptResting && prompt && !shown
       ? prompt
       : null;
+  // A message on the row takes the chip's place while it is news; a cut's
+  // standing line is state, not news, and the step stays beside it
+  // (re-check of #2546: "Section · XZ plane" put out "Pick a plane").
+  const newsShown = shown && !sectionShown;
   const chip =
-    commandRow == null && !promptResting && step && !shown ? (
+    commandRow == null && !promptResting && step && !newsShown ? (
       <span className="oz-step-chip workspace-step-chip" aria-hidden="true">
         {step}
       </span>
@@ -810,13 +822,7 @@ export function WorkspaceReadout({
       >
         {shownStatus}
       </span>
-      {/* What Why? opens: the source's longer word, outside the live
-          region so opening it is not read out again as news. */}
-      {whyShown && expanded && shownDetail ? (
-        <span id={detailId} className="workspace-toast-detail">
-          {shownDetail}
-        </span>
-      ) : null}
+
       {/* Says what it counts: a bare "+11" after every status read as
           jargon. The title above carries the same for the tooltip. */}
       {shown && missed ? (
@@ -965,6 +971,15 @@ export function WorkspaceReadout({
                   {toastBody}
                 </button>
               )}
+              {whyShown && expanded && shownDetail ? (
+                // What Why? opens: the source's longer word, read next after
+                // the line as text of its own. Inside the log button its
+                // label left it unread (re-check of #2546); outside the live
+                // region, opening it is not announced again as news.
+                <p id={detailId} className="workspace-toast-detail">
+                  {shownDetail}
+                </p>
+              ) : null}
               {section && turnOffShown ? (
                 <>
                   {sectionShown && section.note ? (
@@ -1007,6 +1022,7 @@ export function WorkspaceReadout({
               {whyShown ? (
                 // The whole refusal: its reason, or the line the card cut.
                 <button
+                  ref={whyRef}
                   type="button"
                   className="oz-toast-action workspace-toast-why"
                   aria-expanded={expanded}

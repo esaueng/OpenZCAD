@@ -170,5 +170,83 @@ test.describe('on a touch phone', () => {
         .getByRole('button', { name: 'Tweak', exact: true })
         .click();
       await expect(help).not.toHaveAttribute('open', '');
+
+      // Re-check of #2546: opened, the refusal grew up behind the
+      // Parameters sheet, which took the taps on its Dismiss.
+      await expect(
+        page.getByRole('complementary', { name: 'Parameters', exact: true })
+      ).toBeVisible({ timeout: 30_000 });
+      await refuseFilletRadius(page, null);
+      const why = toast(page).getByRole('button', {
+        name: 'Why?',
+        exact: true
+      });
+      await why.tap();
+      await expect(why).toHaveAttribute('aria-expanded', 'true');
+      await expect(
+        toast(page).locator('.workspace-toast-detail')
+      ).toBeVisible();
+      const dismiss = toast(page).getByRole('button', {
+        name: 'Dismiss',
+        exact: true
+      });
+      for (const control of [why, dismiss]) {
+        await expect(control).toBeInViewport({ ratio: 1 });
+        expect(await pressable(control)).toBe(true);
+      }
+      await dismiss.tap();
+      await expect(page.locator('.workspace-toast')).toHaveClass(/\bhidden\b/);
     });
 });
+
+/** Whether a press at `control`'s centre lands on it. */
+async function pressable(control: Locator) {
+  return control.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(
+      box.left + box.width / 2,
+      box.top + box.height / 2
+    );
+    return hit !== null && element.contains(hit);
+  });
+}
+
+test(
+  'a cut left on keeps its line beside Sketch’s plane step',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    // Re-check of #2546: the cut's standing line took the place of "Pick a
+    // plane" and its ⓘ once Sketch's plane chooser was up.
+    test.setTimeout(180_000);
+    await openDemo(page);
+    await page.getByRole('button', { name: /^Section view — now:/ }).click();
+    await expect(toast(page)).toContainText('Section view on:');
+    await page.waitForTimeout(STATUS_LIFETIME_MS + 1_500);
+    await expect(toast(page).getByRole('status')).toHaveText(
+      /^Section · (XY|XZ|YZ) plane/
+    );
+    await page.getByRole('button', { name: /^Sketch \(S\)/ }).click();
+    await expect(page.locator('.sketch-plane-prompt')).toBeVisible();
+    await expect(page.locator('.command-bar-lane .oz-step-chip')).toHaveText(
+      'Pick a plane'
+    );
+    await expect(page.locator('.workspace-hint-help > summary')).toBeVisible();
+    // Both, each in its own place: the cut's line on the row, the step in
+    // the lane over the bar.
+    await expect(toast(page).getByRole('status')).toHaveText(
+      /^Section · (XY|XZ|YZ) plane/
+    );
+    const chipBox = (await page
+      .locator('.command-bar-lane .oz-step-chip')
+      .boundingBox())!;
+    const rowBox = (await toast(page)
+      .locator('.workspace-toast-pill')
+      .boundingBox())!;
+    expect(
+      chipBox.y + chipBox.height <= rowBox.y ||
+        rowBox.y + rowBox.height <= chipBox.y ||
+        chipBox.x + chipBox.width <= rowBox.x ||
+        rowBox.x + rowBox.width <= chipBox.x
+    ).toBe(true);
+  }
+);
