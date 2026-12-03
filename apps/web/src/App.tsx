@@ -4771,7 +4771,10 @@ export function App() {
    */
   const [importRun, setImportRun] = useState<ImportRunState | null>(null);
   /** What the run is bringing in, for the empty stage and panels to name. */
-  const incoming = useMemo(() => incomingJob(importRun), [importRun]);
+  const incoming = useMemo(
+    () => incomingJob(importRun, doc?.projectId),
+    [importRun, doc?.projectId]
+  );
   /**
    * Stable for the card's benefit: it holds the auto-dismiss timer for a
    * successful import in an effect keyed on this, so an identity that changed
@@ -22997,6 +23000,7 @@ export function App() {
           id: importRunId,
           kind: kind ?? 'import',
           fileName,
+          projectId: managerRef.current?.document.projectId,
           cancellable: cancellable ?? true,
           phases,
           progress: { phase: phases[0] ?? 'building', fraction: null },

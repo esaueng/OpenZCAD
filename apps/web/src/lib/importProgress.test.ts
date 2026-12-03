@@ -206,6 +206,7 @@ describe('incomingJob', () => {
     id: 'run',
     kind: 'import',
     fileName: 'Fixture.step',
+    projectId: 'p1',
     cancellable: true,
     phases: ['reading', 'building'],
     progress: { phase: 'building', fraction: null },
@@ -215,23 +216,31 @@ describe('incomingJob', () => {
   });
 
   it('names the file an import or a restore is bringing in', () => {
-    expect(incomingJob(run())).toEqual({
+    expect(incomingJob(run(), 'p1')).toEqual({
       verb: 'Importing',
       fileName: 'Fixture.step'
     });
     expect(
-      incomingJob(run({ kind: 'restore', fileName: 'Bracket.openzcad' }))
+      incomingJob(run({ kind: 'restore', fileName: 'Bracket.openzcad' }), 'p1')
     ).toEqual({ verb: 'Restoring', fileName: 'Bracket.openzcad' });
   });
 
   it('names nothing once the run ends, unwinds a cancel, or only reads', () => {
-    expect(incomingJob(null)).toBeNull();
+    expect(incomingJob(null, 'p1')).toBeNull();
     expect(
-      incomingJob(run({ outcome: { tone: 'error', message: 'No.' } }))
+      incomingJob(run({ outcome: { tone: 'error', message: 'No.' } }), 'p1')
     ).toBeNull();
-    expect(incomingJob(run({ cancelRequested: true }))).toBeNull();
-    expect(incomingJob(run({ kind: 'export' }))).toBeNull();
-    expect(incomingJob(run({ kind: 'backup' }))).toBeNull();
-    expect(incomingJob(run({ fileName: '' }))).toBeNull();
+    expect(incomingJob(run({ cancelRequested: true }), 'p1')).toBeNull();
+    expect(incomingJob(run({ kind: 'export' }), 'p1')).toBeNull();
+    expect(incomingJob(run({ kind: 'backup' }), 'p1')).toBeNull();
+    expect(incomingJob(run({ fileName: '' }), 'p1')).toBeNull();
+  });
+
+  it('names nothing in a project the run did not start in', () => {
+    // A run outlives a switch to another project and refuses to commit
+    // there; that project's empty stage must not say the file is coming.
+    expect(incomingJob(run(), 'p2')).toBeNull();
+    expect(incomingJob(run(), null)).toBeNull();
+    expect(incomingJob(run({ projectId: undefined }), 'p1')).toBeNull();
   });
 });
