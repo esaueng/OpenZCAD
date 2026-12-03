@@ -2,9 +2,13 @@ import {
   documentNodesWithHistory,
   importedSourceReferenceOf
 } from '@openzcad/shared';
-import { MAX_STEP_SOURCE_BYTES } from '@openzcad/persistence';
+import {
+  artifactLogicalBytes,
+  MAX_STEP_SOURCE_BYTES
+} from '@openzcad/persistence';
 import type {
   ArtifactId,
+  ArtifactRecord,
   ImportedSourceReference,
   ProjectDocument
 } from '@openzcad/shared';
@@ -348,13 +352,15 @@ export async function confirmExactSourceAvailable(
     );
     if (!response.ok) return false;
     const body = (await response.json()) as {
-      artifact?: { artifactId?: unknown; bytes?: unknown } | null;
+      artifact?: ArtifactRecord | null;
     };
     const artifact = body.artifact;
+    // A gzip STEP archive stores fewer bytes than the source it serves, so
+    // compare the length a download would yield, not the stored size.
     return (
       !!artifact &&
       artifact.artifactId === context.artifactId &&
-      artifact.bytes === ref.logicalBytes
+      artifactLogicalBytes(artifact) === ref.logicalBytes
     );
   } catch {
     return false;
