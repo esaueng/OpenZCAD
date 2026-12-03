@@ -25,7 +25,8 @@ const preview: AccountDeletionPreview = {
   documentBytes: 1_024,
   revisionBytes: 2_048,
   revisionCount: 5,
-  collaboratorCount: 0
+  collaboratorCount: 0,
+  plaintextProjectCount: 2
 };
 
 describe('CloudDataDeletionDialog', () => {
@@ -86,6 +87,141 @@ describe('CloudDataDeletionDialog', () => {
       else expect(sentence).toBeNull();
     }
   );
+
+  it('explains which retained projects lose or keep collaborator access', async () => {
+    vi.spyOn(api, 'accountDeletionPreview').mockResolvedValue({
+      ...preview,
+      projectCount: 2,
+      collaboratorCount: 2,
+      plaintextProjectCount: 1,
+      encryptedProjectCount: 1
+    });
+    render(
+      <CloudDataDeletionDialog
+        scope="profile"
+        onConfirm={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(
+      await screen.findByText(
+        /Sharing for 1 retained unencrypted project will be revoked\. Any collaborators will lose access, and share links and invitations for that project will stop working\./
+      )
+    ).toBeVisible();
+    expect(
+      screen.getByText(/Your projects will stay anonymously owned/)
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        /Profile deletion does not revoke collaborator access to 1 retained end-to-end encrypted project\./
+      )
+    ).toBeVisible();
+  });
+
+  it('warns without an exact count when an older server omits the plaintext count', async () => {
+    const { plaintextProjectCount: _omitted, ...olderPreview } = preview;
+    vi.spyOn(api, 'accountDeletionPreview').mockResolvedValue(olderPreview);
+    render(
+      <CloudDataDeletionDialog
+        scope="profile"
+        onConfirm={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(
+      await screen.findByText(
+        /Sharing on retained unencrypted projects will be revoked: collaborators lose access, and the projects’ share links and invitations stop working\./
+      )
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        'Your owned cloud projects, including any in Trash, will be retained under a minimal anonymous ownership record.'
+      )
+    ).toBeVisible();
+  });
+
+  it('uses the all-status project total when retained projects include Trash', async () => {
+    vi.spyOn(api, 'accountDeletionPreview').mockResolvedValue({
+      ...preview,
+      projectCount: 2,
+      plaintextProjectCount: 1,
+      encryptedProjectCount: 1
+    });
+    render(
+      <CloudDataDeletionDialog
+        scope="profile"
+        onConfirm={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(
+      await screen.findByText(
+        '2 owned cloud projects will be retained under a minimal anonymous ownership record.'
+      )
+    ).toBeVisible();
+    expect(
+      screen.getByText(/Sharing for 1 retained unencrypted project/)
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        /Profile deletion does not revoke collaborator access to 1 retained end-to-end encrypted project\./
+      )
+    ).toBeVisible();
+  });
+
+  it('does not claim unencrypted sharing is revoked when every retained project is encrypted', async () => {
+    vi.spyOn(api, 'accountDeletionPreview').mockResolvedValue({
+      ...preview,
+      collaboratorCount: 2,
+      plaintextProjectCount: 0,
+      encryptedProjectCount: 2
+    });
+    render(
+      <CloudDataDeletionDialog
+        scope="profile"
+        onConfirm={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    await screen.findByLabelText('Deletion confirmation');
+    expect(
+      screen.queryByText(/Any collaborators will lose access/)
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Profile deletion does not revoke collaborator access to 2 retained end-to-end encrypted projects\./
+      )
+    ).toBeVisible();
+  });
+
+  it('omits project-sharing impact when no projects are retained', async () => {
+    vi.spyOn(api, 'accountDeletionPreview').mockResolvedValue({
+      ...preview,
+      projectCount: 0,
+      collaboratorCount: 0,
+      plaintextProjectCount: 0,
+      encryptedProjectCount: 0
+    });
+    render(
+      <CloudDataDeletionDialog
+        scope="profile"
+        onConfirm={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    await screen.findByLabelText('Deletion confirmation');
+    expect(
+      screen.queryByText(/Share links and invitations for/)
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Profile deletion does not revoke collaborator access/)
+    ).not.toBeInTheDocument();
+  });
 
   // Issue #1704: a profile deletion keeps encrypted projects but erases
   // the keys that open them; the dialog says so and acknowledges the count

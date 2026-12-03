@@ -95,6 +95,7 @@ it('previews and refuses a profile deletion that would strand unacknowledged enc
     })
   } as never);
   expect(preview.encryptedProjectCount).toBe(1);
+  expect(preview.plaintextProjectCount).toBe(0);
   for (const acknowledged of [undefined, 0]) {
     await expect(eraseProfile(srv, acknowledged)).rejects.toMatchObject({
       status: 409,

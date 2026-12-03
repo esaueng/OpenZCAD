@@ -2620,7 +2620,11 @@ describe('settings privacy and data section', () => {
     expect(
       screen.getByRole('button', { name: 'Delete profile' })
     ).toBeEnabled();
-    expect(screen.getByText(/Projects stay, owned anonymously/)).toBeVisible();
+    expect(
+      screen.getByText(
+        /Projects stay anonymously owned\. Sharing on unencrypted projects is revoked; encrypted-project collaborators keep access\./
+      )
+    ).toBeVisible();
     await user.click(within(scope).getByText('Everything'));
     expect(
       screen.getByRole('button', { name: 'Delete all data' })

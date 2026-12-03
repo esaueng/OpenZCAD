@@ -1347,6 +1347,75 @@ mod tests {
         );
     }
 
+    /// `cross_vectors.txt`: `name:` lines, each followed by indented hex.
+    fn cross_vectors() -> HashMap<String, Vec<u8>> {
+        let mut vectors = HashMap::new();
+        let mut name: Option<String> = None;
+        let mut value = String::new();
+        let text = include_str!("cross_vectors.txt");
+        for line in text.lines().filter(|line| !line.starts_with('#')) {
+            if let Some(hex) = line.strip_prefix("  ") {
+                value.push_str(hex.trim());
+            } else if let Some(next) = line.strip_suffix(':') {
+                if let Some(done) = name.replace(next.to_string()) {
+                    vectors.insert(done, unhex(&std::mem::take(&mut value)));
+                }
+            } else {
+                assert!(line.trim().is_empty(), "unexpected line {line:?}");
+            }
+        }
+        if let Some(done) = name {
+            vectors.insert(done, unhex(&value));
+        }
+        vectors
+    }
+
+    /// The vectors `test/desktop-pq-cross-vectors.test.ts` checks against
+    /// `@openzcad/crypto`: what this crate produces through the store, the
+    /// path every Tauri command takes, must be byte for byte what noble
+    /// produces and verifies.
+    #[test]
+    fn matches_the_shared_cross_vectors() {
+        let vectors = cross_vectors();
+        let get = |name: &str| vectors.get(name).unwrap_or_else(|| panic!("no {name}"));
+        let key_id = format!("{KEY_ID_PREFIX}{}", "cd".repeat(KEY_ID_HEX_BYTES));
+        let store = MemoryStore::default();
+        store
+            .put(&ml_kem_account(&key_id), get("ml_kem_seed"))
+            .unwrap();
+        store
+            .put(&ml_dsa_account(&key_id), get("ml_dsa_seed"))
+            .unwrap();
+        let pq = pq_publics(&store, &key_id).unwrap().unwrap();
+        assert_eq!(&pq.ml_kem_public_key, get("ml_kem_public_key"));
+        assert_eq!(&pq.ml_dsa_public_key, get("ml_dsa_public_key"));
+        assert_eq!(
+            *decapsulate(&store, &key_id, get("ciphertext")).unwrap(),
+            *get("shared_secret")
+        );
+        let statement_label = b"OpenZCAD E2EE v2 device approval grant hybrid signature";
+        assert_eq!(
+            *get("message"),
+            [statement_label.as_slice(), get("statement")].concat()
+        );
+        assert_eq!(get("context").as_slice(), b"OpenZCAD E2EE hybrid");
+        let signature = sign_pq(
+            &store,
+            &key_id,
+            get("message"),
+            get("context"),
+            &mut fixed_random(get("signing_randomness").clone()),
+        )
+        .unwrap();
+        assert_eq!(&signature, get("signature"));
+        assert!(verifies(
+            &pq.ml_dsa_public_key,
+            get("message"),
+            get("context"),
+            &signature
+        ));
+    }
+
     #[test]
     fn ml_kem_matches_acvp() {
         use super::acvp_vectors::*;

@@ -7734,11 +7734,26 @@ export type AccountDeletionScope = 'profile' | 'projects' | 'all';
 export interface AccountDeletionPreview {
   confirmationKind: 'email' | 'phrase';
   confirmationText: string;
+  /**
+   * Projects affected by the selected scope. For profile deletion this is
+   * every retained owned project, including projects in Trash; deletion
+   * scopes keep the storage-usage count used for the erased inventory.
+   */
   projectCount: number;
   documentBytes: number;
   revisionBytes: number;
   revisionCount: number;
+  /**
+   * Current memberships in owned projects. A profile deletion retains the
+   * projects but retires plaintext memberships, invitations and share links.
+   */
   collaboratorCount: number;
+  /**
+   * Owned plaintext projects whose memberships, invitations and share links
+   * a profile deletion retires, trashed ones included. Absent from older
+   * servers, whose clients must warn without claiming an exact count.
+   */
+  plaintextProjectCount?: number;
   /**
    * Owned end-to-end encrypted cloud projects, trashed ones included. A
    * profile deletion keeps them but erases the only account keys that open
