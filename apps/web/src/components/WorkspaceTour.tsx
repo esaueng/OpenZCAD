@@ -187,7 +187,7 @@ export function WorkspaceTour({
 
   const step = WORKSPACE_TOUR_STEPS[index];
   const signals = { featureCount, hasSelection, historyOpen, exportSeen };
-  const target = tourStepTarget(index, signals);
+  const target = tourStepTarget(index, signals, compact);
 
   // Outline the chrome region the step talks about. Imperative by design:
   // the targets (tool palette, History control) belong to other components, and
@@ -336,7 +336,7 @@ export function WorkspaceTour({
         </span>
         <button
           type="button"
-          className="icon-button"
+          className="icon-button workspace-tour-close"
           title="Close the guide. Help & keyboard shortcuts opens it again."
           aria-label="Close modeling guide"
           onClick={() => {

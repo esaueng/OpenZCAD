@@ -39553,13 +39553,17 @@ export function App() {
     setTourProjectId(doc.projectId);
     // The card never shares the stage with the empty project's invitation,
     // which is its first step: asked for there, it says when it will come.
-    if (listFeaturesInOrder(doc).length === 0) {
+    if (viewerBodies.length === 0) {
       setStatus('Modeling guide on. It starts once your first shape is in.');
     }
     setPanelState((current) => ({
       ...current,
       workspaceTourDismissed: false,
-      workspaceTourMinimized: false,
+      // Back to the layout's own first look: open on a desktop, folded to
+      // its line on a phone and in the compact workspace. Forced open, the
+      // phone's guide arrived over the first Box expanded (preview check
+      // on #2605).
+      workspaceTourMinimized: null,
       workspaceTourStep: 0
     }));
   };
@@ -45164,7 +45168,9 @@ export function App() {
           {showsWorkspaceTour({
             eligible: tourProjectId === doc.projectId,
             dismissed: panelState.workspaceTourDismissed,
-            featureCount: features.length,
+            // A body, not a feature: the empty stage's invitation goes on
+            // the same count, and a sketch alone has nothing to select.
+            bodyCount: viewerBodies.length,
             // A file on its way into this project is the user's task: the
             // guide stands aside until it lands or fails (#2594).
             incoming: incoming !== null,

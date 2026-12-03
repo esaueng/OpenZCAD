@@ -1406,14 +1406,23 @@
 .toast {
   position: absolute;
   bottom: calc(var(--lane-base, 48px) + var(--lane-status, 0px));
-  /* Centred on the lane, which is the viewer's centre unless the first-run
-     tour or a phone width narrows one side of it. */
-  left: calc((var(--notice-start, 12px) + 100% - var(--notice-end, 12px)) / 2);
+  /* Centred on the notice lane, which shares the search bar's centre
+     (quiet-stage.css). */
+  left: calc(
+    (
+        var(--notice-left, var(--notice-start, 12px)) + 100% -
+          var(--notice-right, var(--notice-end, 12px))
+      ) /
+      2
+  );
   transform: translateX(-50%);
   z-index: calc(var(--z-inspector-float) + 1);
   max-width: min(
     max(calc(var(--command-bar-w, 520px) + 40px), 440px),
-    calc(100% - var(--notice-start, 12px) - var(--notice-end, 12px))
+    calc(
+      100% - var(--notice-left, var(--notice-start, 12px)) -
+        var(--notice-right, var(--notice-end, 12px))
+    )
   );
 }
 

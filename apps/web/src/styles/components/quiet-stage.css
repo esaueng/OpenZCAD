@@ -1397,12 +1397,42 @@
   pointer-events: none;
 }
 
-/* The status toast and the activity lane span the lane; the Undo toast
-   (viewer.css) centres on it. */
+/* Every notice keeps the search bar's centre line (owner review). The bar
+   is centred between the bottom lanes' own sides (--lane-inset,
+   --lane-right), while the notice lane has sides of its own: from the tool
+   rail on a phone, where the bar leaves the ruler a reserve, and short of
+   the "Panels hidden" pill. The notices take the widest span inside their
+   lane that shares the bar's centre: each side is its own, or the other
+   side's surplus over the bar's, whichever is further in. The bar's sides
+   are the lanes' unless a rule moves it (--notice-bar-start/-end). At 390 × 844 the
+   toast stood 22px left of the bar, and 31px with the panels hidden
+   (review on #2605). */
+.workspace-toast,
+.activity-lane,
+.toast {
+  --notice-left: max(
+    var(--notice-start, 12px),
+    calc(
+      var(--notice-bar-start, var(--lane-inset, 12px)) +
+        var(--notice-end, 12px) - var(--notice-bar-end, var(--lane-right, 12px))
+    )
+  );
+  --notice-right: max(
+    var(--notice-end, 12px),
+    calc(
+      var(--notice-bar-end, var(--lane-right, 12px)) +
+        var(--notice-start, 12px) -
+        var(--notice-bar-start, var(--lane-inset, 12px))
+    )
+  );
+}
+
+/* The status toast and the activity lane span that centred lane; the Undo
+   toast (viewer.css) centres on it. */
 .workspace-toast,
 .activity-lane {
-  left: var(--notice-start);
-  right: var(--notice-end);
+  left: var(--notice-left);
+  right: var(--notice-right);
   bottom: var(--lane-base);
 }
 
@@ -1421,7 +1451,8 @@
    so a notice standing on a card over the search bar (a refusal's Keep and
    Why?, the section note's Turn off section) lifts the card with it. */
 .workspace.column-layout .workspace-tour {
-  /* A phone places the card itself (phone-stage.css) and sets it to 0. */
+  /* Phones place the card themselves (phone-stage.css), above this room
+     too. */
   --tour-notice-room: max(
     124px,
     calc(var(--activity-pill-live-h, 0px) + 66px),
@@ -1461,17 +1492,27 @@
     --tour-drawer-w: 196px;
   }
 
+  /* Where the stage has no room for the card beside the drawer (721 ×
+     550: two-column rails and the 400px drawer left it 0px, and a 220px
+     floor ran its Close off the screen), it keeps its least width inside
+     the instrument rail's lane and slides back over the drawer's edge,
+     standing above it so its text, Next and Close stay in reach (the
+     drawer's list scrolls under it). */
   .workspace.column-layout:has(.command-flyout) .workspace-tour {
     --tour-drawer-left: max(
       var(--tour-left),
-      calc(var(--lane-inset) + var(--tour-drawer-w, 0px))
+      min(
+        calc(var(--lane-inset) + var(--tour-drawer-w, 0px)),
+        calc(100% - var(--lane-end) - var(--tour-least-w))
+      )
     );
+    --tour-least-w: 240px;
 
     left: var(--tour-drawer-left);
-    max-width: max(
-      220px,
-      calc(100% - var(--tour-drawer-left) - var(--lane-right))
-    );
+    max-width: calc(100% - var(--tour-drawer-left) - var(--lane-end));
+    /* Over the open drawer's column (raised to --z-panel-float + 9 below),
+       under the instrument rail's popovers and every temporary surface. */
+    z-index: calc(var(--z-panel-float) + 10);
   }
 }
 
@@ -3924,12 +3965,12 @@ button.command-rail.is-suggested {
   --lane-status: initial;
   --motion-timeline-claim: initial;
   --motion-timeline-h: initial;
-  --notice-least-lift: initial;
   --panel-lane-bottom: initial;
   --stage-foot-claim: initial;
   --tour-bottom: initial;
   --tour-lane-bottom: initial;
   --tour-notice-room: initial;
+  --tour-phone-notice-room: initial;
   --workspace-guidance-h: initial;
   --workspace-toast-live-h: initial;
   --workspace-tour-claim: initial;
@@ -5253,6 +5294,14 @@ button.model-panel-grip[aria-expanded='true'] {
   .command-bar-lane:has(.in-place-command) {
     left: var(--island-gap);
     right: var(--island-gap);
+  }
+
+  /* The notices standing on that bar keep its centre too (the notice
+     lane's own sides still hold where they are further in). */
+  .viewer-area:has(.command-bar-lane .in-place-command)
+    :is(.workspace-toast, .activity-lane, .toast) {
+    --notice-bar-start: var(--island-gap);
+    --notice-bar-end: var(--island-gap);
   }
 
   .in-place-command {

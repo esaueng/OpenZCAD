@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import type { Locator } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import {
   createPrimitiveInPlace,
   expectBodyCount,
@@ -190,6 +190,59 @@ const OCCT_BOX_STEP = readFileSync(
   new URL('../fixtures/step/occt-box-20x16x12.step', import.meta.url)
 );
 
+/**
+ * Holds the STEP import in flight: its reader's WebAssembly is fetched when
+ * the run starts, so the run stays running until `release` is called.
+ */
+async function holdStepImport(page: Page) {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(/remus_wasm_io_bg-[^/]*\.wasm$/, async (route) => {
+    await held;
+    await route.continue();
+  });
+  return release;
+}
+
+/**
+ * Counts every moment, across the whole run, that the guide's card stands
+ * while an import still runs (its pill's spinner, or the empty stage's
+ * "Importing …" note): sampling would miss a card that mounts on the same
+ * render as the imported feature.
+ */
+async function watchGuideDuringImport(page: Page) {
+  const seen = { running: 0, guideWhileRunning: 0 };
+  await page.exposeFunction(
+    'ozTourImport',
+    (running: boolean, guide: boolean) => {
+      if (running) seen.running += 1;
+      if (running && guide) seen.guideWhileRunning += 1;
+    }
+  );
+  await page.evaluate(() => {
+    const report = () =>
+      (
+        window as unknown as {
+          ozTourImport(running: boolean, guide: boolean): void;
+        }
+      ).ozTourImport(
+        document.querySelector(
+          '.activity-pill .activity-spin, .stage-empty.is-incoming'
+        ) !== null,
+        document.querySelector('.workspace-tour') !== null
+      );
+    new MutationObserver(report).observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class']
+    });
+  });
+  return seen;
+}
+
 // Owner review: importing a STEP file into a new project, the guide said
 // "click Box" all through the import. The import is the first step: the
 // guide stays off the stage while it runs and arrives with the model, on
@@ -206,35 +259,135 @@ test(
     });
     await createProject(page, 'Tour Import');
     const tour = page.locator('.workspace-tour');
-    let seenDuringImport = false;
-    await page.exposeFunction('ozTourSeen', () => {
-      seenDuringImport = true;
-    });
-    // Watch the whole import, not a sample of it: the card must not show
-    // while the file is still coming in.
-    await page.evaluate(() => {
-      const observer = new MutationObserver(() => {
-        if (
-          document.querySelector('.workspace-tour') &&
-          document.querySelector('.activity-pill') &&
-          !document.querySelector('.feature-row')
-        ) {
-          (window as unknown as { ozTourSeen(): void }).ozTourSeen();
-        }
-      });
-      observer.observe(document.body, { childList: true, subtree: true });
-    });
+    const seen = await watchGuideDuringImport(page);
+    const release = await holdStepImport(page);
     await page.getByLabel(/^Import STEP or /).setInputFiles({
       name: 'occt-box-20x16x12.step',
       mimeType: 'application/step',
       buffer: OCCT_BOX_STEP
     });
+    // Running: the stage says the file is coming, and no guide stands.
+    await expect(page.locator('.stage-empty.is-incoming')).toBeVisible();
+    await expect(page.locator('.activity-pill .activity-spin')).toBeVisible();
+    await expect(tour).toHaveCount(0);
+    release();
     await expectBodyCount(page, 1);
     await expect(tour).toContainText('Select to edit');
     await expect(tour.locator('.workspace-tour-count')).toHaveText('2/4');
-    expect(seenDuringImport).toBe(false);
+    expect(seen.running).toBeGreaterThan(0);
+    expect(seen.guideWhileRunning).toBe(0);
   }
 );
+
+// The import gate on its own: in a project that already has a body, the
+// guide is up, steps aside while a file comes in, and comes back at the
+// same step once the file has landed (review on #2605).
+test('a running import hides the guide in a project that has a body', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await stubApi(page, {
+    workspaceTour: true,
+    panelLayout: null,
+    commandFoldClosed: true
+  });
+  await createProject(page, 'Tour Import Second');
+  await createPrimitiveInPlace(page, 'box');
+  const tour = page.locator('.workspace-tour');
+  await expect(tour).toContainText('Select to edit');
+  const seen = await watchGuideDuringImport(page);
+  const release = await holdStepImport(page);
+  await page.getByLabel(/^Import STEP or /).setInputFiles({
+    name: 'occt-box-20x16x12.step',
+    mimeType: 'application/step',
+    buffer: OCCT_BOX_STEP
+  });
+  await expect(page.locator('.activity-pill .activity-spin')).toBeVisible();
+  await expect(tour).toHaveCount(0);
+  release();
+  await expectBodyCount(page, 2);
+  await expect(tour).toContainText('Select to edit');
+  expect(seen.running).toBeGreaterThan(0);
+  expect(seen.guideWhileRunning).toBe(0);
+});
+
+// A finished sketch is a History step with nothing to select: the guide
+// opened on "Select to edit" over it (review on #2605). It waits for a
+// body.
+test('a sketch alone does not bring the guide; its first body does', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await stubApi(page, {
+    workspaceTour: true,
+    panelLayout: null,
+    commandFoldClosed: true
+  });
+  await createProject(page, 'Tour Sketch First');
+  const tour = page.locator('.workspace-tour');
+  await page
+    .getByRole('button', { name: /^Sketch \(S\)/ })
+    .first()
+    .click();
+  await page.getByRole('button', { name: 'Top (XY)' }).click();
+  await expect(
+    page.getByRole('toolbar', { name: 'Sketch tools' })
+  ).toBeVisible();
+  await page.waitForTimeout(800);
+  const canvas = page.locator('.viewer-host canvas');
+  const bounds = (await canvas.boundingBox())!;
+  await page.keyboard.press('r');
+  await page.mouse.click(
+    bounds.x + bounds.width * 0.55,
+    bounds.y + bounds.height * 0.4
+  );
+  await page.mouse.click(
+    bounds.x + bounds.width * 0.68,
+    bounds.y + bounds.height * 0.55
+  );
+  await page.getByRole('button', { name: /^Finish sketch/i }).click();
+  await expect(
+    page.getByRole('toolbar', { name: 'Sketch tools' })
+  ).toBeHidden();
+  await expect(page.locator('.feature-row')).toHaveCount(1);
+  await expectBodyCount(page, 0);
+  // Give the guide every chance to (wrongly) mount.
+  await page.waitForTimeout(800);
+  await expect(tour).toHaveCount(0);
+  await createPrimitiveInPlace(page, 'box');
+  await expectBodyCount(page, 1);
+  await expect(tour).toContainText('Select to edit');
+});
+
+// Opened by hand on a phone before the first Box, the guide arrived
+// expanded over it (preview check on #2605): it keeps the phone's folded
+// first look.
+test.describe('on a phone', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test('opened by hand before the first shape, it arrives folded', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await stubApi(page, { workspaceTour: true, commandFoldClosed: true });
+    await seedDismissedWorkspaceTour(page);
+    await createProject(page, 'Phone Tour Reopened');
+    await page.keyboard.press('?');
+    await page.getByRole('button', { name: 'Open modeling guide' }).tap();
+    const tour = page.locator('.workspace-tour');
+    await expect(tour).toHaveCount(0);
+    await createPrimitiveInPlace(page, 'box');
+    await expect(tour).toBeVisible();
+    await expect(
+      tour.getByRole('button', { name: 'Expand modeling guide' })
+    ).toHaveAttribute('aria-expanded', 'false');
+    await expect(tour.locator('.workspace-tour-label')).toHaveText(
+      'Select to edit'
+    );
+  });
+});
 
 test('opened by hand on an empty project, the guide waits for the first shape', async ({
   page

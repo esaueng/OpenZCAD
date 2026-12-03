@@ -143,6 +143,28 @@ describe('workspace tour', () => {
     }
   });
 
+  it('marks the compact workspace’s own controls there (preview check on #2605)', () => {
+    // The desktop History button and File menu are not drawn in the
+    // compact workspace: ringing them left the visible controls uncued.
+    expect(tourStepTarget(2, signals({ featureCount: 1 }), true)).toBe(
+      '.compact-tabs [aria-label="History"]'
+    );
+    expect(tourStepTarget(3, signals(), true)).toBe(
+      '.compact-header > [aria-label="More"]'
+    );
+    // Once History is up the panel is the lesson there too.
+    expect(
+      tourStepTarget(2, signals({ featureCount: 1, historyOpen: true }), true)
+    ).toBeNull();
+    // Steps that mark nothing on a desktop mark nothing there either.
+    expect(tourStepTarget(0, signals(), true)).toBeNull();
+    expect(tourStepTarget(1, signals({ featureCount: 1 }), true)).toBeNull();
+    // And it names the route the compact workspace has.
+    expect(
+      tourStepBody(WORKSPACE_TOUR_STEPS[3]!, () => 'B', true, true)
+    ).toMatch(/^More › File › Export /);
+  });
+
   it("reads opening History as the history step's action only", () => {
     const open = signals({ featureCount: 1, historyOpen: true });
     // Opened during an earlier step: that step is still the one to do.
@@ -168,7 +190,7 @@ describe('when the modeling guide shows', () => {
   const gate = (over: Partial<WorkspaceTourGate> = {}): WorkspaceTourGate => ({
     eligible: true,
     dismissed: false,
-    featureCount: 0,
+    bodyCount: 0,
     incoming: false,
     locked: false,
     sketching: false,
@@ -177,13 +199,26 @@ describe('when the modeling guide shows', () => {
 
   it('waits on the empty stage, whose invitation is the first step', () => {
     expect(showsWorkspaceTour(gate())).toBe(false);
-    expect(showsWorkspaceTour(gate({ featureCount: 1 }))).toBe(true);
+    expect(showsWorkspaceTour(gate({ bodyCount: 1 }))).toBe(true);
+  });
+
+  it('waits for a body, not a feature (review on #2605)', () => {
+    // A finished sketch is a History step with no face or edge to select:
+    // the gate counts bodies, so it stays closed until one is built.
+    expect(showsWorkspaceTour(gate({ bodyCount: 0 }))).toBe(false);
+    expect(
+      showsWorkspaceTour(
+        // A body arriving is what opens it, whatever made it.
+        gate({ bodyCount: 1 })
+      )
+    ).toBe(true);
+    expect(Object.keys(gate())).not.toContain('featureCount');
   });
 
   it('stands aside while a file comes in (owner review)', () => {
     // The first card said "click Box" while a STEP file was importing.
     expect(showsWorkspaceTour(gate({ incoming: true }))).toBe(false);
-    expect(showsWorkspaceTour(gate({ incoming: true, featureCount: 3 }))).toBe(
+    expect(showsWorkspaceTour(gate({ incoming: true, bodyCount: 3 }))).toBe(
       false
     );
   });
@@ -195,9 +230,7 @@ describe('when the modeling guide shows', () => {
       { sketching: true },
       { eligible: false }
     ]) {
-      expect(showsWorkspaceTour(gate({ ...over, featureCount: 1 }))).toBe(
-        false
-      );
+      expect(showsWorkspaceTour(gate({ ...over, bodyCount: 1 }))).toBe(false);
     }
   });
 

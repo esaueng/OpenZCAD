@@ -525,11 +525,15 @@ test('the expanded guide leaves an open panel room over an in-place bar (#1953)'
 
 // A phone 541–620 px tall keeps two-column rails, 138 px apart at 360 px,
 // and the 296 px guide kept the desktop corner there, 60 px off the screen
-// with Next cut (#1957). It spans from the tool rail to the edge over the
-// search bar, starts folded, and opened by hand stays open.
+// with Next cut (#1957). Then it sat on the search bar's lane, across the
+// cube's corner, and lifted the notices over itself (review on #2605,
+// 390 × 600). The notices keep their row over the bar, centred on it; the
+// guide stands above them and the cube, folded between the rails, opened
+// over the rail's foot. It starts folded, and opened by hand stays open.
 for (const { width, height } of [
   { width: 360, height: 560 },
-  { width: 320, height: 568 }
+  { width: 320, height: 568 },
+  { width: 390, height: 600 }
 ]) {
   test(`the modeling guide fits a ${width} × ${height} phone, folded at first (#1957)`, async ({
     page
@@ -549,25 +553,49 @@ for (const { width, height } of [
     await expect(expand).toHaveAttribute('aria-expanded', 'false');
     await waitForSurfacesToSettle(page, ['.workspace-tour']);
     await shot(page, `short-phone-guide-folded-${width}`);
+    const apart = (
+      a: { x: number; y: number; width: number; height: number },
+      b: { x: number; y: number; width: number; height: number }
+    ) =>
+      a.x + a.width <= b.x + 0.5 ||
+      b.x + b.width <= a.x + 0.5 ||
+      a.y + a.height <= b.y + 0.5 ||
+      b.y + b.height <= a.y + 0.5;
     const inside = async () => {
+      await waitForSurfacesToSettle(page, ['.workspace-tour']);
       const box = (await tour.boundingBox())!;
       expect(box.x).toBeGreaterThanOrEqual(0);
       expect(box.x + box.width).toBeLessThanOrEqual(width);
-      expect(box.y + box.height).toBeLessThanOrEqual(
-        (await page.locator('.command-bar').boundingBox())!.y + 0.5
-      );
-      // Clear of the tool rail beside it.
+      // Clear of the tool rail beside it, and of the cube's corner.
       const rail = (await page
         .locator('.workspace-column-float')
         .boundingBox())!;
       expect(box.x).toBeGreaterThanOrEqual(rail.x + rail.width);
+      const cube = (await page.locator('.viewer-rail-stack').boundingBox())!;
+      expect(apart(box, cube), 'guide clear of the cube').toBe(true);
+      // Above the notice row, which keeps the search bar's centre.
+      const bar = (await page.locator('.command-bar').boundingBox())!;
+      const notice = (await page.locator('.workspace-toast').boundingBox())!;
+      expect(box.y + box.height).toBeLessThanOrEqual(notice.y + 0.5);
+      expect(notice.y + notice.height).toBeLessThanOrEqual(bar.y + 0.5);
+      expect(
+        Math.abs(notice.x + notice.width / 2 - (bar.x + bar.width / 2))
+      ).toBeLessThanOrEqual(2);
     };
     await inside();
+    // Folded, its line keeps between the rails.
+    const instruments = (await page.locator('.instrument-rail').boundingBox())!;
+    expect(
+      apart((await tour.boundingBox())!, instruments),
+      'folded guide clear of the instrument rail'
+    ).toBe(true);
     const card = (await tour.boundingBox())!;
-    for (const control of [
-      expand,
+    // Folded between the rails it is its Expand alone; Close comes with
+    // the open card.
+    await expect(
       tour.getByRole('button', { name: 'Close modeling guide' })
-    ]) {
+    ).toBeHidden();
+    for (const control of [expand]) {
       // Inside the card, not past its edge: the title gives way.
       const box = (await control.boundingBox())!;
       expect(box.x).toBeGreaterThanOrEqual(card.x - 0.5);
@@ -587,23 +615,24 @@ for (const { width, height } of [
     const next = tour.getByRole('button', { name: 'Next' });
     await expect.poll(() => reachable(next)).toBe(true);
     await expectOnScreen(page, next);
+    await expect
+      .poll(() =>
+        reachable(tour.getByRole('button', { name: 'Close modeling guide' }))
+      )
+      .toBe(true);
 
-    // The notice row stands just over the card, over an in-place command's
-    // bar too, lifted by the card alone (PR review: by the bar twice, a
-    // warning rose a whole bar's height higher, toward the top bar).
-    const noticeOverCard = async () => {
-      await waitForSurfacesToSettle(page, ['.workspace-tour']);
-      const notice = (await page.locator('.workspace-toast').boundingBox())!;
-      const over = (await tour.boundingBox())!;
-      expect(notice.y + notice.height).toBeLessThanOrEqual(over.y + 0.5);
-      expect(notice.y + notice.height).toBeGreaterThanOrEqual(over.y - 24);
-    };
-    await noticeOverCard();
+    // With an in-place command's bar up the notices stand on that bar, and
+    // the guide stands over them still.
     await page.keyboard.press('b');
     await expect(
       page.getByRole('group', { name: 'Box command' })
     ).toBeVisible();
-    await noticeOverCard();
+    await waitForSurfacesToSettle(page, ['.workspace-tour']);
+    {
+      const notice = (await page.locator('.workspace-toast').boundingBox())!;
+      const over = (await tour.boundingBox())!;
+      expect(over.y + over.height).toBeLessThanOrEqual(notice.y + 0.5);
+    }
     // A notice spoken during the command, over a card that fills the
     // stage, shows on the stage rather than under the top bar's mode
     // switch (preview review).

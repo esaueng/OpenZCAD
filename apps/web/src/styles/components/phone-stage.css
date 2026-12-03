@@ -462,72 +462,65 @@
   }
 }
 
-/* The first-run tour on the 541–620px band (#1957). Between its two
+/* The notice stack a phone's guide keeps clear above the foot it stands
+   on while the activity card is up: that card's real height and the Undo
+   row over it (an import's error card under a Box bar stood under the
+   folded guide, preview check on #2605). Otherwise none, as before: the
+   desktop's fixed 124px over a Box bar on a 640px phone left an open panel
+   2px of the lane (#1953). */
+@media (pointer: coarse) and (max-width: 520px) and (min-height: 541px) {
+  .workspace.column-layout .workspace-tour {
+    --tour-phone-notice-room: calc(var(--activity-pill-live-h, -58px) + 58px);
+  }
+}
+
+/* The modeling guide on the 541–620px band (#1957). Between its two
    two-column rails the stage is 138px wide at 360px, and with no rule of its
    own the 296px card kept the desktop corner and ran 60px off the screen.
-   It spans from the tool rail to the screen's edge just over the search
-   bar, and starts folded there (App.tsx), so its header stands over the
-   empty project's suggestions rather than over the instrument rail; opened,
-   it rises over the rail's foot and the cube until folded again. The
-   notices that keep that row stand above it. */
+   It sat on the search bar's lane then, spanning to the screen's edge over
+   the cube's corner, and lifted the notices over itself: the reverse of
+   every other width, where the notices stand just over the bar, centred on
+   it, and the guide stands clear of them (review on #2605, 390 × 600). It
+   stands above both now: above the notice stack and above the cube's
+   corner. Folded, it keeps between the rails, where 320px leaves 72px:
+   its Expand and as much of the step's name as fits, Close and the count
+   coming with the open card. Opened by hand, it spans to the screen's
+   edge over the instrument rail's foot until folded again (the stage
+   between the rails is too narrow to read in), its step text scrolling
+   under the stage's top (quiet-stage.css). */
 @media (pointer: coarse) and (max-width: 520px) and (min-height: 541px) and (max-height: 620px) {
   .workspace.column-layout .workspace-tour {
-    --tour-bottom: var(--lane-base);
-    --tour-notice-room: 0px;
+    /* The band's guide stands over the bar's status row as well. */
+    --tour-notice-room: max(40px, var(--tour-phone-notice-room));
+    --tour-bottom: max(
+      calc(var(--stage-corner-h) + var(--island-gap)),
+      calc(var(--lane-base) + var(--tour-notice-room))
+    );
 
     left: calc(var(--column-w) + var(--island-gap) * 2);
-    right: var(--island-gap);
+    right: var(--lane-end);
     width: auto;
     max-width: none;
     bottom: var(--tour-bottom);
     padding: var(--sp-2) var(--sp-3);
   }
 
+  .workspace.column-layout .workspace-tour:not(.is-minimized) {
+    right: var(--island-gap);
+  }
+
+  .workspace.column-layout .workspace-tour.is-minimized {
+    padding: var(--sp-1);
+  }
+
+  .workspace.column-layout
+    .workspace-tour.is-minimized
+    :is(.workspace-tour-count, .workspace-tour-close) {
+    display: none;
+  }
+
   /* 186px of card at 320px: the label gives way (tour.css), never Close,
      which ran off the screen. */
-
-  /* Lifted, a notice stands over the rails it may cross, and never higher
-     than the stage's top: over a card that fills the stage there is no
-     row left, and it stood under the top bar's mode switch (preview
-     review). There it stands over the card's top for its few seconds. */
-  .workspace.column-layout
-    .viewer-area:has(.workspace-tour)
-    :is(.workspace-toast, .activity-lane, .toast) {
-    --notice-least-lift: calc(
-      var(--stage-top) + var(--island-gap) + var(--lane-base) + 44px - 100dvh
-    );
-
-    z-index: calc(var(--z-inspector-float) + 4);
-    translate: 0
-      max(
-        var(--notice-least-lift),
-        calc(
-          var(--lane-base) - var(--workspace-tour-claim, 0px) -
-            var(--island-gap)
-        )
-      );
-  }
-
-  /* With an in-place command up the notices already stand on its bar
-     (quiet-stage.css), where the guide's foot is too: they lift by the
-     guide alone, not by the bar a second time (PR review). */
-  .workspace.column-layout
-    .viewer-area:has(.workspace-tour):has(.in-place-command)
-    :is(.workspace-toast, .activity-lane, .toast) {
-    --notice-least-lift: calc(
-      var(--stage-top) + var(--island-gap) + var(--lane-base) +
-        var(--in-place-command-h, 38px) + 10px + 44px - 100dvh
-    );
-
-    translate: 0
-      max(
-        var(--notice-least-lift),
-        calc(
-          var(--lane-base) + var(--in-place-command-h, 38px) -
-            var(--workspace-tour-claim, 0px)
-        )
-      );
-  }
 }
 
 /* The first-run tour on a phone held upright (I12, design review 13 Nov).
@@ -543,8 +536,12 @@
     right: var(--lane-end);
     width: auto;
     max-width: none;
-    --tour-notice-room: 0px;
-    --tour-bottom: 190px;
+    /* Above the cube's corner, and above the notice stack whenever that
+       reaches higher: an import's error card under a Box bar stood 62px
+       under the folded guide, its recovery text with it (preview check
+       on #2605). */
+    --tour-notice-room: var(--tour-phone-notice-room);
+    --tour-bottom: max(190px, calc(var(--lane-base) + var(--tour-notice-room)));
     bottom: var(--tour-bottom);
     padding: var(--sp-2) var(--sp-3);
   }

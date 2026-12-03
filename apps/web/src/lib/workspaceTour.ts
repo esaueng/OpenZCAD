@@ -87,6 +87,13 @@ export interface WorkspaceTourStep {
    */
   targetSelector: string | null;
   /**
+   * The same control in the compact workspace (U12), where the desktop's
+   * History button and File menu are not drawn: ringing those hidden ones
+   * gave the visible History tab and More no cue (preview check on #2605).
+   * Absent where the step marks nothing there either.
+   */
+  compactTargetSelector?: string;
+  /**
    * For a step whose action reveals what it talks about: once the signals
    * show that action done (`done`), the step stays up with its tips, until
    * Next, and marks `targetSelector` (null for nothing) instead. Advancing
@@ -146,8 +153,10 @@ export const WORKSPACE_TOUR_STEPS: readonly WorkspaceTourStep[] = [
       'History lists every feature in build order. Drag a grip to reorder, touch and hold a row for actions, or roll back with its clock.',
     compactBody:
       'History, on the bottom bar, lists every feature in build order. Tap a step to edit it, swipe it for more, drag its grip to reorder.',
-    // History's button in the rail, while the panel is closed.
+    // History's button in the rail, while the panel is closed; the compact
+    // workspace's History tab on its panel bar.
     targetSelector: '.rail-panels [aria-label="History panel"]',
+    compactTargetSelector: '.compact-tabs [aria-label="History"]',
     // Never done ahead of time: the step is how the user learns the history
     // is the model, so it is always shown. The tips stay over the open panel
     // until Next, whether it opened by default or through the rail.
@@ -163,9 +172,12 @@ export const WORKSPACE_TOUR_STEPS: readonly WorkspaceTourStep[] = [
     body: 'File › Export writes STEP, STL, 3MF and DXF. Your project autosaves on this device.',
     touchBody:
       'File › Export writes STEP, STL, 3MF and DXF. Your project autosaves on this device.',
+    compactBody:
+      'More › File › Export writes STEP, STL, 3MF and DXF. Your project autosaves on this device.',
     // File, at the top bar's start: the step named Export but showed where
-    // to find it nowhere (I16).
+    // to find it nowhere (I16). The compact header keeps File under More.
     targetSelector: '.file-menu > summary',
+    compactTargetSelector: '.compact-header > [aria-label="More"]',
     isComplete: (signals) => signals.exportSeen
   }
 ];
@@ -206,17 +218,18 @@ export function advanceOnSignals(
 
 /**
  * What the step at `index` marks under these signals: what its action
- * revealed once that is done, otherwise its own target.
+ * revealed once that is done, otherwise its own target — the compact
+ * workspace's own control there (`compact`), never a hidden desktop one.
  */
 export function tourStepTarget(
   index: number,
-  signals: WorkspaceTourSignals
+  signals: WorkspaceTourSignals,
+  compact = false
 ): string | null {
   const step = WORKSPACE_TOUR_STEPS[index];
   if (!step) return null;
-  return step.holdAfter?.done(signals)
-    ? step.holdAfter.targetSelector
-    : step.targetSelector;
+  if (step.holdAfter?.done(signals)) return step.holdAfter.targetSelector;
+  return compact ? (step.compactTargetSelector ?? null) : step.targetSelector;
 }
 
 /** What decides whether the guide's card is on the stage at all. */
@@ -225,8 +238,12 @@ export interface WorkspaceTourGate {
   eligible: boolean;
   /** Finished or closed on this device. */
   dismissed: boolean;
-  /** Features in the project: its first shape, made or imported. */
-  featureCount: number;
+  /**
+   * Bodies on the stage: the first shape, made or imported. Not features:
+   * a finished sketch is a History step with no face or edge to select,
+   * and the guide opened on "Select to edit" over it (review on #2605).
+   */
+  bodyCount: number;
   /** A file is on its way into this project (an import or a restore). */
   incoming: boolean;
   /** Editing is locked (a viewer, a read-only revision). */
@@ -236,7 +253,7 @@ export interface WorkspaceTourGate {
 }
 
 /**
- * Whether the guide's card shows. Only once the project has a shape: until
+ * Whether the guide's card shows. Only once the project has a body: until
  * then the empty stage's invitation is the first step, and a card repeating
  * it, covering it, or contradicting a file on its way in is noise. Opened
  * by hand on an empty project, it waits for that shape the same way (App
@@ -250,6 +267,6 @@ export function showsWorkspaceTour(gate: WorkspaceTourGate): boolean {
     !gate.locked &&
     !gate.sketching &&
     !gate.incoming &&
-    gate.featureCount > 0
+    gate.bodyCount > 0
   );
 }

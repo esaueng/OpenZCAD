@@ -535,3 +535,142 @@ for (const { width, bar, height, type, key } of [
     ).toBe(false);
   });
 }
+
+// A 721 × 550 touch window keeps two-column rails, and the 400px drawer
+// left the card no room beside it: pushed past the drawer, its 220px floor
+// ran Close off the screen (review on #2605). With no room it keeps inside
+// the instrument rail's lane, over the drawer's edge and above it.
+test.describe('a short touch window with the Tools drawer open', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test('the guide keeps Next and Close on screen beside or over the drawer at 721 × 550', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 721, height: 550 });
+    await stubApi(page, { workspaceTour: true, commandFoldClosed: true });
+    await createProject(page, 'Tour drawer narrow');
+    await createPrimitiveInPlace(page, 'box');
+    await expectBodyCount(page, 1);
+    const tour = page.locator('.workspace-tour');
+    await expect(tour).toBeVisible();
+    await page
+      .getByRole('button', { name: /^More tools/ })
+      .first()
+      .click();
+    await expect(page.locator('.command-flyout')).toHaveClass(/is-advanced/);
+    await expect
+      .poll(async () => {
+        const card = (await tour.boundingBox())!;
+        const rail = (await page.locator('.instrument-rail').boundingBox())!;
+        return card.x >= 0 && card.x + card.width <= rail.x + 0.5;
+      })
+      .toBe(true);
+    for (const control of [
+      tour.getByRole('button', { name: 'Next' }),
+      tour.getByRole('button', { name: 'Close modeling guide' }),
+      tour.getByRole('heading', { name: 'Select to edit' })
+    ]) {
+      await expect(control).toBeInViewport({ ratio: 1 });
+      await expect.poll(() => reachable(control)).toBe(true);
+    }
+  });
+});
+
+// Every notice keeps the search bar's centre on a phone too: from the tool
+// rail, the toast stood 22px left of the bar at 390 × 844, and 31px with
+// the panels hidden (review and preview check on #2605).
+test.describe('notices on a phone', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  const centredOnBar = async (page: Page, selector: string) => {
+    const bar = (await page.locator('.command-bar').boundingBox())!;
+    const row = page.locator(selector).first();
+    await expect(row).toBeVisible();
+    const box = (await row.boundingBox())!;
+    expect(
+      Math.abs(centreX(box) - centreX(bar)),
+      `${selector} centred on the search bar`
+    ).toBeLessThanOrEqual(2);
+  };
+
+  test('the status row and the Undo toast centre on the search bar at 390 × 844', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await stubApi(page, { commandFoldClosed: true });
+    await seedDismissedWorkspaceTour(page);
+    await createProject(page, 'Phone notices');
+    await createPrimitiveInPlace(page, 'box');
+    await expectBodyCount(page, 1);
+    await centredOnBar(page, '.workspace-toast');
+    await createPrimitiveInPlace(page, 'box');
+    await expectBodyCount(page, 2);
+
+    // A delete's Undo toast, History open in the lane.
+    const history = page
+      .getByRole('toolbar', { name: 'Model panels' })
+      .getByRole('button', { name: 'History panel' });
+    if ((await history.getAttribute('aria-pressed')) !== 'true') {
+      await history.tap();
+    }
+    const row = page.locator('.feature-row').last();
+    await row
+      .getByRole('button', { name: /^More actions for / })
+      .click({ force: true });
+    await page.getByRole('menuitem', { name: /^Delete/ }).click();
+    await expectBodyCount(page, 1);
+    await centredOnBar(page, '.toast:not(.closing)');
+
+    // With the panels hidden the row ends before the "Panels hidden" pill
+    // and still keeps the bar's centre.
+    await page.keyboard.press('Control+\\');
+    await expect(page.locator('.panels-hidden-pill')).toBeVisible();
+    await createPrimitiveInPlace(page, 'box');
+    await expectBodyCount(page, 2);
+    await centredOnBar(page, '.workspace-toast');
+    const pill = (await page.locator('.panels-hidden-pill').boundingBox())!;
+    const status = (await page.locator('.workspace-toast').boundingBox())!;
+    expect(overlap(status, pill)).toBe(false);
+  });
+});
+
+// An import's error card under a Box bar on a phone stood under the folded
+// guide, its recovery text with it (preview check on #2605): the guide
+// rises with the notice stack.
+test.describe('the guide over a phone’s notice stack', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test('the folded guide clears a failed import’s card under a Box bar at 390 × 844', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await stubApi(page, { workspaceTour: true, commandFoldClosed: true });
+    await createProject(page, 'Phone guide over error');
+    await createPrimitiveInPlace(page, 'box');
+    await expectBodyCount(page, 1);
+    const tour = page.locator('.workspace-tour');
+    await expect(tour).toBeVisible();
+    await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+      name: 'x.FCStd',
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.from('unsupported archive')
+    });
+    const pill = page.locator('.activity-pill');
+    await expect(pill).toContainText('Not imported');
+    await page.keyboard.press('b');
+    await expect(
+      page.getByRole('group', { name: 'Box command' })
+    ).toBeVisible();
+    await expect(pill).toBeVisible();
+    await expect(tour).toBeVisible();
+    await expect
+      .poll(async () =>
+        overlap((await tour.boundingBox())!, (await pill.boundingBox())!)
+      )
+      .toBe(false);
+    await expectNoticesCentredClearOf(page, tour);
+  });
+});
