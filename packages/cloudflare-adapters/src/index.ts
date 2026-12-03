@@ -51,6 +51,7 @@ import {
   PROJECT_MEMBER_CAP,
   EncryptedProjectsRequiredError,
   PqEncryptionRequiredError,
+  ProjectOwnerGoneError,
   PlaintextProjectFrozenError,
   ProjectMigratingError,
   ProjectNotFoundError,
@@ -929,6 +930,25 @@ export async function drainPendingObjects(
     }>();
   const rows = (results ?? []).slice(0, limit);
   if (!rows.length) return false;
+  // Before anything is claimed or deleted, the aged records of these keys
+  // lose their authority to commit (#2622): a write stalled past the
+  // grace whose commit requires its record attached (the view below, the
+  // version body trigger) then fails rather than commit a row on bytes
+  // this drain deletes. One that committed first named the key in a row,
+  // which the claim below refuses.
+  await db
+    .prepare(
+      `UPDATE r2_pending_objects SET project_id = ?
+       WHERE object_key IN (SELECT value FROM json_each(?))
+         AND created_at <= ?${options.fence ? ` AND ${options.fence.sql}` : ''}`
+    )
+    .bind(
+      DETACHED_PENDING_PROJECT,
+      JSON.stringify([...new Set(rows.map((row) => row.object_key))]),
+      cutoff,
+      ...(options.fence?.binds ?? [])
+    )
+    .run();
   // Every attempt abandoned as long as these on the same keys (two failed
   // rollbacks of one copy each left a record, and each blocked the other's
   // claim): none of them keeps a key alive against this drain.
@@ -8268,7 +8288,9 @@ export class D1R2PersistenceService implements PersistenceService {
         bytes: asset.storedBytes
       }))
     ]);
-    await Promise.all(
+    // Every put settles before a failure is thrown (#2622): a caller's
+    // cleanup must not run while a sibling put may still land its bytes.
+    const assetPuts = await Promise.allSettled(
       missingAssets.map((asset) =>
         bucket.put(asset.objectKey, Uint8Array.from(asset.storedBody).buffer, {
           httpMetadata: {
@@ -8277,6 +8299,10 @@ export class D1R2PersistenceService implements PersistenceService {
         })
       )
     );
+    const failedPut = assetPuts.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected'
+    );
+    if (failedPut) throw failedPut.reason;
     await bucket.put(objectKey, Uint8Array.from(prepared.storedBody).buffer, {
       httpMetadata: {
         contentType: 'application/json'
@@ -8708,9 +8734,11 @@ export class D1R2PersistenceService implements PersistenceService {
    * before anything readable reaches R2. One that commits during the
    * upload refuses the insert, and the records left behind make the
    * write's own cleanup (`discard`) or, failing that, the scheduled sweep
-   * remove the objects; `settle` drops them in the insert's batch, so only
-   * a committed insert clears them. Null while migration 0055 is not
-   * installed: the insert guard alone then refuses the row.
+   * remove the objects; `settle` requires them still attached and drops
+   * them in the insert's batch, so only a committed insert clears them and
+   * none commits once the sweep took its record. An account with no users
+   * row (erased meanwhile) uploads nothing. Null while migration 0055 is
+   * not installed: the insert guard alone then refuses the row.
    */
   private async plaintextUploadRecords(
     userId: UserId,
@@ -8725,15 +8753,9 @@ export class D1R2PersistenceService implements PersistenceService {
     if (!(await isPendingObjectStorageReady(db))) return null;
     const attempt = `plaintext_${crypto.randomUUID()}`;
     const recorded: string[] = [];
-    // No users row for the owner (migration 0055 charges records to one):
-    // its admission held the guard, so the write goes on unrecorded, and
-    // the insert guard still refuses the row. Every signed-in account has
-    // one; this keeps rowless development accounts writing.
-    let unrecorded = false;
     return {
       record: async (objects) => {
         for (const object of objects) {
-          if (unrecorded) return;
           const admission = await recordPendingObject(db, {
             key: object.key,
             attempt,
@@ -8747,14 +8769,16 @@ export class D1R2PersistenceService implements PersistenceService {
             recorded.push(object.key);
             continue;
           }
-          if (admission === 'owner-gone' && recorded.length === 0) {
-            unrecorded = true;
-            return;
-          }
           await forgetPendingObjects(db, attempt, recorded);
           recorded.length = 0;
           if (admission === 'revoked') {
             throw new PqEncryptionRequiredError();
+          }
+          // No users row (migration 0055 charges each record to one): a
+          // full account erasure finished after this request was
+          // authenticated. Nothing is put untracked (#2622).
+          if (admission === 'owner-gone') {
+            throw new ProjectOwnerGoneError();
           }
           throw new ProjectStorageCleanupPendingError();
         }
@@ -8762,6 +8786,17 @@ export class D1R2PersistenceService implements PersistenceService {
       settle: () =>
         recorded.length
           ? [
+              // Every record still this write's own and attached (#2622):
+              // a sweep that took one detached it before deleting its
+              // object (`drainPendingObjects`), and the batch then aborts
+              // (r2_object_not_pending) instead of committing a head on
+              // missing bytes.
+              db
+                .prepare(
+                  `INSERT INTO r2_pending_objects_required (object_key, attempt)
+                   SELECT value, ? FROM json_each(?)`
+                )
+                .bind(attempt, JSON.stringify(recorded)),
               db
                 .prepare(
                   `DELETE FROM r2_pending_objects WHERE attempt = ?
@@ -9698,6 +9733,11 @@ function projectQuotaError(
   // Decision D2, enforced by 0031's trigger inside the insert itself.
   if (message.includes('ENCRYPTED_PROJECTS_REQUIRED')) {
     return new EncryptedProjectsRequiredError();
+  }
+  // Migration 0055: the write's pending records were reclaimed by the
+  // sweep before its batch (#2622): nothing committed, a retry uploads anew.
+  if (message.includes('r2_object_not_pending')) {
+    return new ProjectStorageCleanupPendingError();
   }
   // #2618: the insert's plaintext guard failed, so it wrote storage format
   // 0, which no other write does (`insertProject`).

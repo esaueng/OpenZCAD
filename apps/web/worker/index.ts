@@ -123,6 +123,7 @@ import {
   EncryptedProjectSharingError,
   EncryptedProjectsRequiredError,
   PqEncryptionRequiredError,
+  ProjectOwnerGoneError,
   PlaintextProjectFrozenError,
   type ProjectWriteOptions,
   ProjectFormatUnsupportedError,
@@ -3881,6 +3882,10 @@ async function dispatchApiRequest(
         401,
         clearing ? { 'set-cookie': clearing } : undefined
       );
+    }
+    if (error instanceof ProjectOwnerGoneError) {
+      // Erased while the request ran: its session went with the account.
+      return json({ error: error.message, code: 'AUTH_REQUIRED' }, 401);
     }
     if (error instanceof AccountDeletionError) {
       return json({ error: error.message, code: error.code }, error.status);

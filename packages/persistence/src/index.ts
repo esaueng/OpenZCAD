@@ -489,6 +489,18 @@ export class ProjectStorageCleanupPendingError extends Error {
   }
 }
 
+/**
+ * The account a write was admitted for no longer exists: a full erasure
+ * finished after the request was authenticated (#2622). Nothing was
+ * stored; the session is gone with the account.
+ */
+export class ProjectOwnerGoneError extends Error {
+  constructor() {
+    super('Sign in again to save this project.');
+    this.name = 'ProjectOwnerGoneError';
+  }
+}
+
 export class RevisionConflictError extends Error {
   constructor(
     readonly projectId: string,

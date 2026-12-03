@@ -341,7 +341,8 @@ export async function preferenceRecordAdmission(
   return { refusal: STALE_PREFERENCE_KEY };
 }
 
-const STALE_PREFERENCE_KEY = {
+/** The refusal of a record that names a replaced account key (#2618). */
+export const STALE_PREFERENCE_KEY = {
   status: 409,
   code: PQ_PREFERENCE_KEY_STALE_CODE,
   message:

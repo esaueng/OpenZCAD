@@ -1,4 +1,7 @@
-import { admitDevelopmentE2eeWrite } from './e2eeWriteAuthorization';
+import {
+  admitDevelopmentE2eeWrite,
+  ensureDevelopmentUser
+} from './e2eeWriteAuthorization';
 import {
   isE2eeKeysEnabled,
   accountEntitlements
@@ -2451,6 +2454,17 @@ export async function authenticateRequest(
       !['GET', 'HEAD', 'OPTIONS'].includes(request.method)
     ) {
       await admitDevelopmentE2eeWrite(env.DB, session);
+    }
+    // A new account project records its uploads against the users row
+    // (#2622), which an email sign-in writes.
+    if (
+      env.DB &&
+      request.method === 'POST' &&
+      /^\/api\/projects(\/[^/]+\/duplicate)?$/.test(
+        new URL(request.url).pathname
+      )
+    ) {
+      await ensureDevelopmentUser(env.DB, userId);
     }
     return session;
   }

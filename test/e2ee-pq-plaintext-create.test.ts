@@ -13,6 +13,7 @@
  * creates whatever its preference.
  */
 import { describe, expect, it, vi } from 'vitest';
+import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   adoptProjectDocument,
   createProjectDocument,
@@ -205,6 +206,62 @@ const adoptBody = () => ({
     )
   )
 });
+
+/** A new project whose imports the Worker stores as separate assets. */
+const importedCreateBody = () => {
+  const manager = new CommandManager(
+    createProjectDocument('Imported', toUserId(USER))
+  );
+  manager.execute(
+    commandFactories.importStep({
+      name: 'Bracket STEP',
+      artifactId: `artifact_step_${crypto.randomUUID()}`,
+      sourceName: 'bracket.step',
+      stepText: `ISO-10303-21;\n${'CLOSED_SHELL'.repeat(20_000)}\nEND-ISO-10303-21;`
+    })
+  );
+  manager.execute(
+    commandFactories.importMesh({
+      name: 'Bracket mesh',
+      artifactId: `artifact_mesh_${crypto.randomUUID()}`,
+      sourceName: 'bracket.stl',
+      triangleCount: 2,
+      vertices: [0, 0, 0, 10, 0, 0, 0, 5, 0, 0, 0, 3],
+      indices: [0, 1, 2, 0, 2, 3]
+    })
+  );
+  return {
+    name: 'Imported',
+    initialDocument: withoutDerivedProjection(manager.document)
+  };
+};
+
+/**
+ * Every project-storage object not in `before` that neither a row names
+ * nor a pending record tracks: bytes nothing will ever remove.
+ */
+function untracked(srv: Server, before: readonly string[]): string[] {
+  return storedProjectObjects(srv).filter(
+    (key) =>
+      !before.includes(key) &&
+      !srv.db
+        .prepare(
+          `SELECT 1 FROM r2_pending_objects WHERE object_key = ?1
+           UNION ALL SELECT 1 FROM project_document_objects WHERE object_key = ?1
+           UNION ALL SELECT 1 FROM project_storage_assets WHERE object_key = ?1`
+        )
+        .get(key)
+  );
+}
+
+/** A promise and its resolver. */
+function deferred(): { promise: Promise<void>; resolve(): void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => (resolve = done));
+  return { promise, resolve };
+}
+
+const settle = () => new Promise((done) => setTimeout(done, 25));
 
 /** A plaintext project the account holds, to copy. */
 async function plaintextSource(srv: Server): Promise<string> {
@@ -578,5 +635,251 @@ describe('plaintext project creates after the post-quantum floor (#2618)', () =>
         )
         .get(USER)
     ).toEqual({ n: 0 });
+  });
+
+  it('waits for every upload before it cleans up, leaving no object untracked (#2622)', async () => {
+    // Re-check 2, finding 1: one asset's put fails while another is still
+    // in flight. Cleanup must not run, and drop records, before that one
+    // has landed, or its bytes stay in R2 with nothing to remove them.
+    const { srv } = await classical();
+    const before = storedProjectObjects(srv);
+    const slow = deferred();
+    let assetPuts = 0;
+    let slowStarted = false;
+    const { put } = srv.bucket;
+    srv.bucket.put = vi.fn(
+      async (key: string, value: ArrayBuffer | Uint8Array) => {
+        if (key.includes('/assets/')) {
+          assetPuts += 1;
+          if (assetPuts === 1) throw new Error('R2 put failed');
+          slowStarted = true;
+          await slow.promise;
+        }
+        srv.bucket.objects.set(key, new Uint8Array(value).slice().buffer);
+      }
+    );
+    try {
+      const pending = srv.call('POST', '/api/projects', {
+        user: USER,
+        body: importedCreateBody()
+      });
+      await vi.waitFor(() => expect(slowStarted).toBe(true));
+      // Long enough for a cleanup that does not wait to finish.
+      await settle();
+      slow.resolve();
+      const response = await pending;
+      expect(response.status).toBeGreaterThanOrEqual(500);
+      await settle();
+    } finally {
+      srv.bucket.put = put;
+    }
+    expect(assetPuts).toBe(2);
+    expect(projectCount(srv)).toBe(0);
+    expect(untracked(srv, before)).toEqual([]);
+  });
+
+  it('commits nothing once the sweep reclaimed its upload, and the sweep never deletes a committed object (#2622)', async () => {
+    // Re-check 2, finding 2: the request stalls between its upload and
+    // its batch for longer than the sweep's grace; the sweep reclaims the
+    // document. The batch must then fail rather than commit a head on
+    // missing bytes.
+    const { drainPendingObjects } =
+      await import('@openzcad/cloudflare-adapters');
+    const { srv } = await classical();
+    const stall = deferred();
+    let stored = false;
+    const { put } = srv.bucket;
+    srv.bucket.put = vi.fn(
+      async (key: string, value: ArrayBuffer | Uint8Array) => {
+        srv.bucket.objects.set(key, new Uint8Array(value).slice().buffer);
+        if (key.includes('/documents/')) {
+          stored = true;
+          await stall.promise;
+        }
+      }
+    );
+    try {
+      const pending = srv.call('POST', '/api/projects', {
+        user: USER,
+        body: createBody()
+      });
+      await vi.waitFor(() => expect(stored).toBe(true));
+      // An hour on: the sweep takes the stalled write's record.
+      srv.db.prepare('UPDATE r2_pending_objects SET created_at = 0').run();
+      await drainPendingObjects(
+        srv.env.DB as D1Database,
+        { 'project-storage': srv.bucket as never },
+        null,
+        { olderThanMs: 60 * 60 * 1000 }
+      );
+      expect(storedProjectObjects(srv)).toEqual([]);
+      stall.resolve();
+      const response = await pending;
+      const text = await response.text();
+      expect(response.status, text).toBe(503);
+      expect(JSON.parse(text)).toMatchObject({
+        code: 'PROJECT_STORAGE_CLEANUP_PENDING'
+      });
+    } finally {
+      srv.bucket.put = put;
+    }
+    expect(projectCount(srv)).toBe(0);
+
+    // A write that commits first keeps its objects through a later sweep.
+    const created = await srv.call('POST', '/api/projects', {
+      user: USER,
+      body: createBody()
+    });
+    expect(created.status).toBe(201);
+    const kept = storedProjectObjects(srv);
+    expect(kept.length).toBeGreaterThan(0);
+    srv.db.prepare('UPDATE r2_pending_objects SET created_at = 0').run();
+    await drainPendingObjects(
+      srv.env.DB as D1Database,
+      { 'project-storage': srv.bucket as never },
+      null,
+      { olderThanMs: 60 * 60 * 1000 }
+    );
+    expect(storedProjectObjects(srv)).toEqual(kept);
+  });
+
+  it('uploads nothing for an account erased while its create was in flight (#2622)', async () => {
+    // Re-check 2, finding 3: the create authenticated before a full account
+    // deletion finished; by its first pending record the users row is gone.
+    const { srv } = await classical();
+    const push = srv.statements.push.bind(srv.statements);
+    let armed = true;
+    srv.statements.push = (...sql: string[]) => {
+      if (
+        armed &&
+        sql.some((text) =>
+          text.includes('SELECT COUNT(*) AS project_count FROM projects')
+        )
+      ) {
+        armed = false;
+        srv.db.exec('PRAGMA foreign_keys = OFF');
+        srv.db.prepare('DELETE FROM users WHERE id = ?').run(USER);
+        srv.db.exec('PRAGMA foreign_keys = ON');
+      }
+      return push(...sql);
+    };
+    vi.mocked(srv.bucket.put).mockClear();
+    try {
+      const response = await srv.call('POST', '/api/projects', {
+        user: USER,
+        body: createBody()
+      });
+      expect(armed).toBe(false);
+      expect(response.status).toBe(401);
+      expect(await response.json()).toMatchObject({ code: 'AUTH_REQUIRED' });
+    } finally {
+      srv.statements.push = push;
+    }
+    expect(vi.mocked(srv.bucket.put).mock.calls).toEqual([]);
+    expect(storedProjectObjects(srv)).toEqual([]);
+    expect(projectCount(srv)).toBe(0);
+  });
+
+  it('stores a preference across a device-list append that keeps the key, and refuses one a rotation overtook (#2622)', async () => {
+    // Re-check 2, finding 4: another device appends between the check and
+    // the write. The same key is no reason to refuse (nor to answer 401);
+    // a rotation is, with the retryable stale-key answer.
+    const { srv, account } = await classical();
+    await recordFloor(srv, account);
+    const lands = async (rotate: boolean) => {
+      const head = (
+        srv.db
+          .prepare(
+            'SELECT MAX(sequence) AS head FROM e2ee_device_list_entries WHERE user_id = ?'
+          )
+          .get(USER) as { head: number }
+      ).head;
+      const appended = await appendPq(
+        srv,
+        account,
+        await nextPqEntry(account, { rotate })
+      );
+      expect(appended.status, await appended.clone().text()).toBe(200);
+      const rows = srv.db
+        .prepare(
+          'SELECT * FROM e2ee_device_list_entries WHERE user_id = ? AND sequence > ?'
+        )
+        .all(USER, head) as Record<string, string | number>[];
+      srv.db
+        .prepare(
+          'DELETE FROM e2ee_device_list_entries WHERE user_id = ? AND sequence > ?'
+        )
+        .run(USER, head);
+      return () => {
+        for (const row of rows) {
+          srv.db
+            .prepare(
+              `INSERT INTO e2ee_device_list_entries
+                 (user_id, generation, sequence, entry, signature, entry_hash, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`
+            )
+            .run(
+              row.user_id!,
+              row.generation!,
+              row.sequence!,
+              row.entry!,
+              row.signature!,
+              row.entry_hash!,
+              row.created_at!
+            );
+        }
+      };
+    };
+    const putRacing = async (
+      land: () => void,
+      body: ReturnType<typeof preferenceBody>
+    ) => {
+      const push = srv.statements.push.bind(srv.statements);
+      let armed = true;
+      srv.statements.push = (...sql: string[]) => {
+        if (
+          armed &&
+          sql.some((text) =>
+            text.includes('INSERT INTO e2ee_project_preferences')
+          )
+        ) {
+          armed = false;
+          land();
+        }
+        return push(...sql);
+      };
+      try {
+        const write = await srv.call('PUT', PREFERENCES, { user: USER, body });
+        expect(armed).toBe(false);
+        return write;
+      } finally {
+        srv.statements.push = push;
+      }
+    };
+
+    const key = await currentKey(srv);
+    const same = await putRacing(
+      await lands(false),
+      preferenceBody(1, false, key)
+    );
+    expect(same.status, await same.clone().text()).toBe(200);
+
+    const rotated = await putRacing(
+      await lands(true),
+      preferenceBody(2, false, await currentKey(srv))
+    );
+    expect(rotated.status).toBe(409);
+    expect(await rotated.json()).toMatchObject({
+      code: PQ_PREFERENCE_KEY_STALE_CODE
+    });
+    expect(
+      (
+        srv.db
+          .prepare(
+            'SELECT sequence FROM e2ee_project_preferences WHERE user_id = ?'
+          )
+          .get(USER) as { sequence: number }
+      ).sequence
+    ).toBe(1);
   });
 });
