@@ -2708,6 +2708,31 @@ from here to Per-credential migration are the stage (b) working design.
 4. **Historical-unlock reach by K₁ reachability.** The historical-unlock
    rule and its test must be stated by K₁ reachability, including
    reachable archives, not by floor time.
+   **Resolved (wave 4B, `apps/web/src/lib/e2ee/pqSwitch.ts`).** An
+   un-migrated credential's historical unlock opens only its retained
+   Seal 1 `account-key` record, checked against the historical wrap the
+   floor names and the last pre-floor entry's commitment, and never its
+   `identity-key`. What it reaches is closed under these rules, and
+   nothing else:
+   - **Account keys:** K₁ and every older key, by walking
+     `previous-account-key` downward (each replaced key is wrapped under
+     its successor). K₂ and every later key are never reachable
+     (`reachableFromHistorical`).
+   - **Epoch keys:** every key epoch with a `project-key` wrap under a
+     reachable account key. A wrap under K₂ or later is never opened.
+   - **Archives:** the key archive of a reached epoch, opened with that
+     epoch's key, reaches the earlier epochs it carries, repeated to a
+     fixed point. So an epoch with no wrap of its own (or only one under
+     K₂) is reached when a reached epoch's archive carries it.
+   - **Versions:** every version under a reached epoch, including one
+     saved after the floor in such an epoch.
+
+   An epoch processed after the floor is wrapped under K₂ only, and
+   archives carry only earlier epochs, so it is unreachable whatever its
+   time. The unlock is read-only: it opens no rejoin PSK and wraps
+   nothing, and `wrapEpochKeys` refuses a historical account. Tests:
+   `test/e2ee-pq-switch.test.ts` (an archive reachable only through K₁;
+   an epoch under K₂ whose archive is never opened).
 5. **Recovery key first.** The switch must verify the recovery key
    **before** catch-up, so an account without it changes no project
    state.
