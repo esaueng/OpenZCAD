@@ -802,11 +802,16 @@ async function loadAccount(
   const pqReady = await isE2eePqKeyStorageReady(db);
   // And a version 2 transition with the identity it replaced, once 0075 is.
   const pqIdentity = pqReady && (await isE2eePqIdentityColumnsReady(db));
-  // The generation a version 2 transition of the current one replaced, or
-  // NULL (no rows) when it has none.
-  const replacedGeneration = `(SELECT generation - 1 FROM e2ee_identities
-    WHERE user_id = ? AND pq_transition_signature IS NOT NULL
-      AND generation = ${currentGeneration})`;
+  // Every retained generation the current one is reached from by version 2
+  // transitions alone (none when the current one has no such transition):
+  // a client marked at any of them walks those transitions, one per
+  // replacement, to the current identity.
+  const replacedGenerations = `(SELECT p.generation FROM e2ee_identities p
+    WHERE p.user_id = ? AND p.generation < ${currentGeneration}
+      AND NOT EXISTS (SELECT 1 FROM e2ee_identities q
+                      WHERE q.user_id = p.user_id
+                        AND q.generation > p.generation
+                        AND q.pq_transition_signature IS NULL))`;
   const [
     identityResult,
     entryResult,
@@ -878,16 +883,17 @@ async function loadAccount(
       ? [
           db
             .prepare(
-              `SELECT sequence, entry, signature FROM e2ee_device_list_entries
-               WHERE user_id = ? AND generation = ${replacedGeneration}
-               ORDER BY sequence`
+              `SELECT generation, sequence, entry, signature
+               FROM e2ee_device_list_entries
+               WHERE user_id = ? AND generation IN ${replacedGenerations}
+               ORDER BY generation, sequence`
             )
             .bind(userId, userId, userId),
           db
             .prepare(
-              `SELECT key_hash, record FROM e2ee_pq_public_keys
-               WHERE user_id = ? AND generation = ${replacedGeneration}
-               ORDER BY key_hash`
+              `SELECT generation, key_hash, record FROM e2ee_pq_public_keys
+               WHERE user_id = ? AND generation IN ${replacedGenerations}
+               ORDER BY generation, key_hash`
             )
             .bind(userId, userId, userId)
         ]
@@ -933,35 +939,68 @@ async function loadAccount(
       });
     }
   }
-  // The identity a version 2 transition replaced, for a marked client's
-  // `checkPqIdentityReplacement` (its full chain and PQ key records).
-  const replacedIdentity = current.pq_transition_signature
-    ? previous.find((row) => row.generation === current.generation - 1)
-    : undefined;
-  const replaced: E2eeReplacedIdentityRecord | null =
-    replacedIdentity && replacedEntryResult && replacedKeyResult
-      ? {
-          generation: replacedIdentity.generation,
-          identityKey: replacedIdentity.identity_key,
-          entries: (
-            (replacedEntryResult.results ?? []) as {
-              sequence: number;
-              entry: string;
-              signature: string;
-            }[]
-          ).map((row) => ({
-            sequence: row.sequence,
-            entry: row.entry,
-            signature: row.signature
-          })),
-          pqKeys: (
-            (replacedKeyResult.results ?? []) as {
-              key_hash: string;
-              record: string;
-            }[]
-          ).map((row) => ({ keyHash: row.key_hash, record: row.record }))
+  // The identities version 2 transitions replaced, for a marked client's
+  // `checkPqIdentityReplacement`: each one's full chain and PQ key records,
+  // and the transition that replaced it (stored on the next generation).
+  const replacedEntries = (replacedEntryResult?.results ?? []) as {
+    generation: number;
+    sequence: number;
+    entry: string;
+    signature: string;
+  }[];
+  const replacedKeys = (replacedKeyResult?.results ?? []) as {
+    generation: number;
+    key_hash: string;
+    record: string;
+  }[];
+  const replacedRecord = (row: IdentityRow): E2eeReplacedIdentityRecord => ({
+    generation: row.generation,
+    identityKey: row.identity_key,
+    entries: replacedEntries
+      .filter((entry) => entry.generation === row.generation)
+      .map((entry) => ({
+        sequence: entry.sequence,
+        entry: entry.entry,
+        signature: entry.signature
+      })),
+    pqKeys: replacedKeys
+      .filter((key) => key.generation === row.generation)
+      .map((key) => ({ keyHash: key.key_hash, record: key.record }))
+  });
+  const rows = [current, ...previous];
+  const replacements: E2eeReplacedIdentityRecord[] = [];
+  if (current.pq_transition_signature && replacedEntryResult) {
+    // Newest first: stop at the first generation not reached by a v2
+    // transition (or one no longer retained).
+    for (let generation = current.generation - 1; ; generation -= 1) {
+      const row = previous.find((r) => r.generation === generation);
+      const next = rows.find((r) => r.generation === generation + 1);
+      if (
+        !row ||
+        !next?.pq_transition_statement ||
+        !next.pq_transition_signature ||
+        !replacedEntries.some((entry) => entry.generation === generation)
+      ) {
+        break;
+      }
+      replacements.unshift({
+        ...replacedRecord(row),
+        replacedBy: {
+          statement: next.pq_transition_statement,
+          signature: next.pq_transition_signature
         }
-      : null;
+      });
+    }
+  }
+  const replacedIdentity = replacements.at(-1);
+  const replaced: E2eeReplacedIdentityRecord | null = replacedIdentity
+    ? {
+        generation: replacedIdentity.generation,
+        identityKey: replacedIdentity.identityKey,
+        entries: replacedIdentity.entries,
+        pqKeys: replacedIdentity.pqKeys
+      }
+    : null;
   const currentRecord: E2eeIdentityRecord = {
     generation: current.generation,
     identityKey: current.identity_key,
@@ -1013,7 +1052,7 @@ async function loadAccount(
           }
         }
       : {}),
-    ...(replaced ? { replaced } : {})
+    ...(replaced ? { replaced, replacements } : {})
   };
   return { current: currentRecord, previous: previousRecords };
 }
@@ -1057,10 +1096,34 @@ async function writeGeneration(
   const now = new Date().toISOString();
   const previousHead = input.previousHead;
   const auth = db.authorization;
-  const guard = {
+  // The entry lands only beside this request's own identity row (its
+  // `created_at`), not another request's for the same key.
+  const identityGuard = {
     sql: `EXISTS (SELECT 1 FROM e2ee_identities
-                  WHERE user_id = ? AND generation = ? AND identity_key = ?) AND ${auth.sql}`,
-    binds: [userId, input.generation, input.identityKeyText, ...auth.binds]
+                  WHERE user_id = ? AND generation = ? AND identity_key = ?
+                    AND created_at = ?) AND ${auth.sql}`,
+    binds: [userId, input.generation, input.identityKeyText, now, ...auth.binds]
+  };
+  // Every later write lands only if this request's identity and first
+  // entry did, and while that entry is still the head: a delayed copy of
+  // the request (whose inserts changed no rows) must not restore its
+  // wraps over a list that moved on, such as a rotation's.
+  const guard = {
+    sql: `${identityGuard.sql}
+          AND EXISTS (SELECT 1 FROM e2ee_device_list_entries
+                      WHERE user_id = ? AND generation = ? AND sequence = 0
+                        AND entry_hash = ? AND created_at = ?)
+          AND NOT EXISTS (SELECT 1 FROM e2ee_device_list_entries
+                          WHERE user_id = ? AND generation = ? AND sequence > 0)`,
+    binds: [
+      ...identityGuard.binds,
+      userId,
+      input.generation,
+      input.entryHash,
+      now,
+      userId,
+      input.generation
+    ]
   };
   const statements: D1PreparedStatement[] = [
     db
@@ -1111,7 +1174,7 @@ async function writeGeneration(
       .prepare(
         `INSERT INTO e2ee_device_list_entries
            (user_id, generation, sequence, entry, signature, entry_hash, created_at)
-         SELECT ?, ?, 0, ?, ?, ?, ? WHERE ${guard.sql}
+         SELECT ?, ?, 0, ?, ?, ?, ? WHERE ${identityGuard.sql}
            AND NOT EXISTS (SELECT 1 FROM e2ee_device_list_entries
                            WHERE user_id = ? AND generation = ?)`
       )
@@ -1122,7 +1185,7 @@ async function writeGeneration(
         input.signatureText,
         input.entryHash,
         now,
-        ...guard.binds,
+        ...identityGuard.binds,
         userId,
         input.generation
       ),
@@ -1924,13 +1987,55 @@ async function handleAppend(
       }
     }
   }
+  // A target migrated before migration 0075 stored the ML-DSA seed (a
+  // floor accepted by #2611 kept only the wraps it then supported) has
+  // none: a later version 4 append may add that one wrap, once, to a target
+  // the entry lists with its ML-KEM key. The batch inserts it only while
+  // the target still has none.
+  const seedRepairs = new Set<string>();
+  const offeredSeeds = wraps.filter(
+    (w) =>
+      w.purpose === 'identity-pq-key' &&
+      !keyedTargets.some((target) => target.targetId === w.targetId)
+  );
+  if (pqEntry && offeredSeeds.length > 0) {
+    await requirePqIdentityStorage(db);
+    const held = new Set(
+      (
+        (
+          await db
+            .prepare(
+              `SELECT target_id FROM e2ee_key_wraps
+               WHERE user_id = ? AND generation = ? AND purpose = 'identity-pq-key'`
+            )
+            .bind(userId, current.generation)
+            .all<{ target_id: string }>()
+        ).results ?? []
+      ).map((row) => row.target_id)
+    );
+    for (const wrap of offeredSeeds) {
+      const target = pqEntry.unlockTargets.find(
+        (t) => t.targetId === wrap.targetId
+      );
+      if (!target?.mlKemKeyHash) {
+        invalid(
+          `The ML-DSA seed is sealed only to a migrated unlock target (${wrap.targetId})`
+        );
+      }
+      if (held.has(wrap.targetId)) {
+        invalid(`${wrap.targetId} already holds the identity's ML-DSA seed`);
+      }
+      seedRepairs.add(wrap.targetId);
+    }
+  }
   if (
     wraps.some(
       (w) =>
         (w.purpose === 'identity-key' ||
           w.purpose === 'identity-pq-key' ||
           w.purpose === 'unlock-target-key') &&
-        !keyedTargets.some((target) => target.targetId === w.targetId)
+        !keyedTargets.some((target) => target.targetId === w.targetId) &&
+        !(w.purpose === 'identity-pq-key' && seedRepairs.has(w.targetId))
     )
   ) {
     invalid(
@@ -2115,7 +2220,21 @@ async function handleAppend(
         list.head.sequence,
         wrap,
         now,
-        checkedKey
+        wrap.purpose === 'identity-pq-key' && seedRepairs.has(wrap.targetId)
+          ? {
+              sql: `${checkedKey.sql}
+                    AND NOT EXISTS (SELECT 1 FROM e2ee_key_wraps
+                                    WHERE user_id = ? AND generation = ?
+                                      AND purpose = 'identity-pq-key'
+                                      AND target_id = ?)`,
+              binds: [
+                ...checkedKey.binds,
+                userId,
+                current.generation,
+                wrap.targetId
+              ]
+            }
+          : checkedKey
       )
     ),
     ...(history ? [insertHistory(db, userId, history, now, guard)] : []),
@@ -2515,7 +2634,8 @@ function randomApprovalId(): string {
 async function handleCreateApproval(
   db: WriteDatabase,
   userId: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  pqSwitchOpen: boolean
 ): Promise<E2eeApprovalRecord> {
   if (!isId(body.deviceId)) invalid('deviceId is not an id');
   if (!isApprovalLabel(body.label))
@@ -2537,7 +2657,12 @@ async function handleCreateApproval(
   // exchange, answered only by a version 3 grant. An account past its floor
   // takes no classical request, which could never be answered.
   const pqKeys = await parseApprovalPqKeys(body);
-  if (pqKeys) await requirePqIdentityStorage(db);
+  if (pqKeys) {
+    await requirePqIdentityStorage(db);
+    // Storing and relaying a device's PQ keys prepares the switch: only
+    // where it is open, or for an account that already switched.
+    await requirePqSwitchOpen(db, userId, pqSwitchOpen);
+  }
   if (!(await currentIdentity(db, userId))) {
     refuse(409, 'E2EE_NOT_SET_UP', 'Encryption keys are not set up yet.');
   }
@@ -2594,13 +2719,21 @@ async function handleCreateApproval(
     );
   }
   const id = randomApprovalId();
+  // A classical request lands only while the account has no floor: one
+  // that commits after the check above could never be answered.
+  const floorFence = pqKeys
+    ? { sql: '1 = 1', binds: [] as string[] }
+    : (() => {
+        const past = pastFloorSql(userId);
+        return { sql: `NOT ${past.sql}`, binds: past.binds };
+      })();
   const inserted = await db
     .prepare(
       `INSERT INTO e2ee_device_approvals
          (id, user_id, device_id, label, signing_key, unlock_key, commitment,
           state, created_at, expires_at${pqKeys ? ', ml_kem_key, ml_dsa_key' : ''})
        SELECT ?, ?, ?, ?, ?, ?, ?, 'requested', ?, ?${pqKeys ? ', ?, ?' : ''}
-       WHERE ${db.authorization.sql}
+       WHERE ${db.authorization.sql} AND ${floorFence.sql}
          AND (SELECT COUNT(*) FROM e2ee_device_approvals
               WHERE user_id = ? AND state <> 'completed' AND expires_at > ?) < ?
          AND (SELECT COUNT(*) FROM e2ee_device_approvals
@@ -2618,6 +2751,7 @@ async function handleCreateApproval(
       new Date(nowMs + APPROVAL_TTL_MS).toISOString(),
       ...(pqKeys ? [pqKeys.mlKemKey, pqKeys.mlDsaKey] : []),
       ...db.authorization.binds,
+      ...floorFence.binds,
       userId,
       now,
       MAX_OPEN_APPROVALS,
@@ -2627,6 +2761,9 @@ async function handleCreateApproval(
     )
     .run();
   if ((inserted.meta?.changes ?? 0) !== 1) {
+    if (!pqKeys && (await accountPastFloor(db, userId))) {
+      refuseClassicalApprovalRequest();
+    }
     refuse(
       429,
       'E2EE_APPROVAL_RATE_LIMITED',
@@ -3562,7 +3699,12 @@ export async function handleE2eeRequest(
     if (pathname === '/api/e2ee/approvals') {
       if (method === 'POST') {
         return json(
-          await handleCreateApproval(db, userId, await readBody(request)),
+          await handleCreateApproval(
+            db,
+            userId,
+            await readBody(request),
+            pqSwitchEnabled
+          ),
           201
         );
       }

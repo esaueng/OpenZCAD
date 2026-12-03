@@ -20,6 +20,7 @@ import {
   deviceKeysHash,
   deviceListEntryHash,
   exportPublicKey,
+  fromBase64Url,
   generateEncryptionKeyPair,
   generateSigningKeyPair,
   generateSymmetricKey,
@@ -38,6 +39,7 @@ import {
   signHybridDeviceApprovalGrant,
   signHybridIdentityTransition,
   signPqDeviceListEntry,
+  verifyPqDeviceList,
   type HybridDeviceApprovalGrant,
   type HybridIdentityTransition,
   type HybridSigningKey,
@@ -57,6 +59,7 @@ import {
   sqliteD1
 } from './support/sqlite-d1';
 import {
+  accepted,
   announceAll,
   appendPq,
   contactsChain,
@@ -1409,4 +1412,355 @@ describe('D1 bound parameters at the largest allowed lists', () => {
       D1_MAX_BOUND_PARAMETERS
     );
   }, 180_000);
+});
+
+// --- Review round 1 --------------------------------------------------------------
+
+/**
+ * A server whose D1 runs `beforeWrite` (once set) ahead of each write: a
+ * batch, or a statement's `run`. A test lands another request there, between
+ * a request's checks and its write.
+ */
+function hookedServer(env: Record<string, unknown> = PQ_SWITCH_OPEN) {
+  const db = migratedDatabase();
+  const base = sqliteD1(db);
+  const hook: { beforeWrite?: (sql: string) => Promise<void> } = {};
+  const originals = new WeakMap<D1PreparedStatement, D1PreparedStatement>();
+  const queries = new WeakMap<D1PreparedStatement, string>();
+  const wrap = (
+    sql: string,
+    statement: D1PreparedStatement
+  ): D1PreparedStatement => {
+    const wrapped = {
+      bind: (...values: unknown[]) => wrap(sql, statement.bind(...values)),
+      first: () => statement.first(),
+      all: () => statement.all(),
+      run: async () => {
+        await hook.beforeWrite?.(sql);
+        return statement.run();
+      }
+    } as unknown as D1PreparedStatement;
+    originals.set(wrapped, statement);
+    queries.set(wrapped, sql);
+    return wrapped;
+  };
+  const DB = {
+    prepare: (sql: string) => wrap(sql, base.prepare(sql)),
+    batch: async (statements: D1PreparedStatement[]) => {
+      await hook.beforeWrite?.(
+        statements.map((s) => queries.get(s) ?? '').join('\n')
+      );
+      return base.batch(statements.map((s) => originals.get(s) ?? s));
+    }
+  };
+  const srv = newServer([], db, { ...env, DB });
+  return { srv, hook };
+}
+
+const classicalRequest = async () => ({
+  deviceId: 'dev_new',
+  label: 'New device',
+  signingKey: toBase64Url(
+    await exportPublicKey((await generateSigningKeyPair(false)).publicKey)
+  ),
+  unlockKey: toBase64Url(
+    await exportPublicKey((await generateEncryptionKeyPair()).publicKey)
+  )
+});
+
+const approvalCount = (srv: Server) =>
+  srv.db
+    .prepare(
+      'SELECT COUNT(*) AS n FROM e2ee_device_approvals WHERE user_id = ?'
+    )
+    .get(USER);
+
+describe('review round 1', () => {
+  it('lands nothing from a delayed copy of a setup another copy already made', async () => {
+    const { srv, hook } = hookedServer();
+    srv.db
+      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, NULL, ?)')
+      .run('user_fresh', '2026-12-01T00:00:00.000Z');
+    const body = genesisBody(await pqGenesis('user_fresh'));
+    const setup = () =>
+      srv.call('POST', '/api/e2ee/setup', { user: 'user_fresh', body });
+    const moved = fromBase64Url(seal2Placeholder());
+    moved[100] = 7;
+    const wraps = () =>
+      srv.db
+        .prepare(
+          `SELECT purpose, target_id, key_sequence, wrapped, updated_at
+           FROM e2ee_key_wraps WHERE user_id = ? ORDER BY purpose, target_id`
+        )
+        .all('user_fresh') as { purpose: string; wrapped: string }[];
+    let afterFirst: ReturnType<typeof wraps> = [];
+    hook.beforeWrite = async (sql) => {
+      if (!sql.includes('INSERT INTO e2ee_identities')) return;
+      hook.beforeWrite = undefined;
+      // The first copy lands, then the account moves on: its account-key
+      // wraps are replaced (as a rotation does).
+      await expectOk(await setup(), 201);
+      srv.db
+        .prepare(
+          `UPDATE e2ee_key_wraps SET wrapped = ?, key_sequence = 1
+           WHERE user_id = ? AND purpose = 'account-key'`
+        )
+        .run(toBase64Url(moved), 'user_fresh');
+      afterFirst = wraps();
+    };
+    // This copy passed its checks before the other landed.
+    await expectRefused(await setup(), 409, 'E2EE_ALREADY_SET_UP');
+    expect(hook.beforeWrite).toBeUndefined();
+    expect(afterFirst.length).toBeGreaterThan(0);
+    expect(wraps()).toEqual(afterFirst);
+    expect(afterFirst.filter((w) => w.purpose === 'account-key')).toEqual([
+      expect.objectContaining({ wrapped: toBase64Url(moved) }),
+      expect.objectContaining({ wrapped: toBase64Url(moved) })
+    ]);
+  });
+
+  it('lets a later append seal the ML-DSA seed to a target migrated without it', async () => {
+    const { srv, pq } = await switched();
+    // As a floor accepted before migration 0075 left it: migrated, without
+    // the seed.
+    srv.db
+      .prepare(
+        `DELETE FROM e2ee_key_wraps
+         WHERE user_id = ? AND purpose = 'identity-pq-key' AND target_id = 'rk_1'`
+      )
+      .run(USER);
+    const seed = (wrapped = seal2Placeholder()) => ({
+      purpose: 'identity-pq-key',
+      targetId: 'rk_1',
+      wrapped
+    });
+    const repair = async (
+      deviceId: string,
+      extra: { purpose: string; targetId: string; wrapped: string }[]
+    ) => {
+      const { entry, device } = await certifyingEntry(pq, deviceId);
+      const { body, signed } = await pqAppendBody(pq, entry, {
+        pqKeys: [mlDsaRecord(device.mlDsa), mlKemRecord(device.mlKem)]
+      });
+      const response = await srv.call('POST', '/api/e2ee/device-list', {
+        user: USER,
+        body: { ...body, wraps: [...(body.wraps as object[]), ...extra] }
+      });
+      if (response.status === 200) accepted(pq, entry, signed);
+      return response;
+    };
+    // Only to an unlock target (a device is not one).
+    expect(
+      await expectRefused(
+        await repair('dev_x', [{ ...seed(), targetId: 'dev_a' }]),
+        400
+      )
+    ).toContain('identity-pq-key wrap');
+    // Sealed by Seal 2 only.
+    await expectRefused(
+      await repair('dev_x', [seed(seal1Placeholder())]),
+      409,
+      'E2EE_PQ_SEAL_REQUIRED'
+    );
+    await expectOk(await repair('dev_x', [seed()]));
+    // The recovery credential now opens every key it needs: the account
+    // key, the identity and its ML-DSA seed.
+    const served = await account(srv);
+    expect(
+      served.current?.wraps
+        .filter((w) => w.targetId === 'rk_1')
+        .map((w) => w.purpose)
+        .sort()
+    ).toEqual([
+      'account-key',
+      'identity-key',
+      'identity-pq-key',
+      'unlock-target-key'
+    ]);
+    // Once only: a target holding the seed takes no other.
+    const other = fromBase64Url(seal2Placeholder());
+    other[100] = 9;
+    expect(
+      await expectRefused(
+        await repair('dev_y', [seed(toBase64Url(other))]),
+        400
+      )
+    ).toContain("already holds the identity's ML-DSA seed");
+    expect(
+      served.current?.wraps.find((w) => w.purpose === 'identity-pq-key')
+        ?.wrapped
+    ).toBe(seal2Placeholder());
+    expect(
+      (await account(srv)).current?.wraps.find(
+        (w) => w.purpose === 'identity-pq-key'
+      )?.wrapped
+    ).toBe(seal2Placeholder());
+  });
+
+  it('serves every transition a client marked two replacements back walks to the current identity', async () => {
+    const { srv, pq } = await switched();
+    const replace = (body: Record<string, unknown>) =>
+      srv.call('POST', '/api/e2ee/identity', { user: USER, body });
+    // Generation 1 → 2.
+    const second = await pqGenesis(USER, {
+      replaces: pq.identityRaw,
+      device: pq.devices.get('dev_a')
+    });
+    await expectOk(
+      await replace(
+        await replacementBody(
+          pq,
+          second,
+          await hybridTransition(pq, second, 'identity')
+        )
+      )
+    );
+    // Generation 2 → 3, by generation 2's identity pair.
+    const asAccount = {
+      identityRaw: second.identityRaw,
+      hybrid: second.hybrid,
+      identityMlDsa: second.identityMlDsa
+    } as unknown as PqAccount;
+    const third = await pqGenesis(USER, {
+      replaces: second.identityRaw,
+      device: pq.devices.get('dev_a')
+    });
+    await expectOk(
+      await replace({
+        generation: 3,
+        ...genesisBody(third),
+        transition: await (async () => {
+          const signed = await hybridTransition(asAccount, third, 'identity', {
+            oldIdentityKeyHash: await publicKeyHash(second.identityRaw)
+          });
+          return {
+            statement: toBase64Url(signed.statement),
+            signature: toBase64Url(signed.signature)
+          };
+        })(),
+        history: {
+          generation: 2,
+          keySequence: 0,
+          wrapped: toBase64Url(Object.assign(new Uint8Array(41), { 0: 2 }))
+        }
+      })
+    );
+    const current = (await account(srv)).current!;
+    expect(current.generation).toBe(3);
+    const steps = current.replacements!;
+    expect(steps.map((step) => step.generation)).toEqual([1, 2]);
+    expect(steps[1]!.replacedBy).toEqual(current.transition);
+    // `replaced` stays the newest step, without its transition.
+    const { replacedBy: _, ...newest } = steps[1]!;
+    expect(current.replaced).toEqual(newest);
+
+    // A client still marked at generation 1 walks both transitions.
+    const chainOf = (entries: { entry: string; signature: string }[]) =>
+      entries.map((e) => ({
+        entry: fromBase64Url(e.entry),
+        signature: fromBase64Url(e.signature)
+      }));
+    const statementOf = (record: { statement: string; signature: string }) => ({
+      statement: fromBase64Url(record.statement),
+      signature: fromBase64Url(record.signature)
+    });
+    const markedAtOne = (
+      await verifyPqDeviceList(pq.identityRaw, chainOf(steps[0]!.entries), {
+        identityMlDsaPublicKey: pq.identityMlDsa.publicKey
+      })
+    ).marker!;
+    const atTwo = await verifyPqDeviceList(
+      fromBase64Url(steps[1]!.identityKey),
+      chainOf(steps[1]!.entries),
+      {
+        marker: markedAtOne,
+        identityMlDsaPublicKey: second.identityMlDsa.publicKey,
+        replacement: {
+          transition: statementOf(steps[0]!.replacedBy!),
+          signer: {
+            ecdsaPublicKey: pq.identityRaw,
+            mlDsaPublicKey: pq.identityMlDsa.publicKey
+          }
+        }
+      }
+    );
+    const atThree = await verifyPqDeviceList(
+      fromBase64Url(current.identityKey),
+      chainOf(current.entries),
+      {
+        marker: atTwo.marker!,
+        identityMlDsaPublicKey: third.identityMlDsa.publicKey,
+        replacement: {
+          transition: statementOf(steps[1]!.replacedBy!),
+          signer: {
+            ecdsaPublicKey: second.identityRaw,
+            mlDsaPublicKey: second.identityMlDsa.publicKey
+          }
+        }
+      }
+    );
+    expect(atThree.marker).toBeTruthy();
+    // Skipping the middle step does not verify.
+    await expect(
+      verifyPqDeviceList(
+        fromBase64Url(current.identityKey),
+        chainOf(current.entries),
+        {
+          marker: markedAtOne,
+          identityMlDsaPublicKey: third.identityMlDsa.publicKey,
+          replacement: {
+            transition: statementOf(current.transition!),
+            signer: {
+              ecdsaPublicKey: second.identityRaw,
+              mlDsaPublicKey: second.identityMlDsa.publicKey
+            }
+          }
+        }
+      )
+    ).rejects.toThrow();
+  });
+
+  it('stores no classical request once a floor commits between its check and its insert', async () => {
+    const { srv, hook } = hookedServer();
+    const pq = await seedClassicalAccount(srv.db, USER);
+    await announceAll(srv, pq);
+    const floor = await nextPqEntry(pq, {
+      floor: await floorFor(contactsChain())
+    });
+    hook.beforeWrite = async (sql) => {
+      if (!sql.includes('INSERT INTO e2ee_device_approvals')) return;
+      hook.beforeWrite = undefined;
+      await expectOk(await appendPq(srv, pq, floor));
+    };
+    await expectRefused(
+      await createApproval(srv, await classicalRequest()),
+      400,
+      'E2EE_PQ_FLOOR_HYBRID_REQUIRED'
+    );
+    expect(hook.beforeWrite).toBeUndefined();
+    expect(approvalCount(srv)).toEqual({ n: 0 });
+  });
+
+  it('stores no post-quantum request for an account the switch is closed to', async () => {
+    const srv = newServer([], undefined, { E2EE_PQ_SWITCH_ENABLED: 'false' });
+    await seedClassicalAccount(srv.db, USER);
+    await expectRefused(
+      await createApproval(srv, hybridRequest(await pqDevice('dev_new'))),
+      403,
+      'E2EE_PQ_SWITCH_CLOSED'
+    );
+    expect(approvalCount(srv)).toEqual({ n: 0 });
+    // A classical request is unaffected.
+    await expectOk(await createApproval(srv, await classicalRequest()), 201);
+    // An account that already switched keeps its hybrid requests.
+    const { srv: switchedSrv } = await switched();
+    switchedSrv.env.E2EE_PQ_SWITCH_ENABLED = 'false';
+    await expectOk(
+      await createApproval(
+        switchedSrv,
+        hybridRequest(await pqDevice('dev_new'))
+      ),
+      201
+    );
+  });
 });

@@ -6220,6 +6220,14 @@ export interface E2eeIdentityRecord {
    * and before migration 0075.
    */
   replaced?: E2eeReplacedIdentityRecord;
+  /**
+   * Every retained identity from which version 2 transitions alone lead to
+   * this one, oldest first, each with the transition that replaced it
+   * (`replacedBy`); the newest is `replaced`. A client marked at an older
+   * identity (offline through several replacements) checks one transition
+   * per step. Present exactly when `replaced` is.
+   */
+  replacements?: E2eeReplacedIdentityRecord[];
 }
 
 /** The replaced identity a version 2 transition is checked against. */
@@ -6229,6 +6237,12 @@ export interface E2eeReplacedIdentityRecord {
   /** Oldest first, starting at sequence 0. */
   entries: E2eeDeviceListEntryRecord[];
   pqKeys: E2eePqPublicKeyRecord[];
+  /**
+   * In `replacements` only: the version 2 transition by which the next
+   * generation replaced this one (the newest's is the current identity's
+   * `transition`).
+   */
+  replacedBy?: E2eeSignedStatementRecord;
 }
 
 /**
