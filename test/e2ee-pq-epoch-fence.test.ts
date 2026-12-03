@@ -240,7 +240,8 @@ function insertEntry(
   sequence: number,
   entry: Uint8Array,
   entryHash: Uint8Array,
-  signature: Uint8Array = random(65)
+  signature: Uint8Array = random(65),
+  createdAt = NOW
 ): void {
   db.prepare(
     `INSERT INTO e2ee_device_list_entries
@@ -252,7 +253,7 @@ function insertEntry(
     toBase64Url(entry),
     toBase64Url(signature),
     toHex(entryHash),
-    NOW
+    createdAt
   );
 }
 
@@ -343,8 +344,15 @@ async function refusal(
   };
 }
 
-/** Runs `hook` right before the next batch whose first statement matches. */
-function beforeBatch(srv: Server, pattern: RegExp, hook: () => void): void {
+/**
+ * Runs `hook` right before the next batch whose first statement matches,
+ * with that statement's bindings.
+ */
+function beforeBatch(
+  srv: Server,
+  pattern: RegExp,
+  hook: (bindings: SQLInputValue[]) => void
+): void {
   const db = srv.env.DB as D1Database;
   let fired = false;
   srv.env.DB = {
@@ -356,7 +364,7 @@ function beforeBatch(srv: Server, pattern: RegExp, hook: () => void): void {
       };
       if (!fired && pattern.test(first.sql)) {
         fired = true;
-        hook();
+        hook(first.bindings);
       }
       return db.batch(statements);
     }
@@ -445,6 +453,27 @@ describe('the epoch-wrap fence', () => {
       accountKeyGeneration: 2
     });
     expect(storedProjectKeys(srv, 3)).toEqual([]);
+    // Once the account's other devices stored both wraps of that epoch,
+    // the stale device is answered with them instead.
+    const stored = projectWraps(3, 0).map((w) => ({
+      ...w,
+      accountKeyGeneration: 2
+    }));
+    for (const wrap of stored) {
+      srv.db
+        .prepare(
+          `INSERT INTO e2ee_project_keys
+             (user_id, project_id, key_epoch, purpose, account_key_generation,
+              account_key_sequence, wrapped, created_at)
+           VALUES (?, ?, 3, ?, 2, 0, ?, ?)`
+        )
+        .run(USER, PROJECT, wrap.purpose, wrap.wrapped, NOW);
+    }
+    const answered = await postKeys(srv, 'dev_a', 3, 0);
+    expect(answered.status).toBe(200);
+    expect(((await answered.json()) as { wraps: unknown[] }).wraps).toEqual(
+      stored
+    );
     // A generation that does not exist yet stays malformed.
     const ahead = await srv.call('POST', `/api/e2ee/projects/${PROJECT}/keys`, {
       deviceId: 'dev_a',
@@ -864,6 +893,52 @@ describe('account-key delivery after the floor', () => {
           .get() as { wrapped: string }
       ).wrapped
     ).toBe(toBase64Url(first));
+  });
+
+  it('lets a late copy that shares the landed row deliver no key a rotation replaced since', async () => {
+    const srv = newServer();
+    const devC = await addsDevC();
+    const k2ForDevC = seal1Record();
+    // Both copies carry one signed enrollment and reach D1 in the same
+    // millisecond: the winner's row is the late copy's own as far as its
+    // created_at and signature tell. A rotation then replaces K₁ (key
+    // sequence 0, now in the history) and delivers K₂ to dev_c.
+    beforeBatch(srv, /INSERT INTO e2ee_device_list_entries/, (bindings) => {
+      const createdAt = bindings[6] as string;
+      insertEntry(
+        srv.db,
+        1,
+        devC.signed.entry,
+        devC.hash,
+        devC.signed.signature,
+        createdAt
+      );
+      insertWrap(srv.db, 'account-key', 'dev_c', 1, seal1Record());
+      insertEntry(srv.db, 2, random(64), hash());
+      insertHistory(srv.db, 0);
+      insertWrap(srv.db, 'account-key', 'dev_c', 2, k2ForDevC);
+    });
+    const response = await refusal(
+      await srv.call(
+        'POST',
+        '/api/e2ee/device-list',
+        devC.body([
+          {
+            purpose: 'account-key',
+            targetId: 'dev_c',
+            wrapped: toBase64Url(seal1Record())
+          }
+        ])
+      )
+    );
+    expect(response.status).toBe(409);
+    expect(
+      srv.db
+        .prepare(
+          `SELECT key_sequence, wrapped FROM e2ee_key_wraps WHERE target_id = 'dev_c'`
+        )
+        .get()
+    ).toEqual({ key_sequence: 2, wrapped: toBase64Url(k2ForDevC) });
   });
 
   it('appends normally before the floor, and never replaces a Seal 2 record with Seal 1', async () => {

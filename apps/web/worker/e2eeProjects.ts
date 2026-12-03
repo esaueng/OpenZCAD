@@ -1383,7 +1383,29 @@ async function postWraps(
   const deviceId = idField(body.deviceId, 'deviceId');
   const keyEpoch = uintField(body.keyEpoch, 'keyEpoch', MAX_U32);
   const account = await requireCertifiedDevice(db, userId, deviceId);
-  const wraps = wrapsField(body.wraps, keyEpoch, account);
+  // A refused device (a superseded identity generation, a replaced
+  // account key, or a pending device after the floor) keeps its epoch
+  // material and retries; when the account already holds both wraps of
+  // this epoch (its other devices posted them), there is nothing left to
+  // keep, and the stored wraps are the answer.
+  const storedOr = async (error: unknown): Promise<Response> => {
+    if (!isEpochWrapRefusal(error)) throw error;
+    const stored = (await listWrapRows(db, userId, projectId, keyEpoch)).filter(
+      (wrap) => wrap.keyEpoch === keyEpoch
+    );
+    const allowed = await db
+      .prepare(`SELECT 1 AS ok WHERE ${authorization.sql} AND ${fence.sql}`)
+      .bind(...authorization.binds, ...fence.binds)
+      .first<{ ok: number }>();
+    if (stored.length !== 2 || !allowed) throw error;
+    return json({ wraps: stored } satisfies E2eeProjectKeyUploadResponse);
+  };
+  let wraps: E2eeProjectKeyWrap[];
+  try {
+    wraps = wrapsField(body.wraps, keyEpoch, account);
+  } catch (error) {
+    return storedOr(error);
+  }
   const group = await requireGroup(db, projectId);
   if (
     keyEpoch < group.key_epoch_base ||
@@ -1397,22 +1419,11 @@ async function postWraps(
     );
   }
   // After the floor, only the current account key (never K₁ or older)
-  // wraps an epoch's keys. A refused device keeps its epoch material and
-  // retries; when the account already holds both wraps of this epoch (its
-  // other devices posted them), there is nothing left to keep.
+  // wraps an epoch's keys.
   try {
     await requireEpochWrapKey(db, userId, deviceId, wraps);
   } catch (error) {
-    if (!isEpochWrapRefusal(error)) throw error;
-    const stored = (await listWrapRows(db, userId, projectId, keyEpoch)).filter(
-      (wrap) => wrap.keyEpoch === keyEpoch
-    );
-    const allowed = await db
-      .prepare(`SELECT 1 AS ok WHERE ${authorization.sql} AND ${fence.sql}`)
-      .bind(...authorization.binds, ...fence.binds)
-      .first<{ ok: number }>();
-    if (stored.length !== 2 || !allowed) throw error;
-    return json({ wraps: stored } satisfies E2eeProjectKeyUploadResponse);
+    return storedOr(error);
   }
   const wrapFence = epochWrapFence(userId, wraps);
   const now = new Date().toISOString();

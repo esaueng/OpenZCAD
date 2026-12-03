@@ -1521,6 +1521,27 @@ async function handleAppend(
       ...auth.binds
     ]
   };
+  // A wrap of this append delivers the account key it was checked
+  // against: the key current before it (a non-rotating append delivers
+  // that key), or the fresh one replacing it (a rotation, which records
+  // that key in the history after its wraps). Once a later rotation
+  // replaced that key, or an identity replacement its generation, a copy
+  // of this request that reaches D1 late delivers a superseded key, so
+  // its wraps land nothing even beside an entry row that matches its own.
+  const checkedKey = {
+    sql: `${guard.sql}
+          AND (SELECT MAX(generation) FROM e2ee_identities WHERE user_id = ?) = ?
+          AND NOT EXISTS (SELECT 1 FROM e2ee_account_key_history
+                          WHERE user_id = ? AND generation = ? AND key_sequence = ?)`,
+    binds: [
+      ...guard.binds,
+      userId,
+      current.generation,
+      userId,
+      current.generation,
+      accountKeySequence(list, previous.sequence)
+    ]
+  };
   const revokedIds = list.head.revoked.map((r) => r.id);
   // The projects its cutoffs were checked against must not move before
   // the batch runs; nothing lands if they did.
@@ -1590,7 +1611,7 @@ async function handleAppend(
         list.head.sequence,
         wrap,
         now,
-        guard
+        checkedKey
       )
     ),
     ...(history ? [insertHistory(db, userId, history, now, guard)] : []),
