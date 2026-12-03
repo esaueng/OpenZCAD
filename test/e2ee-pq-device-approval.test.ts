@@ -584,7 +584,7 @@ describe('finishing on the new device', () => {
       statement: grant.statement,
       signature: grant.signature.slice()
     };
-    broken.signature[100] ^= 1;
+    broken.signature[100] = broken.signature[100]! ^ 1;
     await flowError(
       verifyHybridApprovalGrant({ ...base, signed: broken }),
       'grant-invalid'
@@ -757,7 +757,8 @@ describe('device approval with post-quantum keys', () => {
       'invalid-request'
     );
     const { approvals } = await laptop.api.listApprovals();
-    expect(approvals.filter((a) => a.state !== 'canceled')).toEqual([]);
+    // A cancelled request is deleted.
+    expect(approvals).toEqual([]);
     expect((await newDevice.store.loadDevice(USER))?.approval ?? null).toBeNull();
   });
 
