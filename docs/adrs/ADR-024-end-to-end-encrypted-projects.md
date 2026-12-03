@@ -239,9 +239,9 @@ entropy, so no password-hashing library is needed either.
 
 (Amended 2026-12-02: the
 [post-quantum migration](#amendment-2026-12-02-post-quantum-migration)
-specifies the hybrid seal, hybrid signatures and PQ MLS, and adds
+specifies the hybrid seal and hybrid signatures outside MLS, and adds
 `@noble/post-quantum` as a runtime dependency until WebCrypto ships ML-KEM
-and ML-DSA.)
+and ML-DSA. Post-quantum MLS is proposed there and not approved.)
 
 ### Unlock and devices
 
@@ -1225,8 +1225,8 @@ primitive on P-256, SHA-256 and AES-GCM, all native to WebCrypto. The
 mandatory-to-implement X25519/Ed25519 suite (0x0001) is the fallback if a
 library's P-256 path is weaker.
 
-(Amended 2026-12-02: projects move to an ML-KEM-768 + P-256 hybrid suite by
-ReInit; see the
+(Amended 2026-12-02: moving projects to an ML-KEM-768 + P-256 hybrid suite
+by ReInit is proposed, not approved; see the
 [post-quantum migration](#amendment-2026-12-02-post-quantum-migration).)
 
 ### Decision
@@ -2459,6 +2459,46 @@ The new runtime dependency (Primitives, below) still needs the owner's
 sign-off. The pull request that adds this amendment carries the `hold`
 label for that reason.
 
+### Scope and approval
+
+- **Approved (2026-12-02).** These items are approved for implementation,
+  subject to the dependency sign-off above:
+  - **Stage (a):** the primitives and Seal 2.
+  - **Stage (b), narrowed:**
+    - the per-account switch, with ML-KEM and ML-DSA keys on every device
+      and credential;
+    - the PQ floor marker in the device-list chain;
+    - the two-phase switch with its recovery test;
+    - account-key rotation with Seal-2-only delivery;
+    - the historical passkey unlock;
+    - hybrid signatures on device-list entries, identity statements and
+      the other non-MLS signed statements (Hybrid signatures, below).
+
+  Every approved item stands without anything from stage (c). None of them
+  needs a PQ MLS suite, a group transition or a change to how members
+  process MLS messages.
+
+- **Proposed, NOT approved: stage (c).** Everything that touches MLS groups
+  is in
+  [Stage (c): post-quantum MLS — proposed, NOT approved](#stage-c-post-quantum-mls--proposed-not-approved).
+  That includes:
+  - the per-signer signature floor inside MLS groups;
+  - the PQ suite, the group transition and ReInit;
+  - the epoch boundary;
+  - recoverable members and recovery Welcomes;
+  - the refusal of proposals by reference;
+  - share-key rotation tied to the transition.
+
+  That text is the working design. It has open issues, and it needs the MLS
+  spike and a **follow-up amendment with its own independent review**
+  before any implementation.
+
+- **Stages (d) and (e)**, the account-level deletion of Seal 1 records and
+  the retirement of version 1 writes for stage (b) formats, are specified
+  here. They depend on nothing in stage (c), but they are outside the
+  approved scope until approved separately. Their MLS parts belong to
+  stage (c).
+
 ### What is exposed today
 
 The threat is "harvest now, decrypt later". An adversary stores
@@ -2615,8 +2655,8 @@ exist.
 
 ### Hybrid signatures
 
-Every signed statement moves to a hybrid form. Both signatures must verify,
-and neither alone is accepted:
+Every signed statement outside MLS group processing moves to a hybrid form
+in stage (b). Both signatures must verify, and neither alone is accepted:
 
 ```
 u8 2 | 64-byte ECDSA P-256 r ‖ s | 3309-byte ML-DSA-65 signature
@@ -2630,28 +2670,424 @@ u8 2 | 64-byte ECDSA P-256 r ‖ s | 3309-byte ML-DSA-65 signature
 - This follows the separation idea of RFC 10073 (composite ML-DSA). That
   RFC defines X.509 algorithms, not this format.
 
-A signing identity becomes a pair. The identity key gains an ML-DSA-65
-half. Each device signing key gains one, and so does each per-project MLS
-leaf certification. Every statement kind in `devices.ts` `StatementKind`
-moves:
+A signing identity becomes a pair: the identity key gains an ML-DSA-65
+half, and so does each device signing key. In stage (b), these statement
+kinds from `devices.ts` `StatementKind` move:
 
 - device list, identity transition, device approval grant, revocation
-  cutoffs, group reset;
+  cutoffs, group reset (all signed by the identity key);
 - contacts list, sealed contacts list;
 - share delegation, share authority, share link grant, share link
   tombstone, share key wrap, share link forget, share link registration,
   share comment grant;
-- project invitation, invitation acceptance;
-- MLS authority manifest, MLS authority trust, MLS commit submission;
-- the new kinds this amendment adds: PQ key announcement, floor
-  positions, group transition and departure.
+- project invitation, invitation acceptance.
 
-The following also move:
+The new PQ key announcement (stage a) is the one new kind in the approved
+scope. It is signed classically by design, before the floor (Per-account
+switch, below). The other new kinds (floor positions, group transition and
+departure) belong to stage (c).
+
+The following also move in stage (b):
 
 - **Project-envelope and version-log signatures** (`signing.ts`): version
   2 is `u8 2 | u64 signedAt | 64-byte r ‖ s | 3309-byte ML-DSA-65`, over
   `v2 version hybrid signature`. This includes the share-snapshot
   signatures `shareLinks.ts` makes.
+
+**Signatures that stay classical until stage (c).** These are processed as
+part of MLS groups: MLS leaf certifications (`mls/certify.ts`), MLS
+framing signatures, MLS commit submissions, MLS authority manifests and
+MLS authority trust statements.
+
+- They keep version 1 in stage (b), including for accounts past their
+  floor.
+- Members keep checking them as today.
+- Their hybrid forms and the rules for checking them are stage (c)
+  proposals.
+
+The Worker's validators accept the new lengths. Today they check exact
+signature sizes, for example `STATEMENT_SIGNATURE_BYTES` in
+`e2eeDeviceRemoval.ts`. The Worker verifies both halves wherever it verifies
+a signature today. For the stage (b) kinds, readers accept version 1
+signatures only for data that predates the account's PQ floor (below). The
+Worker enforces the same rule on writes.
+
+**Sizes.**
+
+- An ML-DSA-65 public key is 1952 bytes, and an ML-KEM-768 encapsulation
+  key 1184.
+- A device-list entry certifies at most 64 devices and 16 targets
+  (`MAX_DEVICE_LIST_ENTRY_BYTES` = 32 KiB). Carrying full PQ keys would
+  exceed that bound.
+- Device-list format version 4 therefore certifies each PQ public key by
+  its SHA-256 hash in the entry: the identity ML-DSA key, each device's
+  ML-DSA and ML-KEM keys, and each unlock target's ML-KEM key.
+- The keys themselves are stored as content-addressed records that every
+  reader fetches and checks against the hash.
+
+### Per-account switch and the PQ floor
+
+The migration happens per account. There is no server-wide cut-over.
+
+**Before the switch (stage a).**
+
+- Each device on an updated client generates its ML-KEM-768 unlock key
+  and ML-DSA-65 signing key.
+- It publishes a **PQ key announcement**, signed by its existing ECDSA
+  device key.
+- That signature is classical. Pre-switch steps are accepted on classical
+  authentication on the explicit assumption that the switch happens
+  before a CRQC exists. This is why the migration should run early, and
+  it is the main limit for an account that switches late.
+
+**The switch (stage b)** runs on an unlocked device after a recovery-key or
+passkey ceremony, because it needs the identity key. In one device-list
+append it does the following:
+
+1. It generates the identity's ML-DSA-65 half.
+2. It writes the account's first version 4 entry, the **PQ floor**. The
+   entry is hybrid signed by the identity key, and the ECDSA half alone
+   could not have produced it. It certifies the hashes of the identity's
+   ML-DSA key, of every announced device's PQ keys, and of the PQ target
+   key of each credential migrated in this ceremony.
+   - The identity is **extended, not replaced**. Its P-256 key, its
+     `identityKeyHash` and every fingerprint contacts have verified stay
+     valid.
+   - Replacing the identity would make every contact re-verify, force
+     owner re-adds and reissue every share link
+     ([Identity replacement](#identity-replacement)), for no gain: a
+     quantum adversary derives the ECDSA private key from its public key,
+     so rotating it protects nothing.
+   - A version 2 fingerprint covers both halves. Settings offers it for
+     optional re-verification, which is required for full post-quantum
+     assurance against a contact first seen after a CRQC exists.
+3. It **rotates to a fresh account key** K₂.
+   - K₂ is delivered only by Seal 2, and only to devices and targets that
+     have certified PQ keys. **K₂ never has a Seal 1 copy anywhere.**
+   - The old key is kept reachable through `previous-account-key`, which
+     wraps new over old.
+   - From the switch on, no project epoch key or rejoin PSK is wrapped
+     under an account key that has a Seal 1 copy. `wrapEpochKeys` refuses
+     that case. This protects only the wrap. The key inside it is still a
+     classical MLS exporter secret until stage (c), which is not approved.
+4. It seals the identity ECDSA key (`identity-key`) and its ML-DSA seed
+   (`identity-pq-key`) with Seal 2 to each migrated target.
+
+**After the floor:**
+
+- Every account-key delivery path is Seal 2 only. That covers device
+  unlock keys, recovery and passkey targets, and **device approval**.
+- Device approval today seals the account key to the requested device's
+  unlock key before that device is in the signed list (`accountKeys.ts`
+  ~3536). After the floor that request carries the new device's ML-KEM and
+  ML-DSA public keys, and both are bound into the comparison code: a
+  version 2 `deviceKeysHash` covers all four public keys.
+- Every new signature of a stage (b) kind is hybrid. MLS-group signatures
+  keep version 1 (Hybrid signatures, above).
+- New version 1 writes of stage (b) formats (Seal 1 and the stage (b)
+  signature kinds) are refused, by the client and by the Worker.
+
+**What the switch protects, and what it does not.**
+
+- After stage (b), the account-level guarantee covers **account-key
+  delivery**, which is Seal 2 only, and **non-MLS signatures**, which are
+  hybrid only.
+- It does **not** cover project content or MLS membership changes.
+  - Project epoch keys are still exporter secrets of P-256 MLS groups.
+    Someone who harvested a group's Commits and Welcomes can derive them,
+    even though their wraps under K₂ are quantum-safe.
+  - Commits, SelfRemoves, leaf certifications and authority statements
+    stay classically signed.
+  - Both stay classical until stage (c), which is proposed and not
+    approved.
+- Settings › Encryption says exactly this for a switched account: account
+  keys and signatures are post-quantum, and project content and membership
+  changes are not yet. No project is shown as post-quantum.
+
+**Anti-downgrade.**
+
+- A client that sees the floor persists a per-account marker: user id,
+  floor sequence and entry hash, identity key hash and identity ML-DSA key
+  hash.
+  - It is kept apart from the device-list pin, so losing or resetting one
+    does not clear the other.
+  - It is keyed by **user id, not identity**. An identity replacement's
+    new genesis entry must therefore itself be version 4 and hybrid
+    signed. A marked client refuses a replacement list without that.
+- From then on, for that account, the client refuses on **send and
+  receive**:
+  - any Seal 1 record, with one exception: the read-only **historical
+    unlock** of an un-migrated credential (Per-credential migration,
+    below);
+  - any version 1 signature of a stage (b) kind over data the floor does
+    not predate,
+  - any device list that does not extend the floor.
+- This holds through enrollment, recovery and identity replacement:
+  - The device approval grant carries the approver's floor, as it already
+    carries its device-list head and contacts head, so an approved device
+    starts with the marker.
+  - Every post-switch unlock-target wrap binds the floor entry hash and
+    the identity ML-DSA hash into its context (`unlock-target-key`
+    version 2).
+- **A replayed pre-floor list.** A server that serves an older list
+  cannot downgrade a client whose pin postdates the floor. The existing
+  pin rollback rule refuses a list that does not reach the pin, and the
+  marker refuses a list that does not contain the floor even when the pin
+  is lost.
+- The floor entry uses device-list format version 4, which pre-floor
+  clients cannot parse. An out-of-date client fails closed and asks for an
+  update rather than ignoring the floor.
+
+**A client whose pin predates the floor** verifies the chain from its pin
+to the floor classically, then hybrid from the floor on. This applies to an
+own device that was offline at the switch, or to a contact.
+
+- It is exposed only to a server that forges ECDSA signatures (a CRQC
+  holder) and hides the floor from it.
+- The same applies to a fresh browser with no pin, which is the existing
+  first-sight freshness limit ([Unlock and devices](#unlock-and-devices)).
+- Two things narrow that window:
+  - the stage (e) write retirement below (specified, not yet approved),
+    after which a misled client still cannot write classical stage (b)
+    formats;
+  - the existing recommendation to enrol by approval from a device that
+    has a pin.
+- It is a residual limit, not a solved case.
+
+**Offline and un-upgraded devices.**
+
+- A device with no PQ announcement at the switch is listed as **pending**
+  in the floor entry:
+  - It stays listed and keeps what it already holds.
+  - It receives nothing new.
+  - Its classical signatures of stage (b) kinds are refused for new data.
+  - It makes no MLS Commit, because it holds no current account key to
+    wrap a new epoch's keys under. `wrapEpochKeys` refuses an account key
+    that has a Seal 1 copy.
+- When it returns on an updated client, it completes the upgrade through
+  device approval (comparison code) or its own passkey or recovery-key
+  unlock. The new keys replace its pending row instead of adding a second
+  device.
+- At worst the user re-adds the device. A pending device is revoked by the
+  ordinary removal path at stage (d) if it has not returned.
+
+### Per-credential migration
+
+- Each passkey and the recovery key is an unlock target with its own key
+  pair. A passkey unlock opens only its own target (`openTargetIdentity`),
+  and target wraps bind the identity hash (`accountKeys.ts` ~1040/~1116).
+- Each credential therefore migrates on its own. In a ceremony with that
+  credential's secret, the client adds an ML-KEM-768 target key wrapped
+  under that secret and gets the key certified in a hybrid device-list
+  entry.
+- **The switch has two phases and is gated on a recovery test.** No
+  account can end up switched while holding only un-migrated credentials.
+  - **Prepare.** The client asks for every passkey the user still has, and
+    for the recovery key. It generates the keys, migrates each credential
+    presented, and stages the floor entry, the Seal 2 records of K₂ and the
+    identity, and the new target wraps. Nothing is committed yet.
+  - **Recovery test.** At least one migrated credential that **survives
+    device loss** must pass: the recovery key typed again, or a synced
+    passkey or a passkey on another authenticator, in a new ceremony. The
+    test opens the staged Seal 2 records from scratch, with no secret cached
+    from the preparation. It then checks K₂ against the staged commitment
+    and both identity halves against the staged keys.
+  - **Commit.** Only after the test passes is the floor entry appended. If
+    the test fails or is abandoned, nothing is committed, the staged
+    records are discarded and the account stays unswitched.
+- **An un-migrated passkey** used after the switch gets a narrowly scoped,
+  read-only **historical unlock**, until stage (d) deletes its old target.
+  - It opens only its old target's Seal 1 `account-key` record. It never
+    opens the `identity-key` record, so it gives no classical identity
+    signing after the floor.
+  - **What it opens.** Every account-key rotation deletes all account-key
+    wraps and seals the new key to every remaining device and target
+    (`e2ee.ts` ~1479, `accountKeys.ts` `accountWraps`, ~1939). An
+    un-migrated passkey's Seal 1 record therefore holds the **last
+    pre-floor** account key K₁, not the key current when it was certified.
+    The floor append would also delete that record as an ordinary
+    rotation.
+  - The floor append, in the same D1 batch, therefore **retains** each
+    un-migrated credential's current Seal 1 `account-key` record as a
+    **historical wrap**. It binds that wrap to the last pre-floor entry,
+    whose `accountKeyCommitment` is the commitment of K₁, and the floor
+    entry names it. The Worker keeps historical wraps through later
+    rotations, which delete only current wraps, until stage (d) or until
+    the credential is migrated or retired.
+  - The opened K₁ is checked against the `accountKeyCommitment` of that
+    signed last pre-floor entry, in the verified chain up to the floor. It
+    is not checked against the current head's commitment: today's check
+    (`accountKeys.ts` ~1180) compares with the current head, and K₁ would
+    fail it.
+  - **Regression test:** `test/e2ee-account-keys.test.ts`, "a passkey
+    certified before an earlier device removal and left un-migrated opens
+    K₁ by historical unlock after the floor". The fixture certifies a
+    passkey, removes a device (rotation), then switches, so the passkey's
+    record holds the rotated key and not its certification-time key.
+  - K₁ is marked historical. It opens only the project-key wraps and
+    archives made under K₁ and older keys. It is never used to wrap
+    anything and never becomes the current key. It cannot reach K₂,
+    because `previous-account-key` wraps new over old.
+  - The client says that this passkey was set up before the upgrade and
+    shows only pre-switch content. It offers **re-enrollment**, which
+    needs a migrated credential in the same session, because certifying a
+    PQ target for the passkey takes both identity halves. Without one, the
+    user keeps the historical read and is told which of their credentials
+    still work.
+  - This is the only Seal 1 record the floor admits on receive.
+  - Settings lists each credential as migrated, pending or retired.
+- **No pre-switch record is deleted** until two conditions hold:
+  - every credential is migrated or explicitly retired by the user;
+  - a **recovery test** has succeeded through a path that survives device
+    loss. The test opens K₂ and both identity halves end to end through
+    Seal 2, on a migrated recovery key or a migrated passkey that is not
+    bound to this device.
+
+### Ordering
+
+| Stage | What ships                                                                                                                                                                                                                                                                              | Who it affects                                                                                       |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| a     | Approved. Primitives behind the interface, Seal 2 reader and writer (writer used only by switched accounts), hybrid-signature verifiers, device-list version 4 reader, PQ key announcements, test vectors                                                                               | All clients; no format is written that a current client must read                                    |
+| b     | Approved. Per-account switch: PQ keys on every device and on each migrated credential, the PQ floor, identity extension and account-key rotation, Seal-2-only delivery, the historical passkey unlock, hybrid-only new non-MLS signatures                                               | Each account, when its owner unlocks with a credential                                               |
+| c     | **Proposed, not approved.** MLS-group signatures, the shared-group PQ MLS transition by ReInit, and share-key rotation; needs the spike and a follow-up amendment with its own review                                                                                                   | Each project, once all its members switched, its cut-off passed or its owner moved it early          |
+| d     | Specified, not yet approved. Per-account deletion of Seal 1 records; deleting P-256 MLS state (old groups, KeyPackages, leaf records) waits for stage (c). Symmetric archive chains (`previous-account-key`, `archived-project-key`, project-key wraps under old account keys) are kept | Each account, after its credential and recovery-test conditions and a grace period (default 30 days) |
+| e     | Specified, not yet approved. Clients and the Worker refuse version 1 writes of stage (b) formats for every account; MLS formats follow stage (c)                                                                                                                                        | Released once the switch has shipped long enough; reading old data is unaffected                     |
+
+### Access preservation and limits
+
+- **No access is lost to the re-key.** Old account keys and project keys
+  stay reachable through the new-over-old archive chains. The worst case for
+  a user is re-adding a device that was offline at the switch.
+- **Deletion is per account** and has a grace period. Accounts that never
+  sign in stay on their old keys, and nothing of theirs is deleted.
+- **Limits.**
+  - **After stage (b)**, account keys (their delivery) and non-MLS
+    signatures are post-quantum protected. **MLS membership changes and
+    project content remain classical** until stage (c), which is proposed
+    and not approved. A harvester of MLS handshakes can derive every
+    project's epoch keys, and a future quantum forger could sign Commits,
+    SelfRemoves and leaf certifications as a member.
+  - Ciphertext and handshakes already harvested stay breakable, and so does
+    everything written before an account switches. Deleting Seal 1 records
+    protects only against a later compromise of the server's store.
+  - MLS framing signatures stay ECDSA P-256 even under the stage (c)
+    proposal, until a hybrid-signature suite exists.
+  - WebAuthn assertion signatures are platform-controlled. Here they
+    protect nothing, and the PRF output is symmetric.
+  - The deployment's TLS key exchange (for example whether the edge
+    negotiates `X25519MLKEM768`) must be verified on the live deployment
+    before any claim is made. It protects only what E2EE does not: sign-in,
+    session tokens and plaintext metadata.
+  - An account that switches late is classically authenticated up to its
+    floor.
+
+### Required tests (stages a and b)
+
+- An **offline device** across the switch: it becomes pending, returns,
+  upgrades by approval, and never receives K₂ by Seal 1.
+- An **interrupted and resumed** switch at each step: browser killed,
+  network lost, two devices racing.
+- A **downgrade replay**: a server serving a pre-floor list, a Seal 1
+  record or a version 1 signature to a client whose pin or marker
+  postdates the floor, through unlock, approval, recovery and identity
+  replacement. Each is refused.
+- Per-credential:
+  - the switch commits nothing while the recovery test has not passed;
+  - an un-migrated passkey gets only the historical unlock (K₁ checked
+    against its pre-floor entry, read-only, no identity key, never K₂) and
+    is offered re-enrollment;
+  - deletion stays blocked until every credential is migrated or retired
+    and the recovery test succeeds.
+- **Historical wrap after a rotation** (`test/e2ee-account-keys.test.ts`):
+  a passkey certified before a device removal, and left un-migrated,
+  opens the last pre-floor key K₁ by historical unlock after the floor,
+  and the Worker keeps that wrap through a later rotation.
+- **Scope after the switch** (`test/e2ee-account-keys.test.ts`,
+  `projectGroups.test.ts`): a switched account's Commits, leaf
+  certifications and authority statements still verify as version 1. Its
+  stage (b) statements and envelopes verify only as hybrid. A pending
+  device makes no Commit. Settings shows project content as not yet
+  post-quantum.
+- The cross-implementation Seal 2 and hybrid-signature vectors, and ACVP
+  vectors for both backends.
+
+### Stage (c): post-quantum MLS — proposed, NOT approved
+
+**Status.** Nothing in this section is approved for implementation. It is
+the working design for moving project content and MLS membership changes
+to post-quantum protection. It was shaped by three review rounds and still
+has open issues (Open issues, below).
+
+- It needs the MLS spike (Open before stage (c), below).
+- It needs a **follow-up amendment with its own independent review**.
+- No stage (c) code, format, Worker route or migration starts before
+  that amendment is accepted.
+- Until then, project content and MLS membership changes stay classical
+  for every account (What the switch protects, above).
+
+**Library survey** (2026-12-02, from crate and repository source, the IETF
+datatracker and IANA):
+
+- **mls-rs.**
+  - This repository pins 0.56.0. The latest release is 0.58.0
+    (2026-11-18).
+  - PQ suites exist only behind the `post-quantum` feature and only in
+    `mls-rs-crypto-awslc` (aws-lc-rs, native C):
+    - pure ML-KEM-512, -768 and -1024 (private-use 65001–65003);
+    - `ML_KEM_768_X25519` (65100), an X-Wing-style combiner.
+  - All of these suites have classical signatures. The source comments say
+    "there are no official PQ cipher suites".
+  - There is **no ML-DSA**, and **no PQ suite** in
+    `mls-rs-crypto-rustcrypto`, the provider this record runs in WASM.
+  - **ReInit** (RFC 9420 §11.2) is implemented in 0.56.0, and it can
+    change the cipher suite. The API is `CommitBuilder::reinit`, then
+    `Group::get_reinit_client`, which yields a `ReinitClient` with
+    `generate_key_package`, `commit` and `join`. It needs the default
+    `psk` and `by_ref_proposal` features.
+- **OpenMLS.**
+  - Stable 0.9.2 has ML-KEM, X-Wing and ML-DSA behind the
+    `draft-ietf-mls-pq-ciphersuites` feature, with ML-DSA in
+    `openmls_rust_crypto` and only X-Wing 0x004D in
+    `openmls_libcrux_crypto`.
+  - 0.10.0-rc.1 (2026-11-23) adds ML-KEM-768 + P-256 hybrids and ML-DSA
+    in the libcrux provider. Its ML-KEM and X-Wing groups do not
+    interoperate with 0.9.x.
+  - Its code points are provisional.
+  - ReInit arrives only in 0.10.0-rc.1.
+- **IETF.**
+  - draft-ietf-mls-pq-ciphersuites-08 (2026-11-19) is in IETF Last Call.
+    It _requests_ 0x0010–0x0017 (ML-KEM, X-Wing, and ML-KEM + ECDH hybrids
+    with Ed25519 or ECDSA) and 0x0020–0x0022 (ML-DSA-44, -65 and -87).
+  - The IANA MLS registry has **no PQ suites assigned**.
+  - draft-ietf-mls-combiner-02 has expired.
+  - No hybrid (ML-DSA plus classical) signature suite for MLS exists in a
+    draft or in an implementation.
+
+**Proposed library choice.**
+
+- Stay on `mls-rs`, upgraded in a reviewed bump.
+- Add a provider that wraps `mls-rs-crypto-rustcrypto` and replaces its
+  HPKE KEM with ML-KEM-768 + P-256: draft-ietf-hpke-pq `MLKEM768-P256`,
+  built on the RustCrypto `ml-kem` crate.
+- Run it on a private-use cipher suite code point (0xF000–0xFFFF) that
+  otherwise matches 0x0002 (AES-128-GCM, SHA-256, ECDSA P-256 framing).
+  Move to the matching assigned code point by a later ReInit once IANA
+  assigns one.
+- ML-DSA authentication comes from this record's own layer, as described
+  under Hybrid signatures: leaf certification version 3, plus member-checked
+  hybrid commit submissions. It does not come from the suite.
+- **Gate.** The `spikes/mls/` harness from PR #748 must pass with this
+  provider in Node, Chrome, WebKit and Safari/WKWebView, including the
+  rejoin rules and ReInit. That must happen before stage (c) starts.
+- **If the gate fails**, the fallback is OpenMLS 0.10 with the libcrux
+  provider, once 0.10 is a stable release. That is a library change and
+  needs its own amendment.
+- The aws-lc provider is not adopted. Its native C build for this WASM
+  target is unqualified, and its only hybrid uses X25519.
+
+**MLS-group signatures (proposed).** These were drafted with Hybrid
+signatures above and moved here:
+
 - **MLS leaf certifications** (`mls/certify.ts`): version 3 is
   `u8 3 | u64 certifiedEpoch | 64-byte r ‖ s | 3309-byte ML-DSA-65`, over
   `openzcad mls leaf certification v3`. The `DeviceCredential` (custom
@@ -2750,308 +3186,7 @@ The following also move:
     valid P-256 frame but no hybrid departure from a floored account is
     neither committed nor accepted".
 
-The Worker's validators accept the new lengths. Today they check exact
-signature sizes, for example `STATEMENT_SIGNATURE_BYTES` in
-`e2eeDeviceRemoval.ts`. The Worker verifies both halves wherever it verifies
-a signature today. Readers accept version 1 signatures only for data that
-predates the account's PQ floor (below). The Worker enforces the same rule
-on writes.
-
-**Sizes.**
-
-- An ML-DSA-65 public key is 1952 bytes, and an ML-KEM-768 encapsulation
-  key 1184.
-- A device-list entry certifies at most 64 devices and 16 targets
-  (`MAX_DEVICE_LIST_ENTRY_BYTES` = 32 KiB). Carrying full PQ keys would
-  exceed that bound.
-- Device-list format version 4 therefore certifies each PQ public key by
-  its SHA-256 hash in the entry: the identity ML-DSA key, each device's
-  ML-DSA and ML-KEM keys, and each unlock target's ML-KEM key.
-- The keys themselves are stored as content-addressed records that every
-  reader fetches and checks against the hash.
-
-### Per-account switch and the PQ floor
-
-The migration happens per account. There is no server-wide cut-over.
-
-**Before the switch (stage a).**
-
-- Each device on an updated client generates its ML-KEM-768 unlock key
-  and ML-DSA-65 signing key.
-- It publishes a **PQ key announcement**, signed by its existing ECDSA
-  device key.
-- That signature is classical. Pre-switch steps are accepted on classical
-  authentication on the explicit assumption that the switch happens
-  before a CRQC exists. This is why the migration should run early, and
-  it is the main limit for an account that switches late.
-
-**The switch (stage b)** runs on an unlocked device after a recovery-key or
-passkey ceremony, because it needs the identity key. In one device-list
-append it does the following:
-
-1. It generates the identity's ML-DSA-65 half.
-2. It writes the account's first version 4 entry, the **PQ floor**. The
-   entry is hybrid signed by the identity key, and the ECDSA half alone
-   could not have produced it. It certifies the hashes of the identity's
-   ML-DSA key, of every announced device's PQ keys, and of the PQ target
-   key of each credential migrated in this ceremony.
-   - The identity is **extended, not replaced**. Its P-256 key, its
-     `identityKeyHash` and every fingerprint contacts have verified stay
-     valid.
-   - Replacing the identity would make every contact re-verify, force
-     owner re-adds and reissue every share link
-     ([Identity replacement](#identity-replacement)), for no gain: a
-     quantum adversary derives the ECDSA private key from its public key,
-     so rotating it protects nothing.
-   - A version 2 fingerprint covers both halves. Settings offers it for
-     optional re-verification, which is required for full post-quantum
-     assurance against a contact first seen after a CRQC exists.
-3. It **rotates to a fresh account key** K₂.
-   - K₂ is delivered only by Seal 2, and only to devices and targets that
-     have certified PQ keys. **K₂ never has a Seal 1 copy anywhere.**
-   - The old key is kept reachable through `previous-account-key`, which
-     wraps new over old.
-   - From the switch on, no project epoch key or rejoin PSK is wrapped
-     under an account key that has a Seal 1 copy. `wrapEpochKeys` refuses
-     that case. This protects only the wrap. The key inside it is still a
-     classical MLS exporter secret until its project transitions (see
-     below).
-4. It seals the identity ECDSA key (`identity-key`) and its ML-DSA seed
-   (`identity-pq-key`) with Seal 2 to each migrated target.
-
-**After the floor:**
-
-- Every account-key delivery path is Seal 2 only. That covers device
-  unlock keys, recovery and passkey targets, and **device approval**.
-- Device approval today seals the account key to the requested device's
-  unlock key before that device is in the signed list (`accountKeys.ts`
-  ~3536). After the floor that request carries the new device's ML-KEM and
-  ML-DSA public keys, and both are bound into the comparison code: a
-  version 2 `deviceKeysHash` covers all four public keys.
-- Every new signature is hybrid.
-- New writes of version 1 formats are refused, by the client and by the
-  Worker.
-
-**What the switch protects, and what it does not.**
-
-- The account-level guarantee covers two things: **account-key delivery**,
-  which is Seal 2 only, and **signatures**, which are hybrid only.
-- It does **not** cover project content. Until a project transitions to a
-  PQ MLS group (stage c), its epoch keys are still exporter secrets of a
-  P-256 group. Someone who harvested that group's Commits and Welcomes can
-  derive them, even though their wraps under K₂ are quantum-safe. This
-  holds for every shared project of a switched account while it waits for
-  its other members.
-- A project's content becomes quantum-protected only from its **first
-  post-transition epoch**.
-  - A solo project transitions right after its owner's switch.
-  - A shared project transitions when every member has switched, when its
-    cut-off passes, or when its owner moves it early (below).
-- Each project shows a **"not yet post-quantum"** state until it
-  transitions. The state appears in the project's encryption details and
-  in the project list in Settings › Encryption. It names what the project
-  waits for: which members have not switched, and the cut-off date.
-- **The owner can move a project early**, before the cut-off, to shorten
-  that window. Members who have not switched are then removed and must be
-  re-invited, exactly as at the cut-off, with the same notice beforehand.
-
-**Anti-downgrade.**
-
-- A client that sees the floor persists a per-account marker: user id,
-  floor sequence and entry hash, identity key hash and identity ML-DSA key
-  hash.
-  - It is kept apart from the device-list pin, so losing or resetting one
-    does not clear the other.
-  - It is keyed by **user id, not identity**. An identity replacement's
-    new genesis entry must therefore itself be version 4 and hybrid
-    signed. A marked client refuses a replacement list without that.
-- From then on, for that account, the client refuses on **send and
-  receive**:
-  - any Seal 1 record, with one exception: the read-only **historical
-    unlock** of an un-migrated credential (Per-credential migration,
-    below);
-  - any version 1 signature over data the floor does not predate,
-  - any device list that does not extend the floor.
-- This holds through enrollment, recovery and identity replacement:
-  - The device approval grant carries the approver's floor, as it already
-    carries its device-list head and contacts head, so an approved device
-    starts with the marker.
-  - Every post-switch unlock-target wrap binds the floor entry hash and
-    the identity ML-DSA hash into its context (`unlock-target-key`
-    version 2).
-- **A replayed pre-floor list.** A server that serves an older list
-  cannot downgrade a client whose pin postdates the floor. The existing
-  pin rollback rule refuses a list that does not reach the pin, and the
-  marker refuses a list that does not contain the floor even when the pin
-  is lost.
-- The floor entry uses device-list format version 4, which pre-floor
-  clients cannot parse. An out-of-date client fails closed and asks for an
-  update rather than ignoring the floor.
-
-**A client whose pin predates the floor** verifies the chain from its pin
-to the floor classically, then hybrid from the floor on. This applies to an
-own device that was offline at the switch, or to a contact.
-
-- It is exposed only to a server that forges ECDSA signatures (a CRQC
-  holder) and hides the floor from it.
-- The same applies to a fresh browser with no pin, which is the existing
-  first-sight freshness limit ([Unlock and devices](#unlock-and-devices)).
-- Two things narrow that window:
-  - the stage (e) write retirement below, after which a misled client
-    still cannot write classical formats;
-  - the existing recommendation to enrol by approval from a device that
-    has a pin.
-- It is a residual limit, not a solved case.
-
-**Offline and un-upgraded devices.**
-
-- A device with no PQ announcement at the switch is listed as **pending**
-  in the floor entry:
-  - It stays listed and keeps what it already holds.
-  - It receives nothing new.
-  - Its classical signatures are refused for new data.
-- When it returns on an updated client, it completes the upgrade through
-  device approval (comparison code) or its own passkey or recovery-key
-  unlock. The new keys replace its pending row instead of adding a second
-  device.
-- At worst the user re-adds the device. A pending device is revoked by the
-  ordinary removal path at stage (d) if it has not returned.
-
-### Per-credential migration
-
-- Each passkey and the recovery key is an unlock target with its own key
-  pair. A passkey unlock opens only its own target (`openTargetIdentity`),
-  and target wraps bind the identity hash (`accountKeys.ts` ~1040/~1116).
-- Each credential therefore migrates on its own. In a ceremony with that
-  credential's secret, the client adds an ML-KEM-768 target key wrapped
-  under that secret and gets the key certified in a hybrid device-list
-  entry.
-- **The switch has two phases and is gated on a recovery test.** No
-  account can end up switched while holding only un-migrated credentials.
-  - **Prepare.** The client asks for every passkey the user still has, and
-    for the recovery key. It generates the keys, migrates each credential
-    presented, and stages the floor entry, the Seal 2 records of K₂ and the
-    identity, and the new target wraps. Nothing is committed yet.
-  - **Recovery test.** At least one migrated credential that **survives
-    device loss** must pass: the recovery key typed again, or a synced
-    passkey or a passkey on another authenticator, in a new ceremony. The
-    test opens the staged Seal 2 records from scratch, with no secret cached
-    from the preparation. It then checks K₂ against the staged commitment
-    and both identity halves against the staged keys.
-  - **Commit.** Only after the test passes is the floor entry appended. If
-    the test fails or is abandoned, nothing is committed, the staged
-    records are discarded and the account stays unswitched.
-- **An un-migrated passkey** used after the switch gets a narrowly scoped,
-  read-only **historical unlock**, until stage (d) deletes its old target.
-  - It opens only its old target's Seal 1 `account-key` record. It never
-    opens the `identity-key` record, so it gives no classical identity
-    signing after the floor.
-  - **What it opens.** Every account-key rotation deletes all account-key
-    wraps and seals the new key to every remaining device and target
-    (`e2ee.ts` ~1479, `accountKeys.ts` `accountWraps`, ~1939). An
-    un-migrated passkey's Seal 1 record therefore holds the **last
-    pre-floor** account key K₁, not the key current when it was certified.
-    The floor append would also delete that record as an ordinary
-    rotation.
-  - The floor append, in the same D1 batch, therefore **retains** each
-    un-migrated credential's current Seal 1 `account-key` record as a
-    **historical wrap**. It binds that wrap to the last pre-floor entry,
-    whose `accountKeyCommitment` is the commitment of K₁, and the floor
-    entry names it. The Worker keeps historical wraps through later
-    rotations, which delete only current wraps, until stage (d) or until
-    the credential is migrated or retired.
-  - The opened K₁ is checked against the `accountKeyCommitment` of that
-    signed last pre-floor entry, in the verified chain up to the floor. It
-    is not checked against the current head's commitment: today's check
-    (`accountKeys.ts` ~1180) compares with the current head, and K₁ would
-    fail it.
-  - **Regression test:** `test/e2ee-account-keys.test.ts`, "a passkey
-    certified before an earlier device removal and left un-migrated opens
-    K₁ by historical unlock after the floor". The fixture certifies a
-    passkey, removes a device (rotation), then switches, so the passkey's
-    record holds the rotated key and not its certification-time key.
-  - K₁ is marked historical. It opens only the project-key wraps and
-    archives made under K₁ and older keys. It is never used to wrap
-    anything and never becomes the current key. It cannot reach K₂,
-    because `previous-account-key` wraps new over old.
-  - The client says that this passkey was set up before the upgrade and
-    shows only pre-switch content. It offers **re-enrollment**, which
-    needs a migrated credential in the same session, because certifying a
-    PQ target for the passkey takes both identity halves. Without one, the
-    user keeps the historical read and is told which of their credentials
-    still work.
-  - This is the only Seal 1 record the floor admits on receive.
-  - Settings lists each credential as migrated, pending or retired.
-- **No pre-switch record is deleted** until two conditions hold:
-  - every credential is migrated or explicitly retired by the user;
-  - a **recovery test** has succeeded through a path that survives device
-    loss. The test opens K₂ and both identity halves end to end through
-    Seal 2, on a migrated recovery key or a migrated passkey that is not
-    bound to this device.
-
-### PQ MLS
-
-**Library survey** (2026-12-02, from crate and repository source, the IETF
-datatracker and IANA):
-
-- **mls-rs.**
-  - This repository pins 0.56.0. The latest release is 0.58.0
-    (2026-11-18).
-  - PQ suites exist only behind the `post-quantum` feature and only in
-    `mls-rs-crypto-awslc` (aws-lc-rs, native C):
-    - pure ML-KEM-512, -768 and -1024 (private-use 65001–65003);
-    - `ML_KEM_768_X25519` (65100), an X-Wing-style combiner.
-  - All of these suites have classical signatures. The source comments say
-    "there are no official PQ cipher suites".
-  - There is **no ML-DSA**, and **no PQ suite** in
-    `mls-rs-crypto-rustcrypto`, the provider this record runs in WASM.
-  - **ReInit** (RFC 9420 §11.2) is implemented in 0.56.0, and it can
-    change the cipher suite. The API is `CommitBuilder::reinit`, then
-    `Group::get_reinit_client`, which yields a `ReinitClient` with
-    `generate_key_package`, `commit` and `join`. It needs the default
-    `psk` and `by_ref_proposal` features.
-- **OpenMLS.**
-  - Stable 0.9.2 has ML-KEM, X-Wing and ML-DSA behind the
-    `draft-ietf-mls-pq-ciphersuites` feature, with ML-DSA in
-    `openmls_rust_crypto` and only X-Wing 0x004D in
-    `openmls_libcrux_crypto`.
-  - 0.10.0-rc.1 (2026-11-23) adds ML-KEM-768 + P-256 hybrids and ML-DSA
-    in the libcrux provider. Its ML-KEM and X-Wing groups do not
-    interoperate with 0.9.x.
-  - Its code points are provisional.
-  - ReInit arrives only in 0.10.0-rc.1.
-- **IETF.**
-  - draft-ietf-mls-pq-ciphersuites-08 (2026-11-19) is in IETF Last Call.
-    It _requests_ 0x0010–0x0017 (ML-KEM, X-Wing, and ML-KEM + ECDH hybrids
-    with Ed25519 or ECDSA) and 0x0020–0x0022 (ML-DSA-44, -65 and -87).
-  - The IANA MLS registry has **no PQ suites assigned**.
-  - draft-ietf-mls-combiner-02 has expired.
-  - No hybrid (ML-DSA plus classical) signature suite for MLS exists in a
-    draft or in an implementation.
-
-**Decision.**
-
-- Stay on `mls-rs`, upgraded in a reviewed bump.
-- Add a provider that wraps `mls-rs-crypto-rustcrypto` and replaces its
-  HPKE KEM with ML-KEM-768 + P-256: draft-ietf-hpke-pq `MLKEM768-P256`,
-  built on the RustCrypto `ml-kem` crate.
-- Run it on a private-use cipher suite code point (0xF000–0xFFFF) that
-  otherwise matches 0x0002 (AES-128-GCM, SHA-256, ECDSA P-256 framing).
-  Move to the matching assigned code point by a later ReInit once IANA
-  assigns one.
-- ML-DSA authentication comes from this record's own layer, as described
-  under Hybrid signatures: leaf certification version 3, plus member-checked
-  hybrid commit submissions. It does not come from the suite.
-- **Gate.** The `spikes/mls/` harness from PR #748 must pass with this
-  provider in Node, Chrome, WebKit and Safari/WKWebView, including the
-  rejoin rules and ReInit. That must happen before stage (c) starts.
-- **If the gate fails**, the fallback is OpenMLS 0.10 with the libcrux
-  provider, once 0.10 is a stable release. That is a library change and
-  needs its own amendment.
-- The aws-lc provider is not adopted. Its native C build for this WASM
-  target is unqualified, and its only hybrid uses X25519.
-
-**The shared-group transition (stage c)** is a new operation.
+**The shared-group transition** is a new operation.
 
 - Today's group reset is solo-only: the Worker refuses it while anyone
   else is in the project (`E2EE_RESET_NOT_SOLO`, `e2eeDeviceRemoval.ts`
@@ -3305,7 +3440,20 @@ root.keyEpochBase` and counts MLS epochs from `keyEpochBase`
    - Two competing transitions are resolved by the delivery service's
      epoch order, as Commits are today.
 
-**Share links — DECIDED (owner, 2026-12-02).**
+**Per-project state (proposed).**
+
+- Until a project transitions, it shows a **"not yet post-quantum"**
+  state. The state appears in the project's encryption details and in the
+  project list in Settings › Encryption. It names what the project waits
+  for: which members have not switched, and the cut-off date.
+- **The owner can move a project early**, before the cut-off, to shorten
+  that window. Members who have not switched are then removed and must be
+  re-invited, exactly as at the cut-off, with the same notice beforehand.
+- A solo project transitions right after its owner's switch.
+
+**Share links — DECIDED (owner, 2026-12-02).** The owner's decision stands.
+Its implementation is part of stage (c), because the re-key is tied to the
+transition.
 
 - Today a link's share key carries across epochs: it is re-wrapped under
   each epoch's project key (`shareLinks.ts` `shareKeyFor`, ~670). The old
@@ -3323,42 +3471,7 @@ root.keyEpochBase` and counts MLS epochs from `keyEpochBase`
 - Comments made through the old link stay readable to members through the
   archive chain.
 
-### Ordering
-
-| Stage | What ships                                                                                                                                                                                                                       | Who it affects                                                                                       |
-| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| a     | Primitives behind the interface, Seal 2 reader and writer (writer used only by switched accounts), hybrid-signature verifiers, device-list version 4 reader, PQ key announcements, test vectors                                  | All clients; no format is written that a current client must read                                    |
-| b     | Per-account switch: PQ keys on every device and on each migrated credential, the PQ floor, identity extension and account-key rotation, Seal-2-only delivery, hybrid-only new signatures                                         | Each account, when its owner unlocks with a credential                                               |
-| c     | Shared-group PQ MLS transition by ReInit, and share-key rotation, behind the spike gate                                                                                                                                          | Each project, once all its members switched, its cut-off passed or its owner moved it early          |
-| d     | Per-account deletion of Seal 1 records and P-256 MLS state (old groups, KeyPackages, leaf records). Symmetric archive chains (`previous-account-key`, `archived-project-key`, project-key wraps under old account keys) are kept | Each account, after its credential and recovery-test conditions and a grace period (default 30 days) |
-| e     | Clients and the Worker refuse every version 1 write for every account                                                                                                                                                            | Released once the switch has shipped long enough; reading old data is unaffected                     |
-
-### Access preservation and limits
-
-- **No access is lost to the re-key.** Old account keys and project keys
-  stay reachable through the new-over-old archive chains. The worst case for
-  a user is re-adding a device that was offline at the switch.
-- **Deletion is per account** and has a grace period. Accounts that never
-  sign in stay on their old keys, and nothing of theirs is deleted.
-- **Limits.**
-  - Ciphertext and handshakes already harvested stay breakable, and so does
-    everything written before an account and its projects move. Shared
-    projects of a switched account stay classical until they transition,
-    and say so ("not yet post-quantum"). Deleting
-    Seal 1 records protects only against a later compromise of the
-    server's store.
-  - MLS framing signatures stay ECDSA P-256 until a hybrid-signature suite
-    exists (see PQ MLS).
-  - WebAuthn assertion signatures are platform-controlled. Here they
-    protect nothing, and the PRF output is symmetric.
-  - The deployment's TLS key exchange (for example whether the edge
-    negotiates `X25519MLKEM768`) must be verified on the live deployment
-    before any claim is made. It protects only what E2EE does not: sign-in,
-    session tokens and plaintext metadata.
-  - An account that switches late is classically authenticated up to its
-    floor.
-
-### Open before stage (c)
+**Open before stage (c).**
 
 Stage (c) does not start until the MLS spike, re-run with the PQ provider,
 settles each item below. The outcome of each is recorded in this ADR.
@@ -3385,29 +3498,38 @@ settles each item below. The outcome of each is recorded in this ADR.
 6. **The `mls-rs` bump** from 0.56.0 to the pinned target, as its own
    reviewed change, re-running the spike harness.
 
-### Required tests
+**Open issues from the third review round (2026-12-02).** These are
+unresolved in the text above, and the follow-up amendment must resolve each
+one:
 
-- An **offline device** across the switch: it becomes pending, returns,
-  upgrades by approval, and never receives K₂ by Seal 1.
+1. **SelfRemove has no floor ordering.** The per-signer Commit floor
+   cannot order a SelfRemove. A SelfRemove names its epoch E and does not
+   advance it, so a departure needs its own authenticated order and a
+   Worker fence (`e2eeProposals.ts` ~328).
+2. **Recovery eligibility is incomplete.** It ignores other reasons a
+   rejoin PSK is unusable: a role change after the PSK, and the
+   device's leaf-removal cutoff (`policy.rs` ~610).
+3. **The epoch-1 transition root needs its own replay admission.** Today
+   replay admits an anchor through the checkpoint signer-revocation rule
+   (`archive.rs` ~180/~279); the transition root needs an admission
+   independent of it.
+4. **The floor-positions fence has gaps.** It misses a membership change to
+   a project that is not listed, and it sets no boundary for projects the
+   account joins after the floor (`e2eeInvitations.ts` ~1641).
+5. **Two-Commit recovery is underspecified.** It needs an explicit rule that
+   lets an editor remove another member's stale leaf. When the cutoff
+   advances, it needs a fresh leaf, not only a fresh KeyPackage
+   (`policy.rs` ~319, `projectSessions.ts` ~874).
+
+**Required tests (stage c, proposed).** These carry over to the
+follow-up amendment:
+
 - An **offline member** across a project transition: it returns after
   several epochs, processes the ReInit and joins by its Welcome, with
   roles unchanged.
 - A **never-returning account**: its own data is untouched, its shared
   projects reach the cut-off, the owner is notified, and the member is
   removed and can be re-invited.
-- An **interrupted and resumed** migration at each step of the switch and
-  of the transition: browser killed, network lost, two devices racing.
-- A **downgrade replay**: a server serving a pre-floor list, a Seal 1
-  record or a version 1 signature to a client whose pin or marker
-  postdates the floor, through unlock, approval, recovery and identity
-  replacement. Each is refused.
-- Per-credential:
-  - the switch commits nothing while the recovery test has not passed;
-  - an un-migrated passkey gets only the historical unlock (K₁ checked
-    against its pre-floor entry, read-only, no identity key, never K₂) and
-    is offered re-enrollment;
-  - deletion stays blocked until every credential is migrated or retired
-    and the recovery test succeeds.
 - A **recoverable member who loses their device**, either before joining or
   after their rejoin PSK left the window
   (`test/e2ee-pq-transition.test.ts`):
@@ -3427,10 +3549,6 @@ settles each item below. The outcome of each is recorded in this ADR.
   - a rejoin PSK at F is not taken as new-generation;
   - replay and generation endpoints count from `firstKeyEpoch`;
   - malformed transition roots are refused.
-- **Historical wrap after a rotation** (`test/e2ee-account-keys.test.ts`):
-  a passkey certified before a device removal, and left un-migrated,
-  opens the last pre-floor key K₁ by historical unlock after the floor,
-  and the Worker keeps that wrap through a later rotation.
 - **Floored committer in a classical group** (`projectGroups.test.ts`):
   - a Commit or SelfRemove from an account past its floor key epoch for
     that project, without a valid hybrid submission or departure, is
@@ -3449,13 +3567,18 @@ settles each item below. The outcome of each is recorded in this ADR.
 - **Project scope**: a switched account's shared project shows "not yet
   post-quantum" until it transitions, and an early transition by the owner
   removes members who have not switched, after notice.
-- The cross-implementation Seal 2 and hybrid-signature vectors, and ACVP
-  vectors for both backends.
+- An **interrupted and resumed** transition at each step: browser killed,
+  network lost, two devices racing.
 
 ### Review
 
 This changes keys, formats, the Worker's validators and a cryptographic
-dependency. Stage (a) does not start before the Phase 8 outside reviewer
-has seen this amendment. Stages (b) and (c) are covered by that review's
-scope for the exact pinned versions of `@noble/post-quantum`, `ml-kem`,
-`ml-dsa` and `mls-rs`.
+dependency.
+
+- Stage (a) does not start before the Phase 8 outside reviewer has seen
+  this amendment.
+- Stage (b) is covered by that review's scope for the exact pinned
+  versions of `@noble/post-quantum`, `ml-kem` and `ml-dsa`.
+- Stage (c) is not covered. It needs its own follow-up amendment and its
+  own independent review, including the pinned `mls-rs` version and the
+  PQ provider.
