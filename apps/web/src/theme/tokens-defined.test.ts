@@ -60,6 +60,63 @@ describe('custom properties', () => {
   });
 });
 
+/**
+ * Whether a selector can select the compact shell. A rule that only
+ * excludes it, with exactly `:not([data-shell='compact'])` and not inside
+ * another negation, is the regular workspace's own; any other mention of
+ * the attribute (a positive match, another value, a nested negation)
+ * still counts.
+ */
+function selectsCompactShell(selector: string): boolean {
+  const kept = selector.replace(
+    /:not\(\[data-shell=(['"])compact\1\]\)/g,
+    (exclusion, _quote, at: number) => {
+      // Only outside every other parenthesis: inside one (a nested `:not`,
+      // `:is`, `:has`) the exclusion can still select the compact shell.
+      let depth = 0;
+      for (const char of selector.slice(0, at)) {
+        if (char === '(') depth += 1;
+        if (char === ')') depth -= 1;
+      }
+      return depth === 0 ? '' : exclusion;
+    }
+  );
+  return kept.includes('data-shell');
+}
+
+describe('compact shell selectors', () => {
+  it('skips only a plain exclusion of the compact shell', () => {
+    expect(
+      selectsCompactShell(".app-shell:not([data-shell='compact']) .viewer-area")
+    ).toBe(false);
+    expect(selectsCompactShell(".app-shell[data-shell='compact'] .x")).toBe(
+      true
+    );
+    expect(
+      selectsCompactShell(
+        ".app-shell:not([data-shell='compact']) .x,\n.app-shell[data-shell='compact'] .y"
+      )
+    ).toBe(true);
+    expect(
+      selectsCompactShell(".app-shell:not(:not([data-shell='compact'])) .x")
+    ).toBe(true);
+    expect(
+      selectsCompactShell(".app-shell:not([data-shell='desktop']) .x")
+    ).toBe(true);
+    expect(selectsCompactShell('.app-shell:not([data-shell-preview]) .x')).toBe(
+      true
+    );
+    expect(
+      selectsCompactShell(".app-shell:not(.x, :not([data-shell='compact'])) .y")
+    ).toBe(true);
+    expect(
+      selectsCompactShell(
+        ".a:has(.b):not([data-shell='compact']) .viewer-area:has(.c > .d) .e"
+      )
+    ).toBe(false);
+  });
+});
+
 describe('compact workspace tokens', () => {
   // The compact shell (U12) re-declares tokens under [data-shell='compact'].
   // A token it reads or re-declares that the regular :root lacks would work
@@ -82,13 +139,7 @@ describe('compact workspace tokens', () => {
         .replace(/\/\*[\s\S]*?\*\//g, '')
         .matchAll(/([^{}]+)\{([^{}]*)\}/g)
     ]
-      // A rule that only excludes the compact shell
-      // (`:not([data-shell='compact'])`) is the regular workspace's own.
-      .filter((m) =>
-        m[1]!
-          .replace(/:not\(\[data-shell[^\]]*\]\)/g, '')
-          .includes('data-shell')
-      )
+      .filter((m) => selectsCompactShell(m[1]!))
       .map((m) => ({ sheet: sheet.slice(root.length + 1), body: m[2]! }))
   );
 
