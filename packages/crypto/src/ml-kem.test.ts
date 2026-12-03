@@ -19,6 +19,7 @@ import {
   ML_KEM_768_SEED_BYTES,
   ML_KEM_768_SHARED_SECRET_BYTES,
   generateMlKem768KeyPair,
+  isCanonicalMlKem768PublicKey,
   mlKem768,
   mlKem768PublicKey
 } from './ml-kem';
@@ -128,10 +129,11 @@ describe('ML-KEM-768 ACVP known answers (FIPS 203)', () => {
     const outcomes = ACVP.encapsulationKeyCheck.map((v) => v.testPassed);
     expect(outcomes).toEqual(expect.arrayContaining([true, false]));
     for (const vector of ACVP.encapsulationKeyCheck) {
-      const sealing = mlKem768.encapsulate(
-        fromHex(vector.ek),
-        patternBytes(32)
+      const key = fromHex(vector.ek);
+      expect(isCanonicalMlKem768PublicKey(key), `tcId ${vector.tcId}`).toBe(
+        vector.testPassed
       );
+      const sealing = mlKem768.encapsulate(key, patternBytes(32));
       if (vector.testPassed) {
         await expect(sealing).resolves.toBeDefined();
       } else {
@@ -142,6 +144,16 @@ describe('ML-KEM-768 ACVP known answers (FIPS 203)', () => {
 });
 
 describe('ML-KEM-768 keys', () => {
+  it('rejects a public key with one coefficient equal to q', async () => {
+    const key = await mlKem768PublicKey(patternBytes(64));
+    expect(isCanonicalMlKem768PublicKey(key)).toBe(true);
+    // 3329 = 0xd01. Preserve the high nibble of the second coefficient.
+    const unreduced = key.slice();
+    unreduced[0] = 0x01;
+    unreduced[1] = (unreduced[1]! & 0xf0) | 0x0d;
+    expect(isCanonicalMlKem768PublicKey(unreduced)).toBe(false);
+  });
+
   it('generates a 64-byte seed and the public key it expands to', async () => {
     const pair = await generateMlKem768KeyPair();
     expect(pair.seed.byteLength).toBe(ML_KEM_768_SEED_BYTES);

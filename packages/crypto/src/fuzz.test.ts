@@ -3,7 +3,9 @@
  * both envelope classes (structure and decryption, one-shot and
  * incremental), wrapped and sealed keys (Seal 1 and the hybrid Seal 2),
  * version signatures, hybrid statement signatures, version log
- * records, device-list entries, revocation cutoffs, contacts entries,
+ * records, device-list entries (version 4 and switched lists included),
+ * post-quantum key records, PQ key announcements, version 2 identity
+ * transitions and version 3 approval grants, revocation cutoffs, contacts entries,
  * share delegations, share-authority statements, link grants and
  * tombstones, and the document (versions 1 and 2),
  * project-info and key-archive bodies. Whatever
@@ -11,7 +13,7 @@
  * TypeError, RangeError or a DOMException leaking out of WebCrypto.
  */
 import { describe, expect, it } from 'vitest';
-import { concatBytes, equalBytes, type Bytes } from './bytes';
+import { concatBytes, copyBytes, equalBytes, type Bytes } from './bytes';
 import {
   EnvelopeKey,
   createContentBlobReader,
@@ -22,6 +24,7 @@ import {
   parseEnvelope
 } from './envelope';
 import {
+  deviceListEntryHash,
   nextDeviceListEntry,
   signDeviceListEntry,
   signRevocationCutoffs,
@@ -89,6 +92,21 @@ import {
   verifyContactsListHybrid
 } from './contacts-hybrid';
 import { unwrapUnlockTargetKeyV2, wrapUnlockTargetKeyV2 } from './pq-account';
+import {
+  decodeHybridDeviceApprovalGrant,
+  decodeHybridIdentityTransition,
+  decodePqDeviceListEntry,
+  decodePqKeyAnnouncement,
+  encodeHybridDeviceApprovalGrant,
+  encodeHybridIdentityTransition,
+  encodePqKeyAnnouncement,
+  encodePqPublicKeyRecord,
+  pqPublicKeyHash,
+  signPqDeviceListEntry,
+  verifyPqDeviceList,
+  verifyPqPublicKeyRecord,
+  type PqDeviceListEntry
+} from './devices-pq';
 import { generateMlDsa65KeyPair } from './ml-dsa';
 import { generateMlKem768KeyPair } from './ml-kem';
 import { openSealedKeyV2, sealKeyV2 } from './seal-v2';
@@ -579,7 +597,13 @@ describe('parser fuzzing', () => {
       mlKemSeed: mlKem.seed,
       mlKemPublicKey: mlKem.publicKey
     };
-    const sealedV2 = await sealKeyV2(hybrid, patternBytes(32), SEAL_CONTEXT);
+    const accountContext = {
+      purpose: 'account-key',
+      userId: 'u1',
+      method: 'device',
+      unlockId: 'device-1'
+    } as const;
+    const sealedV2 = await sealKeyV2(hybrid, patternBytes(32), accountContext);
     const envelope = await encryptProjectEnvelope(
       EnvelopeKey.generate(),
       {
@@ -609,21 +633,21 @@ describe('parser fuzzing', () => {
         openSealedKey(recipient, mutate(seed, sealed), SEAL_CONTEXT)
       );
       await onlyTypedErrors(() =>
-        openSealedKeyV2(hybrid, mutate(seed, sealedV2), SEAL_CONTEXT)
+        openSealedKeyV2(hybrid, mutate(seed, sealedV2), accountContext)
       );
       // Either reader may be handed the other version's bytes.
       await onlyTypedErrors(() =>
         openSealedKey(recipient, mutate(seed, sealedV2), SEAL_CONTEXT)
       );
       await onlyTypedErrors(() =>
-        openSealedKeyV2(hybrid, mutate(seed, sealed), SEAL_CONTEXT)
+        openSealedKeyV2(hybrid, mutate(seed, sealed), accountContext)
       );
       // A recipient's published ML-KEM key comes from the server.
       await onlyTypedErrors(() =>
         sealKeyV2(
           { ...hybrid, mlKemPublicKey: mutate(seed, mlKem.publicKey) },
           patternBytes(32),
-          SEAL_CONTEXT
+          accountContext
         )
       );
       await onlyTypedErrors(() =>
@@ -1046,6 +1070,171 @@ describe('invitation parser fuzzing', () => {
     }
     for (const code of ['malformed', 'authentication-failed', 'ok']) {
       expect(outcomes.get(code) ?? 0).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('post-quantum account record fuzzing', () => {
+  it('version 4 entries, switched lists, key records and the new statements only throw E2eeError', async () => {
+    const identity = await generateSigningKeyPair(false);
+    const identityRaw = await exportPublicKey(identity.publicKey);
+    const identityMlDsa = await generateMlDsa65KeyPair();
+    const mlKem = await generateMlKem768KeyPair();
+    const identityMlDsaKeyHash = await pqPublicKeyHash(
+      'ML-DSA-65',
+      identityMlDsa.publicKey
+    );
+    const raw = async (algorithm: 'ECDH' | 'ECDSA') =>
+      exportPublicKey(
+        (algorithm === 'ECDH'
+          ? await generateEncryptionKeyPair()
+          : await generateSigningKeyPair()
+        ).publicKey
+      );
+    const genesis = {
+      userId: 'u1',
+      sequence: 0,
+      previousEntryHash: null,
+      issuedAt: 1,
+      previousIdentityKeyHash: null,
+      encryptionKey: await raw('ECDH'),
+      accountKeyCommitment: patternBytes(32, 1),
+      devices: [
+        {
+          deviceId: 'd1',
+          label: 'one',
+          signingKey: await raw('ECDSA'),
+          unlockKey: await raw('ECDH'),
+          addedAt: 1
+        }
+      ],
+      unlockTargets: [
+        {
+          kind: 'recovery-key' as const,
+          targetId: 'r1',
+          publicKey: await raw('ECDH'),
+          addedAt: 1
+        }
+      ],
+      revoked: []
+    };
+    const first = await signDeviceListEntry(identity.privateKey, genesis);
+    const floorEntry: PqDeviceListEntry = {
+      ...genesis,
+      sequence: 1,
+      previousEntryHash: await deviceListEntryHash(first.entry),
+      issuedAt: 2,
+      encryptionKey: await raw('ECDH'),
+      accountKeyCommitment: patternBytes(32, 2),
+      identityMlDsaKeyHash,
+      devices: [{ ...genesis.devices[0]!, pq: null }],
+      unlockTargets: [
+        { ...genesis.unlockTargets[0]!, mlKemKeyHash: patternBytes(32, 3) }
+      ],
+      floor: {
+        contactsHead: { sequence: 0, entryHash: patternBytes(32, 4) },
+        historicalWraps: []
+      }
+    };
+    const signedFloor = await signPqDeviceListEntry(
+      { ecdsaPrivateKey: identity.privateKey, mlDsaSeed: identityMlDsa.seed },
+      floorEntry
+    );
+    // Owned copies, typed as the parsers' input.
+    const floor = {
+      entry: copyBytes(signedFloor.entry),
+      signature: copyBytes(signedFloor.signature)
+    };
+    const options = { identityMlDsaPublicKey: identityMlDsa.publicKey };
+    await expect(
+      verifyPqDeviceList(identityRaw, [first, floor], options)
+    ).resolves.toMatchObject({ floor: { sequence: 1 } });
+    const record = encodePqPublicKeyRecord('ML-KEM-768', mlKem.publicKey);
+    const recordHash = await pqPublicKeyHash('ML-KEM-768', mlKem.publicKey);
+    const announcement = encodePqKeyAnnouncement({
+      userId: 'u1',
+      identityKeyHash: patternBytes(32, 5),
+      deviceId: 'd1',
+      signingKeyHash: patternBytes(32, 6),
+      mlDsaKeyHash: patternBytes(32, 7),
+      mlKemKeyHash: patternBytes(32, 8),
+      issuedAt: 3
+    });
+    const transition = encodeHybridIdentityTransition({
+      userId: 'u1',
+      oldIdentityKeyHash: patternBytes(32, 5),
+      newIdentityKey: await raw('ECDSA'),
+      newGenesisHash: patternBytes(32, 9),
+      signer: 'device',
+      signerKeyHash: patternBytes(32, 6),
+      signedAt: 4,
+      newIdentityMlDsaKeyHash: patternBytes(32, 10),
+      signerMlDsaKeyHash: patternBytes(32, 7)
+    });
+    const grant = encodeHybridDeviceApprovalGrant({
+      userId: 'u1',
+      deviceKeysHash: patternBytes(32, 11),
+      deviceId: 'd2',
+      identityKeyHash: patternBytes(32, 5),
+      headSequence: 4,
+      headHash: patternBytes(32, 12),
+      certified: false,
+      approverKeyHash: patternBytes(32, 6),
+      issuedAt: 5,
+      contacts: { head: null, confirmed: false },
+      floor: {
+        sequence: 1,
+        entryHash: patternBytes(32, 13),
+        identityMlDsaKeyHash
+      },
+      approverMlDsaKeyHash: patternBytes(32, 7)
+    });
+    const parsers: [Bytes, (bytes: Bytes) => unknown][] = [
+      [floor.entry, decodePqDeviceListEntry],
+      [announcement, decodePqKeyAnnouncement],
+      [transition, decodeHybridIdentityTransition],
+      [grant, decodeHybridDeviceApprovalGrant]
+    ];
+    const onlyE2ee = async (task: () => unknown): Promise<boolean> => {
+      try {
+        await task();
+        return true;
+      } catch (error) {
+        if (!(error instanceof E2eeError)) {
+          throw new Error(`Untyped error escaped: ${String(error)}`, {
+            cause: error
+          });
+        }
+        return false;
+      }
+    };
+    for (let seed = 1; seed <= 150; seed += 1) {
+      for (const [input, parse] of parsers) {
+        await onlyE2ee(() => parse(mutate(seed, input)));
+      }
+      const badRecord = mutate(seed, record);
+      const opened = await onlyE2ee(() =>
+        verifyPqPublicKeyRecord(badRecord, {
+          algorithm: 'ML-KEM-768',
+          keyHash: recordHash
+        })
+      );
+      if (!equalBytes(badRecord, record)) expect(opened).toBe(false);
+      // Any altered byte of a switched list is refused.
+      const badEntry = mutate(seed, floor.entry);
+      const badSignature = mutate(seed + 1000, floor.signature);
+      for (const chain of [
+        [first, { entry: badEntry, signature: floor.signature }],
+        [first, { entry: floor.entry, signature: badSignature }]
+      ]) {
+        const altered =
+          !equalBytes(chain[1]!.entry, floor.entry) ||
+          !equalBytes(chain[1]!.signature, floor.signature);
+        const verified = await onlyE2ee(() =>
+          verifyPqDeviceList(identityRaw, chain, options)
+        );
+        if (altered) expect(verified).toBe(false);
+      }
     }
   });
 });

@@ -78,6 +78,7 @@ export type ObjectsPanelProps = ObjectsSource &
   Pick<
     ModelPanelSource,
     | 'geometryPending'
+    | 'incoming'
     | 'selectedFeatureNodeId'
     | 'selectedSketchProfileId'
     | 'selectedBodyIds'
@@ -309,6 +310,7 @@ export function ObjectsPanel({
   document,
   parameterValues,
   geometryPending = false,
+  incoming = null,
   selectedFeatureNodeId,
   selectedSketchProfileId,
   selectedBodyIds,
@@ -909,17 +911,22 @@ export function ObjectsPanel({
           <p className="muted sidebar-hint" role="listitem">
             {objectNeedle
               ? `No objects match “${objectQuery.trim()}”.`
-              : objectFilter === 'all'
-                ? 'No objects yet. Create a body or sketch to get started.'
-                : objectFilter === 'bodies'
-                  ? 'No bodies yet. Create a primitive or extrude a sketch.'
-                  : objectFilter === 'planes'
-                    ? 'No planes yet. Use Plane to offset one from a plane or face.'
-                    : objectFilter === 'axes'
-                      ? 'No axes yet. Use Axis to run one through points, an edge or a cylinder.'
-                      : objectFilter === 'images'
-                        ? 'No images yet. Use Image to place a picture on a plane or face.'
-                        : 'No sketches yet. Start a sketch on a plane or face.'}
+              : // A file on its way in brings bodies, never planes, axes,
+                // images or sketches of its own.
+                incoming &&
+                  (objectFilter === 'all' || objectFilter === 'bodies')
+                ? `${incoming.verb} ${incoming.fileName}. Its objects appear here once it’s built.`
+                : objectFilter === 'all'
+                  ? 'No objects yet. Create a body or sketch to get started.'
+                  : objectFilter === 'bodies'
+                    ? 'No bodies yet. Create a primitive or extrude a sketch.'
+                    : objectFilter === 'planes'
+                      ? 'No planes yet. Use Plane to offset one from a plane or face.'
+                      : objectFilter === 'axes'
+                        ? 'No axes yet. Use Axis to run one through points, an edge or a cylinder.'
+                        : objectFilter === 'images'
+                          ? 'No images yet. Use Image to place a picture on a plane or face.'
+                          : 'No sketches yet. Start a sketch on a plane or face.'}
           </p>
         )}
         {showBodies &&

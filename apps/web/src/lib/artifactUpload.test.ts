@@ -6,6 +6,7 @@ import {
   uploadArtifactBody,
   type ArtifactUploadTransport
 } from './artifactUpload';
+import { ApiError } from './api';
 
 const MIB = 1024 * 1024;
 const OLD_SINGLE_PUT_CAP = 25 * MIB;
@@ -146,6 +147,32 @@ describe('uploadArtifactBody', () => {
     ).rejects.toThrow('storage down');
     expect(shared.calls.filter((call) => call === 'part-attempt').length).toBe(
       ARTIFACT_PART_UPLOAD_ATTEMPTS
+    );
+    expect(shared.calls.at(-1)).toBe('abort:upload_test');
+  });
+
+  it('does not re-send a part the account refused over its allowance', async () => {
+    const shared = recordingTransport();
+    const refusing: ArtifactUploadTransport = {
+      ...shared.transport,
+      async uploadArtifactPart() {
+        shared.calls.push('part-attempt');
+        throw new ApiError(
+          413,
+          'Account storage limit reached.',
+          'ARTIFACT_QUOTA_EXCEEDED',
+          { limitBytes: 100 * MIB }
+        );
+      }
+    };
+    await expect(
+      uploadArtifactBody(refusing, session, new Blob(['a'.repeat(20)]), {
+        partBytes: 8,
+        retryDelay: noDelay
+      })
+    ).rejects.toMatchObject({ code: 'ARTIFACT_QUOTA_EXCEEDED' });
+    expect(shared.calls.filter((call) => call === 'part-attempt')).toHaveLength(
+      1
     );
     expect(shared.calls.at(-1)).toBe('abort:upload_test');
   });

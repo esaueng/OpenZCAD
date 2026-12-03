@@ -305,15 +305,10 @@ async function commenterLink(
   rawToken: string,
   tokenHash: (token: string) => Promise<string>
 ): Promise<CommenterLink | null> {
-  let token: string;
-  try {
-    token = decodeURIComponent(rawToken);
-  } catch {
+  if (!TOKEN.test(rawToken) || !(await isShareCommentStorageReady(db))) {
     return null;
   }
-  if (!TOKEN.test(token) || !(await isShareCommentStorageReady(db))) {
-    return null;
-  }
+  const token = rawToken;
   return db
     .prepare(
       `SELECT l.project_id, l.share_id, g.grant_statement, g.grant_signature

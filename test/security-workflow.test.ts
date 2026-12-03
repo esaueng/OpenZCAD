@@ -16,11 +16,11 @@ describe('workflow runner policy', () => {
       'cloudflare.yml': ['ubuntu-latest', 'ubuntu-latest'],
       'codeql.yml': ['ubuntu-24.04'],
       'macos-desktop.yml': ['macos-26'],
-      'testflight.yml': ['xcode-27'],
+      'testflight.yml': ['ubuntu-24.04', 'xcode-27'],
       'desktop-native.yml': ['ubuntu-latest'],
       'mls-wasm.yml': ['ubuntu-latest'],
       'production-health.yml': ['ubuntu-latest'],
-      'promote-stable.yml': ['ubuntu-24.04'],
+      'promote-stable.yml': ['ubuntu-24.04', 'ubuntu-24.04'],
       'update-remus.yml': ['ubuntu-latest', 'ubuntu-latest'],
       'dependency-audit.yml': Array(3).fill('ubuntu-latest'),
       'dependency-review.yml': ['ubuntu-latest']
@@ -70,6 +70,64 @@ describe('workflow runner policy', () => {
         );
         expect(workflow).toContain('contents: read');
         expect(workflow).not.toMatch(/id-token: write|contents: write/);
+
+        const buildStart = workflow.indexOf('\n  build:');
+        const uploadStart = workflow.indexOf('\n  upload:');
+        expect(buildStart).toBeGreaterThan(0);
+        expect(uploadStart).toBeGreaterThan(buildStart);
+        const build = workflow.slice(buildStart, uploadStart);
+        const upload = workflow.slice(uploadStart);
+        expect(build).toContain('pnpm install --frozen-lockfile');
+        expect(build).toContain('pnpm prepare:ipad');
+        expect(build).not.toMatch(/secrets\.|APPLE_SIGNING|APP_STORE_CONNECT/);
+        expect(upload).toContain('environment: testflight');
+        expect(upload).toContain('testflight-artifact.mjs stage');
+        expect(upload).toContain("SKIP_PREPARE: '1'");
+        expect(upload).toContain('package-manager-cache: false');
+        expect(upload).toContain('buildAppVersion');
+        expect(upload).toContain('git diff --exit-code HEAD');
+        expect(upload).not.toMatch(
+          /pnpm install|pnpm prepare:ipad|pnpm\/action-setup|actions\/cache|^\s+cache:\s|run-id:|github-token:/m
+        );
+        const firstSecret = upload.indexOf('secrets.');
+        expect(firstSecret).toBeGreaterThan(
+          upload.indexOf('Verify and stage the inert app bundle')
+        );
+
+        const project = readFileSync(
+          'apps/ipad/OpenZCAD.xcodeproj/project.pbxproj',
+          'utf8'
+        );
+        expect(project).not.toMatch(
+          /PBXShellScriptBuildPhase|PBXBuildRule|XCRemoteSwiftPackageReference|XCLocalSwiftPackageReference|XCSwiftPackageProductDependency|baseConfigurationReference|load-plugin|OTHER_SWIFT_FLAGS|shellScript/
+        );
+        const schemeDirectory =
+          'apps/ipad/OpenZCAD.xcodeproj/xcshareddata/xcschemes';
+        const schemes = readdirSync(schemeDirectory)
+          .filter((path) => path.endsWith('.xcscheme'))
+          .map((path) => readFileSync(`${schemeDirectory}/${path}`, 'utf8'));
+        expect(schemes.length).toBeGreaterThan(0);
+        for (const scheme of schemes)
+          expect(scheme).not.toMatch(
+            /PreActions|PostActions|ExecutionAction|ShellScriptAction/
+          );
+        const ipadFiles = readdirSync('apps/ipad', {
+          recursive: true,
+          encoding: 'utf8'
+        });
+        expect(
+          ipadFiles.filter(
+            (path) =>
+              path.endsWith('.xcconfig') || path.endsWith('Package.swift')
+          )
+        ).toEqual([]);
+        const releaseScript = readFileSync('scripts/testflight-ios.sh', 'utf8');
+        expect(releaseScript).toContain(
+          '[ "${GITHUB_ACTIONS:-}" = true ] && [ "${SKIP_PREPARE:-0}" != 1 ]'
+        );
+        expect(releaseScript).toMatch(
+          /if \[ "\$\{SKIP_PREPARE:-0\}" != 1 \]; then[\s\S]+pnpm prepare:ipad[\s\S]+fi/
+        );
       }
       if (workflowPath === 'codeql.yml') {
         // Advisory scanning follows main and must be able to finish there:

@@ -18,7 +18,9 @@
 #   MARKETING_VERSION              CFBundleShortVersionString; by default the
 #                                  app version builds report (docs/versioning.md),
 #                                  for example 2026.1.276
-#   SKIP_PREPARE=1                 reuse the bundle `pnpm prepare:ipad` staged
+#   SKIP_PREPARE=1                 reuse the bundle `pnpm prepare:ipad` staged;
+#                                  required in GitHub Actions so signing never
+#                                  runs repository dependency or Web build code
 #   UPLOAD=0                       export an .ipa instead of uploading it
 #   WORK_DIR                       where the archive and logs go; it must be
 #                                  new, empty, or an earlier run's directory
@@ -34,6 +36,10 @@ cd "$root"
 : "${APP_STORE_CONNECT_KEY_PATH:?set APP_STORE_CONNECT_KEY_PATH}"
 : "${BUILD_NUMBER:?set BUILD_NUMBER}"
 test -f "$APP_STORE_CONNECT_KEY_PATH" || { echo "No key file at APP_STORE_CONNECT_KEY_PATH" >&2; exit 1; }
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${SKIP_PREPARE:-0}" != 1 ]; then
+  echo "GitHub Actions must stage the TestFlight Web bundle in the secretless build job" >&2
+  exit 1
+fi
 
 bundle_id="app.esau.openzcad.ios"
 

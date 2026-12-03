@@ -49,9 +49,14 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKD
         self.server = server
         // The cloud session (ADR-026). UI tests keep theirs in memory so
         // they never touch this device's Keychain item.
+        // So is the App Attest key identifier the sign-in proves the app with.
         let store: RefreshTokenStore = testing ? MemoryRefreshTokenStore() : KeychainRefreshTokenStore()
-        if !testing { KeychainRefreshTokenStore.removeLeftoverAfterInstall(store: store) }
-        let session = NativeSession(store: store)
+        let appAttestKeys: AppAttestKeyStore = testing ? MemoryAppAttestKeyStore() : KeychainAppAttestKeyStore()
+        if !testing {
+            KeychainRefreshTokenStore.removeLeftoverAfterInstall(store: store)
+            KeychainRefreshTokenStore.removeLeftoverAfterInstall(appAttestKeys: appAttestKeys)
+        }
+        let session = NativeSession(store: store, appAttestDevice: SystemAppAttestDevice(), appAttestKeys: appAttestKeys)
         let proxy = ApiProxy(session: session)
         proxy.admits = { [weak self] candidate in self?.admitsNative(candidate) ?? false }
         server.proxy = proxy

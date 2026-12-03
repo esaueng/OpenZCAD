@@ -2781,9 +2781,10 @@ test('imports a STEP solid, fillets it, and re-exports it', { tag: '@ci-smoke' }
   await expect(importedRow).toBeVisible();
   // The static preview serves no Worker API, so the artifact archive is
   // unreachable and the app must keep the STEP source in the document rather
-  // than lose the import. It says so.
+  // than lose the import. It says so, with the account's reason (the stub
+  // API refuses with `{ error: 'stub' }`).
   await expect(page.getByRole('contentinfo')).toContainText(
-    'cloud archive unavailable; source saved locally'
+    'source saved locally only (cloud archive failed: stub)'
   );
   await expect(importedRow.getByTitle('Feature failed to build')).toHaveCount(
     0
