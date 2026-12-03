@@ -42,6 +42,7 @@ import {
 import {
   PqSwitchPrepareError,
   assertPreparedForCommit,
+  pqSwitchEnabled,
   preparePqSwitch,
   type PqSwitchPrepareDeps,
   type PqSwitchProjectCoverage
@@ -230,6 +231,20 @@ describe('the recovery key comes first (ADR-024 open issue 5)', () => {
       ownerRef('owner_desktop', projectId)
     );
     expect(status.epoch).toBe(latest.epoch);
+  });
+
+  it('reads the switch as off from a Worker that does not turn it on', async () => {
+    const srv = newServer([owner]);
+    const d = device(srv, owner, 'owner_laptop');
+    const config = (await (
+      await d.fetcher('/api/e2ee/config')
+    ).json()) as Record<string, unknown>;
+    // Keys are open, so only the switch itself is off.
+    expect(config.enabled).toBe(true);
+    expect(config).not.toHaveProperty('pqSwitchEnabled');
+    expect(await pqSwitchEnabled((path, init) => d.fetcher(path, init))).toBe(
+      false
+    );
   });
 
   it('refuses while the deployment has the switch off, before the recovery key', async () => {
