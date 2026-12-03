@@ -55,6 +55,7 @@ import {
   isE2eeProjectGroupStorageReady,
   isE2eeProjectAuthorityStorageReady,
   isProjectStorageFormatReady,
+  projectSharingPreferenceEnabledSql,
   stagedForEncryptionSql
 } from '@openzcad/cloudflare-adapters';
 import { prepareAddCommit, type PreparedAdd } from './e2eeInvitations';
@@ -402,7 +403,8 @@ export async function requireEncryptedProjectAccess(
     .prepare(
       `SELECT p.user_id, p.storage_format, p.status,
          (SELECT m.role FROM project_members m
-          WHERE m.project_id = p.id AND m.user_id = ?) AS member_role
+          WHERE m.project_id = p.id AND m.user_id = ?
+            AND ${projectSharingPreferenceEnabledSql('p')}) AS member_role
        FROM projects p WHERE p.id = ?`
     )
     .bind(userId, projectId)
@@ -476,8 +478,10 @@ const fenceOf = (roles: string) => `EXISTS (SELECT 1 FROM projects fp
   WHERE fp.id = ? AND fp.storage_format = 2 AND fp.status <> 'deleted'
     AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims cleanup
       WHERE cleanup.project_id = fp.id)
-    AND (fp.user_id = ? OR EXISTS (SELECT 1 FROM project_members fm
-         WHERE fm.project_id = fp.id AND fm.user_id = ?${roles})))`;
+    AND (fp.user_id = ? OR (
+      ${projectSharingPreferenceEnabledSql('fp')}
+      AND EXISTS (SELECT 1 FROM project_members fm
+        WHERE fm.project_id = fp.id AND fm.user_id = ?${roles}))))`;
 export const MEMBER_FENCE = fenceOf('');
 export const WRITER_FENCE = fenceOf(" AND fm.role = 'editor'");
 export const fenceBinds = (projectId: string, userId: string) =>
