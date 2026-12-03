@@ -165,7 +165,7 @@ describe('per-device post-quantum keys', () => {
     expect(second.mlKemPublicKey).not.toEqual(first.mlKemPublicKey);
     if (second.secret.kind !== 'sealed') throw new Error('sealed');
     const sealed = second.secret.sealed.slice();
-    sealed[0] ^= 1;
+    sealed[0] = sealed[0]! ^ 1;
     await expect(
       openPqDeviceSeeds({ ...second, secret: { ...second.secret, sealed } })
     ).rejects.toThrow(PqDeviceKeysError);
