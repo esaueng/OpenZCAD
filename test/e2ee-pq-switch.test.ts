@@ -1,10 +1,9 @@
 /**
  * ADR-024 stage (b), wave 4B: the commit phase of the per-account switch,
  * per-credential migration, the historical unlock and anti-downgrade on the
- * client. A classical account is set up against the real Worker; the
- * version 4 appends then go to a thin in-memory layer that stores what the
- * stage (b) Worker would (waves 3A and 3B own the real routes), so these
- * tests exercise exactly what the client writes and accepts.
+ * client, against the real Worker (sqlite D1). A thin layer in front of it
+ * records the client's version 4 appends and can replay an old account
+ * record, rewrite one, or lose an append on the way.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DatabaseSync } from 'node:sqlite';
@@ -39,7 +38,6 @@ import {
 } from '@openzcad/crypto/post-quantum';
 import type {
   E2eeAccountResponse,
-  E2eeWrapRecord,
   E2eeAppendDeviceListRequest
 } from '@openzcad/shared';
 import { admitDevelopmentE2eeWrite } from '../apps/web/worker/e2eeWriteAuthorization';
@@ -148,8 +146,6 @@ interface PqServer {
   dropResponses: number;
   /** Rewrites the account record served (a replayed wrap, say). */
   rewrite: ((response: E2eeAccountResponse) => E2eeAccountResponse) | null;
-  /** `identity-pq-key` wraps by target (the 6A stand-in below). */
-  seeds: Map<string, E2eeWrapRecord>;
 }
 
 function pqServer(db: DatabaseSync): PqServer {
@@ -162,8 +158,7 @@ function pqServer(db: DatabaseSync): PqServer {
     replay: null,
     failAppends: [],
     dropResponses: 0,
-    rewrite: null,
-    seeds: new Map()
+    rewrite: null
   } as unknown as PqServer;
   srv.fetcher = async (path: string, init?: RequestInit) => {
     const session = { userId: USER };
@@ -190,37 +185,13 @@ function pqServer(db: DatabaseSync): PqServer {
 
 const isVersion4 = (entry: string) => fromBase64Url(entry)[3] === 4;
 
-/**
- * Stand-in for wave 6A's `identity-pq-key` storage (migration 0075, branch
- * `feat/worker-pq-approvals`), which is not on main yet: those Seal 2 wraps
- * are kept here and served back beside the Worker's own, and everything
- * else goes to the real Worker. Remove once 6A is on main.
- */
-const PQ_SEED = 'identity-pq-key';
-
-function withSeeds(
-  srv: PqServer,
-  response: E2eeAccountResponse
-): E2eeAccountResponse {
-  const copy = structuredClone(response);
-  const current = copy.current;
-  if (current) {
-    current.wraps = [
-      ...current.wraps.filter((w) => (w.purpose as string) !== PQ_SEED),
-      ...srv.seeds.values()
-    ].map((w) => ({ ...w }));
-  }
-  return copy;
-}
-
 function pqApi(srv: PqServer): E2eeApi {
   return {
     ...srv.real,
     account: async () => {
-      const response = withSeeds(
-        srv,
-        srv.replay ? structuredClone(srv.replay) : await srv.real.account()
-      );
+      const response = srv.replay
+        ? structuredClone(srv.replay)
+        : await srv.real.account();
       return srv.rewrite ? srv.rewrite(response) : response;
     },
     appendDeviceList: async (input: E2eeAppendDeviceListRequest) => {
@@ -228,22 +199,12 @@ function pqApi(srv: PqServer): E2eeApi {
       if (isVersion4(request.entry)) srv.appends.push(structuredClone(request));
       const failure = srv.failAppends.shift();
       if (failure) throw failure;
-      const seeds = request.wraps.filter(
-        (w) => (w.purpose as string) === PQ_SEED
-      );
-      const response = await srv.real.appendDeviceList({
-        ...input,
-        wraps: input.wraps.filter((w) => (w.purpose as string) !== PQ_SEED)
-      });
-      const sequence = response.current!.entries.length - 1;
-      for (const seed of seeds) {
-        srv.seeds.set(seed.targetId, { ...seed, keySequence: sequence });
-      }
+      const response = await srv.real.appendDeviceList(input);
       if (srv.dropResponses > 0) {
         srv.dropResponses--;
         throw new TypeError('Failed to fetch');
       }
-      return withSeeds(srv, response);
+      return response;
     }
   };
 }
@@ -925,7 +886,12 @@ describe('after the floor', () => {
   it('repairs a migrated target’s missing ML-DSA seed in the next migration', async () => {
     const f = await switched();
     // A floor a Worker without migration 0075 accepted kept no seed for KEEP.
-    f.srv.seeds.delete(KEEP);
+    f.srv.db
+      .prepare(
+        `DELETE FROM e2ee_key_wraps
+         WHERE user_id = ? AND purpose = 'identity-pq-key' AND target_id = ?`
+      )
+      .run(USER, KEEP);
     const account = ready(await loadEncryption(f.laptop));
     const keepTarget = account.list.unlockTargets.find(
       (t) => t.targetId === KEEP
