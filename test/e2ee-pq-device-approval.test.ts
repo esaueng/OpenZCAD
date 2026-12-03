@@ -52,6 +52,7 @@ import { memoryDeviceStore } from '../apps/web/src/lib/e2ee/deviceStore';
 import { memoryPqKeyStore } from '../apps/web/src/lib/e2ee/pqKeyStore';
 import {
   localStoragePqFloorMarkers,
+  PqDowngradeError,
   setPqFloorMarkersForTesting,
   type StoredPqFloorMarker
 } from '../apps/web/src/lib/e2ee/pqFloorMarker';
@@ -743,9 +744,15 @@ async function flowFixture(
     approverView?: (keys: PqFields) => PqFields;
     grant?: (statement: Uint8Array) => Uint8Array;
     hybridOnly?: boolean;
+    /** E2EE_PQ_SWITCH_ENABLED for the account (default on). */
+    pqSwitchOpen?: boolean;
   } = {}
 ) {
-  const srv = newServer([]);
+  // The switch's rollout gate (6A) is open: a version 3 request stores and
+  // relays the device's PQ keys, which prepares the switch.
+  const srv = newServer([], undefined, {
+    E2EE_PQ_SWITCH_ENABLED: options.pqSwitchOpen === false ? 'false' : 'true'
+  });
   srv.db
     .prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)')
     .run(USER, 'alice@example.com', '2026-10-24T00:00:00.000Z');
@@ -899,6 +906,28 @@ describe('device approval with post-quantum keys', () => {
     expect(headOf(srv)).toBe(head);
   });
 
+  it('stops when the rollout gate is closed to an unswitched account (403 E2EE_PQ_SWITCH_CLOSED)', async () => {
+    const { srv, newDevice, pq } = await flowFixture({ pqSwitchOpen: false });
+    const head = headOf(srv);
+    await flowError(
+      requestApproval(newDevice, null, 'Phone', pq),
+      'invalid-request'
+    );
+    // No request stored, and the classical flow is untouched.
+    expect(
+      (
+        srv.db
+          .prepare('SELECT COUNT(*) AS n FROM e2ee_device_approvals')
+          .get() as {
+          n: number;
+        }
+      ).n
+    ).toBe(0);
+    const classical = await requestApproval(newDevice, null, 'Phone');
+    expect(classical.step).toBe('waiting');
+    expect(headOf(srv)).toBe(head);
+  });
+
   /** This browser has seen `marker` (one device per step in these tests). */
   const seen = (marker: StoredPqFloorMarker) => {
     const markers = localStoragePqFloorMarkers(null);
@@ -953,6 +982,29 @@ describe('device approval with post-quantum keys', () => {
       'invalid-request'
     );
     expect(headOf(approver.srv)).toBe(head);
+  });
+
+  it('reads a closed rollout gate after a floor this browser saw as a downgrade, never asking classically', async () => {
+    const { srv, newDevice } = await flowFixture({ pqSwitchOpen: false });
+    seen({
+      userId: USER,
+      floorSequence: 1,
+      floorEntryHash: 'aa'.repeat(32),
+      identityKeyHash: 'bb'.repeat(32),
+      identityMlDsaKeyHash: 'cc'.repeat(32)
+    });
+    await expect(
+      requestApproval(newDevice, null, 'Phone')
+    ).rejects.toBeInstanceOf(PqDowngradeError);
+    expect(
+      (
+        srv.db
+          .prepare('SELECT COUNT(*) AS n FROM e2ee_device_approvals')
+          .get() as {
+          n: number;
+        }
+      ).n
+    ).toBe(0);
   });
 
   it('keeps a classical exchange classical: a version 3 grant, or a floor seen meanwhile, is refused', async () => {

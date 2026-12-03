@@ -2883,6 +2883,23 @@ export async function requestApproval(
       // is made again, once, as version 3 with this device's own PQ keys.
       // The server's word decides only the request's form: the grant is
       // still verified against the list and its floor.
+      if (
+        pqKeys &&
+        error instanceof E2eeApiError &&
+        error.code === 'E2EE_PQ_SWITCH_CLOSED'
+      ) {
+        // The Worker says the account has no floor and its switch is
+        // closed. Never fall back to a classical request: after a floor
+        // this browser saw, that answer is a downgrade.
+        if (floorSeen)
+          throw new PqDowngradeError(
+            'The server says this account never switched to post-quantum protection, but this browser saw it switch. Do not continue on this device.'
+          );
+        throw new EncryptionFlowError(
+          'invalid-request',
+          'Post-quantum protection is not available for this account yet. Ask for approval without it.'
+        );
+      }
       if (!(
         pq === 'auto' &&
         !pqKeys &&
