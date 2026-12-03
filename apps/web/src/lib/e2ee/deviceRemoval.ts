@@ -39,9 +39,9 @@ import {
   signRevocationCutoffs,
   toBase64Url,
   toHex,
-  verifyRevocationCutoffs,
   type ProjectRevocationCutoff,
   type RevocationCutoffs,
+  type SignedStatement,
   type VerifiedDeviceList
 } from '@openzcad/crypto';
 import type {
@@ -65,6 +65,7 @@ import {
 import type { VersionPinStore } from './versionPins';
 import { realmStorageName } from '../deploymentRealm';
 import { refuseClassicalAfterFloor } from './pqFloorMarker';
+import { verifyCutoffsForList } from './revocationCutoffsForFloor';
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -252,6 +253,34 @@ const projectsOff = (error: unknown) =>
   (error.status === 501 || error.status === 404);
 
 /**
+ * Signs a removal's cutoffs: hybrid, by the identity pair, when the step
+ * carries the ML-DSA seed (an account past its PQ floor, ADR-024 Hybrid
+ * signatures); otherwise version 1, which the floor refuses.
+ */
+async function signCutoffs(
+  step: {
+    readonly identityPrivateKey: CryptoKey;
+    readonly identityMlDsaSeed?: Uint8Array;
+  },
+  userId: string,
+  value: RevocationCutoffs
+): Promise<SignedStatement> {
+  if (step.identityMlDsaSeed) {
+    const { signHybridRevocationCutoffs } =
+      await import('@openzcad/crypto/post-quantum');
+    return signHybridRevocationCutoffs(
+      {
+        ecdsaPrivateKey: step.identityPrivateKey,
+        mlDsaSeed: step.identityMlDsaSeed
+      },
+      value
+    );
+  }
+  refuseClassicalAfterFloor(userId, 'revocation cutoffs');
+  return signRevocationCutoffs(step.identityPrivateKey, value);
+}
+
+/**
  * This account's cutoff statements of the current identity generation,
  * each verified against `list`. One that does not verify is left out, so
  * its devices have no cutoff and are refused, never trusted. Without the
@@ -278,7 +307,7 @@ export function revocationStatements(
     const verified: RevocationCutoffs[] = [];
     for (const record of records) {
       if (record.generation !== generation) continue;
-      const value = await verifyRevocationCutoffs(
+      const value = await verifyCutoffsForList(
         {
           statement: fromBase64Url(record.statement),
           signature: fromBase64Url(record.signature)
@@ -463,8 +492,7 @@ export function removalParticipant(
         ...(head ? { head } : {})
       });
     }
-    refuseClassicalAfterFloor(step.userId, 'revocation cutoffs');
-    const signed = await signRevocationCutoffs(step.identityPrivateKey, {
+    const signed = await signCutoffs(step, step.userId, {
       userId: step.userId,
       generation: step.generation,
       entrySequence: step.written.sequence,
@@ -591,8 +619,7 @@ export function removalParticipant(
         revoking.entry.revoked.some((r) => r.kind === 'device');
       const predicted = new Map<string, ProjectRevocationCutoff>();
       const store = async (cutoffs: ProjectRevocationCutoff[]) => {
-        refuseClassicalAfterFloor(step.account.userId, 'revocation cutoffs');
-        const signed = await signRevocationCutoffs(step.identityPrivateKey, {
+        const signed = await signCutoffs(step, step.account.userId, {
           userId: step.account.userId,
           generation: step.account.generation,
           entrySequence: revoking.entry.sequence,

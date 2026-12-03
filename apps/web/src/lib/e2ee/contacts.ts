@@ -38,6 +38,7 @@ import { inDeviceListRealm } from '../deploymentRealm';
 import {
   EncryptionFlowError,
   openAccountKeyChain,
+  withHybridIdentityKey,
   withIdentityKey,
   type AccountView,
   type E2eeContext,
@@ -52,7 +53,12 @@ import {
   type ContactsListPinRecord,
   type ContactPinStore
 } from './contactPins';
-import { refuseClassicalAfterFloor } from './pqFloorMarker';
+import {
+  PqDowngradeError,
+  isPqSwitchedAccount,
+  refuseClassicalAfterFloor
+} from './pqFloorMarker';
+import type { VerifiedPqDeviceList } from '@openzcad/crypto/post-quantum';
 
 /**
  * Contacts and verified pins in the browser (ADR-024 Phase 5, slice 5-1).
@@ -291,6 +297,74 @@ async function openListKey(
   }
 }
 
+/** The contacts head an account's PQ floor names, as the verifiers take it. */
+interface ContactsFloorView {
+  readonly head: {
+    readonly sequence: number;
+    readonly innerEntryHash: Uint8Array;
+  } | null;
+}
+
+/**
+ * The floor rule for this account's contacts list (ADR-024, Per-account
+ * switch and the PQ floor): null for an account this browser has not seen
+ * switch, else the head its floor entry names. A marked account whose view
+ * carries no floor is a stale or downgraded view, refused.
+ */
+function contactsFloorOfAccount(
+  userId: string,
+  account: AccountView
+): ContactsFloorView | null {
+  if (!isPqSwitchedAccount(userId, account.list)) return null;
+  const list = account.list as Partial<VerifiedPqDeviceList>;
+  if (!list.floor || !list.identityMlDsaKey) {
+    throw new PqDowngradeError(
+      'The contacts list was read with a device list that does not reach this account’s post-quantum floor.'
+    );
+  }
+  const head = list.floor.contactsHead;
+  return {
+    head: head
+      ? { sequence: head.sequence, innerEntryHash: head.entryHash }
+      : null
+  };
+}
+
+/**
+ * Verifies a switched account's contacts list (plain or sealed) under both
+ * identity halves: entries up to the floor's head may be version 1, every
+ * later entry or record must be hybrid, and the list must contain the
+ * floor's head (`verifyContactsListHybrid`,
+ * `verifySealedContactsListHybrid`).
+ */
+async function verifyContactsUnderFloor(
+  ctx: ContactsContext,
+  account: AccountView,
+  chain: readonly SignedContactsEntry[],
+  floor: ContactsFloorView,
+  pin:
+    | { identityKeyHash: Uint8Array; sequence: number; entryHash: Uint8Array }
+    | undefined
+): Promise<VerifiedContactsList> {
+  const pq = await import('@openzcad/crypto/post-quantum');
+  const list = account.list as VerifiedPqDeviceList;
+  const identity = {
+    ecdsaPublicKey: list.identityKey,
+    mlDsaPublicKey: list.identityMlDsaKey!
+  };
+  return isSealedContactsRecord(chain[0]!.entry)
+    ? pq.verifySealedContactsListHybrid(identity, chain, {
+        userId: ctx.keys.userId,
+        openKey: (sequence) => openListKey(ctx, account, sequence),
+        floor,
+        ...(pin ? { pin } : {})
+      })
+    : pq.verifyContactsListHybrid(identity, chain, {
+        floor,
+        ...(pin ? { pin } : {})
+      });
+}
+
 /**
  * Verifies the server's copy of this account's contacts list against the
  * account's identity and this browser's pin, then moves the pin forward.
@@ -323,28 +397,43 @@ async function acceptList(
         }
       : undefined;
   const confirmed = anchor?.confirmed ?? false;
+  let floor: ContactsFloorView | null;
+  try {
+    floor = contactsFloorOfAccount(userId, account);
+  } catch (error) {
+    refused(
+      new E2eeError('chain-broken', (error as Error).message),
+      'contacts list'
+    );
+  }
   if (response.entries.length === 0) {
-    // An empty list under the pinned identity hides every entry.
-    if (pin || anchor?.pendingApproval)
+    // An empty list under the pinned identity hides every entry, and so
+    // does one under a floor that names a head.
+    if (pin || anchor?.pendingApproval || floor?.head)
       refused(new E2eeError('chain-broken', 'empty'), 'contacts list');
     return { list: null, confirmed };
   }
   const chain = response.entries.map(signedOf);
   let list: VerifiedContactsList;
   try {
-    list = isSealedContactsRecord(chain[0]!.entry)
-      ? await verifySealedContactsList(account.list.identityKey, chain, {
-          userId,
-          openKey: (sequence) => openListKey(ctx, account, sequence),
-          ...(pin ? { pin } : {})
-        })
-      : await verifyContactsList(
-          account.list.identityKey,
-          chain,
-          pin ? { pin } : {}
-        );
+    list = floor
+      ? await verifyContactsUnderFloor(ctx, account, chain, floor, pin)
+      : isSealedContactsRecord(chain[0]!.entry)
+        ? await verifySealedContactsList(account.list.identityKey, chain, {
+            userId,
+            openKey: (sequence) => openListKey(ctx, account, sequence),
+            ...(pin ? { pin } : {})
+          })
+        : await verifyContactsList(
+            account.list.identityKey,
+            chain,
+            pin ? { pin } : {}
+          );
   } catch (error) {
     if (error instanceof ContactsError) throw error;
+    if (error instanceof PqDowngradeError) {
+      refused(new E2eeError('chain-broken', error.message), 'contacts list');
+    }
     refused(error, 'contacts list');
   }
   if (list.userId !== userId) {
@@ -740,6 +829,9 @@ async function signEntries(
   authorization: UnlockAuthorization
 ): Promise<ContactsBook> {
   // After the floor contacts entries are hybrid signed (ADR-024).
+  if (isPqSwitchedAccount(ctx.keys.userId, account.list)) {
+    return signEntriesHybrid(ctx, account, book, changes, authorization);
+  }
   refuseClassicalAfterFloor(ctx.keys.userId, 'a contacts change', account.list);
   if (
     book.generation !== account.generation ||
@@ -777,6 +869,90 @@ async function signEntries(
             previous: list?.sealed ?? null,
             entries: [entry]
           });
+          requireActive(ctx);
+          const response = await ctx.api.appendContacts({
+            generation: account.generation,
+            entry: toBase64Url(signed!.entry),
+            signature: toBase64Url(signed!.signature)
+          });
+          requireActive(ctx);
+          const accepted = (await acceptList(ctx, account, response)).list;
+          const written = accepted?.entries[entry.sequence];
+          if (
+            !accepted?.sealed ||
+            !written ||
+            toHex(written.hash) !==
+              toHex(await contactsEntryHash(encodeContactsEntry(entry)))
+          ) {
+            throw new ContactsError(
+              'invalid',
+              'The server answered without the contacts entry just signed.'
+            );
+          }
+          list = accepted;
+        }
+      }
+    );
+  } finally {
+    accountKey.fill(0);
+  }
+  return loadContacts(ctx, account);
+}
+
+/**
+ * `signEntries` for a switched account: each entry sealed under the
+ * current account key and hybrid signed by both identity halves
+ * (`sealContactsEntriesHybrid`), opened through a migrated credential, and
+ * checked under the floor rule as it comes back. A plaintext list cannot
+ * reach here: the floor names a sealed list's inner head.
+ */
+async function signEntriesHybrid(
+  ctx: ContactsContext,
+  account: AccountView,
+  book: ContactsBook,
+  changes: readonly Omit<ContactsChange, 'issuedAt'>[],
+  authorization: UnlockAuthorization
+): Promise<ContactsBook> {
+  const { requirePqSwitchEnabled } = await import('./pqSwitch');
+  await requirePqSwitchEnabled(ctx.keys.api);
+  const pq = await import('@openzcad/crypto/post-quantum');
+  if (
+    book.generation !== account.generation ||
+    book.userId !== ctx.keys.userId
+  ) {
+    throw new ContactsError('stale', 'Reload your contacts and try again.');
+  }
+  if (book.list && !book.list.sealed) {
+    throw new ContactsError(
+      'invalid',
+      'Your contacts list is not sealed. Reload and try again.'
+    );
+  }
+  const userId = ctx.keys.userId;
+  const keySequence = accountKeySequence(account.list);
+  const accountKey = await openListKey(ctx, account, keySequence);
+  try {
+    await withHybridIdentityKey(
+      ctx.keys,
+      account,
+      authorization,
+      async (identity) => {
+        let list = book.list;
+        for (const change of changes) {
+          const entry = nextContactsEntry(list, userId, {
+            issuedAt: now(ctx),
+            ...change
+          });
+          const [signed] = await pq.sealContactsEntriesHybrid(
+            identity,
+            accountKey,
+            {
+              userId,
+              accountKeySequence: keySequence,
+              previous: list?.sealed ?? null,
+              entries: [entry]
+            }
+          );
           requireActive(ctx);
           const response = await ctx.api.appendContacts({
             generation: account.generation,
