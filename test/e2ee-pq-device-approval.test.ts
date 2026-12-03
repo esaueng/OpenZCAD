@@ -750,8 +750,11 @@ async function flowFixture(
 ) {
   // The switch's rollout gate (6A) is open: a version 3 request stores and
   // relays the device's PQ keys, which prepares the switch.
+  // The flag opens the switch only to accounts the canary list names
+  // (#2626); '*' is all.
   const srv = newServer([], undefined, {
-    E2EE_PQ_SWITCH_ENABLED: options.pqSwitchOpen === false ? 'false' : 'true'
+    E2EE_PQ_SWITCH_ENABLED: options.pqSwitchOpen === false ? 'false' : 'true',
+    E2EE_PQ_SWITCH_CANARY_EMAILS: '*'
   });
   srv.db
     .prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)')

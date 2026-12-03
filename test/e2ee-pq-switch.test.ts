@@ -2322,17 +2322,22 @@ describe('a lock while a credential write is in flight (#2619 review 1)', () => 
 
 describe('a lock between the last check and a credential write (#2619 re-check 3)', () => {
   /** Counts the writes, and locks the account as the `nth` config read returns. */
-  const lockOnConfig = (ctx: E2eeContext, nth: number) => {
+  /** Locks the account as the `nth` read of `read` returns. */
+  const lockOnRead = (
+    ctx: E2eeContext,
+    nth: number,
+    read: 'config' | 'account' = 'config'
+  ) => {
     const writes = { append: 0 };
     let reads = 0;
     const locking: E2eeContext = {
       ...ctx,
       api: {
         ...ctx.api,
-        config: async () => {
-          const config = await ctx.api.config();
+        [read]: async () => {
+          const answer = await ctx.api[read]();
           if (++reads === nth) lockAccount(USER);
-          return config;
+          return answer;
         },
         appendDeviceList: async (request) => {
           writes.append++;
@@ -2342,6 +2347,8 @@ describe('a lock between the last check and a credential write (#2619 re-check 3
     };
     return { ctx: locking, writes };
   };
+  const lockOnConfig = (ctx: E2eeContext, nth: number) =>
+    lockOnRead(ctx, nth, 'config');
 
   it('a classical scan approval sends no completion after a lock', async () => {
     const f = await fixture();
@@ -2394,12 +2401,22 @@ describe('a lock between the last check and a credential write (#2619 re-check 3
     expect(unlockedAccount(USER)).toBeUndefined();
   });
 
-  it('a credential migration appends nothing when the lock lands during its flag read', async () => {
+  // Since #2626 the migration reads no rollout flag, and here it makes no
+  // request before its append: the lock lands as it dates its entry, after
+  // the credential opened and before anything is sent.
+  it('a credential migration appends nothing when the lock lands as it builds its entry', async () => {
     const f = await switched();
-    const { ctx, writes } = lockOnConfig(f.laptop, 2);
+    const { ctx, writes } = lockOnRead(f.laptop, 0);
+    let dated = 0;
     await expect(
       migratePqCredential({
-        ctx,
+        ctx: {
+          ...ctx,
+          now: () => {
+            if (++dated === 1) lockAccount(USER);
+            return Date.now();
+          }
+        },
         account: f.account,
         migrated: f.recoveryCredential(),
         credential: {
@@ -2409,6 +2426,7 @@ describe('a lock between the last check and a credential write (#2619 re-check 3
         }
       })
     ).rejects.toThrow(/session ended/);
+    expect(dated).toBeGreaterThan(0);
     expect(writes.append).toBe(0);
   });
 });
