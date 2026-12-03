@@ -17,7 +17,8 @@ import {
 import { ProjectObjectStorageError } from './project-storage-snapshot';
 import {
   artifactLogicalBytes,
-  logicalArtifactDownload
+  logicalArtifactDownload,
+  stepSourceArchiveMetadataProblem
 } from './step-source-archive';
 export {
   artifactLogicalBytes,
@@ -25,7 +26,8 @@ export {
   gunzipStepSource,
   logicalArtifactDownload,
   MAX_STEP_SOURCE_BYTES,
-  STEP_SOURCE_GZIP_ENCODING
+  STEP_SOURCE_GZIP_ENCODING,
+  stepSourceArchiveMetadataProblem
 } from './step-source-archive';
 export {
   assertImportSourceCopyRefsComplete,
@@ -2616,6 +2618,12 @@ export class InMemoryPersistenceService implements PersistenceService {
         'Reference image artifact is not a PNG or JPEG within the size limit.'
       );
     }
+    const encodingProblem = stepSourceArchiveMetadataProblem(
+      artifact.kind,
+      artifact.metadata,
+      body.byteLength
+    );
+    if (encodingProblem) throw new ArtifactStorageError(encodingProblem);
     if (artifact.kind === 'thumbnail') {
       for (const [artifactId, existing] of this.artifacts) {
         if (

@@ -42,6 +42,7 @@ import {
   isMeshImportArchiveKind,
   logicalArtifactDownload,
   STEP_SOURCE_GZIP_ENCODING,
+  stepSourceArchiveMetadataProblem,
   meshDiscardCommitGuard,
   getInMemoryPersistence,
   ProjectAdoptionError,
@@ -7635,6 +7636,12 @@ export class D1R2PersistenceService implements PersistenceService {
         'Reference image artifact is not a PNG or JPEG within the size limit.'
       );
     }
+    const encodingProblem = stepSourceArchiveMetadataProblem(
+      artifact.kind,
+      artifact.metadata,
+      stored.size
+    );
+    if (encodingProblem) throw new ArtifactStorageError(encodingProblem);
 
     const supersededThumbnails =
       artifact.kind === 'thumbnail'

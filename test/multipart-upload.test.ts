@@ -221,4 +221,34 @@ describe('multipart artifact upload', () => {
       })
     ).toThrow(/reserved field/);
   });
+
+  it('refuses a STEP source encoding marker it could not serve back', () => {
+    const request = (kind: string, metadata: Record<string, unknown>) => () =>
+      parseCreateUploadSessionRequest({
+        projectId: 'project_a',
+        fileName: 'model.step',
+        contentType: 'model/step',
+        kind,
+        metadata
+      });
+    // Every reader later trusts the marker to decode the stored object.
+    expect(
+      request('step-import', { stepSourceEncoding: 'gzip-v1', logicalBytes: 0 })
+    ).toThrow(/logicalBytes/);
+    expect(
+      request('step-import', {
+        stepSourceEncoding: 'gzip-v1',
+        logicalBytes: 128 * 1024 * 1024 + 1
+      })
+    ).toThrow(/logicalBytes/);
+    expect(
+      request('step-import', { stepSourceEncoding: 'gzip-v2', logicalBytes: 9 })
+    ).toThrow(/stepSourceEncoding/);
+    expect(
+      request('step-export', { stepSourceEncoding: 'gzip-v1', logicalBytes: 9 })
+    ).toThrow(/Only a STEP import/);
+    expect(
+      request('step-import', { stepSourceEncoding: 'gzip-v1', logicalBytes: 9 })
+    ).not.toThrow();
+  });
 });

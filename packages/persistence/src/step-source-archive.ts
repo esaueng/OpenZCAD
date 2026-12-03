@@ -1,9 +1,41 @@
 import type { ArtifactRecord } from '@openzcad/shared';
-import type { ArtifactBody } from './index';
+import { ArtifactStorageError, type ArtifactBody } from './index';
 
 /** The exact STEP reader and import-source resolver use this same limit. */
 export const MAX_STEP_SOURCE_BYTES = 128 * 1024 * 1024;
 export const STEP_SOURCE_GZIP_ENCODING = 'gzip-v1';
+
+/**
+ * Why an upload's compression marker cannot be accepted, or null when it can
+ * (including when there is no marker). The marker is set by the client, and
+ * every reader later trusts it to decode the stored object, so it is checked
+ * where it enters: when the upload session is opened, and again when the
+ * stored object's size is known at finalize.
+ */
+export function stepSourceArchiveMetadataProblem(
+  kind: string,
+  metadata: Record<string, unknown> | undefined,
+  storedBytes?: number
+): string | null {
+  const marker = metadata?.stepSourceEncoding;
+  if (marker === undefined) return null;
+  if (kind !== 'step-import')
+    return 'Only a STEP import may declare a source encoding.';
+  if (marker !== STEP_SOURCE_GZIP_ENCODING)
+    return `"stepSourceEncoding" must be "${STEP_SOURCE_GZIP_ENCODING}".`;
+  const length = metadata?.logicalBytes;
+  if (
+    typeof length !== 'number' ||
+    !Number.isSafeInteger(length) ||
+    length < 1 ||
+    length > MAX_STEP_SOURCE_BYTES
+  )
+    return `"logicalBytes" must be a whole number from 1 to ${MAX_STEP_SOURCE_BYTES}.`;
+  // A compressed archive is only kept when it is smaller than its source.
+  if (storedBytes !== undefined && !(storedBytes < length))
+    return 'A compressed STEP archive must be smaller than its source.';
+  return null;
+}
 
 /** A STEP archive may be smaller on disk than the file it serves. */
 export function compressedStepSourceLength(
@@ -19,7 +51,9 @@ export function compressedStepSourceLength(
     length < 1 ||
     length > MAX_STEP_SOURCE_BYTES
   ) {
-    throw new Error('Invalid STEP archive encoding or length.');
+    // Refused at ingress, so only a damaged record reaches here; a storage
+    // refusal, not a crash, for every reader.
+    throw new ArtifactStorageError('Invalid STEP archive encoding or length.');
   }
   return length;
 }

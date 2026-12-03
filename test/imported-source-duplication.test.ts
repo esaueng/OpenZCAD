@@ -1281,6 +1281,43 @@ it.each(['truncated', 'checksum'] as const)(
   }
 );
 
+it.each(['memory', 'D1/R2'] as const)(
+  'refuses to finalize a %s STEP archive no smaller than its declared source',
+  async (backend) => {
+    const service =
+      backend === 'memory'
+        ? new InMemoryPersistenceService()
+        : d1Service().service;
+    const { document } = await service.createProject(owner, {
+      name: 'Inflated archive'
+    });
+    const stored = gzipSync(new TextEncoder().encode('ISO-10303-21;'));
+    const { session } = await service.createUploadSession(owner, {
+      projectId: document.projectId,
+      fileName: 'synthetic.step',
+      contentType: 'model/step',
+      kind: 'step-import',
+      metadata: {
+        stepSourceEncoding: STEP_SOURCE_GZIP_ENCODING,
+        // Claims fewer source bytes than are stored: never a real archive.
+        logicalBytes: stored.byteLength
+      }
+    });
+    await service.putUpload(
+      owner,
+      session.uploadSessionId,
+      new Uint8Array(stored).buffer
+    );
+    await expect(
+      service.finalizeArtifact(owner, {
+        projectId: document.projectId,
+        artifactId: session.artifactId,
+        uploadSessionId: session.uploadSessionId
+      })
+    ).rejects.toThrow(/smaller than its source/);
+  }
+);
+
 it('streams a STEP source larger than one upload part into independently owned bytes', async () => {
   const { service } = d1Service();
   const { document: base } = await service.createProject(owner, {
