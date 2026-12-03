@@ -6285,6 +6285,13 @@ export interface E2eeConfigResponse {
    * Present (true) only then, and only with `migrationEnabled`.
    */
   defaultOn?: boolean;
+  /**
+   * The per-account post-quantum switch (E2EE_PQ_SWITCH_ENABLED, ADR-024
+   * stage b) is open to this account: a client may commit the PQ floor and
+   * write Seal 2 records. Present (true) only then, and only with
+   * `enabled`; absent while closed and from older Workers.
+   */
+  pqSwitchEnabled?: boolean;
 }
 
 /**
