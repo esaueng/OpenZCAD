@@ -55,7 +55,8 @@ import {
   type PqIdentityReplacement,
   type PqListedDevice,
   type PqUnlockTarget,
-  type VerifiedPqDeviceList
+  type VerifiedPqDeviceList,
+  type VerifyPqDeviceListOptions
 } from './devices-pq';
 import { E2eeError, type E2eeErrorCode } from './errors';
 import {
@@ -298,6 +299,7 @@ async function switchedAccount() {
         pin?: VerifiedPqDeviceList['pin'];
         marker?: PqFloorMarker;
         replacement?: PqIdentityReplacement;
+        markedIdentityPin?: VerifiedPqDeviceList['pin'];
       } = {}
     ) =>
       verifyPqDeviceList(identityRaw, signed, {
@@ -1091,6 +1093,7 @@ async function newIdentity(name: string) {
       options: {
         marker?: PqFloorMarker;
         replacement?: PqIdentityReplacement;
+        markedIdentityPin?: VerifiedPqDeviceList['pin'];
       } = {}
     ) =>
       verifyPqDeviceList(raw, chain, {
@@ -1121,8 +1124,7 @@ async function identityTransition(
   },
   to: Pick<NewIdentity, 'raw' | 'mlDsaKeyHash' | 'genesisHash'>,
   device?: TestDevice,
-  previousList?: VerifiedPqDeviceList,
-  pin?: VerifiedPqDeviceList['pin']
+  previousList?: VerifiedPqDeviceList
 ): Promise<PqIdentityReplacement> {
   const oldKeyHash = (from.identityKeyHash ?? from.keyHash)!;
   const signer = device
@@ -1158,8 +1160,7 @@ async function identityTransition(
   return {
     transition,
     signer: signer.keys,
-    ...(previousList ? { previousList } : {}),
-    ...(pin ? { pin } : {})
+    ...(previousList ? { previousList } : {})
   };
 }
 
@@ -1171,11 +1172,15 @@ describe('identity replacement under a PQ floor marker', () => {
     expect(replaced.floor).toMatchObject({ sequence: 0, preFloor: null });
     expect(replaced.marker!.identityKeyHash).toEqual(next.keyHash);
     await expect(
-      checkPqIdentityReplacement(replaced, list.marker!, replacement)
+      checkPqIdentityReplacement(
+        replaced,
+        { marker: list.marker! },
+        replacement
+      )
     ).resolves.toEqual(replaced.marker);
     // The same-identity path is unchanged.
     await expect(
-      checkPqIdentityReplacement(list, list.marker!)
+      checkPqIdentityReplacement(list, { marker: list.marker! })
     ).resolves.toEqual(list.marker);
   });
 
@@ -1187,8 +1192,12 @@ describe('identity replacement under a PQ floor marker', () => {
       previous?: VerifiedPqDeviceList,
       pin?: VerifiedPqDeviceList['pin']
     ) =>
-      identityTransition(account, next, device, previous, pin).then(
-        (replacement) => next.verify({ marker, replacement })
+      identityTransition(account, next, device, previous).then((replacement) =>
+        next.verify({
+          marker,
+          replacement,
+          ...(pin ? { markedIdentityPin: pin } : {})
+        })
       );
     const atFloor = await account.verify(account.chain.slice(0, 3));
     // A list that extends this client's pin, at the pin or past it.
@@ -1245,6 +1254,47 @@ describe('identity replacement under a PQ floor marker', () => {
       }),
       'chain-broken'
     );
+    // A pin on the untrusted proof is never used: with no trusted pin a
+    // device-signed transition stays refused, even the revoked device's
+    // over a prefix whose own pin the server supplies.
+    const withProofPin = async (
+      device: TestDevice,
+      previous: VerifiedPqDeviceList
+    ) =>
+      ({
+        ...(await identityTransition(account, next, device, previous)),
+        pin: previous.pin
+      }) as PqIdentityReplacement;
+    await rejectsWith(
+      next.verify({
+        marker,
+        replacement: await withProofPin(account.dev0, list)
+      }),
+      'chain-broken'
+    );
+    await rejectsWith(
+      next.verify({
+        marker,
+        replacement: await withProofPin(account.dev1, atFloor)
+      }),
+      'chain-broken'
+    );
+    const nextList = await next.verify();
+    await rejectsWith(
+      checkPqIdentityReplacement(
+        nextList,
+        { marker },
+        await withProofPin(account.dev0, list)
+      ),
+      'chain-broken'
+    );
+    await expect(
+      checkPqIdentityReplacement(
+        nextList,
+        { marker, pin: list.pin },
+        await withProofPin(account.dev0, list)
+      )
+    ).resolves.toEqual(nextList.marker);
     // The marked identity itself needs neither list nor pin.
     await expect(
       next.verify({
@@ -1305,6 +1355,94 @@ describe('identity replacement under a PQ floor marker', () => {
     await rejectsWith(
       next.verify({ marker: list.marker!, replacement: oversized[2]! }),
       'malformed'
+    );
+  });
+
+  it('copies the proof before the first await', async () => {
+    const next = await newIdentity('b');
+    const genuine = await identityTransition(account, next);
+    const ownProof = () => {
+      const parts = {
+        statement: copyBytes(genuine.transition.statement),
+        signature: copyBytes(genuine.transition.signature),
+        ecdsa: copyBytes(genuine.signer.ecdsaPublicKey as Uint8Array),
+        mlDsa: copyBytes(genuine.signer.mlDsaPublicKey)
+      };
+      const proof: PqIdentityReplacement = {
+        transition: { statement: parts.statement, signature: parts.signature },
+        signer: { ecdsaPublicKey: parts.ecdsa, mlDsaPublicKey: parts.mlDsa }
+      };
+      const detach = () => {
+        structuredClone(null, {
+          transfer: Object.values(parts).map((part) => part.buffer)
+        });
+        expect(parts.statement.byteLength).toBe(0);
+      };
+      return { proof, detach };
+    };
+    const viaVerify = ownProof();
+    const verified = next.verify({
+      marker: list.marker!,
+      replacement: viaVerify.proof
+    });
+    viaVerify.detach();
+    const nextList = await verified;
+    expect(nextList.marker!.identityKeyHash).toEqual(next.keyHash);
+    const viaCheck = ownProof();
+    const checked = checkPqIdentityReplacement(
+      nextList,
+      { marker: list.marker! },
+      viaCheck.proof
+    );
+    viaCheck.detach();
+    await expect(checked).resolves.toEqual(nextList.marker);
+  });
+
+  it('treats a proof that cannot be read as no proof', async () => {
+    const next = await newIdentity('b');
+    const throwingOption = (
+      identityMlDsaPublicKey: Uint8Array
+    ): VerifyPqDeviceListOptions => ({
+      marker: list.marker!,
+      identityMlDsaPublicKey,
+      get replacement(): PqIdentityReplacement {
+        throw new Error('getter');
+      }
+    });
+    const throwingField = {
+      get transition(): never {
+        throw new Error('getter');
+      },
+      signer: { ecdsaPublicKey: next.raw, mlDsaPublicKey: next.mlDsa.publicKey }
+    } as PqIdentityReplacement;
+    // A list of the marked identity verifies regardless.
+    const same = await verifyPqDeviceList(
+      account.identityRaw,
+      account.chain,
+      throwingOption(account.identityMlDsa.publicKey)
+    );
+    expect(same.marker).toEqual(list.marker);
+    await expect(
+      account.verify(account.chain, {
+        marker: list.marker!,
+        replacement: throwingField
+      })
+    ).resolves.toMatchObject({ marker: list.marker });
+    await expect(
+      checkPqIdentityReplacement(list, { marker: list.marker! }, throwingField)
+    ).resolves.toEqual(list.marker);
+    // An identity change has no usable proof.
+    await rejectsWith(
+      verifyPqDeviceList(
+        next.raw,
+        next.chain,
+        throwingOption(next.mlDsa.publicKey)
+      ),
+      'chain-broken'
+    );
+    await rejectsWith(
+      next.verify({ marker: list.marker!, replacement: throwingField }),
+      'chain-broken'
     );
   });
 

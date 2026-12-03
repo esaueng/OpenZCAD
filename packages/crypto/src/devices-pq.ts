@@ -760,10 +760,20 @@ export interface VerifyPqDeviceListOptions {
   /**
    * With `marker`, the proof of an identity change: required when the list
    * belongs to another identity than the marked one
-   * (`checkPqIdentityReplacement`). Read only on that path, so a proof
-   * passed for a list of the marked identity is ignored.
+   * (`checkPqIdentityReplacement`). Untrusted, usually from the server. Its
+   * bytes are copied within fixed ceilings before the first await, but it
+   * is decoded and checked only on that path: a proof that cannot be read
+   * never affects a list of the marked identity.
    */
   readonly replacement?: PqIdentityReplacement;
+  /**
+   * This client's persisted device-list pin of the marked identity, kept
+   * next to `marker`: trusted local state, never taken from the proof. Used
+   * only on an identity change, where a device-signed transition needs it
+   * (`checkPqIdentityReplacement`). `pin` is the pin of the list verified,
+   * which for a replacement is another identity's.
+   */
+  readonly markedIdentityPin?: DeviceListPin;
   /**
    * The identity's ML-DSA-65 public key, fetched from its record. Required
    * when the chain has a version 4 entry; checked against the certified
@@ -922,22 +932,16 @@ export async function verifyPqDeviceList(
     identityPublicKey instanceof Uint8Array
       ? copyBytes(identityPublicKey)
       : identityPublicKey;
-  let pin: DeviceListPin | undefined;
-  if (options.pin !== undefined) {
-    checkPin(options.pin);
-    pin = {
-      identityKeyHash: copyBytes(options.pin.identityKeyHash),
-      sequence: options.pin.sequence,
-      entryHash: copyBytes(options.pin.entryHash)
-    };
-  }
+  const pin = options.pin === undefined ? undefined : snapshotPin(options.pin);
   const realm = options.realm;
   const marker =
     options.marker === undefined ? undefined : snapshotMarker(options.marker);
-  // The proof is read (and copied, within fixed ceilings) only if the
-  // identity changed: `checkPqIdentityReplacement` snapshots it before its
-  // own first await.
-  const replacement = options.replacement;
+  const markedPin =
+    options.markedIdentityPin === undefined
+      ? undefined
+      : snapshotPin(options.markedIdentityPin);
+  // Copied now, within fixed ceilings; decoded only if the identity changed.
+  const replacement = captureReplacement(() => options.replacement);
   const mlDsaKey =
     options.identityMlDsaPublicKey === undefined
       ? null
@@ -1025,7 +1029,9 @@ export async function verifyPqDeviceList(
           }
         : null
   };
-  if (marker) await checkPqIdentityReplacement(result, marker, replacement);
+  if (marker) {
+    await checkCapturedReplacement(result, marker, markedPin, replacement);
+  }
   return result;
 }
 
@@ -1078,19 +1084,26 @@ export interface PqIdentityReplacement {
   };
   /**
    * For a device signer: a verified list of the marked identity that
-   * extends the marked floor and `pin`, in which the signer is live with
-   * certified post-quantum keys.
+   * extends the marked floor and this client's trusted pin of it, in which
+   * the signer is live with certified post-quantum keys.
    */
   readonly previousList?: VerifiedPqDeviceList;
+}
+
+/**
+ * This client's own persisted state for the marked identity: trusted
+ * inputs, kept apart from the untrusted `PqIdentityReplacement`.
+ */
+export interface PqMarkedIdentityState {
+  readonly marker: PqFloorMarker;
   /**
-   * For a device signer: this client's own device-list pin of the marked
-   * identity. The marker says nothing about how fresh a list is, so
-   * without the pin a server could show the prefix ending at the floor,
-   * before a later entry that revoked the signer. A device-signed
-   * transition is accepted only when `previousList` contains the pinned
-   * entry, so the signer is live at a head at or after it. Without a pin
-   * only the marked identity itself may sign; the user re-verifies the
-   * account out of band otherwise.
+   * This client's device-list pin of the marked identity. The marker says
+   * nothing about how fresh a list is, so without the pin a server could
+   * show the prefix ending at the floor, before a later entry that revoked
+   * the signer. A device-signed transition is accepted only when
+   * `previousList` contains the pinned entry, so the signer is live at a
+   * head at or after it. Without a pin only the marked identity itself may
+   * sign; the user re-verifies the account out of band otherwise.
    */
   readonly pin?: DeviceListPin;
 }
@@ -1102,49 +1115,95 @@ export interface PqIdentityReplacement {
  */
 const MAX_TRANSITION_STATEMENT_BYTES = 1024;
 
-function snapshotReplacement(
-  replacement: PqIdentityReplacement
-): PqIdentityReplacement {
-  if (replacement === null || typeof replacement !== 'object') {
-    throw new E2eeError('invalid-argument', 'Not an identity replacement');
-  }
-  const { transition, signer, previousList, pin } = replacement;
-  if (
-    transition === null ||
-    typeof transition !== 'object' ||
-    signer === null ||
-    typeof signer !== 'object'
-  ) {
-    throw new E2eeError('invalid-argument', 'Not an identity replacement');
-  }
-  // Every length is checked before anything is copied.
-  const statement = snapshotBytes(
-    transition.statement,
-    'Identity transition',
-    MAX_TRANSITION_STATEMENT_BYTES,
-    'limit-exceeded'
-  );
-  const signature = snapshotBytes(
-    transition.signature,
-    'Identity transition signature',
-    MAX_DEVICE_LIST_SIGNATURE_BYTES,
-    'limit-exceeded'
-  );
-  const own = snapshotSigner(signer);
-  let ownPin: DeviceListPin | undefined;
-  if (pin !== undefined) {
-    checkPin(pin);
-    ownPin = {
-      identityKeyHash: copyBytes(pin.identityKeyHash),
-      sequence: pin.sequence,
-      entryHash: copyBytes(pin.entryHash)
+/** A replacement proof's caller bytes, copied before the first await. */
+interface CapturedProof {
+  readonly statement: Bytes;
+  readonly signature: Bytes;
+  readonly ecdsaPublicKey: unknown;
+  readonly mlDsaPublicKey: unknown;
+  readonly previousList: unknown;
+}
+
+/** A captured proof, or why it could not be read. */
+type CapturedReplacement =
+  { readonly proof: CapturedProof } | { readonly error: unknown };
+
+/**
+ * Reads an untrusted replacement proof once, synchronously: every length
+ * is checked against a fixed ceiling before it is copied. Any failure,
+ * a throwing getter included, is kept rather than thrown, since it matters
+ * only if the identity changed. Undefined when there is no proof.
+ */
+function captureReplacement(
+  read: () => unknown
+): CapturedReplacement | undefined {
+  try {
+    const replacement = read();
+    if (replacement === undefined) return undefined;
+    if (replacement === null || typeof replacement !== 'object') {
+      throw new E2eeError('invalid-argument', 'Not an identity replacement');
+    }
+    // Only these fields are read: a proof carries no pin.
+    const { transition, signer, previousList } =
+      replacement as PqIdentityReplacement;
+    if (
+      transition === null ||
+      typeof transition !== 'object' ||
+      signer === null ||
+      typeof signer !== 'object'
+    ) {
+      throw new E2eeError('invalid-argument', 'Not an identity replacement');
+    }
+    const statement = snapshotBytes(
+      transition.statement,
+      'Identity transition',
+      MAX_TRANSITION_STATEMENT_BYTES,
+      'limit-exceeded'
+    );
+    const signature = snapshotBytes(
+      transition.signature,
+      'Identity transition signature',
+      MAX_DEVICE_LIST_SIGNATURE_BYTES,
+      'limit-exceeded'
+    );
+    const ecdsa: unknown = signer.ecdsaPublicKey;
+    const mlDsa: unknown = signer.mlDsaPublicKey;
+    return {
+      proof: {
+        statement,
+        signature,
+        ecdsaPublicKey:
+          ecdsa instanceof Uint8Array
+            ? snapshotBytes(
+                ecdsa,
+                'ECDSA public key',
+                P256_PUBLIC_KEY_BYTES,
+                'malformed'
+              )
+            : ecdsa,
+        mlDsaPublicKey:
+          mlDsa instanceof Uint8Array
+            ? snapshotBytes(
+                mlDsa,
+                'ML-DSA public key',
+                ML_DSA_65_PUBLIC_KEY_BYTES,
+                'malformed'
+              )
+            : mlDsa,
+        previousList
+      }
     };
+  } catch (error) {
+    return { error };
   }
+}
+
+function snapshotPin(pin: DeviceListPin): DeviceListPin {
+  checkPin(pin);
   return {
-    transition: { statement, signature },
-    signer: { ecdsaPublicKey: own.ecdsa, mlDsaPublicKey: own.mlDsa },
-    ...(previousList === undefined ? {} : { previousList }),
-    ...(ownPin ? { pin: ownPin } : {})
+    identityKeyHash: copyBytes(pin.identityKeyHash),
+    sequence: pin.sequence,
+    entryHash: copyBytes(pin.entryHash)
   };
 }
 
@@ -1157,33 +1216,67 @@ function snapshotReplacement(
  * replaces the marked identity and names this list's first entry, identity
  * key and identity ML-DSA key. Its signer is the marked identity pair or,
  * with `previousList` (a list of the marked identity that passes the marker
- * check) and this client's `pin` of the marked identity, a device live with
+ * check) and the trusted `pin` of the marked identity, a device live with
  * certified post-quantum keys at that list's head, which must contain the
- * pinned entry. Without a pin a device-signed transition is refused: the
- * marker gives no freshness, so a server could show a prefix from before
- * the device's revocation. The new list must itself start at a floor.
- * Anything less is `chain-broken`, so a server cannot roll a client back to
- * a retired identity's authentic list. The proof is read only for a list of
- * another identity; its byte lengths are checked against fixed ceilings
- * before it is copied (`limit-exceeded`).
+ * pinned entry. Without a trusted pin a device-signed transition is
+ * refused: the marker gives no freshness, so a server could show a prefix
+ * from before the device's revocation. The pin comes only from `trusted`,
+ * this client's own state; the proof is untrusted and carries none (a
+ * `pin` field on it is ignored). The new list must itself start at a
+ * floor. Anything less is `chain-broken`, so a server cannot roll a client
+ * back to a retired identity's authentic list. The proof's byte lengths
+ * are checked against fixed ceilings before it is copied
+ * (`limit-exceeded`), and it is decoded only for a list of another
+ * identity: a proof that cannot be read never affects the marked one.
  */
 export async function checkPqIdentityReplacement(
   list: VerifiedPqDeviceList,
-  marker: PqFloorMarker,
+  trusted: PqMarkedIdentityState,
   replacement?: PqIdentityReplacement
 ): Promise<PqFloorMarker> {
   // Read every caller input before the first await.
-  const own = snapshotMarker(marker);
+  if (trusted === null || typeof trusted !== 'object') {
+    throw new E2eeError('invalid-argument', 'Expected the marker and pin');
+  }
+  const own = snapshotMarker(trusted.marker);
+  const pin = trusted.pin === undefined ? undefined : snapshotPin(trusted.pin);
+  return checkCapturedReplacement(
+    list,
+    own,
+    pin,
+    captureReplacement(() => replacement)
+  );
+}
+
+/** `checkPqIdentityReplacement` on inputs already snapshotted. */
+async function checkCapturedReplacement(
+  list: VerifiedPqDeviceList,
+  own: PqFloorMarker,
+  pin: DeviceListPin | undefined,
+  captured: CapturedReplacement | undefined
+): Promise<PqFloorMarker> {
   if (list.userId !== own.userId) {
     throw new E2eeError('context-mismatch', 'The marker is for another user');
   }
   if (equalBytes(list.identityKeyHash, own.identityKeyHash)) {
     return checkPqFloorMarker(list, own);
   }
-  if (replacement === undefined) {
+  if (captured === undefined) {
     broken('The identity changed under a PQ floor without a transition');
   }
-  const proof = snapshotReplacement(replacement);
+  if ('error' in captured) {
+    if (captured.error instanceof E2eeError) throw captured.error;
+    throw new E2eeError(
+      'chain-broken',
+      'The identity replacement could not be read',
+      { cause: captured.error }
+    );
+  }
+  const proof = captured.proof;
+  const signer = snapshotSigner({
+    ecdsaPublicKey: proof.ecdsaPublicKey as Uint8Array | CryptoKey,
+    mlDsaPublicKey: proof.mlDsaPublicKey as Uint8Array | undefined
+  });
   if (
     !list.floor ||
     list.floor.sequence !== 0 ||
@@ -1197,15 +1290,14 @@ export async function checkPqIdentityReplacement(
   // A device signer must be live, with certified post-quantum keys, in a
   // list of the marked identity that extends the marked floor.
   let deviceMlDsaKeyHash: Uint8Array | null = null;
-  const statement = proof.transition.statement;
+  const statement = proof.statement;
   if (statement[3] === IDENTITY_TRANSITION_VERSION_2) {
     const named = decodeHybridIdentityTransition(statement);
     if (named.signer === 'device') {
-      const previous = proof.previousList;
-      if (!previous) {
+      const previous = proof.previousList as VerifiedPqDeviceList | undefined;
+      if (previous === null || typeof previous !== 'object') {
         broken("A device-signed transition needs the marked identity's list");
       }
-      const pin = proof.pin;
       if (!pin) {
         broken(
           "A device-signed transition needs this client's pin of the marked identity"
@@ -1239,8 +1331,8 @@ export async function checkPqIdentityReplacement(
   let value: HybridIdentityTransition;
   try {
     value = (await verifyIdentityTransitionForFloor(
-      proof.transition,
-      proof.signer,
+      { statement: proof.statement, signature: proof.signature },
+      { ecdsaPublicKey: signer.ecdsa, mlDsaPublicKey: signer.mlDsa },
       own
     )) as HybridIdentityTransition;
   } catch (cause) {
