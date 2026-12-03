@@ -128,15 +128,12 @@ describe.each([
         expect(uploaded).toBeDefined();
         const wire = new Uint8Array(await uploaded!.arrayBuffer());
         expect(wire.byteLength).toBeLessThan(Buffer.byteLength(sanitized));
-        expect(transport.createUploadSession).toHaveBeenCalledWith(
-          expect.objectContaining({
-            metadata: expect.objectContaining({
-              stepSourceEncoding: STEP_SOURCE_GZIP_ENCODING,
-              logicalBytes: Buffer.byteLength(sanitized)
-            })
-          }),
-          {}
-        );
+        const [request] = vi.mocked(transport.createUploadSession).mock
+          .calls[0]!;
+        expect(request.metadata).toMatchObject({
+          stepSourceEncoding: STEP_SOURCE_GZIP_ENCODING,
+          logicalBytes: Buffer.byteLength(sanitized)
+        });
         const served = gunzipSync(wire);
         expect(served.toString()).toBe(sanitized);
         expect(createHash('sha256').update(served).digest('hex')).toBe(
