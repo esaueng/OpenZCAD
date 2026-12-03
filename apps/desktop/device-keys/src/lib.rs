@@ -25,7 +25,7 @@
 
 use ml_dsa::{ExpandedSigningKey, MlDsa65};
 use ml_kem::ml_kem_768::Ciphertext as MlKemCiphertext;
-use ml_kem::{Decapsulate, DecapsulationKey768, KeyExport};
+use ml_kem::{Decapsulate, DecapsulationKey768, KeyExport, KeyInit};
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
 use p256::elliptic_curve::sec1::ToSec1Point;
@@ -61,6 +61,11 @@ const ML_DSA_SEED_BYTES: usize = 32;
 /// device only; the app uses the macOS Keychain.
 pub trait SecretStore {
     fn put(&self, account: &str, secret: &[u8]) -> Result<(), String>;
+    /// Stores `secret` only if `account` holds nothing yet, atomically:
+    /// `Ok(true)` when it was added, `Ok(false)` when an entry already
+    /// existed, which is left unchanged. Post-quantum seeds are written only
+    /// this way, so a seed whose public key was returned is never replaced.
+    fn add(&self, account: &str, secret: &[u8]) -> Result<bool, String>;
     fn get(&self, account: &str) -> Result<Option<Vec<u8>>, String>;
     fn delete(&self, account: &str) -> Result<(), String>;
 }
@@ -275,18 +280,32 @@ fn load_pq_seed(
         .ok_or_else(|| "This device's post-quantum key is not in the Keychain.".to_string())
 }
 
-/// ML-KEM-768.KeyGen_internal(d, z) from the 64-byte seed `d || z`. The key
-/// zeroizes itself on drop.
+// Zeroization. Every buffer this crate owns that holds a seed, a secret
+// key or a shared secret is a `Zeroizing` value, and seeds reach the crates
+// as references into those buffers. The expanded keys zeroize themselves on drop
+// (the crates' `zeroize` feature). The pinned crates do not wipe their own
+// stack intermediates, a limitation this crate cannot fix:
+// - ml-kem 0.3.4: `KeyInit::new` copies the seed into `from_seed` by
+//   value; key generation leaves `sigma`, `s` and `e`, and decapsulation
+//   leaves `m'`, `(K', r')`, the implicit-rejection `K-bar` and the
+//   re-encryption's noise.
+// - ml-dsa 0.1.2: key generation leaves `rho'` and `t` (whose low bits are
+//   the secret `t0`); signing leaves `rho''`, the mask `y`, `w`, and
+//   `cs1`/`cs2`. Its SHAKE states do zeroize on drop.
+
+/// ML-KEM-768.KeyGen_internal(d, z) from the 64-byte seed `d || z`,
+/// borrowed from the caller's buffer without a copy. The key zeroizes itself
+/// on drop.
 fn ml_kem_key(seed: &[u8]) -> Result<DecapsulationKey768, String> {
-    let seed = Zeroizing::new(ml_kem::Seed::try_from(seed).map_err(|_| damaged())?);
-    Ok(DecapsulationKey768::from_seed(*seed))
+    let seed = <&ml_kem::Seed>::try_from(seed).map_err(|_| damaged())?;
+    Ok(DecapsulationKey768::new(seed))
 }
 
-/// ML-DSA-65.KeyGen_internal(xi), expanded for signing. The key zeroizes
-/// itself on drop.
+/// ML-DSA-65.KeyGen_internal(xi), expanded for signing, from a borrowed
+/// seed. The key zeroizes itself on drop.
 fn ml_dsa_key(seed: &[u8]) -> Result<ExpandedSigningKey<MlDsa65>, String> {
-    let seed = Zeroizing::new(ml_dsa::Seed::try_from(seed).map_err(|_| damaged())?);
-    Ok(ExpandedSigningKey::from_seed(&seed))
+    let seed = <&ml_dsa::Seed>::try_from(seed).map_err(|_| damaged())?;
+    Ok(ExpandedSigningKey::from_seed(seed))
 }
 
 fn ml_kem_public(key: &DecapsulationKey768) -> Vec<u8> {
@@ -304,23 +323,27 @@ fn pq_publics_from(ml_kem_seed: &[u8], ml_dsa_seed: &[u8]) -> Result<DevicePqPub
     })
 }
 
-/// The stored seed under `account`, or a fresh one stored there now. A new
-/// account is recorded in `created`, so a failed [`create_pq`] can remove it.
+/// The seed stored under `account`, or a fresh one added there now. The
+/// write is add-only: when another caller (another process sharing the
+/// Keychain) added a seed first, that seed wins and is returned, because
+/// its public key may already have been handed out.
 fn existing_or_new_seed(
     store: &dyn SecretStore,
     account: &str,
     len: usize,
     fill_random: FillRandom<'_>,
-    created: &mut Vec<String>,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
     if let Some(seed) = stored_seed(store, account, len)? {
         return Ok(seed);
     }
     let mut seed = Zeroizing::new(vec![0u8; len]);
     fill_random(&mut seed)?;
-    store.put(account, &seed)?;
-    created.push(account.to_string());
-    Ok(seed)
+    if store.add(account, &seed)? {
+        return Ok(seed);
+    }
+    stored_seed(store, account, len)?.ok_or_else(|| {
+        "This device's post-quantum key was removed while it was being created.".to_string()
+    })
 }
 
 /// Gives the device key `key_id` its ML-KEM-768 unlock key and ML-DSA-65
@@ -328,12 +351,18 @@ fn existing_or_new_seed(
 ///
 /// - Only an existing device key gains them: without its P-256 signing key
 ///   the id is refused, so nothing is stored under an id no record names.
-/// - A half that already exists is kept and its public key re-derived, never
-///   replaced, because that public key may already be announced. Calling
-///   this again returns the same keys; a missing half is generated.
-/// - If a write fails, the seeds this call stored are removed again. A
-///   removal that fails too leaves a seed whose public key was never
-///   returned; a later call reuses it, and [`delete`] removes it.
+/// - Seeds are written add-only ([`SecretStore::add`]). A half that already
+///   exists, including one another process added a moment ago, is kept and
+///   its public key re-derived, never replaced: that public key may already
+///   be announced. Calling this again returns the same keys.
+/// - A failed write leaves any seed this call added in place. Its public key
+///   was never returned, a later call reuses it, and [`delete`] removes it.
+///   Removing it here could race a concurrent call that already returned it.
+/// - A [`delete`] that overlaps this call removes the signing key first and
+///   the seeds last. The signing key is therefore read again after the
+///   seeds are written: if it is gone, the delete ran past this call's
+///   check, so the seeds it may have missed are removed and the call fails.
+///   A delete that starts after that read removes the seeds itself.
 pub fn create_pq(
     store: &dyn SecretStore,
     key_id: &str,
@@ -341,30 +370,29 @@ pub fn create_pq(
 ) -> Result<DevicePqPublics, String> {
     let key_id = checked_key_id(key_id)?;
     load_secret(store, &signing_account(key_id))?;
-    let mut created = Vec::new();
-    let publics = existing_or_new_seed(
+    let ml_kem_seed = existing_or_new_seed(
         store,
         &ml_kem_account(key_id),
         ML_KEM_SEED_BYTES,
         fill_random,
-        &mut created,
-    )
-    .and_then(|ml_kem_seed| {
-        let ml_dsa_seed = existing_or_new_seed(
-            store,
-            &ml_dsa_account(key_id),
-            ML_DSA_SEED_BYTES,
-            fill_random,
-            &mut created,
-        )?;
-        pq_publics_from(&ml_kem_seed, &ml_dsa_seed)
-    });
-    if publics.is_err() {
-        for account in &created {
-            let _ = store.delete(account);
-        }
+    )?;
+    let ml_dsa_seed = existing_or_new_seed(
+        store,
+        &ml_dsa_account(key_id),
+        ML_DSA_SEED_BYTES,
+        fill_random,
+    )?;
+    if store
+        .get(&signing_account(key_id))?
+        .map(Zeroizing::new)
+        .is_none()
+    {
+        let ml_kem = store.delete(&ml_kem_account(key_id));
+        let ml_dsa = store.delete(&ml_dsa_account(key_id));
+        ml_kem.and(ml_dsa)?;
+        return Err("This device's key is not in the Keychain.".to_string());
     }
-    publics
+    pq_publics_from(&ml_kem_seed, &ml_dsa_seed)
 }
 
 /// The post-quantum public keys of `key_id`, re-derived from the stored
@@ -391,7 +419,7 @@ pub fn decapsulate(
     store: &dyn SecretStore,
     key_id: &str,
     ciphertext: &[u8],
-) -> Result<Vec<u8>, String> {
+) -> Result<Zeroizing<Vec<u8>>, String> {
     let key_id = checked_key_id(key_id)?;
     let ciphertext = MlKemCiphertext::try_from(ciphertext)
         .map_err(|_| "Expected a 1088-byte ML-KEM-768 ciphertext.".to_string())?;
@@ -399,9 +427,9 @@ pub fn decapsulate(
     Ok(decapsulate_with(&ml_kem_key(&seed)?, &ciphertext))
 }
 
-fn decapsulate_with(key: &DecapsulationKey768, ciphertext: &MlKemCiphertext) -> Vec<u8> {
+fn decapsulate_with(key: &DecapsulationKey768, ciphertext: &MlKemCiphertext) -> Zeroizing<Vec<u8>> {
     let secret = Zeroizing::new(key.decapsulate(ciphertext));
-    secret.to_vec()
+    Zeroizing::new(secret.to_vec())
 }
 
 /// ML-DSA-65 signature over `message` under the FIPS 204 `context` string
@@ -460,6 +488,9 @@ const KEYCHAIN_SERVICE: &str = "app.esau.openzcad.device-keys";
 const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
 
 #[cfg(target_os = "macos")]
+const ERR_SEC_DUPLICATE_ITEM: i32 = -25299;
+
+#[cfg(target_os = "macos")]
 impl SecretStore for Keychain {
     fn put(&self, account: &str, secret: &[u8]) -> Result<(), String> {
         use security_framework::passwords::{set_generic_password_options, PasswordOptions};
@@ -467,6 +498,29 @@ impl SecretStore for Keychain {
         options.set_access_synchronized(Some(false));
         set_generic_password_options(secret, options)
             .map_err(|_| "OpenZCAD could not save its device key to the Keychain.".to_string())
+    }
+
+    /// `SecItemAdd` alone, which fails with `errSecDuplicateItem` instead of
+    /// updating like [`put`](Self::put). It names the same item `put` writes
+    /// (generic password, service, account), and an added item is not
+    /// synchronizable, `SecItemAdd`'s default and what `put` sets. The
+    /// `CFData` copy of the secret is released by Core Foundation without
+    /// being wiped, as `put`'s is.
+    fn add(&self, account: &str, secret: &[u8]) -> Result<bool, String> {
+        use core_foundation::data::CFData;
+        use security_framework::item::{ItemAddOptions, ItemAddValue, ItemClass};
+        let mut options = ItemAddOptions::new(ItemAddValue::Data {
+            class: ItemClass::generic_password(),
+            data: CFData::from_buffer(secret),
+        });
+        options
+            .set_service(KEYCHAIN_SERVICE)
+            .set_account_name(account);
+        match options.add() {
+            Ok(()) => Ok(true),
+            Err(error) if error.code() == ERR_SEC_DUPLICATE_ITEM => Ok(false),
+            Err(_) => Err("OpenZCAD could not save its device key to the Keychain.".to_string()),
+        }
     }
 
     fn get(&self, account: &str) -> Result<Option<Vec<u8>>, String> {
@@ -501,12 +555,17 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
 
+    /// Runs just before the next `add` to its account, standing in for
+    /// another process that reaches the Keychain at that moment.
+    type Interleaved = Box<dyn FnOnce(&MemoryStore)>;
+
     #[derive(Default)]
     struct MemoryStore {
         secrets: RefCell<HashMap<String, Vec<u8>>>,
         fail_account: Option<String>,
         /// Deletions fail while set, as a locked Keychain's would.
         fail_delete: Cell<bool>,
+        before_add: RefCell<Option<(String, Interleaved)>>,
     }
 
     impl SecretStore for MemoryStore {
@@ -518,6 +577,22 @@ mod tests {
                 .borrow_mut()
                 .insert(account.to_string(), secret.to_vec());
             Ok(())
+        }
+        fn add(&self, account: &str, secret: &[u8]) -> Result<bool, String> {
+            let interleaved = self.before_add.borrow_mut().take();
+            match interleaved {
+                Some((target, run)) if target == account => run(self),
+                other => *self.before_add.borrow_mut() = other,
+            }
+            if self.fail_account.as_deref() == Some(account) {
+                return Err("store failed".to_string());
+            }
+            let mut secrets = self.secrets.borrow_mut();
+            if secrets.contains_key(account) {
+                return Ok(false);
+            }
+            secrets.insert(account.to_string(), secret.to_vec());
+            Ok(true)
         }
         fn get(&self, account: &str) -> Result<Option<Vec<u8>>, String> {
             Ok(self.secrets.borrow().get(account).cloned())
@@ -931,7 +1006,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_post_quantum_creation_leaves_nothing_new_behind() {
+    fn a_failed_post_quantum_creation_is_finished_by_a_retry() {
         let store = MemoryStore::default();
         let keys = created(&store);
         let p256_secrets = store.secrets.borrow().clone();
@@ -944,22 +1019,154 @@ mod tests {
             create_pq(&failing, &keys.key_id, &mut counter_random()),
             Err("store failed".to_string())
         );
-        assert_eq!(*failing.secrets.borrow(), p256_secrets);
-        // Randomness failing after the first seed is stored removes it too.
-        let mut calls = 0;
-        let mut flaky = |buffer: &mut [u8]| {
-            calls += 1;
-            if calls > 1 {
-                return Err("no entropy".to_string());
-            }
-            buffer.fill(0x42);
-            Ok(())
+        // The ML-KEM seed it added stays: its public key was never returned,
+        // and removing it could race a concurrent call that returned it.
+        let ml_kem_seed = failing.secrets.borrow()[&ml_kem_account(&keys.key_id)].clone();
+        assert_eq!(failing.secrets.borrow().len(), 3);
+        assert_eq!(pq_publics(&failing, &keys.key_id), Ok(None));
+        // A retry keeps that seed and adds the missing half.
+        let retry = MemoryStore {
+            secrets: RefCell::new(failing.secrets.borrow().clone()),
+            ..MemoryStore::default()
         };
+        let pq = create_pq(&retry, &keys.key_id, &mut counter_random()).unwrap();
         assert_eq!(
-            create_pq(&store, &keys.key_id, &mut flaky),
+            retry.secrets.borrow()[&ml_kem_account(&keys.key_id)],
+            ml_kem_seed
+        );
+        assert_eq!(
+            pq.ml_kem_public_key,
+            ml_kem_public(&ml_kem_key(&ml_kem_seed).unwrap())
+        );
+        // Randomness failing before anything is added stores nothing.
+        let mut no_entropy = |_: &mut [u8]| Err::<(), String>("no entropy".to_string());
+        assert_eq!(
+            create_pq(&store, &keys.key_id, &mut no_entropy),
             Err("no entropy".to_string())
         );
         assert_eq!(*store.secrets.borrow(), p256_secrets);
+    }
+
+    #[test]
+    fn a_seed_another_process_added_first_is_kept_not_overwritten() {
+        for (theirs_account, theirs_len) in [
+            (ml_kem_account as fn(&str) -> String, ML_KEM_SEED_BYTES),
+            (ml_dsa_account, ML_DSA_SEED_BYTES),
+        ] {
+            let store = MemoryStore::default();
+            let keys = created(&store);
+            let account = theirs_account(&keys.key_id);
+            let theirs = sequence(0x60, theirs_len);
+            // The other process adds its seed after this call found the
+            // account empty and before this call's own add.
+            let (target, seed) = (account.clone(), theirs.clone());
+            *store.before_add.borrow_mut() = Some((
+                account.clone(),
+                Box::new(move |store: &MemoryStore| {
+                    assert!(store.add(&target, &seed).unwrap());
+                }),
+            ));
+            let pq = create_pq(&store, &keys.key_id, &mut counter_random()).unwrap();
+            assert_eq!(store.secrets.borrow()[&account], theirs);
+            assert_eq!(pq_publics(&store, &keys.key_id), Ok(Some(pq.clone())));
+            if theirs_len == ML_KEM_SEED_BYTES {
+                assert_eq!(
+                    pq.ml_kem_public_key,
+                    ml_kem_public(&ml_kem_key(&theirs).unwrap())
+                );
+            } else {
+                assert_eq!(
+                    pq.ml_dsa_public_key,
+                    ml_dsa_public(&ml_dsa_key(&theirs).unwrap())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_seed_removed_between_a_duplicate_add_and_its_read_fails_the_call() {
+        let store = MemoryStore::default();
+        let keys = created(&store);
+        let account = ml_kem_account(&keys.key_id);
+        // Another process adds a seed and removes it again before this
+        // call reads the winner back.
+        let target = account.clone();
+        *store.before_add.borrow_mut() = Some((
+            account.clone(),
+            Box::new(move |store: &MemoryStore| {
+                store.secrets.borrow_mut().insert(target, vec![0x61; 64]);
+            }),
+        ));
+        let racing = RacingRead {
+            store: &store,
+            vanish: account.clone(),
+            gets: Cell::new(0),
+        };
+        assert_eq!(
+            create_pq(&racing, &keys.key_id, &mut counter_random()),
+            Err(
+                "This device's post-quantum key was removed while it was being created."
+                    .to_string()
+            )
+        );
+    }
+
+    /// The second read of `vanish` finds it gone, as after another
+    /// process's delete.
+    struct RacingRead<'a> {
+        store: &'a MemoryStore,
+        vanish: String,
+        gets: Cell<usize>,
+    }
+
+    impl SecretStore for RacingRead<'_> {
+        fn put(&self, account: &str, secret: &[u8]) -> Result<(), String> {
+            self.store.put(account, secret)
+        }
+        fn add(&self, account: &str, secret: &[u8]) -> Result<bool, String> {
+            self.store.add(account, secret)
+        }
+        fn get(&self, account: &str) -> Result<Option<Vec<u8>>, String> {
+            if account == self.vanish {
+                self.gets.set(self.gets.get() + 1);
+                if self.gets.get() == 2 {
+                    self.store.secrets.borrow_mut().remove(account);
+                }
+            }
+            self.store.get(account)
+        }
+        fn delete(&self, account: &str) -> Result<(), String> {
+            self.store.delete(account)
+        }
+    }
+
+    #[test]
+    fn a_delete_racing_a_creation_leaves_no_seeds_behind() {
+        // The delete runs in full just before either seed's add: after the
+        // creation checked the signing key, before it wrote anything.
+        for account in [ml_kem_account as fn(&str) -> String, ml_dsa_account] {
+            let store = MemoryStore::default();
+            let keys = created(&store);
+            let key_id = keys.key_id.clone();
+            *store.before_add.borrow_mut() = Some((
+                account(&keys.key_id),
+                Box::new(move |store: &MemoryStore| delete(store, &key_id).unwrap()),
+            ));
+            assert_eq!(
+                create_pq(&store, &keys.key_id, &mut counter_random()),
+                Err("This device's key is not in the Keychain.".to_string())
+            );
+            assert!(
+                store.secrets.borrow().is_empty(),
+                "{:?}",
+                store.secrets.borrow().keys()
+            );
+        }
+        // A delete after the creation finished removes the seeds itself.
+        let store = MemoryStore::default();
+        let (keys, _) = with_pq(&store);
+        delete(&store, &keys.key_id).unwrap();
+        assert!(store.secrets.borrow().is_empty());
     }
 
     #[test]
@@ -1089,7 +1296,7 @@ mod tests {
         990dc6ed9a4202ea3eca5dec9fbe0281ca2e9e62c218d3dc5cd92ffc040a9ce0",
         );
         assert_eq!(
-            decapsulate(&store, &key_id, &ciphertext).unwrap(),
+            *decapsulate(&store, &key_id, &ciphertext).unwrap(),
             unhex("ef91db44b6cd5b2c50f483481a3d6e2a08cc149764fcb8dc568851332da45ed9")
         );
         let message = b"openzcad device pq vector";
@@ -1155,7 +1362,7 @@ mod tests {
             .unwrap();
             let ciphertext = MlKemCiphertext::try_from(&unhex(vector.c)[..]).unwrap();
             assert_eq!(
-                decapsulate_with(&key, &ciphertext),
+                *decapsulate_with(&key, &ciphertext),
                 unhex(vector.k),
                 "{}",
                 vector.tc_id

@@ -108,10 +108,18 @@ pub fn device_pq_public_keys(key_id: String) -> Result<Option<NativeDevicePqKeys
     with_store(|store| keys::pq_publics(store, &key_id)).map(|publics| publics.map(Into::into))
 }
 
-/// ML-KEM-768 decapsulation of a 1088-byte ciphertext: the 32-byte secret.
+/// ML-KEM-768 decapsulation of a 1088-byte ciphertext: the 32-byte secret,
+/// as raw bytes (an `ArrayBuffer` in the WebView, not a JSON array of
+/// numbers). The crate returns it in a zeroizing buffer, which is wiped
+/// here; the copy handed to the IPC response is sent and freed by Tauri
+/// without being wiped, as every result the renderer receives is.
 #[tauri::command]
-pub fn decapsulate_with_device_key(key_id: String, ciphertext: Vec<u8>) -> Result<Vec<u8>, String> {
+pub fn decapsulate_with_device_key(
+    key_id: String,
+    ciphertext: Vec<u8>,
+) -> Result<tauri::ipc::Response, String> {
     with_store(|store| keys::decapsulate(store, &key_id, &ciphertext))
+        .map(|secret| tauri::ipc::Response::new(secret.to_vec()))
 }
 
 /// A hedged ML-DSA-65 signature under a FIPS 204 context of at most 255 bytes.

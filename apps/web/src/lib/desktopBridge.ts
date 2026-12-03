@@ -1035,13 +1035,51 @@ export interface NativeDevicePqKeys {
   mlDsaPublicKey: Uint8Array;
 }
 
-function nativePqKeys(keys: {
-  mlKemPublicKey: number[];
-  mlDsaPublicKey: number[];
-}): NativeDevicePqKeys {
+const ML_KEM_PUBLIC_KEY_BYTES = 1184;
+const ML_DSA_PUBLIC_KEY_BYTES = 1952;
+const ML_KEM_SECRET_BYTES = 32;
+const ML_DSA_SIGNATURE_BYTES = 3309;
+
+function malformedPqReply(what: string): Error {
+  return new Error(`The macOS app returned a malformed ${what}.`);
+}
+
+/**
+ * Exactly `length` bytes from a JSON byte array. `Uint8Array.from` would
+ * wrap 256 to 0 and pass a short array through, so every element must be an
+ * integer in 0..255 and the length must match.
+ */
+function nativeByteArray(
+  value: unknown,
+  length: number,
+  what: string
+): Uint8Array {
+  if (
+    !Array.isArray(value) ||
+    value.length !== length ||
+    !value.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255)
+  ) {
+    throw malformedPqReply(what);
+  }
+  return Uint8Array.from(value as number[]);
+}
+
+function nativePqKeys(value: unknown): NativeDevicePqKeys {
+  if (typeof value !== 'object' || value === null) {
+    throw malformedPqReply('post-quantum public key');
+  }
+  const { mlKemPublicKey, mlDsaPublicKey } = value as Record<string, unknown>;
   return {
-    mlKemPublicKey: Uint8Array.from(keys.mlKemPublicKey),
-    mlDsaPublicKey: Uint8Array.from(keys.mlDsaPublicKey)
+    mlKemPublicKey: nativeByteArray(
+      mlKemPublicKey,
+      ML_KEM_PUBLIC_KEY_BYTES,
+      'ML-KEM public key'
+    ),
+    mlDsaPublicKey: nativeByteArray(
+      mlDsaPublicKey,
+      ML_DSA_PUBLIC_KEY_BYTES,
+      'ML-DSA public key'
+    )
   };
 }
 
@@ -1054,10 +1092,7 @@ export async function createNativeDevicePqKeys(
   keyId: string
 ): Promise<NativeDevicePqKeys> {
   return nativePqKeys(
-    await invokeDeviceKeys<{
-      mlKemPublicKey: number[];
-      mlDsaPublicKey: number[];
-    }>('create_device_pq_keys', { keyId })
+    await invokeDeviceKeys<unknown>('create_device_pq_keys', { keyId })
   );
 }
 
@@ -1065,24 +1100,31 @@ export async function createNativeDevicePqKeys(
 export async function nativeDevicePqPublicKeys(
   keyId: string
 ): Promise<NativeDevicePqKeys | null> {
-  const keys = await invokeDeviceKeys<{
-    mlKemPublicKey: number[];
-    mlDsaPublicKey: number[];
-  } | null>('device_pq_public_keys', { keyId });
+  const keys = await invokeDeviceKeys<unknown>('device_pq_public_keys', {
+    keyId
+  });
   return keys === null ? null : nativePqKeys(keys);
 }
 
-/** ML-KEM-768 decapsulation with the Keychain key: the 32-byte secret. */
+/**
+ * ML-KEM-768 decapsulation with the Keychain key: the 32-byte secret. The
+ * host returns it as raw bytes (an `ArrayBuffer`), not a JSON array.
+ */
 export async function decapsulateWithNativeDeviceKey(
   keyId: string,
   ciphertext: Uint8Array
 ): Promise<Uint8Array> {
-  return Uint8Array.from(
-    await invokeDeviceKeys<number[]>('decapsulate_with_device_key', {
-      keyId,
-      ciphertext: Array.from(ciphertext)
-    })
+  const secret = await invokeDeviceKeys<unknown>(
+    'decapsulate_with_device_key',
+    { keyId, ciphertext: Array.from(ciphertext) }
   );
+  if (
+    !(secret instanceof ArrayBuffer) ||
+    secret.byteLength !== ML_KEM_SECRET_BYTES
+  ) {
+    throw malformedPqReply('ML-KEM shared secret');
+  }
+  return new Uint8Array(secret);
 }
 
 /**
@@ -1094,11 +1136,13 @@ export async function signPqWithNativeDeviceKey(
   message: Uint8Array,
   context: Uint8Array
 ): Promise<Uint8Array> {
-  return Uint8Array.from(
-    await invokeDeviceKeys<number[]>('sign_pq_with_device_key', {
+  return nativeByteArray(
+    await invokeDeviceKeys<unknown>('sign_pq_with_device_key', {
       keyId,
       message: Array.from(message),
       context: Array.from(context)
-    })
+    }),
+    ML_DSA_SIGNATURE_BYTES,
+    'ML-DSA signature'
   );
 }

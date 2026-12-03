@@ -2829,6 +2829,7 @@ dependencies = [
 name = "openzcad-device-keys"
 version = "0.0.0"
 dependencies = [
+ "core-foundation 0.10.1",
  "ml-dsa",
  "ml-kem",
  "p256",

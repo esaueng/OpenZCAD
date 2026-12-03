@@ -15,4 +15,5 @@ zeroize = "1.8.1"
 sha2 = { version = "0.11.1", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10.1"
 security-framework = "3.7.0"
