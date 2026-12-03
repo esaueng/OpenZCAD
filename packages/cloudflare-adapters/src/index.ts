@@ -8767,11 +8767,12 @@ export class D1R2PersistenceService implements PersistenceService {
       settle: () =>
         recorded.length
           ? [
-              // Every record still this write's own and attached (#2622):
-              // a sweep that took one detached it before deleting its
-              // object (`drainPendingObjects`), and the batch then aborts
-              // (r2_object_not_pending) instead of committing a head on
-              // missing bytes.
+              // Every record still this write's own and attached (#2622),
+              // as the encrypted commits require theirs: once a sweep has
+              // reclaimed an object and settled its record, the batch
+              // aborts (r2_object_not_pending) instead of committing a
+              // head on missing bytes. A commit between the sweep's delete
+              // and its settle is the shared stalled-write race (#2628).
               db
                 .prepare(
                   `INSERT INTO r2_pending_objects_required (object_key, attempt)
