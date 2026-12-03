@@ -2769,8 +2769,34 @@ append it does the following:
    could not have produced it. It certifies the hashes of the identity's
    ML-DSA key, of every announced device's PQ keys, and of the PQ target
    key of each credential migrated in this ceremony. It also names the
-   account's contacts-list head at the switch. Every later contacts entry
-   must be hybrid.
+   account's **contacts-list head** at the switch. Every later contacts
+   entry must be hybrid.
+   - **Which head.** The floor binds the **inner entry chain**: the
+     sequence and inner entry hash that pins and device-approval heads
+     name. It does not bind the Worker-visible sealed-record chain. A
+     browser reseals a plaintext list into new outer records without
+     changing its inner entries
+     ([amendment of 2026-11-14](#amendment-2026-11-14-sealed-contacts-list)),
+     so an outer record hash would be invalidated by a reseal that
+     changes nothing a pin can see.
+   - **Fence.** The floor append checks, in the same D1 batch, that the
+     contacts list is still the one the client read. The row count for
+     the account's generation must equal the staged sequence, and the
+     stored head row's `entry_hash` must be the outer record whose inner
+     entry the floor names.
+     - This is the reciprocal of the existing guard, under which a
+       contacts append is conditional on the device list being unchanged
+       (`e2eeContacts.ts` ~545).
+     - If a contacts append or reseal lands in between, the floor append
+       fails as a conflict. The client re-reads the list, restages the
+       floor with the new head and asks for no new ceremony while the
+       staged keys are still in memory.
+     - From the floor on, the Worker refuses a version 1 contacts append
+       for the account.
+   - **Regression test:** `test/e2ee-contacts.test.ts`, "a classical
+     contacts append that lands between staging and the floor append makes
+     the floor append conflict; the restaged floor names the new inner head,
+     and a version 1 append after the floor is refused".
    - The identity is **extended, not replaced**. Its P-256 key, its
      `identityKeyHash` and every fingerprint contacts have verified stay
      valid.
@@ -2909,34 +2935,62 @@ own device that was offline at the switch, or to a contact.
   - **Prepare.** The client first **catches up every project** of the
     account. It processes every pending Commit, so that each epoch it has
     not yet seen has its key wrapped under the pre-switch account key K₁.
-    It then asks for every passkey the user still has, and for the
-    recovery key. It generates the keys, migrates each credential
+    - **Confirmed from the Worker, not assumed.** A catch-up that returns
+      the latest epoch does not prove the wraps were stored. Wrap uploads
+      after processing are best effort and their errors are swallowed
+      (`projectGroups.ts` ~3586, ~3771).
+    - Preparation therefore reads the account's stored wraps back from the
+      Worker. For every project, it confirms that every key epoch from the
+      account's first epoch in that project up to the caught-up position
+      has a `project-key` wrap under K₁ or an older key, which the
+      historical credentials can open.
+    - It uploads any missing wrap again and re-reads. The floor does not
+      commit while a gap remains.
+    - **A project with no local MLS session on this device** (one only the
+      account's other devices joined) is caught up through the existing
+      join paths: a pending Welcome, or a rejoin by external Commit with a
+      rejoin PSK.
+    - If neither is possible, preparation records that project as **not
+      covered** and lists it to the user before the commit. A not-covered
+      project's epochs after its last stored K₁ wrap are processed after
+      the switch, so only migrated credentials read them. That is no access
+      loss, since the switch requires a migrated credential.
+    - **Regression test:** `test/e2ee-account-keys.test.ts`, "a failed
+      epoch-wrap upload during catch-up blocks the floor commit until the
+      wrap is stored".
+
+    It then asks for the recovery key (required, below) and for every
+    passkey the user still has. It generates the keys, migrates each credential
     presented, and stages the floor entry, the Seal 2 records of K₂ and the
     identity, and the new target wraps. Nothing is committed yet.
+
   - **Recovery test.** At least one migrated credential that **survives
     device loss** must pass: the recovery key typed again, or a synced
     passkey or a passkey on another authenticator, in a new ceremony. The
     test opens the staged Seal 2 records from scratch, with no secret cached
     from the preparation. It then checks K₂ against the staged commitment
     and both identity halves against the staged keys.
-  - **The recovery key itself is covered.** A synced passkey can pass the
-    recovery test while the existing recovery key is never migrated, and
-    an un-migrated recovery key could then not open K₂, with no
-    historical path either. Before the floor commits, one of two things
-    must therefore hold:
-    - **The existing recovery key is migrated.** The user enters it in the
-      preparation phase. This is the default, and the switch asks for it
-      first.
-    - **Or a new recovery key is issued and confirmed, and the old one
-      retired.** The recovery-key target is fixed for the life of an
-      identity (`devices.ts`: replacing the recovery key replaces the
-      identity), so this path is an identity replacement, with its
-      consequences ([Identity replacement](#identity-replacement)). It is
-      offered only to a user who no longer has the recovery key, and says
-      so before they choose it.
+  - **The existing recovery key is required.** A synced passkey can pass
+    the recovery test while the recovery key is never migrated. An
+    un-migrated recovery key could then not open K₂, and it would have no
+    historical path either.
+    - The switch therefore **does not start** until the user enters their
+      existing recovery key. It is the first thing the switch asks for, and
+      it is migrated in preparation.
+    - There is no other way to switch. A new recovery key would mean an
+      identity replacement, since the recovery-key target is fixed for the
+      life of an identity (`devices.ts`). A replacement can be refused, and
+      when it succeeds it keeps only the initiating device, starts an empty
+      contacts list and needs owners to re-add the member
+      (`accountKeys.ts` ~2090, `e2ee.ts` ~1023).
+    - A user who no longer has their recovery key **cannot switch**, and
+      their account stays classical. Settings says: "Find your recovery key
+      to turn on post-quantum protection."
+    - Identity replacement stays the existing, separate recovery flow,
+      unchanged by this amendment.
   - **Regression test:** `test/e2ee-account-keys.test.ts`, "the switch
-    does not commit when only a synced passkey passed the recovery test
-    and the recovery key was neither entered nor replaced".
+    refuses to start without the existing recovery key, and nothing is
+    staged".
   - **Commit.** Only after the test passes is the floor entry appended. If
     the test fails or is abandoned, nothing is committed, the staged
     records are discarded and the account stays unswitched.
@@ -2973,8 +3027,12 @@ own device that was offline at the switch, or to a contact.
     archives made under K₁ and older keys. It is never used to wrap
     anything and never becomes the current key. It cannot reach K₂,
     because `previous-account-key` wraps new over old.
-  - The client says that this passkey was set up before the upgrade and
-    shows only pre-switch content. It offers **re-enrollment**, which
+  - The client says that this passkey was set up before the upgrade. It
+    shows only what the **epoch keys reachable from K₁** open. That is
+    every epoch wrapped under K₁ or an older key, including a version saved
+    after the switch in such an epoch (`encryptedProjectStore.ts` ~1967
+    wraps each version key under its epoch's project key). It is not
+    "pre-switch content". It offers **re-enrollment**, which
     needs a migrated credential in the same session, because certifying a
     PQ target for the passkey takes both identity halves. Without one, the
     user keeps the historical read and is told which of their credentials
@@ -2987,6 +3045,19 @@ own device that was offline at the switch, or to a contact.
     - Preparation's catch-up keeps this to Commits that land between the
       catch-up and the floor append.
     - No K₁ wrap is ever added for an epoch processed after the switch.
+    - **The Worker enforces this.** Today its wrap validator accepts any
+      sequence at or below the current head (`e2eeProjects.ts` ~279), and
+      the insert does not check the account's current key
+      (`ON CONFLICT ... DO NOTHING`, ~1368). A stale device could therefore
+      store a K₁ wrap first and block the K₂ wrap.
+      - For an account past its floor, the insert is fenced in the same
+        batch on the account's **current** key generation and sequence. A
+        wrap that names any older key is refused as stale (409).
+      - The client then reloads the account key and retries under K₂.
+      - Wraps stored before the floor are unaffected.
+    - **Regression test:** `test/e2ee-project-groups.test.ts`, "after the
+      floor, a stale device's wrap under K₁ for a newly processed epoch is
+      refused, and its retry under K₂ is stored".
     - It loses no access: the recovery test guarantees a migrated
       credential, which reads every epoch through K₂.
     - **Regression test:** `test/e2ee-account-keys.test.ts`, "a historical
@@ -3028,6 +3099,9 @@ own device that was offline at the switch, or to a contact.
     - A future quantum forger could sign, as a member: versions, key
       archives, share-link and invitation statements, Commits,
       SelfRemoves and leaf certifications.
+  - **An account without its recovery key cannot switch** and stays
+    classical. Identity replacement remains the separate way to get a new
+    recovery key.
   - **A historical unlock reads only epochs processed before the floor**
     (Per-credential migration). This loses no access, because the switch
     requires a migrated credential.
@@ -3084,9 +3158,17 @@ own device that was offline at the switch, or to a contact.
   The approved device's certification in the list is hybrid-signed by the
   identity.
 - **Recovery key at the switch** (`test/e2ee-account-keys.test.ts`): the
-  floor does not commit until the recovery key is migrated or replaced.
+  switch refuses to start without the existing recovery key, and nothing
+  is staged.
+- **Contacts fence** (`test/e2ee-contacts.test.ts`): a concurrent classical
+  contacts append makes the floor append conflict and restage.
+- **Catch-up confirmed** (`test/e2ee-account-keys.test.ts`): a failed
+  epoch-wrap upload blocks the floor commit.
+- **Stale wrap after the floor** (`test/e2ee-project-groups.test.ts`): a
+  stale device's K₁ wrap is refused, and its retry under K₂ is stored.
 - **Epochs after the switch** (`test/e2ee-account-keys.test.ts`): the
-  historical unlock reads only epochs processed before the floor.
+  historical unlock reads exactly the epoch keys reachable from K₁,
+  including a version saved after the switch in such an epoch.
 - The cross-implementation Seal 2 and hybrid-signature vectors, and ACVP
   vectors for both backends.
 
