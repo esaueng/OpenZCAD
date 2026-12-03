@@ -58,7 +58,7 @@ const COPY: Record<
     title: 'Delete your cloud profile?',
     action: 'Delete cloud profile',
     consequence:
-      'Your email profile, synchronized settings, personal AI credential, and every signed-in session will be deleted. Sharing for retained plaintext projects will be revoked.'
+      'Your email profile, synchronized settings, personal AI credential, and every signed-in session will be deleted. Your projects will stay anonymously owned.'
   },
   all: {
     title: 'Delete all cloud data?',
@@ -98,6 +98,10 @@ export function CloudDataDeletionDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const copy = COPY[scope];
+  const encryptedProjectCount = preview?.encryptedProjectCount ?? 0;
+  const unencryptedProjectCount = preview
+    ? Math.max(0, preview.projectCount - encryptedProjectCount)
+    : 0;
   useModalFocus(dialogRef, {
     autoFocus: true,
     initialFocusRef: inputRef
@@ -223,12 +227,21 @@ export function CloudDataDeletionDialog({
             <div className="cloud-deletion-impact">
               <strong>This cannot be undone in OpenZCAD.</strong>
               <p>{inventory(scope, preview)}</p>
-              {scope === 'profile' ? (
+              {scope === 'profile' && unencryptedProjectCount > 0 ? (
                 <p>
-                  Collaborators will lose access to retained plaintext projects,
-                  and their share links and invitations will stop working.
+                  Collaborators will lose access to{' '}
+                  {countLabel(
+                    unencryptedProjectCount,
+                    'retained unencrypted project',
+                    'retained unencrypted projects'
+                  )}
+                  . Share links and invitations for{' '}
+                  {unencryptedProjectCount === 1
+                    ? 'that project'
+                    : 'those projects'}{' '}
+                  will stop working.
                 </p>
-              ) : preview.collaboratorCount > 0 ? (
+              ) : scope !== 'profile' && preview.collaboratorCount > 0 ? (
                 <p>
                   {countLabel(
                     preview.collaboratorCount,
@@ -236,6 +249,17 @@ export function CloudDataDeletionDialog({
                     'collaborators'
                   )}{' '}
                   will immediately lose access to projects you own.
+                </p>
+              ) : null}
+              {scope === 'profile' && encryptedProjectCount > 0 ? (
+                <p>
+                  Profile deletion does not revoke collaborator access to{' '}
+                  {countLabel(
+                    encryptedProjectCount,
+                    'retained end-to-end encrypted project',
+                    'retained end-to-end encrypted projects'
+                  )}
+                  .
                 </p>
               ) : null}
               {onDownloadFirst ? (
@@ -263,14 +287,13 @@ export function CloudDataDeletionDialog({
                   keys. Your recovery key will no longer unlock anything.
                 </p>
               ) : null}
-              {scope === 'profile' &&
-              (preview.encryptedProjectCount ?? 0) > 0 ? (
+              {scope === 'profile' && encryptedProjectCount > 0 ? (
                 // Issue #1704: the retained projects stay encrypted to the
                 // erased keys. Signing in again returns to this account,
                 // but new keys continue none of the old ones.
                 <p>
                   {countLabel(
-                    preview.encryptedProjectCount ?? 0,
+                    encryptedProjectCount,
                     'kept project is',
                     'kept projects are'
                   )}{' '}
