@@ -137,20 +137,20 @@ const all = (db: DatabaseSync, sql: string) =>
 
 /** Everything the migration must keep, per rebuilt table and schema-wide. */
 function snapshot(db: DatabaseSync) {
-  const tables = Object.fromEntries(
-    REBUILT.map((table) => [
-      table,
-      {
-        rows: all(db, `SELECT * FROM ${table} ORDER BY 1, 2, 3`),
-        columns: all(db, `PRAGMA table_info(${table})`),
-        foreignKeys: all(db, `PRAGMA foreign_key_list(${table})`),
-        indexes: all(db, `PRAGMA index_list(${table})`).map((index) => ({
-          ...index,
-          columns: all(db, `PRAGMA index_info(${String(index.name)})`)
-        }))
-      }
-    ])
-  );
+  const table = (name: (typeof REBUILT)[number]) => ({
+    rows: all(db, `SELECT * FROM ${name} ORDER BY 1, 2, 3`),
+    columns: all(db, `PRAGMA table_info(${name})`),
+    foreignKeys: all(db, `PRAGMA foreign_key_list(${name})`),
+    indexes: all(db, `PRAGMA index_list(${name})`).map((index) => ({
+      ...index,
+      columns: all(db, `PRAGMA index_info(${String(index.name)})`)
+    }))
+  });
+  const tables = {
+    e2ee_device_list_entries: table('e2ee_device_list_entries'),
+    e2ee_contact_entries: table('e2ee_contact_entries'),
+    e2ee_revocation_cutoffs: table('e2ee_revocation_cutoffs')
+  } satisfies Record<(typeof REBUILT)[number], unknown>;
   // Every schema object but the rebuilt tables' own CREATE TABLE text,
   // which changes in its signature check only (asserted below), with
   // whitespace normalised: a trigger recreated with the same meaning but
