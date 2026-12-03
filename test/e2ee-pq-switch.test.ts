@@ -63,7 +63,13 @@ import {
   memoryDeviceStore,
   type StoredDevice
 } from '../apps/web/src/lib/e2ee/deviceStore';
-import { createContactsApi } from '../apps/web/src/lib/e2ee/contacts';
+import {
+  createContactsApi,
+  inspectContact,
+  type ContactsBook,
+  type ContactsContext
+} from '../apps/web/src/lib/e2ee/contacts';
+import { memoryContactPins } from '../apps/web/src/lib/e2ee/contactPins';
 import {
   allowKeySession,
   confirmKeySessionEnded,
@@ -981,6 +987,102 @@ describe('after the floor', () => {
     expect(() =>
       refuseSeal1AfterFloor(USER, f.account.list, seal1, 'account key', markers)
     ).toThrow(PqSwitchError);
+  });
+});
+
+describe('a co-member reading a switched account', () => {
+  const BOB = 'user_bob';
+
+  /** BOB, who shares a project with USER, inspecting USER as a co-member. */
+  function coMember(f: Fixture) {
+    f.srv.db
+      .prepare(`INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)`)
+      .run(BOB, 'bob@example.com', '2026-10-20T00:00:00.000Z');
+    f.srv.db
+      .prepare(
+        `INSERT INTO projects (id, user_id, name, document_json, updated_at)
+         VALUES ('proj_shared', ?, 'Shared', '{}', '2026-10-28')`
+      )
+      .run(USER);
+    f.srv.db
+      .prepare(
+        `INSERT INTO project_members
+           (project_id, user_id, role, added_by_user_id, created_at, updated_at)
+         VALUES ('proj_shared', ?, 'editor', ?, 1, 1)`
+      )
+      .run(BOB, USER);
+    const DB = d1Database(f.srv.db);
+    const env = { DB, AUTH_MODE: 'development', ENVIRONMENT: 'development' };
+    let answer = (response: Response) => Promise.resolve(response);
+    const fetcher = async (path: string, init?: RequestInit) =>
+      answer(
+        await handleE2eeRequest(
+          new Request(`https://zcad.test${path}`, init),
+          env,
+          { userId: BOB },
+          true,
+          false,
+          undefined,
+          false,
+          false,
+          false,
+          false,
+          false,
+          true
+        )
+      );
+    const ctx: ContactsContext = {
+      keys: { userId: BOB } as E2eeContext,
+      api: createContactsApi(fetcher),
+      pins: memoryContactPins()
+    };
+    const book: ContactsBook = {
+      userId: BOB,
+      generation: null,
+      list: null,
+      listConfirmed: false,
+      people: [],
+      contacts: []
+    };
+    return {
+      ctx,
+      book,
+      inspect: () => inspectContact(ctx, book, USER),
+      rewrite: (change: (body: Record<string, unknown>) => void) => {
+        answer = async (response) => {
+          const body = (await response.json()) as Record<string, unknown>;
+          change(body);
+          return Response.json(body, { status: response.status });
+        };
+      }
+    };
+  }
+
+  it('verifies the switched list hybrid, from the pin it saw before the floor', async () => {
+    const f = await fixture();
+    const bob = coMember(f);
+    const before = await bob.inspect();
+    expect(before.status).toBe('seen');
+    const { floorSequence } = await commit(f);
+    const after = await bob.inspect();
+    expect(after.status).toBe('seen');
+    expect(after.keyChanged).toBe(false);
+    expect(after.list && isSwitchedList(after.list)).toBe(true);
+    expect(after.list!.pin.sequence).toBe(floorSequence);
+    expect(await bob.ctx.pins.readContact(BOB, USER)).toMatchObject({
+      sequence: floorSequence
+    });
+  });
+
+  it('refuses a switched list served without the identity’s ML-DSA key', async () => {
+    const f = await fixture();
+    const bob = coMember(f);
+    await commit(f);
+    bob.rewrite((body) => {
+      (body.identity as { pqKeys?: unknown }).pqKeys = [];
+    });
+    await expect(bob.inspect()).rejects.toMatchObject({ code: 'invalid' });
+    expect(await bob.ctx.pins.readContact(BOB, USER)).toBeNull();
   });
 });
 

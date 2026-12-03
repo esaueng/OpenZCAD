@@ -31,6 +31,7 @@ import type {
   E2eeContactPerson,
   E2eeContactsEntryRecord,
   E2eeContactsResponse,
+  E2eePqPublicKeyRecord,
   E2eeResealContactsRequest
 } from '@openzcad/shared';
 import { desktopFetch } from '../desktopBridge';
@@ -236,6 +237,55 @@ function staleAnswer(what: string): never {
   throw new ContactsError(
     'fork',
     `The server showed an older or different ${what} than this browser already accepted. Nothing was changed.`
+  );
+}
+
+/**
+ * The identity's ML-DSA-65 key for a contact's list past its PQ floor
+ * (ADR-024 stage (b)), from the keys the server served beside it and
+ * checked against the hash the floor entry certifies; undefined for a
+ * classical list. The server serves keys, the list certifies them.
+ */
+async function contactMlDsaKey(
+  chain: readonly SignedDeviceListEntry[],
+  pqKeys: readonly E2eePqPublicKeyRecord[] | undefined
+): Promise<Bytes | undefined> {
+  const floor = chain.find(({ entry }) => entry[3] === 4);
+  if (!floor) return undefined;
+  const pq = await import('@openzcad/crypto/post-quantum');
+  const keyHash = pq.decodePqDeviceListEntry(floor.entry).identityMlDsaKeyHash;
+  const record = pqKeys?.find((key) => key.keyHash === toHex(keyHash));
+  if (!record) {
+    throw new ContactsError(
+      'invalid',
+      'The server did not serve the post-quantum identity key this device list certifies.'
+    );
+  }
+  return pq.verifyPqPublicKeyRecord(fromBase64Url(record.record), {
+    algorithm: 'ML-DSA-65',
+    keyHash
+  });
+}
+
+/** A contact's list: classical, or hybrid from its PQ floor on. */
+async function verifyContactList(
+  identityKey: Bytes,
+  chain: readonly SignedDeviceListEntry[],
+  identityMlDsaPublicKey: Bytes | undefined,
+  pin?: DeviceListPin
+): Promise<VerifiedDeviceList> {
+  if (!identityMlDsaPublicKey) {
+    return verifyDeviceList(
+      identityKey,
+      chain,
+      inDeviceListRealm(pin ? { pin } : {})
+    );
+  }
+  const { verifyPqDeviceList } = await import('@openzcad/crypto/post-quantum');
+  return verifyPqDeviceList(
+    identityKey,
+    chain,
+    inDeviceListRealm({ ...(pin ? { pin } : {}), identityMlDsaPublicKey })
   );
 }
 
@@ -608,8 +658,10 @@ async function inspectContactOnce(
     );
   }
   let list: VerifiedDeviceList;
+  let mlDsaKey: Bytes | undefined;
   try {
-    list = await verifyDeviceList(identityKey, chain, inDeviceListRealm({}));
+    mlDsaKey = await contactMlDsaKey(chain, response.identity.pqKeys);
+    list = await verifyContactList(identityKey, chain, mlDsaKey);
   } catch (error) {
     refused(error, 'device list');
   }
@@ -644,11 +696,7 @@ async function inspectContactOnce(
   }
   for (const each of pins) {
     try {
-      await verifyDeviceList(
-        identityKey,
-        chain,
-        inDeviceListRealm({ pin: each })
-      );
+      await verifyContactList(identityKey, chain, mlDsaKey, each);
     } catch (error) {
       refused(error, 'device list');
     }
