@@ -28,6 +28,15 @@ export class ImportedStepCache implements ImportedStepStore {
   >();
   /** Keys whose held translation refused to adopt; see `trustsStoredTranslation`. */
   private readonly distrusted = new Set<string>();
+  /**
+   * Translations this adapter ran from the source itself, per prefetch
+   * source map like `held`. Offered even under a distrusted key: the
+   * distrust is of the store's copy, not of the source's own translation.
+   */
+  private readonly fresh = new WeakMap<
+    ReadonlyMap<string, Uint8Array>,
+    Map<string, StepTranslation>
+  >();
 
   /**
    * Keys this adapter has asked the store to save: one save per key, however
@@ -63,6 +72,8 @@ export class ImportedStepCache implements ImportedStepStore {
     key: StepTranslationKey
   ): StepTranslation | undefined {
     const id = stepTranslationKeyString(key);
+    const fresh = this.fresh.get(sources)?.get(id);
+    if (fresh) return fresh;
     // One that refused is never offered again, even to the build it was
     // held for: that build reads the source instead (`recoverSource`).
     return this.distrusted.has(id)
@@ -78,8 +89,16 @@ export class ImportedStepCache implements ImportedStepStore {
     // The rest of this build adopts it: a multi-body import names one
     // source from every body, and an arena over the in-memory budget is not
     // kept by `store`, so each body used to translate the same bytes again.
-    this.holdTranslation(sources, key, translation);
+    // Kept apart from `held` so that it is offered even after a stored
+    // translation for the key refused, when the later bodies have neither
+    // it nor the source bytes the first body recovered.
     const id = stepTranslationKeyString(key);
+    let fresh = this.fresh.get(sources);
+    if (!fresh) {
+      fresh = new Map();
+      this.fresh.set(sources, fresh);
+    }
+    fresh.set(id, translation);
     if (this.saved.has(id)) return;
     this.saved.add(id);
     // Write-behind: the store never rejects, and a lost write is a miss.

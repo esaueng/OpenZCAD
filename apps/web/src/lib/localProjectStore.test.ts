@@ -1628,6 +1628,32 @@ describe('room for project data beside the STEP translation cache (W01)', () => 
     expect(await cacheExists()).toBe(false);
   });
 
+  it('does not retry a save over a later one that landed while the cache was released', async () => {
+    const put = IDBObjectStore.prototype.put;
+    let failed = false;
+    vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+      this: IDBObjectStore,
+      ...args: Parameters<IDBObjectStore['put']>
+    ) {
+      const [value] = args as [{ name?: unknown }];
+      if (!failed && this.name === DOCUMENT_STORE && value.name === 'Older') {
+        failed = true;
+        throw new DOMException('Quota exceeded.', 'QuotaExceededError');
+      }
+      return put.apply(this, args);
+    });
+    const older = projectDocument('Older', 'project_quota_order');
+    const newer = { ...older, name: 'Newer', version: older.version + 1 };
+    const first = saveLocalProject(older).then(
+      () => 'saved',
+      (error: unknown) => error
+    );
+    await saveLocalProject(newer);
+    // The older save gives up with its own error rather than land on top.
+    expect(await first).toMatchObject({ name: 'QuotaExceededError' });
+    expect((await loadLocalProject(older.projectId))?.name).toBe('Newer');
+  });
+
   it('does the same for a source blob', async () => {
     const spy = quotaOnce('sourceBlobs');
     const bytes = new TextEncoder().encode('ISO-10303-21;');

@@ -516,6 +516,26 @@ export async function runCadFileImport(
   }
 }
 
+/**
+ * Waits for `settled`, or until `signal` aborts, whichever comes first.
+ * Never rejects; the caller checks the signal afterwards.
+ */
+export function settledOrAborted(
+  settled: Promise<void>,
+  signal?: AbortSignal
+): Promise<void> {
+  if (!signal) return settled.catch(() => undefined);
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    signal.addEventListener('abort', done, { once: true });
+    settled.then(done, done);
+  });
+}
+
 export async function runStepImport(
   deps: StepImportRunDeps
 ): Promise<StepImportResult> {
@@ -802,9 +822,10 @@ export async function runStepImport(
     // is keeping. The validation below reads it, so give that write its own
     // bounded budget (`STEP_INSPECTION_WRITE_BUDGET_MS`) here, outside the
     // inspection's time limit. Never rejects: a lost write only means the
-    // validation translates.
+    // validation translates. A cancel stops the wait at once rather than
+    // holding the commit lock through the rest of that budget.
     if (inspected) {
-      await stepInspectionWritesSettled();
+      await settledOrAborted(stepInspectionWritesSettled(), signal);
       stopIfCancelled();
     }
     if (deps.stillCurrent && !deps.stillCurrent()) {

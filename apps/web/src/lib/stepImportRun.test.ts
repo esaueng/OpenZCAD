@@ -7,6 +7,7 @@ import {
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
 import { createInFlightImportChecksums } from './importArchival';
 import {
+  settledOrAborted,
   importSuccessMessage,
   localStepImportSourceStore,
   runCadFileImport,
@@ -305,5 +306,41 @@ describe('IGES import naming (#2103, #2380)', () => {
     ).toBe(
       'Imported 3 editable IGES bodies from Mixed.IGES: exact bodies rebuilt (cloud archive unavailable; STEP translation saved locally). The original IGES file is not stored; its STEP translation is what saves, backs up and rebuilds.'
     );
+  });
+});
+
+describe('waiting on the inspection’s translation writes (W01)', () => {
+  it('stops waiting when the import is cancelled', async () => {
+    const controller = new AbortController();
+    let finished = false;
+    const wait = settledOrAborted(
+      new Promise<void>(() => undefined),
+      controller.signal
+    ).then(() => {
+      finished = true;
+    });
+    await Promise.resolve();
+    expect(finished).toBe(false);
+    controller.abort();
+    await wait;
+    expect(finished).toBe(true);
+  });
+
+  it('waits for the writes otherwise', async () => {
+    let release: () => void = () => undefined;
+    const writes = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let finished = false;
+    const wait = settledOrAborted(writes, new AbortController().signal).then(
+      () => {
+        finished = true;
+      }
+    );
+    await Promise.resolve();
+    expect(finished).toBe(false);
+    release();
+    await wait;
+    expect(finished).toBe(true);
   });
 });

@@ -396,6 +396,47 @@ describe('a cold multi-body import', () => {
     expect(translations()).toBe(1);
     expect(store.saves).toHaveLength(1);
   });
+
+  it('builds every body from one read when a held translation refuses, over the in-memory budget', async () => {
+    const store = memoryStore();
+    store.entries.set(
+      keyString({
+        checksumSha256: CHECKSUM,
+        logicalBytes: SOURCE.byteLength,
+        reader: 'flat'
+      }),
+      { document: new Uint8Array([1, 2, 3]), report: 'not json' }
+    );
+    const ref = {
+      marker: 'openzcad-source-ref' as const,
+      version: 1 as const,
+      hashAlgorithm: 'sha256' as const,
+      checksumSha256: CHECKSUM,
+      logicalBytes: SOURCE.byteLength
+    };
+    let document = createProjectDocument('Three bodies', user);
+    for (const name of ['One', 'Two', 'Three']) {
+      document = importStepBody(document, {
+        name,
+        artifactId: 'artifact_local_bracket',
+        sourceName: 'bracket.step',
+        stepSourceRef: ref
+      }).document;
+    }
+    const translations = countTranslations();
+    // The first body reads the source and translates it after the held
+    // entry refuses. The arena is over the in-memory budget, so the later
+    // bodies adopt that fresh translation; they used to find neither it
+    // nor the source and report the source unavailable.
+    const { derived, sourceReads } = await sync(document, store, {
+      available: true,
+      importedStepCacheBytes: 0
+    });
+    expect(derived.featureWarnings ?? []).toEqual([]);
+    expect(Object.keys(derived.bodyRepresentations)).toHaveLength(3);
+    expect(sourceReads).toBe(1);
+    expect(translations()).toBe(1);
+  });
 });
 
 describe('STEP inspection with the translation store', () => {
