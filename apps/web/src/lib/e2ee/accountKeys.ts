@@ -1166,6 +1166,40 @@ export async function withIdentityKey<T>(
   return signed;
 }
 
+/**
+ * Checks the account's existing recovery key by opening its target end to
+ * end, the way a recovery unlock does: the target key under the secret,
+ * the identity key and the current account key sealed to it, each checked
+ * against the verified list (ADR-024, Per-credential migration; open issue
+ * 5: the post-quantum switch verifies it before anything else). Nothing it
+ * opens is kept. Resolves the recovery target's id; refuses with
+ * `wrong-recovery-key`, or `key-mismatch` when what it opens does not match
+ * the list.
+ */
+export async function verifyRecoveryKey(
+  ctx: E2eeContext,
+  account: AccountView,
+  recoverySecret: Uint8Array
+): Promise<{ readonly targetId: string }> {
+  requireActiveKeyContext(ctx);
+  const target = recoveryTarget(account.list);
+  if (!target) {
+    throw new EncryptionFlowError(
+      'wrong-recovery-key',
+      'This account has no recovery key.'
+    );
+  }
+  const { accountKey } = await openTargetIdentity(
+    ctx,
+    account,
+    target,
+    recoverySecret
+  );
+  accountKey.fill(0);
+  requireActiveKeyContext(ctx);
+  return { targetId: target.targetId };
+}
+
 /** Opens identity material for one operation; the target wrap binds its hash. */
 async function openTargetIdentity(
   ctx: E2eeContext,

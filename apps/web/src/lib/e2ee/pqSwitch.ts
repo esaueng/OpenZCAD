@@ -111,6 +111,7 @@ import {
 } from './accountKeys';
 import type { StoredDevice } from './deviceStore';
 import { subscribeKeySession } from './keySession';
+import type { PreparedPqSwitch } from './pqSwitchPrepare';
 import {
   PqDowngradeError,
   pqFloorMarkers,
@@ -196,37 +197,18 @@ async function requirePqSwitchEnabled(api: {
 
 // --- The prepare phase's contract ----------------------------------------------
 
+export type { PreparedPqSwitch };
+
+/** `PQ_SWITCH_PREPARE_VERSION`, kept literal so this chunk never loads the prepare phase. */
+const PREPARE_VERSION = 1;
+
 /**
- * The prepare phase's result (`preparePqSwitch`, `pqSwitchPrepare.ts`).
- * Declared here with the fields the commit reads, until that module lands.
+ * The commit extends exactly what preparation read: the same identity and
+ * device-list head, the same K₁, every project committable. A `gap` blocks
+ * it; a `not-covered` project needs the user's acknowledgement first. The
+ * contacts head is read again at commit (it may move), not taken from the
+ * preparation.
  */
-export interface PreparedPqSwitch {
-  readonly userId: string;
-  readonly generation: number;
-  /** The recovery key opened its target before any catch-up (open issue 5). */
-  readonly recoveryVerified: true;
-  /** The device-list head the preparation ran at. */
-  readonly deviceListHead: {
-    readonly sequence: number;
-    /** Lowercase hex `deviceListEntryHash`. */
-    readonly entryHash: string;
-  };
-  /** K₁: the pre-switch account key, by key sequence and commitment. */
-  readonly accountKey: {
-    readonly keySequence: number;
-    /** Lowercase hex `accountKeyCommitment`. */
-    readonly commitment: string;
-  };
-  /** Per project, what the readback confirmed. */
-  readonly projects: readonly {
-    readonly projectId: string;
-    readonly outcome: 'covered' | 'repaired' | 'not-covered' | (string & {});
-  }[];
-}
-
-/** Outcomes the floor may commit over; anything else is a remaining gap. */
-const COMMITTABLE_OUTCOMES = new Set(['covered', 'repaired', 'not-covered']);
-
 function requireFreshPreparation(
   prepared: PreparedPqSwitch,
   account: AccountView,
@@ -235,32 +217,42 @@ function requireFreshPreparation(
   const stale = (why: string): never => {
     throw new PqSwitchError('stale-preparation', why);
   };
-  if (prepared?.recoveryVerified !== true) {
+  if (prepared?.version !== PREPARE_VERSION) {
+    stale('This preparation is from another version. Prepare again.');
+  }
+  if (prepared.recovery?.verified !== true) {
     stale('The recovery key was not verified first.');
   }
   if (
     prepared.userId !== account.userId ||
-    prepared.generation !== account.generation
+    prepared.generation !== account.generation ||
+    !sameBytes(
+      prepared.deviceListHead.identityKeyHash,
+      account.list.identityKeyHash
+    )
   ) {
     stale('The preparation is for another account or identity.');
   }
   const head = account.list.entries.at(-1)!;
   if (
     prepared.deviceListHead.sequence !== head.entry.sequence ||
-    prepared.deviceListHead.entryHash !== toHex(head.hash)
+    !sameBytes(prepared.deviceListHead.entryHash, head.hash)
   ) {
     stale('The device list changed after preparation. Prepare again.');
   }
   if (
-    prepared.accountKey.keySequence !==
+    prepared.preSwitchKey.generation !== account.generation ||
+    prepared.preSwitchKey.keySequence !==
       accountKeySequences(account.list).at(-1) ||
-    prepared.accountKey.commitment !==
-      toHex(account.list.head.accountKeyCommitment)
+    !sameBytes(
+      prepared.preSwitchKey.commitment,
+      account.list.head.accountKeyCommitment
+    )
   ) {
     stale('The account key changed after preparation. Prepare again.');
   }
   for (const project of prepared.projects) {
-    if (!COMMITTABLE_OUTCOMES.has(project.outcome)) {
+    if (project.outcome === 'gap') {
       stale(`Project ${project.projectId} still has a gap in its keys.`);
     }
     if (project.outcome === 'not-covered' && !acknowledgedNotCovered) {
@@ -268,6 +260,9 @@ function requireFreshPreparation(
         'Some projects are not covered; confirm them before switching (only migrated credentials will read their later changes).'
       );
     }
+  }
+  if (prepared.ready !== true) {
+    stale('Preparation did not finish. Prepare again.');
   }
 }
 

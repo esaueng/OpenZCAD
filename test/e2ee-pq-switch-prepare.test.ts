@@ -1,0 +1,560 @@
+/**
+ * The prepare phase of the per-account post-quantum switch (ADR-024,
+ * amendment of 2026-12-02, Per-credential migration; open issues 3 and 5):
+ * real devices run `preparePqSwitch` with the real project-group module
+ * and in-process MLS against the real Worker routes over SQLite.
+ *
+ * - Open issue 5: an account whose recovery key fails changes no project
+ *   state and processes no Commit.
+ * - Open issue 3: every per-project outcome (covered, repaired, not covered
+ *   with its continuation, and a blocking gap), with the stored wraps read
+ *   back from the Worker rather than trusted, and the continuation of a
+ *   not-covered project carried out after a simulated switch.
+ */
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  accountKeySequences,
+  generateRecoveryKey,
+  unwrapKey,
+  fromBase64Url
+} from '@openzcad/crypto';
+import { admitDevelopmentE2eeWrite } from '../apps/web/worker/e2eeWriteAuthorization';
+import { handleE2eeRequest } from '../apps/web/worker/e2ee';
+import {
+  setUpEncryption,
+  type AccountView,
+  type E2eeContext
+} from '../apps/web/src/lib/e2ee/accountKeys';
+import { createE2eeApi } from '../apps/web/src/lib/e2ee/e2eeApi';
+import { memoryDeviceStore } from '../apps/web/src/lib/e2ee/deviceStore';
+import {
+  allowKeySession,
+  getKeySessionRevision
+} from '../apps/web/src/lib/e2ee/keySession';
+import {
+  catchUpProjectGroup,
+  commitProjectGroup,
+  joinProjectGroup,
+  projectKeyForEpoch,
+  projectKeyWrapContext,
+  type ProjectGroupContext
+} from '../apps/web/src/lib/e2ee/projectGroups';
+import {
+  PqSwitchPrepareError,
+  assertPreparedForCommit,
+  pqSwitchEnabled,
+  preparePqSwitch,
+  type PqSwitchPrepareDeps,
+  type PqSwitchProjectCoverage
+} from '../apps/web/src/lib/e2ee/pqSwitchPrepare';
+import { forgetAllProjectKeys } from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
+import {
+  OTHER,
+  OWNER,
+  createEncrypted,
+  device,
+  makeAccount,
+  newServer,
+  rows,
+  type Account,
+  type Device
+} from './support/e2ee-documents';
+import { sharedProject } from './support/e2ee-members';
+import { d1Database, migratedDatabase } from './d1-sqlite';
+
+let owner: Account;
+let other: Account;
+
+beforeAll(async () => {
+  owner = await makeAccount(OWNER, ['owner_laptop', 'owner_desktop']);
+  other = await makeAccount(OTHER, [
+    'other_laptop',
+    'other_desktop',
+    'other_spare'
+  ]);
+});
+
+beforeEach(() => {
+  allowKeySession(getKeySessionRevision());
+});
+
+afterEach(() => {
+  forgetAllProjectKeys();
+});
+
+/** What preparation reads of an account view in these fixtures. */
+const view = (account: Account): AccountView =>
+  ({
+    userId: account.userId,
+    generation: 1,
+    list: account.list,
+    unlocked: true,
+    deviceStatus: 'certified'
+  }) as unknown as AccountView;
+
+function deps(
+  d: Device,
+  projectIds: readonly string[],
+  overrides: Partial<PqSwitchPrepareDeps> = {}
+): PqSwitchPrepareDeps {
+  return {
+    keys: { userId: d.account.userId } as E2eeContext,
+    account: view(d.account),
+    groups: d.groups,
+    projects: async () => projectIds,
+    contacts: async () => null,
+    enabled: async () => true,
+    verifyRecovery: async () => ({ targetId: 'rk_1' }),
+    now: () => 1_765_000_000_000,
+    ...overrides
+  };
+}
+
+/** Records each request a device sends, by method and path. */
+function recordRequests(d: Device): string[] {
+  const seen: string[] = [];
+  const before = d.before;
+  d.before = async (path, init) => {
+    seen.push(`${init.method ?? 'GET'} ${path.split('?')[0]}`);
+    await before?.(path, init);
+  };
+  return seen;
+}
+
+const ownerRef = (deviceId: string, projectId: string) => ({
+  userId: OWNER,
+  deviceId,
+  projectId
+});
+
+const wrapRows = (
+  srv: Parameters<typeof rows>[0],
+  userId: string,
+  projectId: string
+) =>
+  rows<{ key_epoch: number; account_key_sequence: number }>(
+    srv,
+    `SELECT key_epoch, account_key_sequence FROM e2ee_project_keys
+     WHERE user_id = ? AND project_id = ? AND purpose = 'project-key'
+     ORDER BY key_epoch`,
+    userId,
+    projectId
+  );
+
+const only = (projects: readonly PqSwitchProjectCoverage[]) => {
+  expect(projects).toHaveLength(1);
+  return projects[0]!;
+};
+
+/** Two owner devices in a solo project, the desktop one Commit behind. */
+async function ownerBehind() {
+  const srv = newServer([owner, other]);
+  const laptop = device(srv, owner, 'owner_laptop');
+  const { document } = await createEncrypted(laptop);
+  const projectId = document.projectId;
+  const desktop = device(srv, owner, 'owner_desktop');
+  await joinProjectGroup(desktop.groups, projectId);
+  const latest = await commitProjectGroup(laptop.groups, projectId);
+  return { srv, laptop, desktop, projectId, latest };
+}
+
+describe('the recovery key comes first (ADR-024 open issue 5)', () => {
+  it('an account whose recovery key fails changes no project state and processes no Commit', async () => {
+    const { srv, desktop, projectId, latest } = await ownerBehind();
+    const ref = ownerRef('owner_desktop', projectId);
+    const before = await desktop.sessions.status(ref);
+    expect(before.epoch).toBeLessThan(latest.epoch);
+    const wrapsBefore = wrapRows(srv, OWNER, projectId);
+    // A real account whose recovery key the user mistypes.
+    const accounts = realAccountServer(OWNER);
+    const recovery = await generateRecoveryKey();
+    const account = await realAccount(accounts, recovery.secret);
+    const wrong = await generateRecoveryKey();
+    const requests = recordRequests(desktop);
+    const listed: string[] = [];
+    await expect(
+      preparePqSwitch(
+        {
+          ...deps(desktop, [projectId]),
+          keys: accounts,
+          account,
+          verifyRecovery: undefined,
+          projects: async () => {
+            listed.push('projects');
+            return [projectId];
+          }
+        },
+        wrong.secret
+      )
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof PqSwitchPrepareError &&
+        error.code === 'wrong-recovery-key'
+    );
+    // Nothing reached a project: no Commit read or processed, no wrap sent.
+    expect(requests).toEqual([]);
+    expect(listed).toEqual([]);
+    const after = await desktop.sessions.status(ref);
+    expect(after.epoch).toBe(before.epoch);
+    expect(wrapRows(srv, OWNER, projectId)).toEqual(wrapsBefore);
+  });
+
+  it('the existing recovery key, opened end to end, lets preparation go on', async () => {
+    const { desktop, projectId, latest } = await ownerBehind();
+    const accounts = realAccountServer(OWNER);
+    const recovery = await generateRecoveryKey();
+    const account = await realAccount(accounts, recovery.secret);
+    const prepared = await preparePqSwitch(
+      {
+        ...deps(desktop, [projectId]),
+        keys: accounts,
+        account,
+        verifyRecovery: undefined
+      },
+      recovery.secret
+    );
+    expect(prepared.recovery).toEqual({
+      verified: true,
+      targetId: account.list.unlockTargets.find(
+        (t) => t.kind === 'recovery-key'
+      )!.targetId
+    });
+    expect(prepared.preSwitchKey.keySequence).toBe(
+      accountKeySequences(account.list).at(-1)
+    );
+    expect(prepared.preSwitchKey.commitment).toEqual(
+      account.list.head.accountKeyCommitment
+    );
+    expect(prepared.deviceListHead.sequence).toBe(account.list.head.sequence);
+    // The catch-up ran after the check.
+    const status = await desktop.sessions.status(
+      ownerRef('owner_desktop', projectId)
+    );
+    expect(status.epoch).toBe(latest.epoch);
+  });
+
+  it('reads the switch as off from a Worker that does not turn it on', async () => {
+    const srv = newServer([owner]);
+    const d = device(srv, owner, 'owner_laptop');
+    const config = (await (
+      await d.fetcher('/api/e2ee/config')
+    ).json()) as Record<string, unknown>;
+    // Keys are open, so only the switch itself is off.
+    expect(config.enabled).toBe(true);
+    expect(config).not.toHaveProperty('pqSwitchEnabled');
+    expect(await pqSwitchEnabled((path, init) => d.fetcher(path, init))).toBe(
+      false
+    );
+  });
+
+  it('refuses while the deployment has the switch off, before the recovery key', async () => {
+    const { desktop, projectId } = await ownerBehind();
+    let asked = false;
+    await expect(
+      preparePqSwitch(
+        deps(desktop, [projectId], {
+          enabled: async () => false,
+          verifyRecovery: async () => {
+            asked = true;
+            return { targetId: 'rk_1' };
+          }
+        }),
+        new Uint8Array(32)
+      )
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof PqSwitchPrepareError && error.code === 'disabled'
+    );
+    expect(asked).toBe(false);
+  });
+});
+
+describe('catch-up confirmed from the Worker (ADR-024 open issue 3)', () => {
+  it('covered: a device behind catches up and every epoch reads back under K1', async () => {
+    const { desktop, projectId, latest } = await ownerBehind();
+    const prepared = await preparePqSwitch(
+      deps(desktop, [projectId], {
+        contacts: async () => ({
+          head: { sequence: 3 },
+          headHash: new Uint8Array(32).fill(7)
+        })
+      }),
+      new Uint8Array(32)
+    );
+    expect(only(prepared.projects)).toEqual({
+      projectId,
+      outcome: 'covered',
+      firstKeyEpoch: 0,
+      caughtUpKeyEpoch: latest.keyEpoch
+    });
+    expect(prepared.ready).toBe(true);
+    expect(prepared.contactsHead).toEqual({
+      sequence: 3,
+      innerEntryHash: new Uint8Array(32).fill(7)
+    });
+    expect(() => assertPreparedForCommit(prepared)).not.toThrow();
+    expect(
+      (await desktop.sessions.status(ownerRef('owner_desktop', projectId)))
+        .epoch
+    ).toBe(latest.epoch);
+  });
+
+  it('a failed epoch-wrap upload during catch-up blocks the floor commit until the wrap is stored', async () => {
+    const { srv, laptop, member, projectId } = await sharedProject(
+      [owner, other],
+      owner,
+      other,
+      'editor'
+    );
+    // The owner moves on; only the member's processing wraps that epoch
+    // for the member's account (slice 5-2, decision D1).
+    const latest = await commitProjectGroup(laptop.groups, projectId);
+    let refuse = true;
+    member.before = async (path, init) => {
+      if (refuse && init.method === 'POST' && path.endsWith('/keys')) {
+        throw new TypeError('network down');
+      }
+    };
+    const blocked = await preparePqSwitch(
+      deps(member, [projectId]),
+      new Uint8Array(32)
+    );
+    const gap = only(blocked.projects);
+    expect(gap).toMatchObject({
+      outcome: 'gap',
+      reason: 'upload-failed',
+      caughtUpKeyEpoch: latest.keyEpoch,
+      missingKeyEpochs: [latest.keyEpoch]
+    });
+    expect(blocked.ready).toBe(false);
+    expect(() => assertPreparedForCommit(blocked)).toThrow(
+      PqSwitchPrepareError
+    );
+    // The catch-up's swallowed failure left no row: nothing was trusted.
+    expect(
+      wrapRows(srv, OTHER, projectId).map((r) => r.key_epoch)
+    ).not.toContain(latest.keyEpoch);
+
+    // Preparing again once uploads work stores the wrap and reads it back.
+    refuse = false;
+    const prepared = await preparePqSwitch(
+      deps(member, [projectId]),
+      new Uint8Array(32)
+    );
+    const repaired = only(prepared.projects);
+    expect(repaired).toEqual({
+      projectId,
+      outcome: 'repaired',
+      firstKeyEpoch: repaired.firstKeyEpoch,
+      caughtUpKeyEpoch: latest.keyEpoch,
+      repairedKeyEpochs: [latest.keyEpoch]
+    });
+    expect(repaired.firstKeyEpoch).toBeLessThan(latest.keyEpoch);
+    expect(prepared.ready).toBe(true);
+    expect(() => assertPreparedForCommit(prepared)).not.toThrow();
+    expect(wrapRows(srv, OTHER, projectId).map((r) => r.key_epoch)).toContain(
+      latest.keyEpoch
+    );
+  });
+
+  it('repaired: an upload lost during catch-up is stored again in the same preparation', async () => {
+    const { srv, laptop, member, projectId } = await sharedProject(
+      [owner, other],
+      owner,
+      other,
+      'editor'
+    );
+    const latest = await commitProjectGroup(laptop.groups, projectId);
+    let failures = 1;
+    member.before = async (path, init) => {
+      if (init.method === 'POST' && path.endsWith('/keys') && failures > 0) {
+        failures--;
+        throw new TypeError('network down');
+      }
+    };
+    const prepared = await preparePqSwitch(
+      deps(member, [projectId]),
+      new Uint8Array(32)
+    );
+    expect(only(prepared.projects)).toMatchObject({
+      outcome: 'repaired',
+      repairedKeyEpochs: [latest.keyEpoch]
+    });
+    expect(prepared.ready).toBe(true);
+    expect(wrapRows(srv, OTHER, projectId).at(-1)).toEqual({
+      key_epoch: latest.keyEpoch,
+      account_key_sequence: 0
+    });
+  });
+
+  it('not covered: a shared project whose only joined device is offline, and its continuation after the switch', async () => {
+    const { srv, laptop, member, projectId } = await sharedProject(
+      [owner, other],
+      owner,
+      other,
+      'editor'
+    );
+    // The member's laptop is its only joined device, and it is offline
+    // while the owner moves the group on.
+    const latest = await commitProjectGroup(laptop.groups, projectId);
+    const desktop = device(srv, other, 'other_desktop', { members: [owner] });
+    const prepared = await preparePqSwitch(
+      deps(desktop, [projectId]),
+      new Uint8Array(32)
+    );
+    const coverage = only(prepared.projects);
+    expect(coverage).toMatchObject({
+      outcome: 'not-covered',
+      reason: 'newest-epoch-unreached',
+      caughtUpKeyEpoch: latest.keyEpoch,
+      reachableThrough: latest.keyEpoch - 1,
+      missingKeyEpochs: [latest.keyEpoch],
+      continuation: {
+        kind: 'process-after-switch',
+        holderDeviceIds: ['other_laptop'],
+        byMemberAdd: true
+      }
+    });
+    // Listed to the user, but it does not block the commit.
+    expect(prepared.ready).toBe(true);
+    expect(() => assertPreparedForCommit(prepared)).not.toThrow();
+    // Preparation wrote nothing for it.
+    expect(
+      wrapRows(srv, OTHER, projectId).map((r) => r.key_epoch)
+    ).not.toContain(latest.keyEpoch);
+
+    // The switch (simulated: the account key rotates to K₂), then the
+    // laptop returns and processes the pending Commit: the epoch is
+    // wrapped under K₂ only, which migrated credentials read.
+    const k1 = new Uint8Array(other.accountKey);
+    const k2 = await other.revoke(srv.db, 'other_spare');
+    const k2Sequence = accountKeySequences(other.list).at(-1)!;
+    expect(k2Sequence).toBeGreaterThan(0);
+    const switched: ProjectGroupContext = {
+      ...member.groups,
+      account: {
+        userId: OTHER,
+        list: other.list,
+        currentAccountKey: async () => ({
+          key: new Uint8Array(k2),
+          generation: 1,
+          keySequence: k2Sequence
+        }),
+        openAccountKey: async (_generation, keySequence) => {
+          if (keySequence === 0) return new Uint8Array(k1);
+          throw new Error('no such key');
+        }
+      }
+    };
+    forgetAllProjectKeys();
+    const caught = await catchUpProjectGroup(switched, projectId);
+    expect(caught.keyEpoch).toBe(latest.keyEpoch);
+    expect(wrapRows(srv, OTHER, projectId).at(-1)).toEqual({
+      key_epoch: latest.keyEpoch,
+      account_key_sequence: k2Sequence
+    });
+    forgetAllProjectKeys();
+    expect(
+      (await projectKeyForEpoch(switched, projectId, latest.keyEpoch)).length
+    ).toBe(32);
+    // K₁, which a historical credential opens, does not open that wrap.
+    const [stored] = rows<{ wrapped: string }>(
+      srv,
+      `SELECT wrapped FROM e2ee_project_keys
+       WHERE user_id = ? AND project_id = ? AND key_epoch = ?
+         AND purpose = 'project-key'`,
+      OTHER,
+      projectId,
+      latest.keyEpoch
+    );
+    await expect(
+      unwrapKey(
+        k1,
+        fromBase64Url(stored!.wrapped),
+        projectKeyWrapContext(OTHER, projectId, latest.keyEpoch)
+      )
+    ).rejects.toThrow();
+    // A preparation started from the pre-switch view now sees a key newer
+    // than its K₁ and starts over instead of reporting stale coverage.
+    await expect(
+      preparePqSwitch(
+        {
+          ...deps(member, [projectId]),
+          account: {
+            ...view(other),
+            list: { ...other.list, entries: other.list.entries.slice(0, 1) }
+          }
+        },
+        new Uint8Array(32)
+      )
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof PqSwitchPrepareError &&
+        error.code === 'account-changed'
+    );
+  });
+
+  it('is safe to abandon and run again: a second run changes nothing', async () => {
+    const { srv, desktop, projectId } = await ownerBehind();
+    const first = await preparePqSwitch(
+      deps(desktop, [projectId]),
+      new Uint8Array(32)
+    );
+    const commits = rows(srv, 'SELECT epoch FROM e2ee_mls_commits');
+    const wraps = wrapRows(srv, OWNER, projectId);
+    const requests = recordRequests(desktop);
+    const second = await preparePqSwitch(
+      deps(desktop, [projectId]),
+      new Uint8Array(32)
+    );
+    expect(second.projects).toEqual(first.projects);
+    expect(rows(srv, 'SELECT epoch FROM e2ee_mls_commits')).toEqual(commits);
+    expect(wrapRows(srv, OWNER, projectId)).toEqual(wraps);
+    // Reads only: no Commit, wrap or other write.
+    expect(requests.filter((r) => !r.startsWith('GET '))).toEqual([]);
+  });
+});
+
+// --- A real account, for the recovery key -----------------------------------
+
+function realAccountServer(userId: string): E2eeContext {
+  const db = migratedDatabase();
+  db.prepare(`INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)`).run(
+    userId,
+    'pq@example.com',
+    '2026-12-01T00:00:00.000Z'
+  );
+  const env = {
+    DB: d1Database(db),
+    AUTH_MODE: 'development',
+    ENVIRONMENT: 'development'
+  };
+  const fetcher = async (path: string, init?: RequestInit) => {
+    const session = { userId };
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(init?.method ?? 'GET')) {
+      await admitDevelopmentE2eeWrite(env.DB, session);
+    }
+    return handleE2eeRequest(
+      new Request(`https://zcad.test${path}`, init),
+      env,
+      session,
+      true
+    );
+  };
+  return {
+    userId,
+    api: createE2eeApi(fetcher),
+    store: memoryDeviceStore(),
+    now: () => 1_760_000_000_000
+  };
+}
+
+async function realAccount(
+  ctx: E2eeContext,
+  recoverySecret: Uint8Array
+): Promise<AccountView> {
+  const state = await setUpEncryption(ctx, { recoverySecret, label: 'Laptop' });
+  if (state.kind !== 'ready')
+    throw new Error(`Expected ready, got ${state.kind}`);
+  return state.account;
+}

@@ -5036,3 +5036,37 @@ export async function groupBaseForKeyEpoch(
   const keyEpochBase = Math.max(...bases.filter((base) => base <= keyEpoch));
   return { keyEpochBase, current: false };
 }
+
+// --- Post-quantum switch readback (ADR-024 open issue 3) --------------------
+
+/**
+ * The wrap context of this account's `project-key` wrap of `keyEpoch`. The
+ * post-quantum switch's readback (`pqSwitchPrepare.ts`) opens every stored
+ * wrap with it, through the account-key chain a historical credential
+ * would use.
+ */
+export const projectKeyWrapContext = projectKeyContext;
+
+/**
+ * The key epochs `keyEpoch`'s key archive carries, verified and opened with
+ * that epoch's `projectKey` (ADR-024, Per-credential migration: the
+ * switch's readback checks reachability through archives). Throws when the
+ * archive is missing or does not verify. The carried keys are not kept.
+ */
+export async function archivedKeyEpochs(
+  ctx: ProjectGroupContext,
+  projectId: string,
+  keyEpoch: number,
+  projectKey: Uint8Array
+): Promise<number[]> {
+  const body = await openArchive(
+    ctx,
+    projectId,
+    keyEpoch,
+    projectKey,
+    await fetchArchive(ctx, projectId, keyEpoch)
+  );
+  const epochs = body.previousKeys.map((k) => k.keyEpoch);
+  for (const k of body.previousKeys) k.key.fill(0);
+  return epochs;
+}

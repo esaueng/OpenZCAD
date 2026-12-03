@@ -71,9 +71,9 @@ import {
   reachableFromHistorical,
   type E2eePqDeviceListAppendRequest,
   type PqContactsFence,
-  type PqCredential,
-  type PreparedPqSwitch
+  type PqCredential
 } from '../apps/web/src/lib/e2ee/pqSwitch';
+import type { PreparedPqSwitch } from '../apps/web/src/lib/e2ee/pqSwitchPrepare';
 import type { PasskeySecret } from '../apps/web/src/lib/e2ee/passkeys';
 import { d1Database, migratedDatabase } from './d1-sqlite';
 
@@ -294,18 +294,29 @@ async function fixture(options: { announce?: boolean } = {}) {
   }
   const head = account.list.entries.at(-1)!;
   const prepared: PreparedPqSwitch = {
+    version: 1,
     userId: USER,
     generation: account.generation,
-    recoveryVerified: true,
-    deviceListHead: {
-      sequence: head.entry.sequence,
-      entryHash: toHex(head.hash)
+    preparedAt: NOW,
+    recovery: {
+      verified: true,
+      targetId: account.list.unlockTargets.find(
+        (t) => t.kind === 'recovery-key'
+      )!.targetId
     },
-    accountKey: {
+    preSwitchKey: {
+      generation: account.generation,
       keySequence: accountKeySequences(account.list).at(-1)!,
-      commitment: toHex(account.list.head.accountKeyCommitment)
+      commitment: account.list.head.accountKeyCommitment
     },
-    projects: []
+    deviceListHead: {
+      identityKeyHash: account.list.identityKeyHash,
+      sequence: head.entry.sequence,
+      entryHash: head.hash
+    },
+    contactsHead: null,
+    projects: [],
+    ready: true
   };
   const fence: PqContactsFence = { head: null, recordHash: null };
   const recoveryCredential = (): PqCredential => ({
@@ -388,7 +399,10 @@ describe('commitPqSwitch', () => {
     const f = await fixture();
     await expect(
       commitPqSwitch(
-        { ...f.prepared, deviceListHead: { sequence: 0, entryHash: '00' } },
+        {
+          ...f.prepared,
+          deviceListHead: { ...f.prepared.deviceListHead, sequence: 0 }
+        },
         {
           ctx: f.laptop,
           account: f.account,
@@ -403,7 +417,18 @@ describe('commitPqSwitch', () => {
       commitPqSwitch(
         {
           ...f.prepared,
-          projects: [{ projectId: 'p1', outcome: 'needs-catch-up' }]
+          ready: false,
+          projects: [
+            {
+              projectId: 'p1',
+              outcome: 'gap',
+              reason: 'upload-failed',
+              missingKeyEpochs: [2],
+              detail: 'refused',
+              firstKeyEpoch: 0,
+              caughtUpKeyEpoch: 2
+            }
+          ]
         },
         {
           ctx: f.laptop,
@@ -606,7 +631,7 @@ describe('after the floor', () => {
     });
     const k1 = await openHistoricalAccountKey(f.laptop, historical, historical);
     expect(toHex(await accountKeyCommitment(k1))).toBe(
-      f.prepared.accountKey.commitment
+      toHex(f.prepared.preSwitchKey.commitment)
     );
     // K₂ is never reachable from K₁.
     const k2 = {
