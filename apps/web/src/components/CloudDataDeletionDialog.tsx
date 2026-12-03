@@ -233,13 +233,14 @@ export function CloudDataDeletionDialog({
                 </p>
               ) : scope === 'profile' && (plaintextProjectCount ?? 0) > 0 ? (
                 <p>
-                  Collaborators will lose access to{' '}
+                  Sharing for{' '}
                   {countLabel(
                     plaintextProjectCount ?? 0,
                     'retained unencrypted project',
                     'retained unencrypted projects'
-                  )}
-                  . Share links and invitations for{' '}
+                  )}{' '}
+                  will be revoked. Any collaborators will lose access, and share
+                  links and invitations for{' '}
                   {plaintextProjectCount === 1
                     ? 'that project'
                     : 'those projects'}{' '}

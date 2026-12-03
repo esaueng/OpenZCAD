@@ -2464,6 +2464,13 @@ describe('erasure', () => {
     }
     expect(
       (
+        await srv.call('GET', `/api/e2ee/users/${ALICE}/device-list`, {
+          user: CAROL
+        })
+      ).status
+    ).toBe(200);
+    expect(
+      (
         await srv.call('POST', '/api/account/delete-data', {
           user: ALICE,
           body: {

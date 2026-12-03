@@ -106,7 +106,7 @@ describe('CloudDataDeletionDialog', () => {
 
     expect(
       await screen.findByText(
-        /Collaborators will lose access to 1 retained unencrypted project\. Share links and invitations for that project will stop working\./
+        /Sharing for 1 retained unencrypted project will be revoked\. Any collaborators will lose access, and share links and invitations for that project will stop working\./
       )
     ).toBeVisible();
     expect(
@@ -115,6 +115,24 @@ describe('CloudDataDeletionDialog', () => {
     expect(
       screen.getByText(
         /Profile deletion does not revoke collaborator access to 1 retained end-to-end encrypted project\./
+      )
+    ).toBeVisible();
+  });
+
+  it('warns without an exact count when an older server omits the plaintext count', async () => {
+    const { plaintextProjectCount: _omitted, ...olderPreview } = preview;
+    vi.spyOn(api, 'accountDeletionPreview').mockResolvedValue(olderPreview);
+    render(
+      <CloudDataDeletionDialog
+        scope="profile"
+        onConfirm={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(
+      await screen.findByText(
+        /Sharing on retained unencrypted projects will be revoked: collaborators lose access, and the projects’ share links and invitations stop working\./
       )
     ).toBeVisible();
   });
@@ -136,7 +154,7 @@ describe('CloudDataDeletionDialog', () => {
 
     await screen.findByLabelText('Deletion confirmation');
     expect(
-      screen.queryByText(/Collaborators will lose access to/)
+      screen.queryByText(/Any collaborators will lose access/)
     ).not.toBeInTheDocument();
     expect(
       screen.getByText(
