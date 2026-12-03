@@ -36,6 +36,17 @@ export function attachSendCheck<T extends object>(init: T): T {
   return init;
 }
 
+/**
+ * Whether `init` carries a send check. A native host must not refresh and
+ * replay such a request after a 401 on its own, as the check would not run
+ * before the second send: the desktop and iPad bridges ready its
+ * credential for one send and send any retry from the renderer, checked
+ * again (#2618).
+ */
+export function hasSendCheck(init: object | undefined): boolean {
+  return init !== undefined && checks.has(init);
+}
+
 /** Runs `init`'s send check: the transport calls this right before sending. */
 export function runSendCheck(init: object | undefined): void {
   if (init) checks.get(init)?.();
