@@ -370,7 +370,7 @@ describe('the notice lane beside the cube (#2608)', () => {
     );
     expect(at - query).toBeLessThan(40);
     const range = blockAfter(all, query);
-    expect(range.split('.viewer-rail-stack {').length - 1).toBe(4);
+    expect(range.split('.viewer-rail-stack {').length - 1).toBe(5);
   });
 
   it('keeps a refusal short enough for the cube over it in a short window', () => {

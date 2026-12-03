@@ -1300,3 +1300,63 @@ test('the compact shell keeps its cube in the corner while an import card is up'
     )
   ).toBe(false);
 });
+
+/*
+  Re-check on #2624: raised over the lifted cube, the guide kept its
+  Minimize and Close under the top bar at 768 × 520; and a phone's opened
+  instrument rail reached over the lifted cube at 390 × 550.
+*/
+test('the raised guide keeps its header controls below the top bar at 768 × 520', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 768, height: 520 });
+  await stubApi(page, { workspaceTour: true });
+  await createProject(page, 'Guide header 768');
+  await importBracket(page);
+  await expect(
+    page.locator('.activity-pill:is(.ok, .warning, .error)')
+  ).toBeVisible({ timeout: 60_000 });
+  const tour = page.locator('.workspace-tour');
+  await expect(tour).toBeVisible();
+  await closeToolsDrawer(page);
+  await waitForSurfacesToSettle(page, [
+    '.activity-pill',
+    '.viewer-rail-stack',
+    '.workspace-tour'
+  ]);
+  const close = tour.getByRole('button', { name: 'Close modeling guide' });
+  await expect.poll(() => reachable(close)).toBe(true);
+  await expect.poll(() => cubeFacetsTaken(page)).toEqual([]);
+  const top = (await page.locator('.topbar').boundingBox())!;
+  expect((await tour.boundingBox())!.y).toBeGreaterThanOrEqual(
+    top.y + top.height
+  );
+});
+
+test('the lifted cube steps past an opened phone rail at 390 × 550', async ({
+  browser
+}) => {
+  test.setTimeout(120_000);
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 550 },
+    hasTouch: true,
+    isMobile: true,
+    colorScheme: 'dark'
+  });
+  const page = await context.newPage();
+  await stubApi(page, { commandFoldClosed: true });
+  await seedDismissedWorkspaceTour(page);
+  await createProject(page, 'Opened rail 390');
+  await importBracket(page);
+  await expect(
+    page.locator('.activity-pill:is(.ok, .warning, .error)')
+  ).toBeVisible({ timeout: 60_000 });
+  await closeToolsDrawer(page);
+  const more = page.locator('.rail-more-toggle');
+  await more.tap();
+  await expect(more).toHaveAttribute('aria-expanded', 'true');
+  await waitForSurfacesToSettle(page, ['.viewer-rail-stack']);
+  await expect.poll(() => cubeFacetsTaken(page)).toEqual([]);
+  await context.close();
+});

@@ -610,6 +610,22 @@
     );
   }
 
+  /* Opened, a phone's instrument rail is three columns wide and reached
+     over the lifted cube at 390 × 550 (re-check on #2624); the cube steps
+     past it as the right lane does (phone-stage.css). */
+  .app-shell:not([data-shell='compact'])
+    .workspace.column-layout:has(.rail-more-toggle[aria-expanded='true'])
+    .viewer-area:has(.activity-lane > .activity-pill)
+    .viewer-rail-stack {
+    right: max(
+      var(--lane-end),
+      calc(
+        var(--rail-open-w, 0px) + 2px + var(--island-gap) * 2 +
+          var(--right-panels-w, 0px)
+      )
+    );
+  }
+
   .app-shell:not([data-shell='compact'])
     .workspace.column-layout
     .viewer-area:has(.activity-lane > .activity-pill):has(.toast:not(.closing))
@@ -724,4 +740,20 @@
 .file-drop-target span {
   color: var(--color-text-muted);
   font-size: var(--fs-sm);
+}
+
+/* Raised over the lifted cube, the guide reached under the top bar at
+   768 × 520, its Minimize and Close with it (re-check on #2624). It ends
+   below the stage's top there, as it does on a phone (quiet-stage.css),
+   its step scrolling inside it. */
+@media (min-width: 521px) and (max-width: 960px) {
+  .app-shell:not([data-shell='compact'])
+    .workspace.column-layout
+    .viewer-area:has(.activity-lane > .activity-pill)
+    .workspace-tour:not(.is-minimized) {
+    max-height: calc(
+      100% - var(--stage-top) - var(--tour-bottom, 180px) - var(--island-gap)
+    );
+    overflow-y: auto;
+  }
 }
