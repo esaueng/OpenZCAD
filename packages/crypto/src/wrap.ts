@@ -283,12 +283,11 @@ export type SealContext =
   | Extract<WrapContext, { purpose: 'identity-key' }>
   | Extract<WrapContext, { purpose: 'project-key' }>;
 
-/**
- * What Seal 2 seals: every Seal 1 purpose, and the identity's ML-DSA-65
- * seed (`identity-pq-key`), which only Seal 2 carries.
- */
-export type SealV2Context =
-  SealContext | Extract<WrapContext, { purpose: 'identity-pq-key' }>;
+/** Seal 2 carries account-scoped keys only. */
+export type SealV2Context = Extract<
+  WrapContext,
+  { purpose: 'account-key' | 'identity-key' | 'identity-pq-key' }
+>;
 
 const SEAL_PURPOSES: readonly WrapPurpose[] = [
   'account-key',
@@ -298,6 +297,11 @@ const SEAL_PURPOSES: readonly WrapPurpose[] = [
 
 /** Purposes only Seal 2 carries: never Seal 1, never a symmetric wrap. */
 const SEAL_V2_ONLY_PURPOSES: readonly WrapPurpose[] = ['identity-pq-key'];
+const SEAL_V2_PURPOSES: readonly WrapPurpose[] = [
+  'account-key',
+  'identity-key',
+  ...SEAL_V2_ONLY_PURPOSES
+];
 
 /** @internal Seal 1's purposes. */
 export function checkSealContext(context: WrapContext): void {
@@ -317,8 +321,12 @@ export function checkSealContext(context: WrapContext): void {
 
 /** @internal Seal 2's purposes (`seal-v2.ts`). */
 export function checkSealV2Context(context: WrapContext): void {
-  if (SEAL_V2_ONLY_PURPOSES.includes(context?.purpose)) return;
-  checkSealContext(context);
+  if (!SEAL_V2_PURPOSES.includes(context?.purpose)) {
+    throw new E2eeError(
+      'invalid-argument',
+      'Only an account key, an identity key or an identity PQ key may use Seal 2'
+    );
+  }
 }
 
 /** Refuses a seal-only purpose in a symmetric wrap. */

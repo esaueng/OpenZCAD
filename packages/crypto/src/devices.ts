@@ -298,6 +298,10 @@ export function checkEntry(entry: DeviceListEntry, code: E2eeErrorCode): void {
     if (!isDeviceLabel(device.label)) {
       fail(`Device labels are 1..${MAX_DEVICE_LABEL_BYTES} bytes of text`);
     }
+    // The UTF-8 decoder drops a leading BOM, breaking the canonical round trip.
+    if (device.label.startsWith('\uFEFF')) {
+      fail('A device label does not start with a byte-order mark');
+    }
     claimKey(device.signingKey, 'signingKey');
     claimKey(device.unlockKey, 'unlockKey');
     if (!isUint(device.addedAt, Number.MAX_SAFE_INTEGER)) {

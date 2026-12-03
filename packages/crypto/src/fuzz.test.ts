@@ -597,7 +597,13 @@ describe('parser fuzzing', () => {
       mlKemSeed: mlKem.seed,
       mlKemPublicKey: mlKem.publicKey
     };
-    const sealedV2 = await sealKeyV2(hybrid, patternBytes(32), SEAL_CONTEXT);
+    const accountContext = {
+      purpose: 'account-key',
+      userId: 'u1',
+      method: 'device',
+      unlockId: 'device-1'
+    } as const;
+    const sealedV2 = await sealKeyV2(hybrid, patternBytes(32), accountContext);
     const envelope = await encryptProjectEnvelope(
       EnvelopeKey.generate(),
       {
@@ -627,21 +633,21 @@ describe('parser fuzzing', () => {
         openSealedKey(recipient, mutate(seed, sealed), SEAL_CONTEXT)
       );
       await onlyTypedErrors(() =>
-        openSealedKeyV2(hybrid, mutate(seed, sealedV2), SEAL_CONTEXT)
+        openSealedKeyV2(hybrid, mutate(seed, sealedV2), accountContext)
       );
       // Either reader may be handed the other version's bytes.
       await onlyTypedErrors(() =>
         openSealedKey(recipient, mutate(seed, sealedV2), SEAL_CONTEXT)
       );
       await onlyTypedErrors(() =>
-        openSealedKeyV2(hybrid, mutate(seed, sealed), SEAL_CONTEXT)
+        openSealedKeyV2(hybrid, mutate(seed, sealed), accountContext)
       );
       // A recipient's published ML-KEM key comes from the server.
       await onlyTypedErrors(() =>
         sealKeyV2(
           { ...hybrid, mlKemPublicKey: mutate(seed, mlKem.publicKey) },
           patternBytes(32),
-          SEAL_CONTEXT
+          accountContext
         )
       );
       await onlyTypedErrors(() =>

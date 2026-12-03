@@ -198,9 +198,9 @@ export async function sealKeyV2With(
 
 /**
  * Seals a key to a recipient's ECDH P-256 and ML-KEM-768 public keys
- * together (Seal 2, hybrid post-quantum), for the same purposes as
- * `sealKey` and the identity's ML-DSA-65 seed (`identity-pq-key`), which
- * only Seal 2 carries. Output: `u8 2, 65-byte ephemeral public key, 1088-byte
+ * together (Seal 2, hybrid post-quantum). It carries account keys, identity
+ * keys and the identity's ML-DSA-65 seed (`identity-pq-key`). Output:
+ * `u8 2, 65-byte ephemeral public key, 1088-byte
  * ML-KEM ciphertext, 12-byte IV, ciphertext+tag`. The secret stays
  * confidential while either ECDH P-256 or ML-KEM-768 is unbroken.
  */
