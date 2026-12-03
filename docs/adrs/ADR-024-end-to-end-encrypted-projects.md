@@ -3253,7 +3253,9 @@ the working design for moving project content and MLS membership changes
 to post-quantum protection. It was shaped by three review rounds and still
 has open issues (Open issues, below).
 
-- It needs the MLS spike (Open before stage (c), below).
+- It needs the MLS spike (Open before stage (c), below). The spike ran
+  on 2026-12-03 (Spike outcomes, below). Safari and WKWebView, the ReInit
+  route and the message-size approach remain open.
 - It needs a **follow-up amendment with its own independent review**.
 - No stage (c) code, format, Worker route or migration starts before
   that amendment is accepted.
@@ -3743,6 +3745,220 @@ settles each item below. The outcome of each is recorded in this ADR.
 6. **The `mls-rs` bump** from 0.56.0 to the pinned target, as its own
    reviewed change, re-running the spike harness.
 
+**Spike outcomes (2026-12-03).** The spike ran on the `spike/pq-mls`
+branch, which is never merged
+([`spikes/mls/mls-rs-pq/` at 955aaf5](https://github.com/esaueng/OpenZCAD/tree/955aaf5fc11320ba2158975b22548ca686ec7195/spikes/mls/mls-rs-pq);
+raw JSON in [`spikes/mls/results/stage-c/`](https://github.com/esaueng/OpenZCAD/tree/955aaf5fc11320ba2158975b22548ca686ec7195/spikes/mls/results/stage-c)).
+It is a fork of the PR #748 harness. It changes no production crate,
+committed WASM package, Worker route, migration or flag.
+
+- **The provider.** `src/pq.rs` wraps `mls-rs-crypto-rustcrypto` 0.22.1.
+  On a private-use suite **0xF002** (0x0002 otherwise) it replaces the HPKE
+  KEM with `MLKEM768-P256` (draft-ietf-hpke-pq, KEM 0x0050) from rust-hpke
+  `hpke` 0.15.2, which is built on RustCrypto `ml-kem` 0.3.4 and `p256`
+  0.14. Suite 0x0002 is served unchanged by the same provider.
+  - It overrides `kem_derive` with the draft's DeriveKeyPair, because
+    `mls-rs-crypto-hpke`'s generic derive runs the DHKEM `dkp_prk` step
+    first and produces different keys.
+  - Sizes: public key 1249 bytes, encapsulation 1153 bytes (classical:
+    65), private key a 32-byte seed.
+  - **New dependencies** (unaudited, pure Rust): `hpke` 0.15.2, `ml-kem`
+    0.3.4, `p256` 0.14. With mls-rs 0.56.0 the build carries two `p256`
+    versions (0.13 and 0.14); with 0.58.0 it carries one.
+- **Hosts.** Node 24, Playwright Chromium (HeadlessChrome 156) and
+  Playwright WebKit, one worker each, ran the same case matrix
+  (`suite.mjs`) against three builds: mls-rs 0.56.0 as released, 0.56.0
+  with a one-line patch to its ReInit check, and 0.58.0. Every case met its expectation: Node 30 of 30 cases on 0.56.0 and on 0.58.0 and 23 of 23 on the patched build; Chromium and WebKit 27 of 27 on 0.56.0 and on 0.58.0. Sizes agree across hosts to within about 30 bytes.
+  Safari and WKWebView did not run (see item 1).
+
+| Item | Verdict | Outcome |
+| --- | --- | --- |
+| 1. The PQ provider in WASM | **Partly settled** | Passes in Node, Chromium and WebKit, including the full PR #748 main and rejoin scenarios on 0xF002 and provider conformance. Safari and WKWebView remain. |
+| 2. ReInit with a sparse old tree | **Settled: fails as released** | mls-rs refuses the new group with `NotASubgroup` whenever a blank leaf lies left of the rightmost member. A one-line upstream fix, or the fresh-group fallback, works. An owner decision is needed. |
+| 3. Private-use suite through ReInit and KeyPackages | **Settled** | ReInit to 0xF002 works, and an offline device joins by its last-resort KeyPackage. Last-resort packages have no library reuse limit, so the Worker must set one. |
+| 4. Message sizes | **Settled: limits exceeded** | At the 50-member cap a one-joiner Welcome and the transition Welcome exceed `MAX_WELCOME_BYTES`. The leaf certification dominates. A reviewed change is needed. |
+| 5. The tightened PQ policy | **Partly settled** | The MLS-rules part passes, and the unchanged classical scenarios still pass with it on. The `firstKeyEpoch` lookups are application code the spike does not reach. |
+| 6. The mls-rs bump | **Settled: clean** | The production crate builds against 0.58.0 with no source change and passes its tests. The bump PR was not opened. |
+
+1. **The PQ provider in WASM — partly settled.**
+   - Conformance (`run_conformance`):
+     - `kem_derive` matches rust-hpke's DeriveKeyPair.
+     - Provider seal / rust-hpke open, the reverse, and the HPKE exporter
+       (the external-init path) all agree.
+     - Changing either half of an encapsulation (ML-KEM ciphertext or
+       P-256 share) fails the open.
+     - `kem_public_key_validate` refuses a P-256-only key, a truncated key
+       and an off-curve P-256 half.
+   - The PR #748 main scenario (Welcome joins, path commits, Update by
+     reference, policy refusals, conflicting commits, persistence and
+     reload, external-commit rejoin, Remove, SelfRemove) and the eight-step
+     rejoin scenario pass on 0x0002 and 0xF002, with the tightened policy
+     off and on.
+   - **Blocked:** Safari and WKWebView need macOS, which this run did not
+     have, and the `apple-silicon` workflow is not dispatched for a spike.
+     **What settles it:** on a Mac, serve `spikes/mls/`, open
+     `/mls-rs-pq/web/?auto=1` in Safari and load the same page in the
+     desktop shell (spike README). Playwright WebKit shares WebKit's
+     engine but not Safari's WASM or crypto build, so it does not stand in.
+2. **ReInit with a sparse old tree — settled: refused as released.**
+   - mls-rs's `check_that_subgroup_is_a_subset`
+     (`group/resumption.rs`, unchanged in 0.58.0) compares
+     `public_tree.len()`, the node count after trailing blank leaves are
+     trimmed, not the member count. The new group packs members from leaf
+     0, so its tree is shorter whenever the old tree has a blank leaf
+     left of its rightmost member.
+   - Results (`reinit-*`, ReInit from 0x0002 to 0xF002, one device
+     offline):
+
+     | Old tree | Released 0.56.0 and 0.58.0 | Patched |
+     | --- | --- | --- |
+     | 4 leaves, no blank | joins | joins |
+     | 5 leaves, rightmost removed | joins (trailing blank trimmed) | joins |
+     | 5 or 6 leaves, a middle leaf removed | `NotASubgroup` | joins |
+     | 9 leaves, three removed | `NotASubgroup` | joins |
+     | 6 leaves, a middle and the rightmost removed | `NotASubgroup` | joins |
+     | a remaining leaf without a KeyPackage (dense or sparse) | `NotASubgroup` | `NotASubgroup` |
+
+   - Any group that has ever removed a non-rightmost member hits this,
+     including the transition's own pre-ReInit removal Commit. As
+     released, the ReInit path fails for nearly every real project.
+   - **The patch** (`reinit-member-count.patch`) compares member counts
+     (`members_iter().count()`) instead. RFC 9420 requires the old members
+     to be in the new group; it does not require the same tree width. With
+     it, every sparse layout reaches epoch 1 with all members agreeing, the
+     offline device joins by its last-resort package, and an omitted
+     member is still refused. It needs an upstream mls-rs fix and release,
+     or a vendored patch.
+   - **The fresh-group fallback works** (`fresh-*`). After the ReInit
+     Commit, the owner creates a new 0xF002 group with
+     `create_group_with_id` and adds every member's KeyPackage. Each member
+     checks the Welcome against the ReInit it processed (group id, suite,
+     extensions), epoch 1, and that the roster's identities equal the old
+     group's. Both sparse layouts joined. With one package left out, every
+     member refused the group.
+   - **What the fallback changes in the transition**, if chosen:
+     - There is no reinit resumption PSK, so the new group's key schedule
+       is not cryptographically bound to the old group's final epoch. That
+       departs from RFC 9420 §11.2. The binding moves to the hybrid-signed
+       group-transition statement: it must also name the old group's final
+       epoch authenticator and the hash of the new group's epoch-1
+       GroupInfo.
+     - The member-side check (old roster = new roster, same suite and
+       extensions as the ReInit) moves from mls-rs into application code.
+       It needs its own regression tests.
+     - The owner sends one ordinary Add Commit with every member in it
+       (317 KB at 50 leaves, table below), so the batch size limit
+       (`MAX_ADDED_DEVICES` = 16) does not apply to it as written.
+     - Members still land at MLS epoch 1, so `keyEpochBase` = F and
+       `firstKeyEpoch` = F + 1 hold unchanged.
+     - The "ReInit roster" required test changes to "fresh group roster".
+   - **Owner decision needed:** the upstream fix (or a reviewed vendored
+     patch) and keep the reinit PSK, or the fresh-group fallback.
+3. **The private-use suite through ReInit and KeyPackages — settled.**
+   - ReInit from 0x0002 to 0xF002 works where item 2 allows it. Members
+     use `Group::get_reinit_client`, and the offline device processes the
+     ReInit later and joins by its last-resort package.
+   - `ReinitClient::generate_key_package` cannot set the last-resort
+     extension (it passes default extensions). A client built for 0xF002
+     over the same KeyPackage store can, and its packages work for the
+     reinit Welcome.
+   - A PQ KeyPackage is 6,152–6,222 bytes (classical 474–545), under
+     `MAX_KEY_PACKAGE_BYTES` (16 KiB).
+   - An ordinary PQ package is single use only after the joined group is
+     written to storage: mls-rs defers deleting its private key until
+     then, so a second Welcome before that write also joins.
+   - A **last-resort package is reusable with no library limit**: one
+     package joined two groups. Reuse limits are therefore the Worker's:
+     it must serve the last-resort package only when no ordinary one is
+     left, and cap how often it is served.
+   - A PQ group refuses a classical KeyPackage (`CipherSuiteMismatch`).
+4. **Message sizes — settled: the limits are exceeded.** Measured in Node
+   (`sizes-*`) and repeated in Chromium and WebKit at 50 leaves. Leaves
+   have 36-byte user and device ids and a leaf certification of the real
+   size: 73 bytes (version 2) on 0x0002 and 3,382 bytes (version 3 with
+   ML-DSA-65) on 0xF002. Welcomes and GroupInfo carry the ratchet tree, as
+   production does. 50 leaves is the member cap (`PROJECT_MEMBER_CAP`)
+   with one device per member; 100 leaves is two devices each. Bytes;
+   **bold** exceeds the 256 KiB (262,144-byte) Worker limit.
+
+   | Message | Classical, 50 | PQ, 16 | PQ, 50 | PQ, 50, v2 cert | PQ, 50, no tree | Classical, 100 | PQ, 100 |
+   | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+   | KeyPackage | 543 | 6,222 | 6,220 | 2,913 | 6,221 | 545 | 6,222 |
+   | Path Commit (steady state) | 2,914 | 19,757 | 30,549 | 27,238 | 30,547 | 5,071 | 53,471 |
+   | Add Commit, one joiner | 5,171 | 26,026 | 56,178 | 49,562 | 56,180 | 8,953 | 95,962 |
+   | Remove Commit | 6,493 | 18,558 | 69,230 | 65,923 | 69,231 | 12,129 | 128,277 |
+   | External Commit (rejoin) | 6,526 | 19,681 | 70,353 | 67,046 | 70,353 | 12,164 | 129,401 |
+   | Welcome, one joiner | 24,064 | 97,095 | **264,966** | 96,193 | 3,889 | 46,480 | **514,377** |
+   | Add Commit, all members (transition) | 27,636 | 103,420 | **317,408** | 151,950 | **317,398** | 54,874 | **629,646** |
+   | Welcome, all members (transition) | 32,232 | 103,559 | **317,310** | 151,854 | 65,043 | 63,850 | **629,144** |
+   | GroupInfo with external key | 23,422 | 90,874 | 258,741 | 93,278 | 258,727 | 45,839 | **508,155** |
+   | Ratchet tree alone | 20,749 | 88,582 | 254,886 | 89,422 | 254,873 | 40,867 | 502,000 |
+
+   - `PQ, 50, v2 cert` keeps the 73-byte certification on 0xF002, and
+     `PQ, 50, no tree` drops the ratchet-tree extension from Welcomes and
+     sends the tree out of band (GroupInfo still carries it). Together they
+     decompose the cost: at 50 leaves the version 3 certification is about
+     65% of the GroupInfo and the Welcome, and the ML-KEM keys most of the
+     rest.
+   - Commits and KeyPackages fit at both sizes. The one-joiner Welcome,
+     the transition Welcome and the all-member Add Commit do not fit at
+     the member cap, and GroupInfo is within 1.3% of the limit.
+   - **Options for the amendment** (a reviewed step either way):
+     - raise `MAX_WELCOME_BYTES` and `MAX_MLS_MESSAGE_BYTES` (about 1 MiB
+       covers 100 leaves);
+     - send the ratchet tree out of band, as an encrypted blob the Welcome
+       names by hash, dropping the ratchet-tree extension;
+     - carry the ML-DSA-65 certification outside the leaf credential, for
+       example by hash in the credential and the bytes in the device list.
+5. **The tightened PQ policy — partly settled.** The spike's MLS rules
+   apply only to 0xF002 groups (`policy-pq`, `policy-classical`):
+   - an Update or Add by reference is refused, and the same Add inline is
+     accepted;
+   - a SelfRemove without a verified departure is refused, both by an
+     honest committer and by members receiving a Commit with it;
+   - removing a stale leaf and adding its replacement in one Commit is
+     refused; a replacement certified before the leaf-removal cutoff is
+     refused; after a lost epoch race the re-certified package is added
+     in a later Commit;
+   - the same code accepts each of these in a 0x0002 group, and the PR #748
+     main and rejoin scenarios pass unchanged on 0x0002 with the rules on.
+   - **Not reached:** the `firstKeyEpoch` lookups (history lookup, rejoin
+     selection, archive replay, generation endpoints, checkpoint bounds)
+     are TypeScript and Worker code (`projectGroups.ts`,
+     `mls-authority.ts`) that the spike does not exercise. They are
+     settled by the "First usable key epoch" required tests in stage (c)
+     itself.
+   - Production `policy.rs` refuses a ReInit proposal today ("other =>
+     proposal-forbidden"); stage (c) must allow it from the owner only.
+6. **The mls-rs bump — settled: clean, not opened.**
+   - Target: mls-rs 0.58.0 with `mls-rs-crypto-rustcrypto` 0.24.0. It also
+     needs `mls-rs-codec` 0.7.1, because 0.58.0 uses
+     `mls_decode_exhaustive`, which 0.7.0 lacks.
+   - The production crate's unchanged `src/` (`spikes/mls/bump-0.58/`)
+     builds with no warnings and passes its 19 Rust tests. A WASM build of
+     it passes the production TypeScript suite
+     (`packages/mls/src`, 148 of 149; the one failure is `pkg.test.ts`'s
+     hash of the committed package, as expected).
+   - The spike's own matrix passes on 0.58.0 in every host it ran in. Its
+     WASM is 1,805,089 bytes, against 1,929,260 for 0.56.0.
+   - 0.58.0 keeps the ReInit check of item 2 and still has no PQ suite in
+     the RustCrypto provider, so the bump changes neither outcome.
+   - The bump is its own reviewed change; this spike did not open it.
+
+**Recommendation (spike, not a decision).**
+
+- Keep the proposed library choice: mls-rs, bumped to 0.58.0, with the
+  rust-hpke-based provider. The OpenMLS fallback is not triggered. The
+  only library gap found is the ReInit width check, which is a one-line
+  upstream fix with a demonstrated patch.
+- Stage (c) is **not yet ready for its amendment review**. Before it is,
+  the owner decides:
+  - the ReInit route (item 2);
+  - the size approach (item 4);
+  - and someone runs Safari and WKWebView on a Mac (item 1).
+- The amendment then folds in the proposed resolutions below, and open
+  issues 4 and 5, which the spike does not address.
+
 **Open issues from the third review round (2026-12-02).** These are
 unresolved in the text above, and the follow-up amendment must resolve each
 one:
@@ -3765,6 +3981,62 @@ one:
    lets an editor remove another member's stale leaf. When the cutoff
    advances, it needs a fresh leaf, not only a fresh KeyPackage
    (`policy.rs` ~319, `projectSessions.ts` ~874).
+
+**Proposed resolutions for open issues 1–3 (spike, 2026-12-03).** These
+are **proposals for the follow-up amendment, not decisions**. None is
+approved, and the amendment's own review may replace any of them. Issues 4
+and 5 remain open.
+
+1. **SelfRemove floor ordering (proposal).**
+   - The account's floor-positions statement also lists, per project, the
+     hashes of that account's **pending classical SelfRemove proposals**:
+     those stored but not yet committed. That includes projects the account
+     has left but whose departure no Commit has included, since decision
+     M4 deletes the `project_members` row at once.
+   - The Worker appends the floor only while those rows are exactly the
+     pending SelfRemove rows it holds for the account (a fence over the
+     listed hashes, in the same statement as the append). After the append
+     it refuses any new classical SelfRemove from that account
+     (`e2eeProposals.ts` ~328).
+   - Members accept a classical SelfRemove from a floored account only if
+     its hash is listed in the floor statement. Any other departure at a
+     key epoch at or past the floor needs a hybrid departure statement.
+   - A SelfRemove then has an authenticated order without advancing the
+     epoch: before the floor if listed, refused after it otherwise.
+2. **Recovery eligibility (proposal).**
+   - A member is **recoverable** exactly when no pair of (certified,
+     unrevoked device; rejoin-PSK wrap held for it) passes the
+     external-commit predicate that `policy.rs` applies today
+     (`check_external_commit`, ~465–637):
+     - the PSK is inside the retention window;
+     - it is newer than the user's newest revocation cutoff;
+     - it is at or after the member's role `since`;
+     - it is newer than the device's leaf-removal cutoff, per device and
+       key;
+     - it is at or above the generation's `firstKeyEpoch`;
+     - the last-leaf exception, as written.
+   - The WASM module exports that predicate as one function, and both the
+     rejoin path and the recovery check call it. Recovery eligibility can
+     then never disagree with what members would refuse, including a role
+     change after the PSK and the leaf-removal cutoff.
+3. **Epoch-1 transition root admission (proposal).**
+   - Replay (`archive.rs` `replay_authority`) gets a third anchor kind
+     beside the epoch-0 owner GroupInfo and the owner-signed checkpoint:
+     the **transition root**.
+   - It is admitted by the authority manifest's hybrid-signed root entry,
+     which names the epoch-1 GroupInfo's hash and the group-transition
+     statement's hash, and by the statement itself.
+   - Its signer must have been certified **at the transition's key epoch**
+     F + 1, not at replay time. The checkpoint signer-revocation rule
+     (~180, ~279) does not apply to it, so a later revocation of the owner
+     device does not strand the new generation's history.
+   - Removals carried across the transition (the old group's leaf-removal
+     cutoffs) come from a blob the statement names by hash, because a
+     `ReinitClient` cannot set GroupInfo extensions in mls-rs. In the
+     fresh-group fallback the owner could set them, but the same blob keeps
+     both routes alike.
+   - The replay `ExternalClient` must be built with a provider that serves
+     0xF002 as well as 0x0002. Today it serves only the classical suite.
 
 **Required tests (stage c, proposed).** These carry over to the
 follow-up amendment:
