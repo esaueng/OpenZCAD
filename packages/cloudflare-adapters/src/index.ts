@@ -319,6 +319,14 @@ export interface CloudflareEnv {
   AUTH_SESSION_DAYS?: string;
   /** Fail-closed rollout gate for the native PKCE/device authorization flow. */
   DESKTOP_AUTH_ENABLED?: string;
+  /**
+   * `<team ID>.<bundle ID>` the iPhone and iPad app is App Attested for.
+   * Unset (or malformed) signs no `openzcad-ios` client in, and ends every
+   * session one holds. Set at deploy time; the team ID is not committed.
+   */
+  IOS_APP_ATTEST_APP_ID?: string;
+  /** `development` also accepts development-environment App Attest keys. */
+  IOS_APP_ATTEST_ENVIRONMENT?: string;
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;
   TURNSTILE_USE_STABLE_SECRET?: string;

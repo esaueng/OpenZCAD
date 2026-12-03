@@ -11,10 +11,18 @@ import {
 } from '@openzcad/cloudflare-adapters';
 import { requestClientAddressKey } from './clientAddress';
 import { isDesktopAuthReady } from './readiness';
+import {
+  AppAttestError,
+  appAttestClientDataHash,
+  verifyAppAssertion,
+  verifyAppAttestation
+} from './appAttest';
 
 import {
   SESSION_COOKIE_NAME,
+  iosAppAttestPolicy,
   isNativeClientId,
+  type IosAppAttestPolicy,
   type NativeClientId,
   readCookie,
   readBearerToken,
@@ -63,14 +71,31 @@ const DESKTOP_ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
 const DESKTOP_AUTH_IP_RATE_LIMIT = 20;
 /**
  * The iPhone and iPad app is approved without a typed code. Its approval
- * page hands a one-time proof to this scheme, which only the app's own
- * `ASWebAuthenticationSession` receives (the app registers no URL scheme,
- * so a link opened in Safari delivers it nowhere). The exchange then needs
- * that proof beside the PKCE verifier, so approving an attempt someone else
- * started, from a link they sent, signs nobody in.
+ * page hands a one-time proof to this scheme, which reaches the
+ * `ASWebAuthenticationSession` that opened the page (the app registers no
+ * URL scheme, so a link opened in Safari delivers it nowhere). The exchange
+ * then needs that proof beside the PKCE verifier, so approving an attempt
+ * someone else started, from a link they sent, signs nobody in. Any app can
+ * open the page in its own sheet with this scheme, though, so the attempt
+ * itself must come from the genuine app: see App Attest below.
  */
 const IOS_CLIENT_ID = 'openzcad-ios';
 const IOS_SIGN_IN_CALLBACK_SCHEME = 'openzcad-ios-sign-in';
+/**
+ * The client id alone proves nothing: any iOS app can send it, open the
+ * real approval page in its own sheet and receive the callback above. So an
+ * `openzcad-ios` attempt is created only with an Apple App Attest assertion
+ * from a key Apple certified for `IOS_APP_ATTEST_APP_ID` (`<team ID>.<bundle
+ * ID>`), signed over a one-time server challenge, the client id, the state
+ * and the PKCE challenge (`iosStartClientData`). The key stays bound to the
+ * attempt and to every token issued from it. Without the App ID configured
+ * the server signs no iOS app in at all.
+ */
+const IOS_APP_ATTEST_CHALLENGE_TTL_SECONDS = 5 * 60;
+const IOS_APP_ATTEST_IP_RATE_LIMIT = 20;
+/** Base64 lengths: a key attestation is a few KiB, an assertion ~150 B. */
+const IOS_APP_ATTESTATION_MAX_CHARS = 12 * 1024;
+const IOS_APP_ASSERTION_MAX_CHARS = 1024;
 /**
  * A code-less approval stores the proof's hash in `user_code_hash` with this
  * prefix. The typed code can no longer match it, and the exchange knows the
@@ -134,10 +159,13 @@ interface DesktopAuthAttemptRow {
   approved_at: number | null;
   exchanged_at: number | null;
   user_code_hash: string | null;
+  /** The App Attest key an `openzcad-ios` attempt was started with. */
+  app_attest_key_id?: string | null;
 }
 
 interface DesktopTokenRow extends SessionRow {
   session_id: string;
+  app_attest_key_id?: string | null;
   client_id: string;
   revoked_at: number | null;
   rotated_at?: number | null;
@@ -585,6 +613,360 @@ async function requireDesktopAuth(env: CloudflareEnv): Promise<D1Database> {
     );
   }
   return env.DB;
+}
+
+/** The App ID iPhone and iPad sign-ins are attested for, or null when off. */
+function iosAppAttestConfig(env: CloudflareEnv): IosAppAttestPolicy | null {
+  return iosAppAttestPolicy(env);
+}
+
+function requireIosAppAttest(env: CloudflareEnv): {
+  appId: string;
+  allowDevelopment: boolean;
+} {
+  const config = iosAppAttestConfig(env);
+  if (!config) {
+    throw new AuthFlowError(
+      503,
+      'IOS_APP_ATTEST_UNAVAILABLE',
+      'Signing in from the iPhone and iPad app is not available on this server.'
+    );
+  }
+  return config;
+}
+
+function appAttestInvalid(): AuthFlowError {
+  return new AuthFlowError(
+    400,
+    'IOS_APP_ATTEST_INVALID',
+    'This copy of the OpenZCAD app could not be verified. Install it from the App Store or TestFlight and try again.'
+  );
+}
+
+function decodeBase64(value: string): Uint8Array {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
+}
+
+function encodeBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+/** Standard, padded, canonical base64 (what Swift's `Data` produces). */
+function parseBase64Bytes(
+  value: unknown,
+  maxChars: number,
+  exactBytes?: number
+): Uint8Array {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > maxChars ||
+    value.length % 4 !== 0 ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(value)
+  ) {
+    throw appAttestInvalid();
+  }
+  const bytes = decodeBase64(value);
+  if (
+    encodeBase64(bytes) !== value ||
+    (exactBytes !== undefined && bytes.length !== exactBytes)
+  ) {
+    throw appAttestInvalid();
+  }
+  return bytes;
+}
+
+/** The App Attest key identifier: base64 of the key's 32-byte SHA-256. */
+function parseAppAttestKeyId(value: unknown): {
+  keyId: string;
+  bytes: Uint8Array;
+} {
+  const bytes = parseBase64Bytes(value, 44, 32);
+  return { keyId: value as string, bytes };
+}
+
+/** What a key attestation (`attestKey`) signs: the challenge, once. */
+export function iosAttestClientData(challenge: string): string {
+  return ['openzcad-ios-attest/v1', challenge].join('\n');
+}
+
+/**
+ * What an `openzcad-ios` start assertion (`generateAssertion`) signs: the
+ * challenge and every value the attempt is created from. Each value is
+ * base64url or a fixed id, so none can contain the separator.
+ */
+export function iosStartClientData(fields: {
+  challenge: string;
+  clientId: string;
+  state: string;
+  codeChallenge: string;
+}): string {
+  return [
+    'openzcad-ios-start/v1',
+    fields.challenge,
+    fields.clientId,
+    fields.state,
+    fields.codeChallenge
+  ].join('\n');
+}
+
+function parseIosClientId(value: unknown): typeof IOS_CLIENT_ID {
+  if (parseDesktopClientId(value) !== IOS_CLIENT_ID) {
+    throw new AuthFlowError(
+      400,
+      'DESKTOP_AUTH_CLIENT_INVALID',
+      'App Attest is only for the iPhone and iPad app.'
+    );
+  }
+  return IOS_CLIENT_ID;
+}
+
+/**
+ * A one-time challenge for the next attestation or assertion. Anonymous, so
+ * it is limited per address before it writes anything.
+ */
+export async function createIosAppAttestChallenge(
+  request: Request,
+  input: { clientId: unknown },
+  env: CloudflareEnv
+): Promise<{ challenge: string; expiresInSeconds: number }> {
+  const db = await requireDesktopAuth(env);
+  parseIosClientId(input.clientId);
+  requireIosAppAttest(env);
+  const timestamp = nowSeconds();
+  const ipBucket = await hmac(
+    `ios-attest-ip:${requestClientAddressKey(request)}`,
+    env.AUTH_OTP_PEPPER!
+  );
+  await consumeRateLimit(
+    db,
+    `ios-attest-ip:${ipBucket}`,
+    IOS_APP_ATTEST_IP_RATE_LIMIT,
+    timestamp
+  );
+  const challenge = randomToken();
+  await db
+    .prepare(
+      `INSERT INTO ios_app_attest_challenges
+         (challenge_hash, created_at, expires_at)
+       VALUES (?, ?, ?)`
+    )
+    .bind(
+      await sha256(challenge),
+      timestamp,
+      timestamp + IOS_APP_ATTEST_CHALLENGE_TTL_SECONDS
+    )
+    .run();
+  return {
+    challenge,
+    expiresInSeconds: IOS_APP_ATTEST_CHALLENGE_TTL_SECONDS
+  };
+}
+
+/**
+ * Takes a challenge: true once, for an unexpired challenge this server
+ * issued. It is gone whether or not what it was presented with verifies.
+ */
+async function takeIosAppAttestChallenge(
+  db: D1Database,
+  value: unknown,
+  timestamp: number
+): Promise<string> {
+  const challenge = parseBase64Url(value, 'App Attest challenge', 43);
+  const result = await db
+    .prepare(
+      `DELETE FROM ios_app_attest_challenges
+       WHERE challenge_hash = ? AND expires_at >= ?`
+    )
+    .bind(await sha256(challenge), timestamp)
+    .run();
+  if (result.meta?.changes !== 1) {
+    throw new AuthFlowError(
+      400,
+      'IOS_APP_ATTEST_CHALLENGE_INVALID',
+      'The app verification expired. Try again.'
+    );
+  }
+  return challenge;
+}
+
+/**
+ * Registers a key Apple attested for the configured App ID. Each key is
+ * attested once; the app keeps its key identifier and asserts with it from
+ * then on.
+ */
+export async function registerIosAppAttestKey(
+  input: {
+    clientId: unknown;
+    keyId: unknown;
+    challenge: unknown;
+    attestation: unknown;
+  },
+  env: CloudflareEnv
+): Promise<{ ok: true }> {
+  const db = await requireDesktopAuth(env);
+  parseIosClientId(input.clientId);
+  const config = requireIosAppAttest(env);
+  const key = parseAppAttestKeyId(input.keyId);
+  const attestation = parseBase64Bytes(
+    input.attestation,
+    IOS_APP_ATTESTATION_MAX_CHARS
+  );
+  const timestamp = nowSeconds();
+  const challenge = await takeIosAppAttestChallenge(
+    db,
+    input.challenge,
+    timestamp
+  );
+  let verified;
+  try {
+    verified = await verifyAppAttestation({
+      attestation,
+      keyId: key.bytes,
+      clientDataHash: await appAttestClientDataHash(
+        iosAttestClientData(challenge)
+      ),
+      appId: config.appId,
+      allowDevelopment: config.allowDevelopment,
+      now: timestamp
+    });
+  } catch (error) {
+    if (error instanceof AppAttestError) throw appAttestInvalid();
+    throw error;
+  }
+  const result = await db
+    .prepare(
+      `INSERT INTO ios_app_attest_keys
+         (key_id, app_id, public_key, environment, sign_count,
+          created_at, last_used_at)
+       VALUES (?, ?, ?, ?, 0, ?, ?)
+       ON CONFLICT(key_id) DO NOTHING`
+    )
+    .bind(
+      key.keyId,
+      config.appId,
+      encodeBase64(verified.publicKeySpki),
+      verified.environment,
+      timestamp,
+      timestamp
+    )
+    .run();
+  if (result.meta?.changes !== 1) {
+    // A key is attested once; a second attestation of it is a replay.
+    throw appAttestInvalid();
+  }
+  return { ok: true };
+}
+
+/**
+ * Verifies an `openzcad-ios` start's assertion and returns the key it was
+ * made with. The challenge is taken first and the key's counter must rise,
+ * so neither a challenge nor an assertion is ever accepted twice.
+ */
+async function verifyIosStartAssertion(
+  db: D1Database,
+  env: CloudflareEnv,
+  appAttest: unknown,
+  fields: { clientId: string; state: string; codeChallenge: string },
+  timestamp: number
+): Promise<string> {
+  const config = requireIosAppAttest(env);
+  if (!appAttest || typeof appAttest !== 'object') {
+    throw new AuthFlowError(
+      400,
+      'IOS_APP_ATTEST_REQUIRED',
+      'Update OpenZCAD on this device to sign in.'
+    );
+  }
+  const proof = appAttest as Record<string, unknown>;
+  const key = parseAppAttestKeyId(proof.keyId);
+  const assertion = parseBase64Bytes(
+    proof.assertion,
+    IOS_APP_ASSERTION_MAX_CHARS
+  );
+  const challenge = await takeIosAppAttestChallenge(
+    db,
+    proof.challenge,
+    timestamp
+  );
+  const stored = await db
+    .prepare(
+      `SELECT public_key, sign_count FROM ios_app_attest_keys
+       WHERE key_id = ? AND app_id = ?
+         AND (environment = 'production' OR ? = 1)`
+    )
+    .bind(key.keyId, config.appId, config.allowDevelopment ? 1 : 0)
+    .first<{ public_key: string; sign_count: number }>();
+  if (!stored) {
+    throw new AuthFlowError(
+      400,
+      'IOS_APP_ATTEST_KEY_UNKNOWN',
+      'This device needs to verify the app again. Try again.'
+    );
+  }
+  let counter: number;
+  try {
+    ({ counter } = await verifyAppAssertion({
+      assertion,
+      publicKeySpki: decodeBase64(stored.public_key),
+      clientDataHash: await appAttestClientDataHash(
+        iosStartClientData({ challenge, ...fields })
+      ),
+      appId: config.appId,
+      previousCounter: stored.sign_count
+    }));
+  } catch (error) {
+    if (error instanceof AppAttestError) throw appAttestInvalid();
+    throw error;
+  }
+  const advanced = await db
+    .prepare(
+      `UPDATE ios_app_attest_keys
+       SET sign_count = ?, last_used_at = ?
+       WHERE key_id = ? AND app_id = ? AND sign_count < ?`
+    )
+    .bind(counter, timestamp, key.keyId, config.appId, counter)
+    .run();
+  if (advanced.meta?.changes !== 1) {
+    // Another request with this counter or a later one got there first.
+    throw appAttestInvalid();
+  }
+  return key.keyId;
+}
+
+/**
+ * An `openzcad-ios` row is only good with an App Attest key that the
+ * server's current policy still accepts: registered for the configured App
+ * ID, and a development key only while development keys are allowed. So
+ * changing `IOS_APP_ATTEST_APP_ID` or leaving development mode ends the
+ * attempts and sessions the old policy admitted. The macOS app's rows
+ * carry no key.
+ */
+async function nativeRowAttested(
+  db: D1Database,
+  env: CloudflareEnv,
+  clientId: string,
+  appAttestKeyId: string | null | undefined
+): Promise<boolean> {
+  if (clientId !== IOS_CLIENT_ID) return true;
+  const config = iosAppAttestConfig(env);
+  if (!appAttestKeyId || !config) return false;
+  const key = await db
+    .prepare(
+      `SELECT 1 AS current FROM ios_app_attest_keys
+       WHERE key_id = ? AND app_id = ?
+         AND (environment = 'production' OR ? = 1)`
+    )
+    .bind(appAttestKeyId, config.appId, config.allowDevelopment ? 1 : 0)
+    .first<{ current: number }>();
+  return key !== null;
 }
 
 function requireEmailAuth(env: CloudflareEnv): asserts env is CloudflareEnv & {
@@ -1410,6 +1792,16 @@ async function cleanExpiredDesktopAuthRows(
            LIMIT 100
          )`
       )
+      .bind(timestamp),
+    db
+      .prepare(
+        `DELETE FROM ios_app_attest_challenges
+         WHERE challenge_hash IN (
+           SELECT challenge_hash FROM ios_app_attest_challenges
+           WHERE expires_at < ?
+           LIMIT 100
+         )`
+      )
       .bind(timestamp)
   ]);
   return results.some(
@@ -1425,6 +1817,11 @@ export async function startDesktopAuthorization(
     codeChallenge: unknown;
     /** `'callback'`: an iOS build that takes the one-tap approval's callback. */
     approval?: unknown;
+    /**
+     * `openzcad-ios` only, and required for it: `{ keyId, challenge,
+     * assertion }`, an App Attest assertion over `iosStartClientData`.
+     */
+    appAttest?: unknown;
   },
   env: CloudflareEnv
 ): Promise<{
@@ -1455,14 +1852,26 @@ export async function startDesktopAuthorization(
     DESKTOP_AUTH_IP_RATE_LIMIT,
     timestamp
   );
+  // The genuine iPhone and iPad app, proven before any attempt exists.
+  const appAttestKeyId =
+    clientId === IOS_CLIENT_ID
+      ? await verifyIosStartAssertion(
+          db,
+          env,
+          input.appAttest,
+          { clientId, state, codeChallenge },
+          timestamp
+        )
+      : null;
   const attemptId = crypto.randomUUID();
   const userCode = desktopUserCode();
   await db
     .prepare(
       `INSERT INTO desktop_auth_attempts
          (id, state_hash, code_challenge, client_id, user_id, user_code_hash,
-          created_at, expires_at, approved_at, exchanged_at)
-       VALUES (?, ?, ?, ?, NULL, ?, ?, ?, NULL, NULL)`
+          created_at, expires_at, approved_at, exchanged_at,
+          app_attest_key_id)
+       VALUES (?, ?, ?, ?, NULL, ?, ?, ?, NULL, NULL, ?)`
     )
     .bind(
       attemptId,
@@ -1471,7 +1880,8 @@ export async function startDesktopAuthorization(
       clientId,
       await sha256(userCode),
       timestamp,
-      timestamp + DESKTOP_AUTH_ATTEMPT_TTL_SECONDS
+      timestamp + DESKTOP_AUTH_ATTEMPT_TTL_SECONDS,
+      appAttestKeyId
     )
     .run();
 
@@ -1500,7 +1910,7 @@ export async function approveDesktopAuthorization(
   const db = await requireDesktopAuth(env);
   const attemptId = parseDesktopAttemptId(input.attemptId);
   if (input.userCode === undefined || input.userCode === null) {
-    return approveIosAuthorization(db, attemptId, session);
+    return approveIosAuthorization(db, env, attemptId, session);
   }
   const userCode = normalizeDesktopUserCode(input.userCode);
   const timestamp = nowSeconds();
@@ -1509,6 +1919,7 @@ export async function approveDesktopAuthorization(
       `UPDATE desktop_auth_attempts
        SET user_id = ?, approved_at = ?
        WHERE id = ?
+         AND client_id != ?
          AND user_code_hash = ?
          AND expires_at >= ?
          AND exchanged_at IS NULL
@@ -1518,6 +1929,8 @@ export async function approveDesktopAuthorization(
       session.userId,
       timestamp,
       attemptId,
+      // An iOS attempt is approved only by its one-time proof, below.
+      IOS_CLIENT_ID,
       await sha256(userCode),
       timestamp,
       session.userId
@@ -1538,6 +1951,9 @@ export async function approveDesktopAuthorization(
  * back to the app's sign-in sheet instead. An attempt is approved once, by
  * one account, and its proof never changes afterwards.
  *
+ * Only an attempt started with an App Attest assertion qualifies (see
+ * `IOS_CLIENT_ID`), so the proof is only ever minted for the genuine app.
+ *
  * It sets `user_id` and the proof's hash but leaves `approved_at` empty, so
  * a Worker from before this flow (a rollback) sees the attempt as still
  * pending and can never redeem it without the proof. The exchange below
@@ -1545,10 +1961,33 @@ export async function approveDesktopAuthorization(
  */
 async function approveIosAuthorization(
   db: D1Database,
+  env: CloudflareEnv,
   attemptId: string,
   session: AuthSession
 ): Promise<{ ok: true; callbackUrl: string }> {
   const timestamp = nowSeconds();
+  const attempt = await db
+    .prepare(
+      `SELECT app_attest_key_id FROM desktop_auth_attempts
+       WHERE id = ? AND client_id = ?`
+    )
+    .bind(attemptId, IOS_CLIENT_ID)
+    .first<{ app_attest_key_id: string | null }>();
+  if (
+    !attempt ||
+    !(await nativeRowAttested(
+      db,
+      env,
+      IOS_CLIENT_ID,
+      attempt.app_attest_key_id
+    ))
+  ) {
+    throw new AuthFlowError(
+      400,
+      'DESKTOP_AUTH_INVALID',
+      'The app sign-in attempt is invalid or expired. Start again in the app.'
+    );
+  }
   const proof = randomToken();
   const result = await db
     .prepare(
@@ -1556,6 +1995,7 @@ async function approveIosAuthorization(
        SET user_id = ?, user_code_hash = ?
        WHERE id = ?
          AND client_id = ?
+         AND app_attest_key_id IS NOT NULL
          AND expires_at >= ?
          AND exchanged_at IS NULL
          AND approved_at IS NULL
@@ -1623,7 +2063,7 @@ export async function exchangeDesktopAuthorization(
     .prepare(
       `SELECT a.id, a.state_hash, a.code_challenge, a.client_id, a.user_id,
               u.email, a.expires_at, a.approved_at, a.exchanged_at,
-              a.user_code_hash
+              a.user_code_hash, a.app_attest_key_id
        FROM desktop_auth_attempts a
        LEFT JOIN users u ON u.id = a.user_id
        WHERE a.id = ?`
@@ -1633,6 +2073,7 @@ export async function exchangeDesktopAuthorization(
   if (
     !row ||
     row.client_id !== clientId ||
+    !(await nativeRowAttested(db, env, clientId, row.app_attest_key_id)) ||
     !constantTimeEqual(row.state_hash, await sha256(state)) ||
     !constantTimeEqual(row.code_challenge, await sha256Base64Url(verifier))
   ) {
@@ -1706,8 +2147,8 @@ export async function exchangeDesktopAuthorization(
       .prepare(
         `INSERT INTO desktop_access_tokens
            (token_hash, session_id, user_id, client_id,
-            created_at, expires_at, revoked_at)
-         VALUES (?, ?, ?, ?, ?, ?, NULL)`
+            created_at, expires_at, revoked_at, app_attest_key_id)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`
       )
       .bind(
         accessHash,
@@ -1715,14 +2156,16 @@ export async function exchangeDesktopAuthorization(
         row.user_id,
         clientId,
         timestamp,
-        issued.accessExpiresAt
+        issued.accessExpiresAt,
+        row.app_attest_key_id ?? null
       ),
     db
       .prepare(
         `INSERT INTO desktop_refresh_tokens
            (token_hash, session_id, user_id, client_id,
-            created_at, expires_at, rotated_at, revoked_at)
-         VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)`
+            created_at, expires_at, rotated_at, revoked_at,
+            app_attest_key_id)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)`
       )
       .bind(
         refreshHash,
@@ -1730,7 +2173,8 @@ export async function exchangeDesktopAuthorization(
         row.user_id,
         clientId,
         timestamp,
-        issued.refreshExpiresAt
+        issued.refreshExpiresAt,
+        row.app_attest_key_id ?? null
       )
   ]);
   if (results[0]?.meta?.changes !== 1) {
@@ -1783,7 +2227,7 @@ export async function refreshDesktopAuthorization(
   const row = await db
     .prepare(
       `SELECT t.session_id, t.user_id, t.client_id, t.expires_at,
-              t.revoked_at, t.rotated_at, u.email
+              t.revoked_at, t.rotated_at, t.app_attest_key_id, u.email
        FROM desktop_refresh_tokens t
        INNER JOIN users u ON u.id = t.user_id
        WHERE t.token_hash = ?`
@@ -1794,6 +2238,7 @@ export async function refreshDesktopAuthorization(
     !row ||
     !row.email ||
     row.client_id !== clientId ||
+    !(await nativeRowAttested(db, env, clientId, row.app_attest_key_id)) ||
     row.expires_at < timestamp ||
     row.revoked_at !== null ||
     row.rotated_at !== null
@@ -1825,8 +2270,8 @@ export async function refreshDesktopAuthorization(
       .prepare(
         `INSERT INTO desktop_access_tokens
            (token_hash, session_id, user_id, client_id,
-            created_at, expires_at, revoked_at)
-         VALUES (?, ?, ?, ?, ?, ?, NULL)`
+            created_at, expires_at, revoked_at, app_attest_key_id)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`
       )
       .bind(
         await sha256(issued.accessToken),
@@ -1834,14 +2279,16 @@ export async function refreshDesktopAuthorization(
         row.user_id,
         clientId,
         timestamp,
-        issued.accessExpiresAt
+        issued.accessExpiresAt,
+        row.app_attest_key_id ?? null
       ),
     db
       .prepare(
         `INSERT INTO desktop_refresh_tokens
            (token_hash, session_id, user_id, client_id,
-            created_at, expires_at, rotated_at, revoked_at)
-         VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)`
+            created_at, expires_at, rotated_at, revoked_at,
+            app_attest_key_id)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)`
       )
       .bind(
         await sha256(issued.refreshToken),
@@ -1849,7 +2296,8 @@ export async function refreshDesktopAuthorization(
         row.user_id,
         clientId,
         timestamp,
-        issued.refreshExpiresAt
+        issued.refreshExpiresAt,
+        row.app_attest_key_id ?? null
       )
   ]);
   if (results[0]?.meta?.changes !== 1) {
@@ -1873,7 +2321,7 @@ async function authenticateDesktopBearer(
   const row = await db
     .prepare(
       `SELECT t.session_id, t.user_id, t.client_id, t.expires_at,
-              t.revoked_at, u.email
+              t.revoked_at, t.app_attest_key_id, u.email
        FROM desktop_access_tokens t
        INNER JOIN users u ON u.id = t.user_id
        WHERE t.token_hash = ?`
@@ -1884,6 +2332,7 @@ async function authenticateDesktopBearer(
     !row ||
     !row.email ||
     !isNativeClientId(row.client_id) ||
+    !(await nativeRowAttested(db, env, row.client_id, row.app_attest_key_id)) ||
     row.expires_at < timestamp ||
     row.revoked_at !== null
   ) {
