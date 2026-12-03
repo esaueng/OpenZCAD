@@ -1052,3 +1052,73 @@ test.describe('the guide over a phone’s notice stack', () => {
     await expectNoticesCentredClearOf(page, tour);
   });
 });
+
+/*
+  The import's completion card in the notice lane took the orientation
+  cube's taps (#2608): the Front and Right faces at 390 × 844, the
+  top-front-left corner at 1024 × 768. Every face and corner of the cube is
+  pressed at its centre while the card is up, and none may land in a notice
+  row; the card keeps the search bar's centre line.
+*/
+for (const [width, height] of [
+  [390, 844],
+  [768, 1024],
+  [1024, 768],
+  [1440, 900]
+] as const) {
+  test(
+    `the import card leaves the orientation cube its taps at ${width} × ${height}`,
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width, height });
+      await stubApi(page);
+      await seedDismissedWorkspaceTour(page);
+      await createProject(page, `Cube clear ${width}`);
+      await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+        name: 'parametric-bracket.step',
+        mimeType: 'application/step',
+        buffer: readFileSync(
+          fileURLToPath(
+            new URL('../../samples/parametric-bracket.step', import.meta.url)
+          )
+        )
+      });
+      const card = page.locator('.activity-pill:is(.ok, .warning, .error)');
+      await expect(card).toBeVisible({ timeout: 60_000 });
+      await expectBodyCount(page, 1);
+      await waitForSurfacesToSettle(page, [
+        '.activity-pill',
+        '.viewer-rail-stack'
+      ]);
+      const taken = await page.evaluate(() => {
+        const cube = document.querySelector('.orientation-cube')!;
+        const facets = [
+          ...cube.querySelectorAll('.cube-face, .cube-corner-hit')
+        ];
+        return facets.flatMap((facet) => {
+          const box = facet.getBoundingClientRect();
+          if (box.width === 0 || box.height === 0) return [];
+          const hit = document.elementFromPoint(
+            box.x + box.width / 2,
+            box.y + box.height / 2
+          );
+          return hit?.closest('.activity-lane, .workspace-toast, .toast')
+            ? [facet.getAttribute('aria-label') ?? 'facet']
+            : [];
+        });
+      });
+      expect(taken).toEqual([]);
+      expect(
+        overlap(
+          (await card.boundingBox())!,
+          (await page.locator('.orientation-cube').boundingBox())!
+        )
+      ).toBe(false);
+      const bar = (await page.locator('.command-bar').boundingBox())!;
+      expect(
+        Math.abs(centreX((await card.boundingBox())!) - centreX(bar))
+      ).toBeLessThanOrEqual(2);
+    }
+  );
+}

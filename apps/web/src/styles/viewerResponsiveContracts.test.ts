@@ -298,3 +298,57 @@ describe('the empty stage while a file comes in', () => {
     );
   });
 });
+
+describe('the notice lane beside the cube (#2608)', () => {
+  it('ends the lane before the corner cube past 960px, keeping its centre', () => {
+    // The import card, wider than the search bar, ran over the cube's
+    // top-front-left corner at 1024 × 768. The lane's end takes the cube's
+    // corner as a floor; the start gives way alike through
+    // --notice-centred-left, so the rows stay on the bar's centre.
+    const css = sheet('quiet-stage.css');
+    const at = css.search(
+      /--notice-end:\s*max\(\s*var\(--lane-right\),\s*calc\(var\(--stage-corner-w\) \+ var\(--right-dock-w, 0px\)\)\s*\)/
+    );
+    expect(at).toBeGreaterThan(-1);
+    const query = css.lastIndexOf('@media', at);
+    expect(css.slice(query, css.indexOf('{', query))).toBe(
+      '@media (min-width: 961px) '
+    );
+    expect(css.slice(css.indexOf('{', query) + 1, at).trim()).toBe(
+      '.workspace.column-layout {'
+    );
+    expect(css).toMatch(
+      /--notice-centred-left:\s*max\(\s*var\(--notice-start, 12px\),[\s\S]*?var\(--notice-end, 12px\)/
+    );
+  });
+
+  it('lifts the cube over the activity card where it stands above the bar', () => {
+    // At 960px and below the lane runs the stage's width and the cube stands
+    // just above the status row; the taller card took the taps at the
+    // Front and Right faces at 390 × 844. The cube rises over its measured
+    // height, and over a command's card as well while both are up.
+    const all = sheet('workspace-column.css');
+    const at = all.indexOf(
+      '.viewer-area:has(.activity-lane > .activity-pill)\n    .viewer-rail-stack'
+    );
+    expect(at).toBeGreaterThan(-1);
+    expect(blockAfter(all, at)).toMatch(
+      /bottom:\s*calc\(var\(--lane-base\) \+ var\(--activity-pill-live-h, 58px\) \+ 10px\)/
+    );
+    const both = all.indexOf(
+      ':has(.activity-lane > .activity-pill):has(.in-place-command)'
+    );
+    expect(both).toBeGreaterThan(-1);
+    expect(blockAfter(all, both)).toMatch(
+      /bottom:\s*calc\(\s*var\(--lane-base\) \+ var\(--in-place-command-h, 38px\) \+\s*var\(--activity-pill-live-h, 58px\) \+ 20px\s*\)/
+    );
+    // Both inside the 960px range: past it the cube keeps its corner.
+    for (const index of [at, both]) {
+      const query = all.lastIndexOf('@media', index);
+      expect(all.slice(query, all.indexOf('{', query))).toBe(
+        '@media (max-width: 960px) '
+      );
+      expect(blockAfter(all, query)).toContain(all.slice(index, index + 40));
+    }
+  });
+});

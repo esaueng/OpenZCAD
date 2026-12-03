@@ -561,6 +561,30 @@
   }
 }
 
+/* The import card is taller than the status row the cube steps above here
+   (58px running, more once a warning wraps), and centred on the bar it ran
+   over the cube's faces: Front and Right at 390 × 844, most of the cube at
+   768 × 1024 (#2608). While it is up the cube stands over its measured
+   height (ActivityPill publishes it), as it does over a command's card,
+   and over both while both are up. The lane runs the stage's width here,
+   so ending it before the cube would leave the card no room. */
+@media (max-width: 960px) {
+  .workspace.column-layout
+    .viewer-area:has(.activity-lane > .activity-pill)
+    .viewer-rail-stack {
+    bottom: calc(var(--lane-base) + var(--activity-pill-live-h, 58px) + 10px);
+  }
+
+  .workspace.column-layout
+    .viewer-area:has(.activity-lane > .activity-pill):has(.in-place-command)
+    .viewer-rail-stack {
+    bottom: calc(
+      var(--lane-base) + var(--in-place-command-h, 38px) +
+        var(--activity-pill-live-h, 58px) + 20px
+    );
+  }
+}
+
 /* Same steps as the docked sidebar: labels go first, then width. */
 @media (max-width: 1120px) {
   .workspace.column-layout {

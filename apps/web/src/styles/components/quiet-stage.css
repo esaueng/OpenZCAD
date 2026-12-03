@@ -1305,6 +1305,24 @@
   --notice-end: var(--lane-right);
 }
 
+/* Past 960px the cube stands in the model's bottom-right corner, in the
+   notice rows' band, and the lane's end only cleared the search bar: the
+   import card, wider than the bar, ran over the cube's top-front-left
+   corner at 1024 × 768 and took its taps (#2608). The lane ends where the
+   bar's own cap stops it, the cube's corner and its 12px of clearance
+   (--stage-corner-w, from the right dock's inner edge), and keeps its
+   centre: the start gives way alike (--notice-centred-left). At 960px and
+   below the cube stands above the bar instead and steps above the card
+   (workspace-column.css). */
+@media (min-width: 961px) {
+  .workspace.column-layout {
+    --notice-end: max(
+      var(--lane-right),
+      calc(var(--stage-corner-w) + var(--right-dock-w, 0px))
+    );
+  }
+}
+
 /* The guidance height is measured onto the viewer area (WorkspaceReadout),
    below the workspace where the foot is first worked out, so there it read
    as 0 and the refusal sat squarely on the guidance row under it. Worked out
