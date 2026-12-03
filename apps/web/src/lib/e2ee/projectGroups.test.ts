@@ -14,12 +14,15 @@ import type { MlsProjectSessions } from './mls/projectSessions';
 import {
   ProjectGroupApiError,
   ProjectGroupError,
+  ProjectJoinBusy,
   catchUpProjectGroup,
   commitProjectGroup,
   createProjectGroup,
   createProjectGroupsApi,
+  joinProjectByWelcome,
   joinProjectGroup,
   projectKeyForEpoch,
+  welcomeJoinSettled,
   type KeyQuery,
   type ProjectGroupContext,
   type ProjectGroupsApi
@@ -161,6 +164,64 @@ describe('project group API client', () => {
       async () => new Response('<html></html>', { status: 200 })
     );
     await expect(api.leaves(PROJECT)).rejects.toMatchObject({ status: 502 });
+  });
+});
+
+describe('the post-quantum switch’s project lock (PR #2592, fourth re-check)', () => {
+  it('binds every request to a signal, refusing once it aborts (finding 3)', async () => {
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {
+      signals.push(init?.signal);
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    const api = createProjectGroupsApi(fetcher);
+    const controller = new AbortController();
+    const bound = api.withSignal!(controller.signal);
+    await bound.group(PROJECT);
+    await api.group(PROJECT);
+    expect(signals).toEqual([controller.signal, undefined]);
+    controller.abort(new Error('stop'));
+    await expect(bound.keys(PROJECT)).rejects.toThrow('stop');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses, rather than awaits, a running Welcome join from a caller holding the project’s lock (finding 1)', async () => {
+    let release!: () => void;
+    const paused = new Promise<null>((resolve) => {
+      release = () => resolve(null);
+    });
+    const api = { ...unusedApi(), welcome: vi.fn() } as ProjectGroupsApi;
+    const ctx = (holding: boolean) =>
+      context(api, {
+        device: { userId: USER, deviceId: 'unit_laptop' } as never,
+        sessions: {
+          // The running join pauses on its first session read, as one
+          // queued behind the held lock would.
+          leaf: () => paused,
+          holdsLock: () => holding
+        } as unknown as MlsProjectSessions
+      });
+    const running = joinProjectByWelcome(ctx(false), PROJECT);
+    let settled = false;
+    const waited = welcomeJoinSettled(ctx(false), PROJECT).then(() => {
+      settled = true;
+    });
+    // Another caller outside the lock shares the running join's outcome.
+    expect(joinProjectByWelcome(ctx(false), PROJECT)).toBe(running);
+    // One holding the lock is refused at once instead of waiting forever.
+    await expect(joinProjectByWelcome(ctx(true), PROJECT)).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ProjectJoinBusy && error.projectId === PROJECT
+    );
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    release();
+    expect(await running).toBeNull();
+    await waited;
+    expect(settled).toBe(true);
+    // None runs now: nothing to wait for, and nothing refused.
+    await welcomeJoinSettled(ctx(true), PROJECT);
+    expect(api.welcome).not.toHaveBeenCalled();
   });
 });
 

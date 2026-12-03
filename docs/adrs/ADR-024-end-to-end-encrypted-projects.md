@@ -3048,6 +3048,20 @@ own device that was offline at the switch, or to a contact.
       session below remain as a backstop. Another device may still commit:
       when the group moves past this device's session, preparation catches
       up again (a bounded number of readbacks) before repairing.
+    - **Nothing under the lock waits for the lock.** The locks are not
+      reentrant, so a wait under them for work that needs them never ends.
+      A Welcome join of the project already running on the page (the
+      invitation sweep, a read) is waited for before taking the lock. A
+      join that starts once it is held is refused to the holder
+      (`ProjectJoinBusy`) instead of shared, and the project is a `busy`
+      gap, released at once. Every request made under the lock (the group
+      routes and the account-key history) is bound to an abort signal that
+      fires on the caller's cancel or after two minutes
+      (`PQ_SWITCH_PROJECT_TIMEOUT_MS`): a stalled request then releases the
+      lock, and preparation is `cancelled` or the project a `timed-out`
+      gap. Session operations are local and finish before the lock is
+      released. Catch-up progress persists, so a project that needs longer
+      resumes on the next run.
     - **Reachable from K₁, by the reader's own resolution.** Every
       required epoch is resolved by the function a historical read uses
       after its page cache and session (`ProjectKeyResolver`, called by
@@ -3055,7 +3069,9 @@ own device that was offline at the switch, or to a contact.
       chain from K₁, the chain a historical credential opens. An epoch
       resolves from its page cache, its own wrap, then (for a reader with
       a session) this device's session only when one read of its material
-      is exactly that epoch's in the current group, else from the later
+      is proven to be that epoch's (its epoch in the current group, and its
+      key opening that epoch's verified archive to the same authenticator,
+      in every generation), else from the later
       wrapped epochs
       nearest first, each through its own resolved key and its verified
       key archive: each archive carries every earlier key, across group
@@ -3091,12 +3107,16 @@ own device that was offline at the switch, or to a contact.
       seen from any source: catch-up, every readback, this device's
       session and its material. A readback below it is a `gap`: a group
       that reports an earlier epoch would otherwise shorten the required
-      range past a failed upload. A session counts only when it belongs to
-      the server's current group: after a reset, one from the replaced
-      group (its epoch above the new group's, or its material not opening
-      its epoch's archive) gives no position, repairs nothing and marks
-      the project `rejoinNeeded`, without blocking coverage the stored
-      wraps prove.
+      range past a failed upload. A session counts only when it is proven
+      to belong to the server's current group: its material must open its
+      epoch's archive to the same authenticator. One from a group a reset
+      replaced, one from a solo owner's reset the Worker has not accepted
+      yet (the replacement group's session is stored, at its epoch 0,
+      before the reset request), and one holding a provisional Welcome
+      join a closed page left (`beginJoin` stored it before the history
+      was verified; it can neither process nor export) give no position,
+      repair nothing and mark the project `rejoinNeeded`, without blocking
+      coverage the stored wraps prove.
     - **Outcomes,** one per project:
       - `covered`: every required epoch was reachable as stored.
       - `repaired`: reachable after the repair was stored and read back.
@@ -3105,7 +3125,9 @@ own device that was offline at the switch, or to a contact.
         read back), the session moved, the group kept moving past every
         catch-up, catch-up failed on a transport or server error, or the
         readback could not complete (including a server position below one
-        already seen and a failed membership lookup).
+        already seen and a failed membership lookup), a Welcome join of the
+        project ran on the page (`busy`), or the locked sequence ran past
+        its bound (`timed-out`).
       - `not covered` (listed to the user; does not block). Each run of
         consecutive missing epochs, split at the group's base, carries its
         own reason and continuation (`missingRanges`, newest first; the
@@ -3178,7 +3200,17 @@ own device that was offline at the switch, or to a contact.
       and a 503 are thrown). The lock is tested on the real Worker: another
       tab's catch-up waits for the whole preparation while the group moves
       on, and a reader whose status read lags its session uses the stored
-      wrap and refuses the session's newer key.
+      wrap and refuses the session's newer key. The lock's waits are tested
+      too: an invitation sweep's join paused on its Welcome request while
+      preparation starts (it waits outside the lock, no deadlock), a join
+      that starts while the lock is held (refused to the holder), a
+      provisional join a closed page left (`rejoinNeeded`, never a failed
+      readback; `test/e2ee-invitations-browser.test.ts`), a sibling tab
+      reading the old epoch 0 while a reset's replacement session waits for
+      the Worker (the true key through a later archive, else `key-missing`,
+      never the replacement's), and a request stalled under the lock
+      (cancel releases it at once; the bound reports `timed-out` and the
+      next run completes).
   - **Recovery test.** At least one migrated credential that **survives
     device loss** must pass: the recovery key typed again, or a synced
     passkey or a passkey on another authenticator, in a new ceremony. The

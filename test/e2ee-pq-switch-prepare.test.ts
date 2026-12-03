@@ -35,6 +35,7 @@ import {
   getKeySessionRevision
 } from '../apps/web/src/lib/e2ee/keySession';
 import {
+  ProjectGroupError,
   catchUpProjectGroup,
   commitProjectGroup,
   joinProjectGroup,
@@ -557,13 +558,16 @@ describe('review findings (gpt-6.2-sol, PR #2592)', () => {
     // read, the owner's next Commit is processed. Preparation holds the
     // project's MLS lock, so no other caller can; this one goes through the
     // holder's own view, as a caller the lock failed to stop would: the
-    // material check is the backstop for that.
+    // material check is the backstop for that. The first material read
+    // after the listing is the position check's (`ownSessionKeyEpoch`),
+    // the second the repair's.
     const material = MlsProjectSessions.prototype.epochMaterial;
+    let reads = 0;
     member.sessions.epochMaterial = async function (
       this: MlsProjectSessions,
       ref
     ) {
-      if (armed && !fired) {
+      if (armed && !fired && ++reads === 2) {
         fired = true;
         armed = false;
         await commitProjectGroup(laptop.groups, projectId);
@@ -878,6 +882,154 @@ describe('third re-check (gpt-6.2-sol, PR #2592)', () => {
       projectKeyForEpoch(desktop.groups, projectId, l + 1)
     ).rejects.toMatchObject({ code: 'key-missing' });
     forgetAllProjectKeys();
+  });
+});
+
+describe('fourth re-check (gpt-6.2-sol, PR #2592)', () => {
+  const sleep = (ms: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+  it('a reader never takes a reset’s replacement session for the old group’s epoch before the Worker has the reset (finding 2)', async () => {
+    const srv = newServer([owner, other]);
+    const laptop = device(srv, owner, 'owner_laptop');
+    const { document } = await createEncrypted(laptop);
+    const projectId = document.projectId;
+    // Epoch 1's archive carries epoch 0's key.
+    await commitProjectGroup(laptop.groups, projectId);
+    const truth = await projectKeyForEpoch(laptop.groups, projectId, 0);
+    const ref = ownerRef('owner_laptop', projectId);
+    // A solo owner's reset in this tab stores the replacement group's
+    // session, at its epoch 0, before it reaches the Worker (which still
+    // reports generation 0).
+    await laptop.sessions.createGroup(
+      ref,
+      owner.devices.get('owner_laptop')!,
+      {
+        lists: [owner.list],
+        certifications: [],
+        revocationCutoffs: new Map([[OWNER, new Map<string, number>()]])
+      },
+      { replace: true }
+    );
+    const replacement = await laptop.sessions.projectKey(ref);
+    expect(replacement).not.toEqual(truth);
+    // A sibling tab reads the old epoch 0, whose wrap is gone.
+    const tab = device(srv, owner, 'owner_laptop', { mls: laptop.mls });
+    const dropWrap = (keyEpoch: number) =>
+      srv.db
+        .prepare(
+          `DELETE FROM e2ee_project_keys WHERE user_id = ? AND project_id = ?
+             AND key_epoch = ? AND purpose = 'project-key'`
+        )
+        .run(OWNER, projectId, keyEpoch);
+    dropWrap(0);
+    forgetAllProjectKeys();
+    expect(await projectKeyForEpoch(tab.groups, projectId, 0)).toEqual(truth);
+    // With epoch 1's wrap gone too, nothing proves epoch 0's key: missing,
+    // never the replacement's.
+    dropWrap(1);
+    forgetAllProjectKeys();
+    await expect(
+      projectKeyForEpoch(tab.groups, projectId, 0)
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ProjectGroupError && error.code === 'key-missing'
+    );
+    forgetAllProjectKeys();
+  });
+
+  it('cancelling while a request stalls under the lock releases it at once (finding 3)', async () => {
+    const { srv, desktop, projectId } = await ownerBehind();
+    const tab = device(srv, owner, 'owner_desktop', { mls: desktop.mls });
+    const controller = new AbortController();
+    let reached!: () => void;
+    const stalled = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    let unstall!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      unstall = resolve;
+    });
+    desktop.before = async (path, init) => {
+      if (
+        (init.method ?? 'GET') === 'GET' &&
+        path.includes('/keys?') &&
+        path.includes('purpose=project-key')
+      ) {
+        desktop.before = undefined;
+        // The request carries the preparation's signal.
+        expect(init.signal).toBeInstanceOf(AbortSignal);
+        reached();
+        await hold;
+      }
+    };
+    const prepared = preparePqSwitch(
+      deps(desktop, [projectId], { signal: controller.signal }),
+      new Uint8Array(32)
+    );
+    await stalled;
+    // Another tab's read of the session waits for preparation's lock.
+    let read = false;
+    const other = tab.sessions
+      .status(ownerRef('owner_desktop', projectId))
+      .then((status) => {
+        read = true;
+        return status;
+      });
+    await sleep(50);
+    expect(read).toBe(false);
+    const cancelledAt = Date.now();
+    controller.abort();
+    await expect(prepared).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof PqSwitchPrepareError && error.code === 'cancelled'
+    );
+    // Released without waiting for the stalled request.
+    expect(
+      await Promise.race([other, sleep(1_000).then(() => 'still waiting')])
+    ).toMatchObject({ inGroup: true });
+    expect(Date.now() - cancelledAt).toBeLessThan(1_000);
+    unstall();
+  });
+
+  it('a stalled request under the lock times out as a retryable gap and releases it (finding 3)', async () => {
+    const { srv, desktop, projectId, latest } = await ownerBehind();
+    const tab = device(srv, owner, 'owner_desktop', { mls: desktop.mls });
+    let unstall!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      unstall = resolve;
+    });
+    desktop.before = async (path, init) => {
+      if (
+        (init.method ?? 'GET') === 'GET' &&
+        path.endsWith('/mls/group-info')
+      ) {
+        desktop.before = undefined;
+        await hold;
+      }
+    };
+    const timedOut = await preparePqSwitch(
+      deps(desktop, [projectId], { projectTimeoutMs: 100 }),
+      new Uint8Array(32)
+    );
+    expect(only(timedOut.projects)).toMatchObject({
+      outcome: 'gap',
+      reason: 'timed-out'
+    });
+    expect(timedOut.ready).toBe(false);
+    // The lock is free, and the next preparation completes.
+    expect(
+      await tab.sessions.status(ownerRef('owner_desktop', projectId))
+    ).toMatchObject({ inGroup: true });
+    unstall();
+    const again = await preparePqSwitch(
+      deps(desktop, [projectId]),
+      new Uint8Array(32)
+    );
+    expect(only(again.projects)).toMatchObject({
+      outcome: 'covered',
+      caughtUpKeyEpoch: latest.keyEpoch
+    });
   });
 });
 

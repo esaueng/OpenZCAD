@@ -13,6 +13,12 @@
  * (`MlsProjectSessions.exclusive`, the lock every session operation takes),
  * so no other tab or caller processes a Commit, joins or exports keys from
  * the session until the final readback: only this sequence moves it.
+ * Nothing under the lock waits for anything that needs the lock: a Welcome
+ * join already running on the page is waited for before taking it, and one
+ * that starts meanwhile makes the project a `busy` gap. Every request under
+ * the lock is bound to the caller's cancel and to a two-minute bound
+ * (`PQ_SWITCH_PROJECT_TIMEOUT_MS`), so a stalled request releases it
+ * (`cancelled`, or a `timed-out` gap).
  *
  * 2. **Catch-up** of every project of the account: this device processes
  *    every pending Commit (each epoch it reaches gets its key wrapped under
@@ -33,9 +39,12 @@
  *    processing are best effort (`afterProcessed` in `projectGroups.ts`),
  *    so nothing here trusts them, and a Worker that reports a position
  *    below any preparation already saw (catch-up, a readback, this
- *    device's session) is a gap. A session from a group a reset replaced
- *    gives no position (`ownSessionKeyEpoch`); the project is marked
- *    `rejoinNeeded` and judged from the stored wraps alone.
+ *    device's session) is a gap. A session not proven to be the current
+ *    group's (from a group a reset replaced, or a reset's replacement the
+ *    Worker has not accepted yet), or holding a provisional Welcome join a
+ *    closed page left, gives no position (`ownSessionKeyEpoch`); the
+ *    project is marked `rejoinNeeded` and judged from the stored wraps
+ *    alone.
  * 4. **Repair.** The epoch this device's session is at, when the Worker
  *    lacks its wrap, is uploaded again and re-read. The session's
  *    material is read once and posted only when it is exactly that epoch's
@@ -68,8 +77,10 @@ import {
   type AccountView,
   type E2eeContext
 } from './accountKeys';
+import type { MlsProjectRef } from './mls/projectSessions';
 import {
   ProjectGroupApiError,
+  ProjectJoinBusy,
   archivedProjectKeys,
   catchUpProjectGroup,
   epochAuthority,
@@ -78,7 +89,9 @@ import {
   joinProjectByWelcome,
   ownSessionKeyEpoch,
   postOwnEpochKeys,
-  type ProjectGroupContext
+  welcomeJoinSettled,
+  type ProjectGroupContext,
+  type ProjectGroupsApi
 } from './projectGroups';
 
 // --- Contract (consumed by `pqSwitch.ts` and Settings › Encryption) --------
@@ -102,7 +115,11 @@ export type PqSwitchPrepareErrorCode =
    * account key, or another device switched): reload and prepare again.
    */
   | 'account-changed'
-  /** The caller's signal aborted preparation between projects. */
+  /**
+   * The caller's signal aborted preparation. A project in progress stops
+   * at its next request (each is bound to the signal) and releases its
+   * lock before this is thrown.
+   */
   | 'cancelled'
   /** A preparation that is not ready reached the commit phase. */
   | 'not-ready'
@@ -241,7 +258,20 @@ export type PqSwitchGapReason =
    * catch-up, an earlier readback or this device's session), or the
    * membership a continuation rests on could not be verified.
    */
-  | 'readback-failed';
+  | 'readback-failed'
+  /**
+   * A Welcome join of the project ran on this page (the invitation sweep
+   * or a read) and did not settle within the bound, or started while
+   * preparation held the project: preparation does not wait for it under
+   * the lock that join needs.
+   */
+  | 'busy'
+  /**
+   * The project's whole locked sequence did not finish within the bound
+   * (`PqSwitchPrepareDeps.projectTimeoutMs`, two minutes by default): a
+   * request stalled. Its requests were aborted and the lock released.
+   */
+  | 'timed-out';
 
 interface CoverageBase {
   readonly projectId: string;
@@ -253,9 +283,12 @@ interface CoverageBase {
   readonly firstKeyEpoch: number | null;
   readonly caughtUpKeyEpoch: number | null;
   /**
-   * This device's session is from a group a reset replaced: it contributes
-   * no position and repairs nothing, and the project page rejoins it on its
-   * next open. Coverage is judged from the stored wraps alone.
+   * This device's session is not the current group's, or cannot export
+   * keys: it is from a group a reset replaced, from a reset's replacement
+   * group the Worker has not accepted yet, or holds a provisional Welcome
+   * join a closed page left (`ownSessionKeyEpoch`). It contributes no
+   * position and repairs nothing until the project page rejoins or
+   * replaces it. Coverage is judged from the stored wraps alone.
    */
   readonly rejoinNeeded?: true;
 }
@@ -352,9 +385,24 @@ export interface PqSwitchPrepareDeps {
   /** The recovery check; `verifyRecoveryKey` by default (injectable for tests). */
   verifyRecovery?(secret: Uint8Array): Promise<{ readonly targetId: string }>;
   readonly signal?: AbortSignal;
+  /**
+   * The bound on each project's locked sequence, and on waiting for a
+   * Welcome join of the project before taking the lock, in milliseconds;
+   * `PQ_SWITCH_PROJECT_TIMEOUT_MS` by default.
+   */
+  readonly projectTimeoutMs?: number;
   onProgress?(progress: PqSwitchPrepareProgress): void;
   now?(): number;
 }
+
+/**
+ * Two minutes: the most one project's catch-up, readback and repair may
+ * hold its cross-tab MLS lock (every other tab's work on the project waits
+ * for it). A project that needs longer (a long run of Commits on a slow
+ * connection) reports `timed-out` and resumes from where it got on the
+ * next preparation, since processed Commits stay processed.
+ */
+export const PQ_SWITCH_PROJECT_TIMEOUT_MS = 120_000;
 
 /**
  * Whether the deployment turned the post-quantum switch on: the
@@ -434,9 +482,7 @@ export async function preparePqSwitch(
     );
   }
   const live = () => {
-    if (deps.signal?.aborted) {
-      throw new PqSwitchPrepareError('cancelled', 'Preparation was cancelled.');
-    }
+    if (deps.signal?.aborted) throw cancelled();
     if (keys.isCurrent && !keys.isCurrent()) {
       throw new PqSwitchPrepareError('locked', 'The account session ended.');
     }
@@ -514,15 +560,17 @@ export async function preparePqSwitch(
         index,
         total: projectIds.length
       });
-      // The whole sequence holds the project's cross-tab MLS lock: no other
-      // tab (or caller in this one) processes a Commit, joins or uploads
-      // from the session until the final readback.
-      const device = groups.device;
       coverage.push(
-        await groups.sessions.exclusive(
-          { userId: account.userId, deviceId: device.deviceId, projectId },
-          (sessions) =>
-            prepareProject({ ...groups, sessions }, keyring, projectId)
+        await prepareHeld(
+          groups,
+          keyring,
+          {
+            userId: account.userId,
+            deviceId: groups.device.deviceId,
+            projectId
+          },
+          deps.signal,
+          deps.projectTimeoutMs ?? PQ_SWITCH_PROJECT_TIMEOUT_MS
         )
       );
     }
@@ -546,6 +594,210 @@ export async function preparePqSwitch(
 }
 
 // --- One project -------------------------------------------------------------
+
+const cancelled = () =>
+  new PqSwitchPrepareError('cancelled', 'Preparation was cancelled.');
+
+/** The project's locked sequence ran past `projectTimeoutMs`. */
+class ProjectTimedOut extends Error {
+  constructor(ms: number) {
+    super(
+      `This project did not finish preparing within ${Math.round(ms / 1000)} seconds. Prepare again.`
+    );
+  }
+}
+
+/**
+ * One project, holding its cross-tab MLS lock (`exclusive`) for the whole
+ * catch-up, readback and repair, so no other tab (or caller in this one)
+ * processes a Commit, joins or uploads from the session until the final
+ * readback. Nothing awaited under the lock may itself wait for the lock:
+ *
+ * - A Welcome join of the project already running on this page (the
+ *   invitation sweep, a read) is waited for first, outside the lock (its
+ *   session operations take it). One that starts once the lock is held is
+ *   refused inside (`ProjectJoinBusy`) rather than awaited: the project is
+ *   a `busy` gap and the lock is released.
+ * - Every request made under the lock (the group routes and the account-key
+ *   history) is bound to an abort signal that fires on the caller's cancel
+ *   or after `timeoutMs`, so a stalled request ends the sequence: the lock
+ *   is released, then a cancel is thrown and a timeout reported as a
+ *   `timed-out` gap. Session operations are local and are never abandoned
+ *   mid-way, so none outlives the lock.
+ */
+async function prepareHeld(
+  groups: ProjectGroupContext,
+  keyring: AccountKeyring,
+  ref: MlsProjectRef,
+  cancel: AbortSignal | undefined,
+  timeoutMs: number
+): Promise<PqSwitchProjectCoverage> {
+  const { projectId } = ref;
+  const unheld = (reason: PqSwitchGapReason, error: Error) =>
+    ({
+      projectId,
+      firstKeyEpoch: null,
+      caughtUpKeyEpoch: null,
+      outcome: 'gap',
+      reason,
+      missingKeyEpochs: [],
+      detail: error.message
+    }) as const;
+  const busy = (error: Error) => unheld('busy', error);
+  if (
+    (await settleWithin(
+      welcomeJoinSettled(groups, projectId),
+      cancel,
+      timeoutMs
+    )) === 'timed-out'
+  ) {
+    return busy(new ProjectJoinBusy(projectId));
+  }
+  return groups.sessions.exclusive(ref, async (sessions) => {
+    const controller = new AbortController();
+    const onCancel = () => controller.abort(cancelled());
+    if (cancel?.aborted) onCancel();
+    cancel?.addEventListener('abort', onCancel, { once: true });
+    const timer = setTimeout(
+      () => controller.abort(new ProjectTimedOut(timeoutMs)),
+      timeoutMs
+    );
+    const { signal } = controller;
+    try {
+      try {
+        const coverage = await prepareProject(
+          boundTo({ ...groups, sessions }, signal),
+          keyring,
+          projectId,
+          signal
+        );
+        if (!signal.aborted) return coverage;
+      } catch (error) {
+        if (error instanceof ProjectJoinBusy) return busy(error);
+        if (!signal.aborted) throw error;
+      }
+      // Aborted: whatever the sequence concluded rests on requests it
+      // abandoned.
+      if (cancel?.aborted) throw cancelled();
+      return unheld('timed-out', new ProjectTimedOut(timeoutMs));
+    } finally {
+      clearTimeout(timer);
+      cancel?.removeEventListener('abort', onCancel);
+    }
+  });
+}
+
+/**
+ * Waits for `settled` (which never rejects) up to `ms`, outside any lock;
+ * throws `cancelled` when `cancel` aborts first.
+ */
+async function settleWithin(
+  settled: Promise<void>,
+  cancel: AbortSignal | undefined,
+  ms: number
+): Promise<'settled' | 'timed-out'> {
+  if (cancel?.aborted) throw cancelled();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onCancel: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      settled.then(() => 'settled' as const),
+      new Promise<'timed-out'>((resolve) => {
+        timer = setTimeout(() => resolve('timed-out'), ms);
+      }),
+      new Promise<never>((_, reject) => {
+        onCancel = () => reject(cancelled());
+        cancel?.addEventListener('abort', onCancel, { once: true });
+      })
+    ]);
+  } finally {
+    clearTimeout(timer);
+    if (onCancel) cancel?.removeEventListener('abort', onCancel);
+  }
+}
+
+/** Why `signal` aborted, as an error to reject with. */
+const abortReason = (signal: AbortSignal): Error =>
+  signal.reason instanceof Error ? signal.reason : cancelled();
+
+/**
+ * `promise`, or a rejection with the abort reason as soon as `signal`
+ * aborts. A value that arrives after the abort is handed to `discard`
+ * (a secret to zero).
+ */
+function untilAborted<T>(
+  signal: AbortSignal,
+  promise: Promise<T>,
+  discard?: (late: T) => void
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortReason(signal));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        if (signal.aborted) discard?.(value);
+        else resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    );
+  });
+}
+
+/**
+ * `groups` with every request bound to `signal`: the group routes (passed
+ * the signal, so `fetch` aborts them, and raced against it for any API
+ * that ignores it) and the account-key reads, whose late keys are zeroed.
+ */
+function boundTo(
+  groups: ProjectGroupContext,
+  signal: AbortSignal
+): ProjectGroupContext {
+  const inner = groups.api.withSignal?.(signal) ?? groups.api;
+  const api = Object.fromEntries(
+    Object.entries(inner).map(([name, value]) => [
+      name,
+      typeof value === 'function' && name !== 'withSignal'
+        ? (...args: unknown[]) =>
+            untilAborted(
+              signal,
+              (value as (...a: unknown[]) => Promise<unknown>).apply(
+                inner,
+                args
+              )
+            )
+        : value
+    ])
+  ) as unknown as ProjectGroupsApi;
+  const account = groups.account;
+  return {
+    ...groups,
+    api,
+    account: {
+      userId: account.userId,
+      get list() {
+        return account.list;
+      },
+      ...(account.generation === undefined
+        ? {}
+        : { generation: account.generation }),
+      currentAccountKey: () =>
+        untilAborted(signal, account.currentAccountKey(), (late) =>
+          late.key.fill(0)
+        ),
+      openAccountKey: (generation, keySequence) =>
+        untilAborted(
+          signal,
+          account.openAccountKey(generation, keySequence),
+          (late) => late.fill(0)
+        )
+    }
+  };
+}
 
 const compareKeyIds = (a: PqSwitchAccountKeyId, b: PqSwitchAccountKeyId) =>
   a.generation - b.generation || a.keySequence - b.keySequence;
@@ -634,15 +886,28 @@ class SessionMoved extends Error {
 const MAX_READBACKS = 4;
 
 /**
- * One project, called holding its cross-tab MLS lock (`exclusive`), so
+ * One project, called holding its cross-tab MLS lock (`prepareHeld`), so
  * only this sequence moves this device's session. The checks for a moved
- * session stay as a backstop.
+ * session stay as a backstop. `groups` makes every request through
+ * `signal`; once it aborts, the sequence stops at its next step (the
+ * caller reports why), and a `ProjectJoinBusy` is thrown to the caller.
  */
 async function prepareProject(
   groups: ProjectGroupContext,
   keyring: AccountKeyring,
-  projectId: string
+  projectId: string,
+  signal: AbortSignal
 ): Promise<PqSwitchProjectCoverage> {
+  /** Errors that end the sequence instead of being judged. */
+  const halt = (error: unknown) => {
+    if (
+      signal.aborted ||
+      error instanceof ProjectJoinBusy ||
+      error instanceof PqSwitchPrepareError
+    ) {
+      throw error;
+    }
+  };
   const device = groups.device!;
   const ref = {
     userId: groups.account.userId,
@@ -671,6 +936,7 @@ async function prepareProject(
       see(reached);
       expected = reached;
     } catch (error) {
+      halt(error);
       catchUpError = error;
     }
   };
@@ -678,7 +944,10 @@ async function prepareProject(
     // A device without a leaf published no KeyPackage: no Welcome can wait.
     if (await groups.sessions.leaf(ref)) {
       const status = await groups.sessions.status(ref);
-      if (status.inGroup || status.pendingRejoin) {
+      if (status.inGroup && (status.pendingJoin || status.pendingArchive)) {
+        // A provisional Welcome join a closed page left: it can neither
+        // process nor export (`ownSessionKeyEpoch` reports it unsettled).
+      } else if (status.inGroup || status.pendingRejoin) {
         await catchUp();
       } else if (!status.removed) {
         const joined = await joinProjectByWelcome(groups, projectId);
@@ -689,6 +958,7 @@ async function prepareProject(
       }
     }
   } catch (error) {
+    halt(error);
     catchUpError = error;
   }
 
@@ -715,17 +985,18 @@ async function prepareProject(
     detail: messageOf(error)
   });
   for (let round = 1; ; round++) {
+    signal.throwIfAborted();
     try {
-      readback = await readBack(groups, keyring, projectId, seen);
+      readback = await readBack(groups, keyring, projectId, seen, signal);
       see(readback.caughtUp);
       const own = await ownSessionKeyEpoch(groups, projectId, readback.group);
-      stale = own === 'stale';
+      stale = own === 'stale' || own === 'unsettled';
       position = typeof own === 'number' ? own : null;
       if (position !== null && position > readback.caughtUp) {
         throw new ServerBehind(readback.caughtUp, position);
       }
     } catch (error) {
-      if (error instanceof PqSwitchPrepareError) throw error;
+      halt(error);
       if (isNoAccess(error)) {
         return {
           projectId,
@@ -790,9 +1061,11 @@ async function prepareProject(
       await postOwnEpochKeys(groups, projectId, position, material);
       repaired.push(position);
     } catch (error) {
+      halt(error);
       uploadError = error;
     }
   }
+  signal.throwIfAborted();
 
   const range = {
     projectId,
@@ -879,7 +1152,7 @@ async function prepareProject(
       });
     }
   } catch (error) {
-    if (error instanceof PqSwitchPrepareError) throw error;
+    halt(error);
     // Without verified membership no continuation is proven.
     return gap('readback-failed', error);
   }
@@ -932,7 +1205,8 @@ async function readBack(
   groups: ProjectGroupContext,
   keyring: AccountKeyring,
   projectId: string,
-  seen: number | null
+  seen: number | null,
+  signal: AbortSignal
 ): Promise<Readback> {
   const { group } = await groups.api.group(projectId);
   const caughtUp = group.keyEpochBase + group.epoch;
@@ -977,7 +1251,8 @@ async function readBack(
     }
   }
   const resolver = new ProjectKeyResolver(groups, projectId, wraps, {
-    accountKey: (id) => keyring.open(id)!,
+    // The keyring keeps (and zeroes) what it opened, also when abandoned.
+    accountKey: (id) => untilAborted(signal, keyring.open(id)!),
     archive: archivedProjectKeys
   });
   try {

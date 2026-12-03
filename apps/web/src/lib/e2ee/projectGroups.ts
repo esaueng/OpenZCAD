@@ -264,23 +264,31 @@ export interface ProjectGroupsApi {
     projectId: string,
     request: E2eeMlsProposalRequest
   ): Promise<E2eeMlsProposalResponse>;
+  /**
+   * The same routes with every request bound to `signal`: aborting it
+   * aborts the requests in flight and refuses later ones.
+   */
+  withSignal?(signal: AbortSignal): ProjectGroupsApi;
 }
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
 export function createProjectGroupsApi(
-  fetcher: Fetch = desktopFetch
+  fetcher: Fetch = desktopFetch,
+  signal?: AbortSignal
 ): ProjectGroupsApi {
   const call = async <T>(
     path: string,
     method = 'GET',
     body?: unknown
   ): Promise<T> => {
+    signal?.throwIfAborted();
     const response = await fetcher(path, {
       method,
       credentials: 'same-origin',
       headers: { 'content-type': 'application/json' },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) })
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(signal ? { signal } : {})
     });
     const text = await response.text();
     let payload: unknown = null;
@@ -350,7 +358,8 @@ export function createProjectGroupsApi(
     proposals: (projectId, keyEpoch) =>
       call(`${base(projectId)}/mls/proposals${query({ keyEpoch })}`),
     propose: (projectId, request) =>
-      call(`${base(projectId)}/mls/proposals`, 'POST', request)
+      call(`${base(projectId)}/mls/proposals`, 'POST', request),
+    withSignal: (bound) => createProjectGroupsApi(fetcher, bound)
   };
 }
 
@@ -542,6 +551,22 @@ export class ProjectGroupError extends Error {
     readonly detail?: 'identity-discontinued' | 'authority-withdrawn'
   ) {
     super(message);
+  }
+}
+
+/**
+ * A caller holding a project's MLS lock (`MlsProjectSessions.exclusive`)
+ * found a Welcome join of the project running outside it. Waiting would
+ * deadlock (that join's next session operation queues behind the held
+ * lock), so it is refused instead: release the lock and try again once the
+ * join settled (`welcomeJoinSettled`).
+ */
+export class ProjectJoinBusy extends Error {
+  override readonly name = 'ProjectJoinBusy';
+  constructor(readonly projectId: string) {
+    super(
+      'Another part of this page is joining this project. Try again once it finishes.'
+    );
   }
 }
 
@@ -1224,13 +1249,16 @@ export async function openProjectKeyWrap(
 
 /**
  * This device's own session's project key for `keyEpoch`, from one read of
- * its material, or null unless that material is exactly `keyEpoch`'s in the
- * server's current group. A status read before it is only a hint: another
- * tab may process a Commit in between, and its newer key must not stand in
- * for the epoch asked. After a reset (generation > 0) the material must
- * also open `keyEpoch`'s verified archive to the same epoch authenticator,
- * since a session from the replaced group counts its epochs from another
- * base.
+ * its material, or null unless that material is proven to be `keyEpoch`'s:
+ * its epoch is `keyEpoch` in the server's current group, and it opens
+ * `keyEpoch`'s verified key archive to the same epoch authenticator. A
+ * status read before it is only a hint: another tab may process a Commit
+ * in between, and its newer key must not stand in for the epoch asked. A
+ * session's own epoch numbering proves nothing either, in any generation:
+ * a solo owner's reset stores the replacement group's session (at its
+ * epoch 0) before the Worker learns of the reset, so for a while the
+ * Worker still reports the old group and the new session's epoch 0 would
+ * read as the old group's.
  */
 async function sessionKeyAt(
   ctx: ProjectGroupContext,
@@ -1241,36 +1269,60 @@ async function sessionKeyAt(
   const material = await ctx.sessions.epochMaterial(ref);
   const exact =
     group.keyEpochBase + material.epoch === keyEpoch &&
-    (group.generation === 0 ||
-      (await epochMaterialMatches(ctx, ref.projectId, keyEpoch, material)));
+    (await epochMaterialMatches(ctx, ref.projectId, keyEpoch, material));
   if (exact) return material.projectKey;
   material.projectKey.fill(0);
   return null;
 }
 
 /**
+ * Whether this device's session can export keys: a member of a group, with
+ * no Welcome join or rejoin archive left provisional (`beginJoin` stores
+ * one before the history is verified, and a page closed in between leaves
+ * it so; MLS refuses to export from it).
+ */
+const settledSession = (status: {
+  readonly inGroup: boolean;
+  readonly epoch: number | null;
+  readonly pendingJoin: boolean;
+  readonly pendingArchive: boolean;
+}) =>
+  status.inGroup &&
+  status.epoch !== null &&
+  !status.pendingJoin &&
+  !status.pendingArchive;
+
+/**
  * The key epoch this device's own session is at in `group`, the server's
  * current group: null without a session in it (or with a Commit of its own
- * pending), `'stale'` for a session from a group a reset replaced, whose
- * MLS epoch says nothing about the current group's position. After a reset
- * the session's material must open its epoch's verified archive to the
- * same authenticator (as `requireCurrentGeneration` checks before
- * processing); transport failures are thrown.
+ * pending), `'unsettled'` for a session holding a provisional Welcome join
+ * (or rejoin archive) a closed page left, which can export nothing, and
+ * `'stale'` for a session that is not the current group's at all: from a
+ * group a reset replaced, or from a reset's replacement group the Worker
+ * has not accepted yet. Either way its MLS epoch says nothing about the
+ * current group's position. The session's material must open its epoch's
+ * verified archive to the same authenticator (as `requireCurrentGeneration`
+ * checks before processing), in every generation; a generation-0 session
+ * ahead of the Worker's group is reported as its position (no earlier
+ * group exists, so the Worker is behind). Transport failures are thrown.
  */
 export async function ownSessionKeyEpoch(
   ctx: ProjectGroupContext,
   projectId: string,
   group: E2eeProjectGroupRecord
-): Promise<number | 'stale' | null> {
+): Promise<number | 'stale' | 'unsettled' | null> {
   if (!ctx.device) return null;
   const ref = refOf(ctx, ctx.device, projectId);
   if (!(await ctx.sessions.leaf(ref))) return null;
   const status = await ctx.sessions.status(ref);
-  if (!status.inGroup || status.epoch === null || status.pendingCommit) {
-    return null;
+  if (status.inGroup && (status.pendingJoin || status.pendingArchive)) {
+    return 'unsettled';
   }
-  if (group.generation === 0) return group.keyEpochBase + status.epoch;
-  if (status.epoch > group.epoch) return 'stale';
+  if (!settledSession(status) || status.pendingCommit) return null;
+  const epoch = status.epoch!;
+  if (epoch > group.epoch) {
+    return group.generation === 0 ? group.keyEpochBase + epoch : 'stale';
+  }
   const material = await ctx.sessions.epochMaterial(ref);
   try {
     const keyEpoch = group.keyEpochBase + material.epoch;
@@ -1527,8 +1579,8 @@ export async function projectKeyForEpoch(
     if (await ctx.sessions.leaf(ref)) {
       const status = await ctx.sessions.status(ref);
       const group = await fetchGroup(ctx, projectId);
-      if (status.inGroup && status.epoch !== null) {
-        session = { keyEpoch: group.keyEpochBase + status.epoch, ref, group };
+      if (settledSession(status)) {
+        session = { keyEpoch: group.keyEpochBase + status.epoch!, ref, group };
         if (session.keyEpoch === keyEpoch) {
           const own = await sessionKeyAt(ctx, ref, group, keyEpoch);
           if (own) return remember(own);
@@ -2576,7 +2628,10 @@ export async function joinProjectGroup(
  * One join of a project runs at a time on this page: a second caller (the
  * invitation sync while the shelf's read joins, or the other way round)
  * waits for the one running and shares its outcome, rather than opening
- * the same Welcome over a provisional join in progress.
+ * the same Welcome over a provisional join in progress. A second caller
+ * holding the project's lock (`MlsProjectSessions.exclusive`) is refused
+ * with `ProjectJoinBusy` instead: the running join's session operations
+ * queue behind that lock, so waiting would never end.
  */
 export function joinProjectByWelcome(
   ctx: ProjectGroupContext,
@@ -2587,12 +2642,41 @@ export function joinProjectByWelcome(
   if (deviceId === undefined) return joinByWelcomeOnce(ctx, projectId);
   const id = JSON.stringify([ctx.account.userId, deviceId, projectId]);
   const running = welcomeJoins.get(id);
-  if (running) return running;
+  if (running) {
+    if (
+      ctx.sessions.holdsLock({
+        userId: ctx.account.userId,
+        deviceId,
+        projectId
+      })
+    ) {
+      return Promise.reject(new ProjectJoinBusy(projectId));
+    }
+    return running;
+  }
   const outcome = joinByWelcomeOnce(ctx, projectId).finally(() =>
     welcomeJoins.delete(id)
   );
   welcomeJoins.set(id, outcome);
   return outcome;
+}
+
+/**
+ * Settles once no Welcome join of the project by this device runs on this
+ * page (immediately when none does); never rejects. A caller about to take
+ * the project's lock waits for it first, outside the lock.
+ */
+export async function welcomeJoinSettled(
+  ctx: ProjectGroupContext,
+  projectId: string
+): Promise<void> {
+  const deviceId = ctx.device?.deviceId;
+  if (deviceId === undefined) return;
+  const id = JSON.stringify([ctx.account.userId, deviceId, projectId]);
+  for (let running = welcomeJoins.get(id); running;) {
+    await running.catch(() => undefined);
+    running = welcomeJoins.get(id);
+  }
 }
 
 /** The Welcome joins running on this page, by account, device and project. */

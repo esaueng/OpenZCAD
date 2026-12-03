@@ -742,6 +742,16 @@ export class MlsProjectSessions {
     });
   }
 
+  /**
+   * Whether this is the view an `exclusive` caller holds for `ref`'s
+   * project: anything that would wait for another caller's operation on
+   * that project waits forever, since that operation queues behind the
+   * held lock.
+   */
+  holdsLock(ref: MlsProjectRef): boolean {
+    return this.holding === JSON.stringify([ref.userId, ref.projectId]);
+  }
+
   /** Sessions held in this page's memory (tests and diagnostics). */
   get cachedSessions(): number {
     return this.sessions.size;

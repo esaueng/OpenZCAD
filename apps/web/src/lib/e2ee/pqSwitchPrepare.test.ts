@@ -10,12 +10,15 @@ import type { MlsProjectSessions } from './mls/projectSessions';
 import {
   ProjectGroupApiError,
   ProjectGroupError,
+  ProjectJoinBusy,
   archivedProjectKeys,
   catchUpProjectGroup,
   epochAuthority,
   epochMaterialMatches,
   joinProjectByWelcome,
+  ownSessionKeyEpoch,
   postOwnEpochKeys,
+  welcomeJoinSettled,
   type KeyQuery,
   type ProjectGroupContext
 } from './projectGroups';
@@ -37,7 +40,9 @@ vi.mock('./projectGroups', async (importOriginal) => ({
   epochAuthority: vi.fn(),
   epochMaterialMatches: vi.fn(),
   joinProjectByWelcome: vi.fn(),
-  postOwnEpochKeys: vi.fn()
+  ownSessionKeyEpoch: vi.fn(),
+  postOwnEpochKeys: vi.fn(),
+  welcomeJoinSettled: vi.fn()
 }));
 
 const USER = 'user_pq';
@@ -108,6 +113,8 @@ interface Fixture {
     epoch: number | null;
     removed?: boolean;
     pendingRejoin?: boolean;
+    /** A provisional Welcome join a closed page left. */
+    pendingJoin?: boolean;
   } | null;
   /** Verified group members at any epoch (`epochAuthority`). */
   members?: { userId: string; deviceId: string }[];
@@ -274,6 +281,24 @@ beforeEach(() => {
     return { epoch, keyEpoch: fixture.keyEpochBase + epoch };
   });
   vi.mocked(joinProjectByWelcome).mockResolvedValue(null);
+  vi.mocked(welcomeJoinSettled).mockResolvedValue(undefined);
+  // The session's position from its status. The real one also proves the
+  // material against the epoch's archive (the integration suite runs it).
+  vi.mocked(ownSessionKeyEpoch).mockImplementation(
+    async (ctx, projectId, group) => {
+      const ref = { userId: USER, deviceId: DEVICE, projectId };
+      if (!(await ctx.sessions.leaf(ref))) return null;
+      const status = await ctx.sessions.status(ref);
+      if (status.inGroup && (status.pendingJoin || status.pendingArchive)) {
+        return 'unsettled';
+      }
+      if (!status.inGroup || status.epoch === null || status.pendingCommit) {
+        return null;
+      }
+      if (status.epoch > group.epoch && group.generation > 0) return 'stale';
+      return group.keyEpochBase + status.epoch;
+    }
+  );
   vi.mocked(postOwnEpochKeys).mockResolvedValue(undefined);
   vi.mocked(archivedProjectKeys).mockImplementation(
     async (_ctx: unknown, _projectId: string, keyEpoch: number) =>
@@ -1144,6 +1169,151 @@ describe('preparePqSwitch: third re-check (gpt-6.2-sol, PR #2592)', () => {
       outcome: 'covered'
     });
     expect(postOwnEpochKeys).not.toHaveBeenCalled();
+  });
+});
+
+describe('preparePqSwitch: fourth re-check (gpt-6.2-sol, PR #2592)', () => {
+  const allStored = async (fx: Partial<Fixture> = {}): Promise<Fixture> => ({
+    keyEpochBase: 0,
+    epoch: 2,
+    wraps: await Promise.all([0, 1, 2].map((e) => wrapOf(e))),
+    session: { inGroup: true, epoch: 2 },
+    ...fx
+  });
+
+  it('waits outside the lock for a Welcome join already running on the page (finding 1)', async () => {
+    let settle!: () => void;
+    vi.mocked(welcomeJoinSettled).mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        settle = resolve;
+      })
+    );
+    const prepared = prepare(await allStored());
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    // The running join needs the lock: preparation has not taken it.
+    expect(exclusive.calls).toBe(0);
+    settle();
+    expect(one(await prepared)).toMatchObject({ outcome: 'covered' });
+    expect(exclusive.calls).toBe(1);
+  });
+
+  it('a join that does not settle within the bound is a busy gap, without the lock (finding 1)', async () => {
+    vi.mocked(welcomeJoinSettled).mockReturnValueOnce(new Promise(() => {}));
+    const prepared = await prepare(await allStored(), {
+      projectTimeoutMs: 20
+    });
+    expect(one(prepared)).toMatchObject({
+      outcome: 'gap',
+      reason: 'busy',
+      firstKeyEpoch: null,
+      caughtUpKeyEpoch: null
+    });
+    expect(prepared.ready).toBe(false);
+    expect(exclusive.calls).toBe(0);
+  });
+
+  it('a join that starts while preparation holds the project is a busy gap, and the lock is released (finding 1)', async () => {
+    vi.mocked(joinProjectByWelcome).mockRejectedValueOnce(
+      new ProjectJoinBusy(PROJECT)
+    );
+    const fx = await allStored({ session: { inGroup: false, epoch: null } });
+    const prepared = await prepare(fx);
+    expect(one(prepared)).toMatchObject({ outcome: 'gap', reason: 'busy' });
+    expect(exclusive).toEqual({ calls: 1, open: false });
+    // Once that join settled, preparation goes on.
+    vi.mocked(joinProjectByWelcome).mockImplementationOnce(async () => {
+      fixture.session = { inGroup: true, epoch: 2 };
+      return { epoch: 2, keyEpoch: 2 };
+    });
+    expect(one(await prepare(fx))).toMatchObject({ outcome: 'covered' });
+  });
+
+  it('a session holding a provisional Welcome join gives no position and does not block proven coverage (finding 4)', async () => {
+    const material = vi.fn();
+    const fx = await allStored({
+      session: { inGroup: true, epoch: 2, pendingJoin: true }
+    });
+    const d = deps(fx);
+    Object.assign(d.groups.sessions, { epochMaterial: material });
+    const first = await preparePqSwitch(d, new Uint8Array(32));
+    expect(one(first)).toEqual({
+      projectId: PROJECT,
+      outcome: 'covered',
+      firstKeyEpoch: 0,
+      caughtUpKeyEpoch: 2,
+      rejoinNeeded: true
+    });
+    // It neither processes nor exports, and every retry agrees.
+    expect(catchUpProjectGroup).not.toHaveBeenCalled();
+    expect(material).not.toHaveBeenCalled();
+    expect(one(await preparePqSwitch(d, new Uint8Array(32)))).toMatchObject({
+      outcome: 'covered',
+      rejoinNeeded: true
+    });
+    // Without the newest wrap it is listed, never a readback failure.
+    const missing = await allStored({
+      wraps: await Promise.all([0, 1].map((e) => wrapOf(e))),
+      session: { inGroup: true, epoch: 2, pendingJoin: true }
+    });
+    expect(one(await prepare(missing))).toMatchObject({
+      outcome: 'not-covered',
+      reason: 'newest-epoch-unreached',
+      missingKeyEpochs: [2],
+      rejoinNeeded: true
+    });
+  });
+
+  it('a request that stalls under the lock times out as a gap and releases it (finding 3)', async () => {
+    const fx = await allStored();
+    const d = deps(fx, { projectTimeoutMs: 30 });
+    let stalled = 0;
+    Object.assign(d.groups.api, {
+      keys: () => {
+        stalled++;
+        return new Promise(() => {});
+      }
+    });
+    const prepared = await preparePqSwitch(d, new Uint8Array(32));
+    expect(stalled).toBe(1);
+    expect(one(prepared)).toMatchObject({
+      outcome: 'gap',
+      reason: 'timed-out',
+      detail: expect.stringContaining('Prepare again') as unknown
+    });
+    expect(exclusive).toEqual({ calls: 1, open: false });
+  });
+
+  it('cancelling during a stalled request releases the lock before refusing (finding 3)', async () => {
+    const fx = await allStored();
+    const controller = new AbortController();
+    const d = deps(fx, { signal: controller.signal });
+    const bound: (AbortSignal | undefined)[] = [];
+    let reached!: () => void;
+    const stalledAt = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const api = d.groups.api;
+    Object.assign(api, {
+      // An API that takes the signal is handed it.
+      withSignal: (signal: AbortSignal) => {
+        bound.push(signal);
+        return {
+          ...api,
+          keys: () => {
+            reached();
+            return new Promise(() => {});
+          }
+        };
+      }
+    });
+    const prepared = preparePqSwitch(d, new Uint8Array(32));
+    await stalledAt;
+    expect(exclusive.open).toBe(true);
+    controller.abort();
+    await refusal(prepared, 'cancelled');
+    expect(exclusive).toEqual({ calls: 1, open: false });
+    expect(bound).toHaveLength(1);
+    expect(bound[0]!.aborted).toBe(true);
   });
 });
 
