@@ -107,7 +107,10 @@ def load_sql(data: bytes):
 
 
 # Migrations above 0050 reviewed one by one (other numbers are still in review).
-REVIEWED_AFTER_0050 = frozenset({53, 54, 55, 56, 57, 58, 59, 60, 61, 64, 65, 66, 67, 68, 69, 70, 71})
+REVIEWED_AFTER_0050 = frozenset({
+    53, 54, 55, 56, 57, 58, 59, 60, 61, 64,
+    65, 66, 67, 68, 69, 70, 71, 72,
+})
 
 
 def required_objects(db):
@@ -166,6 +169,8 @@ def required_objects(db):
     # (short-lived hashes of the one-time tickets its "Use AI" answers
     # present; a "Don't use AI" needs one only to start a row the account
     # does not have): no stored objects or keys.
+    # 0072 removes plaintext sharing rows for profile-deleted owners and adds
+    # a trigger that keeps those rows retired: no stored objects or keys.
     # 0051-0052 are intentionally unused.
     if any(int(name[:4]) > 50 and int(name[:4]) not in REVIEWED_AFTER_0050
            for name in migrations):

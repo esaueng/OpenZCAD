@@ -2460,14 +2460,17 @@ describe('erasure', () => {
         .prepare('SELECT user_id FROM e2ee_contact_entries ORDER BY user_id')
         .all()
     ).toEqual([{ user_id: BOB }]);
-    // Erased keys are gone for everyone else too.
-    expect(
-      await json(
-        await srv.call('GET', `/api/e2ee/users/${ALICE}/device-list`, {
-          user: BOB
-        })
-      )
-    ).toEqual({ userId: ALICE, identity: null });
+    // Bob's contacts list is untouched, but the profile deletion retired the
+    // plaintext membership that authorized looking Alice up through it.
+    const lookup = await srv.call(
+      'GET',
+      `/api/e2ee/users/${ALICE}/device-list`,
+      { user: BOB }
+    );
+    expect(lookup.status).toBe(404);
+    expect(await json(lookup)).toMatchObject({
+      code: 'E2EE_CONTACT_NOT_FOUND'
+    });
   });
 
   it('starts a new list when the identity is replaced', async () => {
