@@ -48,6 +48,23 @@ import {
 } from './devices';
 import type { ExternalSigningKey } from './external-keys';
 import { signHybridWith, verifyHybrid } from './hybrid-signature';
+import {
+  decodeHybridDeviceApprovalGrant,
+  decodeHybridIdentityTransition,
+  decodePqDeviceListEntry,
+  decodePqKeyAnnouncement,
+  deviceKeysHashV2,
+  encodeHybridDeviceApprovalGrant,
+  encodeHybridIdentityTransition,
+  encodePqDeviceListEntry,
+  encodePqKeyAnnouncement,
+  encodePqPublicKeyRecord,
+  historicalWrapHash,
+  pqPublicKeyHash,
+  verifyPqDeviceList,
+  verifyPqPublicKeyRecord,
+  type PqDeviceListEntry
+} from './devices-pq';
 import { exportPublicKey } from './keys';
 import { mlDsa65PublicKey } from './ml-dsa';
 import { mlKem768PublicKey } from './ml-kem';
@@ -1644,5 +1661,369 @@ describe('project invitation v1 vectors', () => {
         { now: T + 86_400_000 }
       )
     ).resolves.toEqual(value);
+  });
+});
+
+// ADR-024 stage (b) account records. Each statement is pinned byte for
+// byte; the version 4 entry is pinned by hash and re-derived field by field
+// from the README layout. Hybrid signatures are pinned by the hybrid
+// signature vector above, so here they are only round-tripped.
+describe('post-quantum account record vectors', () => {
+  const T = 1_760_000_000_000;
+  const p256 = (start: number) =>
+    concatBytes(Uint8Array.of(4), patternBytes(64, start));
+  const IDENTITY_ML_DSA_SEED = patternBytes(32, 0x90);
+  const DEVICE_ML_DSA_SEED = patternBytes(32, 0xa0);
+  const DEVICE_ML_KEM_SEED = patternBytes(64, 0x10);
+  const TARGET_ML_KEM_SEED = patternBytes(64, 0x50);
+  const u32 = (value: number) =>
+    Uint8Array.of(
+      value >>> 24,
+      (value >>> 16) & 0xff,
+      (value >>> 8) & 0xff,
+      value & 0xff
+    );
+  const u64 = (value: number) =>
+    concatBytes(u32(Math.floor(value / 2 ** 32)), u32(value >>> 0));
+  const id = (text: string) =>
+    concatBytes(Uint8Array.of(text.length), utf8(text));
+
+  async function keys() {
+    const identityMlDsa = await mlDsa65PublicKey(IDENTITY_ML_DSA_SEED);
+    const deviceMlDsa = await mlDsa65PublicKey(DEVICE_ML_DSA_SEED);
+    const deviceMlKem = await mlKem768PublicKey(DEVICE_ML_KEM_SEED);
+    const targetMlKem = await mlKem768PublicKey(TARGET_ML_KEM_SEED);
+    return {
+      identityMlDsa,
+      deviceMlDsa,
+      deviceMlKem,
+      identityMlDsaHash: await pqPublicKeyHash('ML-DSA-65', identityMlDsa),
+      deviceMlDsaHash: await pqPublicKeyHash('ML-DSA-65', deviceMlDsa),
+      deviceMlKemHash: await pqPublicKeyHash('ML-KEM-768', deviceMlKem),
+      targetMlKemHash: await pqPublicKeyHash('ML-KEM-768', targetMlKem)
+    };
+  }
+
+  it('hashes post-quantum public keys and their records by the specification', async () => {
+    const k = await keys();
+    expect(k.identityMlDsaHash).toEqual(
+      await sha256(
+        concatBytes(
+          utf8('OpenZCAD E2EE v1 ML-DSA-65 public key hash'),
+          k.identityMlDsa
+        )
+      )
+    );
+    expect(k.deviceMlKemHash).toEqual(
+      await sha256(
+        concatBytes(
+          utf8('OpenZCAD E2EE v1 ML-KEM-768 public key hash'),
+          k.deviceMlKem
+        )
+      )
+    );
+    expect(toHex(k.identityMlDsaHash)).toMatchInlineSnapshot(
+      `"cebd3ff5eb9ce80d65c245425d986852399121ef3aead7e1a5e4eb0935b7ce9a"`
+    );
+    expect(toHex(k.deviceMlKemHash)).toMatchInlineSnapshot(
+      `"53ae3421dba586a9c3f4d3d85c20aa7cbde0a19f1ef03f8e83eeff679f41d83a"`
+    );
+    const record = encodePqPublicKeyRecord('ML-KEM-768', k.deviceMlKem);
+    expect(record).toEqual(
+      concatBytes(Uint8Array.of(0x4f, 0x5a, 0x51, 1, 2), k.deviceMlKem)
+    );
+    await expect(
+      verifyPqPublicKeyRecord(record, {
+        algorithm: 'ML-KEM-768',
+        keyHash: k.deviceMlKemHash
+      })
+    ).resolves.toEqual(k.deviceMlKem);
+    const sealed = concatBytes(Uint8Array.of(1), patternBytes(77, 0x33));
+    expect(toHex(await historicalWrapHash(sealed))).toMatchInlineSnapshot(
+      `"2b658fae8275163356714a3a4cceff641b1d002a536a60e8df751090f425c332"`
+    );
+    expect(await historicalWrapHash(sealed)).toEqual(
+      await sha256(
+        concatBytes(utf8('OpenZCAD E2EE v1 historical wrap hash'), sealed)
+      )
+    );
+  });
+
+  it('pins a version 4 floor entry and re-derives it field by field', async () => {
+    const k = await keys();
+    const entry: PqDeviceListEntry = {
+      userId: 'user_1',
+      sequence: 1,
+      previousEntryHash: patternBytes(32, 0x40),
+      issuedAt: T,
+      previousIdentityKeyHash: null,
+      encryptionKey: p256(0x01),
+      accountKeyCommitment: patternBytes(32, 0x20),
+      identityMlDsaKeyHash: k.identityMlDsaHash,
+      devices: [
+        {
+          deviceId: 'dev_b',
+          label: 'Laptop',
+          signingKey: p256(0x04),
+          unlockKey: p256(0x05),
+          addedAt: T - 2,
+          pq: null
+        },
+        {
+          deviceId: 'dev_a',
+          label: 'Phone',
+          signingKey: p256(0x02),
+          unlockKey: p256(0x03),
+          addedAt: T - 1,
+          pq: {
+            mlDsaKeyHash: k.deviceMlDsaHash,
+            mlKemKeyHash: k.deviceMlKemHash
+          }
+        }
+      ],
+      unlockTargets: [
+        {
+          kind: 'recovery-key',
+          targetId: 'recovery',
+          publicKey: p256(0x06),
+          addedAt: T - 3,
+          mlKemKeyHash: k.targetMlKemHash
+        },
+        {
+          kind: 'passkey',
+          targetId: 'passkey',
+          publicKey: p256(0x07),
+          addedAt: T - 4,
+          mlKemKeyHash: null
+        }
+      ],
+      revoked: [],
+      floor: {
+        contactsHead: { sequence: 3, entryHash: patternBytes(32, 0x60) },
+        historicalWraps: [
+          { targetId: 'passkey', recordHash: patternBytes(32, 0x70) }
+        ]
+      }
+    };
+    const bytes = encodePqDeviceListEntry(entry);
+    expect(bytes).toEqual(
+      concatBytes(
+        Uint8Array.of(0x4f, 0x5a, 0x44, 4),
+        u32(1),
+        Uint8Array.of(32),
+        patternBytes(32, 0x40),
+        id('user_1'),
+        Uint8Array.of(0), // no realm
+        u64(T),
+        Uint8Array.of(0), // no replaced identity
+        p256(0x01),
+        patternBytes(32, 0x20),
+        k.identityMlDsaHash,
+        Uint8Array.of(0, 2),
+        id('dev_a'),
+        id('Phone'),
+        p256(0x02),
+        p256(0x03),
+        u64(T - 1),
+        Uint8Array.of(1),
+        k.deviceMlDsaHash,
+        k.deviceMlKemHash,
+        id('dev_b'),
+        id('Laptop'),
+        p256(0x04),
+        p256(0x05),
+        u64(T - 2),
+        Uint8Array.of(0), // pending
+        Uint8Array.of(0, 2),
+        Uint8Array.of(2), // passkey
+        id('passkey'),
+        p256(0x07),
+        u64(T - 4),
+        Uint8Array.of(0), // un-migrated
+        Uint8Array.of(1), // recovery-key
+        id('recovery'),
+        p256(0x06),
+        u64(T - 3),
+        Uint8Array.of(1),
+        k.targetMlKemHash,
+        Uint8Array.of(0, 0), // no revocations
+        Uint8Array.of(1), // the floor
+        Uint8Array.of(1),
+        u32(3),
+        patternBytes(32, 0x60),
+        Uint8Array.of(0, 1),
+        id('passkey'),
+        patternBytes(32, 0x70)
+      )
+    );
+    expect(bytes.byteLength).toMatchInlineSnapshot(`839`);
+    expect(toHex(await sha256(bytes))).toMatchInlineSnapshot(
+      `"c29e0a29135925a7da81c485f439243cd94a638240752daf11e23ac46fb9ab5f"`
+    );
+    expect(toHex(await deviceListEntryHash(bytes))).toMatchInlineSnapshot(
+      `"3a0e90c4a5cf5415a0d9dda7b3efcb8f5f27eb7d1f466494ef027a80b6b426f1"`
+    );
+    expect(decodePqDeviceListEntry(bytes)).toMatchObject({
+      sequence: 1,
+      floor: { contactsHead: { sequence: 3 } }
+    });
+  });
+
+  it('verifies a version 4 genesis hybrid signed by the fixed identity pair', async () => {
+    const k = await keys();
+    const identity = await importFixedPair(TEST_IDENTITY_JWK, 'ECDSA');
+    const signer = await importFixedPair(TEST_SIGNER_JWK, 'ECDSA');
+    const unlock = await importFixedPair(TEST_RECIPIENT_JWK, 'ECDH');
+    const target = await importFixedPair(TEST_EPHEMERAL_JWK, 'ECDH');
+    const encryption = await exportPublicKey(
+      (
+        await crypto.subtle.generateKey(
+          { name: 'ECDH', namedCurve: 'P-256' },
+          true,
+          ['deriveBits']
+        )
+      ).publicKey
+    );
+    const genesis: PqDeviceListEntry = {
+      userId: 'user_1',
+      realm: 'stable',
+      sequence: 0,
+      previousEntryHash: null,
+      issuedAt: T,
+      previousIdentityKeyHash: null,
+      encryptionKey: encryption,
+      accountKeyCommitment: patternBytes(32, 0x20),
+      identityMlDsaKeyHash: k.identityMlDsaHash,
+      devices: [
+        {
+          deviceId: 'dev_a',
+          label: 'Phone',
+          signingKey: await exportPublicKey(signer.publicKey),
+          unlockKey: await exportPublicKey(unlock.publicKey),
+          addedAt: T,
+          pq: {
+            mlDsaKeyHash: k.deviceMlDsaHash,
+            mlKemKeyHash: k.deviceMlKemHash
+          }
+        }
+      ],
+      unlockTargets: [
+        {
+          kind: 'recovery-key',
+          targetId: 'recovery',
+          publicKey: await exportPublicKey(target.publicKey),
+          addedAt: T,
+          mlKemKeyHash: k.targetMlKemHash
+        }
+      ],
+      revoked: [],
+      floor: { contactsHead: null, historicalWraps: [] }
+    };
+    const entry = encodePqDeviceListEntry(genesis);
+    const signature = await signHybridWith(
+      'device list',
+      entry,
+      { ecdsaPrivateKey: identity.privateKey, mlDsaSeed: IDENTITY_ML_DSA_SEED },
+      queuedRandom(patternBytes(32, 0xb0))
+    );
+    const list = await verifyPqDeviceList(
+      identity.publicKey,
+      [{ entry, signature }],
+      {
+        realm: 'stable',
+        identityMlDsaPublicKey: k.identityMlDsa
+      }
+    );
+    expect(list.floor).toMatchObject({ sequence: 0, preFloor: null });
+    expect(list.realm).toBe('stable');
+  });
+
+  it('pins a PQ key announcement', async () => {
+    const k = await keys();
+    const statement = encodePqKeyAnnouncement({
+      userId: 'user_1',
+      identityKeyHash: patternBytes(32, 0x80),
+      deviceId: 'dev_a',
+      signingKeyHash: patternBytes(32, 0x81),
+      mlDsaKeyHash: k.deviceMlDsaHash,
+      mlKemKeyHash: k.deviceMlKemHash,
+      issuedAt: T
+    });
+    expect(toHex(statement)).toMatchInlineSnapshot(
+      `"4f5a500106757365725f31808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f056465765f618182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0164b5c9fe534426788d054462d659efaa65a2d002dd6fcd1ff5ba1c4a34c34ef53ae3421dba586a9c3f4d3d85c20aa7cbde0a19f1ef03f8e83eeff679f41d83a00000199c82cc000"`
+    );
+    expect(decodePqKeyAnnouncement(statement).deviceId).toBe('dev_a');
+  });
+
+  it('pins a version 2 identity transition', async () => {
+    const k = await keys();
+    const statement = encodeHybridIdentityTransition({
+      userId: 'user_1',
+      oldIdentityKeyHash: patternBytes(32, 0x80),
+      newIdentityKey: p256(0x09),
+      newGenesisHash: patternBytes(32, 0x82),
+      signer: 'identity',
+      signerKeyHash: patternBytes(32, 0x80),
+      signedAt: T,
+      newIdentityMlDsaKeyHash: k.deviceMlDsaHash,
+      signerMlDsaKeyHash: k.identityMlDsaHash
+    });
+    expect(toHex(statement)).toMatchInlineSnapshot(
+      `"4f5a540206757365725f31808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f04090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40414243444546474882838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a101808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f00000199c82cc000164b5c9fe534426788d054462d659efaa65a2d002dd6fcd1ff5ba1c4a34c34efcebd3ff5eb9ce80d65c245425d986852399121ef3aead7e1a5e4eb0935b7ce9a"`
+    );
+    expect(decodeHybridIdentityTransition(statement).signer).toBe('identity');
+  });
+
+  it('pins pk_new version 2 and a version 3 device approval grant', async () => {
+    const k = await keys();
+    const signer = await importFixedPair(TEST_SIGNER_JWK, 'ECDSA');
+    const unlock = await importFixedPair(TEST_RECIPIENT_JWK, 'ECDH');
+    const pkNew = await deviceKeysHashV2({
+      signingKey: await exportPublicKey(signer.publicKey),
+      unlockKey: await exportPublicKey(unlock.publicKey),
+      mlDsaPublicKey: k.deviceMlDsa,
+      mlKemPublicKey: k.deviceMlKem
+    });
+    expect(pkNew).toEqual(
+      await sha256(
+        concatBytes(
+          utf8('OpenZCAD E2EE v2 device keys hash'),
+          await publicKeyHash([
+            await exportPublicKey(signer.publicKey),
+            await exportPublicKey(unlock.publicKey)
+          ]),
+          k.deviceMlDsaHash,
+          k.deviceMlKemHash
+        )
+      )
+    );
+    expect(toHex(pkNew)).toMatchInlineSnapshot(
+      `"e98d0d81895bcc2664a51726b7c98536fc382d3d54527ff0f25203ee2ca7ee9d"`
+    );
+    const statement = encodeHybridDeviceApprovalGrant({
+      userId: 'user_1',
+      deviceKeysHash: pkNew,
+      deviceId: 'dev_new',
+      identityKeyHash: patternBytes(32, 0x80),
+      headSequence: 5,
+      headHash: patternBytes(32, 0x83),
+      certified: true,
+      approverKeyHash: patternBytes(32, 0x84),
+      issuedAt: T,
+      contacts: {
+        head: { sequence: 3, entryHash: patternBytes(32, 0x60) },
+        confirmed: true
+      },
+      floor: {
+        sequence: 2,
+        entryHash: patternBytes(32, 0x85),
+        identityMlDsaKeyHash: k.identityMlDsaHash
+      },
+      approverMlDsaKeyHash: k.deviceMlDsaHash
+    });
+    expect(toHex(statement)).toMatchInlineSnapshot(
+      `"4f5a470306757365725f31e98d0d81895bcc2664a51726b7c98536fc382d3d54527ff0f25203ee2ca7ee9d076465765f6e6577808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f00000005838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2018485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a300000199c82cc0000300000003606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f0000000285868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4cebd3ff5eb9ce80d65c245425d986852399121ef3aead7e1a5e4eb0935b7ce9a164b5c9fe534426788d054462d659efaa65a2d002dd6fcd1ff5ba1c4a34c34ef"`
+    );
+    expect(decodeHybridDeviceApprovalGrant(statement).floor.sequence).toBe(2);
   });
 });
