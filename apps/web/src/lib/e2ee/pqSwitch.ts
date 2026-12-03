@@ -583,7 +583,7 @@ export async function verifyAccountDeviceListPq(
     // Without the marker the pin's own rules decide (chain-broken for a
     // rollback, context-mismatch for another identity). With it, a list
     // that verifies alone but not against the marker is a downgrade.
-    if (stored && isE2eeError(error, 'chain-broken')) {
+    if (stored && isE2eeError(error)) {
       const alone = await verifyPqDeviceList(
         identityKey,
         chain,
@@ -1873,6 +1873,13 @@ export async function openHistoricalAccount(
     );
   }
   const target = targetOf(list, credential);
+  const live = list.unlockTargets.find((t) => t.targetId === target.targetId);
+  if (live?.mlKemKeyHash) {
+    throw new PqSwitchError(
+      'no-historical-unlock',
+      'This credential is migrated: unlock with it normally.'
+    );
+  }
   const record = wrapBytes(account.wraps, 'account-key', target.targetId);
   let expected: { preFloorSequence: number; accountKeyCommitment: Bytes };
   try {
