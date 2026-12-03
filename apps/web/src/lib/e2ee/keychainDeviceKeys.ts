@@ -6,12 +6,14 @@ import {
 } from '@openzcad/crypto';
 import {
   createNativeDeviceKeys,
+  createNativeDevicePqKeys,
   deleteNativeDeviceKeys,
   deriveWithNativeDeviceKey,
   isDesktopApp,
   NativeDeviceKeysError,
   signWithNativeDeviceKey,
-  type NativeDeviceKeys
+  type NativeDeviceKeys,
+  type NativeDevicePqKeys
 } from '../desktopBridge';
 import type { DeviceKeyPairs } from './accountKeys';
 import {
@@ -34,13 +36,20 @@ export interface KeychainHost {
   sign(keyId: string, message: Uint8Array): Promise<Uint8Array>;
   derive(keyId: string, peer: Uint8Array): Promise<Uint8Array>;
   remove(keyId: string): Promise<void>;
+  /**
+   * Gives `keyId` its ML-KEM-768 and ML-DSA-65 seeds (ADR-024, post-quantum
+   * migration, stage (b)) and returns their public keys; seeds it already
+   * has are kept. Optional: hosts built before PR #2585 lack it.
+   */
+  createPq?(keyId: string): Promise<NativeDevicePqKeys>;
 }
 
 export const tauriKeychainHost: KeychainHost = {
   create: createNativeDeviceKeys,
   sign: signWithNativeDeviceKey,
   derive: deriveWithNativeDeviceKey,
-  remove: deleteNativeDeviceKeys
+  remove: deleteNativeDeviceKeys,
+  createPq: createNativeDevicePqKeys
 };
 
 interface KeychainSigningKey extends ExternalSigningKey {
@@ -154,6 +163,12 @@ export function createKeychainDeviceKeys(
 function deviceKeyId(device: DeviceCandidateKeys | null): string | null {
   return device ? keychainKeyId(device.signing.privateKey) : null;
 }
+
+/**
+ * The Keychain key id behind a desktop device's private keys, or null for
+ * a browser device whose keys are WebCrypto `CryptoKey`s.
+ */
+export const keychainKeyIdOf = deviceKeyId;
 
 /** The device record as IndexedDB can hold it: no native handles. */
 function storable(device: StoredDevice): StoredDevice {
