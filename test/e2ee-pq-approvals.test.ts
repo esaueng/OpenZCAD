@@ -14,6 +14,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_LISTED_DEVICES,
+  MAX_UNLOCK_TARGETS,
   accountKeyCommitment,
   deviceKeysHash,
   deviceListEntryHash,
@@ -49,6 +51,11 @@ import {
   newServer,
   type Server
 } from './support/e2ee-documents';
+import {
+  D1_MAX_BOUND_PARAMETERS,
+  migratedDatabase,
+  sqliteD1
+} from './support/sqlite-d1';
 import {
   announceAll,
   appendPq,
@@ -104,9 +111,10 @@ async function switched(
   options: {
     pending?: readonly string[];
     db?: ReturnType<typeof databaseBefore>;
+    srv?: Server;
   } = {}
 ) {
-  const srv = newServer([], options.db);
+  const srv = options.srv ?? newServer([], options.db);
   const pq = await seedClassicalAccount(srv.db, USER, deviceIds);
   await announceAll(srv, pq);
   await expectOk(
@@ -492,12 +500,18 @@ interface Genesis {
   pqKeys: string[];
 }
 
-/** A new identity that starts at its own floor, for `userId`. */
+/**
+ * A new identity that starts at its own floor, for `userId`: `device` and
+ * `devices` listed, and `targets` unlock targets (the recovery key `rk_2`,
+ * then passkeys `pk_1`, `pk_2`, …).
+ */
 async function pqGenesis(
   userId: string,
   options: {
     replaces?: Bytes;
     device?: PqDevice;
+    devices?: readonly PqDevice[];
+    targets?: number;
     mutate?: (entry: PqDeviceListEntry) => PqDeviceListEntry;
   } = {}
 ): Promise<Genesis> {
@@ -505,9 +519,48 @@ async function pqGenesis(
   const identityRaw = await exportPublicKey(identity.publicKey);
   const identityMlDsa = await generateMlDsa65KeyPair();
   const device = options.device ?? (await pqDevice('dev_a'));
-  const recoveryMlKem = await generateMlKem768KeyPair();
+  const listed = [device, ...(options.devices ?? [])];
+  const targetIds = Array.from({ length: options.targets ?? 1 }, (_, i) =>
+    i === 0 ? 'rk_2' : `pk_${i}`
+  );
+  const targetKems: MlKem768KeyPair[] = [];
+  for (const _ of targetIds) targetKems.push(await generateMlKem768KeyPair());
+  const recoveryMlKem = targetKems[0]!;
   const ecdh = async () =>
     exportPublicKey((await generateEncryptionKeyPair()).publicKey);
+  const devices: PqDeviceListEntry['devices'][number][] = [];
+  for (const listedDevice of listed) {
+    devices.push({
+      deviceId: listedDevice.id,
+      label: listedDevice.id,
+      signingKey: listedDevice.signingRaw,
+      unlockKey: listedDevice.unlockRaw,
+      addedAt: ISSUED,
+      pq: {
+        mlDsaKeyHash: await pqPublicKeyHash(
+          'ML-DSA-65',
+          listedDevice.mlDsa.publicKey
+        ),
+        mlKemKeyHash: await pqPublicKeyHash(
+          'ML-KEM-768',
+          listedDevice.mlKem.publicKey
+        )
+      }
+    });
+  }
+  const unlockTargets: PqDeviceListEntry['unlockTargets'][number][] = [];
+  for (const [i, targetId] of targetIds.entries()) {
+    unlockTargets.push({
+      kind: i === 0 ? 'recovery-key' : 'passkey',
+      targetId,
+      publicKey: await ecdh(),
+      addedAt: ISSUED,
+      mlKemKeyHash: await pqPublicKeyHash(
+        'ML-KEM-768',
+        targetKems[i]!.publicKey
+      )
+    });
+  }
   let entry: PqDeviceListEntry = {
     userId,
     sequence: 0,
@@ -522,37 +575,8 @@ async function pqGenesis(
       'ML-DSA-65',
       identityMlDsa.publicKey
     ),
-    devices: [
-      {
-        deviceId: device.id,
-        label: device.id,
-        signingKey: device.signingRaw,
-        unlockKey: device.unlockRaw,
-        addedAt: ISSUED,
-        pq: {
-          mlDsaKeyHash: await pqPublicKeyHash(
-            'ML-DSA-65',
-            device.mlDsa.publicKey
-          ),
-          mlKemKeyHash: await pqPublicKeyHash(
-            'ML-KEM-768',
-            device.mlKem.publicKey
-          )
-        }
-      }
-    ],
-    unlockTargets: [
-      {
-        kind: 'recovery-key',
-        targetId: 'rk_2',
-        publicKey: await ecdh(),
-        addedAt: ISSUED,
-        mlKemKeyHash: await pqPublicKeyHash(
-          'ML-KEM-768',
-          recoveryMlKem.publicKey
-        )
-      }
-    ],
+    devices,
+    unlockTargets,
     revoked: [],
     floor: { contactsHead: null, historicalWraps: [] }
   };
@@ -572,27 +596,21 @@ async function pqGenesis(
     entry,
     signed,
     wraps: [
-      {
+      ...listed.map((d) => ({
         purpose: 'account-key',
-        targetId: device.id,
+        targetId: d.id,
         wrapped: seal2Placeholder()
-      },
-      { purpose: 'account-key', targetId: 'rk_2', wrapped: seal2Placeholder() },
-      {
-        purpose: 'identity-key',
-        targetId: 'rk_2',
-        wrapped: seal2Placeholder()
-      },
-      {
-        purpose: 'identity-pq-key',
-        targetId: 'rk_2',
-        wrapped: seal2Placeholder()
-      },
-      {
-        purpose: 'unlock-target-key',
-        targetId: 'rk_2',
-        wrapped: toBase64Url(new Uint8Array(120).fill(3))
-      },
+      })),
+      ...targetIds.flatMap((targetId) => [
+        { purpose: 'account-key', targetId, wrapped: seal2Placeholder() },
+        { purpose: 'identity-key', targetId, wrapped: seal2Placeholder() },
+        { purpose: 'identity-pq-key', targetId, wrapped: seal2Placeholder() },
+        {
+          purpose: 'unlock-target-key',
+          targetId,
+          wrapped: toBase64Url(new Uint8Array(120).fill(3))
+        }
+      ]),
       {
         purpose: 'encryption-key',
         targetId: 'current',
@@ -601,9 +619,8 @@ async function pqGenesis(
     ],
     pqKeys: [
       mlDsaRecord(identityMlDsa),
-      mlDsaRecord(device.mlDsa),
-      mlKemRecord(device.mlKem),
-      mlKemRecord(recoveryMlKem)
+      ...listed.flatMap((d) => [mlDsaRecord(d.mlDsa), mlKemRecord(d.mlKem)]),
+      ...targetKems.map((kem) => mlKemRecord(kem))
     ]
   };
 }
@@ -1116,4 +1133,106 @@ describe('before migration 0075', () => {
     expect(record).not.toHaveProperty('mlKemKey');
     expect(record).not.toHaveProperty('mlDsaKey');
   });
+});
+
+// --- D1's bound-parameter limit -------------------------------------------------
+
+/**
+ * A server whose D1 records the widest statement it is given. The shim
+ * refuses one past D1's limit (the request then fails), so the record also
+ * names a statement that broke it.
+ */
+function bindRecordingServer() {
+  const db = migratedDatabase();
+  let widest = { binds: 0, sql: '' };
+  const srv = newServer([], db, {
+    DB: sqliteD1(db, {
+      onStatement: (sql, bindings) => {
+        if (bindings.length > widest.binds) {
+          widest = { binds: bindings.length, sql };
+        }
+      }
+    })
+  });
+  return { srv, widest: () => widest };
+}
+
+const pqDevices = async (prefix: string, count: number) => {
+  const made: PqDevice[] = [];
+  for (let i = 0; i < count; i++) made.push(await pqDevice(`${prefix}${i}`));
+  return made;
+};
+
+describe('D1 bound parameters at the largest allowed lists', () => {
+  it('keeps every statement of a full version 4 setup within D1’s limit', async () => {
+    const { srv, widest } = bindRecordingServer();
+    srv.db
+      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, NULL, ?)')
+      .run('user_fresh', '2026-12-01T00:00:00.000Z');
+    const genesis = await pqGenesis('user_fresh', {
+      devices: await pqDevices('dev_', MAX_LISTED_DEVICES - 1),
+      targets: MAX_UNLOCK_TARGETS
+    });
+    expect(genesis.entry.devices).toHaveLength(MAX_LISTED_DEVICES);
+    const served = (await expectOk(
+      await srv.call('POST', '/api/e2ee/setup', {
+        user: 'user_fresh',
+        body: genesisBody(genesis)
+      }),
+      201
+    )) as E2eeAccountResponse;
+    expect(served.current?.pq?.keys).toHaveLength(genesis.pqKeys.length);
+    expect(widest().binds, widest().sql).toBeLessThanOrEqual(
+      D1_MAX_BOUND_PARAMETERS
+    );
+  }, 120_000);
+
+  it('keeps every statement of a full switched replacement, and a version 3 approval into a full list, within D1’s limit', async () => {
+    const { srv, widest } = bindRecordingServer();
+    srv.db
+      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, NULL, ?)')
+      .run(USER, '2026-12-01T00:00:00.000Z');
+    const ids = Array.from({ length: MAX_LISTED_DEVICES - 1 }, (_, i) =>
+      i === 0 ? 'dev_a' : `dev_${i}`
+    );
+    const { pq } = await switched(ids, { srv });
+
+    // A version 3 approval fills the list.
+    const { entry, device } = await certifyingEntry(pq, 'dev_new');
+    expect(entry.devices).toHaveLength(MAX_LISTED_DEVICES);
+    const created = (await expectOk(
+      await createApproval(srv, hybridRequest(device)),
+      201
+    )) as E2eeApprovalRecord;
+    await certify(srv, pq, entry, device);
+    await expectOk(
+      await srv.call('POST', `/api/e2ee/approvals/${created.id}/complete`, {
+        user: USER,
+        body: {
+          grant: await hybridGrant(pq, pq.devices.get('dev_a')!, device)
+        }
+      })
+    );
+
+    // The identity is replaced by a full genesis that drops every old
+    // device but one.
+    const genesis = await pqGenesis(USER, {
+      replaces: pq.identityRaw,
+      device: pq.devices.get('dev_a'),
+      devices: await pqDevices('dev_r', MAX_LISTED_DEVICES - 1),
+      targets: MAX_UNLOCK_TARGETS
+    });
+    const transition = await hybridTransition(pq, genesis, 'identity');
+    const served = (await expectOk(
+      await srv.call('POST', '/api/e2ee/identity', {
+        user: USER,
+        body: await replacementBody(pq, genesis, transition)
+      })
+    )) as E2eeAccountResponse;
+    expect(served.current?.generation).toBe(2);
+    expect(served.current?.replaced?.entries).toHaveLength(pq.chain.length);
+    expect(widest().binds, widest().sql).toBeLessThanOrEqual(
+      D1_MAX_BOUND_PARAMETERS
+    );
+  }, 180_000);
 });
