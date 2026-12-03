@@ -305,9 +305,7 @@ export async function epochBinding(
  * is covered as itself.
  */
 export type DeviceApprovalKeys =
-  | Uint8Array
-  | readonly Uint8Array[]
-  | DeviceApprovalKeysHash;
+  Uint8Array | readonly Uint8Array[] | DeviceApprovalKeysHash;
 
 /**
  * A precomputed `pk_new` for a device whose keys are not all P-256: after
