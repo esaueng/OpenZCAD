@@ -160,6 +160,12 @@ function fakeKeychain() {
       }
       return { mlKemPublicKey: keys.mlKem, mlDsaPublicKey: keys.mlDsa };
     },
+    pqPublicKeys: async (keyId) => {
+      const keys = pq.get(keyId);
+      return keys
+        ? { mlKemPublicKey: keys.mlKem, mlDsaPublicKey: keys.mlDsa }
+        : null;
+    },
     // The seeds stay here, as in the Keychain: the WebView gets results.
     decapsulate: async (keyId, ciphertext) => {
       calls.decapsulate.push(keyId);
@@ -394,6 +400,28 @@ describe('a desktop device’s post-quantum keys through the Keychain host', () 
     } as const;
     await expect(openPqDevicePrivateKeys(ctx, device, foreign)).rejects.toThrow(
       PqDeviceKeysError
+    );
+    expect(keychain.calls.decapsulate).toEqual([]);
+    expect(keychain.calls.signPq).toEqual([]);
+  });
+
+  it('refuses Keychain keys that are gone or differ from the stored record', async () => {
+    const keychain = fakeKeychain();
+    const { ctx, device, record } = await keychainDevice(keychain);
+    const keyId = (record.secret as { keychainKeyId: string }).keychainKeyId;
+    // The host now reports other keys under the same id.
+    const replaced = (await generateMlKem768KeyPair()).publicKey;
+    keychain.pq.set(keyId, { ...keychain.pq.get(keyId)!, mlKem: replaced });
+    await expect(openPqDevicePrivateKeys(ctx, device, record)).rejects.toThrow(
+      /no longer in the Keychain/
+    );
+    await expect(
+      storedPqDeviceRecipient(ctx).recipient(device)
+    ).rejects.toThrow(PqDeviceKeysError);
+    // Or none at all.
+    keychain.pq.delete(keyId);
+    await expect(openPqDevicePrivateKeys(ctx, device, record)).rejects.toThrow(
+      /no longer in the Keychain/
     );
     expect(keychain.calls.decapsulate).toEqual([]);
     expect(keychain.calls.signPq).toEqual([]);

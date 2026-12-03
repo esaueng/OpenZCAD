@@ -191,22 +191,30 @@ const OUTDATED_HOST =
 /**
  * The Keychain handles of a desktop record, or null for a host built
  * before it could decapsulate and sign. The record must name the Keychain
- * key the device's own P-256 keys live under.
+ * key the device's own P-256 keys live under, and the host must still hold
+ * the PQ keys the record (and the announcement) carries.
  */
-function keychainPrivateKeys(
+async function keychainPrivateKeys(
   ctx: Pick<PqDeviceContext, 'keychainHost'>,
   device: StoredDevice,
+  record: PqDeviceKeyRecord,
   keychainKeyId: string
-): PqDevicePrivateKeys | null {
+): Promise<PqDevicePrivateKeys | null> {
   if (keychainKeyIdOf(device) !== keychainKeyId)
     throw new PqDeviceKeysError(
       'This device’s post-quantum keys belong to another Keychain key.'
     );
-  const handles = keychainPqKeys(
-    ctx.keychainHost ?? tauriKeychainHost,
-    keychainKeyId
-  );
-  if (!handles) return null;
+  const host = ctx.keychainHost ?? tauriKeychainHost;
+  if (!host.decapsulate || !host.signPq || !host.pqPublicKeys) return null;
+  const handles = await keychainPqKeys(host, keychainKeyId);
+  if (
+    !handles ||
+    toHex(handles.decapsulation.publicKey) !== toHex(record.mlKemPublicKey) ||
+    toHex(handles.mlDsa.publicKey) !== toHex(record.mlDsaPublicKey)
+  )
+    throw new PqDeviceKeysError(
+      'This device’s post-quantum keys are no longer in the Keychain. Unlock it with your recovery key or a passkey.'
+    );
   return {
     mlKem: handles.decapsulation,
     mlDsa: handles.mlDsa,
@@ -226,7 +234,12 @@ export async function openPqDevicePrivateKeys(
 ): Promise<PqDevicePrivateKeys> {
   const secret = record.secret;
   if (secret.kind === 'keychain') {
-    const keys = keychainPrivateKeys(ctx, device, secret.keychainKeyId);
+    const keys = await keychainPrivateKeys(
+      ctx,
+      device,
+      record,
+      secret.keychainKeyId
+    );
     if (!keys) throw new PqDeviceKeysError(OUTDATED_HOST);
     return keys;
   }
@@ -362,7 +375,12 @@ export function storedPqDeviceRecipient(
       if (!record) return null;
       const keys =
         record.secret.kind === 'keychain'
-          ? keychainPrivateKeys(ctx, device, record.secret.keychainKeyId)
+          ? await keychainPrivateKeys(
+              ctx,
+              device,
+              record,
+              record.secret.keychainKeyId
+            )
           : await openPqDevicePrivateKeys(ctx, device, record);
       if (!keys) return null;
       opened.push(keys);
