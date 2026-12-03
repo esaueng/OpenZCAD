@@ -155,7 +155,7 @@ GET  /api/artifacts/:id/download
 /api/e2ee/…                           (end-to-end encryption; see above)
 ```
 
-Cloud settings, personal credentials, projects, artifacts, and collaboration require an email-code session; the assistant also serves local-only users, and share-link reads under `/api/share` need no session at all; they carry the link's token in the `x-openzcad-share-token` header rather than the URL (the older `/api/share/:token…` paths are still served for macOS builds and open tabs from before the header). The native app exchanges its fixed-origin bearer request for a short-lived, one-use collaboration ticket before opening a WebSocket, so bearer credentials never enter browser code. Artifacts require an uploaded R2 object before finalization; large uploads go through the multipart routes.
+Cloud settings, personal credentials, projects, artifacts, and collaboration require an email-code session; the assistant also serves local-only users, and share-link reads under `/api/share` need no session at all; they carry the link's token in the `x-openzcad-share-token` header rather than the URL. Token-in-path compatibility routes are retired and answer the same opaque 404 as an unknown link. The native app exchanges its fixed-origin bearer request for a short-lived, one-use collaboration ticket before opening a WebSocket, so bearer credentials never enter browser code. Artifacts require an uploaded R2 object before finalization; large uploads go through the multipart routes.
 
 When R2 or Durable Object bindings are absent, the affected routes return a
 clean `FEATURE_DISABLED` 501 before touching persistence.

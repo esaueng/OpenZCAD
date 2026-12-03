@@ -22,6 +22,12 @@ is no sign-in or sync until the native sign-in bridge (U12 slice 13).
 Actions → TestFlight → Run workflow, on `main` (needs write access). It uses a
 paid macOS runner, so it is manual only and never runs on pull requests.
 
+The workflow first builds and verifies the Web resources on a secretless Linux
+runner. A fresh macOS runner accepts only the commit-bound regular-file
+artifact, stages it into a clean checkout, and introduces Apple credentials
+only after that boundary passes. The signing runner does not restore a pnpm
+cache, install dependencies or run the Web build.
+
 - **Version** (`CFBundleShortVersionString`): the app version builds report,
   for example `2026.1.276` ([App versioning](versioning.md)). It matches the
   version the bundled web app shows in Settings.
@@ -41,7 +47,14 @@ TestFlight group with automatic distribution get it without further steps.
 1. In App Store Connect, create the iOS app: Apps → + → New App, platform iOS,
    name **OpenZCAD**, bundle ID `app.esau.openzcad.ios`. If the bundle ID is not
    in the list, register it first in Certificates, Identifiers & Profiles →
-   Identifiers (an explicit App ID, no extra capabilities).
+   Identifiers (an explicit App ID). Its only capability is **App Attest**,
+   which the native sign-in needs (`apps/ipad/OpenZCAD.entitlements`,
+   `production` for Release). Automatic signing with the Admin key below
+   should enable it on the App ID; if an archive fails on the
+   `com.apple.developer.devicecheck.appattest-environment` entitlement, tick
+   App Attest on the identifier and run again. Debug builds on a device need
+   it on `app.esau.openzcad.ipad.prototype` too, which Xcode adds when it
+   signs for you.
 2. In the app's TestFlight tab, add an internal group, turn on automatic
    distribution, and add yourself as a tester.
 3. In Users and Access → Integrations → App Store Connect API, use a team key
@@ -49,7 +62,9 @@ TestFlight group with automatic distribution get it without further steps.
    required: Xcode signs with a cloud-managed distribution certificate, and App
    Store Connect refuses that to App Manager keys ("Cloud signing permission
    error").
-4. Add these repository secrets (Settings → Secrets and variables → Actions):
+4. Create a `testflight` Actions environment, restrict its deployment branches
+   to `main`, and add these environment secrets (Settings → Environments →
+   testflight):
 
    | Secret                        | Value                                            |
    | ----------------------------- | ------------------------------------------------ |
@@ -61,9 +76,9 @@ TestFlight group with automatic distribution get it without further steps.
    | `APPLE_SIGNING_P12_PASSWORD`  | That `.p12`'s password                           |
 
    ```sh
-   gh secret set APP_STORE_CONNECT_API_KEY < AuthKey_XXXX.p8
-   base64 -i signing.p12 | gh secret set APPLE_SIGNING_P12
-   gh secret set APPLE_SIGNING_P12_PASSWORD
+   gh secret set --env testflight APP_STORE_CONNECT_API_KEY < AuthKey_XXXX.p8
+   base64 -i signing.p12 | gh secret set --env testflight APPLE_SIGNING_P12
+   gh secret set --env testflight APPLE_SIGNING_P12_PASSWORD
    ```
 
    Each runner starts with an empty keychain, and without an identity automatic
@@ -82,6 +97,17 @@ TestFlight group with automatic distribution get it without further steps.
 The repository is public: the workflow masks the certificate holder's name in
 the console and redacts the team, key and issuer IDs from failure logs before
 uploading them. Keep the `.p8` in a password manager, never in the repository.
+
+If these values previously ran through the older single-job workflow, rotate
+the App Store Connect key and the signing certificate after this boundary is
+deployed, then remove the old key and certificate. The old workflow ran
+dependency lifecycle and Web build code on the same runner before using those
+reusable credentials.
+
+After the rotated values are present in the environment, delete every
+repository-level `APP_STORE_CONNECT_*`, `APPLE_TEAM_ID`, `APPLE_SIGNING_P12`
+and `APPLE_SIGNING_P12_PASSWORD` secret. Leaving a repository copy would let a
+workflow that does not use the protected environment read the same credential.
 
 ## Building locally
 

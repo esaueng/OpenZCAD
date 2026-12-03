@@ -41,6 +41,20 @@ import {
 } from '../src/codes';
 import { gzipBytes } from '../src/compression';
 import {
+  nextContactsEntry,
+  sealContactsEntries,
+  signContactsEntry,
+  verifyContactsList,
+  verifySealedContactsList
+} from '../src/contacts';
+import {
+  contactsFloorOf,
+  sealContactsEntriesHybrid,
+  signContactsEntryHybrid,
+  verifyContactsListHybrid,
+  verifySealedContactsListHybrid
+} from '../src/contacts-hybrid';
+import {
   accountKeyCommitment,
   deviceListEntryHash,
   encodeDeviceListEntry,
@@ -56,6 +70,15 @@ import {
   type DeviceListEntry,
   type ListedDevice
 } from '../src/devices';
+import {
+  DEVICE_LIST_VERSION_4,
+  decodePqDeviceListEntry,
+  encodePqDeviceListEntry,
+  pqPublicKeyHash,
+  signPqDeviceListEntry,
+  verifyPqDeviceList,
+  type PqDeviceListEntry
+} from '../src/devices-pq';
 import {
   EnvelopeKey,
   contentBlobReference,
@@ -131,6 +154,11 @@ import {
 } from '../src/hybrid-signature';
 import { generateMlDsa65KeyPair, mlDsa65PublicKey } from '../src/ml-dsa';
 import { generateMlKem768KeyPair, mlKem768PublicKey } from '../src/ml-kem';
+import {
+  unwrapUnlockTargetKeyV2,
+  wrapUnlockTargetKeyV2,
+  type UnlockTargetKeyV2Context
+} from '../src/pq-account';
 import { openSealedKeyV2, sealKeyV2, sealKeyV2With } from '../src/seal-v2';
 import {
   encodeWrapContext,
@@ -142,6 +170,7 @@ import {
   wrapKeyWith,
   wrapShareSnapshotKey,
   type SealContext,
+  type SealV2Context,
   type WrapContext
 } from '../src/wrap';
 
@@ -1182,15 +1211,24 @@ const wrapSteps: CryptoScenario[] = [
         mlKemSeed: mlKem.seed,
         mlKemPublicKey: mlKem.publicKey
       };
-      const projectKey = generateSymmetricKey();
-      const sealed = await sealKeyV2(recipient, projectKey, SEAL_CONTEXT);
+      const context = {
+        purpose: 'account-key',
+        userId: 'user-alice',
+        method: 'device',
+        unlockId: 'device-1'
+      } as const;
+      const accountKey = generateSymmetricKey();
+      const sealed = await sealKeyV2(recipient, accountKey, context);
       assertBytes(
-        await openSealedKeyV2(recipient, sealed, SEAL_CONTEXT),
-        projectKey,
-        'opened project key'
+        await openSealedKeyV2(recipient, sealed, context),
+        accountKey,
+        'opened account key'
       );
       await refused(
-        openSealedKeyV2(recipient, sealed, { ...SEAL_CONTEXT, keyEpoch: 3 }),
+        openSealedKeyV2(recipient, sealed, {
+          ...context,
+          unlockId: 'other-device'
+        }),
         'authentication-failed'
       );
       const other = await generateEncryptionKeyPair(false);
@@ -1200,7 +1238,7 @@ const wrapSteps: CryptoScenario[] = [
         openSealedKeyV2(
           { ...recipient, ecdhPrivateKey: other.privateKey },
           sealed,
-          SEAL_CONTEXT
+          context
         ),
         'authentication-failed'
       );
@@ -1212,7 +1250,7 @@ const wrapSteps: CryptoScenario[] = [
             mlKemPublicKey: otherKem.publicKey
           },
           sealed,
-          SEAL_CONTEXT
+          context
         ),
         'authentication-failed'
       );
@@ -1221,22 +1259,197 @@ const wrapSteps: CryptoScenario[] = [
         const forged = new Uint8Array(sealed);
         forged[at]! ^= 0x01;
         await refused(
-          openSealedKeyV2(recipient, forged, SEAL_CONTEXT),
+          openSealedKeyV2(recipient, forged, context),
           'authentication-failed'
         );
       }
       // Each reader refuses the other version.
-      const v1 = await sealKey(ecdh.publicKey, projectKey, SEAL_CONTEXT);
-      await refused(openSealedKeyV2(recipient, v1, SEAL_CONTEXT), 'malformed');
+      const v1 = await sealKey(ecdh.publicKey, accountKey, context);
+      await refused(openSealedKeyV2(recipient, v1, context), 'malformed');
       await refused(
         openSealedKey(
           { privateKey: ecdh.privateKey, publicKey: ecdh.publicKey },
           sealed,
-          SEAL_CONTEXT
+          context
         ),
         'unsupported-version'
       );
       return `${sealed.byteLength} B seal`;
+    }
+  },
+  {
+    suite: 'wrap',
+    name: 'identity-pq-key seals the ML-DSA seed to a hybrid unlock target',
+    async run() {
+      const ecdh = await generateEncryptionKeyPair(false);
+      const mlKem = await generateMlKem768KeyPair();
+      const recipient = {
+        ecdhPrivateKey: ecdh.privateKey,
+        ecdhPublicKey: ecdh.publicKey,
+        mlKemSeed: mlKem.seed,
+        mlKemPublicKey: mlKem.publicKey
+      };
+      const { seed } = await generateMlDsa65KeyPair();
+      const context: SealV2Context = {
+        purpose: 'identity-pq-key',
+        userId: 'alice',
+        method: 'recovery-key',
+        unlockId: 'rk-1'
+      };
+      const sealed = await sealKeyV2(recipient, seed, context);
+      assert(sealed[0] === 2, 'expected Seal 2');
+      assertBytes(
+        await openSealedKeyV2(recipient, sealed, context),
+        seed,
+        'opened ML-DSA seed'
+      );
+      await refused(
+        openSealedKeyV2(recipient, sealed, { ...context, unlockId: 'rk-2' }),
+        'authentication-failed'
+      );
+      return `${sealed.byteLength} B hybrid identity seal`;
+    }
+  },
+  {
+    suite: 'wrap',
+    name: 'unlock-target-key v2 wraps both private halves and binds the floor',
+    async run() {
+      const secret = generateSymmetricKey();
+      const ecdh = await generateEncryptionKeyPair();
+      const pkcs8 = await exportPrivateKey(ecdh.privateKey);
+      const { seed } = await generateMlKem768KeyPair();
+      const context: UnlockTargetKeyV2Context = {
+        purpose: 'unlock-target-key',
+        version: 2,
+        userId: 'alice',
+        method: 'passkey-prf',
+        unlockId: 'cred-1',
+        identityKeyHash: toHex(patternBytes(32, 0x10)),
+        identityMlDsaKeyHash: toHex(patternBytes(32, 0x30)),
+        floorEntryHash: toHex(patternBytes(32, 0x50))
+      };
+      const wrapped = await wrapUnlockTargetKeyV2(
+        secret,
+        { ecdhPrivateKey: pkcs8, mlKemSeed: seed },
+        context
+      );
+      const opened = await unwrapUnlockTargetKeyV2(secret, wrapped, context);
+      assertBytes(opened.ecdhPrivateKey, pkcs8, 'opened ECDH private key');
+      assertBytes(opened.mlKemSeed, seed, 'opened ML-KEM seed');
+      await refused(
+        unwrapUnlockTargetKeyV2(secret, wrapped, {
+          ...context,
+          floorEntryHash: toHex(patternBytes(32, 0x51))
+        }),
+        'authentication-failed'
+      );
+      return `${wrapped.byteLength} B hybrid target wrap`;
+    }
+  },
+  {
+    suite: 'contacts',
+    name: 'hybrid contacts and sealed contacts enforce the signature floor',
+    async run() {
+      const userId = 'alice';
+      const identity = await generateSigningKeyPair(false);
+      const mlDsa = await generateMlDsa65KeyPair();
+      const signer = {
+        ecdsaPrivateKey: identity.privateKey,
+        mlDsaSeed: mlDsa.seed
+      };
+      const keys = {
+        ecdsaPublicKey: identity.publicKey,
+        mlDsaPublicKey: mlDsa.publicKey
+      };
+      const change = {
+        action: 'verify',
+        contactUserId: 'bob',
+        identityKeyHash: patternBytes(32, 0x10),
+        deviceListHead: { sequence: 0, entryHash: patternBytes(32, 0x11) },
+        issuedAt: 1_760_000_000_000
+      } as const;
+      const first = nextContactsEntry(null, userId, change);
+      const before = await signContactsEntry(identity.privateKey, first);
+      const list = await verifyContactsList(identity.publicKey, [before]);
+      const after = nextContactsEntry(list, userId, {
+        ...change,
+        contactUserId: 'carol',
+        issuedAt: change.issuedAt + 1
+      });
+      const hybrid = await signContactsEntryHybrid(signer, after);
+      const floor = contactsFloorOf(list);
+      const verified = await verifyContactsListHybrid(keys, [before, hybrid], {
+        floor
+      });
+      assert(
+        verified.head.sequence === 1,
+        'expected the post-floor contact head'
+      );
+      const downgraded = await signContactsEntry(identity.privateKey, after);
+      await refused(
+        verifyContactsListHybrid(keys, [before, downgraded], { floor }),
+        'authentication-failed'
+      );
+
+      const previousKey = generateSymmetricKey();
+      const currentKey = generateSymmetricKey();
+      const openKey = async (sequence: number) => {
+        assert(
+          sequence === 0 || sequence === 1,
+          'unknown account key sequence'
+        );
+        return (sequence === 0 ? previousKey : currentKey).slice();
+      };
+      const sealedBefore = await sealContactsEntries(
+        identity.privateKey,
+        previousKey,
+        {
+          userId,
+          accountKeySequence: 0,
+          previous: null,
+          entries: [first]
+        }
+      );
+      const previous = await verifySealedContactsList(
+        identity.publicKey,
+        sealedBefore,
+        { userId, openKey }
+      );
+      const append = {
+        userId,
+        accountKeySequence: 1,
+        previous: previous.sealed,
+        entries: [after]
+      };
+      const sealedAfter = await sealContactsEntriesHybrid(
+        signer,
+        currentKey,
+        append
+      );
+      const options = { userId, openKey, floor: contactsFloorOf(previous) };
+      const opened = await verifySealedContactsListHybrid(
+        keys,
+        [...sealedBefore, ...sealedAfter],
+        options
+      );
+      assert(
+        opened.head.sequence === 1 && opened.sealed?.accountKeySequence === 1,
+        'expected the sealed post-floor contact head'
+      );
+      const sealedDowngrade = await sealContactsEntries(
+        identity.privateKey,
+        currentKey,
+        append
+      );
+      await refused(
+        verifySealedContactsListHybrid(
+          keys,
+          [...sealedBefore, ...sealedDowngrade],
+          options
+        ),
+        'authentication-failed'
+      );
+      return 'opened both contact chains across the floor and refused classical appends';
     }
   },
   {
@@ -1428,6 +1641,111 @@ const signingSteps: CryptoScenario[] = [
         'authentication-failed'
       );
       return `2 entries, ${list.devices.length} live devices, 1 revoked`;
+    }
+  },
+  {
+    suite: 'signing',
+    name: 'device-list v4 verifies across the PQ floor and refuses a replay',
+    async run() {
+      const identity = await generateSigningKeyPair(false);
+      const mlDsa = await generateMlDsa65KeyPair();
+      const signer = {
+        ecdsaPrivateKey: identity.privateKey,
+        mlDsaSeed: mlDsa.seed
+      };
+      const device = await listedDevice('dev_0');
+      const recovery = {
+        kind: 'recovery-key' as const,
+        targetId: 'rk_1',
+        publicKey: await rawKey('ECDH'),
+        addedAt: device.addedAt
+      };
+      const genesis: DeviceListEntry = {
+        userId: 'user-1',
+        sequence: 0,
+        previousEntryHash: null,
+        issuedAt: device.addedAt,
+        previousIdentityKeyHash: null,
+        encryptionKey: await rawKey('ECDH'),
+        accountKeyCommitment: await accountKeyCommitment(
+          generateSymmetricKey()
+        ),
+        devices: [device],
+        unlockTargets: [recovery],
+        revoked: []
+      };
+      const before = await signDeviceListEntry(identity.privateKey, genesis);
+      const first = await verifyDeviceList(identity.publicKey, [before]);
+      const floor: PqDeviceListEntry = {
+        ...genesis,
+        sequence: 1,
+        previousEntryHash: first.headHash,
+        issuedAt: genesis.issuedAt + 1,
+        encryptionKey: await rawKey('ECDH'),
+        accountKeyCommitment: await accountKeyCommitment(
+          generateSymmetricKey()
+        ),
+        identityMlDsaKeyHash: await pqPublicKeyHash(
+          'ML-DSA-65',
+          mlDsa.publicKey
+        ),
+        devices: [
+          {
+            ...device,
+            pq: {
+              mlDsaKeyHash: patternBytes(32, 0x10),
+              mlKemKeyHash: patternBytes(32, 0x20)
+            }
+          }
+        ],
+        unlockTargets: [{ ...recovery, mlKemKeyHash: patternBytes(32, 0x30) }],
+        floor: { contactsHead: null, historicalWraps: [] }
+      };
+      const switchEntry = await signPqDeviceListEntry(signer, floor);
+      const floorHash = await deviceListEntryHash(switchEntry.entry);
+      const after = await signPqDeviceListEntry(signer, {
+        ...floor,
+        sequence: 2,
+        previousEntryHash: floorHash,
+        issuedAt: floor.issuedAt + 1,
+        floor: null
+      });
+      for (const { entry } of [switchEntry, after]) {
+        assert(entry[3] === DEVICE_LIST_VERSION_4, 'expected device-list v4');
+        assertBytes(
+          encodePqDeviceListEntry(decodePqDeviceListEntry(entry)),
+          entry,
+          'canonical v4 entry'
+        );
+      }
+      const chain = [before, switchEntry, after];
+      const options = { identityMlDsaPublicKey: mlDsa.publicKey };
+      const verified = await verifyPqDeviceList(identity.publicKey, chain, {
+        ...options,
+        pin: first.pin
+      });
+      assert(
+        verified.head.sequence === 2 && verified.floor?.sequence === 1,
+        'expected the v4 head and PQ floor'
+      );
+      assert(verified.marker, 'expected a persistent PQ floor marker');
+      assertBytes(
+        verified.marker.floorEntryHash,
+        floorHash,
+        'marked floor hash'
+      );
+      await refused(
+        verifyPqDeviceList(identity.publicKey, [before], {
+          ...options,
+          marker: verified.marker
+        }),
+        'chain-broken'
+      );
+      await refused(
+        verifyDeviceList(identity.publicKey, chain),
+        'unsupported-version'
+      );
+      return 'verified both v4 entries and refused a replay before the floor';
     }
   },
   {
@@ -2494,10 +2812,10 @@ const vectorSteps: CryptoScenario[] = [
     name: 'the Seal 2 for a fixed ephemeral key and ML-KEM randomness is fixed',
     async run() {
       const context: SealContext = {
-        purpose: 'project-key',
+        purpose: 'account-key',
         userId: 'usr_1',
-        projectId: 'prj_1',
-        keyEpoch: 1
+        method: 'device',
+        unlockId: 'dev_1'
       };
       const recipient = await importFixedPair(TEST_RECIPIENT_JWK, 'ECDH');
       const mlKemSeed = patternBytes(64, 0x80);
@@ -2512,7 +2830,7 @@ const vectorSteps: CryptoScenario[] = [
       // The full record is pinned in vectors.test.ts; this is its SHA-256.
       assertHex(
         new Uint8Array(await crypto.subtle.digest('SHA-256', sealed)),
-        'edfab739e0575c8603306a7b441d4bf9b0d5abd4aa5e9de401a9aa2e5d2d68b8',
+        '5ffdc64d656da6db44f5805a0692bbedf21305381132ec1e92e65509df4f3dd5',
         'Seal 2 digest'
       );
       assertBytes(

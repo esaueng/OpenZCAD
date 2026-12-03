@@ -223,6 +223,8 @@ import {
   disposeObject,
   keepProgram,
   createShadowCatcher,
+  fitShadowRig,
+  shadowCasterBounds,
   aimCameraKey,
   createCameraKeyLight,
   createStudioEnvironment,
@@ -4409,6 +4411,13 @@ export function ModelViewer({
               sketches: [regionGroup, sketchGroup],
               objectsByBodyId,
               refreshShadowMap,
+              fitShadows: () =>
+                fitShadowRig(
+                  keyLight,
+                  shadowCatcher,
+                  shadowCasterBounds(scene),
+                  keyLight.shadow.mapSize.x
+                ),
               emphasizeBodyColors: () => {
                 const restores: Array<() => void> = [];
                 for (const body of context.renderedBodies ?? []) {
@@ -15160,6 +15169,23 @@ export function ModelViewer({
           context.objectsByBodyId
         );
       }
+      // Every refresh of the frozen map (a rebuild, a move's preview, a
+      // parameter drag) fits the rig around what casts at this moment, in
+      // the model's own scale: a frustum fitted only on rebuilds dropped
+      // the shadow of a body previewed outside it, and the millimetre
+      // constants it replaced left a part in metres with a blocky, detached,
+      // partly missing shadow.
+      // Gated on `enabled` too: with shadows off three never clears the flag,
+      // and every frame would refit.
+      if (renderer.shadowMap.enabled && renderer.shadowMap.needsUpdate) {
+        fitShadowRig(
+          context.keyLight,
+          context.shadowCatcher,
+          shadowCasterBounds(scene),
+          // The size the light was created with (viewer/renderBudget.ts).
+          context.keyLight.shadow.mapSize.x
+        );
+      }
       let renderStarted = performance.now();
       translucentEdgeFrame.camera = context.activeCamera;
       translucentEdgeFrame.overlays = context.edgeOverlaysByBodyId;
@@ -16490,30 +16516,9 @@ export function ModelViewer({
       )
     );
 
-    // Retune the key light's shadow frustum around the current model so the
-    // grounding shadow stays crisp instead of being clipped or pixelated.
+    // The frame that redraws the map fits the shadow rig around the casters
+    // first (the render loop, where every refresh lands).
     if (renderChanged) {
-      const sceneBox = new THREE.Box3();
-      for (const child of context.bodyGroup.children) {
-        sceneBox.expandByObject(child);
-      }
-      if (!sceneBox.isEmpty()) {
-        const sceneSize = sceneBox.getSize(new THREE.Vector3());
-        const sceneCenter = sceneBox.getCenter(new THREE.Vector3());
-        tuneShadowFrustum(
-          context.keyLight,
-          Math.max(sceneSize.x, sceneSize.y, sceneSize.z) / 2,
-          // The size the light was created with (viewer/renderBudget.ts).
-          context.keyLight.shadow.mapSize.x
-        );
-        context.keyLight.position.set(
-          sceneCenter.x + 90,
-          sceneCenter.y - 100,
-          sceneCenter.z + 140
-        );
-        context.keyLight.target.position.copy(sceneCenter);
-        context.keyLight.target.updateMatrixWorld();
-      }
       // Bodies are the only dynamic shadow casters; camera and selection-only
       // frames reuse this map until geometry or the light rig changes again.
       context.refreshShadowMap();

@@ -2,7 +2,12 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { D1R2PersistenceService } from '@openzcad/cloudflare-adapters';
-import { ArtifactQuotaError, ProjectNotFoundError } from '@openzcad/persistence';
+import {
+  ArtifactQuotaError,
+  ArtifactStorageError,
+  ProjectNotFoundError,
+  UploadSessionExpiredError
+} from '@openzcad/persistence';
 import {
   MAX_ACCOUNT_ARTIFACT_BYTES,
   MAX_ACTIVE_ARTIFACT_UPLOAD_SESSIONS,
@@ -1171,6 +1176,70 @@ describe('durable multipart quota accounting', () => {
       reservation_state: 'completed',
       reserved_bytes: 4
     });
+  });
+
+  it('codes only a gone upload as unrecoverable, not one that is completing', async () => {
+    const upload = await createMultipart(service);
+    sqlite
+      .prepare(
+        `UPDATE upload_sessions
+       SET reservation_state = 'completing', completion_started_at = ?
+       WHERE id = ?`
+      )
+      .run(Date.now(), upload.session.uploadSessionId);
+    // A failed completion can return this upload to `uploading`, so a part
+    // sent meanwhile must stay retryable for the client.
+    const completing = await service
+      .putUploadPart(
+        OWNER,
+        upload.session.uploadSessionId,
+        upload.uploadId,
+        1,
+        new ArrayBuffer(4)
+      )
+      .catch((error: unknown) => error);
+    expect(completing).toBeInstanceOf(ArtifactStorageError);
+    expect(completing).not.toBeInstanceOf(UploadSessionExpiredError);
+
+    // Completed or aborting: no part can ever land, so it is coded as gone.
+    for (const state of ['completed', 'aborting']) {
+      sqlite
+        .prepare(
+          `UPDATE upload_sessions
+           SET reservation_state = ?, completion_started_at = NULL
+           WHERE id = ?`
+        )
+        .run(state, upload.session.uploadSessionId);
+      await expect(
+        service.putUploadPart(
+          OWNER,
+          upload.session.uploadSessionId,
+          upload.uploadId,
+          1,
+          new ArrayBuffer(4)
+        )
+      ).rejects.toBeInstanceOf(UploadSessionExpiredError);
+    }
+
+    // Another upload id, or no session at all, can never succeed.
+    await expect(
+      service.putUploadPart(
+        OWNER,
+        upload.session.uploadSessionId,
+        'multipart_other',
+        1,
+        new ArrayBuffer(4)
+      )
+    ).rejects.toBeInstanceOf(UploadSessionExpiredError);
+    await expect(
+      service.putUploadPart(
+        OWNER,
+        'upload_session_missing',
+        upload.uploadId,
+        1,
+        new ArrayBuffer(4)
+      )
+    ).rejects.toBeInstanceOf(UploadSessionExpiredError);
   });
 
   it('allows fenced account erasure to abort and release active uploads', async () => {

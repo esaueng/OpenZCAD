@@ -64,6 +64,7 @@ import {
   GROUP_RESET_CONFIRMATION,
   ProjectGroupError,
   catchUpProjectGroup,
+  commitProjectGroup,
   createProjectGroupsApi,
   dedupeSecretForProject,
   epochAuthenticatorForEpoch,
@@ -71,6 +72,7 @@ import {
   projectGroupAccount,
   projectKeyForEpoch,
   projectRevocationCutoffs,
+  resetEpochWrapMarkersForTests,
   resetProjectGroup,
   type ProjectGroupContext
 } from '../apps/web/src/lib/e2ee/projectGroups';
@@ -107,7 +109,10 @@ import {
   createBlobReferenceRegistry,
   type BlobReferenceRegistry
 } from '../apps/web/src/lib/e2ee/blobReferences';
-import { forgetAllProjectKeys } from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
+import {
+  forgetAllProjectKeys,
+  unlockedProjectKey
+} from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
 import { databaseBefore } from './support/e2ee-documents';
 import { migratedDatabase, sqliteD1 } from './support/sqlite-d1';
 
@@ -2400,6 +2405,92 @@ describe('solo group reset (decision D9)', () => {
     expect((await wiped.store.loadProject(projectId)).name).toBe(
       'Desktop after reset'
     );
+  });
+
+  it('posts and caches nothing as an old epoch’s when another tab reset the group to the same MLS epoch', async () => {
+    const srv = newServer();
+    const { recovery, laptop } = await setUp(srv);
+    const projectId = await createEncrypted(laptop, 'Bracket');
+    expect(await commitProjectGroup(laptop.groups, projectId)).toEqual({
+      epoch: 1,
+      keyEpoch: 1
+    });
+    const laptopRef = {
+      userId: USER,
+      deviceId: deviceIdOf(laptop),
+      projectId
+    };
+    const epochOneKey = toHex(await laptop.sessions.projectKey(laptopRef));
+    // The server holds no wraps of this account for key epoch 1 (a
+    // refusal a reload forgot), and the page has just been reloaded.
+    srv.db
+      .prepare(
+        'DELETE FROM e2ee_project_keys WHERE user_id = ? AND project_id = ? AND key_epoch = 1'
+      )
+      .run(USER, projectId);
+    resetEpochWrapMarkersForTests();
+    // Another tab of the laptop, over the same MLS storage.
+    const tab = newDeviceLike(laptop);
+    tab.mls = laptop.mls;
+    tab.sessions = new MlsProjectSessions(
+      laptop.mls,
+      createMlsLoader(async () => inProcessMls())
+    );
+    use(tab, laptop.account);
+    tab.groups = {
+      ...tab.groups,
+      api: { ...tab.groups.api, postKeys: undefined }
+    };
+    // While this tab awaits the server's answer for key epoch 1, the other
+    // resets the group and moves the replacement group to MLS epoch 1:
+    // the same epoch number and MLS group id, other keys.
+    const fetcher = laptop.fetcher;
+    let raced = false;
+    const posted: string[] = [];
+    laptop.fetcher = async (path, init = {}) => {
+      const post = init.method === 'POST' && /\/keys$/.test(path);
+      if (post) posted.push(path);
+      const response = await fetcher(path, init);
+      if (!raced && !post && /\/keys\?(.*&)?keyEpoch=1(&|$)/.test(path)) {
+        raced = true;
+        await resetProjectGroup(
+          tab.groups,
+          projectId,
+          {
+            generation: 1,
+            sign: (reset) =>
+              signGroupResetWithIdentity(
+                tab.e2ee,
+                tab.account,
+                recovery.secret,
+                reset
+              )
+          },
+          GROUP_RESET_CONFIRMATION
+        );
+        expect(await commitProjectGroup(tab.groups, projectId)).toEqual({
+          epoch: 1,
+          keyEpoch: 3
+        });
+      }
+      return response;
+    };
+    expect(await catchUpProjectGroup(laptop.groups, projectId)).toEqual({
+      epoch: 1,
+      keyEpoch: 3
+    });
+    expect(raced).toBe(true);
+    expect(posted).toEqual([]);
+    // Key epoch 1 keeps its own key in the page, if it holds one at all.
+    const cached = unlockedProjectKey(USER, projectId, 1);
+    if (cached) expect(toHex(cached)).toBe(epochOneKey);
+    expect(
+      srv.db
+        .prepare(
+          'SELECT COUNT(*) AS n FROM e2ee_project_keys WHERE project_id = ? AND key_epoch = 1'
+        )
+        .get(projectId)
+    ).toEqual({ n: 0 });
   });
 
   it('binds a rejoin PSK to its key epoch, not its MLS epoch, across a reset', async () => {

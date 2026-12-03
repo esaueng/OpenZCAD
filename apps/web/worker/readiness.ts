@@ -28,6 +28,9 @@ interface DesktopAuthSchema {
   tables: number;
   indexes: number;
   user_code_hash: number;
+  /** Migration 0073: App Attest tables and the key column on each row. */
+  app_attest_tables: number;
+  app_attest_columns: number;
 }
 
 interface AccountErasureSchema {
@@ -252,7 +255,11 @@ export async function isProjectMeasurementStorageReady(
   }
 }
 
-/** Whether migration 0012 installed every native-auth table and lookup index. */
+/**
+ * Whether migrations 0012, 0013 and 0073 installed every native-auth table,
+ * lookup index and column. Without 0073 no native client signs in, so the
+ * iPhone and iPad app can never be issued a token unbound to App Attest.
+ */
 export async function isDesktopAuthReady(
   db: D1Database | undefined
 ): Promise<boolean> {
@@ -286,13 +293,32 @@ export async function isDesktopAuthReady(
           EXISTS (
             SELECT 1 FROM pragma_table_info('desktop_auth_attempts')
             WHERE name = 'user_code_hash'
-          ) AS user_code_hash`
+          ) AS user_code_hash,
+          (
+            SELECT COUNT(*) FROM sqlite_schema
+            WHERE (type = 'table' AND name IN (
+                'ios_app_attest_challenges',
+                'ios_app_attest_keys'
+              ))
+              OR (type = 'index'
+                AND name = 'idx_ios_app_attest_challenges_expires')
+          ) AS app_attest_tables,
+          (
+            (SELECT COUNT(*) FROM pragma_table_info('desktop_auth_attempts')
+             WHERE name = 'app_attest_key_id')
+            + (SELECT COUNT(*) FROM pragma_table_info('desktop_access_tokens')
+               WHERE name = 'app_attest_key_id')
+            + (SELECT COUNT(*) FROM pragma_table_info('desktop_refresh_tokens')
+               WHERE name = 'app_attest_key_id')
+          ) AS app_attest_columns`
       )
       .first<DesktopAuthSchema>();
     return (
       schema?.tables === 3 &&
       schema.indexes === 6 &&
-      schema.user_code_hash === 1
+      schema.user_code_hash === 1 &&
+      schema.app_attest_tables === 3 &&
+      schema.app_attest_columns === 3
     );
   } catch {
     return false;

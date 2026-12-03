@@ -36,6 +36,8 @@ import {
   catchUpProjectGroup,
   commitProjectGroup,
   createProjectGroup,
+  ProjectGroupError,
+  resetEpochWrapMarkersForTests,
   createProjectGroupsApi,
   joinProjectGroup,
   projectKeyForEpoch,
@@ -49,8 +51,15 @@ import {
   type MlsSessionStore
 } from '../apps/web/src/lib/e2ee/mls/sessionStore';
 import type { CertifyingDevice } from '../apps/web/src/lib/e2ee/mls/certify';
-import { forgetAllProjectKeys } from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
+import {
+  forgetAllProjectKeys,
+  unlockedProjectKey
+} from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
 import { migratedDatabase, sqliteD1 } from './support/sqlite-d1';
+import {
+  encodePqDeviceListEntry,
+  type PqDeviceListEntry
+} from '@openzcad/crypto/post-quantum';
 
 const OWNER = 'user_owner';
 const OTHER = 'user_other';
@@ -285,6 +294,8 @@ interface Device {
   before?: Hook;
   /** Runs after the Worker answered, before the device sees the answer. */
   after?: Hook;
+  /** Replaces the answer the device sees. */
+  rewrite?: (path: string, response: Response) => Promise<Response>;
 }
 
 /** One device: its own engine and session store over the shared server. */
@@ -312,7 +323,7 @@ function device(
       srv.env
     );
     await result.after?.(path, init, response.clone());
-    return response;
+    return result.rewrite ? result.rewrite(path, response) : response;
   };
   result.ctx = {
     api: createProjectGroupsApi(fetcher),
@@ -1871,5 +1882,529 @@ describe('migration 0032', () => {
     expect(
       db.prepare('SELECT COUNT(*) AS n FROM e2ee_mls_commits').get()
     ).toEqual({ n: 0 });
+  });
+});
+
+// --- After the post-quantum floor (ADR-024 stage (b), open issue 2) ---------
+
+/**
+ * The account's PQ floor as the device-list wave stores it: entry 1, a
+ * version 4 entry that rotates K₁ to K₂ (K₁ goes into the account-key
+ * history), with `pending` devices listed without post-quantum keys.
+ */
+function seedFloor(srv: Server, account: Account, pending: string[] = []) {
+  const genesis = account.list.entries[0]!.entry;
+  const random32 = () => crypto.getRandomValues(new Uint8Array(32));
+  const floor: PqDeviceListEntry = {
+    ...genesis,
+    sequence: 1,
+    previousEntryHash: account.list.headHash,
+    issuedAt: ADDED_AT + 1,
+    accountKeyCommitment: random32(),
+    identityMlDsaKeyHash: random32(),
+    devices: genesis.devices.map((d) => ({
+      ...d,
+      pq: pending.includes(d.deviceId)
+        ? null
+        : { mlDsaKeyHash: random32(), mlKemKeyHash: random32() }
+    })),
+    unlockTargets: genesis.unlockTargets.map((t) => ({
+      ...t,
+      mlKemKeyHash: random32()
+    })),
+    floor: { contactsHead: null, historicalWraps: [] }
+  };
+  insertListEntry(srv, account, 1, encodePqDeviceListEntry(floor));
+  insertHistory(srv, account, 0);
+  return floor;
+}
+
+function insertListEntry(
+  srv: Server,
+  account: Account,
+  sequence: number,
+  entry: Uint8Array
+): void {
+  srv.db
+    .prepare(
+      `INSERT INTO e2ee_device_list_entries
+         (user_id, generation, sequence, entry, signature, entry_hash, created_at)
+       VALUES (?, 1, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      account.userId,
+      sequence,
+      toBase64Url(entry),
+      toBase64Url(new Uint8Array(65)),
+      hex(crypto.getRandomValues(new Uint8Array(32))),
+      NOW
+    );
+}
+
+function insertHistory(srv: Server, account: Account, keySequence: number) {
+  srv.db
+    .prepare(
+      `INSERT INTO e2ee_account_key_history
+         (user_id, generation, key_sequence, wrapped, created_at)
+       VALUES (?, 1, ?, ?, ?)`
+    )
+    .run(
+      account.userId,
+      keySequence,
+      toBase64Url(Uint8Array.of(2, ...new Uint8Array(40))),
+      NOW
+    );
+}
+
+/**
+ * Sends a Commit as a browser that knows the floor would: built against
+ * the floor's head, its wraps under the account key of `keySequence` (1
+ * for K₂, 0 for K₁). The wraps' bytes are not the Worker's to open.
+ */
+const asOfFloor =
+  (keySequence: number): Hook =>
+  async (path, init) => {
+    if (!isCommitPost(path, init)) return;
+    const body = JSON.parse(init.body as string) as {
+      deviceList: { generation: number; headSequence: number };
+      wraps: { accountKeySequence: number }[];
+    };
+    body.deviceList = { ...body.deviceList, headSequence: 1 };
+    body.wraps = body.wraps.map((w) => ({
+      ...w,
+      accountKeySequence: keySequence
+    }));
+    init.body = JSON.stringify(body);
+  };
+
+/** Runs `hook` right before the next Commit batch. */
+function beforeCommitBatch(srv: Server, hook: () => void): void {
+  const db = srv.env.DB as D1Database;
+  let fired = false;
+  srv.env.DB = {
+    prepare: (sql: string) => db.prepare(sql),
+    batch: async (statements: D1PreparedStatement[]) => {
+      const first = statements[0] as unknown as { sql: string };
+      if (!fired && /INSERT INTO e2ee_mls_commits/.test(first.sql)) {
+        fired = true;
+        hook();
+      }
+      return db.batch(statements);
+    }
+  };
+}
+
+function keySequences(srv: Server, projectId: string, keyEpoch: number) {
+  return (
+    srv.db
+      .prepare(
+        `SELECT account_key_sequence AS s FROM e2ee_project_keys
+         WHERE user_id = ? AND project_id = ? AND key_epoch = ? ORDER BY purpose`
+      )
+      .all(OWNER, projectId, keyEpoch) as { s: number }[]
+  ).map((row) => row.s);
+}
+
+const apiCode = (error: unknown) => (error as { code?: string }).code;
+
+describe('after the post-quantum floor', () => {
+  it('lands no Commit whose epoch keys are wrapped under K₁, and lands it under K₂', async () => {
+    const srv = newServer();
+    const projectId = seedProject(srv);
+    const laptop = device(srv, owner, 'owner_laptop');
+    await createProjectGroup(laptop.ctx, projectId);
+    seedFloor(srv, owner);
+
+    laptop.before = asOfFloor(0);
+    const stale = await commitProjectGroup(laptop.ctx, projectId).catch(
+      (error: unknown) => error
+    );
+    expect(apiCode(stale)).toBe('E2EE_ACCOUNT_KEY_STALE');
+    expect(groupEpoch(srv, projectId)).toBe(0);
+    expect(count(srv, 'e2ee_mls_commits', projectId)).toBe(0);
+    expect(keySequences(srv, projectId, 1)).toEqual([]);
+
+    laptop.before = asOfFloor(1);
+    expect(await commitProjectGroup(laptop.ctx, projectId)).toEqual({
+      epoch: 1,
+      keyEpoch: 1
+    });
+    expect(keySequences(srv, projectId, 1)).toEqual([1, 1]);
+  });
+
+  it('refuses a Commit when a rotation races it, and lands none of it', async () => {
+    for (const rotation of ['history-only', 'appended'] as const) {
+      const srv = newServer();
+      const projectId = seedProject(srv);
+      const laptop = device(srv, owner, 'owner_laptop');
+      await createProjectGroup(laptop.ctx, projectId);
+      const floor = seedFloor(srv, owner);
+      laptop.before = asOfFloor(1);
+      beforeCommitBatch(srv, () => {
+        // K₂ is replaced: the rotation stores it in the history, beside
+        // the entry that commits to K₃. The fence alone holds the first
+        // case; the device-list fence also holds the second.
+        insertHistory(srv, owner, 1);
+        if (rotation === 'appended') {
+          insertListEntry(
+            srv,
+            owner,
+            2,
+            encodePqDeviceListEntry({
+              ...floor,
+              sequence: 2,
+              accountKeyCommitment: crypto.getRandomValues(new Uint8Array(32)),
+              floor: null
+            })
+          );
+        }
+      });
+      const refused = await commitProjectGroup(laptop.ctx, projectId).catch(
+        (error: unknown) => error
+      );
+      expect(apiCode(refused), rotation).toBe(
+        rotation === 'appended'
+          ? 'E2EE_DEVICE_LIST_CHANGED'
+          : 'E2EE_ACCOUNT_KEY_STALE'
+      );
+      expect(groupEpoch(srv, projectId)).toBe(0);
+      expect(count(srv, 'e2ee_mls_commits', projectId)).toBe(0);
+      expect(count(srv, 'e2ee_key_archives', projectId)).toBe(1);
+      expect(keySequences(srv, projectId, 1)).toEqual([]);
+    }
+  });
+
+  it('lets a pending device make no Commit', async () => {
+    const srv = newServer();
+    const projectId = seedProject(srv);
+    const laptop = device(srv, owner, 'owner_laptop');
+    const desktop = device(srv, owner, 'owner_desktop');
+    await createProjectGroup(laptop.ctx, projectId);
+    await joinProjectGroup(desktop.ctx, projectId);
+    seedFloor(srv, owner, ['owner_desktop']);
+    for (const keySequence of [0, 1]) {
+      desktop.before = asOfFloor(keySequence);
+      const refused = await commitProjectGroup(desktop.ctx, projectId).catch(
+        (error: unknown) => error
+      );
+      expect(apiCode(refused)).toBe('E2EE_PQ_UPGRADE_REQUIRED');
+    }
+    expect(groupEpoch(srv, projectId)).toBe(1);
+  });
+
+  /**
+   * The owner's laptop commits key epoch 2 after the floor; as the desktop
+   * sees it, a co-member sent that Commit and stored no wraps of this
+   * account, so only the desktop can wrap key epoch 2 for it, and the
+   * desktop still holds K₁ as its current key.
+   */
+  async function refusedEpochTwo() {
+    const srv = newServer();
+    const projectId = seedProject(srv);
+    const laptop = device(srv, owner, 'owner_laptop');
+    const desktop = device(srv, owner, 'owner_desktop');
+    await createProjectGroup(laptop.ctx, projectId);
+    await joinProjectGroup(desktop.ctx, projectId);
+    await catchUpProjectGroup(laptop.ctx, projectId);
+    seedFloor(srv, owner);
+    laptop.before = asOfFloor(1);
+    expect(await commitProjectGroup(laptop.ctx, projectId)).toEqual({
+      epoch: 2,
+      keyEpoch: 2
+    });
+    desktop.rewrite = async (path, response) => {
+      if (!/\/mls\/commits(\?|$)/.test(path)) return response;
+      const page = (await response.json()) as {
+        commits: { epoch: number; senderUserId: string | null }[];
+      };
+      for (const commit of page.commits ?? []) {
+        if (commit.epoch === 1) commit.senderUserId = OTHER;
+      }
+      return new Response(JSON.stringify(page), {
+        status: response.status,
+        headers: { 'content-type': 'application/json' }
+      });
+    };
+    srv.db
+      .prepare(
+        'DELETE FROM e2ee_project_keys WHERE user_id = ? AND project_id = ? AND key_epoch = 2'
+      )
+      .run(OWNER, projectId);
+    const desktopRef = ref(owner, 'owner_desktop', projectId);
+    /** Refused as stale, the desktop still at epoch 2 and none stored. */
+    const expectKept = async (attempt: Promise<unknown>) => {
+      const stopped = await attempt.catch((error: unknown) => error);
+      expect(stopped).toBeInstanceOf(ProjectGroupError);
+      expect((stopped as ProjectGroupError).code).toBe('account-key-stale');
+      expect((await desktop.sessions.status(desktopRef)).epoch).toBe(2);
+      expect(keySequences(srv, projectId, 2)).toEqual([]);
+    };
+    /** The desktop reloads its account key (K₂) and the floor's head. */
+    const reloadKey = () => {
+      desktop.before = asOfFloor(1);
+      desktop.ctx = {
+        ...desktop.ctx,
+        account: {
+          ...desktop.ctx.account,
+          currentAccountKey: async () => ({
+            key: new Uint8Array(owner.accountKey),
+            generation: 1,
+            keySequence: 1
+          }),
+          openAccountKey: async () => new Uint8Array(owner.accountKey)
+        }
+      };
+    };
+    return { srv, projectId, laptop, desktop, expectKept, reloadKey };
+  }
+
+  it('commits nothing locally while an epoch at the head keeps its wraps unstored', async () => {
+    const { srv, projectId, desktop, expectKept, reloadKey } =
+      await refusedEpochTwo();
+    // Epoch 2 is the server's latest: catch-up processes it, is refused,
+    // and stops there.
+    await expectKept(catchUpProjectGroup(desktop.ctx, projectId));
+    // A local Commit retries the wraps first and sends nothing while they
+    // are refused (the page of Commits after epoch 2 is empty).
+    await expectKept(commitProjectGroup(desktop.ctx, projectId));
+    expect(
+      srv.db
+        .prepare(
+          'SELECT MAX(epoch) AS e FROM e2ee_mls_commits WHERE project_id = ?'
+        )
+        .get(projectId)
+    ).toEqual({ e: 1 });
+    // Under the reloaded key the wraps go first, then the Commit.
+    reloadKey();
+    expect(await commitProjectGroup(desktop.ctx, projectId)).toEqual({
+      epoch: 3,
+      keyEpoch: 3
+    });
+    expect(keySequences(srv, projectId, 2)).toEqual([1, 1]);
+  });
+
+  it('finds a refused epoch again after a reload forgot it', async () => {
+    const { srv, projectId, desktop, expectKept, reloadKey } =
+      await refusedEpochTwo();
+    await expectKept(catchUpProjectGroup(desktop.ctx, projectId));
+    // A reload forgets the page's marker; the server holding no wraps for
+    // the session's epoch brings it back before anything moves on.
+    resetEpochWrapMarkersForTests();
+    await expectKept(commitProjectGroup(desktop.ctx, projectId));
+    resetEpochWrapMarkersForTests();
+    await expectKept(catchUpProjectGroup(desktop.ctx, projectId));
+    resetEpochWrapMarkersForTests();
+    reloadKey();
+    expect(await catchUpProjectGroup(desktop.ctx, projectId)).toEqual({
+      epoch: 2,
+      keyEpoch: 2
+    });
+    expect(keySequences(srv, projectId, 2)).toEqual([1, 1]);
+  });
+
+  /**
+   * The desktop at key epoch 2 and the laptop at 3; the server holds no
+   * wraps of this account for epoch 2 (a refusal a reload forgot), and the
+   * page has just been reloaded.
+   */
+  async function missingEpochTwo() {
+    const srv = newServer();
+    const projectId = seedProject(srv);
+    const laptop = device(srv, owner, 'owner_laptop');
+    const desktop = device(srv, owner, 'owner_desktop');
+    await createProjectGroup(laptop.ctx, projectId);
+    await joinProjectGroup(desktop.ctx, projectId);
+    await catchUpProjectGroup(laptop.ctx, projectId);
+    await commitProjectGroup(laptop.ctx, projectId);
+    expect(await catchUpProjectGroup(desktop.ctx, projectId)).toEqual({
+      epoch: 2,
+      keyEpoch: 2
+    });
+    await commitProjectGroup(laptop.ctx, projectId);
+    srv.db
+      .prepare(
+        'DELETE FROM e2ee_project_keys WHERE user_id = ? AND project_id = ? AND key_epoch = 2'
+      )
+      .run(OWNER, projectId);
+    resetEpochWrapMarkersForTests();
+    const desktopRef = ref(owner, 'owner_desktop', projectId);
+    const isKeys = (path: string, init: RequestInit, method: string) =>
+      (init.method ?? 'GET') === method &&
+      /\/keys(\?|$)/.test(path) &&
+      (method === 'POST' || /[?&]keyEpoch=2(&|$)/.test(path));
+    return { srv, projectId, desktop, desktopRef, isKeys };
+  }
+
+  it('posts and caches nothing as a refused epoch’s once another tab moved the session on', async () => {
+    const { srv, projectId, desktop, isKeys } = await missingEpochTwo();
+    // Another tab of the same device, over the same session storage, that
+    // posts no wraps of its own: it only moves the session to epoch 3.
+    const otherTab = reload(srv, owner, 'owner_desktop', desktop);
+    otherTab.ctx = {
+      ...otherTab.ctx,
+      api: { ...otherTab.ctx.api, postKeys: undefined }
+    };
+    let raced = false;
+    const posted: string[] = [];
+    desktop.before = async (path, init) => {
+      if (isKeys(path, init, 'POST')) posted.push(path);
+    };
+    // While this tab awaits the server's answer for epoch 2, the other
+    // tab processes the Commit to epoch 3.
+    desktop.after = async (path, init) => {
+      if (raced || !isKeys(path, init, 'GET')) return;
+      raced = true;
+      await catchUpProjectGroup(otherTab.ctx, projectId);
+    };
+    expect(await catchUpProjectGroup(desktop.ctx, projectId)).toEqual({
+      epoch: 3,
+      keyEpoch: 3
+    });
+    expect(raced).toBe(true);
+    expect(posted).toEqual([]);
+    expect(keySequences(srv, projectId, 2)).toEqual([]);
+  });
+
+  it('caches an uploaded epoch key only when the server holds a wrap of that key', async () => {
+    const { srv, projectId, desktop } = await missingEpochTwo();
+    // The server keeps a project-key wrap of epoch 2 that is not this
+    // key's (here: epoch 1's bytes, which open under no epoch-2 context).
+    srv.db
+      .prepare(
+        `INSERT INTO e2ee_project_keys
+           (user_id, project_id, key_epoch, purpose, account_key_generation,
+            account_key_sequence, wrapped, created_at)
+         SELECT user_id, project_id, 2, purpose, account_key_generation,
+                account_key_sequence, wrapped, created_at
+         FROM e2ee_project_keys
+         WHERE user_id = ? AND project_id = ? AND key_epoch = 1
+           AND purpose = 'project-key'`
+      )
+      .run(OWNER, projectId);
+    forgetAllProjectKeys();
+    expect(await catchUpProjectGroup(desktop.ctx, projectId)).toEqual({
+      epoch: 3,
+      keyEpoch: 3
+    });
+    // The rejoin PSK was stored beside it; the key stayed out of the page.
+    expect(keySequences(srv, projectId, 2)).toEqual([0, 0]);
+    expect(unlockedProjectKey(OWNER, projectId, 2)).toBeUndefined();
+  });
+
+  it('keeps an epoch outstanding when the lookup after a reload fails, and settles it next time', async () => {
+    const { srv, projectId, desktop, desktopRef, isKeys } =
+      await missingEpochTwo();
+    let failed = false;
+    desktop.before = async (path, init) => {
+      if (failed || !isKeys(path, init, 'GET')) return;
+      failed = true;
+      throw new TypeError('Failed to fetch');
+    };
+    await expect(catchUpProjectGroup(desktop.ctx, projectId)).rejects.toThrow(
+      'Failed to fetch'
+    );
+    expect((await desktop.sessions.status(desktopRef)).epoch).toBe(2);
+    expect(await catchUpProjectGroup(desktop.ctx, projectId)).toEqual({
+      epoch: 3,
+      keyEpoch: 3
+    });
+    expect(keySequences(srv, projectId, 2)).toEqual([0, 0]);
+  });
+
+  it('keeps an epoch outstanding when its upload after a reload fails, and settles it next time', async () => {
+    const { srv, projectId, desktop, desktopRef, isKeys } =
+      await missingEpochTwo();
+    let failed = false;
+    desktop.before = async (path, init) => {
+      if (failed || !isKeys(path, init, 'POST')) return;
+      failed = true;
+      throw new TypeError('Failed to fetch');
+    };
+    await expect(catchUpProjectGroup(desktop.ctx, projectId)).rejects.toThrow(
+      'Failed to fetch'
+    );
+    expect(failed).toBe(true);
+    expect((await desktop.sessions.status(desktopRef)).epoch).toBe(2);
+    expect(keySequences(srv, projectId, 2)).toEqual([]);
+    expect(await catchUpProjectGroup(desktop.ctx, projectId)).toEqual({
+      epoch: 3,
+      keyEpoch: 3
+    });
+    expect(keySequences(srv, projectId, 2)).toEqual([0, 0]);
+  });
+
+  it('keeps an epoch whose wraps were refused until a later upload stores them', async () => {
+    const srv = newServer();
+    const projectId = seedProject(srv);
+    const laptop = device(srv, owner, 'owner_laptop');
+    const desktop = device(srv, owner, 'owner_desktop');
+    await createProjectGroup(laptop.ctx, projectId);
+    await joinProjectGroup(desktop.ctx, projectId);
+    await catchUpProjectGroup(laptop.ctx, projectId);
+    seedFloor(srv, owner);
+
+    laptop.before = asOfFloor(1);
+    expect(await commitProjectGroup(laptop.ctx, projectId)).toEqual({
+      epoch: 2,
+      keyEpoch: 2
+    });
+    // As the desktop sees it, a co-member sent this Commit and stored no
+    // wraps of this account: only the desktop can wrap key epoch 2 for it.
+    desktop.rewrite = async (path, response) => {
+      if (!/\/mls\/commits(\?|$)/.test(path)) return response;
+      const page = (await response.json()) as {
+        commits: { epoch: number; senderUserId: string | null }[];
+      };
+      for (const commit of page.commits ?? []) {
+        if (commit.epoch === 1) commit.senderUserId = OTHER;
+      }
+      return new Response(JSON.stringify(page), {
+        status: response.status,
+        headers: { 'content-type': 'application/json' }
+      });
+    };
+    srv.db
+      .prepare(
+        'DELETE FROM e2ee_project_keys WHERE user_id = ? AND project_id = ? AND key_epoch = 2'
+      )
+      .run(OWNER, projectId);
+    expect(await commitProjectGroup(laptop.ctx, projectId)).toEqual({
+      epoch: 3,
+      keyEpoch: 3
+    });
+
+    // The desktop still holds K₁ as its current key: its wraps are
+    // refused, and it stops at epoch 2 instead of dropping that epoch.
+    const desktopRef = ref(owner, 'owner_desktop', projectId);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const stopped = await catchUpProjectGroup(desktop.ctx, projectId).catch(
+        (error: unknown) => error
+      );
+      expect(stopped).toBeInstanceOf(ProjectGroupError);
+      expect((stopped as ProjectGroupError).code).toBe('account-key-stale');
+      expect((await desktop.sessions.status(desktopRef)).epoch).toBe(2);
+      expect(keySequences(srv, projectId, 2)).toEqual([]);
+    }
+
+    // It reloads its account key (K₂) and catches up: epoch 2's wraps go
+    // first, then it moves on. (This fixture's wraps all use one key's
+    // bytes; only their labels tell K₁ from K₂.)
+    desktop.ctx = {
+      ...desktop.ctx,
+      account: {
+        ...desktop.ctx.account,
+        currentAccountKey: async () => ({
+          key: new Uint8Array(owner.accountKey),
+          generation: 1,
+          keySequence: 1
+        }),
+        openAccountKey: async () => new Uint8Array(owner.accountKey)
+      }
+    };
+    expect(await catchUpProjectGroup(desktop.ctx, projectId)).toEqual({
+      epoch: 3,
+      keyEpoch: 3
+    });
+    expect(keySequences(srv, projectId, 2)).toEqual([1, 1]);
   });
 });

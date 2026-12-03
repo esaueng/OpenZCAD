@@ -137,6 +137,9 @@ describe('account import sources', () => {
     });
     expect(first.result.failed).toEqual(['text.step']);
     expect(sourceUploadMessage(first.result)).toContain('Use Save to retry');
+    expect(sourceUploadMessage(first.result)).toContain(
+      'Upload failed: text.step — unavailable.'
+    );
     const upload = vi.fn(async () => 'artifact_cloud_text');
     const retry = await archiveAccountImportSources(first.document, {
       loadSourceBytes: async () => new Uint8Array([1, 2, 3, 4]),

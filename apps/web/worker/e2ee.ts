@@ -119,6 +119,21 @@ import {
 } from './e2eeMigrationLease';
 import { PROJECT_MIGRATING_CODE } from '@openzcad/shared';
 import {
+  accountPastFloor,
+  checkPqHeadWraps,
+  checkSeal2Deliveries,
+  checkSeal2Delivery,
+  HISTORICAL_WRAP_CONFLICT_CODE,
+  historicalRetention,
+  historicalRetentionHolds,
+  isPqEntryBytes,
+  currentWrapsDeletion,
+  pastFloorSql,
+  pqExemptRecipients,
+  SEAL_2_TEXT_SQL,
+  SEALED_ACCOUNT_KEY_PURPOSES_SQL
+} from './e2eePqAccountKeys';
+import {
   DEVICE_LAST_USED_ROUTE,
   deviceLastUsedReplacementStatements,
   deviceLastUsedRevocationStatements,
@@ -134,6 +149,7 @@ import {
   isE2eeProjectVersionStorageReady,
   isE2eeReverseStorageReady
 } from '@openzcad/cloudflare-adapters';
+import { iosAppAttestPolicy } from './sessionCredentials';
 
 /**
  * Slice 7-3: the encrypted content routes (documents, versions, revisions,
@@ -182,6 +198,9 @@ export interface E2eeRouteEnv {
   ARTIFACTS?: unknown;
   /** Project rooms, which a migration locks and purges (slice 7-1). */
   PROJECT_ROOM?: unknown;
+  /** The App Attest policy iOS tokens write under (`sessionCredentials`). */
+  IOS_APP_ATTEST_APP_ID?: string;
+  IOS_APP_ATTEST_ENVIRONMENT?: string;
 }
 
 /** The project-storage bucket, as the persistence layer picks it. */
@@ -330,6 +349,11 @@ function parseWraps(value: unknown): E2eeWrapInput[] {
     };
   });
 }
+
+/** The largest read-only approval record before the floor (Seal 1). */
+const MAX_SEALED_APPROVAL_V1_BYTES = 512;
+/** And after it: a Seal 2 account-key record is 1214 bytes. */
+const MAX_SEALED_APPROVAL_BYTES = 2048;
 
 /** Bytes of an AES-KW wrap (`u8 2 | 40 bytes`), as `previous-account-key` makes. */
 const HISTORY_WRAP_BYTES = 41;
@@ -492,6 +516,12 @@ const toSigned = (row: EntryRow): SignedDeviceListEntry => ({
   signature: fromBase64Url(row.signature)
 });
 
+/**
+ * Stores (or replaces) one wrap under `guard`. A replacement never turns a
+ * stored Seal 2 account-key delivery back into a Seal 1 one: whatever was
+ * checked before the batch, K₂'s Seal 2 copy is not overwritten by an
+ * older classical record (ADR-024, Anti-downgrade).
+ */
 function insertWrap(
   db: D1Database,
   userId: string,
@@ -509,7 +539,10 @@ function insertWrap(
        ON CONFLICT (user_id, generation, purpose, target_id) DO UPDATE SET
          key_sequence = excluded.key_sequence,
          wrapped = excluded.wrapped,
-         updated_at = excluded.updated_at`
+         updated_at = excluded.updated_at
+       WHERE NOT (${SEAL_2_TEXT_SQL('e2ee_key_wraps.wrapped')}
+                  AND NOT ${SEAL_2_TEXT_SQL('excluded.wrapped')}
+                  AND e2ee_key_wraps.purpose IN ${SEALED_ACCOUNT_KEY_PURPOSES_SQL})`
     )
     .bind(
       userId,
@@ -537,7 +570,11 @@ function checkCompleteWraps(
 ): void {
   const has = (purpose: E2eeWrapPurpose, targetId: string) =>
     wraps.some((w) => w.purpose === purpose && w.targetId === targetId);
+  // A version 4 head's pending devices and un-migrated targets receive
+  // nothing new: they cannot open a Seal 2 record (ADR-024).
+  const exempt = pqExemptRecipients(head);
   for (const target of head.unlockTargets) {
+    if (exempt.has(target.targetId)) continue;
     if (!has('account-key', target.targetId)) {
       invalid(`The account key is not sealed to ${target.targetId}`);
     }
@@ -551,6 +588,7 @@ function checkCompleteWraps(
     }
   }
   for (const device of head.devices) {
+    if (exempt.has(device.deviceId)) continue;
     if (!has('account-key', device.deviceId)) {
       invalid(`The account key is not sealed to ${device.deviceId}`);
     }
@@ -887,6 +925,8 @@ async function handleSetup(
   });
   const { signed, entryText, signatureText } = signedEntryOf(body);
   const wraps = parseWraps(body.wraps);
+  // An identity that starts at its own PQ floor is delivered by Seal 2 only.
+  if (isPqEntryBytes(signed.entry)) checkSeal2Deliveries(wraps);
   const list = await verifiedChain(identityKey, [signed]);
   if (list.userId !== userId) invalid('The device list is for another user');
   if (list.head.previousIdentityKeyHash !== null) {
@@ -951,6 +991,11 @@ async function handleReplaceIdentity(
       'E2EE_GENERATION_CONFLICT',
       'The encryption identity changed meanwhile. Reload and try again.'
     );
+  }
+  // A switched account (its marker is per user, not per identity) gets
+  // every key of a replacement identity by Seal 2 only.
+  if (isPqEntryBytes(signed.entry) || (await accountPastFloor(db, userId))) {
+    checkSeal2Deliveries(wraps);
   }
   const list = await verifiedChain(identityKey, [signed]);
   if (list.userId !== userId) invalid('The device list is for another user');
@@ -1334,6 +1379,11 @@ async function handleAppend(
       'This device list is full. Replace the recovery key to start a new one.'
     );
   }
+  // From the floor on (and in the floor append itself) every account-key
+  // delivery is a Seal 2 record: K₂ never has a Seal 1 copy (ADR-024).
+  const checkedPastFloor =
+    isPqEntryBytes(signed.entry) || (await accountPastFloor(db, userId));
+  if (checkedPastFloor) checkSeal2Deliveries(wraps);
   const identityKey = fromBase64Url(current.identity_key);
   const before = rows.at(-1)!;
   const incoming = decodeOrRefuse(signed.entry);
@@ -1357,6 +1407,7 @@ async function handleAppend(
       !previous.unlockTargets.some((t) => t.targetId === target.targetId)
   );
   checkWrapTargets(list.head, wraps);
+  checkPqHeadWraps({ previous, head: list.head, rotation, wraps });
   let history: E2eeAccountKeyHistoryInput | null = null;
   if (rotation) {
     checkCompleteWraps(list.head, wraps, { identity: false });
@@ -1429,19 +1480,66 @@ async function handleAppend(
       .filter((revocation) => revocation.kind === 'device')
       .map((revocation) => revocation.id)
   );
+  // The un-migrated credentials' Seal 1 account-key records the floor
+  // names (or named) as historical wraps: kept through this append's
+  // rotation, and for the floor append still the records it hashed.
+  const retention = await historicalRetention(
+    db,
+    userId,
+    current.generation,
+    list.head
+  );
+  const retentionGuard = retention?.guard ?? { sql: '1 = 1', binds: [] };
   const now = new Date().toISOString();
   const entryHash = toHex(list.headHash);
   const auth = db.authorization;
+  // Wraps checked before the floor were checked as Seal 1 deliveries: if
+  // the floor lands before the batch, none of this append may land.
+  const floorState = checkedPastFloor
+    ? { sql: '1 = 1', binds: [] as string[] }
+    : (() => {
+        const past = pastFloorSql(userId);
+        return { sql: `NOT ${past.sql}`, binds: past.binds };
+      })();
+  // Every later statement lands only if this request's own entry insert
+  // did: another request carrying the same signed entry inserts a row with
+  // its own `created_at`, so a delayed duplicate (whose insert changed no
+  // rows) writes nothing on the strength of the other's entry.
   const guard = {
     sql: `EXISTS (SELECT 1 FROM e2ee_device_list_entries
                   WHERE user_id = ? AND generation = ? AND sequence = ?
-                    AND entry_hash = ?) AND ${auth.sql}`,
+                    AND entry_hash = ? AND created_at = ? AND signature = ?)
+          AND ${floorState.sql} AND ${auth.sql}`,
     binds: [
       userId,
       current.generation,
       list.head.sequence,
       entryHash,
+      now,
+      signatureText,
+      ...floorState.binds,
       ...auth.binds
+    ]
+  };
+  // A wrap of this append delivers the account key it was checked
+  // against: the key current before it (a non-rotating append delivers
+  // that key), or the fresh one replacing it (a rotation, which records
+  // that key in the history after its wraps). Once a later rotation
+  // replaced that key, or an identity replacement its generation, a copy
+  // of this request that reaches D1 late delivers a superseded key, so
+  // its wraps land nothing even beside an entry row that matches its own.
+  const checkedKey = {
+    sql: `${guard.sql}
+          AND (SELECT MAX(generation) FROM e2ee_identities WHERE user_id = ?) = ?
+          AND NOT EXISTS (SELECT 1 FROM e2ee_account_key_history
+                          WHERE user_id = ? AND generation = ? AND key_sequence = ?)`,
+    binds: [
+      ...guard.binds,
+      userId,
+      current.generation,
+      userId,
+      current.generation,
+      accountKeySequence(list, previous.sequence)
     ]
   };
   const revokedIds = list.head.revoked.map((r) => r.id);
@@ -1457,7 +1555,8 @@ async function handleAppend(
          WHERE ${auth.sql} AND (SELECT MAX(sequence) FROM e2ee_device_list_entries
                 WHERE user_id = ? AND generation = ?) = ?
            AND (SELECT MAX(generation) FROM e2ee_identities WHERE user_id = ?) = ?
-           AND ${projectsFence.sql} AND ${stagedFence.sql}`
+           AND ${projectsFence.sql} AND ${stagedFence.sql}
+           AND ${retentionGuard.sql} AND ${floorState.sql}`
       )
       .bind(
         userId,
@@ -1474,20 +1573,16 @@ async function handleAppend(
         userId,
         current.generation,
         ...projectsFence.binds,
-        ...stagedFence.binds
+        ...stagedFence.binds,
+        ...retentionGuard.binds,
+        ...floorState.binds
       ),
     ...(rotation
       ? [
           // A rotation replaces every wrap of the old account key, so a
-          // removed device or target keeps none.
-          db
-            .prepare(
-              `DELETE FROM e2ee_key_wraps
-               WHERE user_id = ? AND generation = ?
-                 AND purpose IN ('account-key', 'account-key-approval', 'encryption-key')
-                 AND ${guard.sql}`
-            )
-            .bind(userId, current.generation, ...guard.binds)
+          // removed device or target keeps none. The historical wraps are
+          // not current wraps: they stay (a removed target's go below).
+          currentWrapsDeletion(db, userId, current.generation, retention, guard)
         ]
       : []),
     ...revokedIds.map((id) =>
@@ -1516,7 +1611,7 @@ async function handleAppend(
         list.head.sequence,
         wrap,
         now,
-        guard
+        checkedKey
       )
     ),
     ...(history ? [insertHistory(db, userId, history, now, guard)] : []),
@@ -1545,6 +1640,14 @@ async function handleAppend(
     }
     // Or a record the revoked device staged since the check.
     await refuseIfSigned(db, stagedFence.signed, STAGED_SIGNER_MESSAGE);
+    // Or a historical wrap the floor names, changed since it was hashed.
+    if (!(await historicalRetentionHolds(db, retention))) {
+      refuse(
+        409,
+        HISTORICAL_WRAP_CONFLICT_CODE,
+        'An account key record the floor names changed meanwhile. Reload and try again.'
+      );
+    }
     refuse(
       409,
       'E2EE_DEVICE_LIST_CONFLICT',
@@ -1825,11 +1928,24 @@ async function handleCompleteApproval(
   const sealed =
     body.sealedAccountKey === undefined
       ? null
-      : (bytesField(body.sealedAccountKey, 'sealedAccountKey', { max: 512 }),
+      : (bytesField(body.sealedAccountKey, 'sealedAccountKey', {
+          max: MAX_SEALED_APPROVAL_BYTES
+        }),
         body.sealedAccountKey as string);
   const current = await currentIdentity(db, userId);
   if (!current) {
     refuse(409, 'E2EE_NOT_SET_UP', 'Encryption keys are not set up yet.');
+  }
+  // A read-only approval is an account-key delivery too: Seal 2 only after
+  // the floor, and a Seal 1 record no larger than before it.
+  if (sealed !== null) {
+    if (await accountPastFloor(db, userId)) {
+      checkSeal2Delivery('account-key-approval', sealed, 'sealedAccountKey');
+    } else if (
+      fromBase64Url(sealed).byteLength > MAX_SEALED_APPROVAL_V1_BYTES
+    ) {
+      invalid('sealedAccountKey is too long');
+    }
   }
   const list = await verifiedChain(
     fromBase64Url(current.identity_key),
@@ -2212,7 +2328,8 @@ export async function handleE2eeRequest(
       authorization = await e2eeWriteAuthorization(
         request,
         session,
-        env.AUTH_MODE === 'development' && env.ENVIRONMENT === 'development'
+        env.AUTH_MODE === 'development' && env.ENVIRONMENT === 'development',
+        iosAppAttestPolicy(env)
       );
       if (!authorization)
         refuse(

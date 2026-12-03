@@ -26,6 +26,7 @@ import type {
   UnitSystem
 } from '@openzcad/shared';
 import type { DiagnosticRow } from '../../lib/diagnosticsRows';
+import type { IncomingJob } from '../../lib/importProgress';
 import type { AnyCommand } from '@openzcad/command-system';
 import type { HistoryRowActions } from '../HistoryTimeline';
 import type { ObjectFolderActions } from './ObjectsPanel';
@@ -81,6 +82,12 @@ export interface ModelPanelSource {
    * says its details are incomplete.
    */
   previewPending?: boolean;
+  /**
+   * A file on its way into the project (lib/importProgress incomingJob):
+   * an empty Objects or History list says it is coming rather than inviting
+   * a first step the user has already taken.
+   */
+  incoming?: IncomingJob | null;
   selectedFeatureNodeId: string | null;
   selectedSketchProfileId: string | null;
   selectedBodyIds: string[];

@@ -129,10 +129,11 @@
 
 /* The chrome region the current step points at. Drawn inside its edge: the
    tool rail is exactly as large as the overflow boxes around it, which
-   clipped an outline drawn outside it away entirely. */
+   clipped an outline drawn outside it away entirely. A quiet solid ring:
+   the dashed one read as a drop zone or a broken border around the rail. */
 .tour-target {
-  outline: 2px dashed var(--color-accent);
-  outline-offset: -2px;
+  outline: 1.5px solid color-mix(in srgb, var(--color-accent) 55%, transparent);
+  outline-offset: -1.5px;
 }
 
 /* On narrow screens the workspace stacks and the palette floats over less

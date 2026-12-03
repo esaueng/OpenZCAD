@@ -193,7 +193,7 @@ export interface E2eeShareSnapshotUpload {
   replaces?: string;
 }
 
-/** Frame metadata of `GET /api/e2ee/share/:token`; the payload is the envelope. */
+/** Frame metadata of header-authenticated `GET /api/e2ee/share`; the payload is the envelope. */
 export interface E2eeSharedSnapshotMetadata {
   shareId: string;
   mode: E2eeShareLinkMode;
