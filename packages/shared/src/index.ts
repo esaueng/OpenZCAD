@@ -5657,6 +5657,12 @@ export const ENCRYPTED_PROJECT_SHARING_UNAVAILABLE_CODE =
 /** An account that opted in to encryption may not store new plaintext projects. */
 export const ENCRYPTED_PROJECTS_REQUIRED_CODE = 'ENCRYPTED_PROJECTS_REQUIRED';
 /**
+ * ADR-024 stage (b): an account past its post-quantum floor may not store a
+ * new plaintext project (create, adopt or copy) unless its "Encrypt new
+ * projects" record says off and was stored after the floor. 409.
+ */
+export const E2EE_PQ_ENCRYPTION_REQUIRED_CODE = 'E2EE_PQ_ENCRYPTION_REQUIRED';
+/**
  * End-to-end encryption is the default for this account (E2EE_DEFAULT_ON,
  * ADR-024 Phase 8): a plaintext share link or invitation, or turning
  * "Encrypt new projects" off, is refused with 409 and this code.

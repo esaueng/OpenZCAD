@@ -53,6 +53,8 @@ import {
   PROJECT_INVITATION_RATE_WINDOW_SECONDS,
   PROJECT_MEMBER_CAP,
   EncryptedProjectsRequiredError,
+  PqEncryptionRequiredError,
+  ProjectOwnerGoneError,
   PlaintextProjectFrozenError,
   ProjectMigratingError,
   ProjectNotFoundError,
@@ -3327,7 +3329,8 @@ export class D1R2PersistenceService implements PersistenceService {
           undefined,
           request.document,
           request.sourceArtifactIds,
-          options?.storage
+          options?.storage,
+          options?.plaintextInsertGuard
         ),
         document
       };
@@ -3510,7 +3513,8 @@ export class D1R2PersistenceService implements PersistenceService {
       },
       undefined,
       undefined,
-      request.document ? options?.storage : undefined
+      request.document ? options?.storage : undefined,
+      options?.plaintextInsertGuard
     );
     if (!initialHead.value)
       throw new ArtifactStorageError('The project copy could not be created.');
@@ -8197,6 +8201,13 @@ export class D1R2PersistenceService implements PersistenceService {
        * it, so its admission credits that head (migration 0049).
        */
       replacesHead?: boolean;
+      /**
+       * Runs once the objects to put are known and admitted, before the
+       * first put: it may record them, or refuse the write (#2622).
+       */
+      beforePut?: (
+        objects: readonly { key: string; bytes: number }[]
+      ) => Promise<void>;
     }
   ): Promise<ProjectStorageWrite> {
     const bucket = this.projectStorageBucket();
@@ -8309,7 +8320,16 @@ export class D1R2PersistenceService implements PersistenceService {
       }
     }
 
-    await Promise.all(
+    await options?.beforePut?.([
+      { key: objectKey, bytes: prepared.storedBytes },
+      ...missingAssets.map((asset) => ({
+        key: asset.objectKey,
+        bytes: asset.storedBytes
+      }))
+    ]);
+    // Every put settles before a failure is thrown (#2622): a caller's
+    // cleanup must not run while a sibling put may still land its bytes.
+    const assetPuts = await Promise.allSettled(
       missingAssets.map((asset) =>
         bucket.put(asset.objectKey, Uint8Array.from(asset.storedBody).buffer, {
           httpMetadata: {
@@ -8318,6 +8338,10 @@ export class D1R2PersistenceService implements PersistenceService {
         })
       )
     );
+    const failedPut = assetPuts.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected'
+    );
+    if (failedPut) throw failedPut.reason;
     await bucket.put(objectKey, Uint8Array.from(prepared.storedBody).buffer, {
       httpMetadata: {
         contentType: 'application/json'
@@ -8741,6 +8765,139 @@ export class D1R2PersistenceService implements PersistenceService {
     }
   }
 
+  /**
+   * ADR-024 stage (b), #2622: the objects of a guarded plaintext insert,
+   * recorded as pending (migration 0055) before each is put, each record
+   * admitted only while `guard` (the insert's own condition) holds. A
+   * switch that committed after the Worker's check refuses the write here,
+   * before anything readable reaches R2. One that commits during the
+   * upload refuses the insert, and the records left behind make the
+   * write's own cleanup (`discard`) or, failing that, the scheduled sweep
+   * remove the objects; `settle` requires them still attached and drops
+   * them in the insert's batch, so only a committed insert clears them and
+   * none commits once the sweep took its record. An account with no users
+   * row (erased meanwhile) uploads nothing. Null while migration 0055 is
+   * not installed: the insert guard alone then refuses the row.
+   */
+  private async plaintextUploadRecords(
+    userId: UserId,
+    document: ProjectDocument,
+    guard: { sql: string; bindings: readonly unknown[] }
+  ): Promise<{
+    record(objects: readonly { key: string; bytes: number }[]): Promise<void>;
+    settle(): D1PreparedStatement[];
+    discard(): Promise<void>;
+  } | null> {
+    const db = this.env.DB!;
+    if (!(await isPendingObjectStorageReady(db))) return null;
+    const attempt = `plaintext_${crypto.randomUUID()}`;
+    const recorded: string[] = [];
+    return {
+      record: async (objects) => {
+        for (const object of objects) {
+          const admission = await recordPendingObject(db, {
+            key: object.key,
+            attempt,
+            projectId: document.projectId,
+            ownerUserId: userId,
+            bytes: object.bytes,
+            bucket: 'project-storage',
+            authority: { sql: guard.sql, binds: guard.bindings }
+          });
+          if (admission === 'recorded') {
+            recorded.push(object.key);
+            continue;
+          }
+          await forgetPendingObjects(db, attempt, recorded);
+          recorded.length = 0;
+          if (admission === 'revoked') {
+            throw new PqEncryptionRequiredError();
+          }
+          // No users row (migration 0055 charges each record to one): a
+          // full account erasure finished after this request was
+          // authenticated. Nothing is put untracked (#2622).
+          if (admission === 'owner-gone') {
+            throw new ProjectOwnerGoneError();
+          }
+          throw new ProjectStorageCleanupPendingError();
+        }
+      },
+      settle: () =>
+        recorded.length
+          ? [
+              // Every record still this write's own and attached (#2622),
+              // as the encrypted commits require theirs: once a sweep has
+              // reclaimed an object and settled its record, the batch
+              // aborts (r2_object_not_pending) instead of committing a
+              // head on missing bytes. A commit between the sweep's delete
+              // and its settle is the shared stalled-write race (#2628).
+              db
+                .prepare(
+                  `INSERT INTO r2_pending_objects_required (object_key, attempt)
+                   SELECT value, ? FROM json_each(?)`
+                )
+                .bind(attempt, JSON.stringify(recorded)),
+              db
+                .prepare(
+                  `DELETE FROM r2_pending_objects WHERE attempt = ?
+                     AND object_key IN (SELECT value FROM json_each(?))`
+                )
+                .bind(attempt, JSON.stringify(recorded))
+            ]
+          : [],
+      discard: async () => {
+        const bucket = this.projectStorageBucket();
+        if (!recorded.length || !bucket) return;
+        try {
+          // Under a claim: a row naming a key (a committed write of the
+          // same content-addressed asset) keeps it.
+          const claim = await claimObjectKeysForDelete(db, recorded, {
+            pending: [attempt]
+          });
+          try {
+            const outcome = await claim.deleteObjects(bucket);
+            await forgetPendingObjects(db, attempt, [...outcome.deleted]);
+          } finally {
+            await claim.release();
+          }
+        } catch {
+          // Left pending: the scheduled sweep removes them.
+        }
+      }
+    };
+  }
+
+  /**
+   * What a refused `insertProject` answers. Its plaintext guard writes
+   * storage format 0 for a missing owner as for a closed floor: an account
+   * with no users row was erased meanwhile (401, as its session is gone).
+   * A cleanup claiming one of its asset keys (migration 0050) is the
+   * retryable cleanup answer the client waits out (#2622).
+   */
+  private async insertRefusal(
+    error: unknown,
+    userId: UserId
+  ): Promise<unknown> {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.includes('r2_key_deleting')) {
+      return new ProjectStorageCleanupPendingError();
+    }
+    const mapped = projectQuotaError(
+      error,
+      await this.ownerEntitlements(userId)
+    );
+    if (
+      mapped instanceof PqEncryptionRequiredError &&
+      !(await this.env
+        .DB!.prepare('SELECT 1 AS present FROM users WHERE id = ?')
+        .bind(userId)
+        .first<{ present: number }>())
+    ) {
+      return new ProjectOwnerGoneError();
+    }
+    return mapped;
+  }
+
   /** Writes a freshly built document into `projects` and summarizes the row. */
   private async insertProject(
     userId: UserId,
@@ -8750,9 +8907,26 @@ export class D1R2PersistenceService implements PersistenceService {
     captureInitialHead?: (head: ProjectCopyStoredHead) => void,
     adoptionSource?: ProjectDocument,
     adoptionSourceArtifactIds: readonly string[] = [],
-    storage?: ClientProjectStorage
+    storage?: ClientProjectStorage,
+    plaintextGuard?: { sql: string; bindings: readonly unknown[] }
   ): Promise<ProjectSummary> {
     this.assertDocumentCanBeStored(document);
+    // ADR-024 stage (b), #2618: the caller's condition rides in the insert
+    // itself. When it fails the row's storage format is 0, which its CHECK
+    // refuses, so the statement and its whole batch abort
+    // (`projectQuotaError` names it); a plain WHERE would insert nothing
+    // and leave the batch's other rows behind.
+    const format = plaintextGuard
+      ? {
+          column: ', storage_format',
+          // The owner still exists too (#2622): an erasure that finished
+          // after the request authenticated stores nothing, on every path.
+          value: `, CASE WHEN (${plaintextGuard.sql})
+                   AND EXISTS (SELECT 1 FROM users WHERE id = ?)
+                 THEN 1 ELSE 0 END`,
+          bindings: [...plaintextGuard.bindings, userId]
+        }
+      : { column: '', value: '', bindings: [] as readonly unknown[] };
     // Keep the pre-localization IDs in the atomic insert guard: a discard may
     // win while R2 stores this adoption's new account document. A browser
     // that localized them itself lists them alongside.
@@ -8779,7 +8953,19 @@ export class D1R2PersistenceService implements PersistenceService {
         ]
       : [];
     if (this.projectStorageBucket()) {
-      const write = await this.putProjectStorageObjects(document, { storage });
+      const pending = plaintextGuard
+        ? await this.plaintextUploadRecords(userId, document, plaintextGuard)
+        : null;
+      let write: ProjectStorageWrite;
+      try {
+        write = await this.putProjectStorageObjects(document, {
+          storage,
+          ...(pending ? { beforePut: pending.record } : {})
+        });
+      } catch (error) {
+        await pending?.discard();
+        throw error;
+      }
       const envelope = projectObjectEnvelope(document, write.objectId);
       captureInitialHead?.({
         documentJson: envelope,
@@ -8792,8 +8978,8 @@ export class D1R2PersistenceService implements PersistenceService {
               `INSERT INTO projects
                (id, user_id, name, document_json, document_object_id,
                 document_version, document_bytes, updated_at, status, pinned,
-                sort_order, last_revision_id, revision_count)
-             ${insertGuard ? 'SELECT' : 'VALUES'} ${insertGuard ? '' : '('}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${insertGuard ? '' : ')'}${insertGuard}`
+                sort_order, last_revision_id, revision_count${format.column})
+             ${insertGuard ? 'SELECT' : 'VALUES'} ${insertGuard ? '' : '('}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${format.value}${insertGuard ? '' : ')'}${insertGuard}`
             )
             .bind(
               document.projectId,
@@ -8809,11 +8995,14 @@ export class D1R2PersistenceService implements PersistenceService {
               organization.sortOrder,
               document.revisions.at(-1)?.revisionId ?? null,
               document.revisions.length,
+              ...format.bindings,
               ...discardGuard.bindings
             ),
           this.documentObjectInsert(document.projectId, write, 'committed'),
           ...this.projectAssetStatements(document.projectId, write),
-          ...adoptionStatements
+          ...adoptionStatements,
+          // Committed: its rows name the objects now (#2622).
+          ...(pending?.settle() ?? [])
         ]);
         // At least one: D1 counts trigger writes too (the project's
         // instance, migration 0056), and a refused guard inserts nothing.
@@ -8831,12 +9020,13 @@ export class D1R2PersistenceService implements PersistenceService {
           write
         );
         if (resolution.state !== 'committed') {
+          await pending?.discard();
           if (resolution.state === 'unknown') {
             throw new ProjectObjectStorageError(
               'Cloud project save outcome could not be verified.'
             );
           }
-          throw projectQuotaError(error, await this.ownerEntitlements(userId));
+          throw await this.insertRefusal(error, userId);
         }
       }
       await this.ensureWrittenAssets(write);
@@ -8857,7 +9047,7 @@ export class D1R2PersistenceService implements PersistenceService {
     try {
       const insert = this.env
         .DB!.prepare(
-          `INSERT INTO projects (id, user_id, name, document_json, document_version, document_bytes, updated_at, status, pinned, sort_order) ${insertGuard ? 'SELECT' : 'VALUES'} ${insertGuard ? '' : '('}?, ?, ?, ?, ?, ?, ?, ?, ?, ?${insertGuard ? '' : ')'}${insertGuard}`
+          `INSERT INTO projects (id, user_id, name, document_json, document_version, document_bytes, updated_at, status, pinned, sort_order${format.column}) ${insertGuard ? 'SELECT' : 'VALUES'} ${insertGuard ? '' : '('}?, ?, ?, ?, ?, ?, ?, ?, ?, ?${format.value}${insertGuard ? '' : ')'}${insertGuard}`
         )
         .bind(
           document.projectId,
@@ -8870,6 +9060,7 @@ export class D1R2PersistenceService implements PersistenceService {
           organization.status,
           organization.pinned ? 1 : 0,
           organization.sortOrder,
+          ...format.bindings,
           ...discardGuard.bindings
         );
       if (adoptionStatements.length) {
@@ -8892,7 +9083,7 @@ export class D1R2PersistenceService implements PersistenceService {
           );
       }
     } catch (error) {
-      throw projectQuotaError(error, await this.ownerEntitlements(userId));
+      throw await this.insertRefusal(error, userId);
     }
     return {
       projectId: document.projectId,
@@ -9617,6 +9808,16 @@ function projectQuotaError(
   // Decision D2, enforced by 0031's trigger inside the insert itself.
   if (message.includes('ENCRYPTED_PROJECTS_REQUIRED')) {
     return new EncryptedProjectsRequiredError();
+  }
+  // Migration 0055: the write's pending records were reclaimed by the
+  // sweep before its batch (#2622): nothing committed, a retry uploads anew.
+  if (message.includes('r2_object_not_pending')) {
+    return new ProjectStorageCleanupPendingError();
+  }
+  // #2618: the insert's plaintext guard failed, so it wrote storage format
+  // 0, which no other write does (`insertProject`).
+  if (/CHECK constraint failed:[^\n]*storage_format/.test(message)) {
+    return new PqEncryptionRequiredError();
   }
   if (message.includes('project_account_count_quota')) {
     return new ProjectQuotaError(

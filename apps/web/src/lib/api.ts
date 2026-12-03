@@ -66,6 +66,7 @@ import {
   accountServerSettings,
   createId,
   compareProjectSummaries,
+  E2EE_PQ_ENCRYPTION_REQUIRED_CODE,
   ENCRYPTED_PROJECTS_REQUIRED_CODE,
   holdsOnlyAccountServerSettings,
   SETTINGS_ENCRYPTION_REQUIRED_CODE,
@@ -86,12 +87,17 @@ import type * as EncryptedProjectsModule from './e2ee/encryptedProjects';
 import { localStoragePreferencePins } from './e2ee/preferencePins';
 import {
   contentFreeCreate,
+  installNewProjectGate,
   installProjectWriteGate,
+  newPlaintextProject,
   projectRequest,
   type AssistantSendConsent,
+  type NewPlaintextProject,
+  type NewProjectCheck,
   type ProjectRequestContext,
   type ProjectWriteCheck
 } from './projectWriteGate';
+import { isPqSwitchedAccount, pqFloorMarkers } from './e2ee/pqFloorMarker';
 import { assistantGrantCurrent } from './e2ee/assistantConsentGrants';
 import {
   localStorageEncryptedProjectPins,
@@ -766,6 +772,39 @@ const checkProjectSend: ProjectWriteCheck = ({
 installProjectWriteGate(checkProjectSend);
 
 /**
+ * A plaintext create, adoption or copy refused because the account is past
+ * its post-quantum floor (ADR-024 stage (b), #2618): by the send gate here,
+ * or by the Worker with the same code.
+ */
+export function pqEncryptionRequiredError(): ApiError {
+  return new ApiError(
+    409,
+    'This account now uses post-quantum end-to-end encryption, so nothing was sent without encryption. Try again to create it encrypted, or unlock encryption in Settings › Encryption.',
+    E2EE_PQ_ENCRYPTION_REQUIRED_CODE
+  );
+}
+
+/**
+ * The gate's check of a plaintext create, adoption or copy, immediately
+ * before it is sent (#2618). The account's floor may have been recorded,
+ * in this tab or another, after its sender decided (during storage
+ * preparation, or the library preference read). Only a decision that
+ * already knew the floor and verified the account's post-floor "off" sends
+ * plaintext then. A request whose sender did not name its account (the
+ * session could not be read) or declared nothing is refused outright:
+ * nothing says which account's floor applies.
+ */
+const checkNewPlaintextProject: NewProjectCheck = (decided) => {
+  if (!decided?.userId) throw preferenceUnverified();
+  if (decided.afterFloor) return;
+  if (pqFloorMarkers().load(decided.userId) !== null) {
+    throw pqEncryptionRequiredError();
+  }
+};
+
+installNewProjectGate(checkNewPlaintextProject);
+
+/**
  * A request carrying the project's content in plaintext, and that of any
  * `sources` it came from (`projectRequest`).
  */
@@ -1182,20 +1221,53 @@ async function readOptionalJson(
  * account's copy; an older Worker or a static host reads as no.
  */
 export async function encryptsNewProjects(): Promise<boolean> {
-  const { isPqSwitchedAccount } = await import('./e2ee/pqFloorMarker');
+  return (await newProjectsAnswer()).encrypt;
+}
+
+/**
+ * `encryptsNewProjects`, with what a plaintext answer decided of the
+ * account's floor, for the send gate to check again (`NewPlaintextProject`).
+ */
+async function newProjectsAnswer(): Promise<{
+  readonly encrypt: boolean;
+  readonly decided: NewPlaintextProject;
+}> {
   const decision = await newProjectsDecision();
-  // ADR-024 stage (b), enforced here and only here: once this browser
-  // knows the account's post-quantum floor, nothing short of a record
-  // verified under a post-floor key saying "off" yields plaintext. Unset,
-  // unverified or anything else encrypts (or refuses, above). The floor is
-  // read again after the last await: another tab may have recorded it
-  // while the preference was read, and an "off" then counts only when the
-  // floor was known before the read (so the current key verified it).
-  const switchedNow =
-    decision.switched ||
-    (decision.userId !== null && isPqSwitchedAccount(decision.userId));
-  if (switchedNow && !(decision.switched && decision.verifiedOff)) return true;
-  return decision.encrypt;
+  const decided = {
+    userId: decision.userId,
+    afterFloor: decision.switched && decision.verifiedOff
+  };
+  // ADR-024 stage (b): once this browser knows the account's post-quantum
+  // floor, nothing short of a record verified under a post-floor key
+  // saying "off" yields plaintext. Unset, unverified or anything else
+  // encrypts (or refuses, above). The floor is read again after the last
+  // await: another tab may have recorded it while the preference was read,
+  // and an "off" then counts only when the floor was known before the read
+  // (so the current key verified it). The send gate asks once more
+  // immediately before a plaintext create leaves, and the Worker refuses
+  // one for a switched account whatever this browser decided (#2618).
+  // Without the session nothing names the account whose floor to ask: a
+  // plaintext answer stays an answer for what is not a new project (a
+  // settings save), and the send gate refuses a plaintext create, adoption
+  // or copy that names no account (#2618).
+  if (decision.userId === null) return { encrypt: decision.encrypt, decided };
+  const switchedNow = decision.switched || isPqSwitchedAccount(decision.userId);
+  if (switchedNow && !decided.afterFloor) return { encrypt: true, decided };
+  return { encrypt: decision.encrypt, decided };
+}
+
+/**
+ * A plaintext answer for a new project (create, adoption or copy) must name
+ * the account it was decided for: without the session nothing says whether
+ * that account switched, so nothing is sent (#2618). The send gate refuses
+ * the same; `encryptsNewProjects` alone does not, so a settings save still
+ * goes out without the session (#2622).
+ */
+function plaintextNamesAccount<
+  T extends { readonly encrypt: boolean; readonly decided: NewPlaintextProject }
+>(answer: T): T {
+  if (!answer.encrypt && !answer.decided.userId) throw preferenceUnverified();
+  return answer;
 }
 
 /**
@@ -1218,9 +1290,7 @@ async function newProjectsDecision(): Promise<{
   const pinnedOptIn = userId !== null && (await pins.optedIn(userId));
   // ADR-024 stage (b): once this browser knows the account's post-quantum
   // floor, only a record verified under a post-floor key may say "off".
-  const switched =
-    userId !== null &&
-    (await import('./e2ee/pqFloorMarker')).isPqSwitchedAccount(userId);
+  const switched = userId !== null && isPqSwitchedAccount(userId);
   // A deployment-wide requirement overrides the beta opt-in. Choose the
   // encrypted path before any plaintext request; locked keys or inconsistent
   // availability must fail there instead of sending a document first.
@@ -1233,7 +1303,8 @@ async function newProjectsDecision(): Promise<{
   if (config?.defaultOn === true) return answer(true);
   if (config?.enabled !== true || config.projectsEnabled !== true) {
     // Unreadable or unavailable is not an answer for a switched account:
-    // refuse to create rather than create it in plaintext.
+    // refuse to create rather than create it in plaintext. Without the
+    // session the send gate refuses a plaintext new project (#2618).
     if (pinnedOptIn || switched) throw preferenceUnverified();
     return answer(false);
   }
@@ -1266,6 +1337,18 @@ async function newProjectsDecision(): Promise<{
       if (state.kind === 'verified') {
         verified = state.encryptNewProjects;
         verifiedOff = !state.encryptNewProjects;
+        // After the floor an "off" counts only when it names its key and
+        // verified under the current one (#2618): the Worker stores a
+        // plaintext project only for that one, and nothing is sent for it
+        // to refuse. Any other encrypts until it is MAC'd again.
+        if (
+          switched &&
+          verifiedOff &&
+          (state.accountKey === undefined || state.olderKey === true)
+        ) {
+          verified = true;
+          verifiedOff = false;
+        }
       }
       // No record anywhere, and none pinned (that would be a rollback).
       else if (state.kind === 'unset') verified = false;
@@ -1313,24 +1396,36 @@ async function newProjectsDecision(): Promise<{
  * reading as no.
  */
 export async function encryptsAccountLibrary(): Promise<boolean> {
-  if (await encryptsNewProjects()) return true;
+  return (await accountLibraryAnswer()).encrypt;
+}
+
+/** `encryptsAccountLibrary`, with its `newProjectsAnswer` decision. */
+async function accountLibraryAnswer(): Promise<{
+  readonly encrypt: boolean;
+  readonly decided: NewPlaintextProject;
+}> {
+  const answer = await newProjectsAnswer();
+  if (answer.encrypt) return answer;
+  const library = (encrypt: boolean) => ({ encrypt, decided: answer.decided });
   // The preferences route answers first, and a yes from it always stands:
   // the general config can only decide when that route gives no answer. The
   // Worker answers it (with the library rule) even while encrypted projects
   // are closed to the account, so asking logs no failed request.
   const stored = await readJsonAnswer('/api/e2ee/project-preferences');
-  if (stored.kind === 'ok') return stored.body.libraryEncrypted === true;
+  if (stored.kind === 'ok') {
+    return library(stored.body.libraryEncrypted === true);
+  }
   const config = await readJsonAnswer('/api/e2ee/config');
   if (config.kind === 'ok') {
     if (config.body.enabled === true && config.body.projectsEnabled === true) {
       throw preferenceUnverified();
     }
-    return false;
+    return library(false);
   }
   // Only a Worker that has no encryption routes at all reads as no. One that
   // cannot be reached, errors or answers something else could be hiding an
   // encrypted library, and `encryptsNewProjects` reads it as no too.
-  if (config.kind === 'absent') return false;
+  if (config.kind === 'absent') return library(false);
   throw preferenceUnverified();
 }
 
@@ -2103,21 +2198,23 @@ export const api = {
       );
     };
     // A device document too: the encrypted store refuses it without sending.
-    if (await encryptsNewProjects()) {
+    const answer = plaintextNamesAccount(await newProjectsAnswer());
+    if (answer.encrypt) {
       return encrypted();
     }
     // The new project's own document, in plaintext; a create without one
-    // has the account build it, and sends no project's content.
+    // has the account build it, and sends no project's content. Either way
+    // the account's post-quantum floor is asked again at the send (#2618).
     const created = payload.initialDocument ?? payload.document;
     try {
-      const init: RequestInit = {
+      const init = newPlaintextProject(answer.decided, {
         method: 'POST',
         body: JSON.stringify(
           payload.initialDocument
             ? await withSplitStorage(payload, 'initialDocument')
             : payload
         )
-      };
+      });
       return await requestJson<CreateProjectResponse>(
         '/api/projects',
         created ? plaintextOf(created.projectId, init) : contentFreeCreate(init)
@@ -2126,7 +2223,8 @@ export const api = {
       if (
         !payload.document &&
         error instanceof ApiError &&
-        error.code === ENCRYPTED_PROJECTS_REQUIRED_CODE
+        (error.code === ENCRYPTED_PROJECTS_REQUIRED_CODE ||
+          error.code === E2EE_PQ_ENCRYPTION_REQUIRED_CODE)
       ) {
         return encrypted();
       }
@@ -2164,7 +2262,9 @@ export const api = {
     const prepared = normalized.editHistory
       ? normalizeDocumentHistory(document, normalized)
       : normalized;
-    const send = async (): Promise<CreateProjectResponse> => {
+    const send = async (
+      decided: NewPlaintextProject
+    ): Promise<CreateProjectResponse> => {
       const adopted = adoptProjectDocument(
         reidentifyProjectDocument(prepared, toProjectId(createId('proj'))),
         ownerUserId,
@@ -2172,23 +2272,26 @@ export const api = {
       );
       return requestJson<CreateProjectResponse>(
         '/api/projects',
-        plaintextOf(prepared.projectId, {
-          method: 'POST',
-          body: JSON.stringify(
-            await withSplitStorage(
-              {
-                name: prepared.name,
-                adoptionProtocolVersion: 2,
-                localProjectId: prepared.projectId,
-                ...(options.sourceArtifactIds?.length
-                  ? { sourceArtifactIds: options.sourceArtifactIds }
-                  : {}),
-                document: withoutDerivedProjection(adopted)
-              },
-              'document'
+        plaintextOf(
+          prepared.projectId,
+          newPlaintextProject(decided, {
+            method: 'POST',
+            body: JSON.stringify(
+              await withSplitStorage(
+                {
+                  name: prepared.name,
+                  adoptionProtocolVersion: 2,
+                  localProjectId: prepared.projectId,
+                  ...(options.sourceArtifactIds?.length
+                    ? { sourceArtifactIds: options.sourceArtifactIds }
+                    : {}),
+                  document: withoutDerivedProjection(adopted)
+                },
+                'document'
+              )
             )
-          )
-        })
+          })
+        )
       );
     };
     // An account that encrypts new projects (decision D2) is never sent
@@ -2215,18 +2318,22 @@ export const api = {
     // A minted id that already names a project is a one-in-2^122 collision:
     // mint another once rather than failing the save.
     const adopt = async (
-      encrypted: boolean,
+      decided: NewPlaintextProject | null,
       retried = false
     ): Promise<CreateProjectResponse> => {
       try {
-        return encrypted ? await sendEncrypted() : await send();
+        return decided === null ? await sendEncrypted() : await send(decided);
       } catch (error) {
         if (!(error instanceof ApiError)) throw error;
-        if (!encrypted && error.code === ENCRYPTED_PROJECTS_REQUIRED_CODE) {
-          return adopt(true, retried);
+        if (
+          decided !== null &&
+          (error.code === ENCRYPTED_PROJECTS_REQUIRED_CODE ||
+            error.code === E2EE_PQ_ENCRYPTION_REQUIRED_CODE)
+        ) {
+          return adopt(null, retried);
         }
         if (error.code === 'PROJECT_ID_TAKEN' && !retried) {
-          return adopt(encrypted, true);
+          return adopt(decided, true);
         }
         throw error;
       }
@@ -2235,13 +2342,16 @@ export const api = {
     // or its carried requirement first (a copy of an encrypted project),
     // then the library rule, not the opt-in alone: a device project can be a
     // copy of an encrypted one ("Keep both", recovery), which must not reach
-    // the account as plaintext because the account never opted in.
-    const encrypts = async (): Promise<boolean> => {
+    // the account as plaintext because the account never opted in. Null
+    // encrypts; otherwise the plaintext decision, which the send gate checks
+    // against the account's floor again (#2618).
+    const decide = async (): Promise<NewPlaintextProject | null> => {
       requireProjectWritable(prepared.projectId);
-      if (encryptionRequired(prepared.projectId)) return true;
-      return encryptsAccountLibrary();
+      if (encryptionRequired(prepared.projectId)) return null;
+      const answer = plaintextNamesAccount(await accountLibraryAnswer());
+      return answer.encrypt ? null : answer.decided;
     };
-    return encrypts().then((encrypted) => adopt(encrypted));
+    return decide().then((decided) => adopt(decided));
   },
   loadProject: (projectId: string) =>
     byFormat(
@@ -2295,7 +2405,8 @@ export const api = {
         })
       );
     }
-    if (await encryptsNewProjects()) {
+    const answer = plaintextNamesAccount(await newProjectsAnswer());
+    if (answer.encrypt) {
       throw new ApiError(
         409,
         'This account requires encrypted copies. Encrypt the source project first, or save a device copy to your account.',
@@ -2315,17 +2426,33 @@ export const api = {
             importSources: options.importSources ?? []
           })
     };
+    // The account's post-quantum floor is asked again at the send (#2618).
     return requestJson<DuplicateProjectResponse>(
       `/api/projects/${encodeURIComponent(projectId)}/duplicate`,
-      plaintextOf(projectId, {
-        method: 'POST',
-        body: JSON.stringify(
-          request.document
-            ? await withSplitStorage(request, 'document')
-            : request
-        )
-      })
-    );
+      plaintextOf(
+        projectId,
+        newPlaintextProject(answer.decided, {
+          method: 'POST',
+          body: JSON.stringify(
+            request.document
+              ? await withSplitStorage(request, 'document')
+              : request
+          )
+        })
+      )
+    ).catch((error: unknown) => {
+      if (
+        error instanceof ApiError &&
+        error.code === E2EE_PQ_ENCRYPTION_REQUIRED_CODE
+      ) {
+        throw new ApiError(
+          409,
+          'This account now uses post-quantum end-to-end encryption, so copies are encrypted. Nothing was sent without encryption. Encrypt the source project first, or save a device copy to your account.',
+          E2EE_PQ_ENCRYPTION_REQUIRED_CODE
+        );
+      }
+      throw error;
+    });
   },
   /** The project's retained save states, newest first, without documents. */
   listRevisions: (projectId: string) =>

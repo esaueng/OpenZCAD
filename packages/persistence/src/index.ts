@@ -399,6 +399,7 @@ export {
   EncryptedProjectSharingError,
   EncryptedProjectsRequiredError,
   PlaintextProjectFrozenError,
+  PqEncryptionRequiredError,
   isPlaintextStorageFormat,
   ProjectFormatUnsupportedError,
   ProjectMigratingError
@@ -499,6 +500,18 @@ export class ProjectStorageCleanupPendingError extends Error {
   constructor() {
     super('Freeing space from earlier saves. Try again in a moment.');
     this.name = 'ProjectStorageCleanupPendingError';
+  }
+}
+
+/**
+ * The account a write was admitted for no longer exists: a full erasure
+ * finished after the request was authenticated (#2622). Nothing was
+ * stored; the session is gone with the account.
+ */
+export class ProjectOwnerGoneError extends Error {
+  constructor() {
+    super('Sign in again to save this project.');
+    this.name = 'ProjectOwnerGoneError';
   }
 }
 
@@ -621,6 +634,14 @@ export interface ProjectWriteOptions {
    * source. Read by `duplicateProject` only.
    */
   sealedShelfState?: boolean;
+  /**
+   * A condition the plaintext project insert carries in its own statement
+   * (ADR-024 stage (b), #2618): when it does not hold as the row is
+   * written, the insert aborts with everything written beside it and the
+   * store throws `PqEncryptionRequiredError`. Read by `createProject` and
+   * `duplicateProject` on a database with migration 0031.
+   */
+  plaintextInsertGuard?: { sql: string; bindings: readonly unknown[] };
 }
 
 /** A project as a caller listed it: its id and its instance (migration 0056). */

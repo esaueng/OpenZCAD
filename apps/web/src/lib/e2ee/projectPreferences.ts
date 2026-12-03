@@ -19,14 +19,24 @@
  * "off" is refused as unverified with `encryptByDefault`, so new projects
  * are encrypted until the user chooses again. The switch itself MACs the
  * record under K₂ (`resealProjectPreference`), so this is rare.
+ *
+ * After the floor every record this browser writes names the account key
+ * it is MAC'd under (version 2, #2618), and the Worker refuses one that
+ * does not name the current post-floor key: a tab still holding K₁ cannot
+ * store an "off" by accident. New projects are created in plaintext only
+ * for an "off" that names its key and verified under the current one
+ * (`api.ts`); a version 1 record found after the floor is MAC'd again.
  */
 import {
+  accountKeyCommitment,
   accountKeySequences,
   encodeProjectPreferences,
   fromBase64Url,
   macProjectPreferences,
   openProjectPreferences,
-  toBase64Url
+  toBase64Url,
+  toHex,
+  type ProjectPreferencesAccountKey
 } from '@openzcad/crypto';
 import { attachSendCheck, sendingWith } from '../sendChecks';
 import type {
@@ -38,7 +48,7 @@ import type {
 import { desktopFetch } from '../desktopBridge';
 import type { E2eeContext } from './accountKeys';
 import { E2eeApiError } from './e2eeApi';
-import { floorSequenceOf } from './pqFloorMarker';
+import { floorSequenceOf, isPqSwitchedAccount } from './pqFloorMarker';
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -116,11 +126,54 @@ export interface ProjectPreferenceContext {
    */
   readonly olderAccountKeys?: () => AsyncIterable<OlderAccountKey>;
   /**
+   * Which key `accountKey` is, `{generation, keySequence}`, named by every
+   * record written after the account's post-quantum floor (#2618); null
+   * when it is not the account's current key. The post-quantum switch
+   * passes K₂'s; otherwise this page's verified account answers it.
+   */
+  readonly accountKeyId?: () => Promise<ProjectPreferencesAccountKey | null>;
+  /**
    * The key operation's guard, when one runs this (the switch's reseal):
    * checked before each request and before the account key MACs a record,
    * so a lock meanwhile sends nothing. It throws to end the operation.
    */
   readonly assertActive?: () => void;
+}
+
+/** The post-floor record write when `accountKey` is not the current key. */
+export const PQ_PREFERENCE_KEY_STALE_CODE = 'E2EE_PQ_PREFERENCE_KEY_STALE';
+
+/**
+ * Which key the verified account holds as current, if it is `accountKey`:
+ * its commitment is the one the verified device list's head names. Null
+ * otherwise, or when the account cannot be read. This page's key context
+ * by default, as for `olderAccountKeys`.
+ */
+export async function currentAccountKeyId(
+  userId: string,
+  accountKey: Uint8Array,
+  e2ee?: E2eeContext
+): Promise<ProjectPreferencesAccountKey | null> {
+  try {
+    const accountKeys = await import('./accountKeys');
+    const state = await accountKeys.loadEncryption(
+      e2ee ?? (await pageKeyContext(userId))
+    );
+    if (state.kind !== 'ready' || !state.account.unlocked) return null;
+    const list = state.account.list;
+    if (
+      toHex(await accountKeyCommitment(accountKey)) !==
+      toHex(list.head.accountKeyCommitment)
+    ) {
+      return null;
+    }
+    const keySequence = accountKeySequences(list).at(-1);
+    return keySequence === undefined
+      ? null
+      : { generation: state.account.generation, keySequence };
+  } catch {
+    return null;
+  }
 }
 
 export interface OlderAccountKey {
@@ -281,6 +334,10 @@ export type ProjectPreferenceState =
       readonly kind: 'verified';
       readonly encryptNewProjects: boolean;
       readonly sequence: number;
+      /** The account key a version 2 record names (#2618). */
+      readonly accountKey?: ProjectPreferencesAccountKey;
+      /** Verified only under a key older than the current one. */
+      readonly olderKey?: true;
     }
   | {
       readonly kind: 'refused';
@@ -415,7 +472,9 @@ async function checkOpened(
   return {
     kind: 'verified',
     encryptNewProjects: opened.encryptNewProjects,
-    sequence: opened.sequence
+    sequence: opened.sequence,
+    ...(opened.accountKey ? { accountKey: opened.accountKey } : {}),
+    ...(older ? { olderKey: true as const } : {})
   };
 }
 
@@ -452,7 +511,12 @@ async function loadOwnedProjectPreference(
         };
   }
   const { state, underOlderKey } = await verifyRecord(ctx, preference, pinned);
-  if (!underOlderKey || state.kind !== 'verified') return state;
+  if (state.kind !== 'verified') return state;
+  // After the floor a record names its key (#2618): one that does not was
+  // written by an older build or before the switch, and is MAC'd again.
+  const unnamed =
+    state.accountKey === undefined && isPqSwitchedAccount(ctx.userId);
+  if (!underOlderKey && !unnamed) return state;
   // Verified under a key a rotation replaced: MAC it under the current
   // one now. A write that fails (another tab won, offline, a read-only
   // device) leaves the verified state, and the next load tries again.
@@ -522,10 +586,25 @@ async function saveOwnedProjectPreference(
 ): Promise<ProjectPreferenceState> {
   const pinned = await ctx.pins.read(ctx.userId);
   const sequence = Math.max(pinned ?? 0, floor) + 1;
+  // After the floor the record names the key it is MAC'd under, which must
+  // be the current one: the Worker refuses any other (#2618).
+  let accountKey: ProjectPreferencesAccountKey | null | undefined;
+  if (ctx.accountKeyId) accountKey = await ctx.accountKeyId();
+  else if (isPqSwitchedAccount(ctx.userId)) {
+    accountKey = await currentAccountKeyId(ctx.userId, ctx.accountKey);
+  }
+  if (accountKey === null) {
+    throw new E2eeApiError(
+      409,
+      'This page holds an account key that is no longer current, so the setting was not saved. Reload, then choose it again.',
+      PQ_PREFERENCE_KEY_STALE_CODE
+    );
+  }
   const record = encodeProjectPreferences({
     userId: ctx.userId,
     encryptNewProjects,
-    sequence
+    sequence,
+    ...(accountKey ? { accountKey } : {})
   });
   ctx.assertActive?.();
   const mac = await macProjectPreferences(ctx.accountKey, record);

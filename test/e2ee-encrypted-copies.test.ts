@@ -1061,6 +1061,12 @@ describe('plaintext projects', () => {
           !/sqlite_master|pragma_table_info/.test(sql) &&
           // Decision D2's check of the opt-in, as before this slice.
           !/FROM e2ee_project_preferences/.test(sql) &&
+          // #2618: whether the account has a post-quantum floor, read by
+          // the check and carried by the insert's guard and (#2622) by the
+          // pending record its upload takes first; reads, no writes.
+          !/^\s*(SELECT 1 AS past WHERE|INSERT INTO (projects|r2_pending_objects)\b)[\s\S]*\(SELECT 1 FROM e2ee_device_list_entries\s+WHERE user_id = \? AND substr\(entry, 1, 5\) = \?\)/.test(
+            sql
+          ) &&
           // The one storage allowance (migration 0049) measures encrypted
           // envelopes and excludes staged plaintext: reads, no writes.
           !/^\s*SELECT[\s\S]*(e2ee_decrypt_staged_projects|SUM\(v\.envelope_bytes\))/.test(

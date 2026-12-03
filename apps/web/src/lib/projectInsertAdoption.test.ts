@@ -83,7 +83,9 @@ const network = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       document
     });
   }
-  return Response.json({ enabled: false });
+  // The session names its account: without one nothing new is created in
+  // plaintext (#2618).
+  return Response.json({ enabled: false, userId: ACCOUNT });
 });
 
 beforeEach(() => {

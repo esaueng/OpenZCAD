@@ -33,6 +33,7 @@
 
 import {
   accountKeyCommitment,
+  accountKeySequence,
   accountKeySequences,
   deviceListEntryHash,
   exportPrivateKey,
@@ -1376,9 +1377,19 @@ export async function commitPqSwitch(
         await exportPrivateKey(keys.encryption.privateKey),
         false
       );
+      // K₂ as the floor entry introduced it: the reloaded list may already
+      // show a later rotation (K₃), whose commitment and key sequence do not
+      // name the bytes this switch staged (#2622).
+      const floorAt = list.entries.findIndex(
+        ({ entry }) => entry.sequence === staged.entry.sequence
+      );
+      const k2Id = {
+        generation: account.generation,
+        keySequence: accountKeySequence(list, floorAt)
+      };
       const cachedK2: UnlockedAccount = {
         generation: account.generation,
-        commitment: toHex(list.head.accountKeyCommitment),
+        commitment: toHex(staged.entry.accountKeyCommitment),
         accountKey: new Uint8Array(keys.accountKey),
         encryptionPrivateKey
       };
@@ -1406,6 +1417,7 @@ export async function commitPqSwitch(
         keys.previousKey,
         keys.accountKey,
         options.preferences,
+        k2Id,
         requireSessionAfterFloor
       );
       const summary = summaryOf(account, keys, staged);
@@ -1481,12 +1493,16 @@ async function seedRepairs(
   return repairs;
 }
 
-/** `resealProjectPreference` from K₁ to K₂; never throws. */
+/**
+ * `resealProjectPreference` from K₁ to K₂; never throws. The record names
+ * K₂ (`accountKeyId`, #2618): the floor entry introduces it.
+ */
 async function resealPreferenceAtFloor(
   userId: string,
   previousKey: Bytes,
   accountKey: Bytes,
   preferences: CommitPqSwitchOptions['preferences'],
+  accountKeyId: { generation: number; keySequence: number },
   assertActive: () => void
 ): Promise<void> {
   if (preferences === null) return;
@@ -1496,6 +1512,7 @@ async function resealPreferenceAtFloor(
       {
         userId,
         accountKey,
+        accountKeyId: async () => accountKeyId,
         api: preferences?.api ?? module.createProjectPreferenceApi(),
         pins: preferences?.pins ?? module.localStoragePreferencePins(),
         // A lock meanwhile sends nothing (the caller then drops its keys).
