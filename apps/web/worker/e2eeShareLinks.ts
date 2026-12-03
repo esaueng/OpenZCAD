@@ -2,7 +2,7 @@
  * Share links of end-to-end encrypted projects (ADR-024 Phase 5, slice
  * 5-10; roadmap L11; migration 0040), under `/api/e2ee/projects/:id/
  * share-links…`, `/api/e2ee/share-delegation` and the anonymous
- * `GET /api/e2ee/share/:token`.
+ * `GET /api/e2ee/share` with `x-openzcad-share-token`.
  *
  * Which links are active is project state, inside the encrypted, signed
  * document (owner-signed grants and permanent tombstones): the Worker keeps
@@ -36,11 +36,11 @@
  * serve a plaintext project, and answers every other case (unknown or
  * revoked token, nothing published yet, a trashed project, the owner's
  * sharing switched off, the flags or the migration missing) with one
- * opaque 404. The plaintext `/api/share/:token` route is untouched and
+ * opaque 404. The plaintext `/api/share` route is untouched and
  * keeps refusing format 2.
  *
- * The anonymous blob route (slice 5-11), `GET /api/e2ee/share/:token/
- * blobs/:blobId`, serves the owner's ciphertext of a content blob that the
+ * The anonymous blob route (slice 5-11), `GET /api/e2ee/share/blobs/:blobId`
+ * with the capability header, serves the owner's ciphertext of a content blob that the
  * link's current snapshot names in its header, behind the same gates.
  *
  * Served by `handleE2eeRequest` after the key rollout gate and, for writes,
@@ -1721,13 +1721,8 @@ async function servedLink(
   rawToken: string,
   kind: 'blob' | 'snapshot' = 'snapshot'
 ): Promise<ServedBlobLink | ServedLink | null> {
-  let token: string;
-  try {
-    token = decodeURIComponent(rawToken);
-  } catch {
-    return null;
-  }
-  if (!TOKEN.test(token)) return null;
+  if (!TOKEN.test(rawToken)) return null;
+  const token = rawToken;
   if (
     !(await isProjectStorageFormatReady(db)) ||
     !(await isE2eeProjectGroupStorageReady(db)) ||
@@ -1812,8 +1807,8 @@ function anonymousNotFound(): Response {
 }
 
 /**
- * `GET /api/e2ee/share/:token`, anonymous: the capability token in the path
- * is the whole authorization. `open` is the deployment's decision (the
+ * `GET /api/e2ee/share`, anonymous: the capability header is the whole
+ * authorization. `open` is the deployment's decision (the
  * E2EE_PROJECTS_ENABLED flag and the global sharing rollout); anything that
  * cannot be served is one opaque 404, as on the plaintext route.
  */
@@ -2003,7 +1998,7 @@ export interface SharedBlobBucket {
 }
 
 /**
- * `GET /api/e2ee/share/:token/blobs/:blobId`, anonymous (slice 5-11): the
+ * `GET /api/e2ee/share/blobs/:blobId`, anonymous (slice 5-11): the
  * ciphertext of one content blob the link's current snapshot names, the
  * owner's own bytes for that project, unchanged. The token goes through
  * every gate of the snapshot route (`servedLink`); the blob id must be one

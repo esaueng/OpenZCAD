@@ -310,12 +310,11 @@ describe('plaintext share-link reads', () => {
     }
   );
 
-  it('keep the token out of the storage-failure log line', async () => {
+  it('does not reach storage for a retired project capability URL', async () => {
     const { env } = hostedEnv();
-    vi.spyOn(
-      D1R2PersistenceService.prototype,
-      'loadSharedProjectByTokenHash'
-    ).mockRejectedValue(new ProjectObjectStorageError('R2 read failed.'));
+    const loaded = vi
+      .spyOn(D1R2PersistenceService.prototype, 'loadSharedProjectByTokenHash')
+      .mockRejectedValue(new ProjectObjectStorageError('R2 read failed.'));
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
     const response = await worker.fetch(
       new Request(`https://example.com/api/share/${SHARE_TOKEN}`, {
@@ -323,21 +322,16 @@ describe('plaintext share-link reads', () => {
       }),
       env
     );
-    expect(response.status).toBe(503);
-    expect(logged).toHaveBeenCalled();
-    const output = JSON.stringify(
-      logged.mock.calls.map((call) => call.map(String))
-    );
-    expect(output).not.toContain(SHARE_TOKEN);
-    expect(output).toContain('/api/share/:redacted');
+    expect(response.status).toBe(404);
+    expect(loaded).not.toHaveBeenCalled();
+    expect(logged).not.toHaveBeenCalled();
   });
 
-  it('keep the token out of the unhandled-error log line', async () => {
+  it('does not reach asset storage for a retired capability URL', async () => {
     const { env } = hostedEnv();
-    vi.spyOn(
-      D1R2PersistenceService.prototype,
-      'loadSharedProjectAsset'
-    ).mockRejectedValue(new Error('unexpected'));
+    const loaded = vi
+      .spyOn(D1R2PersistenceService.prototype, 'loadSharedProjectAsset')
+      .mockRejectedValue(new Error('unexpected'));
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
     const response = await worker.fetch(
       new Request(
@@ -346,10 +340,9 @@ describe('plaintext share-link reads', () => {
       ),
       env
     );
-    expect(response.status).toBe(500);
-    const output = JSON.stringify(logged.mock.calls);
-    expect(output).not.toContain(SHARE_TOKEN);
-    expect(output).toContain('/api/share/:redacted/assets/asset-1');
+    expect(response.status).toBe(404);
+    expect(loaded).not.toHaveBeenCalled();
+    expect(logged).not.toHaveBeenCalled();
   });
 });
 
@@ -1041,7 +1034,7 @@ describe('plaintext share-link loads', () => {
 });
 
 describe('share-link reads with the token in a header', () => {
-  it('serve the shared project exactly as the path form, with no token in the URL', async () => {
+  it('serves the header form and retires the logged path capability', async () => {
     const loaded = vi
       .spyOn(D1R2PersistenceService.prototype, 'loadSharedProjectByTokenHash')
       .mockResolvedValue(null);
@@ -1063,8 +1056,7 @@ describe('share-link reads with the token in a header', () => {
     );
     expect(headerForm.status).toBe(404);
     expect(pathForm.status).toBe(404);
-    expect(loaded).toHaveBeenCalledTimes(2);
-    expect(loaded.mock.calls[0]![0]).toBe(loaded.mock.calls[1]![0]);
+    expect(loaded).toHaveBeenCalledTimes(1);
   });
 
   it.each(['/api/share', '/api/share/sources/source-1', '/api/e2ee/share'])(
@@ -1105,9 +1097,9 @@ describe('share-link reads with the token in a header', () => {
       ['/api/share/sources/s1', '/api/share/tok_1/sources/s1'],
       ['/api/e2ee/share', '/api/e2ee/share/tok_1'],
       ['/api/e2ee/share/blobs/b1', '/api/e2ee/share/tok_1/blobs/b1'],
-      ['/api/share/other/s1', '/api/share/other/s1'],
+      ['/api/share/other/s1', '/api/share/!/s1'],
       ['/api/e2ee/share-delegation', '/api/e2ee/share-delegation'],
-      ['/api/e2ee/share/blobs', '/api/e2ee/share/blobs'],
+      ['/api/e2ee/share/blobs', '/api/e2ee/share/!'],
       ['/api/projects', '/api/projects']
     ] as const) {
       expect(shareCapabilityPathname(request(), from), from).toBe(to);
@@ -1115,6 +1107,32 @@ describe('share-link reads with the token in a header', () => {
     expect(shareCapabilityPathname(request('POST'), '/api/share')).toBe(
       '/api/share'
     );
+  });
+
+  it.each([
+    [`/api/share/${SHARE_TOKEN}`, '/api/share/!'],
+    [`/api/share/${SHARE_TOKEN}/assets/a1`, '/api/share/!/assets/a1'],
+    [`/api/share/${SHARE_TOKEN}/sources/s1`, '/api/share/!/sources/s1'],
+    [`/api/share/${SHARE_TOKEN}/comments`, '/api/share/!/comments'],
+    [`/api/e2ee/share/${SHARE_TOKEN}`, '/api/e2ee/share/!'],
+    [`/api/e2ee/share/${SHARE_TOKEN}/blobs/b1`, '/api/e2ee/share/!/blobs/b1'],
+    [`/api/e2ee/share/${SHARE_TOKEN}/comments`, '/api/e2ee/share/!/comments']
+  ])('retires the legacy capability URL %s', (from, to) => {
+    expect(
+      shareCapabilityPathname(new Request('https://example.com/'), from)
+    ).toBe(to);
+  });
+
+  it.each([
+    [`/api/share/${SHARE_TOKEN}/comments`, '/api/share/!/comments'],
+    [`/api/e2ee/share/${SHARE_TOKEN}/comments`, '/api/e2ee/share/!/comments']
+  ])('retires the legacy write capability URL %s', (from, to) => {
+    expect(
+      shareCapabilityPathname(
+        new Request('https://example.com/', { method: 'POST' }),
+        from
+      )
+    ).toBe(to);
   });
 });
 

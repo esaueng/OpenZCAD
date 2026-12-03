@@ -182,7 +182,9 @@ const delegate = (d: Device) =>
 
 async function served(srv: Server, token: string) {
   const response = await worker.fetch(
-    new Request(`https://example.com/api/e2ee/share/${token}`),
+    new Request('https://example.com/api/e2ee/share', {
+      headers: { 'x-openzcad-share-token': token }
+    }),
     srv.env
   );
   if (response.status !== 200) {
@@ -503,9 +505,11 @@ describe('creating a link (slice 5-10)', { timeout: 120_000 }, () => {
     expect(
       (
         await worker.fetch(
-          new Request(
-            `https://example.com/api/share/${created.fragment.token}`
-          ),
+          new Request('https://example.com/api/share', {
+            headers: {
+              'x-openzcad-share-token': created.fragment.token
+            }
+          }),
           srv.env
         )
       ).status
@@ -3120,7 +3124,9 @@ describe(
       expect(
         (
           await worker.fetch(
-            new Request(`https://example.com/api/share/${token}`),
+            new Request('https://example.com/api/share', {
+              headers: { 'x-openzcad-share-token': token }
+            }),
             srv.env
           )
         ).status

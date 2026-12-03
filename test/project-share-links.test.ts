@@ -36,6 +36,11 @@ const routeEnv = {
   PROJECT_SHARING_ENABLED: 'true'
 };
 
+const sharedRequest = (token: string, suffix = '') =>
+  new Request(`https://example.com/api/share${suffix}`, {
+    headers: { 'x-openzcad-share-token': token }
+  });
+
 async function createProjectViaRoute(
   owner: string,
   name: string
@@ -640,12 +645,12 @@ describe('project share links (worker helpers)', () => {
         { mode: 'tweak' },
         2_000_000_000
       );
-      const sourceUrl = `https://example.com/api/share/${token}/sources/${session.artifactId}`;
-      const load = () => worker.fetch(new Request(sourceUrl), routeEnv);
-      const anonymous = await worker.fetch(
-        new Request(`https://example.com/api/share/${token}`),
-        routeEnv
-      );
+      const load = () =>
+        worker.fetch(
+          sharedRequest(token, `/sources/${session.artifactId}`),
+          routeEnv
+        );
+      const anonymous = await worker.fetch(sharedRequest(token), routeEnv);
       const projection = (await anonymous.json()) as {
         document: ProjectDocument;
       };
@@ -660,9 +665,7 @@ describe('project share links (worker helpers)', () => {
       );
       expect(new Uint8Array(await available.arrayBuffer())).toEqual(source);
       const unrelated = await worker.fetch(
-        new Request(
-          `https://example.com/api/share/${token}/sources/artifact_unrelated`
-        ),
+        sharedRequest(token, '/sources/artifact_unrelated'),
         routeEnv
       );
       expect(unrelated.status).toBe(404);
@@ -782,7 +785,7 @@ describe('project share links (worker routes)', () => {
 
     // The visitor is anonymous: no session header on the public routes.
     const sharedResponse = await worker.fetch(
-      new Request(`https://example.com/api/share/${mintedPayload.token}`),
+      sharedRequest(mintedPayload.token),
       routeEnv
     );
     expect(sharedResponse.status).toBe(200);
@@ -792,7 +795,7 @@ describe('project share links (worker routes)', () => {
     });
 
     const unknownToken = await worker.fetch(
-      new Request(`https://example.com/api/share/${'b'.repeat(43)}`),
+      sharedRequest('b'.repeat(43)),
       routeEnv
     );
     expect(unknownToken.status).toBe(404);
@@ -804,9 +807,7 @@ describe('project share links (worker routes)', () => {
     expect(malformedToken.status).toBe(404);
     await expect(malformedToken.json()).resolves.toEqual(opaqueNotFound);
     const missingAsset = await worker.fetch(
-      new Request(
-        `https://example.com/api/share/${mintedPayload.token}/assets/asset_missing`
-      ),
+      sharedRequest(mintedPayload.token, '/assets/asset_missing'),
       routeEnv
     );
     expect(missingAsset.status).toBe(404);
@@ -824,7 +825,7 @@ describe('project share links (worker routes)', () => {
     expect(revoked.status).toBe(204);
 
     const afterRevoke = await worker.fetch(
-      new Request(`https://example.com/api/share/${mintedPayload.token}`),
+      sharedRequest(mintedPayload.token),
       routeEnv
     );
     expect(afterRevoke.status).toBe(404);
@@ -902,28 +903,22 @@ describe('project share links (worker routes)', () => {
     expect(minted.status).toBe(201);
     const { token } = (await minted.json()) as { token: string };
 
-    const whileEnabled = await worker.fetch(
-      new Request(`https://example.com/api/share/${token}`),
-      routeEnv
-    );
+    const whileEnabled = await worker.fetch(sharedRequest(token), routeEnv);
     expect(whileEnabled.status).toBe(200);
 
     const disabledEnv = { ...routeEnv, PROJECT_SHARING_ENABLED: 'false' };
-    const whileDisabled = await worker.fetch(
-      new Request(`https://example.com/api/share/${token}`),
-      disabledEnv
-    );
+    const whileDisabled = await worker.fetch(sharedRequest(token), disabledEnv);
     expect(whileDisabled.status).toBe(404);
     // The same opaque body as an unknown token: an anonymous prober learns
     // nothing about how this deployment is configured.
     const unknown = await worker.fetch(
-      new Request(`https://example.com/api/share/${'c'.repeat(43)}`),
+      sharedRequest('c'.repeat(43)),
       disabledEnv
     );
     await expect(whileDisabled.json()).resolves.toEqual(await unknown.json());
 
     const assetWhileDisabled = await worker.fetch(
-      new Request(`https://example.com/api/share/${token}/assets/asset_any`),
+      sharedRequest(token, '/assets/asset_any'),
       disabledEnv
     );
     expect(assetWhileDisabled.status).toBe(404);

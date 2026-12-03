@@ -90,7 +90,7 @@ import {
 
 const THIRD = 'user_third';
 
-/** A share blob's path form, which the Worker still serves. */
+/** A test-local description of a share blob; anonymous() sends its token safely. */
 function sharedBlobUrl(token: string, blobId: string): string {
   return `/api/e2ee/share/${token}/blobs/${blobId}`;
 }
@@ -266,8 +266,18 @@ async function anonymous(
   env: Record<string, unknown> = srv.env,
   headers: Record<string, string> = {}
 ) {
+  const capability =
+    /^\/api\/(e2ee\/)?share\/([A-Za-z0-9_-]{40,128})(\/.*)?$/.exec(path);
+  const requestPath = capability
+    ? `/api/${capability[1] ?? ''}share${capability[3] ?? ''}`
+    : path;
+  const requestHeaders = capability
+    ? { ...headers, 'x-openzcad-share-token': capability[2]! }
+    : headers;
   return worker.fetch(
-    new Request(`https://example.com${path}`, { headers }),
+    new Request(`https://example.com${requestPath}`, {
+      headers: requestHeaders
+    }),
     env
   );
 }
@@ -299,6 +309,38 @@ describe('the fragment (slice 5-11)', () => {
 });
 
 describe('opening a link (slice 5-11)', { timeout: 120_000 }, () => {
+  it('retires encoded URL capabilities before encrypted share storage', async () => {
+    const { srv, laptop, projectId, blobId } = await sharedWithImport();
+    const link = await createShareLink(laptop.shareLinks, projectId, 'view');
+    const token = link.fragment.token;
+    const encoded = `%${token.charCodeAt(0).toString(16).padStart(2, '0')}${token.slice(1)}`;
+    const statements = srv.statements.length;
+    const bucketReads = srv.bucket.get.mock.calls.length;
+    const request = (suffix = '', init?: RequestInit) =>
+      worker.fetch(
+        new Request(
+          `https://example.com/api/e2ee/share/${encoded}${suffix}`,
+          init
+        ),
+        srv.env
+      );
+
+    expect((await request()).status).toBe(404);
+    expect((await request(`/blobs/${blobId}`)).status).toBe(404);
+    expect((await request('/comments')).status).toBe(404);
+    expect(
+      (
+        await request('/comments', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: '{}'
+        })
+      ).status
+    ).toBe(404);
+    expect(srv.statements).toHaveLength(statements);
+    expect(srv.bucket.get).toHaveBeenCalledTimes(bucketReads);
+  });
+
   it('opens a valid view-only and tweak link, with the statement’s mode and the owner’s file', async () => {
     const { srv, laptop, projectId, step, blobId, name } =
       await sharedWithImport();
