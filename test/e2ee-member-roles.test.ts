@@ -8,6 +8,11 @@
  */
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { sqliteD1 } from './support/sqlite-d1';
+import {
+  MEMBER_FENCE,
+  WRITER_FENCE,
+  fenceBinds
+} from '../apps/web/worker/e2eeProjects';
 import { ownProjectRole } from '../apps/web/src/lib/e2ee/memberships';
 import {
   ProjectGroupError,
@@ -68,6 +73,22 @@ const mirrored = (srv: Server, projectId: string) =>
     projectId
   );
 
+function setOwnerSharing(srv: Server, enabled: boolean) {
+  srv.db
+    .prepare(
+      `INSERT INTO user_settings (user_id, settings_json, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         settings_json = excluded.settings_json,
+         updated_at = excluded.updated_at`
+    )
+    .run(
+      OWNER,
+      JSON.stringify({ collaboration: { enabled } }),
+      new Date().toISOString()
+    );
+}
+
 const isCommitPost = (path: string, init: RequestInit) =>
   init.method === 'POST' && path.endsWith('/mls/commits');
 
@@ -106,6 +127,130 @@ async function membershipRefusal(promise: Promise<unknown>) {
 
 // Several MLS Commits and fresh browsers per case.
 describe('role changes (slice 5-4)', { timeout: 30_000 }, () => {
+  it('revokes encrypted-project member reads and writes when the owner disables sharing', async () => {
+    const { srv, laptop, member, projectId } = await sharedProject(
+      accounts(),
+      owner,
+      other,
+      'editor'
+    );
+    const opened = await member.store.loadProject(projectId);
+
+    setOwnerSharing(srv, false);
+
+    const memberRead = await srv.call(
+      'GET',
+      `/api/e2ee/projects/${projectId}/document`,
+      { user: OTHER }
+    );
+    expect(memberRead.status).toBe(404);
+    expect(await memberRead.json()).toMatchObject({
+      code: 'PROJECT_NOT_FOUND'
+    });
+    await refusedWith(
+      member.store.saveProjectDocument({
+        projectId,
+        expectedVersion: opened.version,
+        document: edited(opened, 'Blocked after sharing disabled')
+      }),
+      404,
+      'PROJECT_NOT_FOUND'
+    );
+
+    await expect(laptop.store.loadProject(projectId)).resolves.toMatchObject({
+      projectId,
+      version: opened.version
+    });
+
+    setOwnerSharing(srv, true);
+    expect(
+      (
+        await srv.call('GET', `/api/e2ee/projects/${projectId}/document`, {
+          user: OTHER
+        })
+      ).status
+    ).toBe(200);
+    srv.db
+      .prepare('UPDATE user_settings SET settings_json = ? WHERE user_id = ?')
+      .run('{not-json', OWNER);
+    expect(
+      (
+        await srv.call('GET', `/api/e2ee/projects/${projectId}/document`, {
+          user: OTHER
+        })
+      ).status
+    ).toBe(200);
+    srv.db
+      .prepare(
+        "UPDATE project_members SET role = 'viewer' WHERE project_id = ? AND user_id = ?"
+      )
+      .run(projectId, OTHER);
+    setOwnerSharing(srv, false);
+    expect(
+      (
+        await srv.call('GET', `/api/e2ee/projects/${projectId}/document`, {
+          user: OTHER
+        })
+      ).status
+    ).toBe(404);
+  });
+
+  it('applies the sharing preference to the shared member and writer fences', async () => {
+    const { srv, projectId } = await sharedProject(
+      accounts(),
+      owner,
+      other,
+      'editor'
+    );
+    const allowed = (sql: string, userId: string) =>
+      (
+        srv.db
+          .prepare(`SELECT ${sql} AS allowed`)
+          .get(...fenceBinds(projectId, userId)) as { allowed: number }
+      ).allowed;
+
+    expect(allowed(WRITER_FENCE, OTHER)).toBe(1);
+    setOwnerSharing(srv, false);
+    expect(allowed(WRITER_FENCE, OTHER)).toBe(0);
+    expect(allowed(MEMBER_FENCE, OTHER)).toBe(0);
+    expect(allowed(WRITER_FENCE, OWNER)).toBe(1);
+    srv.db
+      .prepare('UPDATE user_settings SET settings_json = ? WHERE user_id = ?')
+      .run('{not-json', OWNER);
+    expect(allowed(WRITER_FENCE, OTHER)).toBe(1);
+  });
+
+  it('rechecks the owner sharing switch in the encrypted document write transaction', async () => {
+    const { srv, member, projectId } = await sharedProject(
+      accounts(),
+      owner,
+      other,
+      'editor'
+    );
+    const opened = await member.store.loadProject(projectId);
+    let disabled = false;
+    srv.env.DB = sqliteD1(srv.db, {
+      onStatement(sql) {
+        if (!disabled && /^\s*UPDATE projects SET document_version/.test(sql)) {
+          disabled = true;
+          setOwnerSharing(srv, false);
+        }
+      }
+    });
+
+    await refusedWith(
+      member.store.saveProjectDocument({
+        projectId,
+        expectedVersion: opened.version,
+        document: edited(opened, 'Raced after sharing disabled')
+      }),
+      404,
+      'PROJECT_NOT_FOUND'
+    );
+    expect(disabled).toBe(true);
+    expect(head(srv, projectId).document_version).toBe(opened.version);
+  });
+
   it.each([false, true])(
     'handles 16 role changes plus 16 drops within D1 binds, preserving a stale-member fence (%s)',
     async (race) => {

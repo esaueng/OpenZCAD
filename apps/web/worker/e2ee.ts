@@ -134,6 +134,7 @@ import {
   isE2eeProjectVersionStorageReady,
   isE2eeReverseStorageReady
 } from '@openzcad/cloudflare-adapters';
+import { iosAppAttestPolicy } from './sessionCredentials';
 
 /**
  * Slice 7-3: the encrypted content routes (documents, versions, revisions,
@@ -182,6 +183,9 @@ export interface E2eeRouteEnv {
   ARTIFACTS?: unknown;
   /** Project rooms, which a migration locks and purges (slice 7-1). */
   PROJECT_ROOM?: unknown;
+  /** The App Attest policy iOS tokens write under (`sessionCredentials`). */
+  IOS_APP_ATTEST_APP_ID?: string;
+  IOS_APP_ATTEST_ENVIRONMENT?: string;
 }
 
 /** The project-storage bucket, as the persistence layer picks it. */
@@ -2212,7 +2216,8 @@ export async function handleE2eeRequest(
       authorization = await e2eeWriteAuthorization(
         request,
         session,
-        env.AUTH_MODE === 'development' && env.ENVIRONMENT === 'development'
+        env.AUTH_MODE === 'development' && env.ENVIRONMENT === 'development',
+        iosAppAttestPolicy(env)
       );
       if (!authorization)
         refuse(

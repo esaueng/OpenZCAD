@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
-import { Upload } from 'lucide-react';
+import { LoaderCircle, Upload } from 'lucide-react';
 import { cadImportTitle } from '../lib/appleTouch';
+import type { IncomingJob } from '../lib/importProgress';
 import { labelWithKey } from '../lib/keymap';
 import { platformShortcutLabel } from '../lib/platformShortcut';
 
@@ -14,6 +15,13 @@ interface WorkspaceEmptyStateProps {
   onBox(): void;
   onSketch(): void;
   onImport(): void;
+  /**
+   * A file already on its way in (lib/importProgress incomingJob). The
+   * invitation then gives way to a note that the stage is waiting for it:
+   * offering Box, Sketch and Import while the first import runs asks for a
+   * first step the user has already taken.
+   */
+  incoming?: IncomingJob | null | undefined;
 }
 
 /**
@@ -29,6 +37,11 @@ interface WorkspaceEmptyStateProps {
  * "Sketch (S)": two controls on one screen answering to the same name is
  * what a screen reader's button list, and a test's locator, cannot tell
  * apart.
+ *
+ * While a file is coming in, the stage says which and that the model lands
+ * here, and nothing more: the progress, the clock and Cancel stay on the
+ * activity pill below, the one notice about the run. That is also why this
+ * is not a live region; the pill already speaks for the run.
  */
 export function WorkspaceEmptyState({
   boxIcon,
@@ -37,8 +50,28 @@ export function WorkspaceEmptyState({
   sketchKey,
   onBox,
   onSketch,
-  onImport
+  onImport,
+  incoming
 }: WorkspaceEmptyStateProps) {
+  if (incoming) {
+    return (
+      <section
+        className="stage-empty is-incoming"
+        aria-label={`${incoming.verb} ${incoming.fileName}`}
+      >
+        <p className="stage-empty-line">
+          <LoaderCircle
+            size={14}
+            className="spin stage-empty-spinner"
+            aria-hidden="true"
+          />
+          {incoming.verb}{' '}
+          <strong className="stage-empty-file">{incoming.fileName}</strong>
+        </p>
+        <p className="stage-empty-note">It appears here once it’s built.</p>
+      </section>
+    );
+  }
   const key = (chord: string | undefined) =>
     chord ? platformShortcutLabel(chord) : undefined;
   return (

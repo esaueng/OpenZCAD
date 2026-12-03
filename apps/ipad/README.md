@@ -116,12 +116,19 @@ app's PKCE device authorization at `/api/auth/desktop/*` as client
   email code there (iOS offers the code from Mail above the keyboard) and
   taps **Connect this app**. No app code is typed: the page hands the
   server's one-time approval proof back through
-  `openzcad-ios-sign-in://approved`, which only that sheet receives because
-  the app registers no URL scheme. Swift redeems the attempt with the proof
-  and its PKCE verifier and the sheet closes (`NativeSignIn` in
-  `Sources/NativeBridge.swift`). An attempt approved this way is never
-  redeemed without the proof, so approving a link someone else sent signs
-  nobody in. The Mac app keeps its typed code.
+  `openzcad-ios-sign-in://approved` to the sheet that opened it. Swift
+  redeems the attempt with the proof and its PKCE verifier and the sheet
+  closes (`NativeSignIn` in `Sources/NativeBridge.swift`). An attempt
+  approved this way is never redeemed without the proof, so approving a link
+  someone else sent signs nobody in. The Mac app keeps its typed code.
+- **App Attest (required by the server, client staged).** The client id
+  `openzcad-ios` is public, and any app can open the approval page in its
+  own `ASWebAuthenticationSession` with the same callback scheme, so the
+  scheme and PKCE alone never showed the server it was talking to this app.
+  The server now starts an `openzcad-ios` sign-in only with an Apple App
+  Attest assertion, and signs no iOS app in until `IOS_APP_ATTEST_APP_ID`
+  (`<team ID>.app.esau.openzcad.ios`) is set on the Worker. **Builds without
+  the client side below cannot sign in.** See [App Attest](#app-attest).
 - **Where the session lives.** The refresh token is a Keychain item
   (`ios-refresh`, after first unlock, this device only); the access token is
   in memory. Neither enters the WebView (`Sources/NativeSession.swift`).
@@ -145,7 +152,48 @@ receives string and byte bodies whole but a `Blob` body empty (the web side
 sends bytes). WebKit stores non-extractable WebCrypto keys in IndexedDB only
 in a signed build, so simulator runs are signed to run locally.
 
+## App Attest
+
+The server side is in `apps/web/worker/appAttest.ts` (verification against
+Apple's pinned App Attestation root) and `apps/web/worker/auth.ts`. What the
+app must do, with `DCAppAttestService` (iOS 14+; the app's minimum is 18):
+
+1. **Once per install**, `generateKey()` and keep the key identifier (a
+   Keychain item, this device only). Fetch a challenge:
+   `POST /api/auth/desktop/attest/challenge` `{ "clientId": "openzcad-ios" }`
+   → `{ "challenge", "expiresInSeconds" }`. Call
+   `attestKey(keyId, clientDataHash: SHA256("openzcad-ios-attest/v1\n" + challenge))`
+   and send `POST /api/auth/desktop/attest`
+   `{ "clientId", "keyId", "challenge", "attestation": <base64> }` → `201`.
+2. **Every sign-in**, fetch a fresh challenge, then
+   `generateAssertion(keyId, clientDataHash: SHA256(clientData))` with
+   `clientData` the UTF-8 lines
+   `openzcad-ios-start/v1`, challenge, `openzcad-ios`, state, PKCE challenge,
+   joined by `\n`. Add
+   `"appAttest": { "keyId", "challenge", "assertion": <base64> }` to the
+   `/api/auth/desktop/start` body. The rest of the flow is unchanged.
+3. On `IOS_APP_ATTEST_KEY_UNKNOWN`, generate and attest a new key (step 1)
+   and start again; on `IOS_APP_ATTEST_CHALLENGE_INVALID`, fetch a new
+   challenge. Base64 is standard and padded, as `Data.base64EncodedString()`
+   produces.
+
+Release (TestFlight, App Store) builds attest in Apple's production
+environment. Debug builds use the development environment, which the
+Worker accepts only with `IOS_APP_ATTEST_ENVIRONMENT=development`. The
+target needs the App Attest capability
+(`com.apple.developer.devicecheck.appattest-environment`).
+
 ## Not done yet
+
+- **App Attest client.** The Swift side of [App Attest](#app-attest) and
+  its tests; until it ships, sign-in from the app fails closed.
+- **Universal-link callback.** The approval proof still returns through the
+  custom scheme. A claimed HTTPS callback
+  (`ASWebAuthenticationSession.Callback.https`, iOS 17.4+) needs the
+  associated-domains entitlement and an `applinks` entry in the
+  apple-app-site-association file from ADR-026. With App Attest at start it
+  is defence in depth: a proof is useless without the attested app's PKCE
+  verifier.
 
 - **App Store release.** Release builds ship to internal TestFlight as
   OpenZCAD (`app.esau.openzcad.ios`) from the manual TestFlight workflow; see

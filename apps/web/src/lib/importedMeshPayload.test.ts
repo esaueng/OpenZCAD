@@ -375,7 +375,8 @@ describe('archiving a mesh import', () => {
     expect(await retry()).toEqual({
       archived: [],
       missing: [],
-      failed: ['plate.3mf']
+      failed: ['plate.3mf'],
+      reasons: ['the account had a server error (503); try again']
     });
     expect(pending()).toEqual(['mesh-payload:plate.3mf']);
 

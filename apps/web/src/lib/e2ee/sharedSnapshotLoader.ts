@@ -5,7 +5,7 @@
  *
  * 1. The fragment is parsed (`parseShareFragment`); the server never sees
  *    the key or the owner hash.
- * 2. `GET /api/e2ee/share/:token`, anonymous: a 404 is a link that serves
+ * 2. `GET /api/e2ee/share` with the capability header, anonymous: a 404 is a link that serves
  *    nothing (unknown, revoked, not published, sharing off), as for
  *    plaintext links.
  * 3. `openSharedSnapshot` checks the ADR's order (owner hash, delegation and
@@ -14,8 +14,8 @@
  *    key and decrypts the snapshot in the decode worker. No MLS: a visitor
  *    is not a member.
  * 4. Every content blob the verified body names and the document uses (its
- *    imports and pictures) is fetched from `GET /api/e2ee/share/:token/
- *    blobs/:blobId`, decrypted in the decode worker against the body's
+ *    imports and pictures) is fetched from `GET /api/e2ee/share/blobs/:blobId`
+ *    with the capability header, decrypted in the decode worker against the body's
  *    reference (key, ciphertext hash, length) and checked against the
  *    document's own checksum before it reaches this device's source store,
  *    where geometry workers and pictures read it. Nothing opens until all of
