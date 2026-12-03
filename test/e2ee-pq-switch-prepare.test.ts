@@ -718,6 +718,48 @@ describe('review findings (gpt-6.2-sol, PR #2592)', () => {
   });
 });
 
+describe('re-check findings (gpt-6.2-sol, PR #2592)', () => {
+  it('a reader whose later wraps all fail to authenticate gives up after O(epochs) requests (finding 1)', async () => {
+    const { srv, laptop, projectId } = await ownerBehind();
+    let latest = 0;
+    for (let i = 0; i < 6; i++) {
+      latest = (await commitProjectGroup(laptop.groups, projectId)).keyEpoch;
+    }
+    for (let keyEpoch = 1; keyEpoch <= latest; keyEpoch++) {
+      const garbage = toBase64Url(
+        await wrapKey(generateSymmetricKey(), generateSymmetricKey(), {
+          purpose: 'project-key',
+          userId: OWNER,
+          projectId,
+          keyEpoch
+        })
+      );
+      srv.db
+        .prepare(
+          `UPDATE e2ee_project_keys SET wrapped = ?
+           WHERE user_id = ? AND project_id = ? AND key_epoch = ?
+             AND purpose = 'project-key'`
+        )
+        .run(garbage, OWNER, projectId, keyEpoch);
+    }
+    forgetAllProjectKeys();
+    const fresh = device(srv, owner, null);
+    const requests = recordRequests(fresh);
+    await expect(
+      projectKeyForEpoch(fresh.groups, projectId, 1)
+    ).rejects.toMatchObject({ code: 'key-missing' });
+    // One read of the epoch's wrap and one of the later wraps; no archive
+    // (no later key opens one). The recursive fallback re-read every later
+    // epoch from each one: 2^(latest - 1) reads.
+    const keyReads = requests.filter(
+      (r) => r.startsWith('GET') && r.endsWith('/keys')
+    );
+    expect(keyReads.length).toBeGreaterThan(0);
+    expect(keyReads.length).toBeLessThanOrEqual(2);
+    expect(requests.filter((r) => r.includes('/archives'))).toEqual([]);
+  });
+});
+
 // --- A real account, for the recovery key -----------------------------------
 
 function realAccountServer(userId: string): E2eeContext {

@@ -3039,19 +3039,27 @@ own device that was offline at the switch, or to a contact.
       account's lowest stored `project-key` wrap (or the caught-up epoch
       when it has none) through the group's caught-up key epoch, read from
       the Worker after catch-up.
-    - **Reachable from K₁, by the reader's rule.** Every stored wrap in
-      that range is opened through the account-key chain from K₁, the
-      chain a historical credential opens, and with the rule a historical
-      read uses (`openProjectKeyWrap`, shared with `projectKeyForEpoch`).
-      An epoch is reachable when its own wrap opens, or when the verified
-      key archive of a later epoch whose own key is reachable carries it:
-      each archive carries every earlier key, across group resets. A direct
-      wrap that is missing or does not authenticate falls through to the
-      archive in both places, so an epoch counted as covered is one a
-      fresh session reads; any other failure still throws, and an archive
-      still opens only with its signature and epoch binding verified. A
-      wrap under a key newer than K₁ means the account rotated or switched
-      meanwhile; preparation refuses (`account-changed`) and runs again.
+    - **Reachable from K₁, by the reader's own resolution.** Every
+      required epoch is resolved by the function a historical read uses
+      after its page cache and session (`ProjectKeyResolver`, called by
+      `projectKeyForEpoch`), with the account keys opened through the
+      chain from K₁, the chain a historical credential opens. An epoch
+      resolves from its own wrap, else from the later wrapped epochs
+      nearest first, each through its own resolved key and its verified
+      key archive: each archive carries every earlier key, across group
+      resets. A direct wrap that is missing or does not authenticate and
+      an archive that is missing or does not verify (`archive-invalid`)
+      are passed over; any other failure (a transport error, a server
+      mismatch, an account-level refusal) is thrown by the reader and
+      blocks preparation (`gap`), so an epoch counted as covered is one a
+      fresh session reads. The reader does not continue past a transient
+      failure to the next archive: a 503 says nothing about what the
+      archive carries, and a result that depended on which request failed
+      would not be one preparation could promise. Each epoch and archive
+      resolves at most once per resolution, failures included, so a read
+      costs O(epochs) requests however many wraps fail. A wrap under a key
+      newer than K₁ means the account rotated or switched meanwhile;
+      preparation refuses (`account-changed`) and runs again.
     - **Repair.** Only the caught-up epoch can be repaired, and only from
       a session at that epoch: a wrap upload carries the epoch's rejoin
       PSK, which no other source holds, the Worker refuses an epoch below
@@ -3062,10 +3070,16 @@ own device that was offline at the switch, or to a contact.
       the same epoch authenticator. Another tab that advanced the session
       meanwhile makes it a `gap`, never an upload of a newer key under the
       older epoch. The repair is sent once per run and read back again.
-    - **Server position.** The readback refuses a server position below
-      the epoch catch-up reached: a group that reports an earlier epoch
-      would otherwise shorten the required range past a failed upload. It
-      is a `gap`.
+    - **A moved session blocks.** When this device's session moves during
+      preparation (another tab processed a Commit), the readback no longer
+      describes what the device holds: a project with missing epochs is
+      then a `gap`, never `not covered`, whatever position the group has
+      reached since.
+    - **Server position.** Preparation keeps the highest position it has
+      seen from any source: catch-up, every readback, this device's
+      session and its material. A readback below it is a `gap`: a group
+      that reports an earlier epoch would otherwise shorten the required
+      range past a failed upload.
     - **Outcomes,** one per project:
       - `covered`: every required epoch was reachable as stored.
       - `repaired`: reachable after the repair was stored and read back.
@@ -3073,10 +3087,14 @@ own device that was offline at the switch, or to a contact.
         epoch is missing although this device's session is at it (the
         upload failed, did not read back, or the session moved), or
         catch-up failed on a transport or server error, or the readback
-        could not complete (including a server position below catch-up's
-        and a failed membership lookup).
-      - `not covered` (listed to the user; does not block), with a reason
-        and a continuation:
+        could not complete (including a server position below one already
+        seen and a failed membership lookup).
+      - `not covered` (listed to the user; does not block). Each run of
+        consecutive missing epochs, split at the group's base, carries its
+        own reason and continuation (`missingRanges`, newest first; the
+        project's `reason` and `continuation` are the newest run's), so a
+        gap below a reset's base does not hide a later gap a device can
+        still fill:
         - `newest-epoch-unreached`: no device of the account at the newest
           epoch stored a wrap of it, and this device can neither reach it
           (no session and no pending Welcome) nor process the Commits up to
@@ -3128,12 +3146,19 @@ own device that was offline at the switch, or to a contact.
       device is offline with its continuation carried out under K₂, an
       idempotent rerun, a session advanced by another tab during the
       repair, an unopenable middle wrap read from a fresh session through
-      the archive, and a server position below catch-up's) and
+      the archive, a server position below catch-up's, and a fresh reader
+      whose later wraps all fail giving up after O(epochs) requests),
       `apps/web/src/lib/e2ee/pqSwitchPrepare.test.ts` (below the group
       base, archive reachability and its failure, an unopenable wrap, the
       Welcome path, transport and protocol catch-up failures, refusals,
-      holders from verified membership, a failed membership lookup, and an
-      interior archive gap naming its holders).
+      holders from verified membership, a failed membership lookup, an
+      interior archive gap naming its holders, a session moved during the
+      repair while the group went further, a readback below a position
+      the session showed, an archive the reader fails on, and a below-base
+      gap beside an interior one) and
+      `apps/web/src/lib/e2ee/projectGroups.test.ts` (each later epoch
+      resolved once, a missing archive passed over while a server mismatch
+      and a 503 are thrown).
   - **Recovery test.** At least one migrated credential that **survives
     device loss** must pass: the recovery key typed again, or a synced
     passkey or a passkey on another authenticator, in a new ceremony. The

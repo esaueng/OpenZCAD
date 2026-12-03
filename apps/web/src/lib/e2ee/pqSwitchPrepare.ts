@@ -17,29 +17,32 @@
  *    `project-key` wraps are read back from the Worker and opened through
  *    the account-key chain from K₁, which is what a historical credential
  *    opens. Every key epoch from the account's first one in the project up
- *    to the group's caught-up position must be reachable by the rule the
- *    reader (`projectKeyForEpoch`) applies without a session: its own wrap
- *    opens (`openProjectKeyWrap`, shared with the reader), or the verified
- *    key archive of a later wrapped, reachable epoch carries it (each
- *    archive carries every earlier key, across group resets). Uploads after
+ *    to the group's caught-up position must resolve through the reader's
+ *    own resolution (`ProjectKeyResolver`, which `projectKeyForEpoch`
+ *    applies after its page cache and session): its own wrap opens, or the
+ *    verified key archive of the nearest later wrapped epoch that resolves
+ *    carries it (each archive carries every earlier key, across group
+ *    resets); a failure the reader would throw blocks. Uploads after
  *    processing are best effort (`afterProcessed` in `projectGroups.ts`),
  *    so nothing here trusts them, and a Worker that reports a position
- *    below the one catch-up reached is a gap.
+ *    below any preparation already saw (catch-up, a readback, this
+ *    device's session) is a gap.
  * 4. **Repair.** A gap at the caught-up epoch, when this device's session
  *    is at that epoch, is uploaded again and re-read. The session's
  *    material is read once and posted only when it is exactly that epoch's
  *    (its own epoch, and the key and authenticator that epoch's archive
  *    records), so a session another caller moved on meanwhile never posts
- *    newer keys under it. No other gap can be filled: a wrap carries its
+ *    newer keys under it; a session that moved during preparation makes
+ *    the project a gap. No other gap can be filled: a wrap carries its
  *    epoch's rejoin PSK, which only a session at that epoch holds, the
  *    Worker refuses a wrap below the current group's key-epoch base (after
  *    a reset) and keeps a stored wrap it is sent again.
  *
- * Each project ends `covered`, `repaired`, `not-covered` (with a reason and
- * its continuation) or `gap` (blocking; run preparation again). The commit
- * phase (`pqSwitch.ts`) must refuse a preparation that is not `ready`
- * (`assertPreparedForCommit`) and fence its floor append on the device-list
- * head and contacts head recorded here.
+ * Each project ends `covered`, `repaired`, `not-covered` (each run of missing
+ * epochs with its own reason and continuation) or `gap` (blocking; run
+ * preparation again). The commit phase (`pqSwitch.ts`) must refuse a
+ * preparation that is not `ready` (`assertPreparedForCommit`) and fence its
+ * floor append on the device-list head and contacts head recorded here.
  *
  * The whole switch ships disabled behind `E2EE_PQ_SWITCH_ENABLED`; this
  * entry point refuses while the deployment does not report it on.
@@ -55,13 +58,12 @@ import {
 } from './accountKeys';
 import {
   ProjectGroupApiError,
-  ProjectGroupError,
   archivedProjectKeys,
   catchUpProjectGroup,
   epochAuthority,
+  ProjectKeyResolver,
   epochMaterialMatches,
   joinProjectByWelcome,
-  openProjectKeyWrap,
   postOwnEpochKeys,
   type ProjectGroupContext
 } from './projectGroups';
@@ -199,15 +201,31 @@ export type PqSwitchContinuation =
       readonly kind: 'unchanged-by-switch';
     };
 
+/**
+ * One run of consecutive missing key epochs (never spanning the group's
+ * key-epoch base), with its own reason and continuation: a gap below a
+ * reset's base does not hide a later gap a device can still fill.
+ */
+export interface PqSwitchMissingRange {
+  readonly reason: Exclude<PqSwitchNotCoveredReason, 'no-access'>;
+  readonly keyEpochs: readonly number[];
+  readonly continuation: PqSwitchContinuation;
+}
+
 /** Why a project blocks the commit until preparation runs again. */
 export type PqSwitchGapReason =
-  /** The repair upload of the newest epoch's wrap failed or was refused. */
+  /**
+   * The repair upload of the newest epoch's wrap failed or was refused,
+   * or this device's session moved during preparation (another tab
+   * processed a Commit): the readback no longer describes what it holds.
+   */
   | 'upload-failed'
   /** Catching up failed on a transport or server error. */
   | 'catch-up-failed'
   /**
    * The readback could not be completed or trusted: the Worker could not
-   * be read, reported a position below the one catch-up reached, or the
+   * be read, reported a position below one preparation already saw (from
+   * catch-up, an earlier readback or this device's session), or the
    * membership a continuation rests on could not be verified.
    */
   | 'readback-failed';
@@ -239,8 +257,12 @@ export type PqSwitchProjectCoverage =
        * historical unlock reads the project through `reachableThrough`.
        */
       readonly outcome: 'not-covered';
+      /** The newest missing range's (`missingRanges[0]`), or `no-access`. */
       readonly reason: PqSwitchNotCoveredReason;
+      /** The newest missing range's continuation. */
       readonly continuation: PqSwitchContinuation;
+      /** Every missing range, newest first; empty for `no-access`. */
+      readonly missingRanges: readonly PqSwitchMissingRange[];
       /** The newest required epoch K₁ reaches; null for none. */
       readonly reachableThrough: number | null;
       readonly missingKeyEpochs: readonly number[];
@@ -560,16 +582,16 @@ const isNoAccess = (error: unknown) =>
 const messageOf = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
-/** The Worker reported a position below the one this device caught up to. */
+/** The Worker reported a position below one preparation already saw. */
 class ServerBehind extends Error {
-  constructor(reported: number, reached: number) {
+  constructor(reported: number, seen: number) {
     super(
-      `The server reports key epoch ${reported}, but this device caught up to ${reached}.`
+      `The server reports key epoch ${reported}, but this device caught up to ${seen}.`
     );
   }
 }
 
-/** This device's session moved past the epoch it was to repair. */
+/** This device's session moved during preparation. */
 class SessionMoved extends Error {
   constructor(keyEpoch: number) {
     super(
@@ -589,23 +611,31 @@ async function prepareProject(
     deviceId: device.deviceId,
     projectId
   };
+  /**
+   * The highest key epoch preparation has seen the group at, from any
+   * source: catch-up, every readback, this device's session and its
+   * material. A later readback below it is refused: a server that reports
+   * less would shorten the required range past a missing wrap.
+   */
+  let seen: number | null = null;
+  const see = (keyEpoch: number | null) => {
+    if (keyEpoch !== null && (seen === null || keyEpoch > seen)) {
+      seen = keyEpoch;
+    }
+  };
   // Catch up: process every pending Commit, or join by a pending Welcome.
-  // The position reached is kept: the readback must not see less.
   let catchUpError: unknown = null;
-  let reachedKeyEpoch: number | null = null;
   try {
     // A device without a leaf published no KeyPackage: no Welcome can wait.
     if (await groups.sessions.leaf(ref)) {
       const status = await groups.sessions.status(ref);
       if (status.inGroup || status.pendingRejoin) {
-        reachedKeyEpoch = (await catchUpProjectGroup(groups, projectId))
-          .keyEpoch;
+        see((await catchUpProjectGroup(groups, projectId)).keyEpoch);
       } else if (!status.removed) {
         const joined = await joinProjectByWelcome(groups, projectId);
         if (joined) {
-          reachedKeyEpoch = joined.keyEpoch;
-          reachedKeyEpoch = (await catchUpProjectGroup(groups, projectId))
-            .keyEpoch;
+          see(joined.keyEpoch);
+          see((await catchUpProjectGroup(groups, projectId)).keyEpoch);
         }
       }
     }
@@ -615,6 +645,9 @@ async function prepareProject(
 
   const repaired: number[] = [];
   let uploadError: unknown = null;
+  /** This device's session at the first readback, and whether it moved. */
+  let sessionStart: number | null | undefined;
+  let moved: SessionMoved | null = null;
   /** This device's session is at the caught-up epoch: it can repair it. */
   let holdsNewest: boolean;
   let readback: Readback;
@@ -633,8 +666,14 @@ async function prepareProject(
     detail: messageOf(error)
   });
   for (let attempt = 0; ; attempt++) {
+    let position: number | null;
     try {
-      readback = await readBack(groups, keyring, projectId, reachedKeyEpoch);
+      readback = await readBack(groups, keyring, projectId, seen);
+      see(readback.caughtUp);
+      position = await sessionPosition(groups, ref, readback.keyEpochBase);
+      if (position !== null && position > readback.caughtUp) {
+        throw new ServerBehind(readback.caughtUp, position);
+      }
     } catch (error) {
       if (error instanceof PqSwitchPrepareError) throw error;
       if (isNoAccess(error)) {
@@ -645,6 +684,7 @@ async function prepareProject(
           outcome: 'not-covered',
           reason: 'no-access',
           continuation: { kind: 'unchanged-by-switch' },
+          missingRanges: [],
           reachableThrough: null,
           missingKeyEpochs: [],
           repairedKeyEpochs: repaired,
@@ -656,8 +696,13 @@ async function prepareProject(
         caughtUp: null
       });
     }
+    see(position);
+    if (sessionStart === undefined) sessionStart = position;
+    else if (position !== sessionStart && moved === null) {
+      moved = new SessionMoved(sessionStart ?? readback.caughtUp);
+    }
     const { caughtUp, missing, unopenable } = readback;
-    holdsNewest = await sessionAt(groups, ref, caughtUp);
+    holdsNewest = position === caughtUp;
     // Only the caught-up epoch can be repaired, from a session at it; a
     // stored wrap is kept, so an unopenable one cannot be replaced.
     if (
@@ -673,11 +718,14 @@ async function prepareProject(
       // epoch's (its own epoch, and the key and authenticator the epoch's
       // archive records): another tab may have moved the session on.
       const material = await groups.sessions.epochMaterial(ref);
+      const materialAt = readback.keyEpochBase + material.epoch;
+      see(materialAt);
       if (
-        readback.keyEpochBase + material.epoch !== caughtUp ||
+        materialAt !== caughtUp ||
         !(await epochMaterialMatches(groups, projectId, caughtUp, material))
       ) {
-        throw new SessionMoved(caughtUp);
+        moved = new SessionMoved(caughtUp);
+        throw moved;
       }
       await postOwnEpochKeys(groups, projectId, caughtUp, material);
       repaired.push(caughtUp);
@@ -698,6 +746,12 @@ async function prepareProject(
       : { ...range, outcome: 'covered' };
   }
   const bounds = { first: readback.first, caughtUp };
+  // A session that moved during preparation leaves the readback describing
+  // a device that no longer exists: what it holds now is unknown, so the
+  // project blocks until preparation runs again, never not-covered.
+  if (moved !== null) {
+    return blocked('upload-failed', moved, bounds, missing);
+  }
   if (missing.includes(caughtUp)) {
     // A gap this device could fill blocks the commit until it is stored.
     if (holdsNewest && !unopenable.has(caughtUp)) {
@@ -717,38 +771,42 @@ async function prepareProject(
   }
   const reachableThrough =
     [...reached].filter((e) => e <= caughtUp).sort((a, b) => b - a)[0] ?? null;
-  const newest = missing.includes(caughtUp);
-  const reason: PqSwitchNotCoveredReason = newest
-    ? unopenable.has(caughtUp)
-      ? 'wrap-unopenable'
-      : 'newest-epoch-unreached'
-    : missing.some((e) => unopenable.has(e))
-      ? 'wrap-unopenable'
-      : missing.some((e) => e < keyEpochBase)
-        ? 'below-group-base'
-        : 'archive-unreachable';
-  // Who can still process the missing epochs: verified members at the
-  // newest reachable epoch below them. Epochs below the group's base can
-  // never be wrapped again (the Worker refuses them).
-  let continuation: PqSwitchContinuation;
-  if (reason === 'below-group-base') {
-    continuation = { kind: 'unchanged-by-switch' };
-  } else {
-    const firstMissing = Math.min(...missing.filter((e) => e >= keyEpochBase));
-    const verifiedAt =
-      [...reached]
-        .filter((e) => e < firstMissing && e >= keyEpochBase)
-        .sort((a, b) => b - a)[0] ?? null;
-    try {
-      continuation = await continuationOf(groups, projectId, verifiedAt, {
-        selfHolds: newest && holdsNewest,
-        byMemberAdd: newest
+  // Each run of missing epochs on its own, newest first: who can still
+  // process it is the verified membership at the newest reachable epoch
+  // below it. Epochs below the group's base can never be wrapped again
+  // (the Worker refuses them).
+  const missingRanges: PqSwitchMissingRange[] = [];
+  try {
+    for (const run of runsOf(missing, keyEpochBase).reverse()) {
+      const newest = run.includes(caughtUp);
+      const belowBase = run[0]! < keyEpochBase;
+      const reason: PqSwitchMissingRange['reason'] = newest
+        ? unopenable.has(caughtUp)
+          ? 'wrap-unopenable'
+          : 'newest-epoch-unreached'
+        : run.some((e) => unopenable.has(e))
+          ? 'wrap-unopenable'
+          : belowBase
+            ? 'below-group-base'
+            : 'archive-unreachable';
+      const verifiedAt = belowBase
+        ? null
+        : ([...reached]
+            .filter((e) => e < run[0]! && e >= keyEpochBase)
+            .sort((a, b) => b - a)[0] ?? null);
+      missingRanges.push({
+        reason,
+        keyEpochs: run,
+        continuation: await continuationOf(groups, projectId, verifiedAt, {
+          selfHolds: newest && holdsNewest,
+          byMemberAdd: newest
+        })
       });
-    } catch (error) {
-      if (error instanceof PqSwitchPrepareError) throw error;
-      // Without verified membership no continuation is proven.
-      return blocked('readback-failed', error, bounds, missing);
     }
+  } catch (error) {
+    if (error instanceof PqSwitchPrepareError) throw error;
+    // Without verified membership no continuation is proven.
+    return blocked('readback-failed', error, bounds, missing);
   }
   const detail =
     catchUpError !== null
@@ -759,8 +817,9 @@ async function prepareProject(
   return {
     ...range,
     outcome: 'not-covered',
-    reason,
-    continuation,
+    reason: missingRanges[0]!.reason,
+    continuation: missingRanges[0]!.continuation,
+    missingRanges,
     reachableThrough,
     missingKeyEpochs: missing,
     repairedKeyEpochs: repaired,
@@ -768,43 +827,60 @@ async function prepareProject(
   };
 }
 
-/** Whether this device's own session is in the group at `keyEpoch`. */
-async function sessionAt(
+/**
+ * Ascending `epochs` split into runs of consecutive key epochs, also split
+ * at the group's key-epoch base.
+ */
+function runsOf(epochs: readonly number[], keyEpochBase: number): number[][] {
+  const runs: number[][] = [];
+  for (const epoch of epochs) {
+    const run = runs.at(-1);
+    const last = run?.at(-1);
+    if (run && last === epoch - 1 && epoch !== keyEpochBase) run.push(epoch);
+    else runs.push([epoch]);
+  }
+  return runs;
+}
+
+/**
+ * The key epoch this device's own session is at, or null when it holds
+ * none (not in the group, or a Commit of its own is pending). Errors are
+ * thrown: a position that cannot be read cannot be trusted either.
+ */
+async function sessionPosition(
   groups: ProjectGroupContext,
   ref: { userId: string; deviceId: string; projectId: string },
-  keyEpoch: number
-): Promise<boolean> {
-  try {
-    if (!(await groups.sessions.leaf(ref))) return false;
-    const status = await groups.sessions.status(ref);
-    if (!status.inGroup || status.epoch === null || status.pendingCommit) {
-      return false;
-    }
-    const { group } = await groups.api.group(ref.projectId);
-    return group.keyEpochBase + status.epoch === keyEpoch;
-  } catch {
-    return false;
+  keyEpochBase: number
+): Promise<number | null> {
+  if (!(await groups.sessions.leaf(ref))) return null;
+  const status = await groups.sessions.status(ref);
+  if (!status.inGroup || status.epoch === null || status.pendingCommit) {
+    return null;
   }
+  return keyEpochBase + status.epoch;
 }
 
 /**
  * Reads the account's stored `project-key` wraps back and works out which
- * required key epochs K₁ reaches, by the rule `projectKeyForEpoch` reads
- * them with, minus this device's own session and page cache: an epoch is
- * reached when its own wrap opens (`openProjectKeyWrap`, through the
- * account-key chain from K₁), or when the verified key archive of a later
- * wrapped epoch that is itself reached carries it.
+ * required key epochs K₁ reaches, with the reader's own resolution
+ * (`ProjectKeyResolver`, which `projectKeyForEpoch` uses after its page
+ * cache and session): an epoch is reached when its own wrap opens through
+ * the account-key chain from K₁, or when the verified key archive of a
+ * later wrapped epoch, itself reached, carries it, nearest first. A
+ * failure the reader would throw (a transport error, a server mismatch)
+ * is thrown here too, so the project blocks rather than counting as
+ * covered on a path the reader would not take.
  */
 async function readBack(
   groups: ProjectGroupContext,
   keyring: AccountKeyring,
   projectId: string,
-  reachedKeyEpoch: number | null
+  seen: number | null
 ): Promise<Readback> {
   const { group } = await groups.api.group(projectId);
   const caughtUp = group.keyEpochBase + group.epoch;
-  if (reachedKeyEpoch !== null && caughtUp < reachedKeyEpoch) {
-    throw new ServerBehind(caughtUp, reachedKeyEpoch);
+  if (seen !== null && caughtUp < seen) {
+    throw new ServerBehind(caughtUp, seen);
   }
   const wraps: E2eeProjectKeyWrap[] = [];
   let after: number | undefined;
@@ -825,72 +901,47 @@ async function readBack(
     }
     after = last;
   }
-  const keys = new Map<number, Uint8Array>();
-  const unopenable = new Set<number>();
-  try {
-    for (const wrap of wraps) {
-      if (
-        !keyring.open({
+  for (const wrap of wraps) {
+    if (
+      compareKeyIds(
+        {
           generation: wrap.accountKeyGeneration,
           keySequence: wrap.accountKeySequence
-        })
-      ) {
-        // A wrap under a key newer than K₁: the account rotated (or
-        // switched) since preparation read it.
-        throw new PqSwitchPrepareError(
-          'account-changed',
-          'This account’s keys changed during preparation. Reload and try again.'
-        );
-      }
-      const opened = await openProjectKeyWrap(groups, projectId, wrap, (id) =>
-        keyring.open(id)!
+        },
+        keyring.preSwitch
+      ) > 0
+    ) {
+      // A wrap under a key newer than K₁: the account rotated (or
+      // switched) since preparation read it.
+      throw new PqSwitchPrepareError(
+        'account-changed',
+        'This account’s keys changed during preparation. Reload and try again.'
       );
-      if (opened) keys.set(wrap.keyEpoch, opened);
-      else unopenable.add(wrap.keyEpoch);
     }
+  }
+  const resolver = new ProjectKeyResolver(groups, projectId, wraps, {
+    accountKey: (id) => keyring.open(id)!,
+    archive: archivedProjectKeys
+  });
+  try {
     const stored = wraps.map((w) => w.keyEpoch).filter((e) => e <= caughtUp);
     const first = stored.length > 0 ? Math.min(...stored) : caughtUp;
-    const unreached = () => {
-      const out: number[] = [];
-      for (let e = first; e <= caughtUp; e++) if (!keys.has(e)) out.push(e);
-      return out;
-    };
-    // Newest first, so each wrapped epoch's reach is settled before its
-    // archive is opened; only a wrapped epoch's archive counts, as for
-    // the reader.
-    const wrapped = [...new Set(wraps.map((w) => w.keyEpoch))].sort(
-      (a, b) => b - a
-    );
-    for (const epoch of wrapped) {
-      const missing = unreached();
-      if (missing.length === 0) break;
-      const key = keys.get(epoch);
-      if (!key || !missing.some((e) => e < epoch)) continue;
-      let carried: Map<number, Uint8Array>;
-      try {
-        carried = await archivedProjectKeys(groups, projectId, epoch, key);
-      } catch (error) {
-        if (error instanceof ProjectGroupError) continue;
-        throw error;
-      }
-      for (const [carriedEpoch, carriedKey] of carried) {
-        if (carriedEpoch < epoch && !keys.has(carriedEpoch)) {
-          keys.set(carriedEpoch, carriedKey);
-        } else {
-          carriedKey.fill(0);
-        }
-      }
+    const reached = new Set<number>();
+    const missing: number[] = [];
+    for (let epoch = first; epoch <= caughtUp; epoch++) {
+      if (await resolver.keyOf(epoch)) reached.add(epoch);
+      else missing.push(epoch);
     }
     return {
       first,
       caughtUp,
       keyEpochBase: group.keyEpochBase,
-      reached: new Set(keys.keys()),
-      unopenable,
-      missing: unreached()
+      reached,
+      unopenable: new Set(resolver.unopenable),
+      missing
     };
   } finally {
-    for (const key of keys.values()) key.fill(0);
+    resolver.forget();
   }
 }
 

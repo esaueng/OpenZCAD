@@ -1222,25 +1222,187 @@ export async function openProjectKeyWrap(
   }
 }
 
-/** Key epochs above `keyEpoch` this account holds a `project-key` wrap of, ascending. */
-async function laterWrapEpochs(
+/** This account's `project-key` wraps above `keyEpoch`, ascending. */
+async function wrapsAbove(
   ctx: ProjectGroupContext,
   projectId: string,
   keyEpoch: number
-): Promise<number[]> {
-  const epochs: number[] = [];
+): Promise<E2eeProjectKeyWrap[]> {
+  const wraps: E2eeProjectKeyWrap[] = [];
   let after = keyEpoch;
   for (;;) {
     const page = await ctx.api.keys(projectId, {
       after,
       purpose: 'project-key'
     });
-    const found = page.wraps
-      .filter((w) => w.purpose === 'project-key' && w.keyEpoch > after)
-      .map((w) => w.keyEpoch);
-    epochs.push(...found);
-    if (!page.more || found.length === 0) return epochs;
-    after = Math.max(...found);
+    const found = page.wraps.filter(
+      (w) => w.purpose === 'project-key' && w.keyEpoch > after
+    );
+    wraps.push(...found);
+    if (!page.more || found.length === 0) return wraps;
+    after = Math.max(...found.map((w) => w.keyEpoch));
+  }
+}
+
+/** Opens one epoch's key archive: the keys it carries, verified. */
+export type ProjectKeyArchiveOpener = (
+  ctx: ProjectGroupContext,
+  projectId: string,
+  keyEpoch: number,
+  projectKey: Uint8Array
+) => Promise<Map<number, Uint8Array>>;
+
+export interface ProjectKeyResolverOptions {
+  /**
+   * Opens a wrap's account key (the caller keeps it); `ctx.account` by
+   * default. The post-quantum switch's readback opens through K₁'s chain.
+   */
+  readonly accountKey?: (id: {
+    readonly generation: number;
+    readonly keySequence: number;
+  }) => Promise<Uint8Array>;
+  /**
+   * A key known without the Worker (the page cache, this device's own
+   * session at that epoch), tried before the epoch's wrap: a copy the
+   * resolver owns and zeroes with its own.
+   */
+  readonly known?: (keyEpoch: number) => Promise<Uint8Array | null>;
+  /** `archivedProjectKeys` by default (injectable for unit tests). */
+  readonly archive?: ProjectKeyArchiveOpener;
+}
+
+/**
+ * Resolves this account's project keys from its stored `project-key` wraps
+ * and the verified key archives of later wrapped epochs. It is the one
+ * rule both a reader (`projectKeyForEpoch`, after its page cache and
+ * session) and the post-quantum switch's readback (`pqSwitchPrepare.ts`)
+ * apply, so an epoch the readback counts as covered is one a fresh reader
+ * opens.
+ *
+ * An epoch resolves from its own wrap, else from the later wrapped epochs
+ * nearest first, each through its own resolved key and its archive. Each
+ * epoch and each archive is resolved at most once per resolver, failures
+ * included, so a resolver costs O(epochs) requests however many wraps fail.
+ * Only a wrap that does not open (`openProjectKeyWrap` null) and an archive
+ * that is missing or does not verify (`archive-invalid`) are passed over.
+ * Anything else is thrown, never skipped: a transport failure (a 503 says
+ * nothing about what the archive carries; the caller retries), a server
+ * mismatch, or an account-level refusal (`archive-invalid` with a
+ * `detail`). Keys it returns stay its own until `forget()` zeroes them.
+ */
+export class ProjectKeyResolver {
+  private readonly wraps: ReadonlyMap<number, E2eeProjectKeyWrap>;
+  /** Wrapped key epochs, ascending. */
+  private readonly epochs: readonly number[];
+  private readonly keys = new Map<number, Promise<Uint8Array | null>>();
+  private readonly archives = new Map<
+    number,
+    Promise<Map<number, Uint8Array> | null>
+  >();
+  private readonly owned: Uint8Array[] = [];
+  private readonly unopened = new Set<number>();
+
+  /** `wraps`: every stored `project-key` wrap above the epochs asked about. */
+  constructor(
+    private readonly ctx: ProjectGroupContext,
+    private readonly projectId: string,
+    wraps: readonly E2eeProjectKeyWrap[],
+    private readonly options: ProjectKeyResolverOptions = {}
+  ) {
+    const byEpoch = new Map<number, E2eeProjectKeyWrap>();
+    for (const wrap of wraps) {
+      if (wrap.purpose === 'project-key' && !byEpoch.has(wrap.keyEpoch)) {
+        byEpoch.set(wrap.keyEpoch, wrap);
+      }
+    }
+    this.wraps = byEpoch;
+    this.epochs = [...byEpoch.keys()].sort((a, b) => a - b);
+  }
+
+  /** Key epochs whose stored wrap did not open (so far). */
+  get unopenable(): ReadonlySet<number> {
+    return this.unopened;
+  }
+
+  /** The key of `keyEpoch`, or null when nothing this account holds opens it. */
+  keyOf(keyEpoch: number): Promise<Uint8Array | null> {
+    let key = this.keys.get(keyEpoch);
+    if (!key) {
+      key = this.resolve(keyEpoch);
+      this.keys.set(keyEpoch, key);
+    }
+    return key;
+  }
+
+  /** The key of `keyEpoch` from a later wrapped epoch's archive only. */
+  async fromArchives(keyEpoch: number): Promise<Uint8Array | null> {
+    for (const later of this.epochs) {
+      if (later <= keyEpoch) continue;
+      const carried = await this.archiveOf(later);
+      const found = carried?.get(keyEpoch);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  /** Zeroes every key this resolver opened. */
+  forget(): void {
+    for (const key of this.owned) key.fill(0);
+    this.owned.length = 0;
+  }
+
+  private async resolve(keyEpoch: number): Promise<Uint8Array | null> {
+    const known = await this.options.known?.(keyEpoch);
+    if (known) {
+      this.owned.push(known);
+      return known;
+    }
+    const wrap = this.wraps.get(keyEpoch);
+    if (wrap) {
+      const opened = await openProjectKeyWrap(
+        this.ctx,
+        this.projectId,
+        wrap,
+        this.options.accountKey
+      );
+      if (opened) {
+        this.owned.push(opened);
+        return opened;
+      }
+      this.unopened.add(keyEpoch);
+    }
+    return this.fromArchives(keyEpoch);
+  }
+
+  private archiveOf(keyEpoch: number): Promise<Map<number, Uint8Array> | null> {
+    let carried = this.archives.get(keyEpoch);
+    if (!carried) {
+      carried = (async () => {
+        const key = await this.keyOf(keyEpoch);
+        if (!key) return null;
+        try {
+          const keys = await (this.options.archive ?? archivedProjectKeys)(
+            this.ctx,
+            this.projectId,
+            keyEpoch,
+            key
+          );
+          this.owned.push(...keys.values());
+          return keys;
+        } catch (error) {
+          if (
+            error instanceof ProjectGroupError &&
+            error.code === 'archive-invalid' &&
+            error.detail === undefined
+          ) {
+            return null;
+          }
+          throw error;
+        }
+      })();
+      this.archives.set(keyEpoch, carried);
+    }
+    return carried;
   }
 }
 
@@ -1285,39 +1447,46 @@ export async function projectKeyForEpoch(
     const again = await wrapped();
     if (again) return remember(again);
   }
+  // This device's own session: its key when it is at `keyEpoch`, and as a
+  // source of its epoch's key for the archives below.
+  let session: {
+    readonly keyEpoch: number;
+    readonly ref: MlsProjectRef;
+  } | null = null;
   if (ctx.device) {
     const ref = refOf(ctx, ctx.device, projectId);
     if (await ctx.sessions.leaf(ref)) {
       const status = await ctx.sessions.status(ref);
       const group = await fetchGroup(ctx, projectId);
-      if (
-        status.inGroup &&
-        status.epoch !== null &&
-        group.keyEpochBase + status.epoch === keyEpoch
-      ) {
-        return remember(await ctx.sessions.projectKey(ref));
+      if (status.inGroup && status.epoch !== null) {
+        session = { keyEpoch: group.keyEpochBase + status.epoch, ref };
+        if (session.keyEpoch === keyEpoch) {
+          return remember(await ctx.sessions.projectKey(ref));
+        }
       }
     }
   }
   // A later epoch's archive carries every earlier key: the nearest later
-  // wrapped epoch whose key resolves and whose verified archive carries it.
-  for (const later of await laterWrapEpochs(ctx, projectId, keyEpoch)) {
-    let body: KeyArchiveBody;
-    try {
-      const laterKey = await projectKeyForEpoch(ctx, projectId, later);
-      body = await openArchive(
-        ctx,
-        projectId,
-        later,
-        laterKey,
-        await fetchArchive(ctx, projectId, later)
-      );
-    } catch (error) {
-      if (error instanceof ProjectGroupError) continue;
-      throw error;
+  // wrapped epoch whose key resolves and whose verified archive carries it,
+  // by the rule the post-quantum switch's readback checks
+  // (`ProjectKeyResolver`: each epoch and archive at most once).
+  const resolver = new ProjectKeyResolver(
+    ctx,
+    projectId,
+    await wrapsAbove(ctx, projectId, keyEpoch),
+    {
+      known: async (epoch) =>
+        unlockedProjectKey(userId, projectId, epoch) ??
+        (session?.keyEpoch === epoch
+          ? await ctx.sessions.projectKey(session.ref)
+          : null)
     }
-    const found = body.previousKeys.find((k) => k.keyEpoch === keyEpoch);
-    if (found) return remember(new Uint8Array(found.key));
+  );
+  try {
+    const found = await resolver.fromArchives(keyEpoch);
+    if (found) return remember(new Uint8Array(found));
+  } finally {
+    resolver.forget();
   }
   throw new ProjectGroupError(
     'key-missing',
