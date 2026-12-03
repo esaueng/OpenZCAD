@@ -306,6 +306,14 @@ export interface CloudflareEnv {
    * off until all five of the ADR's open issues for stage (b) are closed.
    */
   E2EE_PQ_SWITCH_ENABLED?: string;
+  /**
+   * The post-quantum switch's canary allowlist (a Worker secret, never a
+   * var that lists accounts): comma-separated authenticated emails, or the
+   * whole value `*` for every account. It narrows E2EE_PQ_SWITCH_ENABLED
+   * and never widens it; missing, empty, or `*` mixed with anything else
+   * opens the switch to nobody.
+   */
+  E2EE_PQ_SWITCH_CANARY_EMAILS?: string;
   AI_PATCH_DIRECT_EDIT_ENABLED?: string;
   AI_PATCH_GROWING_HOLDER_ENABLED?: string;
   AI_PATCH_HOLE_CONTROL_ENABLED?: string;
@@ -660,10 +668,42 @@ export function isE2eeDefaultOn(env: CloudflareEnv, email?: string): boolean {
 }
 
 /**
- * Whether one authenticated account may run the post-quantum switch
+ * Whether E2EE_PQ_SWITCH_CANARY_EMAILS names this account. The whole value
+ * `*` (after trimming) names every account; otherwise it is a comma list of
+ * emails, compared trimmed and lower-cased. Missing or empty names nobody,
+ * so turning the global flag on without the secret opens the switch to no
+ * one. A list with `*` anywhere else in it (`*, a@x.test`, `*,`) is a
+ * misconfiguration and names nobody: narrowing an all-account rollout by
+ * adding a name must never leave it open to everyone, because a switch
+ * cannot be undone. The deployment preflight refuses such a list in vars.
+ */
+export function isE2eePqSwitchCanary(
+  env: CloudflareEnv,
+  email?: string
+): boolean {
+  const value = (env.E2EE_PQ_SWITCH_CANARY_EMAILS ?? '').trim();
+  if (value === '*') return true;
+  if (value.includes('*')) return false;
+  const entries = value
+    .split(',')
+    .map((candidate) => candidate.trim().toLowerCase())
+    .filter(Boolean);
+  const normalizedEmail = email?.trim().toLowerCase();
+  return Boolean(normalizedEmail && entries.includes(normalizedEmail));
+}
+
+/**
+ * Whether one authenticated account may start the post-quantum switch
  * (ADR-024 stage b): the key routes must be open to it
- * (`isE2eeKeysEnabled`) and E2EE_PQ_SWITCH_ENABLED itself must be on. Both
- * default closed.
+ * (`isE2eeKeysEnabled`), E2EE_PQ_SWITCH_ENABLED must be on, and
+ * E2EE_PQ_SWITCH_CANARY_EMAILS must name it (or be exactly `*`). All three default
+ * closed, and the canary list only narrows the flag: unlike
+ * E2EE_CANARY_EMAILS it never opens anything while the flag is off.
+ *
+ * This decides new switches only. An account that already wrote its PQ
+ * floor keeps every hybrid path whatever this answers (the switch is one
+ * way): the Worker refuses only a write that would create a floor
+ * (`requirePqSwitchOpen` in `apps/web/worker/e2eePqSwitchGate.ts`).
  */
 export function isE2eePqSwitchEnabled(
   env: CloudflareEnv,
@@ -671,7 +711,8 @@ export function isE2eePqSwitchEnabled(
 ): boolean {
   return (
     isCloudflareFeatureEnabled(env, 'E2EE_PQ_SWITCH_ENABLED') &&
-    isE2eeKeysEnabled(env, email)
+    isE2eeKeysEnabled(env, email) &&
+    isE2eePqSwitchCanary(env, email)
   );
 }
 

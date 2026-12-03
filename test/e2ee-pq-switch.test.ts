@@ -99,6 +99,7 @@ import {
   openHistoricalAccountKey,
   openTargetIdentityPq,
   PqSwitchError,
+  PQ_SWITCH_CLOSED_CODE,
   readPqAccountStatus,
   readPqContactsFence,
   reachableFromHistorical,
@@ -420,6 +421,24 @@ describe('commitPqSwitch', () => {
     f.srv.pqEnabled = false;
     await expect(commit(f)).rejects.toMatchObject({ code: 'disabled' });
     expect(f.srv.appends).toHaveLength(0);
+  });
+
+  it('reports the Worker closing the switch after the config was read as disabled', async () => {
+    const f = await fixture();
+    // The rollout paused (or dropped this account) between the page's config
+    // read and the floor append: the Worker refuses and stores nothing.
+    Object.assign(f.laptop.api, {
+      appendDeviceList: async () => {
+        throw new E2eeApiError(
+          403,
+          'Post-quantum protection is not available for this account yet.',
+          PQ_SWITCH_CLOSED_CODE
+        );
+      }
+    });
+    await expect(commit(f)).rejects.toMatchObject({ code: 'disabled' });
+    expect(f.srv.appends).toHaveLength(0);
+    expect(markers.load(USER)).toBeNull();
   });
 
   it('requires the recovery key', async () => {
@@ -943,6 +962,24 @@ describe('after the floor', () => {
     expect(toHex(await accountKeyCommitment(opened.accountKey))).toBe(
       toHex(repaired.list.head.accountKeyCommitment)
     );
+  });
+
+  it('keeps migrating credentials after the rollout closes', async () => {
+    const f = await switched();
+    // E2EE_PQ_SWITCH_ENABLED off, or the account dropped from the canary
+    // list: no new switches, but a switched account is never stranded.
+    f.srv.pqEnabled = false;
+    const state = await migratePqCredential({
+      ctx: f.laptop,
+      account: f.account,
+      migrated: f.recoveryCredential(),
+      credential: { kind: 'passkey', targetId: OLD, secret: passkeySecret(OLD) }
+    });
+    expect(
+      readPqAccountStatus(ready(state), markers).credentials
+    ).toContainEqual({ targetId: OLD, kind: 'passkey', state: 'migrated' });
+    // Every append after the floor stays version 4: nothing went classical.
+    expect(f.srv.appends.every((a) => isVersion4(a.entry))).toBe(true);
   });
 
   it('needs a migrated credential to migrate another', async () => {

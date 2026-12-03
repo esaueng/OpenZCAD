@@ -80,7 +80,11 @@ import {
 
 const USER = 'user_pq';
 /** The rollout flag (`requirePqSwitchOpen`), open unless a test closes it. */
-const PQ_SWITCH_OPEN = { E2EE_PQ_SWITCH_ENABLED: 'true' };
+// The flag opens the switch only to accounts the canary list names; '*' is all.
+const PQ_SWITCH_OPEN = {
+  E2EE_PQ_SWITCH_ENABLED: 'true',
+  E2EE_PQ_SWITCH_CANARY_EMAILS: '*'
+};
 const ISSUED = 1_760_000_500_000;
 
 async function expectRefused(
