@@ -3055,12 +3055,17 @@ own device that was offline at the switch, or to a contact.
       join that starts once it is held is refused to the holder
       (`ProjectJoinBusy`) instead of shared, and the project is a `busy`
       gap, released at once. Every request made under the lock (the group
-      routes and the account-key history) is bound to an abort signal that
-      fires on the caller's cancel or after two minutes
-      (`PQ_SWITCH_PROJECT_TIMEOUT_MS`): a stalled request then releases the
-      lock, and preparation is `cancelled` or the project a `timed-out`
-      gap. Session operations are local and finish before the lock is
-      released. Catch-up progress persists, so a project that needs longer
+      routes, the account-key history, the member lists, the revocation
+      statements and the account recheck, which the page builds over its
+      own API) is bound to an abort signal that fires on the caller's
+      cancel or after two minutes (`PQ_SWITCH_PROJECT_TIMEOUT_MS`): a
+      stalled request then releases the lock, and preparation is
+      `cancelled` or the project a `timed-out` gap. The hold itself ends on
+      the same signal once no session operation runs, whatever else the
+      sequence awaits (another lock, local storage, a page callback); a
+      session operation it starts afterwards takes the lock like any other
+      caller's. Session operations are local and are never split by the
+      release. Catch-up progress persists, so a project that needs longer
       resumes on the next run.
     - **Reachable from K₁, by the reader's own resolution.** Every
       required epoch is resolved by the function a historical read uses
@@ -3208,9 +3213,10 @@ own device that was offline at the switch, or to a contact.
       readback; `test/e2ee-invitations-browser.test.ts`), a sibling tab
       reading the old epoch 0 while a reset's replacement session waits for
       the Worker (the true key through a later archive, else `key-missing`,
-      never the replacement's), and a request stalled under the lock
-      (cancel releases it at once; the bound reports `timed-out` and the
-      next run completes).
+      never the replacement's), a request stalled under the lock (cancel
+      releases it at once; the bound reports `timed-out` and the next run
+      completes), and a member-list lookup whose own `/mls/leaves` request
+      stalls (cancel and the bound both release the lock).
   - **Recovery test.** At least one migrated credential that **survives
     device loss** must pass: the recovery key typed again, or a synced
     passkey or a passkey on another authenticator, in a new ceremony. The

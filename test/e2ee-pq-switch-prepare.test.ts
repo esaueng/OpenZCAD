@@ -1033,6 +1033,132 @@ describe('fourth re-check (gpt-6.2-sol, PR #2592)', () => {
   });
 });
 
+describe('round-four re-check (gpt-6.2-sol, PR #2592)', () => {
+  const sleep = (ms: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+  /**
+   * A member device one Commit behind, whose member lists are looked up as
+   * the page does (`contactMemberLists`): over the page's own groups API,
+   * which no preparation signal reaches. Its first `/mls/leaves` request
+   * stalls until `unstall`.
+   */
+  async function stalledLeaves() {
+    const { srv, laptop, member, projectId } = await sharedProject(
+      [owner, other],
+      owner,
+      other,
+      'editor'
+    );
+    await commitProjectGroup(laptop.groups, projectId);
+    const unbound = member.groups.api;
+    Object.assign(member.groups, {
+      members: {
+        lists: async (id: string) => {
+          await unbound.leaves(id);
+          return [owner.list];
+        }
+      }
+    });
+    let reached!: () => void;
+    const stalled = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    let unstall!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      unstall = resolve;
+    });
+    member.before = async (path, init) => {
+      // Only the lookup's own request, which carries no signal: the bound
+      // routes' requests carry preparation's.
+      if (
+        (init.method ?? 'GET') === 'GET' &&
+        path.endsWith('/mls/leaves') &&
+        !init.signal
+      ) {
+        member.before = undefined;
+        reached();
+        await hold;
+      }
+    };
+    // Another tab of the member's browser: the same MLS store and locks.
+    const tab = device(srv, other, member.deviceId, { mls: member.mls });
+    const ref = {
+      userId: OTHER,
+      deviceId: member.deviceId!,
+      projectId
+    };
+    return { member, projectId, stalled, unstall, tab, ref };
+  }
+
+  it('cancelling while a member-list lookup stalls under the lock releases it at once (finding 1)', async () => {
+    const { member, projectId, stalled, unstall, tab, ref } =
+      await stalledLeaves();
+    const controller = new AbortController();
+    const prepared = preparePqSwitch(
+      deps(member, [projectId], { signal: controller.signal }),
+      new Uint8Array(32)
+    );
+    await Promise.race([
+      stalled,
+      sleep(5_000).then(() => {
+        throw new Error('the lookup never ran under the lock');
+      })
+    ]);
+    let read = false;
+    const other = tab.sessions.status(ref).then((status) => {
+      read = true;
+      return status;
+    });
+    await sleep(50);
+    expect(read).toBe(false);
+    controller.abort();
+    await expect(
+      Promise.race([
+        prepared,
+        sleep(1_000).then(() => 'still holding' as const)
+      ])
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof PqSwitchPrepareError && error.code === 'cancelled'
+    );
+    expect(
+      await Promise.race([other, sleep(1_000).then(() => 'still waiting')])
+    ).toMatchObject({ inGroup: true });
+    unstall();
+  });
+
+  it('a member-list lookup that stalls under the lock times out as a gap and releases it (finding 1)', async () => {
+    const { member, projectId, unstall, tab, ref } = await stalledLeaves();
+    const timedOut = await Promise.race([
+      preparePqSwitch(
+        deps(member, [projectId], { projectTimeoutMs: 200 }),
+        new Uint8Array(32)
+      ),
+      sleep(5_000).then(() => 'still holding' as const)
+    ]);
+    expect(timedOut).not.toBe('still holding');
+    expect(
+      only(
+        (timedOut as { projects: readonly PqSwitchProjectCoverage[] }).projects
+      )
+    ).toMatchObject({ outcome: 'gap', reason: 'timed-out' });
+    expect(
+      await Promise.race([
+        tab.sessions.status(ref),
+        sleep(1_000).then(() => 'still waiting')
+      ])
+    ).toMatchObject({ inGroup: true });
+    unstall();
+    // With the lookup answering again, the next run completes.
+    const again = await preparePqSwitch(
+      deps(member, [projectId]),
+      new Uint8Array(32)
+    );
+    expect(only(again.projects).outcome).not.toBe('gap');
+  });
+});
+
 // --- A real account, for the recovery key -----------------------------------
 
 function realAccountServer(userId: string): E2eeContext {

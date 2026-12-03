@@ -1317,6 +1317,71 @@ describe('preparePqSwitch: fourth re-check (gpt-6.2-sol, PR #2592)', () => {
   });
 });
 
+describe('preparePqSwitch: round-four re-check (gpt-6.2-sol, PR #2592)', () => {
+  it('binds the member lists, revocation statements and account recheck to the signal, so a stall in one times out (finding 1)', async () => {
+    const fx: Fixture = {
+      keyEpochBase: 0,
+      epoch: 1,
+      wraps: [await wrapOf(0), await wrapOf(1)],
+      session: { inGroup: true, epoch: 1 }
+    };
+    // The page builds each over its own API, which no signal reaches.
+    const stalled = () => new Promise<never>(() => {});
+    const d = deps(fx, { projectTimeoutMs: 30 });
+    Object.assign(d.groups, {
+      members: { lists: stalled },
+      revocations: { verified: stalled },
+      onDeviceListChanged: stalled
+    });
+    let settled: string[] = [];
+    vi.mocked(catchUpProjectGroup).mockImplementationOnce(async (ctx) => {
+      settled = (
+        await Promise.allSettled([
+          ctx.members!.lists(PROJECT),
+          ctx.revocations!.verified(),
+          Promise.resolve(ctx.onDeviceListChanged!())
+        ])
+      ).map((r) => r.status);
+      return { epoch: 1, keyEpoch: 1 };
+    });
+    const prepared = await preparePqSwitch(d, new Uint8Array(32));
+    expect(settled).toEqual(['rejected', 'rejected', 'rejected']);
+    expect(one(prepared)).toMatchObject({
+      outcome: 'gap',
+      reason: 'timed-out'
+    });
+    expect(exclusive).toEqual({ calls: 1, open: false });
+  });
+
+  it('hands the hold its signal, so a wait no request binding reaches cannot keep the lock', async () => {
+    const fx: Fixture = {
+      keyEpochBase: 0,
+      epoch: 1,
+      wraps: [await wrapOf(0), await wrapOf(1)],
+      session: { inGroup: true, epoch: 1 }
+    };
+    const d = deps(fx);
+    const signals: (AbortSignal | undefined)[] = [];
+    const sessions = d.groups.sessions as unknown as {
+      exclusive: (
+        ref: unknown,
+        run: (view: unknown) => Promise<unknown>,
+        options?: { signal?: AbortSignal }
+      ) => Promise<unknown>;
+    };
+    const original = sessions.exclusive;
+    sessions.exclusive = (ref, run, options) => {
+      signals.push(options?.signal);
+      return original(ref, run);
+    };
+    expect(one(await preparePqSwitch(d, new Uint8Array(32)))).toMatchObject({
+      outcome: 'covered'
+    });
+    expect(signals).toHaveLength(1);
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
+  });
+});
+
 describe('pqSwitchEnabled', () => {
   it('reads only a clear yes from the config route', async () => {
     const answer = (body: unknown, status = 200) =>

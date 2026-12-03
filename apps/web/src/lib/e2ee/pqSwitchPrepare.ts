@@ -16,9 +16,11 @@
  * Nothing under the lock waits for anything that needs the lock: a Welcome
  * join already running on the page is waited for before taking it, and one
  * that starts meanwhile makes the project a `busy` gap. Every request under
- * the lock is bound to the caller's cancel and to a two-minute bound
- * (`PQ_SWITCH_PROJECT_TIMEOUT_MS`), so a stalled request releases it
- * (`cancelled`, or a `timed-out` gap).
+ * the lock (the member lists and revocation statements included) is bound
+ * to the caller's cancel and to a two-minute bound
+ * (`PQ_SWITCH_PROJECT_TIMEOUT_MS`), and the hold itself ends on that
+ * signal once no session operation runs, whatever else it awaits, so
+ * nothing keeps the lock past it (`cancelled`, or a `timed-out` gap).
  *
  * 2. **Catch-up** of every project of the account: this device processes
  *    every pending Commit (each epoch it reaches gets its key wrapped under
@@ -618,12 +620,20 @@ class ProjectTimedOut extends Error {
  *   session operations take it). One that starts once the lock is held is
  *   refused inside (`ProjectJoinBusy`) rather than awaited: the project is
  *   a `busy` gap and the lock is released.
- * - Every request made under the lock (the group routes and the account-key
- *   history) is bound to an abort signal that fires on the caller's cancel
- *   or after `timeoutMs`, so a stalled request ends the sequence: the lock
- *   is released, then a cancel is thrown and a timeout reported as a
- *   `timed-out` gap. Session operations are local and are never abandoned
- *   mid-way, so none outlives the lock.
+ * - Every request made under the lock is bound to an abort signal that
+ *   fires on the caller's cancel or after `timeoutMs` (`boundTo`: the group
+ *   routes, the account-key history, the member lists, the revocation
+ *   statements and the account recheck, each of which the page builds over
+ *   its own unbound API), so a stalled request ends the sequence.
+ * - Whatever else the sequence awaits (another lock, such as the project
+ *   authority's, local storage or a page callback) cannot hold the lock
+ *   past the signal either: `exclusive` releases it once the signal aborts
+ *   and no session operation is running. Session operations are local and
+ *   are never split by the release; any the abandoned sequence starts later
+ *   takes the lock like another caller's.
+ *
+ * On abort, a cancel is thrown and a timeout reported as a `timed-out` gap,
+ * both after the lock is released.
  */
 async function prepareHeld(
   groups: ProjectGroupContext,
@@ -653,38 +663,43 @@ async function prepareHeld(
   ) {
     return busy(new ProjectJoinBusy(projectId));
   }
-  return groups.sessions.exclusive(ref, async (sessions) => {
-    const controller = new AbortController();
-    const onCancel = () => controller.abort(cancelled());
-    if (cancel?.aborted) onCancel();
-    cancel?.addEventListener('abort', onCancel, { once: true });
-    const timer = setTimeout(
-      () => controller.abort(new ProjectTimedOut(timeoutMs)),
-      timeoutMs
-    );
-    const { signal } = controller;
-    try {
-      try {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const onCancel = () => controller.abort(cancelled());
+  if (cancel?.aborted) onCancel();
+  cancel?.addEventListener('abort', onCancel, { once: true });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await groups.sessions.exclusive(
+      ref,
+      async (sessions) => {
+        // The bound runs from taking the lock.
+        timer = setTimeout(
+          () => controller.abort(new ProjectTimedOut(timeoutMs)),
+          timeoutMs
+        );
         const coverage = await prepareProject(
           boundTo({ ...groups, sessions }, signal),
           keyring,
           projectId,
           signal
         );
-        if (!signal.aborted) return coverage;
-      } catch (error) {
-        if (error instanceof ProjectJoinBusy) return busy(error);
-        if (!signal.aborted) throw error;
-      }
-      // Aborted: whatever the sequence concluded rests on requests it
-      // abandoned.
-      if (cancel?.aborted) throw cancelled();
-      return unheld('timed-out', new ProjectTimedOut(timeoutMs));
-    } finally {
-      clearTimeout(timer);
-      cancel?.removeEventListener('abort', onCancel);
-    }
-  });
+        // Aborted: whatever the sequence concluded rests on requests it
+        // abandoned.
+        signal.throwIfAborted();
+        return coverage;
+      },
+      { signal }
+    );
+  } catch (error) {
+    if (error instanceof ProjectJoinBusy) return busy(error);
+    if (!signal.aborted) throw error;
+    if (cancel?.aborted) throw cancelled();
+    return unheld('timed-out', new ProjectTimedOut(timeoutMs));
+  } finally {
+    clearTimeout(timer);
+    cancel?.removeEventListener('abort', onCancel);
+  }
 }
 
 /**
@@ -774,9 +789,31 @@ function boundTo(
     ])
   ) as unknown as ProjectGroupsApi;
   const account = groups.account;
+  const { members, revocations, onDeviceListChanged } = groups;
   return {
     ...groups,
     api,
+    ...(members
+      ? {
+          members: {
+            lists: (projectId: string, historicalUsers?: readonly string[]) =>
+              untilAborted(signal, members.lists(projectId, historicalUsers))
+          }
+        }
+      : {}),
+    ...(revocations
+      ? {
+          revocations: {
+            verified: () => untilAborted(signal, revocations.verified())
+          }
+        }
+      : {}),
+    ...(onDeviceListChanged
+      ? {
+          onDeviceListChanged: () =>
+            untilAborted(signal, Promise.resolve(onDeviceListChanged()))
+        }
+      : {}),
     account: {
       userId: account.userId,
       get list() {

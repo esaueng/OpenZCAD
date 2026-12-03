@@ -200,6 +200,10 @@ export class MlsProjectSessions {
    * inside them instead of queueing behind them.
    */
   private holding: string | null = null;
+  /** On such a view: its operations running inside the held lock. */
+  private inFlight = 0;
+  /** On such a view: run once `inFlight` drops to zero. */
+  private onIdle: (() => void) | null = null;
 
   constructor(
     private readonly store: MlsSessionStore,
@@ -718,26 +722,61 @@ export class MlsProjectSessions {
    * on that project run inside the held lock (the locks are not reentrant:
    * the original object would wait for them) and pass it on in place of
    * this object; the view queues normally again once `run` settles.
+   *
+   * With `signal`, the lock is also released, and the returned promise
+   * rejected with the abort reason, once the signal aborts and no
+   * operation of the view is running, even while `run` still awaits
+   * something else (a request, another lock, a page callback). From then
+   * on the view's operations take the lock like any other caller's, so
+   * `run` may go on, but no operation of it is ever split by the release.
    */
   exclusive<T>(
     ref: MlsProjectRef,
-    run: (sessions: MlsProjectSessions) => Promise<T>
+    run: (sessions: MlsProjectSessions) => Promise<T>,
+    options: { readonly signal?: AbortSignal } = {}
   ): Promise<T> {
     const { guard } = this.sessionGuard();
     guard();
     const id = JSON.stringify([ref.userId, ref.projectId]);
     if (this.holding === id) return run(this);
+    const { signal } = options;
     return this.locked(ref, async () => {
       guard();
+      signal?.throwIfAborted();
       // Shares every field of this object (its session cache, state keys
-      // and teardown generation) through the prototype; only `holding` is
-      // its own.
+      // and teardown generation) through the prototype; only `holding`,
+      // `inFlight` and `onIdle` are its own.
       const view = Object.create(this) as MlsProjectSessions;
       view.holding = id;
+      view.inFlight = 0;
+      view.onIdle = null;
+      let stop = () => {};
       try {
-        return await run(view);
+        const work = run(view);
+        if (!signal) return await work;
+        const abandoned = new Promise<never>((_, reject) => {
+          const abandon = () => {
+            // No operation of the view runs: its next one takes the lock.
+            view.holding = null;
+            reject(
+              signal.reason instanceof Error
+                ? signal.reason
+                : new Error('The hold on the project was abandoned.')
+            );
+          };
+          const onAbort = () => {
+            if (view.inFlight === 0) abandon();
+            else view.onIdle = abandon;
+          };
+          if (signal.aborted) onAbort();
+          else signal.addEventListener('abort', onAbort, { once: true });
+          stop = () => signal.removeEventListener('abort', onAbort);
+        });
+        return await Promise.race([work, abandoned]);
       } finally {
+        stop();
         view.holding = null;
+        view.onIdle = null;
       }
     });
   }
@@ -819,11 +858,26 @@ export class MlsProjectSessions {
    */
   private locked<T>(ref: MlsProjectRef, run: () => Promise<T>): Promise<T> {
     if (this.holding === JSON.stringify([ref.userId, ref.projectId])) {
-      return run();
+      return this.inside(run);
     }
     return this.store.withAccountLock(ref.userId, 'shared', () =>
       this.store.withProjectLock(ref.userId, ref.projectId, run)
     );
+  }
+
+  /** One operation of an `exclusive` view, counted while it runs. */
+  private async inside<T>(run: () => Promise<T>): Promise<T> {
+    this.inFlight++;
+    try {
+      return await run();
+    } finally {
+      this.inFlight--;
+      const idle = this.inFlight === 0 ? this.onIdle : null;
+      if (idle) {
+        this.onIdle = null;
+        idle();
+      }
+    }
   }
 
   private async operateLocked<T>(
