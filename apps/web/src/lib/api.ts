@@ -1208,11 +1208,15 @@ export async function encryptsNewProjects(): Promise<boolean> {
         userId,
         accountKey: currentAccount.accountKey,
         api: preferences.createProjectPreferenceApi(),
-        pins
+        pins,
+        olderAccountKeys: () => preferences.olderAccountKeys(userId)
       });
       if (state.kind === 'verified') verified = state.encryptNewProjects;
       // No record anywhere, and none pinned (that would be a rollback).
       else if (state.kind === 'unset') verified = false;
+      // An "off" only a pre-floor key vouches for fails safe (ADR-024
+      // stage (b)): encrypted until the user chooses again.
+      else if (state.encryptByDefault) verified = true;
     } catch {
       // Unreachable or unreadable: not an answer.
     }

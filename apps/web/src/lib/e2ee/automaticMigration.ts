@@ -81,10 +81,14 @@ function pageDependencies(userId: string): AutomaticMigrationDeps {
           userId,
           accountKey,
           api: preferences.createProjectPreferenceApi(fetcher),
-          pins: preferences.localStoragePreferencePins()
+          pins: preferences.localStoragePreferencePins(),
+          olderAccountKeys: () => preferences.olderAccountKeys(userId)
         };
         let preference = await preferences.loadProjectPreference(ctx);
-        if (preference.kind === 'refused') return preference.message;
+        // An untrusted "off" after the post-quantum floor reads as on:
+        // encrypting existing projects confirms it below.
+        if (preference.kind === 'refused' && !preference.encryptByDefault)
+          return preference.message;
         if (preference.kind !== 'verified' || !preference.encryptNewProjects) {
           preference = await preferences.saveProjectPreference(
             ctx,

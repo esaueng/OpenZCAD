@@ -1,0 +1,1391 @@
+/**
+ * ADR-024 stage (b), wave 4B: the commit phase of the per-account switch,
+ * per-credential migration, the historical unlock and anti-downgrade on the
+ * client. A classical account is set up against the real Worker; the
+ * version 4 appends then go to a thin in-memory layer that stores what the
+ * stage (b) Worker would (waves 3A and 3B own the real routes), so these
+ * tests exercise exactly what the client writes and accepts.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  EnvelopeKey,
+  accountKeyCommitment,
+  accountKeySequences,
+  decodeProjectPreferences,
+  decryptProjectEnvelope,
+  encryptProjectEnvelope,
+  signProjectEnvelope,
+  unwrapKey,
+  verifyAuthoredLogRecord,
+  verifyVersionLog,
+  versionHash,
+  versionLogRecord,
+  fromBase64Url,
+  generateRecoveryKey,
+  generateSymmetricKey,
+  publicKeyHash,
+  toBase64Url,
+  toHex,
+  wrapKey
+} from '@openzcad/crypto';
+import {
+  SEAL_VERSION_2,
+  encodePqPublicKeyRecord,
+  generateMlDsa65KeyPair,
+  generateMlKem768KeyPair,
+  pqPublicKeyHash,
+  signPqKeyAnnouncement
+} from '@openzcad/crypto/post-quantum';
+import type {
+  E2eeAccountResponse,
+  E2eeWrapRecord,
+  E2eeAppendDeviceListRequest
+} from '@openzcad/shared';
+import { admitDevelopmentE2eeWrite } from '../apps/web/worker/e2eeWriteAuthorization';
+import { handleE2eeRequest } from '../apps/web/worker/e2ee';
+import {
+  addPasskey,
+  enrollWithPasskey,
+  enrollWithRecoveryKey,
+  loadEncryption,
+  lockAccount,
+  removePasskey,
+  setUpEncryption,
+  type AccountView,
+  type E2eeContext,
+  type EncryptionState
+} from '../apps/web/src/lib/e2ee/accountKeys';
+import {
+  createE2eeApi,
+  E2eeApiError,
+  type E2eeApi
+} from '../apps/web/src/lib/e2ee/e2eeApi';
+import {
+  memoryDeviceStore,
+  type StoredDevice
+} from '../apps/web/src/lib/e2ee/deviceStore';
+import { createContactsApi } from '../apps/web/src/lib/e2ee/contacts';
+import {
+  allowKeySession,
+  getKeySessionRevision
+} from '../apps/web/src/lib/e2ee/keySession';
+import {
+  localStoragePqFloorMarkers,
+  PqDowngradeError,
+  setPqFloorMarkersForTesting,
+  type PqFloorMarkerStore
+} from '../apps/web/src/lib/e2ee/pqFloorMarker';
+import {
+  commitPqSwitch,
+  forgetHistoricalAccount,
+  heldHistoricalAccount,
+  historicalProjectGroupAccount,
+  historicalProjectKeys,
+  isSwitchedList,
+  migratePqCredential,
+  openHistoricalAccount,
+  openHistoricalAccountKey,
+  openTargetIdentityPq,
+  PqSwitchError,
+  readPqAccountStatus,
+  readPqContactsFence,
+  reachableFromHistorical,
+  type E2eePqDeviceListAppendRequest,
+  type PqContactsFence,
+  type PqCredential
+} from '../apps/web/src/lib/e2ee/pqSwitch';
+import type { PreparedPqSwitch } from '../apps/web/src/lib/e2ee/pqSwitchPrepare';
+import type { PasskeySecret } from '../apps/web/src/lib/e2ee/passkeys';
+import {
+  openProjectKeyWrap,
+  requireEpochWrapKey,
+  type ProjectGroupContext
+} from '../apps/web/src/lib/e2ee/projectGroups';
+import {
+  loadProjectPreference,
+  memoryPreferencePins,
+  olderAccountKeys,
+  type ProjectPreferenceApi
+} from '../apps/web/src/lib/e2ee/projectPreferences';
+import { unlockedAccount } from '../apps/web/src/lib/e2ee/unlockedKeys';
+import { d1Database, migratedDatabase } from './d1-sqlite';
+
+const USER = 'user_alice';
+const NOW = 1_760_000_000_000;
+const KEEP = 'pk_keep';
+const OLD = 'pk_old';
+const passkeySecret = (id: string) =>
+  new Uint8Array(32).fill(id === KEEP ? 0x72 : 0x71);
+
+let markers: PqFloorMarkerStore;
+
+beforeEach(() => {
+  allowKeySession(getKeySessionRevision());
+  forgetHistoricalAccount(USER);
+  markers = localStoragePqFloorMarkers(null);
+  setPqFloorMarkersForTesting(markers);
+});
+
+/**
+ * The real Worker (sqlite D1), with the switch's gate set as the deployment
+ * would, and a thin layer that records the client's version 4 appends and
+ * can replay an old account record or lose an append on the way.
+ */
+interface PqServer {
+  db: DatabaseSync;
+  fetcher: (path: string, init?: RequestInit) => Promise<Response>;
+  real: E2eeApi;
+  /** E2EE_PQ_SWITCH_ENABLED for this account. */
+  pqEnabled: boolean;
+  /** Every version 4 append the client sent, refused or not. */
+  appends: E2eePqDeviceListAppendRequest[];
+  /** Serve this account record instead (the server replays an old list). */
+  replay: E2eeAccountResponse | null;
+  /** Errors for the next appends, thrown before they reach the Worker. */
+  failAppends: Error[];
+  /** Appends whose answer is lost after the Worker stored them. */
+  dropResponses: number;
+  /** Rewrites the account record served (a replayed wrap, say). */
+  rewrite: ((response: E2eeAccountResponse) => E2eeAccountResponse) | null;
+  /** `identity-pq-key` wraps by target (the 6A stand-in below). */
+  seeds: Map<string, E2eeWrapRecord>;
+}
+
+function pqServer(db: DatabaseSync): PqServer {
+  const DB = d1Database(db);
+  const env = { DB, AUTH_MODE: 'development', ENVIRONMENT: 'development' };
+  const srv = {
+    db,
+    pqEnabled: true,
+    appends: [],
+    replay: null,
+    failAppends: [],
+    dropResponses: 0,
+    rewrite: null,
+    seeds: new Map()
+  } as unknown as PqServer;
+  srv.fetcher = async (path: string, init?: RequestInit) => {
+    const session = { userId: USER };
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(init?.method ?? 'GET'))
+      await admitDevelopmentE2eeWrite(DB, session);
+    return handleE2eeRequest(
+      new Request(`https://zcad.test${path}`, init),
+      env,
+      session,
+      true,
+      false,
+      undefined,
+      false,
+      false,
+      false,
+      false,
+      false,
+      srv.pqEnabled
+    );
+  };
+  srv.real = createE2eeApi(srv.fetcher);
+  return srv;
+}
+
+const isVersion4 = (entry: string) => fromBase64Url(entry)[3] === 4;
+
+/**
+ * Stand-in for wave 6A's `identity-pq-key` storage (migration 0075, branch
+ * `feat/worker-pq-approvals`), which is not on main yet: those Seal 2 wraps
+ * are kept here and served back beside the Worker's own, and everything
+ * else goes to the real Worker. Remove once 6A is on main.
+ */
+const PQ_SEED = 'identity-pq-key';
+
+function withSeeds(
+  srv: PqServer,
+  response: E2eeAccountResponse
+): E2eeAccountResponse {
+  const copy = structuredClone(response);
+  const current = copy.current;
+  if (current) {
+    current.wraps = [
+      ...current.wraps.filter((w) => (w.purpose as string) !== PQ_SEED),
+      ...srv.seeds.values()
+    ].map((w) => ({ ...w }));
+  }
+  return copy;
+}
+
+function pqApi(srv: PqServer): E2eeApi {
+  return {
+    ...srv.real,
+    account: async () => {
+      const response = withSeeds(
+        srv,
+        srv.replay ? structuredClone(srv.replay) : await srv.real.account()
+      );
+      return srv.rewrite ? srv.rewrite(response) : response;
+    },
+    appendDeviceList: async (input: E2eeAppendDeviceListRequest) => {
+      const request = input as E2eePqDeviceListAppendRequest;
+      if (isVersion4(request.entry)) srv.appends.push(structuredClone(request));
+      const failure = srv.failAppends.shift();
+      if (failure) throw failure;
+      const seeds = request.wraps.filter(
+        (w) => (w.purpose as string) === PQ_SEED
+      );
+      const response = await srv.real.appendDeviceList({
+        ...input,
+        wraps: input.wraps.filter((w) => (w.purpose as string) !== PQ_SEED)
+      });
+      const sequence = response.current!.entries.length - 1;
+      for (const seed of seeds) {
+        srv.seeds.set(seed.targetId, { ...seed, keySequence: sequence });
+      }
+      if (srv.dropResponses > 0) {
+        srv.dropResponses--;
+        throw new TypeError('Failed to fetch');
+      }
+      return withSeeds(srv, response);
+    }
+  };
+}
+
+/** A device's PQ key announcement, through the Worker's route. */
+async function announce(
+  srv: PqServer,
+  account: AccountView,
+  device: StoredDevice
+) {
+  const mlDsa = await generateMlDsa65KeyPair();
+  const mlKem = await generateMlKem768KeyPair();
+  const signed = await signPqKeyAnnouncement(device.signing.privateKey, {
+    userId: USER,
+    identityKeyHash: account.list.identityKeyHash,
+    deviceId: device.deviceId,
+    signingKeyHash: await publicKeyHash(device.signingPublicKey),
+    mlDsaKeyHash: await pqPublicKeyHash('ML-DSA-65', mlDsa.publicKey),
+    mlKemKeyHash: await pqPublicKeyHash('ML-KEM-768', mlKem.publicKey),
+    issuedAt: NOW
+  });
+  const response = await srv.fetcher('/api/e2ee/pq-key-announcements', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      generation: account.generation,
+      statement: toBase64Url(signed.statement),
+      signature: toBase64Url(signed.signature),
+      mlDsaKey: toBase64Url(
+        encodePqPublicKeyRecord('ML-DSA-65', mlDsa.publicKey)
+      ),
+      mlKemKey: toBase64Url(
+        encodePqPublicKeyRecord('ML-KEM-768', mlKem.publicKey)
+      )
+    })
+  });
+  if (!response.ok) throw new Error(await response.text());
+  return { mlDsa, mlKem };
+}
+
+function fakePasskeys() {
+  const select = async (id: string): Promise<PasskeySecret> => ({
+    targetId: id,
+    secret: passkeySecret(id),
+    enrollmentLabel: `OpenZCAD encryption ${id}`
+  });
+  let next = OLD;
+  return {
+    create: vi.fn(async () => select(next)),
+    get: vi.fn(async () => select(next)),
+    use(id: string) {
+      next = id;
+    }
+  };
+}
+
+function ready(state: EncryptionState): AccountView {
+  if (state.kind !== 'ready')
+    throw new Error(`Expected ready, got ${state.kind}`);
+  return state.account;
+}
+
+/**
+ * A classical account with a recovery key and two passkeys, whose laptop
+ * announced post-quantum keys; the switch layer in front of it.
+ */
+async function fixture(options: { announce?: boolean } = {}) {
+  const db = migratedDatabase();
+  db.prepare(`INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)`).run(
+    USER,
+    'alice@example.com',
+    '2026-10-20T00:00:00.000Z'
+  );
+  const srv = pqServer(db);
+  const recovery = await generateRecoveryKey();
+  const passkeys = fakePasskeys();
+  const laptop: E2eeContext = {
+    userId: USER,
+    api: pqApi(srv),
+    store: memoryDeviceStore(),
+    now: () => NOW,
+    passkeys
+  };
+  let account = ready(
+    await setUpEncryption(laptop, {
+      recoverySecret: recovery.secret,
+      label: 'Laptop'
+    })
+  );
+  passkeys.use(OLD);
+  account = ready(await addPasskey(laptop, account, recovery.secret));
+  passkeys.use(KEEP);
+  account = ready(await addPasskey(laptop, account, recovery.secret));
+  const device = (await laptop.store.loadDevice(USER))!;
+  const laptopPq =
+    options.announce === false ? null : await announce(srv, account, device);
+  const head = account.list.entries.at(-1)!;
+  const prepared: PreparedPqSwitch = {
+    version: 1,
+    userId: USER,
+    generation: account.generation,
+    preparedAt: NOW,
+    recovery: {
+      verified: true,
+      targetId: account.list.unlockTargets.find(
+        (t) => t.kind === 'recovery-key'
+      )!.targetId
+    },
+    preSwitchKey: {
+      generation: account.generation,
+      keySequence: accountKeySequences(account.list).at(-1)!,
+      commitment: account.list.head.accountKeyCommitment
+    },
+    deviceListHead: {
+      identityKeyHash: account.list.identityKeyHash,
+      sequence: head.entry.sequence,
+      entryHash: head.hash
+    },
+    contactsHead: null,
+    projects: [],
+    ready: true
+  };
+  const recoveryCredential = (): PqCredential => ({
+    kind: 'recovery-key',
+    secret: new Uint8Array(recovery.secret)
+  });
+  const keepCredential = (): PqCredential => ({
+    kind: 'passkey',
+    targetId: KEEP,
+    secret: passkeySecret(KEEP)
+  });
+  return {
+    srv,
+    laptop,
+    account,
+    device,
+    laptopPq,
+    recovery,
+    prepared,
+    recoveryCredential,
+    keepCredential
+  };
+}
+
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+
+function commit(
+  f: Fixture,
+  overrides: Partial<Parameters<typeof commitPqSwitch>[1]> = {}
+) {
+  return commitPqSwitch(f.prepared, {
+    ctx: f.laptop,
+    account: f.account,
+    credentials: [f.recoveryCredential(), f.keepCredential()],
+    recoveryTest: async () => f.recoveryCredential(),
+    readContactsFence: () =>
+      readPqContactsFence(
+        f.laptop,
+        f.account,
+        createContactsApi(f.srv.fetcher)
+      ),
+    markers,
+    ...overrides
+  });
+}
+
+const wrapOf = (
+  response: E2eeAccountResponse,
+  purpose: string,
+  targetId: string
+) =>
+  response.current!.wraps.find(
+    (w) => (w.purpose as string) === purpose && w.targetId === targetId
+  );
+
+/** A contacts head the Worker does not hold. */
+const staleFence: PqContactsFence = {
+  head: { sequence: 0, entryHash: new Uint8Array(32).fill(9) },
+  recordHash: 'ab'.repeat(32)
+};
+
+async function switched() {
+  const f = await fixture();
+  const committed = await commit(f);
+  return { ...f, committed, account: ready(committed.state) };
+}
+
+function recoveryTargetId(account: AccountView) {
+  return account.list.unlockTargets.find((t) => t.kind === 'recovery-key')!
+    .targetId;
+}
+
+describe('commitPqSwitch', () => {
+  it('refuses while E2EE_PQ_SWITCH_ENABLED is off and writes nothing', async () => {
+    const f = await fixture();
+    f.srv.pqEnabled = false;
+    await expect(commit(f)).rejects.toMatchObject({ code: 'disabled' });
+    expect(f.srv.appends).toHaveLength(0);
+  });
+
+  it('requires the recovery key', async () => {
+    const f = await fixture();
+    await expect(
+      commit(f, { credentials: [f.keepCredential()] })
+    ).rejects.toMatchObject({ code: 'recovery-key-required' });
+    expect(f.srv.appends).toHaveLength(0);
+  });
+
+  it('refuses a stale preparation or one with a gap', async () => {
+    const f = await fixture();
+    await expect(
+      commitPqSwitch(
+        {
+          ...f.prepared,
+          deviceListHead: { ...f.prepared.deviceListHead, sequence: 0 }
+        },
+        {
+          ctx: f.laptop,
+          account: f.account,
+          credentials: [f.recoveryCredential()],
+          recoveryTest: async () => f.recoveryCredential(),
+          readContactsFence: () =>
+            readPqContactsFence(
+              f.laptop,
+              f.account,
+              createContactsApi(f.srv.fetcher)
+            ),
+          markers
+        }
+      )
+    ).rejects.toMatchObject({ code: 'stale-preparation' });
+    await expect(
+      commitPqSwitch(
+        {
+          ...f.prepared,
+          ready: false,
+          projects: [
+            {
+              projectId: 'p1',
+              outcome: 'gap',
+              reason: 'upload-failed',
+              missingKeyEpochs: [2],
+              detail: 'refused',
+              firstKeyEpoch: 0,
+              caughtUpKeyEpoch: 2
+            }
+          ]
+        },
+        {
+          ctx: f.laptop,
+          account: f.account,
+          credentials: [f.recoveryCredential()],
+          recoveryTest: async () => f.recoveryCredential(),
+          readContactsFence: () =>
+            readPqContactsFence(
+              f.laptop,
+              f.account,
+              createContactsApi(f.srv.fetcher)
+            ),
+          markers
+        }
+      )
+    ).rejects.toMatchObject({ code: 'stale-preparation' });
+    expect(f.srv.appends).toHaveLength(0);
+  });
+
+  it('appends nothing when the recovery test does not open the staged records', async () => {
+    const f = await fixture();
+    // A credential left un-migrated cannot open anything Seal 2.
+    await expect(
+      commit(f, {
+        recoveryTest: async () => ({
+          kind: 'passkey',
+          targetId: OLD,
+          secret: passkeySecret(OLD)
+        })
+      })
+    ).rejects.toMatchObject({ code: 'recovery-test-failed' });
+    // A mistyped recovery key.
+    await expect(
+      commit(f, {
+        recoveryTest: async () => ({
+          kind: 'recovery-key',
+          secret: generateSymmetricKey()
+        })
+      })
+    ).rejects.toMatchObject({ code: 'recovery-test-failed' });
+    expect(f.srv.appends).toHaveLength(0);
+    expect(markers.load(USER)).toBeNull();
+  });
+
+  it('writes the floor in one append: Seal 2 only to certified keys, K₁ under K₂', async () => {
+    const f = await fixture();
+    const k1 = f.account.list.head.accountKeyCommitment;
+    const recoveryId = recoveryTargetId(f.account);
+    const before = await f.srv.real.account();
+    const committed = await commit(f);
+    expect(f.srv.appends).toHaveLength(1);
+    const request = f.srv.appends[0]!;
+    expect(request.contactsRecordHash).toBeNull();
+    expect(request.history).toMatchObject({ generation: f.account.generation });
+    // Every account-key, identity and target-key record written is Seal 2
+    // or version 2; nothing goes to the un-migrated passkey.
+    for (const wrap of request.wraps) {
+      expect(wrap.targetId).not.toBe(OLD);
+      if (wrap.purpose === 'encryption-key') continue;
+      if (wrap.purpose === 'unlock-target-key') continue;
+      expect(fromBase64Url(wrap.wrapped)[0]).toBe(SEAL_VERSION_2);
+    }
+    const purposes = (id: string) =>
+      request.wraps
+        .filter((w) => w.targetId === id)
+        .map((w) => w.purpose as string)
+        .sort();
+    for (const id of [recoveryId, KEEP]) {
+      expect(purposes(id)).toEqual([
+        'account-key',
+        'identity-key',
+        'identity-pq-key',
+        'unlock-target-key'
+      ]);
+    }
+    expect(purposes(f.device.deviceId)).toEqual(['account-key']);
+    expect(request.pqKeys).toHaveLength(3); // identity ML-DSA + two ML-KEM
+    // The un-migrated passkey keeps its Seal 1 K₁ record: the historical wrap.
+    expect(wrapOf(await f.srv.real.account(), 'account-key', OLD)).toEqual(
+      wrapOf(before, 'account-key', OLD)
+    );
+    const account = ready(committed.state);
+    expect(toHex(account.list.head.accountKeyCommitment)).not.toBe(toHex(k1));
+    expect(markers.load(USER)).toMatchObject({
+      floorSequence: committed.floorSequence,
+      floorEntryHash: committed.floorEntryHash
+    });
+    const status = readPqAccountStatus(account, markers);
+    expect(status).toMatchObject({
+      switched: true,
+      marked: true,
+      floorSequence: committed.floorSequence,
+      floorEntryHash: committed.floorEntryHash,
+      devices: [{ deviceId: f.device.deviceId, postQuantum: true }]
+    });
+    expect(
+      [...status.credentials].sort((a, b) => (a.targetId < b.targetId ? -1 : 1))
+    ).toEqual(
+      [
+        { targetId: recoveryId, kind: 'recovery-key', state: 'migrated' },
+        { targetId: KEEP, kind: 'passkey', state: 'migrated' },
+        { targetId: OLD, kind: 'passkey', state: 'pending' }
+      ].sort((a, b) => (a.targetId < b.targetId ? -1 : 1))
+    );
+  });
+
+  it('lists a device without a valid announcement as pending and sends it nothing', async () => {
+    const f = await fixture({ announce: false });
+    const committed = await commit(f);
+    const request = f.srv.appends[0]!;
+    expect(
+      request.wraps.filter((w) => w.targetId === f.device.deviceId)
+    ).toEqual([]);
+    expect(committed.summary.pendingDeviceIds).toEqual([f.device.deviceId]);
+    expect(
+      readPqAccountStatus(ready(committed.state), markers).devices
+    ).toEqual([{ deviceId: f.device.deviceId, postQuantum: false }]);
+  });
+
+  it('restages on a contacts conflict without a new ceremony', async () => {
+    const f = await fixture();
+    // The first fence names a contacts head the Worker does not hold (a
+    // contacts append landed after it was read): the real Worker refuses
+    // the floor with E2EE_CONTACTS_CONFLICT, and the commit reads again.
+    let reads = 0;
+    const fences = vi.fn(async () =>
+      reads++ === 0
+        ? staleFence
+        : readPqContactsFence(
+            f.laptop,
+            f.account,
+            createContactsApi(f.srv.fetcher)
+          )
+    );
+    const tests = vi.fn(async () => f.recoveryCredential());
+    const committed = await commit(f, {
+      readContactsFence: fences,
+      recoveryTest: tests
+    });
+    expect(fences).toHaveBeenCalledTimes(2);
+    expect(tests).toHaveBeenCalledTimes(1);
+    expect(f.srv.appends).toHaveLength(2);
+    expect(f.srv.appends[1]!.contactsRecordHash).toBeNull();
+    expect(committed.floorSequence).toBe(
+      f.prepared.deviceListHead.sequence + 1
+    );
+  });
+
+  it('gives up with contacts-conflict when the list keeps moving', async () => {
+    const f = await fixture();
+    const before = (await f.srv.real.account()).current!.entries.length;
+    await expect(
+      commit(f, {
+        contactsAttempts: 2,
+        readContactsFence: async () => staleFence
+      })
+    ).rejects.toMatchObject({ code: 'contacts-conflict' });
+    expect(f.srv.appends).toHaveLength(2);
+    expect((await f.srv.real.account()).current!.entries).toHaveLength(before);
+    expect(markers.load(USER)).toBeNull();
+  });
+
+  it('reports a moved historical wrap as a stale preparation', async () => {
+    const f = await fixture();
+    const api = f.laptop.api;
+    const ctx: E2eeContext = {
+      ...f.laptop,
+      api: {
+        ...api,
+        appendDeviceList: async () => {
+          throw new E2eeApiError(
+            409,
+            'Historical wrap changed.',
+            'E2EE_HISTORICAL_WRAP_CONFLICT'
+          );
+        }
+      }
+    };
+    await expect(commit(f, { ctx })).rejects.toMatchObject({
+      code: 'stale-preparation'
+    });
+    expect(markers.load(USER)).toBeNull();
+  });
+
+  it('refuses a second switch', async () => {
+    const f = await switched();
+    await expect(
+      commitPqSwitch(f.prepared, {
+        ctx: f.laptop,
+        account: f.account,
+        credentials: [f.recoveryCredential()],
+        recoveryTest: async () => f.recoveryCredential(),
+        markers
+      })
+    ).rejects.toMatchObject({ code: 'already-switched' });
+  });
+});
+
+describe('after the floor', () => {
+  it('opens a migrated credential by version 2 and Seal 2 only', async () => {
+    const f = await switched();
+    const target = f.account.list.unlockTargets.find(
+      (t) => t.targetId === KEEP
+    )!;
+    const opened = await openTargetIdentityPq(
+      f.laptop,
+      f.account,
+      target,
+      passkeySecret(KEEP)
+    );
+    expect(toHex(await accountKeyCommitment(opened.accountKey))).toBe(
+      toHex(f.account.list.head.accountKeyCommitment)
+    );
+  });
+
+  it('gives an un-migrated passkey only the read-only historical unlock of K₁', async () => {
+    const f = await switched();
+    const target = f.account.list.unlockTargets.find(
+      (t) => t.targetId === OLD
+    )!;
+    await expect(
+      openTargetIdentityPq(f.laptop, f.account, target, passkeySecret(OLD))
+    ).rejects.toMatchObject({ code: 'historical-only' });
+    const historical = await openHistoricalAccount(f.laptop, f.account, {
+      kind: 'passkey',
+      targetId: OLD,
+      secret: passkeySecret(OLD)
+    });
+    const k1 = await openHistoricalAccountKey(f.laptop, historical, historical);
+    expect(toHex(await accountKeyCommitment(k1))).toBe(
+      toHex(f.prepared.preSwitchKey.commitment)
+    );
+    // K₂ is never reachable from K₁.
+    const k2 = {
+      generation: f.account.generation,
+      keySequence: f.committed.floorSequence
+    };
+    expect(reachableFromHistorical(historical, k2)).toBe(false);
+    await expect(
+      openHistoricalAccountKey(f.laptop, historical, k2)
+    ).rejects.toMatchObject({ code: 'historical-only' });
+    // A migrated credential has no historical unlock.
+    await expect(
+      openHistoricalAccount(f.laptop, f.account, {
+        kind: 'passkey',
+        targetId: KEEP,
+        secret: passkeySecret(KEEP)
+      })
+    ).rejects.toMatchObject({ code: 'no-historical-unlock' });
+  });
+
+  it('unlocks an un-migrated passkey read-only from "Unlock with passkey", and offers re-enrollment', async () => {
+    const f = await switched();
+    const headBefore = (await f.srv.real.account()).current!.entries.length;
+    // A fresh browser (no device, no pin), unlocking with the old passkey.
+    const passkeys = fakePasskeys();
+    passkeys.use(OLD);
+    const phone: E2eeContext = {
+      ...f.laptop,
+      store: memoryDeviceStore(),
+      passkeys
+    };
+    const locked = ready(await loadEncryption(phone));
+    expect(locked.unlocked).toBe(false);
+    expect(locked.historical ?? null).toBeNull();
+    const after = ready(await enrollWithPasskey(phone, locked, 'Phone'));
+    // Not a failure and not an enrollment: K₁, read-only.
+    expect(after.unlocked).toBe(false);
+    expect(after.device).toBeNull();
+    expect(after.historical).toMatchObject({
+      userId: USER,
+      targetId: OLD,
+      keySequence: f.prepared.preSwitchKey.keySequence
+    });
+    expect((await f.srv.real.account()).current!.entries.length).toBe(
+      headBefore
+    );
+    expect(passkeys.get).toHaveBeenCalledTimes(1);
+    // The re-enrollment offer is the error's own text where one is shown.
+    await expect(
+      openTargetIdentityPq(
+        phone,
+        after,
+        after.list.unlockTargets.find((t) => t.targetId === OLD)!,
+        passkeySecret(OLD)
+      )
+    ).rejects.toThrow(/re-enrolled/);
+
+    // The project store's view: K₁'s wraps open, K₂'s read as unreachable,
+    // and nothing is ever wrapped.
+    const historical = heldHistoricalAccount(USER)!;
+    expect(historical).toBe(after.historical);
+    const account = historicalProjectGroupAccount(phone, historical);
+    const k1 = await openHistoricalAccountKey(phone, historical, historical);
+    const projectKey = new Uint8Array(32).fill(0x44);
+    const wrapUnder = async (
+      key: Uint8Array,
+      id: { generation: number; keySequence: number }
+    ) =>
+      ({
+        purpose: 'project-key',
+        keyEpoch: 2,
+        accountKeyGeneration: id.generation,
+        accountKeySequence: id.keySequence,
+        wrapped: toBase64Url(
+          await wrapKey(key, projectKey, {
+            purpose: 'project-key',
+            userId: USER,
+            projectId: 'p1',
+            keyEpoch: 2
+          })
+        )
+      }) as Parameters<typeof openProjectKeyWrap>[2];
+    const groups = { account } as ProjectGroupContext;
+    expect(
+      toHex(
+        (await openProjectKeyWrap(
+          groups,
+          'p1',
+          await wrapUnder(k1, historical)
+        ))!
+      )
+    ).toBe(toHex(projectKey));
+    const k2Id = {
+      generation: f.account.generation,
+      keySequence: f.committed.floorSequence
+    };
+    expect(
+      await openProjectKeyWrap(
+        groups,
+        'p1',
+        await wrapUnder(generateSymmetricKey(), k2Id)
+      )
+    ).toBeNull();
+    expect(() => requireEpochWrapKey(account, k2Id)).toThrow(
+      expect.objectContaining({ code: 'account-key-stale' })
+    );
+
+    // Locking forgets K₁.
+    lockAccount(USER);
+    expect(ready(await loadEncryption(phone)).historical ?? null).toBeNull();
+    expect(heldHistoricalAccount(USER)).toBeNull();
+  });
+
+  it('reaches epochs by K₁ reachability, including an archive reachable only through K₁', async () => {
+    const f = await switched();
+    const historical = await openHistoricalAccount(f.laptop, f.account, {
+      kind: 'passkey',
+      targetId: OLD,
+      secret: passkeySecret(OLD)
+    });
+    const k1 = await openHistoricalAccountKey(f.laptop, historical, historical);
+    const k2Id = {
+      generation: f.account.generation,
+      keySequence: f.committed.floorSequence
+    };
+    const epochKey = (epoch: number) => new Uint8Array(32).fill(epoch + 1);
+    const wrapped = async (key: Uint8Array, epoch: number) =>
+      toBase64Url(
+        await wrapKey(key, epochKey(epoch), {
+          purpose: 'project-key',
+          userId: USER,
+          projectId: 'p1',
+          keyEpoch: epoch
+        })
+      );
+    const k2 = generateSymmetricKey();
+    const wraps = [
+      // Epoch 1 under K₁: reached directly.
+      {
+        keyEpoch: 1,
+        accountKeyGeneration: historical.generation,
+        accountKeySequence: historical.keySequence,
+        wrapped: await wrapped(k1, 1)
+      },
+      // Epoch 3 under K₂ only (processed after the floor): never reached.
+      {
+        keyEpoch: 3,
+        accountKeyGeneration: k2Id.generation,
+        accountKeySequence: k2Id.keySequence,
+        wrapped: await wrapped(k2, 3)
+      }
+    ];
+    // Epoch 0 has no wrap of its own: only epoch 1's archive carries it.
+    // Epoch 3's archive carries 0–2 but is never opened.
+    const archives = new Map<number, { keyEpoch: number; key: Uint8Array }[]>([
+      [1, [{ keyEpoch: 0, key: epochKey(0) }]],
+      [3, [0, 1, 2].map((keyEpoch) => ({ keyEpoch, key: epochKey(keyEpoch) }))]
+    ]);
+    const opened: number[] = [];
+    const reach = await historicalProjectKeys(f.laptop, historical, 'p1', {
+      projectKeyWraps: async () => wraps,
+      archivedKeys: async (_projectId, keyEpoch, key) => {
+        expect(toHex(key)).toBe(toHex(epochKey(keyEpoch)));
+        opened.push(keyEpoch);
+        return archives.get(keyEpoch) ?? null;
+      }
+    });
+    expect(reach.epochs).toEqual([0, 1]);
+    expect(reach.throughArchives).toEqual([0]);
+    expect(opened).not.toContain(3);
+    expect(toHex(reach.keys.get(0)!)).toBe(toHex(epochKey(0)));
+  });
+
+  it('migrates an un-migrated passkey in its own ceremony', async () => {
+    const f = await switched();
+    const state = await migratePqCredential({
+      ctx: f.laptop,
+      account: f.account,
+      migrated: f.recoveryCredential(),
+      credential: { kind: 'passkey', targetId: OLD, secret: passkeySecret(OLD) }
+    });
+    const account = ready(state);
+    const status = readPqAccountStatus(account, markers);
+    expect(status.credentials).toContainEqual({
+      targetId: OLD,
+      kind: 'passkey',
+      state: 'migrated'
+    });
+    const target = account.list.unlockTargets.find((t) => t.targetId === OLD)!;
+    const opened = await openTargetIdentityPq(
+      f.laptop,
+      account,
+      target,
+      passkeySecret(OLD)
+    );
+    expect(toHex(await accountKeyCommitment(opened.accountKey))).toBe(
+      toHex(account.list.head.accountKeyCommitment)
+    );
+  });
+
+  it('repairs a migrated target’s missing ML-DSA seed in the next migration', async () => {
+    const f = await switched();
+    // A floor a Worker without migration 0075 accepted kept no seed for KEEP.
+    f.srv.seeds.delete(KEEP);
+    const account = ready(await loadEncryption(f.laptop));
+    const keepTarget = account.list.unlockTargets.find(
+      (t) => t.targetId === KEEP
+    )!;
+    await expect(
+      openTargetIdentityPq(f.laptop, account, keepTarget, passkeySecret(KEEP))
+    ).rejects.toBeTruthy();
+    const appends = f.srv.appends.length;
+    const repaired = ready(
+      await migratePqCredential({
+        ctx: f.laptop,
+        account,
+        migrated: f.recoveryCredential(),
+        credential: {
+          kind: 'passkey',
+          targetId: OLD,
+          secret: passkeySecret(OLD)
+        }
+      })
+    );
+    const sent = f.srv.appends[appends]!.wraps.filter(
+      (w) => (w.purpose as string) === 'identity-pq-key'
+    );
+    expect(sent.map((w) => w.targetId).sort()).toEqual([KEEP, OLD].sort());
+    // KEEP opens both identity halves again.
+    const opened = await openTargetIdentityPq(
+      f.laptop,
+      repaired,
+      repaired.list.unlockTargets.find((t) => t.targetId === KEEP)!,
+      passkeySecret(KEEP)
+    );
+    expect(toHex(await accountKeyCommitment(opened.accountKey))).toBe(
+      toHex(repaired.list.head.accountKeyCommitment)
+    );
+  });
+
+  it('needs a migrated credential to migrate another', async () => {
+    const f = await switched();
+    await expect(
+      migratePqCredential({
+        ctx: f.laptop,
+        account: f.account,
+        migrated: {
+          kind: 'passkey',
+          targetId: OLD,
+          secret: passkeySecret(OLD)
+        },
+        credential: {
+          kind: 'passkey',
+          targetId: OLD,
+          secret: passkeySecret(OLD)
+        }
+      })
+    ).rejects.toMatchObject({ code: 'migrated-credential-required' });
+  });
+
+  it('refuses classical account-scoped writes', async () => {
+    const f = await switched();
+    (f.laptop.passkeys as ReturnType<typeof fakePasskeys>).use('pk_new');
+    await expect(
+      addPasskey(f.laptop, f.account, f.recovery.secret)
+    ).rejects.toBeInstanceOf(PqDowngradeError);
+  });
+
+  it('reports a replayed pre-floor list as a fork, from the marker alone', async () => {
+    const f = await fixture();
+    const preFloor = await f.srv.real.account();
+    await commit(f);
+    // A fresh browser profile without the pin, but with the marker.
+    const fresh: E2eeContext = { ...f.laptop, store: memoryDeviceStore() };
+    f.srv.replay = preFloor;
+    const state = await loadEncryption(fresh);
+    expect(state.kind).toBe('fork');
+    // The pinned browser refuses it as well.
+    expect((await loadEncryption(f.laptop)).kind).toBe('fork');
+  });
+
+  it('refuses a Seal 1 account-key record served after the floor', async () => {
+    const f = await switched();
+    const { refuseSeal1AfterFloor } =
+      await import('../apps/web/src/lib/e2ee/pqSwitch');
+    const seal1 = fromBase64Url(
+      wrapOf(await f.srv.real.account(), 'account-key', OLD)!.wrapped
+    );
+    expect(() =>
+      refuseSeal1AfterFloor(USER, f.account.list, seal1, 'account key', markers)
+    ).toThrow(PqSwitchError);
+  });
+});
+
+describe('an interrupted switch', () => {
+  const v4Entries = async (srv: PqServer) =>
+    (await srv.real.account()).current!.entries.filter((row) =>
+      isVersion4(row.entry)
+    ).length;
+
+  it('loses the network before the append: nothing is written, and a retry completes it', async () => {
+    const f = await fixture();
+    f.srv.failAppends.push(new TypeError('Failed to fetch'));
+    await expect(commit(f)).rejects.toThrow('Failed to fetch');
+    expect(await v4Entries(f.srv)).toBe(0);
+    expect(markers.load(USER)).toBeNull();
+    // Resumed with the same preparation: the head has not moved.
+    const resumed = await commit(f);
+    expect(isSwitchedList(ready(resumed.state).list)).toBe(true);
+    expect(await v4Entries(f.srv)).toBe(1);
+  });
+
+  it('loses the answer after the Worker stored the floor (a killed browser): a reload adopts it', async () => {
+    const f = await fixture();
+    f.srv.dropResponses = 1;
+    await expect(commit(f)).rejects.toThrow('Failed to fetch');
+    expect(await v4Entries(f.srv)).toBe(1);
+    // The page that died never kept the marker; the reload (same device
+    // store, so the pre-floor pin) verifies the floor and keeps it.
+    expect(markers.load(USER)).toBeNull();
+    const restarted: E2eeContext = { ...f.laptop };
+    const account = ready(await loadEncryption(restarted));
+    expect(isSwitchedList(account.list)).toBe(true);
+    expect(markers.load(USER)).not.toBeNull();
+    // Nothing to resume: the switch is done, and is not run twice.
+    await expect(
+      commit({ ...f, account, laptop: restarted })
+    ).rejects.toMatchObject({ code: 'already-switched' });
+    // The recovery key the switch migrated opens K₂ by Seal 2.
+    const opened = await openTargetIdentityPq(
+      restarted,
+      account,
+      account.list.unlockTargets.find((t) => t.kind === 'recovery-key')!,
+      f.recovery.secret
+    );
+    expect(toHex(await accountKeyCommitment(opened.accountKey))).toBe(
+      toHex(account.list.head.accountKeyCommitment)
+    );
+  });
+
+  it('loses to a device that appends during the commit: nothing lands, and the preparation is stale', async () => {
+    const f = await fixture();
+    // Another browser certifies a passkey between staging and the append.
+    const racer: E2eeContext = {
+      ...f.laptop,
+      store: memoryDeviceStore(),
+      passkeys: fakePasskeys()
+    };
+    (racer.passkeys as ReturnType<typeof fakePasskeys>).use('pk_racer');
+    const entries = (await f.srv.real.account()).current!.entries.length;
+    const raced = await commit(f, {
+      recoveryTest: async () => {
+        await addPasskey(
+          racer,
+          ready(await loadEncryption(racer)),
+          f.recovery.secret
+        );
+        return f.recoveryCredential();
+      }
+    }).catch((error: unknown) => error);
+    // The Worker refuses the floor: it does not extend the head any more.
+    expect(raced).toBeInstanceOf(E2eeApiError);
+    expect(raced).toMatchObject({ status: 409 });
+    // The racer's entry landed; the floor, built on the old head, did not.
+    const after = (await f.srv.real.account()).current!;
+    expect(after.entries.length).toBe(entries + 1);
+    expect(after.wraps.some((w) => w.targetId === 'pk_racer')).toBe(true);
+    expect(await v4Entries(f.srv)).toBe(0);
+    expect(markers.load(USER)).toBeNull();
+    // The reloaded account no longer matches the preparation.
+    const account = ready(await loadEncryption(f.laptop));
+    await expect(commit({ ...f, account })).rejects.toMatchObject({
+      code: 'stale-preparation'
+    });
+  });
+});
+
+describe('project history across the switch', () => {
+  const PROJECT = 'proj_mixed';
+
+  async function version(
+    device: StoredDevice,
+    projectKey: Uint8Array,
+    documentVersion: number,
+    keyEpoch: number,
+    previous: Uint8Array | null
+  ) {
+    const key = EnvelopeKey.generate();
+    const envelope = await encryptProjectEnvelope(
+      key,
+      {
+        kind: 'document',
+        projectId: PROJECT,
+        documentVersion,
+        previousVersionHash: previous,
+        epochBindingHash: new Uint8Array(32).fill(keyEpoch + 1),
+        schemaVersion: 1,
+        keyEpoch
+      },
+      new TextEncoder().encode(`version ${documentVersion}`)
+    );
+    const hash = await versionHash(envelope);
+    const wrappedVersionKey = await wrapKey(projectKey, key.bytes, {
+      purpose: 'version-key',
+      projectId: PROJECT,
+      keyEpoch,
+      kind: 'document',
+      versionId: toHex(hash)
+    });
+    const signature = await signProjectEnvelope(
+      device.signing.privateKey,
+      envelope,
+      NOW + documentVersion
+    );
+    return {
+      envelope,
+      hash,
+      wrappedVersionKey,
+      record: await versionLogRecord(envelope, signature)
+    };
+  }
+
+  it('keeps version 1 project records after the switch, verifies the mixed log as one chain, and lets K₁ read a version saved after it', async () => {
+    const f = await fixture();
+    const epoch1 = new Uint8Array(32).fill(0x31);
+    const k1 = unlockedAccount(USER)!.accountKey.slice();
+    const k1Id = {
+      generation: f.account.generation,
+      keySequence: accountKeySequences(f.account.list).at(-1)!
+    };
+    // Epoch 1's key wrapped under K₁ before the switch (as catch-up did).
+    const epoch1Wrap = {
+      keyEpoch: 1,
+      accountKeyGeneration: k1Id.generation,
+      accountKeySequence: k1Id.keySequence,
+      wrapped: toBase64Url(
+        await wrapKey(k1, epoch1, {
+          purpose: 'project-key',
+          userId: USER,
+          projectId: PROJECT,
+          keyEpoch: 1
+        })
+      )
+    };
+    const before = await version(f.device, epoch1, 1, 1, null);
+    const account = ready((await commit(f)).state);
+    // The same device, after the floor, in the same epoch (no Commit since).
+    const after = await version(f.device, epoch1, 2, 1, before.hash);
+    // Stage (b) leaves project records version 1: u8 1 | signedAt | r || s.
+    expect(before.record.signature[0]).toBe(1);
+    expect(after.record.signature[0]).toBe(1);
+    // One chain, and each authored by a device the switched list certifies.
+    const log = await verifyVersionLog([before.record, after.record], {
+      projectId: PROJECT,
+      resolveSigningKey: () => f.device.signingPublicKey
+    });
+    expect(log.head.header.documentVersion).toBe(2);
+    for (const record of [before.record, after.record]) {
+      const author = await verifyAuthoredLogRecord(record, {
+        deviceLists: [account.list]
+      });
+      expect(author.deviceId).toBe(f.device.deviceId);
+    }
+    // The historical unlock reaches epoch 1, so it reads the version saved
+    // after the switch too.
+    const historical = await openHistoricalAccount(f.laptop, account, {
+      kind: 'passkey',
+      targetId: OLD,
+      secret: passkeySecret(OLD)
+    });
+    const reach = await historicalProjectKeys(f.laptop, historical, PROJECT, {
+      projectKeyWraps: async () => [epoch1Wrap],
+      archivedKeys: async () => null
+    });
+    expect(reach.epochs).toEqual([1]);
+    const versionKey = await unwrapKey(
+      reach.keys.get(1)!,
+      after.wrappedVersionKey,
+      {
+        purpose: 'version-key',
+        projectId: PROJECT,
+        keyEpoch: 1,
+        kind: 'document',
+        versionId: toHex(after.hash)
+      }
+    );
+    const opened = await decryptProjectEnvelope(versionKey, after.envelope);
+    expect(new TextDecoder().decode(opened.plaintext)).toBe('version 2');
+  });
+});
+
+describe('downgrade replay on the recovery path', () => {
+  it('refuses the pre-floor Seal 1 recovery records replayed beside the switched list', async () => {
+    const f = await fixture();
+    const preFloor = await f.srv.real.account();
+    const oldRecovery = recoveryTargetId(f.account);
+    const switchedAccount = ready((await commit(f)).state);
+    const newRecovery = recoveryTargetId(switchedAccount);
+    // The server keeps the switched list but serves the recovery key's
+    // pre-floor records in place of its Seal 2 ones.
+    f.srv.rewrite = (response) => {
+      const copy = structuredClone(response);
+      copy.current!.wraps = copy.current!.wraps.map((w) => {
+        const old = wrapOf(preFloor, w.purpose, oldRecovery);
+        return w.targetId === newRecovery &&
+          (w.purpose === 'account-key' || w.purpose === 'identity-key') &&
+          old
+          ? { ...w, wrapped: old.wrapped }
+          : w;
+      });
+      return copy;
+    };
+    const entries = (await f.srv.real.account()).current!.entries.length;
+    // A fresh browser with the marker, recovering with the recovery key.
+    const fresh: E2eeContext = { ...f.laptop, store: memoryDeviceStore() };
+    const account = ready(await loadEncryption(fresh));
+    await expect(
+      enrollWithRecoveryKey(fresh, account, f.recovery.secret, 'Phone')
+    ).rejects.toMatchObject({ code: 'downgrade' });
+    expect((await f.srv.real.account()).current!.entries.length).toBe(entries);
+    // And the whole pre-floor record replayed is a fork, not a recovery.
+    f.srv.rewrite = null;
+    f.srv.replay = preFloor;
+    expect((await loadEncryption(fresh)).kind).toBe('fork');
+  });
+});
+
+describe('the "Encrypt new projects" record across key rotations', () => {
+  type Preference = {
+    record: string;
+    recordMac: string;
+    encryptNewProjects: boolean;
+    sequence: number;
+    updatedAt: string;
+  };
+
+  /** The preference route: keeps the last record, refuses a lower one. */
+  function preferenceServer() {
+    let preference: Preference | null = null;
+    const api = {
+      load: async () => ({ preference }),
+      save: async (body: { record: string; recordMac: string }) => {
+        const decoded = decodeProjectPreferences(fromBase64Url(body.record));
+        if (preference && decoded.sequence <= preference.sequence)
+          throw new Error('sequence not above the stored one');
+        preference = {
+          ...body,
+          encryptNewProjects: decoded.encryptNewProjects,
+          sequence: decoded.sequence,
+          updatedAt: '2026-12-03T00:00:00.000Z'
+        };
+        return { preference };
+      }
+    } as unknown as ProjectPreferenceApi;
+    return { api, stored: () => preference };
+  }
+
+  /** The opt-in as this browser saves it, under the current account key. */
+  async function choose(
+    srv: ReturnType<typeof preferenceServer>,
+    encryptNewProjects: boolean
+  ) {
+    const { saveProjectPreference } =
+      await import('../apps/web/src/lib/e2ee/projectPreferences');
+    return saveProjectPreference(
+      {
+        userId: USER,
+        accountKey: unlockedAccount(USER)!.accountKey,
+        api: srv.api,
+        pins: memoryPreferencePins()
+      },
+      encryptNewProjects,
+      0
+    );
+  }
+
+  /** A fresh browser's load (no pin), through the real account-key history. */
+  const freshLoad = (f: Fixture, srv: ReturnType<typeof preferenceServer>) =>
+    loadProjectPreference({
+      userId: USER,
+      accountKey: unlockedAccount(USER)!.accountKey,
+      api: srv.api,
+      pins: memoryPreferencePins(),
+      olderAccountKeys: () => olderAccountKeys(USER, f.laptop)
+    });
+
+  it('is MAC’d again under K₂ by the switch itself, "off" included', async () => {
+    const f = await fixture();
+    const prefs = preferenceServer();
+    await choose(prefs, false);
+    await commit(f, {
+      preferences: { api: prefs.api, pins: memoryPreferencePins() }
+    });
+    // K₂ alone verifies it: no older key is needed.
+    expect(
+      await loadProjectPreference({
+        userId: USER,
+        accountKey: unlockedAccount(USER)!.accountKey,
+        api: prefs.api,
+        pins: memoryPreferencePins()
+      })
+    ).toMatchObject({
+      kind: 'verified',
+      encryptNewProjects: false,
+      sequence: 2
+    });
+  });
+
+  it('after the floor, fails safe on a K₁-only "off": encrypted by default, not pinned', async () => {
+    const f = await fixture();
+    const prefs = preferenceServer();
+    await choose(prefs, false);
+    // The carry-over at the switch never happened (a lost answer, say).
+    await commit(f, { preferences: null });
+    const state = await freshLoad(f, prefs);
+    expect(state).toMatchObject({
+      kind: 'refused',
+      reason: 'unverified',
+      encryptByDefault: true
+    });
+    expect(prefs.stored()!.sequence).toBe(1);
+  });
+
+  it('after the floor, accepts a K₁-only "on" and MACs it under K₂', async () => {
+    const f = await fixture();
+    const prefs = preferenceServer();
+    await choose(prefs, true);
+    await commit(f, { preferences: null });
+    expect(await freshLoad(f, prefs)).toMatchObject({
+      kind: 'verified',
+      encryptNewProjects: true,
+      sequence: 2
+    });
+    expect(
+      await loadProjectPreference({
+        userId: USER,
+        accountKey: unlockedAccount(USER)!.accountKey,
+        api: prefs.api,
+        pins: memoryPreferencePins()
+      })
+    ).toMatchObject({ kind: 'verified', encryptNewProjects: true });
+  });
+
+  it('on a classical account, verifies a record from before a passkey removal through the history', async () => {
+    const f = await fixture({ announce: false });
+    const prefs = preferenceServer();
+    await choose(prefs, false);
+    const before = toHex(unlockedAccount(USER)!.accountKey);
+    await removePasskey(f.laptop, f.account, OLD, f.recovery.secret);
+    expect(toHex(unlockedAccount(USER)!.accountKey)).not.toBe(before);
+    // What main showed before this fix: the current key alone refuses it.
+    expect(
+      await loadProjectPreference({
+        userId: USER,
+        accountKey: unlockedAccount(USER)!.accountKey,
+        api: prefs.api,
+        pins: memoryPreferencePins()
+      })
+    ).toMatchObject({ kind: 'refused', reason: 'unverified' });
+    // No floor: "off" under the replaced key is trusted, and resealed.
+    expect(await freshLoad(f, prefs)).toMatchObject({
+      kind: 'verified',
+      encryptNewProjects: false,
+      sequence: 2
+    });
+  });
+});

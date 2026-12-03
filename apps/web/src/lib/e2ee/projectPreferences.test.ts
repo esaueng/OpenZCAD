@@ -1,19 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import {
+  decodeProjectPreferences,
   encodeProjectPreferences,
+  fromBase64Url,
   macProjectPreferences,
   toBase64Url
 } from '@openzcad/crypto';
 import {
   loadProjectPreference,
   memoryPreferencePins,
+  resealProjectPreference,
   type PreferencePinStore,
   type ProjectPreferenceApi
 } from './projectPreferences';
 
 const USER = 'user_1';
 
-async function stored(accountKey: Uint8Array, sequence: number, encrypt: boolean) {
+async function stored(
+  accountKey: Uint8Array,
+  sequence: number,
+  encrypt: boolean
+) {
   const record = encodeProjectPreferences({
     userId: USER,
     encryptNewProjects: encrypt,
@@ -104,5 +111,165 @@ describe('two preference records at one sequence (#869 review)', () => {
     });
     expect(state).toMatchObject({ kind: 'refused', reason: 'rollback' });
     expect(await pins.optedIn(USER)).toBe(true);
+  });
+});
+
+describe('a preference record MAC’d before an account-key rotation', () => {
+  type Stored = Awaited<ReturnType<typeof stored>>;
+
+  /** A Worker that keeps the last record and refuses a lower sequence. */
+  function server(initial: Stored) {
+    let preference = initial;
+    const saves: Stored[] = [];
+    const api = {
+      load: async () => ({ preference }),
+      save: async (body: { record: string; recordMac: string }) => {
+        const decoded = decodeProjectPreferences(fromBase64Url(body.record));
+        if (decoded.sequence <= preference.sequence)
+          throw new Error('sequence not above the stored one');
+        preference = {
+          ...body,
+          encryptNewProjects: decoded.encryptNewProjects,
+          sequence: decoded.sequence,
+          updatedAt: '2026-12-03T00:00:00.000Z'
+        };
+        saves.push(preference);
+        return { preference };
+      }
+    } as unknown as ProjectPreferenceApi;
+    return { api, saves, current: () => preference };
+  }
+
+  const load = async (
+    accountKey: Uint8Array,
+    srv: ReturnType<typeof server>,
+    older?: { key: Uint8Array; preFloor: boolean }[],
+    pins: PreferencePinStore = memoryPreferencePins()
+  ) => {
+    const tried: Uint8Array[] = [];
+    const state = await loadProjectPreference({
+      userId: USER,
+      accountKey,
+      api: srv.api,
+      pins,
+      ...(older
+        ? {
+            olderAccountKeys: async function* () {
+              for (const { key, preFloor } of older) {
+                const copy = key.slice();
+                tried.push(copy);
+                yield { key: copy, preFloor };
+              }
+            }
+          }
+        : {})
+    });
+    return { state, tried };
+  };
+
+  const key = () => crypto.getRandomValues(new Uint8Array(32));
+
+  it('verifies under the older key the history reaches, zeroes it, and MACs the record under the current key', async () => {
+    const [k1, k2, k3] = [key(), key(), key()];
+    const srv = server(await stored(k1, 4, false));
+    const { state, tried } = await load(k3, srv, [
+      { key: k2, preFloor: false },
+      { key: k1, preFloor: false }
+    ]);
+    // A classical account's rotation (a device removal): "off" is trusted.
+    expect(state).toMatchObject({
+      kind: 'verified',
+      encryptNewProjects: false,
+      sequence: 5
+    });
+    expect(tried).toHaveLength(2);
+    for (const k of tried) expect(k.every((byte) => byte === 0)).toBe(true);
+    expect(srv.saves).toHaveLength(1);
+    // Resealed: the current key alone verifies it from now on.
+    expect((await load(k3, srv)).state).toMatchObject({
+      kind: 'verified',
+      encryptNewProjects: false,
+      sequence: 5
+    });
+  });
+
+  it('keeps the verified state when the reseal write fails, and retries on the next load', async () => {
+    const [k1, k2] = [key(), key()];
+    const srv = server(await stored(k1, 4, true));
+    const failing = {
+      ...srv,
+      api: {
+        ...srv.api,
+        save: async () => {
+          throw new Error('offline');
+        }
+      } as unknown as ProjectPreferenceApi
+    };
+    const older = [{ key: k1, preFloor: false }];
+    expect((await load(k2, failing, older)).state).toMatchObject({
+      kind: 'verified',
+      encryptNewProjects: true,
+      sequence: 4
+    });
+    await load(k2, srv, older);
+    expect(srv.saves).toHaveLength(1);
+  });
+
+  it('after the post-quantum floor, trusts a K₁-only record to say "on" only', async () => {
+    const [k1, k2] = [key(), key()];
+    const on = server(await stored(k1, 4, true));
+    expect(
+      (await load(k2, on, [{ key: k1, preFloor: true }])).state
+    ).toMatchObject({ kind: 'verified', encryptNewProjects: true });
+    expect(on.saves).toHaveLength(1);
+
+    const off = server(await stored(k1, 4, false));
+    const pins = memoryPreferencePins();
+    const { state } = await load(k2, off, [{ key: k1, preFloor: true }], pins);
+    expect(state).toMatchObject({
+      kind: 'refused',
+      reason: 'unverified',
+      encryptByDefault: true,
+      floor: 4
+    });
+    // Neither pinned nor carried over under K₂.
+    expect(await pins.read(USER)).toBeNull();
+    expect(off.saves).toHaveLength(0);
+  });
+
+  it('is still refused when no reachable key verifies it', async () => {
+    const [k1, other, k2] = [key(), key(), key()];
+    const srv = server(await stored(k1, 4, true));
+    expect((await load(k2, srv)).state).toMatchObject({
+      kind: 'refused',
+      reason: 'unverified'
+    });
+    expect(
+      (await load(k2, srv, [{ key: other, preFloor: false }])).state
+    ).toMatchObject({ kind: 'refused', reason: 'unverified' });
+    expect(srv.saves).toHaveLength(0);
+  });
+
+  it('carries the record over to K₂ at the switch, "off" included', async () => {
+    const [k1, k2] = [key(), key()];
+    const srv = server(await stored(k1, 4, false));
+    const state = await resealProjectPreference(
+      {
+        userId: USER,
+        accountKey: k2,
+        api: srv.api,
+        pins: memoryPreferencePins()
+      },
+      k1
+    );
+    expect(state).toMatchObject({
+      kind: 'verified',
+      encryptNewProjects: false,
+      sequence: 5
+    });
+    expect((await load(k2, srv)).state).toMatchObject({
+      kind: 'verified',
+      encryptNewProjects: false
+    });
   });
 });

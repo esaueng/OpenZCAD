@@ -44,6 +44,7 @@ import {
   type DeviceApprovalContactsHead,
   type DeviceListEntry,
   type DeviceListPin,
+  type SignedDeviceListEntry,
   type ListedDevice,
   type SigningPrivateKey,
   type GroupReset,
@@ -97,6 +98,18 @@ import {
   unlockedAccount,
   type UnlockedAccount
 } from './unlockedKeys';
+import {
+  PqDowngradeError,
+  isPqSwitchedAccount,
+  pqFloorMarkers,
+  refuseClassicalAfterFloor
+} from './pqFloorMarker';
+import type { PqDeviceRecipient } from './pqSwitch';
+import {
+  HistoricalUnlock,
+  historicalAccess,
+  type HistoricalAccess
+} from './historicalAccess';
 
 /**
  * Account-level key material for end-to-end encryption (ADR-024 Phase 3,
@@ -180,6 +193,50 @@ export interface E2eeContext {
    * out) or its session ended.
    */
   readonly afterIdentityKey?: (step: IdentityKeyFollowUp) => Promise<unknown>;
+  /**
+   * ADR-024 stage (b): this device's post-quantum unlock keys, for Seal 2
+   * account-key records after the floor; null when it has none (pending).
+   */
+  readonly pqDeviceRecipient?: PqDeviceRecipient;
+}
+
+/**
+ * Every classical device-list signature goes through here: after the floor
+ * the account's entries are version 4 and hybrid signed (`pqSwitch.ts`).
+ */
+function signClassicalDeviceListEntry(
+  identityPrivateKey: CryptoKey,
+  entry: DeviceListEntry
+): Promise<SignedDeviceListEntry> {
+  refuseClassicalAfterFloor(entry.userId, 'a device-list change');
+  return signDeviceListEntry(identityPrivateKey, entry);
+}
+
+const hasVersion4Entry = (chain: readonly SignedDeviceListEntry[]) =>
+  chain.some(({ entry }) => entry.byteLength > 3 && entry[3] === 4);
+
+/**
+ * Verifies the account's own device list. A classical account (no PQ floor
+ * marker in this browser and no version 4 entry) takes the classical path
+ * and never loads ML-DSA; otherwise `pqSwitch.ts` verifies it hybrid,
+ * against the marker as well as the pin (ADR-024, Anti-downgrade).
+ */
+async function verifyAccountList(
+  userId: string,
+  current: E2eeIdentityRecord,
+  identityKey: Uint8Array,
+  chain: SignedDeviceListEntry[],
+  pin?: DeviceListPin
+): Promise<VerifiedDeviceList> {
+  if (!pqFloorMarkers().load(userId) && !hasVersion4Entry(chain)) {
+    return verifyDeviceList(
+      identityKey,
+      chain,
+      inDeviceListRealm(pin ? { pin } : {})
+    );
+  }
+  const { verifyAccountDeviceListPq } = await import('./pqSwitch');
+  return verifyAccountDeviceListPq(userId, current, pin ? { pin } : {});
 }
 
 /** What `E2eeContext.afterIdentityKey` gets from the action it follows. */
@@ -301,6 +358,13 @@ export interface AccountView {
   readonly device: StoredDevice | null;
   readonly deviceStatus: DeviceStatus;
   readonly unlocked: boolean;
+  /**
+   * The read-only historical unlock this page holds, when not unlocked:
+   * an un-migrated passkey opened K₁ after the post-quantum switch
+   * (ADR-024, Per-credential migration). It reads what K₁ reaches and
+   * writes nothing; re-enrolling the passkey ends it.
+   */
+  readonly historical?: HistoricalAccess | null;
   /** Why this certified or approved device could not unlock, if it failed. */
   readonly unlockError: string | null;
   /**
@@ -591,7 +655,7 @@ async function newIdentity(
     ],
     revoked: []
   };
-  const signed = await signDeviceListEntry(identity.privateKey, entry);
+  const signed = await signClassicalDeviceListEntry(identity.privateKey, entry);
   const targetPkcs8 = await exportPrivateKey(target.privateKey);
   const identityPkcs8 = await exportPrivateKey(identity.privateKey);
   const wraps: E2eeWrapInput[] = [
@@ -765,20 +829,35 @@ async function unlockThisDevice(
     return;
   }
   const certified = status === 'certified';
-  const accountKey = await openSealedKey(
-    { privateKey: device.unlock.privateKey, publicKey: device.unlockPublicKey },
-    wrapOf(
-      { wraps },
-      certified ? 'account-key' : 'account-key-approval',
-      device.deviceId
-    ),
-    {
-      purpose: 'account-key',
-      userId: ctx.userId,
-      method: certified ? 'device' : 'device-approval',
-      unlockId: device.deviceId
-    }
+  const sealed = wrapOf(
+    { wraps },
+    certified ? 'account-key' : 'account-key-approval',
+    device.deviceId
   );
+  const accountKey = isPqSwitchedAccount(ctx.userId, list)
+    ? // After the floor: Seal 2 to a certified PQ device only (ADR-024).
+      await (
+        await import('./pqSwitch')
+      ).openDeviceAccountKeyPq(
+        ctx,
+        list,
+        device,
+        sealed,
+        certified ? 'device' : 'device-approval'
+      )
+    : await openSealedKey(
+        {
+          privateKey: device.unlock.privateKey,
+          publicKey: device.unlockPublicKey
+        },
+        sealed,
+        {
+          purpose: 'account-key',
+          userId: ctx.userId,
+          method: certified ? 'device' : 'device-approval',
+          unlockId: device.deviceId
+        }
+      );
   let remembered = false;
   try {
     await rememberAccountKey(
@@ -855,10 +934,12 @@ export async function loadEncryption(
   let list: VerifiedDeviceList;
   let identityChanged = false;
   try {
-    list = await verifyDeviceList(
+    list = await verifyAccountList(
+      ctx.userId,
+      current,
       identityKey,
       chain,
-      inDeviceListRealm(pin ? { pin } : {})
+      pin ?? undefined
     );
     if (list.userId !== ctx.userId) {
       throw new EncryptionFlowError(
@@ -875,9 +956,10 @@ export async function loadEncryption(
       (pin && isE2eeError(error, 'context-mismatch')) ||
       (error instanceof DeviceListPinConflict && error.reason === 'identity')
     ) {
-      list = await verifyDeviceList(identityKey, chain, inDeviceListRealm({}));
+      list = await verifyAccountList(ctx.userId, current, identityKey, chain);
       identityChanged = true;
     } else if (
+      error instanceof PqDowngradeError ||
       (pin && isE2eeError(error, 'chain-broken')) ||
       (error instanceof DeviceListPinConflict && error.reason === 'chain')
     ) {
@@ -950,6 +1032,10 @@ export async function loadEncryption(
     device,
     deviceStatus,
     unlocked,
+    historical:
+      unlocked || identityChanged
+        ? null
+        : historicalAccess(ctx.userId, current.generation),
     unlockError,
     previous,
     lastUsed: response.lastUsed ?? null
@@ -1020,7 +1106,8 @@ async function openIdentity(
   ctx: E2eeContext,
   account: AccountView,
   authorization: UnlockAuthorization,
-  exportIdentity = false
+  exportIdentity = false,
+  historicalFallback = false
 ): Promise<{ identityPrivateKey: CryptoKey; accountKey: Bytes }> {
   if (account.userId !== ctx.userId) {
     throw new EncryptionFlowError(
@@ -1049,13 +1136,36 @@ async function openIdentity(
         'That passkey is not certified for this identity. Use another passkey or your recovery key.'
       );
     }
-    const opened = await openTargetIdentity(
-      ctx,
-      account,
-      target,
-      selected.secret,
-      exportIdentity
-    );
+    let opened: { identityPrivateKey: CryptoKey; accountKey: Bytes };
+    try {
+      opened = await openTargetIdentity(
+        ctx,
+        account,
+        target,
+        selected.secret,
+        exportIdentity
+      );
+    } catch (error) {
+      // An un-migrated passkey after the switch: the same ceremony's
+      // secret opens K₁ read-only instead (ADR-024 open issue 4), before
+      // the finally below zeroes it.
+      if (
+        !historicalFallback ||
+        !(error instanceof Error) ||
+        error.name !== 'PqSwitchError' ||
+        (error as { code?: unknown }).code !== 'historical-only'
+      ) {
+        throw error;
+      }
+      const { openHistoricalAccount } = await import('./pqSwitch');
+      ctx.assertActive?.();
+      const historical = await openHistoricalAccount(ctx, account, {
+        kind: 'passkey',
+        targetId: selected.targetId,
+        secret: selected.secret
+      });
+      throw new HistoricalUnlock(historical);
+    }
     try {
       ctx.assertActive?.();
       return opened;
@@ -1145,6 +1255,24 @@ async function openTargetIdentity(
     );
   }
   const { list } = account;
+  if (isPqSwitchedAccount(ctx.userId, list)) {
+    // After the floor a migrated credential opens version 2 and Seal 2
+    // only; an un-migrated one is refused (`historical-only`).
+    const { openTargetIdentityPq } = await import('./pqSwitch');
+    const opened = await openTargetIdentityPq(
+      ctx,
+      account,
+      target,
+      secret,
+      exportIdentity
+    );
+    opened.identityPkcs8.fill(0);
+    opened.identityMlDsaSeed.fill(0);
+    return {
+      identityPrivateKey: opened.identityPrivateKey,
+      accountKey: opened.accountKey
+    };
+  }
   let targetPkcs8: Bytes;
   try {
     targetPkcs8 = await unwrapKey(
@@ -1271,10 +1399,12 @@ async function acceptWrite(
       'The server answered with a different identity than the one written.'
     );
   }
-  const list = await verifyDeviceList(
+  const list = await verifyAccountList(
+    ctx.userId,
+    current,
     expected.identityKey,
     decodeChain(current),
-    inDeviceListRealm(expected.pin ? { pin: expected.pin } : {})
+    expected.pin
   );
   const writtenHash = await deviceListEntryHash(expected.written);
   if (!list.entries.some((entry) => sameBytes(entry.hash, writtenHash))) {
@@ -1582,7 +1712,10 @@ async function addPasskeyLocked(
         )
       }
     ];
-    const signed = await signDeviceListEntry(opened.identityPrivateKey, entry);
+    const signed = await signClassicalDeviceListEntry(
+      opened.identityPrivateKey,
+      entry
+    );
     requireActiveKeyContext(ctx);
     const response = await ctx.api.appendDeviceList({
       generation: account.generation,
@@ -1637,11 +1770,16 @@ async function enrollWithUnlockMethodLocked(
     )
   )
     return loadEncryption(ctx);
-  const { identityPrivateKey, accountKey } = await openIdentity(
-    ctx,
-    account,
-    authorization
-  );
+  let opened: { identityPrivateKey: CryptoKey; accountKey: Bytes };
+  try {
+    opened = await openIdentity(ctx, account, authorization, false, true);
+  } catch (error) {
+    // An un-migrated passkey after the post-quantum switch enrolls nothing:
+    // it unlocked K₁ read-only, and the reloaded view says so.
+    if (error instanceof HistoricalUnlock) return loadEncryption(ctx);
+    throw error;
+  }
+  const { identityPrivateKey, accountKey } = opened;
   try {
     if (account.deviceStatus === 'certified') {
       try {
@@ -1699,7 +1837,10 @@ async function enrollWithUnlockMethodLocked(
       issuedAt: now(ctx),
       addDevices: [listed(device, now(ctx))]
     });
-    const signed = await signDeviceListEntry(identityPrivateKey, entry);
+    const signed = await signClassicalDeviceListEntry(
+      identityPrivateKey,
+      entry
+    );
     const wraps: E2eeWrapInput[] = [
       {
         purpose: 'account-key',
@@ -1973,7 +2114,10 @@ async function rotateAccountKeysLocked(
       encryptionKey: await exportPublicKey(encryption.publicKey),
       accountKeyCommitment: await accountKeyCommitment(accountKey)
     });
-    const signed = await signDeviceListEntry(identityPrivateKey, entry);
+    const signed = await signClassicalDeviceListEntry(
+      identityPrivateKey,
+      entry
+    );
     const wraps = await accountWraps(ctx.userId, accountKey, encryption, entry);
     const history = await historyWrap(
       ctx.userId,
@@ -2205,6 +2349,7 @@ async function replaceRecoveryKeyLocked(
   } finally {
     oldAccountKey.fill(0);
   }
+  refuseClassicalAfterFloor(ctx.userId, 'an identity transition');
   const transition = await signIdentityTransition(signer.key, {
     userId: ctx.userId,
     oldIdentityKeyHash: account.list.identityKeyHash,
@@ -3538,7 +3683,10 @@ async function approveDeviceWith(
       ]
     });
     identityKey = identityPrivateKey;
-    const signed = await signDeviceListEntry(identityPrivateKey, entry);
+    const signed = await signClassicalDeviceListEntry(
+      identityPrivateKey,
+      entry
+    );
     const wrapped = await sealKey(unlockKey, accountKey, {
       purpose: 'account-key',
       userId: ctx.userId,
@@ -3576,6 +3724,7 @@ async function approveDeviceWith(
       })
     );
   }
+  refuseClassicalAfterFloor(ctx.userId, 'a device approval grant', list);
   const grant = await signDeviceApprovalGrant(device.signing.privateKey, {
     userId: ctx.userId,
     deviceKeysHash: await deviceKeysHash(signingKey, unlockKey),
