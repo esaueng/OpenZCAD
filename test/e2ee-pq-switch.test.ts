@@ -2193,6 +2193,99 @@ describe('a lock while a credential write is in flight (#2619 review 1)', () => 
   });
 });
 
+describe('a lock between the last check and a credential write (#2619 re-check 3)', () => {
+  /** Counts the writes, and locks the account as the `nth` config read returns. */
+  const lockOnConfig = (ctx: E2eeContext, nth: number) => {
+    const writes = { append: 0 };
+    let reads = 0;
+    const locking: E2eeContext = {
+      ...ctx,
+      api: {
+        ...ctx.api,
+        config: async () => {
+          const config = await ctx.api.config();
+          if (++reads === nth) lockAccount(USER);
+          return config;
+        },
+        appendDeviceList: async (request) => {
+          writes.append++;
+          return ctx.api.appendDeviceList(request);
+        }
+      }
+    };
+    return { ctx: locking, writes };
+  };
+
+  it('a classical scan approval sends no completion after a lock', async () => {
+    const f = await fixture();
+    const phone: E2eeContext = {
+      ...f.laptop,
+      store: memoryDeviceStore(),
+      pqKeys: memoryPqKeyStore()
+    };
+    const request = await requestApproval(phone, null, 'Phone');
+    if (request.step !== 'waiting') throw new Error(request.step);
+    const approver = ready(await loadEncryption(f.laptop));
+    // The last await before the completion: the approver's contacts pin.
+    const pins = memoryContactPins();
+    let completions = 0;
+    const laptop: E2eeContext = {
+      ...f.laptop,
+      contactPins: {
+        ...pins,
+        readList: async (userId) => {
+          const pin = await pins.readList(userId);
+          lockAccount(USER);
+          return pin;
+        }
+      },
+      api: {
+        ...f.laptop.api,
+        completeApproval: async (id, body) => {
+          completions++;
+          return f.laptop.api.completeApproval(id, body);
+        }
+      }
+    };
+    await expect(
+      approveDevice(
+        laptop,
+        approver,
+        await f.laptop.api.getApproval(request.approval.id),
+        { kind: 'scan', code: request.scanCode },
+        new Uint8Array(f.recovery.secret)
+      )
+    ).rejects.toThrow(/session ended/);
+    expect(completions).toBe(0);
+  });
+
+  it('the floor commit appends nothing when the lock lands during its flag read', async () => {
+    const f = await fixture();
+    const { ctx, writes } = lockOnConfig(f.laptop, 2);
+    await expect(commit(f, { ctx })).rejects.toThrow(/session ended/);
+    expect(writes.append).toBe(0);
+    expect(unlockedAccount(USER)).toBeUndefined();
+  });
+
+  it('a credential migration appends nothing when the lock lands during its flag read', async () => {
+    const f = await switched();
+    const { ctx, writes } = lockOnConfig(f.laptop, 2);
+    await expect(
+      migratePqCredential({
+        ctx,
+        account: f.account,
+        migrated: f.recoveryCredential(),
+        credential: {
+          kind: 'passkey',
+          targetId: OLD,
+          secret: passkeySecret(OLD)
+        }
+      })
+    ).rejects.toThrow(/session ended/);
+    expect(writes.append).toBe(0);
+  });
+});
+
 /**
  * A stand-in for the desktop host, as in `e2ee-account-keys.test.ts`: it
  * holds non-extractable WebCrypto keys and hands back only public keys,

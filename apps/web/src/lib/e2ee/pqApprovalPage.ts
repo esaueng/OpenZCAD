@@ -26,7 +26,8 @@ import {
   EncryptionFlowError,
   type AccountView,
   type E2eeContext,
-  type UnlockAuthorization
+  type UnlockAuthorization,
+  writeRequest
 } from './accountKeys';
 import { HistoricalUnlock } from './historicalAccess';
 import { browserPasskeys } from './passkeys';
@@ -217,7 +218,9 @@ export async function appendHybridEntry(
     })),
     pqKeys: request.records.map((record) => b64(record))
   };
-  const response = await ctx.api.appendDeviceList(appended);
+  const response = await writeRequest(ctx, () =>
+    ctx.api.appendDeviceList(appended)
+  );
   const accepted = await verifyAccountDeviceListPq(
     ctx.userId,
     response.current!,

@@ -1247,6 +1247,21 @@ export function operationContext(ctx: E2eeContext): E2eeContext {
   };
 }
 
+/**
+ * Sends one write request of a key operation. The operation's checks
+ * (`operationContext`: the view, the cross-tab session and the lock) run
+ * synchronously as the request leaves, after every await that preceded it,
+ * so a lock during any earlier step starts no write. Every credential-
+ * authorized write goes through here.
+ */
+export function writeRequest<T>(
+  ctx: E2eeContext,
+  send: () => Promise<T>
+): Promise<T> {
+  requireActiveKeyContext(ctx);
+  return send();
+}
+
 async function openIdentity(
   ctx: E2eeContext,
   account: AccountView,
@@ -1674,12 +1689,14 @@ async function setUpEncryptionLocked(
   });
   let response: E2eeAccountResponse;
   try {
-    response = await ctx.api.setup({
-      identityKey: b64(created.identityKey),
-      entry: b64(created.signed.entry),
-      signature: b64(created.signed.signature),
-      wraps: created.wraps
-    });
+    response = await writeRequest(ctx, () =>
+      ctx.api.setup({
+        identityKey: b64(created.identityKey),
+        entry: b64(created.signed.entry),
+        signature: b64(created.signed.signature),
+        wraps: created.wraps
+      })
+    );
   } catch (error) {
     if (refusedOutright(error)) throw error;
     return adoptSetUpAttempt(
@@ -1861,13 +1878,14 @@ async function addPasskeyLocked(
       opened.identityPrivateKey,
       entry
     );
-    requireActiveKeyContext(ctx);
-    const response = await ctx.api.appendDeviceList({
-      generation: account.generation,
-      entry: b64(signed.entry),
-      signature: b64(signed.signature),
-      wraps
-    });
+    const response = await writeRequest(ctx, () =>
+      ctx.api.appendDeviceList({
+        generation: account.generation,
+        entry: b64(signed.entry),
+        signature: b64(signed.signature),
+        wraps
+      })
+    );
     await acceptWrite(ctx, response, {
       identityKey: account.list.identityKey,
       pin: account.list.pin,
@@ -2030,13 +2048,14 @@ async function enrollWithUnlockMethodLocked(
       }
     ];
     accountKey.fill(0);
-    requireActiveKeyContext(ctx);
-    const response = await ctx.api.appendDeviceList({
-      generation: account.generation,
-      entry: b64(signed.entry),
-      signature: b64(signed.signature),
-      wraps
-    });
+    const response = await writeRequest(ctx, () =>
+      ctx.api.appendDeviceList({
+        generation: account.generation,
+        entry: b64(signed.entry),
+        signature: b64(signed.signature),
+        wraps
+      })
+    );
     await acceptWrite(ctx, response, {
       identityKey: account.list.identityKey,
       pin: account.list.pin,
@@ -2322,15 +2341,16 @@ async function rotateAccountKeysLocked(
         kind === 'device'
           ? await participant?.cutoffsFor?.(step).catch(() => undefined)
           : undefined;
-      requireActiveKeyContext(ctx);
-      return ctx.api.appendDeviceList({
-        generation: account.generation,
-        entry: b64(signed.entry),
-        signature: b64(signed.signature),
-        wraps,
-        history,
-        ...(cutoffs ? { cutoffs } : {})
-      });
+      return writeRequest(ctx, () =>
+        ctx.api.appendDeviceList({
+          generation: account.generation,
+          entry: b64(signed.entry),
+          signature: b64(signed.signature),
+          wraps,
+          history,
+          ...(cutoffs ? { cutoffs } : {})
+        })
+      );
     };
     const response = await append().catch((error: unknown) => {
       // A project was created, shared or committed to between the listing
@@ -2533,19 +2553,20 @@ async function replaceRecoveryKeyLocked(
     signerKeyHash: await publicKeyHash(signer.raw),
     signedAt: now(ctx)
   });
-  requireActiveKeyContext(ctx);
-  const response = await ctx.api.replaceIdentity({
-    generation: account.generation + 1,
-    identityKey: b64(created.identityKey),
-    entry: b64(created.signed.entry),
-    signature: b64(created.signed.signature),
-    wraps: created.wraps,
-    transition: {
-      statement: b64(transition.statement),
-      signature: b64(transition.signature)
-    },
-    history: created.history!
-  });
+  const response = await writeRequest(ctx, () =>
+    ctx.api.replaceIdentity({
+      generation: account.generation + 1,
+      identityKey: b64(created.identityKey),
+      entry: b64(created.signed.entry),
+      signature: b64(created.signed.signature),
+      wraps: created.wraps,
+      transition: {
+        statement: b64(transition.statement),
+        signature: b64(transition.signature)
+      },
+      history: created.history!
+    })
+  );
   const list = await acceptWrite(ctx, response, {
     identityKey: created.identityKey,
     replaceIdentityFrom: account.persistedPin,
@@ -4024,10 +4045,11 @@ async function approveDeviceWith(
     started?.approverId === device.deviceId ? started : undefined;
   const guard = keyOperationGuard(ctx.userId, ctx.readScope);
   const assertComparison = () => {
+    // Every approval, scanned or compared, ends at a lock.
+    guard();
     if (!exchange) return;
     // A fresh full-hash scan authenticates independently of the old nonce.
     // Its current operation must still preserve the pin and session lifetime.
-    guard();
     requireCurrentComparison(ctx, account, exchange);
     requireApprovalBinding(approval, exchange);
   };
@@ -4161,18 +4183,20 @@ async function approveDeviceWith(
     });
     accountKey.fill(0);
     assertComparison();
-    const response = await ctx.api.appendDeviceList({
-      generation: account.generation,
-      entry: b64(signed.entry),
-      signature: b64(signed.signature),
-      wraps: [
-        {
-          purpose: 'account-key',
-          targetId: approval.deviceId,
-          wrapped: b64(wrapped)
-        }
-      ]
-    });
+    const response = await writeRequest(ctx, () =>
+      ctx.api.appendDeviceList({
+        generation: account.generation,
+        entry: b64(signed.entry),
+        signature: b64(signed.signature),
+        wraps: [
+          {
+            purpose: 'account-key',
+            targetId: approval.deviceId,
+            wrapped: b64(wrapped)
+          }
+        ]
+      })
+    );
     list = await acceptWrite(ctx, response, {
       identityKey: list.identityKey,
       pin: list.pin,
@@ -4204,10 +4228,15 @@ async function approveDeviceWith(
     contacts: await approverContactsHead(ctx, list)
   });
   assertComparison();
-  await ctx.api.completeApproval(approval.id, {
-    grant: { statement: b64(grant.statement), signature: b64(grant.signature) },
-    ...(sealedAccountKey ? { sealedAccountKey } : {})
-  });
+  await writeRequest(ctx, () =>
+    ctx.api.completeApproval(approval.id, {
+      grant: {
+        statement: b64(grant.statement),
+        signature: b64(grant.signature)
+      },
+      ...(sealedAccountKey ? { sealedAccountKey } : {})
+    })
+  );
   if (compareApprovals.get(comparisonId(ctx, approval.id)) === exchange) {
     compareApprovals.delete(comparisonId(ctx, approval.id));
   }
@@ -4370,9 +4399,14 @@ async function approveHybridDevice(
   assertComparison();
   // No `sealedAccountKey`: K₂ reaches the device only through its Seal 2
   // wrap in the certifying entry.
-  await ctx.api.completeApproval(approval.id, {
-    grant: { statement: b64(grant.statement), signature: b64(grant.signature) }
-  });
+  await writeRequest(ctx, () =>
+    ctx.api.completeApproval(approval.id, {
+      grant: {
+        statement: b64(grant.statement),
+        signature: b64(grant.signature)
+      }
+    })
+  );
   if (compareApprovals.get(comparisonId(ctx, approval.id)) === input.exchange) {
     compareApprovals.delete(comparisonId(ctx, approval.id));
   }

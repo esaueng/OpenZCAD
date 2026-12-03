@@ -106,6 +106,8 @@ import { inDeviceListRealm } from '../deploymentRealm';
 import {
   EncryptionFlowError,
   loadEncryption,
+  operationContext,
+  writeRequest,
   type AccountView,
   type E2eeContext,
   type EncryptionState
@@ -1249,7 +1251,9 @@ export async function commitPqSwitch(
   prepared: PreparedPqSwitch,
   options: CommitPqSwitchOptions
 ): Promise<CommittedPqSwitch> {
-  const { ctx, account } = options;
+  const { account } = options;
+  // Every step and write request checks the lock (`writeRequest`).
+  const ctx = operationContext(options.ctx);
   const markers = options.markers ?? pqFloorMarkers();
   // A sign-out, a lock or closing the view that started it, while the
   // commit runs (here or in another tab), must not leave K₂ cached on this
@@ -1315,7 +1319,9 @@ export async function commitPqSwitch(
       let response: E2eeAccountResponse | null = null;
       for (let attempt = 1; ; attempt++) {
         try {
-          response = await ctx.api.appendDeviceList(staged.request);
+          response = await writeRequest(ctx, () =>
+            ctx.api.appendDeviceList(staged.request)
+          );
           break;
         } catch (error) {
           if (apiCode(error) === HISTORICAL_WRAP_CONFLICT_CODE) {
@@ -1388,8 +1394,9 @@ export async function commitPqSwitch(
       const state = await loadEncryption({
         ...ctx,
         assertActive: () => {
-          ctx.assertActive?.();
+          // First: a lock drops the K₂ this commit cached.
           requireSessionAfterFloor();
+          ctx.assertActive?.();
         }
       });
       return {
@@ -1699,7 +1706,9 @@ export interface MigratePqCredentialOptions {
 export async function migratePqCredential(
   options: MigratePqCredentialOptions
 ): Promise<EncryptionState> {
-  const { ctx, account } = options;
+  const { account } = options;
+  // Every step and write request checks the lock (`writeRequest`).
+  const ctx = operationContext(options.ctx);
   // The reload at the end reopens the account key: only while the session
   // and view that started the migration still hold.
   const requireSession = keyOperationGuard(ctx.userId, ctx.readScope);
@@ -1861,7 +1870,9 @@ export async function migratePqCredential(
         wraps,
         pqKeys: [b64(encodePqPublicKeyRecord('ML-KEM-768', mlKem.publicKey))]
       };
-      const response = await ctx.api.appendDeviceList(request);
+      const response = await writeRequest(ctx, () =>
+        ctx.api.appendDeviceList(request)
+      );
       const accepted = await verifyAccountDeviceListPq(
         ctx.userId,
         response.current!,
