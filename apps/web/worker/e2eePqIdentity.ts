@@ -169,10 +169,16 @@ async function approvalPqKey(
   if (key.byteLength !== bytes || toBase64Url(key) !== value) {
     invalid(`${field} must be a ${bytes}-byte ${algorithm} public key`);
   }
-  await parsePqKeyRecord(
-    toBase64Url(encodePqPublicKeyRecord(algorithm, key)),
-    field
-  );
+  let record: Uint8Array;
+  try {
+    record = encodePqPublicKeyRecord(algorithm, key);
+  } catch (error) {
+    if (error instanceof E2eeError) {
+      invalid(`${field} is not a valid ${algorithm} key: ${error.message}`);
+    }
+    throw error;
+  }
+  await parsePqKeyRecord(toBase64Url(record), field);
   return { text: value, key };
 }
 
