@@ -63,24 +63,12 @@ export function releaseStepTranslations(): Promise<boolean> {
  * Runs a durable write, and when it fails for want of quota, releases the
  * translation cache and runs it once more. The write must be safe to repeat
  * after a failure: an aborted IndexedDB transaction wrote nothing.
- *
- * `mayRetry` is asked once the cache is gone, before the second attempt:
- * false gives up with the original error, as the write would have without
- * the cache. A write that a later one may have overtaken during the release
- * says so here, so it never lands on top of that later write.
  */
-export async function withQuotaRelief<T>(
-  write: () => Promise<T>,
-  mayRetry: () => boolean = () => true
-): Promise<T> {
+export async function withQuotaRelief<T>(write: () => Promise<T>): Promise<T> {
   try {
     return await write();
   } catch (error) {
-    if (
-      !isQuotaExceededError(error) ||
-      !(await releaseStepTranslations()) ||
-      !mayRetry()
-    )
+    if (!isQuotaExceededError(error) || !(await releaseStepTranslations()))
       throw error;
     return write();
   }

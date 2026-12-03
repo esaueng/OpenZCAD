@@ -6,6 +6,7 @@ import {
 } from '@openzcad/document-core';
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
 import { createInFlightImportChecksums } from './importArchival';
+import type * as StepImportWorkerClient from './stepImportWorkerClient';
 import {
   settledOrAborted,
   importSuccessMessage,
@@ -16,6 +17,16 @@ import {
 
 // The IGES translator runs in a browser worker; here it restates the file as
 // the STEP below, which is all the import downstream of it ever sees.
+// W01: the inspection's translation writes, held open by a test that needs
+// a stalled write; settled at once otherwise.
+const inspectionWrites = vi.hoisted(() => ({
+  settled: (): Promise<void> => Promise.resolve()
+}));
+vi.mock('./stepImportWorkerClient', async (importOriginal) => ({
+  ...(await importOriginal<typeof StepImportWorkerClient>()),
+  stepInspectionWritesSettled: () => inspectionWrites.settled()
+}));
+
 vi.mock('./igesImport', () => ({
   igesAsStepFile: async (file: File) =>
     new File([STEP_TEXT], file.name, { type: 'model/step' })
@@ -324,6 +335,76 @@ describe('waiting on the inspection’s translation writes (W01)', () => {
     controller.abort();
     await wait;
     expect(finished).toBe(true);
+  });
+
+  it('releases the commit lock on cancel while a write is stalled', async () => {
+    inspectionWrites.settled = () => new Promise<void>(() => undefined);
+    try {
+      const manager = new CommandManager(
+        createProjectDocument('Stalled', toUserId('user_step_stalled'))
+      );
+      const controller = new AbortController();
+      let released = false;
+      let ran = false;
+      const run = runStepImport({
+        file: new File([STEP_TEXT], 'Stalled.step'),
+        contentType: 'model/step',
+        inspectSolids: async () => {
+          // Cancelled once the inspection has answered, while its
+          // translation write is still pending.
+          setTimeout(() => controller.abort(), 0);
+          return [0];
+        },
+        signal: controller.signal,
+        store: {
+          ...localStepImportSourceStore,
+          ensureLocalProjectStorage: async () => 'ready',
+          putSourceBlobIfAbsent: async () => ({
+            ref: {
+              marker: 'openzcad-source-ref',
+              version: 1,
+              hashAlgorithm: 'sha256',
+              checksumSha256: 'c'.repeat(64),
+              logicalBytes: STEP_TEXT.length
+            },
+            created: false
+          }),
+          deleteSourceBlobIfUnreferenced: async () => false,
+          releaseSourceBlobClaim: async () => undefined
+        },
+        archive: async () => 'artifact_stalled',
+        validatedFeature: {
+          reserve: () => ({
+            release() {
+              released = true;
+            }
+          }),
+          run: async () => {
+            ran = true;
+            return 'committed';
+          }
+        },
+        status: { setStatus() {}, setFeatureFormError() {} },
+        marks: {
+          inFlight: createInFlightImportChecksums(),
+          abandoned: new Set()
+        },
+        currentDocument: () => manager.document,
+        editDisabledReason: () => null,
+        newId: () => crypto.randomUUID()
+      });
+      const result = await Promise.race([
+        run,
+        new Promise<'still waiting'>((resolve) =>
+          setTimeout(() => resolve('still waiting'), 2_000)
+        )
+      ]);
+      expect(result).not.toBe('still waiting');
+      expect(released).toBe(true);
+      expect(ran).toBe(false);
+    } finally {
+      inspectionWrites.settled = () => Promise.resolve();
+    }
   });
 
   it('waits for the writes otherwise', async () => {

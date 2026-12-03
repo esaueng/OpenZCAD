@@ -1037,12 +1037,28 @@ function projectTransaction<T>(
 }
 
 /**
- * How many saves of each project this page has started. A save that ran
- * out of quota retries only while it is still the latest: the release
- * before the retry can take seconds, and a later save that committed in
- * that time must not be overwritten by the older document.
+ * Per project, how many saves this page has started and the latest of them
+ * that committed. A save that ran out of quota retries after the release of
+ * the translation cache, which can take seconds; a later save that
+ * committed in that time must not be overwritten by the older document.
  */
-const saveGenerations = new Map<string, number>();
+const saveGenerations = new Map<
+  string,
+  { started: number; committed: number }
+>();
+
+/**
+ * A save that ran out of quota, whose retry found a later save of the same
+ * project already committed. Nothing was written; the later save stands.
+ */
+export class LocalProjectSaveSupersededError extends Error {
+  constructor(projectId: string) {
+    super(
+      `A later save of project ${projectId} landed first; this one was not written.`
+    );
+    this.name = 'LocalProjectSaveSupersededError';
+  }
+}
 
 /** A save refused at commit: this tab no longer holds the project. */
 export class LocalProjectWriteFencedError extends Error {
@@ -1075,66 +1091,66 @@ export function saveLocalProject(
 ): Promise<void> {
   // A project save outranks the disposable STEP translation cache that
   // shares this origin's quota (W01): out of room, the cache goes and the
-  // save runs once more, unless a later save of the project has started
-  // since. The transaction that failed wrote nothing.
-  const generation = (saveGenerations.get(document.projectId) ?? 0) + 1;
-  saveGenerations.set(document.projectId, generation);
-  const stillLatest = () =>
-    saveGenerations.get(document.projectId) === generation;
-  return withQuotaRelief(
-    () =>
-      scopedTransaction(
-        'readwrite',
-        [
-          STORE_NAME,
-          SUMMARY_STORE_NAME,
-          CHECKPOINT_STORE_NAME,
-          ALIAS_STORE_NAME
-        ],
-        async (store) => {
-          if (options.fence && !options.fence()) {
-            throw new LocalProjectWriteFencedError(document.projectId);
+  // save runs once more, unless a later save of the project committed in
+  // the meantime. The transaction that failed wrote nothing.
+  const generations = saveGenerations.get(document.projectId) ?? {
+    started: 0,
+    committed: 0
+  };
+  saveGenerations.set(document.projectId, generations);
+  const generation = ++generations.started;
+  let attempts = 0;
+  return withQuotaRelief(() => {
+    const retry = ++attempts > 1;
+    return scopedTransaction(
+      'readwrite',
+      [STORE_NAME, SUMMARY_STORE_NAME, CHECKPOINT_STORE_NAME, ALIAS_STORE_NAME],
+      async (store) => {
+        if (options.fence && !options.fence()) {
+          throw new LocalProjectWriteFencedError(document.projectId);
+        }
+        // Checked inside the transaction: a later save that committed is
+        // ordered ahead of it, and one that commits after is ordered
+        // behind it and lands on top, as it should.
+        if (retry && generations.committed > generation) {
+          throw new LocalProjectSaveSupersededError(document.projectId);
+        }
+        store(STORE_NAME).transaction.addEventListener('complete', () => {
+          generations.committed = Math.max(generations.committed, generation);
+        });
+        assertSafeLocalDocument(document, 'saved');
+        await assertCurrentProjectId(
+          store(ALIAS_STORE_NAME),
+          document.projectId
+        );
+        store(STORE_NAME).put(document);
+        store(SUMMARY_STORE_NAME).put(summarizeProjectDocument(document));
+        for (const snapshot of options.inheritedSaveStates ?? []) {
+          if (snapshot.projectId !== document.projectId) {
+            throw new Error('A save state must belong to the stored project.');
           }
-          assertSafeLocalDocument(document, 'saved');
-          await assertCurrentProjectId(
-            store(ALIAS_STORE_NAME),
-            document.projectId
-          );
-          store(STORE_NAME).put(document);
-          store(SUMMARY_STORE_NAME).put(summarizeProjectDocument(document));
-          for (const snapshot of options.inheritedSaveStates ?? []) {
-            if (snapshot.projectId !== document.projectId) {
-              throw new Error(
-                'A save state must belong to the stored project.'
-              );
-            }
-            assertSafeLocalDocument(snapshot, 'saved');
-            const checkpoint = unstoredSaveState(snapshot);
-            if (checkpoint)
-              await putSaveState(
-                store(CHECKPOINT_STORE_NAME),
-                snapshot,
-                checkpoint
-              );
-          }
-          // Inspected here rather than before the transaction opens, so a document
-          // this function cannot make sense of still fails where it always did —
-          // inside, with the writes above rolled back — instead of throwing early
-          // and leaving the store's rollback contract untested. The checkpoint
-          // store is in scope on every save for the same reason: the decision is
-          // made after the scope is fixed.
-          const saveState = unstoredSaveState(document);
-          if (saveState) {
+          assertSafeLocalDocument(snapshot, 'saved');
+          const checkpoint = unstoredSaveState(snapshot);
+          if (checkpoint)
             await putSaveState(
               store(CHECKPOINT_STORE_NAME),
-              document,
-              saveState
+              snapshot,
+              checkpoint
             );
-          }
         }
-      ),
-    stillLatest
-  );
+        // Inspected here rather than before the transaction opens, so a document
+        // this function cannot make sense of still fails where it always did —
+        // inside, with the writes above rolled back — instead of throwing early
+        // and leaving the store's rollback contract untested. The checkpoint
+        // store is in scope on every save for the same reason: the decision is
+        // made after the scope is fixed.
+        const saveState = unstoredSaveState(document);
+        if (saveState) {
+          await putSaveState(store(CHECKPOINT_STORE_NAME), document, saveState);
+        }
+      }
+    );
+  });
 }
 
 const saveStateListeners = new Set<(projectId: string) => void>();
