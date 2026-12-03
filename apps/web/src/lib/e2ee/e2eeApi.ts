@@ -10,6 +10,7 @@ import type {
   E2eeReplaceIdentityRequest,
   E2eeSetupRequest
 } from '@openzcad/shared';
+import { attachSendCheck } from '../sendChecks';
 import { desktopFetch } from '../desktopBridge';
 import { retryAfterMs } from '../rateLimit';
 
@@ -92,12 +93,14 @@ async function call<T>(
   method = 'GET',
   body?: unknown
 ): Promise<T> {
-  const response = await fetcher(path, {
+  // Built before the first await: a send check in effect goes with it.
+  const init = attachSendCheck<RequestInit>({
     method,
     credentials: 'same-origin',
     headers: { 'content-type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) })
   });
+  const response = await fetcher(path, init);
   const text = await response.text();
   let payload: unknown = null;
   try {

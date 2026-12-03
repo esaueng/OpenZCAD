@@ -1388,7 +1388,8 @@ export async function commitPqSwitch(
         ctx.userId,
         keys.previousKey,
         keys.accountKey,
-        options.preferences
+        options.preferences,
+        requireSessionAfterFloor
       );
       const summary = summaryOf(account, keys, staged);
       // The reload reopens K₂ from this device's Seal 2 record: only while
@@ -1468,7 +1469,8 @@ async function resealPreferenceAtFloor(
   userId: string,
   previousKey: Bytes,
   accountKey: Bytes,
-  preferences: CommitPqSwitchOptions['preferences']
+  preferences: CommitPqSwitchOptions['preferences'],
+  assertActive: () => void
 ): Promise<void> {
   if (preferences === null) return;
   try {
@@ -1478,7 +1480,9 @@ async function resealPreferenceAtFloor(
         userId,
         accountKey,
         api: preferences?.api ?? module.createProjectPreferenceApi(),
-        pins: preferences?.pins ?? module.localStoragePreferencePins()
+        pins: preferences?.pins ?? module.localStoragePreferencePins(),
+        // A lock meanwhile sends nothing (the caller then drops its keys).
+        assertActive
       },
       previousKey
     );

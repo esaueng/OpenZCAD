@@ -5,6 +5,7 @@ import {
   SHARE_LINK_TOKEN_HEADER
 } from '@openzcad/shared';
 import { assertCloudFunctionsEnabled, cloudRequestSignal } from './cloudMode';
+import { runSendCheck } from './sendChecks';
 import {
   NATIVE_PREPARED_HEADER,
   isIosShell,
@@ -508,7 +509,8 @@ async function sendNativeProjectRequest(
   invoke: NativeInvoke,
   native: NativeApiRequest,
   request: ResolvedProjectRequest,
-  signal: AbortSignal
+  signal: AbortSignal,
+  init: RequestInit
 ): Promise<NativeApiResponse> {
   for (let attempt = 0; ; attempt += 1) {
     // A desktop host without a credential answers its own 401 below.
@@ -522,6 +524,8 @@ async function sendNativeProjectRequest(
     // or a reset noted meanwhile sends nothing. Nothing is awaited
     // between this check and the invoke.
     checkProjectRequest(request);
+    // The sender's own check (a key operation's lock guard), likewise.
+    runSendCheck(init);
     const result = await invoke<NativeApiResponse>('desktop_api_request', {
       request: { ...native, prepared: ready ? handle : '' }
     });
@@ -580,6 +584,7 @@ async function sendCloudRequest(
     }
     // Immediately before the send: nothing is awaited in between.
     checkProjectRequest(request);
+    runSendCheck(init);
     return fetch(input, { ...init, signal });
   }
   if (signal.aborted) {
@@ -632,11 +637,18 @@ async function sendCloudRequest(
     // Immediately before the native send, after loading Tauri and reading
     // the body. Nothing is awaited between this check and the invoke.
     checkProjectRequest(request);
+    runSendCheck(init);
     result = await invoke<NativeApiResponse>('desktop_api_request', {
       request: native
     });
   } else {
-    result = await sendNativeProjectRequest(invoke, native, request, signal);
+    result = await sendNativeProjectRequest(
+      invoke,
+      native,
+      request,
+      signal,
+      init
+    );
   }
   assertCloudFunctionsEnabled();
   if (signal.aborted) {
@@ -691,6 +703,8 @@ async function sendShellRequest(
     const headers = new Headers(init.headers);
     headers.delete(NATIVE_PREPARED_HEADER);
     if (handle !== undefined) headers.set(NATIVE_PREPARED_HEADER, handle);
+    // The sender's own check, after every await before this send.
+    runSendCheck(init);
     return fetch(path, {
       ...init,
       body: body as BodyInit | undefined,

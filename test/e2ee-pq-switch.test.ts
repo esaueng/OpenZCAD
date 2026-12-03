@@ -1301,6 +1301,35 @@ describe('a key session that ends while unlocking', () => {
     expect(unlockedAccount(USER)).toBeUndefined();
   });
 
+  it('sends no resealed preference after a lock during its read (#2619 final 2a)', async () => {
+    const f = await fixture();
+    const prefs = preferenceServer();
+    await choose(prefs, false);
+    const ctx: E2eeContext = {
+      ...f.laptop,
+      pqDeviceRecipient: laptopRecipient(f)
+    };
+    let saves = 0;
+    const api: ProjectPreferenceApi = {
+      ...prefs.api,
+      load: async () => {
+        // The read is pending as the account locks; it then answers.
+        const answer = await prefs.api.load();
+        lockAccount(USER);
+        return answer;
+      },
+      save: async (input) => {
+        saves++;
+        return prefs.api.save(input);
+      }
+    };
+    await expect(
+      commit(f, { ctx, preferences: { api, pins: memoryPreferencePins() } })
+    ).rejects.toHaveProperty('name', 'AbortError');
+    expect(saves).toBe(0);
+    expect(unlockedAccount(USER)).toBeUndefined();
+  });
+
   it('keeps no K₂ when the account locks during a credential migration', async () => {
     const f = await switched();
     lockAccount(USER);

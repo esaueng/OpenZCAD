@@ -94,6 +94,7 @@ import {
 import type { PqKeyStore } from './pqKeyStore';
 import type { PqApprovalAccess } from './pqApprovalAccess';
 import type { VerifiedPqDeviceList } from '@openzcad/crypto/post-quantum';
+import { sendingWith } from '../sendChecks';
 import {
   keyOperationGuard,
   lockAccount,
@@ -1261,8 +1262,11 @@ export function writeRequest<T>(
   ctx: E2eeContext,
   send: () => Promise<T>
 ): Promise<T> {
-  requireActiveKeyContext(ctx);
-  return send();
+  const check = () => requireActiveKeyContext(ctx);
+  check();
+  // And again where the transport hands the request off, after its own
+  // awaits (the desktop bridge loads Tauri and reads the body first).
+  return sendingWith(check, send);
 }
 
 async function openIdentity(
