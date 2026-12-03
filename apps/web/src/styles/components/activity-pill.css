@@ -412,19 +412,36 @@
   white-space: nowrap;
 }
 
-/* A lane narrower than the card's one line (a phone's lane beside the
-   "Panels hidden" pill, about 125px): the card drops its glyph, its tone
-   still in its words, and puts the verb over the file's name, so neither
-   is cut and the name never breaks a letter to a line (re-check on
-   #2605). */
-@container activity-lane (max-width: 220px) {
+/* A lane too narrow for the card's one line (a phone's lane beside the
+   "Panels hidden" pill: 246px at 390 × 844, about 125px at 390 × 640 and
+   320 × 844). The glyph, the clock, Cancel and the gaps between them took
+   the whole row, and a running import's file name and phase stood 0px
+   wide (re-check on #2605). The card takes two lines instead: the verb
+   over the name, the clock beside them, the phase and the bar under them,
+   and Cancel (or Archive now, or the close) on a line of its own at the
+   end. */
+@container activity-lane (max-width: 320px) {
   .activity-pill {
-    gap: 6px;
-    padding-left: 10px;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    height: auto;
+    min-height: var(--activity-pill-h);
+    padding-block: 8px;
+    white-space: normal;
   }
 
-  .activity-pill-glyph {
+  .activity-pill-main {
+    flex: 1 1 calc(100% - 38px);
+  }
+
+  .activity-pill-sep {
     display: none;
+  }
+
+  .activity-pill-action,
+  .activity-pill-cancel,
+  .activity-pill-close {
+    margin-left: auto;
   }
 
   .activity-pill-text {
@@ -433,5 +450,34 @@
 
   .activity-pill-verb {
     white-space: normal;
+  }
+}
+
+/* Narrower still (about 125px), the glyph goes too, its tone still in the
+   card's words, the text takes the whole line, and the clock goes under
+   it. */
+@container activity-lane (max-width: 220px) {
+  .activity-pill {
+    padding-left: 10px;
+  }
+
+  .activity-pill-glyph {
+    display: none;
+  }
+
+  .activity-pill-main {
+    flex-basis: 100%;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* The clock under the words, beside nothing. */
+  .activity-pill-time {
+    grid-column: 1;
+    grid-row: 2;
+    padding-top: 0;
+  }
+
+  .activity-pill-bar {
+    grid-row: 3;
   }
 }

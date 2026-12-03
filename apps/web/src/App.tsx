@@ -45176,7 +45176,13 @@ export function App() {
             // A file on its way into this project is the user's task: the
             // guide stands aside until it lands or fails (#2594).
             incoming: incoming !== null,
-            locked: modelingLocked,
+            // Nor while the model on screen cannot be edited: a saved
+            // version open for preview draws its own bodies (a sketch-only
+            // version had none) while the live count still held the Box,
+            // and the guide said "Select to edit" over it (re-check on
+            // #2605). A second tab, a read-only seat and a migration lock
+            // it the same way.
+            locked: modelingLocked || projectEditDisabledReason !== null,
             sketching: interaction.mode === 'sketch'
           }) && (
             <WorkspaceTour

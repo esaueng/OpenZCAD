@@ -7,6 +7,7 @@ import {
   expect,
   createProject,
   MODEL_ONLY,
+  revealModelPanel,
   seedDismissedWorkspaceTour,
   modelPanel,
   stubApi,
@@ -389,6 +390,65 @@ test('a Box preview does not bring the guide; its Done does', async ({
   await expect(tour).toContainText('Select to edit');
   expect(seen.previewed).toBeGreaterThan(0);
   expect(seen.guideDuringPreview).toBe(0);
+});
+
+// A saved version open for preview is read only and draws its own model:
+// a sketch-only version had no body, but the live Box kept the guide up on
+// "Select to edit" over it (re-check on #2605). It stands aside while the
+// version is on screen, and comes back when the preview closes.
+test('a saved version’s preview puts the guide aside', async ({ page }) => {
+  test.setTimeout(150_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await stubApi(page, { workspaceTour: true, commandFoldClosed: true });
+  await createProject(page, 'Tour Version Preview');
+  const tour = page.locator('.workspace-tour');
+  await page
+    .getByRole('button', { name: /^Sketch \(S\)/ })
+    .first()
+    .click();
+  await page.getByRole('button', { name: 'Top (XY)' }).click();
+  await expect(
+    page.getByRole('toolbar', { name: 'Sketch tools' })
+  ).toBeVisible();
+  await page.waitForTimeout(800);
+  const canvas = page.locator('.viewer-host canvas');
+  const bounds = (await canvas.boundingBox())!;
+  await page.keyboard.press('r');
+  await page.mouse.click(
+    bounds.x + bounds.width * 0.55,
+    bounds.y + bounds.height * 0.4
+  );
+  await page.mouse.click(
+    bounds.x + bounds.width * 0.68,
+    bounds.y + bounds.height * 0.55
+  );
+  await page.getByRole('button', { name: /^Finish sketch/i }).click();
+  await expect(
+    page.getByRole('toolbar', { name: 'Sketch tools' })
+  ).toBeHidden();
+  await page.keyboard.press('ControlOrMeta+s');
+  const saved = page.locator('.revision-row', {
+    has: page.locator('.revision-reason', { hasText: 'Manual save' })
+  });
+  await expect(saved).toBeVisible();
+
+  await createPrimitiveInPlace(page, 'box');
+  await expectBodyCount(page, 1);
+  await expect(tour).toContainText('Select to edit');
+
+  await revealModelPanel(page, 'Revisions');
+  await saved.hover();
+  await saved.getByRole('button', { name: 'Preview Manual save' }).click();
+  const notice = page.getByRole('region', { name: 'Save preview' });
+  await expect(notice).toContainText('Previewing “Manual save”');
+  // The version on screen has no body: the viewport draws its sketch alone.
+  await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '0');
+  await expect(tour).toHaveCount(0);
+
+  await notice.getByRole('button', { name: 'Close preview' }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '1');
+  await expect(tour).toContainText('Select to edit');
 });
 
 // A finished sketch is a History step with nothing to select: the guide

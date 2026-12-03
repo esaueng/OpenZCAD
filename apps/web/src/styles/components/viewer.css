@@ -1430,11 +1430,14 @@
    130px, too little for its message and its Undo side by side: the Undo
    and the close go under the message rather than cut it to its first
    letters ("Deleted Box 2" stood as 21px of text, re-check on #2605). */
-.viewer-area:has(> .panels-hidden-pill.is-on-stage) .toast {
+.viewer-area:has(> .panels-hidden-pill.is-on-stage):not(:has(.in-place-command))
+  .toast {
   flex-wrap: wrap;
 }
 
-.viewer-area:has(> .panels-hidden-pill.is-on-stage) .toast .oz-toast-message {
+.viewer-area:has(> .panels-hidden-pill.is-on-stage):not(:has(.in-place-command))
+  .toast
+  .oz-toast-message {
   flex: 1 1 auto;
   min-width: min(100%, 7.5em);
 }

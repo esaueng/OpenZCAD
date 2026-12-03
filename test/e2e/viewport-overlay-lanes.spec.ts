@@ -6,6 +6,7 @@ import {
   expectBodyCount,
   seedDismissedWorkspaceTour,
   stubApi,
+  waitForSurfacesToSettle,
   MODEL_ONLY
 } from './openzcad-fixtures';
 
@@ -749,49 +750,156 @@ test.describe('notices on a phone', () => {
   // The preview check's own flow (re-check on #2605): beside the pill the
   // centred import card was 140px wide and 554px tall, its file name one
   // letter to a line over the model. On beta the card is 246 × 148.
-  test('a running import’s card stays its width beside the panels hidden pill at 390 × 844', async ({
+  // A running import's card has its clock and Cancel beside the name: in
+  // that lane they took the whole row, and the file name and the phase
+  // stood 0px wide, even in the 246px card at 390 × 844 (re-check on #2605).
+  // Its words take their own line now.
+  for (const [width, height] of [
+    [390, 844],
+    [390, 640],
+    [320, 844]
+  ] as const) {
+    test(`a running import’s card stays readable beside the panels hidden pill at ${width} × ${height}`, async ({
+      page
+    }) => {
+      test.setTimeout(150_000);
+      await page.setViewportSize({ width, height });
+      await stubApi(page, { commandFoldClosed: true });
+      await seedDismissedWorkspaceTour(page);
+      await createProject(page, `Hidden import card ${width}`);
+      await createPrimitiveInPlace(page, 'box');
+      await expectBodyCount(page, 1);
+      const history = page
+        .getByRole('toolbar', { name: 'Model panels' })
+        .getByRole('button', { name: 'History panel' });
+      if ((await history.getAttribute('aria-pressed')) !== 'true') {
+        await history.tap();
+      }
+      await page.keyboard.press('Control+\\');
+      await expect(page.locator('.panels-hidden-pill')).toBeVisible();
+      // Held open while it runs, the card is measured at its running size.
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await page.route(/remus_wasm_io_bg-[^/]*\.wasm$/, async (route) => {
+        await held;
+        await route.continue();
+      });
+      await page
+        .getByLabel('Import STEP or a mesh file…')
+        .setInputFiles(
+          fileURLToPath(
+            new URL('../../samples/parametric-bracket.step', import.meta.url)
+          )
+        );
+      const card = page.locator('.activity-pill');
+      await expect(card.locator('.activity-pill-time')).toBeVisible();
+      await waitForSurfacesToSettle(page, ['.activity-pill']);
+      const box = (await card.boundingBox())!;
+      await test.info().attach(`running-import-${width}x${height}`, {
+        body: await page.screenshot(),
+        contentType: 'image/png'
+      });
+      if (width === 390 && height === 844) {
+        // The preview check's own flow: on beta the card is 246 × 148.
+        expect(box.width).toBeGreaterThanOrEqual(246);
+        expect(box.height).toBeLessThanOrEqual(160);
+      } else {
+        // About 125px wide, its words stack: still a card, not a column.
+        expect(box.height).toBeLessThanOrEqual(200);
+      }
+      const pill = (await page.locator('.panels-hidden-pill').boundingBox())!;
+      expect(overlap(box, pill)).toBe(false);
+      // The words themselves, not the card: the name and the phase each
+      // have room to read, and the clock and Cancel stay in the card.
+      for (const part of ['.activity-pill-name', '.activity-pill-detail']) {
+        const rendered = (await card.locator(part).boundingBox())!;
+        expect(rendered.width, `${part} width`).toBeGreaterThanOrEqual(60);
+        expect(rendered.x).toBeGreaterThanOrEqual(box.x - 0.5);
+        expect(rendered.x + rendered.width).toBeLessThanOrEqual(
+          box.x + box.width + 0.5
+        );
+      }
+      for (const part of ['.activity-pill-time', '.activity-pill-cancel']) {
+        const rendered = (await card.locator(part).boundingBox())!;
+        expect(rendered.width, `${part} width`).toBeGreaterThan(0);
+        expect(rendered.x + rendered.width).toBeLessThanOrEqual(
+          box.x + box.width + 0.5
+        );
+      }
+      await expect
+        .poll(() => reachable(card.getByRole('button', { name: 'Cancel' })))
+        .toBe(true);
+      release();
+      await expectBodyCount(page, 2);
+    });
+  }
+
+  // In a phone's sketch the status row stands where the Undo toast does.
+  // A settled status steps aside under it, unseen, but its card kept its
+  // taps: a tap on Undo's centre landed there and the delete stood
+  // (preview check on #2605, as on beta).
+  test('Undo takes a tap at its centre in a sketch at 390 × 844', async ({
     page
   }) => {
     test.setTimeout(150_000);
     await page.setViewportSize({ width: 390, height: 844 });
     await stubApi(page, { commandFoldClosed: true });
     await seedDismissedWorkspaceTour(page);
-    await createProject(page, 'Hidden import card');
+    await createProject(page, 'Sketch Undo tap');
     await createPrimitiveInPlace(page, 'box');
-    await expectBodyCount(page, 1);
+    await createPrimitiveInPlace(page, 'box');
+    await expectBodyCount(page, 2);
     const history = page
       .getByRole('toolbar', { name: 'Model panels' })
       .getByRole('button', { name: 'History panel' });
     if ((await history.getAttribute('aria-pressed')) !== 'true') {
       await history.tap();
     }
+    await page.keyboard.press('s');
+    await page.getByRole('button', { name: 'Top (XY)' }).tap();
+    await expect(
+      page.getByRole('toolbar', { name: 'Sketch tools' })
+    ).toBeVisible();
+    await page
+      .locator('.feature-row', { hasText: 'Box 2' })
+      .getByRole('button', { name: /^More actions for / })
+      .click({ force: true });
+    await page.getByRole('menuitem', { name: /^Delete/ }).click();
+    await expectBodyCount(page, 1);
+    const undo = page
+      .locator('.toast:not(.closing)')
+      .getByRole('button', { name: /^Undo/ });
+    await expect(undo).toBeVisible();
+    await centredOnBar(page, '.toast:not(.closing)');
+    await expect.poll(() => reachable(undo)).toBe(true);
+    const box = (await undo.boundingBox())!;
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await expectBodyCount(page, 2);
+  });
+
+  // A command's bar hides the pill (phone-stage.css), so the notices on
+  // that bar keep its centre: keyed on the pill's element alone, they kept
+  // the pill's lane and stood 31px off it (re-check on #2605).
+  test('with the panels hidden, a Box bar’s notices keep its centre at 390 × 844', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await stubApi(page, { commandFoldClosed: true });
+    await seedDismissedWorkspaceTour(page);
+    await createProject(page, 'Hidden pill Box');
+    await createPrimitiveInPlace(page, 'box');
+    await expectBodyCount(page, 1);
     await page.keyboard.press('Control+\\');
     await expect(page.locator('.panels-hidden-pill')).toBeVisible();
-    // Held open while it runs, the card is measured at its running size.
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await page.route(/remus_wasm_io_bg-[^/]*\.wasm$/, async (route) => {
-      await held;
-      await route.continue();
-    });
-    await page
-      .getByLabel('Import STEP or a mesh file…')
-      .setInputFiles(
-        fileURLToPath(
-          new URL('../../samples/parametric-bracket.step', import.meta.url)
-        )
-      );
-    const card = page.locator('.activity-pill');
-    await expect(card.locator('.activity-spin')).toBeVisible();
-    const box = (await card.boundingBox())!;
-    expect(box.width).toBeGreaterThanOrEqual(246);
-    expect(box.height).toBeLessThanOrEqual(160);
-    const pill = (await page.locator('.panels-hidden-pill').boundingBox())!;
-    expect(overlap(box, pill)).toBe(false);
-    release();
-    await expectBodyCount(page, 2);
+    await page.keyboard.press('b');
+    await expect(
+      page.getByRole('group', { name: 'Box command' })
+    ).toBeVisible();
+    await expect(page.locator('.panels-hidden-pill')).toBeHidden();
+    await centredOnBar(page, '.workspace-toast');
   });
 });
 

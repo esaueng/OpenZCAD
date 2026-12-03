@@ -1397,6 +1397,16 @@
   pointer-events: none;
 }
 
+/* Stepped aside, it takes no tap anywhere: its card and the Undo on it
+   kept theirs, and in a phone's sketch, where the row stands where the
+   toast does, a tap on Undo's centre landed on the unseen card and the
+   delete stood (preview check on #2605). */
+.viewer-area:has(.toast:not(.closing))
+  .workspace-toast.ready
+  :is(.workspace-toast-pill, .workspace-toast-pill *, .workspace-toast-undo) {
+  pointer-events: none;
+}
+
 /* Every notice keeps the search bar's centre line (owner review). The bar
    is centred between the bottom lanes' own sides (--lane-inset,
    --lane-right) unless a rule moves it (--notice-bar-start/-end), while
@@ -1415,7 +1425,9 @@
    Beside the pill a centred span is never wide enough for the import card
    (140px at 390 × 844, where the card wrapped its file name a letter to a
    line, 554px tall), so there the rows keep the lane the pill leaves, as
-   they did before.
+   they did before. Only while the pill is drawn: a command's bar hides it
+   (phone-stage.css), and the notices standing on that bar keep its
+   centre.
    Only on the stage: the compact workspace draws its Undo outside it, on
    the sheet's layer, which keeps its own placement. */
 .viewer-area :is(.workspace-toast, .activity-lane, .toast) {
@@ -1451,7 +1463,7 @@
   );
 }
 
-.viewer-area:has(> .panels-hidden-pill.is-on-stage)
+.viewer-area:has(> .panels-hidden-pill.is-on-stage):not(:has(.in-place-command))
   :is(.workspace-toast, .activity-lane, .toast) {
   --notice-least-w: 100vw;
 }

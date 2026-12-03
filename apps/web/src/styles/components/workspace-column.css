@@ -361,11 +361,12 @@
    130px, too little for it beside its Undo and close: they go under the
    line rather than cut it to its first letters ("Added box." stood as 7px
    of text, re-check on #2605). Elsewhere the row keeps its one line. */
-.viewer-area:has(> .panels-hidden-pill.is-on-stage) .workspace-toast-pill {
+.viewer-area:has(> .panels-hidden-pill.is-on-stage):not(:has(.in-place-command))
+  .workspace-toast-pill {
   flex-wrap: wrap;
 }
 
-.viewer-area:has(> .panels-hidden-pill.is-on-stage)
+.viewer-area:has(> .panels-hidden-pill.is-on-stage):not(:has(.in-place-command))
   .workspace-toast-pill
   > .workspace-toast-body {
   flex: 1 1 auto;
