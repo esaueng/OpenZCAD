@@ -669,6 +669,7 @@ import {
 } from './lib/importArchival';
 import {
   coalesceImportProgress,
+  incomingJob,
   type ImportProgressSink,
   type ImportRunState
 } from './lib/importProgress';
@@ -4770,6 +4771,11 @@ export function App() {
    * not on every tick.
    */
   const [importRun, setImportRun] = useState<ImportRunState | null>(null);
+  /** What the run is bringing in, for the empty stage and panels to name. */
+  const incoming = useMemo(
+    () => incomingJob(importRun, doc?.projectId),
+    [importRun, doc?.projectId]
+  );
   /**
    * Stable for the card's benefit: it holds the auto-dismiss timer for a
    * successful import in an effect keyed on this, so an identity that changed
@@ -22978,7 +22984,13 @@ export function App() {
     sink.finish({ tone: 'error', message });
   }
 
-  function createImportProgressSink(): ImportProgressSink {
+  /**
+   * `projectId` names the project the run brings content into, for a caller
+   * that fixed its destination before an await (Insert project holds its
+   * manager across the chunk load); otherwise it is the project open when
+   * the run starts.
+   */
+  function createImportProgressSink(projectId?: string): ImportProgressSink {
     // New per run, so a second import replaces the card rather than being
     // merged into the first one's phases.
     const importRunId = crypto.randomUUID();
@@ -22995,6 +23007,7 @@ export function App() {
           id: importRunId,
           kind: kind ?? 'import',
           fileName,
+          projectId: projectId ?? managerRef.current?.document.projectId,
           cancellable: cancellable ?? true,
           phases,
           progress: { phase: phases[0] ?? 'building', fraction: null },
@@ -23733,7 +23746,7 @@ export function App() {
         file,
         ownerUserId: session?.userId ?? localUserId,
         signal: abort.signal,
-        progress: createImportProgressSink(),
+        progress: createImportProgressSink(importManager.document.projectId),
         setStatus,
         stillCurrent: () => managerRef.current === importManager,
         destination: () => {
@@ -42614,6 +42627,7 @@ export function App() {
     geometryPending: panelGeometryPending,
     geometryPendingShown: panelGeometryPendingShown,
     previewPending: !currentGeometrySnapshot,
+    incoming,
     relatedFeatureIds: historyRelatedFeatureIds,
     selectedFeatureNodeId,
     localAppend:
@@ -45147,7 +45161,11 @@ export function App() {
           {!modelingLocked &&
             !panelState.workspaceTourDismissed &&
             tourProjectId === doc.projectId &&
-            interaction.mode !== 'sketch' && (
+            interaction.mode !== 'sketch' &&
+            // A file on its way in is already the first step: "click Box"
+            // over it contradicts the stage, and the card's corner pushed
+            // the import's progress card off the centre line.
+            !incoming && (
               <WorkspaceTour
                 // Folded at first on a phone too short for the open card
                 // between its two-column rails (#1957), until folded or
@@ -45224,6 +45242,7 @@ export function App() {
               onBox={() => launchTool('box')}
               onSketch={() => launchTool('sketch')}
               onImport={() => importInputRef.current?.click()}
+              incoming={incoming}
             />
           )}
           {pinResetDialog}
