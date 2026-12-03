@@ -50,6 +50,12 @@ export interface E2eeServer {
    */
   migrationEnabled: boolean;
   /**
+   * E2EE_PQ_SWITCH_ENABLED for the account (ADR-024 stage b): the
+   * per-account post-quantum switch. Off unless a spec turns it on for its
+   * own server; no official config enables it.
+   */
+  pqSwitchEnabled: boolean;
+  /**
    * Runs an account's key flows in Node, as another device would; the
    * signed-in account unless another one (`addE2eeUser`) is named.
    */
@@ -155,7 +161,8 @@ function memoryBucket(objects: Map<string, Uint8Array>) {
 export function createE2eeServer({
   enabled = true,
   projectsEnabled = false,
-  migrationEnabled = false
+  migrationEnabled = false,
+  pqSwitchEnabled = false
 } = {}): E2eeServer {
   const db = migratedDatabase();
   db.prepare(
@@ -167,6 +174,7 @@ export function createE2eeServer({
     enabled,
     projectsEnabled,
     migrationEnabled,
+    pqSwitchEnabled,
     objects,
     mailbox: [],
     bucket: memoryBucket(objects),
@@ -226,7 +234,12 @@ async function call(
     server.enabled,
     server.projectsEnabled,
     invitationHost(server, userId),
-    server.migrationEnabled
+    server.migrationEnabled,
+    false,
+    false,
+    false,
+    false,
+    server.pqSwitchEnabled
   );
   await server.afterResponse?.(request, response);
   return response;
