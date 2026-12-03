@@ -3915,10 +3915,11 @@ committed WASM package, Worker route, migration or flag.
      between 17 and 51 leaves.
    - **Options for the amendment** (a reviewed step either way):
      - raise `MAX_WELCOME_BYTES` and `MAX_MLS_MESSAGE_BYTES` (about 1 MiB
-       covers 100 leaves), and with them the 256 KiB field limit the MLS
-       authority record's decoder applies to a root's or checkpoint's
-       GroupInfo (`mls-authority.ts` `binary`, ~78), which a 100-leaf
-       GroupInfo (508,155 bytes) also exceeds. The whole authority record
+       covers 100 leaves), and with them the 256 KiB default field limit
+       the MLS authority record's decoder applies to every GroupInfo it
+       holds (`mls-authority.ts` `binary`, ~78): a root's, a checkpoint's
+       and `latestGroupInfo` (~352). A 100-leaf GroupInfo (508,155 bytes)
+       exceeds each. The whole authority record
        is capped too (`MAX_MLS_AUTHORITY_BYTES`, 768 KiB, ~26). It carries
        at least two base64-encoded GroupInfos (a root's or checkpoint's,
        and `latestGroupInfo`), well over 1 MiB at 100 leaves. So this option
@@ -4019,7 +4020,8 @@ and 5 remain open.
    - Members, including a device catching up after the floor was
      published, judge a classical SelfRemove from a floored account by the
      key epoch of the Commit that includes it: E + 1, where E is the key
-     epoch the SelfRemove names. That is the epoch its departure takes
+     epoch the SelfRemove names (the group's `keyEpochBase` plus the MLS
+     epoch in its framing, as `e2eeProposals.ts` ~328 stores it). That is the epoch its departure takes
      effect in, and it is compared with the project's floor key epoch L,
      the first key epoch at which the account is floored. A floor
      published while the project is at L − 1 therefore catches a
@@ -4030,8 +4032,9 @@ and 5 remain open.
      - E + 1 at or past L: accepted only if its hash is listed in the floor
        statement. Any other departure there needs a hybrid departure
        statement. The Worker fence above guarantees that every classical
-       SelfRemove stored before the append is listed, and none is stored
-       after it.
+       SelfRemove still pending at the append is listed, and none is
+       stored after it. One committed just before the append is settled,
+       correctly unlisted, and takes effect below L.
    - A project the account has left, whose departure was already committed,
      needs no entry: the account has no leaf there, so no later SelfRemove
      from it can exist.
