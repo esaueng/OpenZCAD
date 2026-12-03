@@ -60,7 +60,17 @@ export async function eraseAccountWithKeyCleanup<
           // stable per email, so the account's own later flows reach it:
           // another erasure or signing out without keeping the device
           // retries the removal, and a new setup reuses the keys.
-          store.withDeviceLock(userId, () => store.deleteDevice(userId))
+          //
+          // Then the account's post-quantum keys (ADR-024), by user id and
+          // whatever device they were made for: a sign-out whose bounded PQ
+          // cleanup failed or timed out may have left them with no device
+          // record. Erasure waits for this deletion, and a failure rejects
+          // the erasure so it can be retried.
+          store.withDeviceLock(userId, async () => {
+            await store.deleteDevice(userId);
+            const { pqKeyStore } = await import('./pqKeyStore');
+            await pqKeyStore().deleteKeys(userId);
+          })
         ]);
       }
     }

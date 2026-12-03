@@ -130,6 +130,42 @@ export function setPqFloorMarkersForTesting(
   shared = store;
 }
 
+const hex = (bytes: Uint8Array) =>
+  Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+
+/**
+ * Records the floor a device list carries, when this browser adopts that
+ * list: only after it passed every check the adoption needs (the pin and
+ * the marker, and on an approval the grant), together with the pin it
+ * moves. Verifying a list never records its floor by itself, so a read that
+ * only found another identity, or a candidate list an approval then
+ * rejects, leaves the marker as it was (ADR-024, Anti-downgrade).
+ */
+export function recordPqFloorMarker(
+  list: object,
+  store: PqFloorMarkerStore = pqFloorMarkers()
+): void {
+  const marker = (
+    list as {
+      readonly marker?: {
+        readonly userId: string;
+        readonly floorSequence: number;
+        readonly floorEntryHash: Uint8Array;
+        readonly identityKeyHash: Uint8Array;
+        readonly identityMlDsaKeyHash: Uint8Array;
+      } | null;
+    }
+  ).marker;
+  if (!marker) return;
+  store.save({
+    userId: marker.userId,
+    floorSequence: marker.floorSequence,
+    floorEntryHash: hex(marker.floorEntryHash),
+    identityKeyHash: hex(marker.identityKeyHash),
+    identityMlDsaKeyHash: hex(marker.identityMlDsaKeyHash)
+  });
+}
+
 /**
  * The floor that applies to an account: the one its verified list carries,
  * or, for a list this browser verified before the floor (a stale view),

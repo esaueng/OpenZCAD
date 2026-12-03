@@ -1,6 +1,13 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import 'fake-indexeddb/auto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  exportPublicKey,
+  generateEncryptionKeyPair,
+  generateSigningKeyPair
+} from '@openzcad/crypto';
 import { eraseAccountWithKeyCleanup } from './accountErasure';
-import { memoryDeviceStore } from './deviceStore';
+import { indexedDbDeviceStore, memoryDeviceStore } from './deviceStore';
+import type * as PqKeyStoreModule from './pqKeyStore';
 import { SHELF_NAMES_PREFIX } from '../projectShelfNames';
 import { accountRowsKey, shelfEditsKey } from '../sealedShelfState';
 import {
@@ -23,6 +30,25 @@ vi.mock('./shareWorkStore', () => ({
 vi.mock('./projectAuthorityStore', () => ({
   projectAuthorityStore: () => ({ deleteAccount: cleanup.removeAuthority })
 }));
+// The PQ key store's deletions fail while `pq.fail` is set (an open
+// another tab blocks, or a quota error); otherwise they reach IndexedDB.
+const pq = vi.hoisted(() => ({ fail: false }));
+vi.mock('./pqKeyStore', async (original) => {
+  const real = await original<typeof PqKeyStoreModule>();
+  return {
+    ...real,
+    pqKeyStore: () => {
+      const store = real.pqKeyStore();
+      return {
+        ...store,
+        deleteKeys: (...args: Parameters<typeof store.deleteKeys>) =>
+          pq.fail
+            ? Promise.reject(new Error('The PQ database is blocked.'))
+            : store.deleteKeys(...args)
+      };
+    }
+  };
+});
 const userId = 'user_erasure_names';
 const cacheKey = SHELF_NAMES_PREFIX + userId;
 const names = JSON.stringify([['proj_title', 'Verified title', '2026-10-28']]);
@@ -127,5 +153,93 @@ describe('erased account title cleanup', () => {
     ).rejects.toThrow('erase unavailable');
     expect(localStorage.getItem(cacheKey)).toBe(names);
     expect(cleanup.removeMls).not.toHaveBeenCalled();
+  });
+});
+
+describe('erasing the account’s post-quantum keys (#2619 final round 3)', () => {
+  const pqUser = 'user_erasure_pq';
+  const pqRecord = (deviceId: string) => ({
+    userId: pqUser,
+    deviceId,
+    signingKeyHash: 'ab'.repeat(32),
+    mlKemPublicKey: new Uint8Array(1184),
+    mlDsaPublicKey: new Uint8Array(1952),
+    secret: { kind: 'keychain' as const, keychainKeyId: `dk_${deviceId}` },
+    announcedFor: null,
+    createdAt: 1
+  });
+  const device = async (deviceId: string) => {
+    const signing = await generateSigningKeyPair(false);
+    const unlock = await generateEncryptionKeyPair(false);
+    return {
+      userId: pqUser,
+      deviceId,
+      label: 'Browser',
+      signing,
+      unlock,
+      signingPublicKey: await exportPublicKey(signing.publicKey),
+      unlockPublicKey: await exportPublicKey(unlock.publicKey),
+      createdAt: 1,
+      approval: null
+    };
+  };
+  const erase = (store = indexedDbDeviceStore()) =>
+    eraseAccountWithKeyCleanup({
+      userId: pqUser,
+      isCurrentSession: () => true,
+      store,
+      erase: async () => ({ signedOut: true }),
+      onSignedOut: () => {}
+    });
+  beforeEach(() => {
+    // One tab: erasure takes the device lock.
+    vi.stubGlobal('navigator', {
+      ...navigator,
+      locks: {
+        request: (_name: string, _options: unknown, run: () => unknown) => run()
+      }
+    });
+  });
+  afterEach(() => {
+    pq.fail = false;
+    vi.unstubAllGlobals();
+  });
+
+  it('removes the PQ row a failed sign-out cleanup left behind', async () => {
+    const { pqKeyStore } = await import('./pqKeyStore');
+    const keys = pqKeyStore();
+    const store = indexedDbDeviceStore();
+    await store.getOrCreateDevice(await device('dev_1'));
+    expect(await keys.replaceKeysIfCurrent(null, pqRecord('dev_1'))).toBe(true);
+    // Sign-out without keeping the device: the record goes, its PQ
+    // cleanup fails.
+    pq.fail = true;
+    await store.deleteDevice(pqUser);
+    pq.fail = false;
+    expect(await store.loadDevice(pqUser)).toBeNull();
+    expect(await keys.loadKeys(pqUser)).not.toBeNull();
+    // A later erasure removes the orphaned row.
+    await erase(store);
+    expect(await keys.loadKeys(pqUser)).toBeNull();
+  });
+
+  it('rejects when the PQ keys could not be deleted', async () => {
+    const { pqKeyStore } = await import('./pqKeyStore');
+    const keys = pqKeyStore();
+    const store = indexedDbDeviceStore();
+    await store.getOrCreateDevice(await device('dev_2'));
+    expect(
+      await keys.replaceKeysIfCurrent(
+        await keys.loadKeys(pqUser),
+        pqRecord('dev_2')
+      )
+    ).toBe(true);
+    pq.fail = true;
+    await expect(erase(store)).rejects.toThrow('The PQ database is blocked.');
+    pq.fail = false;
+    expect(await keys.loadKeys(pqUser)).not.toBeNull();
+    // Erasing again succeeds and removes them.
+    await erase(store);
+    expect(await keys.loadKeys(pqUser)).toBeNull();
   });
 });

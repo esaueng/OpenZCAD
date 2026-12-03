@@ -40,6 +40,9 @@ import {
   assertCopiedSourcesArchived,
   importArtifactIds,
   isMeshImportArchiveKind,
+  logicalArtifactDownload,
+  STEP_SOURCE_GZIP_ENCODING,
+  stepSourceArchiveMetadataProblem,
   meshDiscardCommitGuard,
   getInMemoryPersistence,
   ProjectAdoptionError,
@@ -305,6 +308,14 @@ export interface CloudflareEnv {
    * off until all five of the ADR's open issues for stage (b) are closed.
    */
   E2EE_PQ_SWITCH_ENABLED?: string;
+  /**
+   * The post-quantum switch's canary allowlist (a Worker secret, never a
+   * var that lists accounts): comma-separated authenticated emails, or the
+   * whole value `*` for every account. It narrows E2EE_PQ_SWITCH_ENABLED
+   * and never widens it; missing, empty, or `*` mixed with anything else
+   * opens the switch to nobody.
+   */
+  E2EE_PQ_SWITCH_CANARY_EMAILS?: string;
   AI_PATCH_DIRECT_EDIT_ENABLED?: string;
   AI_PATCH_GROWING_HOLDER_ENABLED?: string;
   AI_PATCH_HOLE_CONTROL_ENABLED?: string;
@@ -659,10 +670,42 @@ export function isE2eeDefaultOn(env: CloudflareEnv, email?: string): boolean {
 }
 
 /**
- * Whether one authenticated account may run the post-quantum switch
+ * Whether E2EE_PQ_SWITCH_CANARY_EMAILS names this account. The whole value
+ * `*` (after trimming) names every account; otherwise it is a comma list of
+ * emails, compared trimmed and lower-cased. Missing or empty names nobody,
+ * so turning the global flag on without the secret opens the switch to no
+ * one. A list with `*` anywhere else in it (`*, a@x.test`, `*,`) is a
+ * misconfiguration and names nobody: narrowing an all-account rollout by
+ * adding a name must never leave it open to everyone, because a switch
+ * cannot be undone. The deployment preflight refuses such a list in vars.
+ */
+export function isE2eePqSwitchCanary(
+  env: CloudflareEnv,
+  email?: string
+): boolean {
+  const value = (env.E2EE_PQ_SWITCH_CANARY_EMAILS ?? '').trim();
+  if (value === '*') return true;
+  if (value.includes('*')) return false;
+  const entries = value
+    .split(',')
+    .map((candidate) => candidate.trim().toLowerCase())
+    .filter(Boolean);
+  const normalizedEmail = email?.trim().toLowerCase();
+  return Boolean(normalizedEmail && entries.includes(normalizedEmail));
+}
+
+/**
+ * Whether one authenticated account may start the post-quantum switch
  * (ADR-024 stage b): the key routes must be open to it
- * (`isE2eeKeysEnabled`) and E2EE_PQ_SWITCH_ENABLED itself must be on. Both
- * default closed.
+ * (`isE2eeKeysEnabled`), E2EE_PQ_SWITCH_ENABLED must be on, and
+ * E2EE_PQ_SWITCH_CANARY_EMAILS must name it (or be exactly `*`). All three default
+ * closed, and the canary list only narrows the flag: unlike
+ * E2EE_CANARY_EMAILS it never opens anything while the flag is off.
+ *
+ * This decides new switches only. An account that already wrote its PQ
+ * floor keeps every hybrid path whatever this answers (the switch is one
+ * way): the Worker refuses only a write that would create a floor
+ * (`requirePqSwitchOpen` in `apps/web/worker/e2eePqSwitchGate.ts`).
  */
 export function isE2eePqSwitchEnabled(
   env: CloudflareEnv,
@@ -670,7 +713,8 @@ export function isE2eePqSwitchEnabled(
 ): boolean {
   return (
     isCloudflareFeatureEnabled(env, 'E2EE_PQ_SWITCH_ENABLED') &&
-    isE2eeKeysEnabled(env, email)
+    isE2eeKeysEnabled(env, email) &&
+    isE2eePqSwitchCanary(env, email)
   );
 }
 
@@ -2000,6 +2044,18 @@ interface DestroyTarget {
   instance?: string;
 }
 
+// The copy journal names already-verified logical bytes. Quota queries still
+// use artifacts.bytes, the size of the stored object.
+export const archiveLogicalBytesSql = `CASE
+  WHEN artifacts.kind = 'step-import' AND json_valid(artifacts.metadata_json) THEN
+    CASE
+      WHEN json_extract(artifacts.metadata_json, '$.stepSourceEncoding') IS NULL THEN artifacts.bytes
+      WHEN json_extract(artifacts.metadata_json, '$.stepSourceEncoding') = '${STEP_SOURCE_GZIP_ENCODING}'
+        THEN json_extract(artifacts.metadata_json, '$.logicalBytes')
+    END
+  ELSE artifacts.bytes
+END`;
+
 export class D1R2PersistenceService implements PersistenceService {
   constructor(private readonly env: CloudflareEnv) {}
 
@@ -3172,11 +3228,7 @@ export class D1R2PersistenceService implements PersistenceService {
     }
     const stored = await this.env.ARTIFACTS.get(row.object_key);
     return stored
-      ? {
-          contentType: row.content_type,
-          bytes: row.bytes ?? undefined,
-          body: stored.body
-        }
+      ? logicalArtifactDownload(artifactFromRow(row), stored.body)
       : null;
   }
 
@@ -3756,7 +3808,7 @@ export class D1R2PersistenceService implements PersistenceService {
        (project_id, kind, checksum_sha256, logical_bytes, artifact_id)
        SELECT ?, ?, ?, ?, artifacts.id FROM artifacts JOIN projects ON projects.id = artifacts.project_id
        WHERE artifacts.id = ? AND artifacts.project_id = ? AND projects.user_id = ?
-         AND artifacts.kind = ? AND artifacts.bytes = ?
+         AND artifacts.kind = ? AND (${archiveLogicalBytesSql}) = ?
          AND NOT EXISTS (SELECT 1 FROM artifact_mesh_discards WHERE artifact_id = artifacts.id)
          AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)
        ON CONFLICT(project_id, kind, checksum_sha256, logical_bytes) DO NOTHING`
@@ -3803,7 +3855,7 @@ export class D1R2PersistenceService implements PersistenceService {
         `SELECT source.kind, source.checksum_sha256, source.logical_bytes, source.artifact_id
        FROM project_copy_source_archives source JOIN artifacts ON artifacts.id = source.artifact_id
        WHERE source.project_id = ? AND artifacts.project_id = source.project_id
-         AND artifacts.kind = source.kind AND artifacts.bytes = source.logical_bytes
+         AND artifacts.kind = source.kind AND (${archiveLogicalBytesSql}) = source.logical_bytes
          AND NOT EXISTS (SELECT 1 FROM artifact_mesh_discards WHERE artifact_id = source.artifact_id)`
       )
       .bind(projectId)
@@ -7629,6 +7681,12 @@ export class D1R2PersistenceService implements PersistenceService {
         'Reference image artifact is not a PNG or JPEG within the size limit.'
       );
     }
+    const encodingProblem = stepSourceArchiveMetadataProblem(
+      artifact.kind,
+      artifact.metadata,
+      stored.size
+    );
+    if (encodingProblem) throw new ArtifactStorageError(encodingProblem);
 
     const supersededThumbnails =
       artifact.kind === 'thumbnail'

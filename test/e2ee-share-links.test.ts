@@ -61,7 +61,14 @@ import type {
   AccountView,
   E2eeContext
 } from '../apps/web/src/lib/e2ee/accountKeys';
-import { renewShareDelegationAfterRemoval } from '../apps/web/src/lib/e2ee/pageDeviceRemoval';
+import {
+  keepShareDelegationRenewal,
+  renewShareDelegationAfterRemoval
+} from '../apps/web/src/lib/e2ee/pageDeviceRemoval';
+import {
+  memoryPendingShareDelegations,
+  storePendingShareDelegation
+} from '../apps/web/src/lib/e2ee/pendingShareDelegation';
 import { renewShareDelegationInPassing as renewPageShareDelegationInPassing } from '../apps/web/src/lib/e2ee/shareDelegationInPassing';
 import { sealDocumentJob } from '../apps/web/src/lib/e2ee/decodeJobs';
 import { EncryptedProjectIntegrityError } from '../apps/web/src/lib/e2ee/encryptedProjectStore';
@@ -2353,6 +2360,178 @@ describe('an owner device removal (slice 5-10)', { timeout: 120_000 }, () => {
       ).toBe(false);
       expect((await visit(srv, created.url)).verified.shareId).toBe(
         created.shareId
+      );
+    } finally {
+      owner = await makeAccount(OWNER, ['owner_laptop', 'owner_desktop']);
+    }
+  });
+});
+
+describe('a removal follow-up that a lock ends (#2619 final 3)', () => {
+  const ownerAccount = () =>
+    ({
+      userId: OWNER,
+      list: owner.list,
+      generation: 1,
+      deviceStatus: 'certified',
+      device: {
+        deviceId: 'owner_laptop',
+        signing: owner.devices.get('owner_laptop')!.signing
+      }
+    }) as unknown as AccountView;
+  const lockable = () => {
+    const lock = { locked: false };
+    const assertActive = () => {
+      if (lock.locked)
+        throw new DOMException('The encryption session ended.', 'AbortError');
+    };
+    return { lock, assertActive };
+  };
+
+  it('signs and stores no delegation once the account locks during its read', async () => {
+    const { srv, laptop } = await linkedProject();
+    await delegate(laptop);
+    await owner.revoke(srv.db, 'owner_desktop');
+    try {
+      const { lock, assertActive } = lockable();
+      let puts = 0;
+      const api = {
+        ...laptop.shareLinks.api,
+        delegation: async () => {
+          const answer = await laptop.shareLinks.api.delegation();
+          lock.locked = true;
+          return answer;
+        },
+        putDelegation: async (
+          d: Parameters<typeof laptop.shareLinks.api.putDelegation>[0]
+        ) => {
+          puts++;
+          return laptop.shareLinks.api.putDelegation(d);
+        }
+      };
+      await expect(
+        renewShareDelegationAfterRemoval(
+          {} as E2eeContext,
+          {
+            identityPrivateKey: owner.identityPrivateKey,
+            account: ownerAccount(),
+            assertActive
+          },
+          api
+        )
+      ).rejects.toHaveProperty('name', 'AbortError');
+      expect(puts).toBe(0);
+      expect((await shareDelegationState(laptop.shareLinks)).status).toBe(
+        'stale-devices'
+      );
+    } finally {
+      owner = await makeAccount(OWNER, ['owner_laptop', 'owner_desktop']);
+    }
+  });
+
+  it.each([
+    ['its own delegation read', 1],
+    ['the renewal’s delegation read', 2]
+  ] as const)(
+    'signs and keeps nothing in the committed-write callback once the account locks during %s (#2619 final round 2, 1)',
+    async (_, lockOnRead) => {
+      const { srv, laptop } = await linkedProject();
+      await delegate(laptop);
+      await owner.revoke(srv.db, 'owner_desktop');
+      const signs = vi.spyOn(crypto.subtle, 'sign');
+      try {
+        const { lock, assertActive } = lockable();
+        let reads = 0;
+        let puts = 0;
+        const api = {
+          ...laptop.shareLinks.api,
+          delegation: async () => {
+            const answer = await laptop.shareLinks.api.delegation();
+            if (++reads === lockOnRead) lock.locked = true;
+            return answer;
+          },
+          putDelegation: async (
+            d: Parameters<typeof laptop.shareLinks.api.putDelegation>[0]
+          ) => {
+            puts++;
+            return laptop.shareLinks.api.putDelegation(d);
+          }
+        };
+        const pending = memoryPendingShareDelegations();
+        signs.mockClear();
+        await expect(
+          keepShareDelegationRenewal(
+            {
+              identityPrivateKey: owner.identityPrivateKey,
+              userId: OWNER,
+              generation: 1,
+              list: owner.list,
+              assertActive
+            },
+            api,
+            pending
+          )
+        ).rejects.toHaveProperty('name', 'AbortError');
+        expect(reads).toBe(lockOnRead);
+        expect(signs).not.toHaveBeenCalled();
+        expect(puts).toBe(0);
+        expect(pending.read(OWNER)).toBeNull();
+        expect((await shareDelegationState(laptop.shareLinks)).status).toBe(
+          'stale-devices'
+        );
+      } finally {
+        signs.mockRestore();
+        owner = await makeAccount(OWNER, ['owner_laptop', 'owner_desktop']);
+      }
+    }
+  );
+
+  it('keeps the renewal the removal signed, and the next page open stores it', async () => {
+    const { srv, laptop } = await linkedProject();
+    await delegate(laptop);
+    await owner.revoke(srv.db, 'owner_desktop');
+    try {
+      const pending = memoryPendingShareDelegations();
+      // `written`: signed while the removal holds the identity key, kept.
+      expect(
+        await keepShareDelegationRenewal(
+          {
+            identityPrivateKey: owner.identityPrivateKey,
+            userId: OWNER,
+            generation: 1,
+            list: owner.list,
+            assertActive: () => undefined
+          },
+          laptop.shareLinks.api,
+          pending
+        )
+      ).toBe(true);
+      // The account locks before the follow-up sends it.
+      const { lock, assertActive } = lockable();
+      lock.locked = true;
+      await expect(
+        renewShareDelegationAfterRemoval(
+          {} as E2eeContext,
+          {
+            identityPrivateKey: owner.identityPrivateKey,
+            account: ownerAccount(),
+            assertActive
+          },
+          laptop.shareLinks.api,
+          pending
+        )
+      ).rejects.toHaveProperty('name', 'AbortError');
+      expect(pending.read(OWNER)).not.toBeNull();
+      expect((await shareDelegationState(laptop.shareLinks)).status).toBe(
+        'stale-devices'
+      );
+      // The next page open.
+      expect(
+        await storePendingShareDelegation(laptop.shareLinks.api, pending, OWNER)
+      ).toBe('stored');
+      expect(pending.read(OWNER)).toBeNull();
+      expect((await shareDelegationState(laptop.shareLinks)).status).toBe(
+        'valid'
       );
     } finally {
       owner = await makeAccount(OWNER, ['owner_laptop', 'owner_desktop']);

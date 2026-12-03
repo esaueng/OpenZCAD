@@ -107,6 +107,8 @@ import { inDeviceListRealm } from '../deploymentRealm';
 import {
   EncryptionFlowError,
   loadEncryption,
+  operationContext,
+  writeRequest,
   type AccountView,
   type E2eeContext,
   type EncryptionState
@@ -128,6 +130,7 @@ import type { PreparedPqSwitch } from './pqSwitchPrepare';
 import {
   PqDowngradeError,
   pqFloorMarkers,
+  recordPqFloorMarker,
   type PqFloorMarkerStore,
   type StoredPqFloorMarker
 } from './pqFloorMarker';
@@ -199,7 +202,11 @@ export async function pqSwitchEnabled(api: {
   }
 }
 
-/** Every Seal 2 write path calls this first. */
+/**
+ * The commit (the only write that creates a floor) calls this first. A
+ * switched account's own Seal 2 writes do not: closing the rollout never
+ * pushes it back to classical writes (see `migratePqCredential`).
+ */
 async function requirePqSwitchEnabled(api: {
   config(): Promise<E2eeConfigResponse>;
 }): Promise<void> {
@@ -320,6 +327,12 @@ export interface E2eePqDeviceListAppendRequest extends E2eeAppendDeviceListReque
 export const CONTACTS_CONFLICT_CODE = 'E2EE_CONTACTS_CONFLICT';
 /** The Worker's refusal when a retained historical wrap moved (wave 3B). */
 export const HISTORICAL_WRAP_CONFLICT_CODE = 'E2EE_HISTORICAL_WRAP_CONFLICT';
+/**
+ * The Worker's refusal of a floor the deployment has not opened to this
+ * account (`E2EE_PQ_SWITCH_ENABLED` and its canary list): the rollout was
+ * paused, or the account removed from it, after this page read the config.
+ */
+export const PQ_SWITCH_CLOSED_CODE = 'E2EE_PQ_SWITCH_CLOSED';
 
 /**
  * The contacts list as the floor names it: its inner head (sequence and
@@ -545,8 +558,9 @@ async function certifiedKey(
 /**
  * Verifies the account's own device list against this browser's pin and
  * PQ floor marker (ADR-024, Anti-downgrade), fetching the identity's
- * ML-DSA key from the record's PQ keys when the chain has switched, and
- * keeps the marker the list carries. A list that does not extend the
+ * ML-DSA key from the record's PQ keys when the chain has switched. It
+ * records nothing: whoever adopts the list records its marker with the pin
+ * (`recordPqFloorMarker`). A list that does not extend the
  * marked floor (a replayed pre-floor list, a fork, a replacement identity
  * that does not start at a floor) fails with `PqDowngradeError`, which the
  * caller reports as a fork.
@@ -612,7 +626,8 @@ export async function verifyAccountDeviceListPq(
       'The device list belongs to another account.'
     );
   }
-  if (list.marker) markers.save(markerText(list.marker));
+  // The marker is the adopting caller's to record (`recordPqFloorMarker`),
+  // with the pin, once every check it needs has passed.
   return list;
 }
 
@@ -1250,7 +1265,9 @@ export async function commitPqSwitch(
   prepared: PreparedPqSwitch,
   options: CommitPqSwitchOptions
 ): Promise<CommittedPqSwitch> {
-  const { ctx, account } = options;
+  const { account } = options;
+  // Every step and write request checks the lock (`writeRequest`).
+  const ctx = operationContext(options.ctx);
   const markers = options.markers ?? pqFloorMarkers();
   // A sign-out, a lock or closing the view that started it, while the
   // commit runs (here or in another tab), must not leave K₂ cached on this
@@ -1316,9 +1333,18 @@ export async function commitPqSwitch(
       let response: E2eeAccountResponse | null = null;
       for (let attempt = 1; ; attempt++) {
         try {
-          response = await ctx.api.appendDeviceList(staged.request);
+          response = await writeRequest(ctx, () =>
+            ctx.api.appendDeviceList(staged.request)
+          );
           break;
         } catch (error) {
+          if (apiCode(error) === PQ_SWITCH_CLOSED_CODE) {
+            // Nothing was stored: the account is still classical.
+            throw new PqSwitchError(
+              'disabled',
+              'Post-quantum protection is not available for this account yet.'
+            );
+          }
           if (apiCode(error) === HISTORICAL_WRAP_CONFLICT_CODE) {
             // A retained K₁ record moved: the account changed under the
             // preparation (a rotation or a removed credential).
@@ -1391,7 +1417,8 @@ export async function commitPqSwitch(
         keys.previousKey,
         keys.accountKey,
         options.preferences,
-        k2Id
+        k2Id,
+        requireSessionAfterFloor
       );
       const summary = summaryOf(account, keys, staged);
       // The reload reopens K₂ from this device's Seal 2 record: only while
@@ -1400,8 +1427,9 @@ export async function commitPqSwitch(
       const state = await loadEncryption({
         ...ctx,
         assertActive: () => {
-          ctx.assertActive?.();
+          // First: a lock drops the K₂ this commit cached.
           requireSessionAfterFloor();
+          ctx.assertActive?.();
         }
       });
       return {
@@ -1474,7 +1502,8 @@ async function resealPreferenceAtFloor(
   previousKey: Bytes,
   accountKey: Bytes,
   preferences: CommitPqSwitchOptions['preferences'],
-  accountKeyId: { generation: number; keySequence: number }
+  accountKeyId: { generation: number; keySequence: number },
+  assertActive: () => void
 ): Promise<void> {
   if (preferences === null) return;
   try {
@@ -1485,7 +1514,9 @@ async function resealPreferenceAtFloor(
         accountKey,
         accountKeyId: async () => accountKeyId,
         api: preferences?.api ?? module.createProjectPreferenceApi(),
-        pins: preferences?.pins ?? module.localStoragePreferencePins()
+        pins: preferences?.pins ?? module.localStoragePreferencePins(),
+        // A lock meanwhile sends nothing (the caller then drops its keys).
+        assertActive
       },
       previousKey
     );
@@ -1716,11 +1747,15 @@ export interface MigratePqCredentialOptions {
 export async function migratePqCredential(
   options: MigratePqCredentialOptions
 ): Promise<EncryptionState> {
-  const { ctx, account } = options;
+  const { account } = options;
+  // Every step and write request checks the lock (`writeRequest`).
+  const ctx = operationContext(options.ctx);
   // The reload at the end reopens the account key: only while the session
   // and view that started the migration still hold.
   const requireSession = keyOperationGuard(ctx.userId, ctx.readScope);
-  await requirePqSwitchEnabled(ctx.api);
+  // Not gated on the rollout flag: the account already switched (checked
+  // next), and pausing the rollout must not strand its un-migrated
+  // credentials, which receive no account key after the floor.
   const list = account.list;
   if (!isSwitchedList(list) || !list.floor || !list.identityMlDsaKeyHash) {
     throw new PqSwitchError(
@@ -1870,7 +1905,6 @@ export async function migratePqCredential(
         ]))
       );
       ctx.assertActive?.();
-      await requirePqSwitchEnabled(ctx.api);
       const request: E2eePqDeviceListAppendRequest = {
         generation: account.generation,
         entry: b64(signed.entry),
@@ -1878,7 +1912,9 @@ export async function migratePqCredential(
         wraps,
         pqKeys: [b64(encodePqPublicKeyRecord('ML-KEM-768', mlKem.publicKey))]
       };
-      const response = await ctx.api.appendDeviceList(request);
+      const response = await writeRequest(ctx, () =>
+        ctx.api.appendDeviceList(request)
+      );
       const accepted = await verifyAccountDeviceListPq(
         ctx.userId,
         response.current!,
@@ -1892,6 +1928,7 @@ export async function migratePqCredential(
         );
       }
       await ctx.store.savePin(ctx.userId, accepted);
+      recordPqFloorMarker(accepted);
       requireSession();
       return await loadEncryption({
         ...ctx,

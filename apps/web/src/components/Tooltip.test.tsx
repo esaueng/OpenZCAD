@@ -347,6 +347,49 @@ describe('Tooltip', () => {
       );
     });
 
+    it('opens a left-side rail’s help on its left even with room on the right', () => {
+      // The viewer rail sits left of the panel column: short help (Measure)
+      // fit on its right and opened over the panels, while longer help
+      // (Panel layout) opened left. Both open toward the stage now.
+      const right = window.innerWidth;
+      boxes.Rail = box(right - 320, 300, 40, 120);
+      boxes.Parts = box(right - 315, 305, 30, 30);
+      render(
+        <div data-tooltip-side="left">
+          <div
+            role="toolbar"
+            aria-label="Rail"
+            style={{ flexDirection: 'column' }}
+          >
+            <Tooltip label="Parts" description="Show the parts list">
+              <button type="button" aria-label="Parts">
+                P
+              </button>
+            </Tooltip>
+          </div>
+        </div>
+      );
+
+      fireEvent.focus(screen.getByRole('button', { name: 'Parts' }));
+      const tooltip = screen.getByRole('tooltip');
+      expect(tooltip).toHaveAttribute('data-placement', 'left');
+      expect(parseFloat(tooltip.style.left)).toBeCloseTo(right - 328, 6);
+    });
+
+    it('keeps an unmarked rail’s help on the right past the viewport middle', () => {
+      // Two wide panel columns docked on the left push the Build rail past
+      // the viewport's middle; its help still opens over the stage.
+      boxes.Rail = box(window.innerWidth / 2 + 20, 300, 40, 120);
+      boxes.Parts = box(window.innerWidth / 2 + 25, 305, 30, 30);
+      renderRail({ flexDirection: 'column' });
+
+      fireEvent.focus(screen.getByRole('button', { name: 'Parts' }));
+      expect(screen.getByRole('tooltip')).toHaveAttribute(
+        'data-placement',
+        'right'
+      );
+    });
+
     it('steps over a neighbouring rail instead of covering it', () => {
       const right = window.innerWidth;
       boxes.Rail = box(right - 50, 300, 40, 120);

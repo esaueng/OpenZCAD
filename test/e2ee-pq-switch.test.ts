@@ -20,7 +20,10 @@ import {
   verifyVersionLog,
   versionHash,
   versionLogRecord,
+  exportPublicKey,
   fromBase64Url,
+  generateEncryptionKeyPair,
+  generateSigningKeyPair,
   generateRecoveryKey,
   generateSymmetricKey,
   publicKeyHash,
@@ -75,11 +78,19 @@ vi.mock('@openzcad/crypto/post-quantum', async (importOriginal) => {
 import { handleE2eeRequest } from '../apps/web/worker/e2ee';
 import {
   addPasskey,
+  advanceApprovalAsNewDevice,
+  approveDevice,
+  beginCompareApproval,
+  confirmApprovalCode,
   enrollWithPasskey,
   enrollWithRecoveryKey,
+  isPqPendingDevice,
   loadEncryption,
+  needsPqCredentialUnlock,
+  unlockedByCredentialOnly,
   lockAccount,
   removePasskey,
+  requestApproval,
   setUpEncryption,
   type AccountView,
   type E2eeContext,
@@ -130,6 +141,7 @@ import {
   openHistoricalAccountKey,
   openTargetIdentityPq,
   PqSwitchError,
+  PQ_SWITCH_CLOSED_CODE,
   readPqAccountStatus,
   readPqContactsFence,
   reachableFromHistorical,
@@ -138,6 +150,14 @@ import {
   type PqCredential
 } from '../apps/web/src/lib/e2ee/pqSwitch';
 import type { PreparedPqSwitch } from '../apps/web/src/lib/e2ee/pqSwitchPrepare';
+import { memoryPqKeyStore } from '../apps/web/src/lib/e2ee/pqKeyStore';
+import {
+  createKeychainDeviceKeys,
+  keychainDeviceStore,
+  type KeychainHost
+} from '../apps/web/src/lib/e2ee/keychainDeviceKeys';
+import { ensurePqDeviceKeys } from '../apps/web/src/lib/e2ee/pqDeviceKeys';
+import { pagePqSwitchActions } from '../apps/web/src/lib/e2ee/pagePqSwitch';
 import type { PasskeySecret } from '../apps/web/src/lib/e2ee/passkeys';
 import {
   openProjectKeyWrap,
@@ -320,7 +340,9 @@ function ready(state: EncryptionState): AccountView {
  * A classical account with a recovery key and two passkeys, whose laptop
  * announced post-quantum keys; the switch layer in front of it.
  */
-async function fixture(options: { announce?: boolean } = {}) {
+async function fixture(
+  options: { announce?: boolean; keychain?: KeychainHost } = {}
+) {
   const db = migratedDatabase();
   db.prepare(`INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)`).run(
     USER,
@@ -333,7 +355,13 @@ async function fixture(options: { announce?: boolean } = {}) {
   const laptop: E2eeContext = {
     userId: USER,
     api: pqApi(srv),
-    store: memoryDeviceStore(),
+    // A Mac keeps its device keys in the Keychain (`keychainDeviceKeys.ts`).
+    store: options.keychain
+      ? keychainDeviceStore(memoryDeviceStore(), options.keychain)
+      : memoryDeviceStore(),
+    ...(options.keychain
+      ? { createDeviceKeys: createKeychainDeviceKeys(options.keychain) }
+      : {}),
     now: () => NOW,
     passkeys
   };
@@ -452,6 +480,24 @@ describe('commitPqSwitch', () => {
     f.srv.pqEnabled = false;
     await expect(commit(f)).rejects.toMatchObject({ code: 'disabled' });
     expect(f.srv.appends).toHaveLength(0);
+  });
+
+  it('reports the Worker closing the switch after the config was read as disabled', async () => {
+    const f = await fixture();
+    // The rollout paused (or dropped this account) between the page's config
+    // read and the floor append: the Worker refuses and stores nothing.
+    Object.assign(f.laptop.api, {
+      appendDeviceList: async () => {
+        throw new E2eeApiError(
+          403,
+          'Post-quantum protection is not available for this account yet.',
+          PQ_SWITCH_CLOSED_CODE
+        );
+      }
+    });
+    await expect(commit(f)).rejects.toMatchObject({ code: 'disabled' });
+    expect(f.srv.appends).toHaveLength(0);
+    expect(markers.load(USER)).toBeNull();
   });
 
   it('requires the recovery key', async () => {
@@ -977,6 +1023,24 @@ describe('after the floor', () => {
     );
   });
 
+  it('keeps migrating credentials after the rollout closes', async () => {
+    const f = await switched();
+    // E2EE_PQ_SWITCH_ENABLED off, or the account dropped from the canary
+    // list: no new switches, but a switched account is never stranded.
+    f.srv.pqEnabled = false;
+    const state = await migratePqCredential({
+      ctx: f.laptop,
+      account: f.account,
+      migrated: f.recoveryCredential(),
+      credential: { kind: 'passkey', targetId: OLD, secret: passkeySecret(OLD) }
+    });
+    expect(
+      readPqAccountStatus(ready(state), markers).credentials
+    ).toContainEqual({ targetId: OLD, kind: 'passkey', state: 'migrated' });
+    // Every append after the floor stays version 4: nothing went classical.
+    expect(f.srv.appends.every((a) => isVersion4(a.entry))).toBe(true);
+  });
+
   it('needs a migrated credential to migrate another', async () => {
     const f = await switched();
     await expect(
@@ -1304,6 +1368,35 @@ describe('a key session that ends while unlocking', () => {
     await expect(
       commit(f, { ctx, preferences: { api, pins: memoryPreferencePins() } })
     ).rejects.toHaveProperty('name', 'AbortError');
+    expect(unlockedAccount(USER)).toBeUndefined();
+  });
+
+  it('sends no resealed preference after a lock during its read (#2619 final 2a)', async () => {
+    const f = await fixture();
+    const prefs = preferenceServer();
+    await choose(prefs, false);
+    const ctx: E2eeContext = {
+      ...f.laptop,
+      pqDeviceRecipient: laptopRecipient(f)
+    };
+    let saves = 0;
+    const api: ProjectPreferenceApi = {
+      ...prefs.api,
+      load: async () => {
+        // The read is pending as the account locks; it then answers.
+        const answer = await prefs.api.load();
+        lockAccount(USER);
+        return answer;
+      },
+      save: async (input) => {
+        saves++;
+        return prefs.api.save(input);
+      }
+    };
+    await expect(
+      commit(f, { ctx, preferences: { api, pins: memoryPreferencePins() } })
+    ).rejects.toHaveProperty('name', 'AbortError');
+    expect(saves).toBe(0);
     expect(unlockedAccount(USER)).toBeUndefined();
   });
 
@@ -1857,5 +1950,707 @@ describe('the "Encrypt new projects" record across key rotations', () => {
       encryptNewProjects: false,
       sequence: 2
     });
+  });
+});
+
+describe('a pending device returning after the switch (wave 4C)', () => {
+  /**
+   * The laptop never announced post-quantum keys, so the switch listed it
+   * pending; a fresh page on it then has no way to open K₂ by device.
+   */
+  async function returning() {
+    const f = await fixture({ announce: false });
+    const committed = await commit(f);
+    expect(committed.summary.pendingDeviceIds).toEqual([f.device.deviceId]);
+    lockAccount(USER);
+    const passkeys = fakePasskeys();
+    const laptop: E2eeContext = {
+      ...f.laptop,
+      passkeys,
+      pqKeys: memoryPqKeyStore()
+    };
+    const locked = ready(await loadEncryption(laptop));
+    expect(locked.deviceStatus).toBe('certified');
+    expect(locked.unlocked).toBe(false);
+    expect(isPqPendingDevice(locked)).toBe(true);
+    return { ...f, committed, laptop, passkeys, locked };
+  }
+
+  const listedPq = (account: AccountView, deviceId: string) =>
+    (
+      account.list.devices.find((d) => d.deviceId === deviceId) as {
+        pq?: { mlKemKeyHash: Uint8Array; mlDsaKeyHash: Uint8Array } | null;
+      }
+    ).pq;
+
+  it('falls back to the read-only K₁ view on "Unlock with passkey" with an un-migrated passkey', async () => {
+    const f = await returning();
+    const entries = (await f.srv.real.account()).current!.entries.length;
+    f.passkeys.use(OLD);
+    const after = ready(await enrollWithPasskey(f.laptop, f.locked, 'Laptop'));
+    expect(after.unlocked).toBe(false);
+    expect(after.historical).toMatchObject({
+      userId: USER,
+      targetId: OLD,
+      keySequence: f.prepared.preSwitchKey.keySequence
+    });
+    // Nothing written, and still pending: the upgrade needs a migrated
+    // credential, which the status line offers.
+    expect((await f.srv.real.account()).current!.entries.length).toBe(entries);
+    expect(isPqPendingDevice(after)).toBe(true);
+    expect(f.passkeys.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('upgrades in place with the recovery key: its own row gains its PQ keys and K₂ by Seal 2', async () => {
+    const f = await returning();
+    f.passkeys.use(OLD);
+    const historical = ready(
+      await enrollWithPasskey(f.laptop, f.locked, 'Laptop')
+    );
+    const devices = historical.list.devices.length;
+    const upgraded = ready(
+      await enrollWithRecoveryKey(
+        f.laptop,
+        historical,
+        new Uint8Array(f.recovery.secret),
+        'Laptop'
+      )
+    );
+    expect(upgraded.unlocked).toBe(true);
+    expect(upgraded.historical ?? null).toBeNull();
+    expect(isPqPendingDevice(upgraded)).toBe(false);
+    // The same row, not a second one, now with this device's stored keys.
+    expect(upgraded.list.devices).toHaveLength(devices);
+    const own = (await f.laptop.pqKeys!.loadKeys(USER))!;
+    const pq = listedPq(upgraded, f.device.deviceId)!;
+    expect(toHex(pq.mlKemKeyHash)).toBe(
+      toHex(await pqPublicKeyHash('ML-KEM-768', own.mlKemPublicKey))
+    );
+    expect(toHex(pq.mlDsaKeyHash)).toBe(
+      toHex(await pqPublicKeyHash('ML-DSA-65', own.mlDsaPublicKey))
+    );
+    const append = f.srv.appends.at(-1)!;
+    expect(append.wraps.map((w) => [w.purpose, w.targetId])).toEqual([
+      ['account-key', f.device.deviceId]
+    ]);
+    expect(readPqAccountStatus(upgraded, markers).devices).toEqual([
+      { deviceId: f.device.deviceId, postQuantum: true }
+    ]);
+
+    // The next page unlocks by device, through Seal 2.
+    lockAccount(USER);
+    const reloaded = ready(await loadEncryption(f.laptop));
+    expect(reloaded.unlocked).toBe(true);
+    expect(reloaded.unlockError).toBeNull();
+  });
+
+  it('still upgrades after the rollout flag closes again, as the Worker allows a switched account (#2619 review 5)', async () => {
+    const f = await returning();
+    // The gate closes after the account switched: the Worker keeps a
+    // switched account's version 4 writes, so the panel's offer holds.
+    f.srv.pqEnabled = false;
+    const upgraded = ready(
+      await enrollWithRecoveryKey(
+        f.laptop,
+        f.locked,
+        new Uint8Array(f.recovery.secret),
+        'Laptop'
+      )
+    );
+    expect(upgraded.unlocked).toBe(true);
+    expect(isPqPendingDevice(upgraded)).toBe(false);
+  });
+
+  it('upgrades in place with a passkey migrated at the switch', async () => {
+    const f = await returning();
+    f.passkeys.use(KEEP);
+    const upgraded = ready(
+      await enrollWithPasskey(f.laptop, f.locked, 'Laptop')
+    );
+    expect(upgraded.unlocked).toBe(true);
+    expect(isPqPendingDevice(upgraded)).toBe(false);
+    expect(listedPq(upgraded, f.device.deviceId)).not.toBeNull();
+  });
+});
+
+/**
+ * The laptop announces its own stored PQ keys (`ensurePqDeviceKeys`, as
+ * Settings does in passing), then switches through Settings' page
+ * actions: prepare over the real Worker's routes, then commit.
+ */
+async function switchedByPage() {
+  const f = await fixture({ announce: false });
+  const laptop: E2eeContext = { ...f.laptop, pqKeys: memoryPqKeyStore() };
+  expect(
+    await ensurePqDeviceKeys(laptop, f.account, { switched: false })
+  ).toMatchObject({ kind: 'announced' });
+  // The same Worker and database, with encrypted projects on, as a
+  // deployment that offers the switch has them.
+  const DB = d1Database(f.srv.db);
+  const env = { DB, AUTH_MODE: 'development', ENVIRONMENT: 'development' };
+  const pageFetcher = async (input: URL | RequestInfo, init?: RequestInit) => {
+    const path =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+    const session = { userId: USER };
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(init?.method ?? 'GET'))
+      await admitDevelopmentE2eeWrite(DB, session);
+    return handleE2eeRequest(
+      new Request(`https://zcad.test${path}`, init),
+      env,
+      session,
+      true,
+      true,
+      undefined,
+      false,
+      false,
+      false,
+      false,
+      false,
+      f.srv.pqEnabled
+    );
+  };
+  const actions = pagePqSwitchActions(laptop, pageFetcher);
+  const prepared = await actions.prepare(
+    f.account,
+    new Uint8Array(f.recovery.secret),
+    { onProgress: () => {}, signal: new AbortController().signal }
+  );
+  const state = await actions.commit(f.account, prepared, {
+    credentials: [f.recoveryCredential(), f.keepCredential()],
+    recoveryTest: async () => f.recoveryCredential(),
+    acknowledgedNotCovered: false
+  });
+  const account = ready(state);
+  expect(isSwitchedList(account.list)).toBe(true);
+  expect(readPqAccountStatus(account, markers).devices).toEqual([
+    { deviceId: f.device.deviceId, postQuantum: true }
+  ]);
+  return { ...f, laptop, account };
+}
+
+describe('reloading after the switch, through the page actions (#2618 item 1)', () => {
+  /** A new page on the same browser: nothing held in memory. */
+  const reload = (ctx: E2eeContext) => {
+    lockAccount(USER);
+    return { ...ctx };
+  };
+
+  it('the committing laptop reloads unlocked, by device through Seal 2', async () => {
+    const f = await switchedByPage();
+    const page = reload(f.laptop);
+    const reloaded = ready(await loadEncryption(page));
+    expect(reloaded.unlockError).toBeNull();
+    expect(reloaded.unlocked).toBe(true);
+  });
+
+  it('the laptop unlocks with its migrated passkey after a reload', async () => {
+    const f = await switchedByPage();
+    const page = reload(f.laptop);
+    (page.passkeys as ReturnType<typeof fakePasskeys>).use(KEEP);
+    const locked = ready(await loadEncryption(page));
+    const after = ready(await enrollWithPasskey(page, locked, 'Laptop'));
+    expect(after.unlocked).toBe(true);
+  });
+
+  it('the laptop unlocks with the recovery key after a reload', async () => {
+    const f = await switchedByPage();
+    const page = reload(f.laptop);
+    const locked = ready(await loadEncryption(page));
+    const after = ready(
+      await enrollWithRecoveryKey(
+        page,
+        locked,
+        new Uint8Array(f.recovery.secret),
+        'Laptop'
+      )
+    );
+    expect(after.unlocked).toBe(true);
+  });
+});
+
+describe('a version 3 approval after a page switch (#2619 review 2)', () => {
+  it('approves a second browser through the page’s own post-quantum access', async () => {
+    const f = await switchedByPage();
+    expect(f.laptop.pqApproval).toBeUndefined();
+    // A second browser on the same account, with its own key stores and
+    // no post-quantum access injected either.
+    const phone: E2eeContext = {
+      ...f.laptop,
+      store: memoryDeviceStore(),
+      pqKeys: memoryPqKeyStore()
+    };
+    const asking = await requestApproval(phone, null, 'Phone');
+    if (asking.step !== 'waiting') throw new Error('waiting');
+    expect(asking.scanCode.startsWith('OZD2:')).toBe(true);
+    const laptop = ready(await loadEncryption(f.laptop));
+    expect(laptop.unlocked).toBe(true);
+    const { approvals } = await f.laptop.api.listApprovals();
+    expect(approvals).toHaveLength(1);
+    const approved = ready(
+      await approveDevice(
+        f.laptop,
+        laptop,
+        approvals[0]!,
+        { kind: 'scan', code: asking.scanCode },
+        new Uint8Array(f.recovery.secret)
+      )
+    );
+    const phoneDevice = (await phone.store.loadDevice(USER))!;
+    const own = (await phone.pqKeys!.loadKeys(USER))!;
+    const listed = approved.list.devices.find(
+      (d) => d.deviceId === phoneDevice.deviceId
+    ) as { pq?: { mlKemKeyHash: Uint8Array } | null } | undefined;
+    expect(toHex(listed!.pq!.mlKemKeyHash)).toBe(
+      toHex(await pqPublicKeyHash('ML-KEM-768', own.mlKemPublicKey))
+    );
+    // The phone verifies the version 3 grant and unlocks K₂ by Seal 2.
+    lockAccount(USER);
+    const done = await advanceApprovalAsNewDevice(phone);
+    expect(done.step).toBe('done');
+    const unlocked = ready(await loadEncryption(phone));
+    expect(unlocked.unlocked).toBe(true);
+    expect(unlocked.deviceStatus).toBe('certified');
+  });
+});
+
+describe('a version 3 approval across a replaced identity (#2619 re-check 2)', () => {
+  /**
+   * The phone and the laptop are two browsers: each has its own floor
+   * markers, swapped in around its own calls.
+   */
+  const twoBrowsers = (laptopMarkers: typeof markers) => {
+    const phoneMarkers = localStoragePqFloorMarkers(null);
+    const as = async <T>(
+      which: 'phone' | 'laptop',
+      run: () => Promise<T>
+    ): Promise<T> => {
+      setPqFloorMarkersForTesting(
+        which === 'phone' ? phoneMarkers : laptopMarkers
+      );
+      try {
+        return await run();
+      } finally {
+        setPqFloorMarkersForTesting(markers);
+      }
+    };
+    return { phoneMarkers, as };
+  };
+
+  /** A phone pinned to identity A, asking to join switched identity B. */
+  async function replacedIdentityRequest() {
+    const old = await fixture();
+    const f = await switchedByPage();
+    const { phoneMarkers, as } = twoBrowsers(markers);
+    const phone: E2eeContext = {
+      ...f.laptop,
+      store: old.laptop.store,
+      pqKeys: memoryPqKeyStore()
+    };
+    const before = await as('phone', () => loadEncryption(phone));
+    if (before.kind !== 'identity-changed') throw new Error(before.kind);
+    // A read that only found another identity records nothing of it.
+    expect(phoneMarkers.load(USER)).toBeNull();
+    const request = await as('phone', () =>
+      requestApproval(phone, before.account, 'Phone')
+    );
+    if (request.step !== 'waiting') throw new Error(request.step);
+    const approver = ready(await as('laptop', () => loadEncryption(f.laptop)));
+    return { f, phone, phoneMarkers, as, request, approver };
+  }
+
+  /** Runs the compare form up to the phone's confirmation. */
+  async function compared(
+    r: Awaited<ReturnType<typeof replacedIdentityRequest>>
+  ) {
+    const { f, phone, as, request, approver } = r;
+    await as('laptop', () =>
+      beginCompareApproval(f.laptop, approver, request.approval.id)
+    );
+    const shown = await as('phone', () => advanceApprovalAsNewDevice(phone));
+    if (shown.step !== 'compare') throw new Error(`got ${shown.step}`);
+    const revealed = await f.laptop.api.getApproval(request.approval.id);
+    await as('laptop', () =>
+      approveDevice(
+        f.laptop,
+        approver,
+        revealed,
+        { kind: 'compare' },
+        new Uint8Array(f.recovery.secret)
+      )
+    );
+    lockAccount(USER);
+    return shown;
+  }
+
+  it('re-approves a browser pinned to a replaced identity by comparing codes', async () => {
+    const r = await replacedIdentityRequest();
+    const shown = await compared(r);
+    const confirmed = await r.as('phone', () =>
+      confirmApprovalCode(r.phone, shown.approval)
+    );
+    if (confirmed.step !== 'done') throw new Error(`got ${confirmed.step}`);
+    const done = ready(confirmed.state);
+    expect(done.unlocked).toBe(true);
+    expect(done.fingerprint).toBe(r.approver.fingerprint);
+    // The floor is recorded once the grant verified.
+    expect(r.phoneMarkers.load(USER)?.identityKeyHash).toBe(
+      toHex(r.approver.list.identityKeyHash)
+    );
+  });
+
+  it('records no floor from a list whose compared grant is rejected', async () => {
+    const r = await replacedIdentityRequest();
+    const shown = await compared(r);
+    // The completed record's grant arrives altered.
+    const getApproval = r.phone.api.getApproval;
+    const phone: E2eeContext = {
+      ...r.phone,
+      api: {
+        ...r.phone.api,
+        getApproval: async (id) => {
+          const record = await getApproval(id);
+          if (!record.grant) return record;
+          const signature = fromBase64Url(record.grant.signature);
+          signature[signature.length - 1]! ^= 1;
+          return {
+            ...record,
+            grant: { ...record.grant, signature: toBase64Url(signature) }
+          };
+        }
+      }
+    };
+    await expect(
+      r.as('phone', () => confirmApprovalCode(phone, shown.approval))
+    ).rejects.toMatchObject({ code: 'grant-invalid' });
+    expect(r.phoneMarkers.load(USER)).toBeNull();
+    // The pin still names identity A.
+    expect(
+      toHex((await r.phone.store.loadPin(USER))!.identityKeyHash)
+    ).not.toBe(toHex(r.approver.list.identityKeyHash));
+  });
+
+  it('refuses the same replacement by a scan, which authenticates only the phone', async () => {
+    const r = await replacedIdentityRequest();
+    await r.as('laptop', async () =>
+      approveDevice(
+        r.f.laptop,
+        r.approver,
+        await r.f.laptop.api.getApproval(r.request.approval.id),
+        { kind: 'scan', code: r.request.scanCode },
+        new Uint8Array(r.f.recovery.secret)
+      )
+    );
+    lockAccount(USER);
+    await expect(
+      r.as('phone', () => advanceApprovalAsNewDevice(r.phone))
+    ).rejects.toMatchObject({ code: 'grant-invalid' });
+    expect(r.phoneMarkers.load(USER)).toBeNull();
+  });
+});
+
+describe('a lock while a credential write is in flight (#2619 review 1)', () => {
+  /** Locks the account as the append leaves, before its answer returns. */
+  const lockDuringAppend = (ctx: E2eeContext): E2eeContext => ({
+    ...ctx,
+    api: {
+      ...ctx.api,
+      appendDeviceList: async (request) => {
+        const response = await ctx.api.appendDeviceList(request);
+        lockAccount(USER);
+        return response;
+      }
+    }
+  });
+
+  it('a pending device upgraded by recovery key does not cache K₂ after the lock', async () => {
+    const f = await fixture({ announce: false });
+    await commit(f);
+    lockAccount(USER);
+    const laptop: E2eeContext = { ...f.laptop, pqKeys: memoryPqKeyStore() };
+    const locked = ready(await loadEncryption(laptop));
+    expect(isPqPendingDevice(locked)).toBe(true);
+    await expect(
+      enrollWithRecoveryKey(
+        lockDuringAppend(laptop),
+        locked,
+        new Uint8Array(f.recovery.secret),
+        'Laptop'
+      )
+    ).rejects.toThrow(/session ended/);
+    expect(unlockedAccount(USER)).toBeUndefined();
+  });
+
+  it('a classical recovery-key enrollment does not cache the account key after the lock', async () => {
+    const f = await fixture();
+    lockAccount(USER);
+    const phone: E2eeContext = { ...f.laptop, store: memoryDeviceStore() };
+    const locked = ready(await loadEncryption(phone));
+    await expect(
+      enrollWithRecoveryKey(
+        lockDuringAppend(phone),
+        locked,
+        new Uint8Array(f.recovery.secret),
+        'Phone'
+      )
+    ).rejects.toThrow(/session ended/);
+    expect(unlockedAccount(USER)).toBeUndefined();
+  });
+});
+
+describe('a lock between the last check and a credential write (#2619 re-check 3)', () => {
+  /** Counts the writes, and locks the account as the `nth` config read returns. */
+  /** Locks the account as the `nth` read of `read` returns. */
+  const lockOnRead = (
+    ctx: E2eeContext,
+    nth: number,
+    read: 'config' | 'account' = 'config'
+  ) => {
+    const writes = { append: 0 };
+    let reads = 0;
+    const locking: E2eeContext = {
+      ...ctx,
+      api: {
+        ...ctx.api,
+        [read]: async () => {
+          const answer = await ctx.api[read]();
+          if (++reads === nth) lockAccount(USER);
+          return answer;
+        },
+        appendDeviceList: async (request) => {
+          writes.append++;
+          return ctx.api.appendDeviceList(request);
+        }
+      }
+    };
+    return { ctx: locking, writes };
+  };
+  const lockOnConfig = (ctx: E2eeContext, nth: number) =>
+    lockOnRead(ctx, nth, 'config');
+
+  it('a classical scan approval sends no completion after a lock', async () => {
+    const f = await fixture();
+    const phone: E2eeContext = {
+      ...f.laptop,
+      store: memoryDeviceStore(),
+      pqKeys: memoryPqKeyStore()
+    };
+    const request = await requestApproval(phone, null, 'Phone');
+    if (request.step !== 'waiting') throw new Error(request.step);
+    const approver = ready(await loadEncryption(f.laptop));
+    // The last await before the completion: the approver's contacts pin.
+    const pins = memoryContactPins();
+    let completions = 0;
+    const laptop: E2eeContext = {
+      ...f.laptop,
+      contactPins: {
+        ...pins,
+        readList: async (userId) => {
+          const pin = await pins.readList(userId);
+          lockAccount(USER);
+          return pin;
+        }
+      },
+      api: {
+        ...f.laptop.api,
+        completeApproval: async (id, body) => {
+          completions++;
+          return f.laptop.api.completeApproval(id, body);
+        }
+      }
+    };
+    await expect(
+      approveDevice(
+        laptop,
+        approver,
+        await f.laptop.api.getApproval(request.approval.id),
+        { kind: 'scan', code: request.scanCode },
+        new Uint8Array(f.recovery.secret)
+      )
+    ).rejects.toThrow(/session ended/);
+    expect(completions).toBe(0);
+  });
+
+  it('the floor commit appends nothing when the lock lands during its flag read', async () => {
+    const f = await fixture();
+    const { ctx, writes } = lockOnConfig(f.laptop, 2);
+    await expect(commit(f, { ctx })).rejects.toThrow(/session ended/);
+    expect(writes.append).toBe(0);
+    expect(unlockedAccount(USER)).toBeUndefined();
+  });
+
+  // Since #2626 the migration reads no rollout flag, and here it makes no
+  // request before its append: the lock lands as it dates its entry, after
+  // the credential opened and before anything is sent.
+  it('a credential migration appends nothing when the lock lands as it builds its entry', async () => {
+    const f = await switched();
+    const { ctx, writes } = lockOnRead(f.laptop, 0);
+    let dated = 0;
+    await expect(
+      migratePqCredential({
+        ctx: {
+          ...ctx,
+          now: () => {
+            if (++dated === 1) lockAccount(USER);
+            return Date.now();
+          }
+        },
+        account: f.account,
+        migrated: f.recoveryCredential(),
+        credential: {
+          kind: 'passkey',
+          targetId: OLD,
+          secret: passkeySecret(OLD)
+        }
+      })
+    ).rejects.toThrow(/session ended/);
+    expect(dated).toBeGreaterThan(0);
+    expect(writes.append).toBe(0);
+  });
+});
+
+/**
+ * A stand-in for the desktop host, as in `e2ee-account-keys.test.ts`: it
+ * holds non-extractable WebCrypto keys and hands back only public keys,
+ * signatures and shared secrets. It can make PQ keys, as the host from
+ * PR #2585 can, but this page cannot open Seal 2 with them.
+ */
+function fakeKeychainHost() {
+  const keys = new Map<string, { signing: CryptoKey; unlock: CryptoKey }>();
+  const calls = { createPq: 0 };
+  let next = 0;
+  const host: KeychainHost = {
+    create: async () => {
+      const signing = await generateSigningKeyPair(false);
+      const unlock = await generateEncryptionKeyPair(false);
+      const keyId = `dk_${(++next).toString(16).padStart(32, '0')}`;
+      keys.set(keyId, {
+        signing: signing.privateKey,
+        unlock: unlock.privateKey
+      });
+      return {
+        keyId,
+        signingPublicKey: await exportPublicKey(signing.publicKey),
+        unlockPublicKey: await exportPublicKey(unlock.publicKey)
+      };
+    },
+    sign: async (keyId, message) =>
+      new Uint8Array(
+        await crypto.subtle.sign(
+          { name: 'ECDSA', hash: 'SHA-256' },
+          keys.get(keyId)!.signing,
+          new Uint8Array(message)
+        )
+      ),
+    derive: async (keyId, peer) => {
+      const peerKey = await crypto.subtle.importKey(
+        'raw',
+        new Uint8Array(peer),
+        { name: 'ECDH', namedCurve: 'P-256' },
+        false,
+        []
+      );
+      return new Uint8Array(
+        await crypto.subtle.deriveBits(
+          { name: 'ECDH', public: peerKey },
+          keys.get(keyId)!.unlock,
+          256
+        )
+      );
+    },
+    remove: async (keyId) => {
+      keys.delete(keyId);
+    },
+    createPq: async () => {
+      calls.createPq++;
+      return {
+        mlKemPublicKey: (await generateMlKem768KeyPair()).publicKey,
+        mlDsaPublicKey: (await generateMlDsa65KeyPair()).publicKey
+      };
+    }
+  };
+  return { host, calls };
+}
+
+describe('a device that cannot open Seal 2 itself, after the switch (#2619 re-check 1)', () => {
+  it('a Keychain Mac left pending unlocks K₂ with the recovery key, and makes no PQ keys', async () => {
+    const keychain = fakeKeychainHost();
+    const f = await fixture({ announce: false, keychain: keychain.host });
+    await commit(f);
+    lockAccount(USER);
+    const mac: E2eeContext = { ...f.laptop, pqKeys: memoryPqKeyStore() };
+    const locked = ready(await loadEncryption(mac));
+    expect(isPqPendingDevice(locked)).toBe(true);
+    const appends = f.srv.appends.length;
+    const after = ready(
+      await enrollWithRecoveryKey(
+        mac,
+        locked,
+        new Uint8Array(f.recovery.secret),
+        'Mac'
+      )
+    );
+    expect(after.unlocked).toBe(true);
+    expect(unlockedAccount(USER)).toBeDefined();
+    // Nothing written and no PQ keys made: it stays pending until the
+    // desktop bridge lets the host open Seal 2.
+    expect(f.srv.appends).toHaveLength(appends);
+    expect(keychain.calls.createPq).toBe(0);
+    expect(await mac.pqKeys!.loadKeys(USER)).toBeNull();
+    expect(isPqPendingDevice(after)).toBe(true);
+    expect(unlockedByCredentialOnly(after)).toBe(true);
+  });
+
+  it('a Keychain Mac left pending unlocks K₂ with a migrated passkey', async () => {
+    const keychain = fakeKeychainHost();
+    const f = await fixture({ announce: false, keychain: keychain.host });
+    await commit(f);
+    lockAccount(USER);
+    const mac: E2eeContext = { ...f.laptop, pqKeys: memoryPqKeyStore() };
+    (mac.passkeys as ReturnType<typeof fakePasskeys>).use(KEEP);
+    const locked = ready(await loadEncryption(mac));
+    const after = ready(await enrollWithPasskey(mac, locked, 'Mac'));
+    expect(after.unlocked).toBe(true);
+    expect(keychain.calls.createPq).toBe(0);
+  });
+
+  it('a device certified at the floor from keys it cannot open falls through to its credential', async () => {
+    // Announced from keys this page does not hold (a Keychain record from
+    // before this fix, or browser keys since lost): certified with PQ
+    // keys, so its own Seal 2 open fails after a reload.
+    const f = await fixture();
+    await commit(f);
+    lockAccount(USER);
+    const laptop: E2eeContext = { ...f.laptop, pqKeys: memoryPqKeyStore() };
+    const locked = ready(await loadEncryption(laptop));
+    expect(locked.unlocked).toBe(false);
+    expect(isPqPendingDevice(locked)).toBe(false);
+    expect(needsPqCredentialUnlock(locked)).toBe(true);
+    const appends = f.srv.appends.length;
+    const after = ready(
+      await enrollWithRecoveryKey(
+        laptop,
+        locked,
+        new Uint8Array(f.recovery.secret),
+        'Laptop'
+      )
+    );
+    expect(after.unlocked).toBe(true);
+    expect(f.srv.appends).toHaveLength(appends);
+    // Settings keeps saying the next load asks again (#2619 final note).
+    expect(unlockedByCredentialOnly(after)).toBe(true);
+    lockAccount(USER);
+    expect(unlockedByCredentialOnly(after)).toBe(false);
+  });
+
+  it('a device that opens K₂ by itself is not credential-only (#2619 final note)', async () => {
+    const f = await fixture();
+    await commit(f);
+    const own = ready(await loadEncryption(f.laptop));
+    expect(own.unlocked).toBe(true);
+    expect(unlockedByCredentialOnly(own)).toBe(false);
   });
 });

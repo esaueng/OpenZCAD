@@ -48,6 +48,8 @@ const PREFERENCES = '/api/e2ee/project-preferences';
 async function classical(extraEnv: Record<string, unknown> = {}) {
   const srv = newServer([], undefined, {
     E2EE_PQ_SWITCH_ENABLED: 'true',
+    // The switch's canary allowlist (#2626): '*' admits every account.
+    E2EE_PQ_SWITCH_CANARY_EMAILS: '*',
     ...extraEnv
   });
   const account = await seedClassicalAccount(srv.db, USER, ['dev_a']);
@@ -427,6 +429,7 @@ describe('plaintext project creates after the post-quantum floor (#2618)', () =>
     const sourceId = await plaintextSource(srv);
     await recordFloor(srv, account);
     srv.env.E2EE_PQ_SWITCH_ENABLED = 'false';
+    srv.env.E2EE_PQ_SWITCH_CANARY_EMAILS = '';
     srv.env.E2EE_PROJECTS_ENABLED = 'false';
     await expectAll(srv, sourceId, 409, E2EE_PQ_ENCRYPTION_REQUIRED_CODE);
   });
