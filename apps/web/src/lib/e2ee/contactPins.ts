@@ -107,7 +107,84 @@ export interface ContactPin {
    * is dropped when the identity changes.
    */
   readonly trustedHere?: string | null;
+  /**
+   * ADR-024 stage (b): the post-quantum floor of each of this contact's
+   * identities this browser verified a list past. Kept apart from the
+   * head above and never dropped, not even when another identity replaces
+   * the pin, so a later list for that identity without its floor is a
+   * downgrade.
+   */
+  readonly pqFloors?: readonly ContactPqFloor[];
 }
+
+/** A contact identity's floor entry, as this browser verified it. */
+export interface ContactPqFloor {
+  /** Lowercase hex identity key hash. */
+  readonly identityKeyHash: string;
+  readonly floorSequence: number;
+  /** Lowercase hex `deviceListEntryHash` of the floor entry. */
+  readonly floorEntryHash: string;
+}
+
+/** Floors kept per contact: identities seen past a floor are few. */
+const MAX_CONTACT_PQ_FLOORS = 16;
+
+function readPqFloors(value: unknown): ContactPqFloor[] {
+  if (!Array.isArray(value)) return [];
+  const floors: ContactPqFloor[] = [];
+  for (const item of value as unknown[]) {
+    const floor = item as Partial<ContactPqFloor> | null;
+    if (
+      typeof floor === 'object' &&
+      floor !== null &&
+      typeof floor.identityKeyHash === 'string' &&
+      HASH.test(floor.identityKeyHash) &&
+      isSequence(floor.floorSequence) &&
+      typeof floor.floorEntryHash === 'string' &&
+      HASH.test(floor.floorEntryHash)
+    )
+      floors.push({
+        identityKeyHash: floor.identityKeyHash,
+        floorSequence: floor.floorSequence,
+        floorEntryHash: floor.floorEntryHash
+      });
+  }
+  return floors;
+}
+
+/**
+ * Both pins' floors, or null when they name two floors for one identity
+ * (a fork): a floor recorded once is never replaced.
+ */
+function mergedPqFloors(
+  current: readonly ContactPqFloor[] | undefined,
+  next: readonly ContactPqFloor[] | undefined
+): ContactPqFloor[] | null {
+  const merged = [...(current ?? [])];
+  for (const floor of next ?? []) {
+    const known = merged.find(
+      (each) => each.identityKeyHash === floor.identityKeyHash
+    );
+    if (!known) merged.push(floor);
+    else if (
+      known.floorSequence !== floor.floorSequence ||
+      known.floorEntryHash !== floor.floorEntryHash
+    )
+      return null;
+  }
+  return merged.length > MAX_CONTACT_PQ_FLOORS ? null : merged;
+}
+
+/** `{ pqFloors }` when there are any: a classical contact's pin is unchanged. */
+const withPqFloors = (
+  floors: readonly ContactPqFloor[]
+): { pqFloors?: readonly ContactPqFloor[] } =>
+  floors.length > 0 ? { pqFloors: floors } : {};
+
+const samePqFloors = (
+  a: readonly ContactPqFloor[] | undefined,
+  b: readonly ContactPqFloor[] | undefined
+) => JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
 
 export interface ContactPinStore {
   readList(userId: string): Promise<ContactsListPinRecord | null>;
@@ -246,7 +323,8 @@ function readContactPin(value: unknown): ContactPin | null {
         trustedHere:
           typeof pin.trustedHere === 'string' && HASH.test(pin.trustedHere)
             ? pin.trustedHere
-            : null
+            : null,
+        ...withPqFloors(readPqFloors(pin.pqFloors))
       }
     : null;
 }
@@ -387,10 +465,15 @@ export function advancedContactPin(
     return null;
   }
   // An alarm stays until an explicit Trust or Verify clears it.
-  const valid =
+  const alarmed =
     current?.keyChanged && !options.clearAlarm
       ? { ...read, keyChanged: true }
       : read;
+  // Every floor seen for any of this contact's identities stays.
+  const pqFloors = mergedPqFloors(current?.pqFloors, read.pqFloors);
+  if (!pqFloors) return null;
+  const { pqFloors: _read, ...rest } = alarmed;
+  const valid: ContactPin = { ...rest, ...withPqFloors(pqFloors) };
   if (!current) return valid;
   if (current.identityKeyHash !== valid.identityKeyHash) {
     return replaceIdentity ? valid : null;
@@ -420,7 +503,8 @@ export function sameContactPin(
     a.entryHash === b.entryHash &&
     a.keyChanged === b.keyChanged &&
     (a.verifiedHere ?? null) === (b.verifiedHere ?? null) &&
-    (a.trustedHere ?? null) === (b.trustedHere ?? null)
+    (a.trustedHere ?? null) === (b.trustedHere ?? null) &&
+    samePqFloors(a.pqFloors, b.pqFloors)
   );
 }
 

@@ -50,6 +50,7 @@ import {
   EMPTY_CONTACTS_SEQUENCE,
   contactPins,
   type ContactPin,
+  type ContactPqFloor,
   type ContactsListPinRecord,
   type ContactPinStore
 } from './contactPins';
@@ -683,6 +684,30 @@ async function inspectContactOnce(
   if (pinnedSame && pin?.keyChanged && pin.identityKeyHash !== identityHash) {
     staleAnswer('device list');
   }
+  // ADR-024 stage (b): an identity this browser saw past its post-quantum
+  // floor never comes back without that floor, whatever the pin moved to
+  // since (another identity replaces a seen pin).
+  const seenFloor = pin?.pqFloors?.find(
+    (floor) => floor.identityKeyHash === identityHash
+  );
+  if (
+    seenFloor &&
+    toHex(list.entries[seenFloor.floorSequence]?.hash ?? new Uint8Array()) !==
+      seenFloor.floorEntryHash
+  ) {
+    staleAnswer('device list');
+  }
+  const listFloor = (list as { readonly floor?: { readonly sequence: number } })
+    .floor;
+  const pqFloors: ContactPqFloor[] = listFloor
+    ? [
+        {
+          identityKeyHash: identityHash,
+          floorSequence: listFloor.sequence,
+          floorEntryHash: toHex(list.entries[listFloor.sequence]!.hash)
+        }
+      ]
+    : [];
   // Fork consistency: the list must extend the signed verification or
   // trust and whatever newer head this browser accepted for the identity.
   const pins: DeviceListPin[] = [];
@@ -719,7 +744,8 @@ async function inspectContactOnce(
       sequence: list.pin.sequence,
       entryHash: toHex(list.headHash),
       keyChanged,
-      seenAt: now(ctx)
+      seenAt: now(ctx),
+      pqFloors
     },
     // A replaced identity is surfaced as `keyChanged` before it is pinned.
     { replaceIdentity: true, checkedList, expected: pin }

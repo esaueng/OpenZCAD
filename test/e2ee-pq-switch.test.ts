@@ -1078,6 +1078,42 @@ describe('a co-member reading a switched account', () => {
     });
   });
 
+  it('keeps a seen identity’s floor across an identity change, refusing its pre-floor list', async () => {
+    const f = await fixture();
+    const bob = coMember(f);
+    // The server's answer before the switch: USER's classical list.
+    let preFloor: unknown = null;
+    bob.rewrite((body) => {
+      preFloor = structuredClone(body.identity);
+    });
+    await bob.inspect();
+    bob.rewrite(() => undefined);
+    await commit(f);
+    expect((await bob.inspect()).list && true).toBe(true);
+    // Another classical identity for USER (a reset, or the server's
+    // substitute): flagged, and it replaces the seen pin.
+    setPqFloorMarkersForTesting(localStoragePqFloorMarkers(null));
+    const other = await fixture();
+    setPqFloorMarkersForTesting(markers);
+    const otherCurrent = (await other.srv.real.account()).current!;
+    bob.rewrite((body) => {
+      body.identity = {
+        generation: otherCurrent.generation,
+        identityKey: otherCurrent.identityKey,
+        entries: otherCurrent.entries
+      };
+    });
+    expect(await bob.inspect()).toMatchObject({
+      status: 'seen',
+      keyChanged: true
+    });
+    // The original identity's list from before its floor, replayed.
+    bob.rewrite((body) => {
+      body.identity = structuredClone(preFloor);
+    });
+    await expect(bob.inspect()).rejects.toMatchObject({ code: 'fork' });
+  });
+
   it('refuses a switched list served without the identity’s ML-DSA key', async () => {
     const f = await fixture();
     const bob = coMember(f);

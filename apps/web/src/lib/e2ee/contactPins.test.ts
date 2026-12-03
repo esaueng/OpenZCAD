@@ -710,4 +710,51 @@ describe('contact pins', () => {
       ).toBeNull();
     }
   });
+
+  it('keep every identity’s post-quantum floor, across identity changes (ADR-024 stage (b))', async () => {
+    const floorA = {
+      identityKeyHash: H('a'),
+      floorSequence: 2,
+      floorEntryHash: H('1')
+    };
+    for (const [name, pins] of await stores()) {
+      expect(
+        await pins.advanceContact('me', seen({ pqFloors: [floorA] })),
+        name
+      ).toBe(true);
+      // Another identity replaces the pin; A's floor stays.
+      const other = seen({
+        identityKeyHash: H('c'),
+        sequence: 0,
+        entryHash: H('0'),
+        keyChanged: true
+      });
+      expect(
+        await pins.advanceContact('me', other, { replaceIdentity: true }),
+        name
+      ).toBe(true);
+      expect(await pins.readContact('me', 'bob'), name).toMatchObject({
+        identityKeyHash: H('c'),
+        pqFloors: [floorA]
+      });
+      // A second floor for A is a fork, and is refused.
+      expect(
+        await pins.advanceContact(
+          'me',
+          seen({
+            sequence: 3,
+            entryHash: H('3'),
+            pqFloors: [{ ...floorA, floorEntryHash: H('9') }]
+          }),
+          { replaceIdentity: true }
+        ),
+        name
+      ).toBe(false);
+      // A classical contact's pin carries none.
+      await pins.advanceContact('me', seen({ contactUserId: 'carol' }));
+      expect(await pins.readContact('me', 'carol'), name).not.toHaveProperty(
+        'pqFloors'
+      );
+    }
+  });
 });
