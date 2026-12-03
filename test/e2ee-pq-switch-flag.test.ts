@@ -47,8 +47,12 @@ describe('E2EE_PQ_SWITCH_ENABLED', () => {
       };
       expect(config.vars.E2EE_PQ_SWITCH_ENABLED, path).toBe('false');
       expect(isE2eePqSwitchEnabled(config.vars, 'a@example.test')).toBe(false);
+      // Temporary (wave 4C preview review): Previews open the switch.
+      // Reverted with the commit that opened it.
       if (config.previews?.vars)
-        expect(config.previews.vars.E2EE_PQ_SWITCH_ENABLED, path).toBe('false');
+        expect(config.previews.vars.E2EE_PQ_SWITCH_ENABLED, path).toBe(
+          path === 'wrangler.jsonc' ? 'true' : 'false'
+        );
     }
   });
 
