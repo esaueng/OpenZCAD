@@ -563,6 +563,22 @@ describe('compact library head', () => {
     ).toMatch(/min-height:\s*0/);
   });
 
+  // Design review: in landscape (wider than 560px) the toolbar keeps one
+  // line, and the compact tabs' 100% basis took all of it, pushing
+  // "Custom order" off the screen's right edge.
+  it('keeps the order on screen in landscape', () => {
+    const wide = /@media \(min-width: 561px\) \{([\s\S]*?)\n\}/.exec(
+      compact
+    )?.[1];
+    expect(wide).toBeDefined();
+    expect(
+      rule(wide!, ".start-screen[data-shell='compact'] .start-filters")
+    ).toMatch(/flex:\s*1 1 auto/);
+    expect(
+      rule(wide!, ".start-screen[data-shell='compact'] .start-toolbar-tools")
+    ).toMatch(/flex:\s*none/);
+  });
+
   // Design review: the saved tone's green won over the chevron, so the
   // disclosure's glyph read as a status.
   it('keeps the readout tones off the disclosure chevron', () => {

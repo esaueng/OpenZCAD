@@ -279,6 +279,37 @@
   min-height: var(--compact-target);
 }
 
+/* Wider than a portrait phone (landscape), the toolbar keeps one line
+   (start-screen.css), so the tabs' row of their own became the whole line
+   and pushed the order off the screen's edge. There the tabs take what the
+   order leaves, and scroll if they must. */
+@media (min-width: 561px) {
+  .start-screen[data-shell='compact'] .start-filters {
+    flex: 1 1 auto;
+  }
+
+  .start-screen[data-shell='compact'] .start-toolbar-tools {
+    flex: none;
+  }
+}
+
+/* The shelf strip above says "Projects" in landscape too, so the shelf's
+   heading steps aside at every width, as it does on a portrait phone; a
+   folder keeps its name. Clipped, not removed: it takes focus when the
+   last project leaves the shelf. */
+.start-screen[data-shell='compact'] .start-toolbar h2:not(.start-folder-title) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.start-screen[data-shell='compact']
+  .start-toolbar-title:not(:has(.start-crumb, .start-section-note)) {
+  display: contents;
+}
+
 /* Two columns of thumbnails. */
 .start-screen[data-shell='compact'] .start-tile-grid:not(.is-list) {
   grid-template-columns: repeat(2, minmax(0, 1fr));
