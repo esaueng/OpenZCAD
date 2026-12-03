@@ -699,8 +699,11 @@ function relaying(
           ? options.approverView(keys)
           : keys;
       const grant = record.grant as { statement: string } | null | undefined;
+      // `relay: false` is an older Worker that drops the fields, whatever
+      // the Worker under test does with them.
+      const { mlKemKey: _mlKemKey, mlDsaKey: _mlDsaKey, ...base } = record;
       return {
-        ...record,
+        ...(options.relay ? record : base),
         ...(shown ?? {}),
         ...(grant && options.grant && role === 'requester'
           ? {
@@ -792,7 +795,7 @@ const headOf = (srv: Server) =>
   ).n;
 
 describe('device approval with post-quantum keys', () => {
-  it('withdraws a version 3 request the server cannot relay', async () => {
+  it('withdraws a version 3 request an older Worker drops the keys of', async () => {
     const { newDevice, laptop, pq } = await flowFixture({ relay: false });
     await flowError(
       requestApproval(newDevice, null, 'Phone', pq),
