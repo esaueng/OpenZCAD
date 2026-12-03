@@ -4,6 +4,7 @@ import {
   generateEncryptionKeyPair,
   generateRecoveryKey,
   generateSigningKeyPair,
+  importEncryptionPublicKey,
   fromBase64Url,
   publicKeyHash
 } from '@openzcad/crypto';
@@ -12,12 +13,14 @@ import {
   generateMlKem768KeyPair,
   mlDsa65PublicKey,
   mlKem768PublicKey,
+  openSealedKeyV2,
   pqPublicKeyHash,
+  sealKeyV2,
+  signHybrid,
+  verifyHybrid,
   verifyPqKeyAnnouncement,
   verifyPqPublicKeyRecord,
   decodePqKeyAnnouncement,
-  openSealedKeyV2,
-  sealKeyV2,
   type VerifiedPqDeviceList
 } from '@openzcad/crypto/post-quantum';
 import {
@@ -43,10 +46,12 @@ import {
 import {
   ensurePqDeviceKeys,
   getOrCreatePqDeviceKeys,
+  hybridDeviceSigningKey,
   loadPqDeviceKeys,
+  openPqDevicePrivateKeys,
   openPqDeviceSeeds,
-  PqDeviceKeysError,
   storedPqDeviceRecipient,
+  PqDeviceKeysError,
   type PqDeviceContext
 } from '../apps/web/src/lib/e2ee/pqDeviceKeys';
 import { memoryPqKeyStore } from '../apps/web/src/lib/e2ee/pqKeyStore';
@@ -55,6 +60,8 @@ import {
   resetPqAnnouncementsForTesting
 } from '../apps/web/src/lib/e2ee/pqAnnouncement';
 import { newServer } from './support/e2ee-documents';
+import { mlDsa65 } from '../packages/crypto/src/ml-dsa';
+import { mlKem768 } from '../packages/crypto/src/ml-kem';
 
 const USER = 'user_alice';
 const T0 = 1_760_000_000_000;
@@ -88,16 +95,30 @@ function context(overrides: Partial<PqDeviceContext> = {}): PqDeviceContext {
 
 /** A Keychain host whose PQ seeds are kept per key id, as PR #2585's is. */
 function fakeKeychain() {
-  const pq = new Map<string, { mlKem: Uint8Array; mlDsa: Uint8Array }>();
+  const pq = new Map<
+    string,
+    {
+      mlKem: Uint8Array;
+      mlDsa: Uint8Array;
+      mlKemSeed: Uint8Array;
+      mlDsaSeed: Uint8Array;
+    }
+  >();
   let next = 0;
-  const calls = { createPq: 0 };
+  const calls = {
+    createPq: 0,
+    decapsulate: [] as string[],
+    signPq: [] as { keyId: string; context: string }[]
+  };
   const signing = new Map<string, CryptoKey>();
+  const unlock = new Map<string, CryptoKey>();
   const host: KeychainHost = {
     create: async () => {
       const s = await generateSigningKeyPair(false);
       const u = await generateEncryptionKeyPair(false);
       const keyId = `dk_${(++next).toString(16).padStart(32, '0')}`;
       signing.set(keyId, s.privateKey);
+      unlock.set(keyId, u.privateKey);
       return {
         keyId,
         signingPublicKey: await exportPublicKey(s.publicKey),
@@ -112,7 +133,14 @@ function fakeKeychain() {
           new Uint8Array(message)
         )
       ),
-    derive: async () => new Uint8Array(32),
+    derive: async (keyId, peer) =>
+      new Uint8Array(
+        await crypto.subtle.deriveBits(
+          { name: 'ECDH', public: await importEncryptionPublicKey(peer) },
+          unlock.get(keyId)!,
+          256
+        )
+      ),
     remove: async (keyId) => {
       pq.delete(keyId);
     },
@@ -120,13 +148,31 @@ function fakeKeychain() {
       calls.createPq++;
       let keys = pq.get(keyId);
       if (!keys) {
+        const kem = await generateMlKem768KeyPair();
+        const dsa = await generateMlDsa65KeyPair();
         keys = {
-          mlKem: (await generateMlKem768KeyPair()).publicKey,
-          mlDsa: (await generateMlDsa65KeyPair()).publicKey
+          mlKem: kem.publicKey,
+          mlDsa: dsa.publicKey,
+          mlKemSeed: kem.seed,
+          mlDsaSeed: dsa.seed
         };
         pq.set(keyId, keys);
       }
       return { mlKemPublicKey: keys.mlKem, mlDsaPublicKey: keys.mlDsa };
+    },
+    // The seeds stay here, as in the Keychain: the WebView gets results.
+    decapsulate: async (keyId, ciphertext) => {
+      calls.decapsulate.push(keyId);
+      return mlKem768.decapsulate(ciphertext, pq.get(keyId)!.mlKemSeed);
+    },
+    signPq: async (keyId, message, context) => {
+      calls.signPq.push({ keyId, context: new TextDecoder().decode(context) });
+      return mlDsa65.sign(
+        pq.get(keyId)!.mlDsaSeed,
+        message,
+        context,
+        crypto.getRandomValues(new Uint8Array(32))
+      );
     }
   };
   return { host, calls, pq };
@@ -206,6 +252,8 @@ describe('per-device post-quantum keys', () => {
     // An older host without the post-quantum commands.
     const old = { ...keychain.host };
     delete old.createPq;
+    delete old.decapsulate;
+    delete old.signPq;
     await expect(
       getOrCreatePqDeviceKeys(
         context({ store, keychainHost: old, pqKeys: memoryPqKeyStore() }),
@@ -237,18 +285,132 @@ describe('the Seal 2 recipient over stored keys', () => {
     );
     const stored = storedPqDeviceRecipient(ctx);
     const recipient = (await stored.recipient(device))!;
-    expect((recipient.mlKemSeed as Uint8Array).some((byte) => byte !== 0)).toBe(
-      true
-    );
+    const seed = recipient.mlKemSeed as Uint8Array;
+    expect(seed.some((byte) => byte !== 0)).toBe(true);
     expect(await openSealedKeyV2(recipient, sealed, sealContext)).toEqual(
       accountKey
     );
     stored.wipe();
-    expect(
-      (recipient.mlKemSeed as Uint8Array).every((byte) => byte === 0)
-    ).toBe(true);
+    expect(seed.every((byte) => byte === 0)).toBe(true);
     // Another device's view has no keys here: nothing is opened.
     expect(await stored.recipient(await browserDevice('dev_other'))).toBeNull();
+  });
+});
+
+async function keychainDevice(keychain: ReturnType<typeof fakeKeychain>) {
+  const store = keychainDeviceStore(memoryDeviceStore(), keychain.host);
+  const pairs = await createKeychainDeviceKeys(keychain.host)();
+  await store.saveDevice({
+    userId: USER,
+    deviceId: 'dev_mac',
+    label: 'Mac',
+    ...pairs,
+    signingPublicKey: await exportPublicKey(pairs.signing.publicKey),
+    unlockPublicKey: await exportPublicKey(pairs.unlock.publicKey),
+    createdAt: T0,
+    approval: null
+  });
+  const ctx = context({ store, keychainHost: keychain.host });
+  const device = (await store.loadDevice(USER))!;
+  const record = await getOrCreatePqDeviceKeys(ctx, device);
+  return { ctx, device, record };
+}
+
+const ACCOUNT_KEY_CONTEXT = {
+  purpose: 'account-key',
+  userId: USER,
+  method: 'device',
+  unlockId: 'dev_mac'
+} as const;
+
+describe('a desktop device’s post-quantum keys through the Keychain host', () => {
+  it('opens a Seal 2 account key with the host decapsulating', async () => {
+    const keychain = fakeKeychain();
+    const { ctx, device, record } = await keychainDevice(keychain);
+    const accountKey = crypto.getRandomValues(new Uint8Array(32));
+    const sealed = await sealKeyV2(
+      {
+        ecdhPublicKey: device.unlockPublicKey,
+        mlKemPublicKey: record.mlKemPublicKey
+      },
+      accountKey,
+      ACCOUNT_KEY_CONTEXT
+    );
+    const stored = storedPqDeviceRecipient(ctx);
+    const recipient = await stored.recipient(device);
+    expect(recipient).not.toBeNull();
+    // Only handles cross into the WebView, never a seed.
+    expect(recipient!.mlKemSeed).not.toBeInstanceOf(Uint8Array);
+    expect(
+      await openSealedKeyV2(recipient!, sealed, ACCOUNT_KEY_CONTEXT)
+    ).toEqual(accountKey);
+    expect(keychain.calls.decapsulate).toEqual([
+      (record.secret as { keychainKeyId: string }).keychainKeyId
+    ]);
+    stored.wipe(); // Nothing was opened here: a no-op for handles.
+  });
+
+  it('signs a hybrid statement with the host’s ML-DSA key', async () => {
+    const keychain = fakeKeychain();
+    const { ctx, device, record } = await keychainDevice(keychain);
+    const keys = await openPqDevicePrivateKeys(ctx, device, record);
+    expect(keys.mlDsa).not.toBeInstanceOf(Uint8Array);
+    const statement = new TextEncoder().encode('grant');
+    const signature = await signHybrid(
+      'device approval grant',
+      statement,
+      hybridDeviceSigningKey(device, keys)
+    );
+    keys.wipe();
+    expect(
+      await verifyHybrid('device approval grant', statement, signature, {
+        ecdsaPublicKey: device.signingPublicKey,
+        mlDsaPublicKey: record.mlDsaPublicKey
+      })
+    ).toBe(true);
+    expect(keychain.calls.signPq).toEqual([
+      {
+        keyId: (record.secret as { keychainKeyId: string }).keychainKeyId,
+        context: 'OpenZCAD E2EE hybrid'
+      }
+    ]);
+  });
+
+  it('falls back on a host too old to use its keys, and refuses another key id', async () => {
+    const keychain = fakeKeychain();
+    const { ctx, device, record } = await keychainDevice(keychain);
+    const old = { ...keychain.host };
+    delete old.decapsulate;
+    delete old.signPq;
+    const oldCtx = { ...ctx, keychainHost: old };
+    // No recipient: the device unlocks by recovery key or passkey.
+    expect(await storedPqDeviceRecipient(oldCtx).recipient(device)).toBeNull();
+    await expect(
+      openPqDevicePrivateKeys(oldCtx, device, record)
+    ).rejects.toThrow(/Update the OpenZCAD app/);
+    const foreign = {
+      ...record,
+      secret: { kind: 'keychain', keychainKeyId: `dk_${'e'.repeat(32)}` }
+    } as const;
+    await expect(openPqDevicePrivateKeys(ctx, device, foreign)).rejects.toThrow(
+      PqDeviceKeysError
+    );
+    expect(keychain.calls.decapsulate).toEqual([]);
+    expect(keychain.calls.signPq).toEqual([]);
+  });
+
+  it('opens a browser device’s seeds and wipes them when done', async () => {
+    const ctx = context();
+    const device = await browserDevice();
+    const record = await getOrCreatePqDeviceKeys(ctx, device);
+    const keys = await openPqDevicePrivateKeys(ctx, device, record);
+    const mlKem = keys.mlKem as Uint8Array;
+    const mlDsa = keys.mlDsa as Uint8Array;
+    expect(await mlKem768PublicKey(mlKem)).toEqual(record.mlKemPublicKey);
+    expect(await mlDsa65PublicKey(mlDsa)).toEqual(record.mlDsaPublicKey);
+    keys.wipe();
+    expect(mlKem.every((byte) => byte === 0)).toBe(true);
+    expect(mlDsa.every((byte) => byte === 0)).toBe(true);
   });
 });
 
