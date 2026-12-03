@@ -18,7 +18,10 @@ import type { StatementKind } from './devices';
 import { E2eeError } from './errors';
 import {
   ecdsaSign,
+  externalMlDsaSign,
+  isExternalMlDsaSigningKey,
   isSigningPrivateKey,
+  type ExternalMlDsaSigningKey,
   type SigningPrivateKey
 } from './external-keys';
 import {
@@ -71,8 +74,12 @@ export type HybridStatementKind = (typeof HYBRID_STATEMENT_KINDS)[number];
 export interface HybridSigningKey {
   /** A P-256 ECDSA `CryptoKey`, or a desktop key the native host holds. */
   readonly ecdsaPrivateKey: SigningPrivateKey;
-  /** The 32-byte ML-DSA-65 seed ξ, the stored private key. */
-  readonly mlDsaSeed: Uint8Array;
+  /**
+   * The 32-byte ML-DSA-65 seed ξ, the stored private key, or a desktop
+   * device key the native host holds and signs with (hedged, under the
+   * same context string).
+   */
+  readonly mlDsaSeed: Uint8Array | ExternalMlDsaSigningKey;
 }
 
 /** Verifies a hybrid signature: both public halves of one signer. */
@@ -130,7 +137,25 @@ export async function signHybridWith(
       'Expected a P-256 ECDSA private key with the sign usage'
     );
   }
-  const seed = snapshotMlDsaSeed(signer.mlDsaSeed);
+  const mlDsaKey = signer.mlDsaSeed;
+  if (isExternalMlDsaSigningKey(mlDsaKey)) {
+    // The native host draws the hedging randomness itself; `random` is
+    // only for a seed signed here. Its half is verified against the public
+    // key it names before anything is returned, so a host that signed the
+    // wrong message or context, or with another key, is refused here, not
+    // by a verifier later.
+    const publicKey = snapshotMlDsaPublicKey(mlDsaKey.publicKey);
+    const rs = await ecdsaSign(ecdsaPrivateKey, message);
+    const pq = await externalMlDsaSign(mlDsaKey, message, ML_DSA_CONTEXT);
+    if (!(await mlDsa65.verify(publicKey, message, pq, ML_DSA_CONTEXT))) {
+      throw new E2eeError(
+        'invalid-argument',
+        'The ML-DSA host key returned a signature that does not verify'
+      );
+    }
+    return concatBytes(Uint8Array.of(HYBRID_SIGNATURE_VERSION), rs, pq);
+  }
+  const seed = snapshotMlDsaSeed(mlDsaKey);
   let randomness: Bytes | undefined;
   try {
     randomness = random(ML_DSA_65_SIGNING_RANDOMNESS_BYTES);
