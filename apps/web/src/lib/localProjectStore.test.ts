@@ -1675,6 +1675,33 @@ describe('room for project data beside the STEP translation cache (W01)', () => 
     expect((await loadLocalProject(older.projectId))?.name).toBe('Newer');
   });
 
+  it('does not retry a save over a later one queued ahead of the retry', async () => {
+    const { STEP_TRANSLATION_DATABASE_NAME } =
+      await import('./stepTranslationEviction');
+    const holder = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(STEP_TRANSLATION_DATABASE_NAME);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () =>
+        reject(request.error ?? new Error('Could not open the cache.'));
+    });
+    const failures = new Map([['Older', 1]]);
+    quotaFor(failures);
+    const older = projectDocument('Older', 'project_quota_queued');
+    const newer = { ...older, name: 'Newer', version: older.version + 1 };
+    const first = saveLocalProject(older).then(
+      () => 'saved',
+      (error: unknown) => error
+    );
+    await vi.waitFor(() => expect(failures.get('Older')).toBe(0));
+    // The newer save is queued, not yet committed, when the release ends
+    // and the older save's retry opens its transaction behind it.
+    const second = saveLocalProject(newer);
+    holder.close();
+    await second;
+    expect(await first).toBeInstanceOf(LocalProjectSaveSupersededError);
+    expect((await loadLocalProject(older.projectId))?.name).toBe('Newer');
+  });
+
   it('still retries a save when a later one did not commit', async () => {
     const failures = new Map([
       ['Older', 1],

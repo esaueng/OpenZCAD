@@ -1109,12 +1109,6 @@ export function saveLocalProject(
         if (options.fence && !options.fence()) {
           throw new LocalProjectWriteFencedError(document.projectId);
         }
-        // Checked inside the transaction: a later save that committed is
-        // ordered ahead of it, and one that commits after is ordered
-        // behind it and lands on top, as it should.
-        if (retry && generations.committed > generation) {
-          throw new LocalProjectSaveSupersededError(document.projectId);
-        }
         store(STORE_NAME).transaction.addEventListener('complete', () => {
           generations.committed = Math.max(generations.committed, generation);
         });
@@ -1123,6 +1117,13 @@ export function saveLocalProject(
           store(ALIAS_STORE_NAME),
           document.projectId
         );
+        // Checked only once a request of this transaction has answered, so
+        // it has started: every earlier save it overlaps has finished and
+        // recorded its commit. A save that commits after it is ordered
+        // behind it and lands on top, as it should.
+        if (retry && generations.committed > generation) {
+          throw new LocalProjectSaveSupersededError(document.projectId);
+        }
         store(STORE_NAME).put(document);
         store(SUMMARY_STORE_NAME).put(summarizeProjectDocument(document));
         for (const snapshot of options.inheritedSaveStates ?? []) {
