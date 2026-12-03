@@ -11355,18 +11355,20 @@ export class ProjectCollaborationRoom extends DurableObject {
         );
       }
       // The submission above may have waited in the room's queue.
-      if (!(await this.sessionLiveForContent(socket))) return;
-      this.send(socket, {
-        type: 'state',
-        members: this.members(),
-        document: this.latestDocument,
-        role,
-        lease:
-          this.editLeases.find(
-            (lease) =>
-              lease.userId === userId && lease.clientId === message.clientId
-          ) ?? null
-      });
+      if (
+        !(await this.sendIfSessionLive(socket, () => ({
+          type: 'state',
+          members: this.members(),
+          document: this.latestDocument,
+          role,
+          lease:
+            this.editLeases.find(
+              (lease) =>
+                lease.userId === userId && lease.clientId === message.clientId
+            ) ?? null
+        })))
+      )
+        return;
       await this.broadcastPresence();
       return;
     }
@@ -11536,13 +11538,12 @@ export class ProjectCollaborationRoom extends DurableObject {
       });
       return;
     }
-    // Everything below commits or hands back room content.
-    if (!(await this.sessionLiveForContent(socket))) return;
+    // Everything below commits or hands back room content, so it follows
+    // the session rule at `sendIfSessionLive`.
     if (resolution.kind === 'same') {
       // A newly joined browser still needs confirmation of its merge base,
       // even when another browser already supplied this exact snapshot.
-      this.send(
-        socket,
+      await this.sendIfSessionLive(socket, () =>
         ackFor(resolution.document, submitted, document !== submitted)
       );
       return;
@@ -11573,8 +11574,10 @@ export class ProjectCollaborationRoom extends DurableObject {
       // or the sender stays silently divergent while reporting itself synced.
       // A kept version the browser minted rides along too: that echo is how
       // the sender adopts it, exactly as it adopted a room-minted one.
-      this.send(
-        socket,
+      // The ack follows the storage write, so it is judged again; a commit
+      // whose session ended during that write stays committed, unacked, and
+      // still reaches the other members.
+      await this.sendIfSessionLive(socket, () =>
         ackFor(
           resolution.document,
           submitted,
@@ -11593,11 +11596,11 @@ export class ProjectCollaborationRoom extends DurableObject {
     }
     if (resolution.kind === 'conflict') {
       // The base lets the submitter merge in the browser and resubmit.
-      this.send(socket, {
+      await this.sendIfSessionLive(socket, () => ({
         type: 'conflict',
         document: resolution.document,
         ...(resolution.base ? { base: resolution.base } : {})
-      });
+      }));
     }
   }
 
@@ -11793,11 +11796,13 @@ export class ProjectCollaborationRoom extends DurableObject {
         renewedAt: lease.expiresAt - PROJECT_EDIT_LEASE_TTL_MS
       }
     );
-    this.send(socket, {
+    // Judged again after the write. A lease stored for a session that ended
+    // meanwhile is not granted, and expires like a departed holder's.
+    await this.sendIfSessionLive(socket, () => ({
       type: 'lease-granted',
       lease,
       renewIntervalMs: PROJECT_EDIT_LEASE_RENEW_INTERVAL_MS
-    });
+    }));
   }
 
   private async renewEditLease(
@@ -11859,11 +11864,11 @@ export class ProjectCollaborationRoom extends DurableObject {
       this.editLeases = leases;
       this.leaseRenewedAt.set(lease.leaseId, now);
     }
-    this.send(socket, {
+    await this.sendIfSessionLive(socket, () => ({
       type: 'lease-granted',
       lease,
       renewIntervalMs: PROJECT_EDIT_LEASE_RENEW_INTERVAL_MS
-    });
+    }));
   }
 
   private async releaseEditLease(
@@ -12113,6 +12118,8 @@ export class ProjectCollaborationRoom extends DurableObject {
     if (this.historyVersions.length && !this.historyLoaded) {
       await this.ensureDocumentHistory();
     }
+    // The last read the write depends on, so `admit` comes after it.
+    await this.resolveRoomInstance();
     if (admit && !(await admit())) return false;
     const dirty = new Set<number>(dirtyHistoryVersions);
     const previousLatest = this.latestDocument;
@@ -12130,7 +12137,8 @@ export class ProjectCollaborationRoom extends DurableObject {
     this.documentHistory.set(document.version, document);
     dirty.add(document.version);
     try {
-      await this.persistRoomState(dirty);
+      // History and instance are resolved above: no read precedes the write.
+      await this.persistRoomState(dirty, false);
     } catch (error) {
       // A write that failed for any other reason must not leave the room
       // serving a document storage never took; the caller reports the failure.
@@ -12552,16 +12560,10 @@ export class ProjectCollaborationRoom extends DurableObject {
       socket.close(1012, 'Reconnect to keep collaborating.');
       return false;
     }
-    const key = `${userId}\n${credential.table}:${credential.tokenHash}`;
+    if (this.sessionVerdictFresh(identity)) return true;
+    const key = sessionVerdictKey(userId, credential);
     const now = Date.now();
     let entry = this.sessionVerdicts.get(key);
-    if (
-      entry &&
-      !entry.pending &&
-      now - entry.checkedAt < SOCKET_SESSION_RECHECK_MS
-    ) {
-      return true;
-    }
     if (!entry?.pending) {
       if (!entry && this.sessionVerdicts.size >= MAX_SOCKET_SESSION_VERDICTS) {
         for (const [stale, verdict] of this.sessionVerdicts) {
@@ -12616,6 +12618,61 @@ export class ProjectCollaborationRoom extends DurableObject {
     if (await this.socketSessionLive(socket, connection)) return true;
     this.removeSocket(socket);
     return false;
+  }
+
+  /**
+   * Whether a settled verdict that the session is live is still inside its
+   * {@link SOCKET_SESSION_RECHECK_MS} window now, judged synchronously.
+   */
+  private sessionVerdictFresh(identity: {
+    userId: UserId;
+    credential?: E2eeRoomCredential;
+  }): boolean {
+    if (this.developmentAuth()) return true;
+    if (!identity.credential) return false;
+    const entry = this.sessionVerdicts.get(
+      sessionVerdictKey(identity.userId, identity.credential)
+    );
+    return (
+      !!entry &&
+      !entry.pending &&
+      Date.now() - entry.checkedAt < SOCKET_SESSION_RECHECK_MS
+    );
+  }
+
+  /**
+   * Sends a frame that carries room content (an ack, `lease-granted`,
+   * state, a conflict) after the work that produced it awaited anything.
+   *
+   * One rule keeps every queued socket path from acting on a session
+   * verdict that went stale while it waited:
+   * (a) before a mutation, the session is judged after every network or
+   *     D1 read the mutation depends on, and the room then changes with no
+   *     await between ({@link commitDocument}'s `admit`, and the lease
+   *     paths' check before they persist);
+   * (b) before every content-bearing send that follows an await, the
+   *     session is judged again here. A verdict still inside its window
+   *     sends at once. An expired one is read afresh, and the frame is
+   *     built and sent with no await between, or not at all when the
+   *     session ended: the socket is then closed (4401) and removed.
+   *
+   * A mutation already made under the session stays made when its reply
+   * is withheld (other members still receive it); the holder's socket is
+   * gone, exactly as when it disconnects. Returns whether it sent.
+   */
+  private async sendIfSessionLive(
+    socket: WebSocket,
+    frame: () => CollaborationServerMessage | E2eeCollaborationServerMessage
+  ): Promise<boolean> {
+    const connection = this.sockets.get(socket);
+    if (!connection) return false;
+    if (
+      !this.sessionVerdictFresh(connection) &&
+      !(await this.sessionLiveForContent(socket))
+    )
+      return false;
+    this.send(socket, frame());
+    return true;
   }
 
   /** The room's sequencer, while encrypted projects are open to `email`. */
@@ -12706,10 +12763,9 @@ export class ProjectCollaborationRoom extends DurableObject {
       this.removeSocket(socket);
       return;
     }
-    // Judged after the head's reads, and the frame sent with no await
-    // between: not when the frame that asked for it arrived.
-    if (!(await this.sessionLiveForContent(socket))) return;
-    this.send(socket, {
+    // Judged after the head's reads, not when the frame that asked for it
+    // arrived.
+    await this.sendIfSessionLive(socket, () => ({
       type: 'e2ee-state',
       members: this.members(),
       role,
@@ -12719,7 +12775,7 @@ export class ProjectCollaborationRoom extends DurableObject {
         ) ?? null,
       head,
       keyEpoch: current.keyEpoch
-    });
+    }));
   }
 
   /**
@@ -12824,21 +12880,28 @@ export class ProjectCollaborationRoom extends DurableObject {
       // first spares it a write that would be refused.
       if (!(await this.sessionLiveForContent(socket))) return;
       const outcome = await this.submitEncrypted(connection, version, null);
-      // A conflict hands back the room's head: judge the session again
-      // after the submission's reads, then reply with no await between. An
-      // accepted version (written under this session, fenced in SQL) still
-      // reaches the other members below.
-      const live = await this.sessionLiveForContent(socket);
+      // A conflict hands back the room's head: the reply is judged again
+      // after the submission's reads. An accepted version (written under
+      // this session, fenced in SQL) still reaches the other members below.
       if (outcome.kind === 'error') {
-        if (live) this.send(socket, { type: 'error', ...outcome.rejection });
+        await this.sendIfSessionLive(socket, () => ({
+          type: 'error',
+          ...outcome.rejection
+        }));
         return;
       }
       if (outcome.kind === 'conflict') {
         const { kind: _kind, ...frame } = outcome;
-        if (live) this.send(socket, { type: 'e2ee-conflict', ...frame });
+        await this.sendIfSessionLive(socket, () => ({
+          type: 'e2ee-conflict',
+          ...frame
+        }));
         return;
       }
-      if (live) this.send(socket, { type: 'e2ee-ack', record: outcome.record });
+      await this.sendIfSessionLive(socket, () => ({
+        type: 'e2ee-ack',
+        record: outcome.record
+      }));
       const head = this.e2eeLedgerState?.latest;
       if (outcome.advanced && head) {
         await this.broadcast(
@@ -13153,32 +13216,21 @@ export class ProjectCollaborationRoom extends DurableObject {
    * Writes the room index plus whichever documents changed. Each document owns
    * a key, so no single value grows with history depth; `put` takes them as one
    * batch so the index never advertises a version its key is missing.
+   * `resolve` false is for a caller that already loaded the history and ran
+   * {@link resolveRoomInstance}, so the write follows its own checks with
+   * no read between.
    */
   private async persistRoomState(
-    dirtyHistoryVersions: ReadonlySet<number> = new Set()
+    dirtyHistoryVersions: ReadonlySet<number> = new Set(),
+    resolve = true
   ): Promise<void> {
-    if (this.historyVersions.length && !this.historyLoaded) {
-      await this.ensureDocumentHistory();
+    if (resolve) {
+      if (this.historyVersions.length && !this.historyLoaded) {
+        await this.ensureDocumentHistory();
+      }
+      await this.resolveRoomInstance();
     }
     const evicted = this.trimHistory();
-    // The first state stored for a project records which instance of it
-    // (migration 0056) the room serves. Fail closed: state is never stored,
-    // or acknowledged, without its instance once instances exist, since a
-    // delayed erasure of an earlier instance could not tell it apart.
-    if (this.projectId && !this.instanceId && this.roomEnv.DB) {
-      if (await isProjectInstanceReady(this.roomEnv.DB)) {
-        const instance = await projectInstanceId(
-          this.roomEnv.DB,
-          this.projectId
-        );
-        if (!instance) {
-          throw new ArtifactStorageError(
-            'This project could not be identified; its room keeps no state.'
-          );
-        }
-        this.instanceId = instance;
-      }
-    }
     const entries: Record<string, unknown> = {};
     for (const version of dirtyHistoryVersions) {
       const document = this.documentHistory.get(version);
@@ -13216,6 +13268,24 @@ export class ProjectCollaborationRoom extends DurableObject {
     if (evicted.length > 0) {
       await this.roomContext.storage.delete(evicted.map(historyKey));
     }
+  }
+
+  /**
+   * The first state stored for a project records which instance of it
+   * (migration 0056) the room serves. Fail closed: state is never stored,
+   * or acknowledged, without its instance once instances exist, since a
+   * delayed erasure of an earlier instance could not tell it apart.
+   */
+  private async resolveRoomInstance(): Promise<void> {
+    if (!this.projectId || this.instanceId || !this.roomEnv.DB) return;
+    if (!(await isProjectInstanceReady(this.roomEnv.DB))) return;
+    const instance = await projectInstanceId(this.roomEnv.DB, this.projectId);
+    if (!instance) {
+      throw new ArtifactStorageError(
+        'This project could not be identified; its room keeps no state.'
+      );
+    }
+    this.instanceId = instance;
   }
 
   /** Drops the oldest history entries, returning the versions to unlink. */
@@ -13488,6 +13558,14 @@ function checkPersistedSize(
         message: `Collaboration document is ${bytes} bytes; the room stores at most ${MAX_PERSISTED_DOCUMENT_BYTES}.`
       }
     : null;
+}
+
+/** One session's entry in the room's verdict cache: its user and token hash. */
+function sessionVerdictKey(
+  userId: UserId,
+  credential: E2eeRoomCredential
+): string {
+  return `${userId}\n${credential.table}:${credential.tokenHash}`;
 }
 
 /**
