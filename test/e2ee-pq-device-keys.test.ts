@@ -178,7 +178,10 @@ describe('per-device post-quantum keys', () => {
     ).rejects.toThrow(PqDeviceKeysError);
   });
 
-  it('asks the Keychain for a desktop device’s keys and keeps no seed in the WebView', async () => {
+  it('fails closed on a Keychain-backed device: no PQ keys it could not reopen, no announcement (#2619 review 3)', async () => {
+    // Until the host opens Seal 2 itself (wave 6C), a desktop device must
+    // neither make nor announce PQ keys: certified with them, it could not
+    // open K₂ after the switch.
     const keychain = fakeKeychain();
     const store = keychainDeviceStore(memoryDeviceStore(), keychain.host);
     const pairs = await createKeychainDeviceKeys(keychain.host)();
@@ -193,25 +196,36 @@ describe('per-device post-quantum keys', () => {
       approval: null
     };
     await store.saveDevice(device);
-    const ctx = context({ store, keychainHost: keychain.host });
-    const loaded = (await store.loadDevice(USER))!;
-    const record = await getOrCreatePqDeviceKeys(ctx, loaded);
-    expect(record.secret).toEqual({
-      kind: 'keychain',
-      keychainKeyId: expect.stringMatching(/^dk_/) as unknown
+    const publish = vi.fn(async () => ({}));
+    const ctx = context({
+      store,
+      keychainHost: keychain.host,
+      api: { publishPqKeyAnnouncement: publish }
     });
-    expect(JSON.stringify(record.secret)).not.toMatch(/seed/);
-    expect(keychain.calls.createPq).toBe(1);
-    await expect(openPqDeviceSeeds(record)).rejects.toThrow(/Keychain/);
-    // An older host without the post-quantum commands.
-    const old = { ...keychain.host };
-    delete old.createPq;
-    await expect(
-      getOrCreatePqDeviceKeys(
-        context({ store, keychainHost: old, pqKeys: memoryPqKeyStore() }),
-        loaded
-      )
-    ).rejects.toThrow(/Update the OpenZCAD app/);
+    const loaded = (await store.loadDevice(USER))!;
+    await expect(getOrCreatePqDeviceKeys(ctx, loaded)).rejects.toThrow(
+      /Keychain/
+    );
+    expect(keychain.calls.createPq).toBe(0);
+    expect(await ctx.pqKeys!.loadKeys(USER)).toBeNull();
+    // Listed and certified (what the announcement checks first).
+    const account = {
+      userId: USER,
+      generation: 1,
+      device: loaded,
+      deviceStatus: 'certified',
+      list: {
+        identityKeyHash: new Uint8Array(32),
+        devices: [
+          { deviceId: loaded.deviceId, signingKey: loaded.signingPublicKey }
+        ]
+      }
+    } as unknown as AccountView;
+    expect(await ensurePqDeviceKeys(ctx, account, { switched: false })).toEqual(
+      { kind: 'skipped', reason: 'keychain' }
+    );
+    expect(publish).not.toHaveBeenCalled();
+    expect(keychain.calls.createPq).toBe(0);
   });
 });
 

@@ -21,7 +21,6 @@ import type { StoredDevice } from './deviceStore';
 import type { PqDeviceRecipient } from './pqSwitch';
 import {
   keychainKeyIdOf,
-  tauriKeychainHost,
   type KeychainHost
 } from './keychainDeviceKeys';
 import {
@@ -62,6 +61,13 @@ export type PqDeviceContext = Pick<
 export interface DevicePqPublicKeys {
   readonly mlKemPublicKey: Bytes;
   readonly mlDsaPublicKey: Bytes;
+}
+
+/** A Keychain-backed device asked for PQ keys (see `createRecord`). */
+function keychainUnsupported(): PqDeviceKeysError {
+  return new PqDeviceKeysError(
+    'This Mac keeps its keys in the Keychain, and this version of OpenZCAD cannot use post-quantum keys there yet. Unlock it with your recovery key or a passkey.'
+  );
 }
 
 export class PqDeviceKeysError extends Error {
@@ -227,22 +233,10 @@ async function createRecord(
     announcedFor: null,
     createdAt: (ctx.now ?? Date.now)()
   };
-  const keyId = keychainKeyIdOf(device);
-  if (keyId !== null) {
-    const host = ctx.keychainHost ?? tauriKeychainHost;
-    if (!host.createPq)
-      throw new PqDeviceKeysError(
-        'Update the OpenZCAD app to add post-quantum keys to this device.'
-      );
-    // The host keeps seeds it already has, so a retry returns the same keys.
-    const keys = await host.createPq(keyId);
-    return {
-      ...base,
-      mlKemPublicKey: new Uint8Array(keys.mlKemPublicKey),
-      mlDsaPublicKey: new Uint8Array(keys.mlDsaPublicKey),
-      secret: { kind: 'keychain', keychainKeyId: keyId }
-    };
-  }
+  // Fail closed on the Keychain until the host opens Seal 2 itself (wave
+  // 6C): a desktop device certified with PQ keys this page cannot reopen
+  // would lose K₂ after the switch. It unlocks by recovery key or passkey.
+  if (keychainKeyIdOf(device) !== null) throw keychainUnsupported();
   const kem = await generateMlKem768KeyPair();
   const dsa = await generateMlDsa65KeyPair();
   try {
@@ -330,7 +324,12 @@ export type PqAnnouncementOutcome =
   | { readonly kind: 'unavailable'; readonly record: PqDeviceKeyRecord };
 
 export type PqAnnouncementSkip =
-  'no-device' | 'not-certified' | 'switched' | 'identity-changed';
+  | 'no-device'
+  | 'not-certified'
+  | 'switched'
+  | 'identity-changed'
+  /** A Keychain-backed desktop device: no PQ keys until wave 6C. */
+  | 'keychain';
 
 /**
  * Makes this device's PQ keys if needed and announces them (stage a). Only
@@ -373,6 +372,8 @@ export async function ensurePqDeviceKeys(
       toHex(current.signingPublicKey) !== toHex(device.signingPublicKey)
     )
       return { kind: 'skipped', reason: 'no-device' } as const;
+    if (keychainKeyIdOf(current) !== null)
+      return { kind: 'skipped', reason: 'keychain' } as const;
     const record = await getOrCreatePqDeviceKeys(ctx, current);
     const identity = toHex(account.list.identityKeyHash);
     if (record.announcedFor === identity)
