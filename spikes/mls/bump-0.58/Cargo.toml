@@ -1,0 +1,45 @@
+# mls-rs 0.56.0 -> 0.58.0 trial of the PRODUCTION crate sources, unchanged.
+# The production crate (packages/mls/crate) is not modified: this manifest
+# compiles its src/ against the target versions. Run from this directory:
+#   CARGO_BUILD_JOBS=1 cargo +1.96.0 test --target-dir target
+[package]
+name = "openzcad-mls"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+license = "Apache-2.0"
+
+[workspace]
+
+[lib]
+path = "../../../packages/mls/crate/src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+mls-rs = { version = "=0.58.0", default-features = false, features = [
+  "std",
+  "external_client",
+  "by_ref_proposal",
+  "custom_proposal",
+  "self_remove_proposal",
+  "psk",
+  "tree_index",
+] }
+mls-rs-core = { version = "=0.27.0", default-features = false, features = ["std"] }
+mls-rs-codec = "=0.7.1"  # 0.58.0 calls mls_decode_exhaustive (0.7.1) but declares ^0.7
+mls-rs-crypto-rustcrypto = { version = "=0.24.0", features = ["browser"] }
+wasm-bindgen = "=0.2.126"
+js-sys = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+zeroize = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = true

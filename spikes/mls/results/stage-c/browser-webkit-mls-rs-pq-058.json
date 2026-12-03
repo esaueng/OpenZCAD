@@ -1,0 +1,3203 @@
+{
+  "browser": "webkit",
+  "version": "27.2",
+  "host": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15",
+  "pkg": "mls-rs-pq-058",
+  "loadMs": 55,
+  "results": [
+    {
+      "id": "conformance",
+      "group": "provider",
+      "ok": true,
+      "problems": [],
+      "ms": 52,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 61442,
+        "tightened": false,
+        "steps": [
+          {
+            "name": "DeriveKeyPair matches draft-ietf-hpke-pq (rust-hpke)",
+            "ok": true,
+            "detail": "1249-byte public key, 32-byte seed"
+          },
+          {
+            "name": "provider seal → rust-hpke open (Base mode)",
+            "ok": true,
+            "detail": "1153-byte enc"
+          },
+          {
+            "name": "rust-hpke seal → provider open (Base mode)",
+            "ok": true,
+            "detail": "ok"
+          },
+          {
+            "name": "HPKE exporter agrees (external init path)",
+            "ok": true,
+            "detail": "ok"
+          },
+          {
+            "name": "tampering with either KEM half fails the open",
+            "ok": true,
+            "detail": "[(\"ML-KEM ciphertext\", true), (\"P-256 share\", true)]"
+          },
+          {
+            "name": "kem_public_key_validate",
+            "ok": true,
+            "detail": "[(\"valid key\", true), (\"P-256-only key refused\", true), (\"truncated key refused\", true), (\"off-curve P-256 half refused\", true)]"
+          },
+          {
+            "name": "classical suite 0x0002 unchanged in the same provider",
+            "ok": true,
+            "detail": "suites CipherSuite(2) / CipherSuite(61442)"
+          },
+          {
+            "name": "generic mls-rs-crypto-hpke derive differs (override needed)",
+            "ok": true,
+            "detail": "differs, as expected"
+          }
+        ],
+        "commit_create_ms": [],
+        "commit_process_ms": [],
+        "add_commit_ms": [],
+        "welcome_join_ms": [],
+        "external_commit_ms": [],
+        "sizes": {
+          "classical_hpke_kem_output": 65,
+          "hpke_kem_output": 1153,
+          "hpke_public_key": 1249,
+          "hpke_secret_key": 32
+        },
+        "epoch_checks": 0,
+        "exporter_sample": "",
+        "final_epoch": 0
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [],
+        "medianMs": {
+          "commitCreate": null,
+          "commitProcess": null,
+          "addCommitWithWelcome": null,
+          "welcomeJoin": null,
+          "externalCommit": null
+        },
+        "samples": {
+          "commitCreate": 0,
+          "commitProcess": 0,
+          "welcomeJoin": 0
+        },
+        "sizes": {
+          "classical_hpke_kem_output": 65,
+          "hpke_kem_output": 1153,
+          "hpke_public_key": 1249,
+          "hpke_secret_key": 32
+        },
+        "epochChecks": 0,
+        "finalEpoch": 0
+      }
+    },
+    {
+      "id": "main-classical",
+      "group": "scenario",
+      "ok": true,
+      "problems": [],
+      "ms": 980,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 2,
+        "tightened": false,
+        "steps": [
+          {
+            "name": "create + add A2 via Welcome",
+            "ok": true,
+            "detail": "epoch 1, 2 members agree"
+          },
+          {
+            "name": "add B1 with editor role",
+            "ok": true,
+            "detail": "epoch 2, 3 members agree"
+          },
+          {
+            "name": "Update proposal by B1, committed by A1",
+            "ok": true,
+            "detail": "epoch 3, 3 members agree"
+          },
+          {
+            "name": "timed path-only commits",
+            "ok": true,
+            "detail": "12 rounds"
+          },
+          {
+            "name": "timed Welcome joins",
+            "ok": true,
+            "detail": "epoch 25, 3 members agree"
+          },
+          {
+            "name": "policy: editor Add rejected",
+            "ok": true,
+            "detail": "both A devices rejected: MlsRulesError(AnyError(SpikeError(\"role Editor may not send proposal ProposalType(1)\")))"
+          },
+          {
+            "name": "policy: uncertified external commit rejected",
+            "ok": true,
+            "detail": "A1 rejected: IdentityProviderError(AnyError(SpikeError(\"device key is not certified for that user\")))"
+          },
+          {
+            "name": "conflicting commits, loser rebases",
+            "ok": true,
+            "detail": "from epoch 25: stale commit refused, rebased; epoch 27, 3 members agree"
+          },
+          {
+            "name": "state persisted, reloaded, commits again",
+            "ok": true,
+            "detail": "4297 B complete device state; signing key restored from sealed state; epoch 28, 3 members agree"
+          },
+          {
+            "name": "external-commit rejoin of wiped A2",
+            "ok": true,
+            "detail": "epoch 29, 3 members agree"
+          },
+          {
+            "name": "remove A2",
+            "ok": true,
+            "detail": "removal seen by A2: true; epoch 31, 2 members agree"
+          },
+          {
+            "name": "B self-removal (SelfRemove)",
+            "ok": true,
+            "detail": "SelfRemove committed; B1 processed: true; epoch 32, 1 members agree"
+          }
+        ],
+        "commit_create_ms": [
+          18,
+          17,
+          18,
+          12,
+          15,
+          15,
+          13,
+          17,
+          15,
+          12,
+          16,
+          16,
+          12
+        ],
+        "commit_process_ms": [
+          11,
+          9,
+          7,
+          7,
+          5,
+          6,
+          6,
+          6,
+          5,
+          7,
+          5,
+          7,
+          5,
+          5,
+          5,
+          6,
+          6,
+          7,
+          5,
+          5,
+          5,
+          6,
+          5,
+          7,
+          5,
+          5,
+          5,
+          8,
+          6,
+          5,
+          4,
+          5,
+          5,
+          4,
+          4,
+          5,
+          5,
+          4,
+          4,
+          6,
+          5,
+          4,
+          3,
+          7,
+          7,
+          6,
+          6,
+          6,
+          5,
+          5,
+          5,
+          7,
+          5,
+          5,
+          5,
+          4,
+          3
+        ],
+        "add_commit_ms": [
+          18,
+          20,
+          21,
+          16,
+          13,
+          13,
+          16
+        ],
+        "welcome_join_ms": [
+          8,
+          9,
+          6,
+          6,
+          6,
+          6,
+          9
+        ],
+        "external_commit_ms": [
+          20
+        ],
+        "sizes": {
+          "commit_path_only": 734,
+          "group_info_with_external_pub": 1550,
+          "key_package": 475,
+          "signature_secret_key": 32,
+          "state_a1_1_member": 2629,
+          "state_a1_3_members": 4297,
+          "welcome_1_joiner": 1213,
+          "welcome_4_member_group": 2015
+        },
+        "epoch_checks": 26,
+        "exporter_sample": "17d68e45e530171b",
+        "final_epoch": 32
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [],
+        "medianMs": {
+          "commitCreate": 15,
+          "commitProcess": 5,
+          "addCommitWithWelcome": 16,
+          "welcomeJoin": 6,
+          "externalCommit": 20
+        },
+        "samples": {
+          "commitCreate": 13,
+          "commitProcess": 57,
+          "welcomeJoin": 7
+        },
+        "sizes": {
+          "commit_path_only": 734,
+          "group_info_with_external_pub": 1550,
+          "key_package": 475,
+          "signature_secret_key": 32,
+          "state_a1_1_member": 2629,
+          "state_a1_3_members": 4297,
+          "welcome_1_joiner": 1213,
+          "welcome_4_member_group": 2015
+        },
+        "epochChecks": 26,
+        "finalEpoch": 32
+      }
+    },
+    {
+      "id": "rejoin-classical",
+      "group": "scenario",
+      "ok": true,
+      "problems": [],
+      "ms": 454,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 2,
+        "tightened": false,
+        "steps": [
+          {
+            "name": "rejoin: wiped sole member",
+            "ok": true,
+            "detail": "rejoined with PSK of epoch 1; 1 member(s); now epoch 3"
+          },
+          {
+            "name": "library: resumption PSK in an external Commit",
+            "ok": true,
+            "detail": "not possible: ExternalCommitBuilder takes only external PSK ids"
+          },
+          {
+            "name": "rejoin refused: revoked device with a fresh PSK",
+            "ok": true,
+            "detail": "A1 rejected: MlsRulesError(AnyError(SpikeError(\"credential revoked\")))"
+          },
+          {
+            "name": "rejoin refused: PSK older than the user's newest revocation",
+            "ok": true,
+            "detail": "A1 rejected: MlsRulesError(AnyError(SpikeError(\"PSK epoch 2 before newest revocation 3\")))"
+          },
+          {
+            "name": "rejoin accepted: unrevoked device, PSK inside the window",
+            "ok": true,
+            "detail": "PSK of epoch 5 at epoch 6; receiver signer and retained PSKs restored from sealed state; epoch 7, 3 members agree"
+          },
+          {
+            "name": "rejoin refused: PSK outside the retention window",
+            "ok": true,
+            "detail": "A1 rejected: MlsRulesError(AnyError(SpikeError(\"PSK epoch 7 outside the 4-epoch window (now 12)\")))"
+          },
+          {
+            "name": "rejoin refused: PSK from before the member's role change",
+            "ok": true,
+            "detail": "A1 rejected: MlsRulesError(AnyError(SpikeError(\"PSK epoch 12 before role change 13\")))"
+          },
+          {
+            "name": "rejoin refused: removed member, PSK from before removal",
+            "ok": true,
+            "detail": "A1 rejected: MlsRulesError(AnyError(SpikeError(\"identity not listed in the roles extension\")))"
+          }
+        ],
+        "commit_create_ms": [],
+        "commit_process_ms": [
+          6,
+          5,
+          5,
+          5,
+          5,
+          3,
+          4,
+          3,
+          4,
+          3,
+          4,
+          3,
+          3,
+          3,
+          4
+        ],
+        "add_commit_ms": [],
+        "welcome_join_ms": [],
+        "external_commit_ms": [
+          36
+        ],
+        "sizes": {
+          "retained_rejoin_psks": 5,
+          "state_a1_rejoin_receiver": 3795
+        },
+        "epoch_checks": 1,
+        "exporter_sample": "ad9e8390018a69e8",
+        "final_epoch": 15
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [],
+        "medianMs": {
+          "commitCreate": null,
+          "commitProcess": 4,
+          "addCommitWithWelcome": null,
+          "welcomeJoin": null,
+          "externalCommit": 36
+        },
+        "samples": {
+          "commitCreate": 0,
+          "commitProcess": 15,
+          "welcomeJoin": 0
+        },
+        "sizes": {
+          "retained_rejoin_psks": 5,
+          "state_a1_rejoin_receiver": 3795
+        },
+        "epochChecks": 1,
+        "finalEpoch": 15
+      }
+    },
+    {
+      "id": "main-classical-tightened",
+      "group": "scenario",
+      "ok": true,
+      "problems": [],
+      "ms": 844,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 2,
+        "tightened": true,
+        "steps": [
+          {
+            "name": "create + add A2 via Welcome",
+            "ok": true,
+            "detail": "epoch 1, 2 members agree"
+          },
+          {
+            "name": "add B1 with editor role",
+            "ok": true,
+            "detail": "epoch 2, 3 members agree"
+          },
+          {
+            "name": "Update proposal by B1, committed by A1",
+            "ok": true,
+            "detail": "epoch 3, 3 members agree"
+          },
+          {
+            "name": "timed path-only commits",
+            "ok": true,
+            "detail": "12 rounds"
+          },
+          {
+            "name": "timed Welcome joins",
+            "ok": true,
+            "detail": "epoch 25, 3 members agree"
+          },
+          {
+            "name": "policy: editor Add rejected",
+            "ok": true,
+            "detail": "both A devices rejected: MlsRulesError(AnyError(SpikeError(\"role Editor may not send proposal ProposalType(1)\")))"
+          },
+          {
+            "name": "policy: uncertified external commit rejected",
+            "ok": true,
+            "detail": "A1 rejected: IdentityProviderError(AnyError(SpikeError(\"device key is not certified for that user\")))"
+          },
+          {
+            "name": "conflicting commits, loser rebases",
+            "ok": true,
+            "detail": "from epoch 25: stale commit refused, rebased; epoch 27, 3 members agree"
+          },
+          {
+            "name": "state persisted, reloaded, commits again",
+            "ok": true,
+            "detail": "4299 B complete device state; signing key restored from sealed state; epoch 28, 3 members agree"
+          },
+          {
+            "name": "external-commit rejoin of wiped A2",
+            "ok": true,
+            "detail": "epoch 29, 3 members agree"
+          },
+          {
+            "name": "remove A2",
+            "ok": true,
+            "detail": "removal seen by A2: true; epoch 31, 2 members agree"
+          },
+          {
+            "name": "B self-removal (SelfRemove)",
+            "ok": true,
+            "detail": "SelfRemove committed; B1 processed: true; epoch 32, 1 members agree"
+          }
+        ],
+        "commit_create_ms": [
+          17,
+          15,
+          16,
+          11,
+          15,
+          15,
+          12,
+          12,
+          10,
+          8,
+          10,
+          12,
+          7
+        ],
+        "commit_process_ms": [
+          9,
+          7,
+          7,
+          6,
+          5,
+          6,
+          5,
+          5,
+          5,
+          6,
+          5,
+          6,
+          5,
+          5,
+          4,
+          4,
+          3,
+          4,
+          3,
+          3,
+          3,
+          4,
+          4,
+          4,
+          3,
+          4,
+          3,
+          6,
+          5,
+          4,
+          3,
+          7,
+          6,
+          4,
+          3,
+          5,
+          5,
+          4,
+          3,
+          5,
+          5,
+          4,
+          3,
+          5,
+          5,
+          4,
+          3,
+          6,
+          5,
+          5,
+          5,
+          6,
+          5,
+          6,
+          5,
+          4,
+          4
+        ],
+        "add_commit_ms": [
+          14,
+          18,
+          13,
+          13,
+          13,
+          13,
+          14
+        ],
+        "welcome_join_ms": [
+          6,
+          7,
+          6,
+          7,
+          6,
+          6,
+          7
+        ],
+        "external_commit_ms": [
+          22
+        ],
+        "sizes": {
+          "commit_path_only": 734,
+          "group_info_with_external_pub": 1553,
+          "key_package": 476,
+          "signature_secret_key": 32,
+          "state_a1_1_member": 2629,
+          "state_a1_3_members": 4299,
+          "welcome_1_joiner": 1212,
+          "welcome_4_member_group": 2016
+        },
+        "epoch_checks": 26,
+        "exporter_sample": "c358479004d09ae9",
+        "final_epoch": 32
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [],
+        "medianMs": {
+          "commitCreate": 12,
+          "commitProcess": 5,
+          "addCommitWithWelcome": 13,
+          "welcomeJoin": 6,
+          "externalCommit": 22
+        },
+        "samples": {
+          "commitCreate": 13,
+          "commitProcess": 57,
+          "welcomeJoin": 7
+        },
+        "sizes": {
+          "commit_path_only": 734,
+          "group_info_with_external_pub": 1553,
+          "key_package": 476,
+          "signature_secret_key": 32,
+          "state_a1_1_member": 2629,
+          "state_a1_3_members": 4299,
+          "welcome_1_joiner": 1212,
+          "welcome_4_member_group": 2016
+        },
+        "epochChecks": 26,
+        "finalEpoch": 32
+      }
+    },
+    {
+      "id": "rejoin-classical-tightened",
+      "group": "scenario",
+      "ok": true,
+      "problems": [],
+      "ms": 426,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 2,
+        "tightened": true,
+        "steps": [
+          {
+            "name": "rejoin: wiped sole member",
+            "ok": true,
+            "detail": "rejoined with PSK of epoch 1; 1 member(s); now epoch 3"
+          },
+          {
+            "name": "library: resumption PSK in an external Commit",
+            "ok": true,
+            "detail": "not possible: ExternalCommitBuilder takes only external PSK ids"
+          },
+          {
+            "name": "rejoin refused: revoked device with a fresh PSK",
+            "ok": true,
+            "detail": "A1 rejected: MlsRulesError(AnyError(SpikeError(\"credential revoked\")))"
+          },
+          {
+            "name": "rejoin refused: PSK older than the user's newest revocation",
+            "ok": true,
+            "detail": "A1 rejected: MlsRulesError(AnyError(SpikeError(\"PSK epoch 2 before newest revocation 3\")))"
+          },
+          {
+            "name": "rejoin accepted: unrevoked device, PSK inside the window",
+            "ok": true,
+            "detail": "PSK of epoch 5 at epoch 6; receiver signer and retained PSKs restored from sealed state; epoch 7, 3 members agree"
+          },
+          {
+            "name": "rejoin refused: PSK outside the retention window",
+            "ok": true,
+            "detail": "A1 rejected: MlsRulesError(AnyError(SpikeError(\"PSK epoch 7 outside the 4-epoch window (now 12)\")))"
+          },
+          {
+            "name": "rejoin refused: PSK from before the member's role change",
+            "ok": true,
+            "detail": "A1 rejected: MlsRulesError(AnyError(SpikeError(\"PSK epoch 12 before role change 13\")))"
+          },
+          {
+            "name": "rejoin refused: removed member, PSK from before removal",
+            "ok": true,
+            "detail": "A1 rejected: MlsRulesError(AnyError(SpikeError(\"identity not listed in the roles extension\")))"
+          }
+        ],
+        "commit_create_ms": [],
+        "commit_process_ms": [
+          4,
+          3,
+          3,
+          4,
+          3,
+          4,
+          3,
+          3,
+          4,
+          4,
+          5,
+          5,
+          5,
+          5,
+          3
+        ],
+        "add_commit_ms": [],
+        "welcome_join_ms": [],
+        "external_commit_ms": [
+          40
+        ],
+        "sizes": {
+          "retained_rejoin_psks": 5,
+          "state_a1_rejoin_receiver": 3793
+        },
+        "epoch_checks": 1,
+        "exporter_sample": "f03a50137091d6ba",
+        "final_epoch": 15
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [],
+        "medianMs": {
+          "commitCreate": null,
+          "commitProcess": 4,
+          "addCommitWithWelcome": null,
+          "welcomeJoin": null,
+          "externalCommit": 40
+        },
+        "samples": {
+          "commitCreate": 0,
+          "commitProcess": 15,
+          "welcomeJoin": 0
+        },
+        "sizes": {
+          "retained_rejoin_psks": 5,
+          "state_a1_rejoin_receiver": 3793
+        },
+        "epochChecks": 1,
+        "finalEpoch": 15
+      }
+    },
+    {
+      "id": "main-pq",
+      "group": "scenario",
+      "ok": true,
+      "problems": [],
+      "ms": 1112,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 61442,
+        "tightened": false,
+        "steps": [
+          {
+            "name": "create + add A2 via Welcome",
+            "ok": true,
+            "detail": "epoch 1, 2 members agree"
+          },
+          {
+            "name": "add B1 with editor role",
+            "ok": true,
+            "detail": "epoch 2, 3 members agree"
+          },
+          {
+            "name": "Update proposal by B1, committed by A1",
+            "ok": true,
+            "detail": "epoch 3, 3 members agree"
+          },
+          {
+            "name": "timed path-only commits",
+            "ok": true,
+            "detail": "12 rounds"
+          },
+          {
+            "name": "timed Welcome joins",
+            "ok": true,
+            "detail": "epoch 25, 3 members agree"
+          },
+          {
+            "name": "policy: editor Add rejected",
+            "ok": true,
+            "detail": "both A devices rejected: MlsRulesError(AnyError(SpikeError(\"role Editor may not send proposal ProposalType(1)\")))"
+          },
+          {
+            "name": "policy: uncertified external commit rejected",
+            "ok": true,
+            "detail": "A1 rejected: IdentityProviderError(AnyError(SpikeError(\"device key is not certified for that user\")))"
+          },
+          {
+            "name": "conflicting commits, loser rebases",
+            "ok": true,
+            "detail": "from epoch 25: stale commit refused, rebased; epoch 27, 3 members agree"
+          },
+          {
+            "name": "state persisted, reloaded, commits again",
+            "ok": true,
+            "detail": "27011 B complete device state; signing key restored from sealed state; epoch 28, 3 members agree"
+          },
+          {
+            "name": "external-commit rejoin of wiped A2",
+            "ok": true,
+            "detail": "epoch 29, 3 members agree"
+          },
+          {
+            "name": "remove A2",
+            "ok": true,
+            "detail": "removal seen by A2: true; epoch 31, 2 members agree"
+          },
+          {
+            "name": "B self-removal (SelfRemove)",
+            "ok": true,
+            "detail": "SelfRemove committed; B1 processed: true; epoch 32, 1 members agree"
+          }
+        ],
+        "commit_create_ms": [
+          15,
+          13,
+          13,
+          9,
+          12,
+          13,
+          10,
+          15,
+          19,
+          15,
+          13,
+          13,
+          12
+        ],
+        "commit_process_ms": [
+          10,
+          8,
+          6,
+          7,
+          5,
+          7,
+          6,
+          6,
+          6,
+          7,
+          6,
+          7,
+          6,
+          7,
+          6,
+          11,
+          9,
+          11,
+          9,
+          9,
+          8,
+          7,
+          7,
+          7,
+          6,
+          6,
+          6,
+          10,
+          8,
+          7,
+          6,
+          11,
+          9,
+          7,
+          6,
+          10,
+          7,
+          10,
+          6,
+          13,
+          12,
+          6,
+          6,
+          9,
+          7,
+          7,
+          6,
+          7,
+          7,
+          6,
+          6,
+          11,
+          9,
+          16,
+          15,
+          5,
+          6
+        ],
+        "add_commit_ms": [
+          13,
+          16,
+          20,
+          17,
+          16,
+          16,
+          16
+        ],
+        "welcome_join_ms": [
+          7,
+          9,
+          14,
+          10,
+          9,
+          13,
+          9
+        ],
+        "external_commit_ms": [
+          32
+        ],
+        "sizes": {
+          "commit_path_only": 7499,
+          "group_info_with_external_pub": 18592,
+          "key_package": 6152,
+          "signature_secret_key": 32,
+          "state_a1_1_member": 11615,
+          "state_a1_3_members": 27011,
+          "welcome_1_joiner": 12470,
+          "welcome_4_member_group": 23455
+        },
+        "epoch_checks": 26,
+        "exporter_sample": "18c5614f638961ce",
+        "final_epoch": 32
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [],
+        "medianMs": {
+          "commitCreate": 13,
+          "commitProcess": 7,
+          "addCommitWithWelcome": 16,
+          "welcomeJoin": 9,
+          "externalCommit": 32
+        },
+        "samples": {
+          "commitCreate": 13,
+          "commitProcess": 57,
+          "welcomeJoin": 7
+        },
+        "sizes": {
+          "commit_path_only": 7499,
+          "group_info_with_external_pub": 18592,
+          "key_package": 6152,
+          "signature_secret_key": 32,
+          "state_a1_1_member": 11615,
+          "state_a1_3_members": 27011,
+          "welcome_1_joiner": 12470,
+          "welcome_4_member_group": 23455
+        },
+        "epochChecks": 26,
+        "finalEpoch": 32
+      }
+    },
+    {
+      "id": "rejoin-pq",
+      "group": "scenario",
+      "ok": true,
+      "problems": [],
+      "ms": 648,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 61442,
+        "tightened": false,
+        "steps": [
+          {
+            "name": "rejoin: wiped sole member",
+            "ok": true,
+            "detail": "rejoined with PSK of epoch 1; 1 member(s); now epoch 3"
+          },
+          {
+            "name": "library: resumption PSK in an external Commit",
+            "ok": true,
+            "detail": "not possible: ExternalCommitBuilder takes only external PSK ids"
+          },
+          {
+            "name": "rejoin refused: revoked device with a fresh PSK",
+            "ok": true,
+            "detail": "A1 rejected: MlsRulesError(AnyError(SpikeError(\"credential revoked\")))"
+          },
+          {
+            "name": "rejoin refused: PSK older than the user's newest revocation",
+            "ok": true,
+            "detail": "A1 rejected: MlsRulesError(AnyError(SpikeError(\"PSK epoch 2 before newest revocation 3\")))"
+          },
+          {
+            "name": "rejoin accepted: unrevoked device, PSK inside the window",
+            "ok": true,
+            "detail": "PSK of epoch 5 at epoch 6; receiver signer and retained PSKs restored from sealed state; epoch 7, 3 members agree"
+          },
+          {
+            "name": "rejoin refused: PSK outside the retention window",
+            "ok": true,
+            "detail": "A1 rejected: MlsRulesError(AnyError(SpikeError(\"PSK epoch 7 outside the 4-epoch window (now 12)\")))"
+          },
+          {
+            "name": "rejoin refused: PSK from before the member's role change",
+            "ok": true,
+            "detail": "A1 rejected: MlsRulesError(AnyError(SpikeError(\"PSK epoch 12 before role change 13\")))"
+          },
+          {
+            "name": "rejoin refused: removed member, PSK from before removal",
+            "ok": true,
+            "detail": "A1 rejected: MlsRulesError(AnyError(SpikeError(\"identity not listed in the roles extension\")))"
+          }
+        ],
+        "commit_create_ms": [],
+        "commit_process_ms": [
+          7,
+          7,
+          7,
+          9,
+          8,
+          9,
+          9,
+          9,
+          10,
+          8,
+          5,
+          6,
+          6,
+          6,
+          9
+        ],
+        "add_commit_ms": [],
+        "welcome_join_ms": [],
+        "external_commit_ms": [
+          58
+        ],
+        "sizes": {
+          "retained_rejoin_psks": 5,
+          "state_a1_rejoin_receiver": 19642
+        },
+        "epoch_checks": 1,
+        "exporter_sample": "eadad4940dabc10d",
+        "final_epoch": 15
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [],
+        "medianMs": {
+          "commitCreate": null,
+          "commitProcess": 8,
+          "addCommitWithWelcome": null,
+          "welcomeJoin": null,
+          "externalCommit": 58
+        },
+        "samples": {
+          "commitCreate": 0,
+          "commitProcess": 15,
+          "welcomeJoin": 0
+        },
+        "sizes": {
+          "retained_rejoin_psks": 5,
+          "state_a1_rejoin_receiver": 19642
+        },
+        "epochChecks": 1,
+        "finalEpoch": 15
+      }
+    },
+    {
+      "id": "main-pq-tightened",
+      "group": "scenario",
+      "ok": true,
+      "problems": [],
+      "ms": 1082,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 61442,
+        "tightened": true,
+        "steps": [
+          {
+            "name": "create + add A2 via Welcome",
+            "ok": true,
+            "detail": "epoch 1, 2 members agree"
+          },
+          {
+            "name": "add B1 with editor role",
+            "ok": true,
+            "detail": "epoch 2, 3 members agree"
+          },
+          {
+            "name": "PQ policy: by-reference Update refused",
+            "ok": true,
+            "detail": "refused: MlsRulesError(AnyError(SpikeError(\"PQ policy: proposal ProposalType(2) by reference is refused in a PQ group\"))); epoch 3, 3 members agree"
+          },
+          {
+            "name": "timed path-only commits",
+            "ok": true,
+            "detail": "12 rounds"
+          },
+          {
+            "name": "timed Welcome joins",
+            "ok": true,
+            "detail": "epoch 25, 3 members agree"
+          },
+          {
+            "name": "policy: editor Add rejected",
+            "ok": true,
+            "detail": "both A devices rejected: MlsRulesError(AnyError(SpikeError(\"role Editor may not send proposal ProposalType(1)\")))"
+          },
+          {
+            "name": "policy: uncertified external commit rejected",
+            "ok": true,
+            "detail": "A1 rejected: IdentityProviderError(AnyError(SpikeError(\"device key is not certified for that user\")))"
+          },
+          {
+            "name": "conflicting commits, loser rebases",
+            "ok": true,
+            "detail": "from epoch 25: stale commit refused, rebased; epoch 27, 3 members agree"
+          },
+          {
+            "name": "state persisted, reloaded, commits again",
+            "ok": true,
+            "detail": "27010 B complete device state; signing key restored from sealed state; epoch 28, 3 members agree"
+          },
+          {
+            "name": "external-commit rejoin of wiped A2",
+            "ok": true,
+            "detail": "epoch 29, 3 members agree"
+          },
+          {
+            "name": "remove A2",
+            "ok": true,
+            "detail": "removal seen by A2: true; epoch 31, 2 members agree"
+          },
+          {
+            "name": "B self-removal (SelfRemove)",
+            "ok": true,
+            "detail": "SelfRemove committed; B1 processed: true; epoch 32, 1 members agree"
+          }
+        ],
+        "commit_create_ms": [
+          13,
+          14,
+          12,
+          12,
+          12,
+          9,
+          12,
+          12,
+          9,
+          12,
+          11,
+          9
+        ],
+        "commit_process_ms": [
+          9,
+          7,
+          6,
+          7,
+          6,
+          10,
+          9,
+          6,
+          6,
+          7,
+          5,
+          7,
+          6,
+          6,
+          6,
+          10,
+          6,
+          7,
+          6,
+          6,
+          5,
+          7,
+          6,
+          7,
+          6,
+          6,
+          6,
+          9,
+          9,
+          7,
+          6,
+          8,
+          8,
+          7,
+          9,
+          14,
+          12,
+          11,
+          9,
+          8,
+          8,
+          7,
+          6,
+          9,
+          8,
+          7,
+          6,
+          7,
+          5,
+          5,
+          6,
+          11,
+          9,
+          16,
+          15,
+          9,
+          9
+        ],
+        "add_commit_ms": [
+          11,
+          14,
+          16,
+          15,
+          25,
+          15,
+          17
+        ],
+        "welcome_join_ms": [
+          6,
+          8,
+          8,
+          9,
+          14,
+          10,
+          10
+        ],
+        "external_commit_ms": [
+          31
+        ],
+        "sizes": {
+          "commit_path_only": 7499,
+          "group_info_with_external_pub": 18588,
+          "key_package": 6153,
+          "signature_secret_key": 32,
+          "state_a1_1_member": 11614,
+          "state_a1_3_members": 27010,
+          "welcome_1_joiner": 12474,
+          "welcome_4_member_group": 23455
+        },
+        "epoch_checks": 26,
+        "exporter_sample": "0e7cebe4b25293b2",
+        "final_epoch": 32
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [],
+        "medianMs": {
+          "commitCreate": 12,
+          "commitProcess": 7,
+          "addCommitWithWelcome": 15,
+          "welcomeJoin": 9,
+          "externalCommit": 31
+        },
+        "samples": {
+          "commitCreate": 12,
+          "commitProcess": 57,
+          "welcomeJoin": 7
+        },
+        "sizes": {
+          "commit_path_only": 7499,
+          "group_info_with_external_pub": 18588,
+          "key_package": 6153,
+          "signature_secret_key": 32,
+          "state_a1_1_member": 11614,
+          "state_a1_3_members": 27010,
+          "welcome_1_joiner": 12474,
+          "welcome_4_member_group": 23455
+        },
+        "epochChecks": 26,
+        "finalEpoch": 32
+      }
+    },
+    {
+      "id": "rejoin-pq-tightened",
+      "group": "scenario",
+      "ok": true,
+      "problems": [],
+      "ms": 574,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 61442,
+        "tightened": true,
+        "steps": [
+          {
+            "name": "rejoin: wiped sole member",
+            "ok": true,
+            "detail": "rejoined with PSK of epoch 1; 1 member(s); now epoch 3"
+          },
+          {
+            "name": "library: resumption PSK in an external Commit",
+            "ok": true,
+            "detail": "not possible: ExternalCommitBuilder takes only external PSK ids"
+          },
+          {
+            "name": "rejoin refused: revoked device with a fresh PSK",
+            "ok": true,
+            "detail": "A1 rejected: MlsRulesError(AnyError(SpikeError(\"credential revoked\")))"
+          },
+          {
+            "name": "rejoin refused: PSK older than the user's newest revocation",
+            "ok": true,
+            "detail": "A1 rejected: MlsRulesError(AnyError(SpikeError(\"PSK epoch 2 before newest revocation 3\")))"
+          },
+          {
+            "name": "rejoin accepted: unrevoked device, PSK inside the window",
+            "ok": true,
+            "detail": "PSK of epoch 5 at epoch 6; receiver signer and retained PSKs restored from sealed state; epoch 7, 3 members agree"
+          },
+          {
+            "name": "rejoin refused: PSK outside the retention window",
+            "ok": true,
+            "detail": "A1 rejected: MlsRulesError(AnyError(SpikeError(\"PSK epoch 7 outside the 4-epoch window (now 12)\")))"
+          },
+          {
+            "name": "rejoin refused: PSK from before the member's role change",
+            "ok": true,
+            "detail": "A1 rejected: MlsRulesError(AnyError(SpikeError(\"PSK epoch 12 before role change 13\")))"
+          },
+          {
+            "name": "rejoin refused: removed member, PSK from before removal",
+            "ok": true,
+            "detail": "A1 rejected: MlsRulesError(AnyError(SpikeError(\"identity not listed in the roles extension\")))"
+          }
+        ],
+        "commit_create_ms": [],
+        "commit_process_ms": [
+          10,
+          9,
+          10,
+          10,
+          9,
+          7,
+          6,
+          5,
+          7,
+          6,
+          6,
+          6,
+          6,
+          5,
+          5
+        ],
+        "add_commit_ms": [],
+        "welcome_join_ms": [],
+        "external_commit_ms": [
+          43
+        ],
+        "sizes": {
+          "retained_rejoin_psks": 5,
+          "state_a1_rejoin_receiver": 19638
+        },
+        "epoch_checks": 1,
+        "exporter_sample": "94213e75b40b54aa",
+        "final_epoch": 15
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [],
+        "medianMs": {
+          "commitCreate": null,
+          "commitProcess": 6,
+          "addCommitWithWelcome": null,
+          "welcomeJoin": null,
+          "externalCommit": 43
+        },
+        "samples": {
+          "commitCreate": 0,
+          "commitProcess": 15,
+          "welcomeJoin": 0
+        },
+        "sizes": {
+          "retained_rejoin_psks": 5,
+          "state_a1_rejoin_receiver": 19638
+        },
+        "epochChecks": 1,
+        "finalEpoch": 15
+      }
+    },
+    {
+      "id": "reinit-dense-4",
+      "group": "reinit",
+      "note": "4 leaves, no blank leaf",
+      "ok": true,
+      "problems": [],
+      "ms": 212,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 2,
+        "tightened": true,
+        "steps": [
+          {
+            "name": "classical group formed",
+            "ok": true,
+            "detail": "4 leaves, suite 0x0002; epoch 1, 4 members agree"
+          },
+          {
+            "name": "pre-ReInit removal Commit",
+            "ok": true,
+            "detail": "removed leaves []; old tree: 4 members in 4 leaves (0 blank)"
+          },
+          {
+            "name": "ReInit committed in the old group",
+            "ok": true,
+            "detail": "2 online members saw CommitEffect::ReInit"
+          },
+          {
+            "name": "owner creates the PQ group from the reinit",
+            "ok": true,
+            "detail": "suite 0xf002, epoch 1, 4 members in 4 leaves (old tree: 4 members in 4 leaves)"
+          },
+          {
+            "name": "online members join by the reinit Welcome",
+            "ok": true,
+            "detail": "2 joined; []"
+          },
+          {
+            "name": "offline device returns and joins with its last-resort KeyPackage",
+            "ok": true,
+            "detail": "saw ReInit: true; joined with the last-resort KeyPackage"
+          },
+          {
+            "name": "PQ group agreement",
+            "ok": true,
+            "detail": "epoch 1, 4 members agree"
+          },
+          {
+            "name": "PQ Commit after the transition",
+            "ok": true,
+            "detail": "epoch 2, 4 members agree"
+          }
+        ],
+        "commit_create_ms": [],
+        "commit_process_ms": [],
+        "add_commit_ms": [
+          24
+        ],
+        "welcome_join_ms": [
+          10,
+          9
+        ],
+        "external_commit_ms": [],
+        "sizes": {
+          "new_tree_leaf_span": 4,
+          "old_tree_leaf_span": 4,
+          "old_tree_occupied_leaves": 4,
+          "pq_key_package": 6155,
+          "pq_key_package_last_resort": 6155,
+          "pq_path_commit": 11165,
+          "reinit_commit": 1145,
+          "reinit_welcome": 26267
+        },
+        "epoch_checks": 3,
+        "exporter_sample": "dc4da0508dd3eb58",
+        "final_epoch": 2
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [],
+        "medianMs": {
+          "commitCreate": null,
+          "commitProcess": null,
+          "addCommitWithWelcome": 24,
+          "welcomeJoin": 9.5,
+          "externalCommit": null
+        },
+        "samples": {
+          "commitCreate": 0,
+          "commitProcess": 0,
+          "welcomeJoin": 2
+        },
+        "sizes": {
+          "new_tree_leaf_span": 4,
+          "old_tree_leaf_span": 4,
+          "old_tree_occupied_leaves": 4,
+          "pq_key_package": 6155,
+          "pq_key_package_last_resort": 6155,
+          "pq_path_commit": 11165,
+          "reinit_commit": 1145,
+          "reinit_welcome": 26267
+        },
+        "epochChecks": 3,
+        "finalEpoch": 2
+      }
+    },
+    {
+      "id": "reinit-blank-right-5",
+      "group": "reinit",
+      "note": "5 leaves, rightmost removed: trailing blank trimmed",
+      "ok": true,
+      "problems": [],
+      "ms": 257,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 2,
+        "tightened": true,
+        "steps": [
+          {
+            "name": "classical group formed",
+            "ok": true,
+            "detail": "5 leaves, suite 0x0002; epoch 1, 5 members agree"
+          },
+          {
+            "name": "pre-ReInit removal Commit",
+            "ok": true,
+            "detail": "removed leaves [4]; old tree: 4 members in 4 leaves (0 blank)"
+          },
+          {
+            "name": "ReInit committed in the old group",
+            "ok": true,
+            "detail": "2 online members saw CommitEffect::ReInit"
+          },
+          {
+            "name": "owner creates the PQ group from the reinit",
+            "ok": true,
+            "detail": "suite 0xf002, epoch 1, 4 members in 4 leaves (old tree: 4 members in 4 leaves)"
+          },
+          {
+            "name": "online members join by the reinit Welcome",
+            "ok": true,
+            "detail": "2 joined; []"
+          },
+          {
+            "name": "offline device returns and joins with its last-resort KeyPackage",
+            "ok": true,
+            "detail": "saw ReInit: true; joined with the last-resort KeyPackage"
+          },
+          {
+            "name": "PQ group agreement",
+            "ok": true,
+            "detail": "epoch 1, 4 members agree"
+          },
+          {
+            "name": "PQ Commit after the transition",
+            "ok": true,
+            "detail": "epoch 2, 4 members agree"
+          }
+        ],
+        "commit_create_ms": [],
+        "commit_process_ms": [],
+        "add_commit_ms": [
+          27
+        ],
+        "welcome_join_ms": [
+          10,
+          10
+        ],
+        "external_commit_ms": [],
+        "sizes": {
+          "new_tree_leaf_span": 4,
+          "old_tree_leaf_span": 4,
+          "old_tree_occupied_leaves": 4,
+          "pq_key_package": 6153,
+          "pq_key_package_last_resort": 6156,
+          "pq_path_commit": 11164,
+          "reinit_commit": 1155,
+          "reinit_welcome": 26279
+        },
+        "epoch_checks": 3,
+        "exporter_sample": "36a19184c742bafa",
+        "final_epoch": 2
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [],
+        "medianMs": {
+          "commitCreate": null,
+          "commitProcess": null,
+          "addCommitWithWelcome": 27,
+          "welcomeJoin": 10,
+          "externalCommit": null
+        },
+        "samples": {
+          "commitCreate": 0,
+          "commitProcess": 0,
+          "welcomeJoin": 2
+        },
+        "sizes": {
+          "new_tree_leaf_span": 4,
+          "old_tree_leaf_span": 4,
+          "old_tree_occupied_leaves": 4,
+          "pq_key_package": 6153,
+          "pq_key_package_last_resort": 6156,
+          "pq_path_commit": 11164,
+          "reinit_commit": 1155,
+          "reinit_welcome": 26279
+        },
+        "epochChecks": 3,
+        "finalEpoch": 2
+      }
+    },
+    {
+      "id": "reinit-blank-middle-5",
+      "group": "reinit",
+      "note": "5 leaves, a middle leaf removed",
+      "ok": true,
+      "problems": [],
+      "ms": 205,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 2,
+        "tightened": true,
+        "steps": [
+          {
+            "name": "classical group formed",
+            "ok": true,
+            "detail": "5 leaves, suite 0x0002; epoch 1, 5 members agree"
+          },
+          {
+            "name": "pre-ReInit removal Commit",
+            "ok": true,
+            "detail": "removed leaves [2]; old tree: 4 members in 5 leaves (1 blank)"
+          },
+          {
+            "name": "ReInit committed in the old group",
+            "ok": true,
+            "detail": "2 online members saw CommitEffect::ReInit"
+          },
+          {
+            "name": "owner creates the PQ group from the reinit",
+            "ok": false,
+            "detail": "NotASubgroup; old tree: 4 members in 5 leaves, new group: 4 members"
+          }
+        ],
+        "commit_create_ms": [],
+        "commit_process_ms": [],
+        "add_commit_ms": [
+          26
+        ],
+        "welcome_join_ms": [],
+        "external_commit_ms": [],
+        "sizes": {
+          "old_tree_leaf_span": 5,
+          "old_tree_occupied_leaves": 4,
+          "pq_key_package": 6152,
+          "pq_key_package_last_resort": 6155,
+          "reinit_commit": 1224
+        },
+        "epoch_checks": 1,
+        "exporter_sample": "04b8c9867e4177d5",
+        "final_epoch": 1
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [
+          "owner creates the PQ group from the reinit: NotASubgroup; old tree: 4 members in 5 leaves, new group: 4 members"
+        ],
+        "medianMs": {
+          "commitCreate": null,
+          "commitProcess": null,
+          "addCommitWithWelcome": 26,
+          "welcomeJoin": null,
+          "externalCommit": null
+        },
+        "samples": {
+          "commitCreate": 0,
+          "commitProcess": 0,
+          "welcomeJoin": 0
+        },
+        "sizes": {
+          "old_tree_leaf_span": 5,
+          "old_tree_occupied_leaves": 4,
+          "pq_key_package": 6152,
+          "pq_key_package_last_resort": 6155,
+          "reinit_commit": 1224
+        },
+        "epochChecks": 1,
+        "finalEpoch": 1
+      }
+    },
+    {
+      "id": "reinit-blank-middle-6",
+      "group": "reinit",
+      "note": "6 leaves, a middle leaf removed",
+      "ok": true,
+      "problems": [],
+      "ms": 204,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 2,
+        "tightened": true,
+        "steps": [
+          {
+            "name": "classical group formed",
+            "ok": true,
+            "detail": "6 leaves, suite 0x0002; epoch 1, 6 members agree"
+          },
+          {
+            "name": "pre-ReInit removal Commit",
+            "ok": true,
+            "detail": "removed leaves [2]; old tree: 5 members in 6 leaves (1 blank)"
+          },
+          {
+            "name": "ReInit committed in the old group",
+            "ok": true,
+            "detail": "3 online members saw CommitEffect::ReInit"
+          },
+          {
+            "name": "owner creates the PQ group from the reinit",
+            "ok": false,
+            "detail": "NotASubgroup; old tree: 5 members in 6 leaves, new group: 5 members"
+          }
+        ],
+        "commit_create_ms": [],
+        "commit_process_ms": [],
+        "add_commit_ms": [
+          30
+        ],
+        "welcome_join_ms": [],
+        "external_commit_ms": [],
+        "sizes": {
+          "old_tree_leaf_span": 6,
+          "old_tree_occupied_leaves": 5,
+          "pq_key_package": 6152,
+          "pq_key_package_last_resort": 6156,
+          "reinit_commit": 1357
+        },
+        "epoch_checks": 1,
+        "exporter_sample": "94b6773d3990b60d",
+        "final_epoch": 1
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [
+          "owner creates the PQ group from the reinit: NotASubgroup; old tree: 5 members in 6 leaves, new group: 5 members"
+        ],
+        "medianMs": {
+          "commitCreate": null,
+          "commitProcess": null,
+          "addCommitWithWelcome": 30,
+          "welcomeJoin": null,
+          "externalCommit": null
+        },
+        "samples": {
+          "commitCreate": 0,
+          "commitProcess": 0,
+          "welcomeJoin": 0
+        },
+        "sizes": {
+          "old_tree_leaf_span": 6,
+          "old_tree_occupied_leaves": 5,
+          "pq_key_package": 6152,
+          "pq_key_package_last_resort": 6156,
+          "reinit_commit": 1357
+        },
+        "epochChecks": 1,
+        "finalEpoch": 1
+      }
+    },
+    {
+      "id": "reinit-blanks-9",
+      "group": "reinit",
+      "note": "9 leaves, three removed",
+      "ok": true,
+      "problems": [],
+      "ms": 318,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 2,
+        "tightened": true,
+        "steps": [
+          {
+            "name": "classical group formed",
+            "ok": true,
+            "detail": "9 leaves, suite 0x0002; epoch 1, 9 members agree"
+          },
+          {
+            "name": "pre-ReInit removal Commit",
+            "ok": true,
+            "detail": "removed leaves [2, 5, 7]; old tree: 6 members in 9 leaves (3 blank)"
+          },
+          {
+            "name": "ReInit committed in the old group",
+            "ok": true,
+            "detail": "4 online members saw CommitEffect::ReInit"
+          },
+          {
+            "name": "owner creates the PQ group from the reinit",
+            "ok": false,
+            "detail": "NotASubgroup; old tree: 6 members in 9 leaves, new group: 6 members"
+          }
+        ],
+        "commit_create_ms": [],
+        "commit_process_ms": [],
+        "add_commit_ms": [
+          35
+        ],
+        "welcome_join_ms": [],
+        "external_commit_ms": [],
+        "sizes": {
+          "old_tree_leaf_span": 9,
+          "old_tree_occupied_leaves": 6,
+          "pq_key_package": 6154,
+          "pq_key_package_last_resort": 6156,
+          "reinit_commit": 1575
+        },
+        "epoch_checks": 1,
+        "exporter_sample": "fc4ad4c29855f51f",
+        "final_epoch": 1
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [
+          "owner creates the PQ group from the reinit: NotASubgroup; old tree: 6 members in 9 leaves, new group: 6 members"
+        ],
+        "medianMs": {
+          "commitCreate": null,
+          "commitProcess": null,
+          "addCommitWithWelcome": 35,
+          "welcomeJoin": null,
+          "externalCommit": null
+        },
+        "samples": {
+          "commitCreate": 0,
+          "commitProcess": 0,
+          "welcomeJoin": 0
+        },
+        "sizes": {
+          "old_tree_leaf_span": 9,
+          "old_tree_occupied_leaves": 6,
+          "pq_key_package": 6154,
+          "pq_key_package_last_resort": 6156,
+          "reinit_commit": 1575
+        },
+        "epochChecks": 1,
+        "finalEpoch": 1
+      }
+    },
+    {
+      "id": "reinit-blank-right-and-middle-6",
+      "group": "reinit",
+      "note": "6 leaves, a middle and the rightmost removed",
+      "ok": true,
+      "problems": [],
+      "ms": 186,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 2,
+        "tightened": true,
+        "steps": [
+          {
+            "name": "classical group formed",
+            "ok": true,
+            "detail": "6 leaves, suite 0x0002; epoch 1, 6 members agree"
+          },
+          {
+            "name": "pre-ReInit removal Commit",
+            "ok": true,
+            "detail": "removed leaves [2, 5]; old tree: 4 members in 5 leaves (1 blank)"
+          },
+          {
+            "name": "ReInit committed in the old group",
+            "ok": true,
+            "detail": "2 online members saw CommitEffect::ReInit"
+          },
+          {
+            "name": "owner creates the PQ group from the reinit",
+            "ok": false,
+            "detail": "NotASubgroup; old tree: 4 members in 5 leaves, new group: 4 members"
+          }
+        ],
+        "commit_create_ms": [],
+        "commit_process_ms": [],
+        "add_commit_ms": [
+          24
+        ],
+        "welcome_join_ms": [],
+        "external_commit_ms": [],
+        "sizes": {
+          "old_tree_leaf_span": 5,
+          "old_tree_occupied_leaves": 4,
+          "pq_key_package": 6153,
+          "pq_key_package_last_resort": 6157,
+          "reinit_commit": 1240
+        },
+        "epoch_checks": 1,
+        "exporter_sample": "1b64e7fc341d70e2",
+        "final_epoch": 1
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [
+          "owner creates the PQ group from the reinit: NotASubgroup; old tree: 4 members in 5 leaves, new group: 4 members"
+        ],
+        "medianMs": {
+          "commitCreate": null,
+          "commitProcess": null,
+          "addCommitWithWelcome": 24,
+          "welcomeJoin": null,
+          "externalCommit": null
+        },
+        "samples": {
+          "commitCreate": 0,
+          "commitProcess": 0,
+          "welcomeJoin": 0
+        },
+        "sizes": {
+          "old_tree_leaf_span": 5,
+          "old_tree_occupied_leaves": 4,
+          "pq_key_package": 6153,
+          "pq_key_package_last_resort": 6157,
+          "reinit_commit": 1240
+        },
+        "epochChecks": 1,
+        "finalEpoch": 1
+      }
+    },
+    {
+      "id": "reinit-omit-5",
+      "group": "reinit",
+      "note": "one KeyPackage left out (dense old tree)",
+      "ok": true,
+      "problems": [],
+      "ms": 203,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 2,
+        "tightened": true,
+        "steps": [
+          {
+            "name": "classical group formed",
+            "ok": true,
+            "detail": "5 leaves, suite 0x0002; epoch 1, 5 members agree"
+          },
+          {
+            "name": "pre-ReInit removal Commit",
+            "ok": true,
+            "detail": "removed leaves []; old tree: 5 members in 5 leaves (0 blank)"
+          },
+          {
+            "name": "ReInit committed in the old group",
+            "ok": true,
+            "detail": "3 online members saw CommitEffect::ReInit"
+          },
+          {
+            "name": "owner creates the PQ group from the reinit",
+            "ok": false,
+            "detail": "NotASubgroup; old tree: 5 members in 5 leaves, new group: 4 members"
+          }
+        ],
+        "commit_create_ms": [],
+        "commit_process_ms": [],
+        "add_commit_ms": [
+          37
+        ],
+        "welcome_join_ms": [],
+        "external_commit_ms": [],
+        "sizes": {
+          "old_tree_leaf_span": 5,
+          "old_tree_occupied_leaves": 5,
+          "pq_key_package": 6153,
+          "pq_key_package_last_resort": 6157,
+          "reinit_commit": 1342
+        },
+        "epoch_checks": 1,
+        "exporter_sample": "4eaebfa50eabd3d4",
+        "final_epoch": 1
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [
+          "owner creates the PQ group from the reinit: NotASubgroup; old tree: 5 members in 5 leaves, new group: 4 members"
+        ],
+        "medianMs": {
+          "commitCreate": null,
+          "commitProcess": null,
+          "addCommitWithWelcome": 37,
+          "welcomeJoin": null,
+          "externalCommit": null
+        },
+        "samples": {
+          "commitCreate": 0,
+          "commitProcess": 0,
+          "welcomeJoin": 0
+        },
+        "sizes": {
+          "old_tree_leaf_span": 5,
+          "old_tree_occupied_leaves": 5,
+          "pq_key_package": 6153,
+          "pq_key_package_last_resort": 6157,
+          "reinit_commit": 1342
+        },
+        "epochChecks": 1,
+        "finalEpoch": 1
+      }
+    },
+    {
+      "id": "reinit-omit-sparse-6",
+      "group": "reinit",
+      "note": "a middle leaf removed and a KeyPackage left out",
+      "ok": true,
+      "problems": [],
+      "ms": 299,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 2,
+        "tightened": true,
+        "steps": [
+          {
+            "name": "classical group formed",
+            "ok": true,
+            "detail": "6 leaves, suite 0x0002; epoch 1, 6 members agree"
+          },
+          {
+            "name": "pre-ReInit removal Commit",
+            "ok": true,
+            "detail": "removed leaves [2]; old tree: 5 members in 6 leaves (1 blank)"
+          },
+          {
+            "name": "ReInit committed in the old group",
+            "ok": true,
+            "detail": "3 online members saw CommitEffect::ReInit"
+          },
+          {
+            "name": "owner creates the PQ group from the reinit",
+            "ok": false,
+            "detail": "NotASubgroup; old tree: 5 members in 6 leaves, new group: 4 members"
+          }
+        ],
+        "commit_create_ms": [],
+        "commit_process_ms": [],
+        "add_commit_ms": [
+          37
+        ],
+        "welcome_join_ms": [],
+        "external_commit_ms": [],
+        "sizes": {
+          "old_tree_leaf_span": 6,
+          "old_tree_occupied_leaves": 5,
+          "pq_key_package": 6153,
+          "pq_key_package_last_resort": 6155,
+          "reinit_commit": 1356
+        },
+        "epoch_checks": 1,
+        "exporter_sample": "ec323c69e5a3bb8c",
+        "final_epoch": 1
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [
+          "owner creates the PQ group from the reinit: NotASubgroup; old tree: 5 members in 6 leaves, new group: 4 members"
+        ],
+        "medianMs": {
+          "commitCreate": null,
+          "commitProcess": null,
+          "addCommitWithWelcome": 37,
+          "welcomeJoin": null,
+          "externalCommit": null
+        },
+        "samples": {
+          "commitCreate": 0,
+          "commitProcess": 0,
+          "welcomeJoin": 0
+        },
+        "sizes": {
+          "old_tree_leaf_span": 6,
+          "old_tree_occupied_leaves": 5,
+          "pq_key_package": 6153,
+          "pq_key_package_last_resort": 6155,
+          "reinit_commit": 1356
+        },
+        "epochChecks": 1,
+        "finalEpoch": 1
+      }
+    },
+    {
+      "id": "fresh-blank-middle-5",
+      "group": "reinit-fresh",
+      "note": "fallback: a middle leaf removed",
+      "ok": true,
+      "problems": [],
+      "ms": 297,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 2,
+        "tightened": true,
+        "steps": [
+          {
+            "name": "classical group formed",
+            "ok": true,
+            "detail": "5 leaves, suite 0x0002; epoch 1, 5 members agree"
+          },
+          {
+            "name": "pre-ReInit removal Commit",
+            "ok": true,
+            "detail": "removed leaves [2]; old tree: 4 members in 5 leaves (1 blank)"
+          },
+          {
+            "name": "ReInit committed in the old group",
+            "ok": true,
+            "detail": "2 online members saw CommitEffect::ReInit"
+          },
+          {
+            "name": "owner creates a fresh PQ group (no reinit PSK)",
+            "ok": true,
+            "detail": "suite 0xf002, epoch 1, 4 members; old tree: 4 members in 5 leaves"
+          },
+          {
+            "name": "members check the fresh group against the ReInit and join",
+            "ok": true,
+            "detail": "3 joined (offline device by its last-resort KeyPackage)"
+          },
+          {
+            "name": "PQ group agreement",
+            "ok": true,
+            "detail": "epoch 1, 4 members agree"
+          }
+        ],
+        "commit_create_ms": [],
+        "commit_process_ms": [],
+        "add_commit_ms": [
+          31
+        ],
+        "welcome_join_ms": [
+          15,
+          14,
+          14
+        ],
+        "external_commit_ms": [],
+        "sizes": {
+          "old_tree_leaf_span": 5,
+          "old_tree_occupied_leaves": 4,
+          "pq_key_package_last_resort": 6156,
+          "reinit_commit": 1225,
+          "reinit_welcome": 26011
+        },
+        "epoch_checks": 2,
+        "exporter_sample": "2602cc534ebb1fc8",
+        "final_epoch": 1
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [],
+        "medianMs": {
+          "commitCreate": null,
+          "commitProcess": null,
+          "addCommitWithWelcome": 31,
+          "welcomeJoin": 14,
+          "externalCommit": null
+        },
+        "samples": {
+          "commitCreate": 0,
+          "commitProcess": 0,
+          "welcomeJoin": 3
+        },
+        "sizes": {
+          "old_tree_leaf_span": 5,
+          "old_tree_occupied_leaves": 4,
+          "pq_key_package_last_resort": 6156,
+          "reinit_commit": 1225,
+          "reinit_welcome": 26011
+        },
+        "epochChecks": 2,
+        "finalEpoch": 1
+      }
+    },
+    {
+      "id": "fresh-blanks-9",
+      "group": "reinit-fresh",
+      "note": "fallback: three removed",
+      "ok": true,
+      "problems": [],
+      "ms": 398,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 2,
+        "tightened": true,
+        "steps": [
+          {
+            "name": "classical group formed",
+            "ok": true,
+            "detail": "9 leaves, suite 0x0002; epoch 1, 9 members agree"
+          },
+          {
+            "name": "pre-ReInit removal Commit",
+            "ok": true,
+            "detail": "removed leaves [2, 5, 7]; old tree: 6 members in 9 leaves (3 blank)"
+          },
+          {
+            "name": "ReInit committed in the old group",
+            "ok": true,
+            "detail": "4 online members saw CommitEffect::ReInit"
+          },
+          {
+            "name": "owner creates a fresh PQ group (no reinit PSK)",
+            "ok": true,
+            "detail": "suite 0xf002, epoch 1, 6 members; old tree: 6 members in 9 leaves"
+          },
+          {
+            "name": "members check the fresh group against the ReInit and join",
+            "ok": true,
+            "detail": "5 joined (offline device by its last-resort KeyPackage)"
+          },
+          {
+            "name": "PQ group agreement",
+            "ok": true,
+            "detail": "epoch 1, 6 members agree"
+          }
+        ],
+        "commit_create_ms": [],
+        "commit_process_ms": [],
+        "add_commit_ms": [
+          30
+        ],
+        "welcome_join_ms": [
+          13,
+          13,
+          12,
+          11,
+          11
+        ],
+        "external_commit_ms": [],
+        "sizes": {
+          "old_tree_leaf_span": 9,
+          "old_tree_occupied_leaves": 6,
+          "pq_key_package_last_resort": 6157,
+          "reinit_commit": 1576,
+          "reinit_welcome": 39542
+        },
+        "epoch_checks": 2,
+        "exporter_sample": "4dc974b430d1d823",
+        "final_epoch": 1
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [],
+        "medianMs": {
+          "commitCreate": null,
+          "commitProcess": null,
+          "addCommitWithWelcome": 30,
+          "welcomeJoin": 12,
+          "externalCommit": null
+        },
+        "samples": {
+          "commitCreate": 0,
+          "commitProcess": 0,
+          "welcomeJoin": 5
+        },
+        "sizes": {
+          "old_tree_leaf_span": 9,
+          "old_tree_occupied_leaves": 6,
+          "pq_key_package_last_resort": 6157,
+          "reinit_commit": 1576,
+          "reinit_welcome": 39542
+        },
+        "epochChecks": 2,
+        "finalEpoch": 1
+      }
+    },
+    {
+      "id": "fresh-omit-sparse-6",
+      "group": "reinit-fresh",
+      "note": "fallback: a KeyPackage left out",
+      "ok": true,
+      "problems": [],
+      "ms": 254,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 2,
+        "tightened": true,
+        "steps": [
+          {
+            "name": "classical group formed",
+            "ok": true,
+            "detail": "6 leaves, suite 0x0002; epoch 1, 6 members agree"
+          },
+          {
+            "name": "pre-ReInit removal Commit",
+            "ok": true,
+            "detail": "removed leaves [2]; old tree: 5 members in 6 leaves (1 blank)"
+          },
+          {
+            "name": "ReInit committed in the old group",
+            "ok": true,
+            "detail": "3 online members saw CommitEffect::ReInit"
+          },
+          {
+            "name": "owner creates a fresh PQ group (no reinit PSK)",
+            "ok": true,
+            "detail": "suite 0xf002, epoch 1, 4 members; old tree: 5 members in 6 leaves"
+          },
+          {
+            "name": "members check the fresh group against the ReInit and join",
+            "ok": true,
+            "detail": "every member refused it (roster differs from the old group): 3"
+          }
+        ],
+        "commit_create_ms": [],
+        "commit_process_ms": [],
+        "add_commit_ms": [
+          21
+        ],
+        "welcome_join_ms": [
+          9,
+          8,
+          9
+        ],
+        "external_commit_ms": [],
+        "sizes": {
+          "old_tree_leaf_span": 6,
+          "old_tree_occupied_leaves": 5,
+          "pq_key_package_last_resort": 6154,
+          "reinit_commit": 1356,
+          "reinit_welcome": 26027
+        },
+        "epoch_checks": 1,
+        "exporter_sample": "6a003d9aa9afe986",
+        "final_epoch": 1
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [],
+        "medianMs": {
+          "commitCreate": null,
+          "commitProcess": null,
+          "addCommitWithWelcome": 21,
+          "welcomeJoin": 9,
+          "externalCommit": null
+        },
+        "samples": {
+          "commitCreate": 0,
+          "commitProcess": 0,
+          "welcomeJoin": 3
+        },
+        "sizes": {
+          "old_tree_leaf_span": 6,
+          "old_tree_occupied_leaves": 5,
+          "pq_key_package_last_resort": 6154,
+          "reinit_commit": 1356,
+          "reinit_welcome": 26027
+        },
+        "epochChecks": 1,
+        "finalEpoch": 1
+      }
+    },
+    {
+      "id": "key-packages",
+      "group": "key-packages",
+      "ok": true,
+      "problems": [],
+      "ms": 110,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 61442,
+        "tightened": true,
+        "steps": [
+          {
+            "name": "ordinary PQ KeyPackage is single use once the joined group is written",
+            "ok": true,
+            "detail": "second Welcome before the first group was written: also joined; after: refused (WelcomeKeyPackageNotFound)"
+          },
+          {
+            "name": "last-resort PQ KeyPackage is reusable (no library limit)",
+            "ok": true,
+            "detail": "joined two groups with one last-resort KeyPackage: reuse limits are the Worker's job"
+          },
+          {
+            "name": "classical KeyPackage refused by a PQ group",
+            "ok": true,
+            "detail": "CipherSuiteMismatch"
+          }
+        ],
+        "commit_create_ms": [],
+        "commit_process_ms": [],
+        "add_commit_ms": [],
+        "welcome_join_ms": [],
+        "external_commit_ms": [],
+        "sizes": {
+          "classical_key_package": 476,
+          "pq_key_package": 6151,
+          "pq_key_package_last_resort": 6157
+        },
+        "epoch_checks": 0,
+        "exporter_sample": "",
+        "final_epoch": 0
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [],
+        "medianMs": {
+          "commitCreate": null,
+          "commitProcess": null,
+          "addCommitWithWelcome": null,
+          "welcomeJoin": null,
+          "externalCommit": null
+        },
+        "samples": {
+          "commitCreate": 0,
+          "commitProcess": 0,
+          "welcomeJoin": 0
+        },
+        "sizes": {
+          "classical_key_package": 476,
+          "pq_key_package": 6151,
+          "pq_key_package_last_resort": 6157
+        },
+        "epochChecks": 0,
+        "finalEpoch": 0
+      }
+    },
+    {
+      "id": "policy-pq",
+      "group": "policy",
+      "ok": true,
+      "problems": [],
+      "ms": 449,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 61442,
+        "tightened": true,
+        "steps": [
+          {
+            "name": "group formed",
+            "ok": true,
+            "detail": "suite 0xf002; epoch 1, 4 members agree"
+          },
+          {
+            "name": "by-reference Update: refused in PQ, accepted in classical",
+            "ok": true,
+            "detail": "A1 refused: MlsRulesError(AnyError(SpikeError(\"PQ policy: proposal ProposalType(2) by reference is refused in a PQ group\")))"
+          },
+          {
+            "name": "by-reference Add: refused in PQ (inline accepted), accepted in classical",
+            "ok": true,
+            "detail": "A1 refused: MlsRulesError(AnyError(SpikeError(\"PQ policy: proposal ProposalType(1) by reference is refused in a PQ group\"))); the same Add inline was accepted"
+          },
+          {
+            "name": "SelfRemove without a departure: refused in PQ, accepted in classical",
+            "ok": true,
+            "detail": "honest committer: MlsRulesError(AnyError(SpikeError(\"PQ policy: SelfRemove without a verified hybrid departure statement\"))); members: A1 refused: MlsRulesError(AnyError(SpikeError(\"PQ policy: SelfRemove without a verified hybrid departure statement\"))); with a verified departure it is committed and accepted; 3 members remain"
+          },
+          {
+            "name": "stale-leaf removal then recovery Add (with a lost epoch race)",
+            "ok": true,
+            "detail": "remove+add in one Commit refused: true; package certified before the cutoff refused: true; first Add built before the race: true; after the lost race the package was refused: true; re-certified at 7 and added; epoch 8, 3 members agree"
+          }
+        ],
+        "commit_create_ms": [],
+        "commit_process_ms": [],
+        "add_commit_ms": [],
+        "welcome_join_ms": [],
+        "external_commit_ms": [],
+        "sizes": {},
+        "epoch_checks": 2,
+        "exporter_sample": "d0144b34a398044a",
+        "final_epoch": 8
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [],
+        "medianMs": {
+          "commitCreate": null,
+          "commitProcess": null,
+          "addCommitWithWelcome": null,
+          "welcomeJoin": null,
+          "externalCommit": null
+        },
+        "samples": {
+          "commitCreate": 0,
+          "commitProcess": 0,
+          "welcomeJoin": 0
+        },
+        "sizes": {},
+        "epochChecks": 2,
+        "finalEpoch": 8
+      }
+    },
+    {
+      "id": "policy-classical",
+      "group": "policy",
+      "ok": true,
+      "problems": [],
+      "ms": 331,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 2,
+        "tightened": true,
+        "steps": [
+          {
+            "name": "group formed",
+            "ok": true,
+            "detail": "suite 0x0002; epoch 1, 4 members agree"
+          },
+          {
+            "name": "by-reference Update: refused in PQ, accepted in classical",
+            "ok": true,
+            "detail": "accepted"
+          },
+          {
+            "name": "by-reference Add: refused in PQ (inline accepted), accepted in classical",
+            "ok": true,
+            "detail": "accepted"
+          },
+          {
+            "name": "SelfRemove without a departure: refused in PQ, accepted in classical",
+            "ok": true,
+            "detail": "honest committer: built; members: accepted; 3 members remain"
+          },
+          {
+            "name": "stale-leaf removal then recovery Add (with a lost epoch race)",
+            "ok": true,
+            "detail": "remove+add in one Commit refused: false; package certified before the cutoff refused: false; first Add built before the race: true; after the lost race the package was refused: false; re-certified at 8 and added; epoch 9, 3 members agree"
+          }
+        ],
+        "commit_create_ms": [],
+        "commit_process_ms": [],
+        "add_commit_ms": [],
+        "welcome_join_ms": [],
+        "external_commit_ms": [],
+        "sizes": {},
+        "epoch_checks": 2,
+        "exporter_sample": "46c2c724fc1096ee",
+        "final_epoch": 9
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [],
+        "medianMs": {
+          "commitCreate": null,
+          "commitProcess": null,
+          "addCommitWithWelcome": null,
+          "welcomeJoin": null,
+          "externalCommit": null
+        },
+        "samples": {
+          "commitCreate": 0,
+          "commitProcess": 0,
+          "welcomeJoin": 0
+        },
+        "sizes": {},
+        "epochChecks": 2,
+        "finalEpoch": 9
+      }
+    },
+    {
+      "id": "sizes-pq-50",
+      "group": "sizes",
+      "ok": true,
+      "problems": [],
+      "ms": 5831,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 61442,
+        "tightened": false,
+        "steps": [
+          {
+            "name": "batch add of every member (reinit-shaped Welcome)",
+            "ok": true,
+            "detail": "50 leaves"
+          },
+          {
+            "name": "sizes measured",
+            "ok": true,
+            "detail": "50 leaves, suite 0xf002, certification 3382 B, ratchet tree in Welcome/GroupInfo: true"
+          }
+        ],
+        "commit_create_ms": [
+          59,
+          107,
+          121,
+          126,
+          80
+        ],
+        "commit_process_ms": [
+          10,
+          9,
+          8,
+          19,
+          18,
+          12,
+          18,
+          19,
+          12,
+          20,
+          19,
+          12,
+          11,
+          12,
+          11
+        ],
+        "add_commit_ms": [
+          432
+        ],
+        "welcome_join_ms": [
+          101,
+          99,
+          89,
+          76,
+          75,
+          74,
+          63,
+          68,
+          69,
+          62,
+          66,
+          67,
+          68,
+          88,
+          68,
+          66,
+          67,
+          94,
+          88,
+          68,
+          63,
+          79,
+          81,
+          64,
+          69,
+          61,
+          65,
+          93,
+          93,
+          93,
+          89,
+          60,
+          65,
+          71,
+          62,
+          61,
+          62,
+          68,
+          65,
+          63,
+          63,
+          65,
+          84,
+          60,
+          77,
+          68,
+          71,
+          71,
+          61,
+          99
+        ],
+        "external_commit_ms": [
+          245
+        ],
+        "sizes": {
+          "add_commit": 56181,
+          "batch_add_commit": 317408,
+          "batch_welcome": 317309,
+          "batch_welcome_messages": 1,
+          "device_state": 354141,
+          "external_commit": 70352,
+          "first_path_commit_after_batch_add": 30545,
+          "group_info_with_external_pub": 258737,
+          "key_package": 6221,
+          "path_commit": 30548,
+          "ratchet_tree": 254880,
+          "remove_commit": 69231,
+          "welcome_1_joiner": 264960
+        },
+        "epoch_checks": 0,
+        "exporter_sample": "",
+        "final_epoch": 0
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [],
+        "medianMs": {
+          "commitCreate": 107,
+          "commitProcess": 12,
+          "addCommitWithWelcome": 432,
+          "welcomeJoin": 68,
+          "externalCommit": 245
+        },
+        "samples": {
+          "commitCreate": 5,
+          "commitProcess": 15,
+          "welcomeJoin": 50
+        },
+        "sizes": {
+          "add_commit": 56181,
+          "batch_add_commit": 317408,
+          "batch_welcome": 317309,
+          "batch_welcome_messages": 1,
+          "device_state": 354141,
+          "external_commit": 70352,
+          "first_path_commit_after_batch_add": 30545,
+          "group_info_with_external_pub": 258737,
+          "key_package": 6221,
+          "path_commit": 30548,
+          "ratchet_tree": 254880,
+          "remove_commit": 69231,
+          "welcome_1_joiner": 264960
+        },
+        "epochChecks": 0,
+        "finalEpoch": 0
+      }
+    },
+    {
+      "id": "sizes-classical-50",
+      "group": "sizes",
+      "ok": true,
+      "problems": [],
+      "ms": 5056,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 2,
+        "tightened": false,
+        "steps": [
+          {
+            "name": "batch add of every member (reinit-shaped Welcome)",
+            "ok": true,
+            "detail": "50 leaves"
+          },
+          {
+            "name": "sizes measured",
+            "ok": true,
+            "detail": "50 leaves, suite 0x0002, certification 73 B, ratchet tree in Welcome/GroupInfo: true"
+          }
+        ],
+        "commit_create_ms": [
+          55,
+          91,
+          88,
+          92,
+          57
+        ],
+        "commit_process_ms": [
+          6,
+          6,
+          5,
+          12,
+          10,
+          6,
+          11,
+          10,
+          6,
+          12,
+          10,
+          6,
+          6,
+          5,
+          6
+        ],
+        "add_commit_ms": [
+          270
+        ],
+        "welcome_join_ms": [
+          74,
+          73,
+          70,
+          70,
+          71,
+          72,
+          72,
+          71,
+          64,
+          71,
+          71,
+          73,
+          73,
+          68,
+          62,
+          53,
+          55,
+          52,
+          49,
+          49,
+          56,
+          51,
+          60,
+          66,
+          52,
+          66,
+          71,
+          72,
+          73,
+          72,
+          71,
+          71,
+          69,
+          70,
+          66,
+          61,
+          65,
+          67,
+          69,
+          71,
+          71,
+          73,
+          72,
+          71,
+          73,
+          72,
+          73,
+          73,
+          70,
+          74
+        ],
+        "external_commit_ms": [
+          205
+        ],
+        "sizes": {
+          "add_commit": 5172,
+          "batch_add_commit": 27629,
+          "batch_welcome": 32236,
+          "batch_welcome_messages": 1,
+          "device_state": 57499,
+          "external_commit": 6526,
+          "first_path_commit_after_batch_add": 2914,
+          "group_info_with_external_pub": 23421,
+          "key_package": 545,
+          "path_commit": 2915,
+          "ratchet_tree": 20749,
+          "remove_commit": 6491,
+          "welcome_1_joiner": 24066
+        },
+        "epoch_checks": 0,
+        "exporter_sample": "",
+        "final_epoch": 0
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [],
+        "medianMs": {
+          "commitCreate": 88,
+          "commitProcess": 6,
+          "addCommitWithWelcome": 270,
+          "welcomeJoin": 71,
+          "externalCommit": 205
+        },
+        "samples": {
+          "commitCreate": 5,
+          "commitProcess": 15,
+          "welcomeJoin": 50
+        },
+        "sizes": {
+          "add_commit": 5172,
+          "batch_add_commit": 27629,
+          "batch_welcome": 32236,
+          "batch_welcome_messages": 1,
+          "device_state": 57499,
+          "external_commit": 6526,
+          "first_path_commit_after_batch_add": 2914,
+          "group_info_with_external_pub": 23421,
+          "key_package": 545,
+          "path_commit": 2915,
+          "ratchet_tree": 20749,
+          "remove_commit": 6491,
+          "welcome_1_joiner": 24066
+        },
+        "epochChecks": 0,
+        "finalEpoch": 0
+      }
+    },
+    {
+      "id": "sizes-pq-50-v2cert",
+      "group": "sizes",
+      "ok": true,
+      "problems": [],
+      "ms": 5029,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 61442,
+        "tightened": false,
+        "steps": [
+          {
+            "name": "batch add of every member (reinit-shaped Welcome)",
+            "ok": true,
+            "detail": "50 leaves"
+          },
+          {
+            "name": "sizes measured",
+            "ok": true,
+            "detail": "50 leaves, suite 0xf002, certification 73 B, ratchet tree in Welcome/GroupInfo: true"
+          }
+        ],
+        "commit_create_ms": [
+          45,
+          73,
+          85,
+          71,
+          46
+        ],
+        "commit_process_ms": [
+          7,
+          6,
+          7,
+          12,
+          11,
+          8,
+          11,
+          11,
+          7,
+          12,
+          11,
+          8,
+          7,
+          7,
+          7
+        ],
+        "add_commit_ms": [
+          375
+        ],
+        "welcome_join_ms": [
+          92,
+          92,
+          90,
+          87,
+          87,
+          86,
+          86,
+          84,
+          80,
+          84,
+          84,
+          84,
+          84,
+          78,
+          57,
+          66,
+          59,
+          54,
+          54,
+          55,
+          55,
+          57,
+          57,
+          55,
+          53,
+          60,
+          56,
+          62,
+          65,
+          56,
+          63,
+          59,
+          55,
+          51,
+          58,
+          52,
+          54,
+          52,
+          54,
+          56,
+          53,
+          51,
+          52,
+          53,
+          53,
+          52,
+          63,
+          52,
+          52,
+          55
+        ],
+        "external_commit_ms": [
+          228
+        ],
+        "sizes": {
+          "add_commit": 49559,
+          "batch_add_commit": 151963,
+          "batch_welcome": 151857,
+          "batch_welcome_messages": 1,
+          "device_state": 185377,
+          "external_commit": 67043,
+          "first_path_commit_after_batch_add": 27238,
+          "group_info_with_external_pub": 93281,
+          "key_package": 2913,
+          "path_commit": 27238,
+          "ratchet_tree": 89425,
+          "remove_commit": 65924,
+          "welcome_1_joiner": 96192
+        },
+        "epoch_checks": 0,
+        "exporter_sample": "",
+        "final_epoch": 0
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [],
+        "medianMs": {
+          "commitCreate": 71,
+          "commitProcess": 8,
+          "addCommitWithWelcome": 375,
+          "welcomeJoin": 57,
+          "externalCommit": 228
+        },
+        "samples": {
+          "commitCreate": 5,
+          "commitProcess": 15,
+          "welcomeJoin": 50
+        },
+        "sizes": {
+          "add_commit": 49559,
+          "batch_add_commit": 151963,
+          "batch_welcome": 151857,
+          "batch_welcome_messages": 1,
+          "device_state": 185377,
+          "external_commit": 67043,
+          "first_path_commit_after_batch_add": 27238,
+          "group_info_with_external_pub": 93281,
+          "key_package": 2913,
+          "path_commit": 27238,
+          "ratchet_tree": 89425,
+          "remove_commit": 65924,
+          "welcome_1_joiner": 96192
+        },
+        "epochChecks": 0,
+        "finalEpoch": 0
+      }
+    },
+    {
+      "id": "sizes-pq-50-notree",
+      "group": "sizes",
+      "ok": true,
+      "problems": [],
+      "ms": 4586,
+      "report": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "version": "0.58.0",
+        "crypto": "mls-rs-crypto-rustcrypto 0.22.1 + hpke 0.15.2 MLKEM768-P256 (RustCrypto ml-kem 0.3.4, compiled to WASM)",
+        "cipher_suite": 61442,
+        "tightened": false,
+        "steps": [
+          {
+            "name": "batch add of every member (reinit-shaped Welcome)",
+            "ok": true,
+            "detail": "50 leaves"
+          },
+          {
+            "name": "sizes measured",
+            "ok": true,
+            "detail": "50 leaves, suite 0xf002, certification 3382 B, ratchet tree in Welcome/GroupInfo: false"
+          }
+        ],
+        "commit_create_ms": [
+          42,
+          71,
+          68,
+          70,
+          42
+        ],
+        "commit_process_ms": [
+          7,
+          7,
+          7,
+          12,
+          11,
+          8,
+          11,
+          11,
+          8,
+          12,
+          11,
+          7,
+          7,
+          8,
+          6
+        ],
+        "add_commit_ms": [
+          210
+        ],
+        "welcome_join_ms": [
+          60,
+          56,
+          62,
+          68,
+          55,
+          55,
+          54,
+          59,
+          53,
+          61,
+          73,
+          79,
+          74,
+          79,
+          73,
+          76,
+          50,
+          50,
+          51,
+          50,
+          51,
+          65,
+          64,
+          77,
+          72,
+          71,
+          53,
+          60,
+          56,
+          81,
+          80,
+          79,
+          65,
+          55,
+          51,
+          51,
+          51,
+          75,
+          76,
+          79,
+          80,
+          80,
+          62,
+          63,
+          80,
+          79,
+          54,
+          50,
+          50,
+          60
+        ],
+        "external_commit_ms": [
+          155
+        ],
+        "sizes": {
+          "add_commit": 56177,
+          "batch_add_commit": 317400,
+          "batch_welcome": 65042,
+          "batch_welcome_messages": 1,
+          "device_state": 354135,
+          "external_commit": 70352,
+          "first_path_commit_after_batch_add": 30546,
+          "group_info_with_external_pub": 258730,
+          "key_package": 6222,
+          "path_commit": 30548,
+          "ratchet_tree": 254874,
+          "remove_commit": 69230,
+          "welcome_1_joiner": 3888
+        },
+        "epoch_checks": 0,
+        "exporter_sample": "",
+        "final_epoch": 0
+      },
+      "summary": {
+        "library": "mls-rs+rustcrypto+mlkem768p256",
+        "failedSteps": [],
+        "medianMs": {
+          "commitCreate": 68,
+          "commitProcess": 8,
+          "addCommitWithWelcome": 210,
+          "welcomeJoin": 62,
+          "externalCommit": 155
+        },
+        "samples": {
+          "commitCreate": 5,
+          "commitProcess": 15,
+          "welcomeJoin": 50
+        },
+        "sizes": {
+          "add_commit": 56177,
+          "batch_add_commit": 317400,
+          "batch_welcome": 65042,
+          "batch_welcome_messages": 1,
+          "device_state": 354135,
+          "external_commit": 70352,
+          "first_path_commit_after_batch_add": 30546,
+          "group_info_with_external_pub": 258730,
+          "key_package": 6222,
+          "path_commit": 30548,
+          "ratchet_tree": 254874,
+          "remove_commit": 69230,
+          "welcome_1_joiner": 3888
+        },
+        "epochChecks": 0,
+        "finalEpoch": 0
+      }
+    }
+  ],
+  "passed": 27,
+  "failed": []
+}

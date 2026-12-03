@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>OpenZCAD stage (c) PQ MLS spike</title>
+  </head>
+  <body>
+    <pre id="out">Loading…</pre>
+    <script type="module">
+      // The matrix runs in a module Worker, as the app runs MLS.
+      const out = document.getElementById('out');
+      window.runSpike = (opts) =>
+        new Promise((resolve, reject) => {
+          const worker = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' });
+          worker.onmessage = ({ data }) => {
+            if (data.progress) {
+              out.textContent += `\n${data.progress}`;
+              return;
+            }
+            worker.terminate();
+            data.error ? reject(new Error(data.error)) : resolve(data);
+          };
+          worker.onerror = (e) => {
+            worker.terminate();
+            reject(new Error(e.message || 'worker error'));
+          };
+          worker.postMessage(opts);
+        });
+      out.textContent = 'Ready: window.runSpike({ pkg, sizes })';
+      if (new URLSearchParams(location.search).has('auto')) {
+        const result = await window.runSpike({ pkg: 'mls-rs-pq', sizes: [50] });
+        await fetch('/results', { method: 'POST', body: JSON.stringify(result) });
+        out.textContent += '\nposted';
+      }
+    </script>
+  </body>
+</html>

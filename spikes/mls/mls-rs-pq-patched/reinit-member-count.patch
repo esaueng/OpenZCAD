@@ -1,0 +1,16 @@
+--- a/src/group/resumption.rs
++++ b/src/group/resumption.rs
+@@ -344,8 +344,12 @@
+     new_group: &Group<C>,
+     typ: GroupCreationType,
+ ) -> Result<(), MlsError> {
++    // RFC 9420 §12.4.3.1: for a reinit, every member of the old group is a
++    // member of the new one. Compare the member counts, not the trimmed node
++    // vectors: an old tree with blank leaves holds the same members in more
++    // leaf slots than the new, compact tree.
+     if matches!(typ, GroupCreationType::Reinit)
+-        && old_roster.public_tree.len() != new_group.roster().public_tree.len()
++        && old_roster.members_iter().count() != new_group.roster().members_iter().count()
+     {
+         return Err(MlsError::NotASubgroup);
+     }

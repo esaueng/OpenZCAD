@@ -1,6 +1,8 @@
 # MLS library spike (ADR-024, L11)
 
 Throwaway code for [`docs/plans/mls-spike-2026-10.md`](../../docs/plans/mls-spike-2026-10.md).
+The ADR-024 stage (c) post-quantum spike lives in [`mls-rs-pq/`](mls-rs-pq/README.md)
+(on the `spike/pq-mls` branch only).
 Nothing in `apps/` or `packages/` imports it. It is not a pnpm workspace
 package and is outside the repo's lint, typecheck and Vitest globs.
 
