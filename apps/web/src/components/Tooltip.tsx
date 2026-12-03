@@ -66,6 +66,16 @@ const RAIL_FLYOUT_SELECTOR = '[data-rail-flyouts] > *, [data-rail-flyout]';
 const RAIL_SELECTOR = '[role="toolbar"], [data-tooltip-rail]';
 
 /**
+ * The side a rail's tooltips open on, toward the stage: a rail inside
+ * `data-tooltip-side="left"` (the instrument rail down the stage's right
+ * edge, with the sketch relations beside it) opens its help on the left;
+ * every other rail opens it on the right. Declared rather than measured: the
+ * viewport's middle is not the stage's once panel columns are docked, and a
+ * rail past it is not necessarily on the stage's right.
+ */
+const TOOLTIP_SIDE_SELECTOR = '[data-tooltip-side]';
+
+/**
  * How far from a rail's edge a flyout or another rail still counts as beside
  * it. The layout parts islands by --island-gap (10 px); this leaves slack
  * for borders without reaching across the viewport.
@@ -394,13 +404,14 @@ export function Tooltip({
         left: leftEdge >= needed,
         right: window.innerWidth - rightEdge >= needed
       };
-      // Every tooltip on a rail opens toward the stage, whatever its width:
-      // a rail in the right half (the viewer rail, beside the panels) opens
-      // left, one in the left half opens right. Trying the right first let
+      // Every tooltip on a rail opens toward the stage, whatever its width
+      // (TOOLTIP_SIDE_SELECTOR). Trying the right first everywhere let
       // short help on the viewer rail open right, over the panels, while
       // longer help on the same rail opened left.
       const preferred =
-        railBox.left + railBox.width / 2 > window.innerWidth / 2
+        rail
+          .closest(TOOLTIP_SIDE_SELECTOR)
+          ?.getAttribute('data-tooltip-side') === 'left'
           ? 'left'
           : 'right';
       const fallback = preferred === 'left' ? 'right' : 'left';

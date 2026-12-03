@@ -2200,6 +2200,9 @@ export function SketchRelationsRail({
             className="sketch-point-relations"
             role="group"
             aria-label="Point relations"
+            // A flyout beside the rail: help on the rail next to it drops
+            // its description rather than covering the menu's rows.
+            data-rail-flyout=""
           >
             {CONSTRAINT_TOOL_SPECS.filter(({ kind }) =>
               POINT_RELATIONS.has(kind)
