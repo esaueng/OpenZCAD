@@ -663,32 +663,6 @@ describe('the post-quantum floor', () => {
       400
     );
   });
-
-  it('refuses a device list that starts in version 4, at setup', async () => {
-    const srv = newServer([], undefined, PQ_SWITCH_OPEN);
-    srv.db
-      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, NULL, ?)')
-      .run('user_fresh', '2026-12-01T00:00:00.000Z');
-    const { account: pq } = await setUp();
-    const floor = await nextPqEntry(pq, {
-      floor: { contactsHead: null, historicalWraps: [] }
-    });
-    const genesis = { ...floor, userId: 'user_fresh' };
-    const signed = await signPqDeviceListEntry(pq.hybrid, genesis);
-    await expectRefused(
-      await srv.call('POST', '/api/e2ee/setup', {
-        user: 'user_fresh',
-        body: {
-          identityKey: toBase64Url(pq.identityRaw),
-          entry: toBase64Url(signed.entry),
-          signature: toBase64Url(signed.signature),
-          wraps: []
-        }
-      }),
-      501,
-      'E2EE_PQ_UNAVAILABLE'
-    );
-  });
 });
 
 describe('the switch rollout flag (E2EE_PQ_SWITCH_ENABLED)', () => {
@@ -1128,21 +1102,30 @@ describe('the floor append’s batch', () => {
 });
 
 describe('the floor rule on other account-scoped writes', () => {
+  /**
+   * A classical request made before the floor (after it, the Worker takes
+   * only a version 3 request, wave 6A), stored as it would have been.
+   */
   async function approval(srv: Server): Promise<string> {
     const signing = await generateSigningKeyPair(false);
-    const response = await srv.call('POST', '/api/e2ee/approvals', {
-      user: USER,
-      body: {
-        deviceId: 'dev_new',
-        label: 'New device',
-        signingKey: toBase64Url(await exportPublicKey(signing.publicKey)),
-        unlockKey: toBase64Url(
+    srv.db
+      .prepare(
+        `INSERT INTO e2ee_device_approvals
+           (id, user_id, device_id, label, signing_key, unlock_key, state,
+            created_at, expires_at)
+         VALUES ('apr_classical', ?, 'dev_new', 'New device', ?, ?,
+                 'requested', ?, ?)`
+      )
+      .run(
+        USER,
+        toBase64Url(await exportPublicKey(signing.publicKey)),
+        toBase64Url(
           await exportPublicKey((await generateEncryptionKeyPair()).publicKey)
-        )
-      }
-    });
-    expect(response.status).toBe(201);
-    return ((await response.json()) as { id: string }).id;
+        ),
+        new Date().toISOString(),
+        new Date(Date.now() + 600_000).toISOString()
+      );
+    return 'apr_classical';
   }
 
   it('refuses version 1 and 2 approval grants and Seal 1 copies after the floor', async () => {
@@ -1176,7 +1159,7 @@ describe('the floor rule on other account-scoped writes', () => {
       409,
       'E2EE_PQ_SEAL_REQUIRED'
     );
-    // Version 3 is the right kind but is not accepted yet.
+    // Version 3 answers only a request that carried post-quantum keys.
     await expectRefused(
       await complete({
         grant: {
@@ -1184,8 +1167,8 @@ describe('the floor rule on other account-scoped writes', () => {
           signature: bytesOf(1 + 64 + 3309, 2)
         }
       }),
-      501,
-      'E2EE_PQ_UNAVAILABLE'
+      400,
+      'E2EE_REQUEST_INVALID'
     );
     // A grant signature longer than a hybrid one is refused by length.
     await expectRefused(
@@ -1222,8 +1205,9 @@ describe('the floor rule on other account-scoped writes', () => {
         user: USER,
         body: body(2, bytesOf(1 + 64 + 3309, 2))
       }),
-      501,
-      'E2EE_PQ_UNAVAILABLE'
+      // A version 2 transition needs a version 4 genesis (wave 6A).
+      400,
+      'E2EE_PQ_FLOOR_HYBRID_REQUIRED'
     );
     expect(
       (

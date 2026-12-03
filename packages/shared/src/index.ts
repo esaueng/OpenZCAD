@@ -6164,6 +6164,11 @@ export type E2eeWrapPurpose =
   | 'account-key'
   | 'account-key-approval'
   | 'identity-key'
+  /**
+   * The identity's 32-byte ML-DSA-65 seed, sealed by Seal 2 to a migrated
+   * recovery-key or passkey target (ADR-024 stage b, migration 0075).
+   */
+  | 'identity-pq-key'
   | 'unlock-target-key'
   | 'encryption-key';
 
@@ -6206,6 +6211,38 @@ export interface E2eeIdentityRecord {
    * Absent from an older Worker or before the migration.
    */
   pq?: E2eePqKeysRecord;
+  /**
+   * The identity this one replaced, when the replacement was proven by a
+   * version 2 (hybrid) identity transition: its full signed chain and its
+   * stored post-quantum key records, which a client holding the account's
+   * PQ floor marker needs to check the transition and its signer
+   * (`checkPqIdentityReplacement`). Absent otherwise, from an older Worker
+   * and before migration 0075.
+   */
+  replaced?: E2eeReplacedIdentityRecord;
+  /**
+   * Every retained identity from which version 2 transitions alone lead to
+   * this one, oldest first, each with the transition that replaced it
+   * (`replacedBy`); the newest is `replaced`. A client marked at an older
+   * identity (offline through several replacements) checks one transition
+   * per step. Present exactly when `replaced` is.
+   */
+  replacements?: E2eeReplacedIdentityRecord[];
+}
+
+/** The replaced identity a version 2 transition is checked against. */
+export interface E2eeReplacedIdentityRecord {
+  generation: number;
+  identityKey: string;
+  /** Oldest first, starting at sequence 0. */
+  entries: E2eeDeviceListEntryRecord[];
+  pqKeys: E2eePqPublicKeyRecord[];
+  /**
+   * In `replacements` only: the version 2 transition by which the next
+   * generation replaced this one (the newest's is the current identity's
+   * `transition`).
+   */
+  replacedBy?: E2eeSignedStatementRecord;
 }
 
 /**
@@ -6340,6 +6377,11 @@ export interface E2eeSetupRequest {
   entry: string;
   signature: string;
   wraps: E2eeWrapInput[];
+  /**
+   * A version 4 genesis only (ADR-024 stage b): base64url
+   * `encodePqPublicKeyRecord` of every post-quantum key the entry certifies.
+   */
+  pqKeys?: string[];
 }
 
 /**
@@ -6396,6 +6438,13 @@ export interface E2eeCreateApprovalRequest {
   unlockKey: string;
   /** Present for the compare form; the scan form needs none. */
   commitment?: string;
+  /**
+   * A version 3 request after the account's PQ floor (ADR-024): the new
+   * device's 1184-byte ML-KEM-768 and 1952-byte ML-DSA-65 public keys,
+   * base64url. Both or neither; the commitment then binds all four keys.
+   */
+  mlKemKey?: string;
+  mlDsaKey?: string;
 }
 
 export interface E2eeApprovalRecord {
@@ -6412,6 +6461,12 @@ export interface E2eeApprovalRecord {
   state: E2eeApprovalState;
   createdAt: string;
   expiresAt: string;
+  /**
+   * A version 3 request's post-quantum public keys, relayed as sent; absent
+   * or null for a classical request and from older Workers.
+   */
+  mlKemKey?: string | null;
+  mlDsaKey?: string | null;
 }
 
 export interface E2eeCompleteApprovalRequest {
