@@ -3419,7 +3419,10 @@ export async function handleE2eeRequest(
         ...(migrationReady ? { migrationEnabled: true } : {}),
         ...(reverseReady ? { reverseEnabled: true } : {}),
         ...(migrationReady && defaultOn ? { defaultOn: true } : {}),
-        ...(plaintextFrozen ? { plaintextFrozen: true } : {})
+        ...(plaintextFrozen ? { plaintextFrozen: true } : {}),
+        // The switch's rollout gate, for the client: `requirePqSwitchOpen`
+        // enforces the same value on every write that would start it.
+        ...(keysReady && pqSwitchEnabled ? { pqSwitchEnabled: true } : {})
       });
     }
     if (!enabled) {
