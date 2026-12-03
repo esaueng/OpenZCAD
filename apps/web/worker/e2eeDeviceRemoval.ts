@@ -88,6 +88,11 @@ import {
   wrapsField,
   type Authorization
 } from './e2eeProjects';
+import {
+  epochWrapFence,
+  refuseIfEpochWrapFenced,
+  requireEpochWrapKey
+} from './e2eePqAccountKeys';
 
 export const REVOCATION_CUTOFFS_ROUTE = '/api/e2ee/revocation-cutoffs';
 const RESET_ROUTE = /^\/api\/e2ee\/projects\/([^/]+)\/mls\/(reset|resets)$/;
@@ -889,10 +894,15 @@ async function resetGroup(
   const keyEpochBase = reset.priorKeyEpoch + 1;
   const generation = reset.priorGroupGeneration + 1;
   const wraps = wrapsField(body.wraps, keyEpochBase, account);
+  // ADR-024 epoch-wrap fence: the new group's first keys are wrapped only
+  // under the current account key after the floor, never by a pending
+  // device.
+  await requireEpochWrapKey(db, userId, deviceId, wraps);
   const archive = archiveField(body.archive, projectId, keyEpochBase, deviceId);
   const now = new Date().toISOString();
   // A device removed meanwhile cannot hold the new group's first leaf.
   const signerList = deviceListUnchanged(userId, account);
+  const wrapFence = epochWrapFence(userId, wraps);
   const statements = [
     db
       .prepare(
@@ -904,7 +914,7 @@ async function resetGroup(
            AND EXISTS (SELECT 1 FROM e2ee_project_groups
                        WHERE project_id = ? AND group_id = ? AND generation = ?
                          AND key_epoch_base = ? AND epoch = ?)
-           AND ${signerList.sql}`
+           AND ${signerList.sql} AND ${wrapFence.sql}`
       )
       .bind(
         projectId,
@@ -924,7 +934,8 @@ async function resetGroup(
         group.generation,
         group.key_epoch_base,
         group.epoch,
-        ...signerList.binds
+        ...signerList.binds,
+        ...wrapFence.binds
       ),
     // The trigger of migration 0036 allows exactly this move.
     db
@@ -964,6 +975,7 @@ async function resetGroup(
   const results = await runBatch(db, statements);
   if (!allChanged(results.slice(0, -1), statements.length - 1)) {
     if (await deviceListMoved(db, userId, account)) refuseDeviceListMoved();
+    await refuseIfEpochWrapFenced(db, userId, deviceId, wraps);
     const now = await groupRow(db, projectId);
     if (now && now.generation !== group.generation) {
       refuse(

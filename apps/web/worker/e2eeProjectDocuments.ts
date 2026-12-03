@@ -116,6 +116,11 @@ import {
   type EncryptedProjectAccess
 } from './e2eeProjects';
 import { memberRotationFence } from './e2eeDeviceRemoval';
+import {
+  epochWrapFence,
+  refuseIfEpochWrapFenced,
+  requireEpochWrapKey
+} from './e2eePqAccountKeys';
 import { stagedHead } from './e2eeMigrationLease';
 import {
   adoptionField,
@@ -1709,6 +1714,9 @@ async function createProject(
   const leaf = leafField(group.leaf);
   const account = await requireCertifiedDevice(ctx.db, ctx.userId, deviceId);
   const wraps = wrapsField(group.wraps, 0, account);
+  // ADR-024 epoch-wrap fence: after the floor, epoch 0's keys are wrapped
+  // only under the current account key, and never by a pending device.
+  await requireEpochWrapKey(ctx.db, ctx.userId, deviceId, wraps);
   const archive = archiveField(group.archive, projectId, 0, deviceId);
   const input = versionInput(metadata.version, 'version');
   if (input.expectedVersion !== 0) invalid('A new project starts at 0');
@@ -1793,8 +1801,14 @@ async function createProject(
   const sortOrder = 0;
   const now = new Date().toISOString();
   const db = ctx.db;
-  // The version and the info were checked against this same list.
-  const createFence = deviceListUnchanged(ctx.userId, account);
+  // The version and the info were checked against this same list, and the
+  // wraps against its current account key.
+  const listFence = deviceListUnchanged(ctx.userId, account);
+  const wrapFence = epochWrapFence(ctx.userId, wraps);
+  const createFence = {
+    sql: `${listFence.sql} AND ${wrapFence.sql}`,
+    binds: [...listFence.binds, ...wrapFence.binds]
+  };
   const source = copy
     ? sourceFence(copy, ctx.userId)
     : { sql: '1', binds: [] as readonly unknown[] };
@@ -1974,6 +1988,7 @@ async function createProject(
     if (await deviceListMoved(db, ctx.userId, account)) {
       refuseDeviceListMoved();
     }
+    await refuseIfEpochWrapFenced(db, ctx.userId, deviceId, wraps);
     const taken = await db
       .prepare(
         `SELECT 1 AS taken FROM projects WHERE id = ?
