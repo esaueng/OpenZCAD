@@ -909,19 +909,19 @@
   flex: none;
 }
 
-.start-account.is-saved .start-account-row > svg {
+.start-account.is-saved .start-account-row > svg:not(.start-account-chevron) {
   color: var(--color-success);
 }
 
-.start-account.is-warning .start-account-row > svg {
+.start-account.is-warning .start-account-row > svg:not(.start-account-chevron) {
   color: var(--color-warning);
 }
 
-.start-account.is-failed .start-account-row > svg {
+.start-account.is-failed .start-account-row > svg:not(.start-account-chevron) {
   color: var(--color-error);
 }
 
-.start-account.is-busy .start-account-row > svg {
+.start-account.is-busy .start-account-row > svg:not(.start-account-chevron) {
   color: var(--color-accent);
 }
 
@@ -3731,6 +3731,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* The trash's way there stands in the figures' column. */
+.storage-panel-part.is-trash > .storage-panel-link {
+  padding-right: 0;
+}
+
 .storage-panel-note {
   display: flex;
   flex-wrap: wrap;
@@ -3913,18 +3918,34 @@
 }
 
 /* Inline, the figure is the readout's: what is left of the allowance and
-   the share used read on one line. */
+   the share used read on one line, starting on the rows' names. */
 .storage-panel-summary {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: var(--sp-2);
   margin: 0;
+  padding-left: calc(16px + var(--sp-2));
 }
 
 .storage-panel-summary > .storage-panel-caption {
+  min-width: 0;
   margin: 0;
   font-size: var(--fs-sm);
+}
+
+/* The sentence leads and the share follows; nearly full or over, both
+   keep their tone. */
+.storage-panel-summary > .storage-panel-caption:not(.is-near, .is-over) {
+  color: var(--color-text-muted);
+}
+
+.storage-panel-summary > .storage-panel-percent {
+  flex: none;
+}
+
+.storage-panel-summary > .storage-panel-percent:not(.is-near, .is-over) {
+  color: var(--color-text-subtle);
 }
 
 /* Shown only where the details unfold in place (compact-surfaces.css). */

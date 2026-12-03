@@ -57,9 +57,10 @@ interface StorageUsagePanelProps {
    */
   inline?: boolean;
   /**
-   * Inline only: the readout above shows the figure and meter, so the
-   * details need not repeat them. False while a save run's track or a line
-   * action stands in their place, when the details draw them after all.
+   * Inline only: the readout above shows the figure, so the details' summary
+   * need not repeat it. False while a save run's track or a line action
+   * stands in its place, when the summary says it as well. Inline, the
+   * details never draw a second meter.
    */
   usageInReadout?: boolean;
   onClose(): void;
@@ -101,8 +102,10 @@ export function StorageUsagePanel({
     const anchor = anchorRef.current;
     if (inline) {
       // Focus stays on the readout, the disclosure's own button; the page
-      // brings the unfolded details into view instead.
-      panel?.scrollIntoView?.({
+      // brings the whole card, readout and details, into view instead, so
+      // the way to fold it stays on screen. The scroller's scroll-padding
+      // keeps it clear of the pinned shelves and the home indicator.
+      (panel?.parentElement ?? panel)?.scrollIntoView?.({
         block: 'nearest',
         behavior: reducesMotion(
           Boolean(
@@ -193,13 +196,15 @@ export function StorageUsagePanel({
           </h3>
           {usage ? (
             <>
-              {inline && usageInReadout ? (
-                // The readout above says the figure and draws the meter;
-                // what is left of the allowance is the news here.
+              {inline ? (
+                // One line in every state: what is left of the allowance,
+                // after the figure when the readout is not showing it.
                 limit ? (
                   <p className="storage-panel-summary">
                     <span className={`storage-panel-caption is-${level}`}>
-                      {allowanceNote(used, limit, level)}
+                      {usageInReadout
+                        ? allowanceNote(used, limit, level)
+                        : `${storageFigure(used, limit)} · ${allowanceNote(used, limit, level)}`}
                     </span>
                     <span className={`storage-panel-percent is-${level}`}>
                       {percentLabel(used, limit)} used
@@ -259,14 +264,19 @@ export function StorageUsagePanel({
                 ))}
               </ul>
               {trashed > 0 && (
-                <div className="storage-panel-note is-row">
+                // A row like the parts above: what is in the trash, and the
+                // way to it in the figures' column.
+                <div className="storage-panel-part is-trash">
                   <span className="storage-panel-lead" aria-hidden="true">
                     <Trash2 size={14} />
                   </span>
-                  <span>
-                    {trashed === 1
-                      ? 'One project in the trash still counts.'
-                      : `${trashed.toLocaleString()} projects in the trash still count.`}
+                  <span className="storage-panel-part-text">
+                    <span className="storage-panel-part-name">Trash</span>
+                    <span className="storage-panel-part-note">
+                      {trashed === 1
+                        ? 'One project, still counted'
+                        : `${trashed.toLocaleString()} projects, still counted`}
+                    </span>
                   </span>
                   {onShowTrash && (
                     <button

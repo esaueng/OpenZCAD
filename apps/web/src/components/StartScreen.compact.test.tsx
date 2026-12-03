@@ -491,16 +491,17 @@ describe('the compact storage card', () => {
   });
 
   // PR review: with a project still to save, the readout's line action
-  // takes the figure's place, so the details must say it themselves.
-  it('draws the figure and meter itself when the readout cannot', async () => {
+  // takes the figure's place, so the details must say it themselves. The
+  // design review: in the same one summary line, never a second meter.
+  it('says the figure itself when the readout cannot, without a second meter', async () => {
     const { details } = await openStorage({
       cloudProjectIds: new Set([bracket.projectId])
     });
     expect(
-      within(details).getByRole('meter', { name: 'Account storage used' })
+      within(details).getByText('42 MB of 1 GB · 982 MB free')
     ).toBeInTheDocument();
-    expect(within(details).getByText('of 1 GB')).toBeInTheDocument();
-    expect(within(details).queryByText('4% used')).toBeNull();
+    expect(within(details).getByText('4% used')).toBeInTheDocument();
+    expect(within(details).queryByRole('meter')).toBeNull();
   });
 
   it('offers Sign in once, in the readout, when signed out', async () => {

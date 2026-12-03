@@ -24,6 +24,13 @@
   overflow-y: auto;
   overscroll-behavior-y: contain;
   padding-bottom: env(safe-area-inset-bottom);
+  /* What the page scrolls into view (the unfolded storage card) lands
+     clear of the pinned shelves and their fade, and of the home
+     indicator. */
+  scroll-padding-top: calc(
+    env(safe-area-inset-top) + var(--compact-target) + 3 * var(--sp-2)
+  );
+  scroll-padding-bottom: calc(env(safe-area-inset-bottom) + var(--sp-3));
 }
 
 .start-screen[data-shell='compact']::before,
@@ -50,9 +57,10 @@
     max(var(--sp-3), env(safe-area-inset-left));
 }
 
-/* Holds the head and shelves' height while their code loads. */
+/* Holds the head and shelves' height while their code loads: the head's
+   100px and the shelves' 64px. */
 .compact-library-head.is-pending {
-  min-height: 156px;
+  min-height: calc(env(safe-area-inset-top) + 164px);
 }
 
 /* The shelves stay under the status bar as the page scrolls, so another
@@ -558,6 +566,12 @@
   padding: 10px var(--sp-3);
 }
 
+/* The readout's 14px icon in the rows' 16px lead, so its sentence starts on
+   their names' line. */
+.start-screen[data-shell='compact'] .start-account-row > svg:first-child {
+  margin-inline: 1px;
+}
+
 .start-screen[data-shell='compact'] .start-account-open {
   border-radius: var(--radius-lg);
 }
@@ -581,8 +595,12 @@
   border-radius: var(--radius-lg);
 }
 
-/* Open, it carries on under the details below without a seam. */
-.start-screen[data-shell='compact'] .start-account.is-open {
+/* Open, it carries on under the details below without a seam: drawn once
+   the details are there, so a first tap that waits on their code never
+   shows a card cut open with nothing under it. */
+.start-screen[data-shell='compact']
+  .start-cloud:has(> .storage-panel.is-inline)
+  .start-account {
   border-bottom-color: transparent;
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
 }
@@ -590,6 +608,12 @@
 .start-screen[data-shell='compact'] .start-account.is-open .start-account-open {
   background: none;
   border-color: transparent;
+}
+
+.start-screen[data-shell='compact']
+  .start-account.is-open
+  .start-account-open:active {
+  background: var(--color-surface-hover);
 }
 
 .start-screen[data-shell='compact'] .storage-panel.is-inline {

@@ -902,6 +902,20 @@ export function StartScreen({
     const timer = window.setTimeout(warm, 2_000);
     return () => window.clearTimeout(timer);
   }, []);
+  // On a phone the storage details unfold into the readout's own card; a
+  // first tap that waited on their chunk drew the card open with nothing
+  // under it. Warm it once idle, as the selection bar is.
+  useEffect(() => {
+    if (!compact || prefersSavingData()) return;
+    const warm = () =>
+      void import('./StorageUsagePanel').catch(() => undefined);
+    if (typeof window.requestIdleCallback === 'function') {
+      const idle = window.requestIdleCallback(warm, { timeout: 5_000 });
+      return () => window.cancelIdleCallback(idle);
+    }
+    const timer = window.setTimeout(warm, 2_000);
+    return () => window.clearTimeout(timer);
+  }, [compact]);
   // The suggested name is selected when the field takes focus, so typing a
   // real one replaces it rather than landing inside "Lucky Quokka". Once
   // anything is typed the field behaves as any other, and a click places
@@ -4865,13 +4879,18 @@ export function StartScreen({
                   label="Account storage used"
                   valueText={storageMeter.figure}
                 />
-              ) : cloud.progress || (compact && !signedIn) ? null : (
+              ) : cloud.progress ||
+                (compact &&
+                  ((!signedIn && !loading) ||
+                    storage.state === 'failed')) ? null : (
                 // The meter's place, kept while the account is checked and
                 // its first figure loads (and when there is none), so the
                 // library below never jumps when the meter lands. A save
-                // run's own track stands in that place instead. Signed out
-                // on a phone no meter comes, and the readout is a card at
-                // the page's end with nothing below to jump: no empty band.
+                // run's own track stands in that place instead. On a phone,
+                // signed out (once the library has loaded) or after the
+                // report failed, no meter comes, and the readout is a card
+                // at the page's end with nothing below to jump: no empty
+                // band.
                 <span
                   className="storage-bar is-small is-placeholder"
                   aria-hidden="true"
@@ -4928,9 +4947,9 @@ export function StartScreen({
                 localOnlyCount={localOnlyProjects.length}
                 anchorRef={storageButtonRef}
                 inline={compact}
-                // Inline, the details leave out what the readout above
-                // already says: the figure and meter, unless a save run's
-                // track or a line action has taken their place.
+                // Inline, the details leave out the figure when the readout
+                // above already says it; a line action or a save run's
+                // track takes its place there, and then the details say it.
                 usageInReadout={Boolean(storageMeter) && !cloud.action}
                 onClose={() => setStorageOpen(false)}
                 onShowTrash={() => {

@@ -528,4 +528,25 @@ describe('compact library head', () => {
     // so in landscape the card rose over the pinned shelves and took taps.
     expect(inline).toMatch(/z-index:\s*auto/);
   });
+
+  // Design review: the open shape keyed on the opener's state drew a card
+  // cut open with nothing under it while the details' code loaded.
+  it('draws the open card only once the details are there', () => {
+    expect(compact).toMatch(
+      /\.start-cloud:has\(> \.storage-panel\.is-inline\)\s*\.start-account \{[^}]*border-bottom-color:\s*transparent/
+    );
+    expect(compact).not.toMatch(
+      /\.start-account\.is-open \{[^}]*border-bottom-color/
+    );
+  });
+
+  // Design review: the saved tone's green won over the chevron, so the
+  // disclosure's glyph read as a status.
+  it('keeps the readout tones off the disclosure chevron', () => {
+    for (const tone of ['saved', 'warning', 'failed', 'busy']) {
+      expect(css).toContain(
+        `.start-account.is-${tone} .start-account-row > svg:not(.start-account-chevron)`
+      );
+    }
+  });
 });

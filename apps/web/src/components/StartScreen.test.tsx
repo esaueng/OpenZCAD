@@ -3377,8 +3377,9 @@ describe('StartScreen storage readout', () => {
     expect(within(panel).getByText('Imports and exports')).toBeInTheDocument();
     expect(within(panel).getByText('7 files')).toBeInTheDocument();
     expect(within(panel).getByText('982 MB free')).toBeInTheDocument();
+    expect(within(panel).getByText('Trash')).toBeInTheDocument();
     expect(
-      within(panel).getByText('2 projects in the trash still count.')
+      within(panel).getByText('2 projects, still counted')
     ).toBeInTheDocument();
     expect(within(panel).getByText('Only on this device')).toBeInTheDocument();
 
