@@ -3567,7 +3567,7 @@ export async function handleE2eeRequest(
         const now = new Date().toISOString();
         const { results } = await db
           .prepare(
-            `SELECT ${APPROVAL_COLUMNS} FROM e2ee_device_approvals
+            `SELECT ${await approvalColumns(db)} FROM e2ee_device_approvals
              WHERE user_id = ? AND expires_at > ? AND state <> 'completed'
              ORDER BY created_at`
           )

@@ -276,6 +276,57 @@ describe('device approval after the floor (version 3)', () => {
     ).toEqual({ n: 0 });
   });
 
+  it('serves the post-quantum keys in the pending-approvals list the approver reads', async () => {
+    const { srv, pq } = await switched();
+    const { entry, device } = await certifyingEntry(pq, 'dev_new');
+    const created = (await expectOk(
+      await createApproval(srv, hybridRequest(device)),
+      201
+    )) as E2eeApprovalRecord;
+    // An approver finds the request in its list (not by id) and binds the
+    // device's code to exactly the keys listed there.
+    const { approvals } = (await expectOk(
+      await srv.call('GET', '/api/e2ee/approvals', { user: USER })
+    )) as { approvals: E2eeApprovalRecord[] };
+    expect(approvals).toHaveLength(1);
+    const listed = approvals[0]!;
+    expect(listed.id).toBe(created.id);
+    expect(listed.mlKemKey).toBe(toBase64Url(device.mlKem.publicKey));
+    expect(listed.mlDsaKey).toBe(toBase64Url(device.mlDsa.publicKey));
+    // The certifying device, as the approver rebuilds it from the list.
+    const fromList: PqDevice = {
+      ...device,
+      signingRaw: Buffer.from(listed.signingKey, 'base64url'),
+      unlockRaw: Buffer.from(listed.unlockKey, 'base64url'),
+      mlKem: {
+        ...device.mlKem,
+        publicKey: Buffer.from(listed.mlKemKey!, 'base64url')
+      },
+      mlDsa: {
+        ...device.mlDsa,
+        publicKey: Buffer.from(listed.mlDsaKey!, 'base64url')
+      }
+    };
+    await certify(srv, pq, entry, fromList);
+    const done = (await expectOk(
+      await srv.call('POST', `/api/e2ee/approvals/${listed.id}/complete`, {
+        user: USER,
+        body: {
+          grant: await hybridGrant(pq, pq.devices.get('dev_a')!, fromList)
+        }
+      })
+    )) as E2eeApprovalRecord;
+    expect(done.state).toBe('completed');
+    // A completed approval leaves the list.
+    expect(
+      (
+        (await expectOk(
+          await srv.call('GET', '/api/e2ee/approvals', { user: USER })
+        )) as { approvals: E2eeApprovalRecord[] }
+      ).approvals
+    ).toEqual([]);
+  });
+
   it('refuses every other answer to a post-quantum request', async () => {
     const { srv, pq } = await switched(['dev_a', 'dev_b'], {
       pending: ['dev_b']
