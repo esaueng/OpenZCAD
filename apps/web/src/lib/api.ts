@@ -1182,6 +1182,25 @@ async function readOptionalJson(
  * account's copy; an older Worker or a static host reads as no.
  */
 export async function encryptsNewProjects(): Promise<boolean> {
+  const decision = await newProjectsDecision();
+  // ADR-024 stage (b), enforced here and only here: once this browser
+  // knows the account's post-quantum floor, nothing short of a record
+  // verified under a post-floor key saying "off" yields plaintext. Unset,
+  // unverified or anything else encrypts (or refuses, above).
+  if (decision.switched && !decision.verifiedOff) return true;
+  return decision.encrypt;
+}
+
+/**
+ * The decision of `encryptsNewProjects` before its post-floor rule:
+ * `verifiedOff` is set only for a record the current account key (or a
+ * post-floor key through the history) verified as "off".
+ */
+async function newProjectsDecision(): Promise<{
+  readonly encrypt: boolean;
+  readonly verifiedOff: boolean;
+  readonly switched: boolean;
+}> {
   const [session, config] = await Promise.all([
     readOptionalJson('/api/session'),
     readOptionalJson('/api/e2ee/config')
@@ -1197,12 +1216,17 @@ export async function encryptsNewProjects(): Promise<boolean> {
   // A deployment-wide requirement overrides the beta opt-in. Choose the
   // encrypted path before any plaintext request; locked keys or inconsistent
   // availability must fail there instead of sending a document first.
-  if (config?.defaultOn === true) return true;
+  const answer = (encrypt: boolean, verifiedOff = false) => ({
+    encrypt,
+    verifiedOff,
+    switched
+  });
+  if (config?.defaultOn === true) return answer(true);
   if (config?.enabled !== true || config.projectsEnabled !== true) {
     // Unreadable or unavailable is not an answer for a switched account:
     // refuse to create rather than create it in plaintext.
     if (pinnedOptIn || switched) throw preferenceUnverified();
-    return false;
+    return answer(false);
   }
   if (switched) {
     // This tab may still cache K₁ from before another tab's switch, under
@@ -1218,6 +1242,7 @@ export async function encryptsNewProjects(): Promise<boolean> {
   const account = userId === null ? undefined : unlockedAccount(userId);
   if (userId !== null && account) {
     let verified: boolean | null = null;
+    let verifiedOff = false;
     try {
       const preferences = await import('./e2ee/projectPreferences');
       const currentAccount = unlockedAccount(userId);
@@ -1229,7 +1254,10 @@ export async function encryptsNewProjects(): Promise<boolean> {
         pins,
         olderAccountKeys: () => preferences.olderAccountKeys(userId)
       });
-      if (state.kind === 'verified') verified = state.encryptNewProjects;
+      if (state.kind === 'verified') {
+        verified = state.encryptNewProjects;
+        verifiedOff = !state.encryptNewProjects;
+      }
       // No record anywhere, and none pinned (that would be a rollback).
       else if (state.kind === 'unset') verified = false;
       // An "off" only a pre-floor key vouches for fails safe (ADR-024
@@ -1239,19 +1267,19 @@ export async function encryptsNewProjects(): Promise<boolean> {
       // Unreachable or unreadable: not an answer.
     }
     if (verified === null) throw preferenceUnverified();
-    return verified;
+    return answer(verified, verifiedOff);
   }
-  if (pinnedOptIn) return true;
-  // After the floor (ADR-024 stage (b)) an unverified copy is never an
-  // answer: a browser that holds no current account key (one unlocked only
-  // historically, say) cannot tell a K₂ "off" from a forgeable K₁ one, so
-  // it fails safe like the verified path does.
-  if (switched) return true;
+  if (pinnedOptIn) return answer(true);
+  // After the floor an unverified copy is never an answer (the rule in
+  // `encryptsNewProjects`): a browser without a current account key (one
+  // unlocked only historically, say) cannot tell a K₂ "off" from a
+  // forgeable K₁ one.
+  if (switched) return answer(true);
   const stored = await readOptionalJson('/api/e2ee/project-preferences');
   if (!stored) throw preferenceUnverified();
   const preference = stored.preference as
     { encryptNewProjects?: unknown } | null | undefined;
-  return preference?.encryptNewProjects === true;
+  return answer(preference?.encryptNewProjects === true);
 }
 
 /**

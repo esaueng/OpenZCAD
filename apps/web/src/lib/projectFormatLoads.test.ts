@@ -707,6 +707,36 @@ describe('a switched account without its keys (ADR-024 stage (b))', () => {
     expect(preferences.loadProjectPreference).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['no record (unset)', { kind: 'unset', pinned: null }, true],
+    [
+      'a verified "off"',
+      { kind: 'verified', encryptNewProjects: false, sequence: 4 },
+      false
+    ],
+    [
+      'a verified "on"',
+      { kind: 'verified', encryptNewProjects: true, sequence: 4 },
+      true
+    ]
+  ])(
+    'with the current key after the floor, encrypts unless %s says off',
+    async (_label, state, expected) => {
+      floorKnown();
+      unlocked.account = { accountKey: new Uint8Array(32).fill(2) };
+      preferences.loadProjectPreference.mockResolvedValue(state);
+      vi.mocked(desktopFetch).mockImplementation(async (input) => {
+        if (input === '/api/session') return json({ userId: 'user_1' });
+        if (input === '/api/e2ee/config')
+          return json({ enabled: true, projectsEnabled: true });
+        if (input === '/api/e2ee/project-preferences')
+          return json({ preference: null });
+        return json({ project: { projectId: 'proj_plain' } }, 201);
+      });
+      await expect(encryptsNewProjects()).resolves.toBe(expected);
+    }
+  );
+
   it('refuses when the account cannot be reloaded after the floor', async () => {
     floorKnown();
     unlocked.account = { accountKey: new Uint8Array(32).fill(1) };
