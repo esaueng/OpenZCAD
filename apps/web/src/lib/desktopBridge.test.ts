@@ -6,17 +6,22 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   createNativeDeviceKeys,
+  createNativeDevicePqKeys,
+  decapsulateWithNativeDeviceKey,
+  deleteNativeDeviceKeys,
   desktopCollaborationUrl,
   desktopFetch,
   isDesktopApp,
   NativeDeviceKeysError,
   nativeCadFile,
+  nativeDevicePqPublicKeys,
   openExternalUrl,
   DESKTOP_SLICERS,
   openInDesktopSlicer,
   protectDesktopClose,
   saveCadBinaryFile,
-  saveCadTextFile
+  saveCadTextFile,
+  signPqWithNativeDeviceKey
 } from './desktopBridge';
 import {
   CLOUD_FUNCTIONS_STORAGE_KEY,
@@ -557,6 +562,152 @@ describe('desktop bridge', () => {
       name: 'NativeDeviceKeysError',
       keyId: null
     });
+  });
+
+  it('passes post-quantum device key calls to the host as byte arrays', async () => {
+    markDesktopRuntime();
+    const keyId = 'dk_' + 'b'.repeat(32);
+    const bytes = (length: number, start: number) =>
+      Array.from({ length }, (_, i) => (start + i) & 0xff);
+    const mlKemPublicKey = bytes(1184, 1);
+    const mlDsaPublicKey = bytes(1952, 2);
+    vi.mocked(invoke).mockResolvedValueOnce({ mlKemPublicKey, mlDsaPublicKey });
+    const created = await createNativeDevicePqKeys(keyId);
+    expect(created.mlKemPublicKey).toBeInstanceOf(Uint8Array);
+    expect(Array.from(created.mlKemPublicKey)).toEqual(mlKemPublicKey);
+    expect(Array.from(created.mlDsaPublicKey)).toEqual(mlDsaPublicKey);
+    expect(invoke).toHaveBeenLastCalledWith('create_device_pq_keys', {
+      keyId
+    });
+
+    // A key created before post-quantum keys has none: null, not an error.
+    vi.mocked(invoke).mockResolvedValueOnce(null);
+    expect(await nativeDevicePqPublicKeys(keyId)).toBeNull();
+    vi.mocked(invoke).mockResolvedValueOnce({ mlKemPublicKey, mlDsaPublicKey });
+    const stored = await nativeDevicePqPublicKeys(keyId);
+    expect(Array.from(stored!.mlDsaPublicKey)).toEqual(mlDsaPublicKey);
+    expect(invoke).toHaveBeenLastCalledWith('device_pq_public_keys', {
+      keyId
+    });
+
+    // The shared secret arrives as raw bytes, not a JSON array.
+    vi.mocked(invoke).mockResolvedValueOnce(
+      Uint8Array.from(bytes(32, 9)).buffer
+    );
+    const secret = await decapsulateWithNativeDeviceKey(
+      keyId,
+      new Uint8Array([1, 2])
+    );
+    expect(secret).toBeInstanceOf(Uint8Array);
+    expect(Array.from(secret)).toEqual(bytes(32, 9));
+    expect(invoke).toHaveBeenLastCalledWith('decapsulate_with_device_key', {
+      keyId,
+      ciphertext: [1, 2]
+    });
+
+    vi.mocked(invoke).mockResolvedValueOnce(bytes(3309, 8));
+    const signature = await signPqWithNativeDeviceKey(
+      keyId,
+      new Uint8Array([3]),
+      new TextEncoder().encode('ctx')
+    );
+    expect(Array.from(signature)).toEqual(bytes(3309, 8));
+    expect(invoke).toHaveBeenLastCalledWith('sign_pq_with_device_key', {
+      keyId,
+      message: [3],
+      context: [0x63, 0x74, 0x78]
+    });
+
+    vi.mocked(invoke).mockResolvedValueOnce(undefined);
+    await deleteNativeDeviceKeys(keyId);
+    expect(invoke).toHaveBeenLastCalledWith('delete_device_keys', { keyId });
+
+    // Host refusals reach the caller unchanged.
+    vi.mocked(invoke).mockRejectedValueOnce(
+      "This device's post-quantum key is not in the Keychain."
+    );
+    await expect(
+      decapsulateWithNativeDeviceKey(keyId, new Uint8Array(1088))
+    ).rejects.toBe("This device's post-quantum key is not in the Keychain.");
+  });
+
+  it('refuses malformed post-quantum replies from the host', async () => {
+    markDesktopRuntime();
+    const keyId = 'dk_' + 'd'.repeat(32);
+    const mlKem = new Array<number>(1184).fill(1);
+    const mlDsa = new Array<number>(1952).fill(2);
+    const withByte = (array: number[], value: unknown) => {
+      const copy: unknown[] = [...array];
+      copy[7] = value;
+      return copy;
+    };
+    const malformedKeys: unknown[] = [
+      undefined,
+      'keys',
+      { mlKemPublicKey: mlKem },
+      { mlKemPublicKey: mlKem.slice(1), mlDsaPublicKey: mlDsa },
+      { mlKemPublicKey: mlKem, mlDsaPublicKey: [...mlDsa, 0] },
+      { mlKemPublicKey: withByte(mlKem, 256), mlDsaPublicKey: mlDsa },
+      { mlKemPublicKey: mlKem, mlDsaPublicKey: withByte(mlDsa, -1) },
+      { mlKemPublicKey: withByte(mlKem, 1.5), mlDsaPublicKey: mlDsa },
+      { mlKemPublicKey: withByte(mlKem, '7'), mlDsaPublicKey: mlDsa },
+      { mlKemPublicKey: Uint8Array.from(mlKem), mlDsaPublicKey: mlDsa }
+    ];
+    for (const reply of malformedKeys) {
+      vi.mocked(invoke).mockResolvedValueOnce(reply);
+      await expect(createNativeDevicePqKeys(keyId)).rejects.toThrow(
+        /malformed/
+      );
+      vi.mocked(invoke).mockResolvedValueOnce(reply);
+      await expect(nativeDevicePqPublicKeys(keyId)).rejects.toThrow(
+        /malformed/
+      );
+    }
+
+    const signature = new Array<number>(3309).fill(3);
+    for (const reply of [
+      signature.slice(1),
+      [...signature, 0],
+      withByte(signature, 256),
+      withByte(signature, -1),
+      withByte(signature, null),
+      new Uint8Array(3309).buffer
+    ]) {
+      vi.mocked(invoke).mockResolvedValueOnce(reply);
+      await expect(
+        signPqWithNativeDeviceKey(keyId, new Uint8Array(1), new Uint8Array(0))
+      ).rejects.toThrow(/malformed ML-DSA signature/);
+    }
+
+    for (const reply of [
+      new ArrayBuffer(31),
+      new ArrayBuffer(33),
+      new Array<number>(32).fill(1),
+      new Uint8Array(32),
+      null
+    ]) {
+      vi.mocked(invoke).mockResolvedValueOnce(reply);
+      await expect(
+        decapsulateWithNativeDeviceKey(keyId, new Uint8Array(1088))
+      ).rejects.toThrow(/malformed ML-KEM shared secret/);
+    }
+  });
+
+  it('keeps post-quantum device keys to the macOS app', async () => {
+    const keyId = 'dk_' + 'c'.repeat(32);
+    await expect(createNativeDevicePqKeys(keyId)).rejects.toThrow(
+      /only available in the macOS app/
+    );
+    await expect(nativeDevicePqPublicKeys(keyId)).rejects.toThrow(
+      /only available in the macOS app/
+    );
+    await expect(
+      decapsulateWithNativeDeviceKey(keyId, new Uint8Array(1088))
+    ).rejects.toThrow(/only available in the macOS app/);
+    await expect(
+      signPqWithNativeDeviceKey(keyId, new Uint8Array(1), new Uint8Array(0))
+    ).rejects.toThrow(/only available in the macOS app/);
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it('streams a share link blob from Rust piece by piece, only as it is read', async () => {
