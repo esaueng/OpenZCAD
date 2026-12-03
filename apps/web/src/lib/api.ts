@@ -1224,6 +1224,15 @@ export async function encryptsNewProjects(): Promise<boolean> {
     return verified;
   }
   if (pinnedOptIn) return true;
+  // After the floor (ADR-024 stage (b)) an unverified copy is never an
+  // answer: a browser that holds no current account key (one unlocked only
+  // historically, say) cannot tell a K₂ "off" from a forgeable K₁ one, so
+  // it fails safe like the verified path does.
+  if (
+    userId !== null &&
+    (await import('./e2ee/pqFloorMarker')).isPqSwitchedAccount(userId)
+  )
+    return true;
   const stored = await readOptionalJson('/api/e2ee/project-preferences');
   if (!stored) throw preferenceUnverified();
   const preference = stored.preference as

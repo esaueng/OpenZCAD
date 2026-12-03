@@ -17,6 +17,10 @@ import {
 } from './api';
 import { createProjectDocument } from '@openzcad/document-core';
 import { desktopFetch } from './desktopBridge';
+import {
+  localStoragePqFloorMarkers,
+  setPqFloorMarkersForTesting
+} from './e2ee/pqFloorMarker';
 import { projectMeasurementCloudApi } from './measurementCloudSync';
 import { workspaceSessionApi } from './workspaceResume';
 
@@ -622,6 +626,45 @@ describe('an account that holds encrypted projects without the opt-in', () => {
       return json({}, 404);
     });
     await expect(encryptsAccountLibrary()).resolves.toBe(false);
+  });
+});
+
+describe('a switched account without its keys (ADR-024 stage (b))', () => {
+  afterEach(() => setPqFloorMarkersForTesting(null));
+
+  it('never reads a stored "off" as an answer once this browser knows the floor', async () => {
+    // A fresh browser that saw the floor (a historical passkey unlock, say)
+    // holds no account key and no pinned opt-in. The account's record is a
+    // K₁-signed "off" the switch never carried over to K₂.
+    const markers = localStoragePqFloorMarkers(null);
+    markers.save({
+      userId: 'user_1',
+      floorSequence: 5,
+      floorEntryHash: 'ab'.repeat(32),
+      identityKeyHash: 'ab'.repeat(32),
+      identityMlDsaKeyHash: 'ab'.repeat(32)
+    });
+    setPqFloorMarkersForTesting(markers);
+    vi.mocked(desktopFetch).mockImplementation(async (input) => {
+      if (input === '/api/session') return json({ userId: 'user_1' });
+      if (input === '/api/e2ee/config')
+        return json({ enabled: true, projectsEnabled: true });
+      if (input === '/api/e2ee/project-preferences')
+        return json({ preference: { encryptNewProjects: false } });
+      return json({ project: { projectId: 'proj_plain' } }, 201);
+    });
+    await expect(encryptsNewProjects()).resolves.toBe(true);
+  });
+
+  it('still follows the stored copy for a classical account', async () => {
+    setPqFloorMarkersForTesting(localStoragePqFloorMarkers(null));
+    vi.mocked(desktopFetch).mockImplementation(async (input) => {
+      if (input === '/api/session') return json({ userId: 'user_1' });
+      if (input === '/api/e2ee/config')
+        return json({ enabled: true, projectsEnabled: true });
+      return json({ preference: { encryptNewProjects: false } });
+    });
+    await expect(encryptsNewProjects()).resolves.toBe(false);
   });
 });
 
