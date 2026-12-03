@@ -1115,7 +1115,7 @@ function nativePqKeys(value: unknown): NativeDevicePqKeys {
 /**
  * Gives the Keychain device key `keyId` its ML-KEM-768 and ML-DSA-65 keys
  * and returns their public halves. Keys it already has are kept, so calling
- * this again returns the same public keys. Nothing calls it yet.
+ * this again returns the same public keys.
  */
 export async function createNativeDevicePqKeys(
   keyId: string
