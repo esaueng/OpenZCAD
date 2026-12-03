@@ -43,7 +43,7 @@ import {
   installWorkerSocketGlobals,
   type FakeWebSocket
 } from './collaboration-room-harness';
-import { fakeE2eeAccount } from './support/e2ee-room-fakes';
+import { fakeE2eeAccount, submission } from './support/e2ee-room-fakes';
 import { migratedDatabase, sqliteD1 } from './support/sqlite-d1';
 
 const OWNER = 'user_session_owner';
@@ -732,5 +732,252 @@ describe('iOS tokens stay live only under the App Attest policy', () => {
     await mac.receive(presence('client_mac'));
     expect(ios.closed).toEqual(ended);
     expect(mac.closed).toBeNull();
+  });
+});
+
+describe('the session is judged after the last read before a reply or commit', () => {
+  const READ_PROJECT = 'proj_queued_session';
+  const env = {
+    ENVIRONMENT: 'production',
+    AUTH_MODE: 'email',
+    PROJECT_SHARING_ENABLED: 'true',
+    PROJECT_PERSONAL_SYNC_ENABLED: 'true',
+    E2EE_KEYS_ENABLED: 'true',
+    E2EE_PROJECTS_ENABLED: 'true'
+  };
+
+  function stalled() {
+    let armed = false;
+    let open!: () => void;
+    let blocked = Promise.resolve();
+    return {
+      arm() {
+        armed = true;
+        blocked = new Promise<void>((resolve) => {
+          open = resolve;
+        });
+      },
+      async pass() {
+        if (armed) await blocked;
+      },
+      release() {
+        armed = false;
+        open();
+      }
+    };
+  }
+
+  function makeRoom(options: { db?: unknown; account?: E2eeRoomAccount }) {
+    const { context, values } = createRoomContext();
+    const room = new QueuedSessionRoom(
+      context,
+      options.db ? { ...env, DB: options.db } : env,
+      options.account ?? null
+    );
+    context.activate(room);
+    return { room, values };
+  }
+
+  async function open(
+    room: QueuedSessionRoom,
+    token: string,
+    projectId: string,
+    encrypted = false
+  ): Promise<FakeWebSocket> {
+    room.live.add(hash(token));
+    const response = await room.fetch(
+      new Request(`https://room.test/?projectId=${projectId}`, {
+        headers: {
+          upgrade: 'websocket',
+          ...roomHeaders(`auth_sessions:${hash(token)}`, encrypted)
+        }
+      })
+    );
+    expect(response.status).toBe(101);
+    return globals.serverSockets.at(-1)!;
+  }
+
+  const hello = (clientId: string, document: unknown = null) =>
+    JSON.stringify({
+      type: 'hello',
+      clientId,
+      displayName: 'Owner',
+      baseVersion: null,
+      document
+    });
+  const types = (socket: FakeWebSocket) =>
+    socket.frames().map((frame: CollaborationServerMessage) => frame.type);
+  const settleWork = () => new Promise((resolve) => setTimeout(resolve, 10));
+  function endPastWindow(room: QueuedSessionRoom, token: string) {
+    room.live.delete(hash(token));
+    advance(RECHECK_MS + 1);
+  }
+
+  it('does not commit a plaintext edit whose session ended during the commit guard read', async () => {
+    const guard = stalled();
+    const statement = (sql: string) => ({
+      all: async () => ({ results: [] }),
+      run: async () => ({ success: true, meta: { changes: 0 } }),
+      first: async () => {
+        if (sql.startsWith('SELECT 1 AS allowed')) {
+          await guard.pass();
+          return { allowed: 1 };
+        }
+        if (sql.includes('user_id AS owner_user_id'))
+          return {
+            owner_user_id: OWNER,
+            document_version: 1,
+            resolved_role: 'owner'
+          };
+        if (sql.startsWith('SELECT user_id, document_version FROM projects'))
+          return { user_id: OWNER };
+        return null;
+      }
+    });
+    const db = {
+      prepare: (sql: string) => ({
+        ...statement(sql),
+        bind: () => statement(sql)
+      })
+    };
+    const { room } = makeRoom({ db });
+    const base = createProjectDocument('Guarded edit', toUserId(OWNER));
+    const editor = await open(room, 'editor-token', base.projectId);
+    await editor.receive(hello('client_editor', base));
+    const observer = await open(room, 'observer-token', base.projectId);
+    await observer.receive(hello('client_observer'));
+    editor.sent.length = 0;
+    observer.sent.length = 0;
+
+    guard.arm();
+    await editor.receive(
+      JSON.stringify({
+        type: 'document',
+        clientId: 'client_editor',
+        baseVersion: base.version,
+        document: addPrimitiveFeature(base, {
+          name: 'During the guard',
+          primitiveKind: 'box',
+          dimensions: { width: 1, height: 1, depth: 1 }
+        })
+      })
+    );
+    endPastWindow(room, 'editor-token');
+    guard.release();
+    await settleWork();
+
+    expect(editor.closed).toEqual(ended);
+    expect(types(editor)).not.toContain('ack');
+    expect(types(observer)).not.toContain('document');
+    const late = await open(room, 'late-token', base.projectId);
+    await late.receive(hello('client_late'));
+    expect(late.frames().find((f) => f.type === 'state')).toMatchObject({
+      document: { version: base.version }
+    });
+  });
+
+  it('does not send the encrypted head when the session ended while it was read', async () => {
+    const reads = stalled();
+    const account = fakeE2eeAccount(READ_PROJECT);
+    const head = account.head.bind(account);
+    account.head = async (projectId) => {
+      await reads.pass();
+      return head(projectId);
+    };
+    const { room } = makeRoom({ account });
+    const socket = await open(room, 'reader-token', READ_PROJECT, true);
+
+    reads.arm();
+    await socket.receive(hello('client_reader'));
+    endPastWindow(room, 'reader-token');
+    reads.release();
+    await settleWork();
+
+    expect(socket.closed).toEqual(ended);
+    expect(types(socket)).not.toContain('e2ee-state');
+  });
+
+  it('does not answer an encrypted submission with a conflict when the session ended during its reads', async () => {
+    const reads = stalled();
+    const account = fakeE2eeAccount(READ_PROJECT);
+    const inspect = account.inspect.bind(account);
+    account.inspect = async (envelope) => {
+      await reads.pass();
+      return inspect(envelope);
+    };
+    const { room } = makeRoom({ account });
+    const socket = await open(room, 'writer-token', READ_PROJECT, true);
+    await socket.receive(hello('client_writer'));
+    expect(types(socket)).toContain('e2ee-state');
+    socket.sent.length = 0;
+
+    reads.arm();
+    await socket.receive(
+      JSON.stringify({
+        type: 'e2ee-document',
+        clientId: 'client_writer',
+        version: submission({
+          projectId: READ_PROJECT,
+          documentVersion: 3,
+          keyEpoch: 0,
+          previousVersionHash: 'f'.repeat(64),
+          body: 'unknown base'
+        })
+      })
+    );
+    endPastWindow(room, 'writer-token');
+    reads.release();
+    await settleWork();
+
+    expect(socket.closed).toEqual(ended);
+    expect(types(socket)).not.toContain('e2ee-conflict');
+  });
+
+  it('grants and renews no edit lease once the session ended while it waited', async () => {
+    const { room, values } = makeRoom({});
+    const base = createProjectDocument('Leased', toUserId(OWNER));
+    const holder = await open(room, 'holder-token', base.projectId);
+    await holder.receive(hello('client_holder', base));
+    await holder.receive(
+      JSON.stringify({ type: 'lease-acquire', clientId: 'client_holder' })
+    );
+    const granted = holder.frames().find((f) => f.type === 'lease-granted') as
+      { lease: { leaseId: string; expiresAt: number } } | undefined;
+    expect(granted).toBeDefined();
+    holder.sent.length = 0;
+
+    const release = room.holdQueue();
+    await holder.receive(
+      JSON.stringify({
+        type: 'lease-renew',
+        clientId: 'client_holder',
+        leaseId: granted!.lease.leaseId
+      })
+    );
+    endPastWindow(room, 'holder-token');
+    release();
+    await settleWork();
+    expect(holder.closed).toEqual(ended);
+    expect(types(holder)).not.toContain('lease-granted');
+
+    const other = await open(room, 'other-token', base.projectId);
+    await other.receive(hello('client_other'));
+    const holdOther = room.holdQueue();
+    await other.receive(
+      JSON.stringify({ type: 'lease-acquire', clientId: 'client_other' })
+    );
+    endPastWindow(room, 'other-token');
+    holdOther();
+    await settleWork();
+    expect(other.closed).toEqual(ended);
+    expect(types(other)).not.toContain('lease-granted');
+    const stored = values.get('room:edit-lease') as
+      | { clientId: string; additionalLeases?: { clientId: string }[] }
+      | undefined;
+    expect(
+      [stored, ...(stored?.additionalLeases ?? [])].map(
+        (lease) => lease?.clientId
+      )
+    ).not.toContain('client_other');
   });
 });

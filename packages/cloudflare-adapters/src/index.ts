@@ -11553,7 +11553,13 @@ export class ProjectCollaborationRoom extends DurableObject {
         this.send(socket, { type: 'error', ...oversize });
         return;
       }
-      if (!(await this.commitDocument(resolution.document))) {
+      if (
+        !(await this.commitDocument(resolution.document, new Set(), () =>
+          this.sessionLiveForContent(socket)
+        ))
+      ) {
+        // A socket whose session ended was closed by the check.
+        if (!this.sockets.has(socket)) return;
         this.send(socket, {
           type: 'error',
           code: 'document-invalid',
@@ -11768,6 +11774,8 @@ export class ProjectCollaborationRoom extends DurableObject {
       });
       return;
     }
+    // After the reads above: a lease is never granted to an ended session.
+    if (!(await this.sessionLiveForContent(socket))) return;
     const current = this.editLeases.find(
       (lease) => lease.clientId === connection.clientId
     );
@@ -11815,6 +11823,8 @@ export class ProjectCollaborationRoom extends DurableObject {
     // can no longer receive is not acknowledged, so it must not extend the
     // lease either: storing it would let a departed holder's lease outlive
     // its last acknowledged expiry by more than the GAP bound after eviction.
+    // Nor is one for a socket whose session ended meanwhile.
+    if (!(await this.sessionLiveForContent(socket))) return;
     if (socket.readyState !== WebSocket.OPEN) return;
     const current = this.activeLease(
       connection.userId,
@@ -12075,9 +12085,15 @@ export class ProjectCollaborationRoom extends DurableObject {
    * what storage will accept, or the room reverts to an older document the
    * next time it is evicted.
    */
+  /**
+   * `admit`, when given, is awaited after the commit's own reads and just
+   * before the room changes, so nothing it decides can go stale (a socket's
+   * session, {@link sessionLiveForContent}); false commits nothing.
+   */
   private async commitDocument(
     document: ProjectDocument,
-    dirtyHistoryVersions: ReadonlySet<number> = new Set()
+    dirtyHistoryVersions: ReadonlySet<number> = new Set(),
+    admit?: () => Promise<boolean>
   ): Promise<boolean> {
     if (isCloudflareFeatureEnabled(this.roomEnv, 'E2EE_PLAINTEXT_FROZEN'))
       return false;
@@ -12097,6 +12113,7 @@ export class ProjectCollaborationRoom extends DurableObject {
     if (this.historyVersions.length && !this.historyLoaded) {
       await this.ensureDocumentHistory();
     }
+    if (admit && !(await admit())) return false;
     const dirty = new Set<number>(dirtyHistoryVersions);
     const previousLatest = this.latestDocument;
     const previousHistory = new Map(this.documentHistory);
@@ -12588,9 +12605,10 @@ export class ProjectCollaborationRoom extends DurableObject {
    * {@link socketSessionLive} where queued work is about to commit or send
    * room content. A frame's own check may have passed on a cached verdict
    * just before its session ended, and the operation can then wait in the
-   * room's queue past the verdict's window; this checks again at that
-   * moment (reusing the verdict only while it is still inside its window)
-   * and removes the socket when the session ended.
+   * room's queue, or on its own reads, past the verdict's window. Callers
+   * await this last, after every other await, and then change room state or
+   * send synchronously; it reuses the verdict only while it is still inside
+   * its window and removes the socket when the session ended.
    */
   private async sessionLiveForContent(socket: WebSocket): Promise<boolean> {
     const connection = this.sockets.get(socket);
@@ -12676,9 +12694,6 @@ export class ProjectCollaborationRoom extends DurableObject {
     userId: UserId,
     role: SharedProjectAccessRole
   ): Promise<void> {
-    // Sent from the room's queue: the session is judged now, not when the
-    // frame that asked for it arrived.
-    if (!(await this.sessionLiveForContent(socket))) return;
     // Every member reads the room (slice 5-6); who may write is checked on
     // each submission.
     const sequencer = await this.encryptedSequencer(
@@ -12691,6 +12706,9 @@ export class ProjectCollaborationRoom extends DurableObject {
       this.removeSocket(socket);
       return;
     }
+    // Judged after the head's reads, and the frame sent with no await
+    // between: not when the frame that asked for it arrived.
+    if (!(await this.sessionLiveForContent(socket))) return;
     this.send(socket, {
       type: 'e2ee-state',
       members: this.members(),
@@ -12802,19 +12820,25 @@ export class ProjectCollaborationRoom extends DurableObject {
       if (!connection || !(await this.canAuthor(connection, leaseId, socket))) {
         return;
       }
-      // A conflict hands back the room's head; judge the session now.
+      // The account's write is fenced on this session in SQL; checking
+      // first spares it a write that would be refused.
       if (!(await this.sessionLiveForContent(socket))) return;
       const outcome = await this.submitEncrypted(connection, version, null);
+      // A conflict hands back the room's head: judge the session again
+      // after the submission's reads, then reply with no await between. An
+      // accepted version (written under this session, fenced in SQL) still
+      // reaches the other members below.
+      const live = await this.sessionLiveForContent(socket);
       if (outcome.kind === 'error') {
-        this.send(socket, { type: 'error', ...outcome.rejection });
+        if (live) this.send(socket, { type: 'error', ...outcome.rejection });
         return;
       }
       if (outcome.kind === 'conflict') {
         const { kind: _kind, ...frame } = outcome;
-        this.send(socket, { type: 'e2ee-conflict', ...frame });
+        if (live) this.send(socket, { type: 'e2ee-conflict', ...frame });
         return;
       }
-      this.send(socket, { type: 'e2ee-ack', record: outcome.record });
+      if (live) this.send(socket, { type: 'e2ee-ack', record: outcome.record });
       const head = this.e2eeLedgerState?.latest;
       if (outcome.advanced && head) {
         await this.broadcast(
