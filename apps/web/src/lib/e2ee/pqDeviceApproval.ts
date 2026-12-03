@@ -1,6 +1,7 @@
 import {
   deviceKeysHash,
   fromBase64Url,
+  fromHex,
   publicKeyHash,
   toBase64Url,
   toHex,
@@ -34,6 +35,7 @@ import {
 } from '@openzcad/crypto/post-quantum';
 import type { E2eeApprovalRecord } from '@openzcad/shared';
 import { EncryptionFlowError } from './accountKeys';
+import type { StoredPqFloorMarker } from './pqFloorMarker';
 import type { DevicePqPublicKeys } from './pqDeviceKeys';
 
 /**
@@ -54,6 +56,28 @@ import type { DevicePqPublicKeys } from './pqDeviceKeys';
  */
 
 export type ApprovalExchange = 'classical' | 'hybrid';
+
+/** `pqFloorMarkers()`'s hex form, as the floor checks take it. */
+export function markerBytes(marker: StoredPqFloorMarker): PqFloorMarker {
+  return {
+    userId: marker.userId,
+    floorSequence: marker.floorSequence,
+    floorEntryHash: fromHex(marker.floorEntryHash),
+    identityKeyHash: fromHex(marker.identityKeyHash),
+    identityMlDsaKeyHash: fromHex(marker.identityMlDsaKeyHash)
+  };
+}
+
+/** A verified floor, as `pqFloorMarkers()` keeps it. */
+export function storedMarker(marker: PqFloorMarker): StoredPqFloorMarker {
+  return {
+    userId: marker.userId,
+    floorSequence: marker.floorSequence,
+    floorEntryHash: toHex(marker.floorEntryHash),
+    identityKeyHash: toHex(marker.identityKeyHash),
+    identityMlDsaKeyHash: toHex(marker.identityMlDsaKeyHash)
+  };
+}
 
 /** The keys a request names: the P-256 pair, and the PQ pair if hybrid. */
 export interface ApprovalDeviceKeys {
