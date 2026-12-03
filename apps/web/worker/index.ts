@@ -105,6 +105,7 @@ import {
   isE2eeMigrationEnabled,
   isE2eeProjectsEnabled,
   isE2eeReverseEnabled,
+  isE2eePqSwitchEnabled,
   isProjectStorageFormatReady,
   projectCollaborationRollout,
   type ProjectCollaborationRollout,
@@ -2283,7 +2284,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         isCloudflareFeatureEnabled(env, 'E2EE_MIGRATION_ENABLED') &&
           isCloudflareFeatureEnabled(env, 'E2EE_REVERSE_ENABLED'),
         isE2eeDefaultOn(env, session.email),
-        isCloudflareFeatureEnabled(env, 'E2EE_PLAINTEXT_FROZEN')
+        isCloudflareFeatureEnabled(env, 'E2EE_PLAINTEXT_FROZEN'),
+        isE2eePqSwitchEnabled(env, session.email)
       );
       // A Commit or an account write the project's room should hear about.
       await notifyEncryptedRoom(env, request, response);
