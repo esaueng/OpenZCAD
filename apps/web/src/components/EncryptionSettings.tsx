@@ -26,6 +26,7 @@ import {
   enrollWithRecoveryKey,
   EncryptionFlowError,
   forgetThisDevice,
+  isPqPendingDevice,
   loadEncryption,
   removeDevice,
   removeDevices,
@@ -456,6 +457,10 @@ interface StatusLine {
 }
 
 /** Where this device stands, in one headline and one sentence (plan §4.6). */
+/** A pending device after the switch (ADR-024, Offline and un-upgraded devices). */
+export const PQ_PENDING_DEVICE_TEXT =
+  'This device was away when your account switched to post-quantum protection. Unlock it with your recovery key or a passkey added since to upgrade it here.';
+
 export function statusLine(
   account: AccountView,
   identityChanged: boolean,
@@ -475,6 +480,19 @@ export function statusLine(
       'Your keys were replaced on another device. Approve this one again from there, or use the new recovery key.',
       true
     );
+  // ADR-024 stage (b): an un-migrated passkey's read-only historical
+  // unlock. Re-enrolling the passkey (after a full unlock) ends it. A
+  // pending device's own unlock error is expected there, so this comes first.
+  if (account.historical)
+    return warning(
+      'Older projects only',
+      'This passkey was set up before the post-quantum upgrade, so this device can open what was saved before it but nothing newer, and can’t save. Unlock with your recovery key or a passkey added since, then re-enroll this passkey.'
+    );
+  if (!account.unlocked && isPqPendingDevice(account))
+    return {
+      ...warning('Upgrade this device', PQ_PENDING_DEVICE_TEXT, true),
+      icon: <Lock size={18} />
+    };
   if (account.unlockError)
     return {
       ...warning(
@@ -484,13 +502,6 @@ export function statusLine(
       ),
       icon: <Lock size={18} />
     };
-  // ADR-024 stage (b): an un-migrated passkey's read-only historical
-  // unlock. Re-enrolling the passkey (after a full unlock) ends it.
-  if (account.historical)
-    return warning(
-      'Older projects only',
-      'This passkey was set up before the post-quantum upgrade, so this device can open what was saved before it but nothing newer, and can’t save. Unlock with your recovery key or a passkey added since, then re-enroll this passkey.'
-    );
   switch (account.deviceStatus) {
     case 'certified':
       return encryptNew === false
@@ -590,8 +601,10 @@ function AccountPanel({
           text: 'Approve this device from one that is already unlocked: scan its code, or compare the digits.'
         }
       : statusLine(account, identityChanged, encryptNew);
+  const pqPending = !account.unlocked && isPqPendingDevice(account);
   const showUnlock =
     identityChanged ||
+    pqPending ||
     !enrolled ||
     waiting ||
     account.deviceStatus === 'approved';
@@ -640,6 +653,7 @@ function AccountPanel({
           {...shared}
           account={account}
           identityChanged={identityChanged}
+          pqPending={pqPending}
           step={request}
           setStep={setRequest}
           passkey={canUsePasskey}
@@ -648,7 +662,9 @@ function AccountPanel({
               title:
                 account.deviceStatus === 'approved'
                   ? 'Finish setting up this device'
-                  : 'Unlock this device',
+                  : pqPending
+                    ? 'Upgrade this device'
+                    : 'Unlock this device',
               body:
                 method === 'passkey'
                   ? 'Your browser asks for the passkey you saved for OpenZCAD encryption.'
@@ -956,6 +972,7 @@ export const UNLOCK_FRESHNESS_NOTE =
 function EnrollPanel({
   account,
   identityChanged = false,
+  pqPending = false,
   step,
   setStep,
   passkey,
@@ -964,6 +981,8 @@ function EnrollPanel({
 }: Shared & {
   account: AccountView;
   identityChanged?: boolean;
+  /** Listed without post-quantum keys after the switch (`isPqPendingDevice`). */
+  pqPending?: boolean;
   step: NewDeviceApprovalStep | null;
   setStep(step: NewDeviceApprovalStep | null): void;
   /** The account has a passkey this browser can use. */
@@ -1092,11 +1111,19 @@ function EnrollPanel({
       </Group>
     );
   }
-  // A certified device here is only asking another to confirm its contacts.
-  if (account.deviceStatus === 'certified' && !identityChanged) return null;
+  // A certified device here is only asking another to confirm its contacts,
+  // unless it is pending after the switch and needs a credential.
+  if (account.deviceStatus === 'certified' && !identityChanged && !pqPending)
+    return null;
   return (
     <Group
-      title={finishing ? 'Finish setting up this device' : 'Unlock this device'}
+      title={
+        finishing
+          ? 'Finish setting up this device'
+          : pqPending
+            ? 'Upgrade this device'
+            : 'Unlock this device'
+      }
     >
       {step?.step === 'expired' ? (
         <Notice tone="warning" role="status">
