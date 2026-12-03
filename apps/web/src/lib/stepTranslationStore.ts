@@ -616,12 +616,11 @@ export function createStepTranslationStore(
 }
 
 /**
- * The adapter module's `STEP_TRANSLATION_FORMAT`, read without touching an
- * export the module (or a test's stand-in for it) does not have.
+ * The adapter module's `STEP_TRANSLATION_FORMAT` when it is a format string.
+ * Takes the export itself, not the module: a worker that passed the module
+ * namespace on would keep every adapter export in its chunk.
  */
-export function stepTranslationFormatOf(module: object): string | undefined {
-  if (!('STEP_TRANSLATION_FORMAT' in module)) return undefined;
-  const format: unknown = module.STEP_TRANSLATION_FORMAT;
+export function stepTranslationFormatOf(format: unknown): string | undefined {
   return typeof format === 'string' ? format : undefined;
 }
 

@@ -42,10 +42,14 @@ self.onmessage = async (
       ? { file: event.data, structure: false }
       : event.data;
   try {
-    const module = await import('@openzcad/kernel-adapter/exact');
-    const { discoverStepLayout } = module;
+    // Named exports only: handing the module namespace on keeps every
+    // adapter export in this worker's chunk (the `exact` bundle budget).
+    const { discoverStepLayout, STEP_TRANSLATION_FORMAT } =
+      await import('@openzcad/kernel-adapter/exact');
     const translations = request.source
-      ? deviceStepTranslationStore(stepTranslationFormatOf(module))
+      ? deviceStepTranslationStore(
+          stepTranslationFormatOf(STEP_TRANSLATION_FORMAT)
+        )
       : undefined;
     const layout = await discoverStepLayout(
       await request.file.arrayBuffer(),

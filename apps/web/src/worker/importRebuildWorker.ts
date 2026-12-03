@@ -50,9 +50,13 @@ self.onmessage = async (event: MessageEvent<ImportRebuildWorkerRequest>) => {
   let translations: DeviceStepTranslationStore | undefined;
   try {
     await preloadDocumentFonts(request.document);
-    const module = await import('@openzcad/kernel-adapter/exact');
-    const { createExactKernelAdapter } = module;
-    translations = deviceStepTranslationStore(stepTranslationFormatOf(module));
+    // Named exports only: handing the module namespace on keeps every
+    // adapter export in this worker's chunk (the `exact` bundle budget).
+    const { createExactKernelAdapter, STEP_TRANSLATION_FORMAT } =
+      await import('@openzcad/kernel-adapter/exact');
+    translations = deviceStepTranslationStore(
+      stepTranslationFormatOf(STEP_TRANSLATION_FORMAT)
+    );
     exact = await createExactKernelAdapter({
       resolveSourceBytes: resolveExactSourceBytes,
       // W01: reuse the translation the import's inspection kept, and keep

@@ -981,7 +981,11 @@ function loadExactKernel(): Promise<ExactKernel | null> {
         : undefined;
     sessionModule = module;
     const stepTranslations = deviceStepTranslationStore(
-      stepTranslationFormatOf(module)
+      stepTranslationFormatOf(
+        'STEP_TRANSLATION_FORMAT' in module
+          ? module.STEP_TRANSLATION_FORMAT
+          : undefined
+      )
     );
     return module.createExactKernelAdapter({
       resolveSourceBytes: resolveExactSourceBytes,

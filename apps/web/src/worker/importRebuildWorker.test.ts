@@ -51,7 +51,10 @@ describe('disposable exact import rebuild worker', () => {
     const preloadDocumentFonts = vi.fn(async () => undefined);
     vi.stubGlobal('self', scope);
     vi.doMock('@openzcad/kernel-adapter/exact', () => ({
-      createExactKernelAdapter
+      createExactKernelAdapter,
+      // The worker reads this export by name; with no format it keeps no
+      // device translation store.
+      STEP_TRANSLATION_FORMAT: undefined
     }));
     vi.doMock('../lib/textFonts', () => ({ preloadDocumentFonts }));
     await import('./importRebuildWorker');
