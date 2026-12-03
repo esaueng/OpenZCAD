@@ -1,5 +1,6 @@
 import type { Locator, Page } from '@playwright/test';
 import {
+  createPrimitiveInPlace,
   createProject,
   expect,
   promptField,
@@ -328,9 +329,18 @@ test(
       panelLayout: null,
       commandFoldClosed: true
     });
+    test.setTimeout(120_000);
     await createProject(page, 'Tour on a phone');
+    // The guide arrives with the first shape, folded to its line on a
+    // phone, which is touch-sized too.
+    await createPrimitiveInPlace(page, 'box');
     const tour = page.locator('.workspace-tour');
     await expect(tour).toBeVisible();
+    await expect(tour.locator('.workspace-tour-label')).toHaveText(
+      'Select to edit'
+    );
+    await expectTouchSized(page, 'folded tour', '.workspace-tour');
+    await tour.getByRole('button', { name: 'Expand modeling guide' }).tap();
     const rails = [
       page.locator('.workspace-column-float'),
       page.locator('.instrument-rail')
@@ -339,13 +349,12 @@ test(
     // Every step: inside the screen, clear of both rails, its controls at
     // 44 px, and no key, click or right-click a finger cannot do.
     const steps = [
-      /Tap Box \(the cube\).*then Done/,
       /Tap a face or an edge/,
-      /If it is closed, tap History.*touch and hold a row/,
+      /History lists every feature.*touch and hold a row/,
       /File › Export/
     ];
     for (const [index, words] of steps.entries()) {
-      await expect(tour).toContainText(`${index + 1}/4`);
+      await expect(tour).toContainText(`${index + 2}/4`);
       // The card eases in; measure where it comes to rest.
       await settled(page);
       const card = await box(tour);
@@ -360,7 +369,7 @@ test(
       const body = await tour.locator('.workspace-tour-body').innerText();
       expect(body).toMatch(words);
       expect(body).not.toMatch(/\bpress\b|\bclick|right-click|\bEnter\b/i);
-      await expectTouchSized(page, `tour step ${index + 1}`, '.workspace-tour');
+      await expectTouchSized(page, `tour step ${index + 2}`, '.workspace-tour');
       if (index < steps.length - 1) {
         await tour.getByRole('button', { name: 'Next' }).click();
       }
