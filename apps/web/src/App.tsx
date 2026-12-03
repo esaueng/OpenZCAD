@@ -45156,7 +45156,11 @@ export function App() {
           {!modelingLocked &&
             !panelState.workspaceTourDismissed &&
             tourProjectId === doc.projectId &&
-            interaction.mode !== 'sketch' && (
+            interaction.mode !== 'sketch' &&
+            // A file on its way in is already the first step: "click Box"
+            // over it contradicts the stage, and the card's corner pushed
+            // the import's progress card off the centre line.
+            !incoming && (
               <WorkspaceTour
                 // Folded at first on a phone too short for the open card
                 // between its two-column rails (#1957), until folded or
