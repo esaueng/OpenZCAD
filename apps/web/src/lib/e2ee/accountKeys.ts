@@ -1210,7 +1210,15 @@ export function isPqPendingDevice(
   return listed?.pq === null;
 }
 
-function passkeyContext(ctx: E2eeContext): E2eeContext {
+/**
+ * `ctx` for one credential-authorized key operation: it ends when the view
+ * or the cross-tab session does, or when the account is locked meanwhile
+ * (`lockAccount` invalidates the read captured here). Every step, and the
+ * reload the operation ends with, asserts it, so a lock during a pending
+ * write never lets that reload cache the account key again. Whatever the
+ * credential: a recovery key carries the same guard as a passkey prompt.
+ */
+export function operationContext(ctx: E2eeContext): E2eeContext {
   const guard = keyOperationGuard(ctx.userId, ctx.readScope);
   return {
     ...ctx,
@@ -1311,7 +1319,7 @@ export async function withIdentityKey<T>(
   authorization: UnlockAuthorization,
   sign: (identityPrivateKey: CryptoKey) => Promise<T>
 ): Promise<T> {
-  const scoped = authorization === 'passkey' ? passkeyContext(ctx) : ctx;
+  const scoped = operationContext(ctx);
   requireActiveKeyContext(scoped);
   const { identityPrivateKey, accountKey } = await openIdentity(
     scoped,
@@ -1740,7 +1748,7 @@ export function enrollWithPasskey(
   account: AccountView,
   label: string
 ): Promise<EncryptionState> {
-  return enrollWithUnlockMethod(passkeyContext(ctx), account, 'passkey', label);
+  return enrollWithUnlockMethod(ctx, account, 'passkey', label);
 }
 
 /**
@@ -1753,7 +1761,7 @@ export async function addPasskey(
   account: AccountView,
   authorization: UnlockAuthorization
 ): Promise<EncryptionState> {
-  ctx = passkeyContext(ctx);
+  ctx = operationContext(ctx);
   return ctx.store.withDeviceLock(ctx.userId, async () => {
     requireActiveKeyContext(ctx);
     return addPasskeyLocked(ctx, account, authorization);
@@ -1868,6 +1876,7 @@ async function enrollWithUnlockMethod(
   authorization: UnlockAuthorization,
   label: string
 ): Promise<EncryptionState> {
+  ctx = operationContext(ctx);
   return ctx.store.withDeviceLock(ctx.userId, async () => {
     requireActiveKeyContext(ctx);
     return enrollWithUnlockMethodLocked(ctx, account, authorization, label);
@@ -2035,7 +2044,7 @@ export function removeDevice(
   participant?: RemovalParticipantStep
 ): Promise<EncryptionState> {
   return rotateAccountKeys(
-    authorization === 'passkey' ? passkeyContext(ctx) : ctx,
+    operationContext(ctx),
     account,
     [deviceId],
     'device',
@@ -2063,7 +2072,7 @@ export function removeDevices(
   participant?: RemovalParticipantStep
 ): Promise<EncryptionState> {
   return rotateAccountKeys(
-    authorization === 'passkey' ? passkeyContext(ctx) : ctx,
+    operationContext(ctx),
     account,
     deviceIds,
     'device',
@@ -2080,7 +2089,7 @@ export function removePasskey(
   participant?: RemovalParticipantStep
 ): Promise<EncryptionState> {
   return rotateAccountKeys(
-    authorization === 'passkey' ? passkeyContext(ctx) : ctx,
+    operationContext(ctx),
     account,
     [targetId],
     'passkey',
@@ -2097,7 +2106,7 @@ export function revokeReadOnlyDevices(
   participant?: RemovalParticipantStep
 ): Promise<EncryptionState> {
   return rotateAccountKeys(
-    authorization === 'passkey' ? passkeyContext(ctx) : ctx,
+    operationContext(ctx),
     account,
     [], // Aggregate rotation does not remove a certified id.
     'read-only',
@@ -2379,7 +2388,7 @@ export async function signGroupResetWithIdentity(
   authorization: UnlockAuthorization,
   reset: GroupReset
 ): Promise<SignedStatement> {
-  const opContext = authorization === 'passkey' ? passkeyContext(ctx) : ctx;
+  const opContext = operationContext(ctx);
   return opContext.store.withDeviceLock(ctx.userId, async () => {
     requireActiveKeyContext(opContext);
     const { identityPrivateKey, accountKey } = await openIdentity(
@@ -3903,7 +3912,7 @@ export async function approveDevice(
     );
   }
   return approveDeviceWith(
-    authorization === 'passkey' ? passkeyContext(ctx) : ctx,
+    operationContext(ctx),
     account,
     approval,
     proof,

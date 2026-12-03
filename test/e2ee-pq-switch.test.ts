@@ -1987,3 +1987,52 @@ describe('reloading after the switch, through the page actions (#2618 item 1)', 
     expect(after.unlocked).toBe(true);
   });
 });
+
+describe('a lock while a credential write is in flight (#2619 review 1)', () => {
+  /** Locks the account as the append leaves, before its answer returns. */
+  const lockDuringAppend = (ctx: E2eeContext): E2eeContext => ({
+    ...ctx,
+    api: {
+      ...ctx.api,
+      appendDeviceList: async (request) => {
+        const response = await ctx.api.appendDeviceList(request);
+        lockAccount(USER);
+        return response;
+      }
+    }
+  });
+
+  it('a pending device upgraded by recovery key does not cache K₂ after the lock', async () => {
+    const f = await fixture({ announce: false });
+    await commit(f);
+    lockAccount(USER);
+    const laptop: E2eeContext = { ...f.laptop, pqKeys: memoryPqKeyStore() };
+    const locked = ready(await loadEncryption(laptop));
+    expect(isPqPendingDevice(locked)).toBe(true);
+    await expect(
+      enrollWithRecoveryKey(
+        lockDuringAppend(laptop),
+        locked,
+        new Uint8Array(f.recovery.secret),
+        'Laptop'
+      )
+    ).rejects.toThrow(/session ended/);
+    expect(unlockedAccount(USER)).toBeUndefined();
+  });
+
+  it('a classical recovery-key enrollment does not cache the account key after the lock', async () => {
+    const f = await fixture();
+    lockAccount(USER);
+    const phone: E2eeContext = { ...f.laptop, store: memoryDeviceStore() };
+    const locked = ready(await loadEncryption(phone));
+    await expect(
+      enrollWithRecoveryKey(
+        lockDuringAppend(phone),
+        locked,
+        new Uint8Array(f.recovery.secret),
+        'Phone'
+      )
+    ).rejects.toThrow(/session ended/);
+    expect(unlockedAccount(USER)).toBeUndefined();
+  });
+});

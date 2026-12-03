@@ -9,7 +9,12 @@
  * other chunk.
  */
 import { identityFingerprintV2FromHashes } from '@openzcad/crypto/post-quantum';
-import type { AccountView, E2eeContext, EncryptionState } from './accountKeys';
+import {
+  operationContext,
+  type AccountView,
+  type E2eeContext,
+  type EncryptionState
+} from './accountKeys';
 import { contactsContext, createContactsApi, loadContacts } from './contacts';
 import { createRevocationCutoffsApi } from './deviceRemoval';
 import { pageGroups } from './pageDeviceRemoval';
@@ -82,7 +87,7 @@ export function pagePqSwitchActions(
     prepare: (account, recoverySecret, { onProgress, signal }) =>
       preparePqSwitch(
         {
-          keys: ctx,
+          keys: operationContext(ctx),
           account,
           groups: pageGroups(ctx, account, fetcher),
           // Every project the account's devices are in, owned or shared:
@@ -104,10 +109,12 @@ export function pagePqSwitchActions(
         },
         recoverySecret
       ),
+    // Each credential-authorized step holds its own operation guard: a
+    // lock meanwhile ends it before its reload caches K₂.
     commit: async (account, prepared, options) =>
       (
         await commitPqSwitch(prepared, {
-          ctx,
+          ctx: operationContext(ctx),
           account,
           credentials: options.credentials,
           recoveryTest: options.recoveryTest,
@@ -117,7 +124,12 @@ export function pagePqSwitchActions(
         })
       ).state,
     migrate: (account, migrated, credential) =>
-      migratePqCredential({ ctx, account, migrated, credential }),
+      migratePqCredential({
+        ctx: operationContext(ctx),
+        account,
+        migrated,
+        credential
+      }),
     passkey: () => (ctx.passkeys ?? browserPasskeys).get(),
     fingerprintV2: async (account) => {
       const list = account.list;
