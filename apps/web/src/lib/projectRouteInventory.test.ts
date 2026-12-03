@@ -129,6 +129,9 @@ const INVENTORY: Record<string, typeof PREFIX | readonly Sample[]> = {
   '/api/e2ee/invitations/tombstones': [
     ['/api/e2ee/invitations/tombstones', 'none', ['PUT']]
   ],
+  '/api/e2ee/pq-key-announcements': [
+    ['/api/e2ee/pq-key-announcements', 'none', ['POST']]
+  ],
   '/api/e2ee/project-preferences': [['/api/e2ee/project-preferences', 'none']],
   // Encrypted creates, copies and adoptions: the new project's encrypted
   // content, declared for the id the page chose (encryptedDocumentsApi.ts).
