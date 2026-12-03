@@ -13,7 +13,10 @@ import {
   importUnlockSecret,
   passkeyPrfInput
 } from './keys';
-import type { ExternalAgreementKey } from './external-keys';
+import type {
+  ExternalAgreementKey,
+  ExternalDecapsulationKey
+} from './external-keys';
 import {
   ML_KEM_768_CIPHERTEXT_BYTES,
   generateMlKem768KeyPair,
@@ -1257,7 +1260,9 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
   const IV_AT = KEM_AT + ML_KEM_768_CIPHERTEXT_BYTES;
   const BODY_AT = IV_AT + 12;
 
-  async function hybridRecipient(extractable = true): Promise<SealV2Recipient> {
+  async function hybridRecipient(
+    extractable = true
+  ): Promise<SealV2Recipient & { mlKemSeed: Uint8Array }> {
     const ecdh = await generateEncryptionKeyPair(extractable);
     const mlKem = await generateMlKem768KeyPair();
     return {
@@ -1475,6 +1480,115 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
     }
     expect(await openSealedKeyV2(recipient, sealed, CONTEXT)).toEqual(
       ACCOUNT_KEY
+    );
+  });
+
+  it('opens with an external ML-KEM key the native host holds', async () => {
+    const recipient = await hybridRecipient();
+    const seed = recipient.mlKemSeed;
+    const sealed = await sealKeyV2(recipient, PROJECT_KEY, CONTEXT);
+    const returned: Uint8Array[] = [];
+    const hostKey = (
+      answer: (ciphertext: Uint8Array) => Promise<Uint8Array<ArrayBuffer>>
+    ): ExternalDecapsulationKey => ({
+      external: 'ml-kem-768',
+      async decapsulate(ciphertext) {
+        const secret = await answer(ciphertext);
+        returned.push(secret);
+        return secret;
+      }
+    });
+    const genuine = (ciphertext: Uint8Array) =>
+      mlKem768.decapsulate(ciphertext, seed);
+    // The seed never runs here: the host decapsulates.
+    const keygen = vi.spyOn(mlKem768, 'keygen');
+    const decapsulate = vi.spyOn(mlKem768, 'decapsulate');
+    let host: ExternalDecapsulationKey;
+    try {
+      host = hostKey(async (ciphertext) => {
+        expect(ciphertext).toEqual(sealed.subarray(KEM_AT, IV_AT));
+        return genuine(ciphertext);
+      });
+      decapsulate.mockClear();
+      expect(
+        await openSealedKeyV2(
+          { ...recipient, mlKemSeed: host },
+          sealed,
+          CONTEXT
+        )
+      ).toEqual(PROJECT_KEY);
+      expect(keygen).not.toHaveBeenCalled();
+      expect(decapsulate).toHaveBeenCalledTimes(1); // by `genuine` only
+    } finally {
+      keygen.mockRestore();
+      decapsulate.mockRestore();
+    }
+    // The secret the host handed over is wiped once used.
+    expect(returned.at(-1)).toEqual(new Uint8Array(32));
+    // Both halves external at once, as on the desktop.
+    const ecdhPrivateKey = recipient.ecdhPrivateKey as CryptoKey;
+    const ecdhHost: ExternalAgreementKey = {
+      external: 'ecdh-p256',
+      deriveBits: async (peer) =>
+        new Uint8Array(
+          await crypto.subtle.deriveBits(
+            { name: 'ECDH', public: await importEncryptionPublicKey(peer) },
+            ecdhPrivateKey,
+            256
+          )
+        )
+    };
+    expect(
+      await openSealedKeyV2(
+        { ...recipient, ecdhPrivateKey: ecdhHost, mlKemSeed: host },
+        sealed,
+        CONTEXT
+      )
+    ).toEqual(PROJECT_KEY);
+    // A wrong secret fails authentication; a broken host is refused.
+    await rejectsWith(
+      openSealedKeyV2(
+        {
+          ...recipient,
+          mlKemSeed: hostKey(async (ciphertext) => {
+            const secret = await genuine(ciphertext);
+            secret[0]! ^= 0x01;
+            return secret;
+          })
+        },
+        sealed,
+        CONTEXT
+      ),
+      'authentication-failed'
+    );
+    for (const answer of [
+      async () => new Uint8Array(31),
+      async () => {
+        throw new Error('Keychain locked');
+      }
+    ]) {
+      await rejectsWith(
+        openSealedKeyV2(
+          { ...recipient, mlKemSeed: hostKey(answer) },
+          sealed,
+          CONTEXT
+        ),
+        'invalid-argument'
+      );
+    }
+    // The public key an external key is named with cannot be checked
+    // against a seed; a wrong one fails authentication instead.
+    await rejectsWith(
+      openSealedKeyV2(
+        {
+          ...recipient,
+          mlKemSeed: host,
+          mlKemPublicKey: (await generateMlKem768KeyPair()).publicKey
+        },
+        sealed,
+        CONTEXT
+      ),
+      'authentication-failed'
     );
   });
 

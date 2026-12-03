@@ -317,11 +317,14 @@ describe('post-quantum device keys held outside script', () => {
 
   it('hands the host a copy of the ciphertext and returns a copy of its secret', async () => {
     const secret = patternBytes(32, 9);
+    const expected = secret.slice();
     const key = hostDecapsulation(secret);
     const ciphertext = patternBytes(1088, 5);
     const result = await externalDecapsulate(key, ciphertext);
-    expect(result).toEqual(secret);
+    expect(result).toEqual(expected);
     expect(result).not.toBe(secret);
+    // The host's own buffer is wiped once copied.
+    expect(secret).toEqual(new Uint8Array(32));
     expect(key.decapsulate).toHaveBeenCalledOnce();
     const passed = key.decapsulate.mock.calls[0]![0] as Uint8Array;
     expect(passed).toEqual(ciphertext);
@@ -343,11 +346,16 @@ describe('post-quantum device keys held outside script', () => {
       expect(key.decapsulate).not.toHaveBeenCalled();
     }
     const ciphertext = new Uint8Array(1088);
-    for (const secret of [new Uint8Array(31), new Uint8Array(33)]) {
+    for (const secret of [
+      new Uint8Array(31).fill(3),
+      new Uint8Array(33).fill(3)
+    ]) {
       await rejectsWith(
         externalDecapsulate(hostDecapsulation(secret), ciphertext),
         'invalid-argument'
       );
+      // A refused secret is wiped too.
+      expect(secret.every((byte) => byte === 0)).toBe(true);
     }
     await rejectsWith(
       externalDecapsulate(

@@ -33,7 +33,9 @@ export type AgreementPrivateKey = CryptoKey | ExternalAgreementKey;
  * migration, stage (b)). On desktop the native host keeps a device's
  * ML-KEM-768 unlock key and ML-DSA-65 signing key in the Keychain beside its
  * P-256 keys. Each half is its own external key, so a hybrid device key pairs
- * one of these with its P-256 counterpart. Nothing uses them yet.
+ * one of these with its P-256 counterpart: `openSealedKeyV2` takes an
+ * `ExternalDecapsulationKey` as a recipient's `mlKemSeed`, and `signHybrid`
+ * an `ExternalMlDsaSigningKey` as a signer's `mlDsaSeed`.
  */
 export interface ExternalDecapsulationKey {
   readonly external: 'ml-kem-768';
@@ -187,7 +189,8 @@ export async function ecdhDeriveBits(
 /**
  * The 32-byte ML-KEM-768 shared secret an external key decapsulates from
  * `ciphertext`. Both lengths are checked, so a broken host cannot hand back
- * something that only fails much later in a key derivation.
+ * something that only fails much later in a key derivation. The key's own
+ * buffer is wiped once copied; the caller wipes the copy it receives.
  */
 export async function externalDecapsulate(
   key: ExternalDecapsulationKey,
@@ -218,16 +221,21 @@ export async function externalDecapsulate(
       { cause }
     );
   }
-  if (
-    !(secret instanceof Uint8Array) ||
-    secret.byteLength !== ML_KEM_SECRET_BYTES
-  ) {
-    throw new E2eeError(
-      'invalid-argument',
-      'The decapsulation key returned a malformed secret'
-    );
+  // The copy is the caller's to wipe; the host's buffer is wiped here.
+  try {
+    if (
+      !(secret instanceof Uint8Array) ||
+      secret.byteLength !== ML_KEM_SECRET_BYTES
+    ) {
+      throw new E2eeError(
+        'invalid-argument',
+        'The decapsulation key returned a malformed secret'
+      );
+    }
+    return new Uint8Array(secret);
+  } finally {
+    if (secret instanceof Uint8Array) secret.fill(0);
   }
-  return new Uint8Array(secret);
 }
 
 /**

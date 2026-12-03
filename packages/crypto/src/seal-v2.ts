@@ -16,8 +16,11 @@ import {
 import { E2eeError } from './errors';
 import {
   ecdhDeriveBits,
+  externalDecapsulate,
   isAgreementPrivateKey,
-  type AgreementPrivateKey
+  isExternalDecapsulationKey,
+  type AgreementPrivateKey,
+  type ExternalDecapsulationKey
 } from './external-keys';
 import {
   P256_PUBLIC_KEY_BYTES,
@@ -79,9 +82,17 @@ export interface SealV2Recipient {
   readonly ecdhPrivateKey: AgreementPrivateKey;
   /** Bound into the KDF, so a seal opens only for the key it named. */
   readonly ecdhPublicKey: Uint8Array | CryptoKey;
-  /** The 64-byte ML-KEM-768 seed (`d ‖ z`), the stored private key. */
-  readonly mlKemSeed: Uint8Array;
-  /** Bound into the KDF; it must be the key the seed expands to. */
+  /**
+   * The 64-byte ML-KEM-768 seed (`d ‖ z`), the stored private key, or a
+   * desktop device key the native host holds and decapsulates with.
+   */
+  readonly mlKemSeed: Uint8Array | ExternalDecapsulationKey;
+  /**
+   * Bound into the KDF; it must be the key the seed expands to. A seed is
+   * checked against it; an external key cannot be, so a mismatched public
+   * key there fails to open as a foreign seal does
+   * (`authentication-failed`).
+   */
   readonly mlKemPublicKey: Uint8Array;
 }
 
@@ -279,7 +290,10 @@ export async function openSealedKeyV2(
       'Expected a P-256 ECDH private key'
     );
   }
-  const seed = snapshotMlKemSeed(mlKemSeed);
+  // An external key decapsulates in the native host; a seed is copied now,
+  // before anything is awaited, and wiped when done.
+  const external = isExternalDecapsulationKey(mlKemSeed) ? mlKemSeed : null;
+  const seed = external ? null : snapshotMlKemSeed(mlKemSeed);
   try {
     const keys = snapshotSealV2PublicKeys({
       ecdhPublicKey,
@@ -289,11 +303,11 @@ export async function openSealedKeyV2(
     const [ephemeral, own, derived] = await Promise.all([
       toEncryptionPublicKey(ephemeralRaw),
       toEncryptionPublicKey(keys.ecdh),
-      mlKem768.keygen(seed)
+      seed ? mlKem768.keygen(seed) : null
     ]);
     // The salt binds the ML-KEM public key the caller names; it must be the
     // one the seed decapsulates for, or the caller has mixed up two keys.
-    if (!equalBytes(derived.publicKey, keys.mlKem)) {
+    if (derived && !equalBytes(derived.publicKey, keys.mlKem)) {
       throw new E2eeError(
         'invalid-argument',
         'The ML-KEM public key does not belong to the ML-KEM seed'
@@ -315,7 +329,9 @@ export async function openSealedKeyV2(
     }
     let kek: CryptoKey;
     try {
-      const mlKemSecret = await mlKem768.decapsulate(mlKemCiphertext, seed);
+      const mlKemSecret = external
+        ? await externalDecapsulate(external, new Uint8Array(mlKemCiphertext))
+        : await mlKem768.decapsulate(mlKemCiphertext, seed!);
       try {
         kek = await sealV2Kek(
           ecdhSecret,
@@ -342,6 +358,6 @@ export async function openSealedKeyV2(
     checkSecretLength(secret, context);
     return secret;
   } finally {
-    seed.fill(0);
+    seed?.fill(0);
   }
 }
