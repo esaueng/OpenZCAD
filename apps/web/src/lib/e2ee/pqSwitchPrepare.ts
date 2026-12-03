@@ -768,11 +768,21 @@ async function readBack(
           'This account’s keys changed during preparation. Reload and try again.'
         );
       }
+      let key: Uint8Array;
+      try {
+        key = await accountKey;
+      } catch (error) {
+        // No history reaches that key: no historical credential opens the
+        // wrap either. Anything else (the history read failed) is no answer.
+        if (!(error instanceof EncryptionFlowError)) throw error;
+        unopenable.add(wrap.keyEpoch);
+        continue;
+      }
       try {
         opened.set(
           wrap.keyEpoch,
           await unwrapKey(
-            await accountKey,
+            key,
             fromBase64Url(wrap.wrapped),
             projectKeyWrapContext(userId, projectId, wrap.keyEpoch)
           )
