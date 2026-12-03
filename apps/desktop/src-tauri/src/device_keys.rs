@@ -131,12 +131,12 @@ mod tests {
     /// The bridge (`desktopBridge.ts`) reads these exact field names.
     #[test]
     fn serializes_post_quantum_keys_for_the_bridge() {
-        let keys = NativeDevicePqKeys::from(keys::DevicePqPublics {
+        let native = NativeDevicePqKeys::from(keys::DevicePqPublics {
             ml_kem_public_key: vec![1, 2],
             ml_dsa_public_key: vec![3],
         });
         assert_eq!(
-            serde_json::to_value(keys).unwrap(),
+            serde_json::to_value(native).unwrap(),
             serde_json::json!({ "mlKemPublicKey": [1, 2], "mlDsaPublicKey": [3] })
         );
     }
