@@ -7700,6 +7700,10 @@ export interface AccountDeletionPreview {
   documentBytes: number;
   revisionBytes: number;
   revisionCount: number;
+  /**
+   * Current memberships in owned projects. A profile deletion retains the
+   * projects but retires plaintext memberships, invitations and share links.
+   */
   collaboratorCount: number;
   /**
    * Owned end-to-end encrypted cloud projects, trashed ones included. A

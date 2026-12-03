@@ -464,7 +464,8 @@ cloud data. Each choice asks you to type your email address to confirm.
 - **Delete cloud profile.** Your email address, synced settings, personal AI
   key, sessions, and invitations sent to your address. Your
   projects stay in the cloud under your account ID, with no email address
-  attached. Because the account ID is computed from your email address,
+  attached. Collaborators lose access to retained plaintext projects, and
+  their share links and invitations are revoked. Because the account ID is computed from your email address,
   signing in again with the same address reconnects you to those projects.
   To remove them too, use the next option.
 - **Delete all cloud data.** Your profile and every project you own.

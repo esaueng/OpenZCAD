@@ -58,7 +58,7 @@ const COPY: Record<
     title: 'Delete your cloud profile?',
     action: 'Delete cloud profile',
     consequence:
-      'Your email profile, synchronized settings, personal AI credential, and every signed-in session will be deleted.'
+      'Your email profile, synchronized settings, personal AI credential, and every signed-in session will be deleted. Sharing for retained plaintext projects will be revoked.'
   },
   all: {
     title: 'Delete all cloud data?',
@@ -223,7 +223,12 @@ export function CloudDataDeletionDialog({
             <div className="cloud-deletion-impact">
               <strong>This cannot be undone in OpenZCAD.</strong>
               <p>{inventory(scope, preview)}</p>
-              {preview.collaboratorCount > 0 && scope !== 'profile' ? (
+              {scope === 'profile' ? (
+                <p>
+                  Collaborators will lose access to retained plaintext projects,
+                  and their share links and invitations will stop working.
+                </p>
+              ) : preview.collaboratorCount > 0 ? (
                 <p>
                   {countLabel(
                     preview.collaboratorCount,

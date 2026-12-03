@@ -463,6 +463,7 @@ function profileCleanupStatements(
   scope: 'profile' | 'all',
   e2eeTables: readonly string[],
   e2eeProjectPreferencesReady = false,
+  projectStorageFormatReady = false,
   projectGroupStatements: readonly D1PreparedStatement[] = []
 ): D1PreparedStatement[] {
   const statements: D1PreparedStatement[] = [
@@ -521,6 +522,54 @@ function profileCleanupStatements(
       db.prepare(`DELETE FROM ${table} WHERE user_id = ?`).bind(userId)
     )
   );
+  if (scope === 'profile') {
+    // A profile deletion erases the settings row that carries the owner's
+    // sharing opt-out. Leaving plaintext capability rows behind would make
+    // every member, invitation and link live again because active accounts
+    // deliberately default a missing settings row to sharing enabled. Retire
+    // those capabilities in this same fenced transaction instead. Encrypted
+    // projects have their own signed membership and link revocation model.
+    const ownedPlaintextProjects = `SELECT id FROM projects
+      WHERE user_id = ?${projectStorageFormatReady ? ' AND storage_format = 1' : ''}`;
+    statements.push(
+      db
+        .prepare(
+          `UPDATE project_access_events SET invitation_id = NULL
+           WHERE invitation_id IN (
+             SELECT id FROM project_invitations
+             WHERE project_id IN (${ownedPlaintextProjects})
+           )`
+        )
+        .bind(userId),
+      db
+        .prepare(
+          `DELETE FROM project_invitations
+           WHERE project_id IN (${ownedPlaintextProjects})`
+        )
+        .bind(userId),
+      db
+        .prepare(
+          `UPDATE project_access_events SET share_link_id = NULL
+           WHERE share_link_id IN (
+             SELECT id FROM project_share_links
+             WHERE project_id IN (${ownedPlaintextProjects})
+           )`
+        )
+        .bind(userId),
+      db
+        .prepare(
+          `DELETE FROM project_share_links
+           WHERE project_id IN (${ownedPlaintextProjects})`
+        )
+        .bind(userId),
+      db
+        .prepare(
+          `DELETE FROM project_members
+           WHERE project_id IN (${ownedPlaintextProjects})`
+        )
+        .bind(userId)
+    );
+  }
   statements.push(
     db.prepare(`DELETE FROM user_settings WHERE user_id = ?`).bind(userId),
     db
@@ -734,6 +783,9 @@ export async function deleteAccountData(
       e2eeTables,
       // Before migration 0031 there is no opt-in table.
       await isE2eeProjectPreferenceStorageReady(db),
+      // Before migration 0031 every project is plaintext and there is no
+      // storage_format column to name in the capability cleanup.
+      await isProjectStorageFormatReady(db),
       // Before migration 0032 there are no MLS group tables, and before
       // 0033 no version tables.
       [

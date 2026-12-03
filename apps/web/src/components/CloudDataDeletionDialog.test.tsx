@@ -87,6 +87,31 @@ describe('CloudDataDeletionDialog', () => {
     }
   );
 
+  it('says profile deletion retires access to retained plaintext projects', async () => {
+    vi.spyOn(api, 'accountDeletionPreview').mockResolvedValue({
+      ...preview,
+      collaboratorCount: 2
+    });
+    render(
+      <CloudDataDeletionDialog
+        scope="profile"
+        onConfirm={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(
+      await screen.findByText(
+        /Collaborators will lose access to retained plaintext projects, and their share links and invitations will stop working\./
+      )
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        /Sharing for retained plaintext projects will be revoked/
+      )
+    ).toBeVisible();
+  });
+
   // Issue #1704: a profile deletion keeps encrypted projects but erases
   // the keys that open them; the dialog says so and acknowledges the count
   // it showed, which the server checks.

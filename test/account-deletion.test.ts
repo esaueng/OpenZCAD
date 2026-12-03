@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PersistenceService } from '@openzcad/persistence';
+import { D1R2PersistenceService } from '@openzcad/cloudflare-adapters';
+import { createProjectDocument } from '@openzcad/document-core';
 import {
   toProjectId,
   toUserId,
@@ -11,6 +13,7 @@ import {
   accountDeletionPreview,
   deleteAccountData
 } from '../apps/web/worker/accountDeletion';
+import { migratedDatabase, sqliteD1 } from './support/sqlite-d1';
 
 interface PreparedCall {
   query: string;
@@ -346,5 +349,146 @@ describe('account cloud-data deletion', () => {
     expect(queries).toContain('DELETE FROM user_settings');
     expect(queries).toContain('UPDATE users SET email = NULL');
     expect(queries).not.toContain('DELETE FROM users WHERE id');
+  });
+
+  it('retires every plaintext sharing capability with a deleted profile', async () => {
+    const raw = migratedDatabase();
+    const owner = toUserId('user_profile_owner');
+    const editor = toUserId('user_profile_editor');
+    const invited = toUserId('user_profile_invited');
+    const projectId = toProjectId('project_profile_retained');
+    const encryptedProjectId = toProjectId('project_profile_encrypted');
+    const now = 2_000_000_000;
+    for (const [userId, email] of [
+      [owner, 'owner@example.com'],
+      [editor, 'editor@example.com'],
+      [invited, 'invited@example.com']
+    ] as const) {
+      raw
+        .prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)')
+        .run(userId, email, '2026-12-02T00:00:00.000Z');
+    }
+    raw
+      .prepare(
+        `INSERT INTO projects
+           (id, user_id, name, document_json, updated_at, status, storage_format)
+         VALUES (?, ?, 'Retained', ?, '2026-12-02T00:00:00.000Z', 'active', 1)`
+      )
+      .run(
+        projectId,
+        owner,
+        JSON.stringify({
+          ...createProjectDocument('Retained', owner),
+          projectId
+        })
+      );
+    raw
+      .prepare(
+        `INSERT INTO projects
+           (id, user_id, name, document_json, updated_at, status, storage_format)
+         VALUES (?, ?, 'Encrypted', '{}', '2026-12-02T00:00:00.000Z', 'active', 2)`
+      )
+      .run(encryptedProjectId, owner);
+    raw
+      .prepare(
+        `INSERT INTO user_settings
+           (user_id, settings_json, revision, updated_at)
+         VALUES (?, ?, 1, '2026-12-02T00:00:00.000Z')`
+      )
+      .run(owner, JSON.stringify({ collaboration: { enabled: false } }));
+    raw
+      .prepare(
+        `INSERT INTO project_members
+           (project_id, user_id, role, added_by_user_id, created_at, updated_at)
+         VALUES (?, ?, 'editor', ?, ?, ?)`
+      )
+      .run(projectId, editor, owner, now, now);
+    raw
+      .prepare(
+        `INSERT INTO project_members
+           (project_id, user_id, role, added_by_user_id, created_at, updated_at)
+         VALUES (?, ?, 'viewer', ?, ?, ?)`
+      )
+      .run(encryptedProjectId, editor, owner, now, now);
+    raw
+      .prepare(
+        `INSERT INTO project_invitations
+           (id, project_id, email, role, token_hash, invited_by_user_id,
+            created_at, expires_at)
+         VALUES ('invite_profile', ?, 'invited@example.com', 'viewer',
+                 'hash_profile_invitation', ?, ?, ?)`
+      )
+      .run(projectId, owner, now, now + 3_600);
+    raw
+      .prepare(
+        `INSERT INTO project_share_links
+           (id, project_id, mode, token_hash, created_by_user_id, created_at)
+         VALUES ('link_profile', ?, 'view', 'hash_profile_link', ?, ?)`
+      )
+      .run(projectId, owner, now);
+
+    const db = sqliteD1(raw);
+    const service = new D1R2PersistenceService({
+      DB: db,
+      PROJECT_SHARING_ENABLED: 'true'
+    });
+    await deleteAccountData(
+      {
+        userId: owner,
+        displayName: 'owner',
+        email: 'owner@example.com',
+        mode: 'email-code'
+      },
+      {
+        scope: 'profile',
+        confirmation: 'owner@example.com',
+        acknowledgedEncryptedProjectCount: 1
+      },
+      { DB: db },
+      persistence()
+    );
+
+    expect(
+      raw.prepare('SELECT email FROM users WHERE id = ?').get(owner)
+    ).toEqual({ email: null });
+    expect(
+      raw.prepare('SELECT id FROM projects WHERE id = ?').get(projectId)
+    ).toEqual({ id: projectId });
+    for (const table of [
+      'user_settings',
+      'project_invitations',
+      'project_share_links'
+    ]) {
+      expect(raw.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()).toEqual({
+        n: 0
+      });
+    }
+    expect(
+      raw
+        .prepare('SELECT project_id FROM project_members ORDER BY project_id')
+        .all()
+    ).toEqual([{ project_id: encryptedProjectId }]);
+    await expect(
+      service.requireProjectRead(editor, projectId)
+    ).rejects.toMatchObject({ name: 'ProjectNotFoundError' });
+    await expect(
+      service.requireProjectEdit(editor, projectId)
+    ).rejects.toMatchObject({ name: 'ProjectNotFoundError' });
+    await expect(
+      service
+        .listProjects(editor)
+        .then(({ projects }) => projects.map(({ projectId }) => projectId))
+    ).resolves.toEqual([encryptedProjectId]);
+    await expect(
+      service.loadSharedProjectByTokenHash('hash_profile_link')
+    ).resolves.toBeNull();
+    await expect(
+      service.acceptProjectInvitation(
+        invited,
+        'invited@example.com',
+        'hash_profile_invitation',
+        now + 1
+      )
+    ).rejects.toMatchObject({ code: 'INVITATION_NOT_FOUND' });
   });
 });
