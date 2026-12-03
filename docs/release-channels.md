@@ -130,8 +130,10 @@ Only that workflow can move `stable`:
   included, waits after `plan` until someone approves the push. The `plan`
   summary comes from repository code and is a convenience, not evidence:
   the `promote` job corroborates only the target SHA. Before approving,
-  check the D1 migrations yourself, for example
-  `git diff --stat <stable>..<sha> -- apps/web/migrations`.
+  read the SQL of the migrations yourself at the target the run names, for
+  example `git diff <stable>..<sha> -- apps/web/migrations`, and compare it
+  with `wrangler d1 migrations list openzcad-stable --remote`: a migration
+  already on `stable` that a failed deploy never applied runs too.
 
 ### Repository settings the workflow relies on
 
@@ -144,13 +146,14 @@ settings:
       not put the replacement in the old `stable-promotion` environment: a
       rerun of a pre-split run keeps that run's workflow and reads the
       environment's secrets when the job starts, so it would hand the new
-      key to repository code. Instead, before this change merges, create
-      the `stable-release` environment (deployment branch policy `main`
-      only, required reviewer below), add a new write deploy key and store
-      it there as `STABLE_PROMOTION_DEPLOY_KEY`. Then delete the old deploy
-      key (Settings → Deploy keys) and the `stable-promotion` environment
-      with its secret. Until `stable-release` holds the key, the push step
-      fails without pushing.
+      key to repository code. Instead, before this change merges: first
+      delete the old deploy key (Settings → Deploy keys), which is what
+      invalidates any copy already taken, and the `stable-promotion`
+      environment with its secret; then create the `stable-release`
+      environment (deployment branch policy `main` only, required reviewer
+      below), add a new write deploy key and store it there as
+      `STABLE_PROMOTION_DEPLOY_KEY`. Until `stable-release` holds the key,
+      the push step fails without pushing.
 - [ ] **One write deploy key only.** The ruleset's bypass is the
       `DeployKey` actor type with bypass mode `always`: every write deploy
       key on the repository may update `stable`, and the bypass also

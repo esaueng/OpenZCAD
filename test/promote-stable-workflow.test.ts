@@ -363,6 +363,25 @@ describe('Promote stable workflow: verify and push, run against scratch reposito
     expect(result.stable).toBe(repo.newer);
   });
 
+  it('still sees stable among thousands of refs ending in refs/heads/stable', () => {
+    const repo = scratch();
+    repo.run(['update-ref', 'refs/heads/stable', repo.newer]);
+    // Enough ls-remote output that a pipeline with an early-exiting grep
+    // could SIGPIPE and treat stable as missing.
+    const lines = Array.from(
+      { length: 3000 },
+      (_, index) => `create refs/heads/z${index}/refs/heads/stable ${repo.side}`
+    ).join('\n');
+    execFileSync('git', ['-C', repo.origin, 'update-ref', '--stdin'], {
+      env: gitEnv,
+      input: `${lines}\n`
+    });
+    const result = promoteTo(repo, { planned: repo.newer });
+    expect(result.verify.status, result.verify.stdout).toBe(0);
+    expect(result.outputs).toEqual({ sha: repo.newer, push: 'false' });
+    expect(result.pushed).toBeUndefined();
+  });
+
   it('refuses to push with an empty deploy key', () => {
     const repo = scratch();
     const result = promoteTo(repo, { planned: repo.newer, deployKey: '' });

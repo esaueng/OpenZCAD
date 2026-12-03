@@ -126,7 +126,9 @@ jobs:
           current=''
           remote_refs=$(git ls-remote "$ORIGIN" refs/heads/stable) ||
             fail "could not read stable from $ORIGIN"
-          if printf '%s\n' "$remote_refs" | cut -f2 | grep -qx 'refs/heads/stable'; then
+          # A shell match, not a pipeline: an early-exiting grep under
+          # pipefail could SIGPIPE and turn an existing stable into "new".
+          if [[ $'\n'"$remote_refs"$'\n' == *$'\trefs/heads/stable\n'* ]]; then
             git fetch --quiet --no-tags "$ORIGIN" +refs/heads/stable:refs/promote/stable
             current=$(git rev-parse --verify 'refs/promote/stable^{commit}')
           fi
