@@ -9,6 +9,7 @@ import {
   createCheckpoint,
   createSavedRevision,
   createProjectDocument,
+  importMeshBody,
   importStepBody,
   withoutDerivedProjection
 } from '@openzcad/document-core';
@@ -401,17 +402,18 @@ it('does not spend the byte budget on an oversized project, so a later smaller o
   expect(archive['NOT-INCLUDED.txt']).toBeDefined();
 });
 
-it('reduces the builder budget before retained history and refuses large sources before reading them', async () => {
+it('reduces the builder budget before retained history and refuses large raw sources before reading them', async () => {
   const main = createProjectDocument('Large history', session.userId);
   const good = createProjectDocument(
     'Small project after history',
     session.userId
   );
-  const retained = importStepBody(structuredClone(main), {
+  const retained = importMeshBody(structuredClone(main), {
     name: 'Large retained source',
-    sourceName: 'retained.step',
+    sourceName: 'retained.stl',
     artifactId: 'retained_source',
-    stepSourceRef: {
+    triangleCount: 1,
+    meshPayloadRef: {
       marker: 'openzcad-source-ref',
       version: 1,
       hashAlgorithm: 'sha256',

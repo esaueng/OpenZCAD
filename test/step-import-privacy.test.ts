@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { createProjectDocument } from '@openzcad/document-core';
 import { toUserId, toProjectId } from '@openzcad/shared';
 import { sanitizeStepHeaderPrivacy } from '@openzcad/io-step';
+import { STEP_SOURCE_GZIP_ENCODING } from '@openzcad/persistence';
+import { gunzipSync } from 'node:zlib';
 import {
   runStepImport,
   localStepImportSourceStore
@@ -124,7 +126,22 @@ describe.each([
         expect(put).toHaveBeenCalledTimes(readiness === 'ready' ? 1 : 0);
         expect(inspect).toHaveBeenCalledTimes(1);
         expect(uploaded).toBeDefined();
-        expect(await uploaded!.text()).toBe(sanitized);
+        const wire = new Uint8Array(await uploaded!.arrayBuffer());
+        expect(wire.byteLength).toBeLessThan(Buffer.byteLength(sanitized));
+        expect(transport.createUploadSession).toHaveBeenCalledWith(
+          expect.objectContaining({
+            metadata: expect.objectContaining({
+              stepSourceEncoding: STEP_SOURCE_GZIP_ENCODING,
+              logicalBytes: Buffer.byteLength(sanitized)
+            })
+          }),
+          {}
+        );
+        const served = gunzipSync(wire);
+        expect(served.toString()).toBe(sanitized);
+        expect(createHash('sha256').update(served).digest('hex')).toBe(
+          checksum
+        );
         expect(transport.finalizeArtifact).toHaveBeenCalledTimes(1);
         expect(sanitized.slice(sanitized.indexOf('DATA;'))).toBe(
           source.slice(source.indexOf('DATA;'))

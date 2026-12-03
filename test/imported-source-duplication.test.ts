@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 import {
   D1R2PersistenceService,
@@ -19,6 +20,7 @@ import {
   ProjectNotFoundError,
   RevisionConflictError,
   SavePointRequestError,
+  STEP_SOURCE_GZIP_ENCODING,
   reconcileCopiedImportSources,
   type PersistenceService
 } from '@openzcad/persistence';
@@ -1121,77 +1123,163 @@ it('reconciles distinct sources of one feature across undo/redo by content ident
   expect(importArtifactId(original)).toBe(`artifact_local_${b.checksumSha256}`);
 });
 
-it('a viewer receives independently owned STEP and mesh bytes and can share them after access is removed', async () => {
-  const { service, db } = d1Service();
-  const viewer = toUserId('user_copy_viewer');
-  db.prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)').run(
-    viewer,
-    'copy-viewer@example.com',
-    '2026-01-01T00:00:00Z'
-  );
-  const { document: source, manager } = await importedProject(service);
-  const step = new TextEncoder().encode('ISO-10303-21;\nEND-ISO-10303-21;');
-  const { session } = await service.createUploadSession(owner, {
-    projectId: source.projectId,
-    fileName: 'part.step',
-    contentType: 'model/step',
-    kind: 'step-import'
-  });
-  await service.putUpload(owner, session.uploadSessionId, step.buffer);
-  const artifact = await service.finalizeArtifact(owner, {
-    projectId: source.projectId,
-    artifactId: session.artifactId,
-    uploadSessionId: session.uploadSessionId
-  });
-  manager.execute(
-    commandFactories.importStep({
-      name: 'Exact source',
-      sourceName: 'part.step',
-      artifactId: artifact!.artifactId,
-      stepSourceRef: reference(step)
-    })
-  );
-  await service.saveDocument(owner, {
-    projectId: source.projectId,
-    expectedVersion: source.version,
-    document: manager.document
-  });
-  db.prepare(
-    'INSERT INTO project_members (project_id, user_id, role, added_by_user_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
-  ).run(source.projectId, viewer, 'viewer', owner, 1, 1);
-  const copy = await service.duplicateProject(viewer, {
-    projectId: source.projectId
-  });
-  const copiedArtifacts = await service.listArtifacts(
-    viewer,
-    copy.document.projectId
-  );
-  expect(copiedArtifacts.artifacts.map((entry) => entry.kind).sort()).toEqual([
-    'mesh-payload',
-    'step-import'
-  ]);
-  expect((await service.getStorageUsage(viewer)).artifactBytes).toBe(
-    mesh.byteLength + step.byteLength
-  );
-  await service.createProjectShareLink(viewer, copy.document.projectId, {
-    shareLinkId: 'viewer_share',
-    tokenHash: 'viewer_hash',
-    mode: 'view',
-    createdAt: Date.now()
-  });
-  await service.deleteProject(owner, source.projectId);
-  for (const archived of copiedArtifacts.artifacts) {
-    const shared = await service.loadSharedProjectImportSource(
-      'viewer_hash',
-      archived.artifactId
+it.each([false, true])(
+  'a viewer owns and can share copied STEP and mesh bytes after access is removed (compressed=%s)',
+  async (compressed) => {
+    const { service, db } = d1Service();
+    const viewer = toUserId('user_copy_viewer');
+    db.prepare(
+      'INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)'
+    ).run(viewer, 'copy-viewer@example.com', '2026-01-01T00:00:00Z');
+    const { document: source, manager } = await importedProject(service);
+    const step = new TextEncoder().encode(
+      `ISO-10303-21;\n/* ${'synthetic STEP geometry '.repeat(1000)} */\nEND-ISO-10303-21;`
     );
-    expect(shared).not.toBeNull();
-    const bytes = new Uint8Array(
-      await new Response(shared!.body).arrayBuffer()
+    const storedStep = compressed ? new Uint8Array(gzipSync(step)) : step;
+    const { session } = await service.createUploadSession(owner, {
+      projectId: source.projectId,
+      fileName: 'part.step',
+      contentType: 'model/step',
+      kind: 'step-import',
+      ...(compressed
+        ? {
+            metadata: {
+              stepSourceEncoding: STEP_SOURCE_GZIP_ENCODING,
+              logicalBytes: step.byteLength
+            }
+          }
+        : {})
+    });
+    await service.putUpload(owner, session.uploadSessionId, storedStep.buffer);
+    const artifact = await service.finalizeArtifact(owner, {
+      projectId: source.projectId,
+      artifactId: session.artifactId,
+      uploadSessionId: session.uploadSessionId
+    });
+    expect(artifact!.bytes).toBe(storedStep.byteLength);
+    expect((await service.getStorageUsage(owner)).artifactBytes).toBe(
+      mesh.byteLength + storedStep.byteLength
     );
-    expect(bytes).toEqual(archived.kind === 'mesh-payload' ? mesh : step);
+    manager.execute(
+      commandFactories.importStep({
+        name: 'Exact source',
+        sourceName: 'part.step',
+        artifactId: artifact!.artifactId,
+        stepSourceRef: reference(step)
+      })
+    );
+    await service.saveDocument(owner, {
+      projectId: source.projectId,
+      expectedVersion: source.version,
+      document: manager.document
+    });
+    db.prepare(
+      'INSERT INTO project_members (project_id, user_id, role, added_by_user_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(source.projectId, viewer, 'viewer', owner, 1, 1);
+    const copy = await service.duplicateProject(viewer, {
+      projectId: source.projectId
+    });
+    const copiedArtifacts = await service.listArtifacts(
+      viewer,
+      copy.document.projectId
+    );
+    expect(copiedArtifacts.artifacts.map((entry) => entry.kind).sort()).toEqual(
+      ['mesh-payload', 'step-import']
+    );
+    expect((await service.getStorageUsage(viewer)).artifactBytes).toBe(
+      mesh.byteLength + storedStep.byteLength
+    );
+    const copiedStep = copiedArtifacts.artifacts.find(
+      (entry) => entry.kind === 'step-import'
+    )!;
+    expect(copiedStep.bytes).toBe(storedStep.byteLength);
+    expect(
+      await service.loadCopiedImportArchives(viewer, copy.document.projectId)
+    ).toContainEqual(
+      expect.objectContaining({
+        artifactId: copiedStep.artifactId,
+        checksumSha256: reference(step).checksumSha256,
+        logicalBytes: step.byteLength
+      })
+    );
+    await service.createProjectShareLink(viewer, copy.document.projectId, {
+      shareLinkId: 'viewer_share',
+      tokenHash: 'viewer_hash',
+      mode: 'view',
+      createdAt: Date.now()
+    });
+    await service.deleteProject(owner, source.projectId);
+    for (const archived of copiedArtifacts.artifacts) {
+      const shared = await service.loadSharedProjectImportSource(
+        'viewer_hash',
+        archived.artifactId
+      );
+      expect(shared).not.toBeNull();
+      const bytes = new Uint8Array(
+        await new Response(shared!.body).arrayBuffer()
+      );
+      expect(bytes).toEqual(archived.kind === 'mesh-payload' ? mesh : step);
+    }
   }
-});
+);
+
+it.each(['truncated', 'checksum'] as const)(
+  'rolls back a D1/R2 copy with a %s mismatch in its compressed archive',
+  async (damage) => {
+    const { service } = d1Service();
+    const { document } = await service.createProject(owner, {
+      name: 'Damaged archive'
+    });
+    const step = new TextEncoder().encode(
+      `ISO-10303-21;\n${'/* synthetic */\n'.repeat(1000)}END-ISO-10303-21;`
+    );
+    const altered = step.slice();
+    if (damage === 'checksum') altered[50] = altered[50]! ^ 1;
+    const zip = gzipSync(altered);
+    const stored = new Uint8Array(
+      damage === 'truncated' ? zip.subarray(0, -4) : zip
+    );
+    const { session } = await service.createUploadSession(owner, {
+      projectId: document.projectId,
+      fileName: 'synthetic.step',
+      contentType: 'model/step',
+      kind: 'step-import',
+      metadata: {
+        stepSourceEncoding: STEP_SOURCE_GZIP_ENCODING,
+        logicalBytes: step.length
+      }
+    });
+    await service.putUpload(owner, session.uploadSessionId, stored.buffer);
+    await service.finalizeArtifact(owner, {
+      projectId: document.projectId,
+      artifactId: session.artifactId,
+      uploadSessionId: session.uploadSessionId
+    });
+    const manager = new CommandManager(document);
+    manager.execute(
+      commandFactories.importStep({
+        name: 'Damaged source',
+        sourceName: 'synthetic.step',
+        artifactId: session.artifactId,
+        stepSourceRef: reference(step)
+      })
+    );
+    await service.saveDocument(owner, {
+      projectId: document.projectId,
+      expectedVersion: document.version,
+      document: manager.document
+    });
+    const usage = await service.getStorageUsage(owner);
+    await expect(
+      service.duplicateProject(owner, { projectId: document.projectId })
+    ).rejects.toThrow();
+    expect(await service.getStorageUsage(owner)).toMatchObject({
+      projectCount: usage.projectCount,
+      artifactCount: usage.artifactCount,
+      artifactBytes: usage.artifactBytes
+    });
+  }
+);
 
 it('streams a STEP source larger than one upload part into independently owned bytes', async () => {
   const { service } = d1Service();

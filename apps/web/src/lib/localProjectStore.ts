@@ -894,7 +894,7 @@ export async function putSourceBlob(
 
 export async function loadSourceBlob(
   checksumSha256: string
-): Promise<Uint8Array | null> {
+): Promise<Uint8Array<ArrayBuffer> | null> {
   const record = await transaction<SourceBlobRecord | undefined>(
     'readonly',
     (store) =>
@@ -2636,13 +2636,16 @@ export function loadProjectBackupFiles(
 export async function saveImportedProject(
   backup: ProjectBackup
 ): Promise<void> {
-  const { backupFileBytes } = await import('./projectBackup');
-  const sources = (backup.sources ?? []).map((source) => ({
-    checksumSha256: source.sha256,
-    logicalBytes: source.logicalBytes,
-    body: new Blob([backupFileBytes(source)]),
-    createdAt: new Date().toISOString()
-  }));
+  const { backupSourceBytes } = await import('./projectBackup');
+  const sources: SourceBlobRecord[] = [];
+  for (const source of backup.sources ?? []) {
+    sources.push({
+      checksumSha256: source.sha256,
+      logicalBytes: source.logicalBytes,
+      body: new Blob([await backupSourceBytes(source)]),
+      createdAt: new Date().toISOString()
+    });
+  }
   await scopedTransaction(
     'readwrite',
     [
