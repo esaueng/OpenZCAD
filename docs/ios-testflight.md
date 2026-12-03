@@ -41,7 +41,14 @@ TestFlight group with automatic distribution get it without further steps.
 1. In App Store Connect, create the iOS app: Apps → + → New App, platform iOS,
    name **OpenZCAD**, bundle ID `app.esau.openzcad.ios`. If the bundle ID is not
    in the list, register it first in Certificates, Identifiers & Profiles →
-   Identifiers (an explicit App ID, no extra capabilities).
+   Identifiers (an explicit App ID). Its only capability is **App Attest**,
+   which the native sign-in needs (`apps/ipad/OpenZCAD.entitlements`,
+   `production` for Release). Automatic signing with the Admin key below
+   should enable it on the App ID; if an archive fails on the
+   `com.apple.developer.devicecheck.appattest-environment` entitlement, tick
+   App Attest on the identifier and run again. Debug builds on a device need
+   it on `app.esau.openzcad.ipad.prototype` too, which Xcode adds when it
+   signs for you.
 2. In the app's TestFlight tab, add an internal group, turn on automatic
    distribution, and add yourself as a tester.
 3. In Users and Access → Integrations → App Store Connect API, use a team key
