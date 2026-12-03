@@ -1,10 +1,10 @@
-import { fromHex, toHex, type Bytes } from '@openzcad/crypto';
+import type { Bytes } from '@openzcad/crypto';
 import { realmStorageName } from '../deploymentRealm';
 
 /**
- * This device's post-quantum keys and the account's PQ floor marker
- * (ADR-024, post-quantum migration, stage (b): Per-account switch and the
- * PQ floor). Storage only: no ML-KEM or ML-DSA code is reached from here,
+ * This device's post-quantum keys (ADR-024, post-quantum migration,
+ * Per-device PQ keys; the account's PQ floor marker is `pqFloorMarker.ts`).
+ * Storage only: no ML-KEM or ML-DSA code is reached from here,
  * so the device-record paths that clean it up stay out of the
  * post-quantum chunk.
  *
@@ -59,57 +59,6 @@ export interface PqDeviceKeyRecord {
   readonly createdAt: number;
 }
 
-/**
- * A client's per-account record of the PQ floor it has seen (ADR-024,
- * Anti-downgrade): user id, the floor's sequence and entry hash, and the
- * identity's two key hashes. Hex strings, so it compares and clones as is.
- */
-export interface StoredPqFloorMarker {
-  readonly userId: string;
-  readonly floorSequence: number;
-  readonly floorEntryHash: string;
-  readonly identityKeyHash: string;
-  readonly identityMlDsaKeyHash: string;
-}
-
-/** The byte form `@openzcad/crypto/post-quantum` takes (`PqFloorMarker`). */
-export interface PqFloorMarkerBytes {
-  readonly userId: string;
-  readonly floorSequence: number;
-  readonly floorEntryHash: Uint8Array;
-  readonly identityKeyHash: Uint8Array;
-  readonly identityMlDsaKeyHash: Uint8Array;
-}
-
-export function storedMarker(marker: PqFloorMarkerBytes): StoredPqFloorMarker {
-  return {
-    userId: marker.userId,
-    floorSequence: marker.floorSequence,
-    floorEntryHash: toHex(marker.floorEntryHash),
-    identityKeyHash: toHex(marker.identityKeyHash),
-    identityMlDsaKeyHash: toHex(marker.identityMlDsaKeyHash)
-  };
-}
-
-export function markerBytes(marker: StoredPqFloorMarker): PqFloorMarkerBytes {
-  return {
-    userId: marker.userId,
-    floorSequence: marker.floorSequence,
-    floorEntryHash: fromHex(marker.floorEntryHash),
-    identityKeyHash: fromHex(marker.identityKeyHash),
-    identityMlDsaKeyHash: fromHex(marker.identityMlDsaKeyHash)
-  };
-}
-
-export class PqFloorMarkerConflict extends Error {
-  constructor() {
-    super(
-      'This device saw a different post-quantum upgrade for this account. Reload and try again.'
-    );
-    this.name = 'PqFloorMarkerConflict';
-  }
-}
-
 export interface PqKeyStore {
   loadKeys(userId: string): Promise<PqDeviceKeyRecord | null>;
   /**
@@ -121,19 +70,6 @@ export interface PqKeyStore {
     next: PqDeviceKeyRecord
   ): Promise<boolean>;
   deleteKeys(userId: string): Promise<void>;
-  loadMarker(userId: string): Promise<StoredPqFloorMarker | null>;
-  /**
-   * Persists the floor a verified list or grant showed. Kept apart from the
-   * device-list pin, so losing one does not clear the other. A different
-   * floor for the same identity is refused (`PqFloorMarkerConflict`); a
-   * different identity replaces the marker only when `replaceIdentityFrom`
-   * names the stored one (an identity replacement whose genesis is itself
-   * version 4 and hybrid signed, which the caller verified).
-   */
-  saveMarker(
-    marker: StoredPqFloorMarker,
-    options?: { readonly replaceIdentityFrom?: StoredPqFloorMarker }
-  ): Promise<void>;
 }
 
 function sameRecord(
@@ -155,39 +91,8 @@ function sameRecord(
 const sameBytes = (a: Uint8Array, b: Uint8Array) =>
   a.length === b.length && a.every((value, index) => value === b[index]);
 
-export function sameMarker(
-  a: StoredPqFloorMarker | null,
-  b: StoredPqFloorMarker | null
-): boolean {
-  if (!a || !b) return a === b;
-  return (
-    a.userId === b.userId &&
-    a.floorSequence === b.floorSequence &&
-    a.floorEntryHash === b.floorEntryHash &&
-    a.identityKeyHash === b.identityKeyHash &&
-    a.identityMlDsaKeyHash === b.identityMlDsaKeyHash
-  );
-}
-
-/** The marker to store after `current`, or a conflict. */
-function nextMarker(
-  current: StoredPqFloorMarker | null,
-  marker: StoredPqFloorMarker,
-  replaceIdentityFrom: StoredPqFloorMarker | undefined
-): StoredPqFloorMarker {
-  if (!current || sameMarker(current, marker)) return { ...marker };
-  if (
-    current.identityKeyHash !== marker.identityKeyHash &&
-    replaceIdentityFrom &&
-    sameMarker(current, replaceIdentityFrom)
-  )
-    return { ...marker };
-  throw new PqFloorMarkerConflict();
-}
-
 export function memoryPqKeyStore(): PqKeyStore {
   const keys = new Map<string, PqDeviceKeyRecord>();
-  const markers = new Map<string, StoredPqFloorMarker>();
   return {
     loadKeys: async (userId) => keys.get(userId) ?? null,
     replaceKeysIfCurrent: async (expected, next) => {
@@ -197,27 +102,12 @@ export function memoryPqKeyStore(): PqKeyStore {
     },
     deleteKeys: async (userId) => {
       keys.delete(userId);
-    },
-    loadMarker: async (userId) => {
-      const marker = markers.get(userId);
-      return marker ? { ...marker } : null;
-    },
-    saveMarker: async (marker, options = {}) => {
-      markers.set(
-        marker.userId,
-        nextMarker(
-          markers.get(marker.userId) ?? null,
-          marker,
-          options.replaceIdentityFrom
-        )
-      );
     }
   };
 }
 
 export const E2EE_PQ_DATABASE = realmStorageName('openzcad-e2ee-pq');
 const KEYS = 'device-keys';
-const MARKERS = 'floor-markers';
 
 let opening: Promise<IDBDatabase> | null = null;
 
@@ -228,8 +118,6 @@ function openDatabase(): Promise<IDBDatabase> {
       const db = request.result;
       if (!db.objectStoreNames.contains(KEYS))
         db.createObjectStore(KEYS, { keyPath: 'userId' });
-      if (!db.objectStoreNames.contains(MARKERS))
-        db.createObjectStore(MARKERS, { keyPath: 'userId' });
     };
     request.onsuccess = () => {
       const db = request.result;
@@ -327,41 +215,6 @@ export function indexedDbPqKeyStore(): PqKeyStore {
       await transact<void>(KEYS, 'readwrite', (s, done) => {
         s.delete(userId);
         done(undefined);
-      });
-    },
-    loadMarker: async (userId) => {
-      if (!(await databaseExists())) return null;
-      return transact<StoredPqFloorMarker | null>(
-        MARKERS,
-        'readonly',
-        (s, done) => {
-          const read = s.get(userId);
-          read.onsuccess = () =>
-            done((read.result as StoredPqFloorMarker | undefined) ?? null);
-        }
-      );
-    },
-    saveMarker: async (marker, options = {}) => {
-      const value = { ...marker };
-      const replaceIdentityFrom = options.replaceIdentityFrom
-        ? { ...options.replaceIdentityFrom }
-        : undefined;
-      await transact<void>(MARKERS, 'readwrite', (s, done, fail) => {
-        const read = s.get(value.userId);
-        read.onsuccess = () => {
-          try {
-            s.put(
-              nextMarker(
-                (read.result as StoredPqFloorMarker | undefined) ?? null,
-                value,
-                replaceIdentityFrom
-              )
-            );
-            done(undefined);
-          } catch (error) {
-            fail(error);
-          }
-        };
       });
     }
   };

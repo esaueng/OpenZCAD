@@ -194,8 +194,8 @@ export interface E2eeContext {
    */
   readonly afterIdentityKey?: (step: IdentityKeyFollowUp) => Promise<unknown>;
   /**
-   * This browser's post-quantum keys and floor marker (`pqKeyStore()` by
-   * default; ADR-024, Per-account switch and the PQ floor).
+   * This device's post-quantum keys (`pqKeyStore()` by default; ADR-024,
+   * Per-device PQ keys). The floor marker is `pqFloorMarkers()`.
    */
   readonly pqKeys?: PqKeyStore;
   /**
@@ -2676,7 +2676,7 @@ export async function requestApproval(
     requireCurrent();
     // A device that saw the floor never asks classically again (ADR-024,
     // Anti-downgrade): a classical grant would be refused anyway.
-    if (!pqKeys && (await (await pqKeyStoreOf(ctx)).loadMarker(ctx.userId)))
+    if (!pqKeys && pqFloorMarkers().load(ctx.userId))
       throw new EncryptionFlowError(
         'invalid-request',
         'Your account uses post-quantum protection. Reload this page to ask for approval with it.'
@@ -3167,7 +3167,7 @@ async function finishApproval(
       'The approval does not match this request. Cancel it and ask again.'
     );
   }
-  if (await (await pqKeyStoreOf(ctx)).loadMarker(ctx.userId)) {
+  if (pqFloorMarkers().load(ctx.userId)) {
     throw new EncryptionFlowError(
       'grant-invalid',
       'Your account uses post-quantum protection, and this approval has none. Cancel it and ask again.'
@@ -3348,11 +3348,10 @@ async function finishHybridApproval(
       'This page cannot finish a post-quantum approval. Reload and try again.'
     );
   }
-  const store = await pqKeyStoreOf(ctx);
-  const { markerBytes, storedMarker } = await import('./pqKeyStore');
-  const known = await store.loadMarker(ctx.userId);
-  guard();
-  const { verifyHybridApprovalGrant } = await import('./pqDeviceApproval');
+  const markers = pqFloorMarkers();
+  const known = markers.load(ctx.userId);
+  const { markerBytes, storedMarker, verifyHybridApprovalGrant } =
+    await import('./pqDeviceApproval');
   const list = await access.verifiedList();
   guard();
   const { grant, marker } = await verifyHybridApprovalGrant({
@@ -3378,7 +3377,7 @@ async function finishHybridApproval(
     replaceIdentityFrom: device.approval?.pinAtRequest
   });
   guard();
-  await store.saveMarker(storedMarker(marker));
+  markers.save(storedMarker(marker));
   return completeRequesterApproval(ctx, device, approval, grant, guard);
 }
 
@@ -3997,7 +3996,7 @@ async function approveDeviceWith(
 async function switchedApproverList(
   ctx: E2eeContext
 ): Promise<VerifiedPqDeviceList | null> {
-  const marker = await (await pqKeyStoreOf(ctx)).loadMarker(ctx.userId);
+  const marker = pqFloorMarkers().load(ctx.userId);
   const list = ctx.pqApproval ? await ctx.pqApproval.verifiedList() : null;
   if (list?.floor) return list;
   if (marker) {
