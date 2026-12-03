@@ -106,8 +106,10 @@ export async function seedClassicalAccount(
   db: DatabaseSync,
   userId: string,
   deviceIds: readonly string[] = ['dev_a'],
-  options: { passkey?: boolean } = {}
+  /** `passkey`: one un-migrated passkey `pk_1`; `passkeys`: `pk_1..pk_n`. */
+  options: { passkey?: boolean; passkeys?: number } = {}
 ): Promise<PqAccount> {
+  const passkeys = options.passkeys ?? (options.passkey ? 1 : 0);
   const identity = await generateSigningKeyPair(false);
   const identityRaw = await exportPublicKey(identity.publicKey);
   const identityMlDsa = await generateMlDsa65KeyPair();
@@ -140,17 +142,15 @@ export async function seedClassicalAccount(
         publicKey: await ecdhPublic(),
         addedAt: ADDED_AT
       },
-      // A passkey the switch leaves un-migrated (no ML-KEM key).
-      ...(options.passkey
-        ? [
-            {
-              kind: 'passkey' as const,
-              targetId: 'pk_1',
-              publicKey: await ecdhPublic(),
-              addedAt: ADDED_AT
-            }
-          ]
-        : [])
+      // Passkeys the switch leaves un-migrated (no ML-KEM key).
+      ...(await Promise.all(
+        Array.from({ length: passkeys }, async (_, index) => ({
+          kind: 'passkey' as const,
+          targetId: `pk_${index + 1}`,
+          publicKey: await ecdhPublic(),
+          addedAt: ADDED_AT
+        }))
+      ))
     ],
     revoked: []
   };

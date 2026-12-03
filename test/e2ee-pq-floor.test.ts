@@ -13,6 +13,7 @@ import {
   fromBase64Url,
   generateEncryptionKeyPair,
   generateSigningKeyPair,
+  MAX_UNLOCK_TARGETS,
   signDeviceListEntry,
   signRevocationCutoffs,
   toBase64Url,
@@ -49,18 +50,22 @@ import {
   seal1Placeholder,
   seal2Placeholder,
   seedClassicalAccount,
-  seedClassicalEntry
+  seedClassicalEntry,
+  seedPlaintextContact
 } from './support/e2ee-pq';
+import { sqliteD1 } from './support/sqlite-d1';
 
 const USER = 'user_pq';
 const ANNOUNCE = '/api/e2ee/pq-key-announcements';
 const DEVICE_LIST = '/api/e2ee/device-list';
+/** The rollout flag that opens the switch to accounts not yet past it. */
+const PQ_SWITCH_OPEN = { E2EE_PQ_SWITCH_ENABLED: 'true' };
 
 async function setUp(
   deviceIds: readonly string[] = ['dev_a'],
   options: { passkey?: boolean; announce?: boolean } = {}
 ) {
-  const srv = newServer([]);
+  const srv = newServer([], undefined, PQ_SWITCH_OPEN);
   const account = await seedClassicalAccount(srv.db, USER, deviceIds, options);
   if (options.announce !== false) await announceAll(srv, account);
   return { srv, account };
@@ -657,7 +662,7 @@ describe('the post-quantum floor', () => {
   });
 
   it('refuses a device list that starts in version 4, at setup', async () => {
-    const srv = newServer([]);
+    const srv = newServer([], undefined, PQ_SWITCH_OPEN);
     srv.db
       .prepare('INSERT INTO users (id, email, created_at) VALUES (?, NULL, ?)')
       .run('user_fresh', '2026-12-01T00:00:00.000Z');
@@ -680,6 +685,238 @@ describe('the post-quantum floor', () => {
       501,
       'E2EE_PQ_UNAVAILABLE'
     );
+  });
+});
+
+describe('the switch rollout flag (E2EE_PQ_SWITCH_ENABLED)', () => {
+  it('refuses announcements and the floor while the switch is closed to the account, storing nothing', async () => {
+    const { srv, account: pq } = await setUp(['dev_a'], { announce: false });
+    srv.env.E2EE_PQ_SWITCH_ENABLED = 'false';
+    await expectRefused(
+      await srv.call('POST', ANNOUNCE, {
+        user: USER,
+        body: await announcementBody(pq, 'dev_a')
+      }),
+      403,
+      'E2EE_PQ_SWITCH_CLOSED'
+    );
+    expect(count(srv, 'e2ee_pq_key_announcements')).toBe(0);
+    expect(count(srv, 'e2ee_pq_public_keys')).toBe(0);
+    // Announced while it was open, the floor is refused once it closes.
+    srv.env.E2EE_PQ_SWITCH_ENABLED = 'true';
+    await announceAll(srv, pq);
+    const keys = count(srv, 'e2ee_pq_public_keys');
+    const wraps = count(srv, 'e2ee_key_wraps');
+    srv.env.E2EE_PQ_SWITCH_ENABLED = 'false';
+    await expectRefused(
+      await appendPq(
+        srv,
+        pq,
+        await nextPqEntry(pq, { floor: await floorFor(contactsChain()) })
+      ),
+      403,
+      'E2EE_PQ_SWITCH_CLOSED'
+    );
+    expect(headSequence(srv)).toBe(0);
+    expect(count(srv, 'e2ee_pq_public_keys')).toBe(keys);
+    expect(count(srv, 'e2ee_key_wraps')).toBe(wraps);
+    // Unset is closed too.
+    delete srv.env.E2EE_PQ_SWITCH_ENABLED;
+    await expectRefused(
+      await srv.call('POST', ANNOUNCE, {
+        user: USER,
+        body: await announcementBody(pq, 'dev_a', {
+          issuedAt: 1_760_000_009_000
+        })
+      }),
+      403,
+      'E2EE_PQ_SWITCH_CLOSED'
+    );
+  });
+
+  it('keeps taking a switched account’s version 4 appends with the switch closed', async () => {
+    const { srv, account: pq } = await switched(['dev_a', 'dev_b']);
+    srv.env.E2EE_PQ_SWITCH_ENABLED = 'false';
+    const added = await nextPqEntry(pq, { addDevices: ['dev_c'] });
+    const dev = pq.devices.get('dev_c')!;
+    const response = await appendPq(srv, pq, added, {
+      pqKeys: [mlDsaRecord(dev.mlDsa), mlKemRecord(dev.mlKem)]
+    });
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(headSequence(srv)).toBe(2);
+    // An announcement now is refused as switched, not as closed.
+    await expectRefused(
+      await srv.call('POST', ANNOUNCE, {
+        user: USER,
+        body: await announcementBody(pq, 'dev_a', {
+          issuedAt: 1_760_000_009_000
+        })
+      }),
+      409,
+      'E2EE_PQ_SWITCHED'
+    );
+  });
+
+  it('refuses a version 4 genesis as closed first, then as Seal 1 delivered, before refusing the format', async () => {
+    const srv = newServer([], undefined, PQ_SWITCH_OPEN);
+    srv.db
+      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, NULL, ?)')
+      .run('user_fresh', '2026-12-01T00:00:00.000Z');
+    const { account: pq } = await setUp();
+    const floor = await nextPqEntry(pq, {
+      floor: { contactsHead: null, historicalWraps: [] }
+    });
+    const signed = await signPqDeviceListEntry(pq.hybrid, {
+      ...floor,
+      userId: 'user_fresh'
+    });
+    const setup = () =>
+      srv.call('POST', '/api/e2ee/setup', {
+        user: 'user_fresh',
+        body: {
+          identityKey: toBase64Url(pq.identityRaw),
+          entry: toBase64Url(signed.entry),
+          signature: toBase64Url(signed.signature),
+          wraps: [
+            {
+              purpose: 'account-key',
+              targetId: 'dev_a',
+              wrapped: seal1Placeholder()
+            }
+          ]
+        }
+      });
+    // #2599's delivery check answers before the genesis refusal (501).
+    await expectRefused(await setup(), 409, 'E2EE_PQ_SEAL_REQUIRED');
+    srv.env.E2EE_PQ_SWITCH_ENABLED = 'false';
+    await expectRefused(await setup(), 403, 'E2EE_PQ_SWITCH_CLOSED');
+    expect(
+      srv.db
+        .prepare('SELECT COUNT(*) AS n FROM e2ee_identities WHERE user_id = ?')
+        .get('user_fresh')
+    ).toEqual({ n: 0 });
+  });
+});
+
+describe('the floor append’s batch', () => {
+  /**
+   * Runs `race` once, just before the floor's entry insert (the batch's
+   * first statement): another request's write that landed between the
+   * Worker's checks and its batch.
+   */
+  function raceBeforeEntryInsert(srv: Server, race: () => void): void {
+    let armed = true;
+    srv.env.DB = sqliteD1(srv.db, {
+      onStatement(sql) {
+        if (armed && sql.includes('INSERT INTO e2ee_device_list_entries')) {
+          armed = false;
+          race();
+        }
+      }
+    });
+  }
+
+  it('refuses the floor when an announcement pruned a key record it certifies after the check', async () => {
+    const { srv, account: pq } = await setUp(['dev_a', 'dev_b']);
+    const pruned = toHex(
+      await pqPublicKeyHash(
+        'ML-KEM-768',
+        pq.devices.get('dev_b')!.mlKem.publicKey
+      )
+    );
+    // dev_b announcing a new ML-KEM key prunes the record of its old one.
+    raceBeforeEntryInsert(srv, () => {
+      srv.db
+        .prepare(
+          'DELETE FROM e2ee_pq_public_keys WHERE user_id = ? AND key_hash = ?'
+        )
+        .run(USER, pruned);
+    });
+    const keys = count(srv, 'e2ee_pq_public_keys');
+    await expectRefused(
+      await appendPq(
+        srv,
+        pq,
+        await nextPqEntry(pq, { floor: await floorFor(contactsChain()) })
+      ),
+      409,
+      'E2EE_DEVICE_LIST_CONFLICT'
+    );
+    expect(headSequence(srv)).toBe(0);
+    expect(await readPqFloor(srv.env.DB as D1Database, USER, 1)).toBeNull();
+    // Nor did the records the request brought land without it.
+    expect(count(srv, 'e2ee_pq_public_keys')).toBe(keys - 1);
+  });
+
+  it('binds at most 100 parameters per statement at the maximum counts', async () => {
+    // Every unlock target but the recovery key an un-migrated passkey: the
+    // most historical wraps a floor can name.
+    const passkeys = MAX_UNLOCK_TARGETS - 1;
+    const srv = newServer([], undefined, PQ_SWITCH_OPEN);
+    const pq = await seedClassicalAccount(srv.db, USER, ['dev_a', 'dev_b'], {
+      passkeys
+    });
+    await announceAll(srv, pq);
+    const historicalWraps = [];
+    for (let index = 1; index <= passkeys; index += 1) {
+      const record = fromBase64Url(seal1Placeholder());
+      record[record.length - 1] = index;
+      srv.db
+        .prepare(
+          `INSERT INTO e2ee_key_wraps
+             (user_id, generation, purpose, target_id, key_sequence, wrapped, updated_at)
+           VALUES (?, 1, 'account-key', ?, 0, ?, '2026-12-01T00:00:00.000Z')`
+        )
+        .run(USER, `pk_${index}`, toBase64Url(record));
+      historicalWraps.push({
+        targetId: `pk_${index}`,
+        recordHash: await historicalWrapHash(record)
+      });
+    }
+    // A contacts head to fence on.
+    const chain = contactsChain();
+    const contactsRecordHash = await seedPlaintextContact(srv.db, pq, chain);
+    // The floor also removes a device, with its cutoffs.
+    const floor = await nextPqEntry(pq, {
+      floor: { ...(await floorFor(chain)), historicalWraps },
+      revokeDevices: ['dev_b']
+    });
+    const cutoffs = await signHybridRevocationCutoffs(pq.hybrid, {
+      userId: USER,
+      generation: 1,
+      entrySequence: floor.sequence,
+      entryHash: await deviceListEntryHash(
+        (await signPqDeviceListEntry(pq.hybrid, floor)).entry
+      ),
+      issuedAt: 1_760_000_100_000,
+      cutoffs: []
+    });
+    let widest = { sql: '', bound: 0 };
+    srv.env.DB = sqliteD1(srv.db, {
+      onStatement(sql, bindings) {
+        if (bindings.length > widest.bound) {
+          widest = { sql, bound: bindings.length };
+        }
+      }
+    });
+    const response = await appendPq(srv, pq, floor, {
+      contactsRecordHash,
+      cutoffs: {
+        statement: toBase64Url(cutoffs.statement),
+        signature: toBase64Url(cutoffs.signature)
+      }
+    });
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(widest.bound, widest.sql).toBeLessThanOrEqual(100);
+    // Every named historical wrap survived the floor's rotation.
+    expect(
+      srv.db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM e2ee_key_wraps
+           WHERE user_id = ? AND target_id LIKE 'pk_%'`
+        )
+        .get(USER)
+    ).toEqual({ n: passkeys });
   });
 });
 
@@ -893,7 +1130,7 @@ describe('the floor rule on other account-scoped writes', () => {
 
 describe('before migration 0074', () => {
   async function older() {
-    const srv = newServer([], databaseBefore(74));
+    const srv = newServer([], databaseBefore(74), PQ_SWITCH_OPEN);
     const pq = await seedClassicalAccount(srv.db, USER);
     return { srv, pq };
   }

@@ -370,8 +370,7 @@ export async function historicalRetention(
 ): Promise<HistoricalRetention | null> {
   if (isPqDeviceListEntry(head) && head.floor !== null) {
     const named = head.floor.historicalWraps;
-    const guards: string[] = [];
-    const binds: unknown[] = [];
+    const held: [string, string][] = [];
     for (const wrap of named) {
       const row = await db
         .prepare(
@@ -393,23 +392,28 @@ export async function historicalRetention(
           `The account key record of ${wrap.targetId} is not the one the floor names. Reload and try again.`
         );
       }
-      guards.push(
-        `EXISTS (SELECT 1 FROM e2ee_key_wraps
-                 WHERE user_id = ? AND generation = ? AND purpose = 'account-key'
-                   AND target_id = ? AND wrapped = ? AND key_sequence < ?)`
-      );
-      binds.push(
-        userId,
-        generation,
-        wrap.targetId,
-        row!.wrapped,
-        head.sequence
-      );
+      held.push([wrap.targetId, row!.wrapped]);
     }
+    // One JSON-array parameter for every named record, never binds per
+    // record: D1 binds at most 100 parameters per statement, and this
+    // guard sits in the floor's insert beside its other fences.
     return {
       floorSequence: head.sequence,
       targetIds: named.map((wrap) => wrap.targetId),
-      guard: guards.length ? { sql: guards.join(' AND '), binds } : NO_GUARD
+      guard: held.length
+        ? {
+            sql: `NOT EXISTS (
+                    SELECT 1 FROM json_each(?) AS named
+                    WHERE NOT EXISTS (
+                      SELECT 1 FROM e2ee_key_wraps
+                      WHERE user_id = ? AND generation = ?
+                        AND purpose = 'account-key'
+                        AND target_id = json_extract(named.value, '$[0]')
+                        AND wrapped = json_extract(named.value, '$[1]')
+                        AND key_sequence < ?))`,
+            binds: [JSON.stringify(held), userId, generation, head.sequence]
+          }
+        : NO_GUARD
     };
   }
   const floor = await storedFloorEntry(db, userId, generation);

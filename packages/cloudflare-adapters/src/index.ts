@@ -294,6 +294,14 @@ export interface CloudflareEnv {
   E2EE_DEFAULT_ON?: string;
   /** Deployment-wide legacy plaintext write freeze; off until reviewed rollout. */
   E2EE_PLAINTEXT_FROZEN?: string;
+  /**
+   * Opens the per-account post-quantum switch (ADR-024 stage b, amendment
+   * of 2026-12-02): clients may commit a PQ floor and write Seal 2
+   * records. Closed unless set to a true value, and only for accounts the
+   * key routes are open to (E2EE_KEYS_ENABLED or the canary list). Stays
+   * off until all five of the ADR's open issues for stage (b) are closed.
+   */
+  E2EE_PQ_SWITCH_ENABLED?: string;
   AI_PATCH_DIRECT_EDIT_ENABLED?: string;
   AI_PATCH_GROWING_HOLDER_ENABLED?: string;
   AI_PATCH_HOLE_CONTROL_ENABLED?: string;
@@ -456,6 +464,7 @@ export const CLOUDFLARE_BOOLEAN_FLAGS = [
   'E2EE_REVERSE_ENABLED',
   'E2EE_DEFAULT_ON',
   'E2EE_PLAINTEXT_FROZEN',
+  'E2EE_PQ_SWITCH_ENABLED',
   'AI_PATCH_DIRECT_EDIT_ENABLED',
   'AI_PATCH_GROWING_HOLDER_ENABLED',
   'AI_PATCH_HOLE_CONTROL_ENABLED',
@@ -643,6 +652,22 @@ export function isE2eeDefaultOn(env: CloudflareEnv, email?: string): boolean {
   return (
     isCloudflareFeatureEnabled(env, 'E2EE_DEFAULT_ON') &&
     isE2eeMigrationEnabled(env, email)
+  );
+}
+
+/**
+ * Whether one authenticated account may run the post-quantum switch
+ * (ADR-024 stage b): the key routes must be open to it
+ * (`isE2eeKeysEnabled`) and E2EE_PQ_SWITCH_ENABLED itself must be on. Both
+ * default closed.
+ */
+export function isE2eePqSwitchEnabled(
+  env: CloudflareEnv,
+  email?: string
+): boolean {
+  return (
+    isCloudflareFeatureEnabled(env, 'E2EE_PQ_SWITCH_ENABLED') &&
+    isE2eeKeysEnabled(env, email)
   );
 }
 

@@ -2872,7 +2872,7 @@ describe('the contacts list at the post-quantum floor', () => {
   const SWITCHER = 'user_switcher';
 
   async function switching() {
-    const srv = newServer([]);
+    const srv = newServer([], undefined, { E2EE_PQ_SWITCH_ENABLED: 'true' });
     const account = await seedClassicalAccount(srv.db, SWITCHER);
     await announceAll(srv, account);
     return { srv, account, chain: contactsChain() };
@@ -2947,6 +2947,44 @@ describe('the contacts list at the post-quantum floor', () => {
       201
     );
     expect(chain.entries).toHaveLength(3);
+  });
+
+  it('refuses a floor that names the stored plaintext head row but signs another inner head at its sequence', async () => {
+    const { srv, account, chain } = await switching();
+    const plaintextHash = await seedPlaintextContact(srv.db, account, chain);
+    // The row named is the stored head, but the floor signs another entry.
+    const refused = await appendPq(
+      srv,
+      account,
+      await nextPqEntry(account, {
+        floor: {
+          contactsHead: {
+            sequence: 0,
+            entryHash: new Uint8Array(32).fill(0x5a)
+          },
+          historicalWraps: []
+        }
+      }),
+      { contactsRecordHash: plaintextHash }
+    );
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({
+      code: 'E2EE_CONTACTS_INVALID'
+    });
+    expect(v4Rows(srv)).toBe(0);
+    expect(await floorOf(srv)).toBeNull();
+    // Signing the stored entry's own inner hash, it lands.
+    const landed = await appendPq(
+      srv,
+      account,
+      await nextPqEntry(account, { floor: await floorFor(chain) }),
+      { contactsRecordHash: plaintextHash }
+    );
+    expect(landed.status).toBe(200);
+    expect((await floorOf(srv))?.contactsHead).toEqual({
+      sequence: 0,
+      entryHash: plaintextHash
+    });
   });
 
   it('makes the floor append conflict when a reseal lands between staging and the floor', async () => {

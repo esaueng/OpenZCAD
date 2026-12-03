@@ -98,7 +98,7 @@ export const MAX_CONTACTS_RESEAL_BODY_BYTES =
  * of a plaintext entry ("OZK") or a sealed record ("OZC"), so SQL can tell
  * them apart without decoding.
  */
-const PLAINTEXT_PREFIX = toBase64Url(Uint8Array.of(0x4f, 0x5a, 0x4b));
+export const PLAINTEXT_PREFIX = toBase64Url(Uint8Array.of(0x4f, 0x5a, 0x4b));
 const SEALED_PREFIX = toBase64Url(Uint8Array.of(0x4f, 0x5a, 0x43));
 
 export function isE2eeContactsPath(pathname: string): boolean {

@@ -213,7 +213,8 @@ function newServer(): Server {
     AUTH_MODE: 'development',
     DB: sqliteD1(db),
     E2EE_KEYS_ENABLED: 'true',
-    E2EE_PROJECTS_ENABLED: 'true'
+    E2EE_PROJECTS_ENABLED: 'true',
+    E2EE_PQ_SWITCH_ENABLED: 'true'
   };
   return {
     db,

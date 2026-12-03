@@ -83,7 +83,8 @@ import {
 import {
   handleE2eeContactsRequest,
   isE2eeContactsPath,
-  MAX_CONTACTS_RESEAL_BODY_BYTES
+  MAX_CONTACTS_RESEAL_BODY_BYTES,
+  PLAINTEXT_PREFIX as PLAINTEXT_CONTACTS_PREFIX
 } from './e2eeContacts';
 import {
   handleE2eeInvitationRequest,
@@ -140,6 +141,7 @@ import {
   SEAL_2_TEXT_SQL,
   SEALED_ACCOUNT_KEY_PURPOSES_SQL
 } from './e2eePqAccountKeys';
+import { requirePqSwitchOpen } from './e2eePqSwitchGate';
 import {
   MAX_PQ_RECORDS,
   MAX_PQ_RECORD_CHARS,
@@ -1042,16 +1044,22 @@ async function writeGeneration(
 async function handleSetup(
   db: WriteDatabase,
   userId: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  pqSwitchOpen: boolean
 ): Promise<E2eeAccountResponse> {
   const identityKey = bytesField(body.identityKey, 'identityKey', {
     exact: 65
   });
   const { signed, entryText, signatureText } = signedEntryOf(body);
-  refuseVersion4Genesis(signed.entry);
   const wraps = parseWraps(body.wraps);
+  // A version 4 genesis is a PQ floor: only where the switch is open.
+  if (isPqEntryBytes(signed.entry)) {
+    await requirePqSwitchOpen(db, userId, pqSwitchOpen);
+  }
   // An identity that starts at its own PQ floor is delivered by Seal 2 only.
   if (isPqEntryBytes(signed.entry)) checkSeal2Deliveries(wraps);
+  // Then refused as a format not accepted yet, after the delivery check.
+  refuseVersion4Genesis(signed.entry);
   requireEntrySignatureLength(signed);
   const list = await verifiedChain(db, userId, 1, identityKey, [signed]);
   if (list.userId !== userId) invalid('The device list is for another user');
@@ -1087,7 +1095,8 @@ async function handleSetup(
 async function handleReplaceIdentity(
   db: WriteDatabase,
   userId: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  pqSwitchOpen: boolean
 ): Promise<E2eeAccountResponse> {
   const generation = body.generation;
   if (!Number.isSafeInteger(generation) || (generation as number) < 2) {
@@ -1118,6 +1127,11 @@ async function handleReplaceIdentity(
       'E2EE_GENERATION_CONFLICT',
       'The encryption identity changed meanwhile. Reload and try again.'
     );
+  }
+  // A classical account's version 4 replacement would be its floor: only
+  // where the switch is open. A switched account's always passes.
+  if (isPqEntryBytes(signed.entry)) {
+    await requirePqSwitchOpen(db, userId, pqSwitchOpen);
   }
   // A switched account (its marker is per user, not per identity) gets
   // every key of a replacement identity by Seal 2 only.
@@ -1503,7 +1517,8 @@ async function handleAppend(
   db: WriteDatabase,
   userId: string,
   body: Record<string, unknown>,
-  projectsEnabled: boolean
+  projectsEnabled: boolean,
+  pqSwitchOpen: boolean
 ): Promise<E2eeAccountResponse> {
   const { signed, entryText, signatureText } = signedEntryOf(body);
   const wraps = parseWraps(body.wraps);
@@ -1525,6 +1540,11 @@ async function handleAppend(
       'E2EE_DEVICE_LIST_FULL',
       'This device list is full. Replace the recovery key to start a new one.'
     );
+  }
+  // The floor append only where the switch is open to the account; the
+  // version 4 appends of an account that switched always pass.
+  if (isPqEntryBytes(signed.entry)) {
+    await requirePqSwitchOpen(db, userId, pqSwitchOpen);
   }
   // From the floor on (and in the floor append itself) every account-key
   // delivery is a Seal 2 record: K₂ never has a Seal 1 copy (ADR-024).
@@ -1745,6 +1765,11 @@ async function handleAppend(
   const contactsSql = contactsFence
     ? contactsFenceSql(userId, current.generation, contactsFence)
     : { sql: '1', binds: [] };
+  // Nor once a key it certifies lost the stored record it was checked
+  // against: a device announcing again in between prunes its old keys.
+  const keysSql = pqEntry
+    ? storedPqKeysFenceSql(userId, current.generation, pqEntry, pqKeys)
+    : { sql: '1', binds: [] };
   const statements: D1PreparedStatement[] = [
     db
       .prepare(
@@ -1756,7 +1781,7 @@ async function handleAppend(
            AND (SELECT MAX(generation) FROM e2ee_identities WHERE user_id = ?) = ?
            AND ${projectsFence.sql} AND ${stagedFence.sql}
            AND ${retentionGuard.sql} AND ${floorState.sql}
-           AND ${contactsSql.sql}`
+           AND ${contactsSql.sql} AND ${keysSql.sql}`
       )
       .bind(
         userId,
@@ -1776,7 +1801,8 @@ async function handleAppend(
         ...stagedFence.binds,
         ...retentionGuard.binds,
         ...floorState.binds,
-        ...contactsSql.binds
+        ...contactsSql.binds,
+        ...keysSql.binds
       ),
     // Every post-quantum key the entry certifies, unless already stored.
     ...[...pqKeys.values()].map((key) =>
@@ -1841,6 +1867,14 @@ async function handleAppend(
     // the browser re-reads the list and restages the floor.
     if (contactsFence) {
       await checkContactsFence(db, userId, current.generation, contactsFence);
+    }
+    // A key record it certifies, pruned by an announcement since.
+    if (keysSql.binds.length && !(await holds(db, keysSql))) {
+      refuse(
+        409,
+        'E2EE_DEVICE_LIST_CONFLICT',
+        'A device announced new post-quantum keys meanwhile. Reload and try again.'
+      );
     }
     // A project created, shared, committed to or saved to since the
     // cutoffs were checked, or one cut over to encrypted storage: the
@@ -1924,6 +1958,12 @@ interface ContactsFence {
   readonly count: number;
   /** The stored head row's `entry_hash`; null for an empty list. */
   readonly headRecordHash: string | null;
+  /**
+   * The inner head the floor signs (`contactsHead.entryHash`); null for an
+   * empty list. A plaintext head row is its own inner entry, so its
+   * `entry_hash` must be this one.
+   */
+  readonly headEntryHash: string | null;
 }
 
 function parseContactsFence(
@@ -1935,12 +1975,16 @@ function parseContactsFence(
     if (value !== undefined && value !== null) {
       invalid('An empty contacts list has no head record');
     }
-    return { count: 0, headRecordHash: null };
+    return { count: 0, headRecordHash: null, headEntryHash: null };
   }
   if (typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value)) {
     invalid('contactsRecordHash must be the hex hash of the contacts head row');
   }
-  return { count: head.sequence + 1, headRecordHash: value };
+  return {
+    count: head.sequence + 1,
+    headRecordHash: value,
+    headEntryHash: toHex(head.entryHash)
+  };
 }
 
 /**
@@ -1948,9 +1992,24 @@ function parseContactsFence(
  * `count` contacts rows, and for a non-empty list its row at `count - 1`
  * is the one the client named. A contacts append changes the count and a
  * reseal the head row's hash, so either one landing first makes the floor
- * conflict.
+ * conflict. A plaintext head row is moreover the inner head the floor
+ * signs (`contactsInnerSql`); only a sealed one cannot be opened here.
  */
 function contactsFenceSql(
+  userId: string,
+  generation: number,
+  fence: ContactsFence
+): { sql: string; binds: (string | number)[] } {
+  const named = contactsNamedSql(userId, generation, fence);
+  const inner = contactsInnerSql(userId, generation, fence);
+  return {
+    sql: `${named.sql} AND ${inner.sql}`,
+    binds: [...named.binds, ...inner.binds]
+  };
+}
+
+/** The stored list is the one the client named: its count and head row. */
+function contactsNamedSql(
   userId: string,
   generation: number,
   fence: ContactsFence
@@ -1975,25 +2034,98 @@ function contactsFenceSql(
   };
 }
 
-/** Refuses the floor when the stored contacts list is not the one named. */
+/**
+ * A plaintext head row (its `entry_hash` is its own `contactsEntryHash`) is
+ * the inner head the floor signs. Without it a client could name the
+ * stored plaintext row as `contactsRecordHash` and sign another inner hash
+ * at the same sequence, pinning a contacts head the list never held.
+ */
+function contactsInnerSql(
+  userId: string,
+  generation: number,
+  fence: ContactsFence
+): { sql: string; binds: (string | number)[] } {
+  if (fence.headEntryHash === null) return { sql: '1', binds: [] };
+  return {
+    sql: `NOT EXISTS (SELECT 1 FROM e2ee_contact_entries
+                      WHERE user_id = ? AND generation = ? AND sequence = ?
+                        AND substr(entry, 1, ?) = ? AND entry_hash != ?)`,
+    binds: [
+      userId,
+      generation,
+      fence.count - 1,
+      PLAINTEXT_CONTACTS_PREFIX.length,
+      PLAINTEXT_CONTACTS_PREFIX,
+      fence.headEntryHash
+    ]
+  };
+}
+
+/**
+ * Refuses the floor when the stored contacts list is not the one named
+ * (409: the browser re-reads it and restages), or when the floor signs an
+ * inner head other than the stored plaintext one it names (400).
+ */
 async function checkContactsFence(
   db: D1Database,
   userId: string,
   generation: number,
   fence: ContactsFence
 ): Promise<void> {
-  const predicate = contactsFenceSql(userId, generation, fence);
-  const row = await db
-    .prepare(`SELECT (${predicate.sql}) AS same`)
-    .bind(...predicate.binds)
-    .first<{ same: number | null }>();
-  if (row?.same !== 1) {
+  if (!(await holds(db, contactsNamedSql(userId, generation, fence)))) {
     refuse(
       409,
       'E2EE_CONTACTS_CONFLICT',
       'Your contacts list changed meanwhile. Reload it and switch again.'
     );
   }
+  if (!(await holds(db, contactsInnerSql(userId, generation, fence)))) {
+    refuse(
+      400,
+      'E2EE_CONTACTS_INVALID',
+      'The floor names a contacts head other than the stored one.'
+    );
+  }
+}
+
+/**
+ * Every key a version 4 entry certifies that the request does not supply
+ * (`checkPqKeyRecords` found each stored) still has its record when the
+ * batch runs; the supplied ones are inserted after the entry. One
+ * JSON-array parameter, never one per key (D1's 100-parameter limit).
+ */
+function storedPqKeysFenceSql(
+  userId: string,
+  generation: number,
+  entry: PqDeviceListEntry,
+  supplied: ReadonlyMap<string, ParsedPqKey>
+): { sql: string; binds: (string | number)[] } {
+  const stored = [...certifiedPqKeys(entry)].filter(
+    ([hash]) => !supplied.has(hash)
+  );
+  if (stored.length === 0) return { sql: '1', binds: [] };
+  return {
+    sql: `NOT EXISTS (
+            SELECT 1 FROM json_each(?) AS certified
+            WHERE NOT EXISTS (
+              SELECT 1 FROM e2ee_pq_public_keys
+              WHERE user_id = ? AND generation = ?
+                AND key_hash = json_extract(certified.value, '$[0]')
+                AND algorithm = json_extract(certified.value, '$[1]')))`,
+    binds: [JSON.stringify(stored), userId, generation]
+  };
+}
+
+/** Whether a fence predicate holds now (for classifying a refused batch). */
+async function holds(
+  db: D1Database,
+  predicate: { sql: string; binds: readonly unknown[] }
+): Promise<boolean> {
+  const row = await db
+    .prepare(`SELECT (${predicate.sql}) AS held`)
+    .bind(...predicate.binds)
+    .first<{ held: number | null }>();
+  return row?.held === 1;
 }
 
 // --- Device approval ------------------------------------------------------
@@ -2627,7 +2759,14 @@ export async function handleE2eeRequest(
    * refused.
    */
   defaultOn = false,
-  plaintextFrozen = false
+  plaintextFrozen = false,
+  /**
+   * ADR-024 stage (b): the post-quantum switch is open to this account
+   * (`isE2eePqSwitchEnabled`), enforced on every write that would start
+   * it (`requirePqSwitchOpen`): a PQ key announcement or a version 4
+   * entry. An account that already switched is never refused for it.
+   */
+  pqSwitchEnabled = false
 ): Promise<Response> {
   const { pathname } = new URL(request.url);
   const method = request.method;
@@ -2979,7 +3118,10 @@ export async function handleE2eeRequest(
       });
     }
     if (pathname === '/api/e2ee/setup' && method === 'POST') {
-      return json(await handleSetup(db, userId, await readBody(request)), 201);
+      return json(
+        await handleSetup(db, userId, await readBody(request), pqSwitchEnabled),
+        201
+      );
     }
     if (pathname === '/api/e2ee/device-list' && method === 'POST') {
       return json(
@@ -2994,13 +3136,16 @@ export async function handleE2eeRequest(
               MAX_APPEND_CUTOFFS_CHARS +
               MAX_PQ_RECORDS * (MAX_PQ_RECORD_CHARS + 3)
           ),
-          projectsEnabled
+          projectsEnabled,
+          pqSwitchEnabled
         )
       );
     }
     if (pathname === PQ_KEY_ANNOUNCEMENTS_ROUTE && method === 'POST') {
-      // A device's post-quantum keys, before the switch (stage b).
+      // A device's post-quantum keys, before the switch (stage b): its
+      // preparation, so only where the switch is open to the account.
       const body = await readBody(request);
+      await requirePqSwitchOpen(rawDb, userId, pqSwitchEnabled);
       const current = await currentIdentity(db, userId);
       if (!current) {
         refuse(409, 'E2EE_NOT_SET_UP', 'Encryption keys are not set up yet.');
@@ -3020,7 +3165,12 @@ export async function handleE2eeRequest(
     }
     if (pathname === '/api/e2ee/identity' && method === 'POST') {
       return json(
-        await handleReplaceIdentity(db, userId, await readBody(request))
+        await handleReplaceIdentity(
+          db,
+          userId,
+          await readBody(request),
+          pqSwitchEnabled
+        )
       );
     }
     if (pathname === '/api/e2ee/approvals') {
