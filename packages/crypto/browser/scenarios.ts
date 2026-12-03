@@ -1,8 +1,8 @@
 /**
  * Real-browser scenarios for `@openzcad/crypto`: envelopes (including
  * chunked and streamed content blobs), key wrap, seal and open (Seal 1
- * and the hybrid Seal 2), signatures over project envelopes and device
- * statements, the project data formats (the project-info and key-archive
+ * and the hybrid Seal 2), hybrid statement signatures, signatures over
+ * project envelopes and device statements, the project data formats (the project-info and key-archive
  * kinds and their bodies, the epoch binding, the version log and its
  * authorship check), the external-key seam, and fixed vectors that must come out byte-identical in every engine. Test
  * code only (not exported from the package): `run.mjs` runs it on a page in
@@ -48,6 +48,8 @@ import {
   signDeviceApprovalGrant,
   signDeviceListEntry,
   signIdentityTransition,
+  signStatement,
+  statementValid,
   verifyDeviceApprovalGrant,
   verifyDeviceList,
   verifyIdentityTransition,
@@ -114,12 +116,20 @@ import {
 } from '../src/version-log';
 import {
   TEST_EPHEMERAL_JWK,
+  TEST_IDENTITY_JWK,
   TEST_RECIPIENT_JWK,
   TEST_SIGNER_JWK,
   importFixedPair,
   patternBytes,
   queuedRandom
 } from '../src/test-support';
+import {
+  HYBRID_SIGNATURE_BYTES,
+  signHybrid,
+  signHybridWith,
+  verifyHybrid
+} from '../src/hybrid-signature';
+import { generateMlDsa65KeyPair, mlDsa65PublicKey } from '../src/ml-dsa';
 import { generateMlKem768KeyPair, mlKem768PublicKey } from '../src/ml-kem';
 import { openSealedKeyV2, sealKeyV2, sealKeyV2With } from '../src/seal-v2';
 import {
@@ -1422,6 +1432,96 @@ const signingSteps: CryptoScenario[] = [
   },
   {
     suite: 'signing',
+    name: 'a hybrid signature needs both halves and does not cross with version 1',
+    async run() {
+      const ecdsa = await generateSigningKeyPair(false);
+      const mlDsa = await generateMlDsa65KeyPair();
+      const keys = {
+        ecdsaPublicKey: await exportPublicKey(ecdsa.publicKey),
+        mlDsaPublicKey: mlDsa.publicKey
+      };
+      const statement = patternBytes(96, 0x21);
+      const signature = await signHybrid('device list', statement, {
+        ecdsaPrivateKey: ecdsa.privateKey,
+        mlDsaSeed: mlDsa.seed
+      });
+      assert(
+        signature.byteLength === HYBRID_SIGNATURE_BYTES && signature[0] === 2,
+        'hybrid signature layout'
+      );
+      assert(
+        await verifyHybrid('device list', statement, signature, keys),
+        'hybrid signature verifies'
+      );
+      assert(
+        !(await verifyHybrid('contacts list', statement, signature, keys)),
+        'another kind label is refused'
+      );
+      // Each half, altered on its own, fails the whole signature.
+      for (const at of [1, 40, 65, 2000, signature.byteLength - 1]) {
+        const forged = new Uint8Array(signature);
+        forged[at]! ^= 0x01;
+        assert(
+          !(await verifyHybrid('device list', statement, forged, keys)),
+          `altered byte ${at} is refused`
+        );
+      }
+      // A zeroed half: ECDSA-only and ML-DSA-only presentations.
+      assert(
+        !(await verifyHybrid(
+          'device list',
+          statement,
+          concatBytes(signature.subarray(0, 65), new Uint8Array(3309)),
+          keys
+        )),
+        'ECDSA-only presentation is refused'
+      );
+      assert(
+        !(await verifyHybrid(
+          'device list',
+          statement,
+          concatBytes(
+            Uint8Array.of(2),
+            new Uint8Array(64),
+            signature.subarray(65)
+          ),
+          keys
+        )),
+        'ML-DSA-only presentation is refused'
+      );
+      await refused(
+        verifyHybrid('device list', statement, signature.subarray(0, 65), keys),
+        'malformed'
+      );
+      // Neither verifier takes the other version, and the stripped ECDSA
+      // half is no version 1 signature over the same statement.
+      const v1 = await signStatement(
+        ecdsa.privateKey,
+        'device list',
+        statement
+      );
+      await refused(
+        verifyHybrid('device list', statement, v1, keys),
+        'unsupported-version'
+      );
+      await refused(
+        statementValid(ecdsa.publicKey, 'device list', statement, signature),
+        'unsupported-version'
+      );
+      assert(
+        !(await statementValid(
+          ecdsa.publicKey,
+          'device list',
+          statement,
+          concatBytes(Uint8Array.of(1), signature.subarray(1, 65))
+        )),
+        'a stripped ECDSA half is not a version 1 signature'
+      );
+      return `${signature.byteLength} B signature`;
+    }
+  },
+  {
+    suite: 'signing',
     name: 'an approval grant and an identity transition verify',
     async run() {
       const approver = await generateSigningKeyPair(false);
@@ -2430,6 +2530,49 @@ const vectorSteps: CryptoScenario[] = [
         'opened Seal 2'
       );
       return `${sealed.byteLength} B`;
+    }
+  },
+  {
+    suite: 'vectors',
+    name: 'the hybrid signature for a fixed ML-DSA seed and randomness is fixed',
+    async run() {
+      const statement = patternBytes(48, 0x30);
+      const mlDsaSeed = patternBytes(32, 0x90);
+      const identity = await importFixedPair(TEST_IDENTITY_JWK, 'ECDSA');
+      // The recorded ECDSA half from vectors.test.ts, through a host stand-in.
+      const recorded: ExternalSigningKey = {
+        external: 'ecdsa-p256-sha256',
+        sign: async () =>
+          fromHex(
+            'e89dfb185c08f0070da6ff4b5ea51b9340362513e8a6769608c186ca7d0ce82540052493fab247eeae80b79393ad976334b1fcdc42bb7903f4b679eb2ace9523'
+          )
+      };
+      const signature = await signHybridWith(
+        'device list',
+        statement,
+        { ecdsaPrivateKey: recorded, mlDsaSeed },
+        queuedRandom(patternBytes(32, 0xb0))
+      );
+      // The digests are pinned in vectors.test.ts.
+      const mlDsaPublicKey = await mlDsa65PublicKey(mlDsaSeed);
+      assertHex(
+        new Uint8Array(await crypto.subtle.digest('SHA-256', mlDsaPublicKey)),
+        'a676d55f1300eb46554c4788e56e0e5fe7641e0bb07a2c32e9df2dbc69c942f4',
+        'ML-DSA public key digest'
+      );
+      assertHex(
+        new Uint8Array(await crypto.subtle.digest('SHA-256', signature)),
+        '8cd48e2996f69ef7d750d353ec9f6dac2f524a8200626219a883bb666cea430b',
+        'hybrid signature digest'
+      );
+      assert(
+        await verifyHybrid('device list', statement, signature, {
+          ecdsaPublicKey: identity.publicKey,
+          mlDsaPublicKey
+        }),
+        'the hybrid vector verifies'
+      );
+      return `${signature.byteLength} B`;
     }
   },
   {

@@ -8,6 +8,7 @@
  * also re-derived here with nothing but raw WebCrypto calls, so the format
  * matches the README specification and not merely this implementation.
  */
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { ml_kem768 } from '@noble/post-quantum/ml-kem.js';
 import { describe, expect, it } from 'vitest';
 import { concatBytes, fromHex, toHex } from './bytes';
@@ -45,7 +46,10 @@ import {
   encodeDeviceListEntry,
   encodeRevocationCutoffs
 } from './devices';
+import type { ExternalSigningKey } from './external-keys';
+import { signHybridWith, verifyHybrid } from './hybrid-signature';
 import { exportPublicKey } from './keys';
+import { mlDsa65PublicKey } from './ml-dsa';
 import { mlKem768PublicKey } from './ml-kem';
 import { sha256 } from './primitives';
 import {
@@ -514,6 +518,91 @@ describe('version signature vector', () => {
         fromHex(VERSION_SIGNATURE)
       )
     ).toEqual({ signedAt: 1_760_000_000_000 });
+  });
+});
+
+// ECDSA is randomized, so the hybrid vector's ECDSA half is a recorded
+// signature by the fixed identity key; its ML-DSA half is deterministic for
+// the fixed seed and signing randomness.
+const HYBRID_ECDSA_RS =
+  'e89dfb185c08f0070da6ff4b5ea51b9340362513e8a6769608c186ca7d0ce82540052493fab247eeae80b79393ad976334b1fcdc42bb7903f4b679eb2ace9523';
+
+describe('hybrid signature v2 vector', () => {
+  const STATEMENT = patternBytes(48, 0x30);
+  // Fixed ML-DSA-65 seed ξ and signing randomness rnd.
+  const ML_DSA_SEED = patternBytes(32, 0x90);
+  const ML_DSA_RANDOMNESS = patternBytes(32, 0xb0);
+  const MESSAGE = concatBytes(
+    utf8('OpenZCAD E2EE v2 device list hybrid signature'),
+    STATEMENT
+  );
+
+  async function vector() {
+    const identity = await importFixedPair(TEST_IDENTITY_JWK, 'ECDSA');
+    const mlDsaPublicKey = await mlDsa65PublicKey(ML_DSA_SEED);
+    const signed: Uint8Array[] = [];
+    // A host stand-in that returns the recorded r || s for M'.
+    const recorded: ExternalSigningKey = {
+      external: 'ecdsa-p256-sha256',
+      sign: async (message) => {
+        signed.push(message);
+        return fromHex(HYBRID_ECDSA_RS);
+      }
+    };
+    const signature = await signHybridWith(
+      'device list',
+      STATEMENT,
+      { ecdsaPrivateKey: recorded, mlDsaSeed: ML_DSA_SEED },
+      queuedRandom(ML_DSA_RANDOMNESS)
+    );
+    expect(signed).toEqual([MESSAGE]);
+    return { identity, mlDsaPublicKey, signature };
+  }
+
+  it('produces the fixed signature for a fixed ML-DSA seed and randomness', async () => {
+    const { identity, mlDsaPublicKey, signature } = await vector();
+    expect(toHex(await sha256(mlDsaPublicKey))).toMatchInlineSnapshot(
+      `"a676d55f1300eb46554c4788e56e0e5fe7641e0bb07a2c32e9df2dbc69c942f4"`
+    );
+    expect(signature.byteLength).toBe(1 + 64 + 3309);
+    expect(toHex(signature.subarray(0, 65))).toBe('02' + HYBRID_ECDSA_RS);
+    expect(toHex(await sha256(signature))).toMatchInlineSnapshot(
+      `"8cd48e2996f69ef7d750d353ec9f6dac2f524a8200626219a883bb666cea430b"`
+    );
+    expect(
+      await verifyHybrid('device list', STATEMENT, signature, {
+        ecdsaPublicKey: identity.publicKey,
+        mlDsaPublicKey
+      })
+    ).toBe(true);
+  });
+
+  it('verifies with raw WebCrypto and FIPS 204 ML-DSA following the specification', async () => {
+    const { identity, mlDsaPublicKey, signature } = await vector();
+    // u8 2 | ECDSA P-256 r || s | ML-DSA-65 signature, both over
+    // M' = label "v2 device list hybrid signature" | statement.
+    expect(signature[0]).toBe(2);
+    expect(
+      await subtle.verify(
+        { name: 'ECDSA', hash: 'SHA-256' },
+        identity.publicKey,
+        signature.subarray(1, 65),
+        MESSAGE
+      )
+    ).toBe(true);
+    const context = utf8('OpenZCAD E2EE hybrid');
+    expect(
+      ml_dsa65.verify(signature.subarray(65), MESSAGE, mlDsaPublicKey, {
+        context
+      })
+    ).toBe(true);
+    // ML-DSA.Sign(sk, M', ctx) with the injected rnd, from the seed.
+    expect(signature.subarray(65)).toEqual(
+      ml_dsa65.sign(MESSAGE, ml_dsa65.keygen(ML_DSA_SEED).secretKey, {
+        context,
+        extraEntropy: ML_DSA_RANDOMNESS
+      })
+    );
   });
 });
 

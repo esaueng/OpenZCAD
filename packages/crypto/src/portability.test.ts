@@ -14,13 +14,16 @@ const runtimeFiles = readdirSync(sourceDir).filter(
 );
 
 /**
- * The one third-party runtime import, ADR-024's ML-KEM source. It is pure
- * JavaScript, reached only through `ml-kem.ts`, and pinned exactly, so a new
- * dependency or a second importer still fails here.
+ * The one third-party runtime dependency, ADR-024's ML-KEM and ML-DSA
+ * source. It is pure JavaScript, pinned exactly, and each algorithm is
+ * reached through one file only (`ml-kem.ts`, `ml-dsa.ts`), so a new
+ * dependency, another subpath or a second importer still fails here.
  */
-const ML_KEM_FILE = 'ml-kem.ts';
-const ML_KEM_SPECIFIER = '@noble/post-quantum/ml-kem.js';
-const ML_KEM_PACKAGE = '@noble/post-quantum';
+const PQ_PACKAGE = '@noble/post-quantum';
+const PQ_IMPORTS: Readonly<Record<string, string>> = {
+  'ml-kem.ts': '@noble/post-quantum/ml-kem.js',
+  'ml-dsa.ts': '@noble/post-quantum/ml-dsa.js'
+};
 
 describe('runtime portability', () => {
   it('finds the runtime sources', () => {
@@ -34,26 +37,33 @@ describe('runtime portability', () => {
     expect(source).not.toMatch(/\brequire\(/);
     expect(source).not.toMatch(/\b(Buffer|process|__dirname)\b/);
     for (const [, specifier] of source.matchAll(/from '([^']+)'/g)) {
-      if (name === ML_KEM_FILE && specifier === ML_KEM_SPECIFIER) continue;
+      if (PQ_IMPORTS[name] === specifier) continue;
       expect(specifier, `${name} imports ${specifier}`).toMatch(/^\.\//);
     }
   });
 
-  it('the package declares only the pinned ML-KEM dependency', () => {
+  it('the package declares only the pinned post-quantum dependency', () => {
     const manifest = JSON.parse(
       readFileSync(new URL('../package.json', sourceDir), 'utf8')
     ) as Record<string, unknown>;
     const dependencies = manifest.dependencies as Record<string, string>;
-    expect(Object.keys(dependencies)).toEqual([ML_KEM_PACKAGE]);
+    expect(Object.keys(dependencies)).toEqual([PQ_PACKAGE]);
     // An exact version: a range could pull an unreviewed release.
-    expect(dependencies[ML_KEM_PACKAGE]).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(dependencies[PQ_PACKAGE]).toMatch(/^\d+\.\d+\.\d+$/);
     expect(manifest.peerDependencies).toBeUndefined();
   });
 
-  it('imports the ML-KEM package from one file only', () => {
+  it('imports the post-quantum package from one file per algorithm only', () => {
     const importers = runtimeFiles.filter((name) =>
-      readFileSync(new URL(name, sourceDir), 'utf8').includes(ML_KEM_PACKAGE)
+      readFileSync(new URL(name, sourceDir), 'utf8').includes(PQ_PACKAGE)
     );
-    expect(importers).toEqual([ML_KEM_FILE]);
+    expect(importers.sort()).toEqual(Object.keys(PQ_IMPORTS).sort());
+    for (const [file, specifier] of Object.entries(PQ_IMPORTS)) {
+      const source = readFileSync(new URL(file, sourceDir), 'utf8');
+      const specifiers = [...source.matchAll(/from '(@[^']+)'/g)].map(
+        ([, found]) => found
+      );
+      expect(specifiers, file).toEqual([specifier]);
+    }
   });
 });

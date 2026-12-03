@@ -20,9 +20,10 @@ it('keeps key/randomness injectors out of the public crypto entry', () => {
   ).not.toMatch(/export\s+\*\s+from/);
 });
 
-it('keeps Seal 2 and ML-KEM out of the index until the app adopts them', () => {
+it('keeps Seal 2, hybrid signatures, ML-KEM and ML-DSA out of the index until the app adopts them', () => {
   // The web app imports the index as a namespace, so anything exported
-  // there is bundled; the post-quantum entry keeps ML-KEM out until used.
+  // there is bundled; the post-quantum entry keeps ML-KEM and ML-DSA out
+  // until used.
   const seal2Names = [
     'SEAL_VERSION_2',
     'sealKeyV2',
@@ -34,9 +35,28 @@ it('keeps Seal 2 and ML-KEM out of the index until the app adopts them', () => {
     'ML_KEM_768_SHARED_SECRET_BYTES',
     'ML_KEM_768_SEED_BYTES'
   ];
-  expect(Object.keys(postQuantum).sort()).toEqual([...seal2Names].sort());
-  for (const name of seal2Names)
+  const hybridSignatureNames = [
+    'HYBRID_SIGNATURE_VERSION',
+    'HYBRID_SIGNATURE_BYTES',
+    'signHybrid',
+    'verifyHybrid',
+    'generateMlDsa65KeyPair',
+    'mlDsa65PublicKey',
+    'ML_DSA_65_PUBLIC_KEY_BYTES',
+    'ML_DSA_65_SIGNATURE_BYTES',
+    'ML_DSA_65_SEED_BYTES'
+  ];
+  const postQuantumNames = [...seal2Names, ...hybridSignatureNames];
+  expect(Object.keys(postQuantum).sort()).toEqual(postQuantumNames.sort());
+  for (const name of postQuantumNames)
     expect(Object.keys(crypto)).not.toContain(name);
+  // The randomness injector stays internal here too.
+  expect(Object.keys(postQuantum)).not.toContain('signHybridWith');
+  expect(postQuantum.HYBRID_SIGNATURE_VERSION).toBe(2);
+  expect(postQuantum.HYBRID_SIGNATURE_BYTES).toBe(1 + 64 + 3309);
+  expect(postQuantum.ML_DSA_65_PUBLIC_KEY_BYTES).toBe(1952);
+  expect(postQuantum.ML_DSA_65_SIGNATURE_BYTES).toBe(3309);
+  expect(postQuantum.ML_DSA_65_SEED_BYTES).toBe(32);
   expect(postQuantum.SEAL_VERSION_2).toBe(2);
   expect(postQuantum.ML_KEM_768_PUBLIC_KEY_BYTES).toBe(1184);
   expect(postQuantum.ML_KEM_768_CIPHERTEXT_BYTES).toBe(1088);
@@ -49,7 +69,7 @@ it('keeps Seal 2 and ML-KEM out of the index until the app adopts them', () => {
   expect(manifest.exports['./post-quantum']).toBe('./src/post-quantum.ts');
   expect(
     readFileSync(new URL('./index.ts', import.meta.url), 'utf8')
-  ).not.toMatch(/ml-kem|post-quantum|sealKeyV2/);
+  ).not.toMatch(/ml-kem|ml-dsa|hybrid-signature|post-quantum|sealKeyV2/);
 });
 
 it('resolves the post-quantum entry by package name everywhere', () => {
