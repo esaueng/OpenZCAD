@@ -3819,11 +3819,13 @@ committed WASM package, Worker route, migration or flag.
      | 6 leaves, a middle and the rightmost removed | `NotASubgroup` | joins |
      | a remaining leaf without a KeyPackage (dense or sparse) | `NotASubgroup` | `NotASubgroup` |
 
-   - What matters is the tree at the ReInit: a blank leaf left there by a
-     removal that no later Add has refilled (mls-rs fills the leftmost
-     blank leaf on Add). The transition's own pre-ReInit removal Commit
-     creates such blanks whenever it removes a non-rightmost leaf, so as
-     released the ReInit path fails for most real projects.
+   - What matters is the tree at the ReInit: a blank leaf that lies left
+     of a surviving leaf, left by a removal that no later Add has refilled
+     (mls-rs fills the leftmost blank leaf on Add). Blanks at the right end
+     are trimmed and do no harm. The transition's own pre-ReInit removal Commit
+     creates such blanks whenever a removed leaf has a surviving leaf to
+     its right, so as released the ReInit path fails for most real
+     projects.
    - **The patch** (`reinit-member-count.patch`) compares member counts
      (`members_iter().count()`) instead. RFC 9420 requires the old members
      to be in the new group; it does not require the same tree width. With
@@ -3916,7 +3918,12 @@ committed WASM package, Worker route, migration or flag.
        covers 100 leaves), and with them the 256 KiB field limit the MLS
        authority record's decoder applies to a root's or checkpoint's
        GroupInfo (`mls-authority.ts` `binary`, ~78), which a 100-leaf
-       GroupInfo (508,155 bytes) also exceeds;
+       GroupInfo (508,155 bytes) also exceeds. The whole authority record
+       is capped too (`MAX_MLS_AUTHORITY_BYTES`, 768 KiB, ~26). It carries
+       at least two base64-encoded GroupInfos (a root's or checkpoint's,
+       and `latestGroupInfo`), well over 1 MiB at 100 leaves. So this option
+       also raises that cap, or stores GroupInfos by hash outside the
+       record;
      - send the ratchet tree out of band, as an encrypted blob the Welcome
        names by hash, dropping the ratchet-tree extension;
      - carry the ML-DSA-65 certification outside the leaf credential, for
@@ -4011,14 +4018,20 @@ and 5 remain open.
      (`e2eeProposals.ts` ~328).
    - Members, including a device catching up after the floor was
      published, judge a classical SelfRemove from a floored account by the
-     key epoch E it names:
-     - below that project's floor key epoch, it is a pre-floor departure
-       and verifies classically, as today. This covers departures already
-       committed before the floor was signed, which are therefore not
-       listed;
-     - at or past the floor key epoch, it is accepted only if its hash is
-       listed in the floor statement. Any other departure there needs a
-       hybrid departure statement.
+     key epoch of the Commit that includes it: E + 1, where E is the key
+     epoch the SelfRemove names. That is the epoch its departure takes
+     effect in, and it is compared with the project's floor key epoch L,
+     the first key epoch at which the account is floored. A floor
+     published while the project is at L − 1 therefore catches a
+     SelfRemove sent after publication, which still names L − 1:
+     - E + 1 below L: a pre-floor departure, verified classically as
+       today. This covers departures already committed before the floor
+       was signed, which are therefore not listed;
+     - E + 1 at or past L: accepted only if its hash is listed in the floor
+       statement. Any other departure there needs a hybrid departure
+       statement. The Worker fence above guarantees that every classical
+       SelfRemove stored before the append is listed, and none is stored
+       after it.
    - A project the account has left, whose departure was already committed,
      needs no entry: the account has no leaf there, so no later SelfRemove
      from it can exist.
