@@ -46,6 +46,7 @@ import {
   addPasskey,
   enrollWithPasskey,
   enrollWithRecoveryKey,
+  isPqPendingDevice,
   loadEncryption,
   lockAccount,
   removePasskey,
@@ -107,6 +108,7 @@ import {
   type PqCredential
 } from '../apps/web/src/lib/e2ee/pqSwitch';
 import type { PreparedPqSwitch } from '../apps/web/src/lib/e2ee/pqSwitchPrepare';
+import { memoryPqKeyStore } from '../apps/web/src/lib/e2ee/pqKeyStore';
 import type { PasskeySecret } from '../apps/web/src/lib/e2ee/passkeys';
 import {
   openProjectKeyWrap,
@@ -1776,5 +1778,108 @@ describe('the "Encrypt new projects" record across key rotations', () => {
       encryptNewProjects: false,
       sequence: 2
     });
+  });
+});
+
+describe('a pending device returning after the switch (wave 4C)', () => {
+  /**
+   * The laptop never announced post-quantum keys, so the switch listed it
+   * pending; a fresh page on it then has no way to open K₂ by device.
+   */
+  async function returning() {
+    const f = await fixture({ announce: false });
+    const committed = await commit(f);
+    expect(committed.summary.pendingDeviceIds).toEqual([f.device.deviceId]);
+    lockAccount(USER);
+    const passkeys = fakePasskeys();
+    const laptop: E2eeContext = {
+      ...f.laptop,
+      passkeys,
+      pqKeys: memoryPqKeyStore()
+    };
+    const locked = ready(await loadEncryption(laptop));
+    expect(locked.deviceStatus).toBe('certified');
+    expect(locked.unlocked).toBe(false);
+    expect(isPqPendingDevice(locked)).toBe(true);
+    return { ...f, committed, laptop, passkeys, locked };
+  }
+
+  const listedPq = (account: AccountView, deviceId: string) =>
+    (
+      account.list.devices.find((d) => d.deviceId === deviceId) as {
+        pq?: { mlKemKeyHash: Uint8Array; mlDsaKeyHash: Uint8Array } | null;
+      }
+    ).pq;
+
+  it('falls back to the read-only K₁ view on "Unlock with passkey" with an un-migrated passkey', async () => {
+    const f = await returning();
+    const entries = (await f.srv.real.account()).current!.entries.length;
+    f.passkeys.use(OLD);
+    const after = ready(await enrollWithPasskey(f.laptop, f.locked, 'Laptop'));
+    expect(after.unlocked).toBe(false);
+    expect(after.historical).toMatchObject({
+      userId: USER,
+      targetId: OLD,
+      keySequence: f.prepared.preSwitchKey.keySequence
+    });
+    // Nothing written, and still pending: the upgrade needs a migrated
+    // credential, which the status line offers.
+    expect((await f.srv.real.account()).current!.entries.length).toBe(entries);
+    expect(isPqPendingDevice(after)).toBe(true);
+    expect(f.passkeys.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('upgrades in place with the recovery key: its own row gains its PQ keys and K₂ by Seal 2', async () => {
+    const f = await returning();
+    f.passkeys.use(OLD);
+    const historical = ready(
+      await enrollWithPasskey(f.laptop, f.locked, 'Laptop')
+    );
+    const devices = historical.list.devices.length;
+    const upgraded = ready(
+      await enrollWithRecoveryKey(
+        f.laptop,
+        historical,
+        new Uint8Array(f.recovery.secret),
+        'Laptop'
+      )
+    );
+    expect(upgraded.unlocked).toBe(true);
+    expect(upgraded.historical ?? null).toBeNull();
+    expect(isPqPendingDevice(upgraded)).toBe(false);
+    // The same row, not a second one, now with this device's stored keys.
+    expect(upgraded.list.devices).toHaveLength(devices);
+    const own = (await f.laptop.pqKeys!.loadKeys(USER))!;
+    const pq = listedPq(upgraded, f.device.deviceId)!;
+    expect(toHex(pq.mlKemKeyHash)).toBe(
+      toHex(await pqPublicKeyHash('ML-KEM-768', own.mlKemPublicKey))
+    );
+    expect(toHex(pq.mlDsaKeyHash)).toBe(
+      toHex(await pqPublicKeyHash('ML-DSA-65', own.mlDsaPublicKey))
+    );
+    const append = f.srv.appends.at(-1)!;
+    expect(append.wraps.map((w) => [w.purpose, w.targetId])).toEqual([
+      ['account-key', f.device.deviceId]
+    ]);
+    expect(readPqAccountStatus(upgraded, markers).devices).toEqual([
+      { deviceId: f.device.deviceId, postQuantum: true }
+    ]);
+
+    // The next page unlocks by device, through Seal 2.
+    lockAccount(USER);
+    const reloaded = ready(await loadEncryption(f.laptop));
+    expect(reloaded.unlocked).toBe(true);
+    expect(reloaded.unlockError).toBeNull();
+  });
+
+  it('upgrades in place with a passkey migrated at the switch', async () => {
+    const f = await returning();
+    f.passkeys.use(KEEP);
+    const upgraded = ready(
+      await enrollWithPasskey(f.laptop, f.locked, 'Laptop')
+    );
+    expect(upgraded.unlocked).toBe(true);
+    expect(isPqPendingDevice(upgraded)).toBe(false);
+    expect(listedPq(upgraded, f.device.deviceId)).not.toBeNull();
   });
 });

@@ -1192,6 +1192,24 @@ export async function reportDeviceUse(
 /** A recovery secret or a fresh, user-verified passkey ceremony. */
 export type UnlockAuthorization = Uint8Array | 'passkey';
 
+/**
+ * This device is listed in a switched account's list without post-quantum
+ * keys (pending, ADR-024 Offline and un-upgraded devices): K₂ never reaches
+ * it by device, so it unlocks by recovery key or passkey, which upgrades it.
+ * Reads the verified list only; loads no post-quantum code.
+ */
+export function isPqPendingDevice(
+  account: Pick<AccountView, 'list' | 'device' | 'deviceStatus'>
+): boolean {
+  const list = account.list as { readonly floor?: unknown };
+  if (account.deviceStatus !== 'certified' || !account.device || !list.floor)
+    return false;
+  const deviceId = account.device.deviceId;
+  const listed = account.list.devices.find((d) => d.deviceId === deviceId) as
+    { readonly pq?: unknown } | undefined;
+  return listed?.pq === null;
+}
+
 function passkeyContext(ctx: E2eeContext): E2eeContext {
   const guard = keyOperationGuard(ctx.userId, ctx.readScope);
   return {
@@ -1869,8 +1887,22 @@ async function enrollWithUnlockMethodLocked(
       account.persistedPin.identityKeyHash,
       account.list.identityKeyHash
     )
-  )
+  ) {
+    if (!account.unlocked && isPqPendingDevice(account)) {
+      // Listed without post-quantum keys when the account switched: a
+      // migrated credential upgrades it in place, an un-migrated passkey
+      // opens the read-only K₁ view (ADR-024, Offline and un-upgraded
+      // devices).
+      const { unlockPendingDevice } = await import('./pqPendingDevice');
+      try {
+        return await unlockPendingDevice(ctx, account, authorization);
+      } catch (error) {
+        if (error instanceof HistoricalUnlock) return loadEncryption(ctx);
+        throw error;
+      }
+    }
     return loadEncryption(ctx);
+  }
   let opened: { identityPrivateKey: CryptoKey; accountKey: Bytes };
   try {
     opened = await openIdentity(ctx, account, authorization, false, true);
