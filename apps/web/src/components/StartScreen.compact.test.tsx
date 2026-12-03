@@ -423,3 +423,82 @@ describe('the compact library', () => {
     ).toHaveAttribute('aria-checked', 'true');
   });
 });
+
+describe('the compact storage card', () => {
+  const MB = 1024 * 1024;
+
+  async function openStorage(
+    overrides: Partial<ComponentProps<typeof StartScreen>> = {}
+  ) {
+    await renderCompact({
+      signedIn: true,
+      // All saved: the readout then shows its figure, not "Save all".
+      cloudProjectIds: new Set([bracket, gear, old].map((p) => p.projectId)),
+      loadStorageUsage: vi.fn().mockResolvedValue({
+        projectCount: 12,
+        trashedProjectCount: 1,
+        documentBytes: 20 * MB,
+        revisionBytes: 30 * MB,
+        revisionCount: 34,
+        projectStorageBytes: 40 * MB,
+        artifactBytes: 2 * MB,
+        artifactReservedBytes: 0,
+        storageBytes: 42 * MB,
+        storageLimitBytes: 1024 * MB,
+        documentLimitBytes: 16 * MB,
+        maxRevisionsPerProject: 50,
+        artifactCount: 7,
+        artifactLimitBytes: 1024 * MB
+      }),
+      ...overrides
+    });
+    await screen.findByRole('meter', { name: 'Account storage used' });
+    const opener = screen.getByRole('button', { name: /^Storage details/ });
+    fireEvent.click(opener);
+    const details = await screen.findByRole('region', { name: 'Storage' });
+    return { opener, details };
+  }
+
+  // 2 Dec 2026 recording: on a phone the details were a popover that a
+  // touch to scroll put away, repeating the figure the readout shows.
+  it('unfolds in place, and a touch elsewhere does not fold it', async () => {
+    const { opener, details } = await openStorage();
+    expect(screen.queryByRole('dialog', { name: 'Storage' })).toBeNull();
+    expect(opener).toHaveAttribute('aria-expanded', 'true');
+    expect(opener).not.toHaveAttribute('aria-haspopup');
+    expect(details).toHaveClass('is-inline');
+    // The readout already says "42 MB of 1 GB" and draws the meter.
+    expect(within(details).queryByRole('meter')).toBeNull();
+    expect(within(details).getByText('982 MB free')).toBeInTheDocument();
+    expect(within(details).getByText('4% used')).toBeInTheDocument();
+    expect(
+      within(details).getByText('Imports and exports')
+    ).toBeInTheDocument();
+    expect(
+      within(details).queryByRole('button', { name: 'Close storage details' })
+    ).toBeNull();
+
+    fireEvent.pointerDown(tileOf('Bracket'));
+    expect(screen.getByRole('region', { name: 'Storage' })).toBe(details);
+
+    fireEvent.click(opener);
+    expect(screen.queryByRole('region', { name: 'Storage' })).toBeNull();
+    expect(opener).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('folds on Escape from the readout, but not from the search', async () => {
+    const { opener } = await openStorage();
+    fireEvent.keyDown(
+      screen.getByRole('searchbox', { name: 'Search projects' }),
+      {
+        key: 'Escape'
+      }
+    );
+    expect(screen.getByRole('region', { name: 'Storage' })).toBeInTheDocument();
+
+    opener.focus();
+    fireEvent.keyDown(opener, { key: 'Escape' });
+    expect(screen.queryByRole('region', { name: 'Storage' })).toBeNull();
+    expect(opener).toHaveFocus();
+  });
+});

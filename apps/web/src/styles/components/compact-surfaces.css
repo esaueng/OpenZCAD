@@ -11,9 +11,10 @@
 .start-screen[data-shell='compact'] {
   --compact-target: 44px;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto auto minmax(max-content, 1fr) auto auto;
+  grid-template-rows: auto auto auto auto minmax(max-content, 1fr) auto auto;
   grid-template-areas:
     'head'
+    'shelves'
     'launch'
     'library'
     'body'
@@ -36,22 +37,61 @@
   display: none;
 }
 
+/* The name and search scroll away with the page (2 Dec 2026 recording:
+   pinned with the shelves, the head held a third of a phone's screen over
+   the cards). Only the shelves below stay. */
 .compact-library-head {
   grid-area: head;
-  position: sticky;
-  top: 0;
-  z-index: 4;
   box-sizing: border-box;
   display: grid;
   gap: var(--sp-2);
   padding: calc(env(safe-area-inset-top) + var(--sp-1))
-    max(var(--sp-3), env(safe-area-inset-right)) var(--sp-2)
+    max(var(--sp-3), env(safe-area-inset-right)) 0
+    max(var(--sp-3), env(safe-area-inset-left));
+}
+
+/* Holds the head and shelves' height while their code loads. */
+.compact-library-head.is-pending {
+  min-height: 156px;
+}
+
+/* The shelves stay under the status bar as the page scrolls, so another
+   shelf is one tap away from anywhere in a long list. */
+.compact-library-shelves {
+  grid-area: shelves;
+  position: sticky;
+  top: env(safe-area-inset-top);
+  z-index: 4;
+  padding: var(--sp-2) max(var(--sp-3), env(safe-area-inset-right)) var(--sp-2)
     max(var(--sp-3), env(safe-area-inset-left));
   background: var(--color-bg);
 }
 
-.compact-library-head.is-pending {
-  min-height: 156px;
+/* Cards fade in under the pinned bar rather than meeting it at a hard
+   edge. At rest it lies over the page ground and draws nothing. */
+.compact-library-shelves::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  right: 0;
+  left: 0;
+  height: var(--sp-2);
+  background: linear-gradient(var(--color-bg), transparent);
+  pointer-events: none;
+}
+
+/* The status bar's strip: with the head scrolled away, the cards would
+   otherwise run under the clock in the installed app. Zero high in a
+   browser tab, where the page starts below the bar. */
+.compact-library-scrim {
+  position: fixed;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 5;
+  height: env(safe-area-inset-top);
+  background: var(--color-bg);
+  pointer-events: none;
 }
 
 .compact-library-top {
@@ -494,6 +534,118 @@
 .start-screen[data-shell='compact']
   :is(.start-account-open, .start-account-action) {
   min-height: var(--compact-target);
+}
+
+/* ── Storage: the readout unfolds into its details ──
+   2 Dec 2026 recording: the details opened as a 300px popover under a
+   full-width readout, ran past the page's end, and a touch to scroll put
+   them away. Here the readout and its details are one card the width of
+   the page: the readout is its head and the way to fold it again. */
+.start-screen[data-shell='compact'] .start-account-chevron {
+  display: block;
+  flex: none;
+  color: var(--color-text-subtle);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.start-screen[data-shell='compact']
+  .start-account.is-open
+  .start-account-chevron {
+  transform: rotate(180deg);
+}
+
+.start-screen[data-shell='compact'] .start-account-head {
+  padding: 10px var(--sp-3);
+}
+
+.start-screen[data-shell='compact'] .start-account-open {
+  border-radius: var(--radius-lg);
+}
+
+/* The border is there closed too, unpainted, so opening moves nothing. */
+.start-screen[data-shell='compact'] .start-account {
+  border: 1px solid transparent;
+  border-radius: var(--radius-lg);
+}
+
+/* Open, the card's ground is the surface, and it carries on under the
+   details below without a seam. */
+.start-screen[data-shell='compact'] .start-account.is-open {
+  background: var(--color-surface);
+  border-color: var(--color-border) var(--color-border) transparent;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+
+.start-screen[data-shell='compact'] .start-account.is-open .start-account-open {
+  background: none;
+  border-color: transparent;
+}
+
+.start-screen[data-shell='compact'] .storage-panel.is-inline {
+  position: static;
+  width: auto;
+  max-height: none;
+  /* The column's gap would part the details from their readout. */
+  margin-top: calc(-1 * var(--sp-2));
+  gap: var(--sp-3);
+  padding: var(--sp-3);
+  overflow: visible;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-top-color: transparent;
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  box-shadow: none;
+  animation: oz-drop var(--dur-fast) var(--ease-out);
+}
+
+/* The hairline between the readout and its details, inset like the rows. */
+.start-screen[data-shell='compact'] .storage-panel.is-inline::before {
+  content: '';
+  height: 1px;
+  margin: calc(-1 * var(--sp-3)) 0 0;
+  background: var(--color-border);
+}
+
+.start-screen[data-shell='compact'] .storage-panel.is-inline:focus-visible {
+  outline: none;
+}
+
+.start-screen[data-shell='compact']
+  .storage-panel.is-inline
+  :is(
+    .storage-panel-part,
+    .storage-panel-facts > div,
+    .storage-panel-note.is-row
+  ) {
+  padding-block: 6px;
+}
+
+.start-screen[data-shell='compact']
+  .storage-panel.is-inline
+  .storage-panel-link {
+  min-height: var(--compact-target);
+  height: auto;
+  margin-block: -12px;
+  font-size: var(--fs-sm);
+}
+
+/* The way to Settings closes the card: a full-width row at touch size. */
+.start-screen[data-shell='compact']
+  .storage-panel.is-inline
+  .storage-panel-footer {
+  min-height: var(--compact-target);
+  height: auto;
+  margin: 0 calc(-1 * var(--sp-3)) calc(-1 * var(--sp-3));
+  padding: 0 var(--sp-3);
+  color: var(--color-text);
+  border-top: 1px solid var(--color-border);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+
+.start-screen[data-shell='compact']
+  .storage-panel.is-inline
+  .storage-panel-footer.is-primary {
+  color: var(--color-accent);
 }
 
 /* ── Header: the project name opens the project sheet ── */

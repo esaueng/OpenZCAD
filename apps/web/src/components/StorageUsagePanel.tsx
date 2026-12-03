@@ -1,7 +1,20 @@
 import { useEffect, useRef, type RefObject } from 'react';
 import type { AccountStorageUsage } from '@openzcad/shared';
-import { ArrowRight, HardDrive, RotateCw, Trash2, X } from 'lucide-react';
+import {
+  ChevronRight,
+  Cloud,
+  CloudOff,
+  Database,
+  Folder,
+  HardDrive,
+  RotateCw,
+  Shield,
+  ShieldCheck,
+  Trash2,
+  X
+} from 'lucide-react';
 import { formatBytes } from '../lib/formatBytes';
+import { reducesMotion } from '../lib/reducedMotion';
 import { countLabel } from '../lib/toasts';
 import {
   storageLevel,
@@ -34,6 +47,13 @@ interface StorageUsagePanelProps {
   localOnlyCount: number;
   /** The control that opened the panel: it gets focus back, and its clicks toggle. */
   anchorRef: RefObject<HTMLElement | null>;
+  /**
+   * Opened in place under the readout, as one card with it, instead of as a
+   * popover (the compact layout). The readout above already says the figure
+   * and draws the meter, and is the way to fold it again; a touch elsewhere
+   * is a scroll there, not a request to close.
+   */
+  inline?: boolean;
   onClose(): void;
   onShowTrash?(): void;
   onOpenAccountSettings?(): void;
@@ -44,7 +64,8 @@ interface StorageUsagePanelProps {
  * Where the library's bytes are: the account's allowance and what fills it,
  * then what this browser holds. A light popover above the footer readout —
  * Escape, a click elsewhere or the close button put it away and give focus
- * back to the readout.
+ * back to the readout. Inline, it unfolds under the readout instead, and the
+ * readout or Escape folds it.
  */
 export function StorageUsagePanel({
   id,
@@ -56,6 +77,7 @@ export function StorageUsagePanel({
   deviceProjectCount,
   localOnlyCount,
   anchorRef,
+  inline = false,
   onClose,
   onShowTrash,
   onOpenAccountSettings,
@@ -66,9 +88,34 @@ export function StorageUsagePanel({
   closeRef.current = onClose;
 
   useEffect(() => {
-    panelRef.current?.focus();
+    const panel = panelRef.current;
     const anchor = anchorRef.current;
+    if (inline) {
+      // Focus stays on the readout, the disclosure's own button; the page
+      // brings the unfolded details into view instead.
+      panel?.scrollIntoView?.({
+        block: 'nearest',
+        behavior: reducesMotion(
+          Boolean(
+            globalThis.document?.querySelector("[data-reduced-motion='true']")
+          )
+        )
+          ? 'auto'
+          : 'smooth'
+      });
+    } else {
+      panel?.focus();
+    }
     const onKeyDown = (event: KeyboardEvent) => {
+      // Inline, it is part of the page: Escape folds it only from the
+      // readout or the details, not from a field or sheet elsewhere.
+      const target = event.target as Node | null;
+      if (
+        inline &&
+        !(target && (panel?.contains(target) || anchor?.contains(target)))
+      ) {
+        return;
+      }
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
@@ -86,12 +133,14 @@ export function StorageUsagePanel({
       closeRef.current();
     };
     document.addEventListener('keydown', onKeyDown, true);
-    document.addEventListener('pointerdown', onPointerDown, true);
+    if (!inline) {
+      document.addEventListener('pointerdown', onPointerDown, true);
+    }
     return () => {
       document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('pointerdown', onPointerDown, true);
     };
-  }, [anchorRef]);
+  }, [anchorRef, inline]);
 
   const close = () => {
     onClose();
@@ -108,64 +157,84 @@ export function StorageUsagePanel({
     <div
       ref={panelRef}
       id={id}
-      className="storage-panel"
-      role="dialog"
+      className={`storage-panel${inline ? ' is-inline' : ''}`}
+      role={inline ? 'region' : 'dialog'}
       aria-label="Storage"
       tabIndex={-1}
     >
-      <div className="storage-panel-head">
-        <h2 className="storage-panel-title">Storage</h2>
-        <button
-          type="button"
-          className="storage-panel-close"
-          aria-label="Close storage details"
-          onClick={close}
-        >
-          <X size={14} aria-hidden="true" />
-        </button>
-      </div>
+      {!inline && (
+        <div className="storage-panel-head">
+          <h2 className="storage-panel-title">Storage</h2>
+          <button
+            type="button"
+            className="storage-panel-close"
+            aria-label="Close storage details"
+            onClick={close}
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {signedIn ? (
         <section className="storage-panel-section" aria-label="Your account">
+          <h3 className="storage-panel-subtitle">
+            <Cloud size={12} aria-hidden="true" />
+            Account
+          </h3>
           {usage ? (
             <>
-              <div className="storage-panel-hero">
-                <span className="storage-panel-used">
-                  {limit ? formatUsedBytes(used, limit) : formatBytes(used)}
-                </span>
-                {limit ? (
-                  <span className="storage-panel-limit">
-                    of {formatBytes(limit)}
-                  </span>
-                ) : null}
-                {limit ? (
-                  <span className={`storage-panel-percent is-${level}`}>
-                    {percentLabel(used, limit)}
-                  </span>
-                ) : null}
-              </div>
-              <StorageBar
-                segments={segments}
-                limit={limit}
-                level={level}
-                size="large"
-                label="Account storage used"
-                valueText={storageFigure(used, limit)}
-              />
-              {limit ? (
-                <p className={`storage-panel-caption is-${level}`}>
-                  {level === 'over'
-                    ? `${formatBytes(used - limit)} over your allowance`
-                    : `${formatBytes(limit - used)} free`}
-                </p>
-              ) : null}
+              {inline ? (
+                // The readout above says the figure and draws the meter;
+                // what is left of the allowance is the news here.
+                limit ? (
+                  <p className="storage-panel-summary">
+                    <span className={`storage-panel-caption is-${level}`}>
+                      {allowanceNote(used, limit, level)}
+                    </span>
+                    <span className={`storage-panel-percent is-${level}`}>
+                      {percentLabel(used, limit)} used
+                    </span>
+                  </p>
+                ) : null
+              ) : (
+                <>
+                  <div className="storage-panel-hero">
+                    <span className="storage-panel-used">
+                      {limit ? formatUsedBytes(used, limit) : formatBytes(used)}
+                    </span>
+                    {limit ? (
+                      <span className="storage-panel-limit">
+                        of {formatBytes(limit)}
+                      </span>
+                    ) : null}
+                    {limit ? (
+                      <span className={`storage-panel-percent is-${level}`}>
+                        {percentLabel(used, limit)}
+                      </span>
+                    ) : null}
+                  </div>
+                  <StorageBar
+                    segments={segments}
+                    limit={limit}
+                    level={level}
+                    size="large"
+                    label="Account storage used"
+                    valueText={storageFigure(used, limit)}
+                  />
+                  {limit ? (
+                    <p className={`storage-panel-caption is-${level}`}>
+                      {allowanceNote(used, limit, level)}
+                    </p>
+                  ) : null}
+                </>
+              )}
               <ul className={`storage-panel-parts is-${level}`}>
                 {segments.map((part) => (
                   <li key={part.key} className="storage-panel-part">
-                    <span
-                      className={`storage-panel-swatch is-${part.key}`}
-                      aria-hidden="true"
-                    />
+                    <span className="storage-panel-lead" aria-hidden="true">
+                      <span className={`storage-panel-swatch is-${part.key}`} />
+                    </span>
                     <span className="storage-panel-part-text">
                       <span className="storage-panel-part-name">
                         {part.label}
@@ -181,8 +250,10 @@ export function StorageUsagePanel({
                 ))}
               </ul>
               {trashed > 0 && (
-                <div className="storage-panel-note">
-                  <Trash2 size={13} aria-hidden="true" />
+                <div className="storage-panel-note is-row">
+                  <span className="storage-panel-lead" aria-hidden="true">
+                    <Trash2 size={14} />
+                  </span>
                   <span>
                     {trashed === 1
                       ? 'One project in the trash still counts.'
@@ -198,6 +269,7 @@ export function StorageUsagePanel({
                       }}
                     >
                       View trash
+                      <ChevronRight size={13} aria-hidden="true" />
                     </button>
                   )}
                 </div>
@@ -239,7 +311,12 @@ export function StorageUsagePanel({
         <dl className="storage-panel-facts">
           {signedIn ? (
             <div>
-              <dt>Only on this device</dt>
+              <dt>
+                <span className="storage-panel-lead" aria-hidden="true">
+                  <CloudOff size={14} />
+                </span>
+                Only on this device
+              </dt>
               <dd className={localOnlyCount > 0 ? 'is-warning' : undefined}>
                 {localOnlyCount > 0
                   ? countLabel(localOnlyCount, 'project', 'projects')
@@ -248,19 +325,38 @@ export function StorageUsagePanel({
             </div>
           ) : (
             <div>
-              <dt>Projects</dt>
+              <dt>
+                <span className="storage-panel-lead" aria-hidden="true">
+                  <Folder size={14} />
+                </span>
+                Projects
+              </dt>
               <dd>{deviceProjectCount.toLocaleString()}</dd>
             </div>
           )}
           {device?.usage != null && (
             <div>
-              <dt>Browser storage</dt>
+              <dt>
+                <span className="storage-panel-lead" aria-hidden="true">
+                  <Database size={14} />
+                </span>
+                Browser storage
+              </dt>
               <dd>{formatBytes(device.usage)}</dd>
             </div>
           )}
           {device?.persisted != null && (
-            <div>
-              <dt>Kept</dt>
+            <div className="is-note">
+              <dt>
+                <span className="storage-panel-lead" aria-hidden="true">
+                  {device.persisted ? (
+                    <ShieldCheck size={14} />
+                  ) : (
+                    <Shield size={14} />
+                  )}
+                </span>
+                Kept
+              </dt>
               <dd>
                 {device.persisted
                   ? 'Until you clear it'
@@ -282,7 +378,7 @@ export function StorageUsagePanel({
               }}
             >
               Account and storage settings
-              <ArrowRight size={13} aria-hidden="true" />
+              <ChevronRight size={14} aria-hidden="true" />
             </button>
           )
         : onSignIn && (
@@ -295,11 +391,21 @@ export function StorageUsagePanel({
               }}
             >
               Sign in
-              <ArrowRight size={13} aria-hidden="true" />
+              <ChevronRight size={14} aria-hidden="true" />
             </button>
           )}
     </div>
   );
+}
+
+function allowanceNote(
+  used: number,
+  limit: number,
+  level: ReturnType<typeof storageLevel>
+): string {
+  return level === 'over'
+    ? `${formatBytes(used - limit)} over your allowance`
+    : `${formatBytes(limit - used)} free`;
 }
 
 function percentLabel(used: number, limit: number): string {

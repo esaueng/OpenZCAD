@@ -493,3 +493,36 @@ describe('start screen keyboard focus', () => {
     }
   });
 });
+
+describe('compact library head', () => {
+  const compact = readFileSync(
+    join(resolve(__dirname, 'components'), 'compact-surfaces.css'),
+    'utf8'
+  ).replace(/\/\*[\s\S]*?\*\//g, '');
+
+  // 2 Dec 2026 recording: the name, search and shelves stayed pinned
+  // together and held a third of a phone's screen over the cards.
+  it('lets the name and search scroll away and pins only the shelves', () => {
+    expect(rule(compact, '.compact-library-head')).not.toMatch(/position:/);
+    const shelves = rule(compact, '.compact-library-shelves');
+    expect(shelves).toMatch(/position:\s*sticky/);
+    expect(shelves).toMatch(/top:\s*env\(safe-area-inset-top\)/);
+    expect(shelves).toMatch(/background:\s*var\(--color-bg\)/);
+    // The installed app's status bar keeps a ground the cards pass under.
+    const scrim = rule(compact, '.compact-library-scrim');
+    expect(scrim).toMatch(/position:\s*fixed/);
+    expect(scrim).toMatch(/height:\s*env\(safe-area-inset-top\)/);
+  });
+
+  // Same recording: the details opened as a 300px popover that ran past
+  // the page's end. On a phone they unfold in the page, full width.
+  it('unfolds the storage details in the page, not as a popover', () => {
+    const inline = rule(
+      compact,
+      ".start-screen[data-shell='compact'] .storage-panel.is-inline"
+    );
+    expect(inline).toMatch(/position:\s*static/);
+    expect(inline).toMatch(/width:\s*auto/);
+    expect(inline).toMatch(/max-height:\s*none/);
+  });
+});

@@ -20,6 +20,7 @@ import {
   ArrowRight,
   Box,
   Check,
+  ChevronDown,
   ChevronRight,
   Cloud,
   CloudAlert,
@@ -4792,7 +4793,9 @@ export function StartScreen({
                     : 'Storage details'
                 }
                 title={cloud.title}
-                aria-haspopup="dialog"
+                // On a phone the details unfold in place, a disclosure
+                // rather than a popover.
+                aria-haspopup={compact ? undefined : 'dialog'}
                 aria-expanded={storageOpen}
                 aria-controls={storageOpen ? storagePanelId : undefined}
                 onClick={() => setStorageOpen((open) => !open)}
@@ -4832,6 +4835,14 @@ export function StartScreen({
                   >
                     <X size={12} aria-hidden="true" />
                   </button>
+                )}
+                {compact && (
+                  // Says the card unfolds, and turns as it does.
+                  <ChevronDown
+                    size={16}
+                    aria-hidden="true"
+                    className="start-account-chevron"
+                  />
                 )}
               </div>
               {cloud.progress && (
@@ -4914,6 +4925,7 @@ export function StartScreen({
                 deviceProjectCount={userProjects.length}
                 localOnlyCount={localOnlyProjects.length}
                 anchorRef={storageButtonRef}
+                inline={compact}
                 onClose={() => setStorageOpen(false)}
                 onShowTrash={() => {
                   selectShelf('deleted');
