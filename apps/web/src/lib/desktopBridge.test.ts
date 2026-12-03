@@ -1268,6 +1268,70 @@ describe('an account write answered 401 by the native host (#2618)', () => {
     expect(checks).toBeGreaterThanOrEqual(3);
   });
 
+  /** A host that answers 401 and a lock during the renderer's refresh. */
+  function lockDuringRefresh(lock: () => void) {
+    let prepares = 0;
+    const sent: unknown[] = [];
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === 'desktop_prepare_access') {
+        prepares += 1;
+        if (prepares === 2) lock();
+        return `handle_${prepares}`;
+      }
+      if (command === 'desktop_api_request') {
+        sent.push(
+          (args as { request: { prepared?: string } }).request.prepared
+        );
+        return unauthorized;
+      }
+      throw new Error(`unexpected ${command}`);
+    });
+    return sent;
+  }
+
+  it('keeps a write’s send check through a wrapper that copies its request (#2637 review 1)', async () => {
+    markDesktopRuntime();
+    let active = true;
+    const sent = lockDuringRefresh(() => {
+      active = false;
+    });
+    const { sendingWith } = await import('./sendChecks');
+    const { createProjectPreferenceApi } =
+      await import('./e2ee/projectPreferences');
+    // As the automatic migration's fetcher did: `{ ...init, signal }`.
+    const signal = new AbortController().signal;
+    const api = createProjectPreferenceApi((path, init) =>
+      desktopFetch(path, { ...init, signal })
+    );
+    await expect(
+      sendingWith(
+        () => {
+          if (!active) throw new DOMException('ended', 'AbortError');
+        },
+        () => api.save({ record: 'AA', recordMac: 'AA' })
+      )
+    ).rejects.toHaveProperty('name', 'AbortError');
+    expect(sent).toEqual(['handle_1']);
+  });
+
+  it('checks the automatic migration’s key session before a retry of its preference write (#2637 review 1)', async () => {
+    markDesktopRuntime();
+    let active = true;
+    const sent = lockDuringRefresh(() => {
+      active = false;
+    });
+    const { sessionFetcher } = await import('./e2ee/automaticMigration');
+    const { createProjectPreferenceApi } =
+      await import('./e2ee/projectPreferences');
+    const api = createProjectPreferenceApi(
+      sessionFetcher(() => active, new AbortController().signal)
+    );
+    await expect(
+      api.save({ record: 'AA', recordMac: 'AA' })
+    ).rejects.toHaveProperty('name', 'AbortError');
+    expect(sent).toEqual(['handle_1']);
+  });
+
   it('leaves an unchecked account request to the host’s own refresh', async () => {
     markDesktopRuntime();
     vi.mocked(invoke).mockResolvedValue(ok);

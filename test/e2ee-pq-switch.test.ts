@@ -157,7 +157,10 @@ import {
   keychainDeviceStore,
   type KeychainHost
 } from '../apps/web/src/lib/e2ee/keychainDeviceKeys';
-import { ensurePqDeviceKeys } from '../apps/web/src/lib/e2ee/pqDeviceKeys';
+import {
+  ensurePqDeviceKeys,
+  getOrCreatePqDeviceKeys
+} from '../apps/web/src/lib/e2ee/pqDeviceKeys';
 import { pagePqSwitchActions } from '../apps/web/src/lib/e2ee/pagePqSwitch';
 import type { PasskeySecret } from '../apps/web/src/lib/e2ee/passkeys';
 import {
@@ -2635,7 +2638,7 @@ function fakeKeychainHost(options: { pq?: boolean } = {}) {
         }
       : {})
   };
-  return { host, calls };
+  return { host, calls, pq };
 }
 
 describe('a device that cannot open Seal 2 itself, after the switch (#2619 re-check 1)', () => {
@@ -2710,6 +2713,40 @@ describe('a device that cannot open Seal 2 itself, after the switch (#2619 re-ch
     expect(reloaded.unlocked).toBe(true);
     expect(unlockedByCredentialOnly(reloaded)).toBe(false);
     expect(keychain.calls.decapsulate).toBeGreaterThan(0);
+  });
+
+  it('a pending Keychain Mac whose cached PQ record the Keychain lost certifies the keys the host holds (#2637 review 2)', async () => {
+    const keychain = fakeKeychainHost({ pq: true });
+    const f = await fixture({ announce: false, keychain: keychain.host });
+    await commit(f);
+    lockAccount(USER);
+    const mac: E2eeContext = { ...f.laptop, pqKeys: memoryPqKeyStore() };
+    // A record made earlier stays in IndexedDB; the Keychain item goes.
+    const device = (await mac.store.loadDevice(USER))!;
+    const stale = await getOrCreatePqDeviceKeys(
+      { ...mac, api: mac.api },
+      device
+    );
+    keychain.pq.clear();
+    const locked = ready(await loadEncryption(mac));
+    expect(isPqPendingDevice(locked)).toBe(true);
+    const after = ready(
+      await enrollWithRecoveryKey(
+        mac,
+        locked,
+        new Uint8Array(f.recovery.secret),
+        'Mac'
+      )
+    );
+    expect(after.unlocked).toBe(true);
+    expect(isPqPendingDevice(after)).toBe(false);
+    const record = (await mac.pqKeys!.loadKeys(USER))!;
+    expect(record.mlKemPublicKey).not.toEqual(stale.mlKemPublicKey);
+    // Certified with keys the host can open: the reload needs no credential.
+    lockAccount(USER);
+    const reloaded = ready(await loadEncryption(mac));
+    expect(reloaded.unlocked).toBe(true);
+    expect(unlockedByCredentialOnly(reloaded)).toBe(false);
   });
 
   it('a device certified at the floor from keys it cannot open falls through to its credential', async () => {

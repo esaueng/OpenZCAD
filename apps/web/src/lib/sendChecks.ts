@@ -12,8 +12,20 @@
  * Crypto-free and dependency-free, like `cloudMode.ts`.
  */
 
-const checks = new WeakMap<object, () => void>();
+/**
+ * The check rides on the request's init as an enumerable symbol property,
+ * as the project gate's context does (`projectWriteGate.ts`), so a wrapper
+ * that copies the init (`{ ...init, signal }`) keeps it, and `fetch`
+ * ignores it. A wrapper that built a new init field by field would drop
+ * it: none does (#2637 review).
+ */
+const CHECK: unique symbol = Symbol('openzcad.sendCheck');
+type Checked = { [CHECK]?: () => void };
 let ambient: (() => void) | null = null;
+
+function checkOf(init: object | undefined): (() => void) | undefined {
+  return init ? (init as Checked)[CHECK] : undefined;
+}
 
 /**
  * Runs `send` with `check` as the send check of every request it starts
@@ -32,7 +44,7 @@ export function sendingWith<T>(check: () => void, send: () => T): T {
 
 /** Attaches the send check in effect, if any, to a request being built. */
 export function attachSendCheck<T extends object>(init: T): T {
-  if (ambient) checks.set(init, ambient);
+  if (ambient) (init as Checked)[CHECK] = ambient;
   return init;
 }
 
@@ -44,12 +56,12 @@ export function attachSendCheck<T extends object>(init: T): T {
  * again (#2618).
  */
 export function hasSendCheck(init: object | undefined): boolean {
-  return init !== undefined && checks.has(init);
+  return checkOf(init) !== undefined;
 }
 
 /** Runs `init`'s send check: the transport calls this right before sending. */
 export function runSendCheck(init: object | undefined): void {
-  if (init) checks.get(init)?.();
+  checkOf(init)?.();
 }
 
 /**
@@ -64,17 +76,16 @@ export function checkedFetch<I>(
 ): (input: I, init?: RequestInit) => Promise<Response> {
   return (input, init = {}) => {
     check();
-    const prior = checks.get(init);
-    const own: RequestInit = { ...init };
-    checks.set(
-      own,
-      prior
+    const prior = checkOf(init);
+    const own: RequestInit & Checked = {
+      ...init,
+      [CHECK]: prior
         ? () => {
             prior();
             check();
           }
         : check
-    );
+    };
     return fetcher(input, own);
   };
 }

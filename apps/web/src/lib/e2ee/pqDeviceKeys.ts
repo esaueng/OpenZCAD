@@ -421,9 +421,39 @@ export function storedPqDeviceRecipient(
 }
 
 /**
+ * Whether a Keychain record's keys are still the ones the host holds under
+ * this device's key id. The record is only a cache of their public halves:
+ * the Keychain item can go (restored from a backup, cleared by hand) while
+ * IndexedDB keeps it, and announcing or certifying those public keys would
+ * seal K₂ to a key nothing can open (#2637 review 2). A browser record
+ * holds its own seeds, so it always counts.
+ */
+async function recordKeysHeld(
+  ctx: Pick<PqDeviceContext, 'keychainHost'>,
+  device: StoredDevice,
+  record: PqDeviceKeyRecord
+): Promise<boolean> {
+  const keyId = keychainKeyIdOf(device);
+  if (record.secret.kind !== 'keychain') return keyId === null;
+  if (keyId === null || record.secret.keychainKeyId !== keyId) return false;
+  const host = ctx.keychainHost ?? tauriKeychainHost;
+  // Without the command there is nothing to check against, and such a
+  // host is refused before any announcement (`pqKeysUsableOn`).
+  if (!host.pqPublicKeys) return false;
+  const held = await host.pqPublicKeys(keyId);
+  return (
+    held !== null &&
+    toHex(held.mlKemPublicKey) === toHex(record.mlKemPublicKey) &&
+    toHex(held.mlDsaPublicKey) === toHex(record.mlDsaPublicKey)
+  );
+}
+
+/**
  * This device's PQ keys, made on first use. A record for another device
- * (keys replaced, or another device's leftovers) is replaced. Concurrent
- * callers in other tabs converge on whichever record was stored first.
+ * (keys replaced, or another device's leftovers) is replaced, and so is a
+ * Keychain record whose keys the host no longer holds: the host makes or
+ * returns the keys it does hold. Concurrent callers in other tabs converge
+ * on whichever record was stored first.
  */
 export async function getOrCreatePqDeviceKeys(
   ctx: PqDeviceContext,
@@ -433,7 +463,11 @@ export async function getOrCreatePqDeviceKeys(
   for (let attempt = 0; attempt < 3; attempt++) {
     requireCurrent(ctx);
     const stored = await store.loadKeys(device.userId);
-    if (await pqRecordBelongsTo(stored, device)) return stored!;
+    if (
+      (await pqRecordBelongsTo(stored, device)) &&
+      (await recordKeysHeld(ctx, device, stored!))
+    )
+      return stored!;
     const created = await createRecord(ctx, device);
     requireCurrent(ctx);
     if (await store.replaceKeysIfCurrent(stored, created)) return created;

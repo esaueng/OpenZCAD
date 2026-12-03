@@ -289,6 +289,39 @@ describe('per-device post-quantum keys', () => {
     expect(keychain.calls.createPq).toBe(1);
   });
 
+  it('replaces a cached Keychain record whose keys the host no longer holds, and announces the held ones (#2637 review 2)', async () => {
+    const keychain = fakeKeychain();
+    const { store, loaded, account } = await keychainSetup(keychain.host);
+    const publish = vi.fn(async () => ({}));
+    const ctx = context({
+      store,
+      keychainHost: keychain.host,
+      api: { publishPqKeyAnnouncement: publish }
+    });
+    const first = await getOrCreatePqDeviceKeys(ctx, loaded);
+    expect(
+      (await ensurePqDeviceKeys(ctx, account, { switched: false })).kind
+    ).toBe('announced');
+    // The Keychain item goes; IndexedDB keeps the record.
+    const keyId = (first.secret as { keychainKeyId: string }).keychainKeyId;
+    keychain.pq.delete(keyId);
+    const second = await getOrCreatePqDeviceKeys(ctx, loaded);
+    expect(keychain.calls.createPq).toBe(2);
+    const held = (await keychain.host.pqPublicKeys!(keyId))!;
+    expect(second.mlKemPublicKey).toEqual(held.mlKemPublicKey);
+    expect(second.mlDsaPublicKey).toEqual(held.mlDsaPublicKey);
+    expect(second.mlKemPublicKey).not.toEqual(first.mlKemPublicKey);
+    expect(await ctx.pqKeys!.loadKeys(USER)).toEqual(second);
+    // Announced again, under the keys the host can open.
+    expect(
+      (await ensurePqDeviceKeys(ctx, account, { switched: false })).kind
+    ).toBe('announced');
+    expect(publish).toHaveBeenCalledTimes(2);
+    // Held keys are reused, not made again.
+    await getOrCreatePqDeviceKeys(ctx, loaded);
+    expect(keychain.calls.createPq).toBe(2);
+  });
+
   it('fails closed on a Keychain-backed device whose host lacks the post-quantum commands: no keys it could not reopen, no announcement (#2619 review 3)', async () => {
     // Certified with PQ keys this page could not reopen, the device would
     // lose K₂ after the switch.
