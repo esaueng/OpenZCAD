@@ -47,6 +47,7 @@ import {
   addPasskey,
   enrollWithRecoveryKey,
   loadEncryption,
+  lockAccount,
   removeDevice,
   removePasskey,
   revokeReadOnlyDevices,
@@ -858,6 +859,54 @@ describe('device removal across encrypted projects', () => {
     expect(pending.read(USER)).toHaveLength(1);
 
     // The next removal or page open stores the kept one over it.
+    expect(
+      await storePendingCutoffs(
+        createRevocationCutoffsApi((path, init) => laptop.fetcher(path, init)),
+        pending,
+        USER
+      )
+    ).toBe(0);
+    expect((await statementsOf(srv)).statements).toHaveLength(1);
+    await expect(
+      (await refresh(desktop)).store.loadProject(projectId)
+    ).resolves.toMatchObject({ name: 'Phone edit' });
+  });
+
+  it('keeps the pin and a signed cutoff when the account locks as the removal lands (#2619 re-check 4)', async () => {
+    const { srv, recovery, laptop, desktop, phone, projects } =
+      await threeDevices(1);
+    const projectId = projects[0]!;
+    await saveEdit(phone, projectId, 'Phone edit');
+    const phoneId = deviceIdOf(phone);
+    const before = laptop.account.list.head.sequence;
+    // The revoking entry lands; the account locks as its answer returns,
+    // so the account key is gone before anything after the append runs.
+    const real = laptop.fetcher;
+    laptop.fetcher = async (path, init = {}) => {
+      const response = await real(path, init);
+      if (path === '/api/e2ee/device-list' && init.method === 'POST') {
+        lockAccount(USER);
+      }
+      return response;
+    };
+    const pending = memoryPendingCutoffs();
+    const { participant, seen } = participantFor(laptop, pending);
+    await expect(
+      removeDevice(
+        laptop.e2ee,
+        laptop.account,
+        phoneId,
+        recovery.secret,
+        participant
+      )
+    ).rejects.toThrow(/session ended/);
+    // Nothing that needs the account key ran: no rotation, no K₂ cached.
+    expect(seen.outcome).toBeNull();
+    expect(unlockedAccount(USER)).toBeUndefined();
+    // The committed write's bookkeeping did: the pin follows the entry,
+    // and the cutoff statement is kept for the next removal or page open.
+    expect((await laptop.e2ee.store.loadPin(USER))?.sequence).toBe(before + 1);
+    expect(pending.read(USER)).toHaveLength(1);
     expect(
       await storePendingCutoffs(
         createRevocationCutoffsApi((path, init) => laptop.fetcher(path, init)),

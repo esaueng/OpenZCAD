@@ -1573,10 +1573,23 @@ async function acceptWrite(
       'The server answered without the device-list entry just written.'
     );
   }
-  await persistDeviceList(ctx, list, {
+  // The write is committed: its pin moves whatever happens to the key
+  // session meanwhile (a removal's follow-up depends on it).
+  await persistDeviceList(committedWriteContext(ctx), list, {
     replaceIdentityFrom: expected.replaceIdentityFrom
   });
   return list;
+}
+
+/**
+ * `ctx` for the bookkeeping of a write the Worker already committed: without
+ * the operation's lock and view checks (`operationContext`), which end what
+ * needs the account key, not what records a write that landed. A signed-out
+ * account (`isCurrent`) still stops it.
+ */
+function committedWriteContext(ctx: E2eeContext): E2eeContext {
+  const { assertActive: _ended, ...committed } = ctx;
+  return committed;
 }
 
 // --- Setup, enrolment, removal and replacement ----------------------------
@@ -2369,6 +2382,9 @@ async function rotateAccountKeysLocked(
       pin: account.list.pin,
       written: signed.entry
     });
+    // Signed and kept before anything that can end at a lock: with the
+    // account key gone, the next removal or page open stores the kept
+    // statement (`storePendingCutoffs`), and the next writer rotates.
     await participant?.written?.(step).catch(() => undefined);
     const state = await loadEncryption(ctx);
     if (participant && state.kind === 'ready' && state.account.unlocked) {
