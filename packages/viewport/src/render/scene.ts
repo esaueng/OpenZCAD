@@ -1976,9 +1976,8 @@ export function tuneShadowFrustum(
   camera.right = extent;
   camera.top = extent;
   camera.bottom = -extent;
-  // The light stands 2 extents from the model's centre (fitShadowRig), so
-  // the casters lie between 0.4 and 3.6 extents along it and the floor they
-  // shade no further than the far plane.
+  // Placed by fitShadowRig at least 2 extents from the model's centre; it
+  // widens the far plane where the floor a raised part shades lies deeper.
   camera.near = extent * 0.005;
   camera.far = extent * 6;
   camera.updateProjectionMatrix();
@@ -1994,11 +1993,32 @@ export function tuneShadowFrustum(
 }
 
 /**
- * Fits the grounding shadow to the model in `box`: the key light's frustum,
- * its distance along {@link SHADOW_KEY_DIRECTION}, and the invisible floor
- * that catches the shadow — centred under the model, large enough for its
- * shadow, and just under the grid by a fraction of the model's size rather
- * than a fixed 0.05 units (5 cm in a metre document).
+ * The world box of every visible mesh that casts the ground shadow under
+ * `root`: committed bodies, a move's posed preview, section caps. Empty when
+ * nothing casts.
+ */
+export function shadowCasterBounds(root: THREE.Object3D): THREE.Box3 {
+  const box = new THREE.Box3();
+  root.traverseVisible((object) => {
+    if ((object as THREE.Mesh).isMesh && object.castShadow) {
+      box.expandByObject(object);
+    }
+  });
+  return box;
+}
+
+/**
+ * Fits the grounding shadow to the casters in `box`: the key light's
+ * frustum, its distance along {@link SHADOW_KEY_DIRECTION}, and the
+ * invisible floor at z = 0 that catches the shadow.
+ *
+ * The frustum is fitted in the light's own frame to the box's corners and
+ * to where their shadows land on the floor: a part raised off the grid
+ * throws its shadow further along the light than the part itself reaches,
+ * and a frustum fitted to the part alone dropped it. The catcher is centred
+ * under that footprint, sized to cover it, and kept just under the grid by
+ * a fraction of the model's size rather than a fixed 0.05 units (5 cm in a
+ * metre document).
  */
 export function fitShadowRig(
   light: THREE.DirectionalLight,
@@ -2007,16 +2027,70 @@ export function fitShadowRig(
   /** Texels per edge, as `tuneShadowFrustum` takes it. */
   mapSize: number
 ) {
+  if (box.isEmpty()) return;
   const size = box.getSize(new THREE.Vector3());
   const center = box.getCenter(new THREE.Vector3());
-  tuneShadowFrustum(light, Math.max(size.x, size.y, size.z) / 2, mapSize);
-  const extent = light.shadow.camera.right;
-  light.position.copy(center).addScaledVector(SHADOW_KEY_DIRECTION, extent * 2);
+  const radius = Math.max(size.x, size.y, size.z) / 2;
+  tuneShadowFrustum(light, radius, mapSize);
+  const { camera } = light.shadow;
+  const tuned = camera.right;
+  // Outside the box's bounding sphere, whatever its proportions, so no
+  // caster ever stands behind the light.
+  const distance = 2 * Math.max(tuned, size.length() / 2);
+  light.position.copy(center).addScaledVector(SHADOW_KEY_DIRECTION, distance);
   light.target.position.copy(center);
   light.target.updateMatrixWorld();
-  catcher.position.set(center.x, center.y, -extent * 5e-4);
+
+  // The corners and their shadows on the floor, in the shadow camera's
+  // frame: the same look-at three gives it when it renders the map.
+  const toLight = new THREE.Matrix4()
+    .lookAt(light.position, center, camera.up)
+    .setPosition(light.position)
+    .invert();
+  const points: THREE.Vector3[] = [];
+  const footprint = new THREE.Box2();
+  for (const x of [box.min.x, box.max.x]) {
+    for (const y of [box.min.y, box.max.y]) {
+      for (const z of [box.min.z, box.max.z]) {
+        const corner = new THREE.Vector3(x, y, z);
+        points.push(corner);
+        // Only what stands above the floor throws a shadow onto it.
+        const drop = Math.max(z, 0) / SHADOW_KEY_DIRECTION.z;
+        const shadow = corner
+          .clone()
+          .addScaledVector(SHADOW_KEY_DIRECTION, -drop)
+          .setZ(0);
+        points.push(shadow);
+        footprint.expandByPoint(new THREE.Vector2(x, y));
+        footprint.expandByPoint(new THREE.Vector2(shadow.x, shadow.y));
+      }
+    }
+  }
+  let lateral = 0;
+  let deepest = 0;
+  for (const point of points) {
+    point.applyMatrix4(toLight);
+    lateral = Math.max(lateral, Math.abs(point.x), Math.abs(point.y));
+    deepest = Math.max(deepest, -point.z);
+  }
+  // The tuned extent sets the texel density; it grows only where a corner
+  // or its shadow would fall outside it.
+  const extent = Math.max(tuned, lateral * 1.02);
+  camera.left = -extent;
+  camera.right = extent;
+  camera.top = extent;
+  camera.bottom = -extent;
+  camera.near = extent * 0.005;
+  camera.far = Math.max(extent * 6, deepest * 1.05);
+  camera.updateProjectionMatrix();
+  light.shadow.normalBias = extent * 2e-4;
+
+  const reach = footprint.getSize(new THREE.Vector2());
+  const middle = footprint.getCenter(new THREE.Vector2());
+  catcher.position.set(middle.x, middle.y, -extent * 5e-4);
   catcher.scale.setScalar(
-    Math.max(SHADOW_CATCHER_SIZE, extent * 8) / SHADOW_CATCHER_SIZE
+    Math.max(SHADOW_CATCHER_SIZE, Math.max(reach.x, reach.y) * 1.5) /
+      SHADOW_CATCHER_SIZE
   );
 }
 

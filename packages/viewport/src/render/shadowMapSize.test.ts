@@ -4,6 +4,7 @@ import {
   SHADOW_KEY_DIRECTION,
   createShadowCatcher,
   fitShadowRig,
+  shadowCasterBounds,
   tuneShadowFrustum
 } from './scene';
 
@@ -68,16 +69,57 @@ describe('fitShadowRig', () => {
     expect(m.catcher.position.z * scale).toBeCloseTo(mm.catcher.position.z, 9);
   });
 
+  /**
+   * Asserts every corner of `box`, and where its shadow lands on the floor,
+   * is inside the light's shadow camera, by three's own matrices.
+   */
+  function expectCovered(
+    light: THREE.DirectionalLight,
+    catcher: THREE.Object3D,
+    box: THREE.Box3
+  ) {
+    light.updateMatrixWorld();
+    light.shadow.updateMatrices(light);
+    const { camera } = light.shadow;
+    const catcherHalf = (1400 * catcher.scale.x) / 2;
+    for (const x of [box.min.x, box.max.x]) {
+      for (const y of [box.min.y, box.max.y]) {
+        for (const z of [box.min.z, box.max.z]) {
+          const corner = new THREE.Vector3(x, y, z);
+          const shadow = corner
+            .clone()
+            .addScaledVector(
+              SHADOW_KEY_DIRECTION,
+              -Math.max(z, 0) / SHADOW_KEY_DIRECTION.z
+            );
+          for (const point of [corner, shadow]) {
+            const ndc = point.clone().project(camera);
+            expect(Math.abs(ndc.x)).toBeLessThanOrEqual(1);
+            expect(Math.abs(ndc.y)).toBeLessThanOrEqual(1);
+            expect(Math.abs(ndc.z)).toBeLessThanOrEqual(1);
+          }
+          // The invisible floor reaches every shadow it has to catch.
+          expect(Math.abs(shadow.x - catcher.position.x)).toBeLessThan(
+            catcherHalf
+          );
+          expect(Math.abs(shadow.y - catcher.position.y)).toBeLessThan(
+            catcherHalf
+          );
+        }
+      }
+    }
+  }
+
   it('keeps the millimetre tuning for a part of the size it was tuned on', () => {
     // A ~60 mm part: the ratios reproduce the constants the rig held before.
     const { light, catcher } = rig([-60, -60, 0], [60, 60, 120]);
     const extent = light.shadow.camera.right;
-    expect(extent).toBeCloseTo(96, 6);
-    expect(light.shadow.normalBias).toBeCloseTo(0.0192, 6);
-    expect(catcher.position.z).toBeCloseTo(-0.048, 6);
-    // The light stands where it did: about 194 units out along its direction.
+    expect(extent).toBeCloseTo(96, 1);
+    expect(light.shadow.normalBias).toBeCloseTo(0.0192, 4);
+    expect(catcher.position.z).toBeCloseTo(-0.048, 4);
+    expect(light.shadow.bias).toBe(-0.0002);
+    // Along the same direction, beyond the part's bounding sphere.
     const center = new THREE.Vector3(0, 0, 60);
-    expect(light.position.distanceTo(center)).toBeCloseTo(192, 6);
     expect(
       light.position
         .clone()
@@ -85,41 +127,72 @@ describe('fitShadowRig', () => {
         .normalize()
         .angleTo(new THREE.Vector3(90, -100, 140).normalize())
     ).toBeCloseTo(0, 6);
+    expect(light.position.distanceTo(center)).toBeGreaterThan(104);
     expect(light.target.position.toArray()).toEqual(center.toArray());
   });
 
-  it('keeps every caster and the floor it shades inside the light frustum', () => {
-    // A tall part far from the origin: the light used to stand 194 units
-    // from its centre whatever its size, inside a large model, so the parts
-    // nearer the light than its near plane cast nothing.
-    const { light, catcher } = rig([4000, 4000, 0], [4400, 4300, 900]);
-    light.updateMatrixWorld();
-    light.shadow.camera.position.copy(light.position);
-    light.shadow.camera.lookAt(light.target.position);
-    light.shadow.camera.updateMatrixWorld();
-    const { camera } = light.shadow;
-    const toLight = camera.matrixWorldInverse;
-    const corners = [];
-    for (const x of [4000, 4400])
-      for (const y of [4000, 4300])
-        for (const z of [0, 900]) corners.push(new THREE.Vector3(x, y, z));
-    for (const corner of corners) {
-      const local = corner.clone().applyMatrix4(toLight);
-      expect(-local.z).toBeGreaterThan(camera.near);
-      expect(-local.z).toBeLessThan(camera.far);
-      expect(Math.abs(local.x)).toBeLessThanOrEqual(camera.right);
-      expect(Math.abs(local.y)).toBeLessThanOrEqual(camera.top);
-      // Its shadow on the floor, along the light, is in depth range too.
-      const down = SHADOW_KEY_DIRECTION.clone().negate();
-      const floor = corner
-        .clone()
-        .addScaledVector(down, corner.z / -down.z)
-        .applyMatrix4(toLight);
-      expect(-floor.z).toBeLessThan(camera.far);
+  it.each([
+    ['a large part far from the origin', [4000, 4000, 0], [4400, 4300, 900]],
+    // The light used to stand 194 units from the centre whatever the size,
+    // inside a part this big, so the parts nearest it cast nothing.
+    [
+      'a part larger than the old fixed light distance',
+      [-400, -300, 0],
+      [400, 300, 600]
+    ],
+    // Review of #2600: a frustum fitted to the part alone dropped the
+    // shadow of a small part raised off the grid.
+    ['a small part raised off the grid', [-2.5, -2.5, 20], [2.5, 2.5, 25]],
+    ['a large part raised off the grid', [-100, -100, 300], [100, 100, 500]],
+    ['a part in metres', [-0.15, -0.1, 0], [0.15, 0.1, 0.3]],
+    ['a thin plate', [-100, -100, 0], [100, 100, 2]]
+  ] as const)(
+    'keeps %s and the floor it shades inside the light frustum',
+    (_label, min, max) => {
+      const box = new THREE.Box3(
+        new THREE.Vector3(...min),
+        new THREE.Vector3(...max)
+      );
+      const { light, catcher } = rig([...min], [...max]);
+      expectCovered(light, catcher, box);
     }
-    // The floor that catches it is under the model and reaches past it.
-    expect(catcher.position.x).toBeCloseTo(4200, 6);
-    expect(catcher.position.y).toBeCloseTo(4150, 6);
-    expect(1400 * catcher.scale.x).toBeGreaterThan(400 + 2 * 900);
+  );
+
+  it('leaves the rig alone with nothing to cast', () => {
+    const light = new THREE.DirectionalLight();
+    const catcher = createShadowCatcher();
+    tuneShadowFrustum(light, 120);
+    light.position.set(1, 2, 3);
+    fitShadowRig(light, catcher, new THREE.Box3(), 3072);
+    expect(light.position.toArray()).toEqual([1, 2, 3]);
+    expect(light.shadow.camera.right).toBeCloseTo(192, 6);
+  });
+});
+
+describe('shadowCasterBounds', () => {
+  it('bounds only the visible meshes that cast, posed where they are now', () => {
+    // A move's preview poses the body away from where it was built; the
+    // refit around the casters has to see it there.
+    const root = new THREE.Group();
+    const cube = () =>
+      new THREE.Mesh(
+        new THREE.BoxGeometry(10, 10, 10),
+        new THREE.MeshBasicMaterial()
+      );
+    const moved = cube();
+    moved.castShadow = true;
+    moved.position.set(25, 0, 5);
+    const translucent = cube();
+    translucent.position.set(-500, 0, 5);
+    const hidden = cube();
+    hidden.castShadow = true;
+    hidden.visible = false;
+    hidden.position.set(0, 500, 5);
+    root.add(moved, translucent, hidden);
+    root.updateMatrixWorld(true);
+    const box = shadowCasterBounds(root);
+    expect(box.min.toArray()).toEqual([20, -5, 0]);
+    expect(box.max.toArray()).toEqual([30, 5, 10]);
+    expect(shadowCasterBounds(new THREE.Group()).isEmpty()).toBe(true);
   });
 });

@@ -224,6 +224,7 @@ import {
   keepProgram,
   createShadowCatcher,
   fitShadowRig,
+  shadowCasterBounds,
   aimCameraKey,
   createCameraKeyLight,
   createStudioEnvironment,
@@ -15161,6 +15162,21 @@ export function ModelViewer({
           context.objectsByBodyId
         );
       }
+      // Every refresh of the frozen map (a rebuild, a move's preview, a
+      // parameter drag) fits the rig around what casts at this moment, in
+      // the model's own scale: a frustum fitted only on rebuilds dropped
+      // the shadow of a body previewed outside it, and the millimetre
+      // constants it replaced left a part in metres with a blocky, detached,
+      // partly missing shadow.
+      if (renderer.shadowMap.needsUpdate) {
+        fitShadowRig(
+          context.keyLight,
+          context.shadowCatcher,
+          shadowCasterBounds(scene),
+          // The size the light was created with (viewer/renderBudget.ts).
+          context.keyLight.shadow.mapSize.x
+        );
+      }
       let renderStarted = performance.now();
       translucentEdgeFrame.camera = context.activeCamera;
       translucentEdgeFrame.overlays = context.edgeOverlaysByBodyId;
@@ -16491,25 +16507,9 @@ export function ModelViewer({
       )
     );
 
-    // Retune the key light's shadow frustum around the current model so the
-    // grounding shadow stays crisp instead of being clipped or pixelated.
+    // The frame that redraws the map fits the shadow rig around the casters
+    // first (the render loop, where every refresh lands).
     if (renderChanged) {
-      const sceneBox = new THREE.Box3();
-      for (const child of context.bodyGroup.children) {
-        sceneBox.expandByObject(child);
-      }
-      if (!sceneBox.isEmpty()) {
-        // In the model's own scale: the light's distance and the floor that
-        // catches its shadow too, not millimetre offsets that left a part
-        // in metres with a blocky, detached, partly missing shadow.
-        fitShadowRig(
-          context.keyLight,
-          context.shadowCatcher,
-          sceneBox,
-          // The size the light was created with (viewer/renderBudget.ts).
-          context.keyLight.shadow.mapSize.x
-        );
-      }
       // Bodies are the only dynamic shadow casters; camera and selection-only
       // frames reuse this map until geometry or the light rig changes again.
       context.refreshShadowMap();
