@@ -28,8 +28,7 @@ function walk(dir: string, keep: (name: string) => boolean): string[] {
 const stylesheets = walk(root, (name) => name.endsWith('.css'));
 const sources = walk(
   root,
-  (name) =>
-    /\.(ts|tsx)$/.test(name) && !/\.test\.(ts|tsx)$/.test(name)
+  (name) => /\.(ts|tsx)$/.test(name) && !/\.test\.(ts|tsx)$/.test(name)
 );
 
 describe('custom properties', () => {
@@ -65,8 +64,10 @@ describe('compact workspace tokens', () => {
   // The compact shell (U12) re-declares tokens under [data-shell='compact'].
   // A token it reads or re-declares that the regular :root lacks would work
   // on a phone and silently drop out on the desktop, or the reverse.
-  const tokensCss = readFileSync(join(root, 'theme', 'tokens.css'), 'utf8')
-    .replace(/\/\*[\s\S]*?\*\//g, '');
+  const tokensCss = readFileSync(
+    join(root, 'theme', 'tokens.css'),
+    'utf8'
+  ).replace(/\/\*[\s\S]*?\*\//g, '');
   const rootStart = tokensCss.indexOf(':root {');
   const rootBlock = tokensCss.slice(
     rootStart,
@@ -81,7 +82,13 @@ describe('compact workspace tokens', () => {
         .replace(/\/\*[\s\S]*?\*\//g, '')
         .matchAll(/([^{}]+)\{([^{}]*)\}/g)
     ]
-      .filter((m) => m[1]!.includes('data-shell'))
+      // A rule that only excludes the compact shell
+      // (`:not([data-shell='compact'])`) is the regular workspace's own.
+      .filter((m) =>
+        m[1]!
+          .replace(/:not\(\[data-shell[^\]]*\]\)/g, '')
+          .includes('data-shell')
+      )
       .map((m) => ({ sheet: sheet.slice(root.length + 1), body: m[2]! }))
   );
 
@@ -95,11 +102,11 @@ describe('compact workspace tokens', () => {
     const extra = compactRules
       .filter(({ sheet }) => sheet === join('theme', 'tokens.css'))
       .flatMap(({ sheet, body }) =>
-      [...body.matchAll(/(--[a-z0-9-]+)\s*:/g)]
-        .map((m) => m[1]!)
-        .filter((name) => !regular.has(name))
-        .map((name) => `${name} (${sheet})`)
-    );
+        [...body.matchAll(/(--[a-z0-9-]+)\s*:/g)]
+          .map((m) => m[1]!)
+          .filter((name) => !regular.has(name))
+          .map((name) => `${name} (${sheet})`)
+      );
     expect(extra).toEqual([]);
   });
 
