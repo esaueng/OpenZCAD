@@ -53,6 +53,7 @@ import {
   type PqDeviceListEntry,
   type PqFloorMarker,
   type PqIdentityReplacement,
+  type PqPreviousDeviceList,
   type PqListedDevice,
   type PqUnlockTarget,
   type VerifiedPqDeviceList,
@@ -1124,7 +1125,7 @@ async function identityTransition(
   },
   to: Pick<NewIdentity, 'raw' | 'mlDsaKeyHash' | 'genesisHash'>,
   device?: TestDevice,
-  previousList?: VerifiedPqDeviceList
+  previousChain?: readonly SignedDeviceListEntry[]
 ): Promise<PqIdentityReplacement> {
   const oldKeyHash = (from.identityKeyHash ?? from.keyHash)!;
   const signer = device
@@ -1160,7 +1161,18 @@ async function identityTransition(
   return {
     transition,
     signer: signer.keys,
-    ...(previousList ? { previousList } : {})
+    ...(previousChain ? { previousList: previousOf(previousChain) } : {})
+  };
+}
+
+/** The marked identity's list as a proof carries it: raw signed data. */
+function previousOf(
+  chain: readonly SignedDeviceListEntry[]
+): PqPreviousDeviceList {
+  return {
+    identityKey: account.identityRaw,
+    identityMlDsaPublicKey: account.identityMlDsa.publicKey,
+    chain
   };
 }
 
@@ -1189,7 +1201,7 @@ describe('identity replacement under a PQ floor marker', () => {
     const marker = list.marker!;
     const bySigner = (
       device: TestDevice,
-      previous?: VerifiedPqDeviceList,
+      previous?: readonly SignedDeviceListEntry[],
       pin?: VerifiedPqDeviceList['pin']
     ) =>
       identityTransition(account, next, device, previous).then((replacement) =>
@@ -1200,16 +1212,18 @@ describe('identity replacement under a PQ floor marker', () => {
         })
       );
     const atFloor = await account.verify(account.chain.slice(0, 3));
+    const full = account.chain;
+    const prefix = (n: number) => account.chain.slice(0, n);
     // A list that extends this client's pin, at the pin or past it.
-    await expect(bySigner(account.dev0, list, list.pin)).resolves.toMatchObject(
+    await expect(bySigner(account.dev0, full, list.pin)).resolves.toMatchObject(
       { marker: { identityKeyHash: next.keyHash } }
     );
     await expect(
-      bySigner(account.dev0, list, atFloor.pin)
+      bySigner(account.dev0, full, atFloor.pin)
     ).resolves.toMatchObject({ marker: { identityKeyHash: next.keyHash } });
     // No pin: only the marked identity may sign, so the user re-verifies
     // out of band.
-    await rejectsWith(bySigner(account.dev0, list), 'chain-broken');
+    await rejectsWith(bySigner(account.dev0, full), 'chain-broken');
     // No list of the marked identity.
     await rejectsWith(
       bySigner(account.dev0, undefined, list.pin),
@@ -1217,38 +1231,38 @@ describe('identity replacement under a PQ floor marker', () => {
     );
     // dev_1 is revoked at sequence 3, after the floor. The server shows the
     // authentic prefix ending at the floor, where dev_1 is still live.
-    await rejectsWith(bySigner(account.dev1, atFloor), 'chain-broken');
+    await rejectsWith(bySigner(account.dev1, prefix(3)), 'chain-broken');
     await rejectsWith(
-      bySigner(account.dev1, atFloor, list.pin),
+      bySigner(account.dev1, prefix(3), list.pin),
       'chain-broken'
     );
-    await rejectsWith(bySigner(account.dev1, list, list.pin), 'chain-broken');
+    await rejectsWith(bySigner(account.dev1, full, list.pin), 'chain-broken');
     // A device still pending in the list shown.
     const atRemoval = await account.verify(account.chain.slice(0, 4));
     await rejectsWith(
-      bySigner(account.dev2, atRemoval, atRemoval.pin),
+      bySigner(account.dev2, prefix(4), atRemoval.pin),
       'chain-broken'
     );
     // A previous list that does not extend the marked floor.
     const unswitched = await account.verify(account.chain.slice(0, 2));
     await rejectsWith(
-      bySigner(account.dev0, unswitched, unswitched.pin),
+      bySigner(account.dev0, prefix(2), unswitched.pin),
       'chain-broken'
     );
     // A pin that names another entry or another identity.
     await rejectsWith(
-      bySigner(account.dev0, list, {
+      bySigner(account.dev0, full, {
         ...list.pin,
         entryHash: systemRandom(32)
       }),
       'chain-broken'
     );
     await rejectsWith(
-      bySigner(account.dev0, list, { ...list.pin, sequence: 5 }),
+      bySigner(account.dev0, full, { ...list.pin, sequence: 5 }),
       'chain-broken'
     );
     await rejectsWith(
-      bySigner(account.dev0, list, {
+      bySigner(account.dev0, full, {
         ...list.pin,
         identityKeyHash: next.keyHash
       }),
@@ -1259,23 +1273,24 @@ describe('identity replacement under a PQ floor marker', () => {
     // over a prefix whose own pin the server supplies.
     const withProofPin = async (
       device: TestDevice,
-      previous: VerifiedPqDeviceList
+      previous: readonly SignedDeviceListEntry[],
+      pin: VerifiedPqDeviceList['pin']
     ) =>
       ({
         ...(await identityTransition(account, next, device, previous)),
-        pin: previous.pin
+        pin
       }) as PqIdentityReplacement;
     await rejectsWith(
       next.verify({
         marker,
-        replacement: await withProofPin(account.dev0, list)
+        replacement: await withProofPin(account.dev0, full, list.pin)
       }),
       'chain-broken'
     );
     await rejectsWith(
       next.verify({
         marker,
-        replacement: await withProofPin(account.dev1, atFloor)
+        replacement: await withProofPin(account.dev1, prefix(3), atFloor.pin)
       }),
       'chain-broken'
     );
@@ -1284,7 +1299,7 @@ describe('identity replacement under a PQ floor marker', () => {
       checkPqIdentityReplacement(
         nextList,
         { marker },
-        await withProofPin(account.dev0, list)
+        await withProofPin(account.dev0, full, list.pin)
       ),
       'chain-broken'
     );
@@ -1292,7 +1307,7 @@ describe('identity replacement under a PQ floor marker', () => {
       checkPqIdentityReplacement(
         nextList,
         { marker, pin: list.pin },
-        await withProofPin(account.dev0, list)
+        await withProofPin(account.dev0, full, list.pin)
       )
     ).resolves.toEqual(nextList.marker);
     // The marked identity itself needs neither list nor pin.
@@ -1302,6 +1317,116 @@ describe('identity replacement under a PQ floor marker', () => {
         replacement: await identityTransition(account, next)
       })
     ).resolves.toMatchObject({ marker: { identityKeyHash: next.keyHash } });
+  });
+
+  it('verifies the previous list itself rather than trusting a verified-looking one', async () => {
+    const next = await newIdentity('b');
+    const marker = list.marker!;
+    const transition = await identityTransition(account, next, account.dev1);
+    // dev_1 was revoked at sequence 3. A fabricated "verified" list that
+    // shows it live, with the authentic pin metadata, is not a signed list.
+    const fabricated = {
+      ...list,
+      devices: [
+        ...list.devices,
+        (await account.verify(account.chain.slice(0, 3))).devices.find(
+          (d) => d.deviceId === 'dev_1'
+        )!
+      ]
+    };
+    await rejectsWith(
+      next.verify({
+        marker,
+        markedIdentityPin: list.pin,
+        replacement: {
+          ...transition,
+          previousList: fabricated as unknown as PqPreviousDeviceList
+        }
+      }),
+      'invalid-argument'
+    );
+    // A signed chain that keeps dev_1 live after the floor, re-signed by a
+    // key other than the marked identity's, under either identity key.
+    const kept: PqDeviceListEntry = {
+      ...(account.entries[3] as PqDeviceListEntry),
+      devices: [
+        ...(account.entries[3] as PqDeviceListEntry).devices,
+        (account.entries[2] as PqDeviceListEntry).devices.find(
+          (d) => d.deviceId === 'dev_1'
+        )!
+      ],
+      revoked: []
+    };
+    const forged = [
+      ...account.chain.slice(0, 3),
+      await signPqDeviceListEntry(next.signer, kept)
+    ];
+    const atRemoval = await account.verify(account.chain.slice(0, 4));
+    for (const previousList of [
+      previousOf(forged),
+      {
+        identityKey: next.raw,
+        identityMlDsaPublicKey: next.mlDsa.publicKey,
+        chain: forged
+      }
+    ]) {
+      for (const pin of [list.pin, atRemoval.pin]) {
+        await rejectsWith(
+          next.verify({
+            marker,
+            markedIdentityPin: pin,
+            replacement: { ...transition, previousList }
+          }),
+          'chain-broken'
+        );
+      }
+    }
+    // The authentic chain through the pin, with a live signer, verifies.
+    await expect(
+      next.verify({
+        marker,
+        markedIdentityPin: list.pin,
+        replacement: await identityTransition(
+          account,
+          next,
+          account.dev0,
+          account.chain
+        )
+      })
+    ).resolves.toMatchObject({ marker: { identityKeyHash: next.keyHash } });
+  });
+
+  it('copies the previous list before the first await', async () => {
+    const next = await newIdentity('b');
+    const transition = await identityTransition(account, next, account.dev0);
+    const chain = account.chain.map(({ entry, signature }) => ({
+      entry: copyBytes(entry),
+      signature: copyBytes(signature)
+    }));
+    const identityKey = copyBytes(account.identityRaw);
+    const identityMlDsaPublicKey = copyBytes(account.identityMlDsa.publicKey);
+    const pending = next.verify({
+      marker: list.marker!,
+      markedIdentityPin: list.pin,
+      replacement: {
+        ...transition,
+        previousList: { identityKey, identityMlDsaPublicKey, chain }
+      }
+    });
+    structuredClone(null, {
+      transfer: [
+        identityKey.buffer,
+        identityMlDsaPublicKey.buffer,
+        ...chain.flatMap(({ entry, signature }) => [
+          entry.buffer,
+          signature.buffer
+        ])
+      ]
+    });
+    expect(chain[0]!.entry.byteLength).toBe(0);
+    await expect(pending).resolves.toMatchObject({
+      marker: { identityKeyHash: next.keyHash }
+    });
   });
 
   it('reads a replacement proof only when the identity changed, within fixed ceilings', async () => {

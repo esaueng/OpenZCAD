@@ -93,8 +93,9 @@ export {
   type PqIdentityReplacement,
   type PqKeyAlgorithm,
   type PqKeyAnnouncement,
-  type PqMarkedIdentityState,
   type PqListedDevice,
+  type PqMarkedIdentityState,
+  type PqPreviousDeviceList,
   type PqUnlockTarget,
   type VerifiedPqDeviceList,
   type VerifyPqDeviceListOptions

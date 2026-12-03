@@ -1083,11 +1083,22 @@ export interface PqIdentityReplacement {
     readonly mlDsaPublicKey: Uint8Array;
   };
   /**
-   * For a device signer: a verified list of the marked identity that
-   * extends the marked floor and this client's trusted pin of it, in which
-   * the signer is live with certified post-quantum keys.
+   * For a device signer: the marked identity's device list as raw signed
+   * data, the input `verifyPqDeviceList` takes, never a verified result.
+   * The check verifies it itself, under the marked identity, and reads the
+   * signer's status from that result.
    */
-  readonly previousList?: VerifiedPqDeviceList;
+  readonly previousList?: PqPreviousDeviceList;
+}
+
+/** The marked identity's device list, as fetched: untrusted. */
+export interface PqPreviousDeviceList {
+  /** The marked identity's raw ECDSA public key (65 bytes). */
+  readonly identityKey: Uint8Array;
+  /** The marked identity's ML-DSA-65 public key (1952 bytes). */
+  readonly identityMlDsaPublicKey: Uint8Array;
+  /** Its signed entries from the first. */
+  readonly chain: readonly SignedDeviceListEntry[];
 }
 
 /**
@@ -1101,8 +1112,8 @@ export interface PqMarkedIdentityState {
    * nothing about how fresh a list is, so without the pin a server could
    * show the prefix ending at the floor, before a later entry that revoked
    * the signer. A device-signed transition is accepted only when
-   * `previousList` contains the pinned entry, so the signer is live at a
-   * head at or after it. Without a pin only the marked identity itself may
+   * `previousList` verifies through the pinned entry, so the signer is live
+   * at a head at or after it. Without a pin only the marked identity itself may
    * sign; the user re-verifies the account out of band otherwise.
    */
   readonly pin?: DeviceListPin;
@@ -1121,7 +1132,49 @@ interface CapturedProof {
   readonly signature: Bytes;
   readonly ecdsaPublicKey: unknown;
   readonly mlDsaPublicKey: unknown;
-  readonly previousList: unknown;
+  readonly previousList: CapturedPreviousList | undefined;
+}
+
+/** A previous list's caller bytes, copied before the first await. */
+interface CapturedPreviousList {
+  readonly identityKey: Bytes;
+  readonly identityMlDsaPublicKey: Bytes;
+  readonly chain: SignedDeviceListEntry[];
+}
+
+/** Copies an untrusted previous list within the device-list limits. */
+function capturePreviousList(value: unknown): CapturedPreviousList {
+  if (value === null || typeof value !== 'object') {
+    throw new E2eeError('invalid-argument', 'Not a device list');
+  }
+  const { identityKey, identityMlDsaPublicKey, chain } =
+    value as PqPreviousDeviceList;
+  // A verified result is not a signed list: it has no chain to verify.
+  if (!Array.isArray(chain)) {
+    throw new E2eeError('invalid-argument', 'Not a signed device list');
+  }
+  if (chain.length === 0) broken('Device list is empty');
+  if (chain.length > MAX_DEVICE_LIST_ENTRIES) {
+    throw new E2eeError(
+      'limit-exceeded',
+      `A device list holds at most ${MAX_DEVICE_LIST_ENTRIES} entries`
+    );
+  }
+  return {
+    identityKey: snapshotBytes(
+      identityKey,
+      'Identity key',
+      P256_PUBLIC_KEY_BYTES,
+      'malformed'
+    ),
+    identityMlDsaPublicKey: snapshotBytes(
+      identityMlDsaPublicKey,
+      'ML-DSA public key',
+      ML_DSA_65_PUBLIC_KEY_BYTES,
+      'malformed'
+    ),
+    chain: captureSignedEntries(chain)
+  };
 }
 
 /** A captured proof, or why it could not be read. */
@@ -1190,7 +1243,10 @@ function captureReplacement(
                 'malformed'
               )
             : mlDsa,
-        previousList
+        previousList:
+          previousList === undefined
+            ? undefined
+            : capturePreviousList(previousList)
       }
     };
   } catch (error) {
@@ -1215,7 +1271,8 @@ function snapshotPin(pin: DeviceListPin): DeviceListPin {
  * signed under the marked floor (`verifyIdentityTransitionForFloor`), that
  * replaces the marked identity and names this list's first entry, identity
  * key and identity ML-DSA key. Its signer is the marked identity pair or,
- * with `previousList` (a list of the marked identity that passes the marker
+ * with `previousList` (the marked identity's raw signed list, verified here
+ * under the marker's identity and the trusted pin: it must pass the marker
  * check) and the trusted `pin` of the marked identity, a device live with
  * certified post-quantum keys at that list's head, which must contain the
  * pinned entry. Without a trusted pin a device-signed transition is
@@ -1294,8 +1351,8 @@ async function checkCapturedReplacement(
   if (statement[3] === IDENTITY_TRANSITION_VERSION_2) {
     const named = decodeHybridIdentityTransition(statement);
     if (named.signer === 'device') {
-      const previous = proof.previousList as VerifiedPqDeviceList | undefined;
-      if (previous === null || typeof previous !== 'object') {
+      const raw = proof.previousList;
+      if (!raw) {
         broken("A device-signed transition needs the marked identity's list");
       }
       if (!pin) {
@@ -1303,17 +1360,30 @@ async function checkCapturedReplacement(
           "A device-signed transition needs this client's pin of the marked identity"
         );
       }
-      checkPqFloorMarker(previous, own);
-      // The list must reach at least as far as this client has seen, or a
-      // server could show a prefix from before the signer's revocation.
-      const pinned = previous.entries[pin.sequence];
+      // The list is server data: verify it here, under the marked identity
+      // (its key and ML-DSA key hashes, the marked floor) and through the
+      // trusted pin, so the signer is live at a head at or after what this
+      // client has seen, and read the signer only from this result.
+      let previous: VerifiedPqDeviceList;
+      try {
+        previous = await verifyPqDeviceList(raw.identityKey, raw.chain, {
+          identityMlDsaPublicKey: raw.identityMlDsaPublicKey,
+          pin,
+          marker: own
+        });
+      } catch (cause) {
+        throw new E2eeError(
+          'chain-broken',
+          "The marked identity's list does not verify through this client's pin",
+          { cause }
+        );
+      }
       if (
-        !equalBytes(pin.identityKeyHash, own.identityKeyHash) ||
-        !pinned ||
-        pinned.entry.sequence !== pin.sequence ||
-        !equalBytes(pinned.hash, pin.entryHash)
+        !equalBytes(previous.identityKeyHash, own.identityKeyHash) ||
+        !previous.identityMlDsaKeyHash ||
+        !equalBytes(previous.identityMlDsaKeyHash, own.identityMlDsaKeyHash)
       ) {
-        broken("The marked identity's list does not extend this client's pin");
+        broken("The list shown is not the marked identity's");
       }
       let device: PqDeviceRecord & { readonly pq: PqDeviceKeyHashes };
       try {

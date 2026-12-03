@@ -704,8 +704,12 @@ verified by `verifyIdentityTransitionForFloor` against the marker, that
 names the list's identity key, its ML-DSA key hash and its first entry's
 hash, which must be a floor. It is signed by the marked identity pair, or
 by a device that is live with certified post-quantum keys at the head of
-`previousList`, a list of the marked identity that passes the marker check
-and contains the pinned entry. The marker says nothing about freshness, so
+the marked identity's list. `previousList` (`PqPreviousDeviceList`)
+carries that list as raw signed data, `{ identityKey,
+identityMlDsaPublicKey, chain }`, never a verified result: the check
+verifies it itself with `verifyPqDeviceList`, through the trusted pin and
+under the marker (the same user, identity key hash, ML-DSA key hash and
+floor), and reads the signer's status only from that result. The marker says nothing about freshness, so
 without the pin a server could show the prefix ending at the floor, before
 the entry that revoked the signing device. A device-signed transition with
 no pin is therefore refused, and the user re-verifies the account out of
@@ -718,7 +722,8 @@ Trusted and untrusted inputs stay apart. The marker and the pin
 client's own persisted state; the proof is untrusted, usually from the
 server, and carries no pin (a `pin` field on it is ignored). The proof is
 read once, before the first await: its transition statement (1 KiB),
-signature (4 KiB) and keys (65 and 1952 bytes) are checked against fixed
+signature (4 KiB), keys (65 and 1952 bytes) and previous list (the
+device-list entry, count and size limits) are checked against fixed
 ceilings and then copied. It is decoded and checked only on an identity
 change, so a proof that cannot be read (a throwing getter, wrong types, an
 oversized field) never affects a list of the marked identity; on an
