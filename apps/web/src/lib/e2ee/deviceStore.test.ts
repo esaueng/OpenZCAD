@@ -464,6 +464,64 @@ describe('deleting the device record (#2619 review 4)', () => {
     }
   });
 
+  /** Settles within `ms`, or reports that it never did. */
+  const within = <T>(promise: Promise<T>, ms = 1000) =>
+    Promise.race([
+      promise.then(() => 'settled' as const),
+      new Promise<'stalled'>((resolve) =>
+        setTimeout(() => resolve('stalled'), ms)
+      )
+    ]);
+
+  it('signs out while the post-quantum database never opens (#2619 final 4)', async () => {
+    // An upgrade blocked by another tab: the open never settles.
+    vi.doMock('./pqKeyStore', () => ({
+      pqKeyStore: () => ({ deleteKeys: () => new Promise<void>(() => {}) })
+    }));
+    try {
+      const { indexedDbDeviceStore } = await import('./deviceStore');
+      const store = indexedDbDeviceStore();
+      await store.getOrCreateDevice(await storedDevice());
+      expect(await within(store.deleteDevice(USER), 5000)).toBe('settled');
+      expect(await store.loadDevice(USER)).toBeNull();
+      const { allowKeySession, getKeySessionRevision } =
+        await import('./keySession');
+      allowKeySession(getKeySessionRevision());
+      await store.getOrCreateDevice(await storedDevice());
+      // One tab: the device lock is held for the sign-out's duration.
+      vi.stubGlobal('navigator', {
+        ...navigator,
+        locks: {
+          request: (
+            _name: string,
+            _options: unknown,
+            run: () => Promise<unknown>
+          ) => run()
+        }
+      });
+      const { signOutAfterSaving } = await import('./signOut');
+      let revoked = false;
+      expect(
+        await within(
+          signOutAfterSaving({
+            userId: USER,
+            keepDevice: false,
+            isCurrentSession: () => true,
+            savePending: async () => {},
+            revokeSession: async () => {
+              revoked = true;
+            }
+          }),
+          5000
+        )
+      ).toBe('settled');
+      expect(revoked).toBe(true);
+      expect(await store.loadDevice(USER)).toBeNull();
+    } finally {
+      vi.doUnmock('./pqKeyStore');
+    }
+  });
+
   it('deletes the post-quantum keys only once the record is gone (#2619 re-check 5)', async () => {
     const seen: (StoredDevice | null)[] = [];
     vi.doMock('./pqKeyStore', () => ({

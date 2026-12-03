@@ -401,6 +401,21 @@ async function inStore<T>(
   return result;
 }
 
+/** How long a device deletion waits for its post-quantum keys to go. */
+const PQ_CLEANUP_BUDGET_MS = 1500;
+
+/** Waits for `work` up to `ms`, ignoring its outcome either way. */
+async function settleWithin(work: Promise<unknown>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    work.catch(() => undefined),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, ms);
+    })
+  ]);
+  clearTimeout(timer);
+}
+
 export function indexedDbDeviceStore(): DeviceKeyStore {
   return {
     loadDevice: async (userId) =>
@@ -466,15 +481,20 @@ export function indexedDbDeviceStore(): DeviceKeyStore {
       // it, account erasure, "Forget this device") ends here. The record
       // goes first and never waits on the post-quantum database (ADR-024):
       // a failed deletion keeps the record with its keys, so the caller can
-      // retry. Its PQ keys follow, best effort. A record left there names a
-      // device that no longer exists and opens nothing without its ECDH and
-      // ECDSA halves; the account's next device replaces it
+      // retry. Its PQ keys follow, best effort and for a bounded time: an
+      // open another tab blocks may never settle, and sign-out waits on
+      // this under the device lock. A record left there names a device that
+      // no longer exists and opens nothing without its ECDH and ECDSA
+      // halves; the account's next device replaces it
       // (`getOrCreatePqDeviceKeys` matches the device and its signing key),
       // and the next deletion removes it.
       await inStore(DEVICES, 'readwrite', (s) => s.delete(userId));
-      await import('./pqKeyStore')
-        .then(({ pqKeyStore }) => pqKeyStore().deleteKeys(userId))
-        .catch(() => undefined);
+      await settleWithin(
+        import('./pqKeyStore').then(({ pqKeyStore }) =>
+          pqKeyStore().deleteKeys(userId)
+        ),
+        PQ_CLEANUP_BUDGET_MS
+      );
     },
     discardCandidate: async () => {},
     clearApprovalIfCurrent: async (userId, approvalId) => {
