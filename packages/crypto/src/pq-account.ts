@@ -20,6 +20,7 @@ import type { KeyMaterial } from './primitives';
 import {
   MAX_PRIVATE_KEY_BYTES,
   isUnlockTargetKeyV2,
+  snapshotContext,
   unwrapKey,
   wrapKey,
   type WrapContext
@@ -39,13 +40,22 @@ export interface UnlockTargetPrivateKeysV2 {
   readonly mlKemSeed: Uint8Array;
 }
 
-function checkV2Context(context: UnlockTargetKeyV2Context): void {
-  if (!isUnlockTargetKeyV2(context)) {
+/**
+ * The caller's context, copied once and checked as copied: the same copy
+ * goes to the wrap, so a field the copy drops (a non-enumerable `version`,
+ * say) cannot pass the check and then turn the wrap into version 1.
+ */
+function snapshotV2Context(
+  context: UnlockTargetKeyV2Context
+): UnlockTargetKeyV2Context {
+  const own = snapshotContext(context);
+  if (!isUnlockTargetKeyV2(own)) {
     throw new E2eeError(
       'invalid-argument',
       'Expected an unlock-target-key version 2 context'
     );
   }
+  return own;
 }
 
 /**
@@ -61,7 +71,7 @@ export async function wrapUnlockTargetKeyV2(
   context: UnlockTargetKeyV2Context
 ): Promise<Bytes> {
   // Copy every caller value before the first await.
-  checkV2Context(context);
+  const own = snapshotV2Context(context);
   const seed = snapshotMlKemSeed(keys?.mlKemSeed);
   const pkcs8 = snapshotBytes(
     keys?.ecdhPrivateKey,
@@ -75,8 +85,8 @@ export async function wrapUnlockTargetKeyV2(
   seed.fill(0);
   pkcs8.fill(0);
   try {
-    // `wrapKey` copies the secret and the context before its first await.
-    return await wrapKey(secret, plaintext, context);
+    // `wrapKey` copies the secret before its first await.
+    return await wrapKey(secret, plaintext, own);
   } finally {
     plaintext.fill(0);
   }
@@ -92,8 +102,8 @@ export async function unwrapUnlockTargetKeyV2(
   wrapped: Uint8Array,
   context: UnlockTargetKeyV2Context
 ): Promise<{ readonly ecdhPrivateKey: Bytes; readonly mlKemSeed: Bytes }> {
-  checkV2Context(context);
-  const opened = await unwrapKey(secret, wrapped, context);
+  const own = snapshotV2Context(context);
+  const opened = await unwrapKey(secret, wrapped, own);
   try {
     return {
       mlKemSeed: copyBytes(opened.subarray(0, ML_KEM_768_SEED_BYTES)),

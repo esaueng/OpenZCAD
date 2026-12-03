@@ -222,6 +222,47 @@ describe('hybrid contacts lists under a PQ floor', () => {
         })
       )
     ).toBe('authentication-failed');
+    // A truncated hybrid signature in the prefix a store skips is refused
+    // as a full read refuses it, before or after the floor head.
+    for (const index of [0, 2]) {
+      const signed =
+        index === 0
+          ? await signContactsEntryHybrid(
+              identity.signer,
+              decodeContactsEntry(chain[0]!.entry)
+            )
+          : chain[2]!;
+      const truncated = chain.slice();
+      truncated[index] = {
+        entry: chain[index]!.entry,
+        signature: signed.signature.subarray(0, 65)
+      };
+      for (const signaturesFrom of [0, 4]) {
+        expect(
+          await code(
+            verifyContactsListHybrid(identity.keys, truncated, {
+              floor,
+              signaturesFrom
+            })
+          ),
+          `entry ${index}, signaturesFrom ${signaturesFrom}`
+        ).toBe('malformed');
+      }
+    }
+    // So is a truncated version 1 signature before the floor head.
+    const shortV1 = chain.slice();
+    shortV1[0] = {
+      entry: chain[0]!.entry,
+      signature: chain[0]!.signature.subarray(0, 64)
+    };
+    expect(
+      await code(
+        verifyContactsListHybrid(identity.keys, shortV1, {
+          floor,
+          signaturesFrom: 4
+        })
+      )
+    ).toBe('malformed');
     // An unknown signature version after the floor is a newer format.
     const v3 = chain.slice();
     const signature = chain[2]!.signature.slice();
@@ -527,6 +568,23 @@ describe('hybrid sealed contacts lists under a PQ floor', () => {
         })
       )
     ).toBe('authentication-failed');
+    // The Worker's append check refuses a truncated record signature in
+    // the stored prefix it skips, as a full read does.
+    const shortPrefix = chain.slice();
+    shortPrefix[3] = {
+      entry: chain[3]!.entry,
+      signature: chain[3]!.signature.subarray(0, 100)
+    };
+    for (const signaturesFrom of [0, 4]) {
+      expect(
+        await code(
+          verifySealedContactsChainHybrid(identity.keys, shortPrefix, {
+            floor,
+            signaturesFrom
+          })
+        )
+      ).toBe('malformed');
+    }
     // A hybrid record with its ML-DSA half stripped.
     const stripped = chain.slice();
     stripped[3] = {

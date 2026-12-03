@@ -300,6 +300,35 @@ describe('unlock-target-key version 2', () => {
     );
   });
 
+  it('checks the context it wraps with, so a non-enumerable version cannot turn it into version 1', async () => {
+    const secret = generateSymmetricKey();
+    // A genuine version 1 wrap: 138 bytes of PKCS #8.
+    const v1 = await wrapKey(secret, patternBytes(138, 3), V1_CONTEXT);
+    // Version 2 to a property read, version 1 to a copy.
+    const hidden = { ...V1_CONTEXT } as Record<string, unknown>;
+    for (const [name, value] of Object.entries({
+      version: 2,
+      identityMlDsaKeyHash: hex(0x30),
+      floorEntryHash: hex(0x50)
+    })) {
+      Object.defineProperty(hidden, name, { value, enumerable: false });
+    }
+    const context = hidden as unknown as UnlockTargetKeyV2Context;
+    expect(context.version).toBe(2);
+    await rejectsWith(
+      unwrapUnlockTargetKeyV2(secret, v1, context),
+      'invalid-argument'
+    );
+    await rejectsWith(
+      wrapUnlockTargetKeyV2(
+        secret,
+        { ecdhPrivateKey: patternBytes(138), mlKemSeed: patternBytes(64) },
+        context
+      ),
+      'invalid-argument'
+    );
+  });
+
   it('copies the caller halves before the first await', async () => {
     const secret = generateSymmetricKey();
     const pkcs8 = patternBytes(138, 7);

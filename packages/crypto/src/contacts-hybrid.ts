@@ -37,6 +37,7 @@ import { statementValid, verifyingKey } from './devices';
 import { E2eeError } from './errors';
 import { HASH_BYTES } from './header';
 import {
+  HYBRID_SIGNATURE_BYTES,
   HYBRID_SIGNATURE_VERSION,
   signHybrid,
   verifyHybrid,
@@ -47,6 +48,8 @@ import { snapshotMlDsaPublicKey, snapshotMlDsaSeed } from './ml-dsa';
 
 /** The version byte of a statement signature from before the floor. */
 const VERSION_1_SIGNATURE = 1;
+/** `u8 1 | 64-byte r ‖ s`. */
+const VERSION_1_SIGNATURE_BYTES = 65;
 
 /** A copy of a floor binding, checked before the first await. */
 function snapshotFloor(floor: ContactsFloor): ContactsFloor {
@@ -87,23 +90,33 @@ function admitUnderFloor(
   index: number,
   signature: Bytes
 ): void {
-  const last = floor.head === null ? -1 : floor.head.sequence;
-  if (index <= last) return;
   if (signature.byteLength === 0) {
     throw new E2eeError('malformed', `${kind} signature is empty`);
   }
-  if (signature[0] === VERSION_1_SIGNATURE) {
+  const last = floor.head === null ? -1 : floor.head.sequence;
+  if (signature[0] === VERSION_1_SIGNATURE && index > last) {
     // What a forger of ECDSA alone could produce: refused after the floor.
     throw new E2eeError(
       'authentication-failed',
       `${kind} entry ${index} follows the post-quantum floor but has a version 1 signature`
     );
   }
-  if (signature[0] !== HYBRID_SIGNATURE_VERSION) {
+  const length =
+    signature[0] === VERSION_1_SIGNATURE
+      ? VERSION_1_SIGNATURE_BYTES
+      : signature[0] === HYBRID_SIGNATURE_VERSION
+        ? HYBRID_SIGNATURE_BYTES
+        : undefined;
+  if (length === undefined) {
     throw new E2eeError(
       'unsupported-version',
       `${kind} signature version ${signature[0]} is not supported`
     );
+  }
+  // Every index, including a prefix whose signatures a store skips, so a
+  // list a store accepts is one a full read accepts too.
+  if (signature.byteLength !== length) {
+    throw new E2eeError('malformed', `${kind} signature has the wrong length`);
   }
 }
 

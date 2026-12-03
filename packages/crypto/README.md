@@ -692,8 +692,10 @@ innerEntryHash } | null }`. It names the head of the inner entry chain
     exactly what a forger of ECDSA alone could write. An unknown version
     is `unsupported-version`.
   - A sealed record's sequence is its entry's, so the Worker applies the
-    same rule to records it cannot open. The rule also applies to the
-    prefix that `signaturesFrom` skips.
+    same rule to records it cannot open. The rule, and each signature's
+    exact length for its version, also apply to the prefix that
+    `signaturesFrom` skips, so a list a store accepts is one a full read
+    accepts too.
   - The list must contain the floor's head. A list that ends before it, or
     whose entry at that sequence has another hash, is `chain-broken`.
     Without the account key, `verifySealedContactsChainHybrid` checks only
