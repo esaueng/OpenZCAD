@@ -241,7 +241,8 @@ entropy, so no password-hashing library is needed either.
 [post-quantum migration](#amendment-2026-12-02-post-quantum-migration)
 specifies the hybrid seal and hybrid signatures outside MLS, and adds
 `@noble/post-quantum` as a runtime dependency until WebCrypto ships ML-KEM
-and ML-DSA. Post-quantum MLS is proposed there and not approved.)
+and ML-DSA. Post-quantum MLS is specified there as stage (c), which the
+owner approved on 2026-12-03.)
 
 ### Unlock and devices
 
@@ -1226,8 +1227,10 @@ mandatory-to-implement X25519/Ed25519 suite (0x0001) is the fallback if a
 library's P-256 path is weaker.
 
 (Amended 2026-12-02: moving projects to an ML-KEM-768 + P-256 hybrid suite
-by ReInit is proposed, not approved; see the
-[post-quantum migration](#amendment-2026-12-02-post-quantum-migration).)
+by ReInit is stage (c) of the
+[post-quantum migration](#amendment-2026-12-02-post-quantum-migration),
+approved by the owner on 2026-12-03; see
+[Stage (c): post-quantum MLS](#stage-c-post-quantum-mls).)
 
 ### Decision
 
@@ -2493,9 +2496,10 @@ Owner decisions recorded here are marked **DECIDED (owner, 2026-12-02)**.
     a PQ MLS suite, a group transition or a change to how members process
     MLS messages.
 
-- **Proposed, NOT approved: stage (c).** Everything that touches MLS groups
-  is in
-  [Stage (c): post-quantum MLS — proposed, NOT approved](#stage-c-post-quantum-mls--proposed-not-approved).
+- **APPROVED (owner, 2026-12-03): stage (c).** Everything that touches MLS
+  groups is in [Stage (c): post-quantum MLS](#stage-c-post-quantum-mls), as
+  specified by
+  [Amendment 2026-12-03: post-quantum MLS](#amendment-2026-12-03-post-quantum-mls).
   That includes:
   - hybrid forms of every project-scoped signed record (the statement
     partition, below);
@@ -2506,9 +2510,10 @@ Owner decisions recorded here are marked **DECIDED (owner, 2026-12-02)**.
   - the refusal of proposals by reference;
   - share-key rotation tied to the transition.
 
-  That text is the working design. It has open issues, and it needs the MLS
-  spike and a **follow-up amendment with its own independent review**
-  before any implementation.
+  That text is the working design. The follow-up amendment, which had its
+  own independent review, specifies it and governs where they differ. The
+  owner accepted it on 2026-12-03. Each implementation PR gets its own
+  independent review, and each migration its own authorization.
 
 - **Stages (d) and (e)**, the account-level deletion of Seal 1 records and
   the retirement of version 1 writes for account-scoped formats, are specified
@@ -2950,7 +2955,7 @@ append it does the following:
    - From the switch on, no project epoch key or rejoin PSK is wrapped
      under an account key that has a Seal 1 copy. `wrapEpochKeys` refuses
      that case. This protects only the wrap. The key inside it is still a
-     classical MLS exporter secret until stage (c), which is not approved.
+     classical MLS exporter secret until stage (c) ships.
 4. It seals the identity ECDSA key (`identity-key`) and its ML-DSA seed
    (`identity-pq-key`) with Seal 2 to each migrated target.
 
@@ -2981,8 +2986,7 @@ append it does the following:
   - Commits, SelfRemoves, leaf certifications and authority statements
     stay classically signed, and so do all project-scoped records:
     versions, key archives, share-link and invitation statements.
-  - Both stay classical until stage (c), which is proposed and not
-    approved.
+  - Both stay classical until stage (c) ships.
 - Settings › Encryption says exactly this for a switched account: account
   keys and the account's own signed records are post-quantum, and project
   content, project records and membership changes are not yet. No project is shown as post-quantum.
@@ -3412,7 +3416,7 @@ own device that was offline at the switch, or to a contact.
 | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | a     | **Approved (owner, 2026-12-02).** ML-KEM-768 behind its interface, the Seal 2 reader and writer (no caller until stage b), `@noble/post-quantum` 0.7.1, the `@openzcad/crypto/post-quantum` entry, ACVP and pinned Seal 2 vectors (PR #2583)                                                                                                                                                                                                 | No user: nothing calls it, and no format is written                                                  |
 | b     | **Proposed — design settled in implementation PRs**; ships only after the five open issues close. ML-DSA-65, desktop crates, hybrid-signature verifiers, device-list version 4, PQ key announcements; per-account switch: PQ keys on every device and on each migrated credential, the PQ floor, identity extension and account-key rotation, Seal-2-only delivery, the historical passkey unlock, hybrid-only new account-scoped signatures | Each account, when its owner unlocks with a credential                                               |
-| c     | **Proposed, not approved.** MLS-group signatures, the shared-group PQ MLS transition by ReInit, and share-key rotation; needs the spike and a follow-up amendment with its own review                                                                                                                                                                                                                                                        | Each project, once all its members switched, its cut-off passed or its owner moved it early          |
+| c     | **Approved (owner, 2026-12-03)** by the follow-up amendment of 2026-12-03. MLS-group signatures, the shared-group PQ MLS transition by ReInit, and share-key rotation; each implementation PR gets its own review                                                                                                                                                                                                                            | Each project, once all its members switched, its cut-off passed or its owner moved it early          |
 | d     | Specified, not yet approved. Per-account deletion of Seal 1 records; deleting P-256 MLS state (old groups, KeyPackages, leaf records) waits for stage (c). Symmetric archive chains (`previous-account-key`, `archived-project-key`, project-key wraps under old account keys) are kept                                                                                                                                                      | Each account, after its credential and recovery-test conditions and a grace period (default 30 days) |
 | e     | Specified, not yet approved. Clients and the Worker refuse version 1 writes of account-scoped formats for every account; project-scoped and MLS formats follow stage (c)                                                                                                                                                                                                                                                                     | Released once the switch has shipped long enough; reading old data is unaffected                     |
 
@@ -3430,7 +3434,7 @@ own device that was offline at the switch, or to a contact.
     signatures (device lists, identity statements, approval grants,
     revocation cutoffs, contacts) are post-quantum protected. **Project
     content, project-scoped signed records and MLS membership changes
-    remain classical** until stage (c), which is proposed and not approved.
+    remain classical** until stage (c) ships.
     - A harvester of MLS handshakes can derive every project's epoch keys.
     - A future quantum forger could sign, as a member: versions, key
       archives, share-link and invitation statements, Commits,
@@ -3527,22 +3531,26 @@ own device that was offline at the switch, or to a contact.
   ML-DSA-65 and for any WebCrypto backend.
 - One test per open issue for stage (b), in the PR that closes it.
 
-### Stage (c): post-quantum MLS — proposed, NOT approved
+### Stage (c): post-quantum MLS
 
-**Status.** Nothing in this section is approved for implementation. It is
-the working design for moving project content and MLS membership changes
-to post-quantum protection. It was shaped by three review rounds and still
-has open issues (Open issues, below).
+**Status.** This section is the working design for moving project content
+and MLS membership changes to post-quantum protection. It was shaped by
+three review rounds, the MLS spike and the owner's decisions.
+[Amendment 2026-12-03: post-quantum MLS](#amendment-2026-12-03-post-quantum-mls) specifies it, resolves its open issues and
+governs where the two differ. The owner accepted that amendment on
+2026-12-03, which approves stage (c) for implementation in the amendment's
+delivery order.
 
-- It needs the MLS spike (Open before stage (c), below). The spike ran
+- It needed the MLS spike (Open before stage (c), below). The spike ran
   on 2026-12-03 (Spike outcomes, below). The owner decided the library,
   the ReInit route and the size approach (Stage (c) decisions, below).
-  Safari and WKWebView remain open.
-- It needs a **follow-up amendment with its own independent review**.
-- No stage (c) code, format, Worker route or migration starts before
-  that amendment is accepted.
-- Until then, project content and MLS membership changes stay classical
-  for every account (What the switch protects, above).
+  Safari and WKWebView remain open as a release gate.
+- It needed a **follow-up amendment with its own independent review**.
+  That amendment had one and was accepted by the owner on 2026-12-03.
+- Each implementation PR still gets its own independent review, and each
+  migration its own authorization.
+- Until stage (c) ships, project content and MLS membership changes stay
+  classical for every account (What the switch protects, above).
 
 **Library survey** (2026-12-02, from crate and repository source, the IETF
 datatracker and IANA):
@@ -3582,7 +3590,8 @@ datatracker and IANA):
   - No hybrid (ML-DSA plus classical) signature suite for MLS exists in a
     draft or in an implementation.
 
-**Proposed library choice.**
+**Library choice** (decided by the owner on 2026-12-03, Stage (c)
+decisions, below).
 
 - Stay on `mls-rs`, upgraded in a reviewed bump.
 - Add a provider that wraps `mls-rs-crypto-rustcrypto` and replaces its
@@ -3604,7 +3613,7 @@ datatracker and IANA):
 - The aws-lc provider is not adopted. Its native C build for this WASM
   target is unqualified, and its only hybrid uses X25519.
 
-**Project-scoped and MLS-group signatures (proposed).** These were
+**Project-scoped and MLS-group signatures.** These were
 drafted with Hybrid signatures above and moved here. Each needs an
 authenticated boundary against its signer's floor before it can be made
 hybrid-only:
@@ -3969,7 +3978,7 @@ root.keyEpochBase` and counts MLS epochs from `keyEpochBase`
    - Two competing transitions are resolved by the delivery service's
      epoch order, as Commits are today.
 
-**Per-project state (proposed).**
+**Per-project state.**
 
 - Until a project transitions, it shows a **"not yet post-quantum"**
   state. The state appears in the project's encryption details and in the
@@ -4289,8 +4298,7 @@ committed WASM package, Worker route, migration or flag.
 
 **Stage (c) decisions — DECIDED (owner, 2026-12-03).** These settle the
 questions the spike left to the owner. They are inputs to the follow-up
-amendment. They do not approve stage (c), which stays proposed and NOT
-approved until that amendment is reviewed and accepted.
+amendment, which the owner accepted on 2026-12-03.
 
 - **Library.** Stay on mls-rs, bumped to 0.58.0, with the rust-hpke-based
   `MLKEM768-P256` provider on private-use suite 0xF002. `hpke` 0.15.2,
@@ -4338,9 +4346,9 @@ one:
    (`policy.rs` ~319, `projectSessions.ts` ~874).
 
 **Proposed resolutions for open issues 1–3 (spike, 2026-12-03).** These
-are **proposals for the follow-up amendment, not decisions**. None is
-approved, and the amendment's own review may replace any of them. Issues 4
-and 5 remain open.
+were the spike's proposals for the follow-up amendment. The amendment's
+reviewed resolutions of all five issues (Resolutions of the third-round
+open issues, in the amendment) supersede them.
 
 1. **SelfRemove floor ordering (proposal).**
    - The account's floor-positions statement also lists, per project, the
@@ -4426,8 +4434,8 @@ and 5 remain open.
      there. Manifest verification needs the same historical rule: certified
      at the transition's key epoch, not now.
 
-**Required tests (stage c, proposed).** These carry over to the
-follow-up amendment:
+**Required tests (stage c).** These carry over to the follow-up
+amendment, which adds more:
 
 - An **offline member** across a project transition: it returns after
   several epochs, processes the ReInit and joins by its Welcome, with
@@ -4487,6 +4495,481 @@ dependency.
 - Each stage (b) implementation PR gets its own independent review, and
   the exact pinned `ml-dsa` and desktop `ml-kem` versions join the outside
   review's scope.
-- Stage (c) is not covered. It needs its own follow-up amendment and its
-  own independent review, including the pinned `mls-rs` version and the
-  PQ provider.
+- Stage (c) is covered by its own follow-up amendment
+  ([Amendment 2026-12-03: post-quantum MLS](#amendment-2026-12-03-post-quantum-mls)),
+  which had its own independent review. Its Review section lists what it
+  adds to the outside review's scope.
+
+## Amendment 2026-12-03: post-quantum MLS
+
+This is the follow-up amendment that
+[Stage (c): post-quantum MLS](#stage-c-post-quantum-mls)
+requires before any stage (c) implementation. It turns that working design
+into a specification. It uses the stage (c) spike (Spike outcomes, in that
+section) and the owner's decisions of 2026-12-03 (Stage (c) decisions, in
+that section). Where this amendment and the working design differ, this
+amendment governs.
+
+### Status
+
+- **ACCEPTED (owner, 2026-12-03)**, after its independent review (PR
+  #2610). This approves the design below and the implementation order under
+  Delivery. Until stage (c) ships, project content and MLS membership
+  changes stay classical for every account.
+- Each implementation PR still gets its own independent review, and every
+  migration still needs its own authorization.
+- **Safari and WKWebView remain open as a release gate.** The provider has
+  run in Node, Chromium and WebKit, not in Safari or the desktop shell.
+  Stage (c) does not ship until it has. When that run happens is the
+  owner's call. The `apple-silicon` workflow is not dispatched for it
+  unasked.
+- **The account-erasure replay rule** is defined in the implementation
+  step that adds superseded-leaf evidence (Delivery step 7). Erasure
+  already breaks replay past an erased account's leaves, and this
+  amendment does not change that (Resolutions of the third-round open
+  issues, item 5, below).
+
+### Library, patch and dependencies
+
+- **mls-rs 0.58.0** with `mls-rs-crypto-rustcrypto` 0.24.0 and
+  `mls-rs-codec` 0.7.1, all pinned exactly (`=`). The spike built the
+  production crate against them with no source change. The bump lands
+  first, on its own, for the classical suite only.
+- **The ReInit member-count patch** — DECIDED (owner, 2026-12-03).
+  - mls-rs refuses a ReInit whose old tree has an interior blank leaf
+    (`NotASubgroup`, Spike outcomes item 2). The fix compares member
+    counts instead of node-vector lengths.
+  - It is offered upstream as
+    [awslabs/mls-rs#424](https://github.com/awslabs/mls-rs/pull/424), with
+    a regression test that fails without it.
+  - Until a release contains it, `packages/mls/crate/Cargo.toml` takes
+    mls-rs from a fork through `[patch.crates-io]`, pinned to one commit:
+    `petertoday/mls-rs` at `081ba1345451bb7ce37a2dddd54a2f7f7fd350f8`,
+    which is the 0.58.0 tag plus that one commit (branch
+    `v0.58.0-reinit-member-count`). `Cargo.lock` records the commit.
+  - A crate test in `packages/mls/crate` runs a ReInit from an old tree
+    with an interior blank leaf. It fails if a later bump drops the patch
+    before upstream has the fix.
+  - The patch is removed in the bump to the first mls-rs release that
+    contains the fix. If upstream declines it, the fork stays pinned, and
+    each later mls-rs bump re-applies the one commit and re-runs that
+    test.
+- **The PQ provider**: the spike's `pq.rs`, moved into
+  `packages/mls/crate`.
+  - It wraps `mls-rs-crypto-rustcrypto` and serves the private-use suite
+    **0xF002**: suite 0x0002 (AES-128-GCM, SHA-256, ECDSA P-256 framing)
+    with `MLKEM768-P256` (draft-ietf-hpke-pq, KEM 0x0050) as the HPKE KEM.
+  - It overrides `kem_derive` with the draft's DeriveKeyPair.
+  - Its tests are the spike's conformance cases (DeriveKeyPair, seal and
+    open both ways against rust-hpke, the exporter, tampering with either
+    KEM half, key validation) and rust-hpke's draft test vectors.
+- **New dependencies** — accepted by the owner, 2026-12-03, and flagged
+  here as **unaudited**: `hpke` 0.15.2 (rust-hpke), `ml-kem` 0.3.4 and
+  `p256` 0.14, pure Rust, pinned exactly.
+  - They join the outside review's scope, with the pinned fork commit.
+  - With mls-rs 0.58.0 the build carries one `p256` version.
+  - KEM 0x0050 follows a draft. If the final RFC changes the combiner or
+    its encoding, the new form gets a new private-use suite and projects
+    move to it by a later ReInit. The same path moves 0xF002 to an assigned
+    code point once IANA assigns one.
+
+### Leaf authentication with the version 2 certification
+
+The owner chose the 73-byte version 2 leaf certification for PQ leaves. In
+the working design, ML-DSA-65 authenticated each leaf inside its
+credential (version 3). That signature now moves out of the credential.
+
+- **In the leaf**: the version 2 certification, unchanged in form
+  (`mls/certify.ts`). Its payload already names the cipher suite, so a
+  certification for 0xF002 cannot stand in for one on 0x0002.
+- **Beside the leaf: a PQ leaf attestation.** It is
+  `u8 1 | 3309-byte ML-DSA-65`, signed by the device's ML-DSA-65 key that
+  its account's version 4 device list certifies by hash. It signs
+  `label("openzcad mls leaf attestation v1") ‖ payload ‖ H(KeyPackage)`,
+  where the payload is the version 2 certification's payload and
+  `H(KeyPackage)` is the KeyPackage's reference (RFC 9420 §5.2). The FIPS
+  204 context string is `OpenZCAD E2EE hybrid`, as for other hybrid
+  signatures.
+  - **It covers the whole KeyPackage**, so also its HPKE `init_key` and its
+    leaf's encryption key, not only the leaf's signature key. A server that
+    keeps a genuine attestation and swaps either HPKE key changes the
+    reference and fails the check. Without this, the committer would
+    encrypt the Welcome to keys the server chose.
+  - The committer verifies the attestation against the exact KeyPackage
+    before it builds an Add or a Welcome, and members verify it for every
+    Add in a Commit.
+  - Leaves that do not come from a KeyPackage need no attestation: an
+    external Commit's leaf and a path leaf are covered by the hybrid commit
+    submission of the device that made them, which signs the whole Commit.
+  - It is uploaded with the KeyPackage or leaf it attests. It is stored in
+    a new nullable `attestation` column of `e2ee_key_packages` and
+    `e2ee_project_leaves`, and copied with the certification when a
+    KeyPackage becomes a leaf.
+  - **When it is required.** Every Add in a 0xF002 group needs one. In a
+    classical group, an Add of a floored account's KeyPackage needs one
+    when the Commit that adds it is at or past that account's floor key
+    epoch for the project, or when the floor positions statement does not
+    list the project (open issue 4, below). The test uses the key epoch of
+    the Commit that introduces the leaf, which every member sees. It never
+    uses the certification's `certifiedEpoch`, which a forger of the
+    device's P-256 key could set below the floor.
+  - A member processing a Commit refuses it if one of its Adds lacks a
+    required valid attestation. It re-fetches the registry once before
+    refusing.
+- **Why this keeps the protection.** A quantum forger of a device's P-256
+  key can forge a version 2 certification, but not the ML-DSA
+  attestation. A KeyPackage the server substitutes, or a leaf it forges,
+  is therefore refused by the committer and by every member. This is the
+  protection version 3 gave, without 3,309 bytes in every leaf of every
+  Welcome, GroupInfo and tree.
+- **Size.** Attestations travel with the leaf registry, which members
+  already fetch: about 3.3 KB per leaf, about 420 KB for 128 leaves,
+  fetched in pages. MLS messages carry none of it.
+
+### The ratchet tree outside the Welcome
+
+The owner chose to send the ratchet tree outside the Welcome. In 0xF002
+groups:
+
+- Commits are built without the ratchet-tree extension, for Welcomes and
+  for the GroupInfo posted with each Commit. Classical groups keep it
+  until they transition.
+- The committer posts the exported ratchet tree with the Commit. The
+  Worker stores it content-addressed (`e2ee_mls_trees`: project, tree
+  hash, tree), and each Welcome row and the group's GroupInfo name the
+  tree they need by hash. A tree is kept while any Welcome or the current
+  GroupInfo names it.
+- A joiner passes the tree to `join_group`, and an external joiner to
+  `with_tree_data`. mls-rs checks it against the tree hash in the
+  GroupInfo, so a substituted tree fails the join.
+- **No new disclosure.** The GroupInfo the Worker stores today already
+  carries the ratchet tree (`session.rs` ~843), so the server learns
+  nothing new.
+- The tree gets its own limit, `MAX_RATCHET_TREE_BYTES` = 512 KiB, with a
+  matching D1 `CHECK`.
+
+### Transition message sizes
+
+Measured on the spike (`node-mls-rs-pq-sizes.json`, spike branch at
+66b307c) with the owner's size approach: version 2 certifications and the
+tree outside the Welcome and GroupInfo. 36-byte ids. Bytes. **Bold**
+exceeds 262,144.
+
+| Message                              | 50 leaves |  100 leaves |
+| ------------------------------------ | --------: | ----------: |
+| KeyPackage                           |     2,913 |       2,913 |
+| Path Commit                          |    27,236 |      50,162 |
+| Add Commit, one joiner               |    49,561 |      89,341 |
+| Remove Commit                        |    65,921 |     124,968 |
+| External Commit (rejoin)             |    67,045 |     126,092 |
+| Welcome, one joiner                  |     3,888 |       6,188 |
+| Welcome, all members (transition)    |    65,043 |     131,043 |
+| Add Commit, all members (transition) |   151,959 | **298,763** |
+| GroupInfo without the tree           |     3,848 |       6,148 |
+| Ratchet tree alone                   |    89,420 |     171,090 |
+
+- At 100 leaves only one message exceeds the limits: the Commit that
+  creates the new group and adds every member (`ReinitClient::commit`).
+- **Recommendation: neither raise the limit nor split the message.
+  Do not send that Commit at all.**
+  - Nobody processes it. Under RFC 9420 §11.2 the committer creates the
+    new group alone, and every other member joins it by the reinit
+    Welcome.
+  - Replay does not need it. A transition root anchors replay at the
+    epoch-1 GroupInfo (Key epochs across the transition, in the working
+    design). The transition's first epoch record therefore carries the
+    group context and the ratchet tree but no Commit, and replay starts
+    after it.
+  - The owner device keeps it only in its own state. The transition route
+    registers the new group with the Worker at MLS epoch 1, with its
+    GroupInfo, so the sequencer's first Commit for the group is epoch 2.
+  - Splitting would not work. The patched check requires the new group to
+    have exactly the old group's members when it is created, so the
+    members cannot be added over several Commits. Raising the limit would
+    widen every route's limit for a message no route needs.
+- **A leaf cap for PQ groups: 128 leaves.**
+  - Steady-state messages grow by about 1.25 KB per leaf (Remove and
+    external Commits), and the all-member Welcome by about 1.3 KB. At 128
+    leaves the estimates are about 160 KB and 168 KB, and the tree about
+    220 KB. These are linear estimates from the table, not a run at 128;
+    the implementation PR measures at the cap.
+  - The Worker enforces the cap on Adds, external Commits and the
+    transition. Today's `MAX_LEAVES` (1,000) stays for classical groups.
+  - With the member cap of 50, the cap binds only when the members
+    average more than 2.5 devices in one project. A project above it
+    cannot transition until members remove devices from it, and the owner
+    is told which ones.
+- **Fallback.** If the measurement at the cap exceeds a limit after all,
+  only the transition Welcome's limit is raised, in a reviewed step with
+  its D1 `CHECK`.
+
+### Resolutions of the third-round open issues
+
+1. **SelfRemove floor ordering.**
+   - The floor positions statement also lists, per project, the hashes of
+     the account's classical SelfRemove proposals still pending when it is
+     signed. This includes projects the account has left whose departure
+     no Commit has included yet, since decision M4 deletes the
+     `project_members` row at once.
+   - The floor append is fenced, in the same D1 batch, on the account's
+     pending SelfRemove rows being exactly the listed ones
+     (`e2eeProposals.ts`, settled rows excluded). After the append, the
+     Worker refuses any new classical SelfRemove from that account.
+   - A verifier judges a classical SelfRemove from a floored account by
+     the key epoch its departure takes effect in: E + 1, where E =
+     `keyEpochBase` + the MLS epoch in its framing (as `e2eeProposals.ts`
+     ~328 stores it). It compares that with the project's floor key
+     epoch L:
+     - E + 1 below L: a pre-floor departure, verified classically.
+       Departures committed before the floor was signed fall here and are
+       not listed.
+     - E + 1 at or past L: accepted only if listed, or with a hybrid
+       departure statement.
+   - A project the account has left, whose departure is already committed,
+     needs no entry: the account has no leaf there.
+2. **Recovery eligibility.**
+   - A member is recoverable exactly when no pair of (a certified,
+     unrevoked device; a rejoin-PSK wrap held for it) passes the
+     external-Commit predicate of `policy.rs` (`check_external_commit`,
+     ~465–637):
+     - the PSK is inside the rejoin window;
+     - it is at or after the user's newest revocation cutoff;
+     - it is at or after the member's role `since`;
+     - it is at or after the device's leaf-removal cutoff, per device and
+       key;
+     - it is at or above the generation's `firstKeyEpoch`;
+     - the last-leaf exception, as written.
+   - The crate exports that predicate as one function. The rejoin path and
+     the recovery check both call it, so recovery never disagrees with
+     what members would refuse.
+   - This replaces the three conditions in the working design's
+     "Recoverable members".
+3. **Transition-root admission.**
+   - **Epochs in key epochs.** In a 0xF002 group every epoch-valued
+     authority field counts in key epochs: role `since`, leaf-removal and
+     revocation cutoffs, and a leaf certification's `certifiedEpoch`. The
+     group context's authority extension carries the group's
+     `keyEpochBase`, fixed at creation, so the policy converts MLS epochs
+     to key epochs itself. MLS epochs restart at a transition and key
+     epochs do not, so no carried value can mean a different moment in
+     the new group.
+   - **The ReInit converts carried values.** The ReInit names the new
+     group's extensions. The owner converts each carried `since` and
+     cutoff from the old group's MLS epochs to key epochs by adding the old
+     group's `keyEpochBase`. Members check that conversion as part of
+     "roles are identical". Replay's `check_roster` (`archive.rs` ~85)
+     then compares key epochs, and a role changed at old MLS epoch 20 no
+     longer looks like a future change at the new group's epoch 1.
+   - **A third replay anchor.** Beside the epoch-0 owner GroupInfo and the
+     owner-signed checkpoint, replay (`archive.rs` `replay_authority`)
+     admits a **transition root**: the epoch-1 GroupInfo that the
+     authority manifest's hybrid-signed root names by hash, together with
+     the group-transition statement it names by hash.
+   - **A revoked signer needs a commitment made before its revocation.**
+     A transition root signed by an owner device that is still unrevoked
+     is admitted as today. Once that device is revoked, "it was certified
+     at F + 1" is not enough: a thief holding the device could sign a
+     different epoch-1 root after the revocation and claim the same
+     position. So:
+     - The revocation is published at once, as today, so finding the roots
+       never delays it.
+     - The roots are named separately: an identity-signed **transition-root
+       attestation** (hybrid after the floor) names, per project, the hash
+       of every transition root the revoked device signed. The revoking
+       client publishes it after it has fetched and verified those roots,
+       catching each project up to its transition if needed. It is
+       appended beside the revocation cutoffs, and a later one may add
+       roots that an earlier one could not yet verify.
+     - **One root per position.** Attestations name at most one root per
+       project and generation. A later one may add only positions no
+       earlier one named. Verifiers refuse a second root named for a
+       position, so a root served later for the same position cannot
+       join a genuine one.
+     - After the revocation, a transition root signed by that device is
+       admitted only if such an attestation names its hash. Any other root
+       by it is refused, as a checkpoint by a revoked signer is today
+       (`archive.rs` ~180, ~279). Until the attestation that names a
+       genuine root is published, a device syncing that project for the
+       first time cannot open its new generation and retries later. That
+       is a delay, never an acceptance of a forged root.
+     - TypeScript manifest verification (`projectAuthority.ts` ~499)
+       applies the same rule. Today it refuses every root not signed by a
+       currently unrevoked owner device, before Rust replay runs.
+   - The replay `ExternalClient` is built with the provider that serves
+     both 0x0002 and 0xF002.
+4. **Floor-positions fence gaps.**
+   - **Every project the account ever had a leaf in is listed**, current
+     and former. A former project still needs a boundary: a member catching
+     up there must accept the account's pre-floor Commits and departure
+     classically. The leaf registry keeps a row for every leaf ever
+     certified (`e2ee_project_leaves`), so the Worker can check the list.
+     Leaving or removal deletes no row. Rows go only with the account
+     (`e2eeProjects.ts` ~1773), with the project (`ON DELETE CASCADE`), or
+     when an abandoned staged migration is dropped (`e2eeProjectMigrations.ts`
+     `dropStaged`). The fence compares the sets as they stand at the
+     append.
+     - Each floor position names its group id, as in the working design,
+       and applies only to that group. A later group of the same project,
+       after a reset, a dropped and re-staged migration or a transition,
+       counts as unlisted under the next rule. Its key epochs therefore
+       cannot be judged against a floor key epoch from a different group.
+       A group of an earlier generation than the listed one ended before
+       the floor, so everything in it is pre-floor.
+     - For a current project the floor key epoch is as in the working
+       design. For a former one it is that project's latest key epoch
+       plus 1 at the append. The account can no longer act there, so the
+       boundary only orders its history.
+     - The floor append is fenced, in the same D1 batch, on two things:
+       - the set of projects with a registry leaf of the account is exactly
+         the listed set. It binds them as one JSON array (`json_each`),
+         counts both sides, and requires no unlisted project;
+       - each listed project's current group id in `e2ee_project_groups`
+         is the one its position names.
+
+       A leaf registered, or a group replaced by a reset, migration or
+       transition, between building the statement and the append fails the
+       append. The client then rebuilds the statement and retries. Without
+       the second check, a reset in that interval would leave the account's
+       pre-floor Commits in the new group judged as unlisted, and refused.
+   - **Projects joined later.** With the fence, a project the statement
+     does not list got its first leaf of the account after the floor. A
+     verifier therefore treats every Commit and departure by a floored
+     account in an unlisted project as past the floor: hybrid required from
+     the first one. An invitation completed after the append
+     (`e2eeInvitations.ts` ~1641) falls under this rule. A verifier whose
+     pin predates the floor is the residual limit already described under
+     Anti-downgrade.
+5. **Two-Commit recovery.**
+   - **Removing another member's stale leaf.** `policy.rs` (~319) lets a
+     non-owner remove only its own identity's leaves. The policy also
+     admits a non-owner's Remove of another identity's leaf when that leaf
+     is **superseded**:
+     - the identity's current device list no longer certifies its device;
+       or
+     - the same device has published a newer KeyPackage: one whose
+       certification verifies against that device's certified key, whose
+       leaf key differs, whose `certifiedEpoch` is later than the leaf's,
+       and, for a floored account, whose attestation verifies.
+
+     A wiped device's fresh KeyPackage sits in `e2ee_key_packages`, not in
+     the leaf registry, until it is added, and that table cannot hold it as
+     evidence. Its key is `(project_id, user_id, device_id)`, so the
+     device's next KeyPackage overwrites the row, and revoking an
+     invitation deletes it. The evidence therefore gets its own store:
+     - The committer submits a copy of the KeyPackage with the Remove. The
+       Worker checks it against the current `e2ee_key_packages` row by its
+       SHA-256 hash (`key_package_hash`) and, in the same D1 batch as the
+       Commit, writes it to a new append-only table
+       `e2ee_leaf_supersessions` (project, user, device, KeyPackage hash,
+       KeyPackage, attestation, epoch).
+     - The Remove's hybrid commit submission names that hash. Members, and
+       replay later, fetch the evidence by hash from the new table and run
+       the check above. The table keeps its rows for the project's
+       lifetime.
+     - **Account erasure.** When the evidence's account is erased, its rows
+       stay but their user and device ids are nulled, as `e2ee_mls_commits`
+       rows are for an `all`-scope deletion (`e2eeProjects.ts` ~1779).
+     - Erasure also deletes the account's device lists, so the superseded
+       check cannot run afterwards. Replay already refuses a historical
+       leaf it cannot certify (`archive.rs` ~106–121), so erasure breaks
+       replay past that account's leaves today, with or without this
+       evidence. The amendment does not change that existing limit. The
+       implementation of step 7 states the rule replay follows there, and
+       it gets its own review.
+     - Such a Commit carries no Add (the cutoff rule already refuses a
+       remove and re-add in one Commit).
+
+   - **A fresh leaf, not only a fresh KeyPackage.** A device's stored
+     session keeps its leaf key and that leaf's certification
+     (`projectSessions.ts` `openOrCreate`, ~868). When the identity's
+     leaf-removal cutoff is past the stored leaf's certification epoch,
+     the device discards the stored session for that project, generates a
+     new leaf and certifies it at or past the cutoff. It then publishes a
+     KeyPackage from that leaf, with its attestation.
+
+### Changes to the working design
+
+- Leaf certification version 3 is withdrawn. PQ leaves keep version 2, and
+  the ML-DSA half moves to the leaf attestation.
+- The fresh-group fallback is not used. The transition keeps the reinit
+  PSK.
+- `policy.rs` admits a ReInit proposal only from the owner, only in a
+  classical group, only to 0xF002, and only with the converted carried
+  extensions. Today it refuses every ReInit (`other => proposal-forbidden`).
+- The "Recoverable members" conditions are replaced by open issue 2's
+  predicate.
+- The transition's epoch-0 creating Commit is not sent or stored.
+
+### Delivery
+
+Each step is its own reviewed PR. None changes what classical groups
+accept until step 7.
+
+1. mls-rs 0.58.0, `mls-rs-crypto-rustcrypto` 0.24.0, `mls-rs-codec` 0.7.1:
+   a classical-only bump with the rebuilt package.
+2. The pinned ReInit patch and its crate regression test.
+3. The 0xF002 provider and its conformance tests. Nothing creates a 0xF002
+   group yet.
+4. Leaf attestations: format, upload, registry column, directory checks.
+5. Floor positions with pending-departure hashes and the
+   membership-set fence (open issues 1 and 4), and the per-signer floor
+   checks.
+6. Ratchet trees outside the Welcome and the tree store, for 0xF002
+   groups.
+7. Policy: PQ rules, owner ReInit, key-epoch authority fields, the shared
+   recovery predicate and superseded-leaf removal (open issues 2, 3 and
+   5).
+8. The transition: statement, authority manifest roots, replay anchor,
+   Worker routes, first-key-epoch lookups, per-project state and UI.
+
+Steps 4, 5, 6, 7 and 8 add D1 columns or tables (step 7:
+`e2ee_leaf_supersessions`) and need migration authorization.
+
+### Required tests (additions)
+
+These add to the working design's Required tests.
+
+- **Sparse ReInit** (`packages/mls/crate`): a ReInit from an old tree with
+  an interior blank leaf succeeds with the patched mls-rs, and an omitted
+  member is still refused.
+- **Leaf attestation** (`directory.test.ts`, `projectGroups.test.ts`): a
+  0xF002 KeyPackage with a valid version 2 certification but a missing or
+  wrong attestation is refused by the committer and by members; so is one
+  whose `init_key` or leaf encryption key was swapped under a genuine
+  attestation. In a classical group, an Add of a floored account's
+  KeyPackage at or past the floor needs one even when its
+  `certifiedEpoch` claims an earlier epoch.
+- **Tree out of band** (`projectGroups.test.ts`): a join with a
+  substituted tree fails, and one with the named tree succeeds.
+- **Creating Commit**: the transition stores no epoch-0 Commit, and
+  replay from the transition root needs none.
+- **Leaf cap**: an Add, external Commit or transition past 128 leaves in a
+  0xF002 group is refused, and sizes measured at 128 fit their limits.
+- **Floor fence**: an invitation completed, or a group reset, between
+  building and appending the floor fails the append; a Commit by the floored account in a project
+  joined after the floor needs the hybrid submission; a member catching up
+  in a project the account left before its floor accepts the account's
+  classical history there.
+- **Pre-floor departure**: a SelfRemove committed before the floor is
+  accepted by a member who learns the floor before catching up; one sent
+  after the floor that names the floor's preceding epoch is refused
+  unless listed or hybrid.
+- **Carried authority**: after a transition, a member whose role changed
+  at old MLS epoch 20 passes replay at the new group's epoch 1. A device
+  first syncing after the transition signer's revocation accepts the
+  transition root a transition-root attestation names, and refuses a
+  different epoch-1 root signed by the revoked device. The revocation is
+  published before that attestation.
+- **Recovery**: an editor's Remove of another member's leaf, naming the
+  same device's newer KeyPackage, is accepted by members and by replay,
+  including after the device has published a further KeyPackage. One of a
+  current leaf, or naming an older KeyPackage, is refused. A
+  device whose stored leaf predates the cutoff generates a new leaf.
+
+### Review
+
+- This amendment had an independent review in PR #2610 and was accepted
+  by the owner on 2026-12-03. Each implementation PR gets its own.
+- The outside review's scope gains `hpke` 0.15.2, `ml-kem` 0.3.4,
+  `p256` 0.14, mls-rs 0.58.0 with the pinned fork commit, and the 0xF002
+  provider.
