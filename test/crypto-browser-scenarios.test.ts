@@ -47,6 +47,7 @@ describe('crypto browser scenarios (in Node)', () => {
       /^wrap › identity-pq-key seals the ML-DSA seed/,
       /^wrap › unlock-target-key v2 wraps both private halves/,
       /^contacts › hybrid contacts and sealed contacts enforce the signature floor/,
+      /^signing › device-list v4 verifies across the PQ floor/,
       /^vectors › the Seal 2 for a fixed ephemeral key/
     ]) {
       expect(

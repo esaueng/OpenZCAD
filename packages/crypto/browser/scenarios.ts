@@ -71,6 +71,15 @@ import {
   type ListedDevice
 } from '../src/devices';
 import {
+  DEVICE_LIST_VERSION_4,
+  decodePqDeviceListEntry,
+  encodePqDeviceListEntry,
+  pqPublicKeyHash,
+  signPqDeviceListEntry,
+  verifyPqDeviceList,
+  type PqDeviceListEntry
+} from '../src/devices-pq';
+import {
   EnvelopeKey,
   contentBlobReference,
   contentBlobReferenceFromJson,
@@ -1632,6 +1641,111 @@ const signingSteps: CryptoScenario[] = [
         'authentication-failed'
       );
       return `2 entries, ${list.devices.length} live devices, 1 revoked`;
+    }
+  },
+  {
+    suite: 'signing',
+    name: 'device-list v4 verifies across the PQ floor and refuses a replay',
+    async run() {
+      const identity = await generateSigningKeyPair(false);
+      const mlDsa = await generateMlDsa65KeyPair();
+      const signer = {
+        ecdsaPrivateKey: identity.privateKey,
+        mlDsaSeed: mlDsa.seed
+      };
+      const device = await listedDevice('dev_0');
+      const recovery = {
+        kind: 'recovery-key' as const,
+        targetId: 'rk_1',
+        publicKey: await rawKey('ECDH'),
+        addedAt: device.addedAt
+      };
+      const genesis: DeviceListEntry = {
+        userId: 'user-1',
+        sequence: 0,
+        previousEntryHash: null,
+        issuedAt: device.addedAt,
+        previousIdentityKeyHash: null,
+        encryptionKey: await rawKey('ECDH'),
+        accountKeyCommitment: await accountKeyCommitment(
+          generateSymmetricKey()
+        ),
+        devices: [device],
+        unlockTargets: [recovery],
+        revoked: []
+      };
+      const before = await signDeviceListEntry(identity.privateKey, genesis);
+      const first = await verifyDeviceList(identity.publicKey, [before]);
+      const floor: PqDeviceListEntry = {
+        ...genesis,
+        sequence: 1,
+        previousEntryHash: first.headHash,
+        issuedAt: genesis.issuedAt + 1,
+        encryptionKey: await rawKey('ECDH'),
+        accountKeyCommitment: await accountKeyCommitment(
+          generateSymmetricKey()
+        ),
+        identityMlDsaKeyHash: await pqPublicKeyHash(
+          'ML-DSA-65',
+          mlDsa.publicKey
+        ),
+        devices: [
+          {
+            ...device,
+            pq: {
+              mlDsaKeyHash: patternBytes(32, 0x10),
+              mlKemKeyHash: patternBytes(32, 0x20)
+            }
+          }
+        ],
+        unlockTargets: [{ ...recovery, mlKemKeyHash: patternBytes(32, 0x30) }],
+        floor: { contactsHead: null, historicalWraps: [] }
+      };
+      const switchEntry = await signPqDeviceListEntry(signer, floor);
+      const floorHash = await deviceListEntryHash(switchEntry.entry);
+      const after = await signPqDeviceListEntry(signer, {
+        ...floor,
+        sequence: 2,
+        previousEntryHash: floorHash,
+        issuedAt: floor.issuedAt + 1,
+        floor: null
+      });
+      for (const { entry } of [switchEntry, after]) {
+        assert(entry[3] === DEVICE_LIST_VERSION_4, 'expected device-list v4');
+        assertBytes(
+          encodePqDeviceListEntry(decodePqDeviceListEntry(entry)),
+          entry,
+          'canonical v4 entry'
+        );
+      }
+      const chain = [before, switchEntry, after];
+      const options = { identityMlDsaPublicKey: mlDsa.publicKey };
+      const verified = await verifyPqDeviceList(identity.publicKey, chain, {
+        ...options,
+        pin: first.pin
+      });
+      assert(
+        verified.head.sequence === 2 && verified.floor?.sequence === 1,
+        'expected the v4 head and PQ floor'
+      );
+      assert(verified.marker, 'expected a persistent PQ floor marker');
+      assertBytes(
+        verified.marker.floorEntryHash,
+        floorHash,
+        'marked floor hash'
+      );
+      await refused(
+        verifyPqDeviceList(identity.publicKey, [before], {
+          ...options,
+          marker: verified.marker
+        }),
+        'chain-broken'
+      );
+      await refused(
+        verifyDeviceList(identity.publicKey, chain),
+        'unsupported-version'
+      );
+      return 'verified both v4 entries and refused a replay before the floor';
     }
   },
   {

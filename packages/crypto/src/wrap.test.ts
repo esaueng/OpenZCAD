@@ -1569,6 +1569,10 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
         sealKeyV2({ ...recipient, mlKemPublicKey }, ACCOUNT_KEY, CONTEXT),
         'malformed'
       );
+      await rejectsWith(
+        openSealedKeyV2({ ...recipient, mlKemPublicKey }, sealed, CONTEXT),
+        'malformed'
+      );
     }
     await rejectsWith(
       sealKeyV2(
