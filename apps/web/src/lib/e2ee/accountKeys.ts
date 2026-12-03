@@ -92,6 +92,7 @@ import {
   type StoredDevice
 } from './deviceStore';
 import type { PqKeyStore } from './pqKeyStore';
+import type { KeychainHost } from './keychainDeviceKeys';
 import type { PqApprovalAccess } from './pqApprovalAccess';
 import type { VerifiedPqDeviceList } from '@openzcad/crypto/post-quantum';
 import {
@@ -198,6 +199,12 @@ export interface E2eeContext {
    * Per-device PQ keys). The floor marker is `pqFloorMarkers()`.
    */
   readonly pqKeys?: PqKeyStore;
+  /**
+   * The macOS Keychain host a desktop device's keys live in
+   * (`tauriKeychainHost` by default): it makes, decapsulates and signs with
+   * the device's post-quantum keys. Injectable for regression tests.
+   */
+  readonly keychainHost?: KeychainHost;
   /**
    * The switched account's post-quantum reads and writes, for a version 3
    * device approval. Absent while `E2EE_PQ_SWITCH_ENABLED` is off: a
@@ -4182,7 +4189,7 @@ async function approveHybridDevice(
     }
   }
   const contacts = await approverContactsHead(ctx, current);
-  const seeds = await pqKeys.openPqDeviceSeeds(own);
+  const ownKeys = await pqKeys.openPqDevicePrivateKeys(ctx, device, own);
   let grant: SignedStatement;
   try {
     grant = await pqApproval.signHybridApprovalGrant(
@@ -4192,14 +4199,13 @@ async function approveHybridDevice(
       {
         signingPublicKey: device.signingPublicKey,
         mlDsaPublicKey: own.mlDsaPublicKey,
-        signer: pqKeys.hybridDeviceSigningKey(device, seeds)
+        signer: pqKeys.hybridDeviceSigningKey(device, ownKeys)
       },
       contacts,
       now(ctx)
     );
   } finally {
-    seeds.mlKemSeed.fill(0);
-    seeds.mlDsaSeed.fill(0);
+    ownKeys.wipe();
   }
   assertComparison();
   // No `sealedAccountKey`: K₂ reaches the device only through its Seal 2

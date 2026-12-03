@@ -2,15 +2,19 @@ import {
   importEncryptionPublicKey,
   importSigningPublicKey,
   type ExternalAgreementKey,
+  type ExternalDecapsulationKey,
+  type ExternalMlDsaSigningKey,
   type ExternalSigningKey
 } from '@openzcad/crypto';
 import {
   createNativeDeviceKeys,
   createNativeDevicePqKeys,
+  decapsulateWithNativeDeviceKey,
   deleteNativeDeviceKeys,
   deriveWithNativeDeviceKey,
   isDesktopApp,
   NativeDeviceKeysError,
+  signPqWithNativeDeviceKey,
   signWithNativeDeviceKey,
   type NativeDeviceKeys,
   type NativeDevicePqKeys
@@ -42,6 +46,20 @@ export interface KeychainHost {
    * has are kept. Optional: hosts built before PR #2585 lack it.
    */
   createPq?(keyId: string): Promise<NativeDevicePqKeys>;
+  /**
+   * ML-KEM-768 decapsulation with `keyId`'s Keychain seed: the 32-byte
+   * shared secret of a 1088-byte ciphertext. Optional, as `createPq`.
+   */
+  decapsulate?(keyId: string, ciphertext: Uint8Array): Promise<Uint8Array>;
+  /**
+   * A hedged ML-DSA-65 signature (3309 bytes) with `keyId`'s Keychain seed
+   * under the FIPS 204 `context` string. Optional, as `createPq`.
+   */
+  signPq?(
+    keyId: string,
+    message: Uint8Array,
+    context: Uint8Array
+  ): Promise<Uint8Array>;
 }
 
 export const tauriKeychainHost: KeychainHost = {
@@ -49,7 +67,9 @@ export const tauriKeychainHost: KeychainHost = {
   sign: signWithNativeDeviceKey,
   derive: deriveWithNativeDeviceKey,
   remove: deleteNativeDeviceKeys,
-  createPq: createNativeDevicePqKeys
+  createPq: createNativeDevicePqKeys,
+  decapsulate: decapsulateWithNativeDeviceKey,
+  signPq: signPqWithNativeDeviceKey
 };
 
 interface KeychainSigningKey extends ExternalSigningKey {
@@ -58,6 +78,54 @@ interface KeychainSigningKey extends ExternalSigningKey {
 
 interface KeychainAgreementKey extends ExternalAgreementKey {
   readonly keychainKeyId: string;
+}
+
+/**
+ * The post-quantum halves of a Keychain device key, as the external keys
+ * `@openzcad/crypto` opens Seal 2 and signs hybrid statements with. The
+ * seeds stay in the Keychain: the host decapsulates and signs, and the
+ * WebView receives only the shared secret or the signature.
+ */
+export interface KeychainPqKeys {
+  readonly decapsulation: ExternalDecapsulationKey & {
+    readonly keychainKeyId: string;
+  };
+  readonly mlDsa: ExternalMlDsaSigningKey & { readonly keychainKeyId: string };
+}
+
+/**
+ * The PQ handles for `keyId`, or null for a host built before it could
+ * decapsulate and sign with them (it then unlocks and approves as a
+ * device without PQ keys would).
+ */
+export function keychainPqKeys(
+  host: KeychainHost,
+  keyId: string
+): KeychainPqKeys | null {
+  const { decapsulate, signPq } = host;
+  if (!decapsulate || !signPq) return null;
+  return {
+    decapsulation: {
+      external: 'ml-kem-768',
+      keychainKeyId: keyId,
+      // No copy: `@openzcad/crypto` copies the secret and wipes this one.
+      decapsulate: async (ciphertext) =>
+        toBytes(await decapsulate.call(host, keyId, ciphertext))
+    },
+    mlDsa: {
+      external: 'ml-dsa-65',
+      keychainKeyId: keyId,
+      sign: async (message, context) =>
+        toBytes(await signPq.call(host, keyId, message, context))
+    }
+  };
+}
+
+/** The host's own buffer when it is a plain one, else a copy. */
+function toBytes(value: Uint8Array): Uint8Array<ArrayBuffer> {
+  return value.buffer instanceof ArrayBuffer
+    ? (value as Uint8Array<ArrayBuffer>)
+    : new Uint8Array(value);
 }
 
 /** What IndexedDB stores in place of a Keychain private key. */
