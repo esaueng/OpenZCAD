@@ -259,9 +259,22 @@ lockout report, or on a 5xx rise.
     pnpm --filter @openzcad/web exec wrangler secret delete E2EE_PQ_SWITCH_CANARY_EMAILS --config ../../wrangler.jsonc
     ```
 
-- **Durable: turn the flag off.** Land a PR that sets
-  `E2EE_PQ_SWITCH_ENABLED` back to `"false"`. Use it when the pause will
-  last, so a later secret change cannot reopen the switch by accident.
+- **Durable: turn the flag off.** Deleting the secret above is still the
+  immediate pause; this follows it. Land a PR that sets
+  `E2EE_PQ_SWITCH_ENABLED` back to `"false"` in the paused channel's config
+  (`wrangler.jsonc` for beta, `wrangler.stable.jsonc` for stable). Use it
+  when the pause will last, so a later secret change cannot reopen the
+  switch by accident. The same PR reverses that channel's edit to
+  `test/e2ee-pq-switch-flag.test.ts` from section 3 or 7: "is off in every
+  official config" expects `"false"` for that file's `vars` again, keeping
+  the `previews.vars` and no-canary-in-`vars` assertions. Without it the
+  PR fails CI.
+  - Beta deploys from `main` on every merge, so the beta flag is off once
+    the PR merges.
+  - Stable picks the change up only when it is next promoted (section 7).
+    Until then the stable secret deletion is the pause, so delete it with
+    `--config ../../wrangler.stable.jsonc`, then promote the flag PR's
+    commit by hand as in section 7.
 
 **What pausing does:**
 
@@ -317,16 +330,57 @@ never performs it.
    pnpm --filter @openzcad/web exec wrangler d1 migrations list openzcad-stable --remote --config ../../wrangler.stable.jsonc
    ```
 
-3. The owner promotes the code through `promote-stable.yml` /
-   `pnpm promote:stable` and `deploy:stable`. `E2EE_PQ_SWITCH_ENABLED` stays
-   `"false"` in `wrangler.stable.jsonc` for that promotion.
-4. The stable canary repeats section 3 against the stable Worker
+3. The owner promotes the stage (b) code with the **Promote stable**
+   workflow (`docs/release-channels.md`); Workers Builds then runs
+   `deploy:stable` from `stable`. `E2EE_PQ_SWITCH_ENABLED` stays `"false"` in
+   `wrangler.stable.jsonc` for that promotion.
+4. **How promotion is held.** Merging to `main` never changes stable;
+   moving `stable` does, and only `promote-stable.yml` can move it. That
+   workflow runs **daily at 10:00 UTC** on the latest `main`, as well as by
+   hand. Its `promote` job runs in the `stable-release` environment, whose
+   required reviewer (the owner) must approve every run's push, the daily
+   one included; until then the run waits after `plan` and nothing moves.
+   So a stable flag change reaches users exactly when the owner approves a
+   promotion run whose target includes it, whether that run is daily or
+   manual.
+   - Before relying on this, confirm in Settings → Environments that
+     `stable-release` still has its required reviewer. Without one, the
+     daily run promotes whatever `main` holds.
+   - While `main` holds a stable flag change the owner has not approved for
+     release, the owner **rejects** each promotion run whose `plan` summary
+     lists it, the daily ones included. Other work can still go out by hand
+     to the commit just before it:
+     `gh workflow run promote-stable.yml --ref main -f commit=<sha>`.
+     Promotion only fast-forwards, so once `stable` passes the flag commit,
+     the flag is live.
+   - `gh workflow run promote-stable.yml --ref main -f dry_run=true` (or
+     `pnpm promote:stable <sha>`) lists the commits a promotion would take,
+     to check for the flag commit.
+5. **The stable flag PR.** It sets `E2EE_PQ_SWITCH_ENABLED` to `"true"` in
+   `wrangler.stable.jsonc` `vars`, and updates
+   `test/e2ee-pq-switch-flag.test.ts` to expect `"true"` for that file's
+   `vars`, keeping the `previews.vars` and no-canary-in-`vars` assertions as
+   in section 3. Open it with the `hold` label, so no agent arms
+   auto-merge. **Do not merge it** until the owner has done both of these:
+   1. set the stable canary secret to the owner's test account and
+      confirmed it is in place:
+
+      ```bash
+      pnpm --filter @openzcad/web exec wrangler secret put E2EE_PQ_SWITCH_CANARY_EMAILS --config ../../wrangler.stable.jsonc
+      pnpm --filter @openzcad/web exec wrangler secret list --config ../../wrangler.stable.jsonc
+      ```
+
+      The flag is still off on stable, so the secret alone opens nothing.
+
+   2. approved the stable release of the flag, meaning the owner will
+      approve the promotion run that carries it.
+
+   Then merge the PR, and promote its merge commit by hand
+   (`-f commit=<sha>`) or approve the next daily run. Until then, reject
+   any other run whose plan includes it, as in step 4.
+
+6. The stable canary then repeats section 3 against the stable Worker
    (`--config ../../wrangler.stable.jsonc` for the secret):
    - the owner's test account;
    - a small list;
-   - then `*`.
-
-   The stable flag is turned on by its own PR, which also updates
-   `test/e2ee-pq-switch-flag.test.ts` to expect `"true"` for
-   `wrangler.stable.jsonc` `vars`, keeping the `previews.vars` and
-   no-canary-in-`vars` assertions as in section 3.
+   - then exactly `*`.
