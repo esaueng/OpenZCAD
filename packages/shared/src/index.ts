@@ -6365,6 +6365,13 @@ export interface E2eeCreateApprovalRequest {
   unlockKey: string;
   /** Present for the compare form; the scan form needs none. */
   commitment?: string;
+  /**
+   * A version 3 request after the account's PQ floor (ADR-024): the new
+   * device's 1184-byte ML-KEM-768 and 1952-byte ML-DSA-65 public keys,
+   * base64url. Both or neither; the commitment then binds all four keys.
+   */
+  mlKemKey?: string;
+  mlDsaKey?: string;
 }
 
 export interface E2eeApprovalRecord {
@@ -6381,6 +6388,12 @@ export interface E2eeApprovalRecord {
   state: E2eeApprovalState;
   createdAt: string;
   expiresAt: string;
+  /**
+   * A version 3 request's post-quantum public keys, relayed as sent; absent
+   * or null for a classical request and from older Workers.
+   */
+  mlKemKey?: string | null;
+  mlDsaKey?: string | null;
 }
 
 export interface E2eeCompleteApprovalRequest {

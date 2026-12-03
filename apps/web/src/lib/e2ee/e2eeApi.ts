@@ -66,6 +66,28 @@ export interface E2eeApi {
     request: E2eeCompleteApprovalRequest
   ): Promise<E2eeApprovalRecord>;
   cancelApproval(id: string): Promise<{ ok: true }>;
+  /**
+   * Stores this device's PQ key announcement and the two public-key
+   * records it names (ADR-024, Per-account switch, stage a). Optional:
+   * fakes and hosts without the post-quantum routes leave it out.
+   */
+  publishPqKeyAnnouncement?(
+    request: E2eePqKeyAnnouncementRequest
+  ): Promise<{ stored: boolean }>;
+}
+
+/**
+ * `POST /api/e2ee/pq-key-announcements`, base64url throughout: the signed
+ * announcement (`encodePqKeyAnnouncement`, a version 1 signature by the
+ * device's ECDSA key) and the `encodePqPublicKeyRecord` records of its
+ * ML-KEM-768 and ML-DSA-65 keys, which the Worker stores content-addressed.
+ */
+export interface E2eePqKeyAnnouncementRequest {
+  readonly deviceId: string;
+  readonly statement: string;
+  readonly signature: string;
+  readonly mlKemRecord: string;
+  readonly mlDsaRecord: string;
 }
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -143,7 +165,9 @@ export function createE2eeApi(fetcher: Fetch = desktopFetch): E2eeApi {
         request
       ),
     cancelApproval: (approvalId) =>
-      call(fetcher, `/api/e2ee/approvals/${id(approvalId)}`, 'DELETE')
+      call(fetcher, `/api/e2ee/approvals/${id(approvalId)}`, 'DELETE'),
+    publishPqKeyAnnouncement: (request) =>
+      call(fetcher, '/api/e2ee/pq-key-announcements', 'POST', request)
   };
 }
 
