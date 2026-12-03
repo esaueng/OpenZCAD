@@ -20,7 +20,7 @@ it('keeps key/randomness injectors out of the public crypto entry', () => {
   ).not.toMatch(/export\s+\*\s+from/);
 });
 
-it('keeps Seal 2, hybrid signatures, ML-KEM and ML-DSA out of the index until the app adopts them', () => {
+it('keeps Seal 2, hybrid signatures, ML-KEM, ML-DSA and the post-quantum account records out of the index until the app adopts them', () => {
   // The web app imports the index as a namespace, so anything exported
   // there is bundled; the post-quantum entry keeps ML-KEM and ML-DSA out
   // until used.
@@ -46,6 +46,42 @@ it('keeps Seal 2, hybrid signatures, ML-KEM and ML-DSA out of the index until th
     'ML_DSA_65_SIGNATURE_BYTES',
     'ML_DSA_65_SEED_BYTES'
   ];
+  const accountRecordNames = [
+    'DEVICE_APPROVAL_GRANT_VERSION_3',
+    'DEVICE_LIST_VERSION_4',
+    'IDENTITY_TRANSITION_VERSION_2',
+    'PQ_KEY_ANNOUNCEMENT_VERSION_1',
+    'PQ_PUBLIC_KEY_RECORD_VERSION_1',
+    'certifiedPqDevice',
+    'checkPqFloorMarker',
+    'checkPqIdentityReplacement',
+    'decodeHybridDeviceApprovalGrant',
+    'decodeHybridIdentityTransition',
+    'decodePqDeviceListEntry',
+    'decodePqKeyAnnouncement',
+    'deviceKeysHashV2',
+    'encodeHybridDeviceApprovalGrant',
+    'encodeHybridIdentityTransition',
+    'encodePqDeviceListEntry',
+    'encodePqKeyAnnouncement',
+    'encodePqPublicKeyRecord',
+    'historicalWrapHash',
+    'isPqDeviceListEntry',
+    'pqFloorMarkerFromGrant',
+    'pqPublicKeyHash',
+    'signHybridDeviceApprovalGrant',
+    'signHybridIdentityTransition',
+    'signHybridRevocationCutoffs',
+    'signPqDeviceListEntry',
+    'signPqKeyAnnouncement',
+    'verifyDeviceApprovalGrantForFloor',
+    'verifyHistoricalWrap',
+    'verifyIdentityTransitionForFloor',
+    'verifyPqDeviceList',
+    'verifyPqKeyAnnouncement',
+    'verifyPqPublicKeyRecord',
+    'verifyRevocationCutoffsForFloor'
+  ];
   // Stage (b) formats on top of them (ADR-024, Per-account switch).
   const switchNames = [
     'checkHistoricalAccountKey',
@@ -63,6 +99,7 @@ it('keeps Seal 2, hybrid signatures, ML-KEM and ML-DSA out of the index until th
   const postQuantumNames = [
     ...seal2Names,
     ...hybridSignatureNames,
+    ...accountRecordNames,
     ...switchNames
   ];
   expect(Object.keys(postQuantum).sort()).toEqual(postQuantumNames.sort());
@@ -88,7 +125,14 @@ it('keeps Seal 2, hybrid signatures, ML-KEM and ML-DSA out of the index until th
   expect(
     readFileSync(new URL('./index.ts', import.meta.url), 'utf8')
   ).not.toMatch(
-    /ml-kem|ml-dsa|hybrid-signature|post-quantum|sealKeyV2|contacts-hybrid|pq-account/
+    /ml-kem|ml-dsa|hybrid-signature|post-quantum|sealKeyV2|devices-pq|contacts-hybrid|pq-account/
+  );
+  // devices.ts is in the index, so it must not reach ML-DSA either: the
+  // version 4 formats live in devices-pq.ts.
+  expect(
+    readFileSync(new URL('./devices.ts', import.meta.url), 'utf8')
+  ).not.toMatch(
+    /from '\.\/(ml-kem|ml-dsa|hybrid-signature|devices-pq|seal-v2)'/
   );
 });
 
