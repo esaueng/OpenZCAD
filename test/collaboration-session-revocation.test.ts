@@ -19,10 +19,20 @@ import {
   vi
 } from 'vitest';
 import type { DatabaseSync } from 'node:sqlite';
-import { COLLABORATION_SESSION_ENDED_CLOSE_CODE } from '@openzcad/shared';
-import type {
-  CloudflareEnv,
-  E2eeRoomAccount
+import {
+  COLLABORATION_SESSION_ENDED_CLOSE_CODE,
+  toUserId,
+  type CollaborationServerMessage
+} from '@openzcad/shared';
+import {
+  addPrimitiveFeature,
+  createProjectDocument
+} from '@openzcad/document-core';
+import {
+  ProjectCollaborationRoom as AdapterRoom,
+  type CloudflareEnv,
+  type E2eeRoomAccount,
+  type E2eeRoomCredential
 } from '@openzcad/cloudflare-adapters';
 import {
   ProjectCollaborationRoom,
@@ -457,5 +467,204 @@ describe('the Worker names the requesting session to every room', () => {
       'x-openzcad-project-format': '2',
       'x-openzcad-write-credential': `desktop_access_tokens:${hash(token)}`
     });
+  });
+});
+
+/**
+ * The adapter room with sessions judged in memory, and a way to hold its
+ * operation queue so a frame's work runs after its admission check.
+ */
+class QueuedSessionRoom extends AdapterRoom {
+  readonly live = new Set<string>();
+
+  constructor(
+    ctx: unknown,
+    env: unknown,
+    private readonly fake: E2eeRoomAccount | null
+  ) {
+    super(ctx, env);
+  }
+
+  protected override e2eeAccount(): E2eeRoomAccount | null {
+    return this.fake;
+  }
+
+  protected override sessionLive(
+    _env: CloudflareEnv,
+    credential: E2eeRoomCredential
+  ): Promise<boolean> {
+    return Promise.resolve(this.live.has(credential.tokenHash));
+  }
+
+  /** Occupies the room's queue until the returned release is called. */
+  holdQueue(): () => void {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    void (
+      this as unknown as {
+        enqueueLeaseOperation(operation: () => Promise<void>): Promise<void>;
+      }
+    ).enqueueLeaseOperation(() => gate);
+    return release;
+  }
+}
+
+describe('queued work re-checks the session when it runs', () => {
+  const QUEUED_PROJECT = 'proj_queued_session';
+  const env = {
+    ENVIRONMENT: 'production',
+    AUTH_MODE: 'email',
+    PROJECT_SHARING_ENABLED: 'true',
+    PROJECT_PERSONAL_SYNC_ENABLED: 'true',
+    E2EE_KEYS_ENABLED: 'true',
+    E2EE_PROJECTS_ENABLED: 'true'
+  };
+  const tokenHash = (name: string) => hash(name);
+
+  function queuedRoom(encrypted = false): QueuedSessionRoom {
+    const { context } = createRoomContext();
+    const room = new QueuedSessionRoom(
+      context,
+      env,
+      encrypted ? fakeE2eeAccount(QUEUED_PROJECT) : null
+    );
+    context.activate(room);
+    return room;
+  }
+
+  async function open(
+    room: QueuedSessionRoom,
+    token: string,
+    projectId: string,
+    encrypted = false
+  ): Promise<FakeWebSocket> {
+    room.live.add(tokenHash(token));
+    const response = await room.fetch(
+      new Request(`https://room.test/?projectId=${projectId}`, {
+        headers: {
+          upgrade: 'websocket',
+          ...roomHeaders(`auth_sessions:${tokenHash(token)}`, encrypted)
+        }
+      })
+    );
+    expect(response.status).toBe(101);
+    return globals.serverSockets.at(-1)!;
+  }
+
+  const types = (socket: FakeWebSocket) =>
+    socket.frames().map((frame: CollaborationServerMessage) => frame.type);
+
+  it('does not commit or acknowledge a plaintext edit whose session ended while it waited', async () => {
+    const room = queuedRoom();
+    const base = createProjectDocument('Queued edit', toUserId(OWNER));
+    const editor = await open(room, 'editor-token', base.projectId);
+    await editor.receive(
+      JSON.stringify({
+        type: 'hello',
+        clientId: 'client_editor',
+        displayName: 'Owner',
+        baseVersion: null,
+        document: base
+      })
+    );
+    const observer = await open(room, 'observer-token', base.projectId);
+    await observer.receive(
+      JSON.stringify({
+        type: 'hello',
+        clientId: 'client_observer',
+        displayName: 'Owner',
+        baseVersion: null,
+        document: null
+      })
+    );
+    expect(observer.frames().find((f) => f.type === 'state')).toMatchObject({
+      document: { version: base.version }
+    });
+    editor.sent.length = 0;
+    observer.sent.length = 0;
+
+    // The frame passes its check on the fresh verdict, then waits.
+    const release = room.holdQueue();
+    const edited = addPrimitiveFeature(base, {
+      name: 'After sign-out',
+      primitiveKind: 'box',
+      dimensions: { width: 1, height: 1, depth: 1 }
+    });
+    await editor.receive(
+      JSON.stringify({
+        type: 'document',
+        clientId: 'client_editor',
+        baseVersion: base.version,
+        document: edited
+      })
+    );
+    room.live.delete(tokenHash('editor-token'));
+    advance(RECHECK_MS + 1);
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(editor.closed).toEqual(ended);
+    expect(types(editor)).not.toContain('ack');
+    expect(types(observer)).not.toContain('document');
+
+    // The room still holds the version from before the edit.
+    const late = await open(room, 'late-token', base.projectId);
+    await late.receive(
+      JSON.stringify({
+        type: 'hello',
+        clientId: 'client_late',
+        displayName: 'Owner',
+        baseVersion: null,
+        document: null
+      })
+    );
+    expect(late.frames().find((f) => f.type === 'state')).toMatchObject({
+      document: { version: base.version }
+    });
+  });
+
+  it('does not send the encrypted head to a hello whose session ended while it waited', async () => {
+    const room = queuedRoom(true);
+    const socket = await open(room, 'reader-token', QUEUED_PROJECT, true);
+    const release = room.holdQueue();
+    await socket.receive(
+      JSON.stringify({
+        type: 'hello',
+        clientId: 'client_reader',
+        displayName: 'Owner',
+        baseVersion: null,
+        document: null
+      })
+    );
+    room.live.delete(tokenHash('reader-token'));
+    advance(RECHECK_MS + 1);
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(socket.closed).toEqual(ended);
+    expect(types(socket)).not.toContain('e2ee-state');
+  });
+
+  it('still serves queued work whose session stays live', async () => {
+    const room = queuedRoom(true);
+    const socket = await open(room, 'reader-token', QUEUED_PROJECT, true);
+    const release = room.holdQueue();
+    await socket.receive(
+      JSON.stringify({
+        type: 'hello',
+        clientId: 'client_reader',
+        displayName: 'Owner',
+        baseVersion: null,
+        document: null
+      })
+    );
+    advance(RECHECK_MS + 1);
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(socket.closed).toBeNull();
+    expect(types(socket)).toContain('e2ee-state');
   });
 });

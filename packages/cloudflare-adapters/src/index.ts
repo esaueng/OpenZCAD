@@ -11346,6 +11346,8 @@ export class ProjectCollaborationRoom extends DurableObject {
           message.leaseId
         );
       }
+      // The submission above may have waited in the room's queue.
+      if (!(await this.sessionLiveForContent(socket))) return;
       this.send(socket, {
         type: 'state',
         members: this.members(),
@@ -11526,6 +11528,8 @@ export class ProjectCollaborationRoom extends DurableObject {
       });
       return;
     }
+    // Everything below commits or hands back room content.
+    if (!(await this.sessionLiveForContent(socket))) return;
     if (resolution.kind === 'same') {
       // A newly joined browser still needs confirmation of its merge base,
       // even when another browser already supplied this exact snapshot.
@@ -12572,6 +12576,22 @@ export class ProjectCollaborationRoom extends DurableObject {
     return false;
   }
 
+  /**
+   * {@link socketSessionLive} where queued work is about to commit or send
+   * room content. A frame's own check may have passed on a cached verdict
+   * just before its session ended, and the operation can then wait in the
+   * room's queue past the verdict's window; this checks again at that
+   * moment (reusing the verdict only while it is still inside its window)
+   * and removes the socket when the session ended.
+   */
+  private async sessionLiveForContent(socket: WebSocket): Promise<boolean> {
+    const connection = this.sockets.get(socket);
+    if (!connection) return false;
+    if (await this.socketSessionLive(socket, connection)) return true;
+    this.removeSocket(socket);
+    return false;
+  }
+
   /** The room's sequencer, while encrypted projects are open to `email`. */
   private async encryptedSequencer(
     email?: string
@@ -12648,6 +12668,9 @@ export class ProjectCollaborationRoom extends DurableObject {
     userId: UserId,
     role: SharedProjectAccessRole
   ): Promise<void> {
+    // Sent from the room's queue: the session is judged now, not when the
+    // frame that asked for it arrived.
+    if (!(await this.sessionLiveForContent(socket))) return;
     // Every member reads the room (slice 5-6); who may write is checked on
     // each submission.
     const sequencer = await this.encryptedSequencer(
@@ -12728,12 +12751,7 @@ export class ProjectCollaborationRoom extends DurableObject {
       } else if (role === 'viewer') {
         this.send(socket, { type: 'lease-lost', reason: 'role-changed' });
       } else if (previous === 'viewer') {
-        // The head goes only to a socket whose session is still live.
-        if (!(await this.socketSessionLive(socket, connection))) {
-          this.removeSocket(socket, false);
-          removed = true;
-          continue;
-        }
+        // Sends the head only while the socket's session is live.
         await this.writeEncryptedState(
           socket,
           connection.clientId,
@@ -12776,6 +12794,8 @@ export class ProjectCollaborationRoom extends DurableObject {
       if (!connection || !(await this.canAuthor(connection, leaseId, socket))) {
         return;
       }
+      // A conflict hands back the room's head; judge the session now.
+      if (!(await this.sessionLiveForContent(socket))) return;
       const outcome = await this.submitEncrypted(connection, version, null);
       if (outcome.kind === 'error') {
         this.send(socket, { type: 'error', ...outcome.rejection });
