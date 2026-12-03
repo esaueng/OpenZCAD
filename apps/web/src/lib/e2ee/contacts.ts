@@ -39,6 +39,7 @@ import { inDeviceListRealm } from '../deploymentRealm';
 import {
   EncryptionFlowError,
   openAccountKeyChain,
+  operationContext,
   withHybridIdentityKey,
   withIdentityKey,
   writeRequest,
@@ -1128,10 +1129,18 @@ async function signEntriesHybrid(
   }
   const userId = ctx.keys.userId;
   const keySequence = accountKeySequence(account.list);
-  const accountKey = await openListKey(ctx, account, keySequence);
+  // One key operation from before the list key is copied: a lock between
+  // the copy and the identity prompt stops the change (`withHybridIdentityKey`
+  // checks this guard too, and the send carries it).
+  const keyOperation = operationContext(ctx.keys);
+  const accountKey = await openListKey(
+    { ...ctx, keys: keyOperation },
+    account,
+    keySequence
+  );
   try {
     await withHybridIdentityKey(
-      ctx.keys,
+      keyOperation,
       account,
       authorization,
       async (identity, operation) => {

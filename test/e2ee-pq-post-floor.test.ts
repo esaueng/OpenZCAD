@@ -100,7 +100,10 @@ import {
   type ContactsApi
 } from '../apps/web/src/lib/e2ee/contacts';
 import { memoryContactPins } from '../apps/web/src/lib/e2ee/contactPins';
-import { unlockedAccount } from '../apps/web/src/lib/e2ee/unlockedKeys';
+import {
+  rememberUnlockedAccount,
+  unlockedAccount
+} from '../apps/web/src/lib/e2ee/unlockedKeys';
 import { attachSendCheck, runSendCheck } from '../apps/web/src/lib/sendChecks';
 import type { PreparedPqSwitch } from '../apps/web/src/lib/e2ee/pqSwitchPrepare';
 import type { PasskeySecret } from '../apps/web/src/lib/e2ee/passkeys';
@@ -164,7 +167,10 @@ interface PqServer {
    * built: its send check (`writeRequest`) runs right after.
    */
   beforeSend?: () => void;
-  /** Runs once a version 4 append is stored, before the Worker re-reads. */
+  /**
+   * Runs once a version 4 append or a replacement is stored, before the
+   * answer goes back.
+   */
   afterCommit?: () => Promise<void>;
 }
 
@@ -330,6 +336,9 @@ function pqApi(srv: PqServer): E2eeApi {
         previous: []
       };
       srv.snapshot = snapshot;
+      const after = srv.afterCommit;
+      srv.afterCommit = undefined;
+      await after?.();
       return withPq(snapshot);
     }
   };
@@ -1278,6 +1287,65 @@ describe('a lock or a race during a post-floor write (#2632 review)', () => {
     expect((await loadEncryption(f.laptop)).kind).toBe('identity-changed');
   });
 
+  it('stops a replacement when the account locks while it waits for the device lock', async () => {
+    const f = await switched();
+    let release!: () => void;
+    let held!: Promise<void>;
+    await new Promise<void>((started) => {
+      held = f.laptop.store.withDeviceLock(
+        USER,
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve;
+            started();
+          })
+      );
+    });
+    const fresh = await generateRecoveryKey();
+    const replacing = replaceRecoveryKey(
+      f.laptop,
+      f.account,
+      fresh.secret,
+      f.recovery.secret
+    ).then(
+      () => null,
+      (e: unknown) => e
+    );
+    lockAccount(USER);
+    release();
+    await held;
+    const error = await replacing;
+    expect(f.srv.replacements).toHaveLength(0);
+    expect((error as Error | null)?.message).toMatch(/session ended/);
+  });
+
+  it('keeps the pin and marker of a replacement committed just before a lock, and caches no key', async () => {
+    const f = await switched();
+    f.srv.afterCommit = async () => lockAccount(USER);
+    const fresh = await generateRecoveryKey();
+    const error: unknown = await replaceRecoveryKey(
+      f.laptop,
+      f.account,
+      fresh.secret,
+      f.recovery.secret
+    ).then(
+      () => null,
+      (e: unknown) => e
+    );
+    expect(f.srv.replacements).toHaveLength(1);
+    const replacing = toHex(
+      await publicKeyHash(fromBase64Url(f.srv.snapshot!.current!.identityKey))
+    );
+    // The public bookkeeping of the committed write: the pin, then the marker.
+    const pin = await f.laptop.store.loadPin(USER);
+    expect(toHex(pin!.identityKeyHash)).toBe(replacing);
+    expect(markers.load(USER)?.identityKeyHash).toBe(replacing);
+    // Nothing secret after the lock.
+    expect(unlockedAccount(USER)).toBeUndefined();
+    expect((error as Error | null)?.message).toMatch(/session ended/);
+    expect((await loadEncryption(f.laptop)).kind).toBe('ready');
+  });
+
   it('keeps no key under the commitment of a rotation that raced past its own', async () => {
     const f = await switched();
     const other = await observer(f);
@@ -1421,6 +1489,39 @@ describe('the contacts list after the floor', () => {
     expect(memory.entries).toHaveLength(1);
     expect((stopped as Error | null)?.message).toMatch(/session ended/);
     // Unlocked again for the change below.
+    ready(await loadEncryption(f.laptop));
+
+    // A lock right after the list key is copied, before the identity is
+    // asked for, stops the change too: the operation began before the copy
+    // (#2632 re-check).
+    const cached = unlockedAccount(USER)!;
+    const key = new Uint8Array(cached.accountKey);
+    let armed = true;
+    rememberUnlockedAccount(USER, {
+      generation: cached.generation,
+      commitment: cached.commitment,
+      encryptionPrivateKey: cached.encryptionPrivateKey,
+      get accountKey() {
+        if (armed) {
+          armed = false;
+          queueMicrotask(() => lockAccount(USER));
+        }
+        return key;
+      }
+    });
+    const afterCopy: unknown = await untrustContact(
+      ctx,
+      f.account,
+      book,
+      bob,
+      f.recovery.secret
+    ).then(
+      () => null,
+      (e: unknown) => e
+    );
+    expect(armed).toBe(false);
+    expect(memory.entries).toHaveLength(1);
+    expect((afterCopy as Error | null)?.message).toMatch(/session ended/);
     ready(await loadEncryption(f.laptop));
 
     // A change is sealed and hybrid signed, and verifies coming back.

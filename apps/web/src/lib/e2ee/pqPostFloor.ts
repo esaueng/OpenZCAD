@@ -90,7 +90,6 @@ import {
   EncryptionFlowError,
   loadEncryption,
   openHybridIdentity,
-  operationContext,
   postFloorInternals,
   writeRequest,
   type AccountView,
@@ -1074,14 +1073,18 @@ async function currentAccountKeyPq(
  */
 export async function replaceRecoveryKeyPq(
   caller: E2eeContext,
+  /**
+   * The key operation (`operationContext` of `caller`, captured before the
+   * device lock's wait): a lock or the session's end meanwhile stops each
+   * step, the replacement's write at its handoff (`writeRequest`), and the
+   * caching of its keys. Not the bookkeeping of a committed replacement,
+   * which runs under `caller`.
+   */
+  ctx: E2eeContext,
   account: AccountView,
   newRecoverySecret: Uint8Array,
   oldRecoverySecret: Uint8Array | null
 ): Promise<EncryptionState> {
-  // One key operation, like every other credential-authorized write: a lock
-  // or the session's end meanwhile stops each step and the replacement's
-  // write at its handoff (`writeRequest`).
-  const ctx = operationContext(caller);
   const { list, identityMlDsaKeyHash } = requireSwitched(account);
   const device = account.device!;
   const userId = ctx.userId;
@@ -1267,7 +1270,11 @@ export async function replaceRecoveryKeyPq(
     const response = await writeRequest(ctx, () =>
       ctx.api.replaceIdentity(request)
     );
-    const accepted = await acceptReplacement(ctx, account, response, {
+    // Committed: the public bookkeeping (the pin, then the marker, and the
+    // new identity's empty contacts pin) follows even when the account
+    // locked meanwhile, so the next load knows the new identity. Nothing
+    // secret is cached after a lock (`rememberNewKeys`).
+    const accepted = await acceptReplacement(caller, account, response, {
       identityKey,
       identityMlDsaPublicKey: identityMlDsa.publicKey,
       written: signed.entry,
@@ -1285,6 +1292,8 @@ export async function replaceRecoveryKeyPq(
       },
       previous
     });
+    // The new identity starts a new, empty contacts list.
+    await pinEmptyContacts(caller, accepted);
     await rememberNewKeys(
       ctx,
       account.generation + 1,
@@ -1293,8 +1302,6 @@ export async function replaceRecoveryKeyPq(
       accountKey,
       encryption
     );
-    // The new identity starts a new, empty contacts list.
-    await pinEmptyContacts(ctx, accepted);
     return loadEncryption(ctx);
   } finally {
     for (const bytes of cleanup) bytes.fill(0);

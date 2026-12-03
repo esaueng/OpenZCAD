@@ -2707,10 +2707,14 @@ export async function replaceRecoveryKey(
   newRecoverySecret: Uint8Array,
   oldRecoverySecret: Uint8Array | null
 ): Promise<EncryptionState> {
+  // After the floor, one key operation from the start: captured before the
+  // wait for the device lock, so a lock during that wait stops it too.
+  const operation = operationContext(ctx);
   return ctx.store.withDeviceLock(ctx.userId, async () => {
     requireActiveKeyContext(ctx);
     return replaceRecoveryKeyLocked(
       ctx,
+      operation,
       account,
       newRecoverySecret,
       oldRecoverySecret
@@ -2720,6 +2724,7 @@ export async function replaceRecoveryKey(
 
 async function replaceRecoveryKeyLocked(
   ctx: E2eeContext,
+  operation: E2eeContext,
   account: AccountView,
   newRecoverySecret: Uint8Array,
   oldRecoverySecret: Uint8Array | null
@@ -2737,6 +2742,7 @@ async function replaceRecoveryKeyLocked(
     const { replaceRecoveryKeyPq } = await import('./pqPostFloor');
     return replaceRecoveryKeyPq(
       ctx,
+      operation,
       account,
       newRecoverySecret,
       oldRecoverySecret
