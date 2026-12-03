@@ -354,6 +354,8 @@ describe('Settings › Encryption › Post-quantum protection', () => {
     expect(screen.getByText('Recovery key')).toBeVisible();
     expect(screen.getAllByText('Upgraded')).toHaveLength(2);
     expect(screen.getByText('Removed')).toBeVisible();
+    // Passkey 2 is pending, so the pre-switch keys stay.
+    expect(screen.getByText('Keys from before the switch')).toBeVisible();
     expect(
       screen.getByRole('button', { name: 'Upgrade Passkey 2' })
     ).toBeEnabled();
