@@ -1182,6 +1182,33 @@ async function readOptionalJson(
  * account's copy; an older Worker or a static host reads as no.
  */
 export async function encryptsNewProjects(): Promise<boolean> {
+  const { isPqSwitchedAccount } = await import('./e2ee/pqFloorMarker');
+  const decision = await newProjectsDecision();
+  // ADR-024 stage (b), enforced here and only here: once this browser
+  // knows the account's post-quantum floor, nothing short of a record
+  // verified under a post-floor key saying "off" yields plaintext. Unset,
+  // unverified or anything else encrypts (or refuses, above). The floor is
+  // read again after the last await: another tab may have recorded it
+  // while the preference was read, and an "off" then counts only when the
+  // floor was known before the read (so the current key verified it).
+  const switchedNow =
+    decision.switched ||
+    (decision.userId !== null && isPqSwitchedAccount(decision.userId));
+  if (switchedNow && !(decision.switched && decision.verifiedOff)) return true;
+  return decision.encrypt;
+}
+
+/**
+ * The decision of `encryptsNewProjects` before its post-floor rule:
+ * `verifiedOff` is set only for a record the current account key (or a
+ * post-floor key through the history) verified as "off".
+ */
+async function newProjectsDecision(): Promise<{
+  readonly encrypt: boolean;
+  readonly verifiedOff: boolean;
+  readonly switched: boolean;
+  readonly userId: string | null;
+}> {
   const [session, config] = await Promise.all([
     readOptionalJson('/api/session'),
     readOptionalJson('/api/e2ee/config')
@@ -1189,17 +1216,42 @@ export async function encryptsNewProjects(): Promise<boolean> {
   const userId = typeof session?.userId === 'string' ? session.userId : null;
   const pins = localStoragePreferencePins();
   const pinnedOptIn = userId !== null && (await pins.optedIn(userId));
+  // ADR-024 stage (b): once this browser knows the account's post-quantum
+  // floor, only a record verified under a post-floor key may say "off".
+  const switched =
+    userId !== null &&
+    (await import('./e2ee/pqFloorMarker')).isPqSwitchedAccount(userId);
   // A deployment-wide requirement overrides the beta opt-in. Choose the
   // encrypted path before any plaintext request; locked keys or inconsistent
   // availability must fail there instead of sending a document first.
-  if (config?.defaultOn === true) return true;
+  const answer = (encrypt: boolean, verifiedOff = false) => ({
+    encrypt,
+    verifiedOff,
+    switched,
+    userId
+  });
+  if (config?.defaultOn === true) return answer(true);
   if (config?.enabled !== true || config.projectsEnabled !== true) {
-    if (pinnedOptIn) throw preferenceUnverified();
-    return false;
+    // Unreadable or unavailable is not an answer for a switched account:
+    // refuse to create rather than create it in plaintext.
+    if (pinnedOptIn || switched) throw preferenceUnverified();
+    return answer(false);
+  }
+  if (switched) {
+    // This tab may still cache K₁ from before another tab's switch, under
+    // which a K₁ "off" would verify as current. Reload first: the verified
+    // list names the current key, and a K₁ it no longer names is dropped.
+    try {
+      const preferences = await import('./e2ee/projectPreferences');
+      await preferences.refreshAccountAfterFloor(userId);
+    } catch {
+      throw preferenceUnverified();
+    }
   }
   const account = userId === null ? undefined : unlockedAccount(userId);
   if (userId !== null && account) {
     let verified: boolean | null = null;
+    let verifiedOff = false;
     try {
       const preferences = await import('./e2ee/projectPreferences');
       const currentAccount = unlockedAccount(userId);
@@ -1208,23 +1260,41 @@ export async function encryptsNewProjects(): Promise<boolean> {
         userId,
         accountKey: currentAccount.accountKey,
         api: preferences.createProjectPreferenceApi(),
-        pins
+        pins,
+        olderAccountKeys: () => preferences.olderAccountKeys(userId)
       });
-      if (state.kind === 'verified') verified = state.encryptNewProjects;
+      if (state.kind === 'verified') {
+        verified = state.encryptNewProjects;
+        verifiedOff = !state.encryptNewProjects;
+      }
       // No record anywhere, and none pinned (that would be a rollback).
       else if (state.kind === 'unset') verified = false;
+      // An "off" only a pre-floor key vouches for fails safe (ADR-024
+      // stage (b)): encrypted until the user chooses again.
+      else if (state.encryptByDefault) verified = true;
     } catch {
       // Unreachable or unreadable: not an answer.
     }
     if (verified === null) throw preferenceUnverified();
-    return verified;
+    return answer(verified, verifiedOff);
   }
-  if (pinnedOptIn) return true;
+  if (pinnedOptIn) return answer(true);
+  // After the floor an unverified copy is never an answer (the rule in
+  // `encryptsNewProjects`): a browser without a current account key (one
+  // unlocked only historically, say) cannot tell a K₂ "off" from a
+  // forgeable K₁ one.
+  if (switched) return answer(true);
   const stored = await readOptionalJson('/api/e2ee/project-preferences');
   if (!stored) throw preferenceUnverified();
   const preference = stored.preference as
     { encryptNewProjects?: unknown } | null | undefined;
-  return preference?.encryptNewProjects === true;
+  const encrypt = preference?.encryptNewProjects === true;
+  // Encrypted projects are open, but the session could not be read (a
+  // 503, a dropped request) while its cookie may still work: without the
+  // account there is no pinned opt-in, floor or key to consult, so only
+  // an answer that encrypts stands. Refuse rather than send plaintext.
+  if (!encrypt && userId === null) throw preferenceUnverified();
+  return answer(encrypt);
 }
 
 /**

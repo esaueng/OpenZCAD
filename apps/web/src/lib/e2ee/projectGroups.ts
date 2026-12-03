@@ -184,6 +184,7 @@ import {
 } from './projectAuthority';
 import { projectAuthorityStore } from './projectAuthorityStore';
 import { getKeySessionRevision } from './keySession';
+import { floorSequenceOf } from './pqFloorMarker';
 
 // --- API -------------------------------------------------------------------
 
@@ -387,6 +388,11 @@ export interface ProjectGroupAccount {
   currentAccountKey(): Promise<AccountKeyRef>;
   /** An older account key, through the account-key history (a copy). */
   openAccountKey(generation: number, keySequence: number): Promise<Uint8Array>;
+  /**
+   * ADR-024 stage (b): a read-only historical account (an un-migrated
+   * credential's K₁). It opens project keys and never wraps one.
+   */
+  readonly historical?: boolean;
 }
 
 export interface ProjectGroupContext {
@@ -531,6 +537,8 @@ export type ProjectGroupErrorCode =
    * pending and cannot open the current key (409
    * `E2EE_PQ_UPGRADE_REQUIRED`). Catch-up stops at that epoch, so its
    * keys stay in the device's MLS session until a later upload succeeds.
+   * Also this browser's own refusal to wrap under a key with a Seal 1 copy
+   * or a historical key (`requireEpochWrapKey`).
    */
   | 'account-key-stale'
   | 'no-group'
@@ -622,10 +630,15 @@ function refOf(
 const isApiError = (error: unknown, code: string) =>
   error instanceof E2eeApiError && error.code === code;
 
-/** The Worker's retryable refusals of an epoch's wraps (ADR-024). */
+/**
+ * The retryable refusals of an epoch's wraps (ADR-024): the Worker's, and
+ * this browser's own refusal to wrap under a key with a Seal 1 copy
+ * (`requireEpochWrapKey`), which catch-up settles the same way.
+ */
 const isEpochWrapRefusal = (error: unknown) =>
   isApiError(error, 'E2EE_ACCOUNT_KEY_STALE') ||
-  isApiError(error, 'E2EE_PQ_UPGRADE_REQUIRED');
+  isApiError(error, 'E2EE_PQ_UPGRADE_REQUIRED') ||
+  (error instanceof ProjectGroupError && error.code === 'account-key-stale');
 
 /**
  * Key epochs whose own wraps the Worker refused (`isEpochWrapRefusal`), by
@@ -1212,6 +1225,40 @@ const rejoinPskContext = (
   keyEpoch: number
 ): WrapContext => ({ purpose: 'rejoin-psk', userId, projectId, keyEpoch });
 
+/**
+ * Refuses to wrap an epoch key or rejoin PSK under `account` when it has a
+ * Seal 1 copy (ADR-024, Per-account switch step 3): once the account has
+ * switched, as its verified list or this browser's floor marker says, only
+ * a key the floor or a later rotation introduced (K₂ on) may wrap one. A
+ * historical key never wraps anything. Before the switch every key is a
+ * Seal 1 key and wraps as before.
+ */
+export function requireEpochWrapKey(
+  account: ProjectGroupAccount,
+  key: Pick<AccountKeyRef, 'generation' | 'keySequence'>
+): void {
+  if (account.historical) {
+    throw new ProjectGroupError(
+      'account-key-stale',
+      'A key opened by a credential set up before the post-quantum upgrade only reads.'
+    );
+  }
+  const list = account.list as VerifiedDeviceList & {
+    readonly floor?: { readonly sequence: number } | null;
+  };
+  const floor = floorSequenceOf(account.userId, list);
+  if (floor === null) return;
+  // The marker is per user: a replacement identity starts at a floor of
+  // its own (sequence 0), so a key of an older generation is stale too.
+  const generation = account.generation ?? 1;
+  if (key.generation < generation || key.keySequence < floor) {
+    throw new ProjectGroupError(
+      'account-key-stale',
+      'This account switched to post-quantum keys; reload it before storing project keys.'
+    );
+  }
+}
+
 /** The project key and rejoin PSK of `keyEpoch` under the current account key. */
 async function wrapEpochKeys(
   ctx: ProjectGroupContext,
@@ -1222,6 +1269,7 @@ async function wrapEpochKeys(
 ): Promise<E2eeProjectKeyWrap[]> {
   const account = await ctx.account.currentAccountKey();
   try {
+    requireEpochWrapKey(ctx.account, account);
     const userId = ctx.account.userId;
     const common = {
       keyEpoch,
@@ -4479,6 +4527,18 @@ let verifiedEpochs = new WeakMap<
   Map<string, VerifiedEpochAuthority>
 >();
 
+/** A read-only historical unlock met a key made after the floor. */
+function historicalKeyUnreachable(
+  ctx: ProjectGroupContext,
+  error: unknown
+): error is EncryptionFlowError {
+  return (
+    ctx.account.historical === true &&
+    error instanceof EncryptionFlowError &&
+    error.code === 'missing-wrap'
+  );
+}
+
 /** A policy-verified transcript/tree, never roles merely parsed from an archive. */
 export async function epochAuthority(
   ctx: ProjectGroupContext,
@@ -4495,8 +4555,11 @@ export async function epochAuthority(
   try {
     await loadProjectAuthority(ctx, projectId).catch(async (error: unknown) => {
       if (
-        !(error instanceof ProjectAuthorityError) ||
-        error.code !== 'signer-untrusted' ||
+        !(
+          (error instanceof ProjectAuthorityError &&
+            error.code === 'signer-untrusted') ||
+          historicalKeyUnreachable(ctx, error)
+        ) ||
         !(
           await (ctx.authorityStore ?? projectAuthorityStore()).read(
             ctx.account.userId,
@@ -4508,6 +4571,9 @@ export async function epochAuthority(
       // Independent owner intent permits checking the archive's owner-signed
       // roots even on a cold replacement. Adopt nothing from the retired
       // sibling's unpinned record; full manifest and policy replay follow.
+      // A historical unlock (ADR-024 stage (b)) is the same case for a
+      // record republished under an account key K₁ cannot reach: it checks
+      // the epochs K₁ reaches against the pinned owner, and pins nothing.
     });
     const accountState = await cachedProjectAuthorityState(ctx, projectId);
     const pinned = await cachedProjectAuthorityManifest(ctx, projectId);
@@ -4884,6 +4950,9 @@ export async function epochAuthority(
     return verified;
   } catch (error) {
     if (error instanceof ProjectGroupError) throw error;
+    // Not an integrity failure: the historical unlock cannot reach this
+    // key, and its message says to re-enroll the passkey.
+    if (historicalKeyUnreachable(ctx, error)) throw error;
     if (
       error instanceof E2eeApiError ||
       error instanceof TypeError ||
