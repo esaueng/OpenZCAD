@@ -1287,8 +1287,10 @@ describe('CameraController wheel zoom', () => {
   it.each([
     [120, -15, 2, true],
     [120, -15, 2, false],
-    [20, -25, 1, true],
-    [20, -25, 1, false]
+    // Below 60 Hz a packet after a settled or empty frame takes at most a
+    // nominal frame (0.2), spilling one frame; it never exceeds the bound.
+    [20, -25, 2, true],
+    [20, -25, 2, false]
   ])(
     'bounds a pinch by the measured %d Hz frame (delta %d, %d frames, settled first: %s)',
     (hz, deltaY, frames, settledFirst) => {
@@ -1322,6 +1324,44 @@ describe('CameraController wheel zoom', () => {
       controller.dispose();
     }
   );
+
+  it('gives a wheel burst after any idle frames a nominal first step', () => {
+    const clock = isolatedNotchClock();
+    const { controller, wheel } = createController(true);
+    const start = orbitDistance(controller);
+    // Empty frames 80 ms apart look like a 12.5 Hz display, but they are not
+    // presenting zoom, so the burst after them cannot spend that interval.
+    expect(controller.stepZoom(1_000)).toBe(false);
+    expect(controller.stepZoom(1_080)).toBe(false);
+    clock.next();
+    wheel();
+    clock.next();
+    wheel();
+    expect(controller.stepZoom(1_160)).toBe(true);
+    expect(Math.log(start / orbitDistance(controller))).toBeCloseTo(0.1, 9);
+    clock.restore();
+    controller.dispose();
+  });
+
+  it('measures a slow loop while it presents a wheel burst', () => {
+    const clock = isolatedNotchClock();
+    const { controller, wheel } = createController(true);
+    const start = orbitDistance(controller);
+    for (let notch = 0; notch < 4; notch += 1) {
+      clock.next();
+      wheel();
+    }
+    // At 20 Hz: a nominal first frame, then the measured 50 ms per frame.
+    expect(controller.stepZoom(1_000)).toBe(true);
+    expect(Math.log(start / orbitDistance(controller))).toBeCloseTo(0.1, 9);
+    expect(controller.stepZoom(1_050)).toBe(false);
+    expect(orbitDistance(controller)).toBeCloseTo(
+      start * Math.exp(-4 * NOTCH_LOG_SCALE),
+      8
+    );
+    clock.restore();
+    controller.dispose();
+  });
 
   it('gives a wheel burst after zoom settled and idled a nominal first step', () => {
     const clock = isolatedNotchClock();

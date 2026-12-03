@@ -320,8 +320,11 @@ export class CameraController {
   private pendingPinchLogScale = 0;
   /** The previous rendered frame, so a zoom step knows the real interval. */
   private zoomLastFrameAt: number | null = null;
-  /** The interval that ended at the previous rendered frame. */
-  private zoomPreviousFrameGap: number | null = null;
+  /**
+   * Zoom was still queued after the previous frame, so the loop asked for
+   * this one at once and the interval between them is the display's.
+   */
+  private zoomQueuedAfterLastFrame = false;
   private readonly pinchDecoder = new PinchDecoder(
     pinchEncodingFor(globalThis.navigator?.userAgent)
   );
@@ -1213,24 +1216,25 @@ export class CameraController {
   stepZoom(now: number): boolean {
     const gap =
       this.zoomLastFrameAt === null ? null : now - this.zoomLastFrameAt;
-    const previousGap = this.zoomPreviousFrameGap;
+    const presenting = this.zoomQueuedAfterLastFrame;
     this.zoomLastFrameAt = now;
-    this.zoomPreviousFrameGap = gap;
+    this.zoomQueuedAfterLastFrame = false;
     if (this.disposed || !this.zoomPending) {
       return false;
     }
-    // A step is bounded by the display's frame period, read as the shorter
-    // of this interval and the one before it. A steady loop at any rate
-    // keeps its real interval, while input arriving after an idle stretch
-    // cannot spend that silence as one long frame and land a burst at once.
-    const trusted = (interval: number | null): interval is number =>
-      interval !== null && interval >= 0 && interval <= ZOOM_FRAME_IDLE_MS;
-    const elapsed = trusted(gap)
-      ? Math.min(
-          gap,
-          trusted(previousGap) ? previousGap : NOMINAL_ZOOM_FRAME_MS
-        )
-      : null;
+    // A step is bounded by the display's frame period. Only a frame that
+    // follows one still presenting zoom measures it; any other frame may
+    // follow an idle stretch, which input must not spend as one long frame,
+    // so it takes at most a nominal frame. On a loop slower than that, a
+    // packet arriving after zoom settled can spill into one more frame.
+    const trusted =
+      gap !== null && gap >= 0 && gap <= ZOOM_FRAME_IDLE_MS ? gap : null;
+    const elapsed =
+      trusted === null
+        ? null
+        : presenting
+          ? trusted
+          : Math.min(trusted, NOMINAL_ZOOM_FRAME_MS);
     const reducedMotion = this.options.reducedMotion();
     const notch = advanceWheelZoom(
       this.pendingNotchLogScale,
@@ -1259,6 +1263,7 @@ export class CameraController {
       this.cancelZoom();
       return false;
     }
+    this.zoomQueuedAfterLastFrame = this.zoomPending;
     return this.zoomPending;
   }
 
