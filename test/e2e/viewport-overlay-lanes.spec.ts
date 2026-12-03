@@ -4,6 +4,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import {
   createPrimitiveInPlace,
   createProject,
+  deleteFeatureFromHistory,
   expectBodyCount,
   seedDismissedWorkspaceTour,
   stubApi,
@@ -1057,9 +1058,56 @@ test.describe('the guide over a phone’s notice stack', () => {
   The import's completion card in the notice lane took the orientation
   cube's taps (#2608): the Front and Right faces at 390 × 844, the
   top-front-left corner at 1024 × 768. Every face and corner of the cube is
-  pressed at its centre while the card is up, and none may land in a notice
-  row; the card keeps the search bar's centre line.
+  pressed at its centre while the card is up, and each press must reach the
+  cube itself: not a notice row, the rail, the top bar or the drawer.
 */
+
+/** The cube's facets whose centre press lands on something else. */
+function cubeFacetsTaken(page: Page) {
+  return page.evaluate(() => {
+    const cube = document.querySelector('.orientation-cube')!;
+    return [...cube.querySelectorAll('.cube-face, .cube-corner-hit')].flatMap(
+      (facet) => {
+        const box = facet.getBoundingClientRect();
+        if (box.width === 0 || box.height === 0) return [];
+        const hit = document.elementFromPoint(
+          box.x + box.width / 2,
+          box.y + box.height / 2
+        );
+        return hit && cube.contains(hit)
+          ? []
+          : [
+              `${facet.getAttribute('aria-label') ?? 'facet'} → ${
+                hit ? hit.className.toString() : 'nothing'
+              }`
+            ];
+      }
+    );
+  });
+}
+
+/** Closes the Tools drawer an empty project opens with, if it is open. */
+async function closeToolsDrawer(page: Page) {
+  const close = page.getByRole('button', {
+    name: 'Close tools drawer',
+    exact: true
+  });
+  if (await close.isVisible()) await close.click();
+  await expect(close).toBeHidden();
+}
+
+async function importBracket(page: Page, name = 'parametric-bracket.step') {
+  await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+    name,
+    mimeType: 'application/step',
+    buffer: readFileSync(
+      fileURLToPath(
+        new URL('../../samples/parametric-bracket.step', import.meta.url)
+      )
+    )
+  });
+}
+
 for (const [width, height] of [
   [390, 844],
   [768, 1024],
@@ -1067,7 +1115,7 @@ for (const [width, height] of [
   [1440, 900]
 ] as const) {
   test(
-    `the import card leaves the orientation cube its taps at ${width} × ${height}`,
+    `the import card and its Undo leave the orientation cube its taps at ${width} × ${height}`,
     { tag: '@ci-smoke' },
     async ({ page }) => {
       test.setTimeout(120_000);
@@ -1075,50 +1123,180 @@ for (const [width, height] of [
       await stubApi(page);
       await seedDismissedWorkspaceTour(page);
       await createProject(page, `Cube clear ${width}`);
-      await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
-        name: 'parametric-bracket.step',
-        mimeType: 'application/step',
-        buffer: readFileSync(
-          fileURLToPath(
-            new URL('../../samples/parametric-bracket.step', import.meta.url)
-          )
-        )
-      });
+      await importBracket(page);
       const card = page.locator('.activity-pill:is(.ok, .warning, .error)');
       await expect(card).toBeVisible({ timeout: 60_000 });
       await expectBodyCount(page, 1);
+      await closeToolsDrawer(page);
       await waitForSurfacesToSettle(page, [
         '.activity-pill',
         '.viewer-rail-stack'
       ]);
-      const taken = await page.evaluate(() => {
-        const cube = document.querySelector('.orientation-cube')!;
-        const facets = [
-          ...cube.querySelectorAll('.cube-face, .cube-corner-hit')
-        ];
-        return facets.flatMap((facet) => {
-          const box = facet.getBoundingClientRect();
-          if (box.width === 0 || box.height === 0) return [];
-          const hit = document.elementFromPoint(
-            box.x + box.width / 2,
-            box.y + box.height / 2
-          );
-          return hit?.closest('.activity-lane, .workspace-toast, .toast')
-            ? [facet.getAttribute('aria-label') ?? 'facet']
-            : [];
-        });
-      });
-      expect(taken).toEqual([]);
+      await expect.poll(() => cubeFacetsTaken(page)).toEqual([]);
+      const cube = page.locator('.orientation-cube');
       expect(
-        overlap(
-          (await card.boundingBox())!,
-          (await page.locator('.orientation-cube').boundingBox())!
-        )
+        overlap((await card.boundingBox())!, (await cube.boundingBox())!)
       ).toBe(false);
       const bar = (await page.locator('.command-bar').boundingBox())!;
       expect(
         Math.abs(centreX((await card.boundingBox())!) - centreX(bar))
       ).toBeLessThanOrEqual(2);
+
+      // A delete's Undo stacks over the card (review of #2624).
+      await createPrimitiveInPlace(page, 'box');
+      await expectBodyCount(page, 2);
+      await deleteFeatureFromHistory(page, page.locator('.feature-row').last());
+      await expectBodyCount(page, 1);
+      await expect(card).toBeVisible();
+      // A phone's History stands over the stage; put it away again.
+      const history = page
+        .getByRole('toolbar', { name: 'Model panels' })
+        .getByRole('button', { name: 'History panel' });
+      if (
+        width < 521 &&
+        (await history.getAttribute('aria-pressed')) === 'true'
+      ) {
+        await history.click();
+      }
+      const undo = page.locator('.toast:not(.closing)');
+      await expect(undo).toBeVisible();
+      await waitForSurfacesToSettle(page, ['.viewer-rail-stack']);
+      await expect.poll(() => cubeFacetsTaken(page)).toEqual([]);
+      expect(
+        overlap((await undo.boundingBox())!, (await cube.boundingBox())!)
+      ).toBe(false);
+      expect(
+        overlap((await card.boundingBox())!, (await cube.boundingBox())!)
+      ).toBe(false);
     }
   );
 }
+
+/*
+  A refusal's card wraps its reason in full, and a long file name with it
+  (review of #2624): the cube rises over the card it makes, but never under
+  the top bar, and it keeps left of the instrument rail on a short phone.
+*/
+for (const [width, height, touch] of [
+  [390, 844, false],
+  [390, 550, true],
+  [844, 390, false]
+] as const) {
+  test(`a wrapped import refusal leaves the cube its taps at ${width} × ${height}`, async ({
+    browser
+  }) => {
+    test.setTimeout(120_000);
+    const context = await browser.newContext({
+      viewport: { width, height },
+      hasTouch: touch,
+      isMobile: touch,
+      colorScheme: 'dark'
+    });
+    const page = await context.newPage();
+    await stubApi(page, { commandFoldClosed: true });
+    await seedDismissedWorkspaceTour(page);
+    await createProject(page, `Cube refusal ${width}`);
+    await createPrimitiveInPlace(page, 'box');
+    await expectBodyCount(page, 1);
+    await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+      name: `${'customer-order-1042-rev-c-left-hand-mounting-bracket-'.repeat(4)}final.step`,
+      mimeType: 'application/step',
+      buffer: Buffer.from('ISO-10303-21;\nnot a step file\n')
+    });
+    const card = page.locator('.activity-pill.error');
+    await expect(card).toBeVisible({ timeout: 60_000 });
+    await waitForSurfacesToSettle(page, [
+      '.activity-pill',
+      '.viewer-rail-stack'
+    ]);
+    await expect.poll(() => cubeFacetsTaken(page)).toEqual([]);
+    await context.close();
+  });
+}
+
+/*
+  An import into an empty project brings the modeling guide, which stands
+  over the notice stack; with the cube lifted into that band the guide took
+  its top facets at 390 × 844 and 768 × 1024 (preview check on #2624). It
+  stands over the lifted cube as well.
+*/
+for (const [width, height, touch] of [
+  [390, 844, false],
+  [390, 844, true],
+  [768, 1024, false]
+] as const) {
+  test(`the modeling guide stands clear of the lifted cube at ${width} × ${height}${touch ? ' (touch)' : ''}`, async ({
+    browser
+  }) => {
+    test.setTimeout(120_000);
+    const context = await browser.newContext({
+      viewport: { width, height },
+      hasTouch: touch,
+      isMobile: touch,
+      colorScheme: 'dark'
+    });
+    const page = await context.newPage();
+    await stubApi(page, { workspaceTour: true });
+    await createProject(page, `Guide over cube ${width}`);
+    await importBracket(page);
+    const card = page.locator('.activity-pill:is(.ok, .warning, .error)');
+    await expect(card).toBeVisible({ timeout: 60_000 });
+    const tour = page.locator('.workspace-tour');
+    await expect(tour).toBeVisible();
+    await closeToolsDrawer(page);
+    await waitForSurfacesToSettle(page, [
+      '.activity-pill',
+      '.viewer-rail-stack',
+      '.workspace-tour'
+    ]);
+    await expect.poll(() => cubeFacetsTaken(page)).toEqual([]);
+    const cube = (await page.locator('.orientation-cube').boundingBox())!;
+    expect(overlap((await tour.boundingBox())!, cube)).toBe(false);
+    expect(
+      overlap((await tour.boundingBox())!, (await card.boundingBox())!)
+    ).toBe(false);
+    await context.close();
+  });
+}
+
+/*
+  The compact shell keeps the cube in the stage's top corner. The lift for
+  the regular stage's notice lane gave its wrapper a foot as well as that
+  top, and the stretched box took the canvas's taps under the cube (review
+  of #2624).
+*/
+test('the compact shell keeps its cube in the corner while an import card is up', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await stubApi(page);
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem('compact-seeded')) {
+      sessionStorage.setItem('compact-seeded', '1');
+      localStorage.setItem('openzcad.layout:v1', 'compact');
+    }
+  });
+  await page.goto('/');
+  await page.getByLabel('Project name').fill('Compact cube');
+  await page.getByRole('button', { name: 'New project' }).click();
+  await expect(page.locator('.app-shell[data-shell="compact"]')).toBeVisible({
+    timeout: 60_000
+  });
+  await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+    name: 'x.step',
+    mimeType: 'application/step',
+    buffer: Buffer.from('ISO-10303-21;\nnot a step file\n')
+  });
+  await expect(page.locator('.activity-pill.error')).toBeVisible({
+    timeout: 60_000
+  });
+  const stack = (await page.locator('.viewer-rail-stack').boundingBox())!;
+  const cube = (await page.locator('.orientation-cube').boundingBox())!;
+  expect(stack.height).toBeLessThanOrEqual(cube.height + 40);
+  expect(
+    await page.evaluate(
+      () => !!document.elementFromPoint(350, 400)?.closest('.viewer-rail-stack')
+    )
+  ).toBe(false);
+});

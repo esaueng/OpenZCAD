@@ -564,23 +564,87 @@
 /* The import card is taller than the status row the cube steps above here
    (58px running, more once a warning wraps), and centred on the bar it ran
    over the cube's faces: Front and Right at 390 × 844, most of the cube at
-   768 × 1024 (#2608). While it is up the cube stands over its measured
-   height (ActivityPill publishes it), as it does over a command's card,
-   and over both while both are up. The lane runs the stage's width here,
-   so ending it before the cube would leave the card no room. */
+   768 × 1024 (#2608). While it is up the cube stands over the notice stack
+   it makes: the card's measured height (ActivityPill publishes it), the
+   Undo toast stacked 12px over it (a touch target's 44px at most), and a
+   command's card under it. The lane runs the stage's width here, so ending
+   it before the cube would leave the card no room.
+   Lifted, the cube takes the column left of the instrument rail (--lane-end,
+   as on a short phone), clear of the rail and an unpinned panel, which reach
+   down only to the cube's rest place. It rises no higher than the stage's
+   top: a card wrapped taller than the stage has room for (a long file name
+   in a 390px-tall window) keeps the cube in reach under the top bar.
+   The modeling guide stands over the notice stack, and with the cube lifted
+   into that band it covered the cube's top facets at 390 × 844 and
+   768 × 1024 (preview check on #2624): it stands over the lifted cube as
+   well (--tour-cube-room, read with the rest of the guide's room).
+   The compact shell keeps the cube in the stage's top corner, off this
+   lane altogether. */
 @media (max-width: 960px) {
-  .workspace.column-layout
+  .app-shell:not([data-shell='compact'])
+    .workspace.column-layout
     .viewer-area:has(.activity-lane > .activity-pill)
     .viewer-rail-stack {
-    bottom: calc(var(--lane-base) + var(--activity-pill-live-h, 58px) + 10px);
+    right: var(--lane-end);
+    bottom: min(
+      calc(var(--lane-base) + var(--activity-pill-live-h, 58px) + 10px),
+      calc(100% - var(--stage-top) - var(--cube-size) - 8px)
+    );
   }
 
-  .workspace.column-layout
+  .app-shell:not([data-shell='compact'])
+    .workspace.column-layout
+    .viewer-area:has(.activity-lane > .activity-pill)
+    .workspace-tour {
+    --tour-cube-room: calc(
+      var(--activity-pill-live-h, 58px) + 10px + var(--cube-size) + 8px
+    );
+  }
+
+  .app-shell:not([data-shell='compact'])
+    .workspace.column-layout
+    .viewer-area:has(.activity-lane > .activity-pill):has(.toast:not(.closing))
+    .workspace-tour {
+    --tour-cube-room: calc(
+      var(--activity-pill-live-h, 58px) + 66px + var(--cube-size) + 8px
+    );
+  }
+
+  .app-shell:not([data-shell='compact'])
+    .workspace.column-layout
+    .viewer-area:has(.activity-lane > .activity-pill):has(.toast:not(.closing))
+    .viewer-rail-stack {
+    bottom: min(
+      calc(var(--lane-base) + var(--activity-pill-live-h, 58px) + 66px),
+      calc(100% - var(--stage-top) - var(--cube-size) - 8px)
+    );
+  }
+
+  .app-shell:not([data-shell='compact'])
+    .workspace.column-layout
     .viewer-area:has(.activity-lane > .activity-pill):has(.in-place-command)
     .viewer-rail-stack {
-    bottom: calc(
-      var(--lane-base) + var(--in-place-command-h, 38px) +
-        var(--activity-pill-live-h, 58px) + 20px
+    bottom: min(
+      calc(
+        var(--lane-base) + var(--in-place-command-h, 38px) +
+          var(--activity-pill-live-h, 58px) + 20px
+      ),
+      calc(100% - var(--stage-top) - var(--cube-size) - 8px)
+    );
+  }
+
+  .app-shell:not([data-shell='compact'])
+    .workspace.column-layout
+    .viewer-area:has(.activity-lane > .activity-pill):has(
+      .in-place-command
+    ):has(.toast:not(.closing))
+    .viewer-rail-stack {
+    bottom: min(
+      calc(
+        var(--lane-base) + var(--in-place-command-h, 38px) +
+          var(--activity-pill-live-h, 58px) + 76px
+      ),
+      calc(100% - var(--stage-top) - var(--cube-size) - 8px)
     );
   }
 }

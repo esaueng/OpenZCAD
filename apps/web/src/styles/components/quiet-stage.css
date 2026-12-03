@@ -1542,7 +1542,8 @@
   --tour-notice-room: max(
     124px,
     calc(var(--activity-pill-live-h, 0px) + 66px),
-    calc(var(--workspace-toast-live-h, 0px) + 66px)
+    calc(var(--workspace-toast-live-h, 0px) + 66px),
+    var(--tour-cube-room, 0px)
   );
   --tour-bottom: calc(var(--lane-base) + var(--tour-notice-room));
 
@@ -4054,6 +4055,7 @@ button.command-rail.is-suggested {
   --panel-lane-bottom: initial;
   --stage-foot-claim: initial;
   --tour-bottom: initial;
+  --tour-cube-room: initial;
   --tour-lane-bottom: initial;
   --tour-notice-room: initial;
   --tour-phone-notice-room: initial;

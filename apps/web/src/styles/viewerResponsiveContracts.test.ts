@@ -322,33 +322,63 @@ describe('the notice lane beside the cube (#2608)', () => {
     );
   });
 
-  it('lifts the cube over the activity card where it stands above the bar', () => {
+  it('lifts the cube over the notice stack where it stands above the bar', () => {
     // At 960px and below the lane runs the stage's width and the cube stands
     // just above the status row; the taller card took the taps at the
     // Front and Right faces at 390 × 844. The cube rises over its measured
-    // height, and over a command's card as well while both are up.
-    const all = sheet('workspace-column.css');
-    const at = all.indexOf(
-      '.viewer-area:has(.activity-lane > .activity-pill)\n    .viewer-rail-stack'
-    );
+    // height, the Undo over it and a command's card under it, left of the
+    // rail, never under the top bar, and never in the compact shell, whose
+    // cube keeps the stage's top corner (review of #2624).
+    // Whitespace collapsed, so the formatter's line breaks do not matter.
+    const all = sheet('workspace-column.css').replace(/\s+/g, ' ');
+    const lifted =
+      ".app-shell:not([data-shell='compact']) .workspace.column-layout .viewer-area:has(.activity-lane > .activity-pill)";
+    const at = all.indexOf(`${lifted} .viewer-rail-stack`);
     expect(at).toBeGreaterThan(-1);
-    expect(blockAfter(all, at)).toMatch(
-      /bottom:\s*calc\(var\(--lane-base\) \+ var\(--activity-pill-live-h, 58px\) \+ 10px\)/
+    const base = blockAfter(all, at);
+    expect(base).toMatch(/right: var\(--lane-end\)/);
+    expect(base).toMatch(
+      /bottom: min\( calc\(var\(--lane-base\) \+ var\(--activity-pill-live-h, 58px\) \+ 10px\), calc\(100% - var\(--stage-top\) - var\(--cube-size\) - 8px\) \)/
     );
-    const both = all.indexOf(
-      ':has(.activity-lane > .activity-pill):has(.in-place-command)'
-    );
-    expect(both).toBeGreaterThan(-1);
-    expect(blockAfter(all, both)).toMatch(
-      /bottom:\s*calc\(\s*var\(--lane-base\) \+ var\(--in-place-command-h, 38px\) \+\s*var\(--activity-pill-live-h, 58px\) \+ 20px\s*\)/
-    );
-    // Both inside the 960px range: past it the cube keeps its corner.
-    for (const index of [at, both]) {
-      const query = all.lastIndexOf('@media', index);
-      expect(all.slice(query, all.indexOf('{', query))).toBe(
-        '@media (max-width: 960px) '
+    const variants = [
+      [
+        ':has(.toast:not(.closing)) .viewer-rail-stack',
+        /var\(--activity-pill-live-h, 58px\) \+ 66px/
+      ],
+      [
+        ':has(.in-place-command) .viewer-rail-stack',
+        /var\(--in-place-command-h, 38px\) \+ var\(--activity-pill-live-h, 58px\) \+ 20px/
+      ],
+      [
+        ':has( .in-place-command ):has(.toast:not(.closing)) .viewer-rail-stack',
+        /var\(--in-place-command-h, 38px\) \+ var\(--activity-pill-live-h, 58px\) \+ 76px/
+      ]
+    ] as const;
+    for (const [suffix, room] of variants) {
+      const index = all.indexOf(`${lifted}${suffix}`);
+      expect(index, suffix).toBeGreaterThan(-1);
+      expect(blockAfter(all, index)).toMatch(room);
+      // Every step stays under the top bar.
+      expect(blockAfter(all, index)).toContain(
+        'calc(100% - var(--stage-top) - var(--cube-size) - 8px)'
       );
-      expect(blockAfter(all, query)).toContain(all.slice(index, index + 40));
     }
+    // All inside the 960px range: past it the cube keeps its corner.
+    const query = all.lastIndexOf('@media', at);
+    expect(all.slice(query, all.indexOf('{', query))).toBe(
+      '@media (max-width: 960px) '
+    );
+    expect(at - query).toBeLessThan(40);
+    const range = blockAfter(all, query);
+    expect(range.split('.viewer-rail-stack {').length - 1).toBe(4);
+  });
+
+  it('keeps a refusal short enough for the cube over it in a short window', () => {
+    const short = media(sheet('activity-pill.css'), '(max-height: 500px)');
+    expect(
+      rules(short, '.activity-pill.needs-attention .activity-pill-name').join(
+        '\n'
+      )
+    ).toMatch(/-webkit-line-clamp:\s*2/);
   });
 });
