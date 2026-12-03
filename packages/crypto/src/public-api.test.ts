@@ -46,7 +46,25 @@ it('keeps Seal 2, hybrid signatures, ML-KEM and ML-DSA out of the index until th
     'ML_DSA_65_SIGNATURE_BYTES',
     'ML_DSA_65_SEED_BYTES'
   ];
-  const postQuantumNames = [...seal2Names, ...hybridSignatureNames];
+  // Stage (b) formats on top of them (ADR-024, Per-account switch).
+  const switchNames = [
+    'checkHistoricalAccountKey',
+    'wrapUnlockTargetKeyV2',
+    'unwrapUnlockTargetKeyV2',
+    'contactsFloorOf',
+    'contactsFloorEntryCount',
+    'signContactsEntryHybrid',
+    'signSealedContactsRecordHybrid',
+    'sealContactsEntriesHybrid',
+    'verifyContactsListHybrid',
+    'verifySealedContactsChainHybrid',
+    'verifySealedContactsListHybrid'
+  ];
+  const postQuantumNames = [
+    ...seal2Names,
+    ...hybridSignatureNames,
+    ...switchNames
+  ];
   expect(Object.keys(postQuantum).sort()).toEqual(postQuantumNames.sort());
   for (const name of postQuantumNames)
     expect(Object.keys(crypto)).not.toContain(name);
@@ -69,7 +87,41 @@ it('keeps Seal 2, hybrid signatures, ML-KEM and ML-DSA out of the index until th
   expect(manifest.exports['./post-quantum']).toBe('./src/post-quantum.ts');
   expect(
     readFileSync(new URL('./index.ts', import.meta.url), 'utf8')
-  ).not.toMatch(/ml-kem|ml-dsa|hybrid-signature|post-quantum|sealKeyV2/);
+  ).not.toMatch(
+    /ml-kem|ml-dsa|hybrid-signature|post-quantum|sealKeyV2|contacts-hybrid|pq-account/
+  );
+});
+
+it('never reaches ML-KEM or ML-DSA from the index, through any module', () => {
+  // The index's modules (contacts, wrap and the rest) gained stage (b)
+  // hooks; the hybrid code itself must stay behind the post-quantum entry.
+  const seen = new Set<string>();
+  const queue = ['index'];
+  while (queue.length > 0) {
+    const name = queue.pop()!;
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const source = readFileSync(
+      new URL(`./${name}.ts`, import.meta.url),
+      'utf8'
+    );
+    for (const [, target] of source.matchAll(/from '\.\/([^']+)'/g)) {
+      queue.push(target!);
+    }
+  }
+  for (const excluded of [
+    'ml-kem',
+    'ml-dsa',
+    'hybrid-signature',
+    'seal-v2',
+    'contacts-hybrid',
+    'pq-account',
+    'post-quantum'
+  ]) {
+    expect(seen, excluded).not.toContain(excluded);
+  }
+  expect(seen).toContain('contacts');
+  expect(seen).toContain('wrap');
 });
 
 it('resolves the post-quantum entry by package name everywhere', () => {

@@ -1,6 +1,9 @@
 /**
  * `@openzcad/crypto/post-quantum`: the hybrid Seal 2 and its ML-KEM-768
- * keys, and hybrid signatures and their ML-DSA-65 keys. A separate entry,
+ * keys, hybrid signatures and their ML-DSA-65 keys, and the stage (b)
+ * formats built on them: hybrid contacts lists under an account's PQ
+ * floor, the `unlock-target-key` version 2 wrap and the historical
+ * account-key check. A separate entry,
  * not the package index, because no application code writes Seal 2 or a
  * hybrid signature yet and the web app imports the index as a whole
  * namespace in places, which would bundle the ML-KEM and ML-DSA
@@ -40,3 +43,24 @@ export {
   type SealV2PublicKeys,
   type SealV2Recipient
 } from './seal-v2';
+export type { SealV2Context } from './wrap';
+export {
+  checkHistoricalAccountKey,
+  unwrapUnlockTargetKeyV2,
+  wrapUnlockTargetKeyV2,
+  type UnlockTargetKeyV2Context,
+  type UnlockTargetPrivateKeysV2
+} from './pq-account';
+export type { ContactsFloor, ContactsFloorHead } from './contacts';
+export {
+  contactsFloorEntryCount,
+  contactsFloorOf,
+  sealContactsEntriesHybrid,
+  signContactsEntryHybrid,
+  signSealedContactsRecordHybrid,
+  verifyContactsListHybrid,
+  verifySealedContactsChainHybrid,
+  verifySealedContactsListHybrid,
+  type VerifyContactsListHybridOptions,
+  type VerifySealedContactsListHybridOptions
+} from './contacts-hybrid';

@@ -219,9 +219,10 @@ u8 2 | 64-byte ECDSA P-256 r ‖ s | 3309-byte ML-DSA-65 signature
 - Signing is hedged: each ML-DSA signature draws 32 fresh random bytes
   (`rnd`), as does WebCrypto's ECDSA.
 
-No statement kind uses hybrid signatures yet: every kind is still signed and
-verified as version 1, and moving the account-scoped kinds to the hybrid
-form is a later change. Until then they are exported from
+The contacts list and the sealed contacts list have hybrid forms (Contacts
+lists, below); no application code writes them yet, and every other kind is
+still signed and verified as version 1 until its own stage (b) change.
+Until the application adopts them they are exported from
 `@openzcad/crypto/post-quantum`, not the package index, so the web app does
 not bundle ML-DSA before it uses it. The ML-DSA implementation is the same
 pure-JavaScript, not independently audited `@noble/post-quantum` release
@@ -360,7 +361,9 @@ UTF-8 string and type 2 a u64.
 | ------------------------ | ------ | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `account-key`            | Seal   | userId, method, unlockId                  | sealed to each certified unlock target: device unlock key, recovery-key or passkey target; or to a device being approved |
 | `identity-key`           | Seal   | userId, method, unlockId                  | sealed to the recovery-key or a passkey target only (PKCS #8 bytes)                                                      |
+| `identity-pq-key`        | Seal 2 | userId, method, unlockId                  | Seal 2 only, to the recovery-key or a passkey target only: the identity's 32-byte ML-DSA-65 seed                         |
 | `unlock-target-key`      | GCM    | userId, method, unlockId, identityKeyHash | a target's private half (PKCS #8) under its secret: the recovery key or a passkey PRF output                             |
+| `unlock-target-key` v2   | GCM    | version 1's, plus three hashes (below)    | a migrated target's ML-KEM-768 seed and ECDH private half under its secret (below)                                       |
 | `encryption-private-key` | GCM    | userId, keyId                             | account key (PKCS #8 bytes)                                                                                              |
 | `project-key`            | KW     | userId, projectId, keyEpoch               | sealed to a member; then the member's account key                                                                        |
 | `version-key`            | KW     | projectId, keyEpoch, kind, versionId      | project key                                                                                                              |
@@ -395,7 +398,8 @@ context binds the identity key hash, so a server cannot pair a genuine
 target with an identity of its own.
 
 Seal 2 (`sealKeyV2`, `openSealedKeyV2`) is the hybrid post-quantum seal for
-the same three purposes, with the same context checks and secret sizes. Its
+the same three purposes, with the same context checks and secret sizes, and
+for `identity-pq-key` (`SealV2Context`), which only Seal 2 carries. Its
 recipient has two key pairs: a P-256 ECDH pair, as for Seal 1, and an
 ML-KEM-768 (FIPS 203) pair from `generateMlKem768KeyPair`. The ML-KEM
 private key is stored and handled as its 64-byte seed `d ‖ z`
@@ -414,6 +418,44 @@ code writes Seal 2 yet; it is a library primitive awaiting ADR-024's hybrid
 amendment. Until then it is exported from `@openzcad/crypto/post-quantum`,
 not the package index, so the web app does not bundle ML-KEM before it
 uses it.
+
+### Post-quantum switch formats
+
+ADR-024's per-account switch (stage (b), proposed) adds two wrap contexts
+and one check, exported from `@openzcad/crypto/post-quantum`. No
+application code writes them yet. Every earlier purpose encodes and wraps
+byte for byte as before.
+
+- **`identity-pq-key`** is the identity's 32-byte ML-DSA-65 seed. It is
+  sealed with Seal 2 only, and only to the recovery-key or a passkey target
+  (its context schema has no device method). The secret is exactly 32
+  bytes. Seal 1 refuses the purpose on sealing and on opening, and
+  `wrapKey` and `unwrapKey` refuse it too (`invalid-argument`).
+- **`unlock-target-key` version 2** wraps a migrated credential's target
+  under the credential's secret. Its context is version 1's plus
+  `version = 2` (a u32 field), `identityMlDsaKeyHash` (the SHA-256 of the
+  identity's ML-DSA-65 public key, as the floor entry certifies it) and
+  `floorEntryHash` (the floor entry's `deviceListEntryHash`). In version 2
+  all three hashes must be 64 lowercase hex digits. A context without
+  `version` is version 1, encoded as before; `version` with any value but
+  2, or on any other purpose, is `invalid-argument`.
+  - The record is Wrap 1 (AES-256-GCM, KEK label `v1 wrap
+unlock-target-key`, as for version 1). Its plaintext is
+    `64-byte ML-KEM-768 seed | PKCS #8 ECDH private key`.
+    `wrapUnlockTargetKeyV2` and `unwrapUnlockTargetKeyV2` build and split
+    it. A raw wrap under a version 2 context must carry more than 64 bytes.
+  - The field sets differ, so the AAD differs: a version 1 wrap does not
+    open under a version 2 context or the reverse, and a wrap made after
+    one floor does not open with another floor entry hash or another
+    identity ML-DSA key hash (`authentication-failed`).
+- **The historical unlock's key check.** `checkHistoricalAccountKey(K₁,
+commitment)` checks an account key opened from an un-migrated
+  credential's retained Seal 1 record against the `accountKeyCommitment`
+  of the last entry before the floor. The caller finds that entry in the
+  verified chain; it is not the current head, whose commitment is K₂'s.
+  A mismatch is `authentication-failed`: anyone can seal to a target's
+  public key, so a key the signed entry does not commit to is not the
+  account's. Passing the check makes K₁ historical, never current.
 
 `wrapShareSnapshotKey` wraps a share snapshot's fresh version key twice:
 under the project key for members (`version-key`, kind `share-snapshot`) and
@@ -621,6 +663,57 @@ canonical entries, linkage and transitions across the full chain. A browser
 must use the default zero for a server-provided chain; a positive index does
 not authenticate an untrusted prefix.
 
+### Hybrid contacts lists after the PQ floor
+
+After an account's post-quantum floor (ADR-024, Per-account switch and the
+PQ floor), every new contacts entry and sealed contacts record carries a
+hybrid signature by the identity pair (Hybrid signatures, above), with kind
+`contacts list` or `sealed contacts list`. The functions are
+`signContactsEntryHybrid`, `signSealedContactsRecordHybrid` and
+`sealContactsEntriesHybrid`.
+
+- **Only the signature changes.** The entry and record layouts, their
+  version bytes, `contactsEntryHash`, `sealedContactsRecordHash`, every pin
+  and the device-approval contacts head are unchanged. The signature's
+  version byte is the new form, and the hybrid label keeps a stripped ECDSA
+  half from passing as version 1. A version 1 reader refuses a hybrid
+  signature as an unknown version (`unsupported-version`), so an
+  out-of-date client fails closed.
+- **The floor binding.** `ContactsFloor` is `{ head: { sequence,
+innerEntryHash } | null }`. It names the head of the inner entry chain
+  at the switch, not a sealed record, so a reseal keeps it valid.
+  `contactsFloorOf(list)` gives it for a verified list, or for no list.
+- **Verification.** `verifyContactsListHybrid`,
+  `verifySealedContactsChainHybrid` and `verifySealedContactsListHybrid`
+  take both identity public keys and the floor.
+  - Entries and records up to and including the floor's head may carry a
+    version 1 or a hybrid signature. Every later one must be hybrid. A
+    version 1 signature there is `authentication-failed`, since it is
+    exactly what a forger of ECDSA alone could write. An unknown version
+    is `unsupported-version`.
+  - A sealed record's sequence is its entry's, so the Worker applies the
+    same rule to records it cannot open. The rule also applies to the
+    prefix that `signaturesFrom` skips.
+  - The list must contain the floor's head. A list that ends before it, or
+    whose entry at that sequence has another hash, is `chain-broken`.
+    Without the account key, `verifySealedContactsChainHybrid` checks only
+    that the chain reaches the head's sequence; the Worker's fence checks
+    the stored head record instead.
+  - The identity ML-DSA key is the one the floor entry certifies by hash;
+    the caller checks it against that hash.
+- **An empty list at the floor** (`{ head: null }`) means nothing predates
+  it: every entry, from sequence 0, must be hybrid. `contactsFloorEntryCount`
+  gives the row count the floor append is fenced on: the head's
+  `sequence + 1`, or 0 for an empty list.
+- **Resealing.** A reseal after the floor (`sealContactsEntriesHybrid` with
+  `previous: null` and every entry) writes hybrid records throughout,
+  pre-floor positions included, and keeps verifying against the same floor
+  and pin. A list whose pre-floor records were resealed with version 1
+  signatures before the switch also verifies.
+- These verifiers are for switched accounts only, so the floor is required
+  (`invalid-argument` without one). An account without a floor keeps the
+  version 1 verifiers.
+
 ## MLS authority manifests and account trust
 
 `mls-authority.ts` encodes bounded canonical JSON (at most 768 KiB), refusing
@@ -804,8 +897,16 @@ interface with a context string, and verification of valid and modified
 signatures), trimmed from the ACVP-Server `ML-DSA-keyGen-FIPS204`,
 `ML-DSA-sigGen-FIPS204` and `ML-DSA-sigVer-FIPS204` files into
 `ml-dsa-65-acvp.json`.
+`vectors.test.ts` also pins a hybrid contacts entry (the contacts v1 vector
+entry, unchanged, with a recorded ECDSA half and a fixed ML-DSA half, both
+checked with raw WebCrypto and the FIPS 204 functions), the canonical
+`identity-pq-key` and `unlock-target-key` version 2 contexts (computed
+from the documented layout in Python), a fixed `unlock-target-key` version
+2 wrap opened with raw WebCrypto, and a fixed Seal 2 of an identity ML-DSA
+seed re-opened from raw WebCrypto and the FIPS 203 functions.
 `fuzz.test.ts` mutates valid inputs, hybrid signatures and their public
-keys, version log records, contacts entries,
+keys, hybrid contacts lists under a floor, `unlock-target-key` version 2
+wraps and `identity-pq-key` seals, version log records, contacts entries,
 share-link statements and bodies (version 2 included) and invitation
 statements, and requires every parser to fail only with `E2eeError`. Functions that inject keys or randomness (`…With`,
 `envelopeKeyFromBytes`) are test-only and are not exported from the package
