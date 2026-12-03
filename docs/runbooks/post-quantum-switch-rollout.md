@@ -80,6 +80,32 @@ commit and credential migration while closed.
 Check every item and record the evidence (a PR link or command output)
 before section 3 opens the switch to anyone.
 
+### Prerequisites on `main`
+
+The Worker gate and this runbook ship ahead of the client flows that use
+them. As of this runbook's first version, **no production caller runs the
+switch or credential migration**: `commitPqSwitch` and
+`migratePqCredential` exist and are tested, but nothing in the app calls
+them, and the shipped device-approval client still sends classical-only
+requests. A canary account could therefore neither switch nor upgrade a
+device. Do not name any account in `E2EE_PQ_SWITCH_CANARY_EMAILS`, and do
+not turn the flag on, until **all** of these are merged to `main` and
+deployed to the target:
+
+- **#2619** (wave 4C): per-device PQ keys, version 3 device approval, and
+  the Settings entry that runs the switch.
+- **Wave 6B**: the post-floor client flows, including fresh-browser
+  enrollment of a switched account. It has no PR yet.
+- **Wave 6C**: the desktop Keychain bridge for host-held PQ device keys. It
+  has no PR yet.
+- **#2622**: the refusal of plaintext project creates after the PQ floor.
+- **Issue #2618 is empty**: every release blocker listed there is closed.
+
+Record each PR's merge commit, and the deployed `build-meta.json` commit
+that contains them all, with the evidence for the items below.
+
+### Release checks
+
 1. **Every release blocker in issue #2618 is closed**, and with them **all
    five ADR-024 "Open issues for stage (b)"**, each by a merged PR with its
    regression test:
@@ -98,8 +124,9 @@ before section 3 opens the switch to anyone.
    confirm the latest `main` CI (`checks / validate`, `checks / e2e`) is
    green. A bullet without a test blocks the rollout.
 3. **The stage (b) code is merged and deployed.** That means the Worker
-   routes (waves 3A, 3B and 6A), the client switch (waves 4A and 4B) and
-   this gate. Confirm with the deployed `build-meta.json` commit.
+   routes (waves 3A, 3B and 6A), the client switch (waves 4A and 4B), the
+   [prerequisites above](#prerequisites-on-main) and this gate. Confirm with
+   the deployed `build-meta.json` commit.
 4. **D1 migrations 0074 and 0075 are applied to the target database**
    (`0074_e2ee_pq_account_records.sql`,
    `0075_e2ee_pq_approvals_transitions.sql`). These are manual, owner-approved
@@ -135,8 +162,18 @@ the next step.
       ```
 
    2. Then land a PR that sets `E2EE_PQ_SWITCH_ENABLED` to `"true"` in
-      `wrangler.jsonc` (`vars` only; `previews.vars` stays `"false"`). Merge
-      it through the queue.
+      `wrangler.jsonc` (`vars` only; `previews.vars` stays `"false"`). The
+      same PR must update `test/e2ee-pq-switch-flag.test.ts`, whose "is off
+      in every official config" test otherwise fails it:
+      - expect `"true"` for `wrangler.jsonc` `vars` only, and keep `"false"`
+        for `wrangler.stable.jsonc` until section 7;
+      - keep the `previews.vars` assertion at `"false"`;
+      - keep the assertions that `vars` holds no
+        `E2EE_PQ_SWITCH_CANARY_EMAILS` and that `isE2eePqSwitchEnabled` on
+        the committed `vars` alone is false (the secret is not in the file).
+
+      Merge it through the queue.
+
    3. Signed in as the test account, check that `/api/e2ee/config` reports
       `pqSwitchEnabled: true`. Signed in as any other account, check that it
       does not.
@@ -155,8 +192,9 @@ the next step.
 2. **Small canary.** Add a handful of consenting beta accounts (internal
    first) to the secret, comma-separated. Prefer accounts with several
    devices and shared projects. Watch period: 1 week.
-3. **Wider.** Grow the list in steps. Then set the secret to `*` to open the
-   switch to every beta account the key routes are open to. Watch period:
+3. **Wider.** Grow the list in steps. Then set the secret to exactly `*` to
+   open the switch to every beta account the key routes are open to. Replace
+   the whole value; a list that mixes `*` with emails admits nobody. Watch period:
    2 weeks before stable is considered.
 
 ## 4. What to watch
@@ -273,8 +311,12 @@ never performs it.
 1. Beta has completed section 3 through the `*` step and its watch period
    with no open pause reason.
 2. The owner applies migrations 0074 and 0075 to `openzcad-stable`, and
-   confirms them with `wrangler d1 migrations list openzcad-stable --remote
---config ../../wrangler.stable.jsonc`.
+   confirms them:
+
+   ```bash
+   pnpm --filter @openzcad/web exec wrangler d1 migrations list openzcad-stable --remote --config ../../wrangler.stable.jsonc
+   ```
+
 3. The owner promotes the code through `promote-stable.yml` /
    `pnpm promote:stable` and `deploy:stable`. `E2EE_PQ_SWITCH_ENABLED` stays
    `"false"` in `wrangler.stable.jsonc` for that promotion.
@@ -282,4 +324,9 @@ never performs it.
    (`--config ../../wrangler.stable.jsonc` for the secret):
    - the owner's test account;
    - a small list;
-   - then `*`, with a PR that turns the stable flag on.
+   - then `*`.
+
+   The stable flag is turned on by its own PR, which also updates
+   `test/e2ee-pq-switch-flag.test.ts` to expect `"true"` for
+   `wrangler.stable.jsonc` `vars`, keeping the `previews.vars` and
+   no-canary-in-`vars` assertions as in section 3.
