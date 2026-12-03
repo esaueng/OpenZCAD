@@ -2757,9 +2757,12 @@ from here to Per-credential migration are the stage (b) working design.
      epoch once and, when there are none, posts them, so a refusal
      brings the marker back. Until the wraps are settled the epoch stays
      outstanding: a failed lookup or upload stops catch-up there too. The
-     client posts and caches an epoch's keys only when the session's
-     exports are still that epoch's of the server's group, since another
-     tab may have moved the shared session on meanwhile.
+     client posts an epoch's keys only when the session's exports are still
+     that epoch's, since another tab may have moved the shared session on
+     meanwhile, or reset the group into a replacement whose MLS epoch
+     numbers and group id repeat. So the exported project key must open the
+     server's key archive of that key epoch. It enters the page's key cache
+     only once the server holds a wrap that opens to it.
    - **Regression tests:** `test/e2ee-project-groups.test.ts` ("after the
      post-quantum floor": the sequencer under K₁ and K₂, a racing
      rotation, a pending device, the kept epoch, a refused epoch at the

@@ -618,23 +618,42 @@ function refuseUnstoredEpoch(keyEpoch: number): never {
 }
 
 /**
- * The session's exports for MLS epoch `epoch` of the server's `group`, or
- * null when the session is no longer there: another tab of this device
- * moved the shared session on (or into a reset group) since its status was
- * read. Its keys are then another epoch's, to be neither posted nor cached
- * as this one's.
+ * The session's exports for MLS epoch `epoch`, as key epoch `keyEpoch`, or
+ * null when they are another epoch's: another tab of this device moved the
+ * shared session on, or into a reset's replacement group, since its status
+ * was read. Neither the MLS epoch number nor the group id tells a
+ * replacement group apart (the id derives from the project), so the key
+ * must open the server's key archive of `keyEpoch`, which that epoch's
+ * committer sealed under that epoch's project key. Throws when the archive
+ * cannot be read, leaving the epoch to the next try.
  */
 async function ownEpochMaterial(
   ctx: ProjectGroupContext,
   ref: MlsProjectRef,
-  group: E2eeProjectGroupRecord,
+  projectId: string,
+  keyEpoch: number,
   epoch: number
 ): Promise<EpochMaterial | null> {
   const material = await ctx.sessions.epochMaterial(ref);
   if (material.epoch !== epoch) return null;
-  const ours = parseGroupInfoContext(material.groupInfo).groupId;
-  const servers = parseGroupInfoContext(bytes(group.groupInfo)).groupId;
-  return sameBytes(ours, servers) ? material : null;
+  const archive = await fetchArchive(ctx, projectId, keyEpoch);
+  try {
+    const versionKey = await unwrapKey(
+      material.projectKey,
+      bytes(archive.wrappedVersionKey),
+      {
+        purpose: 'version-key',
+        projectId,
+        keyEpoch,
+        kind: 'key-archive',
+        versionId: archiveVersionId(keyEpoch)
+      }
+    );
+    versionKey.fill(0);
+  } catch {
+    return null;
+  }
+  return material;
 }
 
 /**
@@ -692,7 +711,7 @@ async function settleEpochWraps(
     }
     unstoredEpochWraps.set(key, keyEpoch);
   }
-  const material = await ownEpochMaterial(ctx, ref, group, epoch);
+  const material = await ownEpochMaterial(ctx, ref, projectId, keyEpoch, epoch);
   if (!material) return false;
   try {
     await postOwnEpochKeys(ctx, projectId, keyEpoch, material);
@@ -3921,10 +3940,16 @@ async function afterProcessed(
   }
   if (commit.senderUserId === ctx.account.userId || !ctx.api.postKeys) return;
   try {
-    const material = await ctx.sessions.epochMaterial(ref);
-    // Another tab moved the session on since: these are not this epoch's
-    // keys. That tab posts its own epoch's.
-    if (material.epoch !== status.epoch) return;
+    // Another tab moved the session on since (or reset the group): these
+    // are not this epoch's keys. That tab posts its own epoch's.
+    const material = await ownEpochMaterial(
+      ctx,
+      ref,
+      projectId,
+      keyEpoch,
+      status.epoch
+    );
+    if (!material) return;
     await postOwnEpochKeys(ctx, projectId, keyEpoch, material);
   } catch (error) {
     // Best effort, as above, except a refusal under a replaced account
@@ -3938,7 +3963,9 @@ async function afterProcessed(
 /**
  * Wraps `keyEpoch`'s project key and rejoin PSK under this account's
  * current account key and posts them as its own (`POST …/keys`, slice
- * 5-2). The server keeps a wrap already stored for that epoch.
+ * 5-2). The server keeps a wrap already stored for that epoch. The key
+ * goes into the page's cache only once the server holds it for that
+ * epoch: the stored wrap is the one posted, or opens to the same key.
  */
 export async function postOwnEpochKeys(
   ctx: ProjectGroupContext,
@@ -3960,17 +3987,32 @@ export async function postOwnEpochKeys(
     material.projectKey,
     material.rejoinPsk
   );
+  const { wraps: stored } = await ctx.api.postKeys(projectId, {
+    deviceId: device.deviceId,
+    keyEpoch,
+    wraps
+  });
+  const posted = wraps.find((wrap) => wrap.purpose === 'project-key')!;
+  const kept = stored.find(
+    (wrap) => wrap.purpose === 'project-key' && wrap.keyEpoch === keyEpoch
+  );
+  if (!kept) return;
+  if (kept.wrapped !== posted.wrapped) {
+    const opened = await openWrap(
+      ctx,
+      kept,
+      projectKeyContext(ctx.account.userId, projectId, keyEpoch)
+    ).catch(() => null);
+    const same = opened !== null && sameBytes(opened, material.projectKey);
+    opened?.fill(0);
+    if (!same) return;
+  }
   rememberProjectKey(
     ctx.account.userId,
     projectId,
     keyEpoch,
     material.projectKey
   );
-  await ctx.api.postKeys(projectId, {
-    deviceId: device.deviceId,
-    keyEpoch,
-    wraps
-  });
 }
 
 // --- Roles of an epoch (slice 5-2) ------------------------------------------

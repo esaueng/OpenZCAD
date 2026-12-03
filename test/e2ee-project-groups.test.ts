@@ -51,7 +51,10 @@ import {
   type MlsSessionStore
 } from '../apps/web/src/lib/e2ee/mls/sessionStore';
 import type { CertifyingDevice } from '../apps/web/src/lib/e2ee/mls/certify';
-import { forgetAllProjectKeys } from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
+import {
+  forgetAllProjectKeys,
+  unlockedProjectKey
+} from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
 import { migratedDatabase, sqliteD1 } from './support/sqlite-d1';
 import {
   encodePqDeviceListEntry,
@@ -2260,6 +2263,32 @@ describe('after the post-quantum floor', () => {
     expect(raced).toBe(true);
     expect(posted).toEqual([]);
     expect(keySequences(srv, projectId, 2)).toEqual([]);
+  });
+
+  it('caches an uploaded epoch key only when the server holds a wrap of that key', async () => {
+    const { srv, projectId, desktop } = await missingEpochTwo();
+    // The server keeps a project-key wrap of epoch 2 that is not this
+    // key's (here: epoch 1's bytes, which open under no epoch-2 context).
+    srv.db
+      .prepare(
+        `INSERT INTO e2ee_project_keys
+           (user_id, project_id, key_epoch, purpose, account_key_generation,
+            account_key_sequence, wrapped, created_at)
+         SELECT user_id, project_id, 2, purpose, account_key_generation,
+                account_key_sequence, wrapped, created_at
+         FROM e2ee_project_keys
+         WHERE user_id = ? AND project_id = ? AND key_epoch = 1
+           AND purpose = 'project-key'`
+      )
+      .run(OWNER, projectId);
+    forgetAllProjectKeys();
+    expect(await catchUpProjectGroup(desktop.ctx, projectId)).toEqual({
+      epoch: 3,
+      keyEpoch: 3
+    });
+    // The rejoin PSK was stored beside it; the key stayed out of the page.
+    expect(keySequences(srv, projectId, 2)).toEqual([0, 0]);
+    expect(unlockedProjectKey(OWNER, projectId, 2)).toBeUndefined();
   });
 
   it('keeps an epoch outstanding when the lookup after a reload fails, and settles it next time', async () => {
