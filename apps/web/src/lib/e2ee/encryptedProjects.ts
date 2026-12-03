@@ -53,6 +53,7 @@ import {
   type E2eeContext,
   type UnlockAuthorization
 } from './accountKeys';
+import { announcePqDeviceKeysInPassing } from './pqAnnouncement';
 import { createE2eeDecoder, type E2eeDecoder } from './decodeWorker';
 import { createE2eeApi } from './e2eeApi';
 import {
@@ -370,6 +371,7 @@ async function openStore(
   observeEncryptionState(userId, state);
   if (state.kind !== 'ready' || !state.account.unlocked) throw locked();
   const account = state.account;
+  announcePqDeviceKeysInPassing(e2ee, account);
   let accountRecheck: Promise<void> | null = null;
   const recheckAccountView = (): Promise<void> => {
     if (accountRecheck) return accountRecheck;

@@ -52,6 +52,7 @@ import {
   type ContactsListPinRecord,
   type ContactPinStore
 } from './contactPins';
+import { refuseClassicalAfterFloor } from './pqFloorMarker';
 
 /**
  * Contacts and verified pins in the browser (ADR-024 Phase 5, slice 5-1).
@@ -738,6 +739,8 @@ async function signEntries(
   changes: readonly Omit<ContactsChange, 'issuedAt'>[],
   authorization: UnlockAuthorization
 ): Promise<ContactsBook> {
+  // After the floor contacts entries are hybrid signed (ADR-024).
+  refuseClassicalAfterFloor(ctx.keys.userId, 'a contacts change', account.list);
   if (
     book.generation !== account.generation ||
     book.userId !== ctx.keys.userId

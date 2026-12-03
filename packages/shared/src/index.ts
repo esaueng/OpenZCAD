@@ -6285,6 +6285,13 @@ export interface E2eeConfigResponse {
    * Present (true) only then, and only with `migrationEnabled`.
    */
   defaultOn?: boolean;
+  /**
+   * The per-account post-quantum switch (E2EE_PQ_SWITCH_ENABLED, ADR-024
+   * stage b) is open to this account: a client may commit the PQ floor and
+   * write Seal 2 records. Present (true) only then, and only with
+   * `enabled`; absent while closed and from older Workers.
+   */
+  pqSwitchEnabled?: boolean;
 }
 
 /**
@@ -6396,6 +6403,13 @@ export interface E2eeCreateApprovalRequest {
   unlockKey: string;
   /** Present for the compare form; the scan form needs none. */
   commitment?: string;
+  /**
+   * A version 3 request after the account's PQ floor (ADR-024): the new
+   * device's 1184-byte ML-KEM-768 and 1952-byte ML-DSA-65 public keys,
+   * base64url. Both or neither; the commitment then binds all four keys.
+   */
+  mlKemKey?: string;
+  mlDsaKey?: string;
 }
 
 export interface E2eeApprovalRecord {
@@ -6412,6 +6426,12 @@ export interface E2eeApprovalRecord {
   state: E2eeApprovalState;
   createdAt: string;
   expiresAt: string;
+  /**
+   * A version 3 request's post-quantum public keys, relayed as sent; absent
+   * or null for a classical request and from older Workers.
+   */
+  mlKemKey?: string | null;
+  mlDsaKey?: string | null;
 }
 
 export interface E2eeCompleteApprovalRequest {
