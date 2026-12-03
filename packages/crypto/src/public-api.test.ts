@@ -67,6 +67,7 @@ it('keeps Seal 2, hybrid signatures, ML-KEM, ML-DSA and the post-quantum account
     'encodePqPublicKeyRecord',
     'historicalWrapHash',
     'identityFingerprintV2',
+    'identityFingerprintV2FromHashes',
     'isPqDeviceListEntry',
     'pqFloorMarkerFromGrant',
     'pqPublicKeyHash',

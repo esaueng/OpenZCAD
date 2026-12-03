@@ -18,6 +18,7 @@ import {
 import type { AccountView, E2eeContext } from './accountKeys';
 import type { E2eeApi } from './e2eeApi';
 import type { StoredDevice } from './deviceStore';
+import type { PqDeviceRecipient } from './pqSwitch';
 import {
   keychainKeyIdOf,
   tauriKeychainHost,
@@ -263,6 +264,27 @@ async function createRecord(
 }
 
 /**
+ * `E2eeContext.pqDeviceRecipient` over this browser's stored keys (the
+ * Seal 2 unlock after the floor): null for a device without them. Keychain
+ * seeds never leave the macOS host, and the Seal 2 library takes the raw
+ * seed, so a desktop device is null here too until the host can open Seal 2
+ * itself; it then unlocks by recovery key or passkey.
+ */
+export function storedPqDeviceRecipient(
+  ctx: Pick<PqDeviceContext, 'pqKeys'>
+): PqDeviceRecipient {
+  return async (device) => {
+    const record = await loadPqDeviceKeys(ctx, device);
+    if (!record || record.secret.kind !== 'sealed') return null;
+    return sealV2DeviceRecipient(
+      device,
+      record,
+      await openPqDeviceSeeds(record)
+    );
+  };
+}
+
+/**
  * This device's PQ keys, made on first use. A record for another device
  * (keys replaced, or another device's leftovers) is replaced. Concurrent
  * callers in other tabs converge on whichever record was stored first.
@@ -294,10 +316,7 @@ export type PqAnnouncementOutcome =
   | { readonly kind: 'unavailable'; readonly record: PqDeviceKeyRecord };
 
 export type PqAnnouncementSkip =
-  | 'no-device'
-  | 'not-certified'
-  | 'switched'
-  | 'identity-changed';
+  'no-device' | 'not-certified' | 'switched' | 'identity-changed';
 
 /**
  * Makes this device's PQ keys if needed and announces them (stage a). Only

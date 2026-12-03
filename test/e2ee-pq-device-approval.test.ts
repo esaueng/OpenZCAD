@@ -192,10 +192,7 @@ async function switchedAccount() {
     unlockTargets: [
       {
         ...recovery,
-        mlKemKeyHash: await pqPublicKeyHash(
-          'ML-KEM-768',
-          recoveryKem.publicKey
-        )
+        mlKemKeyHash: await pqPublicKeyHash('ML-KEM-768', recoveryKem.publicKey)
       }
     ],
     floor: { contactsHead: null, historicalWraps: [] }
@@ -269,9 +266,7 @@ async function approvedBy(device: TestDevice) {
 const fetchKey = async (_: 'ML-DSA-65', hash: Uint8Array) => {
   for (const d of [account.laptop, account.tablet, phone]) {
     const key = d.mlDsa.publicKey;
-    if (
-      (await pqPublicKeyHash('ML-DSA-65', key)).join() === [...hash].join()
-    )
+    if ((await pqPublicKeyHash('ML-DSA-65', key)).join() === [...hash].join())
       return key;
   }
   throw new Error('No such key');
@@ -319,7 +314,9 @@ describe('the version 3 approval exchange', () => {
 
   it('matches the grant version to the exchange in both directions', async () => {
     const { grant } = await approvedBy(phone);
-    expect(() => requireGrantForExchange('hybrid', grant.statement)).not.toThrow();
+    expect(() =>
+      requireGrantForExchange('hybrid', grant.statement)
+    ).not.toThrow();
     expect(() => requireGrantForExchange('classical', grant.statement)).toThrow(
       EncryptionFlowError
     );
@@ -341,9 +338,9 @@ describe('the version 3 approval exchange', () => {
     expect(() =>
       requireGrantForExchange('classical', classical.statement)
     ).not.toThrow();
-    expect(() => requireGrantForExchange('hybrid', classical.statement)).toThrow(
-      /without post-quantum protection/
-    );
+    expect(() =>
+      requireGrantForExchange('hybrid', classical.statement)
+    ).toThrow(/without post-quantum protection/);
   });
 });
 
@@ -351,7 +348,11 @@ describe('approving after the floor', () => {
   it('refuses before the floor, a classical request, a pending approver and other approver keys', async () => {
     const unswitched = await account.verify(account.chain.slice(0, 1));
     await flowError(
-      requireHybridApprover(unswitched, approverOf(account.laptop), requestOf(phone)),
+      requireHybridApprover(
+        unswitched,
+        approverOf(account.laptop),
+        requestOf(phone)
+      ),
       'invalid-request'
     );
     await flowError(
@@ -367,7 +368,10 @@ describe('approving after the floor', () => {
     await flowError(
       requireHybridApprover(
         list,
-        { ...approverOf(account.laptop), mlDsaPublicKey: phone.mlDsa.publicKey },
+        {
+          ...approverOf(account.laptop),
+          mlDsaPublicKey: phone.mlDsa.publicKey
+        },
         requestOf(phone)
       ),
       'key-mismatch'
@@ -398,7 +402,12 @@ describe('approving after the floor', () => {
         mlKemPublicKey: phone.mlKem.publicKey
       },
       wrapped,
-      { purpose: 'account-key', userId: USER, method: 'device', unlockId: phone.id }
+      {
+        purpose: 'account-key',
+        userId: USER,
+        method: 'device',
+        unlockId: phone.id
+      }
     );
     expect(opened).toEqual(account.k2);
   });
@@ -423,7 +432,9 @@ describe('approving after the floor', () => {
       account.k2
     );
     const after = await account.verify([...account.chain, signed]);
-    expect(after.devices.find((d) => d.deviceId === account.tablet.id)?.pq).not.toBeNull();
+    expect(
+      after.devices.find((d) => d.deviceId === account.tablet.id)?.pq
+    ).not.toBeNull();
   });
 
   it('appends nothing for a device certified with the same keys, and refuses other keys', async () => {
@@ -537,7 +548,11 @@ describe('finishing on the new device', () => {
       }
     );
     await flowError(
-      verifyHybridApprovalGrant({ ...base, signed: byIdentity, approverKey: null }),
+      verifyHybridApprovalGrant({
+        ...base,
+        signed: byIdentity,
+        approverKey: null
+      }),
       'grant-invalid'
     );
     // A classical grant by the very same approver.
@@ -569,7 +584,10 @@ describe('finishing on the new device', () => {
           deviceId: phone.id,
           keys: {
             ...request.keys,
-            pq: { ...request.keys.pq, mlKemPublicKey: account.laptop.mlKem.publicKey }
+            pq: {
+              ...request.keys.pq,
+              mlKemPublicKey: account.laptop.mlKem.publicKey
+            }
           }
         }
       }),
@@ -637,12 +655,15 @@ function relaying(
   return async (path: string, init: RequestInit = {}) => {
     const method = init.method ?? 'GET';
     const body =
-      typeof init.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
+      typeof init.body === 'string'
+        ? (JSON.parse(init.body) as unknown)
+        : undefined;
     const response = await srv.call(method, path, {
       user,
       ...(body === undefined ? {} : { body })
     });
-    if (!path.startsWith('/api/e2ee/approvals') || !response.ok) return response;
+    if (!path.startsWith('/api/e2ee/approvals') || !response.ok)
+      return response;
     const json = (await response.json()) as Record<string, unknown>;
     const sent = body as Partial<PqFields> | undefined;
     if (
@@ -764,7 +785,9 @@ describe('device approval with post-quantum keys', () => {
     const { approvals } = await laptop.api.listApprovals();
     // A cancelled request is deleted.
     expect(approvals).toEqual([]);
-    expect((await newDevice.store.loadDevice(USER))?.approval ?? null).toBeNull();
+    expect(
+      (await newDevice.store.loadDevice(USER))?.approval ?? null
+    ).toBeNull();
   });
 
   it('shows pk_new version 2 as the scan code, which the classical keys alone do not match', async () => {
@@ -833,8 +856,14 @@ describe('device approval with post-quantum keys', () => {
   });
 
   it('refuses a version 3 request before the floor, appending nothing', async () => {
-    const { srv, newDevice, laptop, account: view, recovery, pq } =
-      await flowFixture();
+    const {
+      srv,
+      newDevice,
+      laptop,
+      account: view,
+      recovery,
+      pq
+    } = await flowFixture();
     const step = await requestApproval(newDevice, null, 'Phone', pq);
     if (step.step !== 'waiting') throw new Error('waiting');
     const head = headOf(srv);
@@ -909,9 +938,9 @@ describe('device approval with post-quantum keys', () => {
       { kind: 'scan', code: step.scanCode },
       tampered.recovery.secret
     );
-    await expect(advanceApprovalAsNewDevice(tampered.newDevice)).rejects.toThrow(
-      /does not match this request/
-    );
+    await expect(
+      advanceApprovalAsNewDevice(tampered.newDevice)
+    ).rejects.toThrow(/does not match this request/);
 
     const marked = await flowFixture();
     const classical = await requestApproval(marked.newDevice, null, 'Phone');

@@ -398,9 +398,7 @@ export async function signHybridApprovalGrant(
       'This account has not switched to post-quantum protection.'
     );
   if (
-    !list.devices.some(
-      (d) => d.deviceId === request.deviceId && d.pq !== null
-    )
+    !list.devices.some((d) => d.deviceId === request.deviceId && d.pq !== null)
   )
     throw new EncryptionFlowError(
       'grant-invalid',
@@ -472,8 +470,7 @@ export async function verifyHybridApprovalGrant(input: {
     return invalid('The approval is malformed.');
   }
   const approverRow = list.devices.find(
-    (d) =>
-      toHex(d.signingKeyHash) === toHex(claimed.approverKeyHash) && d.pq
+    (d) => toHex(d.signingKeyHash) === toHex(claimed.approverKeyHash) && d.pq
   );
   if (!approverRow?.pq)
     return invalid(
@@ -529,8 +526,7 @@ export async function verifyHybridApprovalGrant(input: {
     grant.floor.sequence !== floor.sequence ||
     toHex(grant.floor.entryHash) !== toHex(floor.entryHash) ||
     !list.identityMlDsaKeyHash ||
-    toHex(grant.floor.identityMlDsaKeyHash) !==
-      toHex(list.identityMlDsaKeyHash)
+    toHex(grant.floor.identityMlDsaKeyHash) !== toHex(list.identityMlDsaKeyHash)
   )
     return invalid(
       'The approval does not match this device or its device list.'

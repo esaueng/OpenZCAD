@@ -53,6 +53,7 @@ import {
   type E2eeContext,
   type UnlockAuthorization
 } from './accountKeys';
+import { announcePqDeviceKeysInPassing } from './pqAnnouncement';
 import { createE2eeDecoder, type E2eeDecoder } from './decodeWorker';
 import { createE2eeApi } from './e2eeApi';
 import {
@@ -385,6 +386,7 @@ async function openStore(
   )
     throw locked();
   const account = state.account;
+  announcePqDeviceKeysInPassing(e2ee, account);
   const groupAccount = account.unlocked
     ? projectGroupAccount(e2ee, account)
     : await historicalGroupAccount(e2ee);

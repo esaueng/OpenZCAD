@@ -15,6 +15,7 @@ import { concatBytes, label, type Bytes } from './bytes';
 import { formatComparisonCode, publicKeyHash } from './codes';
 import { pqPublicKeyHash } from './devices-pq';
 import { sha256 } from './primitives';
+import { E2eeError } from './errors';
 
 export async function identityFingerprintV2(
   identityPublicKey: Uint8Array,
@@ -25,8 +26,29 @@ export async function identityFingerprintV2(
     publicKeyHash(identityPublicKey),
     pqPublicKeyHash('ML-DSA-65', identityMlDsaPublicKey)
   ]);
+  return identityFingerprintV2FromHashes(classical, mlDsa);
+}
+
+/**
+ * The same fingerprint from the two key hashes a verified version 4 device
+ * list already carries (`identityKeyHash`, `identityMlDsaKeyHash`).
+ */
+export async function identityFingerprintV2FromHashes(
+  identityKeyHash: Uint8Array,
+  identityMlDsaKeyHash: Uint8Array
+): Promise<{ hash: Bytes; code: string }> {
+  if (identityKeyHash.length !== 32 || identityMlDsaKeyHash.length !== 32) {
+    throw new E2eeError(
+      'invalid-argument',
+      'Identity key hashes must be 32 bytes'
+    );
+  }
   const hash = await sha256(
-    concatBytes(label('v2 identity fingerprint'), classical, mlDsa)
+    concatBytes(
+      label('v2 identity fingerprint'),
+      identityKeyHash,
+      identityMlDsaKeyHash
+    )
   );
   return { hash, code: formatComparisonCode(hash) };
 }
