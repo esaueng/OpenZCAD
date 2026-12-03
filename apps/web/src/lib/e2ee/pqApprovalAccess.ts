@@ -25,7 +25,15 @@ export interface PqApprovalAccess {
    * persist). A list that has not switched
    * comes back with `floor: null`.
    */
-  verifiedList(): Promise<VerifiedPqDeviceList>;
+  verifiedList(options?: {
+    /**
+     * Verify without this browser's pin: only after the pin refused the
+     * list as another identity, and only for a comparison whose six digits
+     * authenticated the approver (the grant then authorizes the
+     * replacement, as a classical approval's does).
+     */
+    readonly withoutPin?: boolean;
+  }): Promise<VerifiedPqDeviceList>;
   /** A certified post-quantum public key: fetched and checked by hash. */
   publicKey(algorithm: PqKeyAlgorithm, keyHash: Uint8Array): Promise<Bytes>;
   /**

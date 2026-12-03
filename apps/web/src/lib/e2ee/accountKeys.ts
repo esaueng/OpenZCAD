@@ -3561,7 +3561,27 @@ async function finishHybridApproval(
   const known = markers.load(ctx.userId);
   const { markerBytes, storedMarker, verifyHybridApprovalGrant } =
     await import('./pqDeviceApproval');
-  const list = await access.verifiedList();
+  let list: VerifiedPqDeviceList;
+  try {
+    list = await access.verifiedList();
+  } catch (error) {
+    // As in the classical completion: a device re-approved after its
+    // identity was replaced pins the new one only on the approver's signed
+    // word, and only in the compare form, whose six digits authenticated
+    // the approver's key. A scan authenticates only this device.
+    const pin = await ctx.store.loadPin(ctx.userId);
+    if (!(pin && isE2eeError(error, 'context-mismatch'))) throw error;
+    if (!approval.approverKey) {
+      await ctx.api.cancelApproval(approval.id).catch(() => undefined);
+      await ctx.store.clearApprovalIfCurrent(ctx.userId, device.approval!.id);
+      throw new EncryptionFlowError(
+        'grant-invalid',
+        'This device trusted different encryption keys, and a scanned approval cannot replace them. Enter the new recovery key here, or ask again and choose Compare codes on the other device.'
+      );
+    }
+    guard();
+    list = await access.verifiedList({ withoutPin: true });
+  }
   guard();
   const { grant, marker } = await verifyHybridApprovalGrant({
     userId: ctx.userId,

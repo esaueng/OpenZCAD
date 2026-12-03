@@ -38,8 +38,7 @@ import {
   PqSwitchError,
   verifyAccountDeviceListPq,
   type E2eePqDeviceListAppendRequest,
-  type OpenedPqCredential,
-  type PqPublicKeyRecordText
+  type OpenedPqCredential
 } from './pqSwitch';
 
 const b64 = toBase64Url;
@@ -47,9 +46,14 @@ const b64 = toBase64Url;
 /** `PqApprovalAccess` over this page's context and the real Worker. */
 export function pagePqApprovalAccess(ctx: E2eeContext): PqApprovalAccess {
   return {
-    verifiedList: async () => (await currentList(ctx)).list,
+    verifiedList: async (options) =>
+      (await currentList(ctx, options?.withoutPin === true)).list,
     publicKey: async (algorithm, keyHash) => {
-      const { record } = await currentList(ctx);
+      // `keyHash` comes from a list the caller verified (with or without
+      // the pin), and the record must hash to it: no second list check,
+      // which would refuse a list the caller accepted across a replaced
+      // identity.
+      const record = await serverRecord(ctx);
       const hex = toHex(keyHash);
       const found = record.pq?.keys.find((key) => key.keyHash === hex);
       if (!found) {
@@ -89,11 +93,7 @@ export function pagePqApprovalAccess(ctx: E2eeContext): PqApprovalAccess {
   };
 }
 
-/** The account's device list as the server holds it, verified from the pin. */
-async function currentList(ctx: E2eeContext): Promise<{
-  list: VerifiedPqDeviceList;
-  record: { pq?: { keys: readonly PqPublicKeyRecordText[] } };
-}> {
+async function serverRecord(ctx: E2eeContext) {
   ctx.assertActive?.();
   const response = await ctx.api.account();
   const current = response.current;
@@ -103,17 +103,23 @@ async function currentList(ctx: E2eeContext): Promise<{
       'The server omitted the device list. Reload and try again.'
     );
   }
-  const pin = await ctx.store.loadPin(ctx.userId);
+  return current;
+}
+
+/** The account's device list as the server holds it, verified from the pin. */
+async function currentList(
+  ctx: E2eeContext,
+  withoutPin = false
+): Promise<{ list: VerifiedPqDeviceList }> {
+  const current = await serverRecord(ctx);
+  const pin = withoutPin ? null : await ctx.store.loadPin(ctx.userId);
   ctx.assertActive?.();
   const list = await verifyAccountDeviceListPq(
     ctx.userId,
     current,
     pin ? { pin } : {}
   );
-  return {
-    list,
-    record: current
-  };
+  return { list };
 }
 
 /**
