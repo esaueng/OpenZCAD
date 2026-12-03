@@ -42,6 +42,8 @@ const REDUCED_MOTION_LOG_RATE_PER_SECOND = 6;
 const CONTINUOUS_LOG_RATE_PER_SECOND = 12;
 const MAX_FRAME_STEP_MS = 50;
 const DEFAULT_FRAME_STEP_MS = 1000 / 60;
+/** The frame a zoom step assumes when no real interval can be trusted. */
+export const NOMINAL_ZOOM_FRAME_MS = DEFAULT_FRAME_STEP_MS;
 const SETTLED_LOG_EPSILON = 1e-4;
 
 /**

@@ -34,6 +34,7 @@ import {
   advanceWheelZoom,
   applyAnchoredZoom,
   isPinchPacket,
+  NOMINAL_ZOOM_FRAME_MS,
   PinchDecoder,
   pinchEncodingFor,
   createZoomProjectionScratch,
@@ -125,8 +126,8 @@ const VIEW_SETTLE_MS = 120;
  */
 const DRAG_DAMPING = 0.35;
 /**
- * Longest frame interval a zoom step trusts; past it the loop stalled, and
- * the step uses a nominal frame rather than the whole silence.
+ * Longest frame interval a zoom step trusts; past it the loop idled or
+ * stalled, and the interval says nothing about the display's frame rate.
  */
 const ZOOM_FRAME_IDLE_MS = 100;
 
@@ -319,8 +320,8 @@ export class CameraController {
   private pendingPinchLogScale = 0;
   /** The previous rendered frame, so a zoom step knows the real interval. */
   private zoomLastFrameAt: number | null = null;
-  /** Whether the previous rendered frame had zoom to present. */
-  private zoomQueuedLastFrame = false;
+  /** The interval that ended at the previous rendered frame. */
+  private zoomPreviousFrameGap: number | null = null;
   private readonly pinchDecoder = new PinchDecoder(
     pinchEncodingFor(globalThis.navigator?.userAgent)
   );
@@ -452,6 +453,15 @@ export class CameraController {
       this.options.wheelDeviceMemory?.write(learned);
       this.options.onWheelDeviceLearned?.(learned);
     }
+    // Any other wheel input, a pan included, ends a pinch gesture.
+    if (
+      !isPinchPacket({
+        ctrlKey: event.ctrlKey,
+        controlKeyActive: this.controlKeyActive
+      })
+    ) {
+      this.pinchDecoder.reset();
+    }
     if (
       this.disposed ||
       !this.orbit.enabled ||
@@ -493,9 +503,6 @@ export class CameraController {
     // later wheel spin from rest.
     const pinch = isPinchPacket(packet);
     let impulse: number;
-    if (!pinch) {
-      this.pinchDecoder.reset();
-    }
     if (pinch) {
       this.zoomDynamics = initialZoomDynamics();
       impulse = this.pinchDecoder.decode(
@@ -1204,21 +1211,26 @@ export class CameraController {
    * still bounded by the real frame interval.
    */
   stepZoom(now: number): boolean {
-    const previous = this.zoomLastFrameAt;
-    const queuedBefore = this.zoomQueuedLastFrame;
+    const gap =
+      this.zoomLastFrameAt === null ? null : now - this.zoomLastFrameAt;
+    const previousGap = this.zoomPreviousFrameGap;
     this.zoomLastFrameAt = now;
-    this.zoomQueuedLastFrame = !this.disposed && this.zoomPending;
-    if (!this.zoomQueuedLastFrame) {
+    this.zoomPreviousFrameGap = gap;
+    if (this.disposed || !this.zoomPending) {
       return false;
     }
-    // Input waiting since the previous frame earns that frame's interval.
-    // Input that arrived after an idle frame has waited for less of it, so
-    // its first step takes a nominal frame and never the whole idle gap.
-    const gap = previous === null ? null : now - previous;
-    const elapsed =
-      queuedBefore && gap !== null && gap >= 0 && gap <= ZOOM_FRAME_IDLE_MS
-        ? gap
-        : null;
+    // A step is bounded by the display's frame period, read as the shorter
+    // of this interval and the one before it. A steady loop at any rate
+    // keeps its real interval, while input arriving after an idle stretch
+    // cannot spend that silence as one long frame and land a burst at once.
+    const trusted = (interval: number | null): interval is number =>
+      interval !== null && interval >= 0 && interval <= ZOOM_FRAME_IDLE_MS;
+    const elapsed = trusted(gap)
+      ? Math.min(
+          gap,
+          trusted(previousGap) ? previousGap : NOMINAL_ZOOM_FRAME_MS
+        )
+      : null;
     const reducedMotion = this.options.reducedMotion();
     const notch = advanceWheelZoom(
       this.pendingNotchLogScale,

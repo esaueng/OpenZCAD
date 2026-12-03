@@ -284,10 +284,12 @@ describe('pinch decoding', () => {
     // fingers lifted 200 ms between them must each double the view.
     expect(pinchToDouble(0)).toBeCloseTo(-Math.log(2), 12);
     expect(pinchToDouble(144 + 200)).toBeCloseTo(-Math.log(2), 12);
-    decoder.reset();
+    // Inside the gesture gap: only reset() or a zero packet starts over.
     expect(decoder.decode(-50, 700)).toBeCloseTo(-Math.log(1.5), 12);
-    expect(decoder.decode(0, 716)).toBe(0);
-    expect(decoder.decode(-50, 732)).toBeCloseTo(-Math.log(1.5), 12);
+    decoder.reset();
+    expect(decoder.decode(-50, 716)).toBeCloseTo(-Math.log(1.5), 12);
+    expect(decoder.decode(0, 732)).toBe(0);
+    expect(decoder.decode(-50, 748)).toBeCloseTo(-Math.log(1.5), 12);
     expect(decoder.decode(-50, 2_000)).toBeCloseTo(-Math.log(1.5), 12);
     // A packet the running scale cannot hold falls back to a small step.
     expect(decoder.decode(150, 2_016)).toBeCloseTo(1.5, 12);
