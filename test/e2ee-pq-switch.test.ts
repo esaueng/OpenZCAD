@@ -377,7 +377,7 @@ const wrapOf = (
   targetId: string
 ) =>
   response.current!.wraps.find(
-    (w) => (w.purpose as string) === purpose && w.targetId === targetId
+    (w) => w.purpose === purpose && w.targetId === targetId
   );
 
 /** A contacts head the Worker does not hold. */
@@ -913,7 +913,7 @@ describe('after the floor', () => {
       })
     );
     const sent = f.srv.appends[appends]!.wraps.filter(
-      (w) => (w.purpose as string) === 'identity-pq-key'
+      (w) => w.purpose === 'identity-pq-key'
     );
     expect(sent.map((w) => w.targetId).sort()).toEqual([KEEP, OLD].sort());
     // KEEP opens both identity halves again.

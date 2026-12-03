@@ -99,6 +99,7 @@ import type {
   E2eeConfigResponse,
   E2eeIdentityRecord,
   E2eeWrapInput,
+  E2eeWrapPurpose,
   E2eeWrapRecord
 } from '@openzcad/shared';
 import { inDeviceListRealm } from '../deploymentRealm';
@@ -311,14 +312,6 @@ export interface E2eePqDeviceListAppendRequest extends E2eeAppendDeviceListReque
   contactsRecordHash?: string | null;
 }
 
-/** Wire purposes beyond the classical ones. */
-type PqWrapPurpose = E2eeWrapInput['purpose'] | 'identity-pq-key';
-interface PqWrapInput {
-  purpose: PqWrapPurpose;
-  targetId: string;
-  wrapped: string;
-}
-
 /** The Worker's refusal when the contacts list moved (wave 3A). */
 export const CONTACTS_CONFLICT_CODE = 'E2EE_CONTACTS_CONFLICT';
 /** The Worker's refusal when a retained historical wrap moved (wave 3B). */
@@ -406,7 +399,7 @@ function targetOf(
 
 function wrapBytes(
   wraps: readonly Pick<E2eeWrapRecord, 'purpose' | 'targetId' | 'wrapped'>[],
-  purpose: PqWrapPurpose,
+  purpose: E2eeWrapPurpose,
   targetId: string
 ): Bytes {
   const wrap = wraps.find(
@@ -828,7 +821,7 @@ async function buildFloor(
     entry
   );
   const entryHash = await deviceListEntryHash(signed.entry);
-  const wraps: PqWrapInput[] = [];
+  const wraps: E2eeWrapInput[] = [];
   // K₂ only by Seal 2, only to certified PQ keys; a pending device and an
   // un-migrated credential receive nothing new.
   for (const device of entry.devices) {
@@ -956,9 +949,7 @@ async function buildFloor(
       generation: account.generation,
       entry: b64(signed.entry),
       signature: b64(signed.signature),
-      // `identity-pq-key` joins E2eeWrapPurpose with wave 6A; drop this
-      // cast then (it becomes an unnecessary assertion).
-      wraps: wraps as E2eeWrapInput[],
+      wraps,
       history,
       pqKeys,
       contactsRecordHash: fence.recordHash
@@ -1391,20 +1382,18 @@ async function seedRepairs(
   entry: PqDeviceListEntry,
   identityMlDsaSeed: Bytes,
   skip: readonly string[]
-): Promise<PqWrapInput[]> {
+): Promise<E2eeWrapInput[]> {
   const missing = entry.unlockTargets.filter(
     (t) =>
       t.mlKemKeyHash &&
       !skip.includes(t.targetId) &&
       !account.wraps.some(
-        (w) =>
-          (w.purpose as string) === 'identity-pq-key' &&
-          w.targetId === t.targetId
+        (w) => w.purpose === 'identity-pq-key' && w.targetId === t.targetId
       )
   );
   if (missing.length === 0) return [];
   const keys = (await ctx.api.account()).current?.pq?.keys;
-  const repairs: PqWrapInput[] = [];
+  const repairs: E2eeWrapInput[] = [];
   for (const target of missing) {
     const mlKemPublicKey = await certifiedKey(
       keys,
@@ -1743,7 +1732,7 @@ export async function migratePqCredential(
         ecdhPublicKey: target.publicKey,
         mlKemPublicKey: mlKem.publicKey
       };
-      const wraps: PqWrapInput[] = [
+      const wraps: E2eeWrapInput[] = [
         {
           purpose: 'account-key',
           targetId: target.targetId,
@@ -1814,8 +1803,7 @@ export async function migratePqCredential(
         generation: account.generation,
         entry: b64(signed.entry),
         signature: b64(signed.signature),
-        // Drop with wave 6A, as in `buildFloor`.
-        wraps: wraps as E2eeWrapInput[],
+        wraps,
         pqKeys: [b64(encodePqPublicKeyRecord('ML-KEM-768', mlKem.publicKey))]
       };
       const response = await ctx.api.appendDeviceList(request);
