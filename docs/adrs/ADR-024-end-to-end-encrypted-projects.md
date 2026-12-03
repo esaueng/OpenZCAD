@@ -4487,6 +4487,11 @@ exceeds 262,144.
        catching each project up to its transition if needed. It is
        appended beside the revocation cutoffs, and a later one may add
        roots that an earlier one could not yet verify.
+     - **One root per position.** Attestations name at most one root per
+       project and generation. A later one may add only positions no
+       earlier one named. Verifiers refuse a second root named for a
+       position, so a root served later for the same position cannot
+       join a genuine one.
      - After the revocation, a transition root signed by that device is
        admitted only if such an attestation names its hash. Any other root
        by it is refused, as a checkpoint by a revoked signer is today
@@ -4515,6 +4520,8 @@ exceeds 262,144.
        after a reset, a dropped and re-staged migration or a transition,
        counts as unlisted under the next rule. Its key epochs therefore
        cannot be judged against a floor key epoch from a different group.
+       A group of an earlier generation than the listed one ended before
+       the floor, so everything in it is pre-floor.
      - For a current project the floor key epoch is as in the working
        design. For a former one it is that project's latest key epoch
        plus 1 at the append. The account can no longer act there, so the
@@ -4568,9 +4575,14 @@ exceeds 262,144.
        lifetime.
      - **Account erasure.** When the evidence's account is erased, its rows
        stay but their user and device ids are nulled, as `e2ee_mls_commits`
-       rows are for an `all`-scope deletion (`e2eeProjects.ts` ~1779). Replay then treats that Remove
-       as it treats the erased account's other historical Commits, and
-       accepts it on the record the deletion left.
+       rows are for an `all`-scope deletion (`e2eeProjects.ts` ~1779).
+     - Erasure also deletes the account's device lists, so the superseded
+       check cannot run afterwards. Replay already refuses a historical
+       leaf it cannot certify (`archive.rs` ~106–121), so erasure breaks
+       replay past that account's leaves today, with or without this
+       evidence. The amendment does not change that existing limit. The
+       implementation of step 7 states the rule replay follows there, and
+       it gets its own review.
      - Such a Commit carries no Add (the cutoff rule already refuses a
        remove and re-add in one Commit).
 
