@@ -93,6 +93,7 @@
     "test/configuration-instances.test.ts",
     "test/configurations.test.ts",
     "test/perf-host.test.ts",
+    "test/cloudflare-version-artifact.test.ts",
     "test/testflight-artifact.test.ts",
     "test/css-class-coverage.test.ts",
     "test/cylinder-radius-across-boolean.test.ts",

@@ -124,6 +124,14 @@ class CIWorkflowTests(unittest.TestCase):
         self.assertNotRegex(verify, r"(?m)^    if:")
         self.assertIn("wrangler deploy --dry-run", verify)
         self.assertRegex(upload, r"(?m)^    environment: cloudflare-versions$")
+        self.assertNotRegex(upload, r"(?m)^    env:")
+        self.assertIn("npm ci --ignore-scripts", upload)
+        self.assertIn("--no-bundle", upload)
+        self.assertIn("tools/cloudflare-uploader/boundary.mjs", upload)
+        self.assertLess(
+            upload.index("Verify the inert upload boundary"),
+            upload.index("CLOUDFLARE_API_TOKEN"),
+        )
 
     def test_label_events_keep_required_reusable_checks(self):
         group = re.search(r"^  group: .*?(\$\{\{.+\}\})$", CALLER, re.M)[1]
