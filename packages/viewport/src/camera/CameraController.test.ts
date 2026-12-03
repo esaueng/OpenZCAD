@@ -1295,9 +1295,7 @@ describe('CameraController wheel zoom', () => {
       let now = 1_000;
       wheel({ ctrlKey: true, deltaY: -5 });
       expect(controller.stepZoom(now)).toBe(false);
-      // A frame with nothing queued still keeps the clock.
-      now += frameMs;
-      expect(controller.stepZoom(now)).toBe(false);
+      // The next packet arrives before the following frame, as a stream's do.
       const before = orbitDistance(controller);
       wheel({ ctrlKey: true, deltaY });
       const steps: number[] = [];
@@ -1318,6 +1316,29 @@ describe('CameraController wheel zoom', () => {
       controller.dispose();
     }
   );
+
+  it('gives a wheel burst after an idle frame a nominal first step', () => {
+    const clock = isolatedNotchClock();
+    const { controller, wheel } = createController(true);
+    const start = orbitDistance(controller);
+    // An idle frame, then two notches just before a frame 80 ms later.
+    expect(controller.stepZoom(1_000)).toBe(false);
+    clock.next();
+    wheel();
+    clock.next();
+    wheel();
+    expect(controller.stepZoom(1_080)).toBe(true);
+    // Reduced motion's ramp over one nominal frame, not the idle gap.
+    expect(Math.log(start / orbitDistance(controller))).toBeCloseTo(0.1, 9);
+    // The rest follows on the next frame.
+    expect(controller.stepZoom(1_096)).toBe(false);
+    expect(orbitDistance(controller)).toBeCloseTo(
+      start * Math.exp(-2 * NOTCH_LOG_SCALE),
+      8
+    );
+    clock.restore();
+    controller.dispose();
+  });
 
   it('drops the remainder on a projection switch and zooms the new camera', () => {
     const clock = isolatedNotchClock();

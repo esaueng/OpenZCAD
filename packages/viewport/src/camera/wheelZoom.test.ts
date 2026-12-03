@@ -271,12 +271,23 @@ describe('pinch decoding', () => {
     expect(total).toBeCloseTo(0, 12);
   });
 
-  it('starts a span gesture over after its end packet or a long silence', () => {
+  it('starts a span gesture over after a lift, other input, or a zero packet', () => {
     const decoder = new PinchDecoder('span');
-    decoder.decode(-100, 0); // 1 to 2
-    expect(decoder.decode(0, 16)).toBe(0);
-    // A new gesture: its first packet is read against a scale of 1.
-    expect(decoder.decode(-50, 32)).toBeCloseTo(-Math.log(1.5), 12);
+    const pinchToDouble = (from: number) => {
+      let total = 0;
+      for (let packet = 0; packet < 10; packet += 1) {
+        total += decoder.decode(-10, from + packet * 16);
+      }
+      return total;
+    };
+    // Gecko never dispatches its zero-delta end packet: two pinches with
+    // fingers lifted 200 ms between them must each double the view.
+    expect(pinchToDouble(0)).toBeCloseTo(-Math.log(2), 12);
+    expect(pinchToDouble(144 + 200)).toBeCloseTo(-Math.log(2), 12);
+    decoder.reset();
+    expect(decoder.decode(-50, 700)).toBeCloseTo(-Math.log(1.5), 12);
+    expect(decoder.decode(0, 716)).toBe(0);
+    expect(decoder.decode(-50, 732)).toBeCloseTo(-Math.log(1.5), 12);
     expect(decoder.decode(-50, 2_000)).toBeCloseTo(-Math.log(1.5), 12);
     // A packet the running scale cannot hold falls back to a small step.
     expect(decoder.decode(150, 2_016)).toBeCloseTo(1.5, 12);

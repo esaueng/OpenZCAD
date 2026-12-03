@@ -12,12 +12,14 @@ const WHEEL_DELTA_SCALE = 0.01;
  */
 const PINCH_LOG_PER_DELTA = 0.01;
 /**
- * Silence that ends a span-encoded pinch gesture when its end packet (a
- * zero delta) never arrives. Fingers resting longer than this mid-pinch
- * restart the scale at 1, an approximation that only mis-scales the rest of
- * that one gesture.
+ * Silence that ends a span-encoded pinch gesture. Gecko's end packet has a
+ * zero delta, which it never dispatches to the page, so silence is the only
+ * boundary: moving fingers send a packet every frame, and lifting them to
+ * pinch again takes longer than this. An approximation either way: a
+ * quicker re-pinch, or fingers resting longer mid-pinch, mis-scales the rest
+ * of that one gesture by the scale it reached.
  */
-export const PINCH_GESTURE_GAP_MS = 500;
+export const PINCH_GESTURE_GAP_MS = 150;
 const ZOOM_TIME_CONSTANT_MS = 45;
 /**
  * Bounds a wheel's eased approach. High enough that a fast accelerated spin
@@ -141,6 +143,12 @@ export class PinchDecoder {
     private readonly gestureGapMs = PINCH_GESTURE_GAP_MS
   ) {}
 
+  /** Any other wheel input ends a pinch gesture. */
+  reset() {
+    this.scale = 1;
+    this.lastAt = Number.NEGATIVE_INFINITY;
+  }
+
   /** `delta` is the packet's pixel-normalised `deltaY`. */
   decode(delta: number, now: number): number {
     if (!Number.isFinite(delta)) {
@@ -152,7 +160,8 @@ export class PinchDecoder {
     const gap = now - this.lastAt;
     this.lastAt = now;
     if (delta === 0 || !(gap >= 0 && gap <= this.gestureGapMs)) {
-      // Gecko's end packet carries no delta; a long silence is a new gesture.
+      // A zero delta (an end packet, if one is ever dispatched) or a
+      // silence starts a new gesture.
       this.scale = 1;
       if (delta === 0) return 0;
     }

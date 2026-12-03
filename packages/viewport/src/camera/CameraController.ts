@@ -125,8 +125,8 @@ const VIEW_SETTLE_MS = 120;
  */
 const DRAG_DAMPING = 0.35;
 /**
- * A gap between rendered frames longer than this means the loop idled, so
- * the next zoom step uses a nominal frame rather than the whole silence.
+ * Longest frame interval a zoom step trusts; past it the loop stalled, and
+ * the step uses a nominal frame rather than the whole silence.
  */
 const ZOOM_FRAME_IDLE_MS = 100;
 
@@ -319,6 +319,8 @@ export class CameraController {
   private pendingPinchLogScale = 0;
   /** The previous rendered frame, so a zoom step knows the real interval. */
   private zoomLastFrameAt: number | null = null;
+  /** Whether the previous rendered frame had zoom to present. */
+  private zoomQueuedLastFrame = false;
   private readonly pinchDecoder = new PinchDecoder(
     pinchEncodingFor(globalThis.navigator?.userAgent)
   );
@@ -491,6 +493,9 @@ export class CameraController {
     // later wheel spin from rest.
     const pinch = isPinchPacket(packet);
     let impulse: number;
+    if (!pinch) {
+      this.pinchDecoder.reset();
+    }
     if (pinch) {
       this.zoomDynamics = initialZoomDynamics();
       impulse = this.pinchDecoder.decode(
@@ -1195,18 +1200,25 @@ export class CameraController {
 
   /**
    * Advances accumulated wheel or pinch input by one rendered frame. Called
-   * every frame, so the interval stays true while packets settle one by one;
-   * only after the loop idled does a step fall back to a nominal frame.
+   * every frame, so a stream of packets that each settle in one frame is
+   * still bounded by the real frame interval.
    */
   stepZoom(now: number): boolean {
     const previous = this.zoomLastFrameAt;
+    const queuedBefore = this.zoomQueuedLastFrame;
     this.zoomLastFrameAt = now;
-    if (this.disposed || !this.zoomPending) {
+    this.zoomQueuedLastFrame = !this.disposed && this.zoomPending;
+    if (!this.zoomQueuedLastFrame) {
       return false;
     }
+    // Input waiting since the previous frame earns that frame's interval.
+    // Input that arrived after an idle frame has waited for less of it, so
+    // its first step takes a nominal frame and never the whole idle gap.
     const gap = previous === null ? null : now - previous;
     const elapsed =
-      gap !== null && gap >= 0 && gap <= ZOOM_FRAME_IDLE_MS ? gap : null;
+      queuedBefore && gap !== null && gap >= 0 && gap <= ZOOM_FRAME_IDLE_MS
+        ? gap
+        : null;
     const reducedMotion = this.options.reducedMotion();
     const notch = advanceWheelZoom(
       this.pendingNotchLogScale,
