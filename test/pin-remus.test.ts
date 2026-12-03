@@ -1,6 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { pinRemus } from '../scripts/pin-remus.mjs';
+import {
+  pinRemus,
+  pinRemusLockfile,
+  remusLockfileState
+} from '../scripts/pin-remus.mjs';
 
 describe('immutable Remus updates', () => {
   const sha = 'a'.repeat(40);
@@ -39,6 +43,38 @@ describe('immutable Remus updates', () => {
     );
   });
 
+  it('advances only the paired Remus lockfile records', () => {
+    const lockfile = readFileSync('pnpm-lock.yaml', 'utf8');
+    const current = remusLockfileState(lockfile);
+    const next = pinRemusLockfile(lockfile, sha, '2026.1.999');
+    expect(remusLockfileState(next)).toEqual({
+      sha,
+      version: '2026.1.999'
+    });
+    expect(
+      next
+        .replaceAll(sha, current.sha)
+        .replaceAll('2026.1.999', current.version)
+    ).toBe(lockfile);
+  });
+
+  it('rejects malformed or expanded Remus lockfile edits', () => {
+    const lockfile = readFileSync('pnpm-lock.yaml', 'utf8');
+    expect(() => pinRemusLockfile(lockfile, 'main', '2026.1.999')).toThrow(
+      'Invalid Remus commit'
+    );
+    expect(() => pinRemusLockfile(lockfile, sha, 'bad version')).toThrow(
+      'Invalid Remus package version'
+    );
+    expect(() =>
+      pinRemusLockfile(
+        `${lockfile}\n# https://codeload.github.com/esaueng/remus/tar.gz/${remusLockfileState(lockfile).sha}\n`,
+        sha,
+        '2026.1.999'
+      )
+    ).toThrow('Expected ten Remus lockfile references');
+  });
+
   it('requires upstream ancestry before changing a pin and keeps the publication diff narrow', () => {
     const workflow = readFileSync('.github/workflows/update-remus.yml', 'utf8');
     const guard = workflow.indexOf('case "$comparison" in');
@@ -46,7 +82,7 @@ describe('immutable Remus updates', () => {
     expect(guard).toBeLessThan(workflow.indexOf('node scripts/pin-remus.mjs'));
     expect(workflow).toContain('ahead|identical) ;;');
     expect(workflow).toContain(
-      'git add -- packages/kernel-adapter/package.json pnpm-lock.yaml'
+      'node scripts/pin-remus.mjs "$upstream_sha" "$package_version"'
     );
     expect(workflow).toContain(
       'packages/kernel-adapter/package\\.json|pnpm-lock\\.yaml'
@@ -65,7 +101,7 @@ describe('immutable Remus updates', () => {
       workflow.indexOf('pnpm install --frozen-lockfile')
     );
     expect(end).toBe(
-      workflow.indexOf('- name: Require CI-triggering GitHub App credentials')
+      workflow.indexOf('- name: Package the inert update patch')
     );
     expect(step).toContain('continue-on-error: true');
     expect(step).toContain('set -euo pipefail');
@@ -75,6 +111,8 @@ describe('immutable Remus updates', () => {
     // Measurement output stays out of the checkout, so it can never join
     // the narrow manifest-and-lockfile commit.
     expect(step).not.toMatch(/--(?:out|markdown) (?!"\$RUNNER_TEMP|"\$report)/);
-    expect(workflow).toContain('cat "$RUNNER_TEMP/kernel-load.md"');
+    expect(workflow).toContain(
+      'cat "$RUNNER_TEMP/remus-update-artifact/kernel-load.md"'
+    );
   });
 });

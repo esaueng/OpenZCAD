@@ -17,7 +17,7 @@ crate-type = ["cdylib", "rlib"]
 # Every MLS crate is pinned exactly (ADR-024, "Decision"). A version bump is a
 # reviewed change of its own, never a range update.
 [dependencies]
-mls-rs = { version = "=0.56.0", default-features = false, features = [
+mls-rs = { version = "=0.58.0", default-features = false, features = [
   "std",
   "external_client",
   "by_ref_proposal",
@@ -27,7 +27,7 @@ mls-rs = { version = "=0.56.0", default-features = false, features = [
   "tree_index",
 ] }
 mls-rs-core = { version = "=0.27.0", default-features = false, features = ["std"] }
-mls-rs-codec = "=0.7.0"
+mls-rs-codec = "=0.7.1"
 mls-rs-crypto-rustcrypto = { version = "=0.22.1", features = ["browser"] }
 # Must equal the wasm-bindgen CLI version build.sh checks.
 wasm-bindgen = "=0.2.126"

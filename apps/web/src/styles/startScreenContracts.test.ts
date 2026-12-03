@@ -493,3 +493,124 @@ describe('start screen keyboard focus', () => {
     }
   });
 });
+
+describe('compact library head', () => {
+  const compact = readFileSync(
+    join(resolve(__dirname, 'components'), 'compact-surfaces.css'),
+    'utf8'
+  ).replace(/\/\*[\s\S]*?\*\//g, '');
+
+  // 2 Dec 2026 recording: the name, search and shelves stayed pinned
+  // together and held a third of a phone's screen over the cards.
+  it('lets the name and search scroll away and pins only the shelves', () => {
+    expect(rule(compact, '.compact-library-head')).not.toMatch(/position:/);
+    const shelves = rule(compact, '.compact-library-shelves');
+    expect(shelves).toMatch(/position:\s*sticky/);
+    expect(shelves).toMatch(/top:\s*env\(safe-area-inset-top\)/);
+    expect(shelves).toMatch(/background:\s*var\(--color-bg\)/);
+    // The installed app's status bar keeps a ground the cards pass under.
+    const scrim = rule(compact, '.compact-library-scrim');
+    expect(scrim).toMatch(/position:\s*fixed/);
+    expect(scrim).toMatch(/height:\s*env\(safe-area-inset-top\)/);
+  });
+
+  // Same recording: the details opened as a 300px popover that ran past
+  // the page's end. On a phone they unfold in the page, full width.
+  it('unfolds the storage details in the page, not as a popover', () => {
+    const inline = rule(
+      compact,
+      ".start-screen[data-shell='compact'] .storage-panel.is-inline"
+    );
+    expect(inline).toMatch(/position:\s*static/);
+    expect(inline).toMatch(/width:\s*auto/);
+    expect(inline).toMatch(/max-height:\s*none/);
+    // PR review: the popover's z-index: 20 still stacks a static grid item,
+    // so in landscape the card rose over the pinned shelves and took taps.
+    expect(inline).toMatch(/z-index:\s*auto/);
+  });
+
+  // Design review: the open shape keyed on the opener's state drew a card
+  // cut open with nothing under it while the details' code loaded.
+  it('draws the open card only once the details are there', () => {
+    // (The details' fold is the card's lower half.)
+    expect(compact).toMatch(
+      /\.start-cloud:has\(> \.storage-fold\)\s*\.start-account \{[^}]*border-bottom-color:\s*transparent/
+    );
+    expect(compact).not.toMatch(
+      /\.start-account\.is-open \{[^}]*border-bottom-color/
+    );
+  });
+
+  // Design review: closing unmounted the details in a frame, and at the
+  // page's end the readout jumped ~470px under the finger. The card folds
+  // back into the readout instead, over the same span it unfolds.
+  it('folds the details back into the readout instead of cutting them', () => {
+    const fold = rule(
+      compact,
+      ".start-screen[data-shell='compact'] .storage-fold"
+    );
+    expect(fold).toMatch(/grid-template-rows:\s*1fr/);
+    expect(fold).toMatch(/transition:\s*grid-template-rows var\(--dur-base\)/);
+    expect(fold).toMatch(/animation:\s*oz-storage-unfold var\(--dur-base\)/);
+    expect(
+      rule(
+        compact,
+        ".start-screen[data-shell='compact'] .storage-fold.is-closing"
+      )
+    ).toMatch(/grid-template-rows:\s*0fr/);
+    expect(
+      rule(compact, ".start-screen[data-shell='compact'] .storage-fold-body")
+    ).toMatch(/min-height:\s*0/);
+  });
+
+  // Design review: in landscape (wider than 560px) the toolbar keeps one
+  // line, and the compact tabs' 100% basis took all of it, pushing
+  // "Custom order" off the screen's right edge.
+  it('keeps the order on screen in landscape', () => {
+    const wide = /@media \(min-width: 561px\) \{([\s\S]*?)\n\}/.exec(
+      compact
+    )?.[1];
+    expect(wide).toBeDefined();
+    expect(
+      rule(wide!, ".start-screen[data-shell='compact'] .start-filters")
+    ).toMatch(/flex:\s*1 1 auto/);
+    expect(
+      rule(wide!, ".start-screen[data-shell='compact'] .start-toolbar-tools")
+    ).toMatch(/flex:\s*none/);
+  });
+
+  // Each engine inset a native select's text by its own amount, so on a
+  // portrait phone "Custom order" started ~9px right of the tabs above it.
+  it("draws the phone order picker so its text starts on the tabs' line", () => {
+    const select = rule(
+      compact,
+      ".start-screen[data-shell='compact'] .start-sort select"
+    );
+    expect(select).toMatch(/appearance:\s*none/);
+    expect(select).toMatch(/padding:\s*0 22px 0 0/);
+    expect(
+      rule(compact, ".start-screen[data-shell='compact'] .start-sort::after")
+    ).toMatch(/mask:/);
+  });
+
+  // Preview review: WebKit keeps every select's 30px height under a
+  // min-height, so in Safari the order picker drew 30px beside 44px tabs.
+  it('sizes the phone pickers by height, which WebKit honours', () => {
+    expect(
+      rule(
+        compact,
+        ".start-screen[data-shell='compact'] :is(.start-sort, .start-launch) select"
+      )
+    ).toMatch(/height:\s*var\(--compact-target\)/);
+  });
+
+  // Design review: the saved tone's green won over the chevron, so the
+  // disclosure's glyph read as a status.
+  it('keeps the readout tones off the disclosure chevron', () => {
+    for (const tone of ['saved', 'warning', 'failed', 'busy']) {
+      expect(css).toContain(
+        `.start-account.is-${tone} .start-account-row > svg:not(.start-account-chevron)`
+      );
+    }
+  });
+});

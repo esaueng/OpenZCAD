@@ -281,6 +281,13 @@ describe('privacy policy page', () => {
         /works while you are signed out|available while signed out|even while you are signed out/
       );
     }
+    const deletion = sectionText('deletion');
+    expect(deletion).toContain(
+      'Sharing on retained unencrypted projects is revoked: collaborators lose access, and the projects’ share links and invitations stop working.'
+    );
+    expect(deletion).toContain(
+      'Collaborator access to retained end-to-end encrypted projects stays in place'
+    );
     // The owner confirmed the account's "ZDR only" privacy settings on
     // 2026-11-30, so the policy states it without a pending marker.
     expect(assistant.replace(/\s+/g, ' ')).toContain(

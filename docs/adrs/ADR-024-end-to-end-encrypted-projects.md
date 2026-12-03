@@ -2700,7 +2700,79 @@ from here to Per-credential migration are the stage (b) working design.
    only the standalone `/keys` route. It must also define recovery for a
    pending device that cannot open K₂, and keep its epoch material until
    an upload succeeds.
-3. **Gaps the readback cannot repair.**
+   **Resolved by the Worker's epoch-wrap fence (stage (b) wave 3B,
+   PR #2599).**
+   - **Rule.** Once the user has a floor in any identity generation, the
+     Worker stores a `project-key` or `rejoin-psk` wrap only under the
+     current account key. That key must be in the current generation,
+     introduced at or after that generation's floor (so it has no Seal 1
+     copy), and not replaced since. Wraps stored before the floor are
+     unaffected, and an account without a floor keeps today's rule.
+   - **Every path.** Five paths store these wraps: the Commit sequencer,
+     group creation, encrypted-project creation
+     (`e2eeProjectDocuments.ts`), a group reset (`e2eeDeviceRemoval.ts`)
+     and `POST …/keys`. Each one checks the key before writing
+     (`requireEpochWrapKey`, `e2eePqAccountKeys.ts`). It also fences its
+     batch's **first** statement on the same rule (`epochWrapFence`): no
+     `e2ee_account_key_history` row for the key, the generation still
+     current, and the key sequence at or after the floor. A rotation, or
+     the floor itself, that lands between the check and the batch
+     therefore refuses the whole write. A source test keeps the list of
+     paths complete.
+   - **Refusals.** Both are 409s and both are retryable.
+     - `E2EE_ACCOUNT_KEY_STALE`: a wrap under K₁, under a replaced key, or
+       under an identity generation a replacement superseded (before the
+       floor too). It carries the current key's generation and, after the
+       floor, its sequence.
+     - `E2EE_PQ_UPGRADE_REQUIRED`: any wrap, Commit, group creation or
+       reset from a **pending** device.
+     - `POST …/keys` instead answers with the account's stored wraps when
+       its other devices already stored both for that epoch, since then
+       nothing is left to keep. This holds for a superseded generation
+       too.
+   - **A pending device never obtains K₂ through Seal 1.** After the
+     floor, every `account-key`, read-only approval and `identity-key`
+     delivery must be a Seal 2 record of its purpose's exact length. None
+     may go to a pending device or to an un-migrated credential. The device
+     recovers only by upgrading, through approval with its PQ keys or its
+     own passkey or recovery-key unlock. The append that replaces its
+     pending row with PQ key hashes must deliver K₂ to it by Seal 2 in the
+     same batch. Until then it stores no epoch wraps. Likewise an append
+     that marks a credential migrated (its target gains an ML-KEM key
+     hash) carries its Seal 2 `account-key` delivery.
+   - **No Seal 1 copy overwrites K₂.** Every write of a device-list
+     append lands only with that request's own entry row, and an append
+     checked before the floor lands nothing once the floor has landed. Its
+     wraps also land only while the account key it was checked against is
+     unreplaced (no history row for it, the generation still current), so
+     a late copy never delivers a superseded key. A stored Seal 2
+     account-key record is never replaced by a Seal 1 one.
+   - **Epoch material is kept.** A client whose wrap upload is refused with
+     either code stops catch-up at that epoch, where the MLS session still
+     holds the epoch's keys (`account-key-stale`, `projectGroups.ts`).
+     Before anything moves the session on (the next Commit it processes,
+     or a local Commit, which catches up first), it posts the wraps again
+     under its reloaded account key and moves on only once they are
+     stored. The marker lives in the page; after a reload, the first
+     catch-up asks the server for the account's wraps of the session's
+     epoch once and, when there are none, posts them, so a refusal
+     brings the marker back. Until the wraps are settled the epoch stays
+     outstanding: a failed lookup or upload stops catch-up there too. The
+     client posts an epoch's keys only when the session's exports are still
+     that epoch's, since another tab may have moved the shared session on
+     meanwhile, or reset the group into a replacement whose MLS epoch
+     numbers and group id repeat. So the exported project key must open the
+     server's key archive of that key epoch. It enters the page's key cache
+     only once the server holds a wrap that opens to it.
+   - **Regression tests:** `test/e2ee-project-groups.test.ts` ("after the
+     post-quantum floor": the sequencer under K₁ and K₂, a racing
+     rotation, a pending device, the kept epoch, a refused epoch at the
+     head before a local Commit, and a reload) and
+     `test/e2ee-pq-epoch-fence.test.ts`.
+3. **Gaps the readback cannot repair.** **Resolved** in the prepare
+   phase (`apps/web/src/lib/e2ee/pqSwitchPrepare.ts`, PR #2592); the
+   rules are under
+   [Prepare: readback outcomes](#prepare-readback-outcomes).
    - Wrap readback finds gaps the repair cannot fill. One example is
      backfill below the current epoch base after a group reset. The check
      must also verify reachability through archives.
@@ -2711,7 +2783,14 @@ from here to Per-credential migration are the stage (b) working design.
    reachable archives, not by floor time.
 5. **Recovery key first.** The switch must verify the recovery key
    **before** catch-up, so an account without it changes no project
-   state.
+   state. **Resolved** in the prepare phase (PR #2592):
+   `preparePqSwitch` opens the recovery target
+   end to end (`verifyRecoveryKey`: the target key under the secret, the
+   identity key and the current account key, each checked against the
+   verified list) before it lists or touches any project, and refuses with
+   `wrong-recovery-key` otherwise. Regression test:
+   `test/e2ee-pq-switch-prepare.test.ts`, "an account whose recovery key
+   fails changes no project state and processes no Commit".
 
 ### Hybrid signatures
 
@@ -3010,7 +3089,7 @@ own device that was offline at the switch, or to a contact.
       project's epochs after its last stored K₁ wrap are processed after
       the switch, so only migrated credentials read them. That is no access
       loss, since the switch requires a migrated credential.
-    - **Regression test:** `test/e2ee-account-keys.test.ts`, "a failed
+    - **Regression test:** `test/e2ee-pq-switch-prepare.test.ts`, "a failed
       epoch-wrap upload during catch-up blocks the floor commit until the
       wrap is stored".
 
@@ -3019,6 +3098,195 @@ own device that was offline at the switch, or to a contact.
     presented, and stages the floor entry, the Seal 2 records of K₂ and the
     identity, and the new target wraps. Nothing is committed yet.
 
+  - <a id="prepare-readback-outcomes"></a>**Prepare: readback outcomes**
+    (resolves open issues 3 and 5; `pqSwitchPrepare.ts`, PR #2592).
+    - **Order.** The deployment flag (`E2EE_PQ_SWITCH_ENABLED`), then the
+      recovery key, then each project. Preparation writes no Seal 2 record,
+      changes no account key and appends nothing to the device list. It may
+      be abandoned and run again: catch-up and Welcome joins are the
+      ordinary paths, and a wrap sent again is kept by the Worker.
+    - **Required range.** For each project, the key epochs from the
+      account's lowest stored `project-key` wrap (or the caught-up epoch
+      when it has none) through the group's caught-up key epoch, read from
+      the Worker after catch-up.
+    - **One project at a time, under its lock.** Catch-up, readback,
+      repair and the final readback of each project run holding that
+      project's cross-tab MLS lock (`MlsProjectSessions.exclusive`), the
+      lock every operation on the project's session takes. No other tab or
+      caller processes a Commit, joins or exports a key from the session
+      meanwhile, so only preparation moves it; the checks for a moved
+      session below remain as a backstop. Another device may still commit:
+      when the group moves past this device's session, preparation catches
+      up again (a bounded number of readbacks) before repairing.
+    - **Nothing under the lock waits for the lock.** The locks are not
+      reentrant, so a wait under them for work that needs them never ends.
+      A Welcome join of the project already running on the page (the
+      invitation sweep, a read) is waited for before taking the lock. A
+      join that starts once it is held is refused to the holder
+      (`ProjectJoinBusy`) instead of shared, and the project is a `busy`
+      gap, released at once. Every request made under the lock (the group
+      routes, the account-key history, the member lists, the revocation
+      statements and the account recheck, which the page builds over its
+      own API) is bound to an abort signal that fires on the caller's
+      cancel or after two minutes (`PQ_SWITCH_PROJECT_TIMEOUT_MS`): a
+      stalled request then releases the lock, and preparation is
+      `cancelled` or the project a `timed-out` gap. The hold itself ends on
+      the same signal once no session operation runs, whatever else the
+      sequence awaits (another lock, local storage, a page callback); a
+      session operation it starts afterwards takes the lock like any other
+      caller's. Session operations are local and are never split by the
+      release. Catch-up progress persists, so a project that needs longer
+      resumes on the next run.
+    - **Reachable from K₁, by the reader's own resolution.** Every
+      required epoch is resolved by the function a historical read uses
+      after its page cache and session (`ProjectKeyResolver`, called by
+      `projectKeyForEpoch`), with the account keys opened through the
+      chain from K₁, the chain a historical credential opens. An epoch
+      resolves from its page cache, its own wrap, then (for a reader with
+      a session) this device's session only when one read of its material
+      is proven to be that epoch's (its epoch in the current group, and its
+      key opening that epoch's verified archive to the same authenticator,
+      in every generation), else from the later
+      wrapped epochs
+      nearest first, each through its own resolved key and its verified
+      key archive: each archive carries every earlier key, across group
+      resets. A direct wrap that is missing or does not authenticate and
+      an archive that is missing or does not verify (`archive-invalid`)
+      are passed over; any other failure (a transport error, a server
+      mismatch, an account-level refusal) is thrown by the reader and
+      blocks preparation (`gap`), so an epoch counted as covered is one a
+      fresh session reads. The reader does not continue past a transient
+      failure to the next archive: a 503 says nothing about what the
+      archive carries, and a result that depended on which request failed
+      would not be one preparation could promise. Each epoch and archive
+      resolves at most once per resolution, failures included, so a read
+      costs O(epochs) requests however many wraps fail. A wrap under a key
+      newer than K₁ means the account rotated or switched meanwhile;
+      preparation refuses (`account-changed`) and runs again.
+    - **Repair.** Only the epoch this device's session is at can be
+      repaired: a wrap upload carries the epoch's rejoin PSK, which no
+      other source holds, the Worker refuses an epoch below the current
+      group's base (`E2EE_EPOCH_UNKNOWN`), and it keeps a stored wrap it is
+      sent again. The material is read once and uploaded only when it is
+      that epoch itself: its key epoch must equal the session's position
+      and its key must open that epoch's archive to the same epoch
+      authenticator. A session that moved anyway makes it a `gap`, never an
+      upload of a newer key under the older epoch. Each epoch is repaired
+      at most once per run and read back again.
+    - **A moved session blocks.** When this device's session moves during
+      preparation (another tab processed a Commit), the readback no longer
+      describes what the device holds: a project with missing epochs is
+      then a `gap`, never `not covered`, whatever position the group has
+      reached since.
+    - **Server position.** Preparation keeps the highest position it has
+      seen from any source: catch-up, every readback, this device's
+      session and its material. A readback below it is a `gap`: a group
+      that reports an earlier epoch would otherwise shorten the required
+      range past a failed upload. A session counts only when it is proven
+      to belong to the server's current group: its material must open its
+      epoch's archive to the same authenticator. One from a group a reset
+      replaced, one from a solo owner's reset the Worker has not accepted
+      yet (the replacement group's session is stored, at its epoch 0,
+      before the reset request), and one holding a provisional Welcome
+      join a closed page left (`beginJoin` stored it before the history
+      was verified; it can neither process nor export) give no position,
+      repair nothing and mark the project `rejoinNeeded`, without blocking
+      coverage the stored wraps prove.
+    - **Outcomes,** one per project:
+      - `covered`: every required epoch was reachable as stored.
+      - `repaired`: reachable after the repair was stored and read back.
+      - `gap` (blocks the commit; run preparation again): the epoch this
+        device's session is at is missing (the upload failed or did not
+        read back), the session moved, the group kept moving past every
+        catch-up, catch-up failed on a transport or server error, or the
+        readback could not complete (including a server position below one
+        already seen and a failed membership lookup), a Welcome join of the
+        project ran on the page (`busy`), or the locked sequence ran past
+        its bound (`timed-out`).
+      - `not covered` (listed to the user; does not block). Each run of
+        consecutive missing epochs, split at the group's base, carries its
+        own reason and continuation (`missingRanges`, newest first; the
+        project's `reason` and `continuation` are the newest run's), so a
+        gap below a reset's base does not hide a later gap a device can
+        still fill:
+        - `newest-epoch-unreached`: no device of the account at the newest
+          epoch stored a wrap of it, and this device can neither reach it
+          (no session and no pending Welcome) nor process the Commits up to
+          it. Continuation: those epochs are processed after the switch and
+          wrapped under K₂ only. The holders are this account's listed
+          devices with a leaf in the verified membership (`epochAuthority`)
+          of the newest reachable epoch below the first missing one: any
+          one, on its return (upgraded first if the floor lists it as
+          pending), processes them. `byMemberAdd` is set only when another
+          user holds the owner role there: that owner's Add of an account
+          device brings a Welcome whose archive carries every earlier key.
+          No access is lost, because the switch requires a migrated
+          credential. With neither holders nor such an owner the
+          continuation is `unchanged-by-switch`.
+        - `wrap-unopenable`: a stored wrap does not open from K₁ and no
+          reachable archive carries it. For the newest epoch the
+          continuation is the same; this device counts as a holder when its
+          session is at the unopenable epoch.
+        - `archive-unreachable`: an earlier epoch inside the range that no
+          reachable archive carries. A holder at an epoch below the gap can
+          still fill it before the commit by processing forward, so the
+          continuation names those holders (`process-after-switch`); after
+          the commit they process it under K₂. It does not block: the
+          device preparing may be past the gap with no way back, and
+          blocking would hold the switch on a device that may never
+          return. With no reachable epoch below the gap, or no listed
+          device with a leaf there, nothing of the account reaches it and
+          the continuation is `unchanged-by-switch`.
+        - `below-group-base`: earlier epochs below the current group's
+          base. Continuation: none needed (`unchanged-by-switch`); the
+          Worker refuses their wraps and nothing of the account reaches
+          them through K₁ or any session today.
+        - `no-access`: the server no longer lets the account read the
+          project; the switch changes nothing for it.
+      - **A rejoin by external Commit is not attempted.** It needs the
+        current epoch's key (`loadHistory`), which the account holds only
+        when the readback already finds that epoch reachable; the Commit
+        would change project state for no coverage.
+    - **Hand-off.** `PreparedPqSwitch` records the verified recovery
+      target (not its secret: the commit phase asks again, and the
+      recovery test opens the staged records from scratch), K₁'s
+      generation, sequence and commitment, the device-list head, the
+      contacts inner head and every project's outcome. The commit phase
+      refuses one with a `gap` (`assertPreparedForCommit`) and fences its
+      floor append on those heads.
+    - **Regression tests:** `test/e2ee-pq-switch-prepare.test.ts` (real
+      Worker and MLS: recovery key first, covered, repaired, a failed
+      upload blocking until stored, a shared project whose only joined
+      device is offline with its continuation carried out under K₂, an
+      idempotent rerun, a session advanced by another tab during the
+      repair, an unopenable middle wrap read from a fresh session through
+      the archive, a server position below catch-up's, and a fresh reader
+      whose later wraps all fail giving up after O(epochs) requests),
+      `apps/web/src/lib/e2ee/pqSwitchPrepare.test.ts` (below the group
+      base, archive reachability and its failure, an unopenable wrap, the
+      Welcome path, transport and protocol catch-up failures, refusals,
+      holders from verified membership, a failed membership lookup, an
+      interior archive gap naming its holders, a session moved during the
+      repair while the group went further, a readback below a position
+      the session showed, an archive the reader fails on, and a below-base
+      gap beside an interior one) and
+      `apps/web/src/lib/e2ee/projectGroups.test.ts` (each later epoch
+      resolved once, a missing archive passed over while a server mismatch
+      and a 503 are thrown). The lock is tested on the real Worker: another
+      tab's catch-up waits for the whole preparation while the group moves
+      on, and a reader whose status read lags its session uses the stored
+      wrap and refuses the session's newer key. The lock's waits are tested
+      too: an invitation sweep's join paused on its Welcome request while
+      preparation starts (it waits outside the lock, no deadlock), a join
+      that starts while the lock is held (refused to the holder), a
+      provisional join a closed page left (`rejoinNeeded`, never a failed
+      readback; `test/e2ee-invitations-browser.test.ts`), a sibling tab
+      reading the old epoch 0 while a reset's replacement session waits for
+      the Worker (the true key through a later archive, else `key-missing`,
+      never the replacement's), a request stalled under the lock (cancel
+      releases it at once; the bound reports `timed-out` and the next run
+      completes), and a member-list lookup whose own `/mls/leaves` request
+      stalls (cancel and the bound both release the lock).
   - **Recovery test.** At least one migrated credential that **survives
     device loss** must pass: the recovery key typed again, or a synced
     passkey or a passkey on another authenticator, in a new ceremony. The
@@ -3068,6 +3336,17 @@ own device that was offline at the switch, or to a contact.
     entry names it. The Worker keeps historical wraps through later
     rotations, which delete only current wraps, until stage (d) or until
     the credential is migrated or retired.
+    - **Storage (wave 3B).** The record stays where it is, as the
+      un-migrated target's `account-key` row at its pre-floor sequence, so
+      no schema change is needed. The floor append hashes each named
+      record and fences its batch on the stored bytes, and refuses with
+      `E2EE_HISTORICAL_WRAP_CONFLICT` if they changed. Every rotation's
+      delete spares the rows the floor names below the floor's sequence.
+      Nothing else writes them: after the floor, deliveries are Seal 2 and
+      un-migrated targets receive none.
+    - **When it goes.** A migration's Seal 2 delivery replaces the record.
+      A removal of its target (retirement) deletes it, and so does an
+      identity replacement, which retires the old generation's targets.
   - The opened K₁ is checked against the `accountKeyCommitment` of that
     signed last pre-floor entry, in the verified chain up to the floor. It
     is not checked against the current head's commitment: today's check
@@ -3232,11 +3511,12 @@ own device that was offline at the switch, or to a contact.
   identity.
 - **Recovery key at the switch** (`test/e2ee-account-keys.test.ts`): the
   switch refuses to start without the existing recovery key, and nothing
-  is staged.
+  is staged. Its prepare half, nothing caught up or processed, is in
+  `test/e2ee-pq-switch-prepare.test.ts`.
 - **Contacts fence** (`test/e2ee-contacts.test.ts`): a concurrent classical
   contacts append makes the floor append conflict and restage.
-- **Catch-up confirmed** (`test/e2ee-account-keys.test.ts`): a failed
-  epoch-wrap upload blocks the floor commit.
+- **Catch-up confirmed** (`test/e2ee-pq-switch-prepare.test.ts`): a failed
+  epoch-wrap upload blocks the floor commit until the wrap is stored.
 - **Stale wrap after the floor** (`test/e2ee-project-groups.test.ts`): a
   stale device's K₁ wrap is refused, and its retry under K₂ is stored.
 - **Epochs after the switch** (`test/e2ee-account-keys.test.ts`): the
@@ -3254,7 +3534,10 @@ the working design for moving project content and MLS membership changes
 to post-quantum protection. It was shaped by three review rounds and still
 has open issues (Open issues, below).
 
-- It needs the MLS spike (Open before stage (c), below).
+- It needs the MLS spike (Open before stage (c), below). The spike ran
+  on 2026-12-03 (Spike outcomes, below). The owner decided the library,
+  the ReInit route and the size approach (Stage (c) decisions, below).
+  Safari and WKWebView remain open.
 - It needs a **follow-up amendment with its own independent review**.
 - No stage (c) code, format, Worker route or migration starts before
   that amendment is accepted.
@@ -3744,6 +4027,293 @@ settles each item below. The outcome of each is recorded in this ADR.
 6. **The `mls-rs` bump** from 0.56.0 to the pinned target, as its own
    reviewed change, re-running the spike harness.
 
+**Spike outcomes (2026-12-03).** The spike ran on the `spike/pq-mls`
+branch, which is never merged
+([`spikes/mls/mls-rs-pq/` at 955aaf5](https://github.com/esaueng/OpenZCAD/tree/955aaf5fc11320ba2158975b22548ca686ec7195/spikes/mls/mls-rs-pq);
+raw JSON in [`spikes/mls/results/stage-c/`](https://github.com/esaueng/OpenZCAD/tree/955aaf5fc11320ba2158975b22548ca686ec7195/spikes/mls/results/stage-c)).
+It is a fork of the PR #748 harness. It changes no production crate,
+committed WASM package, Worker route, migration or flag.
+
+- **The provider.** `src/pq.rs` wraps `mls-rs-crypto-rustcrypto` 0.22.1.
+  On a private-use suite **0xF002** (0x0002 otherwise) it replaces the HPKE
+  KEM with `MLKEM768-P256` (draft-ietf-hpke-pq, KEM 0x0050) from rust-hpke
+  `hpke` 0.15.2, which is built on RustCrypto `ml-kem` 0.3.4 and `p256`
+  0.14. Suite 0x0002 is served unchanged by the same provider.
+  - It overrides `kem_derive` with the draft's DeriveKeyPair, because
+    `mls-rs-crypto-hpke`'s generic derive runs the DHKEM `dkp_prk` step
+    first and produces different keys.
+  - Sizes: public key 1249 bytes, encapsulation 1153 bytes (classical:
+    65), private key a 32-byte seed.
+  - **New dependencies** (unaudited, pure Rust): `hpke` 0.15.2, `ml-kem`
+    0.3.4, `p256` 0.14. With mls-rs 0.56.0 the build carries two `p256`
+    versions (0.13 and 0.14); with 0.58.0 it carries one.
+- **Hosts.** Node 24, Playwright Chromium (HeadlessChrome 156) and
+  Playwright WebKit, one worker each, ran the same case matrix
+  (`suite.mjs`) against three builds: mls-rs 0.56.0 as released, 0.56.0
+  with a one-line patch to its ReInit check, and 0.58.0. Every case met its expectation: Node 30 of 30 cases on 0.56.0 and on 0.58.0 and 23 of 23 on the patched build; Chromium and WebKit 27 of 27 on 0.56.0 and on 0.58.0. Sizes agree across hosts to within about 30 bytes.
+  Safari and WKWebView did not run (see item 1).
+
+| Item | Verdict | Outcome |
+| --- | --- | --- |
+| 1. The PQ provider in WASM | **Partly settled** | Passes in Node, Chromium and WebKit, including the full PR #748 main and rejoin scenarios on 0xF002 and provider conformance. Safari and WKWebView remain. |
+| 2. ReInit with a sparse old tree | **Settled: fails as released** | mls-rs refuses the new group with `NotASubgroup` whenever a blank leaf lies left of the rightmost member. A one-line upstream fix, or the fresh-group fallback, works. An owner decision is needed. |
+| 3. Private-use suite through ReInit and KeyPackages | **Settled** | ReInit to 0xF002 works, and an offline device joins by its last-resort KeyPackage. Last-resort packages have no library reuse limit, so the Worker must set one. |
+| 4. Message sizes | **Settled: limits exceeded** | At the 50-member cap a one-joiner Welcome and the transition Welcome exceed `MAX_WELCOME_BYTES`. The leaf certification dominates. A reviewed change is needed. |
+| 5. The tightened PQ policy | **Partly settled** | The MLS-rules part passes, and the unchanged classical scenarios still pass with it on. The `firstKeyEpoch` lookups are application code the spike does not reach. |
+| 6. The mls-rs bump | **Settled: clean** | The production crate builds against 0.58.0 with no source change and passes its tests. The bump PR was not opened. |
+
+1. **The PQ provider in WASM — partly settled.**
+   - Conformance (`run_conformance`):
+     - `kem_derive` matches rust-hpke's DeriveKeyPair.
+     - Provider seal / rust-hpke open, the reverse, and the HPKE exporter
+       (the external-init path) all agree.
+     - Changing either half of an encapsulation (ML-KEM ciphertext or
+       P-256 share) fails the open.
+     - `kem_public_key_validate` refuses a P-256-only key, a truncated key
+       and an off-curve P-256 half.
+   - The PR #748 main scenario (Welcome joins, path commits, Update by
+     reference, policy refusals, conflicting commits, persistence and
+     reload, external-commit rejoin, Remove, SelfRemove) and the eight-step
+     rejoin scenario pass on 0x0002 and 0xF002, with the tightened policy
+     off and on.
+   - **Blocked:** Safari and WKWebView need macOS, which this run did not
+     have, and the `apple-silicon` workflow is not dispatched for a spike.
+     **What settles it:** on a Mac, serve `spikes/mls/`, open
+     `/mls-rs-pq/web/?auto=1` in Safari and load the same page in the
+     desktop shell (spike README). Playwright WebKit shares WebKit's
+     engine but not Safari's WASM or crypto build, so it does not stand in.
+2. **ReInit with a sparse old tree — settled: refused as released.**
+   - mls-rs's `check_that_subgroup_is_a_subset`
+     (`group/resumption.rs`, unchanged in 0.58.0) compares
+     `public_tree.len()`, the node count after trailing blank leaves are
+     trimmed, not the member count. The new group packs members from leaf
+     0, so its tree is shorter whenever the old tree has a blank leaf
+     left of its rightmost member.
+   - Results (`reinit-*`, ReInit from 0x0002 to 0xF002, one device
+     offline):
+
+     | Old tree | Released 0.56.0 and 0.58.0 | Patched |
+     | --- | --- | --- |
+     | 4 leaves, no blank | joins | joins |
+     | 5 leaves, rightmost removed | joins (trailing blank trimmed) | joins |
+     | 5 or 6 leaves, a middle leaf removed | `NotASubgroup` | joins |
+     | 9 leaves, three removed | `NotASubgroup` | joins |
+     | 6 leaves, a middle and the rightmost removed | `NotASubgroup` | joins |
+     | a remaining leaf without a KeyPackage (dense or sparse) | `NotASubgroup` | `NotASubgroup` |
+
+   - What matters is the tree at the ReInit: a blank leaf that lies left
+     of a surviving leaf, left by a removal that no later Add has refilled
+     (mls-rs fills the leftmost blank leaf on Add). Blanks at the right end
+     are trimmed and do no harm. The transition's own pre-ReInit removal Commit
+     creates such blanks whenever a removed leaf has a surviving leaf to
+     its right, so as released the ReInit path fails for most real
+     projects.
+   - **The patch** (`reinit-member-count.patch`) compares member counts
+     (`members_iter().count()`) instead. RFC 9420 requires the old members
+     to be in the new group; it does not require the same tree width. With
+     it, every sparse layout reaches epoch 1 with all members agreeing, the
+     offline device joins by its last-resort package, and an omitted
+     member is still refused. It needs an upstream mls-rs fix and release,
+     or a vendored patch.
+   - **The fresh-group fallback works** (`fresh-*`). After the ReInit
+     Commit, the owner creates a new 0xF002 group with
+     `create_group_with_id` and adds every member's KeyPackage. Each member
+     checks the Welcome against the ReInit it processed (group id, suite,
+     extensions), epoch 1, and that the roster's identities equal the old
+     group's. Both sparse layouts joined. With one package left out, every
+     member refused the group.
+   - **What the fallback changes in the transition**, if chosen:
+     - There is no reinit resumption PSK, so the new group's key schedule
+       is not cryptographically bound to the old group's final epoch. That
+       departs from RFC 9420 §11.2. The binding moves to the hybrid-signed
+       group-transition statement: it must also name the old group's final
+       epoch authenticator and the hash of the new group's epoch-1
+       GroupInfo.
+     - The member-side check (old roster = new roster, same suite and
+       extensions as the ReInit) moves from mls-rs into application code.
+       It needs its own regression tests.
+     - The owner sends one ordinary Add Commit with every member in it
+       (317 KB at 50 leaves, table below), so the batch size limit
+       (`MAX_ADDED_DEVICES` = 16) does not apply to it as written.
+     - Members still land at MLS epoch 1, so `keyEpochBase` = F and
+       `firstKeyEpoch` = F + 1 hold unchanged.
+     - The "ReInit roster" required test changes to "fresh group roster".
+   - **Owner decision needed:** the upstream fix (or a reviewed vendored
+     patch) and keep the reinit PSK, or the fresh-group fallback.
+3. **The private-use suite through ReInit and KeyPackages — settled.**
+   - ReInit from 0x0002 to 0xF002 works where item 2 allows it. Members
+     use `Group::get_reinit_client`, and the offline device processes the
+     ReInit later and joins by its last-resort package.
+   - `ReinitClient::generate_key_package` cannot set the last-resort
+     extension (it passes default extensions). A client built for 0xF002
+     over the same KeyPackage store can, and its packages work for the
+     reinit Welcome.
+   - A PQ KeyPackage is 6,152–6,222 bytes (classical 474–545), under
+     `MAX_KEY_PACKAGE_BYTES` (16 KiB).
+   - An ordinary PQ package is single use only after the joined group is
+     written to storage: mls-rs defers deleting its private key until
+     then, so a second Welcome before that write also joins.
+   - A **last-resort package is reusable with no library limit**: one
+     package joined two groups. Reuse limits are therefore the Worker's:
+     it must serve the last-resort package only when no ordinary one is
+     left, and cap how often it is served.
+   - A PQ group refuses a classical KeyPackage (`CipherSuiteMismatch`).
+4. **Message sizes — settled: the limits are exceeded.** Measured in Node
+   (`sizes-*`) and repeated in Chromium and WebKit at 50 leaves. The
+   one-joiner rows add one device to a full group (the 51st or 101st
+   leaf), and the Remove, GroupInfo and external-Commit rows follow that
+   Remove. Leaves
+   have 36-byte user and device ids and a leaf certification of the real
+   size: 73 bytes (version 2) on 0x0002 and 3,382 bytes (version 3 with
+   ML-DSA-65) on 0xF002. Welcomes and GroupInfo carry the ratchet tree, as
+   production does. 50 leaves is the member cap (`PROJECT_MEMBER_CAP`)
+   with one device per member; 100 leaves is two devices each. Bytes;
+   **bold** exceeds the 256 KiB (262,144-byte) Worker limit.
+
+   | Message | Classical, 50 | PQ, 16 | PQ, 50 | PQ, 50, v2 cert | PQ, 50, no tree | Classical, 100 | PQ, 100 |
+   | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+   | KeyPackage | 543 | 6,222 | 6,220 | 2,913 | 6,221 | 545 | 6,222 |
+   | Path Commit (steady state) | 2,914 | 19,757 | 30,549 | 27,238 | 30,547 | 5,071 | 53,471 |
+   | Add Commit, one joiner | 5,171 | 26,026 | 56,178 | 49,562 | 56,180 | 8,953 | 95,962 |
+   | Remove Commit | 6,493 | 18,558 | 69,230 | 65,923 | 69,231 | 12,129 | 128,277 |
+   | External Commit (rejoin) | 6,526 | 19,681 | 70,353 | 67,046 | 70,353 | 12,164 | 129,401 |
+   | Welcome, one joiner | 24,064 | 97,095 | **264,966** | 96,193 | 3,889 | 46,480 | **514,377** |
+   | Add Commit, all members (transition) | 27,636 | 103,420 | **317,408** | 151,950 | **317,398** | 54,874 | **629,646** |
+   | Welcome, all members (transition) | 32,232 | 103,559 | **317,310** | 151,854 | 65,043 | 63,850 | **629,144** |
+   | GroupInfo with external key | 23,422 | 90,874 | 258,741 | 93,278 | 258,727 | 45,839 | **508,155** |
+   | Ratchet tree alone | 20,749 | 88,582 | 254,886 | 89,422 | 254,873 | 40,867 | 502,000 |
+
+   - `PQ, 50, v2 cert` keeps the 73-byte certification on 0xF002, and
+     `PQ, 50, no tree` drops the ratchet-tree extension from Welcomes and
+     sends the tree out of band (GroupInfo still carries it). Together they
+     decompose the cost: at 50 leaves the version 3 certification is about
+     65% of the GroupInfo and the Welcome, and the ML-KEM keys most of the
+     rest.
+   - Commits and KeyPackages fit at both sizes. At the member cap the
+     transition Welcome and the all-member Add Commit do not fit, the
+     Welcome for one more device (the 51st leaf) does not fit, and
+     GroupInfo is within 1.3% of the limit. The exact leaf count at which
+     a one-joiner Welcome crosses 256 KiB was not measured; it lies
+     between 17 and 51 leaves.
+   - **Options for the amendment** (a reviewed step either way):
+     - **raise the limits.** At 100 leaves a GroupInfo is 508,155 bytes
+       (677,540 base64url characters), and these limits bind:
+       - `MAX_WELCOME_BYTES` and `MAX_MLS_MESSAGE_BYTES`, 256 KiB (about
+         1 MiB covers 100 leaves);
+       - the D1 `CHECK` constraints that mirror them, 349,526 characters,
+         on the stored GroupInfo, initial GroupInfo and Commit columns
+         (migration `0032_e2ee_project_groups.sql`) and on the Welcome
+         column (`0038_e2ee_invitations.sql`). Changing them is a schema
+         migration (a table rebuild in D1);
+       - the MLS authority record, which holds several GroupInfos at once
+         (each root's, a reset root's `previousGroupInfo`, the
+         checkpoint's and `latestGroupInfo`): the decoder's per-field
+         limit, 256 KiB by default (`mls-authority.ts` `binary`, ~78,
+         applied at ~145 and ~352); the record cap
+         `MAX_MLS_AUTHORITY_BYTES`, 768 KiB (~26); and the D1 `record`
+         column's `CHECK`, 1,048,576 characters
+         (`0044_e2ee_project_authority.sql`);
+       - the Worker's request-body limit `MAX_BODY_CHARS`, 2,400,000
+         characters (`e2eeProjects.ts` ~88). An authority request reaches
+         it with two 100-leaf GroupInfos, because the signed manifest is
+         base64url-encoded again inside the record (`projectAuthority.ts`
+         ~72, ~635).
+         A Commit submission (`projectGroups.ts` ~2007) carries the
+         Commit, the Welcome, the GroupInfo and the encrypted epoch
+         archive together: about 2.36 million characters before the
+         archive for an all-member Commit at 100 leaves (the transition,
+         or the fresh-group fallback);
+       - the epoch archive (`session.rs` `epoch_record`, ~1290), which
+         holds the Commit and the ratchet tree, with plaintext capped at
+         1 MiB (`header.ts` `key-archive`, ~94). An all-member Commit at
+         100 leaves exceeds it together with the tree.
+
+       **These are the limits found so far, not a complete audit.** The
+       amendment audits every size limit on the Commit, Welcome,
+       GroupInfo, archive and authority paths. The spike recommends
+       storing the authority record's GroupInfos by hash outside it,
+       reducing the sizes first (the next two options), and raising
+       limits only for what remains;
+     - send the ratchet tree out of band, as an encrypted blob the Welcome
+       names by hash, dropping the ratchet-tree extension;
+     - carry the ML-DSA-65 certification outside the leaf credential, for
+       example by hash in the credential and the bytes in the device list.
+5. **The tightened PQ policy — partly settled.** The spike's MLS rules
+   apply only to 0xF002 groups (`policy-pq`, `policy-classical`):
+   - an Update or Add by reference is refused, and the same Add inline is
+     accepted;
+   - a SelfRemove without a verified departure is refused, both by an
+     honest committer and by members receiving a Commit with it;
+   - removing a stale leaf and adding its replacement in one Commit is
+     refused; a replacement certified before the leaf-removal cutoff is
+     refused; after a lost epoch race the re-certified package is added
+     in a later Commit;
+   - the same code accepts each of these in a 0x0002 group, and the PR #748
+     main and rejoin scenarios pass unchanged on 0x0002 with the rules on.
+   - **Not reached:** the `firstKeyEpoch` lookups (history lookup, rejoin
+     selection, archive replay, generation endpoints, checkpoint bounds)
+     are TypeScript and Worker code (`projectGroups.ts`,
+     `mls-authority.ts`) that the spike does not exercise. They are
+     settled by the "First usable key epoch" required tests in stage (c)
+     itself.
+   - Production `policy.rs` refuses a ReInit proposal today ("other =>
+     proposal-forbidden"); stage (c) must allow it from the owner only.
+6. **The mls-rs bump — settled: clean, not opened.**
+   - Target: mls-rs 0.58.0 with `mls-rs-crypto-rustcrypto` 0.24.0. It also
+     needs `mls-rs-codec` 0.7.1, because 0.58.0 uses
+     `mls_decode_exhaustive`, which 0.7.0 lacks.
+   - The production crate's unchanged `src/` (`spikes/mls/bump-0.58/`)
+     builds with no warnings and passes its 19 Rust tests. A WASM build of
+     it passes the production TypeScript suite
+     (`packages/mls/src`, 148 of 149; the one failure is `pkg.test.ts`'s
+     hash of the committed package, as expected).
+   - The spike's own matrix passes on 0.58.0 in every host it ran in. Its
+     WASM is 1,805,089 bytes, against 1,929,260 for 0.56.0.
+   - 0.58.0 keeps the ReInit check of item 2 and still has no PQ suite in
+     the RustCrypto provider, so the bump changes neither outcome.
+   - The bump is its own reviewed change; this spike did not open it.
+
+**Recommendation (spike, not a decision).**
+
+- Keep the proposed library choice: mls-rs, bumped to 0.58.0, with the
+  rust-hpke-based provider. The OpenMLS fallback is not triggered. The
+  only library gap found is the ReInit width check, which is a one-line
+  upstream fix with a demonstrated patch.
+- Stage (c) is **not yet ready for its amendment review**. Before it is,
+  the owner decides:
+  - the ReInit route (item 2);
+  - the size approach (item 4);
+  - and someone runs Safari and WKWebView on a Mac (item 1).
+- The amendment then folds in the proposed resolutions below, and open
+  issues 4 and 5, which the spike does not address.
+
+**Stage (c) decisions — DECIDED (owner, 2026-12-03).** These settle the
+questions the spike left to the owner. They are inputs to the follow-up
+amendment. They do not approve stage (c), which stays proposed and NOT
+approved until that amendment is reviewed and accepted.
+
+- **Library.** Stay on mls-rs, bumped to 0.58.0, with the rust-hpke-based
+  `MLKEM768-P256` provider on private-use suite 0xF002. `hpke` 0.15.2,
+  `ml-kem` 0.3.4 and `p256` 0.14 are accepted as new, unaudited
+  dependencies. The amendment flags them as such.
+- **ReInit route: carry the member-count patch.** mls-rs is patched with
+  the one-line `NotASubgroup` member-count fix
+  (`reinit-member-count.patch`). The patch is pinned: a
+  `[patch.crates-io]` entry against a fixed commit of a fork. The fix is
+  sent upstream, and the patch is dropped once a release contains it. The
+  transition keeps the reinit PSK. The fresh-group fallback is not used.
+- **Sizes: shrink both ways.** PQ leaves keep the version 2 leaf
+  certification (73 bytes), and the ratchet tree travels outside the
+  Welcome. At 50 leaves the version 2 certification alone brings every
+  measured message under the 256 KiB limits (the `PQ, 50, v2 cert`
+  column). At 100 leaves the one-time all-member transition Commit
+  still exceeds them: its 99 KeyPackages alone are about 288 KB at
+  2,913 bytes each (an estimate from the measured rows, not a 100-leaf
+  run of that combination). The amendment decides whether those
+  messages get a higher limit or are split across several messages.
+- **Safari and WKWebView** remain the owner's call. The `apple-silicon`
+  workflow is not dispatched for them.
+
 **Open issues from the third review round (2026-12-02).** These are
 unresolved in the text above, and the follow-up amendment must resolve each
 one:
@@ -3766,6 +4336,95 @@ one:
    lets an editor remove another member's stale leaf. When the cutoff
    advances, it needs a fresh leaf, not only a fresh KeyPackage
    (`policy.rs` ~319, `projectSessions.ts` ~874).
+
+**Proposed resolutions for open issues 1–3 (spike, 2026-12-03).** These
+are **proposals for the follow-up amendment, not decisions**. None is
+approved, and the amendment's own review may replace any of them. Issues 4
+and 5 remain open.
+
+1. **SelfRemove floor ordering (proposal).**
+   - The account's floor-positions statement also lists, per project, the
+     hashes of that account's **pending classical SelfRemove proposals**:
+     those stored but not yet committed. That includes projects the account
+     has left but whose departure no Commit has included, since decision
+     M4 deletes the `project_members` row at once.
+   - The Worker appends the floor only while those rows are exactly the
+     pending SelfRemove rows it holds for the account (a fence over the
+     listed hashes, in the same statement as the append). After the append
+     it refuses any new classical SelfRemove from that account
+     (`e2eeProposals.ts` ~328).
+   - Members, including a device catching up after the floor was
+     published, judge a classical SelfRemove from a floored account by the
+     key epoch of the Commit that includes it: E + 1, where E is the key
+     epoch the SelfRemove names (the group's `keyEpochBase` plus the MLS
+     epoch in its framing, as `e2eeProposals.ts` ~328 stores it). That is the epoch its departure takes
+     effect in, and it is compared with the project's floor key epoch L,
+     the first key epoch at which the account is floored. A floor
+     published while the project is at L − 1 therefore catches a
+     SelfRemove sent after publication, which still names L − 1:
+     - E + 1 below L: a pre-floor departure, verified classically as
+       today. This covers departures already committed before the floor
+       was signed, which are therefore not listed;
+     - E + 1 at or past L: accepted only if its hash is listed in the floor
+       statement. Any other departure there needs a hybrid departure
+       statement. The Worker fence above guarantees that every classical
+       SelfRemove still pending at the append is listed, and none is
+       stored after it. One committed just before the append is settled,
+       correctly unlisted, and takes effect below L.
+   - A project the account has left, whose departure was already committed,
+     needs no entry: the account has no leaf there, so no later SelfRemove
+     from it can exist.
+   - A SelfRemove then has an authenticated order without advancing the
+     epoch: before the floor by its epoch or by its listing, refused after
+     it otherwise.
+2. **Recovery eligibility (proposal).**
+   - A member is **recoverable** exactly when no pair of (certified,
+     unrevoked device; rejoin-PSK wrap held for it) passes the
+     external-commit predicate that `policy.rs` applies today
+     (`check_external_commit`, ~465–637):
+     - the PSK is inside the retention window;
+     - it is at or after the user's newest revocation cutoff;
+     - it is at or after the member's role `since`;
+     - it is at or after the device's leaf-removal cutoff, per device and
+       key (the predicate refuses only an epoch below a cutoff);
+     - it is at or above the generation's `firstKeyEpoch`;
+     - the last-leaf exception, as written.
+   - The WASM module exports that predicate as one function, and both the
+     rejoin path and the recovery check call it. Recovery eligibility can
+     then never disagree with what members would refuse, including a role
+     change after the PSK and the leaf-removal cutoff.
+3. **Epoch-1 transition root admission (proposal).**
+   - Replay (`archive.rs` `replay_authority`) gets a third anchor kind
+     beside the epoch-0 owner GroupInfo and the owner-signed checkpoint:
+     the **transition root**.
+   - It is admitted by the authority manifest's hybrid-signed root entry,
+     which names the epoch-1 GroupInfo's hash and the group-transition
+     statement's hash, and by the statement itself.
+   - Its signer must have been certified **at the transition's key epoch**
+     F + 1, not at replay time. The checkpoint signer-revocation rule
+     (~180, ~279) does not apply to it, so a later revocation of the owner
+     device does not strand the new generation's history.
+   - Removals carried across the transition (the old group's leaf-removal
+     cutoffs) come from a blob the statement names by hash, because a
+     `ReinitClient` cannot set GroupInfo extensions in mls-rs. In the
+     fresh-group fallback the owner could set them, but the same blob keeps
+     both routes alike.
+   - The replay `ExternalClient` must be built with a provider that serves
+     0xF002 as well as 0x0002. Today it serves only the classical suite.
+   - **Carried state is rebased.** The roles extension carried into the
+     new group holds role `since` values in old MLS epochs, and replay's
+     `check_roster` (`archive.rs` ~85) refuses a root whose `since` is past
+     its own epoch: a role changed at old epoch 20 would fail at the new
+     group's epoch 1. The transition writes carried `since` values and
+     cutoffs as key epochs or rebases them onto the new group's MLS epochs,
+     and the member-side "roles are identical" check compares them after
+     that conversion.
+   - **The same admission in TypeScript.** Manifest verification
+     (`projectAuthority.ts` ~499) refuses roots not signed by an unrevoked
+     owner device before Rust replay runs. A device that first sees the
+     manifest after the transition signer was revoked would be refused
+     there. Manifest verification needs the same historical rule: certified
+     at the transition's key epoch, not now.
 
 **Required tests (stage c, proposed).** These carry over to the
 follow-up amendment:

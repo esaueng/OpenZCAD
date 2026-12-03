@@ -206,10 +206,13 @@ export async function sealContactsEntriesHybrid(
   accountKey: Uint8Array,
   input: SealContactsEntriesInput
 ): Promise<SignedContactsEntry[]> {
-  // One copy of the seed and the account key for every record.
+  // One copy of the seed and the account key for every record. An
+  // account identity's ML-DSA key is always a seed, never a device's
+  // external key, so `snapshotMlDsaSeed` refuses anything else.
+  const seed = snapshotMlDsaSeed(identity?.mlDsaSeed);
   const signer: HybridSigningKey = {
     ecdsaPrivateKey: identity?.ecdsaPrivateKey,
-    mlDsaSeed: snapshotMlDsaSeed(identity?.mlDsaSeed)
+    mlDsaSeed: seed
   };
   const key =
     accountKey instanceof Uint8Array ? copyBytes(accountKey) : accountKey;
@@ -225,7 +228,7 @@ export async function sealContactsEntriesHybrid(
       }
     );
   } finally {
-    signer.mlDsaSeed.fill(0);
+    seed.fill(0);
     if (key instanceof Uint8Array) key.fill(0);
   }
 }

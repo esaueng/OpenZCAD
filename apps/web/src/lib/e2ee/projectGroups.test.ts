@@ -14,12 +14,16 @@ import type { MlsProjectSessions } from './mls/projectSessions';
 import {
   ProjectGroupApiError,
   ProjectGroupError,
+  ProjectJoinBusy,
   catchUpProjectGroup,
   commitProjectGroup,
   createProjectGroup,
   createProjectGroupsApi,
+  joinProjectByWelcome,
   joinProjectGroup,
   projectKeyForEpoch,
+  welcomeJoinSettled,
+  type KeyQuery,
   type ProjectGroupContext,
   type ProjectGroupsApi
 } from './projectGroups';
@@ -163,6 +167,64 @@ describe('project group API client', () => {
   });
 });
 
+describe('the post-quantum switch’s project lock (PR #2592, fourth re-check)', () => {
+  it('binds every request to a signal, refusing once it aborts (finding 3)', async () => {
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {
+      signals.push(init?.signal);
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    const api = createProjectGroupsApi(fetcher);
+    const controller = new AbortController();
+    const bound = api.withSignal!(controller.signal);
+    await bound.group(PROJECT);
+    await api.group(PROJECT);
+    expect(signals).toEqual([controller.signal, undefined]);
+    controller.abort(new Error('stop'));
+    await expect(bound.keys(PROJECT)).rejects.toThrow('stop');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses, rather than awaits, a running Welcome join from a caller holding the project’s lock (finding 1)', async () => {
+    let release!: () => void;
+    const paused = new Promise<null>((resolve) => {
+      release = () => resolve(null);
+    });
+    const api = { ...unusedApi(), welcome: vi.fn() } as ProjectGroupsApi;
+    const ctx = (holding: boolean) =>
+      context(api, {
+        device: { userId: USER, deviceId: 'unit_laptop' } as never,
+        sessions: {
+          // The running join pauses on its first session read, as one
+          // queued behind the held lock would.
+          leaf: () => paused,
+          holdsLock: () => holding
+        } as unknown as MlsProjectSessions
+      });
+    const running = joinProjectByWelcome(ctx(false), PROJECT);
+    let settled = false;
+    const waited = welcomeJoinSettled(ctx(false), PROJECT).then(() => {
+      settled = true;
+    });
+    // Another caller outside the lock shares the running join's outcome.
+    expect(joinProjectByWelcome(ctx(false), PROJECT)).toBe(running);
+    // One holding the lock is refused at once instead of waiting forever.
+    await expect(joinProjectByWelcome(ctx(true), PROJECT)).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ProjectJoinBusy && error.projectId === PROJECT
+    );
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    release();
+    expect(await running).toBeNull();
+    await waited;
+    expect(settled).toBe(true);
+    // None runs now: nothing to wait for, and nothing refused.
+    await welcomeJoinSettled(ctx(true), PROJECT);
+    expect(api.welcome).not.toHaveBeenCalled();
+  });
+});
+
 describe('project keys', () => {
   it('opens a wrap made under an older account key through the history, then caches it', async () => {
     const older = key(5);
@@ -244,6 +306,115 @@ describe('project keys', () => {
     ).rejects.toMatchObject({
       code: 'key-missing'
     });
+  });
+});
+
+describe('project keys through later archives (PR #2592 re-check)', () => {
+  /** Wraps of `epochs`, under the current account key or another one. */
+  async function wraps(
+    epochs: readonly number[],
+    under: (keyEpoch: number) => Uint8Array
+  ): Promise<E2eeProjectKeyWrap[]> {
+    return Promise.all(
+      epochs.map(async (keyEpoch) => ({
+        keyEpoch,
+        purpose: 'project-key' as const,
+        accountKeyGeneration: 2,
+        accountKeySequence: 4,
+        wrapped: toBase64Url(
+          await wrapKey(under(keyEpoch), key(0x40 + keyEpoch), {
+            purpose: 'project-key',
+            userId: USER,
+            projectId: PROJECT,
+            keyEpoch
+          })
+        )
+      }))
+    );
+  }
+
+  /** A `keys` route that honours `keyEpoch` and `after`. */
+  const keysRoute = (stored: readonly E2eeProjectKeyWrap[]) =>
+    vi.fn(async (_projectId: string, query: KeyQuery = {}) => ({
+      wraps: stored.filter((w) =>
+        query.keyEpoch !== undefined
+          ? w.keyEpoch === query.keyEpoch
+          : w.keyEpoch > (query.after ?? -1)
+      ),
+      more: false
+    }));
+
+  it('resolves each later epoch once when consecutive wraps fail to authenticate (finding 1)', async () => {
+    // Epochs 1–12 are wrapped under a key that is not this account's: no
+    // later key opens, so the answer is key-missing, after O(epochs)
+    // requests (the recursive fallback retried every later epoch from each
+    // one: 2^11 key reads here).
+    const stored = await wraps(
+      Array.from({ length: 12 }, (_, i) => i + 1),
+      () => key(7)
+    );
+    const keys = keysRoute(stored);
+    const archives = vi.fn(async () => {
+      throw new Error('no key opens an archive');
+    });
+    const ctx = context({ ...unusedApi(), keys, archives });
+    await expect(projectKeyForEpoch(ctx, PROJECT, 1)).rejects.toMatchObject({
+      code: 'key-missing'
+    });
+    expect(keys.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(archives).not.toHaveBeenCalled();
+  });
+
+  it('passes over a missing archive but propagates a server mismatch (finding 1)', async () => {
+    const stored = await wraps([2, 3], () => key(9));
+    const missing = vi.fn(
+      async (_projectId: string, _query?: { keyEpoch?: number }) => ({
+        archives: [],
+        more: false
+      })
+    );
+    await expect(
+      projectKeyForEpoch(
+        context({ ...unusedApi(), keys: keysRoute(stored), archives: missing }),
+        PROJECT,
+        1
+      )
+    ).rejects.toMatchObject({ code: 'key-missing' });
+    // Both later archives were asked for, nearest first.
+    expect(missing.mock.calls.map((c) => c[1])).toEqual([
+      { keyEpoch: 2 },
+      { keyEpoch: 3 }
+    ]);
+    const mismatch = vi.fn(async () => {
+      throw new ProjectGroupError('server-mismatch', 'forked');
+    });
+    await expect(
+      projectKeyForEpoch(
+        context({
+          ...unusedApi(),
+          keys: keysRoute(stored),
+          archives: mismatch
+        }),
+        PROJECT,
+        1
+      )
+    ).rejects.toMatchObject({ code: 'server-mismatch' });
+    expect(mismatch).toHaveBeenCalledOnce();
+  });
+
+  it('stops on a transient failure rather than trying the next archive (finding 4)', async () => {
+    const stored = await wraps([2, 3], () => key(9));
+    const archives = vi.fn(async () => {
+      throw new ProjectGroupApiError(503, 'busy', undefined, {});
+    });
+    await expect(
+      projectKeyForEpoch(
+        context({ ...unusedApi(), keys: keysRoute(stored), archives }),
+        PROJECT,
+        1
+      )
+    ).rejects.toMatchObject({ status: 503 });
+    expect(archives).toHaveBeenCalledOnce();
   });
 });
 

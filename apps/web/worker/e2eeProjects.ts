@@ -25,7 +25,6 @@
  */
 import { readBoundedRequestText } from './requestBody';
 import {
-  decodeDeviceListEntry,
   fromBase64Url,
   parseEnvelope,
   publicKeyHash,
@@ -73,6 +72,14 @@ import {
 } from './e2eeProposals';
 import { E2EE_MIGRATION_CODES } from '@openzcad/shared';
 import { checkStagingLease, type StagingLease } from './e2eeMigrationLease';
+import {
+  ACCOUNT_KEY_STALE_CODE,
+  decodeStoredEntry,
+  epochWrapFence,
+  isEpochWrapRefusal,
+  refuseIfEpochWrapFenced,
+  requireEpochWrapKey
+} from './e2eePqAccountKeys';
 
 export const E2EE_PROJECT_ROUTE =
   /^\/api\/e2ee\/projects\/([^/]+)\/(mls\/commits|mls\/group-info|mls\/leaves|mls\/proposals|keys|keys\/archives|authority)$/;
@@ -277,6 +284,17 @@ export function wrapsField(
       wrap.accountKeySequence,
       `wraps[${index}].accountKeySequence`
     );
+    if (generation < account.generation) {
+      // An identity replacement landed since the device read its key: the
+      // same retryable refusal as a rotated key, so the client keeps the
+      // epoch material and wraps it again under the reloaded key.
+      throw new RouteError(
+        409,
+        ACCOUNT_KEY_STALE_CODE,
+        'The account key changed. Reload it and send these keys again.',
+        { accountKeyGeneration: account.generation }
+      );
+    }
     if (generation !== account.generation || sequence > account.headSequence) {
       invalid(`wraps[${index}] must be under the current account key`);
     }
@@ -682,7 +700,8 @@ async function certifiedDevice(
   let listed: Uint8Array | null = null;
   if (head) {
     try {
-      for (const device of decodeDeviceListEntry(fromBase64Url(head.entry))
+      // A switched account's head is a version 4 entry.
+      for (const device of decodeStoredEntry(fromBase64Url(head.entry))
         .devices) {
         if (await matches(device)) {
           listed = device.signingKey;
@@ -846,6 +865,13 @@ export function insertLeaf(
     .bind(projectId, userId, deviceId, leaf.leafKey, leaf.certification, now);
 }
 
+/**
+ * The inserts of a write's epoch-key and rejoin-PSK wraps, each chained on
+ * the statement before it. Every caller checks `requireEpochWrapKey` first
+ * and fences the batch's first statement on `epochWrapFence` (ADR-024,
+ * the epoch-wrap fence): a chained insert that the fence alone refused
+ * would leave the statements before it landed.
+ */
 export function insertWraps(
   db: D1Database,
   projectId: string,
@@ -972,10 +998,12 @@ async function createGroup(
   const leaf = leafField(body.leaf);
   const account = await requireCertifiedDevice(db, userId, deviceId);
   const wraps = wrapsField(body.wraps, 0, account);
+  await requireEpochWrapKey(db, userId, deviceId, wraps);
   const archive = archiveField(body.archive, projectId, 0, deviceId);
   const now = new Date().toISOString();
   // A device removed meanwhile cannot still create the group.
   const signerList = deviceListUnchanged(userId, account);
+  const wrapFence = epochWrapFence(userId, wraps);
   const results = await runBatch(db, [
     db
       .prepare(
@@ -985,7 +1013,7 @@ async function createGroup(
          SELECT ?, ?, 0, 0, 0, ?, ?, 0, ?
          WHERE ${authorization.sql} AND ${fence.sql}
            AND NOT EXISTS (SELECT 1 FROM e2ee_project_groups WHERE project_id = ?)
-           AND ${signerList.sql}`
+           AND ${signerList.sql} AND ${wrapFence.sql}`
       )
       .bind(
         projectId,
@@ -996,7 +1024,8 @@ async function createGroup(
         ...authorization.binds,
         ...fence.binds,
         projectId,
-        ...signerList.binds
+        ...signerList.binds,
+        ...wrapFence.binds
       ),
     insertLeaf(db, projectId, userId, deviceId, leaf, now),
     ...insertWraps(db, projectId, userId, wraps, now),
@@ -1004,6 +1033,8 @@ async function createGroup(
   ]);
   if (!allChanged(results, 5)) {
     if (await deviceListMoved(db, userId, account)) refuseDeviceListMoved();
+    // A rotation (or the floor) that landed after the check above.
+    await refuseIfEpochWrapFenced(db, userId, deviceId, wraps);
     if (await groupRow(db, projectId)) {
       refuse(
         409,
@@ -1116,6 +1147,9 @@ async function submitCommit(
     groupInfoField.bytes
   );
   const wraps = wrapsField(body.wraps, keyEpoch, account);
+  // A pending device makes no Commit, and nothing wraps a new epoch's keys
+  // under an account key with a Seal 1 copy (ADR-024 open issue 2).
+  await requireEpochWrapKey(db, userId, deviceId, wraps);
   const archive = archiveField(body.archive, projectId, keyEpoch, deviceId);
   // An owner's Add of an invitee (slice 5-3a): exactly the KeyPackages it
   // claimed, checked here and again by the Commit row's own insert.
@@ -1176,6 +1210,8 @@ async function submitCommit(
   const authorizationSql = packed(authorization.sql, authorization.binds);
   const fenceSql = packed(fence.sql, fence.binds);
   const signerSql = packed(signerList.sql, signerList.binds);
+  const wrapFence = epochWrapFence(userId, wraps);
+  const wrapFenceSql = packed(wrapFence.sql, wrapFence.binds);
   const addSql = add ? packed(add.gateSql, add.gateBinds) : '';
   const membershipSql = packed(membership.gateSql, membership.gateBinds);
   const settlementSql = packed(settlement.gateSql, settlement.gateBinds);
@@ -1191,7 +1227,7 @@ async function submitCommit(
          WHERE ${authorizationSql} AND ${fenceSql}
            AND EXISTS (SELECT 1 FROM e2ee_project_groups
                        WHERE project_id = ? AND epoch = ? AND key_epoch_base = ?)
-           AND ${signerSql}${addSql ? ` AND ${addSql}` : ''}${
+           AND ${signerSql} AND ${wrapFenceSql}${addSql ? ` AND ${addSql}` : ''}${
              membershipSql ? ` AND ${membershipSql}` : ''
            }${settlementSql ? ` AND ${settlementSql}` : ''}`
       )
@@ -1236,6 +1272,7 @@ async function submitCommit(
   if (!allChanged(results.slice(0, chained), chained)) {
     await refuseIfEpochTaken(db, projectId, epoch);
     if (await deviceListMoved(db, userId, account)) refuseDeviceListMoved();
+    await refuseIfEpochWrapFenced(db, userId, deviceId, wraps);
     const current = await groupRow(db, projectId);
     if (current && current.epoch > epoch)
       await epochTaken(db, projectId, epoch);
@@ -1350,7 +1387,29 @@ async function postWraps(
   const deviceId = idField(body.deviceId, 'deviceId');
   const keyEpoch = uintField(body.keyEpoch, 'keyEpoch', MAX_U32);
   const account = await requireCertifiedDevice(db, userId, deviceId);
-  const wraps = wrapsField(body.wraps, keyEpoch, account);
+  // A refused device (a superseded identity generation, a replaced
+  // account key, or a pending device after the floor) keeps its epoch
+  // material and retries; when the account already holds both wraps of
+  // this epoch (its other devices posted them), there is nothing left to
+  // keep, and the stored wraps are the answer.
+  const storedOr = async (error: unknown): Promise<Response> => {
+    if (!isEpochWrapRefusal(error)) throw error;
+    const stored = (await listWrapRows(db, userId, projectId, keyEpoch)).filter(
+      (wrap) => wrap.keyEpoch === keyEpoch
+    );
+    const allowed = await db
+      .prepare(`SELECT 1 AS ok WHERE ${authorization.sql} AND ${fence.sql}`)
+      .bind(...authorization.binds, ...fence.binds)
+      .first<{ ok: number }>();
+    if (stored.length !== 2 || !allowed) throw error;
+    return json({ wraps: stored } satisfies E2eeProjectKeyUploadResponse);
+  };
+  let wraps: E2eeProjectKeyWrap[];
+  try {
+    wraps = wrapsField(body.wraps, keyEpoch, account);
+  } catch (error) {
+    return storedOr(error);
+  }
   const group = await requireGroup(db, projectId);
   if (
     keyEpoch < group.key_epoch_base ||
@@ -1363,6 +1422,14 @@ async function postWraps(
       { keyEpoch: group.key_epoch_base + group.epoch }
     );
   }
+  // After the floor, only the current account key (never K₁ or older)
+  // wraps an epoch's keys.
+  try {
+    await requireEpochWrapKey(db, userId, deviceId, wraps);
+  } catch (error) {
+    return storedOr(error);
+  }
+  const wrapFence = epochWrapFence(userId, wraps);
   const now = new Date().toISOString();
   const results = await runBatch(
     db,
@@ -1377,6 +1444,7 @@ async function postWraps(
              AND EXISTS (SELECT 1 FROM e2ee_project_groups
                          WHERE project_id = ? AND key_epoch_base <= ?
                            AND key_epoch_base + epoch >= ?)
+             AND ${wrapFence.sql}
            ON CONFLICT (user_id, project_id, key_epoch, purpose) DO NOTHING`
         )
         .bind(
@@ -1392,13 +1460,18 @@ async function postWraps(
           ...fence.binds,
           projectId,
           keyEpoch,
-          keyEpoch
+          keyEpoch,
+          ...wrapFence.binds
         )
     )
   );
   const stored = (await listWrapRows(db, userId, projectId, keyEpoch)).filter(
     (wrap) => wrap.keyEpoch === keyEpoch
   );
+  // A rotation or the floor landed between the check and the batch.
+  if (stored.length !== 2) {
+    await refuseIfEpochWrapFenced(db, userId, deviceId, wraps);
+  }
   // Nothing inserted: kept wraps, or a fence that did not hold.
   const fenced =
     results.every((result) => (result.meta?.changes ?? 0) === 1) ||

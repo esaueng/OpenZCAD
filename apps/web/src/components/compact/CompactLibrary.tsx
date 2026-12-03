@@ -314,6 +314,10 @@ function SwipeLayer({
  * search on top, the shelves as a segmented control and the grid or list.
  * Loaded only where the compact layout is in force; the rest of the library
  * is the regular start screen's, drawn for a phone by `compact-library.css`.
+ *
+ * The name and search scroll away with the page; the shelves stay pinned
+ * under the status bar, so the place shown can always be changed. A scrim
+ * over the status bar keeps the cards from running under the clock.
  */
 export default function CompactLibrary({
   rootRef,
@@ -329,102 +333,107 @@ export default function CompactLibrary({
   onHold
 }: CompactLibraryProps) {
   return (
-    <div className="compact-library-head">
-      <div className="compact-library-top">
-        <h1 className="compact-library-title">Projects</h1>
-        <div
-          className="compact-library-layout"
-          role="group"
-          aria-label="Layout"
-        >
+    <>
+      <div className="compact-library-scrim" aria-hidden="true" />
+      <div className="compact-library-head">
+        <div className="compact-library-top">
+          <h1 className="compact-library-title">Projects</h1>
+          <div
+            className="compact-library-layout"
+            role="group"
+            aria-label="Layout"
+          >
+            <button
+              type="button"
+              className="compact-icon-button"
+              aria-label="Grid"
+              aria-pressed={layout === 'grid'}
+              onClick={() => onLayout('grid')}
+            >
+              <LayoutGrid size={20} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="compact-icon-button"
+              aria-label="List"
+              aria-pressed={layout === 'list'}
+              onClick={() => onLayout('list')}
+            >
+              <List size={20} aria-hidden="true" />
+            </button>
+          </div>
           <button
             type="button"
             className="compact-icon-button"
-            aria-label="Grid"
-            aria-pressed={layout === 'grid'}
-            onClick={() => onLayout('grid')}
+            aria-label="Open settings"
+            onClick={onOpenSettings}
           >
-            <LayoutGrid size={20} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="compact-icon-button"
-            aria-label="List"
-            aria-pressed={layout === 'list'}
-            onClick={() => onLayout('list')}
-          >
-            <List size={20} aria-hidden="true" />
+            <Settings size={22} aria-hidden="true" />
           </button>
         </div>
-        <button
-          type="button"
-          className="compact-icon-button"
-          aria-label="Open settings"
-          onClick={onOpenSettings}
-        >
-          <Settings size={22} aria-hidden="true" />
-        </button>
-      </div>
-      <label className="compact-library-search">
-        <Search size={18} aria-hidden="true" />
-        <input
-          type="search"
-          value={query}
-          aria-label="Search projects"
-          placeholder="Search"
-          enterKeyHint="search"
-          onChange={(event) => onQuery(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape' && query) {
-              event.stopPropagation();
-              onQuery('');
-            }
-          }}
+        <label className="compact-library-search">
+          <Search size={18} aria-hidden="true" />
+          <input
+            type="search"
+            value={query}
+            aria-label="Search projects"
+            placeholder="Search"
+            enterKeyHint="search"
+            onChange={(event) => onQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && query) {
+                event.stopPropagation();
+                onQuery('');
+              }
+            }}
+          />
+          {query ? (
+            <button
+              type="button"
+              className="compact-library-clear"
+              aria-label="Clear search"
+              onClick={() => onQuery('')}
+            >
+              <X size={16} aria-hidden="true" />
+            </button>
+          ) : null}
+        </label>
+        <SwipeLayer
+          rootRef={rootRef}
+          swipeActions={swipeActions}
+          onHold={onHold}
         />
-        {query ? (
-          <button
-            type="button"
-            className="compact-library-clear"
-            aria-label="Clear search"
-            onClick={() => onQuery('')}
-          >
-            <X size={16} aria-hidden="true" />
-          </button>
-        ) : null}
-      </label>
-      <div
-        className="compact-segmented oz-segmented"
-        role="group"
-        aria-label="Shelves"
-      >
-        {SHELVES.map((entry) => (
-          <button
-            key={entry.shelf}
-            type="button"
-            className="compact-segment oz-segment"
-            aria-pressed={shelf === entry.shelf}
-            aria-label={entry.label}
-            onClick={() => onShelf(entry.shelf)}
-          >
-            <span className="compact-segment-label" aria-hidden="true">
-              {entry.label}
-            </span>
-            {counts && counts[entry.shelf] > 0 ? (
-              <span
-                className="compact-segment-count oz-segment-detail"
-                aria-hidden="true"
-              >
-                {counts[entry.shelf]}
-              </span>
-            ) : null}
-          </button>
-        ))}
       </div>
-      <SwipeLayer
-        rootRef={rootRef}
-        swipeActions={swipeActions}
-        onHold={onHold}
-      />
-    </div>
+      <div className="compact-library-shelves">
+        <div
+          className="compact-segmented oz-segmented"
+          role="group"
+          aria-label="Shelves"
+        >
+          {SHELVES.map((entry) => (
+            <button
+              key={entry.shelf}
+              type="button"
+              className="compact-segment oz-segment"
+              aria-pressed={shelf === entry.shelf}
+              aria-label={entry.label}
+              onClick={() => onShelf(entry.shelf)}
+            >
+              <span className="compact-segment-label" aria-hidden="true">
+                {entry.label}
+              </span>
+              {counts && counts[entry.shelf] > 0 ? (
+                <span
+                  className="compact-segment-count oz-segment-detail"
+                  aria-hidden="true"
+                >
+                  {counts[entry.shelf]}
+                </span>
+              ) : null}
+            </button>
+          ))}
+        </div>
+      </div>
+    </>
   );
 }

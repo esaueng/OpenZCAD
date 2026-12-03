@@ -100,8 +100,27 @@ function apiPath(input: RequestInfo | URL): string {
 }
 
 /**
+ * The native app has no credential left that can be refreshed: its access
+ * token was refused and its refresh credential is gone, expired or revoked.
+ * Only signing in again opens the room; every other ticket failure is
+ * transient. Rust reports it with this exact message
+ * (`desktop_collaboration_url` in `desktop_auth.rs`).
+ */
+const NATIVE_SIGN_IN_REQUIRED_MESSAGE =
+  'Sign in before starting live collaboration.';
+
+export class NativeSignInRequiredError extends Error {
+  constructor() {
+    super(NATIVE_SIGN_IN_REQUIRED_MESSAGE);
+    this.name = 'NativeSignInRequiredError';
+  }
+}
+
+/**
  * Asks Rust to exchange its in-memory bearer credential for a one-use room
  * ticket. Only the fixed-origin WebSocket URL crosses back into the WebView.
+ * Rust refreshes an expired access token first; a
+ * {@link NativeSignInRequiredError} means no credential could be refreshed.
  */
 export async function desktopCollaborationUrl(
   projectId: string
@@ -117,9 +136,16 @@ export async function desktopCollaborationUrl(
       );
     }
     const { invoke } = await import('@tauri-apps/api/core');
-    value = await invoke<string>('desktop_collaboration_url', {
-      projectId
-    });
+    try {
+      value = await invoke<string>('desktop_collaboration_url', {
+        projectId
+      });
+    } catch (error) {
+      if (error === NATIVE_SIGN_IN_REQUIRED_MESSAGE) {
+        throw new NativeSignInRequiredError();
+      }
+      throw error;
+    }
   }
   assertCloudFunctionsEnabled();
   const url = new URL(value);
@@ -149,7 +175,7 @@ async function shellCollaborationUrl(projectId: string): Promise<string> {
   for (let attempt = 0; ; attempt += 1) {
     const handle = await nativePrepare();
     if (handle === null) {
-      throw new Error('Sign in before starting live collaboration.');
+      throw new NativeSignInRequiredError();
     }
     const response = await fetch(path, {
       method: 'POST',
@@ -157,7 +183,10 @@ async function shellCollaborationUrl(projectId: string): Promise<string> {
       credentials: 'omit',
       redirect: 'error'
     });
+    // The proxy readies a fresh credential for the retry; a second refusal
+    // means none could be refreshed.
     if (response.status === 401 && attempt === 0) continue;
+    if (response.status === 401) throw new NativeSignInRequiredError();
     if (!response.ok) {
       throw new Error('Live collaboration is unavailable.');
     }

@@ -49,7 +49,7 @@ import {
   stageDecryptedRevision,
   stagedRevisionAuthor
 } from './e2eeReverseStaging';
-import { encryptedRoomHeaders, notifyEncryptedRoom } from './e2eeRoom';
+import { collaborationRoomHeaders, notifyEncryptedRoom } from './e2eeRoom';
 import {
   assertApiRateLimitAvailable,
   enforceAccountReadRateLimit,
@@ -305,6 +305,7 @@ import {
 } from './shareLinkNames';
 import {
   SESSION_COOKIE_NAME,
+  iosAppAttestPolicy,
   sessionWriteCredential
 } from './sessionCredentials';
 import {
@@ -2631,13 +2632,19 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     }
     if (!answer) {
       return json(
-        await readAssistantDataConsentWithTicket(env.DB, userId, credential)
+        await readAssistantDataConsentWithTicket(
+          env.DB,
+          userId,
+          credential,
+          iosAppAttestPolicy(env)
+        )
       );
     }
     const written = await writeAssistantDataConsent(
       env.DB,
       userId,
       credential,
+      iosAppAttestPolicy(env),
       answer
     );
     if (written.ok) return json(written.record);
@@ -3064,7 +3071,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   if (request.method === 'POST' && collaborationTicketMatch) {
     const projectId = collaborationTicketMatch[1]!;
     const access = await persistence.requireProjectRead(userId, projectId);
-    const encryptedRoom = await encryptedRoomHeaders(
+    const roomHeaders = await collaborationRoomHeaders(
       request,
       access,
       isE2eeProjectsEnabled(env, session.email)
@@ -3083,7 +3090,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       'x-openzcad-user-id': userId,
       'x-openzcad-display-name': session.displayName,
       'x-openzcad-project-role': access.role,
-      ...encryptedRoom
+      ...roomHeaders
     });
     if (session.email) {
       headers.set('x-openzcad-user-email', session.email);
@@ -3138,7 +3145,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     assertSameOrigin(request);
     const projectId = collaborationMatch[1]!;
     const access = await persistence.requireProjectRead(userId, projectId);
-    const encryptedRoom = await encryptedRoomHeaders(
+    const roomHeaders = await collaborationRoomHeaders(
       request,
       access,
       isE2eeProjectsEnabled(env, session.email)
@@ -3170,7 +3177,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     if (session.email) {
       headers.set('x-openzcad-user-email', session.email);
     }
-    for (const [name, value] of Object.entries(encryptedRoom)) {
+    for (const [name, value] of Object.entries(roomHeaders)) {
       headers.set(name, value);
     }
     const roomUrl = new URL(request.url);

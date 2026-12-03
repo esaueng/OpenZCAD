@@ -1,5 +1,5 @@
 /**
- * ADR-024's MLS group-key layer (roadmap L11): mls-rs 0.56 with the
+ * ADR-024's MLS group-key layer (roadmap L11): mls-rs 0.58 with the
  * RustCrypto provider, cipher suite 0x0002, compiled to WASM and run in a
  * lazily started module Worker. The browser's e2ee/mls integration uses it
  * for live sessions, joins and stateless historical authorization.
