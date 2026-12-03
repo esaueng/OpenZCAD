@@ -347,6 +347,21 @@ describe('Tooltip', () => {
       );
     });
 
+    it('opens a right-half rail’s help to the left even with room on the right', () => {
+      // The viewer rail sits left of the panel column: short help (Measure)
+      // fit on its right and opened over the panels, while longer help
+      // (Panel layout) opened left. Both open toward the stage now.
+      const right = window.innerWidth;
+      boxes.Rail = box(right - 320, 300, 40, 120);
+      boxes.Parts = box(right - 315, 305, 30, 30);
+      renderRail({ flexDirection: 'column' });
+
+      fireEvent.focus(screen.getByRole('button', { name: 'Parts' }));
+      const tooltip = screen.getByRole('tooltip');
+      expect(tooltip).toHaveAttribute('data-placement', 'left');
+      expect(parseFloat(tooltip.style.left)).toBeCloseTo(right - 328, 6);
+    });
+
     it('steps over a neighbouring rail instead of covering it', () => {
       const right = window.innerWidth;
       boxes.Rail = box(right - 50, 300, 40, 120);

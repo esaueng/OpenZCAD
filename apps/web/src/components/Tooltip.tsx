@@ -390,12 +390,25 @@ export function Tooltip({
       const rightEdge = outerEdge('right');
       const leftEdge = outerEdge('left');
       const needed = tooltipBox.width + gap + viewportPadding;
-      const side =
-        window.innerWidth - rightEdge >= needed
-          ? 'right'
-          : leftEdge >= needed
-            ? 'left'
-            : null;
+      const fits = {
+        left: leftEdge >= needed,
+        right: window.innerWidth - rightEdge >= needed
+      };
+      // Every tooltip on a rail opens toward the stage, whatever its width:
+      // a rail in the right half (the viewer rail, beside the panels) opens
+      // left, one in the left half opens right. Trying the right first let
+      // short help on the viewer rail open right, over the panels, while
+      // longer help on the same rail opened left.
+      const preferred =
+        railBox.left + railBox.width / 2 > window.innerWidth / 2
+          ? 'left'
+          : 'right';
+      const fallback = preferred === 'left' ? 'right' : 'left';
+      const side = fits[preferred]
+        ? preferred
+        : fits[fallback]
+          ? fallback
+          : null;
       if (side) {
         const edge = side === 'right' ? rightEdge : leftEdge;
         applyPosition({
