@@ -170,7 +170,11 @@ function readPqFloors(value: unknown): ContactPqFloor[] {
 
 /**
  * Both pins' floors, or null when they name two floors for one identity
- * (a fork): a floor recorded once is never replaced.
+ * (a fork): a floor recorded once is never replaced. Past the cap the
+ * oldest floor of another identity is evicted, never refused: refusing
+ * would lock the contact out of this browser after enough identities (a
+ * hostile server, or a contact who resets often). An evicted identity
+ * loses its downgrade protection here, as before stage (b).
  */
 function mergedPqFloors(
   current: readonly ContactPqFloor[] | undefined,
@@ -188,7 +192,14 @@ function mergedPqFloors(
     )
       return null;
   }
-  return merged.length > MAX_CONTACT_PQ_FLOORS ? null : merged;
+  const adding = new Set((next ?? []).map((floor) => floor.identityKeyHash));
+  while (merged.length > MAX_CONTACT_PQ_FLOORS) {
+    const oldest = merged.findIndex(
+      (floor) => !adding.has(floor.identityKeyHash)
+    );
+    merged.splice(oldest < 0 ? 0 : oldest, 1);
+  }
+  return merged;
 }
 
 /** `{ pqFloors }` when there are any: a classical contact's pin is unchanged. */
@@ -227,6 +238,9 @@ function readPriorHeads(value: unknown): ContactPriorHead[] {
  * The prior heads once `current` is replaced by `next`'s identity, or null
  * to refuse: `next` must follow any head kept for its identity, which it
  * then carries itself, and the replaced identity's head joins the rest.
+ * Past the cap the oldest kept head is evicted, never refused (that would
+ * lock the contact out of this browser after enough identities); an
+ * evicted identity loses its rollback protection here, as on main.
  */
 function replacedPriorHeads(
   current: ContactPin,
@@ -249,7 +263,8 @@ function replacedPriorHeads(
       entryHash: current.entryHash
     }
   ];
-  return heads.length > MAX_CONTACT_PRIOR_HEADS ? null : heads;
+  // The newest, just added, is last; the identity returned to is gone.
+  return heads.slice(-MAX_CONTACT_PRIOR_HEADS);
 }
 
 /** `{ priorHeads }` when there are any: an unreplaced pin is unchanged. */

@@ -842,4 +842,93 @@ describe('contact pins', () => {
       );
     }
   });
+  it('evict the oldest replaced head past the cap, never locking a contact out', async () => {
+    // Hex identity hashes for 20 identities served for one contact.
+    const id = (n: number) => n.toString(16).padStart(64, '0');
+    for (const [name, pins] of await stores()) {
+      for (let n = 0; n < 20; n++)
+        expect(
+          await pins.advanceContact(
+            'me',
+            seen({
+              identityKeyHash: id(n),
+              sequence: 3,
+              entryHash: H('3'),
+              keyChanged: n > 0
+            }),
+            { replaceIdentity: true }
+          ),
+          `${name} ${n}`
+        ).toBe(true);
+      const pin = await pins.readContact('me', 'bob');
+      // Identities 3 to 18 are kept; 0 to 2 were evicted, oldest first.
+      expect(
+        pin?.priorHeads?.map((head) => head.identityKeyHash),
+        name
+      ).toEqual(Array.from({ length: 16 }, (_, k) => id(k + 3)));
+      // One still within the window cannot come back behind its head.
+      expect(
+        await pins.advanceContact(
+          'me',
+          seen({ identityKeyHash: id(5), sequence: 2, entryHash: H('2') }),
+          { replaceIdentity: true }
+        ),
+        name
+      ).toBe(false);
+      // An evicted one has lost that protection, as on main.
+      expect(
+        await pins.advanceContact(
+          'me',
+          seen({ identityKeyHash: id(0), sequence: 2, entryHash: H('2') }),
+          { replaceIdentity: true }
+        ),
+        name
+      ).toBe(true);
+    }
+  });
+
+  it('evict the oldest post-quantum floor past the cap, still refusing a second floor for one identity', async () => {
+    const id = (n: number) => n.toString(16).padStart(64, '0');
+    const floor = (n: number, hash = H('1')) => ({
+      identityKeyHash: id(n),
+      floorSequence: 2,
+      floorEntryHash: hash
+    });
+    for (const [name, pins] of await stores()) {
+      for (let n = 0; n < 20; n++)
+        expect(
+          await pins.advanceContact(
+            'me',
+            seen({
+              identityKeyHash: id(n),
+              sequence: 3,
+              entryHash: H('3'),
+              keyChanged: n > 0,
+              pqFloors: [floor(n)]
+            }),
+            { replaceIdentity: true }
+          ),
+          `${name} ${n}`
+        ).toBe(true);
+      expect(
+        (await pins.readContact('me', 'bob'))?.pqFloors?.map(
+          (each) => each.identityKeyHash
+        ),
+        name
+      ).toEqual(Array.from({ length: 16 }, (_, k) => id(k + 4)));
+      // A second floor for an identity still kept is a fork.
+      expect(
+        await pins.advanceContact(
+          'me',
+          seen({
+            identityKeyHash: id(19),
+            sequence: 4,
+            entryHash: H('4'),
+            pqFloors: [floor(19, H('9'))]
+          })
+        ),
+        name
+      ).toBe(false);
+    }
+  });
 });
