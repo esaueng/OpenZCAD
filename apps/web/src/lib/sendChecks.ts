@@ -40,3 +40,30 @@ export function attachSendCheck<T extends object>(init: T): T {
 export function runSendCheck(init: object | undefined): void {
   if (init) checks.get(init)?.();
 }
+
+/**
+ * `fetcher` with `check` as every request's send check: run as the request
+ * starts and again where the transport hands it off (with any check
+ * already in effect for it). For a helper that cannot attach checks itself,
+ * such as the shared share-links API.
+ */
+export function checkedFetch<I>(
+  check: () => void,
+  fetcher: (input: I, init?: RequestInit) => Promise<Response>
+): (input: I, init?: RequestInit) => Promise<Response> {
+  return (input, init = {}) => {
+    check();
+    const prior = checks.get(init);
+    const own: RequestInit = { ...init };
+    checks.set(
+      own,
+      prior
+        ? () => {
+            prior();
+            check();
+          }
+        : check
+    );
+    return fetcher(input, own);
+  };
+}

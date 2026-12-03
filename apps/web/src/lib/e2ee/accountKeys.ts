@@ -271,6 +271,11 @@ export interface IdentityKeyFollowUp {
   useIdentityKey<T>(
     withKey: (identityPrivateKey: CryptoKey) => Promise<T>
   ): Promise<T>;
+  /**
+   * Throws once the action has returned or its session ended: checked
+   * immediately before each upload of what the key signed.
+   */
+  readonly assertActive?: () => void;
 }
 
 /**
@@ -301,6 +306,11 @@ async function afterIdentityKey(
       ctx.afterIdentityKey({
         account,
         signal,
+        assertActive: () => {
+          if (signal.aborted)
+            throw new DOMException('The action has finished.', 'AbortError');
+          requireActiveKeyContext(ctx);
+        },
         useIdentityKey: (withKey) => {
           // Checked and handed over in one synchronous step, so nothing
           // can end the action between the check and the signature.
@@ -2193,6 +2203,8 @@ export interface SignedRemovalStep {
   readonly userId: string;
   readonly generation: number;
   readonly written: { readonly sequence: number; readonly hash: Bytes };
+  /** The device list the write returned, once accepted (`written` only). */
+  readonly list?: VerifiedDeviceList;
 }
 
 /**
@@ -2225,6 +2237,11 @@ export interface RemovalParticipantStep {
     readonly account: AccountView;
     /** The device-list entry this removal signed and appended. */
     readonly written: { readonly sequence: number; readonly hash: Bytes };
+    /**
+     * The removal's lock guard, for the follow-up to check immediately
+     * before each signature, key use and upload.
+     */
+    readonly assertActive?: () => void;
   }): Promise<unknown>;
 }
 
@@ -2384,15 +2401,18 @@ async function rotateAccountKeysLocked(
       }
       throw error;
     });
-    await acceptWrite(ctx, response, {
+    const accepted = await acceptWrite(ctx, response, {
       identityKey: account.list.identityKey,
       pin: account.list.pin,
       written: signed.entry
     });
-    // Signed and kept before anything that can end at a lock: with the
-    // account key gone, the next removal or page open stores the kept
-    // statement (`storePendingCutoffs`), and the next writer rotates.
-    await participant?.written?.(step).catch(() => undefined);
+    // Signed and kept before anything that can end at a lock, as the
+    // committed write's bookkeeping: with the account key gone, the next
+    // removal or page open stores what was kept (`storePendingCutoffs`,
+    // `storePendingShareDelegation`), and the next writer rotates.
+    await participant
+      ?.written?.({ ...step, list: accepted })
+      .catch(() => undefined);
     const state = await loadEncryption(ctx);
     if (participant && state.kind === 'ready' && state.account.unlocked) {
       await participant.complete({
@@ -2400,7 +2420,8 @@ async function rotateAccountKeysLocked(
         identityPrivateKey,
         account: state.account,
         // Not the reloaded head: another device may have appended since.
-        written
+        written,
+        assertActive: () => requireActiveKeyContext(ctx)
       });
     }
     // After the removal: what follows signs for the surviving list only.

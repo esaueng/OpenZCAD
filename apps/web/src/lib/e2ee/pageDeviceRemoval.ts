@@ -45,7 +45,14 @@ import { contactsContext } from './contacts';
 import { contactMemberLists } from './memberLists';
 import { createE2eeShareLinksApi } from '@openzcad/shared';
 import { desktopFetch } from '../desktopBridge';
+import { checkedFetch } from '../sendChecks';
 import { getKeySessionRevision, isCurrentKeySession } from './keySession';
+import {
+  localPendingShareDelegations,
+  storePendingShareDelegation,
+  type PendingShareDelegationStore
+} from './pendingShareDelegation';
+import type { VerifiedDeviceList } from '@openzcad/crypto';
 
 export { AUTHORITY_RESTORE_CONFIRMATION, GROUP_RESET_CONFIRMATION };
 
@@ -87,7 +94,12 @@ export function pageRemovalParticipant(
   onOutcome: (outcome: RemovalOutcome) => void
 ): RemovalParticipant {
   const participant = removalParticipant({
-    groups: (account) => pageGroups(e2ee, account),
+    groups: (account, check) =>
+      pageGroups(
+        e2ee,
+        account,
+        check ? checkedFetch(check, desktopFetch) : desktopFetch
+      ),
     pins: versionPins(),
     onOutcome
   });
@@ -102,12 +114,25 @@ export function pageRemovalParticipant(
     ));
   return {
     prepare: async (account) => {
-      if (await projectsOpen()) await participant.prepare(account);
+      if (!(await projectsOpen())) return;
+      // A delegation an earlier removal kept goes first, as its cutoffs do.
+      await storePendingShareDelegation(
+        createE2eeShareLinksApi(desktopFetch),
+        localPendingShareDelegations(),
+        account.userId
+      ).catch(() => undefined);
+      await participant.prepare(account);
     },
     cutoffsFor: async (step) =>
       (await projectsOpen()) ? participant.cutoffsFor?.(step) : undefined,
     written: async (step) => {
-      if (await projectsOpen()) await participant.written?.(step);
+      if (!(await projectsOpen())) return;
+      await participant.written?.(step);
+      if (step.kind === 'device' && step.list) {
+        await keepShareDelegationRenewal({ ...step, list: step.list }).catch(
+          () => undefined
+        );
+      }
     },
     complete: async (step) => {
       if (!(await projectsOpen())) {
@@ -131,10 +156,51 @@ export function pageRemovalParticipant(
 }
 
 /**
+ * The removal's committed-write bookkeeping (`written`, before anything a
+ * lock can end): when the account has a share delegation, the replacement
+ * that names only the devices left is signed now, with the identity key the
+ * removal holds, and kept (`pendingShareDelegation.ts`). The follow-up
+ * sends it, or the next page open or removal does. True when one was kept.
+ */
+export async function keepShareDelegationRenewal(
+  step: {
+    readonly identityPrivateKey: CryptoKey;
+    readonly userId: string;
+    readonly generation: number;
+    readonly list: VerifiedDeviceList;
+  },
+  api = createE2eeShareLinksApi(desktopFetch),
+  pending: PendingShareDelegationStore = localPendingShareDelegations()
+): Promise<boolean> {
+  const { delegation } = await api.delegation();
+  if (!delegation) return false;
+  const { signedShareDelegationRenewal, signWithIdentityKey } =
+    await import('./shareLinks');
+  pending.save(
+    step.userId,
+    await signedShareDelegationRenewal(
+      {
+        groups: {
+          account: { list: step.list, generation: step.generation },
+          device: null
+        },
+        api
+      },
+      signWithIdentityKey(step.identityPrivateKey)
+    )
+  );
+  return true;
+}
+
+/**
  * A removed owner device must stop signing share-authority statements at
  * once (ADR-024, share links): the removal has the identity key open, so a
- * new share delegation without it is signed now, when the account has one
- * (slice 5-10). Best effort; the sharing dialog asks again otherwise.
+ * new share delegation without it is stored now, when the account has one
+ * (slice 5-10): the one the removal kept (`keepShareDelegationRenewal`), or
+ * one signed here. Every signature and upload runs the removal's lock
+ * guard (`assertActive`) immediately before it; a lock ends this, and what
+ * was kept is sent at the next page open or removal. Best effort
+ * otherwise; the sharing dialog asks again.
  */
 export async function renewShareDelegationAfterRemoval(
   e2ee: E2eeContext,
@@ -142,28 +208,63 @@ export async function renewShareDelegationAfterRemoval(
     readonly identityPrivateKey: CryptoKey;
     readonly account: AccountView;
     readonly projectIds?: readonly string[];
+    readonly assertActive?: () => void;
   },
-  api = createE2eeShareLinksApi(desktopFetch)
+  api?: ReturnType<typeof createE2eeShareLinksApi>,
+  pending: PendingShareDelegationStore = localPendingShareDelegations()
 ): Promise<boolean> {
+  const lock = step.assertActive ?? (() => undefined);
   const revision = getKeySessionRevision();
-  const { delegation } = await api.delegation();
-  if (!delegation) return false;
-  const {
-    renewShareDelegation,
-    signWithIdentityKey,
-    refreshOwnerShareAuthorities
-  } = await import('./shareLinks');
-  await renewShareDelegation(
-    { groups: pageGroups(e2ee, step.account), api },
-    signWithIdentityKey(step.identityPrivateKey)
-  );
+  const current = () =>
+    isCurrentKeySession(revision) && e2ee.isCurrent?.() !== false;
+  const guard = () => {
+    lock();
+    if (!current())
+      throw new DOMException('The encryption session ended.', 'AbortError');
+  };
+  const base =
+    api ?? createE2eeShareLinksApi(checkedFetch(guard, desktopFetch));
+  // Immediately before each upload, whatever transport `api` uses.
+  const links: typeof base = {
+    ...base,
+    putDelegation: (delegation) => {
+      guard();
+      return base.putDelegation(delegation);
+    }
+  };
+  const userId = step.account.userId;
+  guard();
+  const kept = await storePendingShareDelegation(links, pending, userId);
+  guard();
+  if (kept === 'kept') return false;
+  if (kept === 'none') {
+    const { delegation } = await links.delegation();
+    if (!delegation) return false;
+    const { renewShareDelegation, signWithIdentityKey } =
+      await import('./shareLinks');
+    const sign = signWithIdentityKey(step.identityPrivateKey);
+    await renewShareDelegation(
+      {
+        groups: {
+          account: {
+            list: step.account.list,
+            generation: step.account.generation
+          },
+          device:
+            step.account.deviceStatus === 'certified' && step.account.device
+              ? { deviceId: step.account.device.deviceId }
+              : null
+        },
+        api: links
+      },
+      (value) => {
+        guard();
+        return sign(value);
+      }
+    );
+  }
+  const { refreshOwnerShareAuthorities } = await import('./shareLinks');
   if (step.projectIds?.length) {
-    const current = () =>
-      isCurrentKeySession(revision) && e2ee.isCurrent?.() !== false;
-    const guard = () => {
-      if (!current())
-        throw new DOMException('The encryption session ended.', 'AbortError');
-    };
     guard();
     // Fresh clients use the account view and key after the removal, rather
     // than this page's store cached before its account key rotated.
@@ -176,9 +277,11 @@ export async function renewShareDelegationAfterRemoval(
       import('./encryptedDocumentsApi'),
       import('./blobReferences')
     ]);
+    // Checked as each request starts and where the bridge hands it off,
+    // and again before anything uses its answer.
+    const send = checkedFetch(guard, desktopFetch);
     const fetcher: typeof desktopFetch = async (path, init) => {
-      guard();
-      const response = await desktopFetch(path, init);
+      const response = await send(path, init);
       guard();
       return response;
     };

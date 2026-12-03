@@ -571,6 +571,22 @@ export async function renewShareDelegation(
   ctx: ShareDelegationContext,
   sign: (value: ShareDelegation) => Promise<SignedStatement>
 ): Promise<ShareDelegationState> {
+  const request = await signedShareDelegationRenewal(ctx, sign);
+  const { delegation } = await ctx.api.putDelegation(request);
+  return readDelegation(ctx, delegation);
+}
+
+/**
+ * `renewShareDelegation`'s signed statement, not stored: a removal signs it
+ * while it holds the identity key and keeps it until it is sent
+ * (`pendingShareDelegation.ts`).
+ */
+export async function signedShareDelegationRenewal(
+  ctx: Pick<ShareDelegationContext, 'groups' | 'now'> & {
+    readonly api: Pick<E2eeShareLinksApi, 'delegation'>;
+  },
+  sign: (value: ShareDelegation) => Promise<SignedStatement>
+): Promise<{ statement: string; signature: string }> {
   const list = ctx.groups.account.list;
   const generation = ctx.groups.account.generation ?? 1;
   const { delegation: stored } = await ctx.api.delegation();
@@ -584,11 +600,10 @@ export async function renewShareDelegation(
     deviceKeys: list.devices.map((device) => device.signingKey)
   };
   const signed = await sign(value);
-  const { delegation } = await ctx.api.putDelegation({
+  return {
     statement: b64(signed.statement),
     signature: b64(signed.signature)
-  });
-  return readDelegation(ctx, delegation);
+  };
 }
 
 /**

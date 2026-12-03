@@ -920,6 +920,69 @@ describe('device removal across encrypted projects', () => {
     ).resolves.toMatchObject({ name: 'Phone edit' });
   });
 
+  it('signs and uploads nothing more once the account locks during the follow-up (#2619 final 3)', async () => {
+    const { srv, recovery, laptop, desktop, phone, projects } =
+      await threeDevices(1);
+    const projectId = projects[0]!;
+    await saveEdit(phone, projectId, 'Phone edit');
+    const phoneId = deviceIdOf(phone);
+    const epoch = keyEpochOf(srv, projectId);
+    // The removal lands and the account reloads; the account locks as the
+    // follow-up lists the projects to rotate.
+    const real = laptop.fetcher;
+    let appended = false;
+    let reloaded = false;
+    let locked = false;
+    const sentAfterLock: string[] = [];
+    laptop.fetcher = async (path, init = {}) => {
+      const method = init.method ?? 'GET';
+      if (locked && method !== 'GET') sentAfterLock.push(`${method} ${path}`);
+      const response = await real(path, init);
+      if (path === '/api/e2ee/device-list' && method === 'POST')
+        appended = true;
+      else if (appended && path.split('?')[0] === '/api/e2ee/account')
+        reloaded = true;
+      else if (
+        reloaded &&
+        !locked &&
+        path === '/api/e2ee/revocation-cutoffs' &&
+        method === 'GET'
+      ) {
+        locked = true;
+        lockAccount(USER);
+      }
+      return response;
+    };
+    const pending = memoryPendingCutoffs();
+    const { participant, seen } = participantFor(laptop, pending);
+    await expect(
+      removeDevice(
+        laptop.e2ee,
+        laptop.account,
+        phoneId,
+        recovery.secret,
+        participant
+      )
+    ).rejects.toThrow(/session ended/);
+    expect(locked).toBe(true);
+    // Nothing signed or rotated after the lock.
+    expect(sentAfterLock).toEqual([]);
+    expect(keyEpochOf(srv, projectId)).toBe(epoch);
+    expect(seen.outcome?.rotated ?? []).toEqual([]);
+    // What the removal kept before the lock stays for the next page open.
+    expect(pending.read(USER)).toHaveLength(1);
+    expect(
+      await storePendingCutoffs(
+        createRevocationCutoffsApi((path, init) => real(path, init)),
+        pending,
+        USER
+      )
+    ).toBe(0);
+    await expect(
+      (await refresh(desktop)).store.loadProject(projectId)
+    ).resolves.toMatchObject({ name: 'Phone edit' });
+  });
+
   it('keeps a signed cutoff whose store failed and stores it later (#894 review)', async () => {
     const { srv, recovery, laptop, desktop, phone, projects } =
       await threeDevices(1);
