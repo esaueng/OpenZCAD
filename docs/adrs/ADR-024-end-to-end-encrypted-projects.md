@@ -3914,29 +3914,42 @@ committed WASM package, Worker route, migration or flag.
      a one-joiner Welcome crosses 256 KiB was not measured; it lies
      between 17 and 51 leaves.
    - **Options for the amendment** (a reviewed step either way):
-     - raise `MAX_WELCOME_BYTES` and `MAX_MLS_MESSAGE_BYTES` (about 1 MiB
-       covers 100 leaves). D1 mirrors those limits as `CHECK` constraints
-       of 349,526 base64url characters (256 KiB) on the stored GroupInfo,
-       initial GroupInfo and Commit columns (migration
-       `0032_e2ee_project_groups.sql`) and on the Welcome column
-       (`0038_e2ee_invitations.sql`), so raising them is also a schema
-       migration (a table rebuild in D1). A 100-leaf GroupInfo is 677,540
-       characters. Neither change covers the MLS authority
-       record, which holds several GroupInfos at once: each root's, a
-       reset root's `previousGroupInfo`, the checkpoint's and
-       `latestGroupInfo`. At 100 leaves (508,155 bytes each) these limits
-       on its path bind:
-       - the decoder's per-field limit, 256 KiB by default
-         (`mls-authority.ts` `binary`, ~78, applied at ~145 and ~352);
-       - the record cap `MAX_MLS_AUTHORITY_BYTES`, 768 KiB (~26);
-       - the D1 `record` column's `CHECK`, 1,048,576 characters
-         (migration `0044_e2ee_project_authority.sql`);
+     - **raise the limits.** At 100 leaves a GroupInfo is 508,155 bytes
+       (677,540 base64url characters), and these limits bind:
+       - `MAX_WELCOME_BYTES` and `MAX_MLS_MESSAGE_BYTES`, 256 KiB (about
+         1 MiB covers 100 leaves);
+       - the D1 `CHECK` constraints that mirror them, 349,526 characters,
+         on the stored GroupInfo, initial GroupInfo and Commit columns
+         (migration `0032_e2ee_project_groups.sql`) and on the Welcome
+         column (`0038_e2ee_invitations.sql`). Changing them is a schema
+         migration (a table rebuild in D1);
+       - the MLS authority record, which holds several GroupInfos at once
+         (each root's, a reset root's `previousGroupInfo`, the
+         checkpoint's and `latestGroupInfo`): the decoder's per-field
+         limit, 256 KiB by default (`mls-authority.ts` `binary`, ~78,
+         applied at ~145 and ~352); the record cap
+         `MAX_MLS_AUTHORITY_BYTES`, 768 KiB (~26); and the D1 `record`
+         column's `CHECK`, 1,048,576 characters
+         (`0044_e2ee_project_authority.sql`);
        - the Worker's request-body limit `MAX_BODY_CHARS`, 2,400,000
-         characters (`e2eeProjects.ts` ~88), once three such GroupInfos
-         travel together, as after a reset.
-       The spike's recommendation for the authority record is to store
-       GroupInfos by hash outside it rather than raise those limits. Either
-       way, the amendment audits every size limit on this path;
+         characters (`e2eeProjects.ts` ~88). An authority record reaches
+         it once three such GroupInfos travel together, as after a reset.
+         A Commit submission (`projectGroups.ts` ~2007) carries the
+         Commit, the Welcome, the GroupInfo and the encrypted epoch
+         archive together: about 2.36 million characters before the
+         archive for an all-member Commit at 100 leaves (the transition,
+         or the fresh-group fallback);
+       - the epoch archive (`session.rs` `epoch_record`, ~1290), which
+         holds the Commit and the ratchet tree, with plaintext capped at
+         1 MiB (`header.ts` `key-archive`, ~94). An all-member Commit at
+         100 leaves exceeds it together with the tree.
+
+       **These are the limits found so far, not a complete audit.** The
+       amendment audits every size limit on the Commit, Welcome,
+       GroupInfo, archive and authority paths. The spike recommends
+       storing the authority record's GroupInfos by hash outside it,
+       reducing the sizes first (the next two options), and raising
+       limits only for what remains;
      - send the ratchet tree out of band, as an encrypted blob the Welcome
        names by hash, dropping the ratchet-tree extension;
      - carry the ML-DSA-65 certification outside the leaf credential, for
