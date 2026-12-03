@@ -2700,8 +2700,8 @@ from here to Per-credential migration are the stage (b) working design.
    pending device that cannot open K₂, and keep its epoch material until
    an upload succeeds.
 3. **Gaps the readback cannot repair.** **Resolved** in the prepare
-   phase (`apps/web/src/lib/e2ee/pqSwitchPrepare.ts`, branch
-   `feat/pq-switch-prepare`); the rules are under
+   phase (`apps/web/src/lib/e2ee/pqSwitchPrepare.ts`, PR #2592); the
+   rules are under
    [Prepare: readback outcomes](#prepare-readback-outcomes).
    - Wrap readback finds gaps the repair cannot fill. One example is
      backfill below the current epoch base after a group reset. The check
@@ -2713,8 +2713,8 @@ from here to Per-credential migration are the stage (b) working design.
    reachable archives, not by floor time.
 5. **Recovery key first.** The switch must verify the recovery key
    **before** catch-up, so an account without it changes no project
-   state. **Resolved** in the prepare phase (branch
-   `feat/pq-switch-prepare`): `preparePqSwitch` opens the recovery target
+   state. **Resolved** in the prepare phase (PR #2592):
+   `preparePqSwitch` opens the recovery target
    end to end (`verifyRecoveryKey`: the target key under the secret, the
    identity key and the current account key, each checked against the
    verified list) before it lists or touches any project, and refuses with
@@ -3029,7 +3029,7 @@ own device that was offline at the switch, or to a contact.
     identity, and the new target wraps. Nothing is committed yet.
 
   - <a id="prepare-readback-outcomes"></a>**Prepare: readback outcomes**
-    (resolves open issues 3 and 5; `pqSwitchPrepare.ts`).
+    (resolves open issues 3 and 5; `pqSwitchPrepare.ts`, PR #2592).
     - **Order.** The deployment flag (`E2EE_PQ_SWITCH_ENABLED`), then the
       recovery key, then each project. Preparation writes no Seal 2 record,
       changes no account key and appends nothing to the device list. It may
