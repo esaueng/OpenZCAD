@@ -31,6 +31,7 @@ import {
   wrapKey,
   wrapShareSnapshotKey,
   type SealContext,
+  type SealV2Context,
   type WrapContext
 } from './wrap';
 
@@ -1243,12 +1244,13 @@ describe('AES-KW on an engine that skips the integrity check', () => {
 });
 
 describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
-  const CONTEXT: SealContext = {
-    purpose: 'project-key',
+  const CONTEXT: SealV2Context = {
+    purpose: 'account-key',
     userId: 'member-1',
-    projectId: 'project-a',
-    keyEpoch: 4
+    method: 'device',
+    unlockId: 'device-a'
   };
+  const ACCOUNT_KEY = patternBytes(32);
   /** Byte offsets of a Seal 2 record's fields. */
   const EPHEMERAL_AT = 1;
   const KEM_AT = EPHEMERAL_AT + 65;
@@ -1266,21 +1268,20 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
     };
   }
 
-  it('seals and opens for every seal purpose', async () => {
+  it('seals and opens account and classical identity keys', async () => {
     const recipient = await hybridRecipient(false);
     const accountKey = generateSymmetricKey();
     const identity = await generateSigningKeyPair();
     const pkcs8 = await exportPrivateKey(identity.privateKey);
-    const cases: [SealContext, Uint8Array][] = [
-      [CONTEXT, PROJECT_KEY],
+    const cases: [SealV2Context, Uint8Array][] = [
       ...(
         ['device', 'recovery-key', 'passkey-prf', 'device-approval'] as const
-      ).map((method): [SealContext, Uint8Array] => [
+      ).map((method): [SealV2Context, Uint8Array] => [
         { purpose: 'account-key', userId: 'user-1', method, unlockId: 't-1' },
         accountKey
       ]),
       ...(['recovery-key', 'passkey-prf'] as const).map(
-        (method): [SealContext, Uint8Array] => [
+        (method): [SealV2Context, Uint8Array] => [
           {
             purpose: 'identity-key',
             userId: 'user-1',
@@ -1302,16 +1303,16 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
       ...recipient,
       ecdhPublicKey: await exportPublicKey(recipient.ecdhPublicKey as CryptoKey)
     };
-    const sealed = await sealKeyV2(raw, PROJECT_KEY, CONTEXT);
-    expect(await openSealedKeyV2(raw, sealed, CONTEXT)).toEqual(PROJECT_KEY);
+    const sealed = await sealKeyV2(raw, ACCOUNT_KEY, CONTEXT);
+    expect(await openSealedKeyV2(raw, sealed, CONTEXT)).toEqual(ACCOUNT_KEY);
     expect(await openSealedKeyV2(recipient, sealed, CONTEXT)).toEqual(
-      PROJECT_KEY
+      ACCOUNT_KEY
     );
   });
 
   it('refuses any tampered field', async () => {
     const recipient = await hybridRecipient();
-    const sealed = await sealKeyV2(recipient, PROJECT_KEY, CONTEXT);
+    const sealed = await sealKeyV2(recipient, ACCOUNT_KEY, CONTEXT);
     // Another valid ephemeral key: authentic point, wrong secret.
     const swapped = new Uint8Array(sealed);
     swapped.set(
@@ -1354,11 +1355,11 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
   it('opens only for the named recipient and context', async () => {
     const recipient = await hybridRecipient();
     const other = await hybridRecipient();
-    const sealed = await sealKeyV2(recipient, PROJECT_KEY, CONTEXT);
+    const sealed = await sealKeyV2(recipient, ACCOUNT_KEY, CONTEXT);
     for (const context of [
-      { ...CONTEXT, keyEpoch: 5 },
+      { ...CONTEXT, method: 'passkey-prf' as const },
       { ...CONTEXT, userId: 'member-2' },
-      { ...CONTEXT, projectId: 'project-b' }
+      { ...CONTEXT, unlockId: 'device-b' }
     ]) {
       await rejectsWith(
         openSealedKeyV2(recipient, sealed, context),
@@ -1421,7 +1422,7 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
 
   it('needs both halves: a wrong ECDH or ML-KEM secret alone fails', async () => {
     const recipient = await hybridRecipient();
-    const sealed = await sealKeyV2(recipient, PROJECT_KEY, CONTEXT);
+    const sealed = await sealKeyV2(recipient, ACCOUNT_KEY, CONTEXT);
     const ecdhPrivateKey = recipient.ecdhPrivateKey as CryptoKey;
     const hostKey = (flip: boolean): ExternalAgreementKey => ({
       external: 'ecdh-p256',
@@ -1444,7 +1445,7 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
         sealed,
         CONTEXT
       )
-    ).toEqual(PROJECT_KEY);
+    ).toEqual(ACCOUNT_KEY);
     // Only the ECDH secret differs; the ML-KEM half is genuine.
     await rejectsWith(
       openSealedKeyV2(
@@ -1473,7 +1474,7 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
       spy.mockRestore();
     }
     expect(await openSealedKeyV2(recipient, sealed, CONTEXT)).toEqual(
-      PROJECT_KEY
+      ACCOUNT_KEY
     );
   });
 
@@ -1483,8 +1484,8 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
       privateKey: recipient.ecdhPrivateKey,
       publicKey: recipient.ecdhPublicKey
     };
-    const v1 = await sealKey(recipient.ecdhPublicKey, PROJECT_KEY, CONTEXT);
-    const v2 = await sealKeyV2(recipient, PROJECT_KEY, CONTEXT);
+    const v1 = await sealKey(recipient.ecdhPublicKey, ACCOUNT_KEY, CONTEXT);
+    const v2 = await sealKeyV2(recipient, ACCOUNT_KEY, CONTEXT);
     // A Seal 1 is a known format, so the Seal 2 reader calls it malformed.
     await rejectsWith(openSealedKeyV2(recipient, v1, CONTEXT), 'malformed');
     // The Seal 1 reader is unchanged: version 2 is unknown to it.
@@ -1530,7 +1531,7 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
 
   it('refuses truncated and oversized records before decrypting', async () => {
     const recipient = await hybridRecipient();
-    const sealed = await sealKeyV2(recipient, PROJECT_KEY, CONTEXT);
+    const sealed = await sealKeyV2(recipient, ACCOUNT_KEY, CONTEXT);
     const huge = new Uint8Array(16 * 1024 * 1024);
     huge[0] = 2;
     const decrypt = vi.spyOn(crypto.subtle, 'decrypt');
@@ -1556,7 +1557,7 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
 
   it('refuses bad keys, secrets and purposes with typed errors', async () => {
     const recipient = await hybridRecipient();
-    const sealed = await sealKeyV2(recipient, PROJECT_KEY, CONTEXT);
+    const sealed = await sealKeyV2(recipient, ACCOUNT_KEY, CONTEXT);
     // ML-KEM public keys come from others: a bad one is malformed.
     for (const mlKemPublicKey of [
       recipient.mlKemPublicKey.subarray(1),
@@ -1565,7 +1566,7 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
       new Uint8Array(recipient.mlKemPublicKey.byteLength).fill(0xff)
     ]) {
       await rejectsWith(
-        sealKeyV2({ ...recipient, mlKemPublicKey }, PROJECT_KEY, CONTEXT),
+        sealKeyV2({ ...recipient, mlKemPublicKey }, ACCOUNT_KEY, CONTEXT),
         'malformed'
       );
     }
@@ -1575,7 +1576,7 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
           ...recipient,
           mlKemPublicKey: 'key' as unknown as Uint8Array
         },
-        PROJECT_KEY,
+        ACCOUNT_KEY,
         CONTEXT
       ),
       'invalid-argument'
@@ -1583,7 +1584,7 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
     await rejectsWith(
       sealKeyV2(
         { ...recipient, ecdhPublicKey: patternBytes(65) },
-        PROJECT_KEY,
+        ACCOUNT_KEY,
         CONTEXT
       ),
       'malformed'
@@ -1610,7 +1611,7 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
       ),
       'invalid-argument'
     );
-    // A project key is exactly 32 bytes; other purposes are never sealed.
+    // An account key is exactly 32 bytes; other purposes are never sealed.
     await rejectsWith(
       sealKeyV2(recipient, patternBytes(31), CONTEXT),
       'invalid-argument'
@@ -1619,13 +1620,33 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
       purpose: 'encryption-private-key',
       userId: 'u',
       keyId: 'k'
-    } as unknown as SealContext;
+    } as unknown as SealV2Context;
     await rejectsWith(
-      sealKeyV2(recipient, PROJECT_KEY, wrapOnly),
+      sealKeyV2(recipient, ACCOUNT_KEY, wrapOnly),
       'invalid-argument'
     );
     await rejectsWith(
       openSealedKeyV2(recipient, sealed, wrapOnly),
+      'invalid-argument'
+    );
+  });
+
+  it('refuses project-key contexts on sealing and opening', async () => {
+    const recipient = await hybridRecipient();
+    const projectContext: SealContext = {
+      purpose: 'project-key',
+      userId: 'member-1',
+      projectId: 'project-a',
+      keyEpoch: 4
+    };
+    const unsupported = projectContext as unknown as SealV2Context;
+    await rejectsWith(
+      sealKeyV2(recipient, PROJECT_KEY, unsupported),
+      'invalid-argument'
+    );
+    const sealed = await sealKeyV2(recipient, ACCOUNT_KEY, CONTEXT);
+    await rejectsWith(
+      openSealedKeyV2(recipient, sealed, unsupported),
       'invalid-argument'
     );
   });
@@ -1635,7 +1656,7 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
     const other = await hybridRecipient();
     const ecdhRaw = await exportPublicKey(recipient.ecdhPublicKey as CryptoKey);
     const mlKemPublicKey = new Uint8Array(recipient.mlKemPublicKey);
-    const secret = new Uint8Array(PROJECT_KEY);
+    const secret = new Uint8Array(ACCOUNT_KEY);
     const target: { ecdhPublicKey: Uint8Array; mlKemPublicKey: Uint8Array } = {
       ecdhPublicKey: ecdhRaw,
       mlKemPublicKey
@@ -1653,6 +1674,6 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
     sealed.fill(0);
     opener.ecdhPrivateKey = other.ecdhPrivateKey;
     opener.mlKemPublicKey = other.mlKemPublicKey;
-    expect(await opening).toEqual(PROJECT_KEY);
+    expect(await opening).toEqual(ACCOUNT_KEY);
   });
 });
