@@ -13,6 +13,7 @@ import {
   desktopFetch,
   isDesktopApp,
   NativeDeviceKeysError,
+  NativeSignInRequiredError,
   nativeCadFile,
   nativeDevicePqPublicKeys,
   openExternalUrl,
@@ -534,6 +535,25 @@ describe('desktop bridge', () => {
     await expect(desktopCollaborationUrl('proj_native')).rejects.toThrow(
       /not allowed/i
     );
+  });
+
+  it('reports a room ticket Rust could not refresh as sign-in required, and other failures as they are', async () => {
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ =
+      {};
+    // Rust's message when the access token was refused and no refresh
+    // credential could replace it (`desktop_collaboration_url`).
+    vi.mocked(invoke).mockRejectedValueOnce(
+      'Sign in before starting live collaboration.'
+    );
+    await expect(desktopCollaborationUrl('proj_native')).rejects.toBeInstanceOf(
+      NativeSignInRequiredError
+    );
+
+    vi.mocked(invoke).mockRejectedValueOnce(
+      'Live collaboration is unavailable.'
+    );
+    const transient = desktopCollaborationUrl('proj_native');
+    await expect(transient).rejects.toBe('Live collaboration is unavailable.');
   });
 
   it('keeps the key id a failed Keychain creation could not remove', async () => {
