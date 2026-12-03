@@ -32,7 +32,6 @@ import {
 import { devicePqPublicKeys, getOrCreatePqDeviceKeys } from './pqDeviceKeys';
 import {
   isSwitchedList,
-  pqSwitchEnabled,
   PqSwitchError,
   type OpenedPqCredential
 } from './pqSwitch';
@@ -66,14 +65,9 @@ export async function unlockPendingDevice(
       'The device changed in another tab. Refresh and try again.'
     );
   }
-  // Refused before any credential is asked for: the switch's rollout
-  // flag closed again after this account switched.
-  if (!(await pqSwitchEnabled(ctx.api))) {
-    throw new PqSwitchError(
-      'disabled',
-      'Post-quantum protection is not available for this account yet.'
-    );
-  }
+  // No rollout-flag check: the flag gates starting the switch, and the
+  // Worker keeps a switched account's version 4 writes when it closes
+  // again (`requirePqSwitchOpen`). Refusing here would strand this device.
   const opened = await openCredentialPq(ctx, account, authorization, {
     historicalFallback: true
   });

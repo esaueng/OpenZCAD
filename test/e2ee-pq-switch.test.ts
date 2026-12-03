@@ -1877,6 +1877,23 @@ describe('a pending device returning after the switch (wave 4C)', () => {
     expect(reloaded.unlockError).toBeNull();
   });
 
+  it('still upgrades after the rollout flag closes again, as the Worker allows a switched account (#2619 review 5)', async () => {
+    const f = await returning();
+    // The gate closes after the account switched: the Worker keeps a
+    // switched account's version 4 writes, so the panel's offer holds.
+    f.srv.pqEnabled = false;
+    const upgraded = ready(
+      await enrollWithRecoveryKey(
+        f.laptop,
+        f.locked,
+        new Uint8Array(f.recovery.secret),
+        'Laptop'
+      )
+    );
+    expect(upgraded.unlocked).toBe(true);
+    expect(isPqPendingDevice(upgraded)).toBe(false);
+  });
+
   it('upgrades in place with a passkey migrated at the switch', async () => {
     const f = await returning();
     f.passkeys.use(KEEP);
