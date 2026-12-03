@@ -8,7 +8,6 @@
  * `E2EE_PQ_SWITCH_ENABLED` is on, so ML-KEM and ML-DSA stay out of every
  * other chunk.
  */
-import { toHex } from '@openzcad/crypto';
 import { identityFingerprintV2FromHashes } from '@openzcad/crypto/post-quantum';
 import type { AccountView, E2eeContext, EncryptionState } from './accountKeys';
 import { contactsContext, loadContacts } from './contacts';
@@ -22,11 +21,9 @@ import {
   readPqAccountStatus,
   type PqAccountStatus,
   type PqCredential,
-  type PreparedPqSwitch as CommitPreparation,
   type StagedPqSwitchSummary
 } from './pqSwitch';
 import {
-  assertPreparedForCommit,
   preparePqSwitch,
   type PqSwitchPrepareProgress,
   type PreparedPqSwitch
@@ -75,34 +72,6 @@ export interface PqSwitchActions {
   fingerprintV2(account: AccountView): Promise<string | null>;
 }
 
-/**
- * The commit phase's view of a preparation. The two phases were written in
- * parallel and name the same facts differently; this keeps the mapping in
- * one place until they share one type.
- */
-export function commitPreparation(
-  prepared: PreparedPqSwitch
-): CommitPreparation {
-  assertPreparedForCommit(prepared);
-  return {
-    userId: prepared.userId,
-    generation: prepared.generation,
-    recoveryVerified: prepared.recovery.verified,
-    deviceListHead: {
-      sequence: prepared.deviceListHead.sequence,
-      entryHash: toHex(prepared.deviceListHead.entryHash)
-    },
-    accountKey: {
-      keySequence: prepared.preSwitchKey.keySequence,
-      commitment: toHex(prepared.preSwitchKey.commitment)
-    },
-    projects: prepared.projects.map((project) => ({
-      projectId: project.projectId,
-      outcome: project.outcome
-    }))
-  };
-}
-
 export function pagePqSwitchActions(
   ctx: E2eeContext,
   fetcher = desktopFetch
@@ -131,7 +100,7 @@ export function pagePqSwitchActions(
       ),
     commit: async (account, prepared, options) =>
       (
-        await commitPqSwitch(commitPreparation(prepared), {
+        await commitPqSwitch(prepared, {
           ctx,
           account,
           credentials: options.credentials,
