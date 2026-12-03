@@ -155,7 +155,9 @@ export function ProjectEncryptionPreference({
   };
 
   const checked =
-    required || (state?.kind === 'verified' && state.encryptNewProjects);
+    required ||
+    (state?.kind === 'verified' && state.encryptNewProjects) ||
+    (state?.kind === 'refused' && state.encryptByDefault === true);
   return (
     <Group>
       {error ? (
@@ -202,7 +204,9 @@ export function ProjectEncryptionPreference({
           required
             ? 'Encryption is required for new cloud projects on this server.'
             : state?.kind === 'refused'
-              ? 'Unknown: the stored setting was not trusted.'
+              ? state.encryptByDefault
+                ? 'Unknown: the stored setting was not trusted, so new projects are encrypted until you choose again.'
+                : 'Unknown: the stored setting was not trusted.'
               : CAN_CREATE_ENCRYPTED
                 ? 'Applies to new cloud projects. The assistant asks before reading one.'
                 : 'This version can’t create encrypted projects; new ones are refused while on.'

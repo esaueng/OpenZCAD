@@ -14,7 +14,11 @@ ceremony. `migratePqCredential` migrates a passkey after the floor;
 read-only K₁ unlock whose reach is stated by K₁ reachability (ADR-024 open
 issue 4 resolved), which "Unlock with passkey" now reaches and the project
 store reads through. The "Encrypt new projects" record verifies under older
-account keys through the account-key history. The per-account PQ floor marker
+account keys through the account-key history and is MAC'd again under the
+current key (fixing the pre-existing refusal after a device or passkey
+removal); the switch carries it over to K₂, and after the floor a record
+only a pre-floor key verifies is trusted to say "on" only, an "off" failing
+safe to encrypted until the user chooses again. The per-account PQ floor marker
 (`apps/web/src/lib/e2ee/pqFloorMarker.ts`) is kept apart from the pin and
 refuses replayed pre-floor lists, Seal 1 records and classical
 account-scoped writes; `requireEpochWrapKey` refuses a key with a Seal 1 copy
