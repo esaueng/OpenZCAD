@@ -327,9 +327,11 @@ export const SOURCE_AVAILABILITY_CHECK_MS = 15_000;
  *   session's access. Its metadata route runs the same access check as the
  *   download (project read, and an encrypted project's plaintext refusal),
  *   so it answers for the download without transferring the file; the
- *   recorded size must match the reference. It cannot see the stored
- *   object's SHA-256, which only a download can check, nor an object
- *   missing from storage under a row that remains. Anything else — a
+ *   length it serves must match the reference. For a gzip STEP archive that
+ *   is the declared `logicalBytes`, which finalize only checks against the
+ *   stored size: like the stored object's SHA-256, the decoded length is
+ *   checked by a download alone. Nor can it see an object missing from
+ *   storage under a row that remains. Anything else — a
  *   denial, an error, no network, no answer in time — is false, and the
  *   rebuild reads the source exactly as it would without the translation.
  */
@@ -356,7 +358,7 @@ export async function confirmExactSourceAvailable(
     };
     const artifact = body.artifact;
     // A gzip STEP archive stores fewer bytes than the source it serves, so
-    // compare the length a download would yield, not the stored size.
+    // compare the length a download yields, not the stored size.
     return (
       !!artifact &&
       artifact.artifactId === context.artifactId &&
