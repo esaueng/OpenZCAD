@@ -2708,22 +2708,36 @@ export async function requestApproval(
     | null,
   label: string,
   /**
-   * This device's post-quantum public keys, for a version 3 request to a
-   * switched account (ADR-024, After the floor); omitted for a classical
-   * request. A device that has seen the account's floor must give them.
+   * Whether this is a version 3 request (ADR-024, After the floor), which
+   * carries this device's post-quantum public keys:
+   * - `'auto'` (the default): exactly when this browser has seen the
+   *   account's PQ floor, with this device's own stored PQ keys (made now
+   *   if it has none), which later open its Seal 2 account key;
+   * - `null`: a classical request, refused once the floor was seen;
+   * - explicit keys: a version 3 request naming them as given (tests, and
+   *   callers that already hold this device's keys).
    */
-  pq: {
+  pq:
+    | 'auto'
+    | {
+        readonly mlKemPublicKey: Uint8Array;
+        readonly mlDsaPublicKey: Uint8Array;
+      }
+    | null = 'auto'
+): Promise<NewDeviceApprovalStep> {
+  const requestKeys = (keys: {
     readonly mlKemPublicKey: Uint8Array;
     readonly mlDsaPublicKey: Uint8Array;
-  } | null = null
-): Promise<NewDeviceApprovalStep> {
-  const pqKeys: PqRequestKeys | null = pq
-    ? {
-        mlKemKey: b64(pq.mlKemPublicKey),
-        mlDsaKey: b64(pq.mlDsaPublicKey)
-      }
-    : null;
-  if (pqKeys) pqPublicKeys(pqKeys);
+  }): PqRequestKeys => {
+    const encoded = {
+      mlKemKey: b64(keys.mlKemPublicKey),
+      mlDsaKey: b64(keys.mlDsaPublicKey)
+    };
+    pqPublicKeys(encoded);
+    return encoded;
+  };
+  let pqKeys: PqRequestKeys | null =
+    pq && pq !== 'auto' ? requestKeys(pq) : null;
   return ctx.store.withDeviceLock(ctx.userId, async () => {
     const requireCurrent = () => {
       if (ctx.isCurrent && !ctx.isCurrent())
@@ -2733,9 +2747,10 @@ export async function requestApproval(
         );
     };
     requireCurrent();
+    const floorSeen = pqFloorMarkers().load(ctx.userId) !== null;
     // A device that saw the floor never asks classically again (ADR-024,
     // Anti-downgrade): a classical grant would be refused anyway.
-    if (!pqKeys && pqFloorMarkers().load(ctx.userId))
+    if (pq === null && floorSeen)
       throw new EncryptionFlowError(
         'invalid-request',
         'Your account uses post-quantum protection. Reload this page to ask for approval with it.'
@@ -2786,6 +2801,14 @@ export async function requestApproval(
       device = await withNewDevice(ctx, label, requireCurrent, (candidate) =>
         ctx.store.getOrCreateDevice(candidate)
       );
+    }
+    if (pq === 'auto' && floorSeen) {
+      const { devicePqPublicKeys, getOrCreatePqDeviceKeys } =
+        await import('./pqDeviceKeys');
+      pqKeys = requestKeys(
+        devicePqPublicKeys(await getOrCreatePqDeviceKeys(ctx, device))
+      );
+      requireCurrent();
     }
     // Stage the only private keys before publishing their public halves.
     // The cross-tab lock serializes requests; CAS also detects explicit key
