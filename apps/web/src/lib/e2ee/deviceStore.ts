@@ -483,15 +483,34 @@ export function indexedDbDeviceStore(): DeviceKeyStore {
       // a failed deletion keeps the record with its keys, so the caller can
       // retry. Its PQ keys follow, best effort and for a bounded time: an
       // open another tab blocks may never settle, and sign-out waits on
-      // this under the device lock. A record left there names a device that
-      // no longer exists and opens nothing without its ECDH and ECDSA
-      // halves; the account's next device replaces it
-      // (`getOrCreatePqDeviceKeys` matches the device and its signing key),
-      // and the next deletion removes it.
-      await inStore(DEVICES, 'readwrite', (s) => s.delete(userId));
+      // this under the device lock.
+      //
+      // That cleanup may land after the lock is released, when a
+      // replacement device may already have written its own PQ keys, so it
+      // deletes only the record made for the device deleted here (its id,
+      // read in the deleting transaction; a new device never reuses one).
+      // A record left there names a device that no longer exists and opens
+      // nothing without its ECDH and ECDSA halves; the account's next
+      // device replaces it (`getOrCreatePqDeviceKeys` matches the device
+      // and its signing key).
+      const db = await openDatabase();
+      const deviceId = await new Promise<string | null>((resolve, reject) => {
+        const tx = db.transaction(DEVICES, 'readwrite');
+        const objects = tx.objectStore(DEVICES);
+        let deleted: string | null = null;
+        tx.oncomplete = () => resolve(deleted);
+        tx.onabort = tx.onerror = () =>
+          reject(tx.error ?? new Error('IndexedDB device deletion failed'));
+        const read = objects.get(userId);
+        read.onsuccess = () => {
+          deleted = (read.result as StoredDevice | undefined)?.deviceId ?? null;
+          objects.delete(userId);
+        };
+      });
+      if (deviceId === null) return;
       await settleWithin(
         import('./pqKeyStore').then(({ pqKeyStore }) =>
-          pqKeyStore().deleteKeys(userId)
+          pqKeyStore().deleteKeys(userId, deviceId)
         ),
         PQ_CLEANUP_BUDGET_MS
       );

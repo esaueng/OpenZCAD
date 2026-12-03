@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as PqKeyStoreModule from './pqKeyStore';
 import {
   accountKeyCommitment,
   exportPublicKey,
@@ -424,11 +425,36 @@ describe('deleting the device record (#2619 review 4)', () => {
       true
     );
     const { indexedDbDeviceStore } = await import('./deviceStore');
+    const store = indexedDbDeviceStore();
+    // The device the keys were made for (`dev_1`).
+    await store.getOrCreateDevice(await storedDevice());
     // Sign-out without keeping the device, account erasure and "Forget
     // this device" all end here.
-    await indexedDbDeviceStore().deleteDevice(USER);
+    await store.deleteDevice(USER);
     expect(await pq.loadKeys(USER)).toBeNull();
     expect(await pq.loadKeys('other_user')).not.toBeNull();
+  });
+
+  it('deletes only the record made for the device it names (#2619 final round 2, 2)', async () => {
+    const { pqKeyStore } = await import('./pqKeyStore');
+    const pq = pqKeyStore();
+    const replacement = {
+      userId: USER,
+      deviceId: 'dev_2',
+      signingKeyHash: 'cd'.repeat(32),
+      mlKemPublicKey: new Uint8Array(1184),
+      mlDsaPublicKey: new Uint8Array(1952),
+      secret: { kind: 'keychain' as const, keychainKeyId: 'dk_2' },
+      announcedFor: null,
+      createdAt: 2
+    };
+    const before = await pq.loadKeys(USER);
+    expect(await pq.replaceKeysIfCurrent(before, replacement)).toBe(true);
+    // A late cleanup for the old device leaves the replacement's keys.
+    await pq.deleteKeys(USER, 'dev_1');
+    expect((await pq.loadKeys(USER))?.deviceId).toBe('dev_2');
+    await pq.deleteKeys(USER, 'dev_2');
+    expect(await pq.loadKeys(USER)).toBeNull();
   });
 
   const storedDevice = async (): Promise<StoredDevice> => {
@@ -517,6 +543,58 @@ describe('deleting the device record (#2619 review 4)', () => {
       ).toBe('settled');
       expect(revoked).toBe(true);
       expect(await store.loadDevice(USER)).toBeNull();
+    } finally {
+      vi.doUnmock('./pqKeyStore');
+    }
+  });
+
+  it('keeps a replacement device’s post-quantum keys when the old cleanup lands late (#2619 final round 2, 2)', async () => {
+    const real = await vi.importActual<typeof PqKeyStoreModule>('./pqKeyStore');
+    const keys = real.memoryPqKeyStore();
+    let release!: () => void;
+    const stalled = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const late: { cleanup: Promise<void> | null } = { cleanup: null };
+    // The open is blocked past the deletion's budget, then goes through.
+    vi.doMock('./pqKeyStore', () => ({
+      pqKeyStore: () => ({
+        ...keys,
+        deleteKeys: (...args: Parameters<typeof keys.deleteKeys>) =>
+          (late.cleanup = stalled.then(() => keys.deleteKeys(...args)))
+      })
+    }));
+    const record = (deviceId: string) => ({
+      userId: USER,
+      deviceId,
+      signingKeyHash: 'ab'.repeat(32),
+      mlKemPublicKey: new Uint8Array(1184),
+      mlDsaPublicKey: new Uint8Array(1952),
+      secret: { kind: 'keychain' as const, keychainKeyId: `dk_${deviceId}` },
+      announcedFor: null,
+      createdAt: 1
+    });
+    try {
+      const { indexedDbDeviceStore } = await import('./deviceStore');
+      const store = indexedDbDeviceStore();
+      await store.getOrCreateDevice(await storedDevice());
+      const old = record('dev_1');
+      expect(await keys.replaceKeysIfCurrent(null, old)).toBe(true);
+      // Sign-out: the record goes, the PQ cleanup outlasts its budget.
+      expect(await within(store.deleteDevice(USER), 5000)).toBe('settled');
+      expect(late.cleanup).not.toBeNull();
+      // A replacement device is provisioned in the gap; its PQ keys
+      // replace the old device's record.
+      await store.getOrCreateDevice({
+        ...(await storedDevice()),
+        deviceId: 'dev_2'
+      });
+      const replacement = record('dev_2');
+      expect(await keys.replaceKeysIfCurrent(old, replacement)).toBe(true);
+      // The old cleanup completes.
+      release();
+      await late.cleanup;
+      expect((await keys.loadKeys(USER))?.deviceId).toBe('dev_2');
     } finally {
       vi.doUnmock('./pqKeyStore');
     }
