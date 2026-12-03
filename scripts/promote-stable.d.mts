@@ -23,8 +23,8 @@ export function promote(
   target: string | undefined,
   options?: {
     git?: Git;
-    dryRun?: boolean;
     log?: (line: string) => void;
-    environment?: Record<string, string | undefined>;
+    /** A file to append `sha=<full SHA>` to (the workflow's GITHUB_OUTPUT). */
+    githubOutput?: string;
   }
 ): PromotionPlan;

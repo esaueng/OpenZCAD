@@ -5,8 +5,21 @@ name: Promote stable
 # `stable`, and the one deploy key lives in the `stable-promotion`
 # environment, which takes runs from main only. So every release is this
 # workflow, on record, and a fast-forward to a commit already on main:
-# once a day to the latest main, or by hand to any commit on main.
-# docs/release-channels.md.
+# once a day to the main the run started at, or by hand to any commit on
+# main. docs/release-channels.md.
+#
+# Two jobs, so that no repository code ever runs beside the key:
+#
+# - `plan` checks out the repository and runs scripts/promote-stable.mjs to
+#   list the commits and D1 migrations for the record. It holds no secret
+#   and its token is read-only. Anything it outputs is only compared, never
+#   trusted.
+# - `promote` holds the deploy key. It checks out nothing, installs
+#   nothing and uses no action: only the inline shell below, which fetches
+#   main and stable into an empty bare repository, resolves the target
+#   from the run's own inputs, verifies it is on main and fast-forwards
+#   stable, and pushes. test/release-channels.test.ts runs these steps
+#   against scratch repositories and keeps them this way.
 
 on:
   schedule:
@@ -15,7 +28,7 @@ on:
   workflow_dispatch:
     inputs:
       commit:
-        description: Commit on main to promote (full or short SHA); empty for the latest main
+        description: Commit on main to promote (full or short SHA); empty for the main this run starts at
         required: false
         type: string
         default: ''
@@ -33,10 +46,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  promote:
+  plan:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    environment: stable-promotion
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
     steps:
       - name: Require main
         env:
@@ -53,23 +69,116 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
-          ssh-key: ${{ secrets.STABLE_PROMOTION_DEPLOY_KEY }}
-          persist-credentials: true
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      - name: Promote
+      - name: Plan
+        id: plan
         env:
           COMMIT: ${{ inputs.commit }}
-          DRY_RUN: ${{ inputs.dry_run }}
+          DEFAULT_SHA: ${{ github.sha }}
         run: |
-          if [[ -z "$COMMIT" ]]; then
-            # Scheduled runs (and a dispatch without a commit) take the
-            # latest main at the time of promotion.
-            git fetch --quiet origin main
-            COMMIT=$(git rev-parse --verify refs/remotes/origin/main^{commit})
-          fi
-          args=("$COMMIT")
-          if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); fi
-          node scripts/promote-stable.mjs "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          # With no commit named, promote the main this run started at.
+          node scripts/promote-stable.mjs "${COMMIT:-$DEFAULT_SHA}" --github-output | tee -a "$GITHUB_STEP_SUMMARY"
           exit "${PIPESTATUS[0]}"
+
+  promote:
+    needs: plan
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: stable-promotion
+    # No token: the repository is public, so the fetch is anonymous, and
+    # the push authenticates with the deploy key alone.
+    permissions: {}
+    steps:
+      - name: Verify the target
+        id: verify
+        env:
+          ORIGIN: https://github.com/${{ github.repository }}.git
+          REQUESTED: ${{ inputs.commit }}
+          DEFAULT_SHA: ${{ github.sha }}
+          PLANNED: ${{ needs.plan.outputs.sha }}
+          WORK: ${{ runner.temp }}/promote-stable.git
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          requested=$(printf '%s' "${REQUESTED:-}" | tr 'A-F' 'a-f')
+          if [[ -z "$requested" ]]; then requested=$DEFAULT_SHA; fi
+          if [[ ! "$requested" =~ ^[0-9a-f]{7,40}$ ]]; then
+            fail "$requested is not a commit SHA; name the commit, not a ref"
+          fi
+          # An empty bare repository: no work tree, no hooks, no tags. Only
+          # main and stable are fetched, under names no tag can shadow.
+          rm -rf "$WORK"
+          git init --quiet --bare --template= "$WORK"
+          git() { command git -C "$WORK" -c core.hooksPath=/dev/null "$@"; }
+          git fetch --quiet --no-tags "$ORIGIN" +refs/heads/main:refs/promote/main
+          # ls-remote exits 2 only when stable does not exist (the first
+          # promotion creates it); any other failure stops the run.
+          current=''
+          status=0
+          git ls-remote --exit-code "$ORIGIN" refs/heads/stable > /dev/null || status=$?
+          if (( status == 0 )); then
+            git fetch --quiet --no-tags "$ORIGIN" +refs/heads/stable:refs/promote/stable
+            current=$(git rev-parse --verify 'refs/promote/stable^{commit}')
+          elif (( status != 2 )); then
+            fail "could not read stable from $ORIGIN"
+          fi
+          # Resolve by object name only, never by a ref of the same name.
+          sha=''
+          count=0
+          for name in $(git rev-parse --disambiguate="$requested" 2> /dev/null || true); do
+            if [[ "$(git cat-file -t "$name")" == commit ]]; then
+              sha=$name
+              count=$((count + 1))
+            fi
+          done
+          if (( count == 0 )); then fail "$requested is not a commit on main"; fi
+          if (( count > 1 )); then fail "$requested is ambiguous; give more of the SHA"; fi
+          if ! git merge-base --is-ancestor "$sha" refs/promote/main; then
+            fail "$sha is not on main; stable only takes commits that merged to main"
+          fi
+          if [[ -n "$current" && "$current" != "$sha" ]] &&
+            ! git merge-base --is-ancestor "$current" "$sha"; then
+            fail "stable ($current) is not an ancestor of $sha; promotion only fast-forwards"
+          fi
+          if [[ "$sha" != "$PLANNED" ]]; then
+            fail "the plan resolved ${PLANNED:-nothing}, this job $sha; refusing"
+          fi
+          push=true
+          if [[ "$current" == "$sha" ]]; then push=false; fi
+          {
+            echo "sha=$sha"
+            echo "push=$push"
+          } >> "$GITHUB_OUTPUT"
+          echo "Verified: stable ${current:-(new branch)} -> $sha (push: $push)." | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Push stable
+        if: ${{ steps.verify.outputs.push == 'true' }}
+        env:
+          DEPLOY_KEY: ${{ secrets.STABLE_PROMOTION_DEPLOY_KEY }}
+          PUSH_URL: git@github.com:${{ github.repository }}.git
+          SHA: ${{ steps.verify.outputs.sha }}
+          WORK: ${{ runner.temp }}/promote-stable.git
+          SSH_DIR: ${{ runner.temp }}/promote-stable-ssh
+        run: |
+          set -euo pipefail
+          # The key exists on disk only for this push. GitHub's published
+          # host keys (https://api.github.com/meta), so nothing is trusted
+          # on first use.
+          umask 077
+          rm -rf "$SSH_DIR"
+          mkdir "$SSH_DIR"
+          trap 'rm -rf "$SSH_DIR"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$SSH_DIR/key"
+          cat > "$SSH_DIR/known_hosts" << 'EOF'
+          github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+          github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
+          EOF
+          # A plain push, never forced: git refuses anything but a
+          # fast-forward of the stable it is shown, even if stable moved
+          # after the verification.
+          GIT_SSH_COMMAND="ssh -F none -i $SSH_DIR/key -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$SSH_DIR/known_hosts" \
+            git -C "$WORK" -c core.hooksPath=/dev/null push --quiet "$PUSH_URL" "$SHA:refs/heads/stable"
+          echo "Pushed $SHA to stable. Workers Builds now deploys openzcad-stable from it." | tee -a "$GITHUB_STEP_SUMMARY"

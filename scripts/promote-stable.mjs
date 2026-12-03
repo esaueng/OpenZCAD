@@ -1,18 +1,22 @@
-// Promotes the stable (production) channel to a commit that beta already ran.
+// Plans a promotion of the stable (production) channel to a commit that
+// beta already ran: the commits it ships and the D1 migrations the stable
+// deploy will apply.
 //
-//   pnpm promote:stable <sha> --dry-run                            (preview)
+//   pnpm promote:stable <sha>                                      (preview)
 //   gh workflow run promote-stable.yml --ref main -f commit=<sha>  (release)
 //
 // Workers Builds deploys the openzcad-stable Worker from the `stable` branch,
-// so moving that branch is the release. Only the Promote stable workflow can
-// move it (a ruleset restricts updates to its deploy key), so a real push
-// runs only in GitHub Actions; locally the script plans and dry-runs. It
-// only ever fast-forwards: the target must already be on origin/main
-// (merged through the queue, deployed to beta), and the current
-// origin/stable must be its ancestor. Nothing is committed to `stable`
-// directly, so it never drifts from main.
+// so moving that branch is the release. This script never moves it. The
+// Promote stable workflow runs it in an unprivileged `plan` job, with no
+// secret, for the record; the workflow's separate `promote` job, which holds
+// the stable deploy key, runs no repository code at all and repeats every
+// check below in inline shell before it pushes. The rules: the target must
+// already be on origin/main (merged through the queue, deployed to beta),
+// and the current origin/stable must be its ancestor, so `stable` only
+// fast-forwards and never drifts from main.
 // docs/release-channels.md describes the channels.
 import { execFileSync } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
 import process from 'node:process';
 
 const MIGRATIONS_DIR = 'apps/web/migrations';
@@ -141,21 +145,18 @@ export function planPromotion(target, { git = realGit } = {}) {
 export const PROMOTE_COMMAND =
   'gh workflow run promote-stable.yml --ref main -f commit=<sha>';
 
+/**
+ * Prints what promoting `target` would do. Never pushes: only the workflow's
+ * `promote` job can move stable. With `githubOutput`, appends `sha=<full
+ * SHA>` to that file for the workflow, which only compares it with its own
+ * resolution.
+ */
 export function promote(
   target,
-  {
-    git = realGit,
-    dryRun = false,
-    log = console.log,
-    environment = process.env
-  } = {}
+  { git = realGit, log = console.log, githubOutput } = {}
 ) {
-  if (!dryRun && environment.GITHUB_ACTIONS !== 'true') {
-    throw new Error(
-      `Only the Promote stable workflow can move stable. Run: ${PROMOTE_COMMAND.replace('<sha>', target ?? '<sha>')} (or add --dry-run here to preview).`
-    );
-  }
   const plan = planPromotion(target, { git });
+  if (githubOutput) appendFileSync(githubOutput, `sha=${plan.target}\n`);
   if (plan.commits.length === 0) {
     log(`stable is already at ${plan.target}.`);
     return plan;
@@ -169,21 +170,24 @@ export function promote(
     log('The stable deploy applies these D1 migrations to openzcad-stable:');
     for (const file of plan.migrations) log(`  ${file}`);
   }
-  if (dryRun) {
-    log('Dry run: nothing pushed.');
-    return plan;
-  }
-  git(['push', 'origin', `${plan.target}:refs/heads/stable`]);
-  log('Pushed. Workers Builds now deploys openzcad-stable from stable.');
+  log(
+    `Plan only: nothing pushed. To release, run: ${PROMOTE_COMMAND.replace('<sha>', plan.target)}`
+  );
   return plan;
 }
 
 if (process.argv[1]?.endsWith('promote-stable.mjs')) {
   const args = process.argv.slice(2);
-  const dryRun = args.includes('--dry-run');
+  // --dry-run is accepted for older instructions; every run is a plan.
   const target = args.find((arg) => !arg.startsWith('--'));
+  const githubOutput = args.includes('--github-output')
+    ? process.env.GITHUB_OUTPUT
+    : undefined;
   try {
-    promote(target, { dryRun });
+    if (args.includes('--github-output') && !githubOutput) {
+      throw new Error('--github-output needs GITHUB_OUTPUT');
+    }
+    promote(target, { githubOutput });
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

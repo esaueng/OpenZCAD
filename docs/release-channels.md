@@ -69,23 +69,48 @@ encryption could not be set up there.
 `stable` only fast-forwards to a commit already on `main`, so it never
 drifts. The **Promote stable** workflow moves it:
 
-- **Daily**, at 10:00 UTC, to the latest `main` at that moment. A day with
-  nothing new pushes nothing.
+- **Daily**, at 10:00 UTC, to the `main` commit the run started at. A day
+  with nothing new pushes nothing.
 - **By hand**, to the latest `main` or to any commit on it:
 
 ```bash
-pnpm promote:stable <sha> --dry-run                            # commits and new D1 migrations
+pnpm promote:stable <sha>                                      # commits and new D1 migrations
 gh workflow run promote-stable.yml --ref main                  # the latest main, now
 gh workflow run promote-stable.yml --ref main -f commit=<sha>  # a chosen commit
+gh workflow run promote-stable.yml --ref main -f dry_run=true  # plan only
 ```
 
-The workflow runs in the `stable-promotion` environment and pushes
-`stable` with that environment's deploy key. Workers Builds then deploys
-it: the stable deploy applies that range's D1 migrations to
-`openzcad-stable` before publishing (including on the daily run), then
-checks `https://zcad.app/api/health` and `build-meta.json` for the
-promoted commit. It also checks that both stable hostnames advertise email
-sign-in with the stable Turnstile site key.
+The workflow has two jobs, so that no repository code runs where the
+deploy key is:
+
+1. **`plan`** checks out the commit the run started at and runs
+   `scripts/promote-stable.mjs`, which lists the commits and the D1
+   migrations the stable deploy will apply and resolves the target to a
+   full SHA. It holds no secret, its token is read-only and not persisted,
+   and it never pushes. A dry run stops here.
+2. **`promote`** runs in the `stable-promotion` environment, the only place
+   the deploy key exists. It checks out nothing, installs nothing and uses
+   no action. Its inline shell fetches `main` and `stable` (no tags) into an
+   empty bare repository, resolves the target from the run's own input (or
+   the commit the run started at) by object name only, and refuses a ref
+   instead of a SHA, a commit not on `main`, anything but a fast-forward of
+   `stable`, and a target that differs from the one `plan` resolved. Then it
+   writes the key to a private temporary file, pushes
+   `<sha>:refs/heads/stable` without force, and deletes the file. A
+   repository change cannot reach the key except by changing this workflow
+   file itself; see the settings below.
+
+`test/promote-stable-workflow.test.ts` keeps the `promote` job free of
+actions, scripts and installs, and runs its two steps verbatim against
+scratch repositories: a commit off `main`, a non-fast-forward, a rollback, a
+ref or option for a SHA, a tag shadowing a short SHA and a plan mismatch
+are all refused.
+
+Once `stable` moves, Workers Builds deploys it: the stable deploy applies that range's D1
+migrations to `openzcad-stable` before publishing (including on the daily
+run), then checks `https://zcad.app/api/health` and `build-meta.json` for
+the promoted commit. It also checks that both stable hostnames advertise
+email sign-in with the stable Turnstile site key.
 
 Only that workflow can move `stable`:
 
@@ -95,11 +120,43 @@ Only that workflow can move `stable`:
   `stable` directly.
 - The only deploy key with write access is the workflow's, stored as the
   `STABLE_PROMOTION_DEPLOY_KEY` secret of the `stable-promotion`
-  environment. That environment accepts runs from `main` only. It needs no
-  approval, so the daily run is unattended; adding a required reviewer
-  makes every run, daily included, wait for one.
-- The script refuses a non-dry-run outside GitHub Actions, a ref instead of
-  a SHA, a commit not on `origin/main`, and anything but a fast-forward.
+  environment. That environment accepts runs from `main` only.
+- With a required reviewer on the environment, every run, the daily one
+  included, waits after `plan` until someone who has read its summary
+  approves the push. Without one the daily run is unattended.
+
+### Repository settings the workflow relies on
+
+A pull request cannot change these; the owner keeps them in GitHub's
+settings:
+
+- [ ] **Rotate the deploy key.** Until this workflow's split, the key was
+      persisted in a checkout that then ran `scripts/promote-stable.mjs`
+      from `main`, so treat it as exposed: add a new write deploy key, store
+      it as `STABLE_PROMOTION_DEPLOY_KEY` in the `stable-promotion`
+      environment, and delete the old one (Settings → Deploy keys).
+- [ ] **One write deploy key only.** The ruleset's bypass is the
+      `DeployKey` actor type with bypass mode `always`: every write deploy
+      key on the repository may update `stable`, and the bypass also
+      exempts it from the ruleset's deletion and non-fast-forward rules.
+      The workflow never forces or deletes, but the key could. Keep no other
+      write deploy key.
+- [ ] **Required reviewer on `stable-promotion`** (Settings →
+      Environments), with "Prevent self-review" if more than one person can
+      approve, keeping the deployment branch policy at `main` only. This
+      makes the daily run wait for approval.
+- [ ] **Review workflow changes.** A change to
+      `.github/workflows/promote-stable.yml` on `main` changes what the
+      privileged job runs. Require a code-owner review for
+      `.github/workflows/` (`CODEOWNERS` plus "Require review from Code
+      Owners" on `main`) so that such a change cannot merge unreviewed.
+
+Later, to take the policy and the credential out of this repository
+altogether: run the promotion from a separate release repository, or
+replace the deploy key with a GitHub App installed only on this repository
+with `contents: write`, minting a short-lived token with
+`actions/create-github-app-token` (pinned by SHA) in the `promote` job, and
+make that App the ruleset's only bypass actor instead of `DeployKey`.
 
 Promotion does not change the app version; a stable build reports the
 version of the commit it was promoted from ([App versioning](versioning.md)).
