@@ -23,7 +23,7 @@ import {
   type E2eeProjectPreferenceResponse
 } from '@openzcad/shared';
 import { cachedSchemaProbe } from '@openzcad/cloudflare-adapters';
-import { preferenceRecordRefusal } from './e2eePqAccountKeys';
+import { preferenceRecordAdmission } from './e2eePqAccountKeys';
 
 export const PROJECT_PREFERENCES_ROUTE = '/api/e2ee/project-preferences';
 
@@ -225,8 +225,15 @@ export async function handleProjectPreferenceRequest(
   // ADR-024 stage (b), #2618: after the floor a record names the current
   // post-floor account key, so a tab still holding K₁ (or a key a rotation
   // replaced) cannot store an "off" new projects would be created under.
-  const stale = await preferenceRecordRefusal(db, userId, decoded.accountKey);
-  if (stale) return refusal(stale.status, stale.code, stale.message);
+  const admission = await preferenceRecordAdmission(
+    db,
+    userId,
+    decoded.accountKey
+  );
+  if ('refusal' in admission) {
+    const { status, code, message } = admission.refusal;
+    return refusal(status, code, message);
+  }
   if (defaultOn && !decoded.encryptNewProjects) {
     return refusal(
       409,
@@ -235,13 +242,16 @@ export async function handleProjectPreferenceRequest(
     );
   }
   const now = new Date().toISOString();
-  // One statement: the session/erasure predicate admits the write and the
-  // upsert's own WHERE refuses a sequence that does not move forward.
+  // One statement: the session/erasure predicate and the key rule's guard
+  // (#2622) admit the write, and the upsert's own WHERE refuses a sequence
+  // that does not move forward. Both admit the row before the upsert, so
+  // a refused guard writes neither a new row nor an update.
+  const { guard } = admission;
   const written = await db
     .prepare(
       `INSERT INTO e2ee_project_preferences
          (user_id, encrypt_new_projects, record, record_mac, sequence, updated_at)
-       SELECT ?, ?, ?, ?, ?, ? WHERE ${authorization.sql}
+       SELECT ?, ?, ?, ?, ?, ? WHERE ${authorization.sql} AND ${guard.sql}
        ON CONFLICT(user_id) DO UPDATE SET
          encrypt_new_projects = excluded.encrypt_new_projects,
          record = excluded.record,
@@ -257,11 +267,22 @@ export async function handleProjectPreferenceRequest(
       input.recordMac,
       decoded.sequence,
       now,
-      ...authorization.binds
+      ...authorization.binds,
+      ...guard.binds
     )
     .run();
   const row = await storedRow(db, userId);
   if ((written.meta?.changes ?? 0) !== 1) {
+    // The floor or a rotation overtook the check: the rule refuses now.
+    const overtaken = await preferenceRecordAdmission(
+      db,
+      userId,
+      decoded.accountKey
+    );
+    if ('refusal' in overtaken) {
+      const { status, code, message } = overtaken.refusal;
+      return refusal(status, code, message);
+    }
     if (row && row.sequence >= decoded.sequence) {
       return respond(
         {

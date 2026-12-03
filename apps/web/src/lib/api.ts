@@ -1246,15 +1246,28 @@ async function newProjectsAnswer(): Promise<{
   // (so the current key verified it). The send gate asks once more
   // immediately before a plaintext create leaves, and the Worker refuses
   // one for a switched account whatever this browser decided (#2618).
-  if (decision.userId === null) {
-    // Without the session there is no account whose floor to ask (#2618):
-    // no plaintext for any account.
-    if (!decision.encrypt) throw preferenceUnverified();
-    return { encrypt: true, decided };
-  }
+  // Without the session nothing names the account whose floor to ask: a
+  // plaintext answer stays an answer for what is not a new project (a
+  // settings save), and the send gate refuses a plaintext create, adoption
+  // or copy that names no account (#2618).
+  if (decision.userId === null) return { encrypt: decision.encrypt, decided };
   const switchedNow = decision.switched || isPqSwitchedAccount(decision.userId);
   if (switchedNow && !decided.afterFloor) return { encrypt: true, decided };
   return { encrypt: decision.encrypt, decided };
+}
+
+/**
+ * A plaintext answer for a new project (create, adoption or copy) must name
+ * the account it was decided for: without the session nothing says whether
+ * that account switched, so nothing is sent (#2618). The send gate refuses
+ * the same; `encryptsNewProjects` alone does not, so a settings save still
+ * goes out without the session (#2622).
+ */
+function plaintextNamesAccount<
+  T extends { readonly encrypt: boolean; readonly decided: NewPlaintextProject }
+>(answer: T): T {
+  if (!answer.encrypt && !answer.decided.userId) throw preferenceUnverified();
+  return answer;
 }
 
 /**
@@ -1290,12 +1303,9 @@ async function newProjectsDecision(): Promise<{
   if (config?.defaultOn === true) return answer(true);
   if (config?.enabled !== true || config.projectsEnabled !== true) {
     // Unreadable or unavailable is not an answer for a switched account:
-    // refuse to create rather than create it in plaintext. Neither is it
-    // without the session (#2618): nothing names the account, so nothing
-    // says whether it switched, and any account may be signed in.
-    if (pinnedOptIn || switched || userId === null) {
-      throw preferenceUnverified();
-    }
+    // refuse to create rather than create it in plaintext. Without the
+    // session the send gate refuses a plaintext new project (#2618).
+    if (pinnedOptIn || switched) throw preferenceUnverified();
     return answer(false);
   }
   if (switched) {
@@ -2188,7 +2198,7 @@ export const api = {
       );
     };
     // A device document too: the encrypted store refuses it without sending.
-    const answer = await newProjectsAnswer();
+    const answer = plaintextNamesAccount(await newProjectsAnswer());
     if (answer.encrypt) {
       return encrypted();
     }
@@ -2338,7 +2348,7 @@ export const api = {
     const decide = async (): Promise<NewPlaintextProject | null> => {
       requireProjectWritable(prepared.projectId);
       if (encryptionRequired(prepared.projectId)) return null;
-      const answer = await accountLibraryAnswer();
+      const answer = plaintextNamesAccount(await accountLibraryAnswer());
       return answer.encrypt ? null : answer.decided;
     };
     return decide().then((decided) => adopt(decided));
@@ -2395,7 +2405,7 @@ export const api = {
         })
       );
     }
-    const answer = await newProjectsAnswer();
+    const answer = plaintextNamesAccount(await newProjectsAnswer());
     if (answer.encrypt) {
       throw new ApiError(
         409,

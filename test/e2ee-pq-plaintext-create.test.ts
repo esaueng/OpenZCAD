@@ -12,7 +12,7 @@
  * Over the real Worker and SQLite; a classical account keeps its plaintext
  * creates whatever its preference.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   adoptProjectDocument,
   createProjectDocument,
@@ -135,6 +135,53 @@ const projectCount = (srv: Server): number =>
       .prepare('SELECT COUNT(*) AS n FROM projects WHERE user_id = ?')
       .get(USER) as { n: number }
   ).n;
+
+/**
+ * Lifts the account's floor rows so the Worker's check reads it unswitched;
+ * `land()` puts them back, as a switch committing mid-request would.
+ */
+function liftFloor(srv: Server): { land(): void } {
+  const rows = srv.db
+    .prepare(
+      `SELECT * FROM e2ee_device_list_entries
+       WHERE user_id = ? AND substr(entry, 1, 5) = 'T1pEB'`
+    )
+    .all(USER) as Record<string, string | number>[];
+  expect(rows.length).toBeGreaterThan(0);
+  srv.db
+    .prepare(
+      `DELETE FROM e2ee_device_list_entries
+       WHERE user_id = ? AND substr(entry, 1, 5) = 'T1pEB'`
+    )
+    .run(USER);
+  return {
+    land() {
+      for (const row of rows) {
+        srv.db
+          .prepare(
+            `INSERT INTO e2ee_device_list_entries
+               (user_id, generation, sequence, entry, signature, entry_hash, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            row.user_id!,
+            row.generation!,
+            row.sequence!,
+            row.entry!,
+            row.signature!,
+            row.entry_hash!,
+            row.created_at!
+          );
+      }
+    }
+  };
+}
+
+/** Project-storage objects (`project-storage/…`) the bucket holds. */
+const storedProjectObjects = (srv: Server): string[] =>
+  [...srv.bucket.objects.keys()].filter((key) =>
+    key.startsWith('project-storage/')
+  );
 
 const createBody = () => ({
   name: 'New part',
@@ -397,5 +444,139 @@ describe('plaintext project creates after the post-quantum floor (#2618)', () =>
       }
       expect(projectCount(srv), label).toBe(before);
     }
+  });
+
+  it('writes no plaintext object for a create the floor refuses before its upload (#2622)', async () => {
+    // Re-check finding 1: the floor commits after the Worker's check but
+    // before the document is uploaded. Nothing readable may reach R2.
+    const { srv, account } = await classical();
+    const sourceId = await plaintextSource(srv);
+    await recordFloor(srv, account);
+    for (const [label, path, body] of plaintextCreates(sourceId)) {
+      const floor = liftFloor(srv);
+      const push = srv.statements.push.bind(srv.statements);
+      let armed = true;
+      srv.statements.push = (...sql: string[]) => {
+        if (
+          armed &&
+          sql.some((text) =>
+            text.includes('SELECT COUNT(*) AS project_count FROM projects')
+          )
+        ) {
+          armed = false;
+          floor.land();
+        }
+        return push(...sql);
+      };
+      const before = storedProjectObjects(srv);
+      vi.mocked(srv.bucket.put).mockClear();
+      try {
+        const response = await srv.call('POST', path, { user: USER, body });
+        const text = await response.text();
+        expect(armed, `${label}: the floor landed mid-request`).toBe(false);
+        expect(response.status, `${label}: ${text}`).toBe(409);
+        expect(JSON.parse(text), label).toMatchObject({
+          code: E2EE_PQ_ENCRYPTION_REQUIRED_CODE
+        });
+      } finally {
+        srv.statements.push = push;
+      }
+      expect(vi.mocked(srv.bucket.put).mock.calls, label).toEqual([]);
+      expect(storedProjectObjects(srv), label).toEqual(before);
+    }
+  });
+
+  it('leaves a refused upload pending until it is removed, even when its own delete fails (#2622)', async () => {
+    // Re-check finding 1: the floor commits while the document uploads, so
+    // the insert refuses it after the bytes are in R2. The write's own
+    // cleanup fails; the record the upload left makes the sweep remove it.
+    const { drainPendingObjects } =
+      await import('@openzcad/cloudflare-adapters');
+    const { srv, account } = await classical();
+    const sourceId = await plaintextSource(srv);
+    await recordFloor(srv, account);
+    for (const [label, path, body] of plaintextCreates(sourceId)) {
+      const floor = liftFloor(srv);
+      const before = storedProjectObjects(srv);
+      const { put, delete: remove } = srv.bucket;
+      srv.bucket.put = vi.fn(
+        async (key: string, value: ArrayBuffer | Uint8Array) => {
+          srv.bucket.objects.set(key, new Uint8Array(value).slice().buffer);
+          if (key.includes('/documents/')) floor.land();
+        }
+      );
+      srv.bucket.delete = vi.fn(async () => {
+        throw new Error('R2 is down');
+      });
+      try {
+        const response = await srv.call('POST', path, { user: USER, body });
+        const text = await response.text();
+        expect(response.status, `${label}: ${text}`).toBe(409);
+        expect(JSON.parse(text), label).toMatchObject({
+          code: E2EE_PQ_ENCRYPTION_REQUIRED_CODE
+        });
+      } finally {
+        srv.bucket.put = put;
+        srv.bucket.delete = remove;
+      }
+      const left = storedProjectObjects(srv).filter(
+        (key) => !before.includes(key)
+      );
+      expect(
+        left.length,
+        `${label}: its upload is still there`
+      ).toBeGreaterThan(0);
+      // The scheduled sweep, once the grace has passed.
+      srv.db.prepare('UPDATE r2_pending_objects SET created_at = 0').run();
+      await drainPendingObjects(
+        srv.env.DB as D1Database,
+        { 'project-storage': srv.bucket as never },
+        null,
+        { olderThanMs: 60 * 60 * 1000 }
+      );
+      expect(storedProjectObjects(srv), label).toEqual(before);
+    }
+  });
+
+  it('stores no preference the floor or a rotation overtook between its check and its write (#2622)', async () => {
+    // Re-check finding 3: a version 1 "off" passes the check just before
+    // the floor, which commits before the record is written.
+    const { srv, account } = await classical();
+    await recordFloor(srv, account);
+    const floor = liftFloor(srv);
+    const push = srv.statements.push.bind(srv.statements);
+    let armed = true;
+    srv.statements.push = (...sql: string[]) => {
+      if (
+        armed &&
+        sql.some((text) =>
+          text.includes('INSERT INTO e2ee_project_preferences')
+        )
+      ) {
+        armed = false;
+        floor.land();
+      }
+      return push(...sql);
+    };
+    try {
+      const write = await srv.call('PUT', PREFERENCES, {
+        user: USER,
+        body: preferenceBody(1, false)
+      });
+      expect(armed).toBe(false);
+      expect(write.status).toBe(409);
+      expect(await write.json()).toMatchObject({
+        code: PQ_PREFERENCE_KEY_STALE_CODE
+      });
+    } finally {
+      srv.statements.push = push;
+    }
+    expect(
+      srv.db
+        .prepare(
+          'SELECT COUNT(*) AS n FROM e2ee_project_preferences WHERE user_id = ?'
+        )
+        .get(USER)
+    ).toEqual({ n: 0 });
   });
 });

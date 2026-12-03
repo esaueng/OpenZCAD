@@ -995,6 +995,26 @@ describe('settings of a readable account', () => {
     expect(patches).toHaveLength(1);
   });
 
+  it('saves as before when the session read fails on a deployment without project encryption (#2622)', async () => {
+    // Refusing a plaintext create without the session (#2618) is the send
+    // gate's rule for new projects; it must not stop a settings save.
+    const full = privateSettings();
+    const patches: Record<string, unknown>[] = [];
+    vi.mocked(desktopFetch).mockImplementation(async (input, init) => {
+      if (input === '/api/session') return json({ error: 'down' }, 401);
+      if (input === '/api/e2ee/config') return json({ enabled: false });
+      if (input === '/api/settings' && init?.method === 'PATCH') {
+        const body = JSON.parse(init.body as string) as Record<string, unknown>;
+        patches.push(body);
+        return json(response(body.settings as AppSettings));
+      }
+      if (input === '/api/settings') return json(response(full));
+      return json({}, 404);
+    });
+    await api.updateSettings({ settings: full, expectedRevision: 1 });
+    expect(patches).toEqual([{ settings: full, expectedRevision: 1 }]);
+  });
+
   it('moves to sealing when the Worker says the account now encrypts', async () => {
     state.account = { accountKey: ACCOUNT_KEY };
     const full = privateSettings();

@@ -8142,6 +8142,13 @@ export class D1R2PersistenceService implements PersistenceService {
        * it, so its admission credits that head (migration 0049).
        */
       replacesHead?: boolean;
+      /**
+       * Runs once the objects to put are known and admitted, before the
+       * first put: it may record them, or refuse the write (#2622).
+       */
+      beforePut?: (
+        objects: readonly { key: string; bytes: number }[]
+      ) => Promise<void>;
     }
   ): Promise<ProjectStorageWrite> {
     const bucket = this.projectStorageBucket();
@@ -8254,6 +8261,13 @@ export class D1R2PersistenceService implements PersistenceService {
       }
     }
 
+    await options?.beforePut?.([
+      { key: objectKey, bytes: prepared.storedBytes },
+      ...missingAssets.map((asset) => ({
+        key: asset.objectKey,
+        bytes: asset.storedBytes
+      }))
+    ]);
     await Promise.all(
       missingAssets.map((asset) =>
         bucket.put(asset.objectKey, Uint8Array.from(asset.storedBody).buffer, {
@@ -8686,6 +8700,98 @@ export class D1R2PersistenceService implements PersistenceService {
     }
   }
 
+  /**
+   * ADR-024 stage (b), #2622: the objects of a guarded plaintext insert,
+   * recorded as pending (migration 0055) before each is put, each record
+   * admitted only while `guard` (the insert's own condition) holds. A
+   * switch that committed after the Worker's check refuses the write here,
+   * before anything readable reaches R2. One that commits during the
+   * upload refuses the insert, and the records left behind make the
+   * write's own cleanup (`discard`) or, failing that, the scheduled sweep
+   * remove the objects; `settle` drops them in the insert's batch, so only
+   * a committed insert clears them. Null while migration 0055 is not
+   * installed: the insert guard alone then refuses the row.
+   */
+  private async plaintextUploadRecords(
+    userId: UserId,
+    document: ProjectDocument,
+    guard: { sql: string; bindings: readonly unknown[] }
+  ): Promise<{
+    record(objects: readonly { key: string; bytes: number }[]): Promise<void>;
+    settle(): D1PreparedStatement[];
+    discard(): Promise<void>;
+  } | null> {
+    const db = this.env.DB!;
+    if (!(await isPendingObjectStorageReady(db))) return null;
+    const attempt = `plaintext_${crypto.randomUUID()}`;
+    const recorded: string[] = [];
+    // No users row for the owner (migration 0055 charges records to one):
+    // its admission held the guard, so the write goes on unrecorded, and
+    // the insert guard still refuses the row. Every signed-in account has
+    // one; this keeps rowless development accounts writing.
+    let unrecorded = false;
+    return {
+      record: async (objects) => {
+        for (const object of objects) {
+          if (unrecorded) return;
+          const admission = await recordPendingObject(db, {
+            key: object.key,
+            attempt,
+            projectId: document.projectId,
+            ownerUserId: userId,
+            bytes: object.bytes,
+            bucket: 'project-storage',
+            authority: { sql: guard.sql, binds: guard.bindings }
+          });
+          if (admission === 'recorded') {
+            recorded.push(object.key);
+            continue;
+          }
+          if (admission === 'owner-gone' && recorded.length === 0) {
+            unrecorded = true;
+            return;
+          }
+          await forgetPendingObjects(db, attempt, recorded);
+          recorded.length = 0;
+          if (admission === 'revoked') {
+            throw new PqEncryptionRequiredError();
+          }
+          throw new ProjectStorageCleanupPendingError();
+        }
+      },
+      settle: () =>
+        recorded.length
+          ? [
+              db
+                .prepare(
+                  `DELETE FROM r2_pending_objects WHERE attempt = ?
+                     AND object_key IN (SELECT value FROM json_each(?))`
+                )
+                .bind(attempt, JSON.stringify(recorded))
+            ]
+          : [],
+      discard: async () => {
+        const bucket = this.projectStorageBucket();
+        if (!recorded.length || !bucket) return;
+        try {
+          // Under a claim: a row naming a key (a committed write of the
+          // same content-addressed asset) keeps it.
+          const claim = await claimObjectKeysForDelete(db, recorded, {
+            pending: [attempt]
+          });
+          try {
+            const outcome = await claim.deleteObjects(bucket);
+            await forgetPendingObjects(db, attempt, [...outcome.deleted]);
+          } finally {
+            await claim.release();
+          }
+        } catch {
+          // Left pending: the scheduled sweep removes them.
+        }
+      }
+    };
+  }
+
   /** Writes a freshly built document into `projects` and summarizes the row. */
   private async insertProject(
     userId: UserId,
@@ -8737,7 +8843,19 @@ export class D1R2PersistenceService implements PersistenceService {
         ]
       : [];
     if (this.projectStorageBucket()) {
-      const write = await this.putProjectStorageObjects(document, { storage });
+      const pending = plaintextGuard
+        ? await this.plaintextUploadRecords(userId, document, plaintextGuard)
+        : null;
+      let write: ProjectStorageWrite;
+      try {
+        write = await this.putProjectStorageObjects(document, {
+          storage,
+          ...(pending ? { beforePut: pending.record } : {})
+        });
+      } catch (error) {
+        await pending?.discard();
+        throw error;
+      }
       const envelope = projectObjectEnvelope(document, write.objectId);
       captureInitialHead?.({
         documentJson: envelope,
@@ -8772,7 +8890,9 @@ export class D1R2PersistenceService implements PersistenceService {
             ),
           this.documentObjectInsert(document.projectId, write, 'committed'),
           ...this.projectAssetStatements(document.projectId, write),
-          ...adoptionStatements
+          ...adoptionStatements,
+          // Committed: its rows name the objects now (#2622).
+          ...(pending?.settle() ?? [])
         ]);
         // At least one: D1 counts trigger writes too (the project's
         // instance, migration 0056), and a refused guard inserts nothing.
@@ -8790,6 +8910,7 @@ export class D1R2PersistenceService implements PersistenceService {
           write
         );
         if (resolution.state !== 'committed') {
+          await pending?.discard();
           if (resolution.state === 'unknown') {
             throw new ProjectObjectStorageError(
               'Cloud project save outcome could not be verified.'

@@ -226,11 +226,19 @@ function offUnderKey(
  * the guard its insert carries (`plaintextInsertGuard`). A classical
  * account may. One past its floor (in any generation) may only while its
  * stored "Encrypt new projects" record is an "off" that names the current
- * post-floor account key (version 2): the Worker cannot verify the MAC,
- * but an honest browser names the key it MACs with, and a tab holding K₁
- * or a key a rotation replaced names that one. Read from the current
- * identity generation only, so pruning a replaced identity's entries
- * changes nothing. Callers check `isE2eeProjectPreferenceStorageReady`.
+ * post-floor account key (version 2). Read from the current identity
+ * generation only, so pruning a replaced identity's entries changes
+ * nothing. Callers check `isE2eeProjectPreferenceStorageReady`.
+ *
+ * Not authorization. The Worker never holds the account key, so it cannot
+ * verify the record's MAC: the key a record names is its writer's claim,
+ * and a session without the key could store an "off" naming the current
+ * one. This is a backstop against honest clients racing (a tab still
+ * holding K₁, a floor or rotation landing mid-request). What keeps a
+ * project from being created in plaintext against the user's choice is
+ * the user's own browsers, which verify the MAC and honour only an "off"
+ * the current post-floor key verifies; the Worker refuses only what an
+ * honest but stale client would send.
  */
 export async function plaintextCreationFloor(
   db: D1Database,
@@ -275,22 +283,36 @@ export async function plaintextCreationFloor(
  * The preference write rule after the floor (#2618): a record stored once
  * the account has switched names the current post-floor key; before the
  * floor, none names a key (classical records stay version 1). Answers the
- * refusal, or null to store it.
+ * refusal, or the condition the write carries in its own statement
+ * (#2622), so a floor or rotation that commits between this check and the
+ * write still stores nothing: before the floor, that none has landed; after
+ * it, that the current identity's device list has not moved (the key the
+ * record names is still the current one). Like `plaintextCreationFloor`,
+ * a backstop against stale honest clients, not authorization: the Worker
+ * cannot check that the named key made the MAC.
  */
-export async function preferenceRecordRefusal(
+export async function preferenceRecordAdmission(
   db: D1Database,
   userId: string,
   accountKey: { generation: number; keySequence: number } | undefined
-): Promise<{ status: number; code: string; message: string } | null> {
+): Promise<
+  | {
+      readonly refusal: { status: number; code: string; message: string };
+    }
+  | { readonly guard: { sql: string; binds: unknown[] } }
+> {
+  const past = pastFloorSql(userId);
   if (!(await accountPastFloor(db, userId))) {
     return accountKey
       ? {
-          status: 400,
-          code: 'E2EE_REQUEST_INVALID',
-          message:
-            'A preference record names its account key only after the post-quantum switch.'
+          refusal: {
+            status: 400,
+            code: 'E2EE_REQUEST_INVALID',
+            message:
+              'A preference record names its account key only after the post-quantum switch.'
+          }
         }
-      : null;
+      : { guard: { sql: `NOT ${past.sql}`, binds: [...past.binds] } };
   }
   const state = await pqAccountKeyState(db, userId);
   if (
@@ -300,15 +322,31 @@ export async function preferenceRecordRefusal(
     accountKey.generation === state.generation &&
     accountKey.keySequence === state.keySequence
   ) {
-    return null;
+    return {
+      guard: {
+        sql: `((SELECT MAX(sequence) FROM e2ee_device_list_entries
+                WHERE user_id = ? AND generation = ?) = ?
+              AND NOT EXISTS (SELECT 1 FROM e2ee_device_list_entries
+                              WHERE user_id = ? AND generation > ?))`,
+        binds: [
+          userId,
+          state.generation,
+          state.headSequence,
+          userId,
+          state.generation
+        ]
+      }
+    };
   }
-  return {
-    status: 409,
-    code: PQ_PREFERENCE_KEY_STALE_CODE,
-    message:
-      'This setting was saved with an account key that is no longer current. Reload, then choose it again.'
-  };
+  return { refusal: STALE_PREFERENCE_KEY };
 }
+
+const STALE_PREFERENCE_KEY = {
+  status: 409,
+  code: PQ_PREFERENCE_KEY_STALE_CODE,
+  message:
+    'This setting was saved with an account key that is no longer current. Reload, then choose it again.'
+} as const;
 
 // --- Seal 2 deliveries -----------------------------------------------------
 

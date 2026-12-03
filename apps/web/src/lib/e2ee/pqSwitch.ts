@@ -33,6 +33,7 @@
 
 import {
   accountKeyCommitment,
+  accountKeySequence,
   accountKeySequences,
   deviceListEntryHash,
   exportPrivateKey,
@@ -1350,9 +1351,19 @@ export async function commitPqSwitch(
         await exportPrivateKey(keys.encryption.privateKey),
         false
       );
+      // K₂ as the floor entry introduced it: the reloaded list may already
+      // show a later rotation (K₃), whose commitment and key sequence do not
+      // name the bytes this switch staged (#2622).
+      const floorAt = list.entries.findIndex(
+        ({ entry }) => entry.sequence === staged.entry.sequence
+      );
+      const k2Id = {
+        generation: account.generation,
+        keySequence: accountKeySequence(list, floorAt)
+      };
       const cachedK2: UnlockedAccount = {
         generation: account.generation,
-        commitment: toHex(list.head.accountKeyCommitment),
+        commitment: toHex(staged.entry.accountKeyCommitment),
         accountKey: new Uint8Array(keys.accountKey),
         encryptionPrivateKey
       };
@@ -1380,10 +1391,7 @@ export async function commitPqSwitch(
         keys.previousKey,
         keys.accountKey,
         options.preferences,
-        {
-          generation: account.generation,
-          keySequence: accountKeySequences(list).at(-1)!
-        }
+        k2Id
       );
       const summary = summaryOf(account, keys, staged);
       // The reload reopens K₂ from this device's Seal 2 record: only while

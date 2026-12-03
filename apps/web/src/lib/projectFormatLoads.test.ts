@@ -868,8 +868,9 @@ describe('a switched account without its keys (ADR-024 stage (b))', () => {
         if (input === '/api/e2ee/project-preferences') return failed();
         return json({ project: { projectId: 'proj_plain' } }, 201);
       });
+      // The send gate refuses each one: nothing names the account (#2622
+      // keeps a settings save, which asks the same question, working).
       const refused = { code: 'E2EE_PREFERENCE_UNVERIFIED' };
-      await expect(encryptsNewProjects()).rejects.toMatchObject(refused);
       await expect(
         api.createProject({
           name: 'Secret',
@@ -906,8 +907,9 @@ describe('a switched account without its keys (ADR-024 stage (b))', () => {
       }
       return json({ project: { projectId: 'proj_plain' } }, 201);
     });
+    // The send gate refuses it (a settings save, which asks the same
+    // question, still goes out: #2622).
     const refused = { code: 'E2EE_PREFERENCE_UNVERIFIED' };
-    await expect(encryptsNewProjects()).rejects.toMatchObject(refused);
     await expect(
       api.createProject({
         name: 'Plain',

@@ -36,11 +36,42 @@ import {
   pqPublicKeyHash,
   signPqKeyAnnouncement
 } from '@openzcad/crypto/post-quantum';
+import type * as PostQuantum from '@openzcad/crypto/post-quantum';
 import type {
   E2eeAccountResponse,
   E2eeAppendDeviceListRequest
 } from '@openzcad/shared';
 import { admitDevelopmentE2eeWrite } from '../apps/web/worker/e2eeWriteAuthorization';
+
+/**
+ * #2622 review: a later rotation (K₃) the floor append's reload already
+ * shows. One-shot: the next verified list that carries a floor gains a
+ * following entry that commits to another key.
+ */
+const laterRotation = vi.hoisted(() => ({ armed: false }));
+vi.mock('@openzcad/crypto/post-quantum', async (importOriginal) => {
+  const actual = await importOriginal<typeof PostQuantum>();
+  return {
+    ...actual,
+    verifyPqDeviceList: async (
+      ...args: Parameters<typeof actual.verifyPqDeviceList>
+    ) => {
+      const list = await actual.verifyPqDeviceList(...args);
+      if (!laterRotation.armed || !list.floor) return list;
+      laterRotation.armed = false;
+      const last = list.entries.at(-1)!;
+      const k3 = {
+        ...last,
+        entry: {
+          ...last.entry,
+          sequence: last.entry.sequence + 1,
+          accountKeyCommitment: new Uint8Array(32).fill(3)
+        }
+      };
+      return { ...list, entries: [...list.entries, k3], head: k3.entry };
+    }
+  };
+});
 import { handleE2eeRequest } from '../apps/web/worker/e2ee';
 import {
   addPasskey,
@@ -1705,8 +1736,18 @@ describe('the "Encrypt new projects" record across key rotations', () => {
     const f = await fixture();
     const prefs = preferenceServer();
     await choose(prefs, false);
-    await commit(f, {
+    const committed = await commit(f, {
       preferences: { api: prefs.api, pins: memoryPreferencePins() }
+    });
+    // Version 2, naming K₂: the floor entry introduces it (#2618).
+    expect(
+      decodeProjectPreferences(fromBase64Url(prefs.stored()!.record))
+    ).toMatchObject({
+      encryptNewProjects: false,
+      accountKey: {
+        generation: f.account.generation,
+        keySequence: committed.floorSequence
+      }
     });
     // K₂ alone verifies it: no older key is needed.
     expect(
@@ -1720,6 +1761,42 @@ describe('the "Encrypt new projects" record across key rotations', () => {
       kind: 'verified',
       encryptNewProjects: false,
       sequence: 2
+    });
+  });
+
+  it('names K₂, which MACs it, when the reload after the floor already shows a later key (#2622)', async () => {
+    const f = await fixture();
+    const prefs = preferenceServer();
+    await choose(prefs, false);
+    const floorSequence = f.account.list.head.sequence + 1;
+    // Once the floor append has committed, the list the switch reloads
+    // already shows a later rotation to K₃.
+    const ctx: E2eeContext = {
+      ...f.laptop,
+      api: {
+        ...f.laptop.api,
+        appendDeviceList: async (input) => {
+          const response = await f.laptop.api.appendDeviceList(input);
+          laterRotation.armed = true;
+          return response;
+        }
+      }
+    };
+    // The page then holds a list this test made up: what follows the
+    // reseal may refuse it, which is not what this test is about.
+    await commit(f, {
+      ctx,
+      preferences: { api: prefs.api, pins: memoryPreferencePins() }
+    }).catch(() => undefined);
+    expect(laterRotation.armed).toBe(false);
+    expect(
+      decodeProjectPreferences(fromBase64Url(prefs.stored()!.record))
+    ).toMatchObject({
+      encryptNewProjects: false,
+      accountKey: {
+        generation: f.account.generation,
+        keySequence: floorSequence
+      }
     });
   });
 

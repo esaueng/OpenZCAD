@@ -12,7 +12,10 @@ current post-floor key. It stores a plaintext create, adoption or copy for
 a switched account only while its stored "off" names that key (409
 `E2EE_PQ_ENCRYPTION_REQUIRED` otherwise), whatever the rollout flags say,
 and the insert carries the same condition, so a floor committed after the
-check still refuses it (no migration). The browser sends no plaintext
+check still refuses it. Its R2 upload is recorded pending under that
+condition first (migration 0055's records), so a refused create writes no
+object or leaves one the sweep removes; the preference write carries its
+key rule the same way (no migration). The browser sends no plaintext
 create without a readable session, re-checks the floor at the send gate
 (`projectWriteGate.ts`, desktop name-only creates included) and counts
 only a key-naming "off". Regression: `test/e2ee-pq-plaintext-create.test.ts`,
