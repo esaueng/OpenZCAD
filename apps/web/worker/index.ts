@@ -304,6 +304,7 @@ import {
 } from './shareLinkNames';
 import {
   SESSION_COOKIE_NAME,
+  iosAppAttestPolicy,
   sessionWriteCredential
 } from './sessionCredentials';
 import {
@@ -2629,13 +2630,19 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     }
     if (!answer) {
       return json(
-        await readAssistantDataConsentWithTicket(env.DB, userId, credential)
+        await readAssistantDataConsentWithTicket(
+          env.DB,
+          userId,
+          credential,
+          iosAppAttestPolicy(env)
+        )
       );
     }
     const written = await writeAssistantDataConsent(
       env.DB,
       userId,
       credential,
+      iosAppAttestPolicy(env),
       answer
     );
     if (written.ok) return json(written.record);

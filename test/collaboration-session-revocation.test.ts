@@ -86,9 +86,14 @@ const hash = (token: string) =>
 interface Fixture {
   db: DatabaseSync;
   room: ProjectCollaborationRoom;
+  /** The room's environment; changes reach its next session check. */
+  env: Record<string, unknown>;
   /** Liveness reads the room made. */
   livenessReads(): number;
 }
+
+/** The App ID the iOS app is attested for in these rooms. */
+const IOS_APP_ID = 'ABCDE12345.app.openzcad.test';
 
 function fixture(
   options: { encrypted?: boolean; development?: boolean } = {}
@@ -103,7 +108,8 @@ function fixture(
     'INSERT INTO projects (id, user_id, name, document_json, updated_at) VALUES (?, ?, ?, ?, ?)'
   ).run(PROJECT, OWNER, 'Session room', '{}', '2026-12-01');
   let reads = 0;
-  const env = {
+  const env: Record<string, unknown> = {
+    IOS_APP_ATTEST_APP_ID: IOS_APP_ID,
     ...(options.development
       ? { ENVIRONMENT: 'development', AUTH_MODE: 'development' }
       : { ENVIRONMENT: 'production', AUTH_MODE: 'email' }),
@@ -125,7 +131,7 @@ function fixture(
     options.encrypted ? fakeE2eeAccount(PROJECT) : null
   );
   context.activate(room);
-  return { db, room, livenessReads: () => reads };
+  return { db, room, env, livenessReads: () => reads };
 }
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -148,6 +154,29 @@ function desktopToken(db: DatabaseSync, token: string): string {
     OWNER,
     nowSeconds(),
     nowSeconds() + 3600
+  );
+  return `desktop_access_tokens:${hash(token)}`;
+}
+
+/** An `openzcad-ios` token bound to a production App Attest key. */
+function iosToken(db: DatabaseSync, token: string): string {
+  db.prepare(
+    `INSERT INTO ios_app_attest_keys
+      (key_id, app_id, public_key, environment, sign_count, created_at, last_used_at)
+     VALUES (?, ?, 'cHVibGlj', 'production', 0, ?, ?)`
+  ).run(`key_${token}`, IOS_APP_ID, nowSeconds(), nowSeconds());
+  db.prepare(
+    `INSERT INTO desktop_access_tokens
+      (token_hash, session_id, user_id, client_id, created_at, expires_at,
+       app_attest_key_id)
+     VALUES (?, ?, ?, 'openzcad-ios', ?, ?, ?)`
+  ).run(
+    hash(token),
+    `session_${token}`,
+    OWNER,
+    nowSeconds(),
+    nowSeconds() + 3600,
+    `key_${token}`
   );
   return `desktop_access_tokens:${hash(token)}`;
 }
@@ -666,5 +695,42 @@ describe('queued work re-checks the session when it runs', () => {
 
     expect(socket.closed).toBeNull();
     expect(types(socket)).toContain('e2ee-state');
+  });
+});
+
+describe('iOS tokens stay live only under the App Attest policy', () => {
+  it('refuses an iOS ticket once the policy no longer accepts its key, and keeps macOS tickets', async () => {
+    const { db, room, env } = fixture();
+    const ios = await issueTicket(room, iosToken(db, 'ios-token'));
+    const mac = await issueTicket(room, desktopToken(db, 'mac-token'));
+    // The deployment moved to another App ID.
+    env.IOS_APP_ATTEST_APP_ID = 'ZYXWV54321.app.openzcad.other';
+
+    expect((await redeem(room, ios)).status).toBe(401);
+    expect((await redeem(room, mac)).status).toBe(101);
+  });
+
+  it('opens an iOS ticket whose key the policy accepts', async () => {
+    const { db, room } = fixture();
+    const ticket = await issueTicket(room, iosToken(db, 'ios-token'));
+    expect((await redeem(room, ticket)).status).toBe(101);
+  });
+
+  it('closes an open iOS socket when the policy stops accepting its key, and keeps macOS sockets', async () => {
+    const { db, room, env } = fixture();
+    const ios = await openDirect(room, iosToken(db, 'ios-token'), 'client_ios');
+    const mac = await openDirect(
+      room,
+      desktopToken(db, 'mac-token'),
+      'client_mac'
+    );
+    expect(ios.closed).toBeNull();
+    delete env.IOS_APP_ATTEST_APP_ID;
+    advance(RECHECK_MS + 1);
+
+    await ios.receive(presence('client_ios'));
+    await mac.receive(presence('client_mac'));
+    expect(ios.closed).toEqual(ended);
+    expect(mac.closed).toBeNull();
   });
 });

@@ -191,7 +191,9 @@ export function sessionHashWriteAuthorization(
  * (`unixepoch()`), never a time sampled in JavaScript beforehand: a
  * request that stalls between its checks and its write cannot carry an
  * earlier "now" past the credential's expiry. Erasure, sign-out and
- * desktop revocation remove it as for every E2EE write. For a single
+ * desktop revocation remove it as for every E2EE write, and an
+ * `openzcad-ios` token counts only while its App Attest key is one
+ * `iosPolicy` accepts ({@link iosAttestedSql}, as for writes). For a single
  * statement; a multi-statement batch whose statements must agree on one
  * instant uses {@link sessionHashWriteAuthorization} instead.
  */
@@ -200,22 +202,28 @@ export function liveCredentialSql(
     table: 'auth_sessions' | 'desktop_access_tokens';
     tokenHash: string;
   },
-  userId: string
-): { sql: string; binds: string[] } {
+  userId: string,
+  iosPolicy: IosAppAttestPolicy | null
+): { sql: string; binds: unknown[] } {
+  const ios =
+    credential.table === 'desktop_access_tokens'
+      ? iosAttestedSql(iosPolicy)
+      : { sql: '', binds: [] };
   return {
     sql: `NOT EXISTS (SELECT 1 FROM account_erasure_requests WHERE user_id = ?)
       AND EXISTS (SELECT 1 FROM ${credential.table}
         WHERE token_hash = ? AND user_id = ? AND expires_at >= unixepoch()
-        ${credential.table === 'desktop_access_tokens' ? `AND revoked_at IS NULL AND client_id IN (${NATIVE_CLIENT_SQL_LIST})` : ''})`,
-    binds: [userId, credential.tokenHash, userId]
+        ${credential.table === 'desktop_access_tokens' ? `AND revoked_at IS NULL AND client_id IN (${NATIVE_CLIENT_SQL_LIST})` : ''}
+        ${ios.sql})`,
+    binds: [userId, credential.tokenHash, userId, ...ios.binds]
   };
 }
 
 /**
  * Whether a collaboration socket's or ticket's admitting session is still
  * live (the room's `sessionLive` seam): {@link liveCredentialSql} on its
- * own, so the room ends a socket on exactly the conditions that stop its
- * encrypted writes. Any native-client policy added there applies here too.
+ * own, iOS App Attest policy included, so the room ends a socket on
+ * exactly the conditions that stop its encrypted writes.
  */
 export async function credentialIsLive(
   db: D1Database,
@@ -223,9 +231,10 @@ export async function credentialIsLive(
     table: 'auth_sessions' | 'desktop_access_tokens';
     tokenHash: string;
   },
-  userId: string
+  userId: string,
+  iosPolicy: IosAppAttestPolicy | null
 ): Promise<boolean> {
-  const live = liveCredentialSql(credential, userId);
+  const live = liveCredentialSql(credential, userId, iosPolicy);
   const row = await db
     .prepare(`SELECT 1 AS live WHERE ${live.sql}`)
     .bind(...live.binds)

@@ -50,9 +50,10 @@ export class ProjectCollaborationRoom extends AdapterProjectCollaborationRoom {
 
   /**
    * A socket's or ticket's admitting session, judged by the predicate that
-   * fences encrypted writes, so sign-out, expiry, token revocation and
-   * erasure end collaboration sockets for plaintext and encrypted projects
-   * alike. Without D1 no session is live.
+   * fences encrypted writes, so sign-out, expiry, token revocation, erasure
+   * and an iOS key the App Attest policy no longer accepts end
+   * collaboration sockets for plaintext and encrypted projects alike.
+   * Without D1 no session is live.
    */
   protected override sessionLive(
     env: CloudflareEnv,
@@ -60,7 +61,7 @@ export class ProjectCollaborationRoom extends AdapterProjectCollaborationRoom {
     userId: string
   ): Promise<boolean> {
     return env.DB
-      ? credentialIsLive(env.DB, credential, userId)
+      ? credentialIsLive(env.DB, credential, userId, iosAppAttestPolicy(env))
       : Promise.resolve(false);
   }
 }

@@ -59,7 +59,11 @@ import {
 } from '@openzcad/shared';
 import { assertAccountNotErasing } from './accountDeletion';
 import { liveCredentialSql } from './e2eeWriteAuthorization';
-import { sha256, type SessionWriteCredential } from './sessionCredentials';
+import {
+  sha256,
+  type IosAppAttestPolicy,
+  type SessionWriteCredential
+} from './sessionCredentials';
 import { HttpError } from './validation';
 
 export const ASSISTANT_DATA_CONSENT_ROUTE =
@@ -235,9 +239,13 @@ function ticketBinding(
  * database's clock. Development authentication has no session row and
  * falls back to the account's users row.
  */
-function liveSql(credential: SessionWriteCredential | null, userId: UserId) {
+function liveSql(
+  credential: SessionWriteCredential | null,
+  userId: UserId,
+  iosPolicy: IosAppAttestPolicy | null
+) {
   return credential
-    ? liveCredentialSql(credential, userId)
+    ? liveCredentialSql(credential, userId, iosPolicy)
     : {
         sql: `NOT EXISTS (SELECT 1 FROM account_erasure_requests WHERE user_id = ?)
           AND EXISTS (SELECT 1 FROM users WHERE id = ?)`,
@@ -265,11 +273,12 @@ export async function issueAssistantDataConsentTicket(
   db: D1Database,
   userId: UserId,
   credential: SessionWriteCredential | null,
+  iosPolicy: IosAppAttestPolicy | null,
   revision: number
 ): Promise<string | null> {
   const ticket = newTicket();
   const binding = ticketBinding(credential);
-  const live = liveSql(credential, userId);
+  const live = liveSql(credential, userId, iosPolicy);
   const [, inserted] = await db.batch([
     db
       .prepare(
@@ -315,7 +324,8 @@ export async function issueAssistantDataConsentTicket(
 export async function readAssistantDataConsentWithTicket(
   db: D1Database | undefined,
   userId: UserId,
-  credential: SessionWriteCredential | null
+  credential: SessionWriteCredential | null,
+  iosPolicy: IosAppAttestPolicy | null
 ): Promise<AssistantDataConsentTicketedRecord> {
   const record = await readAssistantDataConsent(db, userId);
   if (!db || !(await isAssistantDataConsentStorageReady(db))) return record;
@@ -323,6 +333,7 @@ export async function readAssistantDataConsentWithTicket(
     db,
     userId,
     credential,
+    iosPolicy,
     record.revision
   );
   return ticket ? { ...record, ticket } : record;
@@ -402,6 +413,7 @@ export async function writeAssistantDataConsent(
   db: D1Database | undefined,
   userId: UserId,
   credential: SessionWriteCredential | null,
+  iosPolicy: IosAppAttestPolicy | null,
   request: UpdateAssistantDataConsentRequest,
   now = Date.now()
 ): Promise<AssistantDataConsentWrite> {
@@ -416,6 +428,7 @@ export async function writeAssistantDataConsent(
       db,
       userId,
       credential,
+      iosPolicy,
       request.ticket,
       now
     );
@@ -442,7 +455,7 @@ export async function writeAssistantDataConsent(
   // the authenticating session's own row. Profile deletion keeps the users
   // row, and full deletion's users row comes back with the same id when
   // the email signs in again, so neither is enough on its own.
-  const live = liveSql(credential, userId);
+  const live = liveSql(credential, userId, iosPolicy);
   // One transaction: why nothing was written is read from the same state
   // the write saw, before the ticket is used up. Stored against the
   // current copy, which the answer must have named.
@@ -501,6 +514,7 @@ export async function writeAssistantDataConsent(
       db,
       userId,
       credential,
+      iosPolicy,
       revision
     ).catch(() => null);
     return { ok: true, record: next ? { ...record, ticket: next } : record };
@@ -520,7 +534,12 @@ export async function writeAssistantDataConsent(
   return {
     ok: false,
     reason: 'conflict',
-    current: await readAssistantDataConsentWithTicket(db, userId, credential)
+    current: await readAssistantDataConsentWithTicket(
+      db,
+      userId,
+      credential,
+      iosPolicy
+    )
   };
 }
 
@@ -576,10 +595,11 @@ async function writeAssistantDataDecline(
   db: D1Database,
   userId: UserId,
   credential: SessionWriteCredential | null,
+  iosPolicy: IosAppAttestPolicy | null,
   presentedTicket: string | undefined,
   now: number
 ): Promise<AssistantDataConsentWrite> {
-  const live = liveSql(credential, userId);
+  const live = liveSql(credential, userId, iosPolicy);
   const binding = ticketBinding(credential);
   // The record exists, or this credential's own ticket for the
   // never-answered account is presented, unused and unexpired.
@@ -667,6 +687,7 @@ async function writeAssistantDataDecline(
     db,
     userId,
     credential,
+    iosPolicy,
     record.revision
   ).catch(() => null);
   return { ok: true, record: next ? { ...record, ticket: next } : record };
