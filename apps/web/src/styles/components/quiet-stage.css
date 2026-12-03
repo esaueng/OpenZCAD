@@ -1406,28 +1406,30 @@
   bottom: var(--lane-base);
 }
 
-/* The first-run tour card sits in the lane's bottom-left corner, 296px wide,
-   and hid the status toast and the Undo toast's start behind it. Where the
-   viewport has the room, the notice rows start after the card; where it
-   does not, the card lifts above the tallest stack the lane can build (56
-   base + 70 activity pill + 34 toast, and 20 to spare). */
-@container viewer-area (min-width: 1240px) {
-  .workspace.column-layout
-    .viewer-area:has(.workspace-tour)
-    :is(.workspace-toast, .activity-lane, .toast) {
-    --notice-start: max(
-      var(--lane-inset),
-      calc(var(--tour-left) + 296px + 12px)
-    );
-  }
-}
+/* The modeling guide's card stands at the stage's left, and in the lane's
+   corner it hid the status toast and the Undo toast's start behind it.
+   Where the viewport had the room the notice rows used to start after the
+   card instead, which pushed the toasts and the import's progress off the
+   search bar's centre line (owner review). At every width now the card
+   stands above the tallest stack the lane can build over its foot, and the
+   notices keep the centre: the status row (the 58px activity pill, 70 with
+   its gap) and the Undo toast's 34px, with 20 to spare, 180px over the bare
+   bar. A pill or a refusal that wraps publishes its real height
+   (ActivityPill, WorkspaceReadout), and the card rises by it: an import's
+   "Not imported" pill wraps to 108px, and with an Undo over it the stack
+   reached the card at a fixed 180px. The foot is the lane's (--lane-base),
+   so a notice standing on a card over the search bar (a refusal's Keep and
+   Why?, the section note's Turn off section) lifts the card with it. */
+.workspace.column-layout .workspace-tour {
+  /* A phone places the card itself (phone-stage.css) and sets it to 0. */
+  --tour-notice-room: max(
+    124px,
+    calc(var(--activity-pill-live-h, 0px) + 66px),
+    calc(var(--workspace-toast-live-h, 0px) + 66px)
+  );
+  --tour-bottom: calc(var(--lane-base) + var(--tour-notice-room));
 
-@container viewer-area (max-width: 1239px) {
-  .workspace.column-layout .workspace-tour {
-    --tour-bottom: 180px;
-
-    bottom: var(--tour-bottom);
-  }
+  bottom: var(--tour-bottom);
 }
 
 .workspace.column-layout .sketch-grid-indicator {
@@ -1443,44 +1445,55 @@
   z-index: calc(var(--z-inspector-float) + 2);
 }
 
+/* The Tools drawer opens beside the rail, over the card's corner: at
+   1280 × 550 the two-column drawer stood over the card's Next. The card
+   moves past it, by the drawer's width, as the empty stage's invitation
+   does (stage-empty.css: 236px for the catalogue, 400px in a short window
+   where it takes two columns, 196px for the short list), and narrows
+   rather than run under the right dock. A phone's drawer lies across the
+   whole stage and is put away to use it, so nothing moves there. */
+@media (min-width: 721px) {
+  .workspace:has(.command-flyout.is-advanced) .workspace-tour {
+    --tour-drawer-w: 236px;
+  }
+
+  .workspace:has(.command-flyout.is-simple) .workspace-tour {
+    --tour-drawer-w: 196px;
+  }
+
+  .workspace.column-layout:has(.command-flyout) .workspace-tour {
+    --tour-drawer-left: max(
+      var(--tour-left),
+      calc(var(--lane-inset) + var(--tour-drawer-w, 0px))
+    );
+
+    left: var(--tour-drawer-left);
+    max-width: max(
+      220px,
+      calc(100% - var(--tour-drawer-left) - var(--lane-right))
+    );
+  }
+}
+
+@media (min-width: 721px) and (max-height: 600px) {
+  .workspace:has(.command-flyout.is-advanced) .workspace-tour {
+    --tour-drawer-w: 400px;
+  }
+}
+
 /* An in-place command's bar (Box, Fillet) stands at the stage's foot, over
    the corner the card keeps: it covered the card's Next on a desktop and
    the whole folded card on a phone. The card stays up through the command
    now (#1947), so it stands above the bar, by the height the bar
-   publishes (WorkspaceReadout). */
+   publishes (WorkspaceReadout). The notices stand on the bar then, so on
+   a wider stage the card keeps their room above it too. */
 .workspace.column-layout .viewer-area:has(.in-place-command) .workspace-tour {
   --tour-bottom: calc(
-    var(--lane-base) + var(--in-place-command-h, 38px) + var(--island-gap)
+    var(--lane-base) + var(--in-place-command-h, 38px) + var(--island-gap) +
+      var(--tour-notice-room, 0px)
   );
 
   bottom: var(--tour-bottom);
-}
-
-/* A notice in the guidance row (a refusal's Keep and Why?, the section
-   note's Turn off section) stands on a card over the search bar, and wider
-   than the bar it rose into the corner the card keeps: at 1280 × 800 the
-   folded guide stood over Turn off section's first letters. The guide
-   stands above the row, by the foot the row publishes (--lane-base), and
-   where it already stands higher it stays. Under 1240px it keeps the
-   notice stack's room above that foot (70 activity pill + 34 toast + 20),
-   as its 180px does over the bare bar. An upright touch phone places the
-   card in phone-stage.css, and its compact sheet carries the notice. */
-@media (pointer: fine), (min-width: 521px) {
-  .workspace.column-layout
-    .viewer-area:has(.command-bar-lane .workspace-notice)
-    .workspace-tour {
-    bottom: max(var(--tour-bottom, 60px), var(--lane-base));
-  }
-}
-
-@container viewer-area (max-width: 1239px) {
-  @media (pointer: fine), (min-width: 521px) {
-    .workspace.column-layout
-      .viewer-area:has(.command-bar-lane .workspace-notice)
-      .workspace-tour {
-      bottom: max(var(--tour-bottom, 180px), calc(var(--lane-base) + 124px));
-    }
-  }
 }
 
 /* A command's Options open up from the bar's left edge, the corner the
@@ -3916,6 +3929,7 @@ button.command-rail.is-suggested {
   --stage-foot-claim: initial;
   --tour-bottom: initial;
   --tour-lane-bottom: initial;
+  --tour-notice-room: initial;
   --workspace-guidance-h: initial;
   --workspace-toast-live-h: initial;
   --workspace-tour-claim: initial;

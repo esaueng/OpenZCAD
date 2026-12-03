@@ -473,6 +473,7 @@
 @media (pointer: coarse) and (max-width: 520px) and (min-height: 541px) and (max-height: 620px) {
   .workspace.column-layout .workspace-tour {
     --tour-bottom: var(--lane-base);
+    --tour-notice-room: 0px;
 
     left: calc(var(--column-w) + var(--island-gap) * 2);
     right: var(--island-gap);
@@ -482,23 +483,8 @@
     padding: var(--sp-2) var(--sp-3);
   }
 
-  .workspace-tour-head {
-    gap: var(--sp-1);
-  }
-
-  /* 186px of card at 320px: the title gives way, never Skip, which ran
-     off the screen. */
-  .workspace-tour-head > span:not([class]) {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .workspace-tour-progress {
-    display: none;
-  }
+  /* 186px of card at 320px: the label gives way (tour.css), never Close,
+     which ran off the screen. */
 
   /* Lifted, a notice stands over the rails it may cross, and never higher
      than the stage's top: over a card that fills the stage there is no
@@ -557,23 +543,12 @@
     right: var(--lane-end);
     width: auto;
     max-width: none;
+    --tour-notice-room: 0px;
     --tour-bottom: 190px;
     bottom: var(--tour-bottom);
     padding: var(--sp-2) var(--sp-3);
   }
 
-  /* 44 px controls either side leave the title no room beside the dots,
-     and it broke over two lines; the count says the same as the dots. */
-  .workspace-tour-head {
-    gap: var(--sp-1);
-  }
-
-  .workspace-tour-head > span:not([class]) {
-    flex: 1;
-    white-space: nowrap;
-  }
-
-  .workspace-tour-progress {
-    display: none;
-  }
+  /* 44 px controls either side of the label leave it one line, which
+     gives way rather than wrapping (tour.css). */
 }

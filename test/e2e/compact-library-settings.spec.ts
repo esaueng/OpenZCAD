@@ -629,7 +629,16 @@ for (const size of SIZES) {
     await openCompactLibrary(page, { workspaceTour: true });
     await newProject(page, 'Guide part');
     const guide = page.getByRole('region', { name: 'Modeling guide' });
+    // It waits for the first shape; the empty stage invites that.
+    await expect(guide).toHaveCount(0);
+    await runCommand(page, 'Box');
+    await expect(
+      page.getByRole('button', { name: 'Undo', exact: true })
+    ).toBeEnabled();
     await expect(guide).toBeVisible({ timeout: 30_000 });
+    await expect(guide.locator('.workspace-tour-label')).toHaveText(
+      'Select to edit'
+    );
     await expectOnScreen(page, guide);
     await guide.getByRole('button', { name: 'Expand modeling guide' }).tap();
     await settled(page);
@@ -651,7 +660,7 @@ for (const size of SIZES) {
       expect(overlap, selector).toBe(false);
     }
     await expectTouchSized(page, '.workspace-tour');
-    await guide.getByRole('button', { name: 'Skip the tour' }).tap();
+    await guide.getByRole('button', { name: 'Close modeling guide' }).tap();
     await expect(guide).toHaveCount(0);
 
     await page.getByRole('button', { name: 'More', exact: true }).tap();

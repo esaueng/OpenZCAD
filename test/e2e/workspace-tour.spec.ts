@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import type { Locator } from '@playwright/test';
 import {
   createPrimitiveInPlace,
@@ -6,6 +7,7 @@ import {
   expect,
   createProject,
   MODEL_ONLY,
+  seedDismissedWorkspaceTour,
   modelPanel,
   stubApi,
   waitForStillViewport,
@@ -23,16 +25,19 @@ test(
     });
     await createProject(page, 'Tour Part');
 
+    // The empty stage's invitation is the first step: the guide waits for
+    // a shape instead of repeating it over the stage, and rings no rail.
     const tour = page.locator('.workspace-tour');
-    await expect(tour).toBeVisible();
-    await expect(tour).toContainText('Create your first feature');
-    // The step outlines the chrome it talks about.
-    await expect(page.locator('.tool-palette')).toHaveClass(/tour-target/);
+    await expect(page.locator('.stage-empty')).toBeVisible();
+    await expect(tour).toHaveCount(0);
+    await expect(page.locator('.tour-target')).toHaveCount(0);
     await expect(modelPanel(page, 'History')).toBeVisible();
 
-    // Creating the first feature advances the tour by itself.
+    // The first shape brings it in, on the step after it, the first ticked.
     await createPrimitiveInPlace(page, 'box');
     await expect(tour).toContainText('Select to edit');
+    await expect(tour.locator('.workspace-tour-count')).toHaveText('2/4');
+    await expect(page.locator('.tour-target')).toHaveCount(0);
 
     // So does selecting geometry once the exact build is ready.
     await expect(page.getByRole('button', { name: /^Fillet/ })).toBeEnabled();
@@ -64,13 +69,12 @@ test(
     // before the tour reached this step (I16).
     await expect(tour).toContainText('The history is the model');
     await expect(tour).toContainText(
-      'History on the right lists every feature'
+      'History lists every feature in build order'
     );
-    await expect(tour).toContainText('Drag the grip to reorder');
-    await expect(page.locator('.model-panel-history')).toHaveClass(
-      /tour-target/
-    );
-    await expect(history).not.toHaveClass(/tour-target/);
+    await expect(tour).toContainText('Drag a grip to reorder');
+    // The open panel is the lesson: nothing is ringed, not the panel, not
+    // the button that would open it.
+    await expect(page.locator('.tour-target')).toHaveCount(0);
     await tour.getByRole('button', { name: 'Next' }).click();
     // The last step shows where Export lives; Finish on it is the same
     // dismissal as skipping.
@@ -79,9 +83,7 @@ test(
     await expect(page.locator('.file-menu > summary')).toHaveClass(
       /tour-target/
     );
-    await expect(page.locator('.model-panel-history')).not.toHaveClass(
-      /tour-target/
-    );
+    await expect(page.locator('.tour-target')).toHaveCount(1);
     await tour.getByRole('button', { name: 'Finish' }).click();
     await expect(tour).toHaveCount(0);
 
@@ -113,21 +115,23 @@ test('a second empty project picks the tour up where the first left it', async (
   });
   await createProject(page, 'Tour First Part');
   const tour = page.locator('.workspace-tour');
-  await expect(tour).toContainText('Create your first feature');
-  // The rail's foot is named and outlined, not an unlabelled ⋯ (I16).
-  await expect(tour).toContainText('More tools (⋯) at its foot');
-  await expect(page.locator('.command-more-toggle')).toHaveClass(/tour-target/);
   await createPrimitiveInPlace(page, 'box');
   await expect(tour).toContainText('Select to edit');
   await expect(tour.locator('.workspace-tour-count')).toHaveText('2/4');
+  await tour.getByRole('button', { name: 'Next' }).click();
+  await expect(tour.locator('.workspace-tour-count')).toHaveText('3/4');
 
-  // It began again at 1/4 in every new empty project (I16).
+  // It began again at 1/4 in every new empty project (I16). The second
+  // empty project shows the guide once its first shape is in, at the
+  // step the first project reached.
   await page.getByTitle('Back to projects').click();
   await page.getByLabel('Project name').fill('Tour Second Part');
   await page.getByRole('button', { name: 'New project' }).click();
   await expect(page.getByRole('button', { name: /^Box \(B\)/ })).toBeVisible();
-  await expect(tour).toContainText('Select to edit');
-  await expect(tour.locator('.workspace-tour-count')).toHaveText('2/4');
+  await expect(tour).toHaveCount(0);
+  await createPrimitiveInPlace(page, 'box');
+  await expect(tour).toContainText('The history is the model');
+  await expect(tour.locator('.workspace-tour-count')).toHaveText('3/4');
 });
 
 test(
@@ -160,7 +164,7 @@ test(
     await history.click();
     await expect(modelPanel(page, 'History')).toBeVisible();
     await expect(page.locator('.feature-row')).toHaveCount(1);
-    await tour.getByRole('button', { name: 'Skip the tour' }).click();
+    await tour.getByRole('button', { name: 'Close modeling guide' }).click();
     await expect(tour).toHaveCount(0);
     await expect(history).not.toHaveClass(/tour-target/);
     // Opening the temporary History panel moves the keyboard into it; leaving
@@ -181,6 +185,82 @@ test(
     await expect(tour).toHaveCount(0);
   }
 );
+
+const OCCT_BOX_STEP = readFileSync(
+  new URL('../fixtures/step/occt-box-20x16x12.step', import.meta.url)
+);
+
+// Owner review: importing a STEP file into a new project, the guide said
+// "click Box" all through the import. The import is the first step: the
+// guide stays off the stage while it runs and arrives with the model, on
+// the step after it.
+test(
+  'an import into an empty project is the guide’s first step',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(120_000);
+    await stubApi(page, {
+      workspaceTour: true,
+      panelLayout: null,
+      commandFoldClosed: true
+    });
+    await createProject(page, 'Tour Import');
+    const tour = page.locator('.workspace-tour');
+    let seenDuringImport = false;
+    await page.exposeFunction('ozTourSeen', () => {
+      seenDuringImport = true;
+    });
+    // Watch the whole import, not a sample of it: the card must not show
+    // while the file is still coming in.
+    await page.evaluate(() => {
+      const observer = new MutationObserver(() => {
+        if (
+          document.querySelector('.workspace-tour') &&
+          document.querySelector('.activity-pill') &&
+          !document.querySelector('.feature-row')
+        ) {
+          (window as unknown as { ozTourSeen(): void }).ozTourSeen();
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    await page.getByLabel(/^Import STEP or /).setInputFiles({
+      name: 'occt-box-20x16x12.step',
+      mimeType: 'application/step',
+      buffer: OCCT_BOX_STEP
+    });
+    await expectBodyCount(page, 1);
+    await expect(tour).toContainText('Select to edit');
+    await expect(tour.locator('.workspace-tour-count')).toHaveText('2/4');
+    expect(seenDuringImport).toBe(false);
+  }
+);
+
+test('opened by hand on an empty project, the guide waits for the first shape', async ({
+  page
+}) => {
+  await stubApi(page, { workspaceTour: true, commandFoldClosed: true });
+  await seedDismissedWorkspaceTour(page);
+  await createProject(page, 'Tour Reopened Empty');
+  const tour = page.locator('.workspace-tour');
+  await page.keyboard.press('?');
+  await page.getByRole('button', { name: 'Open modeling guide' }).click();
+  // The invitation stays the stage's one voice, and says the first step;
+  // the status says when the guide comes.
+  await expect(page.locator('.stage-empty')).toBeVisible();
+  await expect(tour).toHaveCount(0);
+  await expect(page.getByRole('contentinfo')).toContainText(
+    'Modeling guide on'
+  );
+  await createPrimitiveInPlace(page, 'box');
+  await expect(tour).toContainText('Select to edit');
+  // Closed part way, it says where it comes back from.
+  await tour.getByRole('button', { name: 'Close modeling guide' }).click();
+  await expect(tour).toHaveCount(0);
+  await expect(page.getByRole('contentinfo')).toContainText(
+    'Help & keyboard shortcuts opens it again'
+  );
+});
 
 test('a project that opens with history never shows the tour', async ({
   page
@@ -218,10 +298,10 @@ function reachable(control: Locator) {
   });
 }
 
-// The guide unmounted for every in-place command, so the card that asked for
-// a Box vanished as the Box began, its step and Skip with it (#1947). It stays
-// up now, above the command's bar: whole on a desktop, folded to its header
-// on a phone, and back as it was when the command ends.
+// The guide unmounted for every in-place command, so the card vanished as
+// a Box began, its step and Close with it (#1947). It stays up now, above
+// the command's bar: whole on a desktop, folded to its line on a phone
+// (where it starts folded anyway), and back as it was when the command ends.
 for (const view of [
   { width: 1440, height: 900, touch: false },
   { width: 360, height: 640, touch: true }
@@ -241,9 +321,17 @@ for (const view of [
       });
       await createProject(page, 'Tour In Place');
       const tour = page.locator('.workspace-tour');
-      await expect(tour).toContainText('Create your first feature');
-      const toggle = tour.getByRole('button', { name: /modeling guide$/ });
-      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await createPrimitiveInPlace(page, 'box');
+      await expect(tour).toContainText('Select to edit');
+      const toggle = tour.getByRole('button', {
+        name: /^(Expand|Minimize) modeling guide$/
+      });
+      // A phone's stage is the model's: the guide starts as its one line,
+      // which still names the step.
+      await expect(toggle).toHaveAttribute(
+        'aria-expanded',
+        view.touch ? 'false' : 'true'
+      );
 
       await page.keyboard.press('b');
       const bar = page.getByRole('group', { name: 'Box command' });
@@ -264,30 +352,35 @@ for (const view of [
       expect(card.y + card.height).toBeLessThanOrEqual(barBox.y + 0.5);
       for (const control of [
         toggle,
-        tour.getByRole('button', { name: 'Skip the tour' }),
+        tour.getByRole('button', { name: 'Close modeling guide' }),
         bar.getByRole('button', { name: /^Done/ }),
         bar.getByRole('button', { name: /^Cancel/ })
       ]) {
         await expect.poll(() => reachable(control)).toBe(true);
       }
 
-      // Done makes the Box, and the guide moves on, whole again.
+      // Done makes the Box, and the guide is back as it was.
       await bar.getByRole('button', { name: /^Done/ }).click();
       await expect(bar).toBeHidden();
       await expect(tour).toContainText('Select to edit');
-      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await expect(toggle).toHaveAttribute(
+        'aria-expanded',
+        view.touch ? 'false' : 'true'
+      );
 
       // Enter on the guide's own buttons is theirs, not the command's Done:
-      // on Skip it made a second Box and left the guide open (PR review).
+      // on Close it made another Box and left the guide open (PR review).
       if (!view.touch) {
         await page.keyboard.press('b');
         await expect(bar).toBeVisible();
         await expect(bar.getByRole('button', { name: /^Done/ })).toBeEnabled();
-        await tour.getByRole('button', { name: 'Skip the tour' }).focus();
+        await tour
+          .getByRole('button', { name: 'Close modeling guide' })
+          .focus();
         await page.keyboard.press('Enter');
         await expect(tour).toHaveCount(0);
         await expect(bar).toBeVisible();
-        await expect(page.locator('.feature-row')).toHaveCount(1);
+        await expect(page.locator('.feature-row')).toHaveCount(2);
       }
     });
   });
@@ -308,7 +401,6 @@ for (const [width, height] of [
     await stubApi(page, { workspaceTour: true });
     await createProject(page, 'Desktop guide box');
     const tour = page.locator('.workspace-tour');
-    await expect(tour).toBeVisible();
     await createPrimitiveInPlace(page, 'box');
     await expectBodyCount(page, 1);
     await expect(tour).toContainText('Select to edit');
@@ -361,7 +453,6 @@ test('Next leaves a box panned clear beside the guide where it is', async ({
   });
   await createProject(page, 'Desktop guide next');
   const tour = page.locator('.workspace-tour');
-  await expect(tour).toBeVisible();
   await createPrimitiveInPlace(page, 'box');
   await expectBodyCount(page, 1);
   await expect(tour).toContainText('Select to edit');
@@ -388,8 +479,14 @@ test('Next leaves a box panned clear beside the guide where it is', async ({
     );
   const card = (await tour.boundingBox())!;
   const before = (await inView()).screen!;
-  // Pan the box down until its foot is past the card's top, beside it.
-  const dy = card.y + 40 - before.bottom;
+  // Pan the box until its foot is past the card's top, beside it. The card
+  // stands above the notice lane, so a box framed on the stage's middle is
+  // often past its top already: it is then panned up a little, never under
+  // the top bar, where it would no longer be in plain view.
+  const dy =
+    before.bottom > card.y + 100
+      ? -Math.min(60, Math.max(0, before.top - 120))
+      : card.y + 40 - before.bottom;
   const dx = Math.max(0, card.x + card.width + 20 - before.left);
   const x = (before.left + before.right) / 2;
   const y = (before.top + before.bottom) / 2;

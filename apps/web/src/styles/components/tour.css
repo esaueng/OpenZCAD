@@ -1,6 +1,7 @@
-/* ── First-model guided tour ──
-   A small non-modal card over the viewport's lower-left corner, plus the
-   outline it paints on the chrome region the current step talks about.
+/* ── Modeling guide ──
+   A small non-modal card over the stage's lower-left, above the notice lane
+   (quiet-stage.css places it), plus the ring it puts on the one control the
+   current step needs. Folded, it is a one-line chip naming the step.
    Split per component like the rest; imported from app.css. ── */
 
 .workspace-tour {
@@ -20,7 +21,8 @@
   bottom: 60px;
   z-index: var(--z-inspector-float);
   width: 296px;
-  padding: var(--sp-3) var(--sp-4);
+  box-sizing: border-box;
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
@@ -42,13 +44,32 @@
 .workspace-tour-head {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
-  margin-bottom: var(--sp-2);
+  gap: var(--sp-1);
+  margin: 0 calc(var(--sp-1) * -1) var(--sp-1);
+}
+
+/* "Modeling guide" open, the step's title folded: it gives way, never
+   Close, on a narrow stage. */
+.workspace-tour-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-subtle);
+  font-size: var(--fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Folded, the line is the step itself, in the step's own voice. */
+.workspace-tour.is-minimized .workspace-tour-label {
+  color: var(--color-text);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
 }
 
 .workspace-tour-progress {
-  flex: 1;
   display: inline-flex;
+  align-items: center;
   gap: 5px;
 }
 
@@ -63,8 +84,10 @@
   background: var(--color-accent);
 }
 
+/* Done steps keep the accent at half strength: the accent's border token
+   all but vanished on the light theme's surface. */
 .workspace-tour-dot.is-done {
-  background: var(--color-accent-border);
+  background: color-mix(in srgb, var(--color-accent) 50%, transparent);
 }
 
 .workspace-tour-count {
@@ -73,7 +96,7 @@
 }
 
 .workspace-tour-title {
-  margin: 0 0 var(--sp-1);
+  margin: 0 0 2px;
   font-size: var(--fs-md);
   font-weight: var(--fw-medium);
 }
@@ -83,6 +106,10 @@
   color: var(--color-text-muted);
   font-size: 13px;
   line-height: var(--lh-normal);
+}
+
+.workspace-tour.is-minimized {
+  padding-bottom: var(--sp-2);
 }
 
 .workspace-tour.is-minimized .workspace-tour-head {
@@ -111,7 +138,9 @@
 .workspace-tour-actions {
   margin-top: var(--sp-3);
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
 }
 
 .workspace-tour-next {
@@ -127,12 +156,32 @@
   background: var(--color-accent-hi);
 }
 
-/* The chrome region the current step points at. Drawn inside its edge: the
-   tool rail is exactly as large as the overflow boxes around it, which
-   clipped an outline drawn outside it away entirely. */
+/* The one control the current step needs (History's rail button, File).
+   Drawn inside its edge, where no overflow box around it can clip it. A
+   quiet solid ring: the dashed accent one, round the whole tool rail and
+   its More tools button, read as a drop zone or a broken border (owner
+   review). It brightens twice as the step arrives, to be found, and then
+   rests; with motion reduced it simply stands. */
 .tour-target {
-  outline: 2px dashed var(--color-accent);
-  outline-offset: -2px;
+  outline: 1.5px solid color-mix(in srgb, var(--color-accent) 55%, transparent);
+  outline-offset: -1.5px;
+  animation: tour-target-find 1.2s var(--ease-out) 2;
+}
+
+@keyframes tour-target-find {
+  50% {
+    outline-color: var(--color-accent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tour-target {
+    animation: none;
+  }
+}
+
+[data-reduced-motion='true'] .tour-target {
+  animation: none;
 }
 
 /* On narrow screens the workspace stacks and the palette floats over less

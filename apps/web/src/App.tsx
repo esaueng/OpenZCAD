@@ -687,6 +687,7 @@ import {
   presentedWorkspaceSaveState
 } from './lib/workspaceSaveStatePresentation';
 import { showsWorkspaceEmptyState } from './lib/workspaceEmptyState';
+import { showsWorkspaceTour } from './lib/workspaceTour';
 import {
   CheckpointSaveError,
   failedCheckpointSaveState
@@ -1898,7 +1899,6 @@ const LazyUnappliedCardDialog = lazyWithStaleChunkNotice(() =>
 const MEASUREMENT_SHEET_MEDIA = '(max-width: 620px)';
 /** Where View's parts list stands over the middle of the model. */
 const PHONE_PARTS_LIST_MEDIA = `(max-width: ${PANEL_LANE_REST_MAX_WIDTH}px)`;
-const SHORT_PHONE_STAGE_MEDIA = `(pointer: coarse) and (max-width: ${PANEL_LANE_REST_MAX_WIDTH}px) and (min-height: 541px) and (max-height: 620px)`;
 // phone-stage.css's one-column rails, where the Tools drawer opens over the
 // stage beside the instrument rail.
 const ONE_COLUMN_PHONE_STAGE_MEDIA = `(pointer: coarse) and (max-width: ${PANEL_LANE_REST_MAX_WIDTH}px) and (min-height: 621px)`;
@@ -22062,8 +22062,6 @@ export function App() {
   // the window has now, not the one the project opened at: a wider stage
   // never moves the camera.
   const phoneStage = useMediaQuery(PHONE_PARTS_LIST_MEDIA);
-  // phone-stage.css's 541–620 px band, where the rails keep two columns.
-  const shortPhoneStage = useMediaQuery(SHORT_PHONE_STAGE_MEDIA);
   // There the "Panels hidden" pill leaves the rail, whose foot the drawer
   // covers, for the stage's foot (phone-stage.css).
   const oneColumnPhoneStage = useMediaQuery(ONE_COLUMN_PHONE_STAGE_MEDIA);
@@ -39535,6 +39533,11 @@ export function App() {
   const reopenModelingGuide = () => {
     if (!doc) return;
     setTourProjectId(doc.projectId);
+    // The card never shares the stage with the empty project's invitation,
+    // which is its first step: asked for there, it says when it will come.
+    if (listFeaturesInOrder(doc).length === 0) {
+      setStatus('Modeling guide on. It starts once your first shape is in.');
+    }
     setPanelState((current) => ({
       ...current,
       workspaceTourDismissed: false,
@@ -45139,63 +45142,85 @@ export function App() {
             sectionOutline={sectionOutline}
             runSurfaceAnalysis={geometry.surfaceAnalysis}
           />
-          {!modelingLocked &&
-            !panelState.workspaceTourDismissed &&
-            tourProjectId === doc.projectId &&
-            interaction.mode !== 'sketch' && (
-              <WorkspaceTour
-                // Folded at first on a phone too short for the open card
-                // between its two-column rails (#1957), until folded or
-                // opened by hand.
-                // The compact stage starts it folded to its step chip.
-                minimized={
-                  panelState.workspaceTourMinimized ??
-                  (shortPhoneStage || compactShell)
+          {showsWorkspaceTour({
+            eligible: tourProjectId === doc.projectId,
+            dismissed: panelState.workspaceTourDismissed,
+            featureCount: features.length,
+            // A file on its way in is already the first step: "click Box"
+            // over it contradicted the stage, and the card's corner pushed
+            // the import's progress off the centre line.
+            incoming: Boolean(
+              importRun &&
+              !importRun.outcome &&
+              !importRun.cancelRequested &&
+              (importRun.kind === 'import' || importRun.kind === 'restore')
+            ),
+            locked: modelingLocked,
+            sketching: interaction.mode === 'sketch'
+          }) && (
+            <WorkspaceTour
+              // On a phone the stage is the model's, so the guide starts
+              // folded to its one line, which still names the step: the
+              // open card covered a third of a 390 px stage (#1957 folded
+              // it on the shortest phones only). The compact stage
+              // starts it folded too. Opened or folded by hand, that
+              // choice is kept.
+              minimized={
+                panelState.workspaceTourMinimized ??
+                (phoneStage || compactShell)
+              }
+              // On a phone the guide and a command card share the right
+              // lane's foot; expanded, it left the card a 13 px sliver
+              // (#1945). It folds to its header while one is up.
+              yieldTo={guideYieldKey}
+              onMinimizedChange={(workspaceTourMinimized) =>
+                setPanelState((current) => ({
+                  ...current,
+                  workspaceTourMinimized
+                }))
+              }
+              featureCount={features.length}
+              hasSelection={
+                selectedTopology !== null ||
+                selectedEdges.length > 0 ||
+                selectedBodyIds.length > 0
+              }
+              historyOpen={
+                compactShell
+                  ? compactPanel === 'history'
+                  : panelShowing('history')
+              }
+              exportSeen={tourExportSeen}
+              // The step reached, kept per device: the card unmounts while
+              // a command or a sketch runs, and a second empty project
+              // picks up where the first left off (I16).
+              startIndex={panelState.workspaceTourStep}
+              // A phone's guide rising over the model it asks to be tapped
+              // has the model framed clear of it (preview check on #1951).
+              onCoverStage={requestClearStage}
+              onIndexChange={(index) =>
+                setPanelState((current) =>
+                  current.workspaceTourStep === index
+                    ? current
+                    : { ...current, workspaceTourStep: index }
+                )
+              }
+              onDismiss={(end) => {
+                setPanelState((current) => ({
+                  ...current,
+                  workspaceTourDismissed: true
+                }));
+                // Closed part way, it says where it comes back from: a
+                // guide that vanishes for good on one click is a guide
+                // nobody dares to fold away.
+                if (end === 'closed') {
+                  setStatus(
+                    'Modeling guide closed. Help & keyboard shortcuts opens it again.'
+                  );
                 }
-                // On a phone the guide and a command card share the right
-                // lane's foot; expanded, it left the card a 13 px sliver
-                // (#1945). It folds to its header while one is up.
-                yieldTo={guideYieldKey}
-                onMinimizedChange={(workspaceTourMinimized) =>
-                  setPanelState((current) => ({
-                    ...current,
-                    workspaceTourMinimized
-                  }))
-                }
-                featureCount={features.length}
-                hasSelection={
-                  selectedTopology !== null ||
-                  selectedEdges.length > 0 ||
-                  selectedBodyIds.length > 0
-                }
-                historyOpen={
-                  compactShell
-                    ? compactPanel === 'history'
-                    : panelShowing('history')
-                }
-                exportSeen={tourExportSeen}
-                // The step reached, kept per device: the card unmounts while
-                // a command or a sketch runs, and a second empty project
-                // picks up where the first left off (I16).
-                startIndex={panelState.workspaceTourStep}
-                // A phone's guide rising over the model it asks to be tapped
-                // has the model framed clear of it (preview check on #1951).
-                onCoverStage={requestClearStage}
-                onIndexChange={(index) =>
-                  setPanelState((current) =>
-                    current.workspaceTourStep === index
-                      ? current
-                      : { ...current, workspaceTourStep: index }
-                  )
-                }
-                onDismiss={() =>
-                  setPanelState((current) => ({
-                    ...current,
-                    workspaceTourDismissed: true
-                  }))
-                }
-              />
-            )}
+              }}
+            />
+          )}
           {showsWorkspaceEmptyState({
             buildMode: resolvedWorkspaceMode === 'build',
             featureCount: features.length,

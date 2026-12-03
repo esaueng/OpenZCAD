@@ -1,6 +1,8 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import {
+  createPrimitiveInPlace,
   createProject,
+  expectBodyCount,
   seedDismissedWorkspaceTour,
   stubApi,
   MODEL_ONLY
@@ -23,25 +25,79 @@ async function columnRight(page: Page) {
   return box!.x + box!.width;
 }
 
+/** The horizontal centre of a box. */
+const centreX = (box: { x: number; width: number }) => box.x + box.width / 2;
+
+/** Whether two boxes share any area. */
+function overlap(
+  a: { x: number; y: number; width: number; height: number },
+  b: { x: number; y: number; width: number; height: number }
+) {
+  return (
+    a.x < b.x + b.width &&
+    b.x < a.x + a.width &&
+    a.y < b.y + b.height &&
+    b.y < a.y + a.height
+  );
+}
+
+/** Whether a press at the control's centre reaches the control itself. */
+function reachable(control: Locator) {
+  return control.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(
+      box.x + box.width / 2,
+      box.y + box.height / 2
+    );
+    return hit !== null && element.contains(hit);
+  });
+}
+
+/**
+ * Every notice row that is up stands centred on the search bar, and clear
+ * of the guide's card. The card used to push the rows' start past itself
+ * at wide stages, which put every notice ~154 px right of the bar at
+ * 1440 × 900 (owner review).
+ */
+async function expectNoticesCentredClearOf(page: Page, tour: Locator) {
+  const bar = (await page.locator('.command-bar').boundingBox())!;
+  const card = (await tour.boundingBox())!;
+  const rows = page.locator(
+    '.workspace-toast, .toast:not(.closing), .activity-pill'
+  );
+  let measured = 0;
+  for (const row of await rows.all()) {
+    const box = await row.boundingBox();
+    if (!box || box.width === 0 || box.height === 0) continue;
+    measured += 1;
+    expect(Math.abs(centreX(box) - centreX(bar))).toBeLessThanOrEqual(2);
+    expect(overlap(box, card)).toBe(false);
+  }
+  expect(measured).toBeGreaterThan(0);
+}
+
 for (const width of [1440, 1024]) {
   test(`first-run tour card clears the workspace column at ${width}px`, async ({
     page
   }) => {
+    test.setTimeout(120_000);
     await page.setViewportSize({ width, height: 900 });
     await stubApi(page, { workspaceTour: true });
     await createProject(page, 'Tour lane');
 
+    // The guide waits for the first shape (the empty stage invites it).
     const tour = page.locator('.workspace-tour');
+    await expect(tour).toHaveCount(0);
+    await createPrimitiveInPlace(page, 'box');
     await expect(tour).toBeVisible();
     const box = await tour.boundingBox();
     expect(box).not.toBeNull();
     // The whole card, not merely its right half: a partial overlap clipped
-    // the heading's first word ("Create your first feature" read as "our
-    // first feature").
+    // the heading's first word.
     expect(box!.x).toBeGreaterThanOrEqual(await columnRight(page));
     // And it still fits on screen once it has been pushed clear.
     expect(box!.x + box!.width).toBeLessThanOrEqual(width);
-    await expect(tour).toContainText('Create your first feature');
+    await expect(tour).toContainText('Select to edit');
 
     // Clearing the column sideways is only half of it. The card outranks the
     // stage chrome (--z-inspector-float over --z-viewer-overlay), so any
@@ -88,8 +144,116 @@ for (const width of [1440, 1024]) {
       statusBox!.y < card.y + card.height &&
       card.y < statusBox!.y + statusBox!.height;
     expect(overlaps).toBe(false);
+
+    // Clear, and centred on the search bar: the status row and the Undo
+    // toast both keep the bar's centre line with the guide up.
+    await expectNoticesCentredClearOf(page, tour);
   });
 }
+
+// The guide comes back when an import ends, and an error pill that wraps
+// is taller than the stack the card's lift was sized for. A Box started
+// with the pill up raises the notices onto its bar: the card rises with
+// them, above the pill, and the pill keeps the bar's centre (review on
+// #2602, 1240 × 740 with the right column docked).
+test('the guide stands above a failed import’s pill, with and without a Box bar', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1240, height: 740 });
+  await stubApi(page, { workspaceTour: true, commandFoldClosed: true });
+  await createProject(page, 'Tour import pill');
+  await createPrimitiveInPlace(page, 'box');
+  await expectBodyCount(page, 1);
+  const tour = page.locator('.workspace-tour');
+  await expect(tour).toBeVisible();
+  await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+    name: 'unsupported.FCStd',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.from('unsupported archive')
+  });
+  const pill = page.locator('.activity-pill');
+  await expect(pill).toContainText('Not imported');
+  await expect(tour).toBeVisible();
+  await expectNoticesCentredClearOf(page, tour);
+  await expect
+    .poll(() => reachable(pill.getByRole('button').first()))
+    .toBe(true);
+
+  await page.keyboard.press('b');
+  const bar = page.getByRole('group', { name: 'Box command' });
+  await expect(bar).toBeVisible();
+  await expect(pill).toBeVisible();
+  await expectNoticesCentredClearOf(page, tour);
+  const card = (await tour.boundingBox())!;
+  expect(overlap(card, (await bar.boundingBox())!)).toBe(false);
+  await test.info().attach('guide-over-import-pill-and-box-bar', {
+    body: await page.screenshot(),
+    contentType: 'image/png'
+  });
+});
+
+// The empty stage's invitation is the guide's first step, so the two never
+// share the stage: at 1280 × 740 with the right column docked a lifted
+// card stood over the invitation's Box (review on #2602). Asked for by
+// hand there, the guide waits for the shape too.
+test('the guide never covers the empty stage’s invitation', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 1280, height: 740 });
+  await stubApi(page, { workspaceTour: true, commandFoldClosed: true });
+  await createProject(page, 'Tour invitation');
+  const invitation = page.locator('.stage-empty');
+  await expect(invitation).toBeVisible();
+  const tour = page.locator('.workspace-tour');
+  await expect(tour).toHaveCount(0);
+  await page.keyboard.press('?');
+  await page.getByRole('button', { name: 'Open modeling guide' }).click();
+  await expect(tour).toHaveCount(0);
+  for (const name of [
+    'Start with a box',
+    'Start a sketch',
+    'Import CAD files to start from'
+  ]) {
+    await expect
+      .poll(() => reachable(invitation.getByRole('button', { name })))
+      .toBe(true);
+  }
+});
+
+// The Tools drawer opens beside the rail, over the card's corner: at
+// 1280 × 550 the two-column drawer covered the lifted card's Next (review
+// on #2602). The card moves past the drawer, and the notices stay centred.
+test('the guide moves past the open Tools drawer in a short window', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1280, height: 550 });
+  await stubApi(page, { workspaceTour: true, commandFoldClosed: true });
+  await createProject(page, 'Tour drawer');
+  await createPrimitiveInPlace(page, 'box');
+  await expectBodyCount(page, 1);
+  const tour = page.locator('.workspace-tour');
+  await expect(tour).toBeVisible();
+  await page.getByRole('button', { name: /^More tools/ }).click();
+  const drawer = page.locator('.command-flyout');
+  await expect(drawer).toHaveClass(/is-advanced/);
+  await expect
+    .poll(async () =>
+      overlap((await tour.boundingBox())!, (await drawer.boundingBox())!)
+    )
+    .toBe(false);
+  for (const control of [
+    tour.getByRole('button', { name: 'Next' }),
+    tour.getByRole('button', { name: 'Close modeling guide' })
+  ]) {
+    await expect.poll(() => reachable(control)).toBe(true);
+  }
+  expect(
+    (await tour.boundingBox())!.x + (await tour.boundingBox())!.width
+  ).toBeLessThanOrEqual(1280);
+  await expectNoticesCentredClearOf(page, tour);
+});
 
 test('search bar and toast clear the column at phone width', async ({
   page

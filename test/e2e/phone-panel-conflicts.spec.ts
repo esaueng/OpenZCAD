@@ -160,12 +160,15 @@ test('the modeling guide’s Finish stays clear of the phone’s panel (UX-001)'
     commandFoldClosed: true
   });
   await createProject(page, 'Phone guide');
+  await createPrimitiveInPlace(page, 'box');
   const tour = page.locator('.workspace-tour');
-  await expect(tour).toBeVisible();
+  await expect(tour).toContainText('2/4');
   const next = tour.getByRole('button', { name: 'Next' });
-  for (let step = 0; step < 3; step += 1) await next.tap();
+  for (let step = 0; step < 2; step += 1) await next.tap();
   await expect(tour).toContainText('4/4');
   await page.setViewportSize({ width: 390, height: 844 });
+  // A phone's stage folds it to its line until opened by hand.
+  await tour.getByRole('button', { name: 'Expand modeling guide' }).tap();
   const panel = page.locator('.panel-lane-float .model-panel');
   await expect(panel).toBeVisible();
   const finish = tour.getByRole('button', { name: 'Finish' });
@@ -200,13 +203,16 @@ test('the modeling guide leaves the new box clear to tap on a phone', async ({
 }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 390, height: 844 });
-  await stubApi(page, { workspaceTour: true });
+  // A phone's open Tools drawer lies across the stage, the guide's line
+  // with it; the guide is tapped here, so the drawer starts closed.
+  await stubApi(page, { workspaceTour: true, commandFoldClosed: true });
   await createProject(page, 'Phone guide box');
   const tour = page.locator('.workspace-tour');
-  await expect(tour).toBeVisible();
   await createPrimitiveInPlace(page, 'box');
   await expectBodyCount(page, 1);
   await expect(tour).toContainText('Select to edit');
+  // It arrives folded on a phone; opened, it stands where the box was.
+  await tour.getByRole('button', { name: 'Expand modeling guide' }).tap();
   await waitForSurfacesToSettle(page, ['.workspace-tour']);
   const canvas = page.locator('.viewer-host canvas');
   const card = (await tour.boundingBox())!;
@@ -232,27 +238,22 @@ test('the modeling guide leaves the new box clear to tap on a phone', async ({
   await shot(page, 'guide-leaves-box-clear');
 });
 
-// The same, with the guide opened again over the Box command: it never
-// rose after Done, so only its step moving on to "Select to edit" can ask
-// for the model to be framed clear (preview check on #1964).
-test('the guide opened over a dragged-out Box leaves the box clear after Done', async ({
+// The same with a dragged-out first Box (preview check on #1964): no typed
+// value, so no creation reframe. The guide arrives with the box, folded,
+// and opening it is what asks for the box to be framed clear of it.
+test('the guide opened over a dragged-out first Box leaves the box clear', async ({
   page
 }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 390, height: 844 });
-  await stubApi(page, { workspaceTour: true });
+  // A phone's open Tools drawer lies across the stage, the guide's line
+  // with it; the guide is tapped here, so the drawer starts closed.
+  await stubApi(page, { workspaceTour: true, commandFoldClosed: true });
   await createProject(page, 'Phone guide done');
   const tour = page.locator('.workspace-tour');
-  await expect(tour).toBeVisible();
   await pressTool(page, /^Box \(B\)/);
   await expect(page.getByRole('group', { name: 'Box command' })).toBeVisible();
-  const expand = tour.getByRole('button', { name: 'Expand modeling guide' });
-  if (await expand.isVisible()) await expand.tap();
-  await expect(
-    tour.getByRole('button', { name: 'Minimize modeling guide' })
-  ).toBeVisible();
-  // Dragged out, as the check did: no typed value, so no creation reframe;
-  // only the step moving on asks for the box to be framed clear.
+  await expect(tour).toHaveCount(0);
   await waitForStillViewport(page);
   await page.mouse.move(90, 300);
   await page.mouse.down();
@@ -261,6 +262,10 @@ test('the guide opened over a dragged-out Box leaves the box clear after Done', 
   await finishInPlaceCommand(page, 'Box');
   await expectBodyCount(page, 1);
   await expect(tour).toContainText('Select to edit');
+  await tour.getByRole('button', { name: 'Expand modeling guide' }).tap();
+  await expect(
+    tour.getByRole('button', { name: 'Minimize modeling guide' })
+  ).toBeVisible();
   await waitForSurfacesToSettle(page, ['.workspace-tour']);
   const canvas = page.locator('.viewer-host canvas');
   const card = (await tour.boundingBox())!;
@@ -300,7 +305,6 @@ for (const [width, height] of [
     await stubApi(page, { workspaceTour: true });
     await createProject(page, 'Tablet guide box');
     const tour = page.locator('.workspace-tour');
-    await expect(tour).toBeVisible();
     await createPrimitiveInPlace(page, 'box');
     await expectBodyCount(page, 1);
     await expect(tour).toContainText('Select to edit');
@@ -361,6 +365,8 @@ test('the modeling guide folds for the measurement workbench on a short phone (#
   const minimize = tour.getByRole('button', {
     name: 'Minimize modeling guide'
   });
+  // Folded on a phone at first; opened by hand, as the review had it.
+  await expand.tap();
   await expect(minimize).toBeVisible();
 
   // No panel in the lane: with one, the lane already ended above the guide.
@@ -407,7 +413,9 @@ test('the modeling guide folds for the measurement workbench on a short phone (#
   expect(card.y + card.height).toBeLessThanOrEqual(folded.y + 0.5);
   await expect.poll(() => reachable(expand)).toBe(true);
   await expect
-    .poll(() => reachable(tour.getByRole('button', { name: 'Skip the tour' })))
+    .poll(() =>
+      reachable(tour.getByRole('button', { name: 'Close modeling guide' }))
+    )
     .toBe(true);
   // The workbench closes and the guide is back as it was.
   await page.keyboard.press('Escape');
@@ -534,6 +542,7 @@ for (const { width, height } of [
       commandFoldClosed: true
     });
     await createProject(page, 'Short phone guide');
+    await createPrimitiveInPlace(page, 'box');
     const tour = page.locator('.workspace-tour');
     await expect(tour).toBeVisible();
     const expand = tour.getByRole('button', { name: 'Expand modeling guide' });
@@ -557,7 +566,7 @@ for (const { width, height } of [
     const card = (await tour.boundingBox())!;
     for (const control of [
       expand,
-      tour.getByRole('button', { name: 'Skip the tour' })
+      tour.getByRole('button', { name: 'Close modeling guide' })
     ]) {
       // Inside the card, not past its edge: the title gives way.
       const box = (await control.boundingBox())!;
@@ -574,7 +583,7 @@ for (const { width, height } of [
     await waitForSurfacesToSettle(page, ['.workspace-tour']);
     await shot(page, `short-phone-guide-open-${width}`);
     await inside();
-    await expect(tour).toContainText('Create your first feature');
+    await expect(tour).toContainText('Select to edit');
     const next = tour.getByRole('button', { name: 'Next' });
     await expect.poll(() => reachable(next)).toBe(true);
     await expectOnScreen(page, next);
@@ -613,13 +622,20 @@ for (const { width, height } of [
     );
     await page.keyboard.press('Escape');
 
-    // Opened by hand, it stays open on the next visit.
-    await page.reload();
-    await expect(
-      page
-        .locator('.workspace-tour')
-        .getByRole('button', { name: 'Minimize modeling guide' })
-    ).toBeVisible();
+    // Opened by hand, it stays open on the next visit: the device keeps
+    // the choice for its next guide. (A project that reopens with features
+    // is no first project, so the guide itself does not come back here.)
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const raw = localStorage.getItem('openzcad-panel-state:v1');
+          return raw
+            ? (JSON.parse(raw) as { workspaceTourMinimized?: unknown })
+                .workspaceTourMinimized
+            : undefined;
+        })
+      )
+      .toBe(false);
   });
 }
 
@@ -871,7 +887,6 @@ async function tabletBoxAtSelect(page: Page, width: number, height: number) {
   });
   await createProject(page, 'Tablet guide next');
   const tour = page.locator('.workspace-tour');
-  await expect(tour).toBeVisible();
   await createPrimitiveInPlace(page, 'box');
   await expectBodyCount(page, 1);
   await expect(tour).toContainText('Select to edit');
@@ -1425,10 +1440,12 @@ for (const [width, height] of [
       const show = pill.getByRole('button', { name: 'Show panels' });
       const history = modelPanel(page, 'History');
 
-      await expect(minimize).toBeVisible();
-      if (minimized) {
-        await minimize.tap();
-        await expect(expand).toBeVisible();
+      // It arrives with the first shape, folded on a phone.
+      await createPrimitiveInPlace(page, 'box');
+      await expect(expand).toBeVisible();
+      if (!minimized) {
+        await expand.tap();
+        await expect(minimize).toBeVisible();
       }
       await railPanelButton(page, 'History').tap();
       await expect(history).toBeVisible();
@@ -1443,7 +1460,7 @@ for (const [width, height] of [
       await expect(history).toHaveCount(0);
       await expect(
         guide.getByRole('button', {
-          name: minimized ? 'Skip the tour' : 'Next'
+          name: minimized ? 'Close modeling guide' : 'Next'
         })
       ).toBeVisible();
       await expect(show).toBeInViewport({ ratio: 1 });

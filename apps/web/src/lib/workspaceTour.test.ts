@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   advanceOnSignals,
   advanceThroughCompleted,
+  showsWorkspaceTour,
   tourStepBody,
   tourStepTarget,
   WORKSPACE_TOUR_STEPS,
+  type WorkspaceTourGate,
   type WorkspaceTourSignals
 } from './workspaceTour';
 
@@ -28,15 +30,29 @@ describe('workspace tour', () => {
     }
   });
 
-  it('teaches the live Box key, and none when it is unbound', () => {
+  it('teaches the live Box and Sketch keys, and none when unbound', () => {
     const create = WORKSPACE_TOUR_STEPS[0]!;
-    expect(tourStepBody(create, () => 'B')).toContain(
-      'click Box (the cube), or press B, then press Enter'
+    const keys: Record<string, string> = {
+      'tool-box': 'B',
+      'tool-sketch': 'S'
+    };
+    expect(tourStepBody(create, (id) => keys[id])).toBe(
+      'Start in the middle of the stage: Box (B), Sketch (S), or import a file.'
     );
-    expect(tourStepBody(create, () => 'J')).toContain('or press J,');
-    expect(tourStepBody(create, () => undefined)).toContain(
-      'click Box (the cube) then press Enter'
+    expect(tourStepBody(create, () => undefined)).toBe(
+      'Start in the middle of the stage: Box, Sketch, or import a file.'
     );
+  });
+
+  it('keeps every step to a short read (owner review)', () => {
+    // The card stands over the stage: two short sentences a step, not four.
+    for (const step of WORKSPACE_TOUR_STEPS) {
+      for (const touch of [false, true]) {
+        const words = tourStepBody(step, () => 'B', touch).split(/\s+/);
+        expect(words.length).toBeLessThanOrEqual(26);
+      }
+      expect(step.title.split(/\s+/).length).toBeLessThanOrEqual(5);
+    }
   });
 
   it('speaks to a finger on a touch-only device (I12)', () => {
@@ -46,11 +62,10 @@ describe('workspace tour', () => {
       // No key to press, nothing to click or right-click.
       expect(touch).not.toMatch(/\bpress\b|\bclick|right-click|\bEnter\b/i);
     }
-    const [create, , history] = WORKSPACE_TOUR_STEPS;
-    expect(tourStepBody(create!, () => 'B', true)).toContain(
-      'Tap Box (the cube)'
+    const [, inspect, history] = WORKSPACE_TOUR_STEPS;
+    expect(tourStepBody(inspect!, () => 'B', true)).toContain(
+      'Tap a face or an edge'
     );
-    expect(tourStepBody(create!, () => 'B', true)).toContain('then Done');
     expect(tourStepBody(history!, () => 'B', true)).toContain(
       'touch and hold a row'
     );
@@ -100,27 +115,32 @@ describe('workspace tour', () => {
         { ...open, exportSeen: true }
       )
     ).toBe(2);
-    // It points at the History button, then at the panel that opened.
+    // It marks the History button; the panel that opened needs no ring.
     expect(tourStepTarget(2, shown)).toBe(
       '.rail-panels [aria-label="History panel"]'
     );
-    expect(tourStepTarget(2, open)).toBe('.model-panel-history');
+    expect(tourStepTarget(2, open)).toBeNull();
   });
 
-  it('names and outlines the rail foot, and points the last step at File (I16)', () => {
-    const [create, , , exportStep] = WORKSPACE_TOUR_STEPS;
+  it('marks one control at most, never the rail or a panel (owner review)', () => {
+    const [, , , exportStep] = WORKSPACE_TOUR_STEPS;
     for (const touch of [false, true]) {
-      const body = tourStepBody(create!, () => 'B', touch);
-      expect(body).toContain('More tools (⋯) at its foot');
-      expect(body).not.toContain('Tools at its foot');
       expect(tourStepBody(exportStep!, () => 'B', touch)).toMatch(
         /^File › Export /
       );
     }
-    expect(tourStepTarget(0, signals())).toBe(
-      '.tool-palette, .command-more-toggle'
-    );
+    // The empty stage's invitation is the first step's target, not the rail.
+    expect(tourStepTarget(0, signals())).toBeNull();
+    expect(tourStepTarget(1, signals({ featureCount: 1 }))).toBeNull();
     expect(tourStepTarget(3, signals())).toBe('.file-menu > summary');
+    for (const [index] of WORKSPACE_TOUR_STEPS.entries()) {
+      for (const state of [signals(), signals({ historyOpen: true })]) {
+        const target = tourStepTarget(index, state);
+        expect(target ?? '').not.toMatch(
+          /,|tool-palette|command-more|model-panel/
+        );
+      }
+    }
   });
 
   it("reads opening History as the history step's action only", () => {
@@ -141,5 +161,50 @@ describe('workspace tour', () => {
   it('never moves backwards when a signal is undone', () => {
     // A cleared selection must not send the tour back to re-teach selecting.
     expect(advanceThroughCompleted(2, signals())).toBe(2);
+  });
+});
+
+describe('when the modeling guide shows', () => {
+  const gate = (over: Partial<WorkspaceTourGate> = {}): WorkspaceTourGate => ({
+    eligible: true,
+    dismissed: false,
+    featureCount: 0,
+    incoming: false,
+    locked: false,
+    sketching: false,
+    ...over
+  });
+
+  it('waits on the empty stage, whose invitation is the first step', () => {
+    expect(showsWorkspaceTour(gate())).toBe(false);
+    expect(showsWorkspaceTour(gate({ featureCount: 1 }))).toBe(true);
+  });
+
+  it('stands aside while a file comes in (owner review)', () => {
+    // The first card said "click Box" while a STEP file was importing.
+    expect(showsWorkspaceTour(gate({ incoming: true }))).toBe(false);
+    expect(showsWorkspaceTour(gate({ incoming: true, featureCount: 3 }))).toBe(
+      false
+    );
+  });
+
+  it('never shows dismissed, locked, sketching or in another project', () => {
+    for (const over of [
+      { dismissed: true },
+      { locked: true },
+      { sketching: true },
+      { eligible: false }
+    ]) {
+      expect(showsWorkspaceTour(gate({ ...over, featureCount: 1 }))).toBe(
+        false
+      );
+    }
+  });
+
+  it('starts past the first step once the first shape is in', () => {
+    // Imported or made, the shape is the first step done: the guide opens
+    // on "Select to edit".
+    expect(advanceThroughCompleted(0, signals({ featureCount: 1 }))).toBe(1);
+    expect(WORKSPACE_TOUR_STEPS[1]!.title).toBe('Select to edit');
   });
 });
