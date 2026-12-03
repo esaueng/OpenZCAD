@@ -2,7 +2,7 @@
  * Seeded fuzzing of every parser that reads bytes the server hands back:
  * both envelope classes (structure and decryption, one-shot and
  * incremental), wrapped and sealed keys (Seal 1 and the hybrid Seal 2),
- * version signatures, version log
+ * version signatures, hybrid statement signatures, version log
  * records, device-list entries, revocation cutoffs, contacts entries,
  * share delegations, share-authority statements, link grants and
  * tombstones, and the document (versions 1 and 2),
@@ -11,7 +11,7 @@
  * TypeError, RangeError or a DOMException leaking out of WebCrypto.
  */
 import { describe, expect, it } from 'vitest';
-import { concatBytes, type Bytes } from './bytes';
+import { concatBytes, equalBytes, type Bytes } from './bytes';
 import {
   EnvelopeKey,
   createContentBlobReader,
@@ -25,6 +25,8 @@ import {
   nextDeviceListEntry,
   signDeviceListEntry,
   signRevocationCutoffs,
+  signStatement,
+  statementValid,
   verifyDeviceList,
   verifyRevocationCutoffs
 } from './devices';
@@ -80,6 +82,8 @@ import {
   verifyVersionLog,
   versionLogRecord
 } from './version-log';
+import { signHybrid, verifyHybrid } from './hybrid-signature';
+import { generateMlDsa65KeyPair } from './ml-dsa';
 import { generateMlKem768KeyPair } from './ml-kem';
 import { openSealedKeyV2, sealKeyV2 } from './seal-v2';
 import {
@@ -628,6 +632,79 @@ describe('parser fuzzing', () => {
           author.publicKey,
           mutate(seed, envelope),
           signature
+        )
+      );
+    }
+  });
+});
+
+describe('hybrid signature fuzzing', () => {
+  it('hybrid signatures only throw E2eeError and never verify once altered', async () => {
+    const ecdsa = await generateSigningKeyPair(false);
+    const mlDsa = await generateMlDsa65KeyPair();
+    const keys = {
+      ecdsaPublicKey: await exportPublicKey(ecdsa.publicKey),
+      mlDsaPublicKey: mlDsa.publicKey
+    };
+    const statement = patternBytes(120, 3);
+    const signature = await signHybrid('device list', statement, {
+      ecdsaPrivateKey: ecdsa.privateKey,
+      mlDsaSeed: mlDsa.seed
+    });
+    const v1 = await signStatement(ecdsa.privateKey, 'device list', statement);
+    const verifiesOnlyUnaltered = async (
+      altered: boolean,
+      task: () => Promise<boolean>
+    ) => {
+      try {
+        const valid = await task();
+        if (altered) expect(valid).toBe(false);
+      } catch (error) {
+        if (!(error instanceof E2eeError)) {
+          throw new Error(`Untyped error escaped: ${String(error)}`, {
+            cause: error
+          });
+        }
+      }
+    };
+    for (let seed = 1; seed <= 200; seed += 1) {
+      const badSignature = mutate(seed, signature);
+      await verifiesOnlyUnaltered(!equalBytes(badSignature, signature), () =>
+        verifyHybrid('device list', statement, badSignature, keys)
+      );
+      const badStatement = mutate(seed, statement);
+      await verifiesOnlyUnaltered(!equalBytes(badStatement, statement), () =>
+        verifyHybrid('device list', badStatement, signature, keys)
+      );
+      // A signer's published public keys come from the server.
+      const badMlDsaKey = mutate(seed, mlDsa.publicKey);
+      await verifiesOnlyUnaltered(
+        !equalBytes(badMlDsaKey, mlDsa.publicKey),
+        () =>
+          verifyHybrid('device list', statement, signature, {
+            ...keys,
+            mlDsaPublicKey: badMlDsaKey
+          })
+      );
+      const badEcdsaKey = mutate(seed, keys.ecdsaPublicKey);
+      await verifiesOnlyUnaltered(
+        !equalBytes(badEcdsaKey, keys.ecdsaPublicKey),
+        () =>
+          verifyHybrid('device list', statement, signature, {
+            ...keys,
+            ecdsaPublicKey: badEcdsaKey
+          })
+      );
+      // Either verifier may be handed the other version's bytes.
+      await verifiesOnlyUnaltered(true, () =>
+        verifyHybrid('device list', statement, mutate(seed, v1), keys)
+      );
+      await verifiesOnlyUnaltered(true, () =>
+        statementValid(
+          ecdsa.publicKey,
+          'device list',
+          statement,
+          mutate(seed, signature)
         )
       );
     }

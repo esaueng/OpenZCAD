@@ -1,0 +1,441 @@
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+import { describe, expect, it } from 'vitest';
+import { concatBytes, label } from './bytes';
+import { signStatement, statementValid } from './devices';
+import { E2eeError, type E2eeErrorCode } from './errors';
+import type { ExternalSigningKey } from './external-keys';
+import {
+  HYBRID_SIGNATURE_BYTES,
+  HYBRID_SIGNATURE_VERSION,
+  signHybrid,
+  signHybridWith,
+  verifyHybrid,
+  type HybridSigningKey,
+  type HybridVerifyingKeys
+} from './hybrid-signature';
+import { exportPublicKey, generateSigningKeyPair } from './keys';
+import { generateMlDsa65KeyPair } from './ml-dsa';
+import { patternBytes, queuedRandom } from './test-support';
+
+const STATEMENT = patternBytes(200, 0x11);
+
+async function rejectsWith(promise: Promise<unknown>, code: E2eeErrorCode) {
+  const error = await promise.then(
+    () => null,
+    (e: unknown) => e
+  );
+  expect(error).toBeInstanceOf(E2eeError);
+  expect((error as E2eeError).code).toBe(code);
+}
+
+async function hybridPair(): Promise<{
+  signer: HybridSigningKey;
+  keys: HybridVerifyingKeys;
+  ecdsa: CryptoKeyPair;
+}> {
+  const ecdsa = await generateSigningKeyPair();
+  const mlDsa = await generateMlDsa65KeyPair();
+  return {
+    ecdsa,
+    signer: { ecdsaPrivateKey: ecdsa.privateKey, mlDsaSeed: mlDsa.seed },
+    keys: {
+      ecdsaPublicKey: await exportPublicKey(ecdsa.publicKey),
+      mlDsaPublicKey: mlDsa.publicKey
+    }
+  };
+}
+
+const flip = (bytes: Uint8Array, index: number): Uint8Array => {
+  const out = new Uint8Array(bytes);
+  out[index]! ^= 0x01;
+  return out;
+};
+
+describe('hybrid signatures', () => {
+  it('round-trips: u8 2 | r || s | ML-DSA-65 signature', async () => {
+    const { signer, keys, ecdsa } = await hybridPair();
+    const signature = await signHybrid('device list', STATEMENT, signer);
+    expect(signature.byteLength).toBe(HYBRID_SIGNATURE_BYTES);
+    expect(HYBRID_SIGNATURE_BYTES).toBe(1 + 64 + 3309);
+    expect(signature[0]).toBe(HYBRID_SIGNATURE_VERSION);
+    expect(await verifyHybrid('device list', STATEMENT, signature, keys)).toBe(
+      true
+    );
+    // An imported ECDSA public key works as well as raw bytes.
+    expect(
+      await verifyHybrid('device list', STATEMENT, signature, {
+        ...keys,
+        ecdsaPublicKey: ecdsa.publicKey
+      })
+    ).toBe(true);
+    // Hedged: signing again gives another signature that also verifies.
+    const again = await signHybrid('device list', STATEMENT, signer);
+    expect(again.subarray(65)).not.toEqual(signature.subarray(65));
+    expect(await verifyHybrid('device list', STATEMENT, again, keys)).toBe(
+      true
+    );
+  });
+
+  it('signs with an external ECDSA key the native host holds', async () => {
+    const { signer, keys, ecdsa } = await hybridPair();
+    const external: ExternalSigningKey = {
+      external: 'ecdsa-p256-sha256',
+      sign: async (message) =>
+        new Uint8Array(
+          await crypto.subtle.sign(
+            { name: 'ECDSA', hash: 'SHA-256' },
+            ecdsa.privateKey,
+            message
+          )
+        )
+    };
+    const signature = await signHybrid('contacts list', STATEMENT, {
+      ...signer,
+      ecdsaPrivateKey: external
+    });
+    expect(
+      await verifyHybrid('contacts list', STATEMENT, signature, keys)
+    ).toBe(true);
+  });
+
+  it('signs M\' = label "v2 <kind> hybrid signature" | statement with context "OpenZCAD E2EE hybrid"', async () => {
+    const { signer, keys, ecdsa } = await hybridPair();
+    const signature = await signHybrid('revocation cutoffs', STATEMENT, signer);
+    const message = concatBytes(
+      new TextEncoder().encode(
+        'OpenZCAD E2EE v2 revocation cutoffs hybrid signature'
+      ),
+      STATEMENT
+    );
+    expect(
+      await crypto.subtle.verify(
+        { name: 'ECDSA', hash: 'SHA-256' },
+        ecdsa.publicKey,
+        signature.subarray(1, 65),
+        message
+      )
+    ).toBe(true);
+    expect(
+      ml_dsa65.verify(signature.subarray(65), message, keys.mlDsaPublicKey, {
+        context: new TextEncoder().encode('OpenZCAD E2EE hybrid')
+      })
+    ).toBe(true);
+  });
+
+  it('refuses a tampered ECDSA half, a tampered ML-DSA half and a tampered statement', async () => {
+    const { signer, keys } = await hybridPair();
+    const signature = await signHybrid('device list', STATEMENT, signer);
+    for (const index of [1, 33, 64]) {
+      expect(
+        await verifyHybrid(
+          'device list',
+          STATEMENT,
+          flip(signature, index),
+          keys
+        ),
+        `ECDSA byte ${index}`
+      ).toBe(false);
+    }
+    for (const index of [65, 1000, HYBRID_SIGNATURE_BYTES - 1]) {
+      expect(
+        await verifyHybrid(
+          'device list',
+          STATEMENT,
+          flip(signature, index),
+          keys
+        ),
+        `ML-DSA byte ${index}`
+      ).toBe(false);
+    }
+    expect(
+      await verifyHybrid('device list', flip(STATEMENT, 7), signature, keys)
+    ).toBe(false);
+  });
+
+  it('refuses another kind label and another signer', async () => {
+    const { signer, keys } = await hybridPair();
+    const signature = await signHybrid('device list', STATEMENT, signer);
+    expect(
+      await verifyHybrid('contacts list', STATEMENT, signature, keys)
+    ).toBe(false);
+    const other = await hybridPair();
+    // Either half's key from another signer is refused.
+    expect(
+      await verifyHybrid('device list', STATEMENT, signature, {
+        ...keys,
+        ecdsaPublicKey: other.keys.ecdsaPublicKey
+      })
+    ).toBe(false);
+    expect(
+      await verifyHybrid('device list', STATEMENT, signature, {
+        ...keys,
+        mlDsaPublicKey: other.keys.mlDsaPublicKey
+      })
+    ).toBe(false);
+  });
+
+  it('refuses an ML-DSA half made under another context string', async () => {
+    const { signer, keys } = await hybridPair();
+    const signature = await signHybrid('device list', STATEMENT, signer);
+    const message = concatBytes(
+      label('v2 device list hybrid signature'),
+      STATEMENT
+    );
+    const secretKey = ml_dsa65.keygen(signer.mlDsaSeed).secretKey;
+    for (const context of [
+      new Uint8Array(),
+      new TextEncoder().encode('OpenZCAD E2EE hybrid '),
+      new TextEncoder().encode('OpenZCAD E2EE v1')
+    ]) {
+      const pq = ml_dsa65.sign(message, secretKey, { context });
+      const forged = concatBytes(signature.subarray(0, 65), pq);
+      expect(await verifyHybrid('device list', STATEMENT, forged, keys)).toBe(
+        false
+      );
+    }
+    // The internal (context-free) form of the same message is refused too.
+    const internal = ml_dsa65.internal.sign(message, secretKey);
+    expect(
+      await verifyHybrid(
+        'device list',
+        STATEMENT,
+        concatBytes(signature.subarray(0, 65), internal),
+        keys
+      )
+    ).toBe(false);
+  });
+
+  it('refuses ECDSA-only and ML-DSA-only presentations', async () => {
+    const { signer, keys } = await hybridPair();
+    const signature = await signHybrid('device list', STATEMENT, signer);
+    const zeroEcdsa = concatBytes(
+      Uint8Array.of(2),
+      new Uint8Array(64),
+      signature.subarray(65)
+    );
+    const zeroMlDsa = concatBytes(
+      signature.subarray(0, 65),
+      new Uint8Array(3309)
+    );
+    expect(await verifyHybrid('device list', STATEMENT, zeroEcdsa, keys)).toBe(
+      false
+    );
+    expect(await verifyHybrid('device list', STATEMENT, zeroMlDsa, keys)).toBe(
+      false
+    );
+    // A half on its own is the wrong length.
+    await rejectsWith(
+      verifyHybrid('device list', STATEMENT, signature.subarray(0, 65), keys),
+      'malformed'
+    );
+    await rejectsWith(
+      verifyHybrid(
+        'device list',
+        STATEMENT,
+        concatBytes(Uint8Array.of(2), signature.subarray(65)),
+        keys
+      ),
+      'malformed'
+    );
+    // Verifying keys must name both halves.
+    await rejectsWith(
+      verifyHybrid('device list', STATEMENT, signature, {
+        ecdsaPublicKey: keys.ecdsaPublicKey
+      } as HybridVerifyingKeys),
+      'invalid-argument'
+    );
+    await rejectsWith(
+      verifyHybrid('device list', STATEMENT, signature, {
+        mlDsaPublicKey: keys.mlDsaPublicKey
+      } as HybridVerifyingKeys),
+      'invalid-argument'
+    );
+  });
+
+  it('refuses truncated, oversized and empty signatures', async () => {
+    const { signer, keys } = await hybridPair();
+    const signature = await signHybrid('device list', STATEMENT, signer);
+    for (const bad of [
+      signature.subarray(0, HYBRID_SIGNATURE_BYTES - 1),
+      signature.subarray(0, 1),
+      concatBytes(signature, Uint8Array.of(0))
+    ]) {
+      await rejectsWith(
+        verifyHybrid('device list', STATEMENT, bad, keys),
+        'malformed'
+      );
+    }
+    await rejectsWith(
+      verifyHybrid('device list', STATEMENT, new Uint8Array(), keys),
+      'malformed'
+    );
+    await rejectsWith(
+      verifyHybrid('device list', STATEMENT, flip(signature, 0), keys),
+      'unsupported-version'
+    );
+  });
+
+  it('does not cross-verify with version 1 signatures', async () => {
+    const { signer, keys, ecdsa } = await hybridPair();
+    // A version 1 signature is refused by the hybrid verifier...
+    const v1 = await signStatement(ecdsa.privateKey, 'device list', STATEMENT);
+    await rejectsWith(
+      verifyHybrid('device list', STATEMENT, v1, keys),
+      'unsupported-version'
+    );
+    // ...even padded to a hybrid signature's length.
+    await rejectsWith(
+      verifyHybrid(
+        'device list',
+        STATEMENT,
+        concatBytes(v1, new Uint8Array(3309)),
+        keys
+      ),
+      'unsupported-version'
+    );
+    // A hybrid signature is refused by the version 1 verifier...
+    const hybrid = await signHybrid('device list', STATEMENT, signer);
+    await rejectsWith(
+      statementValid(ecdsa.publicKey, 'device list', STATEMENT, hybrid),
+      'unsupported-version'
+    );
+    // ...and its ECDSA half, stripped and relabelled version 1, does not
+    // verify over the same statement: the labels differ.
+    const stripped = concatBytes(Uint8Array.of(1), hybrid.subarray(1, 65));
+    expect(
+      await statementValid(ecdsa.publicKey, 'device list', STATEMENT, stripped)
+    ).toBe(false);
+    // And a version 1 r || s inside a hybrid signature fails the hybrid label.
+    const grafted = concatBytes(
+      Uint8Array.of(2),
+      v1.subarray(1),
+      hybrid.subarray(65)
+    );
+    expect(await verifyHybrid('device list', STATEMENT, grafted, keys)).toBe(
+      false
+    );
+  });
+
+  it('refuses malformed public keys', async () => {
+    const { signer, keys, ecdsa } = await hybridPair();
+    const signature = await signHybrid('device list', STATEMENT, signer);
+    for (const mlDsaPublicKey of [patternBytes(1951), patternBytes(1953)]) {
+      await rejectsWith(
+        verifyHybrid('device list', STATEMENT, signature, {
+          ...keys,
+          mlDsaPublicKey
+        }),
+        'malformed'
+      );
+    }
+    for (const ecdsaPublicKey of [patternBytes(65), patternBytes(66)]) {
+      await rejectsWith(
+        verifyHybrid('device list', STATEMENT, signature, {
+          ...keys,
+          ecdsaPublicKey
+        }),
+        'malformed'
+      );
+    }
+    // A private key, or an ECDH key, is not a verifying key.
+    await rejectsWith(
+      verifyHybrid('device list', STATEMENT, signature, {
+        ...keys,
+        ecdsaPublicKey: ecdsa.privateKey
+      }),
+      'invalid-argument'
+    );
+  });
+
+  it('refuses unusable signers and kinds', async () => {
+    const { signer } = await hybridPair();
+    await rejectsWith(
+      signHybrid('device list', STATEMENT, {
+        ...signer,
+        mlDsaSeed: patternBytes(31)
+      }),
+      'invalid-argument'
+    );
+    await rejectsWith(
+      signHybrid('device list', STATEMENT, {
+        ...signer,
+        ecdsaPrivateKey: (await generateSigningKeyPair()).publicKey
+      }),
+      'invalid-argument'
+    );
+    await rejectsWith(
+      signHybrid('device list', STATEMENT, {
+        mlDsaSeed: signer.mlDsaSeed
+      } as HybridSigningKey),
+      'invalid-argument'
+    );
+    for (const kind of ['', ' device list', 'device  list', 'v1\u0000x', 7]) {
+      await rejectsWith(
+        signHybrid(kind as 'device list', STATEMENT, signer),
+        'invalid-argument'
+      );
+    }
+    await rejectsWith(
+      signHybrid('device list', 'statement' as unknown as Uint8Array, signer),
+      'invalid-argument'
+    );
+    // An external signer that returns a malformed signature is refused.
+    await rejectsWith(
+      signHybrid('device list', STATEMENT, {
+        ...signer,
+        ecdsaPrivateKey: {
+          external: 'ecdsa-p256-sha256',
+          sign: async () => new Uint8Array(63)
+        }
+      }),
+      'invalid-argument'
+    );
+  });
+
+  it('draws 32 bytes of ML-DSA randomness per signature and wipes neither caller input', async () => {
+    const { signer, keys } = await hybridPair();
+    const seed = new Uint8Array(signer.mlDsaSeed);
+    const statement = new Uint8Array(STATEMENT);
+    const a = await signHybridWith(
+      'device list',
+      statement,
+      signer,
+      queuedRandom(patternBytes(32, 1))
+    );
+    const b = await signHybridWith(
+      'device list',
+      statement,
+      signer,
+      queuedRandom(patternBytes(32, 1))
+    );
+    // Same rnd, same ML-DSA half; ECDSA is randomized by WebCrypto.
+    expect(a.subarray(65)).toEqual(b.subarray(65));
+    expect(await verifyHybrid('device list', statement, a, keys)).toBe(true);
+    expect(signer.mlDsaSeed).toEqual(seed);
+    expect(statement).toEqual(STATEMENT);
+    await rejectsWith(
+      signHybridWith(
+        'device list',
+        statement,
+        signer,
+        () => new Uint8Array(31)
+      ),
+      'invalid-argument'
+    );
+  });
+
+  it('verifies what was passed, not what a caller changes meanwhile', async () => {
+    const { signer, keys } = await hybridPair();
+    const statement = new Uint8Array(STATEMENT);
+    const signature = await signHybrid('device list', statement, signer);
+    const mlDsaPublicKey = new Uint8Array(keys.mlDsaPublicKey);
+    const verifying = verifyHybrid('device list', statement, signature, {
+      ...keys,
+      mlDsaPublicKey
+    });
+    statement.fill(0);
+    signature.fill(0);
+    mlDsaPublicKey.fill(0);
+    expect(await verifying).toBe(true);
+  });
+});

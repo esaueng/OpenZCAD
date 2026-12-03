@@ -6,8 +6,9 @@ end-to-end encrypted projects (roadmap L11). WebCrypto and web streams, so
 the same code runs in browsers, Web Workers, the Tauri WKWebView and Node
 20+. Its one dependency, `@noble/post-quantum` (pinned exactly, with the
 `@noble/hashes`, `@noble/curves` and `@noble/ciphers` versions it pins),
-supplies ML-KEM-768 for Seal 2 until engines ship it in WebCrypto; it sits
-behind an internal interface (`mlKem768` in `ml-kem.ts`) so a WebCrypto
+supplies ML-KEM-768 for Seal 2 and ML-DSA-65 for hybrid signatures until
+engines ship them in WebCrypto; each sits behind an internal interface
+(`mlKem768` in `ml-kem.ts`, `mlDsa65` in `ml-dsa.ts`) so a WebCrypto
 implementation can replace it without a format change. Phase 3's account
 keys (device lists, unlock targets, device approval) are its first
 application use; Phase 4 adds the project data formats below (new envelope
@@ -180,6 +181,52 @@ next version that names the blob.
   be enough: any member holding the symmetric key can re-encrypt altered
   content under the same header with valid tags, and a test shows such a
   forgery fails verification.
+
+### Hybrid signatures
+
+A hybrid signature (`signHybrid`, `verifyHybrid`) is ADR-024's post-quantum
+form of an identity- or device-signed statement: an ECDSA P-256 signature
+and an ML-DSA-65 (FIPS 204) signature by one signer over the same bytes,
+both of which must verify.
+
+```
+u8 2 | 64-byte ECDSA P-256 r ‖ s | 3309-byte ML-DSA-65 signature
+```
+
+- Both halves sign `M' = label "v2 <kind> hybrid signature" | statement`,
+  where `<kind>` names the statement as in version 1 (`device list`,
+  `contacts list`, …). The ECDSA half is P-256 / SHA-256 as IEEE P1363
+  `r ‖ s`; the ML-DSA half is pure `ML-DSA.Sign` with the FIPS 204 context
+  string `OpenZCAD E2EE hybrid`.
+- A version 1 statement signature is `u8 1 | r ‖ s` over
+  `label "v1 <kind> signature" | statement`. The labels differ, so the ECDSA
+  half stripped from a hybrid signature is not a version 1 signature over
+  the same statement, and a version 1 `r ‖ s` grafted into a hybrid
+  signature fails.
+- `verifyHybrid` returns true only when both halves verify, so a signature
+  holds while either ECDSA P-256 or ML-DSA-65 holds. It refuses any version
+  byte but 2, a version 1 signature included (`unsupported-version`), and a
+  signature that is not exactly 3374 bytes (`malformed`); the version 1
+  verifiers refuse a hybrid signature as an unknown version, unchanged.
+- The signer is a pair: a P-256 ECDSA private key (a `CryptoKey`, or an
+  external host key as elsewhere) and an ML-DSA-65 private key, stored and
+  handled as its 32-byte seed ξ (`ML-DSA.KeyGen_internal`), from which the
+  signing key is expanded for each signature and then wiped. The verifier
+  takes both public keys: the 65-byte P-256 key (raw or imported) and the
+  1952-byte ML-DSA-65 key from `generateMlDsa65KeyPair` or
+  `mlDsa65PublicKey(seed)`. An ML-DSA public key of the wrong size is
+  `malformed`.
+- Signing is hedged: each ML-DSA signature draws 32 fresh random bytes
+  (`rnd`), as does WebCrypto's ECDSA.
+
+No statement kind uses hybrid signatures yet: every kind is still signed and
+verified as version 1, and moving the account-scoped kinds to the hybrid
+form is a later change. Until then they are exported from
+`@openzcad/crypto/post-quantum`, not the package index, so the web app does
+not bundle ML-DSA before it uses it. The ML-DSA implementation is the same
+pure-JavaScript, not independently audited `@noble/post-quantum` release
+as ML-KEM, and does not claim constant-time execution; the hybrid form is
+what keeps a flaw there from forging a signature on its own.
 
 ### Version log
 
@@ -747,8 +794,18 @@ against NIST ACVP known answers (key generation from the seed,
 encapsulation with fixed randomness, decapsulation including implicit
 rejection, and the encapsulation-key check), trimmed from the ACVP-Server
 `ML-KEM-keyGen-FIPS203` and `ML-KEM-encapDecap-FIPS203` files into
-`ml-kem-768-acvp.json`.
-`fuzz.test.ts` mutates valid inputs, version log records, contacts entries,
+`ml-kem-768-acvp.json`. `vectors.test.ts` pins a hybrid signature too (a
+recorded ECDSA half by the fixed identity key, and the ML-DSA half for a
+fixed seed and signing randomness) and checks both halves with raw
+WebCrypto and the FIPS 204 functions. `ml-dsa.test.ts` checks the ML-DSA-65
+dependency against NIST ACVP known answers (key generation from the seed,
+deterministic and hedged signing through the internal and the pure
+interface with a context string, and verification of valid and modified
+signatures), trimmed from the ACVP-Server `ML-DSA-keyGen-FIPS204`,
+`ML-DSA-sigGen-FIPS204` and `ML-DSA-sigVer-FIPS204` files into
+`ml-dsa-65-acvp.json`.
+`fuzz.test.ts` mutates valid inputs, hybrid signatures and their public
+keys, version log records, contacts entries,
 share-link statements and bodies (version 2 included) and invitation
 statements, and requires every parser to fail only with `E2eeError`. Functions that inject keys or randomness (`…With`,
 `envelopeKeyFromBytes`) are test-only and are not exported from the package
@@ -764,7 +821,7 @@ and a gzip bomb; AES-KW and AES-GCM wraps, including a PKCS #8 private key
 and a non-extractable unlock key, and the refusals of every AES-KW purpose;
 sealing and opening, Seal 1 and the hybrid Seal 2; project-envelope,
 version-chain, device-list, approval-grant and identity-transition
-signatures; the project data formats (`project-info` and `key-archive` envelopes with their bodies, the epoch
+signatures, and hybrid signatures; the project data formats (`project-info` and `key-archive` envelopes with their bodies, the epoch
 binding, the document body's revision hashes, the `rejoin-psk`,
 `archived-project-key` and `previous-account-key` wraps, and
 `verifyVersionLog` and `verifyAuthoredLogRecord` with their refusals); the
