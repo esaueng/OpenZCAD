@@ -2643,8 +2643,8 @@ moves:
   share comment grant;
 - project invitation, invitation acceptance;
 - MLS authority manifest, MLS authority trust, MLS commit submission;
-- the new kinds this amendment adds: PQ key announcement and group
-  transition.
+- the new kinds this amendment adds: PQ key announcement, group
+  transition and departure.
 
 The following also move:
 
@@ -2664,6 +2664,32 @@ The following also move:
   Worker checks that statement (`mls-commit.ts`). A quantum forger of a
   leaf's P-256 key then still cannot get a Commit accepted. Application
   content is already covered by hybrid envelope signatures.
+- **Proposals by reference.** A Commit's hybrid submission authenticates
+  the committer, not the members whose proposals it includes by reference.
+  - Today the client admits only SelfRemove by reference
+    (`projectGroups.ts` `processDepartures`, ~2574). The policy turns any
+    SelfRemove into a removal of its sender (`policy.rs` ~318). In a PQ
+    group, someone who forges a member's P-256 leaf signature could
+    therefore forge that member's SelfRemove and have them removed.
+  - In a PQ group, a leaving member's device therefore also signs a hybrid
+    **departure** statement. It names the user, device, project, group id,
+    MLS epoch and the SelfRemove's ProposalRef (RFC 9420 §5.2), and it is
+    stored with the proposal.
+  - A committer verifies the departure statement before it processes the
+    proposal, and a SelfRemove without a valid one is settled as rejected,
+    as a malformed proposal is today.
+  - Every member also verifies, for each SelfRemove a Commit includes by
+    reference, a departure statement bound to that ProposalRef before
+    accepting the Commit. Otherwise it refuses the Commit.
+  - **No other proposal type is admitted by reference in a PQ group.**
+    The engine would accept Update, Add, Remove, GroupContextExtensions
+    and PSK proposals by reference (`propose_update` and `propose_add`
+    exist in `session.rs`, and the policy comment allows other members'
+    Updates). The client filter alone passing only SelfRemove is not
+    enough. The PQ group's policy refuses every other by-reference
+    proposal, so those changes can appear only inline in a Commit, which
+    the hybrid commit submission covers. An external Commit's ExternalInit
+    and PSK proposals are inline already.
 
 The Worker's validators accept the new lengths. Today they check exact
 signature sizes, for example `STATEMENT_SIGNATURE_BYTES` in
@@ -2728,7 +2754,9 @@ append it does the following:
      wraps new over old.
    - From the switch on, no project epoch key or rejoin PSK is wrapped
      under an account key that has a Seal 1 copy. `wrapEpochKeys` refuses
-     that case.
+     that case. This protects only the wrap. The key inside it is still a
+     classical MLS exporter secret until its project transitions (see
+     below).
 4. It seals the identity ECDSA key (`identity-key`) and its ML-DSA seed
    (`identity-pq-key`) with Seal 2 to each migrated target.
 
@@ -2745,6 +2773,29 @@ append it does the following:
 - New writes of version 1 formats are refused, by the client and by the
   Worker.
 
+**What the switch protects, and what it does not.**
+
+- The account-level guarantee covers two things: **account-key delivery**,
+  which is Seal 2 only, and **signatures**, which are hybrid only.
+- It does **not** cover project content. Until a project transitions to a
+  PQ MLS group (stage c), its epoch keys are still exporter secrets of a
+  P-256 group. Someone who harvested that group's Commits and Welcomes can
+  derive them, even though their wraps under K₂ are quantum-safe. This
+  holds for every shared project of a switched account while it waits for
+  its other members.
+- A project's content becomes quantum-protected only from its **first
+  post-transition epoch**.
+  - A solo project transitions right after its owner's switch.
+  - A shared project transitions when every member has switched, when its
+    cut-off passes, or when its owner moves it early (below).
+- Each project shows a **"not yet post-quantum"** state until it
+  transitions. The state appears in the project's encryption details and
+  in the project list in Settings › Encryption. It names what the project
+  waits for: which members have not switched, and the cut-off date.
+- **The owner can move a project early**, before the cut-off, to shorten
+  that window. Members who have not switched are then removed and must be
+  re-invited, exactly as at the cut-off, with the same notice beforehand.
+
 **Anti-downgrade.**
 
 - A client that sees the floor persists a per-account marker: user id,
@@ -2757,7 +2808,9 @@ append it does the following:
     signed. A marked client refuses a replacement list without that.
 - From then on, for that account, the client refuses on **send and
   receive**:
-  - any Seal 1 record,
+  - any Seal 1 record, with one exception: the read-only **historical
+    unlock** of an un-migrated credential (Per-credential migration,
+    below);
   - any version 1 signature over data the floor does not predate,
   - any device list that does not extend the floor.
 - This holds through enrollment, recovery and identity replacement:
@@ -2814,16 +2867,42 @@ own device that was offline at the switch, or to a contact.
   credential's secret, the client adds an ML-KEM-768 target key wrapped
   under that secret and gets the key certified in a hybrid device-list
   entry.
-- The switch asks for every passkey the user still has, and for the
-  recovery key. It cannot start until **at least one credential that
-  survives device loss** is migrated: the recovery key, or a synced passkey
-  or a passkey on another authenticator.
-- **An un-migrated passkey** used after the switch still opens its old
-  target, which gives the classical identity and the pre-switch account
-  key, until stage (d). Its holder therefore reads what they could before.
-  - The client then prompts **re-enrollment**: one more ceremony with a
-    migrated credential (or the switch's still-open identity) certifies a
-    PQ target for that passkey.
+- **The switch has two phases and is gated on a recovery test.** No
+  account can end up switched while holding only un-migrated credentials.
+  - **Prepare.** The client asks for every passkey the user still has, and
+    for the recovery key. It generates the keys, migrates each credential
+    presented, and stages the floor entry, the Seal 2 records of K₂ and the
+    identity, and the new target wraps. Nothing is committed yet.
+  - **Recovery test.** At least one migrated credential that **survives
+    device loss** must pass: the recovery key typed again, or a synced
+    passkey or a passkey on another authenticator, in a new ceremony. The
+    test opens the staged Seal 2 records from scratch, with no secret cached
+    from the preparation. It then checks K₂ against the staged commitment
+    and both identity halves against the staged keys.
+  - **Commit.** Only after the test passes is the floor entry appended. If
+    the test fails or is abandoned, nothing is committed, the staged
+    records are discarded and the account stays unswitched.
+- **An un-migrated passkey** used after the switch gets a narrowly scoped,
+  read-only **historical unlock**, until stage (d) deletes its old target.
+  - It opens only its old target's Seal 1 `account-key` record. It never
+    opens the `identity-key` record, so it gives no classical identity
+    signing after the floor.
+  - The opened key K₁ is checked against the `accountKeyCommitment` of the
+    signed pre-floor entry that certified that target, in the verified
+    chain up to the floor. It is not checked against the current head's
+    commitment: today's check (`accountKeys.ts` ~1180) compares with the
+    current head, and K₁ would fail it.
+  - K₁ is marked historical. It opens only the project-key wraps and
+    archives made under K₁ and older keys. It is never used to wrap
+    anything and never becomes the current key. It cannot reach K₂,
+    because `previous-account-key` wraps new over old.
+  - The client says that this passkey was set up before the upgrade and
+    shows only pre-switch content. It offers **re-enrollment**, which
+    needs a migrated credential in the same session, because certifying a
+    PQ target for the passkey takes both identity halves. Without one, the
+    user keeps the historical read and is told which of their credentials
+    still work.
+  - This is the only Seal 1 record the floor admits on receive.
   - Settings lists each credential as migrated, pending or retired.
 - **No pre-switch record is deleted** until two conditions hold:
   - every credential is migrated or explicitly retired by the user;
@@ -2919,26 +2998,64 @@ The transition works as follows.
      statement names:
      - the old group id and its final key epoch;
      - the new group id and suite;
-     - the new `keyEpochBase`, which is the old group's final key epoch
-       plus 1, so key epochs stay monotonic (decision D10);
+     - the new `keyEpochBase`, which **equals the old group's final key
+       epoch** F (see Key epochs across the transition, below);
      - the hash of the role and authority manifest carried over.
    - It creates the new group with the reinit resumption PSK and Welcomes
      every member device that has a PQ KeyPackage.
    - Before accepting the new group, members check three things: the
      statement, that **roles are identical**, and that the ReInit and the
      statement agree.
-   - The old group's final project key is wrapped under the new group's
-     first project key (`archived-project-key`), so history stays readable
-     through the archive chain.
+   - The old group's final project key (key epoch F) is wrapped under the
+     project key of key epoch F + 1 (`archived-project-key`), so history
+     stays readable through the archive chain.
+   - **Key epochs across the transition.**
+     - Under RFC 9420 §11.2 the committer creates the new group at MLS
+       epoch 0, alone. The Welcome that carries the reinit PSK places
+       members at MLS epoch 1.
+     - With `keyEpochBase` = F, the first epoch the members share is key
+       epoch F + 1. Key epochs therefore stay contiguous and monotonic
+       (decision D10). The reset check (`latestKeyEpoch + 1 !== keyEpoch`,
+       `projectGroups.ts` ~1609) and archive replay, which refuses gaps,
+       hold unchanged.
+     - MLS epoch 0 of a transitioned group would map to key epoch F, which
+       is the old group's. Nothing is exported, wrapped or written at that
+       epoch: no project key, rejoin PSK or content. Readers refuse a key
+       epoch that claims to come from it.
 3. **Offline members** join whenever they return.
    - The old group stays **open**: its Commit log, final epoch and
      transition statement remain stored and processable. No new content
      epoch is written in it after the ReInit.
    - A returning device catches up to the ReInit, then joins through its
      pending Welcome.
-   - Another device of the same user joins through the existing same-user
-     paths in the new group: an Add by an own device, or an external Commit
-     with a rejoin PSK of the new group's generation.
+   - Once one of a member's devices is in the new group, their other devices
+     join through the existing same-user paths: an Add by an own device, or
+     an external Commit with a rejoin PSK of the new group's generation.
+   - **Pending members.** A member none of whose devices has joined yet is
+     **pending**.
+     - Such a member cannot rejoin alone. A Welcome opens only with the
+       private state of the KeyPackage it was made for, which only that
+       device stored (`session.rs` `export`, ~1383). The new generation
+       also has no rejoin PSK wrapped for someone who never joined:
+       `newestRejoinPsk` skips everything below `keyEpochBase`
+       (`projectGroups.ts` ~2343/~2359). A member who loses their only
+       welcomed device would otherwise be locked out.
+     - The pending member's identity stays in the carried roles extension
+       with its role, whether or not any of its leaves has joined.
+     - While the member is pending, every committer re-Welcomes the
+       devices that the member's **current** signed device list certifies,
+       that have a PQ KeyPackage and that are not yet in the group. Any
+       member may do this, under the existing rule that any member may Add
+       a leaf for a listed identity with its existing role (`policy.rs`).
+       Clients check pending members on every Commit they make and on each
+       unlock.
+     - That includes a replacement device approved or recovered after a
+       loss. It publishes a KeyPackage, and the next committer welcomes it.
+     - Leaves of lost devices leave the group by the ordinary revocation
+       path once the member revokes them.
+     - **Device loss never removes a pending member.** The cut-off below
+       applies only to members whose accounts have not switched. The owner
+       can still remove anyone through the ordinary removal path.
    - The old group's state is deleted only at stage (d), and only once
      every member device has joined or been removed.
 4. **Members who never switch — DECIDED (owner, 2026-12-02).**
@@ -2952,6 +3069,8 @@ The transition works as follows.
      [Identity replacement](#identity-replacement) and the MLS removal
      policy, and must be **re-invited**.
    - Until the cut-off, the old group stays fully in use.
+   - The owner can also move the project before the cut-off, with the same
+     notice (What the switch protects, above).
 5. **Interrupted and resumed.**
    - Every step is idempotent and keyed by the transition statement.
    - A ReInit committed without a new group is finished by any owner
@@ -2985,7 +3104,7 @@ The transition works as follows.
 | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | a     | Primitives behind the interface, Seal 2 reader and writer (writer used only by switched accounts), hybrid-signature verifiers, device-list version 4 reader, PQ key announcements, test vectors                                  | All clients; no format is written that a current client must read                                    |
 | b     | Per-account switch: PQ keys on every device and on each migrated credential, the PQ floor, identity extension and account-key rotation, Seal-2-only delivery, hybrid-only new signatures                                         | Each account, when its owner unlocks with a credential                                               |
-| c     | Shared-group PQ MLS transition by ReInit, and share-key rotation, behind the spike gate                                                                                                                                          | Each project, once all its members switched or its cut-off passed                                    |
+| c     | Shared-group PQ MLS transition by ReInit, and share-key rotation, behind the spike gate                                                                                                                                          | Each project, once all its members switched, its cut-off passed or its owner moved it early          |
 | d     | Per-account deletion of Seal 1 records and P-256 MLS state (old groups, KeyPackages, leaf records). Symmetric archive chains (`previous-account-key`, `archived-project-key`, project-key wraps under old account keys) are kept | Each account, after its credential and recovery-test conditions and a grace period (default 30 days) |
 | e     | Clients and the Worker refuse every version 1 write for every account                                                                                                                                                            | Released once the switch has shipped long enough; reading old data is unaffected                     |
 
@@ -2998,7 +3117,9 @@ The transition works as follows.
   sign in stay on their old keys, and nothing of theirs is deleted.
 - **Limits.**
   - Ciphertext and handshakes already harvested stay breakable, and so does
-    everything written before an account and its projects move. Deleting
+    everything written before an account and its projects move. Shared
+    projects of a switched account stay classical until they transition,
+    and say so ("not yet post-quantum"). Deleting
     Seal 1 records protects only against a later compromise of the
     server's store.
   - MLS framing signatures stay ECDSA P-256 until a hybrid-signature suite
@@ -3028,8 +3149,28 @@ The transition works as follows.
   record or a version 1 signature to a client whose pin or marker
   postdates the floor, through unlock, approval, recovery and identity
   replacement. Each is refused.
-- Per-credential: an un-migrated passkey prompts re-enrollment, and
-  deletion stays blocked until the recovery test succeeds.
+- Per-credential:
+  - the switch commits nothing while the recovery test has not passed;
+  - an un-migrated passkey gets only the historical unlock (K₁ checked
+    against its pre-floor entry, read-only, no identity key, never K₂) and
+    is offered re-enrollment;
+  - deletion stays blocked until every credential is migrated or retired
+    and the recovery test succeeds.
+- A **pending member who loses their only device** after the transition
+  Welcome and before joining: a replacement device's KeyPackage is
+  re-Welcomed by the next committer, and the member is never removed for
+  the loss.
+- **Key-epoch contiguity** across a transition: the old group's final key
+  epoch F is followed by exactly F + 1 at the new group's MLS epoch 1, with
+  no gap or duplicate. Archive replay and the reset check pass across the
+  transition, and anything at MLS epoch 0 is refused.
+- **Forged departure**: a SelfRemove with a valid P-256 framing signature
+  but no valid hybrid departure statement is not included by a committer,
+  and a Commit that includes it is refused by members. An Update, Add or
+  Remove by reference in a PQ group is refused.
+- **Project scope**: a switched account's shared project shows "not yet
+  post-quantum" until it transitions, and an early transition by the owner
+  removes members who have not switched, after notice.
 - The cross-implementation Seal 2 and hybrid-signature vectors, and ACVP
   vectors for both backends.
 
