@@ -469,6 +469,7 @@ export async function verifyHybridApprovalGrant(input: {
     'ML-DSA-65',
     approverRow.pq.mlDsaKeyHash
   );
+  const keysHash = await approvalKeysHash(input.device.keys);
   let grant: HybridDeviceApprovalGrant;
   try {
     grant = (await verifyDeviceApprovalGrantForFloor(
@@ -477,7 +478,7 @@ export async function verifyHybridApprovalGrant(input: {
         ecdsaPublicKey: approverRow.signingKey,
         mlDsaPublicKey: approverMlDsa
       },
-      input.marker
+      { marker: input.marker, exchange: 'hybrid', deviceKeysHash: keysHash }
     )) as HybridDeviceApprovalGrant;
   } catch {
     return invalid('The approval was not signed by the approving device.');
@@ -485,7 +486,6 @@ export async function verifyHybridApprovalGrant(input: {
   const head = list.entries[grant.headSequence];
   const floor = list.floor;
   const listed = list.devices.find((d) => d.deviceId === input.device.deviceId);
-  const keysHash = await approvalKeysHash(input.device.keys);
   const mlDsaHash = await pqPublicKeyHash(
     'ML-DSA-65',
     input.device.keys.pq.mlDsaPublicKey
