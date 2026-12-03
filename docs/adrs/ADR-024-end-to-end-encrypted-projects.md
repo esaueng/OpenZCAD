@@ -3932,8 +3932,10 @@ committed WASM package, Worker route, migration or flag.
          column's `CHECK`, 1,048,576 characters
          (`0044_e2ee_project_authority.sql`);
        - the Worker's request-body limit `MAX_BODY_CHARS`, 2,400,000
-         characters (`e2eeProjects.ts` ~88). An authority record reaches
-         it once three such GroupInfos travel together, as after a reset.
+         characters (`e2eeProjects.ts` ~88). An authority request reaches
+         it with two 100-leaf GroupInfos, because the signed manifest is
+         base64url-encoded again inside the record (`projectAuthority.ts`
+         ~72, ~635).
          A Commit submission (`projectGroups.ts` ~2007) carries the
          Commit, the Welcome, the GroupInfo and the encrypted epoch
          archive together: about 2.36 million characters before the
