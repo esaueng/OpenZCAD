@@ -71,7 +71,8 @@ export const E2EE_FLAGS = Object.freeze([
   'E2EE_MIGRATION_ENABLED',
   'E2EE_REVERSE_ENABLED',
   'E2EE_DEFAULT_ON',
-  'E2EE_PLAINTEXT_FROZEN'
+  'E2EE_PLAINTEXT_FROZEN',
+  'E2EE_PQ_SWITCH_ENABLED'
 ]);
 export const E2EE_FLAG_PREREQUISITES = Object.freeze([
   ['E2EE_PROJECTS_ENABLED', 'E2EE_KEYS_ENABLED'],
@@ -79,7 +80,8 @@ export const E2EE_FLAG_PREREQUISITES = Object.freeze([
   ['E2EE_REVERSE_ENABLED', 'E2EE_MIGRATION_ENABLED'],
   ['E2EE_DEFAULT_ON', 'E2EE_MIGRATION_ENABLED'],
   ['E2EE_PLAINTEXT_FROZEN', 'E2EE_DEFAULT_ON'],
-  ['E2EE_PLAINTEXT_FROZEN', 'E2EE_KEYS_ENABLED']
+  ['E2EE_PLAINTEXT_FROZEN', 'E2EE_KEYS_ENABLED'],
+  ['E2EE_PQ_SWITCH_ENABLED', 'E2EE_KEYS_ENABLED']
 ]);
 // Planned Phase 8 flags (ADR-024) this release does not read. They are accepted
 // only while off, so a config prepared ahead of the release that reads them
