@@ -101,6 +101,7 @@ import {
 } from '../apps/web/src/lib/e2ee/contacts';
 import { memoryContactPins } from '../apps/web/src/lib/e2ee/contactPins';
 import { unlockedAccount } from '../apps/web/src/lib/e2ee/unlockedKeys';
+import { attachSendCheck, runSendCheck } from '../apps/web/src/lib/sendChecks';
 import type { PreparedPqSwitch } from '../apps/web/src/lib/e2ee/pqSwitchPrepare';
 import type { PasskeySecret } from '../apps/web/src/lib/e2ee/passkeys';
 import { d1Database, migratedDatabase } from './d1-sqlite';
@@ -156,6 +157,27 @@ interface PqServer {
   serveReplacements: boolean;
   /** A Worker before migration 0075: a seed repair is unavailable (503). */
   refuseSeedRepairs: boolean;
+  /** Runs as a refused seed repair's 503 goes back. */
+  onRefusedRepair?: () => void;
+  /**
+   * Runs where the transport hands a write off, after the request was
+   * built: its send check (`writeRequest`) runs right after.
+   */
+  beforeSend?: () => void;
+  /** Runs once a version 4 append is stored, before the Worker re-reads. */
+  afterCommit?: () => Promise<void>;
+}
+
+/**
+ * The transport's handoff, as `e2eeApi.ts` and the desktop bridge make it:
+ * the send check is attached while the request is built, and run right
+ * before it leaves, after the transport's own awaits.
+ */
+async function handOff(hook: (() => void) | undefined): Promise<void> {
+  const init = attachSendCheck({});
+  await Promise.resolve();
+  hook?.();
+  runSendCheck(init);
 }
 
 const isVersion4 = (entry: string) => fromBase64Url(entry)[3] === 4;
@@ -191,6 +213,7 @@ function pqApi(srv: PqServer): E2eeApi {
         ? { history: structuredClone(srv.history) }
         : srv.real.accountKeyHistory(),
     appendDeviceList: async (input: E2eeAppendDeviceListRequest) => {
+      await handOff(srv.beforeSend);
       const request = input as E2eePqDeviceListAppendRequest;
       if (!isVersion4(request.entry) && !srv.snapshot) {
         return srv.real.appendDeviceList(input);
@@ -213,6 +236,7 @@ function pqApi(srv: PqServer): E2eeApi {
           )
       );
       if (repairing && srv.refuseSeedRepairs) {
+        srv.onRefusedRepair?.();
         throw new E2eeApiError(
           503,
           'Encryption is temporarily unavailable.',
@@ -244,9 +268,13 @@ function pqApi(srv: PqServer): E2eeApi {
       for (const record of request.pqKeys ?? []) {
         srv.keys.push(await keyRecord(record));
       }
+      const after = srv.afterCommit;
+      srv.afterCommit = undefined;
+      await after?.();
       return withPq(srv.snapshot);
     },
     replaceIdentity: async (input) => {
+      await handOff(srv.beforeSend);
       const request = input as E2eeReplaceIdentityRequest & {
         pqKeys: string[];
       };
@@ -787,6 +815,7 @@ async function observer(f: Switched) {
   return {
     ctx,
     markers: own,
+    as,
     load: (): Promise<EncryptionState> => as(() => loadEncryption(ctx)),
     /**
      * Adopts the replacing identity, as this browser's user would: a read
@@ -1156,9 +1185,134 @@ describe('the approver’s post-quantum access', () => {
   });
 });
 
+/** Arms `srv.beforeSend` to lock the account at the next write's handoff. */
+function lockAtNextHandoff(srv: PqServer): void {
+  srv.beforeSend = () => {
+    srv.beforeSend = undefined;
+    lockAccount(USER);
+  };
+}
+
+/** Wraps the store's `savePin` once: `around` runs in place of the write. */
+function aroundNextPinWrite(
+  ctx: E2eeContext,
+  around: (save: () => Promise<void>) => Promise<void>
+): void {
+  const store = ctx.store as { savePin: E2eeContext['store']['savePin'] };
+  const savePin = store.savePin.bind(store);
+  store.savePin = (...args) => {
+    store.savePin = savePin;
+    return around(() => savePin(...args));
+  };
+}
+
+describe('a lock or a race during a post-floor write (#2632 review)', () => {
+  it('carries the lock guard to the transport handoff of every hybrid write', async () => {
+    const f = await switched();
+    const refused = async (write: () => Promise<unknown>) => {
+      lockAtNextHandoff(f.srv);
+      const error: unknown = await write().then(
+        () => null,
+        (e: unknown) => e
+      );
+      // Nothing left, and the lock is what stopped it.
+      expect(f.srv.appends).toHaveLength(0);
+      expect(f.srv.replacements).toHaveLength(0);
+      expect((error as Error | null)?.message).toMatch(/session ended/);
+    };
+    await refused(() =>
+      removePasskey(f.laptop, f.account, OLD, f.recovery.secret)
+    );
+    f.passkeys.use(NEW);
+    await refused(() => addPasskey(f.laptop, f.account, f.recovery.secret));
+    const fresh = await generateRecoveryKey();
+    await refused(() =>
+      replaceRecoveryKey(f.laptop, f.account, fresh.secret, f.recovery.secret)
+    );
+  });
+
+  it('starts no retry once the account locks while a refused seed repair comes back', async () => {
+    const f = await switched();
+    const current = f.srv.snapshot!.current!;
+    current.wraps = current.wraps.filter(
+      (w) => !(w.purpose === 'identity-pq-key' && w.targetId === KEEP)
+    );
+    f.srv.refuseSeedRepairs = true;
+    f.srv.onRefusedRepair = () => lockAccount(USER);
+    await expect(
+      removePasskey(f.laptop, f.account, OLD, f.recovery.secret)
+    ).rejects.toThrow(/session ended/);
+    expect(f.srv.appends).toHaveLength(0);
+  });
+
+  it('caches no key once the account locks after the rotation kept its pin', async () => {
+    const f = await switched();
+    aroundNextPinWrite(f.laptop, async (save) => {
+      await save();
+      lockAccount(USER);
+    });
+    await removePasskey(f.laptop, f.account, OLD, f.recovery.secret).catch(
+      () => undefined
+    );
+    // Written, but the lock that followed keeps the page locked.
+    expect(f.srv.appends).toHaveLength(1);
+    expect(unlockedAccount(USER)).toBeUndefined();
+  });
+
+  it('keeps the floor marker with the pin when a replacement’s pin write fails', async () => {
+    const f = await switched();
+    aroundNextPinWrite(f.laptop, () =>
+      Promise.reject(new Error('The pin store is full.'))
+    );
+    const fresh = await generateRecoveryKey();
+    await expect(
+      replaceRecoveryKey(f.laptop, f.account, fresh.secret, f.recovery.secret)
+    ).rejects.toThrow(/pin store is full/);
+    expect(f.srv.replacements).toHaveLength(1);
+    // Neither moved: both still name the replaced identity, which verifies
+    // the replacement on the next load.
+    expect(markers.load(USER)?.identityKeyHash).toBe(
+      toHex(f.account.list.identityKeyHash)
+    );
+    lockAccount(USER);
+    expect((await loadEncryption(f.laptop)).kind).toBe('identity-changed');
+  });
+
+  it('keeps no key under the commitment of a rotation that raced past its own', async () => {
+    const f = await switched();
+    const other = await observer(f);
+    // Another browser rotates between this append and the Worker's re-read,
+    // so the answer carries both entries, the other one at the head.
+    f.srv.afterCommit = async () => {
+      const view = await other.load();
+      if (view.kind !== 'ready') throw new Error(view.kind);
+      ready(
+        await other.as(() =>
+          removePasskey(other.ctx, view.account, KEEP, f.recovery.secret)
+        )
+      );
+    };
+    const account = ready(
+      await removePasskey(f.laptop, f.account, OLD, f.recovery.secret)
+    );
+    expect(f.srv.appends).toHaveLength(2);
+    expect(account.list.unlockTargets.map((t) => t.targetId)).not.toContain(
+      KEEP
+    );
+    // Unlocked with the head's key, not this rotation's under its label.
+    expect(account.unlocked).toBe(true);
+    const cached = unlockedAccount(USER)!;
+    expect(toHex(await accountKeyCommitment(cached.accountKey))).toBe(
+      cached.commitment
+    );
+    expect(await pageKeyMatches(account)).toBe(true);
+  });
+});
+
 /** The account's contacts list in memory, as the Worker stores it. */
 function memoryContacts(generation: number) {
   const entries: E2eeContactsEntryRecord[] = [];
+  const hooks: { beforeSend?: () => void } = {};
   const response = () => ({
     generation,
     entries: structuredClone(entries),
@@ -1167,6 +1321,7 @@ function memoryContacts(generation: number) {
   const api: ContactsApi = {
     contacts: async () => response(),
     appendContacts: async (request) => {
+      await handOff(hooks.beforeSend);
       entries.push({
         sequence: entries.length,
         entry: request.entry,
@@ -1179,7 +1334,7 @@ function memoryContacts(generation: number) {
     },
     deviceList: async (userId) => ({ userId, identity: null })
   };
-  return { api, entries };
+  return { api, entries, hooks };
 }
 
 describe('the contacts list after the floor', () => {
@@ -1246,6 +1401,27 @@ describe('the contacts list after the floor', () => {
     });
     const book = await loadContacts(ctx, f.account);
     expect(book.list?.contacts.get(bob)?.status).toBe('verified');
+
+    // A lock while the entry is sealed and handed off starts no write: the
+    // send carries the operation's lock guard (#2632 review).
+    memory.hooks.beforeSend = () => {
+      memory.hooks.beforeSend = undefined;
+      lockAccount(USER);
+    };
+    const stopped: unknown = await untrustContact(
+      ctx,
+      f.account,
+      book,
+      bob,
+      f.recovery.secret
+    ).then(
+      () => null,
+      (e: unknown) => e
+    );
+    expect(memory.entries).toHaveLength(1);
+    expect((stopped as Error | null)?.message).toMatch(/session ended/);
+    // Unlocked again for the change below.
+    ready(await loadEncryption(f.laptop));
 
     // A change is sealed and hybrid signed, and verifies coming back.
     const after = await untrustContact(

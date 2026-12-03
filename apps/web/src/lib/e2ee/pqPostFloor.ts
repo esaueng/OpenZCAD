@@ -90,7 +90,9 @@ import {
   EncryptionFlowError,
   loadEncryption,
   openHybridIdentity,
+  operationContext,
   postFloorInternals,
+  writeRequest,
   type AccountView,
   type E2eeContext,
   type EncryptionState,
@@ -117,7 +119,6 @@ import {
 import { pqFloorMarkers } from './pqFloorMarker';
 import {
   certifiedKey,
-  markerText,
   openDeviceAccountKeyPq,
   seedRepairs,
   verifyAccountDeviceListPq,
@@ -564,12 +565,17 @@ async function appendHybrid(
         repair
       )
     : [];
+  // Each send, the retry included, carries the operation's checks to the
+  // transport handoff: a lock while the repairs were sealed, or while a
+  // refused attempt came back, starts no write.
   const send = (extra: readonly E2eeWrapInput[]) =>
-    ctx.api.appendDeviceList({
-      ...request,
-      wraps: [...request.wraps, ...extra] as E2eeWrapInput[],
-      generation: base.generation
-    });
+    writeRequest(ctx, () =>
+      ctx.api.appendDeviceList({
+        ...request,
+        wraps: [...request.wraps, ...extra] as E2eeWrapInput[],
+        generation: base.generation
+      })
+    );
   let response: E2eeAccountResponse;
   try {
     response = await send(repairs).catch((error: unknown) => {
@@ -608,21 +614,35 @@ async function appendHybrid(
  * Keeps the account key and encryption key a write just made as this
  * page's unlocked keys, as the switch does: a device that does not open
  * its own Seal 2 copy yet still wraps every later epoch under the new key.
+ *
+ * Only while the entry `written` names is still the head: the Worker
+ * answers with the list it reads after committing, so another device's
+ * rotation may already follow it, and the head's commitment is then not
+ * these keys'. The reload (`unlockThisDevice`) opens the current wrap
+ * instead. The operation is checked again right before the cache takes
+ * the keys, after every await: a lock meanwhile caches nothing.
  */
 async function rememberNewKeys(
-  userId: string,
+  ctx: E2eeContext,
   generation: number,
   list: VerifiedPqDeviceList,
+  written: Uint8Array,
   accountKey: Uint8Array,
   encryption: CryptoKeyPair
 ): Promise<void> {
+  const head = list.entries.at(-1);
+  if (!head || !sameBytes(head.hash, await deviceListEntryHash(written))) {
+    return;
+  }
   const pkcs8 = await exportPrivateKey(encryption.privateKey);
   try {
-    rememberUnlockedAccount(userId, {
+    const encryptionPrivateKey = await importEncryptionPrivateKey(pkcs8, false);
+    requireActiveKeyContext(ctx);
+    rememberUnlockedAccount(ctx.userId, {
       generation,
       commitment: toHex(list.head.accountKeyCommitment),
       accountKey: new Uint8Array(accountKey),
-      encryptionPrivateKey: await importEncryptionPrivateKey(pkcs8, false)
+      encryptionPrivateKey
     });
   } finally {
     pkcs8.fill(0);
@@ -748,9 +768,10 @@ export async function rotateAccountKeysPq(
     });
     // Every epoch this page processes from now on wraps under the new key.
     await rememberNewKeys(
-      ctx.userId,
+      ctx,
       account.generation,
       accepted,
+      signed.entry,
       accountKey,
       encryption
     );
@@ -1052,11 +1073,15 @@ async function currentAccountKeyPq(
  * `checkPqIdentityReplacement` against this browser's marker and pin.
  */
 export async function replaceRecoveryKeyPq(
-  ctx: E2eeContext,
+  caller: E2eeContext,
   account: AccountView,
   newRecoverySecret: Uint8Array,
   oldRecoverySecret: Uint8Array | null
 ): Promise<EncryptionState> {
+  // One key operation, like every other credential-authorized write: a lock
+  // or the session's end meanwhile stops each step and the replacement's
+  // write at its handoff (`writeRequest`).
+  const ctx = operationContext(caller);
   const { list, identityMlDsaKeyHash } = requireSwitched(account);
   const device = account.device!;
   const userId = ctx.userId;
@@ -1239,7 +1264,9 @@ export async function replaceRecoveryKeyPq(
         b64(encodePqPublicKeyRecord('ML-KEM-768', own.mlKemPublicKey))
       ]
     };
-    const response = await ctx.api.replaceIdentity(request);
+    const response = await writeRequest(ctx, () =>
+      ctx.api.replaceIdentity(request)
+    );
     const accepted = await acceptReplacement(ctx, account, response, {
       identityKey,
       identityMlDsaPublicKey: identityMlDsa.publicKey,
@@ -1259,9 +1286,10 @@ export async function replaceRecoveryKeyPq(
       previous
     });
     await rememberNewKeys(
-      userId,
+      ctx,
       account.generation + 1,
       accepted,
+      signed.entry,
       accountKey,
       encryption
     );
@@ -1358,8 +1386,9 @@ async function acceptReplacement(
       'The server answered without the device-list entry just written.'
     );
   }
-  // The marker first: it must outlive any pin trouble.
-  markers.save(markerText(list.marker));
+  // The marker moves with the pin (`persistDeviceList`), never before: a
+  // pin write that fails leaves both on the replaced identity, which
+  // verifies this replacement, and any after it, again on the next load.
   await persistDeviceList(ctx, list, {
     replaceIdentityFrom: account.persistedPin
   });

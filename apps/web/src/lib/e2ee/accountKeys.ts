@@ -1473,14 +1473,15 @@ export async function openHybridIdentity(
 
 /**
  * `withIdentityKey` for a switched account: `sign` gets both identity
- * halves (a hybrid contacts entry, ADR-024 Hybrid signatures). The seed
- * and the account key are zeroed once `sign` settles.
+ * halves (a hybrid contacts entry, ADR-024 Hybrid signatures) and the
+ * operation's context, whose checks its write carries (`writeRequest`).
+ * The seed and the account key are zeroed once `sign` settles.
  */
 export async function withHybridIdentityKey<T>(
   ctx: E2eeContext,
   account: AccountView,
   authorization: UnlockAuthorization,
-  sign: (identity: HybridSigningKey) => Promise<T>
+  sign: (identity: HybridSigningKey, operation: E2eeContext) => Promise<T>
 ): Promise<T> {
   const scoped = operationContext(ctx);
   requireActiveKeyContext(scoped);
@@ -1489,7 +1490,7 @@ export async function withHybridIdentityKey<T>(
     opened.accountKey.fill(0);
     opened.identityPkcs8.fill(0);
     requireActiveKeyContext(scoped);
-    const signed = await sign(opened.identity);
+    const signed = await sign(opened.identity, scoped);
     await afterIdentityKey(scoped, account, opened.identityPrivateKey);
     return signed;
   } finally {

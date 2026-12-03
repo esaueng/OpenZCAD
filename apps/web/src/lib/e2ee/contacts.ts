@@ -41,6 +41,7 @@ import {
   openAccountKeyChain,
   withHybridIdentityKey,
   withIdentityKey,
+  writeRequest,
   type AccountView,
   type E2eeContext,
   type UnlockAuthorization
@@ -1133,7 +1134,7 @@ async function signEntriesHybrid(
       ctx.keys,
       account,
       authorization,
-      async (identity) => {
+      async (identity, operation) => {
         let list = book.list;
         for (const change of changes) {
           const entry = nextContactsEntry(list, userId, {
@@ -1151,11 +1152,15 @@ async function signEntriesHybrid(
             }
           );
           requireActive(ctx);
-          const response = await ctx.api.appendContacts({
-            generation: account.generation,
-            entry: toBase64Url(signed!.entry),
-            signature: toBase64Url(signed!.signature)
-          });
+          // The operation's lock guard too, at the send: a lock while the
+          // entry was sealed starts no write.
+          const response = await writeRequest(operation, () =>
+            ctx.api.appendContacts({
+              generation: account.generation,
+              entry: toBase64Url(signed!.entry),
+              signature: toBase64Url(signed!.signature)
+            })
+          );
           requireActive(ctx);
           const accepted = (await acceptList(ctx, account, response)).list;
           const written = accepted?.entries[entry.sequence];
