@@ -237,12 +237,16 @@ describe('the Seal 2 recipient over stored keys', () => {
     );
     const stored = storedPqDeviceRecipient(ctx);
     const recipient = (await stored.recipient(device))!;
-    expect(recipient.mlKemSeed.some((byte) => byte !== 0)).toBe(true);
+    expect((recipient.mlKemSeed as Uint8Array).some((byte) => byte !== 0)).toBe(
+      true
+    );
     expect(await openSealedKeyV2(recipient, sealed, sealContext)).toEqual(
       accountKey
     );
     stored.wipe();
-    expect(recipient.mlKemSeed.every((byte) => byte === 0)).toBe(true);
+    expect(
+      (recipient.mlKemSeed as Uint8Array).every((byte) => byte === 0)
+    ).toBe(true);
     // Another device's view has no keys here: nothing is opened.
     expect(await stored.recipient(await browserDevice('dev_other'))).toBeNull();
   });

@@ -232,6 +232,13 @@ describe('Settings › Encryption › Post-quantum protection', () => {
             outcome: 'not-covered',
             reason: 'newest-epoch-unreached',
             continuation: { kind: 'unchanged-by-switch' },
+            missingRanges: [
+              {
+                reason: 'newest-epoch-unreached',
+                keyEpochs: [2],
+                continuation: { kind: 'unchanged-by-switch' }
+              }
+            ],
             reachableThrough: 1,
             missingKeyEpochs: [2],
             repairedKeyEpochs: []
