@@ -106,6 +106,8 @@ import { inDeviceListRealm } from '../deploymentRealm';
 import {
   EncryptionFlowError,
   loadEncryption,
+  operationContext,
+  writeRequest,
   type AccountView,
   type E2eeContext,
   type EncryptionState
@@ -127,6 +129,7 @@ import type { PreparedPqSwitch } from './pqSwitchPrepare';
 import {
   PqDowngradeError,
   pqFloorMarkers,
+  recordPqFloorMarker,
   type PqFloorMarkerStore,
   type StoredPqFloorMarker
 } from './pqFloorMarker';
@@ -554,8 +557,9 @@ async function certifiedKey(
 /**
  * Verifies the account's own device list against this browser's pin and
  * PQ floor marker (ADR-024, Anti-downgrade), fetching the identity's
- * ML-DSA key from the record's PQ keys when the chain has switched, and
- * keeps the marker the list carries. A list that does not extend the
+ * ML-DSA key from the record's PQ keys when the chain has switched. It
+ * records nothing: whoever adopts the list records its marker with the pin
+ * (`recordPqFloorMarker`). A list that does not extend the
  * marked floor (a replayed pre-floor list, a fork, a replacement identity
  * that does not start at a floor) fails with `PqDowngradeError`, which the
  * caller reports as a fork.
@@ -621,7 +625,8 @@ export async function verifyAccountDeviceListPq(
       'The device list belongs to another account.'
     );
   }
-  if (list.marker) markers.save(markerText(list.marker));
+  // The marker is the adopting caller's to record (`recordPqFloorMarker`),
+  // with the pin, once every check it needs has passed.
   return list;
 }
 
@@ -1259,7 +1264,9 @@ export async function commitPqSwitch(
   prepared: PreparedPqSwitch,
   options: CommitPqSwitchOptions
 ): Promise<CommittedPqSwitch> {
-  const { ctx, account } = options;
+  const { account } = options;
+  // Every step and write request checks the lock (`writeRequest`).
+  const ctx = operationContext(options.ctx);
   const markers = options.markers ?? pqFloorMarkers();
   // A sign-out, a lock or closing the view that started it, while the
   // commit runs (here or in another tab), must not leave K₂ cached on this
@@ -1325,7 +1332,9 @@ export async function commitPqSwitch(
       let response: E2eeAccountResponse | null = null;
       for (let attempt = 1; ; attempt++) {
         try {
-          response = await ctx.api.appendDeviceList(staged.request);
+          response = await writeRequest(ctx, () =>
+            ctx.api.appendDeviceList(staged.request)
+          );
           break;
         } catch (error) {
           if (apiCode(error) === PQ_SWITCH_CLOSED_CODE) {
@@ -1396,7 +1405,8 @@ export async function commitPqSwitch(
         ctx.userId,
         keys.previousKey,
         keys.accountKey,
-        options.preferences
+        options.preferences,
+        requireSessionAfterFloor
       );
       const summary = summaryOf(account, keys, staged);
       // The reload reopens K₂ from this device's Seal 2 record: only while
@@ -1405,8 +1415,9 @@ export async function commitPqSwitch(
       const state = await loadEncryption({
         ...ctx,
         assertActive: () => {
-          ctx.assertActive?.();
+          // First: a lock drops the K₂ this commit cached.
           requireSessionAfterFloor();
+          ctx.assertActive?.();
         }
       });
       return {
@@ -1475,7 +1486,8 @@ async function resealPreferenceAtFloor(
   userId: string,
   previousKey: Bytes,
   accountKey: Bytes,
-  preferences: CommitPqSwitchOptions['preferences']
+  preferences: CommitPqSwitchOptions['preferences'],
+  assertActive: () => void
 ): Promise<void> {
   if (preferences === null) return;
   try {
@@ -1485,7 +1497,9 @@ async function resealPreferenceAtFloor(
         userId,
         accountKey,
         api: preferences?.api ?? module.createProjectPreferenceApi(),
-        pins: preferences?.pins ?? module.localStoragePreferencePins()
+        pins: preferences?.pins ?? module.localStoragePreferencePins(),
+        // A lock meanwhile sends nothing (the caller then drops its keys).
+        assertActive
       },
       previousKey
     );
@@ -1716,7 +1730,9 @@ export interface MigratePqCredentialOptions {
 export async function migratePqCredential(
   options: MigratePqCredentialOptions
 ): Promise<EncryptionState> {
-  const { ctx, account } = options;
+  const { account } = options;
+  // Every step and write request checks the lock (`writeRequest`).
+  const ctx = operationContext(options.ctx);
   // The reload at the end reopens the account key: only while the session
   // and view that started the migration still hold.
   const requireSession = keyOperationGuard(ctx.userId, ctx.readScope);
@@ -1879,7 +1895,9 @@ export async function migratePqCredential(
         wraps,
         pqKeys: [b64(encodePqPublicKeyRecord('ML-KEM-768', mlKem.publicKey))]
       };
-      const response = await ctx.api.appendDeviceList(request);
+      const response = await writeRequest(ctx, () =>
+        ctx.api.appendDeviceList(request)
+      );
       const accepted = await verifyAccountDeviceListPq(
         ctx.userId,
         response.current!,
@@ -1893,6 +1911,7 @@ export async function migratePqCredential(
         );
       }
       await ctx.store.savePin(ctx.userId, accepted);
+      recordPqFloorMarker(accepted);
       requireSession();
       return await loadEncryption({
         ...ctx,

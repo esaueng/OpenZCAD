@@ -28,6 +28,7 @@ import {
   openProjectPreferences,
   toBase64Url
 } from '@openzcad/crypto';
+import { attachSendCheck, sendingWith } from '../sendChecks';
 import type {
   E2eeConfigResponse,
   E2eeProjectPreferenceRecord,
@@ -55,12 +56,14 @@ async function call<T>(
   method = 'GET',
   body?: unknown
 ): Promise<T> {
-  const response = await fetcher(path, {
+  // Built before the first await: a send check in effect goes with it.
+  const init = attachSendCheck<RequestInit>({
     method,
     credentials: 'same-origin',
     headers: { 'content-type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) })
   });
+  const response = await fetcher(path, init);
   const text = await response.text();
   let payload: unknown = null;
   try {
@@ -112,6 +115,12 @@ export interface ProjectPreferenceContext {
    * MAC'd before a rotation is refused.
    */
   readonly olderAccountKeys?: () => AsyncIterable<OlderAccountKey>;
+  /**
+   * The key operation's guard, when one runs this (the switch's reseal):
+   * checked before each request and before the account key MACs a record,
+   * so a lock meanwhile sends nothing. It throws to end the operation.
+   */
+  readonly assertActive?: () => void;
 }
 
 export interface OlderAccountKey {
@@ -425,6 +434,7 @@ export async function loadProjectPreference(
 async function loadOwnedProjectPreference(
   ctx: ProjectPreferenceContext
 ): Promise<ProjectPreferenceState> {
+  ctx.assertActive?.();
   const [{ preference }, pinned] = await Promise.all([
     ctx.api.load(),
     ctx.pins.read(ctx.userId)
@@ -517,11 +527,17 @@ async function saveOwnedProjectPreference(
     encryptNewProjects,
     sequence
   });
+  ctx.assertActive?.();
   const mac = await macProjectPreferences(ctx.accountKey, record);
-  const { preference } = await ctx.api.save({
-    record: toBase64Url(record),
-    recordMac: toBase64Url(mac)
-  });
+  const check = ctx.assertActive ?? (() => undefined);
+  check();
+  // Checked again where the transport hands the request off.
+  const { preference } = await sendingWith(check, () =>
+    ctx.api.save({
+      record: toBase64Url(record),
+      recordMac: toBase64Url(mac)
+    })
+  );
   if (!preference || preference.record !== toBase64Url(record)) {
     throw new E2eeApiError(
       502,

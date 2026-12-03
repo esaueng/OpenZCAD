@@ -172,6 +172,7 @@ export {
   type DeviceApprovalCodeInput,
   type DeviceApprovalCommitment,
   type DeviceApprovalKeys,
+  type DeviceApprovalKeysHash,
   type ProjectStateInput
 } from './codes';
 export {

@@ -19,6 +19,12 @@ export interface UnlockedAccount {
   readonly commitment: string;
   readonly accountKey: Uint8Array;
   readonly encryptionPrivateKey: CryptoKey;
+  /**
+   * A credential opened it because this device cannot by itself after the
+   * post-quantum switch (`unlockSwitchedDevice`): the next page load asks
+   * for the credential again.
+   */
+  readonly byCredential?: true;
 }
 
 const unlockedAccounts = new Map<string, UnlockedAccount>();

@@ -103,6 +103,10 @@ export {
   type VerifiedPqDeviceList,
   type VerifyPqDeviceListOptions
 } from './devices-pq';
+export {
+  identityFingerprintV2,
+  identityFingerprintV2FromHashes
+} from './fingerprint-v2';
 export type { SealV2Context } from './wrap';
 export {
   checkHistoricalAccountKey,
