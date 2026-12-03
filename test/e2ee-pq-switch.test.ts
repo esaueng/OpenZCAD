@@ -1335,6 +1335,32 @@ describe('a key session that ends while unlocking', () => {
     expect(unlockedAccount(USER)).toBe(newer);
   });
 
+  it('leaves a newer view’s K₂ in place when the floor answer comes back stale', async () => {
+    const f = await fixture();
+    let newer: ReturnType<typeof unlockedAccount> = undefined;
+    const store = f.laptop.store;
+    const ctx: E2eeContext = {
+      ...f.laptop,
+      store: {
+        ...store,
+        // The append's answer arrives late: a newer view already pinned a
+        // later head and unlocked K₂, so this pin is refused as stale.
+        savePin: async (userId, list) => {
+          newer = {
+            generation: 1,
+            commitment: toHex(list.head.accountKeyCommitment),
+            accountKey: new Uint8Array(32).fill(7),
+            encryptionPrivateKey: unlockedAccount(USER)!.encryptionPrivateKey
+          };
+          rememberUnlockedAccount(USER, newer);
+          throw new Error('A newer pin is stored.');
+        }
+      }
+    };
+    await expect(commit(f, { ctx })).rejects.toThrow('A newer pin is stored.');
+    expect(unlockedAccount(USER)).toBe(newer);
+  });
+
   it('keeps no K₂ when the settings view closes during the commit', async () => {
     const f = await fixture();
     const scope = {};

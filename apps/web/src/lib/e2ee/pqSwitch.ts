@@ -1364,13 +1364,8 @@ export async function commitPqSwitch(
         try {
           requireSession();
         } catch (error) {
+          dropSupersededKey(ctx.userId, account, cachedK2);
           cachedK2.accountKey.fill(0);
-          const held = unlockedAccount(ctx.userId);
-          if (
-            held &&
-            (held === cachedK2 || held.commitment !== cachedK2.commitment)
-          )
-            clearCachedAccountKeys(ctx.userId);
           throw error;
         }
       };
@@ -1656,10 +1651,29 @@ async function acceptFloor(
   try {
     await ctx.store.savePin(ctx.userId, list);
   } catch (error) {
-    clearCachedAccountKeys(ctx.userId);
+    dropSupersededKey(ctx.userId, account);
     throw error;
   }
   return list;
+}
+
+/**
+ * Once the floor has landed, drops from this page's cache only what the
+ * operation answers for: the K₁ the floor superseded, or the K₂ it cached
+ * itself (`own`). A key a newer view of the account cached stays.
+ */
+function dropSupersededKey(
+  userId: string,
+  account: AccountView,
+  own?: UnlockedAccount
+): void {
+  const held = unlockedAccount(userId);
+  if (
+    held &&
+    (held === own ||
+      held.commitment === toHex(account.list.head.accountKeyCommitment))
+  )
+    clearCachedAccountKeys(userId);
 }
 
 // --- Per-credential migration after the floor ------------------------------------
