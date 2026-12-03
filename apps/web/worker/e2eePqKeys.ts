@@ -17,6 +17,7 @@
  */
 import {
   E2eeError,
+  MAX_LISTED_DEVICES,
   fromBase64Url,
   toHex,
   type SignedDeviceListEntry
@@ -263,47 +264,158 @@ export function certifiedPqKeys(
 
 // --- Storage -----------------------------------------------------------------
 
-/** The stored key hashes of a generation, with their algorithms. */
+/**
+ * The most records a read of one generation's keys serves: those the head
+ * entry certifies (`MAX_PQ_RECORDS`) and those its device announcements
+ * name, two per device. An announcement replaces the device's earlier one
+ * and prunes every device the list no longer holds, so a generation keeps
+ * at most one per listed device; none are accepted after the floor.
+ *
+ * A generation may store many more: a version 4 entry that removes a
+ * device keeps its records, and a switched account can keep one device and
+ * replace 63 in successive rotations up to `MAX_GENERATION_ENTRIES`, about
+ * 13,000 records (~54 MB). Serving those would put the account read past
+ * D1's 50 MB result limit after a rotation had committed, and every later
+ * read with it. No reader needs them: a client verifies the chain with the
+ * identity's ML-DSA key alone (`verifyPqDeviceList`), which every version 4
+ * entry certifies, and seals to or checks signatures by live devices and
+ * targets, which the head certifies.
+ */
+export const MAX_SERVED_PQ_KEY_RECORDS =
+  MAX_PQ_RECORDS + 2 * MAX_LISTED_DEVICES;
+
+/**
+ * The key hashes a stored entry certifies when it is in format version 4
+ * (`certifiedPqKeys`), sorted; none for an earlier format. Every stored
+ * entry was verified when it was appended; one that no longer decodes
+ * certifies nothing here, and a client verifying the chain rejects it.
+ */
+export function certifiedPqKeyHashes(entryText: string | undefined): string[] {
+  if (entryText === undefined || !isVersion4EntryText(entryText)) return [];
+  try {
+    const entry = decodePqDeviceListEntry(fromBase64Url(entryText));
+    return [...certifiedPqKeys(entry).keys()].sort();
+  } catch {
+    return [];
+  }
+}
+
+/** The text of the head entry of the user's current generation, if any. */
+export async function currentHeadEntryText(
+  db: D1Database,
+  userId: string
+): Promise<string | undefined> {
+  const row = await db
+    .prepare(
+      `SELECT entry FROM e2ee_device_list_entries
+       WHERE user_id = ? AND generation = (
+         SELECT MAX(generation) FROM e2ee_identities WHERE user_id = ?)
+       ORDER BY sequence DESC LIMIT 1`
+    )
+    .bind(userId, userId)
+    .first<{ entry: string }>();
+  return row?.entry;
+}
+
+/**
+ * Which of `hashes` a generation stores, with their algorithms. Only those:
+ * the generation may hold many more (`MAX_SERVED_PQ_KEY_RECORDS`). One
+ * JSON-array parameter, never one per key (D1's 100-parameter limit).
+ */
 export async function storedPqKeyHashes(
   db: D1Database,
   userId: string,
-  generation: number
+  generation: number,
+  hashes: Iterable<string>
 ): Promise<Map<string, PqKeyAlgorithm>> {
+  const wanted = [...new Set(hashes)];
+  if (wanted.length === 0) return new Map();
   const { results } = await db
     .prepare(
       `SELECT key_hash, algorithm FROM e2ee_pq_public_keys
-       WHERE user_id = ? AND generation = ?`
+       WHERE user_id = ? AND generation = ?
+         AND key_hash IN (SELECT value FROM json_each(?))`
     )
-    .bind(userId, generation)
+    .bind(userId, generation, JSON.stringify(wanted))
     .all<{ key_hash: string; algorithm: PqKeyAlgorithm }>();
   return new Map((results ?? []).map((row) => [row.key_hash, row.algorithm]));
 }
 
-/** Every stored record of a generation, oldest hash order. */
-export async function pqKeyRecords(
+/**
+ * The records of a generation a reader is served: those `certified` names
+ * (the head entry's, `certifiedPqKeyHashes`) and those the generation's
+ * device announcements name, in hash order; at most
+ * `MAX_SERVED_PQ_KEY_RECORDS`, however many the generation stores.
+ */
+export function servedPqKeysStatement(
   db: D1Database,
   userId: string,
-  generation: number
-): Promise<E2eePqPublicKeyRecord[]> {
-  const { results } = await db
+  generationSql: string,
+  generationBinds: readonly unknown[],
+  certified: readonly string[]
+): D1PreparedStatement {
+  return db
     .prepare(
       `SELECT key_hash, record FROM e2ee_pq_public_keys
-       WHERE user_id = ? AND generation = ? ORDER BY key_hash`
+       WHERE user_id = ? AND generation = ${generationSql}
+         AND (key_hash IN (SELECT value FROM json_each(?))
+              OR key_hash IN (
+                SELECT ml_dsa_key_hash FROM e2ee_pq_key_announcements
+                WHERE user_id = ? AND generation = ${generationSql}
+                UNION ALL
+                SELECT ml_kem_key_hash FROM e2ee_pq_key_announcements
+                WHERE user_id = ? AND generation = ${generationSql}))
+       ORDER BY key_hash`
     )
-    .bind(userId, generation)
-    .all<{ key_hash: string; record: string }>();
-  return (results ?? []).map((row) => ({
-    keyHash: row.key_hash,
-    record: row.record
-  }));
+    .bind(
+      userId,
+      ...generationBinds,
+      JSON.stringify(certified),
+      userId,
+      ...generationBinds,
+      userId,
+      ...generationBinds
+    );
 }
 
-/** The statements that read a generation's PQ keys inside a batch. */
+/** `servedPqKeysStatement`'s rows as response records. */
+export function pqKeyRecordsOf(
+  rows: readonly { key_hash: string; record: string }[]
+): E2eePqPublicKeyRecord[] {
+  return rows.map((row) => ({ keyHash: row.key_hash, record: row.record }));
+}
+
+/**
+ * The served records of a generation whose head entry is `headEntryText`
+ * (`servedPqKeysStatement`), read on their own.
+ */
+export async function servedPqKeyRecords(
+  db: D1Database,
+  userId: string,
+  generation: number,
+  headEntryText: string | undefined
+): Promise<E2eePqPublicKeyRecord[]> {
+  const { results } = await servedPqKeysStatement(
+    db,
+    userId,
+    '?',
+    [generation],
+    certifiedPqKeyHashes(headEntryText)
+  ).all<{ key_hash: string; record: string }>();
+  return pqKeyRecordsOf(results ?? []);
+}
+
+/**
+ * The statements that read a generation's PQ keys inside a batch: its
+ * announcements, and the records `servedPqKeysStatement` serves for the
+ * head entry certifying `certified`.
+ */
 export function pqKeysStatements(
   db: D1Database,
   userId: string,
   generationSql: string,
-  generationBinds: readonly unknown[]
+  generationBinds: readonly unknown[],
+  certified: readonly string[]
 ): [D1PreparedStatement, D1PreparedStatement] {
   return [
     db
@@ -313,13 +425,7 @@ export function pqKeysStatements(
          ORDER BY device_id`
       )
       .bind(userId, ...generationBinds),
-    db
-      .prepare(
-        `SELECT key_hash, record FROM e2ee_pq_public_keys
-         WHERE user_id = ? AND generation = ${generationSql}
-         ORDER BY key_hash`
-      )
-      .bind(userId, ...generationBinds)
+    servedPqKeysStatement(db, userId, generationSql, generationBinds, certified)
   ];
 }
 

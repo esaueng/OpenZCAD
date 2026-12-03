@@ -1424,7 +1424,10 @@ describe('D1 bound parameters at the largest allowed lists', () => {
 function hookedServer(env: Record<string, unknown> = PQ_SWITCH_OPEN) {
   const db = migratedDatabase();
   const base = sqliteD1(db);
-  const hook: { beforeWrite?: (sql: string) => Promise<void> } = {};
+  const hook: {
+    beforeWrite?: (sql: string) => Promise<void>;
+    beforeRead?: (sql: string) => void;
+  } = {};
   const originals = new WeakMap<D1PreparedStatement, D1PreparedStatement>();
   const queries = new WeakMap<D1PreparedStatement, string>();
   const wrap = (
@@ -1434,7 +1437,10 @@ function hookedServer(env: Record<string, unknown> = PQ_SWITCH_OPEN) {
     const wrapped = {
       bind: (...values: unknown[]) => wrap(sql, statement.bind(...values)),
       first: () => statement.first(),
-      all: () => statement.all(),
+      all: () => {
+        hook.beforeRead?.(sql);
+        return statement.all();
+      },
       run: async () => {
         await hook.beforeWrite?.(sql);
         return statement.run();
@@ -1914,6 +1920,46 @@ describe('re-check of review round 1', () => {
     for (const step of current.replacements ?? []) {
       expect(step.pqKeys.length).toBeLessThanOrEqual(2);
     }
+  });
+
+  it('serves no replacement step whose key records were pruned after the batch', async () => {
+    const { srv, hook } = hookedServer();
+    srv.db
+      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, NULL, ?)')
+      .run(USER, '2026-12-01T00:00:00.000Z');
+    const { pq } = await switched(['dev_a'], { srv });
+    const genesis = await pqGenesis(USER, {
+      replaces: pq.identityRaw,
+      device: pq.devices.get('dev_a')
+    });
+    await expectOk(
+      await srv.call('POST', '/api/e2ee/identity', {
+        user: USER,
+        body: await replacementBody(
+          pq,
+          genesis,
+          await hybridTransition(pq, genesis, 'identity')
+        )
+      })
+    );
+    expect((await account(srv)).current?.replaced?.pqKeys).toHaveLength(1);
+    // Another replacement prunes generation 1 between the batch that read
+    // its chain and the read of its key records.
+    hook.beforeRead = (sql) => {
+      if (!sql.includes('SELECT generation, key_hash, record')) return;
+      hook.beforeRead = undefined;
+      srv.db
+        .prepare(
+          'DELETE FROM e2ee_pq_public_keys WHERE user_id = ? AND generation = 1'
+        )
+        .run(USER);
+    };
+    const current = (await account(srv)).current!;
+    expect(hook.beforeRead).toBeUndefined();
+    expect(current.generation).toBe(2);
+    // Not a step with an empty key list: no step at all.
+    expect(current.replaced).toBeUndefined();
+    expect(current.replacements).toBeUndefined();
   });
 
   it('answers a committed replacement even if reading the replaced chains fails', async () => {
