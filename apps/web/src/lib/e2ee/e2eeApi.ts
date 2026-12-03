@@ -73,21 +73,24 @@ export interface E2eeApi {
    */
   publishPqKeyAnnouncement?(
     request: E2eePqKeyAnnouncementRequest
-  ): Promise<{ stored: boolean }>;
+  ): Promise<unknown>;
 }
 
 /**
- * `POST /api/e2ee/pq-key-announcements`, base64url throughout: the signed
- * announcement (`encodePqKeyAnnouncement`, a version 1 signature by the
- * device's ECDSA key) and the `encodePqPublicKeyRecord` records of its
- * ML-KEM-768 and ML-DSA-65 keys, which the Worker stores content-addressed.
+ * `POST /api/e2ee/pq-key-announcements` (wave 3A, migration 0074), base64url
+ * throughout: the signed announcement (`encodePqKeyAnnouncement`, a version
+ * 1 signature by the device's ECDSA key) and the `encodePqPublicKeyRecord`
+ * records of its ML-KEM-768 and ML-DSA-65 keys, which the Worker stores
+ * content-addressed. Answered 201 with the account; 409
+ * `E2EE_PQ_SWITCHED` after the floor; 503 `E2EE_UNAVAILABLE` before the
+ * migration. The same shape as `@openzcad/shared`'s request once 3A lands.
  */
 export interface E2eePqKeyAnnouncementRequest {
-  readonly deviceId: string;
+  readonly generation: number;
   readonly statement: string;
   readonly signature: string;
-  readonly mlKemRecord: string;
-  readonly mlDsaRecord: string;
+  readonly mlKemKey: string;
+  readonly mlDsaKey: string;
 }
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
