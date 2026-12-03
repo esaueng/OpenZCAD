@@ -47,6 +47,7 @@ import {
   addPasskey,
   enrollWithRecoveryKey,
   loadEncryption,
+  lockAccount,
   removeDevice,
   removePasskey,
   revokeReadOnlyDevices,
@@ -866,6 +867,117 @@ describe('device removal across encrypted projects', () => {
       )
     ).toBe(0);
     expect((await statementsOf(srv)).statements).toHaveLength(1);
+    await expect(
+      (await refresh(desktop)).store.loadProject(projectId)
+    ).resolves.toMatchObject({ name: 'Phone edit' });
+  });
+
+  it('keeps the pin, and signs nothing more, when the account locks as the removal lands (#2619 re-check 4, final round 2)', async () => {
+    const { srv, recovery, laptop, desktop, phone, projects } =
+      await threeDevices(1);
+    const projectId = projects[0]!;
+    await saveEdit(phone, projectId, 'Phone edit');
+    const phoneId = deviceIdOf(phone);
+    const before = laptop.account.list.head.sequence;
+    // The revoking entry lands; the account locks as its answer returns,
+    // so the account key is gone before anything after the append runs.
+    const real = laptop.fetcher;
+    const signs = vi.spyOn(crypto.subtle, 'sign');
+    let signedAfterLock = -1;
+    laptop.fetcher = async (path, init = {}) => {
+      const response = await real(path, init);
+      if (path === '/api/e2ee/device-list' && init.method === 'POST') {
+        lockAccount(USER);
+        signedAfterLock = signs.mock.calls.length;
+      }
+      return response;
+    };
+    const pending = memoryPendingCutoffs();
+    const { participant, seen } = participantFor(laptop, pending);
+    await expect(
+      removeDevice(
+        laptop.e2ee,
+        laptop.account,
+        phoneId,
+        recovery.secret,
+        participant
+      )
+    ).rejects.toThrow(/session ended/);
+    // Nothing that needs the account key ran: no rotation, no K₂ cached.
+    expect(seen.outcome).toBeNull();
+    expect(unlockedAccount(USER)).toBeUndefined();
+    // The committed write's bookkeeping did: the pin follows the entry.
+    expect((await laptop.e2ee.store.loadPin(USER))?.sequence).toBe(before + 1);
+    // Nothing is signed after the lock (#2619 final round 2): the cutoff
+    // statement the append carried is the one the Worker stores.
+    expect(signedAfterLock).toBeGreaterThanOrEqual(0);
+    expect(signs.mock.calls.length).toBe(signedAfterLock);
+    signs.mockRestore();
+    expect(pending.read(USER)).toHaveLength(0);
+    expect((await statementsOf(srv)).statements).toHaveLength(1);
+    await expect(
+      (await refresh(desktop)).store.loadProject(projectId)
+    ).resolves.toMatchObject({ name: 'Phone edit' });
+  });
+
+  it('signs and uploads nothing more once the account locks during the follow-up (#2619 final 3)', async () => {
+    const { srv, recovery, laptop, desktop, phone, projects } =
+      await threeDevices(1);
+    const projectId = projects[0]!;
+    await saveEdit(phone, projectId, 'Phone edit');
+    const phoneId = deviceIdOf(phone);
+    const epoch = keyEpochOf(srv, projectId);
+    // The removal lands and the account reloads; the account locks as the
+    // follow-up lists the projects to rotate.
+    const real = laptop.fetcher;
+    let appended = false;
+    let reloaded = false;
+    let locked = false;
+    const sentAfterLock: string[] = [];
+    laptop.fetcher = async (path, init = {}) => {
+      const method = init.method ?? 'GET';
+      if (locked && method !== 'GET') sentAfterLock.push(`${method} ${path}`);
+      const response = await real(path, init);
+      if (path === '/api/e2ee/device-list' && method === 'POST')
+        appended = true;
+      else if (appended && path.split('?')[0] === '/api/e2ee/account')
+        reloaded = true;
+      else if (
+        reloaded &&
+        !locked &&
+        path === '/api/e2ee/revocation-cutoffs' &&
+        method === 'GET'
+      ) {
+        locked = true;
+        lockAccount(USER);
+      }
+      return response;
+    };
+    const pending = memoryPendingCutoffs();
+    const { participant, seen } = participantFor(laptop, pending);
+    await expect(
+      removeDevice(
+        laptop.e2ee,
+        laptop.account,
+        phoneId,
+        recovery.secret,
+        participant
+      )
+    ).rejects.toThrow(/session ended/);
+    expect(locked).toBe(true);
+    // Nothing signed or rotated after the lock.
+    expect(sentAfterLock).toEqual([]);
+    expect(keyEpochOf(srv, projectId)).toBe(epoch);
+    expect(seen.outcome?.rotated ?? []).toEqual([]);
+    // What the removal kept before the lock stays for the next page open.
+    expect(pending.read(USER)).toHaveLength(1);
+    expect(
+      await storePendingCutoffs(
+        createRevocationCutoffsApi((path, init) => real(path, init)),
+        pending,
+        USER
+      )
+    ).toBe(0);
     await expect(
       (await refresh(desktop)).store.loadProject(projectId)
     ).resolves.toMatchObject({ name: 'Phone edit' });

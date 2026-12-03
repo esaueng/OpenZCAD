@@ -89,8 +89,13 @@ const APPROVED_LAZY_ASSETS = [
     // result acceptance gate of #2461 (about 15.7 KB, run synchronously on
     // every cut) takes it to 1,126,182. The launcher entry chunk and every
     // other chunk keep the default.
+    //
+    // 2026-12-03: raised by 8 KiB at the maintainer's direction. The
+    // geometry worker's copy stood at 1,146,252 bytes on main, 628 under the
+    // edge; reusing a device-stored STEP translation (W01, #2603) adds about
+    // 2.5 KB to its build loop. The tripwire stays a tripwire.
     pattern: /^assets\/exact-[A-Za-z0-9_-]{8}\.js$/,
-    maxBytes: (1024 + 96) * 1024,
+    maxBytes: (1024 + 104) * 1024,
     reason: 'Exact geometry adapter, loaded behind its lazy boundary'
   },
   {

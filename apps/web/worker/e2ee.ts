@@ -52,6 +52,7 @@ import type {
   E2eeApprovalRecord,
   E2eeApprovalState,
   E2eeIdentityRecord,
+  E2eePqPublicKeyRecord,
   E2eePreviousIdentityRecord,
   E2eeReplacedIdentityRecord,
   E2eeWrapInput,
@@ -156,12 +157,15 @@ import {
   PqKeysError,
   VERSION_1_SIGNATURE_BYTES,
   announcementRecords,
+  certifiedPqKeyHashes,
   certifiedPqKeys,
+  currentHeadEntryText,
   handlePqKeyAnnouncement,
   insertPqKey,
   isVersion4EntryText,
   isE2eePqKeyStorageReady,
   parsePqKeyRecords,
+  pqKeyRecordsOf,
   pqKeysStatements,
   refusePqStorageMissing,
   storedPqKeyHashes,
@@ -823,14 +827,17 @@ function currentDeviceIds(account: E2eeAccountResponse): Set<string> | null {
  * A generation may keep the records of many devices since removed, so
  * serving all of them could exceed D1's result limit; these are at most
  * two per generation. Read after the batch, as the hashes come from the
- * entries and transitions it returned; a record pruned meanwhile is simply
- * absent, and the client reloads.
+ * entries and transitions it returned. A replacement meanwhile can prune
+ * the oldest generations: a step whose records are gone is not served,
+ * nor any older one, which a client reaches only through it, so no step
+ * goes out without the keys its check needs. Returns the steps kept,
+ * oldest first.
  */
 async function attachReplacementKeys(
   db: D1Database,
   userId: string,
-  replacements: E2eeReplacedIdentityRecord[]
-): Promise<void> {
+  replacements: readonly E2eeReplacedIdentityRecord[]
+): Promise<E2eeReplacedIdentityRecord[]> {
   const wanted = new Map<number, Set<string>>();
   for (const replaced of replacements) {
     const hashes = new Set<string>();
@@ -857,7 +864,7 @@ async function attachReplacementKeys(
     wanted.set(replaced.generation, hashes);
   }
   const allHashes = [...new Set([...wanted.values()].flatMap((h) => [...h]))];
-  if (allHashes.length === 0) return;
+  if (allHashes.length === 0) return [...replacements];
   const { results } = await db
     .prepare(
       `SELECT generation, key_hash, record FROM e2ee_pq_public_keys
@@ -868,15 +875,58 @@ async function attachReplacementKeys(
     )
     .bind(userId, JSON.stringify([...wanted.keys()]), JSON.stringify(allHashes))
     .all<{ generation: number; key_hash: string; record: string }>();
+  const kept: E2eeReplacedIdentityRecord[] = [];
   for (const replaced of replacements) {
     const hashes = wanted.get(replaced.generation)!;
-    replaced.pqKeys = (results ?? [])
+    const pqKeys = (results ?? [])
       .filter(
         (row) =>
           row.generation === replaced.generation && hashes.has(row.key_hash)
       )
       .map((row) => ({ keyHash: row.key_hash, record: row.record }));
+    // Oldest first: a step missing a record drops itself and every older one.
+    if (pqKeys.length !== hashes.size) {
+      kept.length = 0;
+      continue;
+    }
+    kept.push({ ...replaced, pqKeys });
   }
+  return kept;
+}
+
+/**
+ * The current generation's served key records: the batch's, which it read
+ * for the head certified before it, and, when another append moved the
+ * head in between, the records the served head certifies that the batch
+ * did not read. Nothing removes a record a version 4 entry certifies while
+ * its generation lasts, so they are still stored unless an identity
+ * replacement has since pruned the generation, and the client reloads.
+ */
+async function currentPqKeys(
+  db: D1Database,
+  userId: string,
+  generation: number,
+  headEntryText: string | undefined,
+  rows: readonly { key_hash: string; record: string }[]
+): Promise<E2eePqPublicKeyRecord[]> {
+  const served = new Set(rows.map((row) => row.key_hash));
+  const missing = certifiedPqKeyHashes(headEntryText).filter(
+    (hash) => !served.has(hash)
+  );
+  if (missing.length === 0) return pqKeyRecordsOf(rows);
+  const { results } = await db
+    .prepare(
+      `SELECT key_hash, record FROM e2ee_pq_public_keys
+       WHERE user_id = ? AND generation = ?
+         AND key_hash IN (SELECT value FROM json_each(?))`
+    )
+    .bind(userId, generation, JSON.stringify(missing))
+    .all<{ key_hash: string; record: string }>();
+  return pqKeyRecordsOf(
+    [...rows, ...(results ?? [])].sort((a, b) =>
+      a.key_hash < b.key_hash ? -1 : a.key_hash > b.key_hash ? 1 : 0
+    )
+  );
 }
 
 async function loadAccount(
@@ -894,6 +944,14 @@ async function loadAccount(
   // And a version 2 transition with the identity it replaced, once 0075 is.
   const pqIdentity = pqReady && (await isE2eePqIdentityColumnsReady(db));
   const withReplacements = pqIdentity && options.replacements !== false;
+  // The keys the current head certifies, so the batch reads only those
+  // records (and the announced ones) instead of every record the
+  // generation keeps (`MAX_SERVED_PQ_KEY_RECORDS`). Read first, as only
+  // the Worker can decode an entry; a head that moves before the batch is
+  // made good after it.
+  const headCertified = pqReady
+    ? certifiedPqKeyHashes(await currentHeadEntryText(db, userId))
+    : [];
   // Every retained generation the current one is reached from by version 2
   // transitions alone (none when the current one has no such transition):
   // a client marked at any of them walks those transitions, one per
@@ -968,7 +1026,7 @@ async function loadAccount(
       )
       .bind(userId, userId, PREVIOUS_GENERATIONS),
     ...(pqReady
-      ? pqKeysStatements(db, userId, currentGeneration, [userId])
+      ? pqKeysStatements(db, userId, currentGeneration, [userId], headCertified)
       : []),
     // One statement per replaced generation (newest first): D1 bounds
     // each statement's result (50 MB), and each of these returns one
@@ -1077,8 +1135,21 @@ async function loadAccount(
       });
     }
   }
-  await attachReplacementKeys(db, userId, replacements);
-  const replacedIdentity = replacements.at(-1);
+  const servedReplacements = await attachReplacementKeys(
+    db,
+    userId,
+    replacements
+  );
+  const pqKeys = pqReady
+    ? await currentPqKeys(
+        db,
+        userId,
+        current.generation,
+        entries.at(-1)?.entry,
+        (pqKeyResult?.results ?? []) as { key_hash: string; record: string }[]
+      )
+    : [];
+  const replacedIdentity = servedReplacements.at(-1);
   const replaced: E2eeReplacedIdentityRecord | null = replacedIdentity
     ? {
         generation: replacedIdentity.generation,
@@ -1129,16 +1200,11 @@ async function loadAccount(
                 signature: string;
               }[]
             ),
-            keys: (
-              (pqKeyResult.results ?? []) as {
-                key_hash: string;
-                record: string;
-              }[]
-            ).map((row) => ({ keyHash: row.key_hash, record: row.record }))
+            keys: pqKeys
           }
         }
       : {}),
-    ...(replaced ? { replaced, replacements } : {})
+    ...(replaced ? { replaced, replacements: servedReplacements } : {})
   };
   return { current: currentRecord, previous: previousRecords };
 }
@@ -1182,33 +1248,24 @@ async function writeGeneration(
   const now = new Date().toISOString();
   const previousHead = input.previousHead;
   const auth = db.authorization;
-  // The entry lands only beside this request's own identity row (its
-  // `created_at`), not another request's for the same key.
-  const identityGuard = {
+  // This request's own mark: the identity insert stores it as the row's
+  // `created_at`, the batch's last statement replaces it with `now`, and
+  // the batch is one transaction, so no other request ever sees it. Every
+  // other write requires the mark, so it lands only if this request's own
+  // insert did: a losing copy of the same setup or replacement (one that
+  // passed the same checks, whenever it reaches D1) writes nothing at all,
+  // even where the stored state matches its genesis.
+  const mark = `pending:${toBase64Url(crypto.getRandomValues(new Uint8Array(16)))}`;
+  const guard = {
     sql: `EXISTS (SELECT 1 FROM e2ee_identities
                   WHERE user_id = ? AND generation = ? AND identity_key = ?
                     AND created_at = ?) AND ${auth.sql}`,
-    binds: [userId, input.generation, input.identityKeyText, now, ...auth.binds]
-  };
-  // Every later write lands only if this request's identity and first
-  // entry did, and while that entry is still the head: a delayed copy of
-  // the request (whose inserts changed no rows) must not restore its
-  // wraps over a list that moved on, such as a rotation's.
-  const guard = {
-    sql: `${identityGuard.sql}
-          AND EXISTS (SELECT 1 FROM e2ee_device_list_entries
-                      WHERE user_id = ? AND generation = ? AND sequence = 0
-                        AND entry_hash = ? AND created_at = ?)
-          AND NOT EXISTS (SELECT 1 FROM e2ee_device_list_entries
-                          WHERE user_id = ? AND generation = ? AND sequence > 0)`,
     binds: [
-      ...identityGuard.binds,
       userId,
       input.generation,
-      input.entryHash,
-      now,
-      userId,
-      input.generation
+      input.identityKeyText,
+      mark,
+      ...auth.binds
     ]
   };
   const statements: D1PreparedStatement[] = [
@@ -1240,7 +1297,7 @@ async function writeGeneration(
         input.identityKeyText,
         input.transition?.statement ?? null,
         input.transition?.signature ?? null,
-        now,
+        mark,
         ...auth.binds,
         userId,
         input.generation - 1,
@@ -1260,7 +1317,7 @@ async function writeGeneration(
       .prepare(
         `INSERT INTO e2ee_device_list_entries
            (user_id, generation, sequence, entry, signature, entry_hash, created_at)
-         SELECT ?, ?, 0, ?, ?, ?, ? WHERE ${identityGuard.sql}
+         SELECT ?, ?, 0, ?, ?, ?, ? WHERE ${guard.sql}
            AND NOT EXISTS (SELECT 1 FROM e2ee_device_list_entries
                            WHERE user_id = ? AND generation = ?)`
       )
@@ -1271,7 +1328,7 @@ async function writeGeneration(
         input.signatureText,
         input.entryHash,
         now,
-        ...identityGuard.binds,
+        ...guard.binds,
         userId,
         input.generation
       ),
@@ -1313,7 +1370,14 @@ async function writeGeneration(
       userId,
       input.deviceIds,
       guard
-    ))
+    )),
+    // Last: the mark becomes the identity's creation time.
+    db
+      .prepare(
+        `UPDATE e2ee_identities SET created_at = ?
+         WHERE user_id = ? AND generation = ? AND created_at = ?`
+      )
+      .bind(now, userId, input.generation, mark)
   ];
   let results: Awaited<ReturnType<D1Database['batch']>>;
   try {
@@ -2435,7 +2499,12 @@ async function checkPqKeyRecords(
       );
     }
   }
-  const stored = await storedPqKeyHashes(db, userId, generation);
+  const stored = await storedPqKeyHashes(
+    db,
+    userId,
+    generation,
+    certified.keys()
+  );
   for (const [hash, algorithm] of certified) {
     if (!supplied.has(hash) && stored.get(hash) !== algorithm) {
       invalid(`The ${algorithm} key ${hash} the entry certifies has no record`);

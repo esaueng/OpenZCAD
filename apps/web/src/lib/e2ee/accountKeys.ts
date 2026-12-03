@@ -92,12 +92,12 @@ import {
   type StoredDevice
 } from './deviceStore';
 import type { PqKeyStore } from './pqKeyStore';
-import type { KeychainHost } from './keychainDeviceKeys';
 import type { PqApprovalAccess } from './pqApprovalAccess';
 import type {
   HybridSigningKey,
   VerifiedPqDeviceList
 } from '@openzcad/crypto/post-quantum';
+import { sendingWith } from '../sendChecks';
 import {
   keyOperationGuard,
   lockAccount,
@@ -111,6 +111,7 @@ import {
   PqDowngradeError,
   isPqSwitchedAccount,
   pqFloorMarkers,
+  recordPqFloorMarker,
   refuseClassicalAfterFloor
 } from './pqFloorMarker';
 import type { PqDeviceRecipient } from './pqSwitch';
@@ -208,12 +209,6 @@ export interface E2eeContext {
    */
   readonly pqKeys?: PqKeyStore;
   /**
-   * The macOS Keychain host a desktop device's keys live in
-   * (`tauriKeychainHost` by default): it makes, decapsulates and signs with
-   * the device's post-quantum keys. Injectable for regression tests.
-   */
-  readonly keychainHost?: KeychainHost;
-  /**
    * The switched account's post-quantum reads and writes, for a version 3
    * device approval. Absent while `E2EE_PQ_SWITCH_ENABLED` is off: a
    * classical approval then runs as before, and a post-quantum one is
@@ -287,6 +282,11 @@ export interface IdentityKeyFollowUp {
   useIdentityKey<T>(
     withKey: (identityPrivateKey: CryptoKey) => Promise<T>
   ): Promise<T>;
+  /**
+   * Throws once the action has returned or its session ended: checked
+   * immediately before each upload of what the key signed.
+   */
+  readonly assertActive?: () => void;
 }
 
 /**
@@ -317,6 +317,11 @@ async function afterIdentityKey(
       ctx.afterIdentityKey({
         account,
         signal,
+        assertActive: () => {
+          if (signal.aborted)
+            throw new DOMException('The action has finished.', 'AbortError');
+          requireActiveKeyContext(ctx);
+        },
         useIdentityKey: (withKey) => {
           // Checked and handed over in one synchronous step, so nothing
           // can end the action between the check and the signature.
@@ -887,7 +892,8 @@ async function rememberAccountKey(
   list: VerifiedDeviceList,
   wraps: readonly E2eeWrapRecord[],
   accountKey: Bytes,
-  requireCurrent: () => void
+  requireCurrent: () => void,
+  byCredential = false
 ): Promise<void> {
   const commitment = await accountKeyCommitment(accountKey);
   if (!sameBytes(commitment, list.head.accountKeyCommitment)) {
@@ -923,7 +929,8 @@ async function rememberAccountKey(
       generation,
       commitment: toHex(commitment),
       accountKey,
-      encryptionPrivateKey
+      encryptionPrivateKey,
+      ...(byCredential ? { byCredential: true as const } : {})
     });
   } finally {
     pkcs8.fill(0);
@@ -1006,6 +1013,8 @@ async function persistDeviceList(
   try {
     requireActiveKeyContext(ctx);
     await ctx.store.savePin(ctx.userId, list, options);
+    // A switched list's floor moves with its pin, never before.
+    recordPqFloorMarker(list);
   } catch (error) {
     if (isCurrent()) clearCachedAccountKeys(ctx.userId);
     throw error;
@@ -1230,6 +1239,39 @@ export async function reportDeviceUse(
 export type UnlockAuthorization = Uint8Array | 'passkey';
 
 /**
+ * A certified device of a switched account that has not unlocked by
+ * device: pending (`isPqPendingDevice`), or certified with PQ keys this page
+ * cannot open (a Keychain record, keys since lost). It unlocks by recovery
+ * key or passkey instead, which opens K₂ for this page; only a pending
+ * device whose keys this page can hold also upgrades. Reads the verified
+ * list only; loads no post-quantum code.
+ */
+export function needsPqCredentialUnlock(
+  account: Pick<AccountView, 'list' | 'device' | 'deviceStatus' | 'unlocked'>
+): boolean {
+  if (account.unlocked || account.deviceStatus !== 'certified') return false;
+  const device = account.device;
+  if (!device || !(account.list as { readonly floor?: unknown }).floor)
+    return false;
+  return account.list.devices.some((d) => d.deviceId === device.deviceId);
+}
+
+/**
+ * This page holds the account key only because a credential opened it
+ * (`needsPqCredentialUnlock`): the device still cannot open it by itself, so
+ * its next page load asks for the passkey or recovery key again.
+ */
+export function unlockedByCredentialOnly(
+  account: Pick<AccountView, 'userId' | 'unlocked' | 'deviceStatus'>
+): boolean {
+  return (
+    account.unlocked &&
+    account.deviceStatus === 'certified' &&
+    unlockedAccount(account.userId)?.byCredential === true
+  );
+}
+
+/**
  * This device is listed in a switched account's list without post-quantum
  * keys (pending, ADR-024 Offline and un-upgraded devices): K₂ never reaches
  * it by device, so it unlocks by recovery key or passkey, which upgrades it.
@@ -1247,7 +1289,15 @@ export function isPqPendingDevice(
   return listed?.pq === null;
 }
 
-function passkeyContext(ctx: E2eeContext): E2eeContext {
+/**
+ * `ctx` for one credential-authorized key operation: it ends when the view
+ * or the cross-tab session does, or when the account is locked meanwhile
+ * (`lockAccount` invalidates the read captured here). Every step, and the
+ * reload the operation ends with, asserts it, so a lock during a pending
+ * write never lets that reload cache the account key again. Whatever the
+ * credential: a recovery key carries the same guard as a passkey prompt.
+ */
+export function operationContext(ctx: E2eeContext): E2eeContext {
   const guard = keyOperationGuard(ctx.userId, ctx.readScope);
   return {
     ...ctx,
@@ -1258,18 +1308,22 @@ function passkeyContext(ctx: E2eeContext): E2eeContext {
   };
 }
 
-/** A switched account's identity halves, kept only when asked for. */
-interface OpenedPqHalves {
-  /** PKCS #8 of the ECDSA identity key; the caller zeroes it. */
-  readonly identityPkcs8: Bytes;
-  /** The 32-byte ML-DSA-65 seed; the caller zeroes it. */
-  readonly mlDsaSeed: Bytes;
-}
-
-interface OpenedIdentity {
-  identityPrivateKey: CryptoKey;
-  accountKey: Bytes;
-  pq?: OpenedPqHalves;
+/**
+ * Sends one write request of a key operation. The operation's checks
+ * (`operationContext`: the view, the cross-tab session and the lock) run
+ * synchronously as the request leaves, after every await that preceded it,
+ * so a lock during any earlier step starts no write. Every credential-
+ * authorized write goes through here.
+ */
+export function writeRequest<T>(
+  ctx: E2eeContext,
+  send: () => Promise<T>
+): Promise<T> {
+  const check = () => requireActiveKeyContext(ctx);
+  check();
+  // And again where the transport hands the request off, after its own
+  // awaits (the desktop bridge loads Tauri and reads the body first).
+  return sendingWith(check, send);
 }
 
 async function openIdentity(
@@ -1277,9 +1331,8 @@ async function openIdentity(
   account: AccountView,
   authorization: UnlockAuthorization,
   exportIdentity = false,
-  historicalFallback = false,
-  keepPq = false
-): Promise<OpenedIdentity> {
+  historicalFallback = false
+): Promise<{ identityPrivateKey: CryptoKey; accountKey: Bytes }> {
   if (account.userId !== ctx.userId) {
     throw new EncryptionFlowError(
       'invalid-request',
@@ -1292,8 +1345,7 @@ async function openIdentity(
       account,
       recoveryTarget(account.list),
       authorization,
-      exportIdentity,
-      keepPq
+      exportIdentity
     );
   }
   const selected = await (ctx.passkeys ?? browserPasskeys).get();
@@ -1308,15 +1360,14 @@ async function openIdentity(
         'That passkey is not certified for this identity. Use another passkey or your recovery key.'
       );
     }
-    let opened: OpenedIdentity;
+    let opened: { identityPrivateKey: CryptoKey; accountKey: Bytes };
     try {
       opened = await openTargetIdentity(
         ctx,
         account,
         target,
         selected.secret,
-        exportIdentity,
-        keepPq
+        exportIdentity
       );
     } catch (error) {
       // An un-migrated passkey after the switch: the same ceremony's
@@ -1344,8 +1395,6 @@ async function openIdentity(
       return opened;
     } catch (error) {
       opened.accountKey.fill(0);
-      opened.pq?.identityPkcs8.fill(0);
-      opened.pq?.mlDsaSeed.fill(0);
       throw error;
     }
   } finally {
@@ -1367,7 +1416,7 @@ export async function withIdentityKey<T>(
   authorization: UnlockAuthorization,
   sign: (identityPrivateKey: CryptoKey) => Promise<T>
 ): Promise<T> {
-  const scoped = authorization === 'passkey' ? passkeyContext(ctx) : ctx;
+  const scoped = operationContext(ctx);
   requireActiveKeyContext(scoped);
   const { identityPrivateKey, accountKey } = await openIdentity(
     scoped,
@@ -1401,28 +1450,23 @@ export async function openHybridIdentity(
   account: AccountView,
   authorization: UnlockAuthorization
 ): Promise<OpenedHybridIdentity> {
-  const opened = await openIdentity(
-    ctx,
-    account,
-    authorization,
-    false,
-    false,
-    true
-  );
-  if (!opened.pq) {
-    opened.accountKey.fill(0);
+  if (account.userId !== ctx.userId) {
     throw new EncryptionFlowError(
       'invalid-request',
-      'This account does not use post-quantum keys.'
+      'These keys belong to another account.'
     );
   }
+  const { openCredentialPq } = await import('./pqApprovalPage');
+  const opened = await openCredentialPq(ctx, account, authorization, {
+    historicalFallback: false
+  });
   return {
     identityPrivateKey: opened.identityPrivateKey,
     identity: {
       ecdsaPrivateKey: opened.identityPrivateKey,
-      mlDsaSeed: opened.pq.mlDsaSeed
+      mlDsaSeed: opened.identityMlDsaSeed
     },
-    identityPkcs8: opened.pq.identityPkcs8,
+    identityPkcs8: opened.identityPkcs8,
     accountKey: opened.accountKey
   };
 }
@@ -1438,7 +1482,7 @@ export async function withHybridIdentityKey<T>(
   authorization: UnlockAuthorization,
   sign: (identity: HybridSigningKey) => Promise<T>
 ): Promise<T> {
-  const scoped = authorization === 'passkey' ? passkeyContext(ctx) : ctx;
+  const scoped = operationContext(ctx);
   requireActiveKeyContext(scoped);
   const opened = await openHybridIdentity(scoped, account, authorization);
   try {
@@ -1493,9 +1537,8 @@ async function openTargetIdentity(
   account: AccountView,
   target: UnlockTarget,
   secret: Uint8Array,
-  exportIdentity = false,
-  keepPq = false
-): Promise<OpenedIdentity> {
+  exportIdentity = false
+): Promise<{ identityPrivateKey: CryptoKey; accountKey: Bytes }> {
   if (account.userId !== ctx.userId) {
     throw new EncryptionFlowError(
       'invalid-request',
@@ -1514,28 +1557,12 @@ async function openTargetIdentity(
       secret,
       exportIdentity
     );
-    if (keepPq) {
-      return {
-        identityPrivateKey: opened.identityPrivateKey,
-        accountKey: opened.accountKey,
-        pq: {
-          identityPkcs8: opened.identityPkcs8,
-          mlDsaSeed: opened.identityMlDsaSeed
-        }
-      };
-    }
     opened.identityPkcs8.fill(0);
     opened.identityMlDsaSeed.fill(0);
     return {
       identityPrivateKey: opened.identityPrivateKey,
       accountKey: opened.accountKey
     };
-  }
-  if (keepPq) {
-    throw new EncryptionFlowError(
-      'invalid-request',
-      'This account does not use post-quantum keys.'
-    );
   }
   let targetPkcs8: Bytes;
   try {
@@ -1677,10 +1704,23 @@ async function acceptWrite(
       'The server answered without the device-list entry just written.'
     );
   }
-  await persistDeviceList(ctx, list, {
+  // The write is committed: its pin moves whatever happens to the key
+  // session meanwhile (a removal's follow-up depends on it).
+  await persistDeviceList(committedWriteContext(ctx), list, {
     replaceIdentityFrom: expected.replaceIdentityFrom
   });
   return list;
+}
+
+/**
+ * `ctx` for the bookkeeping of a write the Worker already committed: without
+ * the operation's lock and view checks (`operationContext`), which end what
+ * needs the account key, not what records a write that landed. A signed-out
+ * account (`isCurrent`) still stops it.
+ */
+function committedWriteContext(ctx: E2eeContext): E2eeContext {
+  const { assertActive: _ended, ...committed } = ctx;
+  return committed;
 }
 
 // --- Setup, enrolment, removal and replacement ----------------------------
@@ -1793,12 +1833,14 @@ async function setUpEncryptionLocked(
   });
   let response: E2eeAccountResponse;
   try {
-    response = await ctx.api.setup({
-      identityKey: b64(created.identityKey),
-      entry: b64(created.signed.entry),
-      signature: b64(created.signed.signature),
-      wraps: created.wraps
-    });
+    response = await writeRequest(ctx, () =>
+      ctx.api.setup({
+        identityKey: b64(created.identityKey),
+        entry: b64(created.signed.entry),
+        signature: b64(created.signed.signature),
+        wraps: created.wraps
+      })
+    );
   } catch (error) {
     if (refusedOutright(error)) throw error;
     return adoptSetUpAttempt(
@@ -1885,7 +1927,7 @@ export function enrollWithPasskey(
   account: AccountView,
   label: string
 ): Promise<EncryptionState> {
-  return enrollWithUnlockMethod(passkeyContext(ctx), account, 'passkey', label);
+  return enrollWithUnlockMethod(ctx, account, 'passkey', label);
 }
 
 /**
@@ -1898,7 +1940,7 @@ export async function addPasskey(
   account: AccountView,
   authorization: UnlockAuthorization
 ): Promise<EncryptionState> {
-  ctx = passkeyContext(ctx);
+  ctx = operationContext(ctx);
   return ctx.store.withDeviceLock(ctx.userId, async () => {
     requireActiveKeyContext(ctx);
     return addPasskeyLocked(ctx, account, authorization);
@@ -1985,13 +2027,14 @@ async function addPasskeyLocked(
       opened.identityPrivateKey,
       entry
     );
-    requireActiveKeyContext(ctx);
-    const response = await ctx.api.appendDeviceList({
-      generation: account.generation,
-      entry: b64(signed.entry),
-      signature: b64(signed.signature),
-      wraps
-    });
+    const response = await writeRequest(ctx, () =>
+      ctx.api.appendDeviceList({
+        generation: account.generation,
+        entry: b64(signed.entry),
+        signature: b64(signed.signature),
+        wraps
+      })
+    );
     await acceptWrite(ctx, response, {
       identityKey: account.list.identityKey,
       pin: account.list.pin,
@@ -2018,6 +2061,7 @@ async function enrollWithUnlockMethod(
   authorization: UnlockAuthorization,
   label: string
 ): Promise<EncryptionState> {
+  ctx = operationContext(ctx);
   return ctx.store.withDeviceLock(ctx.userId, async () => {
     requireActiveKeyContext(ctx);
     return enrollWithUnlockMethodLocked(ctx, account, authorization, label);
@@ -2041,14 +2085,29 @@ async function enrollWithUnlockMethodLocked(
       account.list.identityKeyHash
     )
   ) {
-    if (!account.unlocked && isPqPendingDevice(account)) {
-      // Listed without post-quantum keys when the account switched: a
-      // migrated credential upgrades it in place, an un-migrated passkey
+    if (needsPqCredentialUnlock(account)) {
+      // After the switch this device cannot open K₂ by device: the
+      // credential opens it for this page, and a pending device whose keys
+      // this page can hold also upgrades in place. An un-migrated passkey
       // opens the read-only K₁ view (ADR-024, Offline and un-upgraded
       // devices).
-      const { unlockPendingDevice } = await import('./pqPendingDevice');
+      const { unlockSwitchedDevice } = await import('./pqPendingDevice');
       try {
-        return await unlockPendingDevice(ctx, account, authorization);
+        return await unlockSwitchedDevice(
+          ctx,
+          account,
+          authorization,
+          (accountKey) =>
+            rememberAccountKey(
+              ctx.userId,
+              account.generation,
+              account.list,
+              account.wraps,
+              accountKey,
+              () => requireActiveKeyContext(ctx),
+              true
+            )
+        );
       } catch (error) {
         if (error instanceof HistoricalUnlock) return loadEncryption(ctx);
         throw error;
@@ -2056,23 +2115,37 @@ async function enrollWithUnlockMethodLocked(
     }
     return loadEncryption(ctx);
   }
-  let opened: OpenedIdentity;
+  let opened: { identityPrivateKey: CryptoKey; accountKey: Bytes };
+  // After the floor both identity halves: this device is certified with its
+  // own PQ keys in a hybrid entry (`certifyOwnDevicePq`).
+  let pq: { identityPkcs8: Bytes; mlDsaSeed: Bytes } | undefined;
   try {
-    opened = await openIdentity(
-      ctx,
-      account,
-      authorization,
-      false,
-      true,
-      switchedAccount
-    );
+    if (switchedAccount) {
+      if (account.userId !== ctx.userId) {
+        throw new EncryptionFlowError(
+          'invalid-request',
+          'These keys belong to another account.'
+        );
+      }
+      const { openCredentialPq } = await import('./pqApprovalPage');
+      const credential = await openCredentialPq(ctx, account, authorization, {
+        historicalFallback: true
+      });
+      opened = credential;
+      pq = {
+        identityPkcs8: credential.identityPkcs8,
+        mlDsaSeed: credential.identityMlDsaSeed
+      };
+    } else {
+      opened = await openIdentity(ctx, account, authorization, false, true);
+    }
   } catch (error) {
     // An un-migrated passkey after the post-quantum switch enrolls nothing:
     // it unlocked K₁ read-only, and the reloaded view says so.
     if (error instanceof HistoricalUnlock) return loadEncryption(ctx);
     throw error;
   }
-  const { identityPrivateKey, accountKey, pq } = opened;
+  const { identityPrivateKey, accountKey } = opened;
   const certifyPq = async (device: StoredDevice) => {
     const { certifyOwnDevicePq } = await import('./pqPostFloor');
     return certifyOwnDevicePq(ctx, account, device, {
@@ -2161,13 +2234,14 @@ async function enrollWithUnlockMethodLocked(
       }
     ];
     accountKey.fill(0);
-    requireActiveKeyContext(ctx);
-    const response = await ctx.api.appendDeviceList({
-      generation: account.generation,
-      entry: b64(signed.entry),
-      signature: b64(signed.signature),
-      wraps
-    });
+    const response = await writeRequest(ctx, () =>
+      ctx.api.appendDeviceList({
+        generation: account.generation,
+        entry: b64(signed.entry),
+        signature: b64(signed.signature),
+        wraps
+      })
+    );
     await acceptWrite(ctx, response, {
       identityKey: account.list.identityKey,
       pin: account.list.pin,
@@ -2209,7 +2283,7 @@ export function removeDevice(
   participant?: RemovalParticipantStep
 ): Promise<EncryptionState> {
   return rotateAccountKeys(
-    authorization === 'passkey' ? passkeyContext(ctx) : ctx,
+    operationContext(ctx),
     account,
     [deviceId],
     'device',
@@ -2237,7 +2311,7 @@ export function removeDevices(
   participant?: RemovalParticipantStep
 ): Promise<EncryptionState> {
   return rotateAccountKeys(
-    authorization === 'passkey' ? passkeyContext(ctx) : ctx,
+    operationContext(ctx),
     account,
     deviceIds,
     'device',
@@ -2254,7 +2328,7 @@ export function removePasskey(
   participant?: RemovalParticipantStep
 ): Promise<EncryptionState> {
   return rotateAccountKeys(
-    authorization === 'passkey' ? passkeyContext(ctx) : ctx,
+    operationContext(ctx),
     account,
     [targetId],
     'passkey',
@@ -2271,7 +2345,7 @@ export function revokeReadOnlyDevices(
   participant?: RemovalParticipantStep
 ): Promise<EncryptionState> {
   return rotateAccountKeys(
-    authorization === 'passkey' ? passkeyContext(ctx) : ctx,
+    operationContext(ctx),
     account,
     [], // Aggregate rotation does not remove a certified id.
     'read-only',
@@ -2292,6 +2366,13 @@ export interface SignedRemovalStep {
   readonly userId: string;
   readonly generation: number;
   readonly written: { readonly sequence: number; readonly hash: Bytes };
+  /** The device list the write returned, once accepted (`written` only). */
+  readonly list?: VerifiedDeviceList;
+  /**
+   * The removal's lock guard, checked after every await and immediately
+   * before each signature in `cutoffsFor` and `written`.
+   */
+  readonly assertActive: () => void;
 }
 
 /**
@@ -2326,6 +2407,11 @@ export interface RemovalParticipantStep {
     readonly account: AccountView;
     /** The device-list entry this removal signed and appended. */
     readonly written: { readonly sequence: number; readonly hash: Bytes };
+    /**
+     * The removal's lock guard, for the follow-up to check immediately
+     * before each signature, key use and upload.
+     */
+    readonly assertActive?: () => void;
   }): Promise<unknown>;
 }
 
@@ -2467,22 +2553,24 @@ async function rotateAccountKeysLocked(
       identityPrivateKey,
       userId: ctx.userId,
       generation: account.generation,
-      written
+      written,
+      assertActive: () => requireActiveKeyContext(ctx)
     };
     const append = async () => {
       const cutoffs =
         kind === 'device'
           ? await participant?.cutoffsFor?.(step).catch(() => undefined)
           : undefined;
-      requireActiveKeyContext(ctx);
-      return ctx.api.appendDeviceList({
-        generation: account.generation,
-        entry: b64(signed.entry),
-        signature: b64(signed.signature),
-        wraps,
-        history,
-        ...(cutoffs ? { cutoffs } : {})
-      });
+      return writeRequest(ctx, () =>
+        ctx.api.appendDeviceList({
+          generation: account.generation,
+          entry: b64(signed.entry),
+          signature: b64(signed.signature),
+          wraps,
+          history,
+          ...(cutoffs ? { cutoffs } : {})
+        })
+      );
     };
     const response = await append().catch((error: unknown) => {
       // A project was created, shared or committed to between the listing
@@ -2496,12 +2584,18 @@ async function rotateAccountKeysLocked(
       }
       throw error;
     });
-    await acceptWrite(ctx, response, {
+    const accepted = await acceptWrite(ctx, response, {
       identityKey: account.list.identityKey,
       pin: account.list.pin,
       written: signed.entry
     });
-    await participant?.written?.(step).catch(() => undefined);
+    // Signed and kept before anything that can end at a lock, as the
+    // committed write's bookkeeping: with the account key gone, the next
+    // removal or page open stores what was kept (`storePendingCutoffs`,
+    // `storePendingShareDelegation`), and the next writer rotates.
+    await participant
+      ?.written?.({ ...step, list: accepted })
+      .catch(() => undefined);
     const state = await loadEncryption(ctx);
     if (participant && state.kind === 'ready' && state.account.unlocked) {
       await participant.complete({
@@ -2509,7 +2603,8 @@ async function rotateAccountKeysLocked(
         identityPrivateKey,
         account: state.account,
         // Not the reloaded head: another device may have appended since.
-        written
+        written,
+        assertActive: () => requireActiveKeyContext(ctx)
       });
     }
     // After the removal: what follows signs for the surviving list only.
@@ -2572,7 +2667,7 @@ export async function signGroupResetWithIdentity(
   authorization: UnlockAuthorization,
   reset: GroupReset
 ): Promise<SignedStatement> {
-  const opContext = authorization === 'passkey' ? passkeyContext(ctx) : ctx;
+  const opContext = operationContext(ctx);
   return opContext.store.withDeviceLock(ctx.userId, async () => {
     requireActiveKeyContext(opContext);
     const { identityPrivateKey, accountKey } = await openIdentity(
@@ -2696,19 +2791,20 @@ async function replaceRecoveryKeyLocked(
     signerKeyHash: await publicKeyHash(signer.raw),
     signedAt: now(ctx)
   });
-  requireActiveKeyContext(ctx);
-  const response = await ctx.api.replaceIdentity({
-    generation: account.generation + 1,
-    identityKey: b64(created.identityKey),
-    entry: b64(created.signed.entry),
-    signature: b64(created.signed.signature),
-    wraps: created.wraps,
-    transition: {
-      statement: b64(transition.statement),
-      signature: b64(transition.signature)
-    },
-    history: created.history!
-  });
+  const response = await writeRequest(ctx, () =>
+    ctx.api.replaceIdentity({
+      generation: account.generation + 1,
+      identityKey: b64(created.identityKey),
+      entry: b64(created.signed.entry),
+      signature: b64(created.signed.signature),
+      wraps: created.wraps,
+      transition: {
+        statement: b64(transition.statement),
+        signature: b64(transition.signature)
+      },
+      history: created.history!
+    })
+  );
   const list = await acceptWrite(ctx, response, {
     identityKey: created.identityKey,
     replaceIdentityFrom: account.persistedPin,
@@ -3087,6 +3183,23 @@ export async function requestApproval(
       // is made again, once, as version 3 with this device's own PQ keys.
       // The server's word decides only the request's form: the grant is
       // still verified against the list and its floor.
+      if (
+        pqKeys &&
+        error instanceof E2eeApiError &&
+        error.code === 'E2EE_PQ_SWITCH_CLOSED'
+      ) {
+        // The Worker says the account has no floor and its switch is
+        // closed. Never fall back to a classical request: after a floor
+        // this browser saw, that answer is a downgrade.
+        if (floorSeen)
+          throw new PqDowngradeError(
+            'The server says this account never switched to post-quantum protection, but this browser saw it switch. Do not continue on this device.'
+          );
+        throw new EncryptionFlowError(
+          'invalid-request',
+          'Post-quantum protection is not available for this account yet. Ask for approval without it.'
+        );
+      }
       if (!(
         pq === 'auto' &&
         !pqKeys &&
@@ -3702,18 +3815,32 @@ async function finishHybridApproval(
   pq: PqRequestKeys,
   guard: () => void
 ): Promise<EncryptionState> {
-  const access = ctx.pqApproval ?? (await pqApprovalAccessOf(ctx));
-  if (!access) {
-    throw new EncryptionFlowError(
-      'grant-invalid',
-      'This page cannot finish a post-quantum approval. Reload and try again.'
-    );
-  }
+  const access = await pqApprovalOf(ctx);
   const markers = pqFloorMarkers();
   const known = markers.load(ctx.userId);
   const { markerBytes, storedMarker, verifyHybridApprovalGrant } =
     await import('./pqDeviceApproval');
-  const list = await access.verifiedList();
+  let list: VerifiedPqDeviceList;
+  try {
+    list = await access.verifiedList();
+  } catch (error) {
+    // As in the classical completion: a device re-approved after its
+    // identity was replaced pins the new one only on the approver's signed
+    // word, and only in the compare form, whose six digits authenticated
+    // the approver's key. A scan authenticates only this device.
+    const pin = await ctx.store.loadPin(ctx.userId);
+    if (!(pin && isE2eeError(error, 'context-mismatch'))) throw error;
+    if (!approval.approverKey) {
+      await ctx.api.cancelApproval(approval.id).catch(() => undefined);
+      await ctx.store.clearApprovalIfCurrent(ctx.userId, device.approval!.id);
+      throw new EncryptionFlowError(
+        'grant-invalid',
+        'This device trusted different encryption keys, and a scanned approval cannot replace them. Enter the new recovery key here, or ask again and choose Compare codes on the other device.'
+      );
+    }
+    guard();
+    list = await access.verifiedList({ withoutPin: true });
+  }
   guard();
   const { grantNamesOtherIdentity } = await import('./pqPostFloor');
   if (grantNamesOtherIdentity(signed.statement, list)) {
@@ -4101,7 +4228,7 @@ export async function approveDevice(
     );
   }
   return approveDeviceWith(
-    authorization === 'passkey' ? passkeyContext(ctx) : ctx,
+    operationContext(ctx),
     account,
     approval,
     proof,
@@ -4167,10 +4294,11 @@ async function approveDeviceWith(
     started?.approverId === device.deviceId ? started : undefined;
   const guard = keyOperationGuard(ctx.userId, ctx.readScope);
   const assertComparison = () => {
+    // Every approval, scanned or compared, ends at a lock.
+    guard();
     if (!exchange) return;
     // A fresh full-hash scan authenticates independently of the old nonce.
     // Its current operation must still preserve the pin and session lifetime.
-    guard();
     requireCurrentComparison(ctx, account, exchange);
     requireApprovalBinding(approval, exchange);
   };
@@ -4209,8 +4337,7 @@ async function approveDeviceWith(
   const switched = await switchedApproverList(ctx);
   assertComparison();
   if (switched)
-    return approveHybridDevice(ctx, account, approval, switched.list, {
-      access: switched.access,
+    return approveHybridDevice(ctx, account, approval, switched, {
       device,
       signingKey,
       unlockKey,
@@ -4305,18 +4432,20 @@ async function approveDeviceWith(
     });
     accountKey.fill(0);
     assertComparison();
-    const response = await ctx.api.appendDeviceList({
-      generation: account.generation,
-      entry: b64(signed.entry),
-      signature: b64(signed.signature),
-      wraps: [
-        {
-          purpose: 'account-key',
-          targetId: approval.deviceId,
-          wrapped: b64(wrapped)
-        }
-      ]
-    });
+    const response = await writeRequest(ctx, () =>
+      ctx.api.appendDeviceList({
+        generation: account.generation,
+        entry: b64(signed.entry),
+        signature: b64(signed.signature),
+        wraps: [
+          {
+            purpose: 'account-key',
+            targetId: approval.deviceId,
+            wrapped: b64(wrapped)
+          }
+        ]
+      })
+    );
     list = await acceptWrite(ctx, response, {
       identityKey: list.identityKey,
       pin: list.pin,
@@ -4348,10 +4477,15 @@ async function approveDeviceWith(
     contacts: await approverContactsHead(ctx, list)
   });
   assertComparison();
-  await ctx.api.completeApproval(approval.id, {
-    grant: { statement: b64(grant.statement), signature: b64(grant.signature) },
-    ...(sealedAccountKey ? { sealedAccountKey } : {})
-  });
+  await writeRequest(ctx, () =>
+    ctx.api.completeApproval(approval.id, {
+      grant: {
+        statement: b64(grant.statement),
+        signature: b64(grant.signature)
+      },
+      ...(sealedAccountKey ? { sealedAccountKey } : {})
+    })
+  );
   if (compareApprovals.get(comparisonId(ctx, approval.id)) === exchange) {
     compareApprovals.delete(comparisonId(ctx, approval.id));
   }
@@ -4362,16 +4496,15 @@ async function approveDeviceWith(
 }
 
 /**
- * The page's post-quantum approval access: the context's own, or, while
- * `E2EE_PQ_SWITCH_ENABLED` is on, one over this context
- * (`pqPostFloor.ts`, loaded only here). Null while the switch is closed.
+ * What a version 3 approval reads and writes of a switched account: the
+ * context's own (tests, other hosts), else this page's over the real
+ * Worker. Loads the post-quantum code.
  */
-async function pqApprovalAccessOf(
-  ctx: E2eeContext
-): Promise<PqApprovalAccess | null> {
-  if (ctx.pqApproval) return ctx.pqApproval;
-  const { pageApprovalAccess } = await import('./pqPostFloor');
-  return pageApprovalAccess(ctx);
+async function pqApprovalOf(ctx: E2eeContext): Promise<PqApprovalAccess> {
+  return (
+    ctx.pqApproval ??
+    (await import('./pqApprovalPage')).pagePqApprovalAccess(ctx)
+  );
 }
 
 /**
@@ -4379,15 +4512,17 @@ async function pqApprovalAccessOf(
  * null. Without the post-quantum access (the switch closed) an account this
  * device has seen switch is refused rather than approved classically.
  */
-async function switchedApproverList(ctx: E2eeContext): Promise<{
-  readonly list: VerifiedPqDeviceList;
-  readonly access: PqApprovalAccess;
-} | null> {
+async function switchedApproverList(
+  ctx: E2eeContext
+): Promise<VerifiedPqDeviceList | null> {
   const marker = pqFloorMarkers().load(ctx.userId);
-  const access =
-    ctx.pqApproval ?? (marker ? await pqApprovalAccessOf(ctx) : null);
-  const list = access ? await access.verifiedList() : null;
-  if (list?.floor && access) return { list, access };
+  // Without a marker this browser has not seen the account switch: a
+  // classical approval loads no post-quantum code.
+  const list =
+    ctx.pqApproval || marker
+      ? await (await pqApprovalOf(ctx)).verifiedList()
+      : null;
+  if (list?.floor) return list;
   if (marker) {
     throw new EncryptionFlowError(
       'invalid-request',
@@ -4411,7 +4546,6 @@ async function approveHybridDevice(
   approval: E2eeApprovalRecord,
   list: VerifiedPqDeviceList,
   input: {
-    readonly access: PqApprovalAccess;
     readonly device: StoredDevice;
     readonly signingKey: Bytes;
     readonly unlockKey: Bytes;
@@ -4421,7 +4555,8 @@ async function approveHybridDevice(
     readonly assertComparison: () => void;
   }
 ): Promise<EncryptionState> {
-  const { access, device, assertComparison } = input;
+  const access = await pqApprovalOf(ctx);
+  const { device, assertComparison } = input;
   const pqApproval = await import('./pqDeviceApproval');
   const pqKeys = await import('./pqDeviceKeys');
   const keys = {
@@ -4491,7 +4626,7 @@ async function approveHybridDevice(
     }
   }
   const contacts = await approverContactsHead(ctx, current);
-  const ownKeys = await pqKeys.openPqDevicePrivateKeys(ctx, device, own);
+  const seeds = await pqKeys.openPqDeviceSeeds(own);
   let grant: SignedStatement;
   try {
     grant = await pqApproval.signHybridApprovalGrant(
@@ -4501,20 +4636,26 @@ async function approveHybridDevice(
       {
         signingPublicKey: device.signingPublicKey,
         mlDsaPublicKey: own.mlDsaPublicKey,
-        signer: pqKeys.hybridDeviceSigningKey(device, ownKeys)
+        signer: pqKeys.hybridDeviceSigningKey(device, seeds)
       },
       contacts,
       now(ctx)
     );
   } finally {
-    ownKeys.wipe();
+    seeds.mlKemSeed.fill(0);
+    seeds.mlDsaSeed.fill(0);
   }
   assertComparison();
   // No `sealedAccountKey`: K₂ reaches the device only through its Seal 2
   // wrap in the certifying entry.
-  await ctx.api.completeApproval(approval.id, {
-    grant: { statement: b64(grant.statement), signature: b64(grant.signature) }
-  });
+  await writeRequest(ctx, () =>
+    ctx.api.completeApproval(approval.id, {
+      grant: {
+        statement: b64(grant.statement),
+        signature: b64(grant.signature)
+      }
+    })
+  );
   if (compareApprovals.get(comparisonId(ctx, approval.id)) === input.exchange) {
     compareApprovals.delete(comparisonId(ctx, approval.id));
   }
@@ -4566,7 +4707,6 @@ export async function denyApproval(
 export const postFloorInternals = {
   afterIdentityKey,
   listed,
-  passkeyContext,
   persistDeviceList,
   pinEmptyContacts,
   requireActiveKeyContext,

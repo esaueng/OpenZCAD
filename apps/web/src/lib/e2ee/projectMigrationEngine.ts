@@ -66,7 +66,7 @@ import {
   type RevisionSummary
 } from '@openzcad/shared';
 import type { ProjectExportEntry, ProjectInfoBody } from '@openzcad/crypto';
-import { importArtifactIds } from '@openzcad/persistence';
+import { artifactLogicalBytes, importArtifactIds } from '@openzcad/persistence';
 import { ApiError } from '../api';
 import type { BlobReferenceRegistry } from './blobReferences';
 import type { EncryptedContentBlobs } from './encryptedContentBlobs';
@@ -1087,7 +1087,10 @@ export function createProjectMigrationEngine(
           artifact.kind !== 'stl-import' &&
           artifact.kind !== 'mesh-import'
       )
-      .reduce((total, artifact) => total + (artifact.bytes ?? 0), 0);
+      .reduce(
+        (total, artifact) => total + (artifactLogicalBytes(artifact) ?? 0),
+        0
+      );
     let bytesDone = 0;
     report({
       phase: 'revisions',

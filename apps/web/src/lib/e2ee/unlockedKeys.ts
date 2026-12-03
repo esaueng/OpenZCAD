@@ -9,6 +9,7 @@ import { forgetHistoricalKey, historicalUsers } from './historicalAccess';
 import {
   getKeySessionRevision,
   isCurrentKeySession,
+  isKeySessionActive,
   subscribeKeySession
 } from './keySession';
 
@@ -18,6 +19,12 @@ export interface UnlockedAccount {
   readonly commitment: string;
   readonly accountKey: Uint8Array;
   readonly encryptionPrivateKey: CryptoKey;
+  /**
+   * A credential opened it because this device cannot by itself after the
+   * post-quantum switch (`unlockSwitchedDevice`): the next page load asks
+   * for the credential again.
+   */
+  readonly byCredential?: true;
 }
 
 const unlockedAccounts = new Map<string, UnlockedAccount>();
@@ -76,6 +83,16 @@ export function rememberUnlockedAccount(
   userId: string,
   account: UnlockedAccount
 ): void {
+  // The one way an account key enters this page's cache: never while a
+  // sign-out or session change is under way, whatever revision the caller
+  // captured (ADR-024 stage (b) review). The key is zeroed instead.
+  if (!isKeySessionActive()) {
+    account.accountKey.fill(0);
+    throw new DOMException(
+      'The encryption session ended. Sign in again.',
+      'AbortError'
+    );
+  }
   clearCachedAccountKeys(userId);
   unlockedAccounts.set(userId, account);
 }

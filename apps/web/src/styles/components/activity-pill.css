@@ -14,6 +14,8 @@
   display: flex;
   justify-content: safe center;
   pointer-events: none;
+  /* The card reads its own room (below). */
+  container: activity-lane / inline-size;
 }
 
 .activity-lane:empty {
@@ -408,4 +410,125 @@
 .pattern-progress small {
   flex: none;
   white-space: nowrap;
+}
+
+/* A lane too narrow for the card's one line (a phone's lane beside the
+   "Panels hidden" pill: 246px at 390 × 844). The glyph, the clock, Cancel
+   and the gaps between them took the whole row, and a running import's
+   file name and phase stood 0px wide (re-check on #2605). The card keeps
+   its two rows, as tall as it was, so it stays off the orientation cube
+   beside it (preview check on #2605): the glyph goes, its tone still in
+   the card's words, the name and the phase take the card's whole width,
+   and the clock goes beside the bar under them, where "Building geometry"
+   was cut by it. While the run is going the verb is left to the
+   announcement; once it ends, "Imported", "Not imported" or "Import
+   cancelled" is drawn before the name, the card's one word of outcome. */
+@container activity-lane (max-width: 320px) {
+  .activity-pill {
+    gap: 8px;
+    padding-left: 10px;
+  }
+
+  .activity-pill-glyph,
+  .activity-pill-sep {
+    display: none;
+  }
+
+  .activity-pill-text {
+    grid-column: 1 / -1;
+  }
+
+  .activity-pill-time {
+    grid-column: 2;
+    grid-row: 2;
+    align-self: center;
+    padding-top: 0;
+  }
+
+  .activity-pill-main:has(> .activity-pill-time) > .activity-pill-bar {
+    grid-column: 1;
+    align-self: center;
+  }
+
+  .activity-pill:not(:is(.ok, .warning, .error, .cancelled))
+    .activity-pill-text {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Running, read out with the name as before; not drawn. */
+  .activity-pill:not(:is(.ok, .warning, .error, .cancelled))
+    .activity-pill-verb {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* One line, cut at its end, while the card is running or done: a long
+     hyphenated STEP name broke at every hyphen and stood the card 730px
+     tall over the model (re-check on #2605). A refusal names it in at
+     most two lines, its reason still whole below. */
+  .activity-pill-name {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .activity-pill.needs-attention .activity-pill-name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    white-space: normal;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+/* Narrower still (about 125px), the words take the whole line, the clock
+   goes under them, and Cancel (or Archive now, or the close) to a line of
+   its own at the end. */
+@container activity-lane (max-width: 220px) {
+  .activity-pill {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    height: auto;
+    min-height: var(--activity-pill-h);
+    padding-block: 8px;
+    white-space: normal;
+  }
+
+  .activity-pill-main {
+    flex-basis: 100%;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .activity-pill-time {
+    grid-column: 1;
+    grid-row: 2;
+    padding-top: 0;
+  }
+
+  .activity-pill-main > .activity-pill-bar,
+  .activity-pill-main:has(> .activity-pill-time) > .activity-pill-bar {
+    grid-column: 1;
+    grid-row: 3;
+  }
+
+  /* The words over each other: the verb, then the name, each whole. */
+  .activity-pill-text {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .activity-pill-verb {
+    white-space: normal;
+  }
+
+  .activity-pill-action,
+  .activity-pill-cancel,
+  .activity-pill-close {
+    margin-left: auto;
+  }
 }

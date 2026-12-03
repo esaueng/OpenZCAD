@@ -4527,6 +4527,18 @@ let verifiedEpochs = new WeakMap<
   Map<string, VerifiedEpochAuthority>
 >();
 
+/** A read-only historical unlock met a key made after the floor. */
+function historicalKeyUnreachable(
+  ctx: ProjectGroupContext,
+  error: unknown
+): error is EncryptionFlowError {
+  return (
+    ctx.account.historical === true &&
+    error instanceof EncryptionFlowError &&
+    error.code === 'missing-wrap'
+  );
+}
+
 /** A policy-verified transcript/tree, never roles merely parsed from an archive. */
 export async function epochAuthority(
   ctx: ProjectGroupContext,
@@ -4543,8 +4555,11 @@ export async function epochAuthority(
   try {
     await loadProjectAuthority(ctx, projectId).catch(async (error: unknown) => {
       if (
-        !(error instanceof ProjectAuthorityError) ||
-        error.code !== 'signer-untrusted' ||
+        !(
+          (error instanceof ProjectAuthorityError &&
+            error.code === 'signer-untrusted') ||
+          historicalKeyUnreachable(ctx, error)
+        ) ||
         !(
           await (ctx.authorityStore ?? projectAuthorityStore()).read(
             ctx.account.userId,
@@ -4556,6 +4571,9 @@ export async function epochAuthority(
       // Independent owner intent permits checking the archive's owner-signed
       // roots even on a cold replacement. Adopt nothing from the retired
       // sibling's unpinned record; full manifest and policy replay follow.
+      // A historical unlock (ADR-024 stage (b)) is the same case for a
+      // record republished under an account key K₁ cannot reach: it checks
+      // the epochs K₁ reaches against the pinned owner, and pins nothing.
     });
     const accountState = await cachedProjectAuthorityState(ctx, projectId);
     const pinned = await cachedProjectAuthorityManifest(ctx, projectId);
@@ -4932,6 +4950,9 @@ export async function epochAuthority(
     return verified;
   } catch (error) {
     if (error instanceof ProjectGroupError) throw error;
+    // Not an integrity failure: the historical unlock cannot reach this
+    // key, and its message says to re-enroll the passkey.
+    if (historicalKeyUnreachable(ctx, error)) throw error;
     if (
       error instanceof E2eeApiError ||
       error instanceof TypeError ||

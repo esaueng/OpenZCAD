@@ -11,6 +11,34 @@ const MIGRATIONS = new URL('../../apps/web/migrations/', import.meta.url);
  */
 export const D1_MAX_BOUND_PARAMETERS = 100;
 
+/**
+ * D1's documented ceiling on one statement's result: "Maximum query result
+ * size: 50 MB", enforced from 2026-11-04 for each statement, batched or not
+ * (https://developers.cloudflare.com/d1/platform/limits/). Local SQLite has
+ * none, so a read that only breaks once an account has grown passes every
+ * plain SQLite test and fails in production.
+ */
+export const D1_MAX_RESULT_BYTES = 50 * 1000 * 1000;
+
+/**
+ * A result's size as counted here: the UTF-8 bytes of every column name and
+ * text value, a blob's bytes, eight per number. An approximation of D1's
+ * wire size (which also frames the rows), close for the text-heavy reads
+ * that reach the limit.
+ */
+export function resultBytes(rows: readonly Record<string, unknown>[]): number {
+  let bytes = 0;
+  for (const row of rows) {
+    for (const [column, value] of Object.entries(row)) {
+      bytes += Buffer.byteLength(column);
+      if (typeof value === 'string') bytes += Buffer.byteLength(value);
+      else if (value instanceof Uint8Array) bytes += value.byteLength;
+      else bytes += 8;
+    }
+  }
+  return bytes;
+}
+
 /** An in-memory database with every tracked D1 migration applied, in order. */
 export function migratedDatabase(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -25,6 +53,10 @@ export function migratedDatabase(): DatabaseSync {
 export interface SqliteD1Options {
   /** Sees every statement as it executes, batched or not. */
   onStatement?(sql: string, bindings: readonly SQLInputValue[]): void;
+  /** Sees the size (`resultBytes`) of every statement's rows. */
+  onResult?(sql: string, bytes: number): void;
+  /** The result ceiling; {@link D1_MAX_RESULT_BYTES} unless set. */
+  maxResultBytes?: number;
 }
 
 /**
@@ -34,8 +66,9 @@ export interface SqliteD1Options {
  * as D1's does.
  *
  * It holds the line D1 holds and SQLite does not: more than
- * {@link D1_MAX_BOUND_PARAMETERS} bound parameters fails the statement, and
- * `undefined` cannot be bound. Booleans bind as 1/0, as D1 stores them. A
+ * {@link D1_MAX_BOUND_PARAMETERS} bound parameters fails the statement, as
+ * does a result over {@link D1_MAX_RESULT_BYTES}, and `undefined` cannot be
+ * bound. Booleans bind as 1/0, as D1 stores them. A
  * batch runs in one transaction and rolls back whole on any failure.
  */
 export function sqliteD1(
@@ -55,6 +88,20 @@ export function sqliteD1(
     }
     return run(db.prepare(sql));
   };
+  const maxResultBytes = options.maxResultBytes ?? D1_MAX_RESULT_BYTES;
+  const returned = (
+    sql: string,
+    rows: Record<string, unknown>[]
+  ): Record<string, unknown>[] => {
+    const bytes = resultBytes(rows);
+    options.onResult?.(sql, bytes);
+    if (bytes > maxResultBytes) {
+      throw new Error(
+        `D1_ERROR: D1 query result exceeded the maximum response size limit (${bytes} bytes, limit ${maxResultBytes})`
+      );
+    }
+    return rows;
+  };
   const totalChanges = () =>
     Number(
       (db.prepare('SELECT total_changes() AS n').get() as { n: number }).n
@@ -69,9 +116,10 @@ export function sqliteD1(
   };
   const statement = (sql: string, bindings: readonly SQLInputValue[] = []) => {
     const all = () => ({
-      results: execute(sql, bindings, (prepared) =>
-        prepared.all(...bindings)
-      ) as Record<string, unknown>[],
+      results: returned(
+        sql,
+        execute(sql, bindings, (prepared) => prepared.all(...bindings))
+      ),
       success: true,
       meta: { changes: 0 }
     });
@@ -92,7 +140,7 @@ export function sqliteD1(
       return execute(sql, bindings, (prepared) => {
         const before = totalChanges();
         const results = returning
-          ? (prepared.all(...bindings) as Record<string, unknown>[])
+          ? returned(sql, prepared.all(...bindings))
           : (prepared.run(...bindings), []);
         return {
           results,
@@ -110,6 +158,7 @@ export function sqliteD1(
           prepared.get(...bindings)
         ) as Record<string, unknown> | undefined;
         if (!row) return null;
+        returned(sql, [row]);
         return column === undefined ? row : (row[column] ?? null);
       },
       all: async () => all(),

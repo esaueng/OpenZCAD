@@ -198,8 +198,11 @@ import {
 } from './exact-shape-utils';
 import {
   importedStepCacheKey,
-  importStepStructureWithOwnBudget,
-  importStepWithOwnBudget,
+  adoptStepStructureTranslation,
+  adoptStepTranslation,
+  translateStepWithOwnBudget,
+  type StepTranslation,
+  type StepTranslationKey,
   stepImportEmptyReason
 } from './kernel-step-import';
 import { MEASUREMENT_DEFLECTION, edgeWitnessOf } from './exact-witnesses';
@@ -563,8 +566,13 @@ function buildDirectEditFeature(
 function buildImportedStepFeature(
   ctx: FeatureBuildContext,
   feature: FeatureNode,
-  data: FeatureDataOf<'imported-step'>
-): void {
+  data: FeatureDataOf<'imported-step'>,
+  /**
+   * Set on the second pass, after a held translation refused: the source
+   * the prefetch skipped, as `recoverSource` read it (or could not).
+   */
+  recovered?: { bytes?: Uint8Array }
+): PendingPattern | void {
   const {
     kernel,
     document,
@@ -591,25 +599,92 @@ function buildImportedStepFeature(
       acceptedDeclaredIndices = cached.acceptedDeclaredIndices;
       diagnostics = cached.diagnostics;
     } else {
-      let sourceBytes: Uint8Array;
-      if (data.stepText !== undefined) {
-        sourceBytes = new TextEncoder().encode(data.stepText);
-      } else {
-        const ref = data.stepSourceRef;
-        const resolved = ref
-          ? importSources.get(ref.checksumSha256)
-          : undefined;
-        if (!resolved) {
-          throw new Error(
-            `Import source for "${data.sourceName}" is not available on this device.`
+      // I02: a structured import numbers its solids by placed occurrence.
+      const adopt = (translation: StepTranslation) =>
+        structured
+          ? adoptStepStructureTranslation(kernel, translation)
+          : adoptStepTranslation(kernel, translation);
+      // A reference-form import's translation is a pure function of its
+      // source bytes, its reader and the translator build, so a
+      // translation the device-local store held (found by this build's
+      // prefetch, which then skipped reading the source) adopts to
+      // exactly the result translating would (W01, see
+      // docs/step-translation-cache.md).
+      const ref = data.stepText === undefined ? data.stepSourceRef : undefined;
+      const translationKey: StepTranslationKey | undefined = ref
+        ? {
+            checksumSha256: ref.checksumSha256,
+            logicalBytes: ref.logicalBytes,
+            reader: structured ? 'structure' : 'flat'
+          }
+        : undefined;
+      const held = translationKey
+        ? importedSteps?.heldTranslation?.(importSources, translationKey)
+        : undefined;
+      let imported: ReturnType<typeof adopt> | undefined;
+      if (held) {
+        try {
+          imported = adopt(held);
+        } catch {
+          // Never trusted further than it adopts: forget it, and translate
+          // from the source instead (read below if this build skipped it).
+          importedSteps?.rejectedTranslation?.(translationKey!);
+        }
+      }
+      if (!imported) {
+        let sourceBytes: Uint8Array;
+        if (data.stepText !== undefined) {
+          sourceBytes = new TextEncoder().encode(data.stepText);
+        } else {
+          const resolved = ref
+            ? (importSources.get(ref.checksumSha256) ?? recovered?.bytes)
+            : undefined;
+          if (!resolved) {
+            // The prefetch skipped this source because the store held its
+            // translation, which then refused: read the source now and
+            // build from it in this same build. The build loop awaits
+            // `ready` between features, as it does a pattern's workers.
+            if (held && ref && !recovered && importedSteps?.recoverSource) {
+              const read: { bytes?: Uint8Array } = {};
+              return {
+                ready: importedSteps
+                  .recoverSource(ref, {
+                    artifactId: data.artifactId,
+                    sourceName: data.sourceName,
+                    ...(ctx.cancellation
+                      ? { cancellation: ctx.cancellation.signal }
+                      : {})
+                  })
+                  .then(
+                    (bytes) => {
+                      if (bytes) read.bytes = bytes;
+                    },
+                    () => undefined
+                  ),
+                finish: () => {
+                  buildImportedStepFeature(ctx, feature, data, read);
+                }
+              };
+            }
+            throw new Error(
+              `Import source for "${data.sourceName}" is not available on this device.`
+            );
+          }
+          sourceBytes = resolved;
+        }
+        const translation = translateStepWithOwnBudget(
+          sourceBytes,
+          structured ? 'structure' : 'flat'
+        );
+        imported = adopt(translation);
+        if (translationKey && translation.document.length > 0) {
+          importedSteps?.translated?.(
+            importSources,
+            translationKey,
+            translation
           );
         }
-        sourceBytes = resolved;
       }
-      // I02: a structured import numbers its solids by placed occurrence.
-      const imported = structured
-        ? importStepStructureWithOwnBudget(kernel, sourceBytes)
-        : importStepWithOwnBudget(kernel, sourceBytes);
       const declared = Array.from(imported.solids);
       if (declared.length === 0) {
         // The reader's report, not a guess from the byte count: a file whose
@@ -5623,8 +5698,7 @@ function buildFeatureByKind(
       buildDirectEditFeature(ctx, feature, feature.data);
       break;
     case 'imported-step':
-      buildImportedStepFeature(ctx, feature, feature.data);
-      break;
+      return buildImportedStepFeature(ctx, feature, feature.data);
     case 'primitive':
       buildPrimitiveFeature(ctx, feature);
       break;

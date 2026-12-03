@@ -19,13 +19,16 @@
  *   switched account its first entry is version 4 and a PQ floor of its
  *   own, its recovery target migrated in it, and the transition is version
  *   2, hybrid signed by the old identity pair or this device's pair.
- * - `certifyOwnDevicePq`: this browser enrolled (or a pending device
- *   upgraded in place) by the recovery key or a passkey, with its own PQ
- *   keys, K by Seal 2.
- * - `createPqApprovalAccess`: the `PqApprovalAccess` a version 3 device
- *   approval needs, over the account's own routes.
+ * - `certifyOwnDevicePq`: a new browser enrolled by the recovery key or a
+ *   passkey, certified with its own PQ keys, K by Seal 2.
+ * - `grantNamesOtherIdentity`: a version 3 grant made under an identity
+ *   replaced while the device waited.
  *
- * Every write checks `E2EE_PQ_SWITCH_ENABLED` first. Loaded lazily by
+ * Every version 4 append also seals the identity's ML-DSA seed to a
+ * migrated target that lacks it (`seedRepairs`). None of these checks
+ * `E2EE_PQ_SWITCH_ENABLED`: only an account that already switched reaches
+ * them, and closing the rollout must not leave it without a write path
+ * (its classical writes are refused after the floor). Loaded lazily by
  * `accountKeys.ts`: this module imports `@openzcad/crypto/post-quantum`
  * statically, so a classical account never loads ML-KEM or ML-DSA.
  */
@@ -68,7 +71,6 @@ import {
   wrapUnlockTargetKeyV2,
   type HybridSigningKey,
   type PqDeviceListEntry,
-  type PqKeyAlgorithm,
   type PqListedDevice,
   type PqUnlockTarget,
   type SealV2Context,
@@ -99,7 +101,6 @@ import {
 import { E2eeApiError } from './e2eeApi';
 import type { StoredDevice } from './deviceStore';
 import { browserPasskeys, failedPasskeyEnrollment } from './passkeys';
-import type { PqApprovalAccess } from './pqApprovalAccess';
 import {
   hybridCertification,
   signHybridCertification
@@ -109,22 +110,19 @@ import {
   getOrCreatePqDeviceKeys,
   hybridDeviceSigningKey,
   loadPqDeviceKeys,
-  openPqDevicePrivateKeys,
+  openPqDeviceSeeds,
   storedPqDeviceRecipient,
-  type PqDevicePrivateKeys
+  type PqDeviceSeeds
 } from './pqDeviceKeys';
 import { pqFloorMarkers } from './pqFloorMarker';
 import {
   certifiedKey,
   markerText,
   openDeviceAccountKeyPq,
-  pqSwitchEnabled,
-  requirePqSwitchEnabled,
   seedRepairs,
   verifyAccountDeviceListPq,
   type E2eePqDeviceListAppendRequest,
-  type PqIdentityRecord,
-  type PqWrapInput
+  type PqIdentityRecord
 } from './pqSwitch';
 import { rememberUnlockedAccount, unlockedAccount } from './unlockedKeys';
 
@@ -134,7 +132,6 @@ const now = (ctx: E2eeContext) => (ctx.now ?? Date.now)();
 const {
   afterIdentityKey,
   listed,
-  passkeyContext,
   persistDeviceList,
   pinEmptyContacts,
   requireActiveKeyContext
@@ -258,7 +255,7 @@ async function targetRecords(
   },
   accountKey: Uint8Array,
   floorEntryHash: Uint8Array
-): Promise<PqWrapInput[]> {
+): Promise<E2eeWrapInput[]> {
   const method = targetMethod(target);
   const recipient: SealV2PublicKeys = {
     ecdhPublicKey: target.publicKey,
@@ -267,7 +264,7 @@ async function targetRecords(
   const seal = async (
     purpose: 'account-key' | 'identity-key' | 'identity-pq-key',
     key: Uint8Array
-  ): Promise<PqWrapInput> => ({
+  ): Promise<E2eeWrapInput> => ({
     purpose,
     targetId: target.targetId,
     wrapped: b64(
@@ -307,7 +304,7 @@ async function encryptionWrap(
   userId: string,
   accountKey: Uint8Array,
   encryption: CryptoKeyPair
-): Promise<PqWrapInput> {
+): Promise<E2eeWrapInput> {
   const pkcs8 = await exportPrivateKey(encryption.privateKey);
   try {
     return {
@@ -341,9 +338,9 @@ async function rotationWraps(
   entry: PqDeviceListEntry,
   accountKey: Uint8Array,
   encryption: CryptoKeyPair
-): Promise<PqWrapInput[]> {
+): Promise<E2eeWrapInput[]> {
   const keys = record.pq?.keys;
-  const wraps: PqWrapInput[] = [];
+  const wraps: E2eeWrapInput[] = [];
   for (const device of entry.devices) {
     if (!device.pq) continue;
     wraps.push({
@@ -464,11 +461,16 @@ async function acceptHybridWrite(
       'The server answered with a different identity than the one written.'
     );
   }
-  const list = await verifyAccountDeviceListPq(
-    ctx.userId,
-    current,
-    expected.pin ? { pin: expected.pin } : {}
-  );
+  const list = await verifyAccountDeviceListPq(ctx.userId, current, {
+    ...(expected.pin ? { pin: expected.pin } : {}),
+    // An enrolment that adopts a replacing identity: the marker has not
+    // moved (a read records nothing of another identity), and a
+    // device-signed transition is checked through the pin of the identity
+    // it replaced (`catchUpMarker`).
+    ...(expected.replaceIdentityFrom
+      ? { markedIdentityPin: expected.replaceIdentityFrom }
+      : {})
+  });
   const writtenHash = await deviceListEntryHash(expected.written);
   if (!list.entries.some((entry) => sameBytes(entry.hash, writtenHash))) {
     throw new EncryptionFlowError(
@@ -509,9 +511,9 @@ async function seedRepairWraps(
   ctx: E2eeContext,
   generation: number,
   entryBytes: Uint8Array,
-  offered: readonly PqWrapInput[],
+  offered: readonly E2eeWrapInput[],
   repair: SeedRepair
-): Promise<PqWrapInput[]> {
+): Promise<E2eeWrapInput[]> {
   try {
     if (!isVersion4Entry(entryBytes)) return [];
     const record = repair.record ?? (await ctx.api.account()).current;
@@ -552,7 +554,6 @@ async function appendHybrid(
   request: Omit<E2eePqDeviceListAppendRequest, 'generation'>,
   repair?: SeedRepair
 ): Promise<VerifiedPqDeviceList> {
-  await requirePqSwitchEnabled(ctx.api);
   requireActiveKeyContext(ctx);
   const repairs = repair
     ? await seedRepairWraps(
@@ -563,7 +564,7 @@ async function appendHybrid(
         repair
       )
     : [];
-  const send = (extra: readonly PqWrapInput[]) =>
+  const send = (extra: readonly E2eeWrapInput[]) =>
     ctx.api.appendDeviceList({
       ...request,
       wraps: [...request.wraps, ...extra] as E2eeWrapInput[],
@@ -642,7 +643,6 @@ export async function rotateAccountKeysPq(
   authorization: UnlockAuthorization,
   participant?: RemovalParticipantStep
 ): Promise<EncryptionState> {
-  await requirePqSwitchEnabled(ctx.api);
   const switched = requireSwitched(account);
   const { list } = switched;
   if (
@@ -713,7 +713,8 @@ export async function rotateAccountKeysPq(
       identityMlDsaSeed: opened.identity.mlDsaSeed,
       userId: ctx.userId,
       generation: account.generation,
-      written
+      written,
+      assertActive: () => requireActiveKeyContext(ctx)
     };
     const append = async () => {
       const cutoffs =
@@ -761,7 +762,9 @@ export async function rotateAccountKeysPq(
         identityPrivateKey: opened.identityPrivateKey,
         identityMlDsaSeed: opened.identity.mlDsaSeed,
         account: state.account,
-        written
+        // Not the reloaded head: another device may have appended since.
+        written,
+        assertActive: () => requireActiveKeyContext(ctx)
       });
     }
     await afterIdentityKey(ctx, state, opened.identityPrivateKey);
@@ -793,7 +796,6 @@ export async function certifyOwnDevicePq(
     readonly accountKey: Uint8Array;
   }
 ): Promise<EncryptionState> {
-  await requirePqSwitchEnabled(ctx.api);
   const { list } = requireSwitched(account);
   const record = await getOrCreatePqDeviceKeys(
     { ...ctx, api: ctx.api },
@@ -865,7 +867,6 @@ export async function addPasskeyPq(
   account: AccountView,
   authorization: UnlockAuthorization
 ): Promise<EncryptionState> {
-  await requirePqSwitchEnabled(ctx.api);
   const switched = requireSwitched(account);
   const { list } = switched;
   const opened = await openHybridIdentity(ctx, account, authorization);
@@ -1056,15 +1057,13 @@ export async function replaceRecoveryKeyPq(
   newRecoverySecret: Uint8Array,
   oldRecoverySecret: Uint8Array | null
 ): Promise<EncryptionState> {
-  await requirePqSwitchEnabled(ctx.api);
   const { list, identityMlDsaKeyHash } = requireSwitched(account);
   const device = account.device!;
   const userId = ctx.userId;
   const { own, hashes } = await ownCertifiedPqKeys(ctx, list, device);
-  // Bytes to zero, and the wipe of this device's opened PQ keys (a Keychain
-  // device's handles hold none: its seeds stay with the host).
+  // Bytes to zero, and this device's PQ seeds when it signs.
   const cleanup: Uint8Array[] = [];
-  let deviceKeys: PqDevicePrivateKeys | null = null;
+  let deviceKeys: PqDeviceSeeds | null = null;
   try {
     // The signer of the transition, and K, the key being replaced.
     let signer: HybridSigningKey;
@@ -1085,7 +1084,7 @@ export async function replaceRecoveryKeyPq(
       signerKind = 'identity';
       oldAccountKey = opened.accountKey;
     } else {
-      deviceKeys = await openPqDevicePrivateKeys(ctx, device, own);
+      deviceKeys = await openPqDeviceSeeds(own);
       signer = hybridDeviceSigningKey(device, deviceKeys);
       signerKey = device.signingPublicKey;
       signerMlDsaKeyHash = hashes.mlDsaKeyHash;
@@ -1164,7 +1163,7 @@ export async function replaceRecoveryKeyPq(
     };
     const signed = await signPqDeviceListEntry(newIdentity, entry);
     const genesisHash = await deviceListEntryHash(signed.entry);
-    const wraps: PqWrapInput[] = [
+    const wraps: E2eeWrapInput[] = [
       ...(await targetRecords(
         userId,
         { kind: 'recovery-key', targetId, publicKey: targetKey },
@@ -1225,7 +1224,6 @@ export async function replaceRecoveryKeyPq(
       signature: b64(transition.signature)
     };
     requireActiveKeyContext(ctx);
-    await requirePqSwitchEnabled(ctx.api);
     const request: E2eeReplaceIdentityRequest & { pqKeys: string[] } = {
       generation: account.generation + 1,
       identityKey: b64(identityKey),
@@ -1272,7 +1270,8 @@ export async function replaceRecoveryKeyPq(
     return loadEncryption(ctx);
   } finally {
     for (const bytes of cleanup) bytes.fill(0);
-    deviceKeys?.wipe();
+    deviceKeys?.mlKemSeed.fill(0);
+    deviceKeys?.mlDsaSeed.fill(0);
   }
 }
 
@@ -1368,108 +1367,6 @@ async function acceptReplacement(
 }
 
 // --- Device approval after the floor ----------------------------------------------
-
-/**
- * The `PqApprovalAccess` of a version 3 device approval, over this
- * context's own account routes (ADR-024, After the floor). Both sides use
- * it: the approver to certify the new device and deliver K by Seal 2, the
- * new device to verify the grant against the switched list.
- */
-export function createPqApprovalAccess(ctx: E2eeContext): PqApprovalAccess {
-  let record: PqIdentityRecord | null = null;
-  let verified: { list: VerifiedPqDeviceList; generation: number } | null =
-    null;
-  // The identity seed the approver opened for this grant: the caller zeroes
-  // it once the append settles, and the append seals it to a migrated
-  // target that lacks it (`seedRepairWraps`). No copy is kept.
-  let openedSeed: Uint8Array | null = null;
-  return {
-    async verifiedList() {
-      const response = await ctx.api.account();
-      const current = response.current;
-      if (!current) {
-        throw new EncryptionFlowError(
-          'invalid-request',
-          'Encryption is not set up for this account.'
-        );
-      }
-      const pin = (await ctx.store.loadPin(ctx.userId)) ?? undefined;
-      const identityKeyHash = await publicKeyHash(
-        fromBase64Url(current.identityKey)
-      );
-      // A pin of another identity: this device waits on an approval under
-      // a replacement identity, which the marker accepts only with its
-      // transition (`checkPqIdentityReplacement`).
-      const samePin = pin && sameBytes(pin.identityKeyHash, identityKeyHash);
-      const list = await verifyAccountDeviceListPq(ctx.userId, current, {
-        ...(samePin ? { pin } : {}),
-        ...(pin && !samePin ? { markedIdentityPin: pin } : {})
-      });
-      record = current;
-      verified = { list, generation: current.generation };
-      return list;
-    },
-    async publicKey(algorithm: PqKeyAlgorithm, keyHash: Uint8Array) {
-      if (!record) {
-        record = (await ctx.api.account()).current;
-      }
-      return certifiedKey(record?.pq?.keys, algorithm, keyHash);
-    },
-    async openHybridIdentity(account, authorization) {
-      const opened = await openHybridIdentity(
-        authorization === 'passkey' ? passkeyContext(ctx) : ctx,
-        account,
-        authorization
-      );
-      opened.identityPkcs8.fill(0);
-      openedSeed = opened.identity.mlDsaSeed;
-      return { identity: opened.identity, accountKey: opened.accountKey };
-    },
-    async appendHybrid(request) {
-      const base = verified;
-      if (!base || base.generation !== request.generation) {
-        throw identityChanged();
-      }
-      if (!request.wraps.every((w) => w.wrapped[0] === 2)) {
-        throw new EncryptionFlowError(
-          'invalid-request',
-          'After the post-quantum upgrade an account key is delivered by Seal 2 only.'
-        );
-      }
-      const list = await appendHybrid(
-        ctx,
-        base,
-        {
-          entry: b64(request.signed.entry),
-          signature: b64(request.signed.signature),
-          wraps: request.wraps.map((w) => ({
-            purpose: w.purpose,
-            targetId: w.targetId,
-            wrapped: b64(w.wrapped)
-          })),
-          pqKeys: request.records.map((r) => b64(r))
-        },
-        openedSeed?.some((byte) => byte !== 0)
-          ? { mlDsaSeed: openedSeed }
-          : undefined
-      );
-      openedSeed = null;
-      record = null;
-      verified = { list, generation: base.generation };
-      return list;
-    }
-  };
-}
-
-/**
- * The page's approval access while `E2EE_PQ_SWITCH_ENABLED` is on; null
- * while it is off, when a switched account's approval stays refused.
- */
-export async function pageApprovalAccess(
-  ctx: E2eeContext
-): Promise<PqApprovalAccess | null> {
-  return (await pqSwitchEnabled(ctx.api)) ? createPqApprovalAccess(ctx) : null;
-}
 
 /**
  * Whether a version 3 grant names another identity than `list`: the

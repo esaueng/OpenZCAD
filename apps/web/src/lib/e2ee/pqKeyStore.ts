@@ -69,7 +69,13 @@ export interface PqKeyStore {
     expected: PqDeviceKeyRecord | null,
     next: PqDeviceKeyRecord
   ): Promise<boolean>;
-  deleteKeys(userId: string): Promise<void>;
+  /**
+   * Deletes the account's record; with `deviceId`, only a record made for
+   * that device, checked in the deleting transaction. A deletion that may
+   * land late (`deleteDevice`) names the device it was meant for, so it
+   * never removes a replacement device's keys written meanwhile.
+   */
+  deleteKeys(userId: string, deviceId?: string): Promise<void>;
 }
 
 function sameRecord(
@@ -100,8 +106,9 @@ export function memoryPqKeyStore(): PqKeyStore {
       keys.set(next.userId, next);
       return true;
     },
-    deleteKeys: async (userId) => {
-      keys.delete(userId);
+    deleteKeys: async (userId, deviceId) => {
+      if (deviceId === undefined || keys.get(userId)?.deviceId === deviceId)
+        keys.delete(userId);
     }
   };
 }
@@ -196,11 +203,19 @@ export function indexedDbPqKeyStore(): PqKeyStore {
         };
       });
     },
-    deleteKeys: async (userId) => {
+    deleteKeys: async (userId, deviceId) => {
       if (!(await databaseExists())) return;
       await transact<void>(KEYS, 'readwrite', (s, done) => {
-        s.delete(userId);
         done(undefined);
+        if (deviceId === undefined) {
+          s.delete(userId);
+          return;
+        }
+        const read = s.get(userId);
+        read.onsuccess = () => {
+          const stored = read.result as PqDeviceKeyRecord | undefined;
+          if (stored?.deviceId === deviceId) s.delete(userId);
+        };
       });
     }
   };

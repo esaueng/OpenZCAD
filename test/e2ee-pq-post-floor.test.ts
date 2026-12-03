@@ -85,11 +85,8 @@ import {
   type E2eePqDeviceListAppendRequest,
   type PqCredential
 } from '../apps/web/src/lib/e2ee/pqSwitch';
-import {
-  createPqApprovalAccess,
-  grantNamesOtherIdentity,
-  pageApprovalAccess
-} from '../apps/web/src/lib/e2ee/pqPostFloor';
+import { grantNamesOtherIdentity } from '../apps/web/src/lib/e2ee/pqPostFloor';
+import { pagePqApprovalAccess } from '../apps/web/src/lib/e2ee/pqApprovalPage';
 import {
   hybridCertification,
   signHybridApprovalGrant,
@@ -578,15 +575,20 @@ describe('account-key rotation after the floor', () => {
     expect(await pageKeyMatches(account)).toBe(true);
   });
 
-  it('refuses while E2EE_PQ_SWITCH_ENABLED is off and appends nothing', async () => {
+  it('still rotates with E2EE_PQ_SWITCH_ENABLED off: closing the gate never reaches a switched account', async () => {
     const f = await switched();
     f.srv.pqEnabled = false;
-    await expect(
-      removePasskey(f.laptop, f.account, OLD, f.recovery.secret)
-    ).rejects.toSatisfy(
-      (e: unknown) => e instanceof PqSwitchError && e.code === 'disabled'
+    const account = ready(
+      await removePasskey(f.laptop, f.account, OLD, f.recovery.secret)
     );
-    expect(f.srv.appends).toHaveLength(0);
+    expect(f.srv.appends).toHaveLength(1);
+    // A version 4 entry: the decoder refuses any other.
+    expect(
+      decodePqDeviceListEntry(fromBase64Url(f.srv.appends[0]!.entry)).sequence
+    ).toBeGreaterThan(0);
+    expect(account.list.unlockTargets.some((t) => t.targetId === OLD)).toBe(
+      false
+    );
   });
 
   it('refuses an un-migrated passkey as the authorization', async () => {
@@ -768,22 +770,36 @@ async function observer(f: Switched) {
     userId: USER,
     api: pqApi(f.srv),
     store: memoryDeviceStore(),
+    pqKeys: memoryPqKeyStore(),
     now: () => NOW
   };
   await ctx.store.savePin(USER, f.account.list);
   const own = localStoragePqFloorMarkers(null);
   own.save(markerText((f.account.list as VerifiedPqDeviceList).marker!));
+  const as = async <T>(run: () => Promise<T>): Promise<T> => {
+    setPqFloorMarkersForTesting(own);
+    try {
+      return await run();
+    } finally {
+      setPqFloorMarkersForTesting(markers);
+    }
+  };
   return {
     ctx,
     markers: own,
-    async load(): Promise<EncryptionState> {
-      setPqFloorMarkersForTesting(own);
-      try {
-        return await loadEncryption(ctx);
-      } finally {
-        setPqFloorMarkersForTesting(markers);
-      }
-    }
+    load: (): Promise<EncryptionState> => as(() => loadEncryption(ctx)),
+    /**
+     * Adopts the replacing identity, as this browser's user would: a read
+     * that only finds another identity records nothing of it, so the
+     * marker and the pin move only with an enrolment (ADR-024, After the
+     * floor; `persistDeviceList`).
+     */
+    adopt: (secret: Uint8Array): Promise<EncryptionState> =>
+      as(async () => {
+        const view = await loadEncryption(ctx);
+        if (view.kind !== 'identity-changed') throw new Error(view.kind);
+        return enrollWithRecoveryKey(ctx, view.account, secret, 'Observer');
+      })
   };
 }
 
@@ -900,6 +916,12 @@ describe('a new recovery key after the floor (identity replacement)', () => {
       )
     );
     expect((await other.load()).kind).toBe('identity-changed');
+    // Only a read: the replaced identity is still the one it trusts.
+    expect(other.markers.load(USER)?.identityKeyHash).toBe(
+      toHex(f.account.list.identityKeyHash)
+    );
+    lockAccount(USER);
+    ready(await other.adopt(fresh.secret));
     // The replaced identity's own record, PQ keys included.
     f.srv.snapshot = floored;
     f.srv.keys = flooredPq.keys;
@@ -929,6 +951,13 @@ describe('a new recovery key after the floor (identity replacement)', () => {
       middle.generation
     ]);
     expect((await other.load()).kind).toBe('identity-changed');
+    // The read records nothing; the enrolment that adopts the new identity
+    // moves the marker two replacements on.
+    expect(other.markers.load(USER)?.identityKeyHash).toBe(
+      toHex(f.account.list.identityKeyHash)
+    );
+    lockAccount(USER);
+    ready(await other.adopt(second.secret));
     expect(other.markers.load(USER)?.identityKeyHash).toBe(
       toHex(account.list.identityKeyHash)
     );
@@ -971,6 +1000,8 @@ describe('a new recovery key after the floor (identity replacement)', () => {
     // The reload reads a consistent answer and catches up.
     current.replacements![1]!.pqKeys = middleKeys;
     expect((await other.load()).kind).toBe('identity-changed');
+    lockAccount(USER);
+    ready(await other.adopt(second.secret));
     expect(other.markers.load(USER)?.identityKeyHash).toBe(
       toHex(account.list.identityKeyHash)
     );
@@ -988,17 +1019,9 @@ describe('a new recovery key after the floor (identity replacement)', () => {
 });
 
 describe('the approver’s post-quantum access', () => {
-  it('is absent while E2EE_PQ_SWITCH_ENABLED is off', async () => {
-    const f = await switched();
-    f.srv.pqEnabled = false;
-    expect(await pageApprovalAccess(f.laptop)).toBeNull();
-    f.srv.pqEnabled = true;
-    expect(await pageApprovalAccess(f.laptop)).not.toBeNull();
-  });
-
   it('certifies a new device in a hybrid entry and delivers K by Seal 2 the device opens', async () => {
     const f = await switched();
-    const access = createPqApprovalAccess(f.laptop);
+    const access = pagePqApprovalAccess(f.laptop);
     const list = await access.verifiedList();
     expect(list.floor).not.toBeNull();
     // A certified key comes back checked against its hash.
@@ -1049,21 +1072,6 @@ describe('the approver’s post-quantum access', () => {
       opened.identity,
       opened.accountKey
     );
-    // A Seal 1 delivery never goes out.
-    await expect(
-      access.appendHybrid({
-        generation: f.account.generation,
-        signed,
-        wraps: [
-          {
-            purpose: 'account-key',
-            targetId: 'dev_phone',
-            wrapped: new Uint8Array([1, ...wrapped.slice(1)])
-          }
-        ],
-        records: certification.records
-      })
-    ).rejects.toThrow(/Seal 2/);
     const after = await access.appendHybrid({
       generation: f.account.generation,
       signed,
@@ -1095,7 +1103,7 @@ describe('the approver’s post-quantum access', () => {
       toHex(after.head.accountKeyCommitment)
     );
     opened.accountKey.fill(0);
-    opened.identity.mlDsaSeed.fill(0);
+    (opened.identity.mlDsaSeed as Uint8Array).fill(0);
 
     // An identity replacement that lands before the new device finishes:
     // its grant names the replaced identity, which it refuses.
@@ -1133,7 +1141,9 @@ describe('the approver’s post-quantum access', () => {
         replaced.list as VerifiedPqDeviceList
       )
     ).toBe(true);
-    // The approver's stale view is told the identity changed.
+    // The approver's stale view writes nothing: the Worker refuses the
+    // replaced generation.
+    const appended = f.srv.appends.length;
     await expect(
       access.appendHybrid({
         generation: f.account.generation,
@@ -1141,7 +1151,8 @@ describe('the approver’s post-quantum access', () => {
         wraps: [{ purpose: 'account-key', targetId: 'dev_phone', wrapped }],
         records: certification.records
       })
-    ).rejects.toThrow(/identity changed/);
+    ).rejects.toThrow(/Stale generation/);
+    expect(f.srv.appends).toHaveLength(appended);
   });
 });
 

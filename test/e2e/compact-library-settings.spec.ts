@@ -629,7 +629,27 @@ for (const size of SIZES) {
     await openCompactLibrary(page, { workspaceTour: true });
     await newProject(page, 'Guide part');
     const guide = page.getByRole('region', { name: 'Modeling guide' });
+    // It waits for the first shape; the empty stage invites that. Asked
+    // for from More first, it still arrives folded to its line (preview
+    // check on #2605: opened by hand, it came up expanded over the Box).
+    await expect(guide).toHaveCount(0);
+    await page.getByRole('button', { name: 'More', exact: true }).tap();
+    await page
+      .locator('.compact-sheet')
+      .getByRole('button', { name: 'Guide', exact: true })
+      .tap();
+    await expect(guide).toHaveCount(0);
+    await runCommand(page, 'Box');
+    await expect(
+      page.getByRole('button', { name: 'Undo', exact: true })
+    ).toBeEnabled();
     await expect(guide).toBeVisible({ timeout: 30_000 });
+    await expect(guide.locator('.workspace-tour-label')).toHaveText(
+      'Select to edit'
+    );
+    await expect(
+      guide.getByRole('button', { name: 'Expand modeling guide' })
+    ).toHaveAttribute('aria-expanded', 'false');
     await expectOnScreen(page, guide);
     await guide.getByRole('button', { name: 'Expand modeling guide' }).tap();
     await settled(page);
@@ -651,7 +671,26 @@ for (const size of SIZES) {
       expect(overlap, selector).toBe(false);
     }
     await expectTouchSized(page, '.workspace-tour');
-    await guide.getByRole('button', { name: 'Skip the tour' }).tap();
+    // Steps three and four mark the compact workspace's own controls: the
+    // History tab and More, not the desktop's hidden History button and
+    // File menu (preview check on #2605).
+    await guide.getByRole('button', { name: 'Next' }).tap();
+    await expect(guide).toContainText('The history is the model');
+    const historyTab = page
+      .locator('.compact-tabs')
+      .getByRole('button', { name: 'History', exact: true });
+    await expect(historyTab).toHaveClass(/tour-target/);
+    await guide.getByRole('button', { name: 'Next' }).tap();
+    await expect(guide).toContainText('More › File › Export');
+    await expect(
+      page.locator('.compact-header').getByRole('button', {
+        name: 'More',
+        exact: true
+      })
+    ).toHaveClass(/tour-target/);
+    await expect(historyTab).not.toHaveClass(/tour-target/);
+    await expect(page.locator('.tour-target:not(:visible)')).toHaveCount(0);
+    await guide.getByRole('button', { name: 'Close modeling guide' }).tap();
     await expect(guide).toHaveCount(0);
 
     await page.getByRole('button', { name: 'More', exact: true }).tap();

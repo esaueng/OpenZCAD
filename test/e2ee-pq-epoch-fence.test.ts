@@ -214,7 +214,9 @@ function newServer(): Server {
     DB: sqliteD1(db),
     E2EE_KEYS_ENABLED: 'true',
     E2EE_PROJECTS_ENABLED: 'true',
-    E2EE_PQ_SWITCH_ENABLED: 'true'
+    // The floor append itself passes the rollout gate only while open.
+    E2EE_PQ_SWITCH_ENABLED: 'true',
+    E2EE_PQ_SWITCH_CANARY_EMAILS: '*'
   };
   return {
     db,

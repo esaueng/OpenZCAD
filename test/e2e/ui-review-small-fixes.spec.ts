@@ -6,6 +6,7 @@ import {
 import { toUserId } from '@openzcad/shared';
 import type { Locator, Page } from '@playwright/test';
 import {
+  createPrimitiveInPlace,
   createProject,
   expect,
   modelPanel,
@@ -86,15 +87,21 @@ test.describe('UX-002: the first-model guide in a narrow mouse window', () => {
       expect(
         await page.evaluate(() => matchMedia('(pointer: fine)').matches)
       ).toBe(true);
-      await page.setViewportSize(size);
+      test.setTimeout(120_000);
       await stubApi(page, {
         workspaceTour: true,
         panelLayout: null,
         commandFoldClosed: true
       });
+      // The guide arrives with the first shape, made on a wide window.
+      await page.setViewportSize({ width: 1440, height: 900 });
       await createProject(page, 'Narrow tour');
+      await createPrimitiveInPlace(page, 'box');
+      await page.setViewportSize(size);
       const tour = page.locator('.workspace-tour');
       await expect(tour).toBeVisible();
+      // A phone-sized stage folds it to its line; opened, it fits.
+      await tour.getByRole('button', { name: 'Expand modeling guide' }).click();
       await expect
         .poll(async () => (await tour.boundingBox())?.x ?? -1)
         .toBeGreaterThanOrEqual(0);
@@ -108,7 +115,7 @@ test.describe('UX-002: the first-model guide in a narrow mouse window', () => {
       // Between the rails, as on touch: clear of the instrument rail too.
       const rail = (await page.locator('.instrument-rail').boundingBox())!;
       expect(card.x + card.width).toBeLessThanOrEqual(rail.x);
-      for (const name of ['Next', 'Skip the tour']) {
+      for (const name of ['Next', 'Close modeling guide']) {
         const button = tour.getByRole('button', { name, exact: true });
         await expect(button, `${name} present`).toHaveCount(1);
         const box = (await button.boundingBox())!;
@@ -153,16 +160,22 @@ test.describe('UX-002: the first-model guide in a narrow mouse window', () => {
       commandFoldClosed: true
     });
     await createProject(page, 'Guide over panels');
+    await createPrimitiveInPlace(page, 'box');
     const guide = page.getByRole('region', {
       name: 'Modeling guide',
       exact: true
     });
     await expect(guide).toBeVisible();
+    // Opened by hand, it stays open at a phone's width.
+    await guide
+      .getByRole('button', { name: 'Minimize modeling guide' })
+      .click();
+    await guide.getByRole('button', { name: 'Expand modeling guide' }).click();
     for (const width of [390, 320]) {
       await page.setViewportSize({ width, height: 844 });
       await expect(page.locator('.panel-lane-float')).toBeVisible();
       await unobstructed(guide.getByRole('button', { name: 'Next' }));
-      await unobstructed(guide.getByRole('button', { name: /^Skip/ }));
+      await unobstructed(guide.getByRole('button', { name: /^Close/ }));
       await guide
         .getByRole('button', { name: 'Minimize modeling guide' })
         .click();
@@ -187,6 +200,7 @@ test.describe('UX-002: the first-model guide in a narrow mouse window', () => {
       commandFoldClosed: true
     });
     await createProject(page, 'Wide tour');
+    await createPrimitiveInPlace(page, 'box');
     const tour = page.locator('.workspace-tour');
     await expect(tour).toBeVisible();
     await tour.evaluate((element) =>

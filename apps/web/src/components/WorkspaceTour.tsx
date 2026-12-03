@@ -29,9 +29,15 @@ function stageCanvas(card: HTMLElement | null): HTMLElement | null {
   );
 }
 
+/** How the guide ended: Finish or its last action, or Close part way. */
+export type WorkspaceTourEnd = 'finished' | 'closed';
+
 interface WorkspaceTourProps extends WorkspaceTourSignals {
-  /** Fired on skip AND on finishing the last step — either way it is over. */
-  onDismiss(): void;
+  /**
+   * Fired on Close AND on finishing the last step — either way it is over.
+   * `closed` is the user leaving part way, who is told where it reopens.
+   */
+  onDismiss(end: WorkspaceTourEnd): void;
   minimized?: boolean;
   onMinimizedChange?(value: boolean): void;
   /**
@@ -61,11 +67,14 @@ interface WorkspaceTourProps extends WorkspaceTourSignals {
 }
 
 /**
- * Floating first-model tour card over the viewport's lower-left corner.
+ * The modeling guide's card, over the stage's lower-left, above the notice
+ * lane so the notices keep the search bar's centre line.
  *
  * Non-modal on purpose: every step asks the user to work the real workspace,
  * so nothing may sit between them and it. Steps auto-advance when their
  * observable action happens (see lib/workspaceTour); Next moves on by hand.
+ * Folded, it is one line that still names the step, so a folded guide keeps
+ * teaching what to do next.
  */
 export function WorkspaceTour({
   featureCount,
@@ -135,7 +144,7 @@ export function WorkspaceTour({
     }
   };
 
-  // Skip and Finish unmount the card with the focus inside it. It goes back
+  // Close and Finish unmount the card with the focus inside it. It goes back
   // where it came from or, failing that, to the workspace itself: the
   // command bar was the fallback, so the first step's "press B" typed a B
   // into search instead of opening Box.
@@ -172,13 +181,13 @@ export function WorkspaceTour({
   const finished = index >= WORKSPACE_TOUR_STEPS.length;
   useEffect(() => {
     if (finished) {
-      onDismissRef.current();
+      onDismissRef.current('finished');
     }
   }, [finished]);
 
   const step = WORKSPACE_TOUR_STEPS[index];
   const signals = { featureCount, hasSelection, historyOpen, exportSeen };
-  const target = tourStepTarget(index, signals);
+  const target = tourStepTarget(index, signals, compact);
 
   // Outline the chrome region the step talks about. Imperative by design:
   // the targets (tool palette, History control) belong to other components, and
@@ -316,28 +325,23 @@ export function WorkspaceTour({
             <ChevronDown size={14} aria-hidden="true" />
           )}
         </button>
-        <span>Modeling guide</span>
-        <span className="workspace-tour-progress" aria-hidden="true">
-          {WORKSPACE_TOUR_STEPS.map((entry, dot) => (
-            <span
-              key={entry.id}
-              className={`workspace-tour-dot ${
-                dot === index ? 'is-active' : dot < index ? 'is-done' : ''
-              }`}
-            />
-          ))}
+        {/* Folded, the one line names the step rather than the guide:
+            "Select to edit 2/4" says what to do, "Modeling guide" only
+            that a guide is there. */}
+        <span className="workspace-tour-label">
+          {minimized ? step.title : 'Modeling guide'}
         </span>
-        <span className="workspace-tour-count mono">
+        <span className="workspace-tour-count mono" aria-hidden="true">
           {index + 1}/{WORKSPACE_TOUR_STEPS.length}
         </span>
         <button
           type="button"
-          className="icon-button"
-          title="Skip the tour"
-          aria-label="Skip the tour"
+          className="icon-button workspace-tour-close"
+          title="Close the guide. Help & keyboard shortcuts opens it again."
+          aria-label="Close modeling guide"
           onClick={() => {
             releaseFocus();
-            onDismiss();
+            onDismiss('closed');
           }}
         >
           <X size={14} aria-hidden="true" />
@@ -373,6 +377,16 @@ export function WorkspaceTour({
         </p>
       </div>
       <footer hidden={minimized} className="workspace-tour-actions">
+        <span className="workspace-tour-progress" aria-hidden="true">
+          {WORKSPACE_TOUR_STEPS.map((entry, dot) => (
+            <span
+              key={entry.id}
+              className={`workspace-tour-dot ${
+                dot === index ? 'is-active' : dot < index ? 'is-done' : ''
+              }`}
+            />
+          ))}
+        </span>
         <button
           type="button"
           className="workspace-tour-next"
@@ -381,7 +395,7 @@ export function WorkspaceTour({
               releaseFocus();
               // Finish must notify the parent before the card disappears:
               // a reload can arrive before a passive completion effect runs.
-              onDismiss();
+              onDismiss('finished');
               return;
             }
             setIndex((current) => current + 1);

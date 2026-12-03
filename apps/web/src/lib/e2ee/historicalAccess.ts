@@ -9,7 +9,7 @@
  * project keys from it by `historicalProjectKeys` and
  * `openHistoricalAccountKey` only.
  */
-import { subscribeKeySession } from './keySession';
+import { isKeySessionActive, subscribeKeySession } from './keySession';
 
 /** What a held historical unlock names; `pqSwitch.ts` extends it. */
 export interface HistoricalAccess {
@@ -30,6 +30,14 @@ const held = new Map<string, Held>();
 
 /** Keeps K₁ for the account, replacing (and zeroing) any held before. */
 export function holdHistoricalKey(access: HistoricalAccess, key: Uint8Array) {
+  // As for `rememberUnlockedAccount`: never while the key session is down.
+  if (!isKeySessionActive()) {
+    key.fill(0);
+    throw new DOMException(
+      'The encryption session ended. Sign in again.',
+      'AbortError'
+    );
+  }
   forgetHistoricalKey(access.userId);
   held.set(access.userId, { access, key });
 }

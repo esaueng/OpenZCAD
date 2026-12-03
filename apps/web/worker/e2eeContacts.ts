@@ -66,7 +66,7 @@ import {
   PQ_FLOOR_HYBRID_REQUIRED_CODE,
   identityMlDsaKey,
   isE2eePqKeyStorageReady,
-  pqKeyRecords,
+  servedPqKeyRecords,
   readPqFloorEntry
 } from './e2eePqKeys';
 
@@ -873,9 +873,19 @@ async function handleDeviceList(
       generation: current.generation,
       identityKey: current.identity_key,
       entries: (results ?? []).map(toRecord),
-      // The keys a version 4 entry certifies, once migration 0074 is in.
+      // The keys the head certifies, once migration 0074 is in; never the
+      // records of devices removed since (`servedPqKeysStatement`). Read
+      // after the entries: nothing removes a record a version 4 entry
+      // certifies while its generation lasts.
       ...((await isE2eePqKeyStorageReady(db))
-        ? { pqKeys: await pqKeyRecords(db, targetId, current.generation) }
+        ? {
+            pqKeys: await servedPqKeyRecords(
+              db,
+              targetId,
+              current.generation,
+              results?.at(-1)?.entry
+            )
+          }
         : {})
     }
   };

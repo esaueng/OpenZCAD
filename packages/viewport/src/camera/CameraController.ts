@@ -25,6 +25,7 @@ import {
 } from '../input/wheelGesture';
 import {
   initialZoomDynamics,
+  normalizedWheelDelta,
   stepZoomDynamics,
   wheelNotches,
   type ZoomDynamicsState
@@ -32,6 +33,10 @@ import {
 import {
   advanceWheelZoom,
   applyAnchoredZoom,
+  isPinchPacket,
+  NOMINAL_ZOOM_FRAME_MS,
+  PinchDecoder,
+  pinchEncodingFor,
   createZoomProjectionScratch,
   wheelDeltaToLogScale
 } from './wheelZoom';
@@ -120,6 +125,11 @@ const VIEW_SETTLE_MS = 120;
  * by feel instead.
  */
 const DRAG_DAMPING = 0.35;
+/**
+ * Longest frame interval a zoom step trusts; past it the loop idled or
+ * stalled, and the interval says nothing about the display's frame rate.
+ */
+const ZOOM_FRAME_IDLE_MS = 100;
 
 /**
  * OrbitControls' gesture states that turn the camera (ROTATE, TOUCH_ROTATE,
@@ -301,8 +311,23 @@ export class CameraController {
   private externalOrbitActive = false;
   private disposed = false;
   private zoomDynamics: ZoomDynamicsState = initialZoomDynamics();
-  private pendingZoomLogScale = 0;
-  private zoomLastStepAt: number | null = null;
+  /**
+   * Queued zoom, kept per input kind so each keeps its own presentation: a
+   * pinch landing never hurries a wheel burst past its bound, and a wheel
+   * notch never eases a pinch behind the fingers.
+   */
+  private pendingNotchLogScale = 0;
+  private pendingPinchLogScale = 0;
+  /** The previous rendered frame, so a zoom step knows the real interval. */
+  private zoomLastFrameAt: number | null = null;
+  /**
+   * Zoom was still queued after the previous frame, so the loop asked for
+   * this one at once and the interval between them is the display's.
+   */
+  private zoomQueuedAfterLastFrame = false;
+  private readonly pinchDecoder = new PinchDecoder(
+    pinchEncodingFor(globalThis.navigator?.userAgent)
+  );
   private readonly zoomPointerNdc = new THREE.Vector2();
   private readonly zoomScratch = createZoomProjectionScratch();
   private readonly controlRoot: Node;
@@ -431,6 +456,15 @@ export class CameraController {
       this.options.wheelDeviceMemory?.write(learned);
       this.options.onWheelDeviceLearned?.(learned);
     }
+    // Any other wheel input, a pan included, ends a pinch gesture.
+    if (
+      !isPinchPacket({
+        ctrlKey: event.ctrlKey,
+        controlKeyActive: this.controlKeyActive
+      })
+    ) {
+      this.pinchDecoder.reset();
+    }
     if (
       this.disposed ||
       !this.orbit.enabled ||
@@ -463,19 +497,35 @@ export class CameraController {
       this.options.requestRender();
       return;
     }
-    const { state, speed } = stepZoomDynamics(
-      this.zoomDynamics,
-      performance.now(),
-      wheelNotches(event.deltaY, event.deltaMode)
-    );
-    this.zoomDynamics = state;
-    const impulse = wheelDeltaToLogScale({
-      deltaY: event.deltaY,
-      deltaMode: event.deltaMode,
+    const packet = {
       ctrlKey: event.ctrlKey,
-      controlKeyActive: this.controlKeyActive,
-      zoomSpeed: speed
-    });
+      controlKeyActive: this.controlKeyActive
+    };
+    // A pinch follows the fingers 1:1. The OS already shapes its speed, so
+    // spin acceleration would compound it into overshoot; it also starts a
+    // later wheel spin from rest.
+    const pinch = isPinchPacket(packet);
+    let impulse: number;
+    if (pinch) {
+      this.zoomDynamics = initialZoomDynamics();
+      impulse = this.pinchDecoder.decode(
+        normalizedWheelDelta(event.deltaY, event.deltaMode),
+        event.timeStamp ?? performance.now()
+      );
+    } else {
+      const next = stepZoomDynamics(
+        this.zoomDynamics,
+        performance.now(),
+        wheelNotches(event.deltaY, event.deltaMode)
+      );
+      this.zoomDynamics = next.state;
+      impulse = wheelDeltaToLogScale({
+        ...packet,
+        deltaY: event.deltaY,
+        deltaMode: event.deltaMode,
+        zoomSpeed: next.speed
+      });
+    }
     if (impulse === 0) {
       return;
     }
@@ -489,7 +539,11 @@ export class CameraController {
       ((event.clientX - rect.left) / rect.width) * 2 - 1,
       -((event.clientY - rect.top) / rect.height) * 2 + 1
     );
-    this.pendingZoomLogScale += impulse;
+    if (pinch) {
+      this.pendingPinchLogScale += impulse;
+    } else {
+      this.pendingNotchLogScale += impulse;
+    }
     this.orbitGlide = null;
     if (this.settleTimeout !== null) {
       window.clearTimeout(this.settleTimeout);
@@ -633,7 +687,7 @@ export class CameraController {
         this.gestureActive ||
         this.sixDofActive ||
         this.tween ||
-        this.pendingZoomLogScale !== 0 ||
+        this.zoomPending ||
         this.disposed
       ) {
         return;
@@ -926,8 +980,10 @@ export class CameraController {
   }
 
   private cancelZoom() {
-    this.pendingZoomLogScale = 0;
-    this.zoomLastStepAt = null;
+    this.pendingNotchLogScale = 0;
+    this.pendingPinchLogScale = 0;
+    // Nothing is presenting now; the next frame may follow an idle stretch.
+    this.zoomQueuedAfterLastFrame = false;
   }
 
   /**
@@ -1150,37 +1206,67 @@ export class CameraController {
     return changed;
   }
 
-  /** Advances accumulated wheel or pinch input by one rendered frame. */
+  private get zoomPending(): boolean {
+    return this.pendingNotchLogScale !== 0 || this.pendingPinchLogScale !== 0;
+  }
+
+  /**
+   * Advances accumulated wheel or pinch input by one rendered frame. Called
+   * every frame, so a stream of packets that each settle in one frame is
+   * still bounded by the real frame interval.
+   */
   stepZoom(now: number): boolean {
-    if (this.disposed || this.pendingZoomLogScale === 0) {
+    const gap =
+      this.zoomLastFrameAt === null ? null : now - this.zoomLastFrameAt;
+    const presenting = this.zoomQueuedAfterLastFrame;
+    this.zoomLastFrameAt = now;
+    this.zoomQueuedAfterLastFrame = false;
+    if (this.disposed || !this.zoomPending) {
       return false;
     }
+    // A step is bounded by the display's frame period. Only a frame that
+    // follows one still presenting zoom measures it; any other frame may
+    // follow an idle stretch, which input must not spend as one long frame,
+    // so it takes at most a nominal frame. On a loop slower than that, a
+    // packet arriving after zoom settled can spill into one more frame.
+    const trusted =
+      gap !== null && gap >= 0 && gap <= ZOOM_FRAME_IDLE_MS ? gap : null;
     const elapsed =
-      this.zoomLastStepAt === null ? null : now - this.zoomLastStepAt;
-    this.zoomLastStepAt = now;
-    const step = advanceWheelZoom(
-      this.pendingZoomLogScale,
+      trusted === null
+        ? null
+        : presenting
+          ? trusted
+          : Math.min(trusted, NOMINAL_ZOOM_FRAME_MS);
+    const reducedMotion = this.options.reducedMotion();
+    const notch = advanceWheelZoom(
+      this.pendingNotchLogScale,
       elapsed,
-      this.options.reducedMotion()
+      reducedMotion,
+      'notch'
     );
-    this.pendingZoomLogScale = step.remainingLogScale;
+    const pinch = advanceWheelZoom(
+      this.pendingPinchLogScale,
+      elapsed,
+      reducedMotion,
+      'continuous'
+    );
+    this.pendingNotchLogScale = notch.remainingLogScale;
+    this.pendingPinchLogScale = pinch.remainingLogScale;
     const applied = applyAnchoredZoom(
       this.active,
       this.orbit.target,
       this.zoomPointerNdc,
-      step.appliedLogScale,
+      notch.appliedLogScale + pinch.appliedLogScale,
       this.options.zoomToCursor(),
       this.zoomScratch
     );
-    if (!applied) {
+    // A reversal can net a frame to zero while either queue still moves.
+    if (!applied && notch.appliedLogScale + pinch.appliedLogScale !== 0) {
       this.cancelZoom();
       return false;
     }
-    if (this.pendingZoomLogScale === 0) {
-      this.zoomLastStepAt = null;
-      return false;
-    }
-    return true;
+    this.zoomQueuedAfterLastFrame = this.zoomPending;
+    return this.zoomPending;
   }
 
   /**

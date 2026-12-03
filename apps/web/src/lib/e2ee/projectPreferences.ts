@@ -28,6 +28,7 @@ import {
   openProjectPreferences,
   toBase64Url
 } from '@openzcad/crypto';
+import { attachSendCheck, sendingWith } from '../sendChecks';
 import type {
   E2eeConfigResponse,
   E2eeProjectPreferenceRecord,
@@ -55,12 +56,14 @@ async function call<T>(
   method = 'GET',
   body?: unknown
 ): Promise<T> {
-  const response = await fetcher(path, {
+  // Built before the first await: a send check in effect goes with it.
+  const init = attachSendCheck<RequestInit>({
     method,
     credentials: 'same-origin',
     headers: { 'content-type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) })
   });
+  const response = await fetcher(path, init);
   const text = await response.text();
   let payload: unknown = null;
   try {
@@ -112,6 +115,12 @@ export interface ProjectPreferenceContext {
    * MAC'd before a rotation is refused.
    */
   readonly olderAccountKeys?: () => AsyncIterable<OlderAccountKey>;
+  /**
+   * The key operation's guard, when one runs this (the switch's reseal):
+   * checked before each request and before the account key MACs a record,
+   * so a lock meanwhile sends nothing. It throws to end the operation.
+   */
+  readonly assertActive?: () => void;
 }
 
 export interface OlderAccountKey {
@@ -184,6 +193,21 @@ export async function* olderAccountKeys(
   }
 }
 
+/**
+ * After the account's post-quantum floor, reloads it so this page's cached
+ * account key is the one the verified list names: a K₁ cached before
+ * another tab's switch is reopened as the current key or dropped
+ * (`loadEncryption`). Throws when the account cannot be read, which the
+ * caller treats as no answer.
+ */
+export async function refreshAccountAfterFloor(userId: string): Promise<void> {
+  const accountKeys = await import('./accountKeys');
+  const state = await accountKeys.loadEncryption(await pageKeyContext(userId));
+  if (state.kind !== 'ready') {
+    throw new Error('The account could not be read after its floor.');
+  }
+}
+
 /** This page's key context for the account, bound to the key session. */
 async function pageKeyContext(userId: string): Promise<E2eeContext> {
   const [{ createE2eeApi }, { deviceKeyStore }, keySession] = await Promise.all(
@@ -194,11 +218,18 @@ async function pageKeyContext(userId: string): Promise<E2eeContext> {
     ]
   );
   const revision = keySession.getKeySessionRevision();
+  // A revision already blocked (a sign-out under way) is not current.
+  if (!keySession.isCurrentKeySession(revision)) {
+    throw new DOMException(
+      'The encryption session ended. Sign in again.',
+      'AbortError'
+    );
+  }
   return {
     userId,
     api: createE2eeApi(),
     store: deviceKeyStore(),
-    isCurrent: () => keySession.getKeySessionRevision() === revision
+    isCurrent: () => keySession.isCurrentKeySession(revision)
   };
 }
 
@@ -403,6 +434,7 @@ export async function loadProjectPreference(
 async function loadOwnedProjectPreference(
   ctx: ProjectPreferenceContext
 ): Promise<ProjectPreferenceState> {
+  ctx.assertActive?.();
   const [{ preference }, pinned] = await Promise.all([
     ctx.api.load(),
     ctx.pins.read(ctx.userId)
@@ -495,11 +527,17 @@ async function saveOwnedProjectPreference(
     encryptNewProjects,
     sequence
   });
+  ctx.assertActive?.();
   const mac = await macProjectPreferences(ctx.accountKey, record);
-  const { preference } = await ctx.api.save({
-    record: toBase64Url(record),
-    recordMac: toBase64Url(mac)
-  });
+  const check = ctx.assertActive ?? (() => undefined);
+  check();
+  // Checked again where the transport hands the request off.
+  const { preference } = await sendingWith(check, () =>
+    ctx.api.save({
+      record: toBase64Url(record),
+      recordMac: toBase64Url(mac)
+    })
+  );
   if (!preference || preference.record !== toBase64Url(record)) {
     throw new E2eeApiError(
       502,

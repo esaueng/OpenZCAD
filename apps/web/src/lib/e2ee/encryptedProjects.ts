@@ -445,6 +445,16 @@ async function openStore(
   await storePendingCutoffs(cutoffsApi, localPendingCutoffs(), userId).catch(
     () => 0
   );
+  // And a share delegation one kept (`pendingShareDelegation.ts`).
+  await import('./pendingShareDelegation')
+    .then(async (pending) =>
+      pending.storePendingShareDelegation(
+        createE2eeShareLinksApi(desktopFetch),
+        pending.localPendingShareDelegations(),
+        userId
+      )
+    )
+    .catch(() => undefined);
   const groupsApi = createProjectGroupsApi();
   const contacts = contactsContext(e2ee);
   const groups = {
