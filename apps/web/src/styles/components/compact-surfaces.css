@@ -279,6 +279,14 @@
   min-height: var(--compact-target);
 }
 
+/* WebKit's native select keeps the 30px height every select is given
+   (primitives) and puts its own floor under min-height, so in Safari the
+   order and units pickers drew 30px high beside 44px tabs. A height says
+   it there too. */
+.start-screen[data-shell='compact'] :is(.start-sort, .start-launch) select {
+  height: var(--compact-target);
+}
+
 /* Wider than a portrait phone (landscape), the toolbar keeps one line
    (start-screen.css), so the tabs' row of their own became the whole line
    and pushed the order off the screen's edge. There the tabs take what the

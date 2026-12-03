@@ -579,6 +579,17 @@ describe('compact library head', () => {
     ).toMatch(/flex:\s*none/);
   });
 
+  // Preview review: WebKit keeps every select's 30px height under a
+  // min-height, so in Safari the order picker drew 30px beside 44px tabs.
+  it('sizes the phone pickers by height, which WebKit honours', () => {
+    expect(
+      rule(
+        compact,
+        ".start-screen[data-shell='compact'] :is(.start-sort, .start-launch) select"
+      )
+    ).toMatch(/height:\s*var\(--compact-target\)/);
+  });
+
   // Design review: the saved tone's green won over the chevron, so the
   // disclosure's glyph read as a status.
   it('keeps the readout tones off the disclosure chevron', () => {
