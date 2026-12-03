@@ -8,6 +8,7 @@ import {
   createProjectDocument
 } from '@openzcad/document-core';
 import {
+  COLLABORATION_SESSION_ENDED_CLOSE_CODE,
   KEPT_LOCAL_VERSION_REASON,
   LEGACY_PROJECT_EDIT_LEASE_RENEW_INTERVAL_MS,
   PROJECT_DOCUMENT_SCHEMA_VERSION,
@@ -28,6 +29,7 @@ import {
 } from './migrationStatus';
 import {
   ROOM_MIGRATING_CLOSE_CODE,
+  ROOM_SESSION_ENDED_MESSAGE,
   useCollaboration
 } from './useCollaboration';
 import { parseServerMessage } from './useCollaboration';
@@ -1325,6 +1327,39 @@ describe('useCollaboration lease ordering', () => {
     } finally {
       setMigrationElsewhere(document.projectId, false);
     }
+  });
+
+  it('asks to sign in again, without reconnecting, when the room ends the session', () => {
+    // The room closes a socket whose session ended (signed out elsewhere,
+    // expired, token revoked) with its own code. Reconnecting would only be
+    // refused, so the room stays down until a retry or a new session.
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const owner = toUserId('user_session_ended');
+    const document = createProjectDocument('Signed-out project', owner);
+    const { result } = renderHook(() =>
+      useCollaboration({
+        enabled: true,
+        document,
+        session: session(owner),
+        onRemoteDocument: vi.fn(),
+        onConflict: vi.fn()
+      })
+    );
+    const socket = FakeWebSocket.instances[0]!;
+    grantLease(socket, document);
+    act(() => socket.closeFromRoom(COLLABORATION_SESSION_ENDED_CLOSE_CODE));
+
+    expect(result.current.status).toBe('rejected');
+    expect(result.current.failureReason).toBe(ROOM_SESSION_ENDED_MESSAGE);
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    // A deliberate retry opens one new connection.
+    act(() => result.current.retryConnection());
+    expect(FakeWebSocket.instances).toHaveLength(2);
   });
 
   it.each([

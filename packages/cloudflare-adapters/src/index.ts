@@ -128,6 +128,7 @@ import {
   type CreateUploadSessionResponse,
   type CollaborationClientMessage,
   type CollaborationErrorCode,
+  COLLABORATION_SESSION_ENDED_CLOSE_CODE,
   type CollaborationMember,
   type CollaborationServerMessage,
   type DuplicateProjectRequest,
@@ -9938,6 +9939,16 @@ const ROOM_STORAGE_SCHEMA = 1;
 const MAX_ROOM_HISTORY = 20;
 const MAX_PENDING_SOCKET_TICKETS = 32;
 const SOCKET_TICKET_TTL_MS = 30_000;
+/**
+ * How long an open socket's session stays trusted before the room asks the
+ * database again (on the socket's next inbound frame, or before the next
+ * update fans out to it). A session that ends is cut off within this long
+ * of its next use; a busy room costs at most one liveness read per session
+ * per interval.
+ */
+const SOCKET_SESSION_RECHECK_MS = 20_000;
+/** Sessions whose last live verdict the room remembers, at most. */
+const MAX_SOCKET_SESSION_VERDICTS = 256;
 
 /**
  * Each room document occupies one SQLite-backed Durable Object value, so the
@@ -9998,10 +10009,19 @@ interface CollaborationSocketTicket {
   expiresAt: number;
   /** An end-to-end encrypted project's room (ADR-024 slice 4-9). */
   format?: 2;
+  /**
+   * The session the ticket was issued under, by token hash, for every
+   * project format. Redemption refuses a ticket whose session ended, and,
+   * outside development auth, one without it (written before this field
+   * existed; tickets live {@link SOCKET_TICKET_TTL_MS}).
+   */
   credential?: E2eeRoomCredential;
 }
 
-/** Socket identity survives Durable Object hibernation; access is rechecked on use. */
+/**
+ * Socket identity survives Durable Object hibernation; access and the
+ * admitting session are rechecked on use.
+ */
 interface CollaborationSocketAttachment {
   schema: 1;
   userId: UserId;
@@ -10012,7 +10032,12 @@ interface CollaborationSocketAttachment {
   presence?: 'active' | 'idle';
   /** Set only on an encrypted project's sockets; see {@link E2eeRoomLedger}. */
   format?: 2;
-  /** The session encrypted versions are written under. */
+  /**
+   * The session the socket was admitted under (any format): the room ends
+   * the socket when it ends, and encrypted versions are written under it.
+   * Absent on development-auth sockets and on sockets admitted before the
+   * room recorded it, which are closed for a reconnect on their next check.
+   */
   credential?: E2eeRoomCredential;
 }
 
@@ -10035,16 +10060,14 @@ interface CollaborationSocketConnection {
   credential?: E2eeRoomCredential;
 }
 
-/** The encrypted half of a socket's identity, when it has one. */
-function encryptedIdentity(
+/** A socket's room format and admitting session, when it has them. */
+function admittedIdentity(
   value: Pick<CollaborationSocketAttachment, 'format' | 'credential'>
 ): Pick<CollaborationSocketAttachment, 'format' | 'credential'> {
-  return value.format === 2
-    ? {
-        format: 2,
-        ...(value.credential ? { credential: value.credential } : {})
-      }
-    : {};
+  return {
+    ...(value.format === 2 ? { format: 2 as const } : {}),
+    ...(value.credential ? { credential: value.credential } : {})
+  };
 }
 
 function socketAttachment(
@@ -10071,8 +10094,7 @@ function socketAttachment(
       item.presence !== 'active' &&
       item.presence !== 'idle') ||
     (item.format !== undefined && item.format !== 2) ||
-    (item.credential !== undefined &&
-      (item.format !== 2 || !validE2eeRoomCredential(item.credential)))
+    (item.credential !== undefined && !validE2eeRoomCredential(item.credential))
   )
     return null;
   return item as CollaborationSocketAttachment;
@@ -10217,6 +10239,17 @@ export class ProjectCollaborationRoom extends DurableObject {
     WebSocket,
     { start: number; count: number }
   >();
+  /**
+   * Each admitting session's last live verdict (`checkedAt`, when that check
+   * began) or its check in flight, by user and token hash, so sockets that
+   * share a session share one liveness read per
+   * {@link SOCKET_SESSION_RECHECK_MS}. In memory only: after hibernation a
+   * socket's next use checks again.
+   */
+  private sessionVerdicts = new Map<
+    string,
+    { checkedAt: number; pending?: Promise<boolean> }
+  >();
   private latestDocument: ProjectDocument | null = null;
   private documentHistory = new Map<number, ProjectDocument>();
   private sourceArchives: CopiedImportArchive[] = [];
@@ -10263,7 +10296,7 @@ export class ProjectCollaborationRoom extends DurableObject {
           displayName: attachment.displayName,
           role: attachment.role,
           email: attachment.email,
-          ...encryptedIdentity(attachment)
+          ...admittedIdentity(attachment)
         });
         this.presence.set(attachment.clientId, attachment.presence ?? 'active');
       }
@@ -10486,7 +10519,7 @@ export class ProjectCollaborationRoom extends DurableObject {
     let displayName = request.headers.get('x-openzcad-display-name');
     let email = request.headers.get('x-openzcad-user-email') ?? undefined;
     let role = trustedProjectRole(request.headers);
-    let encrypted = trustedEncryptedIdentity(request.headers);
+    let encrypted = trustedAdmittedIdentity(request.headers);
     if (ticketValues.length > 0) {
       const claim =
         projectId && ticketValues.length === 1
@@ -10501,7 +10534,7 @@ export class ProjectCollaborationRoom extends DurableObject {
       displayName = claim.displayName;
       email = claim.email;
       role = claim.role;
-      encrypted = encryptedIdentity(claim);
+      encrypted = admittedIdentity(claim);
     }
     if (
       !userId ||
@@ -10572,6 +10605,10 @@ export class ProjectCollaborationRoom extends DurableObject {
       socket.close(1008, 'Collaboration identity is unavailable.');
       return;
     }
+    if (!(await this.socketSessionLive(socket, identity))) {
+      this.removeSocket(socket);
+      return;
+    }
     try {
       await this.handleSocketMessage(
         socket,
@@ -10580,7 +10617,7 @@ export class ProjectCollaborationRoom extends DurableObject {
         identity.displayName,
         identity.role,
         identity.email,
-        encryptedIdentity(identity)
+        admittedIdentity(identity)
       );
     } catch {
       console.error('Collaboration message handling failed.');
@@ -11023,7 +11060,7 @@ export class ProjectCollaborationRoom extends DurableObject {
     if (!this.collaborationAccessAllowed(role, email)) {
       return new Response('Collaboration access is disabled.', { status: 403 });
     }
-    const encrypted = trustedEncryptedIdentity(request.headers);
+    const encrypted = trustedAdmittedIdentity(request.headers);
     return this.enqueueTicketOperation(async () => {
       if (this.erasing)
         return new Response('Project was erased.', { status: 410 });
@@ -11147,10 +11184,27 @@ export class ProjectCollaborationRoom extends DurableObject {
     claim: CollaborationSocketTicket
   ): Promise<CollaborationSocketTicket | null> {
     if (!this.roomEnv.DB) {
-      return this.roomEnv.ENVIRONMENT === 'development' &&
-        this.roomEnv.AUTH_MODE === 'development'
-        ? claim
-        : null;
+      return this.developmentAuth() ? claim : null;
+    }
+    // The session the ticket was issued under must still be live: signing
+    // out or revoking a token ends what its tickets would open. A ticket
+    // without one predates this check and is refused outside development
+    // auth; it lived at most SOCKET_TICKET_TTL_MS, so the cost is one retry.
+    if (!this.developmentAuth()) {
+      if (!claim.credential) return null;
+      try {
+        if (
+          !(await this.sessionLive(
+            this.roomEnv,
+            claim.credential,
+            claim.userId
+          ))
+        )
+          return null;
+      } catch {
+        console.error('Collaboration ticket session check failed.');
+        return null;
+      }
     }
     try {
       const erasure = await this.roomEnv.DB.prepare(
@@ -12102,7 +12156,7 @@ export class ProjectCollaborationRoom extends DurableObject {
     if (!this.collaborationAccessAllowed(role, email)) {
       return new Response('Collaboration access is disabled.', { status: 403 });
     }
-    const encrypted = trustedEncryptedIdentity(request.headers);
+    const encrypted = trustedAdmittedIdentity(request.headers);
     if (encrypted.format === 2) {
       return this.acceptEncryptedHttp(
         request,
@@ -12422,6 +12476,102 @@ export class ProjectCollaborationRoom extends DurableObject {
     return null;
   }
 
+  // --- The session a socket or ticket was admitted under -------------------
+
+  /**
+   * Whether `credential` is still a live session of `userId`: present,
+   * unexpired by the database's clock, not revoked, a permitted native
+   * client, and its account not being erased. This package cannot judge
+   * that: the Worker's room (`apps/web/worker/e2eeRoom.ts`) answers with
+   * the liveness predicate its encrypted writes use. Without it no session
+   * is live, so outside development auth the room refuses every ticket and
+   * ends every socket (fail closed).
+   */
+  protected sessionLive(
+    _env: CloudflareEnv,
+    _credential: E2eeRoomCredential,
+    _userId: UserId
+  ): Promise<boolean> {
+    return Promise.resolve(false);
+  }
+
+  /** Development auth has no session rows; its sockets are never ended. */
+  private developmentAuth(): boolean {
+    return (
+      this.roomEnv.ENVIRONMENT === 'development' &&
+      this.roomEnv.AUTH_MODE === 'development'
+    );
+  }
+
+  /**
+   * Whether an open socket's admitting session is still live, read from the
+   * database at most once per {@link SOCKET_SESSION_RECHECK_MS} per session.
+   * When it is not, closes the socket and returns false; the caller removes
+   * it. A session that ended closes with
+   * {@link COLLABORATION_SESSION_ENDED_CLOSE_CODE}, which the browser does
+   * not retry. A socket admitted before the room recorded sessions (no
+   * credential) and a check that failed close as retryable, so the browser
+   * reconnects and is admitted, or refused, afresh.
+   */
+  private async socketSessionLive(
+    socket: WebSocket,
+    identity: { userId: UserId; credential?: E2eeRoomCredential }
+  ): Promise<boolean> {
+    if (this.developmentAuth()) return true;
+    const { credential, userId } = identity;
+    if (!credential) {
+      socket.close(1012, 'Reconnect to keep collaborating.');
+      return false;
+    }
+    const key = `${userId}\n${credential.table}:${credential.tokenHash}`;
+    const now = Date.now();
+    let entry = this.sessionVerdicts.get(key);
+    if (
+      entry &&
+      !entry.pending &&
+      now - entry.checkedAt < SOCKET_SESSION_RECHECK_MS
+    ) {
+      return true;
+    }
+    if (!entry?.pending) {
+      if (!entry && this.sessionVerdicts.size >= MAX_SOCKET_SESSION_VERDICTS) {
+        for (const [stale, verdict] of this.sessionVerdicts) {
+          if (!verdict.pending) this.sessionVerdicts.delete(stale);
+        }
+      }
+      entry = {
+        checkedAt: now,
+        pending: this.sessionLive(this.roomEnv, credential, userId)
+      };
+      this.sessionVerdicts.set(key, entry);
+    }
+    const checking = entry;
+    let live: boolean | null;
+    try {
+      live = await checking.pending!;
+    } catch {
+      live = null;
+    }
+    if (this.sessionVerdicts.get(key) === checking) {
+      if (live) {
+        this.sessionVerdicts.set(key, { checkedAt: checking.checkedAt });
+      } else {
+        this.sessionVerdicts.delete(key);
+      }
+    }
+    if (live) return true;
+    if (live === null) {
+      console.error('Collaboration session check failed.');
+      socket.close(1011, 'Collaboration session could not be verified.');
+    } else {
+      socket.close(
+        COLLABORATION_SESSION_ENDED_CLOSE_CODE,
+        'Your session ended. Sign in again to keep collaborating.'
+      );
+    }
+    return false;
+  }
+
   /** The room's sequencer, while encrypted projects are open to `email`. */
   private async encryptedSequencer(
     email?: string
@@ -12578,6 +12728,12 @@ export class ProjectCollaborationRoom extends DurableObject {
       } else if (role === 'viewer') {
         this.send(socket, { type: 'lease-lost', reason: 'role-changed' });
       } else if (previous === 'viewer') {
+        // The head goes only to a socket whose session is still live.
+        if (!(await this.socketSessionLive(socket, connection))) {
+          this.removeSocket(socket, false);
+          removed = true;
+          continue;
+        }
         await this.writeEncryptedState(
           socket,
           connection.clientId,
@@ -13086,6 +13242,13 @@ export class ProjectCollaborationRoom extends DurableObject {
         connection.role = role;
         this.rememberSocket(socket, connection);
       }
+      // Nothing reaches a socket whose session ended; the excluded sender
+      // is checked too, so its dead session is closed, not kept.
+      if (!(await this.socketSessionLive(socket, connection))) {
+        this.removeSocket(socket, false);
+        removed = true;
+        continue;
+      }
       if (socket !== except) {
         const outgoing =
           message.type === 'presence'
@@ -13136,19 +13299,23 @@ function trustedProjectRole(
 }
 
 /**
- * The encrypted identity the Worker attaches to a format-2 project's room
- * request: `x-openzcad-project-format: 2` and, outside development, the
- * session encrypted versions are written under. The Worker strips every
- * client-supplied `x-openzcad-*` header before it forwards a request.
+ * The identity the Worker attaches to a room request beyond the user: for a
+ * format-2 project `x-openzcad-project-format: 2`, and for every project the
+ * session the request is authenticated with (`x-openzcad-write-credential`,
+ * a token hash), under which the room ends sockets and writes encrypted
+ * versions. The Worker strips every client-supplied `x-openzcad-*` header
+ * before it forwards a request.
  */
-function trustedEncryptedIdentity(
+function trustedAdmittedIdentity(
   headers: Headers
 ): Pick<CollaborationSocketAttachment, 'format' | 'credential'> {
-  if (headers.get('x-openzcad-project-format') !== '2') return {};
   const credential = parseE2eeRoomCredential(
     headers.get('x-openzcad-write-credential')
   );
-  return { format: 2, ...(credential ? { credential } : {}) };
+  return admittedIdentity({
+    ...(headers.get('x-openzcad-project-format') === '2' ? { format: 2 } : {}),
+    ...(credential ? { credential } : {})
+  });
 }
 
 /** A plaintext frame to an encrypted room (`plaintext`), or the reverse. */

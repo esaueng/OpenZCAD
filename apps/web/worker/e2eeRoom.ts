@@ -23,6 +23,7 @@ import {
   isProjectStorageFormatReady,
   type CloudflareEnv,
   type E2eeRoomAccount,
+  type E2eeRoomCredential,
   type E2eeRoomWriteResult
 } from '@openzcad/cloudflare-adapters';
 import { parseEnvelope, toHex, versionHash } from '@openzcad/crypto';
@@ -30,7 +31,10 @@ import { projectBucket } from './e2ee';
 import { blobBucket } from './e2eeContentBlobs';
 import { RouteError, requireEncryptedProjectAccess } from './e2eeProjects';
 import { roomVersionStore } from './e2eeProjectDocuments';
-import { sessionHashWriteAuthorization } from './e2eeWriteAuthorization';
+import {
+  credentialIsLive,
+  sessionHashWriteAuthorization
+} from './e2eeWriteAuthorization';
 import { assertPlaintextRoomAccess } from './projectFormatGate';
 import { sessionWriteCredential } from './sessionCredentials';
 import type { ProjectAccess } from '@openzcad/persistence';
@@ -39,6 +43,22 @@ import type { ProjectAccess } from '@openzcad/persistence';
 export class ProjectCollaborationRoom extends AdapterProjectCollaborationRoom {
   protected override e2eeAccount(env: CloudflareEnv): E2eeRoomAccount | null {
     return e2eeRoomAccount(env);
+  }
+
+  /**
+   * A socket's or ticket's admitting session, judged by the predicate that
+   * fences encrypted writes, so sign-out, expiry, token revocation and
+   * erasure end collaboration sockets for plaintext and encrypted projects
+   * alike. Without D1 no session is live.
+   */
+  protected override sessionLive(
+    env: CloudflareEnv,
+    credential: E2eeRoomCredential,
+    userId: string
+  ): Promise<boolean> {
+    return env.DB
+      ? credentialIsLive(env.DB, credential, userId)
+      : Promise.resolve(false);
   }
 }
 
@@ -318,24 +338,25 @@ export async function notifyEncryptedRoom(
 
 /**
  * The room a caller may reach for a project, as headers for the room
- * request: none for a plaintext project; for an encrypted project's owner
- * or member while encrypted projects are open to the account, the format and
- * the session's write credential (members since slice 5-6: editors submit,
- * viewers receive; the room re-reads the role on every submission). Anything
- * else is refused as before.
+ * request. Every project's room gets the session the request is
+ * authenticated with (`x-openzcad-write-credential`, a token hash, never the
+ * token), so the room refuses a ticket and ends a socket once that session
+ * ends. An encrypted project's owner or member, while encrypted projects are
+ * open to the account, also gets the format, and writes encrypted versions
+ * under that session (members since slice 5-6: editors submit, viewers
+ * receive; the room re-reads the role on every submission). Anything else is
+ * refused as before.
  */
-export async function encryptedRoomHeaders(
+export async function collaborationRoomHeaders(
   request: Request,
   access: Pick<ProjectAccess, 'projectId' | 'role' | 'storageFormat'>,
   encryptedProjectsEnabled: boolean
 ): Promise<Record<string, string>> {
-  if (!encryptedProjectsEnabled || access.storageFormat !== 2) {
-    assertPlaintextRoomAccess(access);
-    return {};
-  }
+  const encrypted = encryptedProjectsEnabled && access.storageFormat === 2;
+  if (!encrypted) assertPlaintextRoomAccess(access);
   const credential = await sessionWriteCredential(request);
   return {
-    'x-openzcad-project-format': '2',
+    ...(encrypted ? { 'x-openzcad-project-format': '2' } : {}),
     ...(credential
       ? {
           'x-openzcad-write-credential': `${credential.table}:${credential.tokenHash}`

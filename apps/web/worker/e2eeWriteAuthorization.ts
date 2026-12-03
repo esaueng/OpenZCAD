@@ -177,3 +177,25 @@ export function liveCredentialSql(
     binds: [userId, credential.tokenHash, userId]
   };
 }
+
+/**
+ * Whether a collaboration socket's or ticket's admitting session is still
+ * live (the room's `sessionLive` seam): {@link liveCredentialSql} on its
+ * own, so the room ends a socket on exactly the conditions that stop its
+ * encrypted writes. Any native-client policy added there applies here too.
+ */
+export async function credentialIsLive(
+  db: D1Database,
+  credential: {
+    table: 'auth_sessions' | 'desktop_access_tokens';
+    tokenHash: string;
+  },
+  userId: string
+): Promise<boolean> {
+  const live = liveCredentialSql(credential, userId);
+  const row = await db
+    .prepare(`SELECT 1 AS live WHERE ${live.sql}`)
+    .bind(...live.binds)
+    .first<{ live: number }>();
+  return row?.live === 1;
+}

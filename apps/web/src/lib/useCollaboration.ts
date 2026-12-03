@@ -6,6 +6,7 @@ import {
   useState
 } from 'react';
 import {
+  COLLABORATION_SESSION_ENDED_CLOSE_CODE,
   PROJECT_DOCUMENT_SCHEMA_VERSION,
   type AuthSession,
   type CollaborationMember,
@@ -149,6 +150,13 @@ const ROOM_CHANGED_MESSAGE = 'The room changed.';
  * encrypted storage (`acceptInternalMigration`, cloudflare-adapters).
  */
 export const ROOM_MIGRATING_CLOSE_CODE = 4003;
+/**
+ * Shown when the room ended the connection because the session it was
+ * opened under ended (signed out elsewhere, expired, token revoked). The
+ * room is not retried on its own: a new connection would only be refused.
+ */
+export const ROOM_SESSION_ENDED_MESSAGE =
+  'Your session ended. Sign in again to keep collaborating.';
 
 export function useCollaboration({
   enabled,
@@ -1333,6 +1341,8 @@ export function useCollaboration({
         if (event.code === ROOM_MIGRATING_CLOSE_CODE && !encrypted) {
           noteProjectMigrating(projectId);
         }
+        const sessionEnded =
+          event.code === COLLABORATION_SESSION_ENDED_CLOSE_CODE;
         if (socketRef.current === socket) {
           settleCheckpointDrain(
             new Error('The room disconnected before confirmation.')
@@ -1346,6 +1356,13 @@ export function useCollaboration({
             )
           );
           socketRef.current = null;
+        }
+        if (sessionEnded) {
+          // Not a dropped connection: reconnecting would loop on a refusal.
+          // The room stays local until the session changes (signing out
+          // and in again restarts this effect) or the person retries.
+          setStatus('rejected', ROOM_SESSION_ENDED_MESSAGE);
+          return;
         }
         scheduleReconnect();
       });
