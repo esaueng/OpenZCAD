@@ -214,13 +214,12 @@ describe('browser', () => {
     expect(FakeWebSocket.instances).toHaveLength(2);
   });
 
-  it('treats a failed session check as an ordinary reconnect', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => {
-        throw new TypeError('offline');
-      })
-    );
+  it('checks the session again after a transient failure, then asks to sign in when refused', async () => {
+    const fetch = vi
+      .fn<() => Promise<Response>>()
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(new Response('{}', { status: 401 }));
+    vi.stubGlobal('fetch', fetch);
     const document = createProjectDocument('Offline check', owner);
     const { result } = render(document);
     admit(FakeWebSocket.instances[0]!, document);
@@ -228,6 +227,60 @@ describe('browser', () => {
     sessionEnded(FakeWebSocket.instances[0]!);
     await settle();
     expect(result.current.status).toBe('offline');
+    expect(fetch).toHaveBeenCalledOnce();
+
+    // The retry checks the session again; it never upgrades blind.
+    await settle(10_000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(result.current.status).toBe('rejected');
+    expect(result.current.failureReason).toBe(ROOM_SESSION_ENDED_MESSAGE);
+    await settle(60_000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+
+  it('checks the session again after a transient failure, then reconnects once when signed in', async () => {
+    const fetch = vi
+      .fn<() => Promise<Response>>()
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValue(Response.json({ userId: owner }));
+    vi.stubGlobal('fetch', fetch);
+    const document = createProjectDocument('Back online', owner);
+    const { result } = render(document);
+    admit(FakeWebSocket.instances[0]!, document);
+
+    sessionEnded(FakeWebSocket.instances[0]!);
+    await settle();
+    await settle(10_000);
+
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    admit(FakeWebSocket.instances[1]!, document);
+    await settle(60_000);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(result.current.status).not.toBe('rejected');
+  });
+
+  it('checks the session before retrying a renewed upgrade that failed', async () => {
+    const fetch = vi
+      .fn<() => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json({ userId: owner }))
+      .mockResolvedValueOnce(new Response('{}', { status: 401 }));
+    vi.stubGlobal('fetch', fetch);
+    const document = createProjectDocument('Upgrade refused', owner);
+    const { result } = render(document);
+    admit(FakeWebSocket.instances[0]!, document);
+
+    sessionEnded(FakeWebSocket.instances[0]!);
+    await settle();
+    // Signed out in the moment between: the upgrade fails before opening.
+    act(() => FakeWebSocket.instances[1]!.close());
+    await settle(10_000);
+
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(result.current.status).toBe('rejected');
   });
 });
 
@@ -276,11 +329,12 @@ describe('native apps', () => {
     expect(FakeWebSocket.instances).toHaveLength(1);
   });
 
-  it('retries as usual when the ticket request fails for another reason', async () => {
+  it('retries a transient ticket failure, and stops at sign-in when no credential is left', async () => {
     native.desktop = true;
     native.collaborationUrl
       .mockResolvedValueOnce(url('a'))
-      .mockRejectedValueOnce(new Error('Live collaboration is unavailable.'));
+      .mockRejectedValueOnce(new Error('Live collaboration is unavailable.'))
+      .mockRejectedValueOnce(new NativeSignInRequiredError());
     const document = createProjectDocument('Native transient', owner);
     const { result } = render(document);
     await settle(0);
@@ -289,5 +343,55 @@ describe('native apps', () => {
     sessionEnded(FakeWebSocket.instances[0]!);
     await settle();
     expect(result.current.status).toBe('offline');
+    await settle(10_000);
+
+    expect(native.collaborationUrl).toHaveBeenCalledTimes(3);
+    expect(result.current.status).toBe('rejected');
+    expect(result.current.failureReason).toBe(ROOM_SESSION_ENDED_MESSAGE);
+    await settle(60_000);
+    expect(native.collaborationUrl).toHaveBeenCalledTimes(3);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+
+  it('retries a transient ticket failure, then reconnects once', async () => {
+    native.desktop = true;
+    native.collaborationUrl
+      .mockResolvedValueOnce(url('a'))
+      .mockRejectedValueOnce(new Error('Live collaboration is unavailable.'))
+      .mockResolvedValueOnce(url('c'));
+    const document = createProjectDocument('Native recovers', owner);
+    const { result } = render(document);
+    await settle(0);
+    admit(FakeWebSocket.instances[0]!, document);
+
+    sessionEnded(FakeWebSocket.instances[0]!);
+    await settle();
+    await settle(10_000);
+
+    expect(native.collaborationUrl).toHaveBeenCalledTimes(3);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(FakeWebSocket.instances[1]!.url).toBe(url('c'));
+    admit(FakeWebSocket.instances[1]!, document);
+    expect(result.current.status).not.toBe('rejected');
+  });
+
+  it('asks to sign in, rather than retrying, when an ordinary reconnect finds no credential', async () => {
+    native.desktop = true;
+    native.collaborationUrl
+      .mockResolvedValueOnce(url('a'))
+      .mockRejectedValueOnce(new NativeSignInRequiredError());
+    const document = createProjectDocument('Native dropped', owner);
+    const { result } = render(document);
+    await settle(0);
+    admit(FakeWebSocket.instances[0]!, document);
+
+    // A plain network drop, then the app has no credential left.
+    act(() => FakeWebSocket.instances[0]!.close());
+    await settle(10_000);
+
+    expect(result.current.status).toBe('rejected');
+    expect(result.current.failureReason).toBe(ROOM_SESSION_ENDED_MESSAGE);
+    await settle(60_000);
+    expect(native.collaborationUrl).toHaveBeenCalledTimes(2);
   });
 });

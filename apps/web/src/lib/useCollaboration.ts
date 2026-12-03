@@ -933,8 +933,12 @@ export function useCollaboration({
       }
       setStatus('offline');
       reconnectAttempt += 1;
+      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
+      // While a session the room ended is unresolved, every retry renews it
+      // (a browser re-checks its session before any upgrade) until it is
+      // admitted again or refused for authentication.
       reconnectTimer = window.setTimeout(
-        connect,
+        sessionRenewing ? renewSession : connect,
         Math.min(10_000, 750 * 2 ** reconnectAttempt)
       );
     };
@@ -1407,16 +1411,9 @@ export function useCollaboration({
      */
     function renewSession() {
       if (!isCurrentRoom()) return;
+      // The native ticket request refreshes the access token itself.
       if (isDesktopApp() || isIosShell()) {
-        void desktopCollaborationUrl(projectId!)
-          .then(connectToUrl)
-          .catch((error: unknown) => {
-            if (error instanceof NativeSignInRequiredError) {
-              sessionSignInRequired();
-            } else {
-              scheduleReconnect();
-            }
-          });
+        connect();
         return;
       }
       void desktopFetch('/api/session', {
@@ -1441,7 +1438,14 @@ export function useCollaboration({
       if (isDesktopApp() || isIosShell()) {
         void desktopCollaborationUrl(projectId!)
           .then(connectToUrl)
-          .catch(scheduleReconnect);
+          .catch((error: unknown) => {
+            // No credential left to refresh: retrying cannot succeed.
+            if (error instanceof NativeSignInRequiredError) {
+              sessionSignInRequired();
+            } else {
+              scheduleReconnect();
+            }
+          });
         return;
       }
       const url = new URL(
