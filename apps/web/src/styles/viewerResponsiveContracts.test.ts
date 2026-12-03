@@ -251,3 +251,21 @@ describe('a refusal in the bottom lane', () => {
     ).toMatch(/pointer-events:\s*auto/);
   });
 });
+
+describe('the empty stage while a file comes in', () => {
+  it('caps its column at the stage, so a long file name ends in an ellipsis', () => {
+    // An `auto` column sized to the name's unwrapped width: between a
+    // phone's rails "Importing parametric-bracket.step" ran under the right
+    // rail with no ellipsis (preview review of #2594).
+    const css = sheet('stage-empty.css');
+    expect(rules(css, '.stage-empty.is-incoming').join('\n')).toMatch(
+      /grid-template-columns:\s*minmax\(0,\s*1fr\)/
+    );
+    expect(rules(css, '.stage-empty-file').join('\n')).toMatch(
+      /text-overflow:\s*ellipsis/
+    );
+    expect(rules(css, '.stage-empty-file').join('\n')).toMatch(
+      /min-width:\s*0/
+    );
+  });
+});

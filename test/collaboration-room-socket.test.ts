@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { ProjectCollaborationRoom } from '@openzcad/cloudflare-adapters';
+import { ProjectCollaborationRoom } from '@openzcad/cloudflare-adapters';
 import {
   toUserId,
   type CollaborationServerMessage,
@@ -449,7 +449,15 @@ describe('collaboration room socket handling', () => {
       PRODUCTION_GUARD: 'enabled',
       PROJECT_COLLABORATION_CANARY_EMAILS: 'allowed@example.com'
     };
-    const room = createTestRoom(context, roomEnv);
+    // Hosted rooms end sockets whose session ended; this one stays live so
+    // the canary gate is what closes it.
+    class LiveSessionRoom extends ProjectCollaborationRoom {
+      protected override sessionLive(): Promise<boolean> {
+        return Promise.resolve(true);
+      }
+    }
+    const room = new LiveSessionRoom(context, roomEnv);
+    context.activate(room);
     const request = (email: string) =>
       new Request(`https://room.test/?projectId=${base.projectId}`, {
         headers: {
@@ -457,7 +465,8 @@ describe('collaboration room socket handling', () => {
           'x-openzcad-user-id': 'user_room',
           'x-openzcad-display-name': 'Room user',
           'x-openzcad-user-email': email,
-          'x-openzcad-project-role': 'owner'
+          'x-openzcad-project-role': 'owner',
+          'x-openzcad-write-credential': `auth_sessions:${'c'.repeat(64)}`
         }
       });
 

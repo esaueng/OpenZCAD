@@ -18,6 +18,24 @@ export const ML_KEM_768_SEED_BYTES = 64;
 /** The message randomness `m` of FIPS 203 `ML-KEM.Encaps_internal`. */
 export const ML_KEM_768_ENCAPSULATION_RANDOMNESS_BYTES = 32;
 
+const ML_KEM_768_POLYNOMIAL_BYTES = 384 * 3;
+const ML_KEM_Q = 3329;
+
+/**
+ * FIPS 203 §7.2 encapsulation-key check. Each three-byte group encodes two
+ * 12-bit polynomial coefficients, both below q. The trailing 32-byte
+ * public matrix seed is unrestricted.
+ */
+export function isCanonicalMlKem768PublicKey(key: Uint8Array): boolean {
+  if (key.byteLength !== ML_KEM_768_PUBLIC_KEY_BYTES) return false;
+  for (let i = 0; i < ML_KEM_768_POLYNOMIAL_BYTES; i += 3) {
+    const first = key[i]! | ((key[i + 1]! & 0x0f) << 8);
+    const second = (key[i + 1]! >> 4) | (key[i + 2]! << 4);
+    if (first >= ML_KEM_Q || second >= ML_KEM_Q) return false;
+  }
+  return true;
+}
+
 /**
  * @internal The ML-KEM-768 operations Seal 2 uses. Asynchronous so a
  * WebCrypto implementation can replace this one when engines ship ML-KEM;
@@ -81,7 +99,8 @@ export const mlKem768: MlKem768 = {
 
 /**
  * A copy of caller ML-KEM public-key bytes, taken before the first await.
- * The key comes from someone else, so a wrong length is `malformed`.
+ * The key comes from someone else, so a wrong length or unreduced
+ * coefficient is `malformed`.
  */
 export function snapshotMlKemPublicKey(value: unknown): Bytes {
   const raw = snapshotBytes(
@@ -94,6 +113,12 @@ export function snapshotMlKemPublicKey(value: unknown): Bytes {
     throw new E2eeError(
       'malformed',
       `An ML-KEM-768 public key is ${ML_KEM_768_PUBLIC_KEY_BYTES} bytes`
+    );
+  }
+  if (!isCanonicalMlKem768PublicKey(raw)) {
+    throw new E2eeError(
+      'malformed',
+      'ML-KEM public key is not a valid ML-KEM-768 encapsulation key'
     );
   }
   return raw;

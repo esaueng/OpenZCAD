@@ -271,6 +271,42 @@ describe('shell cloud requests', () => {
     expect(fetches[0]!.url).toBe('/api/projects/proj_legacy?storage=raw');
   });
 
+  it('reports a room ticket refused after the readied retry, or no credential, as sign-in required', async () => {
+    enterShell();
+    const { bridge } = await load();
+    reply(
+      'session.prepare',
+      { ok: true, result: { handle: HANDLE } },
+      { ok: true, result: { handle: NEXT_HANDLE } },
+      { ok: true, result: { handle: null } }
+    );
+    fetchResponses = [
+      new Response('{}', { status: 401 }),
+      new Response('{}', { status: 401 })
+    ];
+    await expect(
+      bridge.desktopCollaborationUrl('proj_room')
+    ).rejects.toBeInstanceOf(bridge.NativeSignInRequiredError);
+    expect(fetches).toHaveLength(2);
+    // Signed out in the app: no credential to ready at all.
+    await expect(
+      bridge.desktopCollaborationUrl('proj_room')
+    ).rejects.toBeInstanceOf(bridge.NativeSignInRequiredError);
+    expect(fetches).toHaveLength(2);
+  });
+
+  it('reports other ticket failures as transient', async () => {
+    enterShell();
+    const { bridge } = await load();
+    reply('session.prepare', { ok: true, result: { handle: HANDLE } });
+    fetchResponses = [new Response('{}', { status: 503 })];
+    const failure = bridge.desktopCollaborationUrl('proj_room');
+    await expect(failure).rejects.toThrow('Live collaboration is unavailable.');
+    await expect(failure).rejects.not.toBeInstanceOf(
+      bridge.NativeSignInRequiredError
+    );
+  });
+
   it('builds a room URL only from a well-formed ticket', async () => {
     enterShell();
     const { bridge } = await load();

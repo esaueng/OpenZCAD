@@ -343,11 +343,11 @@ importers:
         specifier: 0.8.3
         version: 0.8.3
       remus-wasm:
-        specifier: github:esaueng/remus#1717ea78c03657f2674ff1302f9f1e06fac959c7&path:/crates/wasm/pkg
-        version: https://codeload.github.com/esaueng/remus/tar.gz/1717ea78c03657f2674ff1302f9f1e06fac959c7#path:/crates/wasm/pkg
+        specifier: github:esaueng/remus#d1568b6655915ac68b92387d8f3a1a57e2e6f406&path:/crates/wasm/pkg
+        version: https://codeload.github.com/esaueng/remus/tar.gz/d1568b6655915ac68b92387d8f3a1a57e2e6f406#path:/crates/wasm/pkg
       remus-wasm-io:
-        specifier: github:esaueng/remus#1717ea78c03657f2674ff1302f9f1e06fac959c7&path:/crates/wasm-io/pkg
-        version: https://codeload.github.com/esaueng/remus/tar.gz/1717ea78c03657f2674ff1302f9f1e06fac959c7#path:/crates/wasm-io/pkg
+        specifier: github:esaueng/remus#d1568b6655915ac68b92387d8f3a1a57e2e6f406&path:/crates/wasm-io/pkg
+        version: https://codeload.github.com/esaueng/remus/tar.gz/d1568b6655915ac68b92387d8f3a1a57e2e6f406#path:/crates/wasm-io/pkg
 
   packages/mls: {}
 
@@ -2014,13 +2014,13 @@ packages:
     resolution: {integrity: sha512-6tDA8g98We0zd0GvVeMT9arEOnTw9qM03L9cJXaCjrip1OO764RDBLBfrB4cwzNGDj5OA5ioymC9GkizgWJDUg==}
     engines: {node: '>=8'}
 
-  remus-wasm-io@https://codeload.github.com/esaueng/remus/tar.gz/1717ea78c03657f2674ff1302f9f1e06fac959c7#path:/crates/wasm-io/pkg:
-    resolution: {path: /crates/wasm-io/pkg, tarball: https://codeload.github.com/esaueng/remus/tar.gz/1717ea78c03657f2674ff1302f9f1e06fac959c7}
-    version: 2026.1.184
+  remus-wasm-io@https://codeload.github.com/esaueng/remus/tar.gz/d1568b6655915ac68b92387d8f3a1a57e2e6f406#path:/crates/wasm-io/pkg:
+    resolution: {path: /crates/wasm-io/pkg, tarball: https://codeload.github.com/esaueng/remus/tar.gz/d1568b6655915ac68b92387d8f3a1a57e2e6f406}
+    version: 2026.1.186
 
-  remus-wasm@https://codeload.github.com/esaueng/remus/tar.gz/1717ea78c03657f2674ff1302f9f1e06fac959c7#path:/crates/wasm/pkg:
-    resolution: {path: /crates/wasm/pkg, tarball: https://codeload.github.com/esaueng/remus/tar.gz/1717ea78c03657f2674ff1302f9f1e06fac959c7}
-    version: 2026.1.184
+  remus-wasm@https://codeload.github.com/esaueng/remus/tar.gz/d1568b6655915ac68b92387d8f3a1a57e2e6f406#path:/crates/wasm/pkg:
+    resolution: {path: /crates/wasm/pkg, tarball: https://codeload.github.com/esaueng/remus/tar.gz/d1568b6655915ac68b92387d8f3a1a57e2e6f406}
+    version: 2026.1.186
 
   rolldown@1.2.14:
     resolution: {integrity: sha512-eTBTTqMR6uHKLgcUqpJP8ntzDI6V4LYA8negAMBEI7gkgVvOdrx6VsvS2Ym+83KhOPdLCHWJu0w7UQFJZhHKNw==}
@@ -3706,9 +3706,9 @@ snapshots:
       indent-string: 4.0.0
       strip-indent: 3.0.0
 
-  remus-wasm-io@https://codeload.github.com/esaueng/remus/tar.gz/1717ea78c03657f2674ff1302f9f1e06fac959c7#path:/crates/wasm-io/pkg: {}
+  remus-wasm-io@https://codeload.github.com/esaueng/remus/tar.gz/d1568b6655915ac68b92387d8f3a1a57e2e6f406#path:/crates/wasm-io/pkg: {}
 
-  remus-wasm@https://codeload.github.com/esaueng/remus/tar.gz/1717ea78c03657f2674ff1302f9f1e06fac959c7#path:/crates/wasm/pkg: {}
+  remus-wasm@https://codeload.github.com/esaueng/remus/tar.gz/d1568b6655915ac68b92387d8f3a1a57e2e6f406#path:/crates/wasm/pkg: {}
 
   rolldown@1.2.14:
     dependencies:

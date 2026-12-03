@@ -42,6 +42,7 @@ import {
   encryptedBlobObjectKey,
   forgetPendingObjects,
   isPendingObjectStorageReady,
+  projectSharingPreferenceEnabledSql,
   recordPendingObject,
   type PendingObjectAdmission
 } from '@openzcad/cloudflare-adapters';
@@ -155,7 +156,8 @@ export async function prepareCopy(
     .prepare(
       `SELECT p.user_id, p.storage_format, p.status,
          EXISTS (SELECT 1 FROM project_members m
-                 WHERE m.project_id = p.id AND m.user_id = ?) AS member
+                 WHERE m.project_id = p.id AND m.user_id = ?
+                   AND ${projectSharingPreferenceEnabledSql('p')}) AS member
        FROM projects p WHERE p.id = ?`
     )
     .bind(userId, copyFrom.projectId)
@@ -266,9 +268,11 @@ export function sourceFence(
   return {
     sql: `EXISTS (SELECT 1 FROM projects
                   WHERE id = ? AND storage_format = 2
-                    AND (user_id = ? OR (status <> 'deleted' AND EXISTS (
-                      SELECT 1 FROM project_members m
-                      WHERE m.project_id = projects.id AND m.user_id = ?))))
+                    AND (user_id = ? OR (status <> 'deleted'
+                      AND ${projectSharingPreferenceEnabledSql('projects')}
+                      AND EXISTS (
+                        SELECT 1 FROM project_members m
+                        WHERE m.project_id = projects.id AND m.user_id = ?))))
           ${
             copy.revisionId === null
               ? ''

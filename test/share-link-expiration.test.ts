@@ -235,7 +235,9 @@ describe('share-link expiration', () => {
     const { db, env } = await d1Fixture('view');
     const read = (token: string, suffix: string) =>
       worker.fetch(
-        new Request(`https://example.com/api/share/${token}${suffix}`),
+        new Request(`https://example.com/api/share${suffix}`, {
+          headers: { 'x-openzcad-share-token': token }
+        }),
         env
       );
     try {
@@ -327,7 +329,9 @@ describe('share-link expiration', () => {
     ]);
     const read = () =>
       worker.fetch(
-        new Request(`https://example.com/api/share/${payload.token}`),
+        new Request('https://example.com/api/share', {
+          headers: { 'x-openzcad-share-token': payload.token }
+        }),
         env
       );
     now.mockReturnValue(EXPIRES_AT * 1000 - 1);

@@ -131,6 +131,47 @@
   text-align: center;
 }
 
+/* A file on its way in (WorkspaceEmptyState's `incoming`): the line names
+   it in the text colour, with the pill's own turning glyph, and one quiet
+   note says where it lands. Progress and Cancel stay on the pill.
+   The column is capped at the section's width: an `auto` column sized to
+   the name's unwrapped width, so between a phone's rails a long name ran
+   under the right rail instead of ending in an ellipsis. */
+.stage-empty.is-incoming {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.stage-empty.is-incoming .stage-empty-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(100%, 52ch);
+}
+
+.stage-empty-spinner {
+  flex: none;
+  color: var(--color-accent);
+}
+
+.stage-empty-file {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text);
+  font-weight: var(--fw-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage-empty-note {
+  margin: 0;
+  padding: 0 10px;
+  color: var(--color-text-subtle);
+  background: color-mix(in srgb, var(--color-bg) 78%, transparent);
+  border-radius: var(--radius-md);
+  font-size: var(--fs-sm);
+  text-align: center;
+}
+
 /* A finger gets the full touch height; the key hints are a keyboard's. */
 @media (pointer: coarse) {
   .stage-empty-action {

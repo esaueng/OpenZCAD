@@ -146,6 +146,8 @@ const PIN = {
   point: [1, 2, 3] as [number, number, number],
   documentVersion: 1
 };
+/** A link visitor's name with a space, so it can never match ciphertext. */
+const VISITOR = 'Ada Lovelace';
 
 describe('comment request transport limits', () => {
   it('retains valid encrypted comments with split UTF-8 and ignored Unicode fields', async () => {
@@ -246,12 +248,17 @@ describe('comment request transport limits', () => {
         } as RequestInit),
         srv.env
       );
-      expect(response.status).toBe(413);
-      expect(await response.json()).toMatchObject({
-        code: 'E2EE_REQUEST_TOO_LARGE'
-      });
-      expect(state.cancelled).toBe(true);
-      expect(state.chunks).toBeLessThan(10);
+      if (route === 'visitor path') {
+        expect(response.status).toBe(404);
+        expect(state.chunks).toBe(0);
+      } else {
+        expect(response.status).toBe(413);
+        expect(await response.json()).toMatchObject({
+          code: 'E2EE_REQUEST_TOO_LARGE'
+        });
+        expect(state.cancelled).toBe(true);
+        expect(state.chunks).toBeLessThan(10);
+      }
       expect(body.locked).toBe(false);
       expect(rows(srv, 'SELECT * FROM e2ee_share_comments')).toHaveLength(0);
       expect(rows(srv, 'SELECT * FROM e2ee_share_comment_grants')).toEqual(
@@ -284,18 +291,18 @@ describe(
       const threadId = await postLinkComment(
         visitorApi as never,
         access,
-        'Ada',
+        VISITOR,
         { anchor: PIN, text: 'Secret note about the bore' }
       );
-      await postLinkComment(visitorApi as never, access, 'Ada', {
+      await postLinkComment(visitorApi as never, access, VISITOR, {
         parentId: threadId,
         text: 'Secret follow-up'
       });
 
       const seen = await listLinkComments(visitorApi as never, access);
       expect(seen.map((c) => [c.authorName, c.text, c.parentId])).toEqual([
-        ['Ada (via link)', 'Secret note about the bore', null],
-        ['Ada (via link)', 'Secret follow-up', threadId]
+        [`${VISITOR} (via link)`, 'Secret note about the bore', null],
+        [`${VISITOR} (via link)`, 'Secret follow-up', threadId]
       ]);
       expect(seen[0]!.anchor).toEqual(PIN);
 
@@ -332,12 +339,20 @@ describe(
         authorUserId: member.account.userId
       });
 
-      // The account holds ciphertext only.
+      // The account holds ciphertext only. Each probe has a space, which
+      // base64url ciphertext, ids and timestamps never contain, so a short
+      // plaintext cannot match random ciphertext by chance (`Ada` once did).
       const stored = JSON.stringify(
         rows(srv, 'SELECT * FROM e2ee_share_comments')
       );
-      expect(stored).not.toContain('Secret');
-      expect(stored).not.toContain('Ada');
+      for (const plaintext of [
+        'Secret note about the bore',
+        'Secret follow-up',
+        VISITOR
+      ]) {
+        expect(plaintext).toContain(' ');
+        expect(stored).not.toContain(plaintext);
+      }
       // And the grant is not a link-grant mode: the link stays a view link.
       expect(
         rows<{ mode: string }>(srv, 'SELECT mode FROM e2ee_share_links')

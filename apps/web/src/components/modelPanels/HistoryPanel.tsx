@@ -196,6 +196,7 @@ export type HistoryPanelProps = Pick<
   | 'geometryPending'
   | 'geometryPendingShown'
   | 'previewPending'
+  | 'incoming'
   | 'selectedFeatureNodeId'
   | 'hiddenBodyIds'
   | 'hiddenSketchIds'
@@ -228,6 +229,7 @@ export function HistoryPanel({
   geometryPending = false,
   geometryPendingShown = geometryPending,
   previewPending = false,
+  incoming = null,
   selectedFeatureNodeId,
   hiddenBodyIds,
   hiddenSketchIds,
@@ -265,6 +267,7 @@ export function HistoryPanel({
         relatedFeatureIds={relatedFeatureIds}
         geometryPending={geometryPending}
         geometryPendingShown={geometryPendingShown && !previewPending}
+        incoming={incoming}
         selectedFeatureNodeId={selectedFeatureNodeId}
         hiddenBodyIds={hiddenBodyIds}
         hiddenSketchIds={hiddenSketchIds}

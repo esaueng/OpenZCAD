@@ -91,6 +91,21 @@ function row(name: string): HTMLElement {
   return screen.getByText(name).closest('.feature-row') as HTMLElement;
 }
 
+it('names a file coming into an empty history instead of inviting a tool', () => {
+  // Importing into an empty project said "Pick a tool on the left to start"
+  // for the whole run.
+  renderTimeline({
+    features: [],
+    incoming: { verb: 'Importing', fileName: 'Fixture.step' }
+  });
+  expect(
+    screen.getByText(
+      'Importing Fixture.step. Its steps appear here once it’s built.'
+    )
+  ).toBeInTheDocument();
+  expect(screen.queryByText(/Pick a tool/)).toBeNull();
+});
+
 it('acts on the latest node of a row that skipped re-rendering', () => {
   const { props, rerender } = renderTimeline();
   const grip = within(row('Feature 2')).getByRole('button', {

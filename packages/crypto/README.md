@@ -211,7 +211,13 @@ u8 2 | 64-byte ECDSA P-256 r ‖ s | 3309-byte ML-DSA-65 signature
 - The signer is a pair: a P-256 ECDSA private key (a `CryptoKey`, or an
   external host key as elsewhere) and an ML-DSA-65 private key, stored and
   handled as its 32-byte seed ξ (`ML-DSA.KeyGen_internal`), from which the
-  signing key is expanded for each signature and then wiped. The verifier
+  signing key is expanded for each signature and then wiped. On desktop the
+  seed stays in the native host instead, and `mlDsaSeed` is an
+  `ExternalMlDsaSigningKey` that signs `M'` under the same context string
+  with its own hedging randomness. Its signature is length-checked and
+  verified against the public key the host key names before the hybrid
+  signature is returned (`invalid-argument` otherwise). The
+  verifier
   takes both public keys: the 65-byte P-256 key (raw or imported) and the
   1952-byte ML-DSA-65 key from `generateMlDsa65KeyPair` or
   `mlDsa65PublicKey(seed)`. An ML-DSA public key of the wrong size is
@@ -399,8 +405,9 @@ context binds the identity key hash, so a server cannot pair a genuine
 target with an identity of its own.
 
 Seal 2 (`sealKeyV2`, `openSealedKeyV2`) is the hybrid post-quantum seal for
-the same three purposes, with the same context checks and secret sizes, and
-for `identity-pq-key` (`SealV2Context`), which only Seal 2 carries. Its
+`account-key`, `identity-key`, and `identity-pq-key` (`SealV2Context`).
+Project keys use Seal 1 during stage (b). A project-key context passed to
+Seal 2 is refused with `invalid-argument`. Its
 recipient has two key pairs: a P-256 ECDH pair, as for Seal 1, and an
 ML-KEM-768 (FIPS 203) pair from `generateMlKem768KeyPair`. The ML-KEM
 private key is stored and handled as its 64-byte seed `d ‖ z`
@@ -409,7 +416,11 @@ for each use; `mlKem768PublicKey(seed)` recomputes the 1184-byte public
 key. Sealing takes both public keys; opening takes the ECDH private key (a
 `CryptoKey` or an external host key, as for Seal 1), the seed and both
 public keys, and refuses an ML-KEM public key the seed does not produce
-(`invalid-argument`). An ML-KEM public key of the wrong size, or one that
+(`invalid-argument`). In place of the seed, `mlKemSeed` may be an
+`ExternalDecapsulationKey` the native host decapsulates with. It names the
+host's own public key, which must equal the recipient's `mlKemPublicKey`
+(`invalid-argument` otherwise, before the host is asked), and its 32-byte
+secret is length-checked and wiped once used. An ML-KEM public key of the wrong size, or one that
 fails FIPS 203's modulus check, is `malformed`. A record is at most 1088
 bytes longer than Seal 1's limit. A reader picks the opener from the
 version byte: `openSealedKey` refuses a Seal 2 as an unknown version

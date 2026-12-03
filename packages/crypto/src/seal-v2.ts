@@ -16,8 +16,11 @@ import {
 import { E2eeError } from './errors';
 import {
   ecdhDeriveBits,
+  externalDecapsulate,
   isAgreementPrivateKey,
-  type AgreementPrivateKey
+  isExternalDecapsulationKey,
+  type AgreementPrivateKey,
+  type ExternalDecapsulationKey
 } from './external-keys';
 import {
   P256_PUBLIC_KEY_BYTES,
@@ -79,9 +82,15 @@ export interface SealV2Recipient {
   readonly ecdhPrivateKey: AgreementPrivateKey;
   /** Bound into the KDF, so a seal opens only for the key it named. */
   readonly ecdhPublicKey: Uint8Array | CryptoKey;
-  /** The 64-byte ML-KEM-768 seed (`d ‖ z`), the stored private key. */
-  readonly mlKemSeed: Uint8Array;
-  /** Bound into the KDF; it must be the key the seed expands to. */
+  /**
+   * The 64-byte ML-KEM-768 seed (`d ‖ z`), the stored private key, or a
+   * desktop device key the native host holds and decapsulates with.
+   */
+  readonly mlKemSeed: Uint8Array | ExternalDecapsulationKey;
+  /**
+   * Bound into the KDF; it must be the key the seed expands to, or the
+   * public key an external key names (`invalid-argument` otherwise).
+   */
   readonly mlKemPublicKey: Uint8Array;
 }
 
@@ -198,9 +207,9 @@ export async function sealKeyV2With(
 
 /**
  * Seals a key to a recipient's ECDH P-256 and ML-KEM-768 public keys
- * together (Seal 2, hybrid post-quantum), for the same purposes as
- * `sealKey` and the identity's ML-DSA-65 seed (`identity-pq-key`), which
- * only Seal 2 carries. Output: `u8 2, 65-byte ephemeral public key, 1088-byte
+ * together (Seal 2, hybrid post-quantum). It carries account keys, identity
+ * keys and the identity's ML-DSA-65 seed (`identity-pq-key`). Output:
+ * `u8 2, 65-byte ephemeral public key, 1088-byte
  * ML-KEM ciphertext, 12-byte IV, ciphertext+tag`. The secret stays
  * confidential while either ECDH P-256 or ML-KEM-768 is unbroken.
  */
@@ -279,21 +288,35 @@ export async function openSealedKeyV2(
       'Expected a P-256 ECDH private key'
     );
   }
-  const seed = snapshotMlKemSeed(mlKemSeed);
+  // An external key decapsulates in the native host; a seed is copied now,
+  // before anything is awaited, and wiped when done.
+  const external = isExternalDecapsulationKey(mlKemSeed) ? mlKemSeed : null;
+  const seed = external ? null : snapshotMlKemSeed(mlKemSeed);
   try {
     const keys = snapshotSealV2PublicKeys({
       ecdhPublicKey,
       mlKemPublicKey
     });
+    // A host key names its own public key; it must be the one the caller
+    // binds into the KDF, checked before the host decapsulates anything.
+    if (
+      external &&
+      !equalBytes(snapshotMlKemPublicKey(external.publicKey), keys.mlKem)
+    ) {
+      throw new E2eeError(
+        'invalid-argument',
+        'The ML-KEM public key does not belong to the ML-KEM host key'
+      );
+    }
     // All start now, so each copies its raw bytes before anything is awaited.
     const [ephemeral, own, derived] = await Promise.all([
       toEncryptionPublicKey(ephemeralRaw),
       toEncryptionPublicKey(keys.ecdh),
-      mlKem768.keygen(seed)
+      seed ? mlKem768.keygen(seed) : null
     ]);
     // The salt binds the ML-KEM public key the caller names; it must be the
     // one the seed decapsulates for, or the caller has mixed up two keys.
-    if (!equalBytes(derived.publicKey, keys.mlKem)) {
+    if (derived && !equalBytes(derived.publicKey, keys.mlKem)) {
       throw new E2eeError(
         'invalid-argument',
         'The ML-KEM public key does not belong to the ML-KEM seed'
@@ -315,7 +338,9 @@ export async function openSealedKeyV2(
     }
     let kek: CryptoKey;
     try {
-      const mlKemSecret = await mlKem768.decapsulate(mlKemCiphertext, seed);
+      const mlKemSecret = external
+        ? await externalDecapsulate(external, new Uint8Array(mlKemCiphertext))
+        : await mlKem768.decapsulate(mlKemCiphertext, seed!);
       try {
         kek = await sealV2Kek(
           ecdhSecret,
@@ -342,6 +367,6 @@ export async function openSealedKeyV2(
     checkSecretLength(secret, context);
     return secret;
   } finally {
-    seed.fill(0);
+    seed?.fill(0);
   }
 }
