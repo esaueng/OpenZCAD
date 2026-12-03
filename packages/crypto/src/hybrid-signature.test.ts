@@ -7,6 +7,7 @@ import type { ExternalSigningKey } from './external-keys';
 import {
   HYBRID_SIGNATURE_BYTES,
   HYBRID_SIGNATURE_VERSION,
+  HYBRID_STATEMENT_KINDS,
   signHybrid,
   signHybridWith,
   verifyHybrid,
@@ -369,7 +370,19 @@ describe('hybrid signatures', () => {
       } as HybridSigningKey),
       'invalid-argument'
     );
-    for (const kind of ['', ' device list', 'device  list', 'v1\u0000x', 7]) {
+    for (const kind of [
+      '',
+      ' device list',
+      'device  list',
+      'v1\u0000x',
+      7,
+      // A caller-chosen kind ending in another kind's label suffix would
+      // sign the same bytes as that kind over a prefixed statement.
+      'device list hybrid signature x',
+      // Project-scoped kinds stay version 1 in stage (b).
+      'group reset',
+      'MLS commit submission'
+    ]) {
       await rejectsWith(
         signHybrid(kind as 'device list', STATEMENT, signer),
         'invalid-argument'
@@ -437,5 +450,27 @@ describe('hybrid signatures', () => {
     signature.fill(0);
     mlDsaPublicKey.fill(0);
     expect(await verifying).toBe(true);
+  });
+});
+
+describe('hybrid statement kinds', () => {
+  it('are the account-scoped kinds, with prefix-free labels', () => {
+    expect([...HYBRID_STATEMENT_KINDS].sort()).toEqual(
+      [
+        'contacts list',
+        'device approval grant',
+        'device list',
+        'identity transition',
+        'revocation cutoffs',
+        'sealed contacts list'
+      ].sort()
+    );
+    // No complete label is a prefix of another, so label | statement is
+    // unambiguous across kinds.
+    const labels = HYBRID_STATEMENT_KINDS.map(
+      (kind) => `v2 ${kind} hybrid signature`
+    );
+    for (const a of labels)
+      for (const b of labels) if (a !== b) expect(b.startsWith(a)).toBe(false);
   });
 });

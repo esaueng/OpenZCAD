@@ -97,14 +97,17 @@ export function snapshotMlDsaPublicKey(value: unknown): Bytes {
 
 /** A copy of the caller's own 32-byte seed; anything else is their bug. */
 export function snapshotMlDsaSeed(value: unknown): Bytes {
-  const seed = snapshotBytes(value, 'ML-DSA seed', ML_DSA_65_SEED_BYTES);
-  if (seed.byteLength !== ML_DSA_65_SEED_BYTES) {
+  // Checked before copying, so a refused seed leaves no unwiped copy.
+  if (
+    value instanceof Uint8Array &&
+    value.byteLength !== ML_DSA_65_SEED_BYTES
+  ) {
     throw new E2eeError(
       'invalid-argument',
       `An ML-DSA-65 seed is ${ML_DSA_65_SEED_BYTES} bytes`
     );
   }
-  return seed;
+  return snapshotBytes(value, 'ML-DSA seed', ML_DSA_65_SEED_BYTES);
 }
 
 export interface MlDsa65KeyPair {

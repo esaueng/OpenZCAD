@@ -47,11 +47,25 @@ export const HYBRID_SIGNATURE_BYTES =
   1 + ECDSA_SIGNATURE_BYTES + ML_DSA_65_SIGNATURE_BYTES;
 /** The FIPS 204 context string of the ML-DSA half. */
 const ML_DSA_CONTEXT = label('hybrid');
-/** Longest statement kind; every kind today is a few words. */
-const MAX_KIND_BYTES = 64;
+/**
+ * The statement kinds that take a hybrid signature: ADR-024's
+ * account-scoped kinds. Project-scoped kinds stay version 1 in stage (b).
+ * Checked at run time, because the label and the statement are joined with
+ * no delimiter: an arbitrary caller-chosen kind could end in another kind's
+ * label suffix and sign the same bytes.
+ */
+/** @internal */
+export const HYBRID_STATEMENT_KINDS = Object.freeze([
+  'device list',
+  'identity transition',
+  'device approval grant',
+  'revocation cutoffs',
+  'contacts list',
+  'sealed contacts list'
+] as const satisfies readonly StatementKind[]);
 
 /** @internal What a hybrid-signed statement is, for its label. */
-export type HybridStatementKind = StatementKind;
+export type HybridStatementKind = (typeof HYBRID_STATEMENT_KINDS)[number];
 
 /** Signs a hybrid signature: both private halves of one signer. */
 export interface HybridSigningKey {
@@ -79,12 +93,7 @@ function hybridMessage(
   kind: HybridStatementKind,
   statement: Uint8Array
 ): Bytes {
-  if (
-    typeof kind !== 'string' ||
-    kind.length === 0 ||
-    kind.length > MAX_KIND_BYTES ||
-    !/^[A-Za-z]+( [A-Za-z]+)*$/.test(kind)
-  ) {
+  if (!(HYBRID_STATEMENT_KINDS as readonly unknown[]).includes(kind)) {
     throw new E2eeError('invalid-argument', 'Unknown statement kind');
   }
   if (!(statement instanceof Uint8Array)) {
