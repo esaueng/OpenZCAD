@@ -5,7 +5,8 @@ import {
   applyAnchoredZoom,
   createZoomProjectionScratch,
   targetPlanePoint,
-  wheelDeltaToLogScale
+  wheelDeltaToLogScale,
+  type ZoomInput
 } from './wheelZoom';
 
 const REFRESH_RATES_HZ = [30, 60, 120];
@@ -14,12 +15,13 @@ const REFRESH_RATES_HZ = [30, 60, 120];
 function drainAt(
   frameMs: number,
   impulse: number,
-  reducedMotion = false
+  reducedMotion = false,
+  input: ZoomInput = 'notch'
 ): number[] {
   let pending = impulse;
   const steps: number[] = [];
   for (let frame = 0; frame < 240 && pending !== 0; frame += 1) {
-    const step = advanceWheelZoom(pending, frameMs, reducedMotion);
+    const step = advanceWheelZoom(pending, frameMs, reducedMotion, input);
     steps.push(step.appliedLogScale);
     pending = step.remainingLogScale;
   }
@@ -32,7 +34,7 @@ function settleAt(frameMs: number, impulse: number): number {
 }
 
 describe('wheel zoom', () => {
-  it('preserves OrbitControls delta, pinch, and adaptive-speed scaling', () => {
+  it('preserves OrbitControls wheel scaling and decodes a pinch spread', () => {
     const pixel = wheelDeltaToLogScale({
       deltaY: 120,
       deltaMode: 0,
@@ -74,7 +76,10 @@ describe('wheel zoom', () => {
       controlKeyActive: true,
       zoomSpeed: 1
     });
-    expect(pinch).toBeCloseTo(physicalControlWheel * 10, 12);
+    // Chromium encodes a pinch as deltaY = -100 ln(spread): -2 is a spread
+    // of e^0.02, so the distance shrinks by exactly that ratio.
+    expect(pinch).toBeCloseTo(-0.02, 12);
+    expect(physicalControlWheel).toBeCloseTo(-Math.log(0.95) * -0.02, 12);
   });
 
   it('reaches the same exact target at common refresh rates', () => {
@@ -86,9 +91,40 @@ describe('wheel zoom', () => {
 
   it('bounds a batched pinch and supports immediate reduced motion', () => {
     const smooth = advanceWheelZoom(0.8, 1000 / 60, false);
-    expect(Math.abs(smooth.appliedLogScale)).toBeLessThanOrEqual(0.05 + 1e-12);
+    expect(Math.abs(smooth.appliedLogScale)).toBeLessThanOrEqual(
+      8 / 60 + 1e-12
+    );
     expect(smooth.remainingLogScale).toBeGreaterThan(0);
   });
+
+  it.each([false, true])(
+    'lands a pinch packet on the next frame (reduced motion %s)',
+    (reducedMotion) => {
+      // A brisk pinch at 60 Hz: ~5 log/s arrives as ~0.08 per frame.
+      const step = advanceWheelZoom(
+        -0.08,
+        1000 / 60,
+        reducedMotion,
+        'continuous'
+      );
+      expect(step.appliedLogScale).toBe(-0.08);
+      expect(step.remainingLogScale).toBe(0);
+    }
+  );
+
+  it.each(REFRESH_RATES_HZ)(
+    'spreads a pinch batched behind a stall at %d Hz without easing',
+    (hz) => {
+      const frameMs = 1000 / hz;
+      const steps = drainAt(frameMs, 0.8, false, 'continuous');
+      const perFrameCap = 12 * (frameMs / 1000);
+      expect(steps.length).toBe(Math.ceil(0.8 / perFrameCap - 1e-9));
+      for (const step of steps.slice(0, -1)) {
+        expect(step).toBeCloseTo(perFrameCap, 12);
+      }
+      expect(steps.reduce((sum, step) => sum + step, 0)).toBeCloseTo(0.8, 12);
+    }
+  );
 
   it.each(REFRESH_RATES_HZ)(
     'bounds every rendered step at %d Hz and still lands exactly',
@@ -96,7 +132,7 @@ describe('wheel zoom', () => {
       const frameMs = 1000 / hz;
       const impulse = -0.8;
       const steps = drainAt(frameMs, impulse);
-      const perFrameCap = 3 * (frameMs / 1000) + 1e-12;
+      const perFrameCap = 8 * (frameMs / 1000) + 1e-12;
       expect(steps.length).toBeGreaterThan(1);
       for (const step of steps) {
         // Monotonic: no step ever moves against the burst.

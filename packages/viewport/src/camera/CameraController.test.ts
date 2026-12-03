@@ -1219,7 +1219,7 @@ describe('CameraController wheel zoom', () => {
     for (const distance of distances) {
       expect(distance).toBeGreaterThanOrEqual(previous - 1e-9);
       expect(Math.log(distance / previous)).toBeLessThanOrEqual(
-        3 * (frameMs / 1000) + 1e-9
+        8 * (frameMs / 1000) + 1e-9
       );
       previous = distance;
     }
@@ -1229,6 +1229,31 @@ describe('CameraController wheel zoom', () => {
       8
     );
     clock.restore();
+    controller.dispose();
+  });
+
+  it('follows a trackpad pinch 1:1 on the next frame, without acceleration', () => {
+    let at = 0;
+    const spy = vi.spyOn(performance, 'now').mockImplementation(() => at);
+    const { controller, wheel } = createController(false);
+    const start = orbitDistance(controller);
+    let now = 1_000;
+    const frameMs = 1000 / 60;
+    // A steady pinch: each 60 Hz frame spreads the fingers by e^0.05.
+    for (let frame = 1; frame <= 20; frame += 1) {
+      at += frameMs;
+      const packet = wheel({ ctrlKey: true, deltaY: -5 });
+      expect(packet.preventDefault).toHaveBeenCalledTimes(1);
+      // Settles within the frame that follows the packet: no queued tail.
+      expect(controller.stepZoom(now)).toBe(false);
+      now += frameMs;
+      // Packet n always lands at e^(-0.05 n): the rate never compounds.
+      expect(orbitDistance(controller)).toBeCloseTo(
+        start * Math.exp(-0.05 * frame),
+        8
+      );
+    }
+    spy.mockRestore();
     controller.dispose();
   });
 

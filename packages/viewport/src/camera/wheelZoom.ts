@@ -3,18 +3,44 @@ import { normalizedWheelDelta } from './zoomDynamics';
 
 const THREE_WHEEL_ZOOM_BASE = 0.95;
 const WHEEL_DELTA_SCALE = 0.01;
-const PINCH_DELTA_MULTIPLIER = 10;
+/**
+ * Browsers deliver a trackpad pinch as ctrl-flagged wheel packets whose
+ * `deltaY` is -100 x ln(spread ratio); Chromium encodes it exactly so, and
+ * the page's own pinch zoom decodes it with the same constant. Dividing by
+ * 100 turns a packet back into the spread, so the model tracks the fingers.
+ */
+const PINCH_LOG_PER_DELTA = 0.01;
 const ZOOM_TIME_CONSTANT_MS = 45;
-const MAX_ZOOM_LOG_RATE_PER_SECOND = 3;
+/**
+ * Bounds a wheel's eased approach. High enough that a fast accelerated spin
+ * (about 4 log/s) is shown as it arrives, rather than queued and still
+ * playing out after the wheel has stopped.
+ */
+const MAX_ZOOM_LOG_RATE_PER_SECOND = 8;
 /**
  * Reduced motion drops the easing, not the bound. Landing a whole burst in
  * one frame is exactly the discontinuity this module exists to prevent, so
  * that path ramps at a constant, faster rate and stops dead with no tail.
  */
 const REDUCED_MOTION_LOG_RATE_PER_SECOND = 6;
+/**
+ * A pinch is applied as it arrives, in either motion mode: it is the user's
+ * own fingers, not an animation. This bound only spreads packets the browser
+ * batched behind a stalled frame, well above any real pinch (a brisk one is
+ * about 5 log/s).
+ */
+const CONTINUOUS_LOG_RATE_PER_SECOND = 12;
 const MAX_FRAME_STEP_MS = 50;
 const DEFAULT_FRAME_STEP_MS = 1000 / 60;
 const SETTLED_LOG_EPSILON = 1e-4;
+
+/**
+ * How queued zoom is presented. A `notch` is a wheel detent: large and
+ * sparse, so it is eased in over a few frames. `continuous` is a pinch
+ * stream that already arrives every frame, shaped by the OS; easing or
+ * accelerating it again only puts the model behind the fingers.
+ */
+export type ZoomInput = 'notch' | 'continuous';
 
 export interface WheelZoomDelta {
   deltaY: number;
@@ -53,7 +79,10 @@ export function createZoomProjectionScratch(): ZoomProjectionScratch {
   };
 }
 
-/** Mirrors OrbitControls' wheel scale without applying it immediately. */
+/**
+ * Mirrors OrbitControls' wheel scale without applying it immediately. A
+ * pinch instead decodes the finger spread the browser encoded in it.
+ */
 export function wheelDeltaToLogScale(input: WheelZoomDelta): number {
   if (
     !Number.isFinite(input.deltaY) ||
@@ -63,9 +92,9 @@ export function wheelDeltaToLogScale(input: WheelZoomDelta): number {
   ) {
     return 0;
   }
-  let normalized = normalizedWheelDelta(input.deltaY, input.deltaMode);
-  if (input.ctrlKey && !input.controlKeyActive) {
-    normalized *= PINCH_DELTA_MULTIPLIER;
+  const normalized = normalizedWheelDelta(input.deltaY, input.deltaMode);
+  if (isPinchPacket(input)) {
+    return normalized * PINCH_LOG_PER_DELTA * input.zoomSpeed;
   }
   return (
     -Math.log(THREE_WHEEL_ZOOM_BASE) *
@@ -75,17 +104,26 @@ export function wheelDeltaToLogScale(input: WheelZoomDelta): number {
   );
 }
 
+/** Browsers flag a trackpad pinch with ctrl, without the key being down. */
+export function isPinchPacket(input: {
+  ctrlKey: boolean;
+  controlKeyActive: boolean;
+}): boolean {
+  return input.ctrlKey && !input.controlKeyActive;
+}
+
 /**
  * Consumes a pending logarithmic distance change without making behavior
  * depend on the display refresh rate. The rate cap prevents a batched pinch
  * or accelerated wheel spin from becoming one oversized rendered step, in
- * both motion modes; reduced motion only swaps the eased approach for a
- * linear ramp.
+ * both motion modes; reduced motion only swaps a wheel's eased approach for
+ * a linear ramp. Continuous input lands on the next frame, under its bound.
  */
 export function advanceWheelZoom(
   pendingLogScale: number,
   elapsedMs: number | null,
-  reducedMotion: boolean
+  reducedMotion: boolean,
+  input: ZoomInput = 'notch'
 ): ZoomStep {
   if (!Number.isFinite(pendingLogScale)) {
     return { appliedLogScale: 0, remainingLogScale: 0 };
@@ -98,13 +136,17 @@ export function advanceWheelZoom(
     Math.max(elapsedMs ?? DEFAULT_FRAME_STEP_MS, 0),
     MAX_FRAME_STEP_MS
   );
-  const alpha = reducedMotion
-    ? 1
-    : 1 - Math.exp(-frameMs / ZOOM_TIME_CONSTANT_MS);
+  const continuous = input === 'continuous';
+  const alpha =
+    continuous || reducedMotion
+      ? 1
+      : 1 - Math.exp(-frameMs / ZOOM_TIME_CONSTANT_MS);
   const requested = pendingLogScale * alpha;
-  const rate = reducedMotion
-    ? REDUCED_MOTION_LOG_RATE_PER_SECOND
-    : MAX_ZOOM_LOG_RATE_PER_SECOND;
+  const rate = continuous
+    ? CONTINUOUS_LOG_RATE_PER_SECOND
+    : reducedMotion
+      ? REDUCED_MOTION_LOG_RATE_PER_SECOND
+      : MAX_ZOOM_LOG_RATE_PER_SECOND;
   const maximum = rate * (frameMs / 1000);
   const appliedLogScale = THREE.MathUtils.clamp(requested, -maximum, maximum);
   const remainingLogScale = pendingLogScale - appliedLogScale;

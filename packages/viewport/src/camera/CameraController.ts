@@ -32,8 +32,10 @@ import {
 import {
   advanceWheelZoom,
   applyAnchoredZoom,
+  isPinchPacket,
   createZoomProjectionScratch,
-  wheelDeltaToLogScale
+  wheelDeltaToLogScale,
+  type ZoomInput
 } from './wheelZoom';
 import { cameraScreenFrame, installFreeOrbit, orbitUpFor } from './freeOrbit';
 import {
@@ -302,6 +304,8 @@ export class CameraController {
   private disposed = false;
   private zoomDynamics: ZoomDynamicsState = initialZoomDynamics();
   private pendingZoomLogScale = 0;
+  /** How the queued zoom is presented: the latest packet's kind. */
+  private pendingZoomInput: ZoomInput = 'notch';
   private zoomLastStepAt: number | null = null;
   private readonly zoomPointerNdc = new THREE.Vector2();
   private readonly zoomScratch = createZoomProjectionScratch();
@@ -463,17 +467,30 @@ export class CameraController {
       this.options.requestRender();
       return;
     }
-    const { state, speed } = stepZoomDynamics(
-      this.zoomDynamics,
-      performance.now(),
-      wheelNotches(event.deltaY, event.deltaMode)
-    );
-    this.zoomDynamics = state;
+    const packet = {
+      ctrlKey: event.ctrlKey,
+      controlKeyActive: this.controlKeyActive
+    };
+    // A pinch follows the fingers 1:1. The OS already shapes its speed, so
+    // spin acceleration would compound it into overshoot; it also starts a
+    // later wheel spin from rest.
+    const pinch = isPinchPacket(packet);
+    let speed = 1;
+    if (pinch) {
+      this.zoomDynamics = initialZoomDynamics();
+    } else {
+      const next = stepZoomDynamics(
+        this.zoomDynamics,
+        performance.now(),
+        wheelNotches(event.deltaY, event.deltaMode)
+      );
+      this.zoomDynamics = next.state;
+      speed = next.speed;
+    }
     const impulse = wheelDeltaToLogScale({
+      ...packet,
       deltaY: event.deltaY,
       deltaMode: event.deltaMode,
-      ctrlKey: event.ctrlKey,
-      controlKeyActive: this.controlKeyActive,
       zoomSpeed: speed
     });
     if (impulse === 0) {
@@ -490,6 +507,7 @@ export class CameraController {
       -((event.clientY - rect.top) / rect.height) * 2 + 1
     );
     this.pendingZoomLogScale += impulse;
+    this.pendingZoomInput = pinch ? 'continuous' : 'notch';
     this.orbitGlide = null;
     if (this.settleTimeout !== null) {
       window.clearTimeout(this.settleTimeout);
@@ -1161,7 +1179,8 @@ export class CameraController {
     const step = advanceWheelZoom(
       this.pendingZoomLogScale,
       elapsed,
-      this.options.reducedMotion()
+      this.options.reducedMotion(),
+      this.pendingZoomInput
     );
     this.pendingZoomLogScale = step.remainingLogScale;
     const applied = applyAnchoredZoom(
