@@ -530,17 +530,19 @@ describe('the Worker gate for a named canary (email-code sessions)', () => {
       statement: toBase64Url(random(64)),
       signature: toBase64Url(random(65))
     });
-  async function hybridApproval(srv: Hosted, user: string) {
+  async function hybridApprovalBody() {
     const signing = await generateSigningKeyPair(false);
-    return srv.call(user, 'POST', '/api/e2ee/approvals', {
+    return {
       deviceId: 'dev_new',
       label: 'New device',
       signingKey: toBase64Url(await exportPublicKey(signing.publicKey)),
       unlockKey: toBase64Url(await ecdh()),
       mlKemKey: toBase64Url((await generateMlKem768KeyPair()).publicKey),
       mlDsaKey: toBase64Url((await generateMlDsa65KeyPair()).publicKey)
-    });
+    };
   }
+  const hybridApproval = async (srv: Hosted, user: string) =>
+    srv.call(user, 'POST', '/api/e2ee/approvals', await hybridApprovalBody());
 
   const requests = (srv: Hosted, listed: boolean) => {
     const [user, fresh] = listed
@@ -602,6 +604,36 @@ describe('the Worker gate for a named canary (email-code sessions)', () => {
       expect(response.status, name).not.toBe(401);
       expect(await codeOf(response), name).not.toBe(PQ_SWITCH_CLOSED_CODE);
     }
+  });
+
+  it('stores the listed account’s hybrid approval request', async () => {
+    // Past the gate is not enough: a 503 (say, storage missing) would pass
+    // the test above. The request must be accepted and kept, keys intact.
+    const srv = hosted();
+    const body = await hybridApprovalBody();
+    const response = await srv.call(
+      LISTED,
+      'POST',
+      '/api/e2ee/approvals',
+      body
+    );
+    expect(response.status, await response.clone().text()).toBe(201);
+    const { id } = (await response.json()) as { id: string };
+    expect(
+      srv.db
+        .prepare(
+          `SELECT user_id, device_id, state, signing_key, ml_kem_key, ml_dsa_key
+           FROM e2ee_device_approvals WHERE id = ?`
+        )
+        .get(id)
+    ).toEqual({
+      user_id: LISTED,
+      device_id: body.deviceId,
+      state: 'requested',
+      signing_key: body.signingKey,
+      ml_kem_key: body.mlKemKey,
+      ml_dsa_key: body.mlDsaKey
+    });
   });
 
   it('admits nobody, the listed account included, for a mixed "*" list', async () => {
