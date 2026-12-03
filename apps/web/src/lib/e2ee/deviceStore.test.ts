@@ -430,4 +430,59 @@ describe('deleting the device record (#2619 review 4)', () => {
     expect(await pq.loadKeys(USER)).toBeNull();
     expect(await pq.loadKeys('other_user')).not.toBeNull();
   });
+
+  const storedDevice = async (): Promise<StoredDevice> => {
+    const signing = await generateSigningKeyPair(false);
+    const unlock = await generateEncryptionKeyPair(false);
+    return {
+      userId: USER,
+      deviceId: 'dev_1',
+      label: 'Browser',
+      signing,
+      unlock,
+      signingPublicKey: await exportPublicKey(signing.publicKey),
+      unlockPublicKey: await exportPublicKey(unlock.publicKey),
+      createdAt: 1,
+      approval: null
+    };
+  };
+
+  it('deletes the record when the post-quantum database fails (#2619 re-check 5)', async () => {
+    vi.doMock('./pqKeyStore', () => ({
+      pqKeyStore: () => ({
+        deleteKeys: () => Promise.reject(new Error('The database is blocked.'))
+      })
+    }));
+    try {
+      const { indexedDbDeviceStore } = await import('./deviceStore');
+      const store = indexedDbDeviceStore();
+      await store.getOrCreateDevice(await storedDevice());
+      await store.deleteDevice(USER);
+      expect(await store.loadDevice(USER)).toBeNull();
+    } finally {
+      vi.doUnmock('./pqKeyStore');
+    }
+  });
+
+  it('deletes the post-quantum keys only once the record is gone (#2619 re-check 5)', async () => {
+    const seen: (StoredDevice | null)[] = [];
+    vi.doMock('./pqKeyStore', () => ({
+      pqKeyStore: () => ({
+        deleteKeys: async (userId: string) => {
+          const { indexedDbDeviceStore } = await import('./deviceStore');
+          seen.push(await indexedDbDeviceStore().loadDevice(userId));
+        }
+      })
+    }));
+    try {
+      const { indexedDbDeviceStore } = await import('./deviceStore');
+      const store = indexedDbDeviceStore();
+      await store.getOrCreateDevice(await storedDevice());
+      await store.deleteDevice(USER);
+      // A record kept by a failed deletion still has its keys.
+      expect(seen).toEqual([null]);
+    } finally {
+      vi.doUnmock('./pqKeyStore');
+    }
+  });
 });

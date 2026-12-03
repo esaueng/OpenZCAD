@@ -462,12 +462,19 @@ export function indexedDbDeviceStore(): DeviceKeyStore {
       });
     },
     deleteDevice: async (userId) => {
-      // The device's post-quantum keys (ADR-024) go with it, and first: a
-      // failed deletion keeps the record, so the caller can retry. Every
-      // way a device's keys are discarded (sign-out without keeping it,
-      // account erasure, "Forget this device") ends here.
-      await (await import('./pqKeyStore')).pqKeyStore().deleteKeys(userId);
+      // Every way a device's keys are discarded (sign-out without keeping
+      // it, account erasure, "Forget this device") ends here. The record
+      // goes first and never waits on the post-quantum database (ADR-024):
+      // a failed deletion keeps the record with its keys, so the caller can
+      // retry. Its PQ keys follow, best effort. A record left there names a
+      // device that no longer exists and opens nothing without its ECDH and
+      // ECDSA halves; the account's next device replaces it
+      // (`getOrCreatePqDeviceKeys` matches the device and its signing key),
+      // and the next deletion removes it.
       await inStore(DEVICES, 'readwrite', (s) => s.delete(userId));
+      await import('./pqKeyStore')
+        .then(({ pqKeyStore }) => pqKeyStore().deleteKeys(userId))
+        .catch(() => undefined);
     },
     discardCandidate: async () => {},
     clearApprovalIfCurrent: async (userId, approvalId) => {
