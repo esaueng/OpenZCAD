@@ -184,6 +184,21 @@ export async function* olderAccountKeys(
   }
 }
 
+/**
+ * After the account's post-quantum floor, reloads it so this page's cached
+ * account key is the one the verified list names: a K₁ cached before
+ * another tab's switch is reopened as the current key or dropped
+ * (`loadEncryption`). Throws when the account cannot be read, which the
+ * caller treats as no answer.
+ */
+export async function refreshAccountAfterFloor(userId: string): Promise<void> {
+  const accountKeys = await import('./accountKeys');
+  const state = await accountKeys.loadEncryption(await pageKeyContext(userId));
+  if (state.kind !== 'ready') {
+    throw new Error('The account could not be read after its floor.');
+  }
+}
+
 /** This page's key context for the account, bound to the key session. */
 async function pageKeyContext(userId: string): Promise<E2eeContext> {
   const [{ createE2eeApi }, { deviceKeyStore }, keySession] = await Promise.all(

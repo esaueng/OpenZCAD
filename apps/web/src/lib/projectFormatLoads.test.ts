@@ -80,7 +80,8 @@ const { pinned, unlocked, preferences } = vi.hoisted(() => ({
   unlocked: { account: undefined as { accountKey: Uint8Array } | undefined },
   preferences: {
     loadProjectPreference: vi.fn(),
-    createProjectPreferenceApi: vi.fn(() => ({}))
+    createProjectPreferenceApi: vi.fn(() => ({})),
+    refreshAccountAfterFloor: vi.fn(async () => undefined)
   }
 }));
 vi.mock('./e2ee/preferencePins', () => ({
@@ -630,7 +631,98 @@ describe('an account that holds encrypted projects without the opt-in', () => {
 });
 
 describe('a switched account without its keys (ADR-024 stage (b))', () => {
-  afterEach(() => setPqFloorMarkersForTesting(null));
+  afterEach(() => {
+    setPqFloorMarkersForTesting(null);
+    preferences.refreshAccountAfterFloor.mockReset();
+    preferences.refreshAccountAfterFloor.mockResolvedValue(undefined);
+  });
+
+  /** This browser has seen the account's post-quantum floor. */
+  function floorKnown() {
+    const markers = localStoragePqFloorMarkers(null);
+    markers.save({
+      userId: 'user_1',
+      floorSequence: 5,
+      floorEntryHash: 'ab'.repeat(32),
+      identityKeyHash: 'ab'.repeat(32),
+      identityMlDsaKeyHash: 'ab'.repeat(32)
+    });
+    setPqFloorMarkersForTesting(markers);
+  }
+
+  it.each([
+    ['cannot be read', () => new Response('down', { status: 503 })],
+    [
+      'reports projects disabled',
+      () => json({ enabled: true, projectsEnabled: false })
+    ],
+    ['reports encryption off', () => json({ enabled: false })]
+  ])(
+    'refuses, never sends plaintext, when the config %s',
+    async (_label, config) => {
+      floorKnown();
+      vi.mocked(desktopFetch).mockImplementation(async (input) => {
+        if (input === '/api/session') return json({ userId: 'user_1' });
+        if (input === '/api/e2ee/config') return config();
+        if (input === '/api/e2ee/project-preferences')
+          return json({ preference: { encryptNewProjects: false } });
+        return json({ project: { projectId: 'proj_plain' } }, 201);
+      });
+      await expect(encryptsNewProjects()).rejects.toMatchObject({
+        code: 'E2EE_PREFERENCE_UNVERIFIED'
+      });
+      await expect(
+        api.createProject({
+          name: 'Secret',
+          initialDocument: createProjectDocument('Device', 'user_1' as never)
+        })
+      ).rejects.toMatchObject({ code: 'E2EE_PREFERENCE_UNVERIFIED' });
+      expect(sentPlaintextTo('/api/projects')).toBe(false);
+    }
+  );
+
+  it('reloads the account before trusting a key this tab cached before another tab’s switch', async () => {
+    floorKnown();
+    // This tab still caches K₁; another tab recorded the floor. A K₁ "off"
+    // verifies under it as if current.
+    unlocked.account = { accountKey: new Uint8Array(32).fill(1) };
+    preferences.loadProjectPreference.mockResolvedValue({
+      kind: 'verified',
+      encryptNewProjects: false,
+      sequence: 3
+    });
+    // The reload drops K₁: the verified list names K₂, which this device
+    // cannot open here.
+    preferences.refreshAccountAfterFloor.mockImplementation(async () => {
+      unlocked.account = undefined;
+    });
+    vi.mocked(desktopFetch).mockImplementation(async (input) => {
+      if (input === '/api/session') return json({ userId: 'user_1' });
+      if (input === '/api/e2ee/config')
+        return json({ enabled: true, projectsEnabled: true });
+      return json({ preference: { encryptNewProjects: false } });
+    });
+    await expect(encryptsNewProjects()).resolves.toBe(true);
+    expect(preferences.refreshAccountAfterFloor).toHaveBeenCalledWith('user_1');
+    expect(preferences.loadProjectPreference).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the account cannot be reloaded after the floor', async () => {
+    floorKnown();
+    unlocked.account = { accountKey: new Uint8Array(32).fill(1) };
+    preferences.refreshAccountAfterFloor.mockRejectedValue(
+      new TypeError('Failed to fetch')
+    );
+    vi.mocked(desktopFetch).mockImplementation(async (input) => {
+      if (input === '/api/session') return json({ userId: 'user_1' });
+      if (input === '/api/e2ee/config')
+        return json({ enabled: true, projectsEnabled: true });
+      return json({ preference: { encryptNewProjects: false } });
+    });
+    await expect(encryptsNewProjects()).rejects.toMatchObject({
+      code: 'E2EE_PREFERENCE_UNVERIFIED'
+    });
+  });
 
   it('never reads a stored "off" as an answer once this browser knows the floor', async () => {
     // A fresh browser that saw the floor (a historical passkey unlock, say)

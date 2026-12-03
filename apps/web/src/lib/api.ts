@@ -1189,13 +1189,31 @@ export async function encryptsNewProjects(): Promise<boolean> {
   const userId = typeof session?.userId === 'string' ? session.userId : null;
   const pins = localStoragePreferencePins();
   const pinnedOptIn = userId !== null && (await pins.optedIn(userId));
+  // ADR-024 stage (b): once this browser knows the account's post-quantum
+  // floor, only a record verified under a post-floor key may say "off".
+  const switched =
+    userId !== null &&
+    (await import('./e2ee/pqFloorMarker')).isPqSwitchedAccount(userId);
   // A deployment-wide requirement overrides the beta opt-in. Choose the
   // encrypted path before any plaintext request; locked keys or inconsistent
   // availability must fail there instead of sending a document first.
   if (config?.defaultOn === true) return true;
   if (config?.enabled !== true || config.projectsEnabled !== true) {
-    if (pinnedOptIn) throw preferenceUnverified();
+    // Unreadable or unavailable is not an answer for a switched account:
+    // refuse to create rather than create it in plaintext.
+    if (pinnedOptIn || switched) throw preferenceUnverified();
     return false;
+  }
+  if (switched) {
+    // This tab may still cache K₁ from before another tab's switch, under
+    // which a K₁ "off" would verify as current. Reload first: the verified
+    // list names the current key, and a K₁ it no longer names is dropped.
+    try {
+      const preferences = await import('./e2ee/projectPreferences');
+      await preferences.refreshAccountAfterFloor(userId);
+    } catch {
+      throw preferenceUnverified();
+    }
   }
   const account = userId === null ? undefined : unlockedAccount(userId);
   if (userId !== null && account) {
@@ -1228,11 +1246,7 @@ export async function encryptsNewProjects(): Promise<boolean> {
   // answer: a browser that holds no current account key (one unlocked only
   // historically, say) cannot tell a K₂ "off" from a forgeable K₁ one, so
   // it fails safe like the verified path does.
-  if (
-    userId !== null &&
-    (await import('./e2ee/pqFloorMarker')).isPqSwitchedAccount(userId)
-  )
-    return true;
+  if (switched) return true;
   const stored = await readOptionalJson('/api/e2ee/project-preferences');
   if (!stored) throw preferenceUnverified();
   const preference = stored.preference as
