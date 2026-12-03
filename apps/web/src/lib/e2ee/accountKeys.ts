@@ -107,6 +107,7 @@ import {
   PqDowngradeError,
   isPqSwitchedAccount,
   pqFloorMarkers,
+  recordPqFloorMarker,
   refuseClassicalAfterFloor
 } from './pqFloorMarker';
 import type { PqDeviceRecipient } from './pqSwitch';
@@ -988,6 +989,8 @@ async function persistDeviceList(
   try {
     requireActiveKeyContext(ctx);
     await ctx.store.savePin(ctx.userId, list, options);
+    // A switched list's floor moves with its pin, never before.
+    recordPqFloorMarker(list);
   } catch (error) {
     if (isCurrent()) clearCachedAccountKeys(ctx.userId);
     throw error;

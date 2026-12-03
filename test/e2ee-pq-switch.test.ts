@@ -2070,77 +2070,137 @@ describe('a version 3 approval after a page switch (#2619 review 2)', () => {
 });
 
 describe('a version 3 approval across a replaced identity (#2619 re-check 2)', () => {
-  it('re-approves a browser pinned to a replaced identity by comparing codes', async () => {
-    // The phone still pins identity A; the account's identity is now B,
-    // which has switched.
+  /**
+   * The phone and the laptop are two browsers: each has its own floor
+   * markers, swapped in around its own calls.
+   */
+  const twoBrowsers = (laptopMarkers: typeof markers) => {
+    const phoneMarkers = localStoragePqFloorMarkers(null);
+    const as = async <T>(
+      which: 'phone' | 'laptop',
+      run: () => Promise<T>
+    ): Promise<T> => {
+      setPqFloorMarkersForTesting(
+        which === 'phone' ? phoneMarkers : laptopMarkers
+      );
+      try {
+        return await run();
+      } finally {
+        setPqFloorMarkersForTesting(markers);
+      }
+    };
+    return { phoneMarkers, as };
+  };
+
+  /** A phone pinned to identity A, asking to join switched identity B. */
+  async function replacedIdentityRequest() {
     const old = await fixture();
     const f = await switchedByPage();
+    const { phoneMarkers, as } = twoBrowsers(markers);
     const phone: E2eeContext = {
       ...f.laptop,
       store: old.laptop.store,
       pqKeys: memoryPqKeyStore()
     };
-    // The phone never saw B's floor (the marker store is shared in-process;
-    // the laptop's next load records it again).
-    markers = localStoragePqFloorMarkers(null);
-    setPqFloorMarkersForTesting(markers);
-    const before = await loadEncryption(phone);
-    expect(before.kind).toBe('identity-changed');
-    if (before.kind !== 'identity-changed') return;
-    const request = await requestApproval(phone, before.account, 'Phone');
-    if (request.step !== 'waiting') throw new Error('waiting');
-    const approver = ready(await loadEncryption(f.laptop));
-    await beginCompareApproval(f.laptop, approver, request.approval.id);
-    const shown = await advanceApprovalAsNewDevice(phone);
+    const before = await as('phone', () => loadEncryption(phone));
+    if (before.kind !== 'identity-changed') throw new Error(before.kind);
+    // A read that only found another identity records nothing of it.
+    expect(phoneMarkers.load(USER)).toBeNull();
+    const request = await as('phone', () =>
+      requestApproval(phone, before.account, 'Phone')
+    );
+    if (request.step !== 'waiting') throw new Error(request.step);
+    const approver = ready(await as('laptop', () => loadEncryption(f.laptop)));
+    return { f, phone, phoneMarkers, as, request, approver };
+  }
+
+  /** Runs the compare form up to the phone's confirmation. */
+  async function compared(
+    r: Awaited<ReturnType<typeof replacedIdentityRequest>>
+  ) {
+    const { f, phone, as, request, approver } = r;
+    await as('laptop', () =>
+      beginCompareApproval(f.laptop, approver, request.approval.id)
+    );
+    const shown = await as('phone', () => advanceApprovalAsNewDevice(phone));
     if (shown.step !== 'compare') throw new Error(`got ${shown.step}`);
     const revealed = await f.laptop.api.getApproval(request.approval.id);
-    await approveDevice(
-      f.laptop,
-      approver,
-      revealed,
-      { kind: 'compare' },
-      new Uint8Array(f.recovery.secret)
+    await as('laptop', () =>
+      approveDevice(
+        f.laptop,
+        approver,
+        revealed,
+        { kind: 'compare' },
+        new Uint8Array(f.recovery.secret)
+      )
     );
     lockAccount(USER);
-    markers = localStoragePqFloorMarkers(null);
-    setPqFloorMarkersForTesting(markers);
-    const confirmed = await confirmApprovalCode(phone, shown.approval);
+    return shown;
+  }
+
+  it('re-approves a browser pinned to a replaced identity by comparing codes', async () => {
+    const r = await replacedIdentityRequest();
+    const shown = await compared(r);
+    const confirmed = await r.as('phone', () =>
+      confirmApprovalCode(r.phone, shown.approval)
+    );
     if (confirmed.step !== 'done') throw new Error(`got ${confirmed.step}`);
     const done = ready(confirmed.state);
     expect(done.unlocked).toBe(true);
-    expect(done.fingerprint).toBe(approver.fingerprint);
+    expect(done.fingerprint).toBe(r.approver.fingerprint);
+    // The floor is recorded once the grant verified.
+    expect(r.phoneMarkers.load(USER)?.identityKeyHash).toBe(
+      toHex(r.approver.list.identityKeyHash)
+    );
+  });
+
+  it('records no floor from a list whose compared grant is rejected', async () => {
+    const r = await replacedIdentityRequest();
+    const shown = await compared(r);
+    // The completed record's grant arrives altered.
+    const getApproval = r.phone.api.getApproval;
+    const phone: E2eeContext = {
+      ...r.phone,
+      api: {
+        ...r.phone.api,
+        getApproval: async (id) => {
+          const record = await getApproval(id);
+          if (!record.grant) return record;
+          const signature = fromBase64Url(record.grant.signature);
+          signature[signature.length - 1]! ^= 1;
+          return {
+            ...record,
+            grant: { ...record.grant, signature: toBase64Url(signature) }
+          };
+        }
+      }
+    };
+    await expect(
+      r.as('phone', () => confirmApprovalCode(phone, shown.approval))
+    ).rejects.toMatchObject({ code: 'grant-invalid' });
+    expect(r.phoneMarkers.load(USER)).toBeNull();
+    // The pin still names identity A.
+    expect(
+      toHex((await r.phone.store.loadPin(USER))!.identityKeyHash)
+    ).not.toBe(toHex(r.approver.list.identityKeyHash));
   });
 
   it('refuses the same replacement by a scan, which authenticates only the phone', async () => {
-    const old = await fixture();
-    const f = await switchedByPage();
-    const phone: E2eeContext = {
-      ...f.laptop,
-      store: old.laptop.store,
-      pqKeys: memoryPqKeyStore()
-    };
-    // The phone never saw B's floor (the marker store is shared in-process;
-    // the laptop's next load records it again).
-    markers = localStoragePqFloorMarkers(null);
-    setPqFloorMarkersForTesting(markers);
-    const before = await loadEncryption(phone);
-    if (before.kind !== 'identity-changed') throw new Error(before.kind);
-    const request = await requestApproval(phone, before.account, 'Phone');
-    if (request.step !== 'waiting') throw new Error('waiting');
-    const approver = ready(await loadEncryption(f.laptop));
-    await approveDevice(
-      f.laptop,
-      approver,
-      await f.laptop.api.getApproval(request.approval.id),
-      { kind: 'scan', code: request.scanCode },
-      new Uint8Array(f.recovery.secret)
+    const r = await replacedIdentityRequest();
+    await r.as('laptop', async () =>
+      approveDevice(
+        r.f.laptop,
+        r.approver,
+        await r.f.laptop.api.getApproval(r.request.approval.id),
+        { kind: 'scan', code: r.request.scanCode },
+        new Uint8Array(r.f.recovery.secret)
+      )
     );
     lockAccount(USER);
-    markers = localStoragePqFloorMarkers(null);
-    setPqFloorMarkersForTesting(markers);
-    await expect(advanceApprovalAsNewDevice(phone)).rejects.toMatchObject({
-      code: 'grant-invalid'
-    });
+    await expect(
+      r.as('phone', () => advanceApprovalAsNewDevice(r.phone))
+    ).rejects.toMatchObject({ code: 'grant-invalid' });
+    expect(r.phoneMarkers.load(USER)).toBeNull();
   });
 });
 

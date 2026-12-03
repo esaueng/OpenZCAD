@@ -129,6 +129,7 @@ import type { PreparedPqSwitch } from './pqSwitchPrepare';
 import {
   PqDowngradeError,
   pqFloorMarkers,
+  recordPqFloorMarker,
   type PqFloorMarkerStore,
   type StoredPqFloorMarker
 } from './pqFloorMarker';
@@ -546,8 +547,9 @@ async function certifiedKey(
 /**
  * Verifies the account's own device list against this browser's pin and
  * PQ floor marker (ADR-024, Anti-downgrade), fetching the identity's
- * ML-DSA key from the record's PQ keys when the chain has switched, and
- * keeps the marker the list carries. A list that does not extend the
+ * ML-DSA key from the record's PQ keys when the chain has switched. It
+ * records nothing: whoever adopts the list records its marker with the pin
+ * (`recordPqFloorMarker`). A list that does not extend the
  * marked floor (a replayed pre-floor list, a fork, a replacement identity
  * that does not start at a floor) fails with `PqDowngradeError`, which the
  * caller reports as a fork.
@@ -613,7 +615,8 @@ export async function verifyAccountDeviceListPq(
       'The device list belongs to another account.'
     );
   }
-  if (list.marker) markers.save(markerText(list.marker));
+  // The marker is the adopting caller's to record (`recordPqFloorMarker`),
+  // with the pin, once every check it needs has passed.
   return list;
 }
 
@@ -1886,6 +1889,7 @@ export async function migratePqCredential(
         );
       }
       await ctx.store.savePin(ctx.userId, accepted);
+      recordPqFloorMarker(accepted);
       requireSession();
       return await loadEncryption({
         ...ctx,

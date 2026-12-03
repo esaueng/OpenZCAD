@@ -30,6 +30,7 @@ import {
   writeRequest
 } from './accountKeys';
 import { HistoricalUnlock } from './historicalAccess';
+import { recordPqFloorMarker } from './pqFloorMarker';
 import { browserPasskeys } from './passkeys';
 import type { PqApprovalAccess } from './pqApprovalAccess';
 import {
@@ -235,5 +236,6 @@ export async function appendHybridEntry(
   }
   ctx.assertActive?.();
   await ctx.store.savePin(ctx.userId, accepted);
+  recordPqFloorMarker(accepted);
   return accepted;
 }
