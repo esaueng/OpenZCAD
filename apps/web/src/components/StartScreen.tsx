@@ -4865,11 +4865,13 @@ export function StartScreen({
                   label="Account storage used"
                   valueText={storageMeter.figure}
                 />
-              ) : cloud.progress ? null : (
+              ) : cloud.progress || (compact && !signedIn) ? null : (
                 // The meter's place, kept while the account is checked and
                 // its first figure loads (and when there is none), so the
                 // library below never jumps when the meter lands. A save
-                // run's own track stands in that place instead.
+                // run's own track stands in that place instead. Signed out
+                // on a phone no meter comes, and the readout is a card at
+                // the page's end with nothing below to jump: no empty band.
                 <span
                   className="storage-bar is-small is-placeholder"
                   aria-hidden="true"
@@ -4926,6 +4928,10 @@ export function StartScreen({
                 localOnlyCount={localOnlyProjects.length}
                 anchorRef={storageButtonRef}
                 inline={compact}
+                // Inline, the details leave out what the readout above
+                // already says: the figure and meter, unless a save run's
+                // track or a line action has taken their place.
+                usageInReadout={Boolean(storageMeter) && !cloud.action}
                 onClose={() => setStorageOpen(false)}
                 onShowTrash={() => {
                   selectShelf('deleted');
@@ -4938,7 +4944,16 @@ export function StartScreen({
                 {...((onOpenAccountSettings ?? onSignIn) && {
                   onOpenAccountSettings: onOpenAccountSettings ?? onSignIn
                 })}
-                {...(onSignIn && { onSignIn })}
+                {...(onSignIn &&
+                  // Inline under a readout that already offers Sign in,
+                  // a second one would only repeat it.
+                  !(
+                    compact &&
+                    !signedIn &&
+                    cloud.action?.label === 'Sign in'
+                  ) && {
+                    onSignIn
+                  })}
               />
             </Suspense>
           )}

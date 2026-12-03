@@ -430,11 +430,12 @@ describe('the compact storage card', () => {
   async function openStorage(
     overrides: Partial<ComponentProps<typeof StartScreen>> = {}
   ) {
+    const load = vi.fn();
     await renderCompact({
       signedIn: true,
       // All saved: the readout then shows its figure, not "Save all".
       cloudProjectIds: new Set([bracket, gear, old].map((p) => p.projectId)),
-      loadStorageUsage: vi.fn().mockResolvedValue({
+      loadStorageUsage: load.mockResolvedValue({
         projectCount: 12,
         trashedProjectCount: 1,
         documentBytes: 20 * MB,
@@ -452,7 +453,10 @@ describe('the compact storage card', () => {
       }),
       ...overrides
     });
-    await screen.findByRole('meter', { name: 'Account storage used' });
+    await waitFor(() => expect(load).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.resolve();
+    });
     const opener = screen.getByRole('button', { name: /^Storage details/ });
     fireEvent.click(opener);
     const details = await screen.findByRole('region', { name: 'Storage' });
@@ -484,6 +488,29 @@ describe('the compact storage card', () => {
     fireEvent.click(opener);
     expect(screen.queryByRole('region', { name: 'Storage' })).toBeNull();
     expect(opener).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  // PR review: with a project still to save, the readout's line action
+  // takes the figure's place, so the details must say it themselves.
+  it('draws the figure and meter itself when the readout cannot', async () => {
+    const { details } = await openStorage({
+      cloudProjectIds: new Set([bracket.projectId])
+    });
+    expect(
+      within(details).getByRole('meter', { name: 'Account storage used' })
+    ).toBeInTheDocument();
+    expect(within(details).getByText('of 1 GB')).toBeInTheDocument();
+    expect(within(details).queryByText('4% used')).toBeNull();
+  });
+
+  it('offers Sign in once, in the readout, when signed out', async () => {
+    await renderCompact({ signedIn: false, onSignIn: vi.fn() });
+    fireEvent.click(screen.getByRole('button', { name: 'Storage details' }));
+    const details = await screen.findByRole('region', { name: 'Storage' });
+    expect(screen.getAllByRole('button', { name: 'Sign in' })).toHaveLength(1);
+    expect(
+      within(details).queryByRole('button', { name: 'Sign in' })
+    ).toBeNull();
   });
 
   it('folds on Escape from the readout, but not from the search', async () => {

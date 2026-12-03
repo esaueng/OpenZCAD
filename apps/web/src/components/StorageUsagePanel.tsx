@@ -3,10 +3,12 @@ import type { AccountStorageUsage } from '@openzcad/shared';
 import {
   ChevronRight,
   Cloud,
+  CloudAlert,
   CloudOff,
   Database,
   Folder,
   HardDrive,
+  Info,
   RotateCw,
   Shield,
   ShieldCheck,
@@ -54,6 +56,12 @@ interface StorageUsagePanelProps {
    * is a scroll there, not a request to close.
    */
   inline?: boolean;
+  /**
+   * Inline only: the readout above shows the figure and meter, so the
+   * details need not repeat them. False while a save run's track or a line
+   * action stands in their place, when the details draw them after all.
+   */
+  usageInReadout?: boolean;
   onClose(): void;
   onShowTrash?(): void;
   onOpenAccountSettings?(): void;
@@ -78,6 +86,7 @@ export function StorageUsagePanel({
   localOnlyCount,
   anchorRef,
   inline = false,
+  usageInReadout = false,
   onClose,
   onShowTrash,
   onOpenAccountSettings,
@@ -184,7 +193,7 @@ export function StorageUsagePanel({
           </h3>
           {usage ? (
             <>
-              {inline ? (
+              {inline && usageInReadout ? (
                 // The readout above says the figure and draws the meter;
                 // what is left of the allowance is the news here.
                 limit ? (
@@ -276,7 +285,10 @@ export function StorageUsagePanel({
               )}
             </>
           ) : usageState === 'failed' ? (
-            <div className="storage-panel-note is-failed">
+            <div className="storage-panel-note is-row is-failed">
+              <span className="storage-panel-lead" aria-hidden="true">
+                <CloudAlert size={14} />
+              </span>
               <span>Storage usage could not be loaded.</span>
               <button
                 type="button"
@@ -296,7 +308,10 @@ export function StorageUsagePanel({
           )}
         </section>
       ) : (
-        <div className="storage-panel-note">
+        <div className="storage-panel-note is-row">
+          <span className="storage-panel-lead" aria-hidden="true">
+            <Info size={14} />
+          </span>
           <span>
             Projects stay in this browser. Sign in to use them anywhere.
           </span>

@@ -562,17 +562,28 @@
   border-radius: var(--radius-lg);
 }
 
-/* The border is there closed too, unpainted, so opening moves nothing. */
+/* The card draws its own border, and a touch leaves :hover standing after
+   the tap that folded it: a press shows, a hover does not. */
+.start-screen[data-shell='compact'] .start-account-open:hover {
+  background: none;
+  border-color: transparent;
+}
+
+.start-screen[data-shell='compact'] .start-account-open:active {
+  background: var(--color-surface-hover);
+}
+
+/* Closed, the readout is a card like the ones above it, so opening only
+   extends it; the border stays the same width either way. */
 .start-screen[data-shell='compact'] .start-account {
-  border: 1px solid transparent;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
 }
 
-/* Open, the card's ground is the surface, and it carries on under the
-   details below without a seam. */
+/* Open, it carries on under the details below without a seam. */
 .start-screen[data-shell='compact'] .start-account.is-open {
-  background: var(--color-surface);
-  border-color: var(--color-border) var(--color-border) transparent;
+  border-bottom-color: transparent;
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
 }
 
@@ -583,6 +594,10 @@
 
 .start-screen[data-shell='compact'] .storage-panel.is-inline {
   position: static;
+  /* The popover's stacking order would lift the card over the pinned
+     shelves and take their taps (z-index applies to a grid item even
+     unpositioned). */
+  z-index: auto;
   width: auto;
   max-height: none;
   /* The column's gap would part the details from their readout. */

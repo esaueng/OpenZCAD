@@ -524,5 +524,8 @@ describe('compact library head', () => {
     expect(inline).toMatch(/position:\s*static/);
     expect(inline).toMatch(/width:\s*auto/);
     expect(inline).toMatch(/max-height:\s*none/);
+    // PR review: the popover's z-index: 20 still stacks a static grid item,
+    // so in landscape the card rose over the pinned shelves and took taps.
+    expect(inline).toMatch(/z-index:\s*auto/);
   });
 });
