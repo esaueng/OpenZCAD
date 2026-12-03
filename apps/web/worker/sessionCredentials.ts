@@ -6,10 +6,37 @@ export const SESSION_COOKIE_NAME = '__Host-openzcad_session';
  * iPhone and iPad app. Every layer that checks a native client reads this one
  * list (the request parser, the access-token validator, the refresh path and
  * the E2EE write guard), so a client admitted at one is admitted at all.
+ * An id is public, so it proves nothing about the caller: `openzcad-ios`
+ * additionally needs Apple App Attest at every layer (`auth.ts`).
  */
 export const NATIVE_CLIENT_IDS = ['openzcad-macos', 'openzcad-ios'] as const;
 
 export type NativeClientId = (typeof NATIVE_CLIENT_IDS)[number];
+
+const IOS_APP_ID_PATTERN = /^[A-Z0-9]{10}\.[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
+
+/**
+ * The App Attest policy `openzcad-ios` is held to right now: the App ID
+ * (`<team ID>.<bundle ID>`) its keys must be registered for, and whether
+ * development keys count. Null when the App ID is unset or malformed,
+ * which admits no iOS credential anywhere.
+ */
+export interface IosAppAttestPolicy {
+  appId: string;
+  allowDevelopment: boolean;
+}
+
+export function iosAppAttestPolicy(env: {
+  IOS_APP_ATTEST_APP_ID?: string;
+  IOS_APP_ATTEST_ENVIRONMENT?: string;
+}): IosAppAttestPolicy | null {
+  const appId = env.IOS_APP_ATTEST_APP_ID?.trim();
+  if (!appId || !IOS_APP_ID_PATTERN.test(appId)) return null;
+  return {
+    appId,
+    allowDevelopment: env.IOS_APP_ATTEST_ENVIRONMENT === 'development'
+  };
+}
 
 export function isNativeClientId(value: unknown): value is NativeClientId {
   return (NATIVE_CLIENT_IDS as readonly unknown[]).includes(value);

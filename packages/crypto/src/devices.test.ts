@@ -183,6 +183,39 @@ async function rotated() {
 }
 
 describe('device list entries', () => {
+  it('refuses leading byte-order marks in v1, v2 and v3 labels', async () => {
+    const { genesis, chain } = await fixture();
+    const device = genesis.devices[0]!;
+    const entries: DeviceListEntry[] = [
+      genesis,
+      {
+        ...genesis,
+        sequence: 1,
+        previousEntryHash: await deviceListEntryHash(chain[0]!.entry),
+        revoked: [
+          { kind: 'device', id: 'old_device', replacedBy: device.deviceId }
+        ]
+      },
+      { ...genesis, realm: 'stable' }
+    ];
+    for (const [index, entry] of entries.entries()) {
+      const leading = {
+        ...entry,
+        devices: [{ ...device, label: '\uFEFFLaptop' }]
+      };
+      throwsWith(() => encodeDeviceListEntry(leading), 'invalid-argument');
+      const inner = {
+        ...entry,
+        devices: [{ ...device, label: 'A\uFEFFLaptop' }]
+      };
+      const bytes = encodeDeviceListEntry(inner);
+      expect(bytes[3]).toBe(index + 1);
+      expect(decodeDeviceListEntry(bytes).devices[0]!.label).toBe(
+        inner.devices[0]!.label
+      );
+    }
+  });
+
   it('encode canonically and decode back', async () => {
     const { genesis } = await fixture(3);
     const bytes = encodeDeviceListEntry(genesis);

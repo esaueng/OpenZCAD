@@ -60,14 +60,18 @@ export const DEVICE_LIST_VERSION_2 = 2;
 export const DEVICE_LIST_VERSION_3 = 3;
 /** Longest realm name: lowercase ASCII letters, digits and hyphens. */
 export const MAX_DEVICE_LIST_REALM_BYTES = 32;
-const DEVICE_LIST_MAGIC = Uint8Array.of(0x4f, 0x5a, 0x44); // "OZD"
-const TRANSITION_MAGIC = Uint8Array.of(0x4f, 0x5a, 0x54); // "OZT"
-const GRANT_MAGIC = Uint8Array.of(0x4f, 0x5a, 0x47); // "OZG"
+/** @internal */
+export const DEVICE_LIST_MAGIC = Uint8Array.of(0x4f, 0x5a, 0x44); // "OZD"
+/** @internal */
+export const TRANSITION_MAGIC = Uint8Array.of(0x4f, 0x5a, 0x54); // "OZT"
+/** @internal */
+export const GRANT_MAGIC = Uint8Array.of(0x4f, 0x5a, 0x47); // "OZG"
 const CUTOFFS_MAGIC = Uint8Array.of(0x4f, 0x5a, 0x52); // "OZR"
 const RESET_MAGIC = Uint8Array.of(0x4f, 0x5a, 0x58); // "OZX"
 const STATEMENT_VERSION_1 = 1;
 const SIGNATURE_BYTES = 1 + 64;
-const MAX_U32 = 0xffffffff;
+/** @internal */
+export const MAX_U32 = 0xffffffff;
 
 export const MAX_LISTED_DEVICES = 64;
 export const MAX_UNLOCK_TARGETS = 16;
@@ -76,6 +80,13 @@ export const MAX_DEVICE_LABEL_BYTES = 64;
 export const MAX_DEVICE_LIST_ENTRIES = 1024;
 /** Largest canonical entry: 64 devices and 16 targets with long ids. */
 export const MAX_DEVICE_LIST_ENTRY_BYTES = 32 * 1024;
+/**
+ * @internal Longest signature a chain item may carry before it is copied:
+ * above every signature version's length (a hybrid signature is 3374
+ * bytes). Each version's exact length is checked when it is verified, so a
+ * client that does not know a version still reports `unsupported-version`.
+ */
+export const MAX_DEVICE_LIST_SIGNATURE_BYTES = 4 * 1024;
 
 export const UNLOCK_TARGET_KINDS = Object.freeze([
   'recovery-key',
@@ -160,11 +171,13 @@ export interface DeviceListPin {
   readonly entryHash: Uint8Array;
 }
 
-const TARGET_CODES: Record<UnlockTargetKind, number> = {
+/** @internal */
+export const TARGET_CODES: Record<UnlockTargetKind, number> = {
   'recovery-key': 1,
   passkey: 2
 };
-const REVOCATION_CODES: Record<RevocationKind, number> = {
+/** @internal */
+export const REVOCATION_CODES: Record<RevocationKind, number> = {
   device: 1,
   'unlock-target': 2
 };
@@ -173,11 +186,13 @@ const ascii = new TextEncoder();
 const asciiDecoder = new TextDecoder();
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 
-function isHash(value: unknown): value is Uint8Array {
+/** @internal */
+export function isHash(value: unknown): value is Uint8Array {
   return value instanceof Uint8Array && value.byteLength === HASH_BYTES;
 }
 
-function isRawPublicKey(value: unknown): value is Uint8Array {
+/** @internal */
+export function isRawPublicKey(value: unknown): value is Uint8Array {
   return (
     value instanceof Uint8Array &&
     value.byteLength === P256_PUBLIC_KEY_BYTES &&
@@ -199,7 +214,9 @@ function isDeviceLabel(value: unknown): value is string {
   return bytes.byteLength <= MAX_DEVICE_LABEL_BYTES;
 }
 
-const byId = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+/** @internal */
+export const byId = (a: string, b: string): number =>
+  a < b ? -1 : a > b ? 1 : 0;
 
 /**
  * A realm name: 1–32 bytes, a lowercase letter first, then lowercase
@@ -213,7 +230,8 @@ export function isDeviceListRealm(value: unknown): value is string {
   );
 }
 
-function checkEntry(entry: DeviceListEntry, code: E2eeErrorCode): void {
+/** @internal The classical rules every entry format shares. */
+export function checkEntry(entry: DeviceListEntry, code: E2eeErrorCode): void {
   const fail = (message: string): never => {
     throw new E2eeError(code, message);
   };
@@ -279,6 +297,10 @@ function checkEntry(entry: DeviceListEntry, code: E2eeErrorCode): void {
     claim(device?.deviceId, 'Device');
     if (!isDeviceLabel(device.label)) {
       fail(`Device labels are 1..${MAX_DEVICE_LABEL_BYTES} bytes of text`);
+    }
+    // The UTF-8 decoder drops a leading BOM, breaking the canonical round trip.
+    if (device.label.startsWith('\uFEFF')) {
+      fail('A device label does not start with a byte-order mark');
     }
     claimKey(device.signingKey, 'signingKey');
     claimKey(device.unlockKey, 'unlockKey');
@@ -347,20 +369,27 @@ function entryVersion(entry: DeviceListEntry): number {
     : DEVICE_LIST_VERSION_1;
 }
 
-function writeId(writer: ByteWriter, id: string): void {
+/** @internal */
+export function writeId(writer: ByteWriter, id: string): void {
   writer.u8(id.length).bytes(ascii.encode(id));
 }
 
-function readId(reader: ByteReader): string {
+/** @internal */
+export function readId(reader: ByteReader): string {
   return asciiDecoder.decode(reader.bytes(reader.u8()));
 }
 
-function writeOptionalHash(writer: ByteWriter, hash: Uint8Array | null): void {
+/** @internal */
+export function writeOptionalHash(
+  writer: ByteWriter,
+  hash: Uint8Array | null
+): void {
   writer.u8(hash?.byteLength ?? 0);
   if (hash) writer.bytes(hash);
 }
 
-function readOptionalHash(reader: ByteReader): Bytes | null {
+/** @internal */
+export function readOptionalHash(reader: ByteReader): Bytes | null {
   const length = reader.u8();
   return length === 0 ? null : copyBytes(reader.bytes(length));
 }
@@ -383,6 +412,13 @@ function readOptionalHash(reader: ByteReader): Bytes | null {
  */
 export function encodeDeviceListEntry(entry: DeviceListEntry): Bytes {
   checkEntry(entry, 'invalid-argument');
+  // A version 4 entry would lose its post-quantum fields and its floor.
+  if (Object.hasOwn(entry, 'identityMlDsaKeyHash')) {
+    throw new E2eeError(
+      'invalid-argument',
+      'A version 4 entry is encoded by encodePqDeviceListEntry'
+    );
+  }
   const version = entryVersion(entry);
   const writer = new ByteWriter()
     .bytes(DEVICE_LIST_MAGIC)
@@ -438,7 +474,8 @@ export function encodeDeviceListEntry(entry: DeviceListEntry): Bytes {
   return bytes;
 }
 
-function kindFor<K extends string>(
+/** @internal */
+export function kindFor<K extends string>(
   codes: Record<K, number>,
   value: number,
   what: string
@@ -446,6 +483,16 @@ function kindFor<K extends string>(
   const kind = (Object.keys(codes) as K[]).find((key) => codes[key] === value);
   if (!kind) throw new E2eeError('malformed', `Unknown ${what} kind ${value}`);
   return kind;
+}
+
+/** @internal `u8 length + UTF-8 label`; text that is not UTF-8 is `malformed`. */
+export function readDeviceLabel(reader: ByteReader): string {
+  try {
+    return utf8Decoder.decode(reader.bytes(reader.u8()));
+  } catch (cause) {
+    if (cause instanceof E2eeError) throw cause;
+    throw new E2eeError('malformed', 'Device label is not UTF-8', { cause });
+  }
 }
 
 /** Decodes canonical entry bytes; anything else is `malformed`. */
@@ -482,13 +529,7 @@ export function decodeDeviceListEntry(bytes: Uint8Array): DeviceListEntry {
   const devices: ListedDevice[] = [];
   for (let count = reader.u16(); count > 0; count -= 1) {
     const deviceId = readId(reader);
-    let deviceLabel: string;
-    try {
-      deviceLabel = utf8Decoder.decode(reader.bytes(reader.u8()));
-    } catch (cause) {
-      if (cause instanceof E2eeError) throw cause;
-      throw new E2eeError('malformed', 'Device label is not UTF-8', { cause });
-    }
+    const deviceLabel = readDeviceLabel(reader);
     devices.push({
       deviceId,
       label: deviceLabel,
@@ -583,7 +624,8 @@ export type StatementKind =
   | 'invitation acceptance'
   | 'MLS authority manifest'
   | 'MLS authority trust'
-  | 'MLS commit submission';
+  | 'MLS commit submission'
+  | 'PQ key announcement';
 
 /** @internal `u8 1 | r || s` over `label "v1 <kind> signature" | statement`. */
 export async function signStatement(
@@ -731,7 +773,8 @@ function sameTarget(a: UnlockTarget, b: UnlockTarget): boolean {
   );
 }
 
-function broken(message: string): never {
+/** @internal */
+export function broken(message: string): never {
   throw new E2eeError('chain-broken', message);
 }
 
@@ -845,7 +888,8 @@ function noteEntry(
   seen.rotated.add(toHex(entry.accountKeyCommitment));
 }
 
-function checkPin(pin: DeviceListPin): void {
+/** @internal */
+export function checkPin(pin: DeviceListPin): void {
   if (
     pin === null ||
     typeof pin !== 'object' ||
@@ -879,6 +923,87 @@ export async function verifyDeviceList(
   chain: readonly SignedDeviceListEntry[],
   options: { readonly pin?: DeviceListPin; readonly realm?: string } = {}
 ): Promise<VerifiedDeviceList> {
+  return verifyDeviceListChain(
+    identityPublicKey,
+    chain,
+    options,
+    CLASSICAL_DEVICE_LIST
+  );
+}
+
+/**
+ * @internal How a chain's entries are read and authenticated. The classical
+ * format reads versions 1–3 with version 1 signatures; the post-quantum
+ * verifier (`devices-pq.ts`) adds version 4 and hybrid signatures.
+ */
+export interface DeviceListChainFormat {
+  /** Canonical bytes to an entry; anything else throws. */
+  decode(bytes: Bytes): DeviceListEntry;
+  /** Whether `signature` is the identity's over `bytes`. */
+  signatureValid(
+    entry: DeviceListEntry,
+    bytes: Bytes,
+    signature: Bytes,
+    identityKey: CryptoKey
+  ): Promise<boolean>;
+  /**
+   * Extra rules for each entry after the shared ones; `previous` is
+   * undefined for the first entry. Throws to refuse the chain.
+   */
+  step?(previous: DeviceListEntry | undefined, next: DeviceListEntry): void;
+}
+
+/**
+ * @internal Private copies of a chain's entries and signatures. Every item's
+ * type and length is checked first, so an oversized server response is
+ * refused before anything is copied: an entry over
+ * `MAX_DEVICE_LIST_ENTRY_BYTES` or a signature over
+ * `MAX_DEVICE_LIST_SIGNATURE_BYTES` is `limit-exceeded`. The entry count is
+ * the caller's check, so the total is bounded too.
+ */
+export function captureSignedEntries(
+  chain: readonly SignedDeviceListEntry[]
+): { entry: Bytes; signature: Bytes }[] {
+  // Check every length before the first copy, reading each field once so a
+  // getter cannot swap in a larger array after the check.
+  const items = Array.from(chain, (signed) => {
+    if (signed === null || typeof signed !== 'object') {
+      throw new E2eeError('invalid-argument', 'Not a signed device-list entry');
+    }
+    const { entry, signature } = signed;
+    if (!(entry instanceof Uint8Array) || !(signature instanceof Uint8Array)) {
+      throw new E2eeError('invalid-argument', 'Not a signed device-list entry');
+    }
+    if (entry.byteLength > MAX_DEVICE_LIST_ENTRY_BYTES) {
+      throw new E2eeError('limit-exceeded', 'Device list entry is too large');
+    }
+    if (signature.byteLength > MAX_DEVICE_LIST_SIGNATURE_BYTES) {
+      throw new E2eeError(
+        'limit-exceeded',
+        'Device list signature is too large'
+      );
+    }
+    return { entry, signature };
+  });
+  return items.map(({ entry, signature }) => ({
+    entry: copyBytes(entry),
+    signature: copyBytes(signature)
+  }));
+}
+
+const CLASSICAL_DEVICE_LIST: DeviceListChainFormat = {
+  decode: decodeDeviceListEntry,
+  signatureValid: (_entry, bytes, signature, identityKey) =>
+    statementValid(identityKey, 'device list', bytes, signature)
+};
+
+/** @internal `verifyDeviceList` for a given entry format. */
+export async function verifyDeviceListChain(
+  identityPublicKey: Uint8Array | CryptoKey,
+  chain: readonly SignedDeviceListEntry[],
+  options: { readonly pin?: DeviceListPin; readonly realm?: string },
+  format: DeviceListChainFormat
+): Promise<VerifiedDeviceList> {
   if (!Array.isArray(chain) || chain.length === 0) {
     broken('Device list is empty');
   }
@@ -895,26 +1020,7 @@ export async function verifyDeviceList(
     throw new E2eeError('invalid-argument', 'Not a device list realm');
   }
   // Capture before the first await, including sparse or ill-typed entries.
-  const captured = Array.from(
-    chain as readonly SignedDeviceListEntry[],
-    (signed) => {
-      if (
-        signed === null ||
-        typeof signed !== 'object' ||
-        !(signed.entry instanceof Uint8Array) ||
-        !(signed.signature instanceof Uint8Array)
-      ) {
-        throw new E2eeError(
-          'invalid-argument',
-          'Not a signed device-list entry'
-        );
-      }
-      return {
-        entry: copyBytes(signed.entry),
-        signature: copyBytes(signed.signature)
-      };
-    }
-  );
+  const captured = captureSignedEntries(chain);
   const { key, raw: identityKey } = await verifyingKey(identityPublicKey);
   const identityKeyHash = await publicKeyHash(identityKey);
   if (pin && !equalBytes(pin.identityKeyHash, identityKeyHash)) {
@@ -933,14 +1039,9 @@ export async function verifyDeviceList(
   };
   const pointsChecked = new Set<string>();
   for (const signed of captured) {
-    const entry = decodeDeviceListEntry(signed.entry);
+    const entry = format.decode(signed.entry);
     if (
-      !(await statementValid(
-        key,
-        'device list',
-        signed.entry,
-        signed.signature
-      ))
+      !(await format.signatureValid(entry, signed.entry, signed.signature, key))
     ) {
       throw new E2eeError(
         'authentication-failed',
@@ -1022,6 +1123,7 @@ export async function verifyDeviceList(
         pointsChecked.add(hex);
       }
     }
+    format.step?.(before?.entry, entry);
     for (const device of entry.devices) {
       if (!certifiedAt.has(device.deviceId)) {
         certifiedAt.set(device.deviceId, entry.sequence);
@@ -1841,6 +1943,19 @@ export async function verifyRevocationCutoffs(
       'Revocation cutoffs are not signed by the identity key'
     );
   }
+  checkRevocationCutoffsContext(value, list, expected);
+  return value;
+}
+
+/**
+ * @internal What `verifyRevocationCutoffs` checks after the signature: the
+ * list's user and generation, and a revoking entry the list holds.
+ */
+export function checkRevocationCutoffsContext(
+  value: RevocationCutoffs,
+  list: VerifiedDeviceList,
+  expected: { readonly generation: number }
+): void {
   if (value.userId !== list.userId) {
     throw new E2eeError('context-mismatch', 'The cutoffs are for another user');
   }
@@ -1863,7 +1978,6 @@ export async function verifyRevocationCutoffs(
       'The cutoffs name an entry that revokes no device'
     );
   }
-  return value;
 }
 
 // --- Solo group resets (decision D9) ---------------------------------------

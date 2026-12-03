@@ -60,6 +60,7 @@ import {
   stepSourceArchive,
   type InFlightImportChecksums
 } from './importArchival';
+import { accountUploadFailureReason } from './sourceUploadFailure';
 import type {
   ImportPhase,
   ImportProgressSink,
@@ -282,6 +283,8 @@ export interface StepImportRunDeps {
     fileName: string;
     archived: boolean;
     bodies: number;
+    /** Why the cloud archive failed, when it did and the reason is known. */
+    archiveFailure?: string;
   }): string;
   /** The tone of {@link successMessage}'s status; `ready` unless given. */
   successTone?(): 'ready' | 'warning';
@@ -340,6 +343,7 @@ function isCancellation(error: unknown, signal?: AbortSignal): boolean {
 function importRunOutcome(input: {
   outcome: ValidatedFeatureOutcome | 'failed';
   archived: boolean;
+  archiveFailure?: string | null;
   bodies: number;
   rejection: string | null;
   thrown: string | null;
@@ -362,7 +366,9 @@ function importRunOutcome(input: {
           }
         : {
             tone: 'warning',
-            message: 'saved on this device only',
+            message: input.archiveFailure
+              ? `saved on this device only: ${input.archiveFailure}`
+              : 'saved on this device only',
             landed: true,
             action: 'archive'
           };
@@ -398,6 +404,7 @@ export function importSuccessMessage(input: {
   fileName: string;
   archived: boolean;
   bodies: number;
+  archiveFailure?: string | null;
 }): string {
   const iges = importedStepSourceFormat(input.fileName) === 'iges';
   const format = iges ? 'IGES' : 'STEP';
@@ -410,7 +417,9 @@ export function importSuccessMessage(input: {
       : `Imported ${input.bodies} editable ${format} bodies from ${input.fileName}: `) +
     (input.archived
       ? `exact ${bodies} rebuilt, ${source} archived.`
-      : `exact ${bodies} rebuilt (cloud archive unavailable; ${source} saved locally).`) +
+      : input.archiveFailure
+        ? `exact ${bodies} rebuilt, ${source} saved locally only (cloud archive failed: ${input.archiveFailure}).`
+        : `exact ${bodies} rebuilt (cloud archive unavailable; ${source} saved locally).`) +
     (iges
       ? ' The original IGES file is not stored; its STEP translation is what saves, backs up and rebuilds.'
       : '')
@@ -615,6 +624,8 @@ export async function runStepImport(
   // own — nothing else can be pointing at them.
   let sourceBlobCreated = false;
   let archived = false;
+  /** Why the cloud archive failed, for the card and the status line. */
+  let archiveFailure: string | null = null;
   // `failed` is the import going wrong before it ever reached the kernel; its
   // bytes are as abandoned as a refusal's.
   let outcome: ValidatedFeatureOutcome | 'failed' = 'failed';
@@ -849,7 +860,8 @@ export async function runStepImport(
               })
           });
           archived = true;
-        } catch {
+        } catch (error) {
+          archiveFailure = accountUploadFailureReason(error, file.size);
           // Local-only, and listed in the File menu for a later retry.
           //
           // A cancelled upload lands here too, and must NOT be rethrown: a
@@ -867,12 +879,14 @@ export async function runStepImport(
         deps.successMessage?.({
           fileName: file.name,
           archived,
-          bodies: payloads.length
+          bodies: payloads.length,
+          ...(archiveFailure ? { archiveFailure } : {})
         }) ??
         importSuccessMessage({
           fileName: file.name,
           archived,
-          bodies: payloads.length
+          bodies: payloads.length,
+          archiveFailure
         }) +
           // I02: the flat reader stood in, so an assembly's parts sit at their
           // own origins, without names or colours from the file.
@@ -937,6 +951,7 @@ export async function runStepImport(
     importRunOutcome({
       outcome,
       archived,
+      archiveFailure,
       bodies: bodyCount,
       rejection,
       thrown

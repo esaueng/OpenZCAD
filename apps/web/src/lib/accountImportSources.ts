@@ -34,6 +34,13 @@ export async function archiveAccountImportSources(
   return { document: manager.document, result };
 }
 
+/** " — why", when the archive run learned why its uploads failed. */
+export function uploadFailureClause(
+  result: Pick<ArchiveLocalSourcesResult, 'reasons'>
+): string {
+  return result.reasons?.length ? ` — ${result.reasons.join('; ')}` : '';
+}
+
 export function sourceUploadMessage(
   result: ArchiveLocalSourcesResult
 ): string | null {
@@ -43,7 +50,9 @@ export function sourceUploadMessage(
     result.missing.length
       ? `Missing on this device: ${result.missing.join(', ')}.`
       : '',
-    result.failed.length ? `Upload failed: ${result.failed.join(', ')}.` : ''
+    result.failed.length
+      ? `Upload failed: ${result.failed.join(', ')}${uploadFailureClause(result)}.`
+      : ''
   ]
     .filter(Boolean)
     .join(' ');

@@ -33,7 +33,7 @@ describe('crypto browser scenarios (in Node)', () => {
     ).toEqual([]);
   });
 
-  it('covers the project data formats and the engine-independent KW refusal', () => {
+  it('covers the project data and post-quantum formats and the engine-independent KW refusal', () => {
     const names = cryptoScenarios.map((s) => `${s.suite} › ${s.name}`);
     for (const pattern of [
       /^wrap › with the engine's AES-KW integrity check bypassed/,
@@ -42,7 +42,13 @@ describe('crypto browser scenarios (in Node)', () => {
       /^project data › a key-archive envelope/,
       /^version log › a signed version log verifies/,
       /^vectors › the rejoin-psk, archived-project-key and previous-account-key wraps are fixed/,
-      /^vectors › the version log record/
+      /^vectors › the version log record/,
+      /^wrap › a hybrid Seal 2 opens only for its recipient/,
+      /^wrap › identity-pq-key seals the ML-DSA seed/,
+      /^wrap › unlock-target-key v2 wraps both private halves/,
+      /^contacts › hybrid contacts and sealed contacts enforce the signature floor/,
+      /^signing › device-list v4 verifies across the PQ floor/,
+      /^vectors › the Seal 2 for a fixed ephemeral key/
     ]) {
       expect(
         names.some((name) => pattern.test(name)),

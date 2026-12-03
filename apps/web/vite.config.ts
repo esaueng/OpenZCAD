@@ -61,6 +61,10 @@ const WORKSPACE_PACKAGES = [
 ] as const;
 
 const workspaceAliases = {
+  // Subpath entries come before their package, which would match as a prefix.
+  '@openzcad/crypto/post-quantum': fileURLToPath(
+    new URL('../../packages/crypto/src/post-quantum.ts', import.meta.url)
+  ),
   '@openzcad/ai-contracts/auto-parameterize': fileURLToPath(
     new URL(
       '../../packages/ai-contracts/src/auto-parameterize.ts',

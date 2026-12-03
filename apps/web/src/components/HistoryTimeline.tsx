@@ -16,6 +16,7 @@ import {
   type ReactNode
 } from 'react';
 import type { LocalHistoryAppend } from '../lib/localHistoryAppend';
+import type { IncomingJob } from '../lib/importProgress';
 import {
   AlertTriangle,
   ArrowDown,
@@ -262,6 +263,11 @@ export interface HistoryTimelineProps {
   geometryPending?: boolean;
   /** Whether a pending rebuild is announced; defaults to `geometryPending`. */
   geometryPendingShown?: boolean;
+  /**
+   * A file on its way into the project: an empty history says it is coming
+   * instead of "pick a tool".
+   */
+  incoming?: IncomingJob | null;
   selectedFeatureNodeId: string | null;
   hiddenBodyIds: ReadonlySet<string>;
   hiddenSketchIds: ReadonlySet<string>;
@@ -1063,6 +1069,7 @@ export function HistoryTimeline({
   relatedFeatureIds = null,
   geometryPending = false,
   geometryPendingShown = geometryPending,
+  incoming = null,
   selectedFeatureNodeId,
   hiddenBodyIds,
   hiddenSketchIds,
@@ -1974,7 +1981,9 @@ export function HistoryTimeline({
       >
         {features.length === 0 && (
           <p className="muted sidebar-hint">
-            No features yet. Pick a tool on the left to start.
+            {incoming
+              ? `${incoming.verb} ${incoming.fileName}. Its steps appear here once it’s built.`
+              : 'No features yet. Pick a tool on the left to start.'}
           </p>
         )}
         {filtering && visible.length === 0 && (
