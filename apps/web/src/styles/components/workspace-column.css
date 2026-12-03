@@ -612,21 +612,16 @@
 
   /* Opened, a phone's instrument rail is three columns wide and reached
      over the lifted cube at 390 × 550 (re-check on #2624); the cube steps
-     past it as the right lane does (phone-stage.css), though never into
-     the tool column: at 320 × 550 the opened rail leaves no room between
-     them, and the cube kept its place under the rail's foot. */
+     past it as the right lane does (phone-stage.css). */
   .app-shell:not([data-shell='compact'])
     .workspace.column-layout:has(.rail-more-toggle[aria-expanded='true'])
     .viewer-area:has(.activity-lane > .activity-pill)
     .viewer-rail-stack {
     right: max(
       var(--lane-end),
-      min(
-        calc(
-          var(--rail-open-w, 0px) + 2px + var(--island-gap) * 2 +
-            var(--right-panels-w, 0px)
-        ),
-        calc(100% - var(--lane-start) - var(--cube-size))
+      calc(
+        var(--rail-open-w, 0px) + 2px + var(--island-gap) * 2 +
+          var(--right-panels-w, 0px)
       )
     );
   }
@@ -760,5 +755,28 @@
       100% - var(--stage-top) - var(--tour-bottom, 180px) - var(--island-gap)
     );
     overflow-y: auto;
+  }
+}
+
+/* Never into the tool column, though: on the 541–620px band the column
+   keeps two columns, and at 320 × 550 the step went 42px into the
+   modeling tools; the cube keeps its folded place under the rail's foot
+   there, with no room clear of both (re-check on #2624). Taller, the
+   column folds to one and the step clears it. */
+@media (max-width: 520px) and (min-height: 541px) and (max-height: 620px) {
+  .app-shell:not([data-shell='compact'])
+    .workspace.column-layout:has(.rail-more-toggle[aria-expanded='true'])
+    .viewer-area:has(.activity-lane > .activity-pill)
+    .viewer-rail-stack {
+    right: max(
+      var(--lane-end),
+      min(
+        calc(
+          var(--rail-open-w, 0px) + 2px + var(--island-gap) * 2 +
+            var(--right-panels-w, 0px)
+        ),
+        calc(100% - var(--lane-start) - var(--cube-size))
+      )
+    );
   }
 }

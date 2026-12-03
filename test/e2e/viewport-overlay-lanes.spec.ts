@@ -1209,28 +1209,7 @@ for (const [width, height, touch] of [
       '.activity-pill',
       '.viewer-rail-stack'
     ]);
-    if (width === 390) {
-      await expect.poll(() => cubeFacetsTaken(page)).toEqual([]);
-    } else {
-      // 51px between the tool column and the opened rail leave the cube no
-      // place clear of both: it keeps its folded place under the rail's
-      // foot, and never steps into the tool column (re-check on #2624).
-      const intoColumn = await page.evaluate(() => {
-        const cube = document.querySelector('.orientation-cube')!;
-        return [...cube.querySelectorAll('.cube-face, .cube-corner-hit')]
-          .map((facet) => {
-            const box = facet.getBoundingClientRect();
-            return box.width === 0
-              ? null
-              : document.elementFromPoint(
-                  box.x + box.width / 2,
-                  box.y + box.height / 2
-                );
-          })
-          .filter((hit) => hit?.closest('.workspace-column-float')).length;
-      });
-      expect(intoColumn).toBe(0);
-    }
+    await expect.poll(() => cubeFacetsTaken(page)).toEqual([]);
     await context.close();
   });
 }
@@ -1355,13 +1334,17 @@ test('the raised guide keeps its header controls below the top bar at 768 × 520
   );
 });
 
-for (const width of [390, 320]) {
-  test(`the lifted cube steps past an opened phone rail at ${width} × 550`, async ({
+for (const [width, height] of [
+  [390, 550],
+  [320, 550],
+  [320, 621]
+] as const) {
+  test(`the lifted cube steps past an opened phone rail at ${width} × ${height}`, async ({
     browser
   }) => {
     test.setTimeout(120_000);
     const context = await browser.newContext({
-      viewport: { width, height: 550 },
+      viewport: { width, height },
       hasTouch: true,
       isMobile: true,
       colorScheme: 'dark'
@@ -1369,7 +1352,7 @@ for (const width of [390, 320]) {
     const page = await context.newPage();
     await stubApi(page, { commandFoldClosed: true });
     await seedDismissedWorkspaceTour(page);
-    await createProject(page, `Opened rail ${width}`);
+    await createProject(page, `Opened rail ${width}x${height}`);
     await importBracket(page);
     await expect(
       page.locator('.activity-pill:is(.ok, .warning, .error)')
@@ -1379,7 +1362,7 @@ for (const width of [390, 320]) {
     await more.tap();
     await expect(more).toHaveAttribute('aria-expanded', 'true');
     await waitForSurfacesToSettle(page, ['.viewer-rail-stack']);
-    if (width === 390) {
+    if (width !== 320 || height !== 550) {
       await expect.poll(() => cubeFacetsTaken(page)).toEqual([]);
     } else {
       // 51px between the tool column and the opened rail leave the cube no
