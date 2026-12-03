@@ -20,7 +20,9 @@ import {
 
 import {
   SESSION_COOKIE_NAME,
+  iosAppAttestPolicy,
   isNativeClientId,
+  type IosAppAttestPolicy,
   type NativeClientId,
   readCookie,
   readBearerToken,
@@ -91,7 +93,6 @@ const IOS_SIGN_IN_CALLBACK_SCHEME = 'openzcad-ios-sign-in';
  */
 const IOS_APP_ATTEST_CHALLENGE_TTL_SECONDS = 5 * 60;
 const IOS_APP_ATTEST_IP_RATE_LIMIT = 20;
-const IOS_APP_ID_PATTERN = /^[A-Z0-9]{10}\.[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
 /** Base64 lengths: a key attestation is a few KiB, an assertion ~150 B. */
 const IOS_APP_ATTESTATION_MAX_CHARS = 12 * 1024;
 const IOS_APP_ASSERTION_MAX_CHARS = 1024;
@@ -615,15 +616,8 @@ async function requireDesktopAuth(env: CloudflareEnv): Promise<D1Database> {
 }
 
 /** The App ID iPhone and iPad sign-ins are attested for, or null when off. */
-function iosAppAttestConfig(
-  env: CloudflareEnv
-): { appId: string; allowDevelopment: boolean } | null {
-  const appId = env.IOS_APP_ATTEST_APP_ID?.trim();
-  if (!appId || !IOS_APP_ID_PATTERN.test(appId)) return null;
-  return {
-    appId,
-    allowDevelopment: env.IOS_APP_ATTEST_ENVIRONMENT === 'development'
-  };
+function iosAppAttestConfig(env: CloudflareEnv): IosAppAttestPolicy | null {
+  return iosAppAttestPolicy(env);
 }
 
 function requireIosAppAttest(env: CloudflareEnv): {

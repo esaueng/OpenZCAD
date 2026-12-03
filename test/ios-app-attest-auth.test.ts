@@ -14,6 +14,11 @@ import {
   startDesktopAuthorization
 } from '../apps/web/worker/auth';
 import { appAttestClientDataHash } from '../apps/web/worker/appAttest';
+import { sessionHashWriteAuthorization } from '../apps/web/worker/e2eeWriteAuthorization';
+import {
+  iosAppAttestPolicy,
+  sha256 as sha256Hex
+} from '../apps/web/worker/sessionCredentials';
 import {
   appAttestService,
   base64,
@@ -907,6 +912,76 @@ describe('iOS keys and sessions follow the current App Attest policy (review)', 
         moved
       )
     ).rejects.toMatchObject({ code: 'DESKTOP_AUTH_INVALID' });
+  });
+
+  it('stops collaboration-room writes of an iOS token the current policy no longer accepts', async () => {
+    const { sqlite, env: dev } = fixture({
+      IOS_APP_ATTEST_ENVIRONMENT: 'development'
+    });
+    const device = await service.device(APP_ID);
+    const nonce = await challenge(dev);
+    await registerIosAppAttestKey(
+      {
+        clientId: IOS,
+        keyId: device.keyId,
+        challenge: nonce,
+        attestation: base64(
+          await device.attest(
+            await appAttestClientDataHash(iosAttestClientData(nonce)),
+            { aaguid: DEVELOPMENT_AAGUID }
+          )
+        )
+      },
+      dev
+    );
+    const signedIn = await approveAndExchange(
+      dev,
+      await attestedStart(dev, device)
+    );
+    if (signedIn.issued.status !== 'authorized') throw new Error('tokens');
+    const tokenHash = await sha256Hex(signedIn.issued.accessToken);
+    // The room's write predicate, evaluated by SQLite as a write embeds it.
+    const writes = (environment: {
+      IOS_APP_ATTEST_APP_ID?: string;
+      IOS_APP_ATTEST_ENVIRONMENT?: string;
+    }) => {
+      const authorization = sessionHashWriteAuthorization(
+        { table: 'desktop_access_tokens', tokenHash },
+        user.userId,
+        iosAppAttestPolicy(environment)
+      );
+      return (
+        sqlite
+          .prepare(`SELECT 1 AS ok WHERE ${authorization.sql}`)
+          .all(...(authorization.binds as (string | number)[])).length === 1
+      );
+    };
+    expect(writes(dev)).toBe(true);
+    expect(writes({ ...dev, IOS_APP_ATTEST_ENVIRONMENT: undefined })).toBe(
+      false
+    );
+    expect(
+      writes({
+        ...dev,
+        IOS_APP_ATTEST_APP_ID: 'FGHIJ67890.app.esau.openzcad.ios'
+      })
+    ).toBe(false);
+    expect(writes({ ...dev, IOS_APP_ATTEST_APP_ID: undefined })).toBe(false);
+    // A token an older Worker issued without a key, never revoked.
+    sqlite
+      .prepare(
+        'UPDATE desktop_access_tokens SET app_attest_key_id = NULL WHERE token_hash = ?'
+      )
+      .run(tokenHash);
+    expect(writes(dev)).toBe(false);
+    // The Mac app's tokens are untouched by the iOS policy.
+    sqlite
+      .prepare(
+        `UPDATE desktop_access_tokens SET client_id = 'openzcad-macos'
+         WHERE token_hash = ?`
+      )
+      .run(tokenHash);
+    expect(writes({ ...dev, IOS_APP_ATTEST_APP_ID: undefined })).toBe(true);
   });
 
   it('never approves an iOS attempt with a typed code', async () => {

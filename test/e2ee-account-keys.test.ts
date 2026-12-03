@@ -139,6 +139,8 @@ interface Server {
   credential?: { token: string; desktop: boolean };
 }
 
+const IOS_TEST_APP_ID = 'ABCDE12345.app.esau.openzcad.ios';
+
 function server(db = migratedDatabase()): Server {
   db.prepare(`INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)`).run(
     USER,
@@ -199,7 +201,9 @@ function fetcherFor(srv: Server, userId: string) {
       }
     },
     AUTH_MODE: srv.credential ? 'email-code' : 'development',
-    ENVIRONMENT: 'development'
+    ENVIRONMENT: 'development',
+    // iOS tokens write only under a key registered for this App ID.
+    IOS_APP_ATTEST_APP_ID: IOS_TEST_APP_ID
   };
   return async (path: string, init?: RequestInit) => {
     const headers = new Headers(init?.headers);
@@ -942,6 +946,15 @@ describe('removing a device', () => {
       ) => {
         // An iOS session is only good bound to an App Attest key (0073).
         const key = client === 'openzcad-ios' ? 'attested-key' : null;
+        if (key)
+          srv.db
+            .prepare(
+              `INSERT OR IGNORE INTO ios_app_attest_keys
+                 (key_id, app_id, public_key, environment, sign_count,
+                  created_at, last_used_at)
+               VALUES (?, ?, 'unused', 'production', 0, 0, 0)`
+            )
+            .run(key, IOS_TEST_APP_ID);
         srv.db
           .prepare(
             `INSERT INTO desktop_access_tokens
