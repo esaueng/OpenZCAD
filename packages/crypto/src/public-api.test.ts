@@ -20,7 +20,7 @@ it('keeps key/randomness injectors out of the public crypto entry', () => {
   ).not.toMatch(/export\s+\*\s+from/);
 });
 
-it('keeps Seal 2, hybrid signatures, ML-KEM and ML-DSA out of the index until the app adopts them', () => {
+it('keeps Seal 2, hybrid signatures, ML-KEM, ML-DSA and the post-quantum account records out of the index until the app adopts them', () => {
   // The web app imports the index as a namespace, so anything exported
   // there is bundled; the post-quantum entry keeps ML-KEM and ML-DSA out
   // until used.
@@ -46,7 +46,46 @@ it('keeps Seal 2, hybrid signatures, ML-KEM and ML-DSA out of the index until th
     'ML_DSA_65_SIGNATURE_BYTES',
     'ML_DSA_65_SEED_BYTES'
   ];
-  const postQuantumNames = [...seal2Names, ...hybridSignatureNames];
+  const accountRecordNames = [
+    'DEVICE_APPROVAL_GRANT_VERSION_3',
+    'DEVICE_LIST_VERSION_4',
+    'IDENTITY_TRANSITION_VERSION_2',
+    'PQ_KEY_ANNOUNCEMENT_VERSION_1',
+    'PQ_PUBLIC_KEY_RECORD_VERSION_1',
+    'certifiedPqDevice',
+    'checkPqFloorMarker',
+    'decodeHybridDeviceApprovalGrant',
+    'decodeHybridIdentityTransition',
+    'decodePqDeviceListEntry',
+    'decodePqKeyAnnouncement',
+    'deviceKeysHashV2',
+    'encodeHybridDeviceApprovalGrant',
+    'encodeHybridIdentityTransition',
+    'encodePqDeviceListEntry',
+    'encodePqKeyAnnouncement',
+    'encodePqPublicKeyRecord',
+    'historicalWrapHash',
+    'isPqDeviceListEntry',
+    'pqFloorMarkerFromGrant',
+    'pqPublicKeyHash',
+    'signHybridDeviceApprovalGrant',
+    'signHybridIdentityTransition',
+    'signHybridRevocationCutoffs',
+    'signPqDeviceListEntry',
+    'signPqKeyAnnouncement',
+    'verifyDeviceApprovalGrantForFloor',
+    'verifyHistoricalWrap',
+    'verifyIdentityTransitionForFloor',
+    'verifyPqDeviceList',
+    'verifyPqKeyAnnouncement',
+    'verifyPqPublicKeyRecord',
+    'verifyRevocationCutoffsForFloor'
+  ];
+  const postQuantumNames = [
+    ...seal2Names,
+    ...hybridSignatureNames,
+    ...accountRecordNames
+  ];
   expect(Object.keys(postQuantum).sort()).toEqual(postQuantumNames.sort());
   for (const name of postQuantumNames)
     expect(Object.keys(crypto)).not.toContain(name);
@@ -69,7 +108,16 @@ it('keeps Seal 2, hybrid signatures, ML-KEM and ML-DSA out of the index until th
   expect(manifest.exports['./post-quantum']).toBe('./src/post-quantum.ts');
   expect(
     readFileSync(new URL('./index.ts', import.meta.url), 'utf8')
-  ).not.toMatch(/ml-kem|ml-dsa|hybrid-signature|post-quantum|sealKeyV2/);
+  ).not.toMatch(
+    /ml-kem|ml-dsa|hybrid-signature|post-quantum|sealKeyV2|devices-pq/
+  );
+  // devices.ts is in the index, so it must not reach ML-DSA either: the
+  // version 4 formats live in devices-pq.ts.
+  expect(
+    readFileSync(new URL('./devices.ts', import.meta.url), 'utf8')
+  ).not.toMatch(
+    /from '\.\/(ml-kem|ml-dsa|hybrid-signature|devices-pq|seal-v2)'/
+  );
 });
 
 it('resolves the post-quantum entry by package name everywhere', () => {
