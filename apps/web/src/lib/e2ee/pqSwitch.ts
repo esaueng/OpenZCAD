@@ -133,7 +133,9 @@ import {
 import {
   clearCachedAccountKeys,
   keyOperationGuard,
-  rememberUnlockedAccount
+  rememberUnlockedAccount,
+  unlockedAccount,
+  type UnlockedAccount
 } from './unlockedKeys';
 
 const b64 = toBase64Url;
@@ -1344,29 +1346,37 @@ export async function commitPqSwitch(
         keys,
         markers
       );
-      // The floor has landed, so K₁ is no longer the account's key: a
-      // session that ended meanwhile keeps neither key, and the next
-      // unlock adopts the floor from the Worker.
-      const requireSessionAfterFloor = () => {
-        try {
-          requireSession();
-        } catch (error) {
-          clearCachedAccountKeys(ctx.userId);
-          throw error;
-        }
-      };
       const encryptionPrivateKey = await importEncryptionPrivateKey(
         await exportPrivateKey(keys.encryption.privateKey),
         false
       );
-      requireSessionAfterFloor();
-      // This page holds K₂ now; K₁ is no longer current anywhere.
-      rememberUnlockedAccount(ctx.userId, {
+      const cachedK2: UnlockedAccount = {
         generation: account.generation,
         commitment: toHex(list.head.accountKeyCommitment),
         accountKey: new Uint8Array(keys.accountKey),
         encryptionPrivateKey
-      });
+      };
+      // The floor has landed, so K₁ is no longer the account's key: a
+      // session that ended meanwhile keeps neither K₁ nor the K₂ this
+      // commit cached, and the next unlock adopts the floor from the
+      // Worker. A K₂ a newer view of this account cached itself stays.
+      const requireSessionAfterFloor = () => {
+        try {
+          requireSession();
+        } catch (error) {
+          cachedK2.accountKey.fill(0);
+          const held = unlockedAccount(ctx.userId);
+          if (
+            held &&
+            (held === cachedK2 || held.commitment !== cachedK2.commitment)
+          )
+            clearCachedAccountKeys(ctx.userId);
+          throw error;
+        }
+      };
+      requireSessionAfterFloor();
+      // This page holds K₂ now; K₁ is no longer current anywhere.
+      rememberUnlockedAccount(ctx.userId, cachedK2);
       // K₁ has Seal 1 copies: carry the opt-in over to K₂ now, so browsers
       // find a record no quantum forger can make. Best effort: the switch
       // has landed, and a later load reseals an "on" it finds.

@@ -1306,6 +1306,35 @@ describe('a key session that ends while unlocking', () => {
     expect(unlockedAccount(USER)).toBeUndefined();
   });
 
+  it('leaves a newer view’s K₂ in place when its own view closed after the floor', async () => {
+    const f = await fixture();
+    const prefs = preferenceServer();
+    await choose(prefs, false);
+    const scope = {};
+    let newer: ReturnType<typeof unlockedAccount> = undefined;
+    const api: ProjectPreferenceApi = {
+      ...prefs.api,
+      load: async () => {
+        // The view that started the switch closes during the reseal; a new
+        // view loads and caches K₂ before the old commit resumes.
+        if (!newer) {
+          invalidateAccountKeyReads(USER, scope);
+          const k2 = unlockedAccount(USER)!;
+          newer = { ...k2, accountKey: k2.accountKey.slice() };
+          rememberUnlockedAccount(USER, newer);
+        }
+        return prefs.api.load();
+      }
+    };
+    await expect(
+      commit(f, {
+        ctx: { ...f.laptop, readScope: scope },
+        preferences: { api, pins: memoryPreferencePins() }
+      })
+    ).rejects.toHaveProperty('name', 'AbortError');
+    expect(unlockedAccount(USER)).toBe(newer);
+  });
+
   it('keeps no K₂ when the settings view closes during the commit', async () => {
     const f = await fixture();
     const scope = {};
