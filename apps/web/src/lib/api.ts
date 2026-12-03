@@ -1208,7 +1208,8 @@ export async function encryptsNewProjects(): Promise<boolean> {
         userId,
         accountKey: currentAccount.accountKey,
         api: preferences.createProjectPreferenceApi(),
-        pins
+        pins,
+        olderAccountKeys: () => preferences.olderAccountKeys(userId)
       });
       if (state.kind === 'verified') verified = state.encryptNewProjects;
       // No record anywhere, and none pinned (that would be a rollback).

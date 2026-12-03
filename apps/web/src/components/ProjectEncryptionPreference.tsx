@@ -4,6 +4,7 @@ import {
   createProjectPreferenceApi,
   loadProjectPreference,
   localStoragePreferencePins,
+  olderAccountKeys,
   preferenceFloor,
   saveProjectPreference,
   type PreferencePinStore,
@@ -70,7 +71,13 @@ export function ProjectEncryptionPreference({
   const context = useCallback(() => {
     const account = unlockedAccount(userId);
     return account
-      ? { userId, accountKey: account.accountKey, api, pins }
+      ? {
+          userId,
+          accountKey: account.accountKey,
+          api,
+          pins,
+          olderAccountKeys: () => olderAccountKeys(userId)
+        }
       : null;
   }, [api, pins, userId]);
 

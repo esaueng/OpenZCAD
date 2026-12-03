@@ -81,7 +81,8 @@ function pageDependencies(userId: string): AutomaticMigrationDeps {
           userId,
           accountKey,
           api: preferences.createProjectPreferenceApi(fetcher),
-          pins: preferences.localStoragePreferencePins()
+          pins: preferences.localStoragePreferencePins(),
+          olderAccountKeys: () => preferences.olderAccountKeys(userId)
         };
         let preference = await preferences.loadProjectPreference(ctx);
         if (preference.kind === 'refused') return preference.message;

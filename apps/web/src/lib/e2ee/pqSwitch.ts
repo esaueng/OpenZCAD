@@ -111,7 +111,13 @@ import {
 } from './accountKeys';
 import type { ContactsApi } from './contacts';
 import type { StoredDevice } from './deviceStore';
-import { subscribeKeySession } from './keySession';
+import {
+  forgetHistoricalKey,
+  heldHistoricalKey,
+  holdHistoricalKey,
+  type HistoricalAccess
+} from './historicalAccess';
+import type { ProjectGroupAccount } from './projectGroups';
 import type { PreparedPqSwitch } from './pqSwitchPrepare';
 import {
   PqDowngradeError,
@@ -1831,31 +1837,24 @@ export async function openDeviceAccountKeyPq(
  * K₁, opened by an un-migrated credential's historical unlock: read-only,
  * never the current key, never used to wrap anything.
  */
-export interface HistoricalAccount {
-  readonly userId: string;
-  readonly generation: number;
-  /** K₁'s `accountKeySequence`. */
-  readonly keySequence: number;
-  readonly targetId: string;
+export interface HistoricalAccount extends HistoricalAccess {
   readonly list: VerifiedPqDeviceList;
 }
 
-/** Opened historical keys, by user; never in `unlockedKeys.ts`. */
-const historicalKeys = new Map<
-  string,
-  { account: HistoricalAccount; key: Bytes }
->();
-
-subscribeKeySession((event) => {
-  if (event.phase === 'ready') return;
-  for (const { key } of historicalKeys.values()) key.fill(0);
-  historicalKeys.clear();
-});
-
-/** Forgets an account's historical key. */
+/**
+ * Forgets an account's historical key. It is held in
+ * `historicalAccess.ts`, never in `unlockedKeys.ts`, and goes whenever the
+ * key session leaves 'ready' or the account locks.
+ */
 export function forgetHistoricalAccount(userId: string): void {
-  historicalKeys.get(userId)?.key.fill(0);
-  historicalKeys.delete(userId);
+  forgetHistoricalKey(userId);
+}
+
+/** The historical unlock this page holds for the account, if any. */
+export function heldHistoricalAccount(
+  userId: string
+): HistoricalAccount | null {
+  return (heldHistoricalKey(userId)?.access as HistoricalAccount) ?? null;
 }
 
 /**
@@ -1949,8 +1948,7 @@ export async function openHistoricalAccount(
     targetId: target.targetId,
     list
   };
-  forgetHistoricalAccount(ctx.userId);
-  historicalKeys.set(ctx.userId, { account: historical, key });
+  holdHistoricalKey(historical, key);
   return historical;
 }
 
@@ -1985,8 +1983,8 @@ export async function openHistoricalAccountKey(
   historical: HistoricalAccount,
   target: AccountKeyId
 ): Promise<Bytes> {
-  const held = historicalKeys.get(ctx.userId);
-  if (!held || held.account !== historical) {
+  const held = heldHistoricalKey(ctx.userId);
+  if (!held || held.access !== historical) {
     throw new EncryptionFlowError(
       'not-unlocked',
       'Unlock with the passkey again to read older projects.'
@@ -2059,6 +2057,46 @@ export async function openHistoricalAccountKey(
     key.fill(0);
     throw error;
   }
+}
+
+/**
+ * The project-group view of a historical unlock, for the page's read-only
+ * project store: its "current" key is K₁, it opens only keys reachable
+ * from K₁, and `historical` makes `requireEpochWrapKey` refuse every wrap.
+ * A key after K₁ reads as `missing-wrap`, so a wrap under K₂ is skipped
+ * like one the history no longer reaches, and archives of reached epochs
+ * still open the epochs they carry. Pair it with no certifying device.
+ */
+export function historicalProjectGroupAccount(
+  ctx: Pick<E2eeContext, 'userId' | 'api'>,
+  historical: HistoricalAccount
+): ProjectGroupAccount {
+  const open = async (target: AccountKeyId) => {
+    try {
+      return await openHistoricalAccountKey(ctx, historical, target);
+    } catch (error) {
+      if (error instanceof PqSwitchError && error.code === 'historical-only') {
+        throw new EncryptionFlowError(
+          'missing-wrap',
+          'That key was made after the post-quantum upgrade: re-enroll this passkey to read it.'
+        );
+      }
+      throw error;
+    }
+  };
+  return {
+    userId: historical.userId,
+    list: historical.list,
+    generation: historical.generation,
+    historical: true,
+    currentAccountKey: async () => ({
+      key: await open(historical),
+      generation: historical.generation,
+      keySequence: historical.keySequence
+    }),
+    openAccountKey: (generation, keySequence) =>
+      open({ generation, keySequence })
+  };
 }
 
 /** What a historical unlock reaches in one project. */

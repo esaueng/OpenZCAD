@@ -476,6 +476,13 @@ export function statusLine(
       ),
       icon: <Lock size={18} />
     };
+  // ADR-024 stage (b): an un-migrated passkey's read-only historical
+  // unlock. Re-enrolling the passkey (after a full unlock) ends it.
+  if (account.historical)
+    return warning(
+      'Older projects only',
+      'This passkey was set up before the post-quantum upgrade, so this device can open what was saved before it but nothing newer, and can’t save. Unlock with your recovery key or a passkey added since, then re-enroll this passkey.'
+    );
   switch (account.deviceStatus) {
     case 'certified':
       return encryptNew === false

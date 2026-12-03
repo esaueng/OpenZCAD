@@ -5,6 +5,7 @@
  * (sign-out, expiry, offline mode, account deletion, a different account)
  * without pulling the key code into the entry chunk.
  */
+import { forgetHistoricalKey, historicalUsers } from './historicalAccess';
 import {
   getKeySessionRevision,
   isCurrentKeySession,
@@ -79,17 +80,22 @@ export function rememberUnlockedAccount(
   unlockedAccounts.set(userId, account);
 }
 
-/** Forgets this page's unlocked keys for the account. */
+/**
+ * Forgets this page's unlocked keys for the account, and any K₁ a
+ * historical unlock holds (`historicalAccess.ts`).
+ */
 export function lockAccount(userId: string): void {
   invalidateAccountKeyReads(userId);
   clearCachedAccountKeys(userId);
+  forgetHistoricalKey(userId);
 }
 
 /** Forgets every account's unlocked keys except `keep`'s. */
 export function lockAccountsExcept(keep: string | null): void {
   for (const userId of new Set([
     ...unlockedAccounts.keys(),
-    ...pendingReads.keys()
+    ...pendingReads.keys(),
+    ...historicalUsers()
   ])) {
     if (userId !== keep) lockAccount(userId);
   }

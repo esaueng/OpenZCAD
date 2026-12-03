@@ -105,6 +105,11 @@ import {
   refuseClassicalAfterFloor
 } from './pqFloorMarker';
 import type { PqDeviceRecipient } from './pqSwitch';
+import {
+  HistoricalUnlock,
+  historicalAccess,
+  type HistoricalAccess
+} from './historicalAccess';
 
 /**
  * Account-level key material for end-to-end encryption (ADR-024 Phase 3,
@@ -353,6 +358,13 @@ export interface AccountView {
   readonly device: StoredDevice | null;
   readonly deviceStatus: DeviceStatus;
   readonly unlocked: boolean;
+  /**
+   * The read-only historical unlock this page holds, when not unlocked:
+   * an un-migrated passkey opened K₁ after the post-quantum switch
+   * (ADR-024, Per-credential migration). It reads what K₁ reaches and
+   * writes nothing; re-enrolling the passkey ends it.
+   */
+  readonly historical?: HistoricalAccess | null;
   /** Why this certified or approved device could not unlock, if it failed. */
   readonly unlockError: string | null;
   /**
@@ -1020,6 +1032,10 @@ export async function loadEncryption(
     device,
     deviceStatus,
     unlocked,
+    historical:
+      unlocked || identityChanged
+        ? null
+        : historicalAccess(ctx.userId, current.generation),
     unlockError,
     previous,
     lastUsed: response.lastUsed ?? null
@@ -1090,7 +1106,8 @@ async function openIdentity(
   ctx: E2eeContext,
   account: AccountView,
   authorization: UnlockAuthorization,
-  exportIdentity = false
+  exportIdentity = false,
+  historicalFallback = false
 ): Promise<{ identityPrivateKey: CryptoKey; accountKey: Bytes }> {
   if (account.userId !== ctx.userId) {
     throw new EncryptionFlowError(
@@ -1119,13 +1136,36 @@ async function openIdentity(
         'That passkey is not certified for this identity. Use another passkey or your recovery key.'
       );
     }
-    const opened = await openTargetIdentity(
-      ctx,
-      account,
-      target,
-      selected.secret,
-      exportIdentity
-    );
+    let opened: { identityPrivateKey: CryptoKey; accountKey: Bytes };
+    try {
+      opened = await openTargetIdentity(
+        ctx,
+        account,
+        target,
+        selected.secret,
+        exportIdentity
+      );
+    } catch (error) {
+      // An un-migrated passkey after the switch: the same ceremony's
+      // secret opens K₁ read-only instead (ADR-024 open issue 4), before
+      // the finally below zeroes it.
+      if (
+        !historicalFallback ||
+        !(error instanceof Error) ||
+        error.name !== 'PqSwitchError' ||
+        (error as { code?: unknown }).code !== 'historical-only'
+      ) {
+        throw error;
+      }
+      const { openHistoricalAccount } = await import('./pqSwitch');
+      ctx.assertActive?.();
+      const historical = await openHistoricalAccount(ctx, account, {
+        kind: 'passkey',
+        targetId: selected.targetId,
+        secret: selected.secret
+      });
+      throw new HistoricalUnlock(historical);
+    }
     try {
       ctx.assertActive?.();
       return opened;
@@ -1730,11 +1770,16 @@ async function enrollWithUnlockMethodLocked(
     )
   )
     return loadEncryption(ctx);
-  const { identityPrivateKey, accountKey } = await openIdentity(
-    ctx,
-    account,
-    authorization
-  );
+  let opened: { identityPrivateKey: CryptoKey; accountKey: Bytes };
+  try {
+    opened = await openIdentity(ctx, account, authorization, false, true);
+  } catch (error) {
+    // An un-migrated passkey after the post-quantum switch enrolls nothing:
+    // it unlocked K₁ read-only, and the reloaded view says so.
+    if (error instanceof HistoricalUnlock) return loadEncryption(ctx);
+    throw error;
+  }
+  const { identityPrivateKey, accountKey } = opened;
   try {
     if (account.deviceStatus === 'certified') {
       try {

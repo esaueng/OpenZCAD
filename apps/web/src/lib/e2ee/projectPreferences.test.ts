@@ -13,7 +13,11 @@ import {
 
 const USER = 'user_1';
 
-async function stored(accountKey: Uint8Array, sequence: number, encrypt: boolean) {
+async function stored(
+  accountKey: Uint8Array,
+  sequence: number,
+  encrypt: boolean
+) {
   const record = encodeProjectPreferences({
     userId: USER,
     encryptNewProjects: encrypt,
@@ -104,5 +108,67 @@ describe('two preference records at one sequence (#869 review)', () => {
     });
     expect(state).toMatchObject({ kind: 'refused', reason: 'rollback' });
     expect(await pins.optedIn(USER)).toBe(true);
+  });
+});
+
+describe('a preference record MAC’d before an account-key rotation', () => {
+  const load = async (
+    accountKey: Uint8Array,
+    preference: Awaited<ReturnType<typeof stored>>,
+    older?: Uint8Array[]
+  ) => {
+    const tried: Uint8Array[] = [];
+    const state = await loadProjectPreference({
+      userId: USER,
+      accountKey,
+      api: {
+        load: async () => ({ preference })
+      } as unknown as ProjectPreferenceApi,
+      pins: memoryPreferencePins(),
+      ...(older
+        ? {
+            olderAccountKeys: async function* () {
+              for (const key of older) {
+                const copy = key.slice();
+                tried.push(copy);
+                yield copy;
+              }
+            }
+          }
+        : {})
+    });
+    return { state, tried };
+  };
+
+  it('verifies under the older key the history reaches, and zeroes it', async () => {
+    const k1 = crypto.getRandomValues(new Uint8Array(32));
+    const k2 = crypto.getRandomValues(new Uint8Array(32));
+    const k3 = crypto.getRandomValues(new Uint8Array(32));
+    const { state, tried } = await load(k3, await stored(k1, 4, true), [
+      k2,
+      k1
+    ]);
+    expect(state).toMatchObject({
+      kind: 'verified',
+      encryptNewProjects: true,
+      sequence: 4
+    });
+    expect(tried).toHaveLength(2);
+    for (const key of tried) expect(key.every((byte) => byte === 0)).toBe(true);
+  });
+
+  it('is still refused when no reachable key verifies it', async () => {
+    const k1 = crypto.getRandomValues(new Uint8Array(32));
+    const other = crypto.getRandomValues(new Uint8Array(32));
+    const k2 = crypto.getRandomValues(new Uint8Array(32));
+    const preference = await stored(k1, 4, true);
+    expect((await load(k2, preference)).state).toMatchObject({
+      kind: 'refused',
+      reason: 'unverified'
+    });
+    expect((await load(k2, preference, [other])).state).toMatchObject({
+      kind: 'refused',
+      reason: 'unverified'
+    });
   });
 });
