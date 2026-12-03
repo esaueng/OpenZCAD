@@ -2156,7 +2156,12 @@ export async function handleE2eeRequest(
    * refused.
    */
   defaultOn = false,
-  plaintextFrozen = false
+  plaintextFrozen = false,
+  /**
+   * ADR-024 stage (b): the post-quantum switch is open to this account
+   * (`isE2eePqSwitchEnabled`). Reported only with the key routes.
+   */
+  pqSwitchEnabled = false
 ): Promise<Response> {
   const { pathname } = new URL(request.url);
   const method = request.method;
@@ -2189,7 +2194,8 @@ export async function handleE2eeRequest(
         ...(migrationReady ? { migrationEnabled: true } : {}),
         ...(reverseReady ? { reverseEnabled: true } : {}),
         ...(migrationReady && defaultOn ? { defaultOn: true } : {}),
-        ...(plaintextFrozen ? { plaintextFrozen: true } : {})
+        ...(plaintextFrozen ? { plaintextFrozen: true } : {}),
+        ...(keysReady && pqSwitchEnabled ? { pqSwitchEnabled: true } : {})
       });
     }
     if (!enabled) {

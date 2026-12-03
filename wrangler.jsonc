@@ -165,6 +165,11 @@
     // E2EE_PROJECTS_ENABLED and E2EE_MIGRATION_ENABLED on, before it is set.
     "E2EE_DEFAULT_ON": "false",
     "E2EE_PLAINTEXT_FROZEN": "false",
+    // The per-account post-quantum switch (ADR-024 stage b, amendment of
+    // 2026-12-02) stays closed: no client commits a PQ floor or writes any
+    // Seal 2 record while it is off. The ADR forbids opening it, or shipping
+    // stage (b) at all, until all five "Open issues for stage (b)" are closed.
+    "E2EE_PQ_SWITCH_ENABLED": "false",
     // Assistant rollout flags live here, not in the dashboard: a deploy
     // replaces dashboard variables with this block. Each one exposes its
     // operation in the model's output schema, and every one compiles to a
@@ -289,6 +294,7 @@
       "E2EE_REVERSE_ENABLED": "false",
       "E2EE_DEFAULT_ON": "false",
       "E2EE_PLAINTEXT_FROZEN": "false",
+      "E2EE_PQ_SWITCH_ENABLED": "false",
       "AI_PATCH_DIRECT_EDIT_ENABLED": "true",
       "AI_PATCH_GROWING_HOLDER_ENABLED": "true",
       "AI_PATCH_FACE_SKETCH_ENABLED": "true",
