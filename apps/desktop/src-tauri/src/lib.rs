@@ -369,7 +369,11 @@ pub fn run() {
             device_keys::create_device_keys,
             device_keys::sign_with_device_key,
             device_keys::derive_with_device_key,
-            device_keys::delete_device_keys
+            device_keys::delete_device_keys,
+            device_keys::create_device_pq_keys,
+            device_keys::device_pq_public_keys,
+            device_keys::decapsulate_with_device_key,
+            device_keys::sign_pq_with_device_key
         ])
         .build(tauri::generate_context!())
         .expect("error while building OpenZCAD");

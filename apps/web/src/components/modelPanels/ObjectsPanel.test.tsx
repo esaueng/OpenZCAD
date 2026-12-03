@@ -312,6 +312,18 @@ describe('ObjectsPanel', () => {
     ).toBeNull();
   });
 
+  it('names a file coming into an empty project instead of how to start', () => {
+    // Importing into an empty project said "Create a body or sketch" for
+    // the whole run.
+    renderPanel({ incoming: { verb: 'Importing', fileName: 'Fixture.step' } });
+    expect(
+      screen.getByText(
+        'Importing Fixture.step. Its objects appear here once it’s built.'
+      )
+    ).toHaveAttribute('role', 'listitem');
+    expect(screen.queryByText(/No objects yet/)).toBeNull();
+  });
+
   it('says how to start when there are no objects', () => {
     renderPanel();
     expect(

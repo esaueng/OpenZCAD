@@ -2,12 +2,18 @@
 
 End-to-end encryption primitives for
 [ADR-024](../../docs/adrs/ADR-024-end-to-end-encrypted-projects.md),
-end-to-end encrypted projects (roadmap L11). WebCrypto and web streams only, with no
-dependencies, so the same code runs in browsers, Web Workers, the Tauri
-WKWebView and Node 20+. Phase 3's account keys (device lists, unlock targets,
-device approval) are its first application use; Phase 4 adds the project
-data formats below (new envelope kinds, the version log, epoch bindings and
-bodies), and Phase 5 sharing (contacts lists, share links and invitations).
+end-to-end encrypted projects (roadmap L11). WebCrypto and web streams, so
+the same code runs in browsers, Web Workers, the Tauri WKWebView and Node
+20+. Its one dependency, `@noble/post-quantum` (pinned exactly, with the
+`@noble/hashes`, `@noble/curves` and `@noble/ciphers` versions it pins),
+supplies ML-KEM-768 for Seal 2 and ML-DSA-65 for hybrid signatures until
+engines ship them in WebCrypto; each sits behind an internal interface
+(`mlKem768` in `ml-kem.ts`, `mlDsa65` in `ml-dsa.ts`) so a WebCrypto
+implementation can replace it without a format change. Phase 3's account
+keys (device lists, unlock targets, device approval) are its first
+application use; Phase 4 adds the project data formats below (new envelope
+kinds, the version log, epoch bindings and bodies), and Phase 5 sharing
+(contacts lists, share links and invitations).
 
 All integers are big-endian. Every label below is UTF-8 and prefixed with
 `OpenZCAD E2EE `, so `v1 wrap version-key` means the bytes of
@@ -176,6 +182,54 @@ next version that names the blob.
   content under the same header with valid tags, and a test shows such a
   forgery fails verification.
 
+### Hybrid signatures
+
+A hybrid signature (`signHybrid`, `verifyHybrid`) is ADR-024's post-quantum
+form of an identity- or device-signed statement: an ECDSA P-256 signature
+and an ML-DSA-65 (FIPS 204) signature by one signer over the same bytes,
+both of which must verify.
+
+```
+u8 2 | 64-byte ECDSA P-256 r ‖ s | 3309-byte ML-DSA-65 signature
+```
+
+- Both halves sign `M' = label "v2 <kind> hybrid signature" | statement`,
+  where `<kind>` names the statement as in version 1 (`device list`,
+  `contacts list`, …). The ECDSA half is P-256 / SHA-256 as IEEE P1363
+  `r ‖ s`; the ML-DSA half is pure `ML-DSA.Sign` with the FIPS 204 context
+  string `OpenZCAD E2EE hybrid`.
+- A version 1 statement signature is `u8 1 | r ‖ s` over
+  `label "v1 <kind> signature" | statement`. The labels differ, so the ECDSA
+  half stripped from a hybrid signature is not a version 1 signature over
+  the same statement, and a version 1 `r ‖ s` grafted into a hybrid
+  signature fails.
+- `verifyHybrid` returns true only when both halves verify, so a signature
+  holds while either ECDSA P-256 or ML-DSA-65 holds. It refuses any version
+  byte but 2, a version 1 signature included (`unsupported-version`), and a
+  signature that is not exactly 3374 bytes (`malformed`); the version 1
+  verifiers refuse a hybrid signature as an unknown version, unchanged.
+- The signer is a pair: a P-256 ECDSA private key (a `CryptoKey`, or an
+  external host key as elsewhere) and an ML-DSA-65 private key, stored and
+  handled as its 32-byte seed ξ (`ML-DSA.KeyGen_internal`), from which the
+  signing key is expanded for each signature and then wiped. The verifier
+  takes both public keys: the 65-byte P-256 key (raw or imported) and the
+  1952-byte ML-DSA-65 key from `generateMlDsa65KeyPair` or
+  `mlDsa65PublicKey(seed)`. An ML-DSA public key of the wrong size is
+  `malformed`.
+- Signing is hedged: each ML-DSA signature draws 32 fresh random bytes
+  (`rnd`), as does WebCrypto's ECDSA.
+
+The account-scoped kinds have hybrid forms in the library (Post-quantum
+account records and Contacts lists, below), but no application code signs
+or verifies one yet: every caller still uses version 1, and project-scoped
+kinds stay version 1. Until the application adopts them they are exported
+from `@openzcad/crypto/post-quantum`, not the package index, so the web app
+does not bundle ML-DSA before it uses it. The ML-DSA implementation is the
+same
+pure-JavaScript, not independently audited `@noble/post-quantum` release
+as ML-KEM, and does not claim constant-time execution; the hybrid form is
+what keeps a flaw there from forging a signature on its own.
+
 ### Version log
 
 An autosave overwrites the previous envelope, so a browser cannot walk the
@@ -287,11 +341,12 @@ roster and epochs.
 
 ## Key wrapping
 
-| Format       | Bytes                                                                  | Key                                                                                         | Binding                                       |
-| ------------ | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| Wrap 2 (KW)  | `u8 2 \| 40-byte AES-KW output`                                        | AES-256-KW, KEK = HKDF-SHA256(parent key, empty salt, `v1 kw <purpose>` ‖ context)          | context in the KEK; RFC 3394 integrity        |
-| Wrap 1 (GCM) | `u8 1 \| 12-byte random IV \| ciphertext+tag`                          | AES-256-GCM, KEK = HKDF-SHA256(parent key, empty salt, `v1 wrap <purpose>`)                 | AAD `u8 1 \| context`                         |
-| Seal 1       | `u8 1 \| 65-byte ephemeral public key \| 12-byte IV \| ciphertext+tag` | HKDF-SHA256(ECDH(ephemeral, recipient), ephemeral key ‖ recipient key, `v1 seal <purpose>`) | AAD `u8 1 \| ephemeral public key \| context` |
+| Format       | Bytes                                                                                                     | Key                                                                                                                                                                             | Binding                                                            |
+| ------------ | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Wrap 2 (KW)  | `u8 2 \| 40-byte AES-KW output`                                                                           | AES-256-KW, KEK = HKDF-SHA256(parent key, empty salt, `v1 kw <purpose>` ‖ context)                                                                                              | context in the KEK; RFC 3394 integrity                             |
+| Wrap 1 (GCM) | `u8 1 \| 12-byte random IV \| ciphertext+tag`                                                             | AES-256-GCM, KEK = HKDF-SHA256(parent key, empty salt, `v1 wrap <purpose>`)                                                                                                     | AAD `u8 1 \| context`                                              |
+| Seal 1       | `u8 1 \| 65-byte ephemeral public key \| 12-byte IV \| ciphertext+tag`                                    | HKDF-SHA256(ECDH(ephemeral, recipient), ephemeral key ‖ recipient key, `v1 seal <purpose>`)                                                                                     | AAD `u8 1 \| ephemeral public key \| context`                      |
+| Seal 2       | `u8 2 \| 65-byte ephemeral public key \| 1088-byte ML-KEM-768 ciphertext \| 12-byte IV \| ciphertext+tag` | HKDF-SHA256(ECDH(ephemeral, recipient) ‖ ML-KEM-768 shared secret, ephemeral key ‖ recipient ECDH key ‖ SHA-256(recipient ML-KEM key) ‖ ML-KEM ciphertext, `v2 seal <purpose>`) | AAD `u8 2 \| ephemeral public key \| ML-KEM ciphertext \| context` |
 
 Symmetric 32-byte keys are wrapped with AES-KW, which takes no nonce. The
 context is bound by deriving the KEK from it, so a wrap opens only for the
@@ -307,7 +362,9 @@ UTF-8 string and type 2 a u64.
 | ------------------------ | ------ | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `account-key`            | Seal   | userId, method, unlockId                  | sealed to each certified unlock target: device unlock key, recovery-key or passkey target; or to a device being approved |
 | `identity-key`           | Seal   | userId, method, unlockId                  | sealed to the recovery-key or a passkey target only (PKCS #8 bytes)                                                      |
+| `identity-pq-key`        | Seal 2 | userId, method, unlockId                  | Seal 2 only, to the recovery-key or a passkey target only: the identity's 32-byte ML-DSA-65 seed                         |
 | `unlock-target-key`      | GCM    | userId, method, unlockId, identityKeyHash | a target's private half (PKCS #8) under its secret: the recovery key or a passkey PRF output                             |
+| `unlock-target-key` v2   | GCM    | version 1's, plus three hashes (below)    | a migrated target's ML-KEM-768 seed and ECDH private half under its secret (below)                                       |
 | `encryption-private-key` | GCM    | userId, keyId                             | account key (PKCS #8 bytes)                                                                                              |
 | `project-key`            | KW     | userId, projectId, keyEpoch               | sealed to a member; then the member's account key                                                                        |
 | `version-key`            | KW     | projectId, keyEpoch, kind, versionId      | project key                                                                                                              |
@@ -341,6 +398,67 @@ half is wrapped under the method's secret as `unlock-target-key`, whose
 context binds the identity key hash, so a server cannot pair a genuine
 target with an identity of its own.
 
+Seal 2 (`sealKeyV2`, `openSealedKeyV2`) is the hybrid post-quantum seal for
+`account-key`, `identity-key`, and `identity-pq-key` (`SealV2Context`).
+Project keys use Seal 1 during stage (b). A project-key context passed to
+Seal 2 is refused with `invalid-argument`. Its
+recipient has two key pairs: a P-256 ECDH pair, as for Seal 1, and an
+ML-KEM-768 (FIPS 203) pair from `generateMlKem768KeyPair`. The ML-KEM
+private key is stored and handled as its 64-byte seed `d ‖ z`
+(`ML-KEM.KeyGen_internal`), from which the decapsulation key is expanded
+for each use; `mlKem768PublicKey(seed)` recomputes the 1184-byte public
+key. Sealing takes both public keys; opening takes the ECDH private key (a
+`CryptoKey` or an external host key, as for Seal 1), the seed and both
+public keys, and refuses an ML-KEM public key the seed does not produce
+(`invalid-argument`). An ML-KEM public key of the wrong size, or one that
+fails FIPS 203's modulus check, is `malformed`. A record is at most 1088
+bytes longer than Seal 1's limit. A reader picks the opener from the
+version byte: `openSealedKey` refuses a Seal 2 as an unknown version
+(`unsupported-version`, unchanged), and `openSealedKeyV2` refuses a Seal 1
+as a known format given to the wrong reader (`malformed`). No application
+code writes Seal 2 yet; it is a library primitive awaiting ADR-024's hybrid
+amendment. Until then it is exported from `@openzcad/crypto/post-quantum`,
+not the package index, so the web app does not bundle ML-KEM before it
+uses it.
+
+### Post-quantum switch formats
+
+ADR-024's per-account switch (stage (b), proposed) adds two wrap contexts
+and one check, exported from `@openzcad/crypto/post-quantum`. No
+application code writes them yet. Every earlier purpose encodes and wraps
+byte for byte as before.
+
+- **`identity-pq-key`** is the identity's 32-byte ML-DSA-65 seed. It is
+  sealed with Seal 2 only, and only to the recovery-key or a passkey target
+  (its context schema has no device method). The secret is exactly 32
+  bytes. Seal 1 refuses the purpose on sealing and on opening, and
+  `wrapKey` and `unwrapKey` refuse it too (`invalid-argument`).
+- **`unlock-target-key` version 2** wraps a migrated credential's target
+  under the credential's secret. Its context is version 1's plus
+  `version = 2` (a u32 field), `identityMlDsaKeyHash` (the SHA-256 of the
+  identity's ML-DSA-65 public key, as the floor entry certifies it) and
+  `floorEntryHash` (the floor entry's `deviceListEntryHash`). In version 2
+  all three hashes must be 64 lowercase hex digits. A context without
+  `version` is version 1, encoded as before; `version` with any value but
+  2, or on any other purpose, is `invalid-argument`.
+  - The record is Wrap 1 (AES-256-GCM, KEK label `v1 wrap
+unlock-target-key`, as for version 1). Its plaintext is
+    `64-byte ML-KEM-768 seed | PKCS #8 ECDH private key`.
+    `wrapUnlockTargetKeyV2` and `unwrapUnlockTargetKeyV2` build and split
+    it. A raw wrap under a version 2 context must carry more than 64 bytes.
+  - The field sets differ, so the AAD differs: a version 1 wrap does not
+    open under a version 2 context or the reverse, and a wrap made after
+    one floor does not open with another floor entry hash or another
+    identity ML-DSA key hash (`authentication-failed`).
+- **The historical unlock's key check.** `checkHistoricalAccountKey(K₁,
+commitment)` checks an account key opened from an un-migrated
+  credential's retained Seal 1 record against the `accountKeyCommitment`
+  of the last entry before the floor. The caller finds that entry in the
+  verified chain; it is not the current head, whose commitment is K₂'s.
+  A mismatch is `authentication-failed`: anyone can seal to a target's
+  public key, so a key the signed entry does not commit to is not the
+  account's. Passing the check makes K₁ historical, never current.
+
 `wrapShareSnapshotKey` wraps a share snapshot's fresh version key twice:
 under the project key for members (`version-key`, kind `share-snapshot`) and
 under the share key for link visitors. Both wraps bind the snapshot's key
@@ -357,6 +475,21 @@ HKDF keys, so a device key in IndexedDB never exposes its bytes. The passkey
 PRF input is `passkeyPrfInput()`, a fresh copy on each call.
 
 ### Security notes
+
+- **Seal 2 is a hybrid: it holds while either half holds.** ECDH P-256
+  falls to a large quantum computer, and ML-KEM-768 is young. Seal 2's KEK
+  is HKDF-SHA256 over both shared secrets (ECDH first), so recovering the
+  key needs both: a quantum attacker who breaks ECDH still faces ML-KEM,
+  and a flaw in ML-KEM or its JavaScript implementation still leaves ECDH.
+  Every public input is bound: the ephemeral key, both recipient keys (the
+  ML-KEM key as its SHA-256) and the ML-KEM ciphertext form the HKDF salt,
+  and the ephemeral key, the ML-KEM ciphertext and the context are also in
+  the AAD, so neither half can be swapped, re-targeted or replayed. ML-KEM
+  decapsulation never fails: a tampered ciphertext yields the implicit-
+  rejection secret, and AES-GCM then refuses it (`authentication-failed`).
+  The ML-KEM implementation is pure JavaScript and does not claim
+  constant-time execution; its secret operations run only on the recipient's
+  own device, on keys that never leave it.
 
 - **AES-KW integrity does not rely on the engine.** Playwright's Windows
   WebKit build skips RFC 3394's integrity check: an AES-KW unwrap under the
@@ -497,6 +630,206 @@ decodes; an encoder uses v2 if any cutoff carries a head. `verifyRevocationCutof
 authenticates these slots with the same identity signature and device-list
 entry checks as the epoch fence.
 
+## Post-quantum account records
+
+ADR-024's stage (b) formats (Hybrid signatures; Per-account switch and the
+PQ floor; Per-credential migration), in `devices-pq.ts` and exported from
+`@openzcad/crypto/post-quantum` only, because they verify hybrid signatures
+and so reach ML-DSA. `devices.ts` stays in the index and imports nothing
+post-quantum; it only exposes its codec helpers and a chain-verification
+core (`verifyDeviceListChain`) internally. No application or Worker code
+calls these yet, and every existing format is unchanged.
+
+**Post-quantum public keys.** A device list certifies each post-quantum key
+by `pqPublicKeyHash` = `SHA-256(label "v1 <algorithm> public key hash" |
+key)`, the algorithm being `ML-DSA-65` (1952-byte keys) or `ML-KEM-768`
+(1184 bytes). The keys themselves are stored and served as content-addressed
+records, addressed by that hash:
+
+```
+"OZQ" | u8 1 | u8 algorithm (1 ML-DSA-65, 2 ML-KEM-768) | public key
+```
+
+`verifyPqPublicKeyRecord(record, { algorithm, keyHash })` returns the key
+only when the record is canonical, of that algorithm, and hashes to the
+certified value (`context-mismatch` otherwise); an ML-KEM key must pass the
+FIPS 203 modulus check (`malformed`).
+
+**Device-list version 4.** Hybrid signed by the identity pair (`v2 device
+list hybrid signature`), and a superset of versions 1–3:
+
+```
+"OZD" | u8 4 | u32 sequence | u8 (0|32) + previous entry hash | u8 length + user id
+| u8 length + realm (0 for none) | u64 issuedAt | u8 (0|32) + replaced identity key hash
+| 65-byte encryption key | 32-byte account key commitment | 32-byte identity ML-DSA key hash
+| u16 count + devices by id (u8 length + id, u8 length + label, 65-byte signing key,
+    65-byte unlock key, u64 addedAt, u8 0 pending | 1 + 32-byte ML-DSA key hash + 32-byte ML-KEM key hash)
+| u16 count + unlock targets by id (u8 kind, u8 length + id, 65-byte key, u64 addedAt,
+    u8 0 un-migrated | 1 + 32-byte ML-KEM key hash)
+| u16 count + revocations by kind, then id (u8 kind, u8 length + id, u8 length + replacement id, 0 for none)
+| u8 0, or 1 on the floor + (u8 0 empty contacts | 1 + u32 contacts sequence + 32-byte inner entry hash)
+    + u16 count + historical wraps by target id (u8 length + id, 32-byte record hash)
+```
+
+- The **PQ floor** is an identity's first version 4 entry, and only it
+  carries the floor fields. It names the contacts list's **inner** chain
+  head at the switch (sequence and inner entry hash, as pins name it; no
+  head means the list is empty) and one **historical wrap** per
+  un-migrated unlock target: `historicalWrapHash` =
+  `SHA-256(label "v1 historical wrap hash" | Seal 1 record)` of the
+  retained `account-key` record. The floor's previous entry is the last
+  pre-floor entry, whose account key commitment is K₁'s, so the wraps are
+  bound to it through the chain rather than by a separate field.
+- A **pending** device (flag 0) had not announced post-quantum keys at the
+  switch: it stays listed, and `certifiedPqDevice` refuses it as a signer
+  of new account-scoped data. An **un-migrated** target (flag 0) has only
+  the historical unlock. The recovery-key target is migrated in every
+  version 4 entry, since the switch requires it.
+- The encryption key stays in the format, although nothing uses it, so the
+  classical rule that it rotates with the account key keeps applying.
+- Encoders: `encodePqDeviceListEntry`, `signPqDeviceListEntry(identityPair,
+entry)`. The classical `encodeDeviceListEntry` refuses an entry carrying
+  version 4 fields rather than silently drop them, and the classical
+  decoder and `verifyDeviceList` refuse version 4 (`unsupported-version`),
+  so a client that predates the floor fails closed.
+- A version 4 device label may not start with U+FEFF: the UTF-8 decoder
+  strips a leading byte-order mark, so such an entry would sign bytes that
+  never decode canonically. The encoder refuses it (`invalid-argument`).
+- A version 4 entry at the 64-device, 16-target cap with 128-byte ids,
+  64-byte labels, 15 un-migrated targets and their historical wraps is
+  31 474 bytes, inside `MAX_DEVICE_LIST_ENTRY_BYTES` (32 KiB).
+- Both verifiers check every chain item's length before copying any of
+  them: an entry over `MAX_DEVICE_LIST_ENTRY_BYTES` or a signature over
+  4 KiB (above every signature version) is `limit-exceeded`. Each version's
+  exact signature length is checked when it is verified, so the classical
+  verifier still reports a hybrid signature as `unsupported-version`.
+
+**Verifying a switched list.** `verifyPqDeviceList(identityKey, chain, {
+pin?, realm?, marker?, identityMlDsaPublicKey?, replacement?,
+markedIdentityPin? })` applies every
+`verifyDeviceList` rule, verifies entries before the floor (versions 1–3)
+under version 1 signatures and every entry from the floor on under a hybrid
+signature, and adds:
+
+- version 4 never reverts to a classical entry, and its first entry is a
+  floor that rotates the account key; there is one floor per identity;
+- the identity's ML-DSA key hash is the same in every version 4 entry, and
+  the key passed must hash to it (`context-mismatch`; required once a
+  version 4 entry appears, `invalid-argument`);
+- a version 4 first entry (a new or replacement identity) is itself a
+  floor, with an empty contacts list and nothing pending or un-migrated;
+- a device or target first listed from the floor on carries post-quantum
+  keys; a pending device or un-migrated target may later gain them in
+  place (the returning device's new keys replace its pending row), and once
+  certified a post-quantum key never changes, never moves to another
+  device or target, and is never the identity's.
+
+A client whose pin predates the floor therefore checks its pin to the floor
+classically, then hybrid. The result carries `floor` (sequence, entry hash,
+contacts head, historical wraps and the pre-floor entry), each device's
+`pq` hashes (null before the floor or while pending), the certified identity
+ML-DSA key, and the `marker` to persist.
+
+**Anti-downgrade marker.** `PqFloorMarker` is `{ userId, floorSequence,
+floorEntryHash, identityKeyHash, identityMlDsaKeyHash }`, kept apart from the
+pin and keyed by user. `checkPqFloorMarker(list, marker)` refuses, with
+`chain-broken`, a list of the marked identity that does not contain that
+floor by sequence and hash with the same ML-DSA key, even when the pin was
+lost, and a list of any other identity. It returns the marker to keep.
+
+An identity change under a marker needs proof, or a server could replay a
+retired identity's authentic chain (itself starting at a floor) to a
+browser that kept the marker but lost its pin.
+`checkPqIdentityReplacement(list, { marker, pin? }, replacement?)` (and
+the `replacement` and `markedIdentityPin` options, applied with `marker`)
+accepts a list of another identity only with `PqIdentityReplacement`
+`{ transition, signer, previousList? }`: a version 2 identity transition,
+verified by `verifyIdentityTransitionForFloor` against the marker, that
+names the list's identity key, its ML-DSA key hash and its first entry's
+hash, which must be a floor. It is signed by the marked identity pair, or
+by a device that is live with certified post-quantum keys at the head of
+the marked identity's list. `previousList` (`PqPreviousDeviceList`)
+carries that list as raw signed data, `{ identityKey,
+identityMlDsaPublicKey, chain }`, never a verified result: the check
+verifies it itself with `verifyPqDeviceList`, through the trusted pin and
+under the marker (the same user, identity key hash, ML-DSA key hash and
+floor), and reads the signer's status only from that result. The marker says nothing about freshness, so
+without the pin a server could show the prefix ending at the floor, before
+the entry that revoked the signing device. A device-signed transition with
+no pin is therefore refused, and the user re-verifies the account out of
+band; a transition by the marked identity pair needs neither list nor pin.
+Anything else is `chain-broken`; for the marked identity it is
+`checkPqFloorMarker`.
+
+Trusted and untrusted inputs stay apart. The marker and the pin
+(`PqMarkedIdentityState`, or `marker` and `markedIdentityPin`) are this
+client's own persisted state; the proof is untrusted, usually from the
+server, and carries no pin (a `pin` field on it is ignored). The proof is
+read once, before the first await: its transition statement (1 KiB),
+signature (4 KiB), keys (65 and 1952 bytes) and previous list (the
+device-list entry, count and size limits) are checked against fixed
+ceilings and then copied. It is decoded and checked only on an identity
+change, so a proof that cannot be read (a throwing getter, wrong types, an
+oversized field) never affects a list of the marked identity; on an
+identity change it is refused (`limit-exceeded` for an oversized
+transition or signature, `malformed` for a key, `invalid-argument` for
+wrong types, otherwise `chain-broken`).
+
+**Historical unlock.** `verifyHistoricalWrap(list, targetId, record)` checks
+a fetched Seal 1 record against the historical wrap the floor names for a
+still live, un-migrated target and returns the pre-floor entry's account key
+commitment, which the opened K₁ must match (not the head's).
+
+**PQ key announcement** (classical by design, version 1 signature by the
+device's existing ECDSA key, `v1 PQ key announcement signature`):
+
+```
+"OZP" | u8 1 | u8 length + user id | 32-byte identity key hash | u8 length + device id
+| 32-byte device signing key hash | 32-byte ML-DSA key hash | 32-byte ML-KEM key hash | u64 issuedAt
+```
+
+`verifyPqKeyAnnouncement(signed, list)` requires a live device with that id
+and signing key, and refuses any announcement once the list has a floor
+(`context-mismatch`): after the switch a pending device upgrades only
+through approval or its own unlock, both hybrid, so a classical signature
+never chooses keys for new data. It carries no ML-DSA proof of possession;
+the ADR makes the announcement classical.
+
+**Hybrid forms of the account-scoped statements**, and the floor rule that
+decides which form a reader accepts (version 1 only for data the floor does
+not predate):
+
+| Statement                       | Hybrid form                                                                                                                                                                                                                                    | Verifier and rule                                                                                                                                                                                                                                                                                                                         |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| device-list entry               | version 4, above                                                                                                                                                                                                                               | `verifyPqDeviceList`: classical before the floor, hybrid from it                                                                                                                                                                                                                                                                          |
+| identity transition (`"OZT"`)   | version 2: version 1's fields, then `32-byte new identity ML-DSA key hash \| 32-byte signer ML-DSA key hash`; signed by the old identity pair or a device pair it certified                                                                    | `verifyIdentityTransitionForFloor(signed, signerKeys, oldMarker)`: version 1 only when the old identity never switched, version 2 only when it did; an identity signer must be the marked pair                                                                                                                                            |
+| device approval grant (`"OZG"`) | version 3: version 2's fields with `pk_new` version 2 (`deviceKeysHashV2`), then `u32 floor sequence \| 32-byte floor entry hash \| 32-byte identity ML-DSA key hash \| 32-byte approver ML-DSA key hash`; signed by the approving device pair | `verifyDeviceApprovalGrantForFloor(signed, approverKeys, { marker, exchange, deviceKeysHash })`: version 3 after a hybrid exchange, versions 1–2 after a classical one; versions 1–2 also refused when the receiving device has a marker; a version 3 grant for the marked identity must carry the marked floor; `pqFloorMarkerFromGrant` |
+| revocation cutoffs (`"OZR"`)    | the same statement bytes under a hybrid signature by the identity pair                                                                                                                                                                         | `verifyRevocationCutoffsForFloor(signed, list, expected)`: hybrid once the list has a floor; version 1 only for cutoffs naming an entry before the floor                                                                                                                                                                                  |
+
+`pk_new` version 2 is `SHA-256(label "v2 device keys hash" |
+publicKeyHash(signing key, unlock key) | pqPublicKeyHash(ML-DSA key) |
+pqPublicKeyHash(ML-KEM key))`, so the comparison code covers all four keys
+and its post-quantum parts are the hashes the list certifies. A version 3
+grant's floor is at or before its head. Version 1 after the floor is
+`authentication-failed`; a hybrid statement without a floor has no
+certified ML-DSA key and is `context-mismatch`; a hybrid signature where a
+version 1 one is due, or the reverse, is `unsupported-version`. The grant
+version must match the approval exchange the device ran, marker or not:
+after an exchange whose comparison code committed to all four keys
+(`exchange: 'hybrid'`, `pk_new` version 2) a classical grant is
+`authentication-failed`, and after a classical one a version 3 grant is
+`context-mismatch`; the grant must name the exchange's `deviceKeysHash`.
+A device that is approved fresh through a classical exchange has no
+marker, so it cannot tell a classical grant from a downgrade: that is the
+ADR's first-sight limit, narrowed by the comparison code.
+
+Project-scoped kinds (group resets, MLS statements, share links,
+invitations, envelopes and the version log) stay version 1 and are
+untouched. Hybrid contacts lists and the `unlock-target-key` version 2
+context are described with their formats; still to come in stage (b):
+Seal-2-only delivery, the Worker's validators and the application's
+switch.
+
 ## Contacts lists
 
 A user's verified pins for other people's keys (ADR-024, Version integrity)
@@ -531,6 +864,59 @@ checking an append to stored, previously verified entries. It still checks
 canonical entries, linkage and transitions across the full chain. A browser
 must use the default zero for a server-provided chain; a positive index does
 not authenticate an untrusted prefix.
+
+### Hybrid contacts lists after the PQ floor
+
+After an account's post-quantum floor (ADR-024, Per-account switch and the
+PQ floor), every new contacts entry and sealed contacts record carries a
+hybrid signature by the identity pair (Hybrid signatures, above), with kind
+`contacts list` or `sealed contacts list`. The functions are
+`signContactsEntryHybrid`, `signSealedContactsRecordHybrid` and
+`sealContactsEntriesHybrid`.
+
+- **Only the signature changes.** The entry and record layouts, their
+  version bytes, `contactsEntryHash`, `sealedContactsRecordHash`, every pin
+  and the device-approval contacts head are unchanged. The signature's
+  version byte is the new form, and the hybrid label keeps a stripped ECDSA
+  half from passing as version 1. A version 1 reader refuses a hybrid
+  signature as an unknown version (`unsupported-version`), so an
+  out-of-date client fails closed.
+- **The floor binding.** `ContactsFloor` is `{ head: { sequence,
+innerEntryHash } | null }`. It names the head of the inner entry chain
+  at the switch, not a sealed record, so a reseal keeps it valid.
+  `contactsFloorOf(list)` gives it for a verified list, or for no list.
+- **Verification.** `verifyContactsListHybrid`,
+  `verifySealedContactsChainHybrid` and `verifySealedContactsListHybrid`
+  take both identity public keys and the floor.
+  - Entries and records up to and including the floor's head may carry a
+    version 1 or a hybrid signature. Every later one must be hybrid. A
+    version 1 signature there is `authentication-failed`, since it is
+    exactly what a forger of ECDSA alone could write. An unknown version
+    is `unsupported-version`.
+  - A sealed record's sequence is its entry's, so the Worker applies the
+    same rule to records it cannot open. The rule, and each signature's
+    exact length for its version, also apply to the prefix that
+    `signaturesFrom` skips, so a list a store accepts is one a full read
+    accepts too.
+  - The list must contain the floor's head. A list that ends before it, or
+    whose entry at that sequence has another hash, is `chain-broken`.
+    Without the account key, `verifySealedContactsChainHybrid` checks only
+    that the chain reaches the head's sequence; the Worker's fence checks
+    the stored head record instead.
+  - The identity ML-DSA key is the one the floor entry certifies by hash;
+    the caller checks it against that hash.
+- **An empty list at the floor** (`{ head: null }`) means nothing predates
+  it: every entry, from sequence 0, must be hybrid. `contactsFloorEntryCount`
+  gives the row count the floor append is fenced on: the head's
+  `sequence + 1`, or 0 for an empty list.
+- **Resealing.** A reseal after the floor (`sealContactsEntriesHybrid` with
+  `previous: null` and every entry) writes hybrid records throughout,
+  pre-floor positions included, and keeps verifying against the same floor
+  and pin. A list whose pre-floor records were resealed with version 1
+  signatures before the switch also verifies.
+- These verifiers are for switched accounts only, so the floor is required
+  (`invalid-argument` without one). An account without a floor keeps the
+  version 1 verifiers.
 
 ## MLS authority manifests and account trust
 
@@ -698,7 +1084,50 @@ checked by raw WebCrypto, a version 2 document body, and the `share-key` and
 recorded signature. It also re-derives the nonce layout, both envelope classes, the content
 blob hash, the wrap and the epoch binding with raw WebCrypto. A
 change to a vector is a format change and needs a new version byte.
-`fuzz.test.ts` mutates valid inputs, version log records, contacts entries,
+`vectors.test.ts` also pins a Seal 2 record (fixed ephemeral key, ML-KEM
+seed, ML-KEM randomness and IV) and opens it with raw WebCrypto and the
+FIPS 203 functions. `ml-kem.test.ts` checks the ML-KEM-768 dependency
+against NIST ACVP known answers (key generation from the seed,
+encapsulation with fixed randomness, decapsulation including implicit
+rejection, and the encapsulation-key check), trimmed from the ACVP-Server
+`ML-KEM-keyGen-FIPS203` and `ML-KEM-encapDecap-FIPS203` files into
+`ml-kem-768-acvp.json`. `vectors.test.ts` pins a hybrid signature too (a
+recorded ECDSA half by the fixed identity key, and the ML-DSA half for a
+fixed seed and signing randomness) and checks both halves with raw
+WebCrypto and the FIPS 204 functions. `ml-dsa.test.ts` checks the ML-DSA-65
+dependency against NIST ACVP known answers (key generation from the seed,
+deterministic and hedged signing through the internal and the pure
+interface with a context string, and verification of valid and modified
+signatures), trimmed from the ACVP-Server `ML-DSA-keyGen-FIPS204`,
+`ML-DSA-sigGen-FIPS204` and `ML-DSA-sigVer-FIPS204` files into
+`ml-dsa-65-acvp.json`.
+`vectors.test.ts` also pins the post-quantum account records: key hashes
+and a key record, a version 4 floor entry re-derived field by field, a
+version 4 genesis verified under a hybrid signature by the fixed identity
+pair, a PQ key announcement, a version 2 identity transition, `pk_new`
+version 2 and a version 3 approval grant. `devices-pq.test.ts` covers their
+round trips and refusals (version 1 after the floor, a stripped or altered
+half, the wrong signer pair, a missing or uncertified post-quantum key, a
+list that does not extend the floor, a marker without a pin, a replacement
+genesis that is not version 4, an identity change without a verified
+transition or with a forged, foreign or mismatched one, a device-signed
+transition without a pin or with a list that stops before the signer's
+revocation, a pin on the untrusted proof, an oversized, detached or
+unreadable replacement proof, a replay of a retired identity, a grant that does not match its exchange, a pending
+signer, an oversized entry or signature, a label starting with a
+byte-order mark) and the entry size at the device and target cap.
+`vectors.test.ts` also pins a hybrid contacts entry (the contacts v1 vector
+entry, unchanged, with a recorded ECDSA half and a fixed ML-DSA half, both
+checked with raw WebCrypto and the FIPS 204 functions), the canonical
+`identity-pq-key` and `unlock-target-key` version 2 contexts (computed
+from the documented layout in Python), a fixed `unlock-target-key` version
+2 wrap opened with raw WebCrypto, and a fixed Seal 2 of an identity ML-DSA
+seed re-opened from raw WebCrypto and the FIPS 203 functions.
+`fuzz.test.ts` mutates valid inputs, hybrid signatures and their public
+keys, version 4 entries and switched lists, post-quantum key records and
+the new statements, hybrid contacts lists under a floor,
+`unlock-target-key` version 2 wraps and `identity-pq-key` seals, version
+log records, contacts entries,
 share-link statements and bodies (version 2 included) and invitation
 statements, and requires every parser to fail only with `E2eeError`. Functions that inject keys or randomness (`…With`,
 `envelopeKeyFromBytes`) are test-only and are not exported from the package
@@ -712,9 +1141,9 @@ project envelopes and content blobs over many chunks (one-shot, incremental
 writer and reader, and streams, with and without gzip), tampering, truncation
 and a gzip bomb; AES-KW and AES-GCM wraps, including a PKCS #8 private key
 and a non-extractable unlock key, and the refusals of every AES-KW purpose;
-sealing and opening; project-envelope, version-chain, device-list,
-approval-grant and identity-transition signatures; the project data formats
-(`project-info` and `key-archive` envelopes with their bodies, the epoch
+sealing and opening, Seal 1 and the hybrid Seal 2; project-envelope,
+version-chain, device-list, approval-grant and identity-transition
+signatures, and hybrid signatures; the project data formats (`project-info` and `key-archive` envelopes with their bodies, the epoch
 binding, the document body's revision hashes, the `rejoin-psk`,
 `archived-project-key` and `previous-account-key` wraps, and
 `verifyVersionLog` and `verifyAuthoredLogRecord` with their refusals); the

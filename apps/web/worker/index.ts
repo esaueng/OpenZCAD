@@ -113,6 +113,7 @@ import {
 import {
   ArtifactQuotaError,
   ArtifactStorageError,
+  UploadSessionExpiredError,
   assertPlaintextProject,
   assertShareableProject,
   DocumentTooLargeError,
@@ -209,6 +210,8 @@ import {
   refreshDesktopAuthorization,
   purgeExpiredAuthRows,
   startDesktopAuthorization,
+  createIosAppAttestChallenge,
+  registerIosAppAttestKey,
   startEmailLogin,
   verifyEmailLogin
 } from './auth';
@@ -345,6 +348,11 @@ const MAX_ARTIFACT_BODY_BYTES = 25 * 1024 * 1024;
  * get a cap sized to that rather than to a project document.
  */
 const MAX_AUTH_BODY_BYTES = 4 * 1024;
+/**
+ * An App Attest key attestation: two certificates and Apple's receipt, a
+ * few KiB as base64. Read only on its own route, never on sign-in start.
+ */
+const MAX_APP_ATTESTATION_BODY_BYTES = 16 * 1024;
 /**
  * A validated document read of a plaintext link grants that address, for
  * that link, a per-minute budget of asset and source reads sized to the
@@ -1737,7 +1745,62 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
           clientId: input.clientId,
           state: input.state,
           codeChallenge: input.codeChallenge,
-          approval: input.approval
+          approval: input.approval,
+          appAttest: input.appAttest
+        },
+        env
+      ),
+      201
+    );
+  }
+
+  // The iPhone and iPad app's App Attest (see `IOS_CLIENT_ID` in auth.ts):
+  // a one-time challenge, then a key attestation (once per key) or the
+  // assertion an `openzcad-ios` start carries.
+  if (
+    request.method === 'POST' &&
+    pathname === '/api/auth/desktop/attest/challenge'
+  ) {
+    await enforcePublicRequestRateLimit(
+      request,
+      env,
+      'ios-attest-challenge',
+      'DESKTOP_START_LIMITER'
+    );
+    const payload = await readJsonBody(request, MAX_AUTH_BODY_BYTES);
+    const input =
+      payload && typeof payload === 'object'
+        ? (payload as Record<string, unknown>)
+        : {};
+    return json(
+      await createIosAppAttestChallenge(
+        request,
+        { clientId: input.clientId },
+        env
+      ),
+      201
+    );
+  }
+
+  if (request.method === 'POST' && pathname === '/api/auth/desktop/attest') {
+    await enforcePublicRequestRateLimit(
+      request,
+      env,
+      'ios-attest-register',
+      'DESKTOP_START_LIMITER'
+    );
+    const payload = await readJsonBody(request, MAX_APP_ATTESTATION_BODY_BYTES);
+    const input =
+      payload && typeof payload === 'object'
+        ? (payload as Record<string, unknown>)
+        : {};
+    return json(
+      await registerIosAppAttestKey(
+        {
+          clientId: input.clientId,
+          keyId: input.keyId,
+          challenge: input.challenge,
+          attestation: input.attestation
         },
         env
       ),
@@ -3966,7 +4029,15 @@ async function dispatchApiRequest(
       );
     }
     if (error instanceof ArtifactStorageError) {
-      return json({ error: error.message }, 503);
+      return json(
+        {
+          error: error.message,
+          ...(error instanceof UploadSessionExpiredError
+            ? { code: error.code }
+            : {})
+        },
+        503
+      );
     }
     if (error instanceof ProjectObjectStorageError) {
       console.error(
