@@ -8,13 +8,16 @@ import type {
 import type * as KeysModule from '../lib/e2ee/accountKeys';
 
 const advance = vi.hoisted(() => vi.fn());
+const credentialOnly = vi.hoisted(() => vi.fn(() => false));
 vi.mock('../lib/e2ee/accountKeys', async (original) => ({
   ...(await original<typeof KeysModule>()),
-  advanceApprovalAsNewDevice: advance
+  advanceApprovalAsNewDevice: advance,
+  unlockedByCredentialOnly: credentialOnly
 }));
 const { EncryptionFlowError, isPqPendingDevice, needsPqCredentialUnlock } =
   await import('../lib/e2ee/accountKeys');
 const {
+  CREDENTIAL_EACH_TIME_TEXT,
   EnrollPanel,
   PQ_PENDING_DEVICE_TEXT,
   statusLine,
@@ -249,5 +252,31 @@ describe('a device that cannot open Seal 2 itself (#2619 re-check 1)', () => {
       screen.getByRole('button', { name: 'Enter recovery key' })
     ).toBeVisible();
     expect(needsPqCredentialUnlock({ ...account, unlocked: true })).toBe(false);
+  });
+});
+
+describe('a device a credential unlocked for this page (#2619 final note)', () => {
+  const account = {
+    userId: 'user_alice',
+    device: { deviceId: 'dev_mac', label: 'Mac' },
+    deviceStatus: 'certified',
+    unlocked: true,
+    historical: null,
+    unlockError: null,
+    list: { floor: { sequence: 4 }, devices: [{ deviceId: 'dev_mac' }] }
+  } as unknown as AccountView;
+
+  it('keeps a quiet hint that the next load asks for the credential again', () => {
+    credentialOnly.mockReturnValue(true);
+    const line = statusLine(account, false, true);
+    expect(line.tone).toBe('good');
+    expect(line.text).toContain(CREDENTIAL_EACH_TIME_TEXT);
+  });
+
+  it('says nothing more once the device opens its keys itself', () => {
+    credentialOnly.mockReturnValue(false);
+    const line = statusLine(account, false, true);
+    expect(line.tone).toBe('good');
+    expect(line.text).not.toContain(CREDENTIAL_EACH_TIME_TEXT);
   });
 });

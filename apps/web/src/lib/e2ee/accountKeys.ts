@@ -881,7 +881,8 @@ async function rememberAccountKey(
   list: VerifiedDeviceList,
   wraps: readonly E2eeWrapRecord[],
   accountKey: Bytes,
-  requireCurrent: () => void
+  requireCurrent: () => void,
+  byCredential = false
 ): Promise<void> {
   const commitment = await accountKeyCommitment(accountKey);
   if (!sameBytes(commitment, list.head.accountKeyCommitment)) {
@@ -917,7 +918,8 @@ async function rememberAccountKey(
       generation,
       commitment: toHex(commitment),
       accountKey,
-      encryptionPrivateKey
+      encryptionPrivateKey,
+      ...(byCredential ? { byCredential: true as const } : {})
     });
   } finally {
     pkcs8.fill(0);
@@ -1222,6 +1224,21 @@ export function needsPqCredentialUnlock(
   if (!device || !(account.list as { readonly floor?: unknown }).floor)
     return false;
   return account.list.devices.some((d) => d.deviceId === device.deviceId);
+}
+
+/**
+ * This page holds the account key only because a credential opened it
+ * (`needsPqCredentialUnlock`): the device still cannot open it by itself, so
+ * its next page load asks for the passkey or recovery key again.
+ */
+export function unlockedByCredentialOnly(
+  account: Pick<AccountView, 'userId' | 'unlocked' | 'deviceStatus'>
+): boolean {
+  return (
+    account.unlocked &&
+    account.deviceStatus === 'certified' &&
+    unlockedAccount(account.userId)?.byCredential === true
+  );
 }
 
 /**
@@ -1982,7 +1999,8 @@ async function enrollWithUnlockMethodLocked(
               account.list,
               account.wraps,
               accountKey,
-              () => requireActiveKeyContext(ctx)
+              () => requireActiveKeyContext(ctx),
+              true
             )
         );
       } catch (error) {

@@ -29,6 +29,7 @@ import {
   isPqPendingDevice,
   loadEncryption,
   needsPqCredentialUnlock,
+  unlockedByCredentialOnly,
   removeDevice,
   removeDevices,
   removePasskey,
@@ -459,6 +460,10 @@ interface StatusLine {
 
 /** Where this device stands, in one headline and one sentence (plan §4.6). */
 /** A pending device after the switch (ADR-024, Offline and un-upgraded devices). */
+/** Quiet: unlocked for this page by a credential the device needs each load. */
+export const CREDENTIAL_EACH_TIME_TEXT =
+  'This device needs your passkey or recovery key each time it opens.';
+
 export const PQ_PENDING_DEVICE_TEXT =
   'This device was away when your account switched to post-quantum protection. Unlock it with your recovery key or a passkey added since to upgrade it here.';
 
@@ -514,7 +519,9 @@ export function statusLine(
             tone: 'good',
             icon: <ShieldCheck size={18} />,
             title: 'Encryption is on',
-            text: `${label} encrypts your cloud projects before they leave it, and can open the ones you already encrypted.`
+            text: unlockedByCredentialOnly(account)
+              ? `${label} encrypts your cloud projects before they leave it, and can open the ones you already encrypted. ${CREDENTIAL_EACH_TIME_TEXT}`
+              : `${label} encrypts your cloud projects before they leave it, and can open the ones you already encrypted.`
           };
     case 'approved':
       return warning(

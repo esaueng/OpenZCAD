@@ -56,6 +56,7 @@ import {
   isPqPendingDevice,
   loadEncryption,
   needsPqCredentialUnlock,
+  unlockedByCredentialOnly,
   lockAccount,
   removePasskey,
   requestApproval,
@@ -2464,6 +2465,7 @@ describe('a device that cannot open Seal 2 itself, after the switch (#2619 re-ch
     expect(keychain.calls.createPq).toBe(0);
     expect(await mac.pqKeys!.loadKeys(USER)).toBeNull();
     expect(isPqPendingDevice(after)).toBe(true);
+    expect(unlockedByCredentialOnly(after)).toBe(true);
   });
 
   it('a Keychain Mac left pending unlocks K₂ with a migrated passkey', async () => {
@@ -2502,5 +2504,17 @@ describe('a device that cannot open Seal 2 itself, after the switch (#2619 re-ch
     );
     expect(after.unlocked).toBe(true);
     expect(f.srv.appends).toHaveLength(appends);
+    // Settings keeps saying the next load asks again (#2619 final note).
+    expect(unlockedByCredentialOnly(after)).toBe(true);
+    lockAccount(USER);
+    expect(unlockedByCredentialOnly(after)).toBe(false);
+  });
+
+  it('a device that opens K₂ by itself is not credential-only (#2619 final note)', async () => {
+    const f = await fixture();
+    await commit(f);
+    const own = ready(await loadEncryption(f.laptop));
+    expect(own.unlocked).toBe(true);
+    expect(unlockedByCredentialOnly(own)).toBe(false);
   });
 });
