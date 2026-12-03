@@ -96,7 +96,6 @@ import {
   unwrapKey,
   verifyGroupReset,
   verifyProjectEnvelopeSignature,
-  verifyRevocationCutoffs,
   wrapKey,
   type ArchivedProjectKey,
   type GroupReset,
@@ -185,6 +184,7 @@ import {
 import { projectAuthorityStore } from './projectAuthorityStore';
 import { getKeySessionRevision } from './keySession';
 import { floorSequenceOf } from './pqFloorMarker';
+import { verifyCutoffsForList } from './revocationCutoffsForFloor';
 
 // --- API -------------------------------------------------------------------
 
@@ -1165,7 +1165,7 @@ export async function memberRevocationCutoffs(
     const verified: RevocationCutoffs[] = [];
     for (const record of statements) {
       if (record.userId !== list.userId) continue;
-      const value = await verifyRevocationCutoffs(
+      const value = await verifyCutoffsForList(
         {
           statement: bytes(record.statement),
           signature: bytes(record.signature)

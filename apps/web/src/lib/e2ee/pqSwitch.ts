@@ -35,6 +35,7 @@ import {
   accountKeyCommitment,
   accountKeySequence,
   accountKeySequences,
+  decodeDeviceListEntry,
   deviceListEntryHash,
   exportPrivateKey,
   exportPublicKey,
@@ -60,8 +61,11 @@ import {
   type VerifiedDeviceList
 } from '@openzcad/crypto';
 import {
+  IDENTITY_TRANSITION_VERSION_2,
   SEAL_VERSION_2,
   certifiedPqDevice,
+  decodeHybridIdentityTransition,
+  decodePqDeviceListEntry,
   checkHistoricalAccountKey,
   encodePqPublicKeyRecord,
   generateMlDsa65KeyPair,
@@ -84,6 +88,7 @@ import {
   type PqDeviceKeyHashes,
   type PqDeviceListEntry,
   type PqFloorMarker,
+  type PqIdentityReplacement,
   type PqKeyAlgorithm,
   type PqListedDevice,
   type PqUnlockTarget,
@@ -99,6 +104,8 @@ import type {
   E2eeAppendDeviceListRequest,
   E2eeConfigResponse,
   E2eeIdentityRecord,
+  E2eeReplacedIdentityRecord,
+  E2eeSignedStatementRecord,
   E2eeWrapInput,
   E2eeWrapPurpose,
   E2eeWrapRecord
@@ -309,7 +316,14 @@ export interface PqIdentityKeys {
   readonly keys: readonly PqPublicKeyRecordText[];
 }
 
-type PqIdentityRecord = E2eeIdentityRecord & { pq?: PqIdentityKeys };
+/**
+ * An identity record as the Worker answers it after migration 0075: beside
+ * a version 2 transition, `replaced` carries the replaced generation's full
+ * signed chain and stored PQ key records (`E2eeReplacedIdentityRecord`), so
+ * a marked client can find the signer's keys and check a device signer
+ * through its pin.
+ */
+export type PqIdentityRecord = E2eeIdentityRecord & { pq?: PqIdentityKeys };
 
 /** `POST /api/e2ee/device-list` with a version 4 entry. */
 export interface E2eePqDeviceListAppendRequest extends E2eeAppendDeviceListRequest {
@@ -520,7 +534,7 @@ function markerBytes(marker: StoredPqFloorMarker): PqFloorMarker {
   };
 }
 
-function markerText(marker: PqFloorMarker): StoredPqFloorMarker {
+export function markerText(marker: PqFloorMarker): StoredPqFloorMarker {
   return {
     userId: marker.userId,
     floorSequence: marker.floorSequence,
@@ -536,7 +550,7 @@ const isVersion4 = (entry: Uint8Array) => entry[3] === 4;
  * A stored PQ public key, checked against the certified hash: the server
  * serves keys, the list certifies them.
  */
-async function certifiedKey(
+export async function certifiedKey(
   keys: readonly PqPublicKeyRecordText[] | undefined,
   algorithm: PqKeyAlgorithm,
   keyHash: Uint8Array
@@ -556,6 +570,194 @@ async function certifiedKey(
 }
 
 /**
+ * The proof of an identity change a marked client needs (ADR-024,
+ * Anti-downgrade; `checkPqIdentityReplacement`), read from the record: its
+ * version 2 transition, the signer's keys from the replaced generation the
+ * record carries, and that generation's raw chain for a device signer.
+ * Untrusted throughout: the library checks every part. Undefined when the
+ * record carries no version 2 transition or no replaced generation, which
+ * the library then refuses.
+ */
+export async function identityReplacementProof(
+  record: PqIdentityRecord
+): Promise<PqIdentityReplacement | undefined> {
+  return replacementProofOf(
+    record.transition,
+    record.replaced,
+    record.generation
+  );
+}
+
+/**
+ * The proof that `transition` replaced the generation `replaced` with the
+ * later generation `generation`: one step of `identityReplacementProof`.
+ */
+async function replacementProofOf(
+  transition: E2eeSignedStatementRecord | null | undefined,
+  replaced: E2eeReplacedIdentityRecord | undefined,
+  generation: number
+): Promise<PqIdentityReplacement | undefined> {
+  if (!transition || !replaced) return undefined;
+  // The replaced generation is older than the one that names it.
+  if (replaced.generation >= generation) return undefined;
+  try {
+    const statement = fromBase64Url(transition.statement);
+    if (statement[3] !== IDENTITY_TRANSITION_VERSION_2) return undefined;
+    const named = decodeHybridIdentityTransition(statement);
+    const oldIdentityKey = fromBase64Url(replaced.identityKey);
+    const chain: SignedDeviceListEntry[] = replaced.entries.map((row) => ({
+      entry: fromBase64Url(row.entry),
+      signature: fromBase64Url(row.signature)
+    }));
+    const mlDsaPublicKey = await certifiedKey(
+      replaced.pqKeys,
+      'ML-DSA-65',
+      named.signerMlDsaKeyHash
+    );
+    const signed = {
+      statement,
+      signature: fromBase64Url(transition.signature)
+    };
+    if (named.signer === 'identity') {
+      return {
+        transition: signed,
+        signer: { ecdsaPublicKey: oldIdentityKey, mlDsaPublicKey }
+      };
+    }
+    // A device signer: its ECDSA key from the replaced chain (any entry
+    // that lists it; the library checks it is live at the head), and the
+    // chain itself, which the library verifies through this client's pin.
+    let signingKey: Uint8Array | undefined;
+    let identityMlDsaKeyHash: Uint8Array | undefined;
+    for (const { entry } of chain) {
+      const decoded = isVersion4(entry)
+        ? decodePqDeviceListEntry(entry)
+        : decodeDeviceListEntry(entry);
+      if (isVersion4(entry)) {
+        identityMlDsaKeyHash ??= (decoded as PqDeviceListEntry)
+          .identityMlDsaKeyHash;
+      }
+      for (const device of decoded.devices) {
+        if (
+          !signingKey &&
+          sameBytes(await publicKeyHash(device.signingKey), named.signerKeyHash)
+        ) {
+          signingKey = device.signingKey;
+        }
+      }
+    }
+    if (!signingKey || !identityMlDsaKeyHash) return undefined;
+    return {
+      transition: signed,
+      signer: { ecdsaPublicKey: signingKey, mlDsaPublicKey },
+      previousList: {
+        identityKey: oldIdentityKey,
+        identityMlDsaPublicKey: await certifiedKey(
+          replaced.pqKeys,
+          'ML-DSA-65',
+          identityMlDsaKeyHash
+        ),
+        chain
+      }
+    };
+  } catch (error) {
+    if (isMissingRecord(error)) throw replacedRecordMissing();
+    return undefined;
+  }
+}
+
+/** `certifiedKey`'s refusal when the server served no record at all. */
+function isMissingRecord(error: unknown): boolean {
+  return error instanceof EncryptionFlowError && error.code === 'missing-wrap';
+}
+
+/**
+ * A replaced generation's record that a step of the check needs (its
+ * identity's ML-DSA key, or the one that signed the transition replacing
+ * it) is not among those served. The Worker reads them after the account
+ * itself, so a replacement landing in between can prune them: the reload
+ * reads a consistent answer. Not a fork: nothing was shown that this
+ * browser refuses.
+ */
+function replacedRecordMissing(): EncryptionFlowError {
+  return new EncryptionFlowError(
+    'missing-wrap',
+    'Your account’s keys changed while this page read them. Reload this page and try again.'
+  );
+}
+
+/** The pin of a verified list's head. */
+function headPin(list: VerifiedPqDeviceList): DeviceListPin {
+  const head = list.entries.at(-1)!;
+  return {
+    identityKeyHash: list.identityKeyHash,
+    sequence: head.entry.sequence,
+    entryHash: head.hash
+  };
+}
+
+/**
+ * Walks a marker several replacements behind up to the generation `record`
+ * replaced (ADR-024, Anti-downgrade): `record.replacements` lists every
+ * retained generation reached by version 2 transitions, oldest first, each
+ * with the transition that replaced it (`replacedBy`). Each step is one
+ * `checkPqIdentityReplacement` inside `verifyPqDeviceList`, under the
+ * marker the step before kept and, for a device-signed transition, the pin
+ * of the head of the list it just verified. Returns the marker and pin the
+ * last step (`record`'s own transition) is checked under; the marker and
+ * pin given when the marked identity is the one `record` replaced, or is
+ * not retained (the last step then refuses).
+ */
+async function catchUpMarker(
+  record: PqIdentityRecord,
+  marker: PqFloorMarker,
+  pin: DeviceListPin | undefined
+): Promise<{ marker: PqFloorMarker; pin: DeviceListPin | undefined }> {
+  const steps = record.replacements ?? [];
+  const marked = toHex(marker.identityKeyHash);
+  let start = -1;
+  for (const [index, step] of steps.entries()) {
+    const hash = toHex(await publicKeyHash(fromBase64Url(step.identityKey)));
+    if (hash === marked) start = index;
+  }
+  let current = { marker, pin };
+  for (let index = start; index >= 0 && index < steps.length - 1; index++) {
+    const from = steps[index]!;
+    const to = steps[index + 1]!;
+    const chain: SignedDeviceListEntry[] = to.entries.map((row) => ({
+      entry: fromBase64Url(row.entry),
+      signature: fromBase64Url(row.signature)
+    }));
+    const floorBytes = chain.find(({ entry }) => isVersion4(entry))?.entry;
+    if (!floorBytes) break;
+    const replacement = await replacementProofOf(
+      from.replacedBy,
+      from,
+      to.generation
+    );
+    const list = await verifyPqDeviceList(
+      fromBase64Url(to.identityKey),
+      chain,
+      inDeviceListRealm({
+        marker: current.marker,
+        ...(replacement ? { replacement } : {}),
+        ...(current.pin ? { markedIdentityPin: current.pin } : {}),
+        identityMlDsaPublicKey: await certifiedKey(
+          to.pqKeys,
+          'ML-DSA-65',
+          decodePqDeviceListEntry(floorBytes).identityMlDsaKeyHash
+        ).catch((error: unknown) => {
+          throw isMissingRecord(error) ? replacedRecordMissing() : error;
+        })
+      })
+    );
+    if (!list.marker) break;
+    current = { marker: list.marker, pin: headPin(list) };
+  }
+  return current;
+}
+
+/**
  * Verifies the account's own device list against this browser's pin and
  * PQ floor marker (ADR-024, Anti-downgrade), fetching the identity's
  * ML-DSA key from the record's PQ keys when the chain has switched. It
@@ -568,7 +770,14 @@ async function certifiedKey(
 export async function verifyAccountDeviceListPq(
   userId: string,
   record: E2eeIdentityRecord,
-  options: { readonly pin?: DeviceListPin } = {},
+  options: {
+    readonly pin?: DeviceListPin;
+    /**
+     * This browser's pin of the marked identity, when `record` may be a
+     * replacement identity: a device-signed transition needs it.
+     */
+    readonly markedIdentityPin?: DeviceListPin;
+  } = {},
   markers: PqFloorMarkerStore = pqFloorMarkers()
 ): Promise<VerifiedPqDeviceList> {
   const identityKey = fromBase64Url(record.identityKey);
@@ -580,8 +789,6 @@ export async function verifyAccountDeviceListPq(
   const floorBytes = chain.find(({ entry }) => isVersion4(entry))?.entry;
   let identityMlDsaPublicKey: Bytes | undefined;
   if (floorBytes) {
-    const { decodePqDeviceListEntry } =
-      await import('@openzcad/crypto/post-quantum');
     const floor = decodePqDeviceListEntry(floorBytes);
     identityMlDsaPublicKey = await certifiedKey(
       (record as PqIdentityRecord).pq?.keys,
@@ -589,22 +796,50 @@ export async function verifyAccountDeviceListPq(
       floor.identityMlDsaKeyHash
     );
   }
+  const identityKeyHash = await publicKeyHash(identityKey);
+  const replaced = stored && toHex(identityKeyHash) !== stored.identityKeyHash;
+  const replacement = replaced
+    ? await identityReplacementProof(record)
+    : undefined;
+  let markedIdentityPin =
+    options.markedIdentityPin &&
+    stored &&
+    toHex(options.markedIdentityPin.identityKeyHash) === stored.identityKeyHash
+      ? options.markedIdentityPin
+      : undefined;
+  let marker = stored ? markerBytes(stored) : undefined;
+  const pinOfOtherIdentity =
+    options.pin !== undefined &&
+    !sameBytes(options.pin.identityKeyHash, identityKeyHash);
   let list: VerifiedPqDeviceList;
   try {
+    // A pin of another identity fails below as an identity change, which
+    // the caller retries with it as `markedIdentityPin`.
+    if (replaced && marker && !pinOfOtherIdentity) {
+      // A marker more than one replacement behind catches up first.
+      const caught = await catchUpMarker(record, marker, markedIdentityPin);
+      marker = caught.marker;
+      markedIdentityPin = caught.pin;
+    }
     list = await verifyPqDeviceList(
       identityKey,
       chain,
       inDeviceListRealm({
         ...(options.pin ? { pin: options.pin } : {}),
-        ...(stored ? { marker: markerBytes(stored) } : {}),
+        ...(marker ? { marker } : {}),
+        ...(replacement ? { replacement } : {}),
+        ...(markedIdentityPin ? { markedIdentityPin } : {}),
         ...(identityMlDsaPublicKey ? { identityMlDsaPublicKey } : {})
       })
     );
   } catch (error) {
     // Without the marker the pin's own rules decide (chain-broken for a
-    // rollback, context-mismatch for another identity). With it, a list
-    // that verifies alone but not against the marker is a downgrade.
-    if (stored && isE2eeError(error)) {
+    // rollback, context-mismatch for another identity). A pin of another
+    // identity decides too: the caller retries without it, as for any
+    // identity change, and only then does the marker judge the proof.
+    // With the marker, a list that verifies alone but not against it is a
+    // downgrade.
+    if (stored && isE2eeError(error) && !pinOfOtherIdentity) {
       const alone = await verifyPqDeviceList(
         identityKey,
         chain,
@@ -1447,14 +1682,21 @@ export async function commitPqSwitch(
 /**
  * `identity-pq-key` wraps for the targets `entry` lists as migrated that
  * hold none on the server (`account.wraps`), sealed to their certified
- * ECDH and ML-KEM keys. `skip` names targets the append keys anyway.
+ * ECDH and ML-KEM keys. `skip` names targets the append keys anyway, so no
+ * target gets two. `keys` are the current record's PQ key records, read
+ * from the server when not given. The one repair every version 4 append
+ * uses: a credential's migration here, and the post-floor flows
+ * (`pqPostFloor.ts`).
  */
-async function seedRepairs(
+export async function seedRepairs(
   ctx: E2eeContext,
-  account: AccountView,
+  account: {
+    readonly wraps: readonly Pick<E2eeWrapRecord, 'purpose' | 'targetId'>[];
+  },
   entry: PqDeviceListEntry,
-  identityMlDsaSeed: Bytes,
-  skip: readonly string[]
+  identityMlDsaSeed: Uint8Array,
+  skip: readonly string[],
+  keys?: readonly PqPublicKeyRecordText[]
 ): Promise<E2eeWrapInput[]> {
   const missing = entry.unlockTargets.filter(
     (t) =>
@@ -1465,11 +1707,11 @@ async function seedRepairs(
       )
   );
   if (missing.length === 0) return [];
-  const keys = (await ctx.api.account()).current?.pq?.keys;
+  const records = keys ?? (await ctx.api.account()).current?.pq?.keys;
   const repairs: E2eeWrapInput[] = [];
   for (const target of missing) {
     const mlKemPublicKey = await certifiedKey(
-      keys,
+      records,
       'ML-KEM-768',
       target.mlKemKeyHash!
     );

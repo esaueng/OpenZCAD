@@ -126,6 +126,7 @@ import {
 import {
   localStoragePqFloorMarkers,
   PqDowngradeError,
+  refuseClassicalAfterFloor,
   setPqFloorMarkersForTesting,
   type PqFloorMarkerStore
 } from '../apps/web/src/lib/e2ee/pqFloorMarker';
@@ -1062,11 +1063,12 @@ describe('after the floor', () => {
   });
 
   it('refuses classical account-scoped writes', async () => {
-    const f = await switched();
-    (f.laptop.passkeys as ReturnType<typeof fakePasskeys>).use('pk_new');
-    await expect(
-      addPasskey(f.laptop, f.account, f.recovery.secret)
-    ).rejects.toBeInstanceOf(PqDowngradeError);
+    await switched();
+    // Every classical account-scoped signer goes through this guard; the
+    // flows that have a hybrid form after the floor are `pqPostFloor.ts`.
+    expect(() =>
+      refuseClassicalAfterFloor(USER, 'a device-list change')
+    ).toThrow(PqDowngradeError);
   });
 
   it('reports a replayed pre-floor list as a fork, from the marker alone', async () => {

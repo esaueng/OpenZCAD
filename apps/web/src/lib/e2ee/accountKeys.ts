@@ -93,7 +93,10 @@ import {
 } from './deviceStore';
 import type { PqKeyStore } from './pqKeyStore';
 import type { PqApprovalAccess } from './pqApprovalAccess';
-import type { VerifiedPqDeviceList } from '@openzcad/crypto/post-quantum';
+import type {
+  HybridSigningKey,
+  VerifiedPqDeviceList
+} from '@openzcad/crypto/post-quantum';
 import { sendingWith } from '../sendChecks';
 import {
   keyOperationGuard,
@@ -245,7 +248,12 @@ async function verifyAccountList(
   current: E2eeIdentityRecord,
   identityKey: Uint8Array,
   chain: SignedDeviceListEntry[],
-  pin?: DeviceListPin
+  pin?: DeviceListPin,
+  /**
+   * After an identity change: this browser's pin of the identity it knew,
+   * which a marked client needs to accept a device-signed replacement.
+   */
+  markedIdentityPin?: DeviceListPin
 ): Promise<VerifiedDeviceList> {
   if (!pqFloorMarkers().load(userId) && !hasVersion4Entry(chain)) {
     return verifyDeviceList(
@@ -255,7 +263,10 @@ async function verifyAccountList(
     );
   }
   const { verifyAccountDeviceListPq } = await import('./pqSwitch');
-  return verifyAccountDeviceListPq(userId, current, pin ? { pin } : {});
+  return verifyAccountDeviceListPq(userId, current, {
+    ...(pin ? { pin } : {}),
+    ...(markedIdentityPin ? { markedIdentityPin } : {})
+  });
 }
 
 /** What `E2eeContext.afterIdentityKey` gets from the action it follows. */
@@ -1073,7 +1084,26 @@ export async function loadEncryption(
       (pin && isE2eeError(error, 'context-mismatch')) ||
       (error instanceof DeviceListPinConflict && error.reason === 'identity')
     ) {
-      list = await verifyAccountList(ctx.userId, current, identityKey, chain);
+      try {
+        list = await verifyAccountList(
+          ctx.userId,
+          current,
+          identityKey,
+          chain,
+          undefined,
+          pin ?? undefined
+        );
+      } catch (retryError) {
+        // A marked account's identity changed without a transition this
+        // browser accepts (`checkPqIdentityReplacement`): a downgrade.
+        if (!(retryError instanceof PqDowngradeError)) throw retryError;
+        clearCachedAccountKeys(ctx.userId);
+        return {
+          kind: 'fork',
+          message:
+            'The server showed this device another identity for your account without a post-quantum transition from the one it trusts.'
+        };
+      }
       identityChanged = true;
     } else if (
       error instanceof PqDowngradeError ||
@@ -1398,6 +1428,74 @@ export async function withIdentityKey<T>(
   const signed = await sign(identityPrivateKey);
   await afterIdentityKey(scoped, account, identityPrivateKey);
   return signed;
+}
+
+/**
+ * A switched account's identity pair and current account key K₂, opened
+ * through a migrated credential: the recovery key, or a fresh passkey
+ * ceremony (ADR-024, After the floor). An un-migrated credential is refused
+ * (`historical-only`). The caller zeroes `identityPkcs8`,
+ * `identity.mlDsaSeed` and `accountKey`.
+ */
+export interface OpenedHybridIdentity {
+  readonly identityPrivateKey: CryptoKey;
+  /** The identity's ML-DSA half is always a seed: it opens from a wrap. */
+  readonly identity: HybridSigningKey & { readonly mlDsaSeed: Bytes };
+  readonly identityPkcs8: Bytes;
+  readonly accountKey: Bytes;
+}
+
+export async function openHybridIdentity(
+  ctx: E2eeContext,
+  account: AccountView,
+  authorization: UnlockAuthorization
+): Promise<OpenedHybridIdentity> {
+  if (account.userId !== ctx.userId) {
+    throw new EncryptionFlowError(
+      'invalid-request',
+      'These keys belong to another account.'
+    );
+  }
+  const { openCredentialPq } = await import('./pqApprovalPage');
+  const opened = await openCredentialPq(ctx, account, authorization, {
+    historicalFallback: false
+  });
+  return {
+    identityPrivateKey: opened.identityPrivateKey,
+    identity: {
+      ecdsaPrivateKey: opened.identityPrivateKey,
+      mlDsaSeed: opened.identityMlDsaSeed
+    },
+    identityPkcs8: opened.identityPkcs8,
+    accountKey: opened.accountKey
+  };
+}
+
+/**
+ * `withIdentityKey` for a switched account: `sign` gets both identity
+ * halves (a hybrid contacts entry, ADR-024 Hybrid signatures) and the
+ * operation's context, whose checks its write carries (`writeRequest`).
+ * The seed and the account key are zeroed once `sign` settles.
+ */
+export async function withHybridIdentityKey<T>(
+  ctx: E2eeContext,
+  account: AccountView,
+  authorization: UnlockAuthorization,
+  sign: (identity: HybridSigningKey, operation: E2eeContext) => Promise<T>
+): Promise<T> {
+  const scoped = operationContext(ctx);
+  requireActiveKeyContext(scoped);
+  const opened = await openHybridIdentity(scoped, account, authorization);
+  try {
+    opened.accountKey.fill(0);
+    opened.identityPkcs8.fill(0);
+    requireActiveKeyContext(scoped);
+    const signed = await sign(opened.identity, scoped);
+    await afterIdentityKey(scoped, account, opened.identityPrivateKey);
+    return signed;
+  } finally {
+    opened.identity.mlDsaSeed.fill(0);
+  }
 }
 
 /**
@@ -1855,6 +1953,11 @@ async function addPasskeyLocked(
   account: AccountView,
   authorization: UnlockAuthorization
 ): Promise<EncryptionState> {
+  if (isPqSwitchedAccount(ctx.userId, account.list)) {
+    // After the floor: an ML-KEM target key and Seal 2 records only.
+    const { addPasskeyPq } = await import('./pqPostFloor');
+    return addPasskeyPq(ctx, account, authorization);
+  }
   const opened = await openIdentity(ctx, account, authorization, true);
   let secret: Bytes | undefined;
   let targetPkcs8: Bytes | undefined;
@@ -1972,6 +2075,9 @@ async function enrollWithUnlockMethodLocked(
   authorization: UnlockAuthorization,
   label: string
 ): Promise<EncryptionState> {
+  // After the floor a new device is certified with its own PQ keys
+  // (ADR-024, After the floor); a pending one upgrades in place below.
+  const switchedAccount = isPqSwitchedAccount(ctx.userId, account.list);
   if (
     account.deviceStatus === 'certified' &&
     account.persistedPin &&
@@ -2011,8 +2117,29 @@ async function enrollWithUnlockMethodLocked(
     return loadEncryption(ctx);
   }
   let opened: { identityPrivateKey: CryptoKey; accountKey: Bytes };
+  // After the floor both identity halves: this device is certified with its
+  // own PQ keys in a hybrid entry (`certifyOwnDevicePq`).
+  let pq: { identityPkcs8: Bytes; mlDsaSeed: Bytes } | undefined;
   try {
-    opened = await openIdentity(ctx, account, authorization, false, true);
+    if (switchedAccount) {
+      if (account.userId !== ctx.userId) {
+        throw new EncryptionFlowError(
+          'invalid-request',
+          'These keys belong to another account.'
+        );
+      }
+      const { openCredentialPq } = await import('./pqApprovalPage');
+      const credential = await openCredentialPq(ctx, account, authorization, {
+        historicalFallback: true
+      });
+      opened = credential;
+      pq = {
+        identityPkcs8: credential.identityPkcs8,
+        mlDsaSeed: credential.identityMlDsaSeed
+      };
+    } else {
+      opened = await openIdentity(ctx, account, authorization, false, true);
+    }
   } catch (error) {
     // An un-migrated passkey after the post-quantum switch enrolls nothing:
     // it unlocked K₁ read-only, and the reloaded view says so.
@@ -2020,6 +2147,17 @@ async function enrollWithUnlockMethodLocked(
     throw error;
   }
   const { identityPrivateKey, accountKey } = opened;
+  const certifyPq = async (device: StoredDevice) => {
+    const { certifyOwnDevicePq } = await import('./pqPostFloor');
+    return certifyOwnDevicePq(ctx, account, device, {
+      identityPrivateKey,
+      identity: {
+        ecdsaPrivateKey: identityPrivateKey,
+        mlDsaSeed: pq!.mlDsaSeed
+      },
+      accountKey
+    });
+  };
   try {
     if (account.deviceStatus === 'certified') {
       try {
@@ -2073,6 +2211,7 @@ async function enrollWithUnlockMethodLocked(
         (candidate) => ctx.store.getOrCreateDevice(candidate)
       );
     }
+    if (pq) return await certifyPq(device);
     const entry = nextDeviceListEntry(account.list, {
       issuedAt: now(ctx),
       addDevices: [listed(device, now(ctx))]
@@ -2116,6 +2255,8 @@ async function enrollWithUnlockMethodLocked(
     return next;
   } finally {
     accountKey.fill(0);
+    pq?.identityPkcs8.fill(0);
+    pq?.mlDsaSeed.fill(0);
   }
 }
 
@@ -2218,6 +2359,11 @@ export function revokeReadOnlyDevices(
 export interface SignedRemovalStep {
   readonly kind: 'device' | 'passkey' | 'read-only';
   readonly identityPrivateKey: CryptoKey;
+  /**
+   * After the floor: the identity's ML-DSA seed, so cutoffs are hybrid
+   * signed (ADR-024, Hybrid signatures). Valid only during the step.
+   */
+  readonly identityMlDsaSeed?: Uint8Array;
   readonly userId: string;
   readonly generation: number;
   readonly written: { readonly sequence: number; readonly hash: Bytes };
@@ -2257,6 +2403,8 @@ export interface RemovalParticipantStep {
   complete(step: {
     readonly kind: 'device' | 'passkey' | 'read-only';
     readonly identityPrivateKey: CryptoKey;
+    /** As for `SignedRemovalStep`. */
+    readonly identityMlDsaSeed?: Uint8Array;
     readonly account: AccountView;
     /** The device-list entry this removal signed and appended. */
     readonly written: { readonly sequence: number; readonly hash: Bytes };
@@ -2319,6 +2467,18 @@ async function rotateAccountKeysLocked(
     throw new EncryptionFlowError(
       'invalid-request',
       'That device is not on your device list.'
+    );
+  }
+  if (isPqSwitchedAccount(ctx.userId, account.list)) {
+    // After the floor: a hybrid entry, the new key by Seal 2 only.
+    const { rotateAccountKeysPq } = await import('./pqPostFloor');
+    return rotateAccountKeysPq(
+      ctx,
+      account,
+      ids,
+      kind,
+      authorization,
+      participant
     );
   }
   await participant?.prepare(account);
@@ -2547,10 +2707,14 @@ export async function replaceRecoveryKey(
   newRecoverySecret: Uint8Array,
   oldRecoverySecret: Uint8Array | null
 ): Promise<EncryptionState> {
+  // After the floor, one key operation from the start: captured before the
+  // wait for the device lock, so a lock during that wait stops it too.
+  const operation = operationContext(ctx);
   return ctx.store.withDeviceLock(ctx.userId, async () => {
     requireActiveKeyContext(ctx);
     return replaceRecoveryKeyLocked(
       ctx,
+      operation,
       account,
       newRecoverySecret,
       oldRecoverySecret
@@ -2560,6 +2724,7 @@ export async function replaceRecoveryKey(
 
 async function replaceRecoveryKeyLocked(
   ctx: E2eeContext,
+  operation: E2eeContext,
   account: AccountView,
   newRecoverySecret: Uint8Array,
   oldRecoverySecret: Uint8Array | null
@@ -2569,6 +2734,18 @@ async function replaceRecoveryKeyLocked(
     throw new EncryptionFlowError(
       'not-certified',
       'Only a certified device can replace the recovery key.'
+    );
+  }
+  if (isPqSwitchedAccount(ctx.userId, account.list)) {
+    // A switched account's new identity starts at its own PQ floor, with a
+    // hybrid transition (ADR-024, Anti-downgrade).
+    const { replaceRecoveryKeyPq } = await import('./pqPostFloor');
+    return replaceRecoveryKeyPq(
+      ctx,
+      operation,
+      account,
+      newRecoverySecret,
+      oldRecoverySecret
     );
   }
   let signer: {
@@ -3672,6 +3849,17 @@ async function finishHybridApproval(
     list = await access.verifiedList({ withoutPin: true });
   }
   guard();
+  const { grantNamesOtherIdentity } = await import('./pqPostFloor');
+  if (grantNamesOtherIdentity(signed.statement, list)) {
+    // The identity was replaced while this device waited: the grant
+    // certifies it under an identity that is no longer current.
+    await ctx.api.cancelApproval(approval.id).catch(() => undefined);
+    await ctx.store.clearApprovalIfCurrent(ctx.userId, device.approval!.id);
+    throw new EncryptionFlowError(
+      'grant-invalid',
+      'Your account’s encryption keys were replaced while this device waited for approval. Ask again from a device that uses the new keys, or enter the new recovery key here.'
+    );
+  }
   const { grant, marker } = await verifyHybridApprovalGrant({
     userId: ctx.userId,
     signed,
@@ -4518,3 +4706,16 @@ export async function denyApproval(
   compareApprovals.delete(comparisonId(ctx, approvalId));
   await ctx.api.cancelApproval(approvalId);
 }
+
+/**
+ * What the post-floor flows (`pqPostFloor.ts`, loaded lazily) share with
+ * this module. Not for other callers.
+ */
+export const postFloorInternals = {
+  afterIdentityKey,
+  listed,
+  persistDeviceList,
+  pinEmptyContacts,
+  requireActiveKeyContext,
+  openDeviceAccountKey
+};
