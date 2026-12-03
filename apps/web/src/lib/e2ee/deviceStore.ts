@@ -462,6 +462,11 @@ export function indexedDbDeviceStore(): DeviceKeyStore {
       });
     },
     deleteDevice: async (userId) => {
+      // The device's post-quantum keys (ADR-024) go with it, and first: a
+      // failed deletion keeps the record, so the caller can retry. Every
+      // way a device's keys are discarded (sign-out without keeping it,
+      // account erasure, "Forget this device") ends here.
+      await (await import('./pqKeyStore')).pqKeyStore().deleteKeys(userId);
       await inStore(DEVICES, 'readwrite', (s) => s.delete(userId));
     },
     discardCandidate: async () => {},

@@ -404,3 +404,30 @@ describe.each(['memory', 'indexeddb'] as const)(
     });
   }
 );
+
+describe('deleting the device record (#2619 review 4)', () => {
+  it('deletes this account’s post-quantum keys with it, and no one else’s', async () => {
+    const { pqKeyStore } = await import('./pqKeyStore');
+    const pq = pqKeyStore();
+    const record = (userId: string) => ({
+      userId,
+      deviceId: 'dev_1',
+      signingKeyHash: 'ab'.repeat(32),
+      mlKemPublicKey: new Uint8Array(1184),
+      mlDsaPublicKey: new Uint8Array(1952),
+      secret: { kind: 'keychain' as const, keychainKeyId: 'dk_1' },
+      announcedFor: null,
+      createdAt: 1
+    });
+    expect(await pq.replaceKeysIfCurrent(null, record(USER))).toBe(true);
+    expect(await pq.replaceKeysIfCurrent(null, record('other_user'))).toBe(
+      true
+    );
+    const { indexedDbDeviceStore } = await import('./deviceStore');
+    // Sign-out without keeping the device, account erasure and "Forget
+    // this device" all end here.
+    await indexedDbDeviceStore().deleteDevice(USER);
+    expect(await pq.loadKeys(USER)).toBeNull();
+    expect(await pq.loadKeys('other_user')).not.toBeNull();
+  });
+});
