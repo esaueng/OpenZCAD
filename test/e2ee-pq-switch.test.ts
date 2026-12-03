@@ -73,10 +73,14 @@ import {
 import { memoryContactPins } from '../apps/web/src/lib/e2ee/contactPins';
 import {
   allowKeySession,
+  beginKeySessionTeardown,
   confirmKeySessionEnded,
   getKeySessionRevision
 } from '../apps/web/src/lib/e2ee/keySession';
-import { heldHistoricalKey } from '../apps/web/src/lib/e2ee/historicalAccess';
+import {
+  heldHistoricalKey,
+  holdHistoricalKey
+} from '../apps/web/src/lib/e2ee/historicalAccess';
 import {
   localStoragePqFloorMarkers,
   PqDowngradeError,
@@ -1219,6 +1223,34 @@ describe('a key session that ends while unlocking', () => {
     expect(unlockedAccount(USER)?.commitment).toBe(
       toHex(account.list.head.accountKeyCommitment)
     );
+  });
+
+  it('caches no K₂ while a sign-out is under way, whatever revision the reload captured', async () => {
+    const f = await switched();
+    lockAccount(USER);
+    // Sign-out starts; a reload (the preference refresh, say) then captures
+    // the revision already blocked and compares only that.
+    beginKeySessionTeardown();
+    const revision = getKeySessionRevision();
+    await loadEncryption({
+      ...f.laptop,
+      pqDeviceRecipient: laptopRecipient(f),
+      isCurrent: () => getKeySessionRevision() === revision
+    }).catch(() => null);
+    expect(unlockedAccount(USER)).toBeUndefined();
+  });
+
+  it('holds no K₁ while a sign-out is under way', () => {
+    beginKeySessionTeardown();
+    const key = new Uint8Array(32).fill(7);
+    expect(() =>
+      holdHistoricalKey(
+        { userId: USER, generation: 1, keySequence: 1, targetId: OLD },
+        key
+      )
+    ).toThrow(expect.objectContaining({ name: 'AbortError' }));
+    expect(heldHistoricalKey(USER)).toBeUndefined();
+    expect(key.every((byte) => byte === 0)).toBe(true);
   });
 
   it('keeps no K₂ when the account locks while the preference is resealed', async () => {

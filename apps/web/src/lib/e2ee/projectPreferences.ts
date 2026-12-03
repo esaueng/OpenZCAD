@@ -209,11 +209,18 @@ async function pageKeyContext(userId: string): Promise<E2eeContext> {
     ]
   );
   const revision = keySession.getKeySessionRevision();
+  // A revision already blocked (a sign-out under way) is not current.
+  if (!keySession.isCurrentKeySession(revision)) {
+    throw new DOMException(
+      'The encryption session ended. Sign in again.',
+      'AbortError'
+    );
+  }
   return {
     userId,
     api: createE2eeApi(),
     store: deviceKeyStore(),
-    isCurrent: () => keySession.getKeySessionRevision() === revision
+    isCurrent: () => keySession.isCurrentKeySession(revision)
   };
 }
 

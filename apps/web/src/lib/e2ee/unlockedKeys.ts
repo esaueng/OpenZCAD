@@ -9,6 +9,7 @@ import { forgetHistoricalKey, historicalUsers } from './historicalAccess';
 import {
   getKeySessionRevision,
   isCurrentKeySession,
+  isKeySessionActive,
   subscribeKeySession
 } from './keySession';
 
@@ -76,6 +77,16 @@ export function rememberUnlockedAccount(
   userId: string,
   account: UnlockedAccount
 ): void {
+  // The one way an account key enters this page's cache: never while a
+  // sign-out or session change is under way, whatever revision the caller
+  // captured (ADR-024 stage (b) review). The key is zeroed instead.
+  if (!isKeySessionActive()) {
+    account.accountKey.fill(0);
+    throw new DOMException(
+      'The encryption session ended. Sign in again.',
+      'AbortError'
+    );
+  }
   clearCachedAccountKeys(userId);
   unlockedAccounts.set(userId, account);
 }
