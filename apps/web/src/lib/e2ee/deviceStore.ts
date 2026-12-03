@@ -49,6 +49,15 @@ export interface StoredDevice {
      * server answering in the approver's place gains nothing.
      */
     readonly confirmedApproverKey?: string | null;
+    /**
+     * A version 3 request's post-quantum public keys, base64url (ADR-024,
+     * After the floor): the exchange binds all four keys and accepts only a
+     * version 3 grant. Absent for a classical request.
+     */
+    readonly pq?: {
+      readonly mlKemKey: string;
+      readonly mlDsaKey: string;
+    } | null;
     /** Present only when this request can pin its responder before reveal. */
     readonly comparison?: {
       readonly commitment: string;
@@ -202,6 +211,14 @@ function sameComparison(
   );
 }
 
+function samePqRequest(
+  a: NonNullable<StoredDevice['approval']>['pq'],
+  b: NonNullable<StoredDevice['approval']>['pq']
+): boolean {
+  if (!a || !b) return !a === !b;
+  return a.mlKemKey === b.mlKemKey && a.mlDsaKey === b.mlDsaKey;
+}
+
 function sameDeviceState(
   a: StoredDevice | null,
   b: StoredDevice | null
@@ -221,6 +238,7 @@ function sameDeviceState(
     a.approval.id === b.approval.id &&
     a.approval.confirmedApproverKey === b.approval.confirmedApproverKey &&
     sameComparison(a.approval.comparison, b.approval.comparison) &&
+    samePqRequest(a.approval.pq, b.approval.pq) &&
     (a.approval.nonce === null || b.approval.nonce === null
       ? a.approval.nonce === b.approval.nonce
       : sameBytes(a.approval.nonce, b.approval.nonce)) &&

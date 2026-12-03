@@ -42,6 +42,8 @@ import {
   wrapKey,
   type Bytes,
   type DeviceApprovalContactsHead,
+  type DeviceApprovalGrant,
+  type DeviceApprovalKeys,
   type DeviceListEntry,
   type DeviceListPin,
   type SignedDeviceListEntry,
@@ -89,6 +91,9 @@ import {
   type PinUpdateOptions,
   type StoredDevice
 } from './deviceStore';
+import type { PqKeyStore } from './pqKeyStore';
+import type { PqApprovalAccess } from './pqApprovalAccess';
+import type { VerifiedPqDeviceList } from '@openzcad/crypto/post-quantum';
 import {
   keyOperationGuard,
   lockAccount,
@@ -193,6 +198,18 @@ export interface E2eeContext {
    * out) or its session ended.
    */
   readonly afterIdentityKey?: (step: IdentityKeyFollowUp) => Promise<unknown>;
+  /**
+   * This browser's post-quantum keys and floor marker (`pqKeyStore()` by
+   * default; ADR-024, Per-account switch and the PQ floor).
+   */
+  readonly pqKeys?: PqKeyStore;
+  /**
+   * The switched account's post-quantum reads and writes, for a version 3
+   * device approval. Absent while `E2EE_PQ_SWITCH_ENABLED` is off: a
+   * classical approval then runs as before, and a post-quantum one is
+   * refused.
+   */
+  readonly pqApproval?: PqApprovalAccess;
   /**
    * ADR-024 stage (b): this device's post-quantum unlock keys, for Seal 2
    * account-key records after the floor; null when it has none (pending).
@@ -395,6 +412,8 @@ interface CompareApproval {
   readonly deviceId: string;
   readonly signingKey: Bytes;
   readonly unlockKey: Bytes;
+  /** A version 3 request's post-quantum keys, or null. */
+  readonly pq: PqRequestKeys | null;
   readonly commitment: Bytes;
   readonly approverId: string;
   readonly approverKey: Bytes;
@@ -406,6 +425,71 @@ interface CompareApproval {
 const compareApprovals = new Map<string, CompareApproval>();
 const comparisonId = (ctx: E2eeContext, id: string) =>
   JSON.stringify([ctx.userId, id]);
+
+/**
+ * A version 3 approval request's post-quantum public keys, base64url
+ * (ADR-024, After the floor). Their presence makes the exchange hybrid:
+ * the commitment, scan code and six digits then bind all four keys
+ * through the version 2 `deviceKeysHash`, and only a version 3 grant is
+ * accepted.
+ */
+export interface PqRequestKeys {
+  readonly mlKemKey: string;
+  readonly mlDsaKey: string;
+}
+
+const ML_KEM_768_KEY_BYTES = 1184;
+const ML_DSA_65_KEY_BYTES = 1952;
+
+/** The PQ keys an approval record names, checked for length, or null. */
+function recordPqKeys(
+  record: Pick<E2eeApprovalRecord, 'mlKemKey' | 'mlDsaKey'>
+): PqRequestKeys | null {
+  const mlKemKey = record.mlKemKey ?? null;
+  const mlDsaKey = record.mlDsaKey ?? null;
+  if (mlKemKey === null && mlDsaKey === null) return null;
+  if (mlKemKey === null || mlDsaKey === null) throw new Error('half');
+  return {
+    mlKemKey: b64(fromBase64Url(mlKemKey, ML_KEM_768_KEY_BYTES)),
+    mlDsaKey: b64(fromBase64Url(mlDsaKey, ML_DSA_65_KEY_BYTES))
+  };
+}
+
+const samePqKeys = (
+  a: PqRequestKeys | null | undefined,
+  b: PqRequestKeys | null | undefined
+) =>
+  !a || !b
+    ? !a === !b
+    : a.mlKemKey === b.mlKemKey && a.mlDsaKey === b.mlDsaKey;
+
+const pqPublicKeys = (pq: PqRequestKeys) => ({
+  mlKemPublicKey: fromBase64Url(pq.mlKemKey, ML_KEM_768_KEY_BYTES),
+  mlDsaPublicKey: fromBase64Url(pq.mlDsaKey, ML_DSA_65_KEY_BYTES)
+});
+
+/**
+ * What the commitment, the scan code and the six digits bind: the P-256
+ * pair for a classical request, the version 2 `deviceKeysHash` over all
+ * four keys for a version 3 one. Only the latter loads post-quantum code.
+ */
+async function approvalBindingOf(
+  signingKey: Uint8Array,
+  unlockKey: Uint8Array,
+  pq: PqRequestKeys | null | undefined
+): Promise<DeviceApprovalKeys> {
+  if (!pq) return [signingKey, unlockKey];
+  const { approvalBindingKeys } = await import('./pqDeviceApproval');
+  return approvalBindingKeys({
+    signingKey,
+    unlockKey,
+    pq: pqPublicKeys(pq)
+  });
+}
+
+async function pqKeyStoreOf(ctx: E2eeContext): Promise<PqKeyStore> {
+  return ctx.pqKeys ?? (await import('./pqKeyStore')).pqKeyStore();
+}
 
 export { lockAccount };
 
@@ -2540,12 +2624,27 @@ export async function forgetThisDevice(ctx: E2eeContext): Promise<void> {
 // --- Device approval: the new device --------------------------------------
 
 const SCAN_PREFIX = 'OZD1:';
+/** A version 3 request's scan code: `pk_new` version 2, all four keys. */
+const SCAN_PREFIX_V2 = 'OZD2:';
 
 /**
  * What the new device shows as a QR code (and as text to type): the full
  * 256-bit `pk_new`, the hash of both its public keys, in Crockford base32.
+ * A version 3 request shows the version 2 hash, which also covers its
+ * ML-KEM and ML-DSA keys.
  */
 export async function deviceScanCode(device: StoredDevice): Promise<string> {
+  const pq = device.approval?.pq;
+  if (pq) {
+    const { approvalKeysHash } = await import('./pqDeviceApproval');
+    return `${SCAN_PREFIX_V2}${toBase32(
+      await approvalKeysHash({
+        signingKey: device.signingPublicKey,
+        unlockKey: device.unlockPublicKey,
+        pq: pqPublicKeys(pq)
+      })
+    )}`;
+  }
   return `${SCAN_PREFIX}${toBase32(
     await deviceKeysHash(device.signingPublicKey, device.unlockPublicKey)
   )}`;
@@ -2559,9 +2658,10 @@ export async function deviceScanCode(device: StoredDevice): Promise<string> {
 export function parseScanCode(text: string): Bytes | null {
   const linked = deviceApprovalCodeFromLink(text);
   const compact = (linked ?? text).replace(/[\s-]/g, '').toUpperCase();
-  const body = compact.startsWith(SCAN_PREFIX)
-    ? compact.slice(SCAN_PREFIX.length)
-    : compact;
+  const body =
+    compact.startsWith(SCAN_PREFIX) || compact.startsWith(SCAN_PREFIX_V2)
+      ? compact.slice(SCAN_PREFIX.length)
+      : compact;
   try {
     return fromBase32(body, 32);
   } catch {
@@ -2595,8 +2695,21 @@ export async function requestApproval(
   account:
     | (Pick<AccountView, 'deviceStatus'> & Partial<Pick<AccountView, 'device'>>)
     | null,
-  label: string
+  label: string,
+  /**
+   * This device's post-quantum public keys, for a version 3 request to a
+   * switched account (ADR-024, After the floor); omitted for a classical
+   * request. A device that has seen the account's floor must give them.
+   */
+  pq: { readonly mlKemPublicKey: Uint8Array; readonly mlDsaPublicKey: Uint8Array } | null = null
 ): Promise<NewDeviceApprovalStep> {
+  const pqKeys: PqRequestKeys | null = pq
+    ? {
+        mlKemKey: b64(pq.mlKemPublicKey),
+        mlDsaKey: b64(pq.mlDsaPublicKey)
+      }
+    : null;
+  if (pqKeys) pqPublicKeys(pqKeys);
   return ctx.store.withDeviceLock(ctx.userId, async () => {
     const requireCurrent = () => {
       if (ctx.isCurrent && !ctx.isCurrent())
@@ -2606,6 +2719,13 @@ export async function requestApproval(
         );
     };
     requireCurrent();
+    // A device that saw the floor never asks classically again (ADR-024,
+    // Anti-downgrade): a classical grant would be refused anyway.
+    if (!pqKeys && (await (await pqKeyStoreOf(ctx)).loadMarker(ctx.userId)))
+      throw new EncryptionFlowError(
+        'invalid-request',
+        'Your account uses post-quantum protection. Reload this page to ask for approval with it.'
+      );
     const pinAtRequest = await ctx.store.loadPin(ctx.userId);
     let stored = await ctx.store.loadDevice(ctx.userId);
     if (stored && account?.deviceStatus === 'removed' && !account.device)
@@ -2656,35 +2776,56 @@ export async function requestApproval(
     // Stage the only private keys before publishing their public halves.
     // The cross-tab lock serializes requests; CAS also detects explicit key
     // deletion and other device-state changes outside that lock.
-    const { nonce, commitment } = await commitDeviceApproval([
-      device.signingPublicKey,
-      device.unlockPublicKey
-    ]);
+    const { nonce, commitment } = await commitDeviceApproval(
+      await approvalBindingOf(
+        device.signingPublicKey,
+        device.unlockPublicKey,
+        pqKeys
+      )
+    );
     requireCurrent();
     const approval = await ctx.api.createApproval({
       deviceId: device.deviceId,
       label: normalizeDeviceLabel(label),
       signingKey: b64(device.signingPublicKey),
       unlockKey: b64(device.unlockPublicKey),
-      commitment: b64(commitment)
+      commitment: b64(commitment),
+      ...(pqKeys ?? {})
     });
+    let relayed: PqRequestKeys | null;
+    try {
+      relayed = recordPqKeys(approval);
+    } catch {
+      relayed = null;
+    }
+    if (!samePqKeys(relayed, pqKeys)) {
+      // An older Worker drops the post-quantum keys: the approver could
+      // then never answer this request as its exchange requires.
+      await confirmApprovalCancellation(ctx.api, approval.id);
+      throw new EncryptionFlowError(
+        'invalid-request',
+        'The server cannot relay a post-quantum approval request yet. Try again later.'
+      );
+    }
+    const requested: StoredDevice = {
+      ...device,
+      label: normalizeDeviceLabel(label),
+      approval: {
+        id: approval.id,
+        nonce,
+        confirmedApproverKey: null,
+        pinAtRequest,
+        ...(pqKeys ? { pq: pqKeys } : {}),
+        comparison: {
+          commitment: b64(commitment),
+          responder: null,
+          confirmed: false
+        }
+      }
+    };
     if (
       (ctx.isCurrent && !ctx.isCurrent()) ||
-      !(await ctx.store.replaceDeviceIfCurrent(device, {
-        ...device,
-        label: normalizeDeviceLabel(label),
-        approval: {
-          id: approval.id,
-          nonce,
-          confirmedApproverKey: null,
-          pinAtRequest,
-          comparison: {
-            commitment: b64(commitment),
-            responder: null,
-            confirmed: false
-          }
-        }
-      }))
+      !(await ctx.store.replaceDeviceIfCurrent(device, requested))
     ) {
       await confirmApprovalCancellation(ctx.api, approval.id);
       throw new EncryptionFlowError(
@@ -2695,7 +2836,7 @@ export async function requestApproval(
     return {
       step: 'waiting',
       approval,
-      scanCode: await deviceScanCode(device)
+      scanCode: await deviceScanCode(requested)
     };
   });
 }
@@ -2786,7 +2927,8 @@ function requireRequesterRecord(
         fromBase64Url(approval.signingKey, 65),
         device.signingPublicKey
       ) ||
-      !sameBytes(fromBase64Url(approval.unlockKey, 65), device.unlockPublicKey)
+      !sameBytes(fromBase64Url(approval.unlockKey, 65), device.unlockPublicKey) ||
+      !samePqKeys(recordPqKeys(approval), pending.pq)
     )
       requesterApprovalChanged();
     const comparison = pending.comparison;
@@ -2956,14 +3098,18 @@ async function completedApprovalElsewhere(
   return { step: 'expired' };
 }
 
-function newDeviceCode(
+async function newDeviceCode(
   device: StoredDevice,
   nonce: Uint8Array
 ): Promise<string> {
   const responder = device.approval?.comparison?.responder;
   if (!responder) requesterApprovalChanged();
   return deviceApprovalCode({
-    newDevicePublicKey: [device.signingPublicKey, device.unlockPublicKey],
+    newDevicePublicKey: await approvalBindingOf(
+      device.signingPublicKey,
+      device.unlockPublicKey,
+      device.approval?.pq
+    ),
     approverPublicKey: fromBase64Url(responder.key, 65),
     newDeviceNonce: nonce,
     approverNonce: fromBase64Url(responder.nonce, 32)
@@ -3054,6 +3200,25 @@ async function finishApproval(
     statement: fromBase64Url(approval.grant.statement),
     signature: fromBase64Url(approval.grant.signature)
   };
+  const pqRequest = device.approval?.pq ?? null;
+  if (pqRequest)
+    return finishHybridApproval(ctx, device, approval, signed, pqRequest, guard);
+  // A classical exchange accepts only a classical grant (a version 3 one
+  // covers keys it never bound), and never on a device that has seen the
+  // account's PQ floor (ADR-024, Anti-downgrade).
+  if (signed.statement[3] === 3) {
+    throw new EncryptionFlowError(
+      'grant-invalid',
+      'The approval does not match this request. Cancel it and ask again.'
+    );
+  }
+  if (await (await pqKeyStoreOf(ctx)).loadMarker(ctx.userId)) {
+    throw new EncryptionFlowError(
+      'grant-invalid',
+      'Your account uses post-quantum protection, and this approval has none. Cancel it and ask again.'
+    );
+  }
+  guard();
   const response = await ctx.api.account();
   guard();
   const current = response.current;
@@ -3158,6 +3323,21 @@ async function finishApproval(
   await persistDeviceList(ctx, list, {
     replaceIdentityFrom: device.approval?.pinAtRequest
   });
+  return completeRequesterApproval(ctx, device, approval, grant, guard);
+}
+
+/**
+ * The end of an approval on the new device, after its grant verified and
+ * the list it names is pinned: the approver's contacts head, then the
+ * request is cleared and the account reloaded.
+ */
+async function completeRequesterApproval(
+  ctx: E2eeContext,
+  device: StoredDevice,
+  approval: E2eeApprovalRecord,
+  grant: Pick<DeviceApprovalGrant, 'identityKeyHash' | 'contacts'>,
+  guard: () => void
+): Promise<EncryptionState> {
   guard();
   // ADR-024: the approver's newest contacts head arrives inside the
   // authenticated exchange, so this device cannot be shown an older list.
@@ -3190,6 +3370,61 @@ async function finishApproval(
   const state = await loadEncryption(ctx);
   guard();
   return state;
+}
+
+/**
+ * A version 3 approval on the new device (ADR-024, After the floor): the
+ * grant must be version 3, hybrid signed by a certified, non-pending device
+ * of the switched list, cover this device's four keys and carry the floor.
+ * The floor marker it carries is persisted, so this device starts with it.
+ */
+async function finishHybridApproval(
+  ctx: E2eeContext,
+  device: StoredDevice,
+  approval: E2eeApprovalRecord,
+  signed: SignedStatement,
+  pq: PqRequestKeys,
+  guard: () => void
+): Promise<EncryptionState> {
+  const access = ctx.pqApproval;
+  if (!access) {
+    throw new EncryptionFlowError(
+      'grant-invalid',
+      'This page cannot finish a post-quantum approval. Reload and try again.'
+    );
+  }
+  const store = await pqKeyStoreOf(ctx);
+  const { markerBytes, storedMarker } = await import('./pqKeyStore');
+  const known = await store.loadMarker(ctx.userId);
+  guard();
+  const { verifyHybridApprovalGrant } = await import('./pqDeviceApproval');
+  const list = await access.verifiedList();
+  guard();
+  const { grant, marker } = await verifyHybridApprovalGrant({
+    userId: ctx.userId,
+    signed,
+    list,
+    device: {
+      deviceId: device.deviceId,
+      keys: {
+        signingKey: device.signingPublicKey,
+        unlockKey: device.unlockPublicKey,
+        pq: pqPublicKeys(pq)
+      }
+    },
+    approverKey: approval.approverKey
+      ? fromBase64Url(approval.approverKey, 65)
+      : null,
+    publicKey: (algorithm, keyHash) => access.publicKey(algorithm, keyHash),
+    marker: known ? markerBytes(known) : null
+  });
+  guard();
+  await persistDeviceList(ctx, list, {
+    replaceIdentityFrom: device.approval?.pinAtRequest
+  });
+  guard();
+  await store.saveMarker(storedMarker(marker));
+  return completeRequesterApproval(ctx, device, approval, grant, guard);
 }
 
 /** Withdraws this device's approval request. */
@@ -3252,6 +3487,7 @@ function approvalBinding(approval: E2eeApprovalRecord) {
       deviceId: approval.deviceId,
       signingKey: fromBase64Url(approval.signingKey, 65),
       unlockKey: fromBase64Url(approval.unlockKey, 65),
+      pq: recordPqKeys(approval),
       commitment: fromBase64Url(approval.commitment, 32)
     };
   } catch {
@@ -3269,6 +3505,7 @@ function requireApprovalBinding(
     binding.deviceId !== exchange.deviceId ||
     !sameBytes(binding.signingKey, exchange.signingKey) ||
     !sameBytes(binding.unlockKey, exchange.unlockKey) ||
+    !samePqKeys(binding.pq, exchange.pq) ||
     !sameBytes(binding.commitment, exchange.commitment)
   )
     changedApproval();
@@ -3424,7 +3661,11 @@ export async function approverComparisonCode(
       'This comparison was started elsewhere. Start it again.'
     );
   }
-  const keys = [exchange.signingKey, exchange.unlockKey];
+  const keys = await approvalBindingOf(
+    exchange.signingKey,
+    exchange.unlockKey,
+    exchange.pq
+  );
   const deviceNonce = fromBase64Url(approval.deviceNonce, 32);
   if (
     !(await verifyDeviceApprovalCommitment(
@@ -3486,8 +3727,14 @@ export type ApprovalProof =
  */
 export function approvalIsReconfirmation(
   account: AccountView,
-  approval: Pick<E2eeApprovalRecord, 'deviceId' | 'signingKey' | 'unlockKey'>
+  approval: Pick<
+    E2eeApprovalRecord,
+    'deviceId' | 'signingKey' | 'unlockKey' | 'mlKemKey' | 'mlDsaKey'
+  >
 ): boolean {
+  // A version 3 request may be a pending device's upgrade, which certifies
+  // its post-quantum keys: always confirmed with a credential.
+  if (approval.mlKemKey || approval.mlDsaKey) return false;
   let signingKey: Bytes;
   let unlockKey: Bytes;
   try {
@@ -3542,14 +3789,21 @@ export async function approveDevice(
  * before it is offered for approval; `approveDevice` checks it again.
  */
 export async function approvalMatchesScanCode(
-  approval: Pick<E2eeApprovalRecord, 'signingKey' | 'unlockKey'>,
+  approval: Pick<
+    E2eeApprovalRecord,
+    'signingKey' | 'unlockKey' | 'mlKemKey' | 'mlDsaKey'
+  >,
   code: string
 ): Promise<boolean> {
   const scanned = parseScanCode(code);
   if (!scanned) return false;
   try {
     return await verifyScannedDeviceKey(
-      [fromBase64Url(approval.signingKey), fromBase64Url(approval.unlockKey)],
+      await approvalBindingOf(
+        fromBase64Url(approval.signingKey),
+        fromBase64Url(approval.unlockKey),
+        recordPqKeys(approval)
+      ),
       scanned
     );
   } catch {
@@ -3597,11 +3851,20 @@ async function approveDeviceWith(
   assertComparison();
   const signingKey = fromBase64Url(approval.signingKey);
   const unlockKey = fromBase64Url(approval.unlockKey);
+  let pqRequest: PqRequestKeys | null;
+  try {
+    pqRequest = recordPqKeys(approval);
+  } catch {
+    changedApproval();
+  }
   if (proof.kind === 'scan') {
     const scanned = parseScanCode(proof.code);
     if (
       !scanned ||
-      !(await verifyScannedDeviceKey([signingKey, unlockKey], scanned))
+      !(await verifyScannedDeviceKey(
+        await approvalBindingOf(signingKey, unlockKey, pqRequest),
+        scanned
+      ))
     ) {
       throw new EncryptionFlowError(
         'scan-mismatch',
@@ -3615,6 +3878,26 @@ async function approveDeviceWith(
     );
   }
   assertComparison();
+  // After the floor every approval is version 3 (ADR-024, After the
+  // floor); before it a version 3 request cannot be answered as it needs.
+  const switched = await switchedApproverList(ctx);
+  assertComparison();
+  if (switched)
+    return approveHybridDevice(ctx, account, approval, switched, {
+      device,
+      signingKey,
+      unlockKey,
+      pq: pqRequest,
+      authorization,
+      exchange,
+      assertComparison
+    });
+  if (pqRequest) {
+    throw new EncryptionFlowError(
+      'invalid-request',
+      'The device asking to join expects post-quantum protection, which your account has not turned on. Ask again from that device.'
+    );
+  }
   let list = account.list;
   let certified = false;
   let sealedAccountKey: string | undefined;
@@ -3749,6 +4032,151 @@ async function approveDeviceWith(
   // The approved device is certified now, so a renewal names it too.
   if (identityKey) await afterIdentityKey(ctx, next, identityKey);
   return next;
+}
+
+/**
+ * The approving account's list when it has switched (its PQ floor), else
+ * null. Without the post-quantum access (the switch closed) an account this
+ * device has seen switch is refused rather than approved classically.
+ */
+async function switchedApproverList(
+  ctx: E2eeContext
+): Promise<VerifiedPqDeviceList | null> {
+  const marker = await (await pqKeyStoreOf(ctx)).loadMarker(ctx.userId);
+  const list = ctx.pqApproval ? await ctx.pqApproval.verifiedList() : null;
+  if (list?.floor) return list;
+  if (marker) {
+    throw new EncryptionFlowError(
+      'invalid-request',
+      'Your account uses post-quantum protection. Reload this page and approve again.'
+    );
+  }
+  return null;
+}
+
+/**
+ * A version 3 approval by this device (ADR-024, After the floor): the
+ * request must carry the new device's PQ keys; this device must be
+ * certified with its own; the new device (or a pending device returning)
+ * is certified in a hybrid-signed version 4 entry and receives K₂ by
+ * Seal 2 only; the grant is version 3, hybrid signed by this device's
+ * pair. Nothing is ever sealed with Seal 1 here.
+ */
+async function approveHybridDevice(
+  ctx: E2eeContext,
+  account: AccountView,
+  approval: E2eeApprovalRecord,
+  list: VerifiedPqDeviceList,
+  input: {
+    readonly device: StoredDevice;
+    readonly signingKey: Bytes;
+    readonly unlockKey: Bytes;
+    readonly pq: PqRequestKeys | null;
+    readonly authorization: UnlockAuthorization | null;
+    readonly exchange: CompareApproval | undefined;
+    readonly assertComparison: () => void;
+  }
+): Promise<EncryptionState> {
+  const access = ctx.pqApproval!;
+  const { device, assertComparison } = input;
+  const pqApproval = await import('./pqDeviceApproval');
+  const pqKeys = await import('./pqDeviceKeys');
+  const keys = {
+    signingKey: input.signingKey,
+    unlockKey: input.unlockKey,
+    pq: input.pq ? pqPublicKeys(input.pq) : null
+  };
+  const own = await pqKeys.loadPqDeviceKeys(ctx, device);
+  if (!own) {
+    throw new EncryptionFlowError(
+      'not-certified',
+      'This device has no post-quantum keys. Approve from an upgraded device.'
+    );
+  }
+  await pqApproval.requireHybridApprover(
+    list,
+    {
+      signingPublicKey: device.signingPublicKey,
+      mlDsaPublicKey: own.mlDsaPublicKey
+    },
+    { keys }
+  );
+  const request = {
+    deviceId: approval.deviceId,
+    label: approval.label,
+    keys: { ...keys, pq: keys.pq! }
+  };
+  const certification = await pqApproval.hybridCertification(
+    list,
+    request,
+    now(ctx)
+  );
+  let current = list;
+  if (certification.kind === 'append') {
+    if (!input.authorization) {
+      throw new EncryptionFlowError(
+        'certification-required',
+        'Confirm with your passkey or recovery key to approve this device.'
+      );
+    }
+    const opened = await access.openHybridIdentity(
+      account,
+      input.authorization
+    );
+    try {
+      const { signed, wrapped } = await pqApproval.signHybridCertification(
+        ctx.userId,
+        request,
+        certification.entry,
+        opened.identity,
+        opened.accountKey
+      );
+      assertComparison();
+      current = await access.appendHybrid({
+        generation: account.generation,
+        signed,
+        wraps: [
+          { purpose: 'account-key', targetId: approval.deviceId, wrapped }
+        ],
+        records: certification.records
+      });
+    } finally {
+      opened.accountKey.fill(0);
+      opened.identity.mlDsaSeed.fill(0);
+    }
+  }
+  const contacts = await approverContactsHead(ctx, current);
+  const seeds = await pqKeys.openPqDeviceSeeds(own);
+  let grant: SignedStatement;
+  try {
+    grant = await pqApproval.signHybridApprovalGrant(
+      ctx.userId,
+      current,
+      request,
+      {
+        signingPublicKey: device.signingPublicKey,
+        mlDsaPublicKey: own.mlDsaPublicKey,
+        signer: pqKeys.hybridDeviceSigningKey(device, seeds)
+      },
+      contacts,
+      now(ctx)
+    );
+  } finally {
+    seeds.mlKemSeed.fill(0);
+    seeds.mlDsaSeed.fill(0);
+  }
+  assertComparison();
+  // No `sealedAccountKey`: K₂ reaches the device only through its Seal 2
+  // wrap in the certifying entry.
+  await ctx.api.completeApproval(approval.id, {
+    grant: { statement: b64(grant.statement), signature: b64(grant.signature) }
+  });
+  if (
+    compareApprovals.get(comparisonId(ctx, approval.id)) === input.exchange
+  ) {
+    compareApprovals.delete(comparisonId(ctx, approval.id));
+  }
+  return loadEncryption(ctx);
 }
 
 /**

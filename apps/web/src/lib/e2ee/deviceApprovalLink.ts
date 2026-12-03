@@ -22,9 +22,17 @@ export const DEVICE_APPROVAL_SESSION_KEY =
   'openzcad:pending-device-approval:v1';
 const KEY = 'approve-device';
 
+/**
+ * The bare base32 hash. `OZD2:` marks a version 3 request's `pk_new`, which
+ * also covers its post-quantum keys (ADR-024, After the floor); the link
+ * carries only the hash, and the approver checks it against whichever form
+ * the request it matches calls for.
+ */
 function normalize(code: string): string {
   const compact = code.replace(/[\s-]/g, '').toUpperCase();
-  return compact.startsWith('OZD1:') ? compact.slice(5) : compact;
+  return compact.startsWith('OZD1:') || compact.startsWith('OZD2:')
+    ? compact.slice(5)
+    : compact;
 }
 
 const link = fragmentLink(
