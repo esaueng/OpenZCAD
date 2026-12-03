@@ -418,8 +418,11 @@
    file name and phase stood 0px wide (re-check on #2605). The card keeps
    its two rows, as tall as it was, so it stays off the orientation cube
    beside it (preview check on #2605): the glyph goes, its tone still in
-   the card's words, the verb is left to the announcement, and the name
-   (one line, cut at its end) and the phase take the room. */
+   the card's words, the name and the phase take the card's whole width,
+   and the clock goes beside the bar under them, where "Building geometry"
+   was cut by it. While the run is going the verb is left to the
+   announcement; once it ends, "Imported", "Not imported" or "Import
+   cancelled" is drawn before the name, the card's one word of outcome. */
 @container activity-lane (max-width: 320px) {
   .activity-pill {
     gap: 8px;
@@ -432,11 +435,29 @@
   }
 
   .activity-pill-text {
+    grid-column: 1 / -1;
+  }
+
+  .activity-pill-time {
+    grid-column: 2;
+    grid-row: 2;
+    align-self: center;
+    padding-top: 0;
+  }
+
+  .activity-pill-main:has(> .activity-pill-time) > .activity-pill-bar {
+    grid-column: 1;
+    align-self: center;
+  }
+
+  .activity-pill:not(:is(.ok, .warning, .error, .cancelled))
+    .activity-pill-text {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* Read out with the name, as before; not drawn. */
-  .activity-pill-verb {
+  /* Running, read out with the name as before; not drawn. */
+  .activity-pill:not(:is(.ok, .warning, .error, .cancelled))
+    .activity-pill-verb {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -490,8 +511,19 @@
     padding-top: 0;
   }
 
-  .activity-pill-bar {
+  .activity-pill-main > .activity-pill-bar,
+  .activity-pill-main:has(> .activity-pill-time) > .activity-pill-bar {
+    grid-column: 1;
     grid-row: 3;
+  }
+
+  /* The words over each other: the verb, then the name, each whole. */
+  .activity-pill-text {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .activity-pill-verb {
+    white-space: normal;
   }
 
   .activity-pill-action,

@@ -830,6 +830,33 @@ test.describe('notices on a phone', () => {
           box.x + box.width + 0.5
         );
       }
+      // The phase is not cut: the one on screen, and every common phase
+      // a run passes through, measured in the phase's own font against
+      // its room (the clock beside it cut "Building geometry" at 390 ×
+      // 844, re-check on #2605).
+      const phase = card.locator('.activity-pill-detail');
+      expect(
+        await phase.evaluate((element) => element.scrollWidth),
+        'phase not cut'
+      ).toBeLessThanOrEqual(
+        (await phase.evaluate((element) => element.clientWidth)) + 1
+      );
+      if (width === 390 && height === 844) {
+        const cut = await phase.evaluate((element) => {
+          const style = getComputedStyle(element);
+          const context = document.createElement('canvas').getContext('2d')!;
+          context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+          return [
+            'Reading the file',
+            'Building geometry',
+            'Archiving a copy',
+            'Saving to this device'
+          ].filter(
+            (words) => context.measureText(words).width > element.clientWidth
+          );
+        });
+        expect(cut, 'common phases that would be cut').toEqual([]);
+      }
       for (const part of ['.activity-pill-time', '.activity-pill-cancel']) {
         const rendered = (await card.locator(part).boundingBox())!;
         expect(rendered.width, `${part} width`).toBeGreaterThan(0);
@@ -843,12 +870,61 @@ test.describe('notices on a phone', () => {
       if (height === 844) await expectCubeTakesItsTaps(page);
       release();
       await expectBodyCount(page, 2);
-      // The finished card, still up for its moment, leaves the cube too.
+      // The finished card, still up for its moment, leaves the cube too,
+      // and says how the run ended: its verb is drawn again, whole.
       if (height === 844 && (await card.isVisible())) {
         await expectCubeTakesItsTaps(page);
+        await expectOutcomeVerb(card);
       }
     });
   }
+
+  /** The ended card draws its outcome verb, uncut, before the name. */
+  async function expectOutcomeVerb(card: Locator) {
+    const verb = card.locator('.activity-pill-verb');
+    await expect(verb).toHaveText(/^(Imported|Not imported|Import cancelled)/);
+    const box = (await verb.boundingBox())!;
+    expect(box.width, 'outcome verb width').toBeGreaterThan(30);
+    expect(box.height, 'outcome verb height').toBeGreaterThan(8);
+    expect(
+      await verb.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth + 1
+      ),
+      'outcome verb not cut'
+    ).toBe(true);
+  }
+
+  // A clean STEP import ends on a quiet card: with the glyph and the verb
+  // both gone it said only the file's name and "1 body", nothing of having
+  // been imported (re-check on #2605).
+  test('a finished import’s card says Imported beside the panels hidden pill at 390 × 844', async ({
+    page
+  }) => {
+    test.setTimeout(150_000);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await stubApi(page, { commandFoldClosed: true });
+    await seedDismissedWorkspaceTour(page);
+    await createProject(page, 'Hidden import done');
+    await createPrimitiveInPlace(page, 'box');
+    await expectBodyCount(page, 1);
+    await page.keyboard.press('Control+\\');
+    await expect(page.locator('.panels-hidden-pill')).toBeVisible();
+    await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+      name: 'occt-box-20x16x12.step',
+      mimeType: 'application/step',
+      buffer: readFileSync(
+        fileURLToPath(
+          new URL('../fixtures/step/occt-box-20x16x12.step', import.meta.url)
+        )
+      )
+    });
+    const card = page.locator('.activity-pill:is(.ok, .warning)');
+    await expect(card).toBeVisible();
+    await expectOutcomeVerb(card);
+    await expect(card.locator('.activity-pill-name')).toHaveText(
+      'occt-box-20x16x12.step'
+    );
+  });
 
   /** A press at the orientation cube's centre reaches the cube. */
   async function expectCubeTakesItsTaps(page: Page) {
