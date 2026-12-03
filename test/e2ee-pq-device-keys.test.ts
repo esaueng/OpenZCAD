@@ -48,8 +48,6 @@ import {
 } from '../apps/web/src/lib/e2ee/pqDeviceKeys';
 import {
   memoryPqKeyStore,
-  PqFloorMarkerConflict,
-  type StoredPqFloorMarker
 } from '../apps/web/src/lib/e2ee/pqKeyStore';
 import { newServer } from './support/e2ee-documents';
 
@@ -209,35 +207,6 @@ describe('per-device post-quantum keys', () => {
         loaded
       )
     ).rejects.toThrow(/Update the OpenZCAD app/);
-  });
-});
-
-describe('the PQ floor marker store', () => {
-  const marker: StoredPqFloorMarker = {
-    userId: USER,
-    floorSequence: 3,
-    floorEntryHash: 'aa'.repeat(32),
-    identityKeyHash: 'bb'.repeat(32),
-    identityMlDsaKeyHash: 'cc'.repeat(32)
-  };
-
-  it('keeps one floor per identity and replaces an identity only from the stored marker', async () => {
-    const store = memoryPqKeyStore();
-    await store.saveMarker(marker);
-    await store.saveMarker({ ...marker });
-    await expect(
-      store.saveMarker({ ...marker, floorSequence: 4 })
-    ).rejects.toThrow(PqFloorMarkerConflict);
-    const replacement = {
-      ...marker,
-      floorSequence: 0,
-      identityKeyHash: 'dd'.repeat(32)
-    };
-    await expect(store.saveMarker(replacement)).rejects.toThrow(
-      PqFloorMarkerConflict
-    );
-    await store.saveMarker(replacement, { replaceIdentityFrom: marker });
-    expect(await store.loadMarker(USER)).toEqual(replacement);
   });
 });
 

@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   accountKeyCommitment,
   deviceKeysHash,
@@ -50,6 +50,11 @@ import {
 import { createE2eeApi } from '../apps/web/src/lib/e2ee/e2eeApi';
 import { memoryDeviceStore } from '../apps/web/src/lib/e2ee/deviceStore';
 import { memoryPqKeyStore } from '../apps/web/src/lib/e2ee/pqKeyStore';
+import {
+  localStoragePqFloorMarkers,
+  setPqFloorMarkersForTesting,
+  type StoredPqFloorMarker
+} from '../apps/web/src/lib/e2ee/pqFloorMarker';
 import type { E2eeApprovalRecord } from '@openzcad/shared';
 import { newServer, type Server } from './support/e2ee-documents';
 import {
@@ -846,6 +851,14 @@ describe('device approval with post-quantum keys', () => {
     expect(headOf(srv)).toBe(head);
   });
 
+  /** This browser has seen `marker` (one device per step in these tests). */
+  const seen = (marker: StoredPqFloorMarker) => {
+    const markers = localStoragePqFloorMarkers(null);
+    markers.save(marker);
+    setPqFloorMarkersForTesting(markers);
+  };
+  afterEach(() => setPqFloorMarkersForTesting(null));
+
   it('never asks or approves classically once this device has seen the floor', async () => {
     const marker = {
       userId: USER,
@@ -855,16 +868,17 @@ describe('device approval with post-quantum keys', () => {
       identityMlDsaKeyHash: 'cc'.repeat(32)
     };
     const requester = await flowFixture();
-    await requester.newDevice.pqKeys!.saveMarker(marker);
+    seen(marker);
     await flowError(
       requestApproval(requester.newDevice, null, 'Phone'),
       'invalid-request'
     );
+    setPqFloorMarkersForTesting(null);
 
     const approver = await flowFixture();
     const step = await requestApproval(approver.newDevice, null, 'Phone');
     if (step.step !== 'waiting') throw new Error('waiting');
-    await approver.laptop.pqKeys!.saveMarker(marker);
+    seen(marker);
     const head = headOf(approver.srv);
     await flowError(
       approveDevice(
@@ -909,7 +923,7 @@ describe('device approval with post-quantum keys', () => {
       { kind: 'scan', code: classical.scanCode },
       marked.recovery.secret
     );
-    await marked.newDevice.pqKeys!.saveMarker({
+    seen({
       userId: USER,
       floorSequence: 1,
       floorEntryHash: 'aa'.repeat(32),
