@@ -982,6 +982,8 @@ export class CameraController {
   private cancelZoom() {
     this.pendingNotchLogScale = 0;
     this.pendingPinchLogScale = 0;
+    // Nothing is presenting now; the next frame may follow an idle stretch.
+    this.zoomQueuedAfterLastFrame = false;
   }
 
   /**

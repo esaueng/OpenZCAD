@@ -1343,6 +1343,27 @@ describe('CameraController wheel zoom', () => {
     controller.dispose();
   });
 
+  it('gives input after a cancelled zoom a nominal first step', () => {
+    const clock = isolatedNotchClock();
+    const { controller, wheel } = createController(true);
+    for (let notch = 0; notch < 3; notch += 1) {
+      clock.next();
+      wheel();
+    }
+    expect(controller.stepZoom(1_000)).toBe(true);
+    // The projection switch drops the rest; no frame draws for 80 ms.
+    controller.applyProjection('orthographic');
+    const zoom = controller.orthographic.zoom;
+    clock.next();
+    wheel();
+    clock.next();
+    wheel();
+    expect(controller.stepZoom(1_080)).toBe(true);
+    expect(Math.log(controller.orthographic.zoom / zoom)).toBeCloseTo(0.1, 9);
+    clock.restore();
+    controller.dispose();
+  });
+
   it('measures a slow loop while it presents a wheel burst', () => {
     const clock = isolatedNotchClock();
     const { controller, wheel } = createController(true);
