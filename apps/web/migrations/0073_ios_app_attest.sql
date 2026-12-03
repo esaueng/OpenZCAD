@@ -46,3 +46,16 @@ ALTER TABLE desktop_access_tokens
   ADD COLUMN app_attest_key_id TEXT;
 ALTER TABLE desktop_refresh_tokens
   ADD COLUMN app_attest_key_id TEXT;
+
+-- End every iOS sign-in made before App Attest. Their tokens carry no key,
+-- so the new Worker already refuses them over HTTP, but a revoked row is
+-- what the collaboration room's write predicate and every older Worker
+-- (during rollout or a rollback) also refuse. Pending attempts go too.
+UPDATE desktop_access_tokens
+  SET revoked_at = COALESCE(revoked_at, unixepoch())
+  WHERE client_id = 'openzcad-ios' AND app_attest_key_id IS NULL;
+UPDATE desktop_refresh_tokens
+  SET revoked_at = COALESCE(revoked_at, unixepoch())
+  WHERE client_id = 'openzcad-ios' AND app_attest_key_id IS NULL;
+DELETE FROM desktop_auth_attempts
+  WHERE client_id = 'openzcad-ios' AND app_attest_key_id IS NULL;

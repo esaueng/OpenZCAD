@@ -163,6 +163,7 @@ function desktopAuthD1(user: AuthSession) {
             userId,
             approvedAt,
             id,
+            excludedClientId,
             userCodeHash,
             timestamp,
             expectedUserId
@@ -170,6 +171,7 @@ function desktopAuthD1(user: AuthSession) {
           const row = attempts.get(String(id));
           if (
             row &&
+            row.client_id !== String(excludedClientId) &&
             row.user_code_hash === String(userCodeHash) &&
             row.expires_at >= Number(timestamp) &&
             row.exchanged_at === null &&

@@ -905,9 +905,10 @@ async function verifyIosStartAssertion(
   const stored = await db
     .prepare(
       `SELECT public_key, sign_count FROM ios_app_attest_keys
-       WHERE key_id = ? AND app_id = ?`
+       WHERE key_id = ? AND app_id = ?
+         AND (environment = 'production' OR ? = 1)`
     )
-    .bind(key.keyId, config.appId)
+    .bind(key.keyId, config.appId, config.allowDevelopment ? 1 : 0)
     .first<{ public_key: string; sign_count: number }>();
   if (!stored) {
     throw new AuthFlowError(
@@ -947,16 +948,31 @@ async function verifyIosStartAssertion(
 }
 
 /**
- * An `openzcad-ios` row is only good with an App Attest key and while the
- * server still attests the app. The macOS app's rows carry no key.
+ * An `openzcad-ios` row is only good with an App Attest key that the
+ * server's current policy still accepts: registered for the configured App
+ * ID, and a development key only while development keys are allowed. So
+ * changing `IOS_APP_ATTEST_APP_ID` or leaving development mode ends the
+ * attempts and sessions the old policy admitted. The macOS app's rows
+ * carry no key.
  */
-function nativeRowAttested(
+async function nativeRowAttested(
+  db: D1Database,
   env: CloudflareEnv,
   clientId: string,
   appAttestKeyId: string | null | undefined
-): boolean {
+): Promise<boolean> {
   if (clientId !== IOS_CLIENT_ID) return true;
-  return Boolean(appAttestKeyId) && iosAppAttestConfig(env) !== null;
+  const config = iosAppAttestConfig(env);
+  if (!appAttestKeyId || !config) return false;
+  const key = await db
+    .prepare(
+      `SELECT 1 AS current FROM ios_app_attest_keys
+       WHERE key_id = ? AND app_id = ?
+         AND (environment = 'production' OR ? = 1)`
+    )
+    .bind(appAttestKeyId, config.appId, config.allowDevelopment ? 1 : 0)
+    .first<{ current: number }>();
+  return key !== null;
 }
 
 function requireEmailAuth(env: CloudflareEnv): asserts env is CloudflareEnv & {
@@ -1900,7 +1916,7 @@ export async function approveDesktopAuthorization(
   const db = await requireDesktopAuth(env);
   const attemptId = parseDesktopAttemptId(input.attemptId);
   if (input.userCode === undefined || input.userCode === null) {
-    return approveIosAuthorization(db, attemptId, session);
+    return approveIosAuthorization(db, env, attemptId, session);
   }
   const userCode = normalizeDesktopUserCode(input.userCode);
   const timestamp = nowSeconds();
@@ -1909,6 +1925,7 @@ export async function approveDesktopAuthorization(
       `UPDATE desktop_auth_attempts
        SET user_id = ?, approved_at = ?
        WHERE id = ?
+         AND client_id != ?
          AND user_code_hash = ?
          AND expires_at >= ?
          AND exchanged_at IS NULL
@@ -1918,6 +1935,8 @@ export async function approveDesktopAuthorization(
       session.userId,
       timestamp,
       attemptId,
+      // An iOS attempt is approved only by its one-time proof, below.
+      IOS_CLIENT_ID,
       await sha256(userCode),
       timestamp,
       session.userId
@@ -1948,10 +1967,33 @@ export async function approveDesktopAuthorization(
  */
 async function approveIosAuthorization(
   db: D1Database,
+  env: CloudflareEnv,
   attemptId: string,
   session: AuthSession
 ): Promise<{ ok: true; callbackUrl: string }> {
   const timestamp = nowSeconds();
+  const attempt = await db
+    .prepare(
+      `SELECT app_attest_key_id FROM desktop_auth_attempts
+       WHERE id = ? AND client_id = ?`
+    )
+    .bind(attemptId, IOS_CLIENT_ID)
+    .first<{ app_attest_key_id: string | null }>();
+  if (
+    !attempt ||
+    !(await nativeRowAttested(
+      db,
+      env,
+      IOS_CLIENT_ID,
+      attempt.app_attest_key_id
+    ))
+  ) {
+    throw new AuthFlowError(
+      400,
+      'DESKTOP_AUTH_INVALID',
+      'The app sign-in attempt is invalid or expired. Start again in the app.'
+    );
+  }
   const proof = randomToken();
   const result = await db
     .prepare(
@@ -2037,7 +2079,7 @@ export async function exchangeDesktopAuthorization(
   if (
     !row ||
     row.client_id !== clientId ||
-    !nativeRowAttested(env, clientId, row.app_attest_key_id) ||
+    !(await nativeRowAttested(db, env, clientId, row.app_attest_key_id)) ||
     !constantTimeEqual(row.state_hash, await sha256(state)) ||
     !constantTimeEqual(row.code_challenge, await sha256Base64Url(verifier))
   ) {
@@ -2202,7 +2244,7 @@ export async function refreshDesktopAuthorization(
     !row ||
     !row.email ||
     row.client_id !== clientId ||
-    !nativeRowAttested(env, clientId, row.app_attest_key_id) ||
+    !(await nativeRowAttested(db, env, clientId, row.app_attest_key_id)) ||
     row.expires_at < timestamp ||
     row.revoked_at !== null ||
     row.rotated_at !== null
@@ -2296,7 +2338,7 @@ async function authenticateDesktopBearer(
     !row ||
     !row.email ||
     !isNativeClientId(row.client_id) ||
-    !nativeRowAttested(env, row.client_id, row.app_attest_key_id) ||
+    !(await nativeRowAttested(db, env, row.client_id, row.app_attest_key_id)) ||
     row.expires_at < timestamp ||
     row.revoked_at !== null
   ) {

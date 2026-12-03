@@ -17,6 +17,7 @@ import { appAttestClientDataHash } from '../apps/web/worker/appAttest';
 import {
   appAttestService,
   base64,
+  DEVELOPMENT_AAGUID,
   type AppAttestDevice,
   type AppAttestService
 } from './support/app-attest-fixture';
@@ -807,5 +808,188 @@ describe('iPhone and iPad sign-in requires App Attest', () => {
       attestation: 'A'.repeat(17 * 1024)
     });
     expect(oversized.status).toBe(413);
+  });
+});
+
+describe('iOS keys and sessions follow the current App Attest policy (review)', () => {
+  const bearer = (token: string, environment: Env) =>
+    worker.fetch(
+      new Request('https://zcad.app/api/session', {
+        headers: { authorization: `Bearer ${token}` }
+      }),
+      environment
+    );
+
+  it('ends development-key sign-ins when the Worker leaves development mode', async () => {
+    const { env: dev } = fixture({ IOS_APP_ATTEST_ENVIRONMENT: 'development' });
+    const device = await service.device(APP_ID);
+    const nonce = await challenge(dev);
+    await registerIosAppAttestKey(
+      {
+        clientId: IOS,
+        keyId: device.keyId,
+        challenge: nonce,
+        attestation: base64(
+          await device.attest(
+            await appAttestClientDataHash(iosAttestClientData(nonce)),
+            { aaguid: DEVELOPMENT_AAGUID }
+          )
+        )
+      },
+      dev
+    );
+    const signedIn = await approveAndExchange(
+      dev,
+      await attestedStart(dev, device)
+    );
+    if (signedIn.issued.status !== 'authorized') throw new Error('tokens');
+    const pending = await attestedStart(dev, device, { seed: 'p' });
+    expect((await bearer(signedIn.issued.accessToken, dev)).status).toBe(200);
+
+    const production = { ...dev, IOS_APP_ATTEST_ENVIRONMENT: undefined };
+    expect((await bearer(signedIn.issued.accessToken, production)).status).toBe(
+      401
+    );
+    await expect(
+      refreshDesktopAuthorization(
+        { clientId: IOS, refreshToken: signedIn.issued.refreshToken },
+        production
+      )
+    ).rejects.toThrow('expired');
+    await expect(
+      approveDesktopAuthorization(
+        { attemptId: pending.attemptId, userCode: undefined },
+        user,
+        production
+      )
+    ).rejects.toMatchObject({ code: 'DESKTOP_AUTH_INVALID' });
+    await expect(
+      attestedStart(production, device, { seed: 'n' })
+    ).rejects.toMatchObject({ code: 'IOS_APP_ATTEST_KEY_UNKNOWN' });
+  });
+
+  it('ends attempts and sessions of a previous App ID', async () => {
+    const { env } = fixture();
+    const device = await registered(env);
+    const signedIn = await approveAndExchange(
+      env,
+      await attestedStart(env, device)
+    );
+    if (signedIn.issued.status !== 'authorized') throw new Error('tokens');
+    const approved = await attestedStart(env, device, { seed: 'r' });
+    const approval = await approveDesktopAuthorization(
+      { attemptId: approved.attemptId, userCode: undefined },
+      user,
+      env
+    );
+    const proof = new URL(approval.callbackUrl!).searchParams.get('proof')!;
+
+    const moved = {
+      ...env,
+      IOS_APP_ATTEST_APP_ID: 'FGHIJ67890.app.esau.openzcad.ios'
+    };
+    expect((await bearer(signedIn.issued.accessToken, moved)).status).toBe(401);
+    await expect(
+      refreshDesktopAuthorization(
+        { clientId: IOS, refreshToken: signedIn.issued.refreshToken },
+        moved
+      )
+    ).rejects.toThrow('expired');
+    await expect(
+      exchangeDesktopAuthorization(
+        {
+          attemptId: approved.attemptId,
+          clientId: IOS,
+          state: approved.state,
+          verifier: approved.verifier,
+          proof
+        },
+        moved
+      )
+    ).rejects.toMatchObject({ code: 'DESKTOP_AUTH_INVALID' });
+  });
+
+  it('never approves an iOS attempt with a typed code', async () => {
+    const { sqlite, env } = fixture();
+    const device = await registered(env);
+    const mac = await startDesktopAuthorization(
+      request(),
+      {
+        clientId: 'openzcad-macos',
+        state: 'a'.repeat(43),
+        codeChallenge: await codeChallenge('b'.repeat(43))
+      },
+      env
+    );
+    // The same attempt, as if it belonged to the iOS client with a key.
+    sqlite
+      .prepare(
+        `UPDATE desktop_auth_attempts SET client_id = ?, app_attest_key_id = ?
+         WHERE id = ?`
+      )
+      .run(IOS, device.keyId, mac.attemptId);
+    await expect(
+      approveDesktopAuthorization(mac, user, env)
+    ).rejects.toMatchObject({ code: 'DESKTOP_AUTH_INVALID' });
+    const row = sqlite
+      .prepare('SELECT user_id FROM desktop_auth_attempts WHERE id = ?')
+      .get(mac.attemptId) as { user_id: string | null };
+    expect(row.user_id).toBeNull();
+  });
+
+  it('migration 0073 revokes pre-App Attest iOS sessions and drops their attempts', async () => {
+    const { readdirSync, readFileSync } = await import('node:fs');
+    const { DatabaseSync: Sqlite } = await import('node:sqlite');
+    const dir = new URL('../apps/web/migrations/', import.meta.url);
+    const files = readdirSync(dir)
+      .filter((name) => name.endsWith('.sql'))
+      .sort();
+    const db = new Sqlite(':memory:');
+    for (const file of files.filter((name) => name < '0073')) {
+      db.exec(readFileSync(new URL(file, dir), 'utf8'));
+    }
+    db.prepare(
+      'INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)'
+    ).run('u1', 'person@example.com', 0);
+    for (const [table, hash, client] of [
+      ['desktop_access_tokens', 'ios-access', IOS],
+      ['desktop_access_tokens', 'mac-access', 'openzcad-macos'],
+      ['desktop_refresh_tokens', 'ios-refresh', IOS],
+      ['desktop_refresh_tokens', 'mac-refresh', 'openzcad-macos']
+    ] as const) {
+      db.prepare(
+        `INSERT INTO ${table}
+           (token_hash, session_id, user_id, client_id, created_at, expires_at)
+         VALUES (?, 's', 'u1', ?, 0, 9999999999)`
+      ).run(hash, client);
+    }
+    for (const [id, client] of [
+      ['ios-attempt', IOS],
+      ['mac-attempt', 'openzcad-macos']
+    ] as const) {
+      db.prepare(
+        `INSERT INTO desktop_auth_attempts
+           (id, state_hash, code_challenge, client_id, created_at, expires_at)
+         VALUES (?, 'h', 'c', ?, 0, 9999999999)`
+      ).run(id, client);
+    }
+    db.exec(readFileSync(new URL('0073_ios_app_attest.sql', dir), 'utf8'));
+
+    const revoked = (table: string, hash: string) =>
+      (
+        db
+          .prepare(`SELECT revoked_at FROM ${table} WHERE token_hash = ?`)
+          .get(hash) as { revoked_at: number | null }
+      ).revoked_at;
+    expect(revoked('desktop_access_tokens', 'ios-access')).not.toBeNull();
+    expect(revoked('desktop_refresh_tokens', 'ios-refresh')).not.toBeNull();
+    expect(revoked('desktop_access_tokens', 'mac-access')).toBeNull();
+    expect(revoked('desktop_refresh_tokens', 'mac-refresh')).toBeNull();
+    expect(
+      db
+        .prepare('SELECT id FROM desktop_auth_attempts ORDER BY id')
+        .all()
+        .map((row) => (row as { id: string }).id)
+    ).toEqual(['mac-attempt']);
   });
 });
