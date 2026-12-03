@@ -14,6 +14,8 @@
   display: flex;
   justify-content: safe center;
   pointer-events: none;
+  /* The card reads its own room (below). */
+  container: activity-lane / inline-size;
 }
 
 .activity-lane:empty {
@@ -408,4 +410,28 @@
 .pattern-progress small {
   flex: none;
   white-space: nowrap;
+}
+
+/* A lane narrower than the card's one line (a phone's lane beside the
+   "Panels hidden" pill, about 125px): the card drops its glyph, its tone
+   still in its words, and puts the verb over the file's name, so neither
+   is cut and the name never breaks a letter to a line (re-check on
+   #2605). */
+@container activity-lane (max-width: 220px) {
+  .activity-pill {
+    gap: 6px;
+    padding-left: 10px;
+  }
+
+  .activity-pill-glyph {
+    display: none;
+  }
+
+  .activity-pill-text {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .activity-pill-verb {
+    white-space: normal;
+  }
 }

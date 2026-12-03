@@ -311,6 +311,86 @@ test('a running import hides the guide in a project that has a body', async ({
   expect(seen.guideWhileRunning).toBe(0);
 });
 
+// A Box's footprint dragged out but not yet Done is drawn as a body: the
+// guide opened in the very command that makes the first body, and left
+// again on Cancel (re-check on #2605). It waits for the committed body.
+test('a Box preview does not bring the guide; its Done does', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await stubApi(page, {
+    workspaceTour: true,
+    panelLayout: null,
+    commandFoldClosed: true
+  });
+  await createProject(page, 'Tour Box Preview');
+  const tour = page.locator('.workspace-tour');
+  const canvas = page.locator('.viewer-host canvas');
+  const bar = page.getByRole('group', { name: 'Box command' });
+  // Every moment of the command, not a sample: a guide mounted while the
+  // preview is drawn counts.
+  const seen = { previewed: 0, guideDuringPreview: 0 };
+  await page.exposeFunction(
+    'ozTourPreview',
+    (previewed: boolean, guide: boolean) => {
+      if (previewed) seen.previewed += 1;
+      if (previewed && guide) seen.guideDuringPreview += 1;
+    }
+  );
+  await page.evaluate(() => {
+    const report = () => {
+      const canvas = document.querySelector('.viewer-host canvas');
+      (
+        window as unknown as {
+          ozTourPreview(previewed: boolean, guide: boolean): void;
+        }
+      ).ozTourPreview(
+        document.querySelector('[aria-label="Box command"]') !== null &&
+          canvas?.getAttribute('data-e2e-rendered-bodies') === '1',
+        document.querySelector('.workspace-tour') !== null
+      );
+    };
+    new MutationObserver(report).observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-e2e-rendered-bodies', 'class']
+    });
+  });
+
+  const dragFootprint = async () => {
+    await page.keyboard.press('b');
+    await expect(bar).toBeVisible();
+    await waitForStillViewport(page);
+    const box = (await canvas.boundingBox())!;
+    await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.45);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.6, {
+      steps: 12
+    });
+    await page.mouse.up();
+    // The footprint is drawn as a body while the command is still open.
+    await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '1');
+  };
+
+  await dragFootprint();
+  await page.waitForTimeout(800);
+  await expect(tour).toHaveCount(0);
+  await bar.getByRole('button', { name: /^Cancel/ }).click();
+  await expect(bar).toBeHidden();
+  await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '0');
+  await expect(tour).toHaveCount(0);
+
+  await dragFootprint();
+  await expect(tour).toHaveCount(0);
+  await bar.getByRole('button', { name: /^Done/ }).click();
+  await expectBodyCount(page, 1);
+  await expect(tour).toContainText('Select to edit');
+  expect(seen.previewed).toBeGreaterThan(0);
+  expect(seen.guideDuringPreview).toBe(0);
+});
+
 // A finished sketch is a History step with nothing to select: the guide
 // opened on "Select to edit" over it (review on #2605). It waits for a
 // body.

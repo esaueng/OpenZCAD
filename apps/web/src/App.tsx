@@ -39553,7 +39553,7 @@ export function App() {
     setTourProjectId(doc.projectId);
     // The card never shares the stage with the empty project's invitation,
     // which is its first step: asked for there, it says when it will come.
-    if (viewerBodies.length === 0) {
+    if (committedBodyCount === 0) {
       setStatus('Modeling guide on. It starts once your first shape is in.');
     }
     setPanelState((current) => ({
@@ -45168,9 +45168,11 @@ export function App() {
           {showsWorkspaceTour({
             eligible: tourProjectId === doc.projectId,
             dismissed: panelState.workspaceTourDismissed,
-            // A body, not a feature: the empty stage's invitation goes on
-            // the same count, and a sketch alone has nothing to select.
-            bodyCount: viewerBodies.length,
+            // A committed body, not a feature: a sketch alone has nothing
+            // to select. Nor a preview: a Box's footprint, dragged out but
+            // not yet Done, is drawn as a body, and the guide opened in the
+            // command that makes the first one, and left again on Cancel.
+            bodyCount: committedBodyCount,
             // A file on its way into this project is the user's task: the
             // guide stands aside until it lands or fails (#2594).
             incoming: incoming !== null,

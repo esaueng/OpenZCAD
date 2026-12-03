@@ -1399,25 +1399,35 @@
 
 /* Every notice keeps the search bar's centre line (owner review). The bar
    is centred between the bottom lanes' own sides (--lane-inset,
-   --lane-right), while the notice lane has sides of its own: from the tool
-   rail on a phone, where the bar leaves the ruler a reserve, and short of
-   the "Panels hidden" pill. The notices take the widest span inside their
-   lane that shares the bar's centre: each side is its own, or the other
-   side's surplus over the bar's, whichever is further in. The bar's sides
-   are the lanes' unless a rule moves it (--notice-bar-start/-end). At 390 × 844 the
-   toast stood 22px left of the bar, and 31px with the panels hidden
-   (review on #2605). */
-.workspace-toast,
-.activity-lane,
-.toast {
-  --notice-left: max(
+   --lane-right) unless a rule moves it (--notice-bar-start/-end), while
+   the notice lane has sides of its own: from the tool rail on a phone,
+   where the bar leaves the ruler a reserve, and short of the "Panels
+   hidden" pill. The notices take the widest span inside their lane that
+   shares the bar's centre: each side is its own, or the other side's
+   surplus over the bar's, whichever is further in. At 390 × 844 the toast
+   stood 22px left of the bar, and 31px with the panels hidden (review on
+   #2605).
+   That span keeps a usable width, though: where the bar's centre lies
+   near or past the pill (390 × 640, 320 × 844) it came to nothing, and the
+   status, the import card and Undo were squeezed past their own controls
+   (re-check on #2605). Under --notice-least-w the start gives way first,
+   back to the lane's own, then the end: off the bar's centre, but whole.
+   Beside the pill a centred span is never wide enough for the import card
+   (140px at 390 × 844, where the card wrapped its file name a letter to a
+   line, 554px tall), so there the rows keep the lane the pill leaves, as
+   they did before.
+   Only on the stage: the compact workspace draws its Undo outside it, on
+   the sheet's layer, which keeps its own placement. */
+.viewer-area :is(.workspace-toast, .activity-lane, .toast) {
+  --notice-least-w: 190px;
+  --notice-centred-left: max(
     var(--notice-start, 12px),
     calc(
       var(--notice-bar-start, var(--lane-inset, 12px)) +
         var(--notice-end, 12px) - var(--notice-bar-end, var(--lane-right, 12px))
     )
   );
-  --notice-right: max(
+  --notice-centred-right: max(
     var(--notice-end, 12px),
     calc(
       var(--notice-bar-end, var(--lane-right, 12px)) +
@@ -1425,14 +1435,33 @@
         var(--notice-bar-start, var(--lane-inset, 12px))
     )
   );
+  --notice-left: min(
+    var(--notice-centred-left),
+    max(
+      var(--notice-start, 12px),
+      calc(100% - var(--notice-centred-right) - var(--notice-least-w))
+    )
+  );
+  --notice-right: min(
+    var(--notice-centred-right),
+    max(
+      var(--notice-end, 12px),
+      calc(100% - var(--notice-start, 12px) - var(--notice-least-w))
+    )
+  );
+}
+
+.viewer-area:has(> .panels-hidden-pill.is-on-stage)
+  :is(.workspace-toast, .activity-lane, .toast) {
+  --notice-least-w: 100vw;
 }
 
 /* The status toast and the activity lane span that centred lane; the Undo
    toast (viewer.css) centres on it. */
 .workspace-toast,
 .activity-lane {
-  left: var(--notice-left);
-  right: var(--notice-right);
+  left: var(--notice-left, var(--notice-start));
+  right: var(--notice-right, var(--notice-end));
   bottom: var(--lane-base);
 }
 
@@ -5399,6 +5428,14 @@ button.model-panel-grip[aria-expanded='true'] {
     left: var(--island-gap);
     right: var(--island-gap);
   }
+
+  /* Its Undo keeps that centred bar's line too. */
+  .workspace:has(.drawing-workspace) .viewer-area .toast {
+    --notice-bar-start: var(--island-gap);
+    --notice-bar-end: var(--island-gap);
+    --notice-start: var(--island-gap);
+    --notice-end: var(--island-gap);
+  }
 }
 
 .in-place-command-options {
@@ -6179,6 +6216,14 @@ button.model-panel-grip[aria-expanded='true'] {
     left: var(--island-gap);
     right: var(--island-gap);
     bottom: var(--island-gap);
+  }
+
+  /* Its Undo keeps that centred bar's line too. */
+  .workspace.column-layout:has(.sketch-rail) .viewer-area .toast {
+    --notice-bar-start: var(--island-gap);
+    --notice-bar-end: var(--island-gap);
+    --notice-start: var(--island-gap);
+    --notice-end: var(--island-gap);
   }
 
   .workspace.column-layout:has(.sketch-rail) .workspace-toast,

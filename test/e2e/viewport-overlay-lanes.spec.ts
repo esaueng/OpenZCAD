@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import {
   createPrimitiveInPlace,
@@ -623,16 +624,174 @@ test.describe('notices on a phone', () => {
     await expectBodyCount(page, 1);
     await centredOnBar(page, '.toast:not(.closing)');
 
-    // With the panels hidden the row ends before the "Panels hidden" pill
-    // and still keeps the bar's centre.
+    await page
+      .locator('.toast:not(.closing)')
+      .getByRole('button', { name: 'Dismiss' })
+      .tap();
+    await expect(page.locator('.toast')).toHaveCount(0);
+
+    // With the panels hidden the row ends before the "Panels hidden" pill.
+    // A span centred on the bar is too narrow there for the import card
+    // (re-check on #2605), so the row keeps the lane the pill leaves.
     await page.keyboard.press('Control+\\');
     await expect(page.locator('.panels-hidden-pill')).toBeVisible();
     await createPrimitiveInPlace(page, 'box');
     await expectBodyCount(page, 2);
-    await centredOnBar(page, '.workspace-toast');
     const pill = (await page.locator('.panels-hidden-pill').boundingBox())!;
     const status = (await page.locator('.workspace-toast').boundingBox())!;
     expect(overlap(status, pill)).toBe(false);
+    await expectWhole(page.locator('.workspace-toast'), 200);
+  });
+
+  /**
+   * A notice row whole: at least `least` px wide, no line of it cut, and
+   * every control in it taking its tap.
+   */
+  async function expectWhole(row: Locator, least: number) {
+    await expect(row).toBeVisible();
+    const box = (await row.boundingBox())!;
+    expect(box.width, 'notice width').toBeGreaterThanOrEqual(least);
+    expect(
+      await row.evaluate((element) =>
+        [element, ...element.querySelectorAll<HTMLElement>('*')]
+          .filter(
+            (child) =>
+              getComputedStyle(child).overflowX !== 'visible' &&
+              // A visually hidden summary is 1px by design.
+              child.clientWidth > 1
+          )
+          .filter((child) => child.scrollWidth > child.clientWidth + 1)
+          .map(
+            (child) =>
+              `${child.className}:${child.scrollWidth}/${child.clientWidth}:${getComputedStyle(child).overflowX}:${child.textContent?.slice(0, 40)}`
+          )
+          .join(' | ')
+      ),
+      'no notice text cut'
+    ).toBe('');
+    for (const control of await row.getByRole('button').all()) {
+      if (!(await control.isVisible())) continue;
+      await expect
+        .poll(() => reachable(control), {
+          message: `${await control.getAttribute('aria-label')} ${await control.textContent()} ${await control.evaluate(
+            (e) => {
+              const r = e.getBoundingClientRect();
+              const h = document.elementFromPoint(
+                r.x + r.width / 2,
+                r.y + r.height / 2
+              );
+              return `${Math.round(r.x)},${Math.round(r.y)} ${Math.round(r.width)}x${Math.round(r.height)} hit=${h?.className}`;
+            }
+          )}`
+        })
+        .toBe(true);
+    }
+  }
+
+  // The bar's centre lay near or past the space the pill leaves at these
+  // sizes, and the span centred on it came to nothing: the status row 0px,
+  // the import card and Undo squeezed past their own controls (re-check on
+  // #2605). Each keeps the lane the pill leaves, whole.
+  for (const [width, height] of [
+    [390, 640],
+    [320, 844]
+  ] as const) {
+    test(`with the panels hidden the notices stay whole at ${width} × ${height}`, async ({
+      page
+    }) => {
+      test.setTimeout(150_000);
+      await page.setViewportSize({ width, height });
+      await stubApi(page, { commandFoldClosed: true });
+      await seedDismissedWorkspaceTour(page);
+      await createProject(page, `Hidden notices ${width}`);
+      await createPrimitiveInPlace(page, 'box');
+      await createPrimitiveInPlace(page, 'box');
+      await expectBodyCount(page, 2);
+      // A delete's Undo, from History.
+      const history = page
+        .getByRole('toolbar', { name: 'Model panels' })
+        .getByRole('button', { name: 'History panel' });
+      if ((await history.getAttribute('aria-pressed')) !== 'true') {
+        await history.tap();
+      }
+      await page
+        .locator('.feature-row')
+        .last()
+        .getByRole('button', { name: /^More actions for / })
+        .click({ force: true });
+      await page.getByRole('menuitem', { name: /^Delete/ }).click();
+      await expectBodyCount(page, 1);
+      await page.keyboard.press('Control+\\');
+      await expect(page.locator('.panels-hidden-pill')).toBeVisible();
+      await expectWhole(page.locator('.toast:not(.closing)'), 110);
+      // The status row, once the Undo toast it repeats has gone (while that
+      // is up the settled status steps aside, unseen).
+      await page
+        .locator('.toast:not(.closing)')
+        .getByRole('button', { name: 'Dismiss' })
+        .tap();
+      await expect(page.locator('.toast')).toHaveCount(0);
+      await createPrimitiveInPlace(page, 'box');
+      await expectBodyCount(page, 2);
+      await expectWhole(page.locator('.workspace-toast'), 110);
+      // The import card.
+      await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+        name: 'x.FCStd',
+        mimeType: 'application/octet-stream',
+        buffer: Buffer.from('unsupported archive')
+      });
+      const card = page.locator('.activity-pill');
+      await expect(card).toContainText('Not imported');
+      await expectWhole(card, 110);
+    });
+  }
+
+  // The preview check's own flow (re-check on #2605): beside the pill the
+  // centred import card was 140px wide and 554px tall, its file name one
+  // letter to a line over the model. On beta the card is 246 × 148.
+  test('a running import’s card stays its width beside the panels hidden pill at 390 × 844', async ({
+    page
+  }) => {
+    test.setTimeout(150_000);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await stubApi(page, { commandFoldClosed: true });
+    await seedDismissedWorkspaceTour(page);
+    await createProject(page, 'Hidden import card');
+    await createPrimitiveInPlace(page, 'box');
+    await expectBodyCount(page, 1);
+    const history = page
+      .getByRole('toolbar', { name: 'Model panels' })
+      .getByRole('button', { name: 'History panel' });
+    if ((await history.getAttribute('aria-pressed')) !== 'true') {
+      await history.tap();
+    }
+    await page.keyboard.press('Control+\\');
+    await expect(page.locator('.panels-hidden-pill')).toBeVisible();
+    // Held open while it runs, the card is measured at its running size.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(/remus_wasm_io_bg-[^/]*\.wasm$/, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page
+      .getByLabel('Import STEP or a mesh file…')
+      .setInputFiles(
+        fileURLToPath(
+          new URL('../../samples/parametric-bracket.step', import.meta.url)
+        )
+      );
+    const card = page.locator('.activity-pill');
+    await expect(card.locator('.activity-spin')).toBeVisible();
+    const box = (await card.boundingBox())!;
+    expect(box.width).toBeGreaterThanOrEqual(246);
+    expect(box.height).toBeLessThanOrEqual(160);
+    const pill = (await page.locator('.panels-hidden-pill').boundingBox())!;
+    expect(overlap(box, pill)).toBe(false);
+    release();
+    await expectBodyCount(page, 2);
   });
 });
 
