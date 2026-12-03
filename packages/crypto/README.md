@@ -698,13 +698,23 @@ browser that kept the marker but lost its pin.
 `checkPqIdentityReplacement(list, marker, replacement?)` (and the
 `replacement` option, applied with `marker`) accepts a list of another
 identity only with `PqIdentityReplacement` `{ transition, signer,
-previousList? }`: a version 2 identity transition, verified by
+previousList?, pin? }`: a version 2 identity transition, verified by
 `verifyIdentityTransitionForFloor` against the marker, that names the
 list's identity key, its ML-DSA key hash and its first entry's hash, which
 must be a floor. It is signed by the marked identity pair, or by a device
-that is live with certified post-quantum keys in `previousList`, a list of
-the marked identity that passes the marker check. Anything else is
-`chain-broken`; for the marked identity it is `checkPqFloorMarker`.
+that is live with certified post-quantum keys at the head of
+`previousList`, a list of the marked identity that passes the marker check
+and contains the entry of `pin`, this client's own device-list pin of the
+marked identity. The marker says nothing about freshness, so without the
+pin a server could show the prefix ending at the floor, before the entry
+that revoked the signing device. A device-signed transition with no pin is
+therefore refused, and the user re-verifies the account out of band; a
+transition by the marked identity pair needs neither list nor pin.
+Anything else is `chain-broken`; for the marked identity it is
+`checkPqFloorMarker`, and the proof is not read at all. On an identity
+change its transition statement (1 KiB), signature (4 KiB) and ECDSA key
+(65 bytes) are checked against fixed ceilings before they are copied
+(`limit-exceeded`, `malformed` for the key).
 
 **Historical unlock.** `verifyHistoricalWrap(list, targetId, record)` checks
 a fetched Seal 1 record against the historical wrap the floor names for a
@@ -987,8 +997,9 @@ round trips and refusals (version 1 after the floor, a stripped or altered
 half, the wrong signer pair, a missing or uncertified post-quantum key, a
 list that does not extend the floor, a marker without a pin, a replacement
 genesis that is not version 4, an identity change without a verified
-transition or with a forged, foreign or mismatched one, a replay of a
-retired identity, a grant that does not match its exchange, a pending
+transition or with a forged, foreign or mismatched one, a device-signed
+transition without a pin or with a list that stops before the signer's
+revocation, an oversized replacement proof, a replay of a retired identity, a grant that does not match its exchange, a pending
 signer, an oversized entry or signature, a label starting with a
 byte-order mark) and the entry size at the device and target cap.
 `fuzz.test.ts` mutates valid inputs, hybrid signatures and their public
