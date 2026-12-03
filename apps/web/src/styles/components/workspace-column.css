@@ -612,16 +612,21 @@
 
   /* Opened, a phone's instrument rail is three columns wide and reached
      over the lifted cube at 390 × 550 (re-check on #2624); the cube steps
-     past it as the right lane does (phone-stage.css). */
+     past it as the right lane does (phone-stage.css), though never into
+     the tool column: at 320 × 550 the opened rail leaves no room between
+     them, and the cube kept its place under the rail's foot. */
   .app-shell:not([data-shell='compact'])
     .workspace.column-layout:has(.rail-more-toggle[aria-expanded='true'])
     .viewer-area:has(.activity-lane > .activity-pill)
     .viewer-rail-stack {
     right: max(
       var(--lane-end),
-      calc(
-        var(--rail-open-w, 0px) + 2px + var(--island-gap) * 2 +
-          var(--right-panels-w, 0px)
+      min(
+        calc(
+          var(--rail-open-w, 0px) + 2px + var(--island-gap) * 2 +
+            var(--right-panels-w, 0px)
+        ),
+        calc(100% - var(--lane-start) - var(--cube-size))
       )
     );
   }

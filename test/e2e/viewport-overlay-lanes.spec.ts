@@ -1209,7 +1209,28 @@ for (const [width, height, touch] of [
       '.activity-pill',
       '.viewer-rail-stack'
     ]);
-    await expect.poll(() => cubeFacetsTaken(page)).toEqual([]);
+    if (width === 390) {
+      await expect.poll(() => cubeFacetsTaken(page)).toEqual([]);
+    } else {
+      // 51px between the tool column and the opened rail leave the cube no
+      // place clear of both: it keeps its folded place under the rail's
+      // foot, and never steps into the tool column (re-check on #2624).
+      const intoColumn = await page.evaluate(() => {
+        const cube = document.querySelector('.orientation-cube')!;
+        return [...cube.querySelectorAll('.cube-face, .cube-corner-hit')]
+          .map((facet) => {
+            const box = facet.getBoundingClientRect();
+            return box.width === 0
+              ? null
+              : document.elementFromPoint(
+                  box.x + box.width / 2,
+                  box.y + box.height / 2
+                );
+          })
+          .filter((hit) => hit?.closest('.workspace-column-float')).length;
+      });
+      expect(intoColumn).toBe(0);
+    }
     await context.close();
   });
 }
@@ -1334,29 +1355,52 @@ test('the raised guide keeps its header controls below the top bar at 768 × 520
   );
 });
 
-test('the lifted cube steps past an opened phone rail at 390 × 550', async ({
-  browser
-}) => {
-  test.setTimeout(120_000);
-  const context = await browser.newContext({
-    viewport: { width: 390, height: 550 },
-    hasTouch: true,
-    isMobile: true,
-    colorScheme: 'dark'
+for (const width of [390, 320]) {
+  test(`the lifted cube steps past an opened phone rail at ${width} × 550`, async ({
+    browser
+  }) => {
+    test.setTimeout(120_000);
+    const context = await browser.newContext({
+      viewport: { width, height: 550 },
+      hasTouch: true,
+      isMobile: true,
+      colorScheme: 'dark'
+    });
+    const page = await context.newPage();
+    await stubApi(page, { commandFoldClosed: true });
+    await seedDismissedWorkspaceTour(page);
+    await createProject(page, `Opened rail ${width}`);
+    await importBracket(page);
+    await expect(
+      page.locator('.activity-pill:is(.ok, .warning, .error)')
+    ).toBeVisible({ timeout: 60_000 });
+    await closeToolsDrawer(page);
+    const more = page.locator('.rail-more-toggle');
+    await more.tap();
+    await expect(more).toHaveAttribute('aria-expanded', 'true');
+    await waitForSurfacesToSettle(page, ['.viewer-rail-stack']);
+    if (width === 390) {
+      await expect.poll(() => cubeFacetsTaken(page)).toEqual([]);
+    } else {
+      // 51px between the tool column and the opened rail leave the cube no
+      // place clear of both: it keeps its folded place under the rail's
+      // foot, and never steps into the tool column (re-check on #2624).
+      const intoColumn = await page.evaluate(() => {
+        const cube = document.querySelector('.orientation-cube')!;
+        return [...cube.querySelectorAll('.cube-face, .cube-corner-hit')]
+          .map((facet) => {
+            const box = facet.getBoundingClientRect();
+            return box.width === 0
+              ? null
+              : document.elementFromPoint(
+                  box.x + box.width / 2,
+                  box.y + box.height / 2
+                );
+          })
+          .filter((hit) => hit?.closest('.workspace-column-float')).length;
+      });
+      expect(intoColumn).toBe(0);
+    }
+    await context.close();
   });
-  const page = await context.newPage();
-  await stubApi(page, { commandFoldClosed: true });
-  await seedDismissedWorkspaceTour(page);
-  await createProject(page, 'Opened rail 390');
-  await importBracket(page);
-  await expect(
-    page.locator('.activity-pill:is(.ok, .warning, .error)')
-  ).toBeVisible({ timeout: 60_000 });
-  await closeToolsDrawer(page);
-  const more = page.locator('.rail-more-toggle');
-  await more.tap();
-  await expect(more).toHaveAttribute('aria-expanded', 'true');
-  await waitForSurfacesToSettle(page, ['.viewer-rail-stack']);
-  await expect.poll(() => cubeFacetsTaken(page)).toEqual([]);
-  await context.close();
-});
+}
