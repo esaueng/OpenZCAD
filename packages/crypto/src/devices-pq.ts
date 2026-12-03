@@ -86,7 +86,10 @@ import {
 } from './hybrid-signature';
 import { P256_PUBLIC_KEY_BYTES } from './keys';
 import { ML_DSA_65_PUBLIC_KEY_BYTES, snapshotMlDsaPublicKey } from './ml-dsa';
-import { ML_KEM_768_PUBLIC_KEY_BYTES } from './ml-kem';
+import {
+  ML_KEM_768_PUBLIC_KEY_BYTES,
+  isCanonicalMlKem768PublicKey
+} from './ml-kem';
 import { sha256 } from './primitives';
 
 // --- Post-quantum public-key records ---------------------------------------
@@ -104,27 +107,9 @@ const PQ_KEY_BYTES: Record<PqKeyAlgorithm, number> = {
   'ML-DSA-65': ML_DSA_65_PUBLIC_KEY_BYTES,
   'ML-KEM-768': ML_KEM_768_PUBLIC_KEY_BYTES
 };
-/** The 384·k bytes of the ML-KEM-768 encapsulation key's polynomials. */
-const ML_KEM_768_POLYNOMIAL_BYTES = 384 * 3;
-const ML_KEM_Q = 3329;
 
 function isPqKeyAlgorithm(value: unknown): value is PqKeyAlgorithm {
   return typeof value === 'string' && Object.hasOwn(PQ_KEY_CODES, value);
-}
-
-/**
- * FIPS 203 §7.2 modulus check: every 12-bit coefficient of the
- * encapsulation key is below q, so `ByteEncode12(ByteDecode12(ek)) = ek`.
- */
-function mlKemKeyCanonical(key: Uint8Array): boolean {
-  for (let i = 0; i < ML_KEM_768_POLYNOMIAL_BYTES; i += 3) {
-    const b0 = key[i]!;
-    const b1 = key[i + 1]!;
-    const b2 = key[i + 2]!;
-    if ((b0 | ((b1 & 0x0f) << 8)) >= ML_KEM_Q) return false;
-    if (((b1 >> 4) | (b2 << 4)) >= ML_KEM_Q) return false;
-  }
-  return true;
 }
 
 /** A copy of a public key of `algorithm`, checked before any await. */
@@ -143,7 +128,7 @@ function snapshotPqKey(
     );
   }
   const key = copyBytes(value);
-  if (algorithm === 'ML-KEM-768' && !mlKemKeyCanonical(key)) {
+  if (algorithm === 'ML-KEM-768' && !isCanonicalMlKem768PublicKey(key)) {
     throw new E2eeError(
       code,
       'ML-KEM public key is not a valid ML-KEM-768 encapsulation key'
@@ -386,11 +371,6 @@ function checkPqEntry(entry: PqDeviceListEntry, code: E2eeErrorCode): void {
     pqHashes.add(hex);
   };
   for (const device of entry.devices) {
-    // The shared UTF-8 decoder drops a leading byte-order mark, so such a
-    // label would not survive the canonical round trip a verifier makes.
-    if (device.label.startsWith('\uFEFF')) {
-      fail('A device label does not start with a byte-order mark');
-    }
     if (device.pq === null) {
       if (entry.sequence === 0) fail('A first entry lists no pending device');
       continue;

@@ -399,8 +399,9 @@ context binds the identity key hash, so a server cannot pair a genuine
 target with an identity of its own.
 
 Seal 2 (`sealKeyV2`, `openSealedKeyV2`) is the hybrid post-quantum seal for
-the same three purposes, with the same context checks and secret sizes, and
-for `identity-pq-key` (`SealV2Context`), which only Seal 2 carries. Its
+`account-key`, `identity-key`, and `identity-pq-key` (`SealV2Context`).
+Project keys use Seal 1 during stage (b). A project-key context passed to
+Seal 2 is refused with `invalid-argument`. Its
 recipient has two key pairs: a P-256 ECDH pair, as for Seal 1, and an
 ML-KEM-768 (FIPS 203) pair from `generateMlKem768KeyPair`. The ML-KEM
 private key is stored and handled as its 64-byte seed `d ‖ z`

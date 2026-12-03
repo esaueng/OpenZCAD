@@ -26,6 +26,7 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   ArtifactQuotaError,
   ArtifactStorageError,
+  UploadSessionExpiredError,
   assertClientAdoption,
   assertClientProjectCopy,
   assertImportSourceCopyRefsComplete,
@@ -6050,9 +6051,7 @@ export class D1R2PersistenceService implements PersistenceService {
     if (!upload?.e2eeBlobKind) assertPlaintextWritesAllowed(this.env);
     const expiresAt = upload ? Date.parse(upload.expiresAt) : Number.NaN;
     if (!upload || !Number.isFinite(expiresAt) || expiresAt < Date.now()) {
-      throw new ArtifactStorageError(
-        'Upload session was not found or expired.'
-      );
+      throw new UploadSessionExpiredError();
     }
     const access = await this.requireProjectEdit(userId, upload.projectId);
     if (!this.env.ARTIFACTS) {
@@ -6619,9 +6618,21 @@ export class D1R2PersistenceService implements PersistenceService {
     const session = await this.requireUploadSession(userId, uploadSessionId);
     if (
       (session.singlePart && !allowSingle) ||
-      session.reservationState !== 'uploading' ||
       session.multipartUploadId !== uploadId
     ) {
+      throw new UploadSessionExpiredError('Multipart upload was not found.');
+    }
+    // A completed or aborting upload never takes another part: coded as gone,
+    // so the client stops re-sending. `completing` is not: a completion that
+    // fails before the object commits returns this same upload to
+    // `uploading`, so a retried part can land.
+    if (
+      session.reservationState === 'completed' ||
+      session.reservationState === 'aborting'
+    ) {
+      throw new UploadSessionExpiredError('Multipart upload was not found.');
+    }
+    if (session.reservationState !== 'uploading') {
       throw new ArtifactStorageError('Multipart upload was not found.');
     }
     if (
@@ -6756,7 +6767,11 @@ export class D1R2PersistenceService implements PersistenceService {
     let session = await this.requireUploadSession(userId, uploadSessionId);
     if (
       (session.singlePart && !allowSingle) ||
-      session.multipartUploadId !== request.uploadId ||
+      session.multipartUploadId !== request.uploadId
+    ) {
+      throw new UploadSessionExpiredError('Multipart upload was not found.');
+    }
+    if (
       !['uploading', 'completing', 'completed'].includes(
         session.reservationState
       )

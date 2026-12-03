@@ -143,6 +143,13 @@ export interface ImportRunState {
   id: string;
   kind: JobKind;
   fileName: string;
+  /**
+   * The project open when the run started, the one it brings content into.
+   * A run outlives a switch to another project (it re-checks at commit and
+   * refuses there), so only that project's empty surfaces may say it is
+   * coming. Absent when no project was open.
+   */
+  projectId?: string | undefined;
   /** Whether the pill offers Cancel: a restore that is already writing the
    * project cannot stop halfway, so it offers none. */
   cancellable: boolean;
@@ -295,4 +302,39 @@ export interface ImportProgressSink {
   update(progress: ImportRunProgress): void;
   /** Terminal. Nothing is emitted for this run afterwards. */
   finish(outcome: ImportRunOutcome): void;
+}
+
+/** A file on its way into the project: the pill's verb and the file's name. */
+export interface IncomingJob {
+  /** "Importing" or "Restoring": the pill's own word for the run. */
+  verb: string;
+  fileName: string;
+}
+
+/**
+ * What a running job is bringing into the project, or null when nothing is.
+ *
+ * An import or a restore still under way is content on its way: the empty
+ * stage and the empty Objects and History lists say so rather than invite
+ * a first step the user has already taken. Export and backup only read the
+ * project, and a run that has ended or is unwinding a cancel is no longer
+ * bringing anything in. Nor is a run started in another project: it will
+ * not land in this one.
+ */
+export function incomingJob(
+  run: ImportRunState | null,
+  projectId: string | null | undefined
+): IncomingJob | null {
+  if (
+    !run ||
+    !projectId ||
+    run.projectId !== projectId ||
+    run.outcome ||
+    run.cancelRequested ||
+    !run.fileName ||
+    (run.kind !== 'import' && run.kind !== 'restore')
+  ) {
+    return null;
+  }
+  return { verb: JOB_WORDS[run.kind].running, fileName: run.fileName };
 }

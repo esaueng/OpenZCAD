@@ -656,7 +656,8 @@ import {
 } from './lib/accountProjectLoad';
 import {
   applyAccountSourceArchives,
-  sourceUploadMessage
+  sourceUploadMessage,
+  uploadFailureClause
 } from './lib/accountImportSources';
 import type { ArchiveArtifactInput } from './lib/archiveArtifact';
 import { cloudArchivable } from './lib/cloudArchivable';
@@ -668,6 +669,7 @@ import {
 } from './lib/importArchival';
 import {
   coalesceImportProgress,
+  incomingJob,
   type ImportProgressSink,
   type ImportRunState
 } from './lib/importProgress';
@@ -4769,6 +4771,11 @@ export function App() {
    * not on every tick.
    */
   const [importRun, setImportRun] = useState<ImportRunState | null>(null);
+  /** What the run is bringing in, for the empty stage and panels to name. */
+  const incoming = useMemo(
+    () => incomingJob(importRun, doc?.projectId),
+    [importRun, doc?.projectId]
+  );
   /**
    * Stable for the card's benefit: it holds the auto-dismiss timer for a
    * successful import in an effect keyed on this, so an identity that changed
@@ -22975,7 +22982,13 @@ export function App() {
     sink.finish({ tone: 'error', message });
   }
 
-  function createImportProgressSink(): ImportProgressSink {
+  /**
+   * `projectId` names the project the run brings content into, for a caller
+   * that fixed its destination before an await (Insert project holds its
+   * manager across the chunk load); otherwise it is the project open when
+   * the run starts.
+   */
+  function createImportProgressSink(projectId?: string): ImportProgressSink {
     // New per run, so a second import replaces the card rather than being
     // merged into the first one's phases.
     const importRunId = crypto.randomUUID();
@@ -22992,6 +23005,7 @@ export function App() {
           id: importRunId,
           kind: kind ?? 'import',
           fileName,
+          projectId: projectId ?? managerRef.current?.document.projectId,
           cancellable: cancellable ?? true,
           phases,
           progress: { phase: phases[0] ?? 'building', fraction: null },
@@ -23353,7 +23367,11 @@ export function App() {
       );
     }
     if (result.failed.length > 0) {
-      notes.push(`upload failed for ${result.failed.join(', ')} — try again`);
+      notes.push(
+        result.reasons?.length
+          ? `upload failed for ${result.failed.join(', ')}${uploadFailureClause(result)}`
+          : `upload failed for ${result.failed.join(', ')} — try again`
+      );
     }
     if (cleanupFailures.length > 0) {
       notes.push(
@@ -23726,7 +23744,7 @@ export function App() {
         file,
         ownerUserId: session?.userId ?? localUserId,
         signal: abort.signal,
-        progress: createImportProgressSink(),
+        progress: createImportProgressSink(importManager.document.projectId),
         setStatus,
         stillCurrent: () => managerRef.current === importManager,
         destination: () => {
@@ -42612,6 +42630,7 @@ export function App() {
     geometryPending: panelGeometryPending,
     geometryPendingShown: panelGeometryPendingShown,
     previewPending: !currentGeometrySnapshot,
+    incoming,
     relatedFeatureIds: historyRelatedFeatureIds,
     selectedFeatureNodeId,
     localAppend:
@@ -45146,15 +45165,9 @@ export function App() {
             eligible: tourProjectId === doc.projectId,
             dismissed: panelState.workspaceTourDismissed,
             featureCount: features.length,
-            // A file on its way in is already the first step: "click Box"
-            // over it contradicted the stage, and the card's corner pushed
-            // the import's progress off the centre line.
-            incoming: Boolean(
-              importRun &&
-              !importRun.outcome &&
-              !importRun.cancelRequested &&
-              (importRun.kind === 'import' || importRun.kind === 'restore')
-            ),
+            // A file on its way into this project is the user's task: the
+            // guide stands aside until it lands or fails (#2594).
+            incoming: incoming !== null,
             locked: modelingLocked,
             sketching: interaction.mode === 'sketch'
           }) && (
@@ -45244,6 +45257,7 @@ export function App() {
               onBox={() => launchTool('box')}
               onSketch={() => launchTool('sketch')}
               onImport={() => importInputRef.current?.click()}
+              incoming={incoming}
             />
           )}
           {pinResetDialog}

@@ -286,6 +286,7 @@ describe('archiveLocalOnlyImportSources', () => {
       applyArtifactId: applyViaManager(manager) as never
     });
     expect(result.failed).toEqual(['local.step']);
+    expect(result.reasons).toEqual(['storage down']);
     expect(result.archived).toEqual(['local2.step']);
     expect(
       listLocalOnlyImportSources(manager.document).map((s) => s.sourceName)
@@ -632,7 +633,10 @@ describe('mesh payload references', () => {
       expect(result).toEqual({
         archived: [],
         missing: [],
-        failed: ['scan.stl', 'local.step']
+        failed: ['scan.stl', 'local.step'],
+        ...(outcome === 'throws'
+          ? { reasons: ['Project changed after upload'] }
+          : {})
       });
       expect(discard).toHaveBeenCalledExactlyOnceWith(
         originating.projectId,

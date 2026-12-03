@@ -2619,9 +2619,10 @@ u8 2 | 65-byte ECDH ephemeral public key | 1088-byte ML-KEM-768 ciphertext | 12-
   - info = `OpenZCAD E2EE v2 seal <purpose>`) → AES-256-GCM key.
 - AAD = `u8 2 ‖ ephemeralPub ‖ mlkemCiphertext ‖ context`, where `context`
   is the canonical `encodeWrapContext` bytes as in Seal 1.
-- **Purposes.** Stage (a) (PR #2583) accepts Seal 1's `SealContext`
-  purposes, so the format can be tested in full. No caller writes Seal 2
-  before stage (b). Stage (b) writers use only the following.
+- **Purposes.** Stage (a) (PR #2583) accepted Seal 1's `SealContext`
+  purposes, so the format could be tested in full, until PR #2598
+  restricted Seal 2 to the purposes below on both seal and open. No caller
+  writes Seal 2 before stage (b).
 - Seal purposes: `account-key` and `identity-key`, as today, plus
   `identity-pq-key` (the 32-byte ML-DSA-65 identity seed, sealed only to
   the recovery-key and passkey targets). `project-key` is not a Seal 2
