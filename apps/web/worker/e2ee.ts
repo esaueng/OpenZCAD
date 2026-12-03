@@ -1905,6 +1905,9 @@ async function handleAppend(
   const keyedTargets = [...newTargets, ...migratedTargets];
   // Under a version 4 entry such a target also receives the identity's
   // ML-DSA seed (`identity-pq-key`, Seal 2), which only it may receive.
+  // Until migration 0075 stores that wrap, such an append is unavailable
+  // (503, retryable) rather than refused as incomplete.
+  if (pqEntry && keyedTargets.length > 0) await requirePqIdentityStorage(db);
   const keyedPurposes: E2eeWrapPurpose[] = pqEntry
     ? ['account-key', 'identity-key', 'identity-pq-key', 'unlock-target-key']
     : ['account-key', 'identity-key', 'unlock-target-key'];

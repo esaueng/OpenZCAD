@@ -1247,16 +1247,27 @@ describe('before migration 0075', () => {
     const srv = newServer([], databaseBefore(75), PQ_SWITCH_OPEN);
     const pq = await seedClassicalAccount(srv.db, USER);
     await announceAll(srv, pq);
-    // The floor seals the ML-DSA seed, which has no column yet.
-    await expectRefused(
-      await appendPq(
-        srv,
-        pq,
-        await nextPqEntry(pq, { floor: await floorFor(contactsChain()) })
-      ),
-      503,
-      'E2EE_UNAVAILABLE'
-    );
+    // The floor seals the ML-DSA seed, which has no column yet: with the
+    // seed or without it, the append waits for the migration.
+    const floor = await nextPqEntry(pq, {
+      floor: await floorFor(contactsChain())
+    });
+    const { body } = await pqAppendBody(pq, floor);
+    for (const wraps of [
+      body.wraps as { purpose: string }[],
+      (body.wraps as { purpose: string }[]).filter(
+        (w) => w.purpose !== 'identity-pq-key'
+      )
+    ]) {
+      await expectRefused(
+        await srv.call('POST', '/api/e2ee/device-list', {
+          user: USER,
+          body: { ...body, wraps }
+        }),
+        503,
+        'E2EE_UNAVAILABLE'
+      );
+    }
     // A version 3 request.
     await expectRefused(
       await createApproval(srv, hybridRequest(await pqDevice('dev_new'))),
