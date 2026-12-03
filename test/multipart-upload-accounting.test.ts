@@ -1201,6 +1201,26 @@ describe('durable multipart quota accounting', () => {
     expect(completing).toBeInstanceOf(ArtifactStorageError);
     expect(completing).not.toBeInstanceOf(UploadSessionExpiredError);
 
+    // Completed or aborting: no part can ever land, so it is coded as gone.
+    for (const state of ['completed', 'aborting']) {
+      sqlite
+        .prepare(
+          `UPDATE upload_sessions
+           SET reservation_state = ?, completion_started_at = NULL
+           WHERE id = ?`
+        )
+        .run(state, upload.session.uploadSessionId);
+      await expect(
+        service.putUploadPart(
+          OWNER,
+          upload.session.uploadSessionId,
+          upload.uploadId,
+          1,
+          new ArrayBuffer(4)
+        )
+      ).rejects.toBeInstanceOf(UploadSessionExpiredError);
+    }
+
     // Another upload id, or no session at all, can never succeed.
     await expect(
       service.putUploadPart(

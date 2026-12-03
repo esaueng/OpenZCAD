@@ -6614,8 +6614,16 @@ export class D1R2PersistenceService implements PersistenceService {
     ) {
       throw new UploadSessionExpiredError('Multipart upload was not found.');
     }
-    // Not coded as gone: a completion that fails before the object commits
-    // returns this same upload to `uploading`, so a retried part can land.
+    // A completed or aborting upload never takes another part: coded as gone,
+    // so the client stops re-sending. `completing` is not: a completion that
+    // fails before the object commits returns this same upload to
+    // `uploading`, so a retried part can land.
+    if (
+      session.reservationState === 'completed' ||
+      session.reservationState === 'aborting'
+    ) {
+      throw new UploadSessionExpiredError('Multipart upload was not found.');
+    }
     if (session.reservationState !== 'uploading') {
       throw new ArtifactStorageError('Multipart upload was not found.');
     }
