@@ -94,6 +94,12 @@ const ARTIFACT_KINDS: readonly ArtifactKind[] = [
 ];
 const MAX_NAME_LENGTH = MAX_PROJECT_NAME_LENGTH;
 const MAX_FILE_NAME_LENGTH = 255;
+/**
+ * Bound on an R2 multipart upload id. R2 issues opaque ids well over 200
+ * characters, so the project-name bound refused every completion. The id is
+ * only ever compared with the session's stored one; this only caps the body.
+ */
+const MAX_MULTIPART_UPLOAD_ID_LENGTH = 2_048;
 const MAX_CONTENT_TYPE_LENGTH = 100;
 const MAX_REASON_LENGTH = MAX_CHECKPOINT_REASON_LENGTH;
 /** Bound on one reorder: a shelf that large is not being dragged by hand. */
@@ -754,7 +760,11 @@ export function parseCompleteMultipartUploadRequest(
   body: unknown
 ): CompleteMultipartUploadRequest {
   const record = asRecord(body, 'Request body');
-  const uploadId = requireString(record, 'uploadId', MAX_NAME_LENGTH);
+  const uploadId = requireString(
+    record,
+    'uploadId',
+    MAX_MULTIPART_UPLOAD_ID_LENGTH
+  );
   if (!Array.isArray(record.parts) || record.parts.length === 0) {
     throw badRequest('"parts" must be a non-empty array.');
   }
