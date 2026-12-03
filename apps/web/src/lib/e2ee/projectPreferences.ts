@@ -9,8 +9,16 @@
  * The record names no account key. One MAC'd before an account-key rotation
  * (a device or passkey removal, or the post-quantum switch's K₂) verifies
  * under the older key, opened through the account-key history like any
- * account record (ADR-024, Account-key rotation), and the next write MACs
- * it under the current key.
+ * account record (ADR-024, Account-key rotation), and is MAC'd again under
+ * the current key at once (the next load retries a write that fails).
+ *
+ * After the account's post-quantum floor, a key older than the floor (K₁ or
+ * earlier) has Seal 1 copies, so a record that verifies only under one may
+ * one day be forged. Trust is then asymmetric, so that a forgery can only
+ * fail safe: such a record is used when it says "on", and one that says
+ * "off" is refused as unverified with `encryptByDefault`, so new projects
+ * are encrypted until the user chooses again. The switch itself MACs the
+ * record under K₂ (`resealProjectPreference`), so this is rare.
  */
 import {
   accountKeySequences,
@@ -27,7 +35,9 @@ import type {
   E2eeSaveProjectPreferenceRequest
 } from '@openzcad/shared';
 import { desktopFetch } from '../desktopBridge';
+import type { E2eeContext } from './accountKeys';
 import { E2eeApiError } from './e2eeApi';
+import { floorSequenceOf } from './pqFloorMarker';
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -96,12 +106,22 @@ export interface ProjectPreferenceContext {
   readonly api: ProjectPreferenceApi;
   readonly pins: PreferencePinStore;
   /**
-   * Account keys older than `accountKey`, newest first, each a copy the
-   * caller of `next` zeroes: tried only when the record does not verify
-   * under `accountKey`. `olderAccountKeys` gives this page's. Without it a
-   * record MAC'd before a rotation is refused.
+   * Account keys older than `accountKey`, newest first, each key a copy
+   * this module zeroes: tried only when the record does not verify under
+   * `accountKey`. `olderAccountKeys` gives this page's. Without it a record
+   * MAC'd before a rotation is refused.
    */
-  readonly olderAccountKeys?: () => AsyncIterable<Uint8Array>;
+  readonly olderAccountKeys?: () => AsyncIterable<OlderAccountKey>;
+}
+
+export interface OlderAccountKey {
+  readonly key: Uint8Array;
+  /**
+   * Older than the account's post-quantum floor (K₁ or earlier) on an
+   * account that switched: it has Seal 1 copies, so a record that verifies
+   * only under it is trusted only to say "on".
+   */
+  readonly preFloor: boolean;
 }
 
 /**
@@ -112,27 +132,18 @@ export interface ProjectPreferenceContext {
  * history cannot be read.
  */
 export async function* olderAccountKeys(
-  userId: string
-): AsyncGenerator<Uint8Array> {
+  userId: string,
+  /** The key context to use; this page's by default. */
+  e2ee?: E2eeContext
+): AsyncGenerator<OlderAccountKey> {
   let opened: {
     open: (keySequence: number, generation?: number) => Promise<Uint8Array>;
     ids: { generation: number; keySequence: number }[];
+    preFloor: (id: { generation: number; keySequence: number }) => boolean;
   };
   try {
-    const [accountKeys, { createE2eeApi }, { deviceKeyStore }, keySession] =
-      await Promise.all([
-        import('./accountKeys'),
-        import('./e2eeApi'),
-        import('./keychainDeviceKeys'),
-        import('./keySession')
-      ]);
-    const revision = keySession.getKeySessionRevision();
-    const ctx = {
-      userId,
-      api: createE2eeApi(),
-      store: deviceKeyStore(),
-      isCurrent: () => keySession.getKeySessionRevision() === revision
-    };
+    const accountKeys = await import('./accountKeys');
+    const ctx = e2ee ?? (await pageKeyContext(userId));
     const state = await accountKeys.loadEncryption(ctx);
     if (state.kind !== 'ready' || !state.account.unlocked) return;
     const account = state.account;
@@ -146,10 +157,18 @@ export async function* olderAccountKeys(
         (a, b) => b.generation - a.generation || b.keySequence - a.keySequence
       )
       .map(({ generation, keySequence }) => ({ generation, keySequence }));
+    // The floor from the verified list, else from this browser's marker.
+    const floor = floorSequenceOf(
+      userId,
+      account.list as { readonly floor?: { readonly sequence: number } | null }
+    );
     opened = {
       open: (keySequence, generation) =>
         accountKeys.openAccountKeyChain(ctx, account, keySequence, generation),
-      ids: [...own, ...retired]
+      ids: [...own, ...retired],
+      preFloor: (id) =>
+        floor !== null &&
+        (id.generation < account.generation || id.keySequence < floor)
     };
   } catch {
     return;
@@ -161,24 +180,54 @@ export async function* olderAccountKeys(
     } catch {
       continue; // Not reachable from here: the next older key may be.
     }
-    yield key;
+    yield { key, preFloor: opened.preFloor(id) };
   }
 }
 
-/** Opens the record under the current key, else under an older one. */
+/** This page's key context for the account, bound to the key session. */
+async function pageKeyContext(userId: string): Promise<E2eeContext> {
+  const [{ createE2eeApi }, { deviceKeyStore }, keySession] = await Promise.all(
+    [
+      import('./e2eeApi'),
+      import('./keychainDeviceKeys'),
+      import('./keySession')
+    ]
+  );
+  const revision = keySession.getKeySessionRevision();
+  return {
+    userId,
+    api: createE2eeApi(),
+    store: deviceKeyStore(),
+    isCurrent: () => keySession.getKeySessionRevision() === revision
+  };
+}
+
+/**
+ * Opens the record under the current key, else under an older one, and
+ * says which: `older` is null for the current key.
+ */
 async function openUnderAnyKey(
   ctx: ProjectPreferenceContext,
   stored: E2eeProjectPreferenceRecord
-): Promise<Awaited<ReturnType<typeof openProjectPreferences>>> {
+): Promise<{
+  opened: Awaited<ReturnType<typeof openProjectPreferences>>;
+  older: { readonly preFloor: boolean } | null;
+}> {
   const record = fromBase64Url(stored.record);
   const mac = fromBase64Url(stored.recordMac);
   try {
-    return await openProjectPreferences(ctx.accountKey, record, mac);
+    return {
+      opened: await openProjectPreferences(ctx.accountKey, record, mac),
+      older: null
+    };
   } catch (error) {
     if (!ctx.olderAccountKeys) throw error;
-    for await (const key of ctx.olderAccountKeys()) {
+    for await (const { key, preFloor } of ctx.olderAccountKeys()) {
       try {
-        return await openProjectPreferences(key, record, mac);
+        return {
+          opened: await openProjectPreferences(key, record, mac),
+          older: { preFloor }
+        };
       } catch {
         // Not this key.
       } finally {
@@ -208,6 +257,12 @@ export type ProjectPreferenceState =
       readonly message: string;
       /** What a fresh write must exceed: the server's and the pin's sequence. */
       readonly floor: number;
+      /**
+       * A record that says "off" and verifies only under a key older than
+       * the account's post-quantum floor: new projects are encrypted until
+       * the user chooses again.
+       */
+      readonly encryptByDefault?: true;
     };
 
 const UNVERIFIED_MESSAGE =
@@ -222,22 +277,49 @@ async function verify(
   stored: E2eeProjectPreferenceRecord,
   pinned: number | null
 ): Promise<ProjectPreferenceState> {
+  return (await verifyRecord(ctx, stored, pinned)).state;
+}
+
+/** `verify`, and whether the record was verified under an older key. */
+async function verifyRecord(
+  ctx: ProjectPreferenceContext,
+  stored: E2eeProjectPreferenceRecord,
+  pinned: number | null
+): Promise<{ state: ProjectPreferenceState; underOlderKey: boolean }> {
   const floor = Math.max(
     pinned ?? 0,
     Number.isSafeInteger(stored.sequence) ? stored.sequence : 0
   );
   let opened;
+  let older: { readonly preFloor: boolean } | null;
   try {
-    opened = await openUnderAnyKey(ctx, stored);
+    ({ opened, older } = await openUnderAnyKey(ctx, stored));
   } catch {
     // A wrong key, altered bytes or a malformed record: none is trusted.
     return {
-      kind: 'refused',
-      reason: 'unverified',
-      message: UNVERIFIED_MESSAGE,
-      floor
+      state: {
+        kind: 'refused',
+        reason: 'unverified',
+        message: UNVERIFIED_MESSAGE,
+        floor
+      },
+      underOlderKey: false
     };
   }
+  return {
+    state: await checkOpened(ctx, stored, pinned, floor, opened, older),
+    underOlderKey: older !== null
+  };
+}
+
+async function checkOpened(
+  ctx: ProjectPreferenceContext,
+  stored: E2eeProjectPreferenceRecord,
+  pinned: number | null,
+  floor: number,
+  opened: Awaited<ReturnType<typeof openProjectPreferences>>,
+  older: { readonly preFloor: boolean } | null
+): Promise<ProjectPreferenceState> {
   // The Worker's own reading of the record decides its refusals (D2); a copy
   // whose columns disagree with the MAC'd record is not trusted either.
   if (
@@ -250,6 +332,18 @@ async function verify(
       reason: 'unverified',
       message: UNVERIFIED_MESSAGE,
       floor: Math.max(floor, opened.sequence)
+    };
+  }
+  // After the floor, a key with Seal 1 copies vouches only for "on": an
+  // "off" it signed may be forged, so it fails safe to encrypted (and is
+  // not pinned) until the user chooses again.
+  if (older?.preFloor && !opened.encryptNewProjects) {
+    return {
+      kind: 'refused',
+      reason: 'unverified',
+      message: UNVERIFIED_MESSAGE,
+      floor: Math.max(floor, opened.sequence),
+      encryptByDefault: true
     };
   }
   if (pinned !== null && opened.sequence < pinned) {
@@ -325,7 +419,46 @@ async function loadOwnedProjectPreference(
           floor: pinned
         };
   }
-  return verify(ctx, preference, pinned);
+  const { state, underOlderKey } = await verifyRecord(ctx, preference, pinned);
+  if (!underOlderKey || state.kind !== 'verified') return state;
+  // Verified under a key a rotation replaced: MAC it under the current
+  // one now. A write that fails (another tab won, offline, a read-only
+  // device) leaves the verified state, and the next load tries again.
+  try {
+    const resealed = await saveOwnedProjectPreference(
+      ctx,
+      state.encryptNewProjects,
+      state.sequence
+    );
+    return resealed.kind === 'verified' ? resealed : state;
+  } catch {
+    return state;
+  }
+}
+
+/**
+ * MACs the account's record under `accountKey` once it verifies under
+ * `previousKey`, the key it replaced: the post-quantum switch calls it with
+ * K₂ and K₁ right after the floor, so browsers find a record no Seal 1 copy
+ * of a key can forge. Whatever K₁ verified is carried over, "off"
+ * included: this browser held K₁ as its current key a moment ago. Null when
+ * there is nothing to carry over; never throws.
+ */
+export async function resealProjectPreference(
+  ctx: Omit<ProjectPreferenceContext, 'olderAccountKeys'>,
+  previousKey: Uint8Array
+): Promise<ProjectPreferenceState | null> {
+  try {
+    const state = await loadProjectPreference({
+      ...ctx,
+      olderAccountKeys: async function* () {
+        yield { key: previousKey.slice(), preFloor: false };
+      }
+    });
+    return state.kind === 'unset' ? null : state;
+  } catch {
+    return null;
+  }
 }
 
 /**

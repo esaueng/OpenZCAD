@@ -12,6 +12,7 @@ import {
   EnvelopeKey,
   accountKeyCommitment,
   accountKeySequences,
+  decodeProjectPreferences,
   decryptProjectEnvelope,
   encryptProjectEnvelope,
   signProjectEnvelope,
@@ -22,9 +23,7 @@ import {
   versionLogRecord,
   fromBase64Url,
   generateRecoveryKey,
-  encodeProjectPreferences,
   generateSymmetricKey,
-  macProjectPreferences,
   publicKeyHash,
   toBase64Url,
   toHex,
@@ -51,7 +50,7 @@ import {
   enrollWithRecoveryKey,
   loadEncryption,
   lockAccount,
-  openAccountKeyChain,
+  removePasskey,
   setUpEncryption,
   type AccountView,
   type E2eeContext,
@@ -106,6 +105,7 @@ import {
 import {
   loadProjectPreference,
   memoryPreferencePins,
+  olderAccountKeys,
   type ProjectPreferenceApi
 } from '../apps/web/src/lib/e2ee/projectPreferences';
 import { unlockedAccount } from '../apps/web/src/lib/e2ee/unlockedKeys';
@@ -835,56 +835,6 @@ describe('after the floor', () => {
     expect(heldHistoricalAccount(USER)).toBeNull();
   });
 
-  it('verifies the "Encrypt new projects" record MAC’d under K₁ after the switch', async () => {
-    const f = await fixture();
-    const k1 = unlockedAccount(USER)!.accountKey.slice();
-    const record = encodeProjectPreferences({
-      userId: USER,
-      encryptNewProjects: true,
-      sequence: 2
-    });
-    const preference = {
-      record: toBase64Url(record),
-      recordMac: toBase64Url(await macProjectPreferences(k1, record)),
-      encryptNewProjects: true,
-      sequence: 2,
-      updatedAt: '2026-11-01T00:00:00.000Z'
-    };
-    const account = ready((await commit(f)).state);
-    const k2 = unlockedAccount(USER)!.accountKey;
-    expect(toHex(k2)).not.toBe(toHex(k1));
-    const ctx = {
-      userId: USER,
-      accountKey: k2,
-      api: {
-        load: async () => ({ preference })
-      } as unknown as ProjectPreferenceApi,
-      pins: memoryPreferencePins()
-    };
-    // The current key alone refuses it: what the settings row showed.
-    expect(await loadProjectPreference(ctx)).toMatchObject({
-      kind: 'refused',
-      reason: 'unverified'
-    });
-    // Through the account-key history (K₁ wrapped under K₂ at the floor).
-    expect(
-      await loadProjectPreference({
-        ...ctx,
-        olderAccountKeys: async function* () {
-          for (const keySequence of accountKeySequences(account.list)
-            .slice(0, -1)
-            .reverse()) {
-            yield await openAccountKeyChain(f.laptop, account, keySequence);
-          }
-        }
-      })
-    ).toMatchObject({
-      kind: 'verified',
-      encryptNewProjects: true,
-      sequence: 2
-    });
-  });
-
   it('reaches epochs by K₁ reachability, including an archive reachable only through K₁', async () => {
     const f = await switched();
     const historical = await openHistoricalAccount(f.laptop, f.account, {
@@ -1256,5 +1206,146 @@ describe('downgrade replay on the recovery path', () => {
     f.srv.rewrite = null;
     f.srv.replay = preFloor;
     expect((await loadEncryption(fresh)).kind).toBe('fork');
+  });
+});
+
+describe('the "Encrypt new projects" record across key rotations', () => {
+  type Preference = {
+    record: string;
+    recordMac: string;
+    encryptNewProjects: boolean;
+    sequence: number;
+    updatedAt: string;
+  };
+
+  /** The preference route: keeps the last record, refuses a lower one. */
+  function preferenceServer() {
+    let preference: Preference | null = null;
+    const api = {
+      load: async () => ({ preference }),
+      save: async (body: { record: string; recordMac: string }) => {
+        const decoded = decodeProjectPreferences(fromBase64Url(body.record));
+        if (preference && decoded.sequence <= preference.sequence)
+          throw new Error('sequence not above the stored one');
+        preference = {
+          ...body,
+          encryptNewProjects: decoded.encryptNewProjects,
+          sequence: decoded.sequence,
+          updatedAt: '2026-12-03T00:00:00.000Z'
+        };
+        return { preference };
+      }
+    } as unknown as ProjectPreferenceApi;
+    return { api, stored: () => preference };
+  }
+
+  /** The opt-in as this browser saves it, under the current account key. */
+  async function choose(
+    srv: ReturnType<typeof preferenceServer>,
+    encryptNewProjects: boolean
+  ) {
+    const { saveProjectPreference } =
+      await import('../apps/web/src/lib/e2ee/projectPreferences');
+    return saveProjectPreference(
+      {
+        userId: USER,
+        accountKey: unlockedAccount(USER)!.accountKey,
+        api: srv.api,
+        pins: memoryPreferencePins()
+      },
+      encryptNewProjects,
+      0
+    );
+  }
+
+  /** A fresh browser's load (no pin), through the real account-key history. */
+  const freshLoad = (f: Fixture, srv: ReturnType<typeof preferenceServer>) =>
+    loadProjectPreference({
+      userId: USER,
+      accountKey: unlockedAccount(USER)!.accountKey,
+      api: srv.api,
+      pins: memoryPreferencePins(),
+      olderAccountKeys: () => olderAccountKeys(USER, f.laptop)
+    });
+
+  it('is MAC’d again under K₂ by the switch itself, "off" included', async () => {
+    const f = await fixture();
+    const prefs = preferenceServer();
+    await choose(prefs, false);
+    await commit(f, {
+      preferences: { api: prefs.api, pins: memoryPreferencePins() }
+    });
+    // K₂ alone verifies it: no older key is needed.
+    expect(
+      await loadProjectPreference({
+        userId: USER,
+        accountKey: unlockedAccount(USER)!.accountKey,
+        api: prefs.api,
+        pins: memoryPreferencePins()
+      })
+    ).toMatchObject({
+      kind: 'verified',
+      encryptNewProjects: false,
+      sequence: 2
+    });
+  });
+
+  it('after the floor, fails safe on a K₁-only "off": encrypted by default, not pinned', async () => {
+    const f = await fixture();
+    const prefs = preferenceServer();
+    await choose(prefs, false);
+    // The carry-over at the switch never happened (a lost answer, say).
+    await commit(f, { preferences: null });
+    const state = await freshLoad(f, prefs);
+    expect(state).toMatchObject({
+      kind: 'refused',
+      reason: 'unverified',
+      encryptByDefault: true
+    });
+    expect(prefs.stored()!.sequence).toBe(1);
+  });
+
+  it('after the floor, accepts a K₁-only "on" and MACs it under K₂', async () => {
+    const f = await fixture();
+    const prefs = preferenceServer();
+    await choose(prefs, true);
+    await commit(f, { preferences: null });
+    expect(await freshLoad(f, prefs)).toMatchObject({
+      kind: 'verified',
+      encryptNewProjects: true,
+      sequence: 2
+    });
+    expect(
+      await loadProjectPreference({
+        userId: USER,
+        accountKey: unlockedAccount(USER)!.accountKey,
+        api: prefs.api,
+        pins: memoryPreferencePins()
+      })
+    ).toMatchObject({ kind: 'verified', encryptNewProjects: true });
+  });
+
+  it('on a classical account, verifies a record from before a passkey removal through the history', async () => {
+    const f = await fixture({ announce: false });
+    const prefs = preferenceServer();
+    await choose(prefs, false);
+    const before = toHex(unlockedAccount(USER)!.accountKey);
+    await removePasskey(f.laptop, f.account, OLD, f.recovery.secret);
+    expect(toHex(unlockedAccount(USER)!.accountKey)).not.toBe(before);
+    // What main showed before this fix: the current key alone refuses it.
+    expect(
+      await loadProjectPreference({
+        userId: USER,
+        accountKey: unlockedAccount(USER)!.accountKey,
+        api: prefs.api,
+        pins: memoryPreferencePins()
+      })
+    ).toMatchObject({ kind: 'refused', reason: 'unverified' });
+    // No floor: "off" under the replaced key is trusted, and resealed.
+    expect(await freshLoad(f, prefs)).toMatchObject({
+      kind: 'verified',
+      encryptNewProjects: false,
+      sequence: 2
+    });
   });
 });

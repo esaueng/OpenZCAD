@@ -118,6 +118,10 @@ import {
   type HistoricalAccess
 } from './historicalAccess';
 import type { ProjectGroupAccount } from './projectGroups';
+import type {
+  PreferencePinStore,
+  ProjectPreferenceApi
+} from './projectPreferences';
 import type { PreparedPqSwitch } from './pqSwitchPrepare';
 import {
   PqDowngradeError,
@@ -1216,6 +1220,14 @@ export interface CommitPqSwitchOptions {
   /** How often a contacts conflict restages the floor (default 3). */
   readonly contactsAttempts?: number;
   readonly markers?: PqFloorMarkerStore;
+  /**
+   * Where the "Encrypt new projects" record is carried over to K₂ right
+   * after the floor: this page's route and pins by default, null to skip.
+   */
+  readonly preferences?: {
+    readonly api: ProjectPreferenceApi;
+    readonly pins: PreferencePinStore;
+  } | null;
 }
 
 export interface CommittedPqSwitch {
@@ -1346,6 +1358,15 @@ export async function commitPqSwitch(
           false
         )
       });
+      // K₁ has Seal 1 copies: carry the opt-in over to K₂ now, so browsers
+      // find a record no quantum forger can make. Best effort: the switch
+      // has landed, and a later load reseals an "on" it finds.
+      await resealPreferenceAtFloor(
+        ctx.userId,
+        keys.previousKey,
+        keys.accountKey,
+        options.preferences
+      );
       const summary = summaryOf(account, keys, staged);
       return {
         floorSequence: staged.entry.sequence,
@@ -1357,6 +1378,30 @@ export async function commitPqSwitch(
       zeroKeys(keys);
     }
   });
+}
+
+/** `resealProjectPreference` from K₁ to K₂; never throws. */
+async function resealPreferenceAtFloor(
+  userId: string,
+  previousKey: Bytes,
+  accountKey: Bytes,
+  preferences: CommitPqSwitchOptions['preferences']
+): Promise<void> {
+  if (preferences === null) return;
+  try {
+    const module = await import('./projectPreferences');
+    await module.resealProjectPreference(
+      {
+        userId,
+        accountKey,
+        api: preferences?.api ?? module.createProjectPreferenceApi(),
+        pins: preferences?.pins ?? module.localStoragePreferencePins()
+      },
+      previousKey
+    );
+  } catch {
+    // Nothing to undo: the floor stands either way.
+  }
 }
 
 /** Opens what the switch needs from the presented credentials. */
