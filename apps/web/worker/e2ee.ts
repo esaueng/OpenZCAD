@@ -1182,33 +1182,24 @@ async function writeGeneration(
   const now = new Date().toISOString();
   const previousHead = input.previousHead;
   const auth = db.authorization;
-  // The entry lands only beside this request's own identity row (its
-  // `created_at`), not another request's for the same key.
-  const identityGuard = {
+  // This request's own mark: the identity insert stores it as the row's
+  // `created_at`, the batch's last statement replaces it with `now`, and
+  // the batch is one transaction, so no other request ever sees it. Every
+  // other write requires the mark, so it lands only if this request's own
+  // insert did: a losing copy of the same setup or replacement (one that
+  // passed the same checks, whenever it reaches D1) writes nothing at all,
+  // even where the stored state matches its genesis.
+  const mark = `pending:${toBase64Url(crypto.getRandomValues(new Uint8Array(16)))}`;
+  const guard = {
     sql: `EXISTS (SELECT 1 FROM e2ee_identities
                   WHERE user_id = ? AND generation = ? AND identity_key = ?
                     AND created_at = ?) AND ${auth.sql}`,
-    binds: [userId, input.generation, input.identityKeyText, now, ...auth.binds]
-  };
-  // Every later write lands only if this request's identity and first
-  // entry did, and while that entry is still the head: a delayed copy of
-  // the request (whose inserts changed no rows) must not restore its
-  // wraps over a list that moved on, such as a rotation's.
-  const guard = {
-    sql: `${identityGuard.sql}
-          AND EXISTS (SELECT 1 FROM e2ee_device_list_entries
-                      WHERE user_id = ? AND generation = ? AND sequence = 0
-                        AND entry_hash = ? AND created_at = ?)
-          AND NOT EXISTS (SELECT 1 FROM e2ee_device_list_entries
-                          WHERE user_id = ? AND generation = ? AND sequence > 0)`,
     binds: [
-      ...identityGuard.binds,
       userId,
       input.generation,
-      input.entryHash,
-      now,
-      userId,
-      input.generation
+      input.identityKeyText,
+      mark,
+      ...auth.binds
     ]
   };
   const statements: D1PreparedStatement[] = [
@@ -1240,7 +1231,7 @@ async function writeGeneration(
         input.identityKeyText,
         input.transition?.statement ?? null,
         input.transition?.signature ?? null,
-        now,
+        mark,
         ...auth.binds,
         userId,
         input.generation - 1,
@@ -1260,7 +1251,7 @@ async function writeGeneration(
       .prepare(
         `INSERT INTO e2ee_device_list_entries
            (user_id, generation, sequence, entry, signature, entry_hash, created_at)
-         SELECT ?, ?, 0, ?, ?, ?, ? WHERE ${identityGuard.sql}
+         SELECT ?, ?, 0, ?, ?, ?, ? WHERE ${guard.sql}
            AND NOT EXISTS (SELECT 1 FROM e2ee_device_list_entries
                            WHERE user_id = ? AND generation = ?)`
       )
@@ -1271,7 +1262,7 @@ async function writeGeneration(
         input.signatureText,
         input.entryHash,
         now,
-        ...identityGuard.binds,
+        ...guard.binds,
         userId,
         input.generation
       ),
@@ -1313,7 +1304,14 @@ async function writeGeneration(
       userId,
       input.deviceIds,
       guard
-    ))
+    )),
+    // Last: the mark becomes the identity's creation time.
+    db
+      .prepare(
+        `UPDATE e2ee_identities SET created_at = ?
+         WHERE user_id = ? AND generation = ? AND created_at = ?`
+      )
+      .bind(now, userId, input.generation, mark)
   ];
   let results: Awaited<ReturnType<D1Database['batch']>>;
   try {

@@ -1952,3 +1952,145 @@ describe('re-check of review round 1', () => {
     expect((await account(srv)).current?.replaced?.generation).toBe(1);
   });
 });
+
+// --- Re-check of round 2 -----------------------------------------------------------
+
+describe('re-check of round 2', () => {
+  /**
+   * Two copies of one setup that sample the same time: the loser passed its
+   * checks before the winner landed, and `between` runs after the winner
+   * commits and before the loser's batch reaches D1.
+   */
+  async function losingSetup(
+    between: (srv: Server, genesis: Genesis) => Promise<void>
+  ) {
+    const { srv, hook } = hookedServer();
+    srv.db
+      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, NULL, ?)')
+      .run('user_fresh', '2026-12-01T00:00:00.000Z');
+    const genesis = await pqGenesis('user_fresh');
+    const setup = () =>
+      srv.call('POST', '/api/e2ee/setup', {
+        user: 'user_fresh',
+        body: genesisBody(genesis)
+      });
+    await atOneInstant(async () => {
+      hook.beforeWrite = async (sql) => {
+        if (!sql.includes('INSERT INTO e2ee_identities')) return;
+        hook.beforeWrite = undefined;
+        await expectOk(await setup(), 201);
+        await between(srv, genesis);
+      };
+      await expectRefused(await setup(), 409, 'E2EE_ALREADY_SET_UP');
+    });
+    expect(hook.beforeWrite).toBeUndefined();
+    return srv;
+  }
+
+  it('lets a losing setup copy expire no approval made after the winner', async () => {
+    let approvalId = '';
+    let before: unknown;
+    const srv = await losingSetup(async (srv) => {
+      const created = (await expectOk(
+        await srv.call('POST', '/api/e2ee/approvals', {
+          user: 'user_fresh',
+          body: hybridRequest(await pqDevice('dev_new'))
+        }),
+        201
+      )) as E2eeApprovalRecord;
+      approvalId = created.id;
+      before = srv.db
+        .prepare('SELECT * FROM e2ee_device_approvals WHERE id = ?')
+        .get(approvalId);
+    });
+    expect(
+      srv.db
+        .prepare('SELECT * FROM e2ee_device_approvals WHERE id = ?')
+        .get(approvalId)
+    ).toEqual(before);
+    await atOneInstant(async () => {
+      await expectOk(
+        await srv.call('GET', `/api/e2ee/approvals/${approvalId}`, {
+          user: 'user_fresh'
+        })
+      );
+    });
+  });
+
+  it('lets a losing setup copy restore no wrap a replacement removed', async () => {
+    const generationOneWraps = (srv: Server) =>
+      srv.db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM e2ee_key_wraps
+           WHERE user_id = 'user_fresh' AND generation = 1`
+        )
+        .get();
+    let afterReplacement: unknown;
+    const srv = await losingSetup(async (srv, genesis) => {
+      // The winner's identity is replaced while generation 1 still has
+      // only its genesis.
+      const next = await pqGenesis('user_fresh', {
+        replaces: genesis.identityRaw,
+        device: genesis.device
+      });
+      const asAccount = {
+        identityRaw: genesis.identityRaw,
+        hybrid: genesis.hybrid,
+        identityMlDsa: genesis.identityMlDsa
+      } as unknown as PqAccount;
+      const signed = await hybridTransition(asAccount, next, 'identity', {
+        userId: 'user_fresh'
+      });
+      await expectOk(
+        await srv.call('POST', '/api/e2ee/identity', {
+          user: 'user_fresh',
+          body: {
+            generation: 2,
+            ...genesisBody(next),
+            transition: {
+              statement: toBase64Url(signed.statement),
+              signature: toBase64Url(signed.signature)
+            },
+            history: {
+              generation: 1,
+              keySequence: 0,
+              wrapped: toBase64Url(Object.assign(new Uint8Array(41), { 0: 2 }))
+            }
+          }
+        })
+      );
+      afterReplacement = storedWraps(srv, 'user_fresh');
+      expect(generationOneWraps(srv)).toEqual({ n: 0 });
+    });
+    expect(generationOneWraps(srv)).toEqual({ n: 0 });
+    expect(storedWraps(srv, 'user_fresh')).toEqual(afterReplacement);
+  });
+
+  it('leaves no identity carrying its pending mark', async () => {
+    const { srv } = await switched();
+    const rows = srv.db
+      .prepare('SELECT created_at FROM e2ee_identities WHERE user_id = ?')
+      .all(USER) as { created_at: string }[];
+    srv.db
+      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, NULL, ?)')
+      .run('user_fresh', '2026-12-01T00:00:00.000Z');
+    await expectOk(
+      await srv.call('POST', '/api/e2ee/setup', {
+        user: 'user_fresh',
+        body: genesisBody(await pqGenesis('user_fresh'))
+      }),
+      201
+    );
+    const created = (
+      srv.db
+        .prepare(
+          "SELECT created_at FROM e2ee_identities WHERE user_id = 'user_fresh'"
+        )
+        .get() as { created_at: string }
+    ).created_at;
+    expect(created).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    expect(rows.every((row) => !row.created_at.startsWith('pending:'))).toBe(
+      true
+    );
+  });
+});
