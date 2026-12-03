@@ -15,7 +15,10 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   accountKeySequences,
   generateRecoveryKey,
+  generateSymmetricKey,
+  toBase64Url,
   unwrapKey,
+  wrapKey,
   fromBase64Url
 } from '@openzcad/crypto';
 import { admitDevelopmentE2eeWrite } from '../apps/web/worker/e2eeWriteAuthorization';
@@ -388,6 +391,12 @@ describe('catch-up confirmed from the Worker (ADR-024 open issue 3)', () => {
   });
 
   it('not covered: a shared project whose only joined device is offline, and its continuation after the switch', async () => {
+    // Its own account: the simulated switch below revokes a device.
+    const other = await makeAccount(OTHER, [
+      'other_laptop',
+      'other_desktop',
+      'other_spare'
+    ]);
     const { srv, laptop, member, projectId } = await sharedProject(
       [owner, other],
       owner,
@@ -512,6 +521,200 @@ describe('catch-up confirmed from the Worker (ADR-024 open issue 3)', () => {
     expect(wrapRows(srv, OWNER, projectId)).toEqual(wraps);
     // Reads only: no Commit, wrap or other write.
     expect(requests.filter((r) => !r.startsWith('GET '))).toEqual([]);
+  });
+});
+
+describe('review findings (gpt-6.2-sol, PR #2592)', () => {
+  it('a session another caller moves on mid-repair never posts its newer keys under the checked epoch (finding 1)', async () => {
+    const { srv, laptop, member, projectId } = await sharedProject(
+      [owner, other],
+      owner,
+      other,
+      'editor'
+    );
+    const n = await commitProjectGroup(laptop.groups, projectId);
+    let refuse = true;
+    let armed = false;
+    let fired = false;
+    member.before = async (path, init) => {
+      const method = init.method ?? 'GET';
+      if (refuse && method === 'POST' && path.endsWith('/keys')) {
+        throw new TypeError('network down');
+      }
+      // The readback's first listing: catch-up is over.
+      if (
+        method === 'GET' &&
+        path.includes('/keys?purpose=project-key') &&
+        !path.includes('keyEpoch') &&
+        !path.includes('after') &&
+        !fired
+      ) {
+        armed = true;
+      }
+    };
+    // Between the readback (which saw the session at N) and the material
+    // read, another caller processes the owner's next Commit.
+    const sessions = member.sessions;
+    const material = sessions.epochMaterial.bind(sessions);
+    sessions.epochMaterial = async (ref) => {
+      if (armed && !fired) {
+        fired = true;
+        armed = false;
+        await commitProjectGroup(laptop.groups, projectId);
+        await catchUpProjectGroup(member.groups, projectId);
+      }
+      return material(ref);
+    };
+    const prepared = await preparePqSwitch(
+      deps(member, [projectId]),
+      new Uint8Array(32)
+    );
+    expect(fired).toBe(true);
+    // The repair saw the session move and sent nothing; the re-read finds
+    // the group at N + 1 with neither epoch stored.
+    expect(only(prepared.projects)).toMatchObject({
+      outcome: 'gap',
+      reason: 'upload-failed',
+      caughtUpKeyEpoch: n.keyEpoch + 1,
+      missingKeyEpochs: [n.keyEpoch, n.keyEpoch + 1],
+      detail: expect.stringMatching(
+        new RegExp(`no longer at key epoch ${n.keyEpoch}\\b`)
+      ) as string
+    });
+    expect(prepared.ready).toBe(false);
+    // Nothing was stored under N: no mislabelled newer key.
+    expect(
+      wrapRows(srv, OTHER, projectId).map((r) => r.key_epoch)
+    ).not.toContain(n.keyEpoch);
+
+    // Once uploads work, a rerun stores the newest epoch, and a fresh
+    // reader opens N with N's own key (through the newer archive).
+    refuse = false;
+    const again = await preparePqSwitch(
+      deps(member, [projectId]),
+      new Uint8Array(32)
+    );
+    expect(only(again.projects)).toMatchObject({
+      outcome: 'repaired',
+      repairedKeyEpochs: [n.keyEpoch + 1]
+    });
+    forgetAllProjectKeys();
+    const fresh = device(srv, other, null, { members: [owner] });
+    const read = await projectKeyForEpoch(fresh.groups, projectId, n.keyEpoch);
+    forgetAllProjectKeys();
+    expect(read).toEqual(
+      await projectKeyForEpoch(laptop.groups, projectId, n.keyEpoch)
+    );
+  });
+
+  it('readback and the reader resolve an unopenable direct wrap the same way, from a fresh session (finding 2)', async () => {
+    const { srv, laptop, desktop, projectId, latest } = await ownerBehind();
+    const middle = latest.keyEpoch - 1;
+    const middleKey = await projectKeyForEpoch(
+      laptop.groups,
+      projectId,
+      middle
+    );
+    forgetAllProjectKeys();
+    // A stored wrap of the middle epoch that does not open from K₁ (the
+    // Worker keeps it: a repair could never replace it).
+    const corrupt = async (keyEpoch: number) => {
+      const garbage = toBase64Url(
+        await wrapKey(generateSymmetricKey(), generateSymmetricKey(), {
+          purpose: 'project-key',
+          userId: OWNER,
+          projectId,
+          keyEpoch
+        })
+      );
+      srv.db
+        .prepare(
+          `UPDATE e2ee_project_keys SET wrapped = ?
+           WHERE user_id = ? AND project_id = ? AND key_epoch = ?
+             AND purpose = 'project-key'`
+        )
+        .run(garbage, OWNER, projectId, keyEpoch);
+    };
+    await corrupt(middle);
+    // The historical read: no session, no cache.
+    const fresh = device(srv, owner, null);
+    expect(await projectKeyForEpoch(fresh.groups, projectId, middle)).toEqual(
+      middleKey
+    );
+    forgetAllProjectKeys();
+    const prepared = await preparePqSwitch(
+      deps(desktop, [projectId]),
+      new Uint8Array(32)
+    );
+    expect(only(prepared.projects)).toMatchObject({ outcome: 'covered' });
+
+    // With the newest wrap unopenable too, neither reaches the middle.
+    await corrupt(latest.keyEpoch);
+    forgetAllProjectKeys();
+    await expect(
+      projectKeyForEpoch(device(srv, owner, null).groups, projectId, middle)
+    ).rejects.toMatchObject({ code: 'key-missing' });
+    forgetAllProjectKeys();
+    const broken = await preparePqSwitch(
+      deps(desktop, [projectId]),
+      new Uint8Array(32)
+    );
+    expect(only(broken.projects)).toMatchObject({
+      outcome: 'not-covered',
+      reason: 'wrap-unopenable',
+      missingKeyEpochs: [middle, latest.keyEpoch]
+    });
+  });
+
+  it('a server reporting a position below the one catch-up reached is a gap, not covered (finding 3)', async () => {
+    const { laptop, member, projectId } = await sharedProject(
+      [owner, other],
+      owner,
+      other,
+      'editor'
+    );
+    const n = await commitProjectGroup(laptop.groups, projectId);
+    let uploadFailed = false;
+    let lying = false;
+    member.before = async (path, init) => {
+      const method = init.method ?? 'GET';
+      if (method === 'POST' && path.endsWith('/keys')) {
+        uploadFailed = true;
+        throw new TypeError('network down');
+      }
+      // Catch-up is done once it asks for Commits after the failed upload.
+      if (uploadFailed && method === 'GET' && path.includes('/mls/commits')) {
+        lying = true;
+      }
+    };
+    member.answer = async (path, init, response) => {
+      if (
+        !lying ||
+        (init.method ?? 'GET') !== 'GET' ||
+        !path.endsWith('/mls/group-info')
+      ) {
+        return response;
+      }
+      const body = (await response.json()) as {
+        group: { epoch: number; groupInfoEpoch: number };
+      };
+      body.group.epoch -= 1;
+      body.group.groupInfoEpoch -= 1;
+      return new Response(JSON.stringify(body), { status: response.status });
+    };
+    const prepared = await preparePqSwitch(
+      deps(member, [projectId]),
+      new Uint8Array(32)
+    );
+    expect(lying).toBe(true);
+    expect(only(prepared.projects)).toMatchObject({
+      outcome: 'gap',
+      reason: 'readback-failed',
+      detail: expect.stringMatching(
+        new RegExp(`caught up to ${n.keyEpoch}`)
+      ) as string
+    });
+    expect(prepared.ready).toBe(false);
   });
 });
 

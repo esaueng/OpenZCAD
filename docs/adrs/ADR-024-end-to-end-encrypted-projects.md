@@ -3039,26 +3039,42 @@ own device that was offline at the switch, or to a contact.
       account's lowest stored `project-key` wrap (or the caught-up epoch
       when it has none) through the group's caught-up key epoch, read from
       the Worker after catch-up.
-    - **Reachable from K₁.** Every stored wrap in that range is opened
-      through the account-key chain from K₁, the chain a historical
-      credential opens. An epoch is reachable when its own wrap opens, or
-      when the verified key archive of a later reachable epoch carries it:
-      each archive carries every earlier key, across group resets. A wrap
-      under a key newer than K₁ means the account rotated or switched
+    - **Reachable from K₁, by the reader's rule.** Every stored wrap in
+      that range is opened through the account-key chain from K₁, the
+      chain a historical credential opens, and with the rule a historical
+      read uses (`openProjectKeyWrap`, shared with `projectKeyForEpoch`).
+      An epoch is reachable when its own wrap opens, or when the verified
+      key archive of a later epoch whose own key is reachable carries it:
+      each archive carries every earlier key, across group resets. A direct
+      wrap that is missing or does not authenticate falls through to the
+      archive in both places, so an epoch counted as covered is one a
+      fresh session reads; any other failure still throws, and an archive
+      still opens only with its signature and epoch binding verified. A
+      wrap under a key newer than K₁ means the account rotated or switched
       meanwhile; preparation refuses (`account-changed`) and runs again.
     - **Repair.** Only the caught-up epoch can be repaired, and only from
       a session at that epoch: a wrap upload carries the epoch's rejoin
       PSK, which no other source holds, the Worker refuses an epoch below
       the current group's base (`E2EE_EPOCH_UNKNOWN`), and it keeps a
-      stored wrap it is sent again. The repair is sent once per run and read
-      back again.
+      stored wrap it is sent again. The material is read once and uploaded
+      only when it is the caught-up epoch itself: its key epoch must equal
+      the catch-up position and its key must open that epoch's archive to
+      the same epoch authenticator. Another tab that advanced the session
+      meanwhile makes it a `gap`, never an upload of a newer key under the
+      older epoch. The repair is sent once per run and read back again.
+    - **Server position.** The readback refuses a server position below
+      the epoch catch-up reached: a group that reports an earlier epoch
+      would otherwise shorten the required range past a failed upload. It
+      is a `gap`.
     - **Outcomes,** one per project:
       - `covered`: every required epoch was reachable as stored.
       - `repaired`: reachable after the repair was stored and read back.
       - `gap` (blocks the commit; run preparation again): the caught-up
         epoch is missing although this device's session is at it (the
-        upload failed or did not read back), or catch-up failed on a
-        transport or server error, or the readback could not complete.
+        upload failed, did not read back, or the session moved), or
+        catch-up failed on a transport or server error, or the readback
+        could not complete (including a server position below catch-up's
+        and a failed membership lookup).
       - `not covered` (listed to the user; does not block), with a reason
         and a continuation:
         - `newest-epoch-unreached`: no device of the account at the newest
@@ -3066,18 +3082,33 @@ own device that was offline at the switch, or to a contact.
           (no session and no pending Welcome) nor process the Commits up to
           it. Continuation: those epochs are processed after the switch and
           wrapped under K₂ only. The holders are this account's listed
-          devices with a leaf in the group: any one, on its return (upgraded
-          first if the floor lists it as pending), processes them; in a
-          shared project a member's Add of an account device brings a
-          Welcome whose archive carries every earlier key. No access is
-          lost, because the switch requires a migrated credential.
-        - `wrap-unopenable`: a stored wrap does not open from K₁. For the
-          newest epoch the continuation is the same; this device counts as
-          a holder.
-        - `below-group-base`, `archive-unreachable`: earlier epochs that no
-          reachable archive carries. Continuation: none needed. Nothing of
-          the account reaches them today, through K₁ or any session, so the
-          switch changes nothing for them.
+          devices with a leaf in the verified membership (`epochAuthority`)
+          of the newest reachable epoch below the first missing one: any
+          one, on its return (upgraded first if the floor lists it as
+          pending), processes them. `byMemberAdd` is set only when another
+          user holds the owner role there: that owner's Add of an account
+          device brings a Welcome whose archive carries every earlier key.
+          No access is lost, because the switch requires a migrated
+          credential. With neither holders nor such an owner the
+          continuation is `unchanged-by-switch`.
+        - `wrap-unopenable`: a stored wrap does not open from K₁ and no
+          reachable archive carries it. For the newest epoch the
+          continuation is the same; this device counts as a holder when its
+          session is at the newest epoch.
+        - `archive-unreachable`: an earlier epoch inside the range that no
+          reachable archive carries. A holder at an epoch below the gap can
+          still fill it before the commit by processing forward, so the
+          continuation names those holders (`process-after-switch`); after
+          the commit they process it under K₂. It does not block: the
+          device preparing may be past the gap with no way back, and
+          blocking would hold the switch on a device that may never
+          return. With no reachable epoch below the gap, or no listed
+          device with a leaf there, nothing of the account reaches it and
+          the continuation is `unchanged-by-switch`.
+        - `below-group-base`: earlier epochs below the current group's
+          base. Continuation: none needed (`unchanged-by-switch`); the
+          Worker refuses their wraps and nothing of the account reaches
+          them through K₁ or any session today.
         - `no-access`: the server no longer lets the account read the
           project; the switch changes nothing for it.
       - **A rejoin by external Commit is not attempted.** It needs the
@@ -3094,11 +3125,15 @@ own device that was offline at the switch, or to a contact.
     - **Regression tests:** `test/e2ee-pq-switch-prepare.test.ts` (real
       Worker and MLS: recovery key first, covered, repaired, a failed
       upload blocking until stored, a shared project whose only joined
-      device is offline with its continuation carried out under K₂, and an
-      idempotent rerun) and `apps/web/src/lib/e2ee/pqSwitchPrepare.test.ts`
-      (below the group base, archive reachability and its failure, an
-      unopenable wrap, the Welcome path, transport and protocol catch-up
-      failures, refusals).
+      device is offline with its continuation carried out under K₂, an
+      idempotent rerun, a session advanced by another tab during the
+      repair, an unopenable middle wrap read from a fresh session through
+      the archive, and a server position below catch-up's) and
+      `apps/web/src/lib/e2ee/pqSwitchPrepare.test.ts` (below the group
+      base, archive reachability and its failure, an unopenable wrap, the
+      Welcome path, transport and protocol catch-up failures, refusals,
+      holders from verified membership, a failed membership lookup, and an
+      interior archive gap naming its holders).
   - **Recovery test.** At least one migrated credential that **survives
     device loss** must pass: the recovery key typed again, or a synced
     passkey or a passkey on another authenticator, in a new ceremony. The

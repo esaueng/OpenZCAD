@@ -82,6 +82,7 @@ import {
   epochBinding,
   fromBase64Url,
   generateAssetDedupeSecret,
+  isE2eeError,
   MAX_ARCHIVED_KEYS,
   decodeMlsAuthorityManifest,
   signMlsAuthorityManifest,
@@ -146,6 +147,7 @@ import type {
 import { desktopFetch } from '../desktopBridge';
 import { retryAfterMs } from '../rateLimit';
 import {
+  EncryptionFlowError,
   openAccountKeyChain,
   type AccountView,
   type E2eeContext
@@ -1162,6 +1164,87 @@ async function syncOwnSession(
 }
 
 /**
+ * Opens one of this account's `project-key` wraps, or null when the wrap
+ * does not open: its account key is one the history no longer reaches
+ * (`missing-wrap`), or the wrap does not authenticate under it. Any other
+ * failure (a lock, the history read) is thrown. `accountKey` opens the
+ * named account key instead of `ctx.account` (the caller keeps it).
+ */
+export async function openProjectKeyWrap(
+  ctx: ProjectGroupContext,
+  projectId: string,
+  wrap: E2eeProjectKeyWrap,
+  accountKey?: (id: {
+    readonly generation: number;
+    readonly keySequence: number;
+  }) => Promise<Uint8Array>
+): Promise<Uint8Array | null> {
+  let key: Uint8Array;
+  let owned = false;
+  try {
+    if (accountKey) {
+      key = await accountKey({
+        generation: wrap.accountKeyGeneration,
+        keySequence: wrap.accountKeySequence
+      });
+    } else {
+      const current = await ctx.account.currentAccountKey();
+      key = current.key;
+      owned = true;
+      if (
+        wrap.accountKeyGeneration !== current.generation ||
+        wrap.accountKeySequence !== current.keySequence
+      ) {
+        current.key.fill(0);
+        key = await ctx.account.openAccountKey(
+          wrap.accountKeyGeneration,
+          wrap.accountKeySequence
+        );
+      }
+    }
+  } catch (error) {
+    if (error instanceof EncryptionFlowError && error.code === 'missing-wrap') {
+      return null;
+    }
+    throw error;
+  }
+  try {
+    return await unwrapKey(
+      key,
+      bytes(wrap.wrapped),
+      projectKeyContext(ctx.account.userId, projectId, wrap.keyEpoch)
+    );
+  } catch (error) {
+    if (isE2eeError(error, 'authentication-failed')) return null;
+    throw error;
+  } finally {
+    if (owned) key.fill(0);
+  }
+}
+
+/** Key epochs above `keyEpoch` this account holds a `project-key` wrap of, ascending. */
+async function laterWrapEpochs(
+  ctx: ProjectGroupContext,
+  projectId: string,
+  keyEpoch: number
+): Promise<number[]> {
+  const epochs: number[] = [];
+  let after = keyEpoch;
+  for (;;) {
+    const page = await ctx.api.keys(projectId, {
+      after,
+      purpose: 'project-key'
+    });
+    const found = page.wraps
+      .filter((w) => w.purpose === 'project-key' && w.keyEpoch > after)
+      .map((w) => w.keyEpoch);
+    epochs.push(...found);
+    if (!page.more || found.length === 0) return epochs;
+    after = Math.max(...found);
+  }
+}
+
+/**
  * The project key of `keyEpoch`: the page cache, the account-key wrap
  * (decision D1; the only source on a read-only approved device, D4), the
  * local session when it is at that epoch, or a later epoch's key archive.
@@ -1189,9 +1272,10 @@ export async function projectKeyForEpoch(
     const wrap = wraps.find(
       (w) => w.keyEpoch === keyEpoch && w.purpose === 'project-key'
     );
-    return wrap
-      ? openWrap(ctx, wrap, projectKeyContext(userId, projectId, keyEpoch))
-      : null;
+    // A wrap that does not open falls through to the other sources, as a
+    // missing one does (the post-quantum switch's readback, which decides
+    // what a historical credential reaches, applies the same rule).
+    return wrap ? openProjectKeyWrap(ctx, projectId, wrap) : null;
   };
   const first = await wrapped();
   if (first) return remember(first);
@@ -1215,19 +1299,23 @@ export async function projectKeyForEpoch(
       }
     }
   }
-  // A later epoch's archive carries every earlier key.
-  const later = (
-    await ctx.api.keys(projectId, { after: keyEpoch, purpose: 'project-key' })
-  ).wraps.find((w) => w.purpose === 'project-key' && w.keyEpoch > keyEpoch);
-  if (later) {
-    const laterKey = await projectKeyForEpoch(ctx, projectId, later.keyEpoch);
-    const body = await openArchive(
-      ctx,
-      projectId,
-      later.keyEpoch,
-      laterKey,
-      await fetchArchive(ctx, projectId, later.keyEpoch)
-    );
+  // A later epoch's archive carries every earlier key: the nearest later
+  // wrapped epoch whose key resolves and whose verified archive carries it.
+  for (const later of await laterWrapEpochs(ctx, projectId, keyEpoch)) {
+    let body: KeyArchiveBody;
+    try {
+      const laterKey = await projectKeyForEpoch(ctx, projectId, later);
+      body = await openArchive(
+        ctx,
+        projectId,
+        later,
+        laterKey,
+        await fetchArchive(ctx, projectId, later)
+      );
+    } catch (error) {
+      if (error instanceof ProjectGroupError) continue;
+      throw error;
+    }
     const found = body.previousKeys.find((k) => k.keyEpoch === keyEpoch);
     if (found) return remember(new Uint8Array(found.key));
   }
@@ -4759,17 +4847,18 @@ export async function groupBaseForKeyEpoch(
 export const projectKeyWrapContext = projectKeyContext;
 
 /**
- * The key epochs `keyEpoch`'s key archive carries, verified and opened with
- * that epoch's `projectKey` (ADR-024, Per-credential migration: the
- * switch's readback checks reachability through archives). Throws when the
- * archive is missing or does not verify. The carried keys are not kept.
+ * The project keys `keyEpoch`'s key archive carries, verified and opened
+ * with that epoch's `projectKey` (ADR-024, Per-credential migration: the
+ * switch's readback checks reachability through archives, as
+ * `projectKeyForEpoch` reads them). Throws `ProjectGroupError` when the
+ * archive is missing or does not verify. The caller zeroes the keys.
  */
-export async function archivedKeyEpochs(
+export async function archivedProjectKeys(
   ctx: ProjectGroupContext,
   projectId: string,
   keyEpoch: number,
   projectKey: Uint8Array
-): Promise<number[]> {
+): Promise<Map<number, Uint8Array>> {
   const body = await openArchive(
     ctx,
     projectId,
@@ -4777,7 +4866,39 @@ export async function archivedKeyEpochs(
     projectKey,
     await fetchArchive(ctx, projectId, keyEpoch)
   );
-  const epochs = body.previousKeys.map((k) => k.keyEpoch);
-  for (const k of body.previousKeys) k.key.fill(0);
-  return epochs;
+  return new Map(
+    body.previousKeys.map((k) => [k.keyEpoch, new Uint8Array(k.key)])
+  );
+}
+
+/**
+ * Whether `material` is exactly `keyEpoch`'s: its project key opens that
+ * epoch's verified key archive and its epoch authenticator is the one the
+ * archive records. A session that moved on between reading its status and
+ * its material (another tab processed a Commit) fails this, so its newer
+ * keys are never posted under `keyEpoch`. Transport failures are thrown.
+ */
+export async function epochMaterialMatches(
+  ctx: ProjectGroupContext,
+  projectId: string,
+  keyEpoch: number,
+  material: {
+    readonly projectKey: Uint8Array;
+    readonly epochAuthenticator: Uint8Array;
+  }
+): Promise<boolean> {
+  try {
+    const body = await openArchive(
+      ctx,
+      projectId,
+      keyEpoch,
+      material.projectKey,
+      await fetchArchive(ctx, projectId, keyEpoch)
+    );
+    for (const k of body.previousKeys) k.key.fill(0);
+    return sameBytes(body.epochAuthenticator, material.epochAuthenticator);
+  } catch (error) {
+    if (error instanceof ProjectGroupError) return false;
+    throw error;
+  }
 }

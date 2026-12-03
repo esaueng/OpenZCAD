@@ -17,16 +17,23 @@
  *    `project-key` wraps are read back from the Worker and opened through
  *    the account-key chain from K₁, which is what a historical credential
  *    opens. Every key epoch from the account's first one in the project up
- *    to the group's caught-up position must be reachable: by its own wrap,
- *    or through the key archive of a later reachable epoch (each archive
- *    carries every earlier key, across group resets). Uploads after
+ *    to the group's caught-up position must be reachable by the rule the
+ *    reader (`projectKeyForEpoch`) applies without a session: its own wrap
+ *    opens (`openProjectKeyWrap`, shared with the reader), or the verified
+ *    key archive of a later wrapped, reachable epoch carries it (each
+ *    archive carries every earlier key, across group resets). Uploads after
  *    processing are best effort (`afterProcessed` in `projectGroups.ts`),
- *    so nothing here trusts them.
+ *    so nothing here trusts them, and a Worker that reports a position
+ *    below the one catch-up reached is a gap.
  * 4. **Repair.** A gap at the caught-up epoch, when this device's session
- *    is at that epoch, is uploaded again and re-read. No other gap can be
- *    filled: a wrap carries its epoch's rejoin PSK, which only a session at
- *    that epoch holds, the Worker refuses a wrap below the current group's
- *    key-epoch base (after a reset) and keeps a stored wrap it is sent again.
+ *    is at that epoch, is uploaded again and re-read. The session's
+ *    material is read once and posted only when it is exactly that epoch's
+ *    (its own epoch, and the key and authenticator that epoch's archive
+ *    records), so a session another caller moved on meanwhile never posts
+ *    newer keys under it. No other gap can be filled: a wrap carries its
+ *    epoch's rejoin PSK, which only a session at that epoch holds, the
+ *    Worker refuses a wrap below the current group's key-epoch base (after
+ *    a reset) and keeps a stored wrap it is sent again.
  *
  * Each project ends `covered`, `repaired`, `not-covered` (with a reason and
  * its continuation) or `gap` (blocking; run preparation again). The commit
@@ -37,11 +44,7 @@
  * The whole switch ships disabled behind `E2EE_PQ_SWITCH_ENABLED`; this
  * entry point refuses while the deployment does not report it on.
  */
-import {
-  accountKeySequences,
-  fromBase64Url,
-  unwrapKey
-} from '@openzcad/crypto';
+import { accountKeySequences } from '@openzcad/crypto';
 import type { E2eeProjectKeyWrap } from '@openzcad/shared';
 import { desktopFetch } from '../desktopBridge';
 import {
@@ -53,11 +56,13 @@ import {
 import {
   ProjectGroupApiError,
   ProjectGroupError,
-  archivedKeyEpochs,
+  archivedProjectKeys,
   catchUpProjectGroup,
+  epochAuthority,
+  epochMaterialMatches,
   joinProjectByWelcome,
+  openProjectKeyWrap,
   postOwnEpochKeys,
-  projectKeyWrapContext,
   type ProjectGroupContext
 } from './projectGroups';
 
@@ -148,8 +153,10 @@ export type PqSwitchNotCoveredReason =
    */
   | 'below-group-base'
   /**
-   * Earlier epochs of the current group that no reachable archive carries;
-   * their rejoin PSKs, which a wrap upload needs, are gone.
+   * Earlier epochs of the current group that no reachable archive carries.
+   * This device cannot wrap them (it is past them); an account device
+   * still behind them can (the continuation names those that were members
+   * just before them).
    */
   | 'archive-unreachable'
   /** The server no longer lets this account read the project. */
@@ -159,22 +166,28 @@ export type PqSwitchNotCoveredReason =
 export type PqSwitchContinuation =
   | {
       /**
-       * Its epochs after `reachableThrough` are processed after the switch
-       * and wrapped under the new account key K₂ only, so only migrated
-       * credentials read them (the switch requires one: no access loss).
+       * The missing epochs are wrapped once a holder processes them: under
+       * K₁ if it does before the commit (a rerun of preparation then finds
+       * them covered), otherwise after the switch under the new account key
+       * K₂ only, so only migrated credentials read them (the switch
+       * requires one: no access loss).
        */
       readonly kind: 'process-after-switch';
       /**
-       * This account's other listed devices that certified a leaf in the
-       * project's group. Any one, on its return (upgraded first by approval
-       * or its own credential if the floor lists it as pending), processes
-       * the pending Commits and wraps their keys under K₂.
+       * This account's listed devices that were members of the group at the
+       * newest reachable epoch below the missing ones, from that epoch's
+       * verified transcript (not historical leaf certifications). Any one,
+       * on its return (upgraded first by approval or its own credential if
+       * the floor lists it as pending), processes the Commits and wraps
+       * their keys. A device removed by a later Commit cannot; the
+       * transcript after the reachable epoch is not readable to prove it.
        */
       readonly holderDeviceIds: readonly string[];
       /**
-       * The project has other members: one of them adding a device of this
-       * account brings a Welcome whose key archive carries every earlier
-       * key, wrapped under K₂ when the device joins.
+       * For the newest epochs only: another account owns the project at
+       * that verified epoch, and its Add of a device of this account brings
+       * a Welcome whose key archive carries every earlier key, wrapped under
+       * K₂ when the device joins.
        */
       readonly byMemberAdd: boolean;
     }
@@ -192,7 +205,11 @@ export type PqSwitchGapReason =
   | 'upload-failed'
   /** Catching up failed on a transport or server error. */
   | 'catch-up-failed'
-  /** The readback itself could not be completed. */
+  /**
+   * The readback could not be completed or trusted: the Worker could not
+   * be read, reported a position below the one catch-up reached, or the
+   * membership a continuation rests on could not be verified.
+   */
   | 'readback-failed';
 
 interface CoverageBase {
@@ -543,6 +560,24 @@ const isNoAccess = (error: unknown) =>
 const messageOf = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
+/** The Worker reported a position below the one this device caught up to. */
+class ServerBehind extends Error {
+  constructor(reported: number, reached: number) {
+    super(
+      `The server reports key epoch ${reported}, but this device caught up to ${reached}.`
+    );
+  }
+}
+
+/** This device's session moved past the epoch it was to repair. */
+class SessionMoved extends Error {
+  constructor(keyEpoch: number) {
+    super(
+      `This device’s session is no longer at key epoch ${keyEpoch}; prepare again.`
+    );
+  }
+}
+
 async function prepareProject(
   groups: ProjectGroupContext,
   keyring: AccountKeyring,
@@ -555,18 +590,23 @@ async function prepareProject(
     projectId
   };
   // Catch up: process every pending Commit, or join by a pending Welcome.
+  // The position reached is kept: the readback must not see less.
   let catchUpError: unknown = null;
+  let reachedKeyEpoch: number | null = null;
   try {
     // A device without a leaf published no KeyPackage: no Welcome can wait.
     if (await groups.sessions.leaf(ref)) {
       const status = await groups.sessions.status(ref);
       if (status.inGroup || status.pendingRejoin) {
-        await catchUpProjectGroup(groups, projectId);
-      } else if (
-        !status.removed &&
-        (await joinProjectByWelcome(groups, projectId))
-      ) {
-        await catchUpProjectGroup(groups, projectId);
+        reachedKeyEpoch = (await catchUpProjectGroup(groups, projectId))
+          .keyEpoch;
+      } else if (!status.removed) {
+        const joined = await joinProjectByWelcome(groups, projectId);
+        if (joined) {
+          reachedKeyEpoch = joined.keyEpoch;
+          reachedKeyEpoch = (await catchUpProjectGroup(groups, projectId))
+            .keyEpoch;
+        }
       }
     }
   } catch (error) {
@@ -578,9 +618,23 @@ async function prepareProject(
   /** This device's session is at the caught-up epoch: it can repair it. */
   let holdsNewest: boolean;
   let readback: Readback;
+  const blocked = (
+    reason: PqSwitchGapReason,
+    error: unknown,
+    range: { first: number | null; caughtUp: number | null },
+    missing: readonly number[] = []
+  ): PqSwitchProjectCoverage => ({
+    projectId,
+    firstKeyEpoch: range.first,
+    caughtUpKeyEpoch: range.caughtUp,
+    outcome: 'gap',
+    reason,
+    missingKeyEpochs: missing,
+    detail: messageOf(error)
+  });
   for (let attempt = 0; ; attempt++) {
     try {
-      readback = await readBack(groups, keyring, projectId);
+      readback = await readBack(groups, keyring, projectId, reachedKeyEpoch);
     } catch (error) {
       if (error instanceof PqSwitchPrepareError) throw error;
       if (isNoAccess(error)) {
@@ -597,15 +651,10 @@ async function prepareProject(
           detail: messageOf(error)
         };
       }
-      return {
-        projectId,
-        firstKeyEpoch: null,
-        caughtUpKeyEpoch: null,
-        outcome: 'gap',
-        reason: 'readback-failed',
-        missingKeyEpochs: [],
-        detail: messageOf(error)
-      };
+      return blocked('readback-failed', error, {
+        first: null,
+        caughtUp: null
+      });
     }
     const { caughtUp, missing, unopenable } = readback;
     holdsNewest = await sessionAt(groups, ref, caughtUp);
@@ -620,12 +669,17 @@ async function prepareProject(
       break;
     }
     try {
-      await postOwnEpochKeys(
-        groups,
-        projectId,
-        caughtUp,
-        await groups.sessions.epochMaterial(ref)
-      );
+      // One read of the session's material, checked to be exactly this
+      // epoch's (its own epoch, and the key and authenticator the epoch's
+      // archive records): another tab may have moved the session on.
+      const material = await groups.sessions.epochMaterial(ref);
+      if (
+        readback.keyEpochBase + material.epoch !== caughtUp ||
+        !(await epochMaterialMatches(groups, projectId, caughtUp, material))
+      ) {
+        throw new SessionMoved(caughtUp);
+      }
+      await postOwnEpochKeys(groups, projectId, caughtUp, material);
       repaired.push(caughtUp);
     } catch (error) {
       uploadError = error;
@@ -643,33 +697,28 @@ async function prepareProject(
       ? { ...range, outcome: 'repaired', repairedKeyEpochs: repaired }
       : { ...range, outcome: 'covered' };
   }
+  const bounds = { first: readback.first, caughtUp };
   if (missing.includes(caughtUp)) {
     // A gap this device could fill blocks the commit until it is stored.
     if (holdsNewest && !unopenable.has(caughtUp)) {
-      return {
-        ...range,
-        outcome: 'gap',
-        reason: 'upload-failed',
-        missingKeyEpochs: missing,
-        detail:
-          uploadError !== null
-            ? messageOf(uploadError)
-            : 'The server did not return the wrap this device stored again.'
-      };
+      return blocked(
+        'upload-failed',
+        uploadError ??
+          new Error(
+            'The server did not return the wrap this device stored again.'
+          ),
+        bounds,
+        missing
+      );
     }
     if (catchUpError !== null && isTransport(catchUpError)) {
-      return {
-        ...range,
-        outcome: 'gap',
-        reason: 'catch-up-failed',
-        missingKeyEpochs: missing,
-        detail: messageOf(catchUpError)
-      };
+      return blocked('catch-up-failed', catchUpError, bounds, missing);
     }
   }
   const reachableThrough =
     [...reached].filter((e) => e <= caughtUp).sort((a, b) => b - a)[0] ?? null;
-  const reason: PqSwitchNotCoveredReason = missing.includes(caughtUp)
+  const newest = missing.includes(caughtUp);
+  const reason: PqSwitchNotCoveredReason = newest
     ? unopenable.has(caughtUp)
       ? 'wrap-unopenable'
       : 'newest-epoch-unreached'
@@ -678,6 +727,29 @@ async function prepareProject(
       : missing.some((e) => e < keyEpochBase)
         ? 'below-group-base'
         : 'archive-unreachable';
+  // Who can still process the missing epochs: verified members at the
+  // newest reachable epoch below them. Epochs below the group's base can
+  // never be wrapped again (the Worker refuses them).
+  let continuation: PqSwitchContinuation;
+  if (reason === 'below-group-base') {
+    continuation = { kind: 'unchanged-by-switch' };
+  } else {
+    const firstMissing = Math.min(...missing.filter((e) => e >= keyEpochBase));
+    const verifiedAt =
+      [...reached]
+        .filter((e) => e < firstMissing && e >= keyEpochBase)
+        .sort((a, b) => b - a)[0] ?? null;
+    try {
+      continuation = await continuationOf(groups, projectId, verifiedAt, {
+        selfHolds: newest && holdsNewest,
+        byMemberAdd: newest
+      });
+    } catch (error) {
+      if (error instanceof PqSwitchPrepareError) throw error;
+      // Without verified membership no continuation is proven.
+      return blocked('readback-failed', error, bounds, missing);
+    }
+  }
   const detail =
     catchUpError !== null
       ? messageOf(catchUpError)
@@ -688,9 +760,7 @@ async function prepareProject(
     ...range,
     outcome: 'not-covered',
     reason,
-    continuation: missing.includes(caughtUp)
-      ? await continuationOf(groups, projectId, holdsNewest)
-      : { kind: 'unchanged-by-switch' },
+    continuation,
     reachableThrough,
     missingKeyEpochs: missing,
     repairedKeyEpochs: repaired,
@@ -719,17 +789,23 @@ async function sessionAt(
 
 /**
  * Reads the account's stored `project-key` wraps back and works out which
- * required key epochs K₁ reaches: each wrap opened through the account-key
- * chain from K₁, then the key archives of the reached epochs, newest first,
- * until nothing below is missing.
+ * required key epochs K₁ reaches, by the rule `projectKeyForEpoch` reads
+ * them with, minus this device's own session and page cache: an epoch is
+ * reached when its own wrap opens (`openProjectKeyWrap`, through the
+ * account-key chain from K₁), or when the verified key archive of a later
+ * wrapped epoch that is itself reached carries it.
  */
 async function readBack(
   groups: ProjectGroupContext,
   keyring: AccountKeyring,
-  projectId: string
+  projectId: string,
+  reachedKeyEpoch: number | null
 ): Promise<Readback> {
   const { group } = await groups.api.group(projectId);
   const caughtUp = group.keyEpochBase + group.epoch;
+  if (reachedKeyEpoch !== null && caughtUp < reachedKeyEpoch) {
+    throw new ServerBehind(caughtUp, reachedKeyEpoch);
+  }
   const wraps: E2eeProjectKeyWrap[] = [];
   let after: number | undefined;
   for (;;) {
@@ -749,18 +825,16 @@ async function readBack(
     }
     after = last;
   }
-  const userId = groups.account.userId;
-  const opened = new Map<number, Uint8Array>();
+  const keys = new Map<number, Uint8Array>();
   const unopenable = new Set<number>();
   try {
     for (const wrap of wraps) {
-      if (wrap.keyEpoch > caughtUp) continue;
-      const id = {
-        generation: wrap.accountKeyGeneration,
-        keySequence: wrap.accountKeySequence
-      };
-      const accountKey = keyring.open(id);
-      if (!accountKey) {
+      if (
+        !keyring.open({
+          generation: wrap.accountKeyGeneration,
+          keySequence: wrap.accountKeySequence
+        })
+      ) {
         // A wrap under a key newer than K₁: the account rotated (or
         // switched) since preparation read it.
         throw new PqSwitchPrepareError(
@@ -768,98 +842,93 @@ async function readBack(
           'This account’s keys changed during preparation. Reload and try again.'
         );
       }
-      let key: Uint8Array;
-      try {
-        key = await accountKey;
-      } catch (error) {
-        // No history reaches that key: no historical credential opens the
-        // wrap either. Anything else (the history read failed) is no answer.
-        if (!(error instanceof EncryptionFlowError)) throw error;
-        unopenable.add(wrap.keyEpoch);
-        continue;
-      }
-      try {
-        opened.set(
-          wrap.keyEpoch,
-          await unwrapKey(
-            key,
-            fromBase64Url(wrap.wrapped),
-            projectKeyWrapContext(userId, projectId, wrap.keyEpoch)
-          )
-        );
-      } catch {
-        unopenable.add(wrap.keyEpoch);
-      }
+      const opened = await openProjectKeyWrap(groups, projectId, wrap, (id) =>
+        keyring.open(id)!
+      );
+      if (opened) keys.set(wrap.keyEpoch, opened);
+      else unopenable.add(wrap.keyEpoch);
     }
     const stored = wraps.map((w) => w.keyEpoch).filter((e) => e <= caughtUp);
     const first = stored.length > 0 ? Math.min(...stored) : caughtUp;
-    const reached = new Set<number>(opened.keys());
     const unreached = () => {
       const out: number[] = [];
-      for (let e = first; e <= caughtUp; e++) if (!reached.has(e)) out.push(e);
+      for (let e = first; e <= caughtUp; e++) if (!keys.has(e)) out.push(e);
       return out;
     };
-    for (const epoch of [...opened.keys()].sort((a, b) => b - a)) {
+    // Newest first, so each wrapped epoch's reach is settled before its
+    // archive is opened; only a wrapped epoch's archive counts, as for
+    // the reader.
+    const wrapped = [...new Set(wraps.map((w) => w.keyEpoch))].sort(
+      (a, b) => b - a
+    );
+    for (const epoch of wrapped) {
       const missing = unreached();
       if (missing.length === 0) break;
-      if (!missing.some((e) => e < epoch)) continue;
+      const key = keys.get(epoch);
+      if (!key || !missing.some((e) => e < epoch)) continue;
+      let carried: Map<number, Uint8Array>;
       try {
-        for (const carried of await archivedKeyEpochs(
-          groups,
-          projectId,
-          epoch,
-          opened.get(epoch)!
-        )) {
-          if (carried < epoch) reached.add(carried);
-        }
+        carried = await archivedProjectKeys(groups, projectId, epoch, key);
       } catch (error) {
-        if (!(error instanceof ProjectGroupError) && isTransport(error)) {
-          throw error;
+        if (error instanceof ProjectGroupError) continue;
+        throw error;
+      }
+      for (const [carriedEpoch, carriedKey] of carried) {
+        if (carriedEpoch < epoch && !keys.has(carriedEpoch)) {
+          keys.set(carriedEpoch, carriedKey);
+        } else {
+          carriedKey.fill(0);
         }
-        // A missing or invalid archive reaches nothing; try a lower one.
       }
     }
     return {
       first,
       caughtUp,
       keyEpochBase: group.keyEpochBase,
-      reached,
+      reached: new Set(keys.keys()),
       unopenable,
       missing: unreached()
     };
   } finally {
-    for (const key of opened.values()) key.fill(0);
+    for (const key of keys.values()) key.fill(0);
   }
 }
 
-/** Who can still process a not-covered project's newest epochs. */
+/**
+ * Who can still process a not-covered project's missing epochs: this
+ * account's listed devices that are members of the group at `verifiedAt`
+ * (the newest reachable epoch below them, from its verified transcript;
+ * historical leaf certifications are not membership), and, for the newest
+ * epochs, whether another member who owns the project can add a device of
+ * this account. A failed lookup is thrown: preparation then blocks.
+ */
 async function continuationOf(
   groups: ProjectGroupContext,
   projectId: string,
-  /** This device is at the newest epoch (its stored wrap does not open). */
-  selfHolds: boolean
+  verifiedAt: number | null,
+  options: { readonly selfHolds: boolean; readonly byMemberAdd: boolean }
 ): Promise<PqSwitchContinuation> {
+  if (verifiedAt === null) return { kind: 'unchanged-by-switch' };
   const userId = groups.account.userId;
-  let leaves: readonly { userId: string; deviceId: string }[] = [];
-  try {
-    leaves = (await groups.api.leaves(projectId)).leaves;
-  } catch {
-    // Without the leaves, no holder is proven; fall through.
-  }
+  const authority = await epochAuthority(groups, projectId, verifiedAt);
   const listed = new Set(groups.account.list.devices.map((d) => d.deviceId));
   const holderDeviceIds = [
     ...new Set(
-      leaves
+      authority.members
         .filter(
-          (leaf) =>
-            leaf.userId === userId &&
-            (selfHolds || leaf.deviceId !== groups.device?.deviceId) &&
-            listed.has(leaf.deviceId)
+          (member) =>
+            member.userId === userId &&
+            listed.has(member.deviceId) &&
+            (options.selfHolds || member.deviceId !== groups.device?.deviceId)
         )
-        .map((leaf) => leaf.deviceId)
+        .map((member) => member.deviceId)
     )
   ].sort();
-  const byMemberAdd = leaves.some((leaf) => leaf.userId !== userId);
+  const byMemberAdd =
+    options.byMemberAdd &&
+    authority.roles.users.some(
+      (entry) => entry.userId !== userId && entry.role === 'owner'
+    );
   return holderDeviceIds.length > 0 || byMemberAdd
     ? { kind: 'process-after-switch', holderDeviceIds, byMemberAdd }
     : { kind: 'unchanged-by-switch' };

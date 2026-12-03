@@ -1,9 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toBase64Url, wrapKey } from '@openzcad/crypto';
-import type {
-  E2eeProjectKeyWrap,
-  E2eeProjectLeafRecord
-} from '@openzcad/shared';
+import type { E2eeProjectKeyWrap } from '@openzcad/shared';
 import {
   EncryptionFlowError,
   type AccountView,
@@ -13,8 +10,10 @@ import type { MlsProjectSessions } from './mls/projectSessions';
 import {
   ProjectGroupApiError,
   ProjectGroupError,
-  archivedKeyEpochs,
+  archivedProjectKeys,
   catchUpProjectGroup,
+  epochAuthority,
+  epochMaterialMatches,
   joinProjectByWelcome,
   postOwnEpochKeys,
   type KeyQuery,
@@ -33,8 +32,10 @@ import {
 
 vi.mock('./projectGroups', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  archivedKeyEpochs: vi.fn(),
+  archivedProjectKeys: vi.fn(),
   catchUpProjectGroup: vi.fn(),
+  epochAuthority: vi.fn(),
+  epochMaterialMatches: vi.fn(),
   joinProjectByWelcome: vi.fn(),
   postOwnEpochKeys: vi.fn()
 }));
@@ -106,7 +107,12 @@ interface Fixture {
     removed?: boolean;
     pendingRejoin?: boolean;
   } | null;
-  leaves?: Pick<E2eeProjectLeafRecord, 'userId' | 'deviceId'>[];
+  /** Verified group members at any epoch (`epochAuthority`). */
+  members?: { userId: string; deviceId: string }[];
+  /** Users the verified roles list as owners. */
+  owners?: string[];
+  /** The MLS epoch the session's material is from, when it moved on. */
+  materialEpoch?: number;
   groupError?: Error;
   /** Opening an older account key fails so. */
   historyError?: Error;
@@ -116,7 +122,11 @@ interface Fixture {
 /** Every account key the fixture handed out, to check they are zeroed. */
 let handedOut: Uint8Array[] = [];
 
+/** The fixture `epochAuthority` answers for. */
+let fixture: Fixture;
+
 function groups(fx: Fixture): ProjectGroupContext {
+  fixture = fx;
   return {
     api: {
       group: async () => {
@@ -135,8 +145,7 @@ function groups(fx: Fixture): ProjectGroupContext {
           wraps: matching.slice(0, size),
           more: matching.length > size
         };
-      },
-      leaves: async () => ({ leaves: (fx.leaves ?? []) as never })
+      }
     } as unknown as ProjectGroupContext['api'],
     sessions: {
       leaf: async () => (fx.session ? { leaf: true } : null),
@@ -146,10 +155,15 @@ function groups(fx: Fixture): ProjectGroupContext {
         pendingCommit: null,
         ...fx.session
       }),
-      epochMaterial: async () => ({
-        projectKey: projectKey(fx.keyEpochBase + fx.epoch),
-        rejoinPsk: {}
-      })
+      epochMaterial: async () => {
+        const epoch = fx.materialEpoch ?? fx.session?.epoch ?? fx.epoch;
+        return {
+          epoch,
+          projectKey: projectKey(fx.keyEpochBase + epoch),
+          rejoinPsk: {},
+          epochAuthenticator: new Uint8Array(32).fill(epoch)
+        };
+      }
     } as unknown as MlsProjectSessions,
     account: {
       userId: USER,
@@ -212,9 +226,26 @@ beforeEach(() => {
   vi.mocked(catchUpProjectGroup).mockResolvedValue({ epoch: 0, keyEpoch: 0 });
   vi.mocked(joinProjectByWelcome).mockResolvedValue(null);
   vi.mocked(postOwnEpochKeys).mockResolvedValue(undefined);
-  vi.mocked(archivedKeyEpochs).mockImplementation(
-    async (_ctx, _projectId, keyEpoch) =>
-      Array.from({ length: keyEpoch }, (_, i) => i)
+  vi.mocked(archivedProjectKeys).mockImplementation(
+    async (_ctx: unknown, _projectId: string, keyEpoch: number) =>
+      new Map(
+        Array.from({ length: keyEpoch }, (_, i) => [i, projectKey(i)] as const)
+      )
+  );
+  vi.mocked(epochMaterialMatches).mockResolvedValue(true);
+  vi.mocked(epochAuthority).mockImplementation(
+    async () =>
+      ({
+        members: fixture.members ?? [],
+        roles: {
+          rejoinWindow: 4,
+          users: (fixture.owners ?? []).map((userId) => ({
+            userId,
+            role: 'owner',
+            since: 0
+          }))
+        }
+      }) as never
   );
 });
 
@@ -412,14 +443,14 @@ describe('preparePqSwitch: readback and coverage', () => {
     });
     expect(one(prepared)).toMatchObject({ outcome: 'covered' });
     // One archive, the newest, carries the rest.
-    expect(vi.mocked(archivedKeyEpochs).mock.calls.map((c) => c[2])).toEqual([
+    expect(vi.mocked(archivedProjectKeys).mock.calls.map((c) => c[2])).toEqual([
       3
     ]);
     expect(postOwnEpochKeys).not.toHaveBeenCalled();
   });
 
   it('pages through the stored wraps', async () => {
-    vi.mocked(archivedKeyEpochs).mockResolvedValue([]);
+    vi.mocked(archivedProjectKeys).mockResolvedValue(new Map());
     const wraps = await Promise.all([0, 1, 2, 3, 4].map((e) => wrapOf(e)));
     const prepared = await prepare({
       keyEpochBase: 0,
@@ -436,7 +467,7 @@ describe('preparePqSwitch: readback and coverage', () => {
   });
 
   it('not covered, archive-unreachable: an earlier gap no archive carries', async () => {
-    vi.mocked(archivedKeyEpochs).mockRejectedValue(
+    vi.mocked(archivedProjectKeys).mockRejectedValue(
       new ProjectGroupError('archive-invalid', 'missing')
     );
     const prepared = await prepare({
@@ -463,8 +494,9 @@ describe('preparePqSwitch: readback and coverage', () => {
 
   it('not covered, below-group-base: backfill under a reset’s base that no archive carries', async () => {
     // The group was reset at key epoch 5; the reset's archive lost 3 and 4.
-    vi.mocked(archivedKeyEpochs).mockImplementation(
-      async (_ctx, _projectId, keyEpoch) => (keyEpoch === 6 ? [5] : [])
+    vi.mocked(archivedProjectKeys).mockImplementation(
+      async (_ctx: unknown, _projectId: string, keyEpoch: number) =>
+        new Map(keyEpoch === 6 ? [[5, projectKey(5)] as const] : [])
     );
     const prepared = await prepare({
       keyEpochBase: 5,
@@ -492,7 +524,9 @@ describe('preparePqSwitch: readback and coverage', () => {
         await wrapOf(2, 2, new Uint8Array(32).fill(0x77))
       ],
       session: { inGroup: true, epoch: 2 },
-      leaves: [
+      // Verified members at the newest reachable epoch; `pq_removed` is
+      // no longer in the account's list.
+      members: [
         { userId: USER, deviceId: DEVICE },
         { userId: USER, deviceId: 'pq_desktop' },
         { userId: USER, deviceId: 'pq_removed' }
@@ -532,7 +566,7 @@ describe('preparePqSwitch: readback and coverage', () => {
       wraps: [await wrapOf(0, 1, K0), await wrapOf(1)],
       session: null
     };
-    vi.mocked(archivedKeyEpochs).mockResolvedValue([]);
+    vi.mocked(archivedProjectKeys).mockResolvedValue(new Map());
     expect(one(await prepare(fx))).toMatchObject({
       outcome: 'not-covered',
       reason: 'wrap-unopenable',
@@ -584,10 +618,11 @@ describe('preparePqSwitch: readback and coverage', () => {
       wraps: [await wrapOf(0), await wrapOf(1)],
       // The session is behind: it cannot repair the newest epoch.
       session: { inGroup: true, epoch: 1 },
-      leaves: [
+      members: [
         { userId: USER, deviceId: DEVICE },
         { userId: 'user_owner', deviceId: 'owner_laptop' }
-      ]
+      ],
+      owners: ['user_owner']
     };
     vi.mocked(catchUpProjectGroup).mockRejectedValueOnce(
       new ProjectGroupApiError(503, 'busy', undefined, {})
@@ -663,6 +698,132 @@ describe('preparePqSwitch: readback and coverage', () => {
       reason: 'upload-failed',
       missingKeyEpochs: [1]
     });
+  });
+});
+
+describe('preparePqSwitch: review findings (gpt-6.2-sol, PR #2592)', () => {
+  it('never posts a moved session’s newer material under the epoch it checked (finding 1)', async () => {
+    // Another tab processed the next Commit between the readback and the
+    // material read: the material is from MLS epoch 2, not 1.
+    const moved = await prepare({
+      keyEpochBase: 0,
+      epoch: 1,
+      wraps: [await wrapOf(0)],
+      session: { inGroup: true, epoch: 1 },
+      materialEpoch: 2
+    });
+    expect(postOwnEpochKeys).not.toHaveBeenCalled();
+    expect(one(moved)).toMatchObject({
+      outcome: 'gap',
+      reason: 'upload-failed',
+      missingKeyEpochs: [1],
+      detail: expect.stringMatching(/no longer at key epoch 1/) as string
+    });
+    // Same epoch number, but not the key and authenticator epoch 1's
+    // archive records (a reset group, or any other mix-up).
+    vi.mocked(epochMaterialMatches).mockResolvedValueOnce(false);
+    const mismatched = await prepare({
+      keyEpochBase: 0,
+      epoch: 1,
+      wraps: [await wrapOf(0)],
+      session: { inGroup: true, epoch: 1 }
+    });
+    expect(postOwnEpochKeys).not.toHaveBeenCalled();
+    expect(one(mismatched)).toMatchObject({
+      outcome: 'gap',
+      reason: 'upload-failed'
+    });
+    expect(mismatched.ready).toBe(false);
+  });
+
+  it('refuses a readback below the position catch-up reached (finding 3)', async () => {
+    // Catch-up processed through key epoch 3 (its upload failed), and the
+    // server then reports epoch 2, where every wrap is stored.
+    vi.mocked(catchUpProjectGroup).mockResolvedValue({ epoch: 3, keyEpoch: 3 });
+    const prepared = await prepare({
+      keyEpochBase: 0,
+      epoch: 2,
+      wraps: [await wrapOf(0), await wrapOf(1), await wrapOf(2)],
+      session: { inGroup: true, epoch: 3 }
+    });
+    expect(one(prepared)).toMatchObject({
+      outcome: 'gap',
+      reason: 'readback-failed',
+      detail: expect.stringMatching(/caught up to 3/) as string
+    });
+    expect(prepared.ready).toBe(false);
+  });
+
+  it('names holders from verified membership, and blocks when it cannot be verified (finding 4)', async () => {
+    const fx: Fixture = {
+      keyEpochBase: 0,
+      epoch: 2,
+      wraps: [await wrapOf(0), await wrapOf(1)],
+      session: null,
+      members: [
+        { userId: USER, deviceId: 'pq_desktop' },
+        { userId: 'user_owner', deviceId: 'owner_laptop' }
+      ],
+      owners: ['user_owner']
+    };
+    expect(one(await prepare(fx))).toMatchObject({
+      outcome: 'not-covered',
+      reason: 'newest-epoch-unreached',
+      continuation: {
+        kind: 'process-after-switch',
+        holderDeviceIds: ['pq_desktop'],
+        byMemberAdd: true
+      }
+    });
+    // Membership is read at the newest reachable epoch.
+    expect(vi.mocked(epochAuthority).mock.calls.at(-1)![2]).toBe(1);
+    // A member who does not own the project cannot add a device.
+    expect(one(await prepare({ ...fx, owners: [] }))).toMatchObject({
+      outcome: 'not-covered',
+      continuation: { holderDeviceIds: ['pq_desktop'], byMemberAdd: false }
+    });
+    // A lookup that fails proves nothing: not ready, never "unchanged".
+    vi.mocked(epochAuthority).mockRejectedValueOnce(
+      new ProjectGroupError('archive-invalid', 'unverifiable')
+    );
+    const blocked = await prepare(fx);
+    expect(one(blocked)).toMatchObject({
+      outcome: 'gap',
+      reason: 'readback-failed',
+      missingKeyEpochs: [2]
+    });
+    expect(blocked.ready).toBe(false);
+  });
+
+  it('an interior gap another account device may still fill is listed with that device, not as unchanged (finding 5)', async () => {
+    vi.mocked(archivedProjectKeys).mockRejectedValue(
+      new ProjectGroupError('archive-invalid', 'missing')
+    );
+    const prepared = await prepare({
+      keyEpochBase: 0,
+      epoch: 3,
+      wraps: [await wrapOf(0), await wrapOf(1), await wrapOf(3)],
+      session: { inGroup: true, epoch: 3 },
+      members: [
+        { userId: USER, deviceId: DEVICE },
+        { userId: USER, deviceId: 'pq_desktop' }
+      ],
+      owners: [USER]
+    });
+    expect(one(prepared)).toMatchObject({
+      outcome: 'not-covered',
+      reason: 'archive-unreachable',
+      missingKeyEpochs: [2],
+      // pq_desktop, a member at epoch 1, may still be behind epoch 2: it
+      // fills the gap under K₁ if it catches up before the commit (a rerun
+      // then finds it covered), or under K₂ after. This device is past it.
+      continuation: {
+        kind: 'process-after-switch',
+        holderDeviceIds: ['pq_desktop'],
+        byMemberAdd: false
+      }
+    });
+    expect(vi.mocked(epochAuthority).mock.calls.at(-1)![2]).toBe(1);
   });
 });
 
