@@ -10,7 +10,9 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   nextContactsEntry,
   sealContactsEntries,
+  signGroupReset,
   signRevocationCutoffs,
+  verifyRevocationCutoffs,
   toBase64Url,
   toHex
 } from '@openzcad/crypto';
@@ -24,6 +26,8 @@ import {
 import { EncryptedProjectIntegrityError } from '../apps/web/src/lib/e2ee/encryptedProjectStore';
 import { contactMemberLists } from '../apps/web/src/lib/e2ee/memberLists';
 import {
+  GROUP_RESET_CONFIRMATION,
+  resetProjectGroup,
   catchUpProjectGroup,
   commitProjectGroup,
   joinProjectGroup,
@@ -323,6 +327,39 @@ describe('co-members’ device lists from contacts (5-1 into 5-2)', () => {
     expect(requests).not.toContain('/api/e2ee/contacts');
   });
 
+  it('keeps the head a historical read verified, refusing a later rollback past a revocation', async () => {
+    const member = await makeAccount(OTHER, ['other_laptop', 'other_desktop']);
+    const { srv, projectId } = await sharedWithEdit(member);
+    await sealOwnersContacts(srv);
+    const before = member.list.entries.length;
+    await member.revoke(srv.db, 'other_desktop');
+    const pins = memoryContactPins();
+    const first = historicalBrowser(srv, pins);
+    expect((await first.d.store.loadProject(projectId)).name).toBe(
+      'Member edit'
+    );
+    // The verified head, as a seen contact's: written to this browser's
+    // pins only, never to the account.
+    expect(await pins.readContact(OWNER, OTHER)).toMatchObject({
+      sequence: member.list.pin.sequence,
+      entryHash: toHex(member.list.headHash)
+    });
+    // A later read is shown the prefix from before the revocation.
+    const { d } = historicalBrowser(srv, pins);
+    d.answer = async (path, _init, response) => {
+      if (!path.endsWith(`/users/${OTHER}/device-list`)) return response;
+      const body = (await response.json()) as {
+        identity: { entries: unknown[] };
+      };
+      body.identity.entries = body.identity.entries.slice(0, before);
+      return Response.json(body);
+    };
+    await expect(d.store.loadProject(projectId)).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ContactsError && error.code === 'fork'
+    );
+  });
+
   it('still refuses, under a historical unlock, a co-member list behind the head this browser pinned', async () => {
     const { srv, projectId } = await sharedWithEdit();
     await sealOwnersContacts(srv);
@@ -424,3 +461,120 @@ describe('co-members’ device lists from contacts (5-1 into 5-2)', () => {
     ).toEqual([]);
   });
 });
+
+it('verifies a reset project’s history under a historical unlock, with the owner’s identity generation', async () => {
+  // The owner reset the group while alone (decision D9), then shared it.
+  const resetOwner = await makeAccount(OWNER, [
+    'owner_laptop',
+    'owner_desktop'
+  ]);
+  const member = await makeAccount(OTHER, ['other_laptop']);
+  const srv = newServer([resetOwner, member]);
+  const old = device(srv, resetOwner, 'owner_laptop');
+  const { document } = await createEncrypted(old);
+  const projectId = document.projectId;
+  await resetOwner.revoke(srv.db, 'owner_laptop');
+  const entry = resetOwner.list.entries.at(-1)!;
+  const signed = await signRevocationCutoffs(resetOwner.identityPrivateKey, {
+    userId: OWNER,
+    generation: 1,
+    entrySequence: entry.entry.sequence,
+    entryHash: entry.hash,
+    issuedAt: Date.now(),
+    cutoffs: [{ projectId, cutoffEpoch: 1 }]
+  });
+  const cutoffs = await verifyRevocationCutoffs(signed, resetOwner.list, {
+    generation: 1
+  });
+  srv.db
+    .prepare(
+      `INSERT INTO e2ee_revocation_cutoffs
+    (user_id, generation, entry_sequence, entry_hash, statement, signature, created_at, updated_at)
+    VALUES (?, 1, ?, ?, ?, ?, 'now', 'now')`
+    )
+    .run(
+      OWNER,
+      entry.entry.sequence,
+      toHex(entry.hash),
+      toBase64Url(signed.statement),
+      toBase64Url(signed.signature)
+    );
+  const desktop = device(srv, resetOwner, 'owner_desktop', {
+    members: [member],
+    revocations: { verified: async () => [cutoffs] }
+  });
+  await resetProjectGroup(
+    desktop.groups,
+    projectId,
+    {
+      generation: 1,
+      sign: (value) => signGroupReset(resetOwner.identityPrivateKey, value)
+    },
+    GROUP_RESET_CONFIRMATION
+  );
+  // `addMember`, with the owner's list as a lookup serves it: with its
+  // identity generation, which reset verification reads.
+  srv.db
+    .prepare(
+      `INSERT INTO project_members
+         (project_id, user_id, role, added_by_user_id, created_at, updated_at)
+       VALUES (?, ?, 'editor', ?, 1, 1)`
+    )
+    .run(projectId, OTHER, OWNER);
+  const state = await commitProjectGroup(desktop.groups, projectId, {
+    setRoles: [{ userId: OTHER, role: 'editor' }]
+  });
+  const joined = device(srv, member, 'other_laptop');
+  Object.assign(joined.groups, {
+    members: { lists: async () => [{ ...resetOwner.list, generation: 1 }] }
+  });
+  await rememberExpectedProjectOwner(joined.groups, projectId, resetOwner.list);
+  await postOwnEpochKeys(
+    joined.groups,
+    projectId,
+    state.keyEpoch,
+    await desktop.sessions.epochMaterial({
+      userId: OWNER,
+      deviceId: 'owner_desktop',
+      projectId
+    })
+  );
+  forgetAllProjectKeys();
+  await joinProjectGroup(joined.groups, projectId);
+  const opened = await joined.store.loadProject(projectId);
+  await joined.store.saveProjectDocument({
+    projectId,
+    expectedVersion: opened.version,
+    document: edited(opened, 'Member edit')
+  });
+  forgetAllProjectKeys();
+  // The member's browser, holding only K₁ (no device key cached), with the
+  // owner intent it pinned when it joined.
+  const reader: Device = device(srv, member, null, {
+    authority: joined.groups.authorityStore
+  });
+  Object.assign(reader.groups, {
+    account: { ...reader.groups.account, list: member.list, historical: true },
+    members: contactMemberLists({
+      contacts: {
+        keys: { userId: OTHER } as E2eeContext,
+        api: createContactsApi((path, init) => reader.fetcher(path, init)),
+        pins: memoryContactPins()
+      },
+      account: {
+        userId: OTHER,
+        generation: 1,
+        list: member.list,
+        unlocked: false,
+        historical: {
+          userId: OTHER,
+          generation: 1,
+          keySequence: 0,
+          targetId: 'pk_old'
+        }
+      },
+      leaves: (id) => reader.groups.api.leaves(id)
+    })
+  });
+  expect((await reader.store.loadProject(projectId)).name).toBe('Member edit');
+}, 30_000);

@@ -671,19 +671,54 @@ function requireSeenFloor(pin: ContactPin | null, list: VerifiedDeviceList) {
   }
 }
 
+/** The floor record a switched list gives its identity, if any. */
+function pqFloorsOf(list: VerifiedDeviceList): ContactPqFloor[] {
+  const floor = (list as { readonly floor?: { readonly sequence: number } })
+    .floor;
+  return floor
+    ? [
+        {
+          identityKeyHash: toHex(list.identityKeyHash),
+          floorSequence: floor.sequence,
+          floorEntryHash: toHex(list.entries[floor.sequence]!.hash)
+        }
+      ]
+    : [];
+}
+
 /**
  * A co-member's list for a read-only historical unlock (ADR-024 stage (b)).
  * It holds K₁ only, so it cannot open the account's sealed contacts list:
  * the list is checked as a seen contact's, against this browser's pin for
- * that identity and every floor it recorded, and nothing is written. The
- * verified standing a signed contacts entry gives is not consulted, which
- * a read-only view never shows. Null for someone with no keys.
+ * that identity and every floor it recorded. Like a seen contact's, the
+ * head and floor it verified are then pinned in this browser (monotonic,
+ * local, never the account's), so no later read accepts a rollback below
+ * them. The verified standing a signed contacts entry gives is not
+ * consulted, which a read-only view never shows. Null for someone with no
+ * keys.
  */
 export async function inspectContactReadOnly(
   ctx: ContactsContext,
   contactUserId: string
 ): Promise<VerifiedDeviceList | null> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await inspectContactReadOnlyOnce(ctx, contactUserId);
+    } catch (error) {
+      if (!(error instanceof PinMoved) || attempt >= 2) {
+        if (error instanceof PinMoved) staleAnswer('device list');
+        throw error;
+      }
+    }
+  }
+}
+
+async function inspectContactReadOnlyOnce(
+  ctx: ContactsContext,
+  contactUserId: string
+): Promise<VerifiedDeviceList | null> {
   requireActive(ctx);
+  const userId = ctx.keys.userId;
   const response = await ctx.api.deviceList(contactUserId);
   requireActive(ctx);
   if (response.userId !== contactUserId) {
@@ -694,10 +729,11 @@ export async function inspectContactReadOnly(
     response.identity,
     contactUserId
   );
-  const pin = await ctx.pins.readContact(ctx.keys.userId, contactUserId);
+  const pin = await ctx.pins.readContact(userId, contactUserId);
   requireActive(ctx);
   requireSeenFloor(pin, list);
-  if (pin && pin.identityKeyHash === toHex(list.identityKeyHash)) {
+  const identityHash = toHex(list.identityKeyHash);
+  if (pin && pin.identityKeyHash === identityHash) {
     try {
       await verifyContactList(identityKey, chain, mlDsaKey, {
         identityKeyHash: list.identityKeyHash,
@@ -709,7 +745,28 @@ export async function inspectContactReadOnly(
     }
   }
   requireActive(ctx);
-  return list;
+  const advanced = await ctx.pins.advanceContact(
+    userId,
+    {
+      contactUserId,
+      identityKeyHash: identityHash,
+      sequence: list.pin.sequence,
+      entryHash: toHex(list.headHash),
+      // Another identity than the one seen here is surfaced, as for any
+      // seen contact, before it replaces the pin.
+      keyChanged:
+        Boolean(pin?.keyChanged) ||
+        (pin !== null && pin.identityKeyHash !== identityHash),
+      seenAt: now(ctx),
+      pqFloors: pqFloorsOf(list)
+    },
+    { replaceIdentity: true, expected: pin }
+  );
+  if (!advanced) throw new PinMoved();
+  requireActive(ctx);
+  // The chain does not carry its identity generation; the lookup does, as
+  // for `inspectContact` (MLS reset verification reads it).
+  return { ...list, generation: response.identity.generation };
 }
 
 async function inspectContactOnce(
@@ -762,17 +819,7 @@ async function inspectContactOnce(
     staleAnswer('device list');
   }
   requireSeenFloor(pin, list);
-  const listFloor = (list as { readonly floor?: { readonly sequence: number } })
-    .floor;
-  const pqFloors: ContactPqFloor[] = listFloor
-    ? [
-        {
-          identityKeyHash: identityHash,
-          floorSequence: listFloor.sequence,
-          floorEntryHash: toHex(list.entries[listFloor.sequence]!.hash)
-        }
-      ]
-    : [];
+  const pqFloors = pqFloorsOf(list);
   // Fork consistency: the list must extend the signed verification or
   // trust and whatever newer head this browser accepted for the identity.
   const pins: DeviceListPin[] = [];

@@ -66,6 +66,7 @@ import {
 import {
   createContactsApi,
   inspectContact,
+  inspectContactReadOnly,
   type ContactsBook,
   type ContactsContext
 } from '../apps/web/src/lib/e2ee/contacts';
@@ -1112,6 +1113,26 @@ describe('a co-member reading a switched account', () => {
       body.identity = structuredClone(preFloor);
     });
     await expect(bob.inspect()).rejects.toMatchObject({ code: 'fork' });
+  });
+
+  it('records the floor a historical read verified, refusing the pre-floor list after it', async () => {
+    const f = await fixture();
+    const bob = coMember(f);
+    // The server's answer from before the switch, read without pinning it.
+    const preFloor = (await bob.ctx.api.deviceList(USER)).identity;
+    const { floorSequence } = await commit(f);
+    const list = await inspectContactReadOnly(bob.ctx, USER);
+    expect(list && isSwitchedList(list)).toBe(true);
+    expect(await bob.ctx.pins.readContact(BOB, USER)).toMatchObject({
+      sequence: floorSequence,
+      pqFloors: [expect.objectContaining({ floorSequence })]
+    });
+    bob.rewrite((body) => {
+      body.identity = structuredClone(preFloor);
+    });
+    await expect(inspectContactReadOnly(bob.ctx, USER)).rejects.toMatchObject({
+      code: 'fork'
+    });
   });
 
   it('refuses a switched list served without the identity’s ML-DSA key', async () => {
