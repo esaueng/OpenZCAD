@@ -4292,22 +4292,37 @@ credential (version 3). That signature now moves out of the credential.
 - **Beside the leaf: a PQ leaf attestation.** It is
   `u8 1 | 3309-byte ML-DSA-65`, signed by the device's ML-DSA-65 key that
   its account's version 4 device list certifies by hash. It signs
-  `label("openzcad mls leaf attestation v1") ‖ payload`, where the payload
-  is the version 2 certification's payload. The FIPS 204 context string is
-  `OpenZCAD E2EE hybrid`, as for other hybrid signatures.
+  `label("openzcad mls leaf attestation v1") ‖ payload ‖ H(KeyPackage)`,
+  where the payload is the version 2 certification's payload and
+  `H(KeyPackage)` is the KeyPackage's reference (RFC 9420 §5.2). The FIPS
+  204 context string is `OpenZCAD E2EE hybrid`, as for other hybrid
+  signatures.
+  - **It covers the whole KeyPackage**, so also its HPKE `init_key` and its
+    leaf's encryption key, not only the leaf's signature key. A server that
+    keeps a genuine attestation and swaps either HPKE key changes the
+    reference and fails the check. Without this, the committer would
+    encrypt the Welcome to keys the server chose.
+  - The committer verifies the attestation against the exact KeyPackage
+    before it builds an Add or a Welcome, and members verify it for every
+    Add in a Commit.
+  - Leaves that do not come from a KeyPackage need no attestation: an
+    external Commit's leaf and a path leaf are covered by the hybrid commit
+    submission of the device that made them, which signs the whole Commit.
   - It is uploaded with the KeyPackage or leaf it attests. It is stored in
     a new nullable `attestation` column of `e2ee_key_packages` and
     `e2ee_project_leaves`, and copied with the certification when a
     KeyPackage becomes a leaf.
-  - `buildDeviceDirectory` requires a valid attestation for every leaf in
-    a 0xF002 group. In a classical group, it requires one for a leaf of a
-    floored account whose certification epoch is at or past that
-    account's floor key epoch for the project, or whose project the floor
-    positions statement does not list (open issue 4, below).
-  - A member processing a Commit refuses it if the Commit introduces a
-    leaf key (by Add, external Commit or a path leaf with a new key) whose
-    attestation is missing or invalid. It re-fetches the registry once
-    before refusing.
+  - **When it is required.** Every Add in a 0xF002 group needs one. In a
+    classical group, an Add of a floored account's KeyPackage needs one
+    when the Commit that adds it is at or past that account's floor key
+    epoch for the project, or when the floor positions statement does not
+    list the project (open issue 4, below). The test uses the key epoch of
+    the Commit that introduces the leaf, which every member sees. It never
+    uses the certification's `certifiedEpoch`, which a forger of the
+    device's P-256 key could set below the floor.
+  - A member processing a Commit refuses it if one of its Adds lacks a
+    required valid attestation. It re-fetches the registry once before
+    refusing.
 - **Why this keeps the protection.** A quantum forger of a device's P-256
   key can forge a version 2 certification, but not the ML-DSA
   attestation. A KeyPackage the server substitutes, or a leaf it forges,
@@ -4457,43 +4472,69 @@ exceeds 262,144.
      admits a **transition root**: the epoch-1 GroupInfo that the
      authority manifest's hybrid-signed root names by hash, together with
      the group-transition statement it names by hash.
-   - **Signer status at the transition, not now.** The transition root's
-     signer must have been certified at key epoch F + 1. The checkpoint
-     signer-revocation rule (`archive.rs` ~180, ~279) does not apply to
-     it, so a later revocation of that owner device does not strand the
-     new generation's history. TypeScript manifest verification
-     (`projectAuthority.ts` ~499) applies the same rule. Today it refuses
-     roots not signed by a currently unrevoked owner device before Rust
-     replay runs.
+   - **A revoked signer needs a commitment made before its revocation.**
+     A transition root signed by an owner device that is still unrevoked
+     is admitted as today. Once that device is revoked, "it was certified
+     at F + 1" is not enough: a thief holding the device could sign a
+     different epoch-1 root after the revocation and claim the same
+     position. So:
+     - When the owner revokes a device, the identity-signed revocation
+       cutoffs (`e2ee_revocation_cutoffs`, hybrid after the floor) also
+       name, per project, the hash of every transition root that device
+       signed which the owner's own client has accepted.
+     - After the revocation, a transition root signed by that device is
+       admitted only if a revocation statement names its hash. Any other
+       root by it is refused, as a checkpoint by a revoked signer is today
+       (`archive.rs` ~180, ~279).
+     - TypeScript manifest verification (`projectAuthority.ts` ~499)
+       applies the same rule. Today it refuses every root not signed by a
+       currently unrevoked owner device, before Rust replay runs.
    - The replay `ExternalClient` is built with the provider that serves
      both 0x0002 and 0xF002.
 4. **Floor-positions fence gaps.**
-   - **Every membership is listed.** The floor append is fenced, in the
-     same D1 batch, on the account's set of `project_members` rows being
-     exactly the projects the statement lists. It binds them as one JSON
-     array (`json_each`), counts both sides, and requires no unlisted row.
-     A membership added or removed between building the statement and the
-     append fails the append, and the client rebuilds it and retries.
+   - **Every project the account ever had a leaf in is listed**, current
+     and former. A former project still needs a boundary: a member catching
+     up there must accept the account's pre-floor Commits and departure
+     classically. The leaf registry keeps a row for every leaf ever
+     certified (`e2ee_project_leaves`; only account deletion removes
+     them), so the Worker can check the list.
+     - For a current project the floor key epoch is as in the working
+       design. For a former one it is that project's latest key epoch
+       plus 1 at the append. The account can no longer act there, so the
+       boundary only orders its history.
+     - The floor append is fenced, in the same D1 batch, on the set of
+       projects with a registry leaf of the account being exactly the
+       listed set. It binds them as one JSON array (`json_each`), counts
+       both sides, and requires no unlisted project. A leaf registered
+       between building the statement and the append fails the append, and
+       the client rebuilds it and retries.
    - **Projects joined later.** With the fence, a project the statement
-     does not list was joined after the floor. A verifier therefore treats
-     every Commit and departure by a floored account in an unlisted
-     project as past the floor: hybrid required from the first one. An
-     invitation completed after the append (`e2eeInvitations.ts` ~1641)
-     falls under this rule. A verifier whose pin predates the floor is the
-     residual limit already described under Anti-downgrade.
+     does not list got its first leaf of the account after the floor. A
+     verifier therefore treats every Commit and departure by a floored
+     account in an unlisted project as past the floor: hybrid required from
+     the first one. An invitation completed after the append
+     (`e2eeInvitations.ts` ~1641) falls under this rule. A verifier whose
+     pin predates the floor is the residual limit already described under
+     Anti-downgrade.
 5. **Two-Commit recovery.**
    - **Removing another member's stale leaf.** `policy.rs` (~319) lets a
      non-owner remove only its own identity's leaves. The policy also
-     admits a non-owner's Remove of another identity's leaf when the
-     verified directory reports that leaf as **superseded**:
+     admits a non-owner's Remove of another identity's leaf when that leaf
+     is **superseded**:
      - the identity's current device list no longer certifies its device;
        or
-     - the same device has a registry leaf with a later certification and
-       a different leaf key.
+     - the same device has published a newer KeyPackage: one whose
+       certification verifies against that device's certified key, whose
+       leaf key differs, whose `certifiedEpoch` is later than the leaf's,
+       and, for a floored account, whose attestation verifies.
 
-     Every member applies the same check from its own directory. Such a
-     Commit carries no Add (the cutoff rule already refuses a remove and
-     re-add in one Commit).
+     A wiped device's fresh KeyPackage sits in `e2ee_key_packages`, not in
+     the leaf registry, until it is added. So the evidence is that
+     KeyPackage itself: the Remove's hybrid commit submission names its
+     reference, and the Worker keeps that KeyPackage while any stored
+     Commit names it. Members, and replay later, fetch it by that
+     reference and run the same check. Such a Commit carries no Add (the
+     cutoff rule already refuses a remove and re-add in one Commit).
 
    - **A fresh leaf, not only a fresh KeyPackage.** A device's stored
      session keeps its leaf key and that leaf's certification
@@ -4549,9 +4590,12 @@ These add to the working design's Required tests.
   an interior blank leaf succeeds with the patched mls-rs, and an omitted
   member is still refused.
 - **Leaf attestation** (`directory.test.ts`, `projectGroups.test.ts`): a
-  0xF002 leaf with a valid version 2 certification but a missing or wrong
-  attestation is refused by the committer and by members. A classical
-  leaf of a floored account certified past the floor needs one.
+  0xF002 KeyPackage with a valid version 2 certification but a missing or
+  wrong attestation is refused by the committer and by members; so is one
+  whose `init_key` or leaf encryption key was swapped under a genuine
+  attestation. In a classical group, an Add of a floored account's
+  KeyPackage at or past the floor needs one even when its
+  `certifiedEpoch` claims an earlier epoch.
 - **Tree out of band** (`projectGroups.test.ts`): a join with a
   substituted tree fails, and one with the named tree succeeds.
 - **Creating Commit**: the transition stores no epoch-0 Commit, and
@@ -4560,18 +4604,22 @@ These add to the working design's Required tests.
   0xF002 group is refused, and sizes measured at 128 fit their limits.
 - **Floor fence**: an invitation completed between building and appending
   the floor fails the append; a Commit by the floored account in a project
-  joined after the floor needs the hybrid submission.
+  joined after the floor needs the hybrid submission; a member catching up
+  in a project the account left before its floor accepts the account's
+  classical history there.
 - **Pre-floor departure**: a SelfRemove committed before the floor is
   accepted by a member who learns the floor before catching up; one sent
   after the floor that names the floor's preceding epoch is refused
   unless listed or hybrid.
 - **Carried authority**: after a transition, a member whose role changed
-  at old MLS epoch 20 passes replay at the new group's epoch 1, and a
-  device first syncing after the transition signer's revocation accepts
-  the transition root.
-- **Recovery**: an editor's Remove of another member's superseded leaf is
-  accepted; one of a current leaf is refused. A device whose stored leaf
-  predates the cutoff generates a new leaf.
+  at old MLS epoch 20 passes replay at the new group's epoch 1. A device
+  first syncing after the transition signer's revocation accepts the
+  transition root the revocation statement names, and refuses a different
+  epoch-1 root signed by the revoked device.
+- **Recovery**: an editor's Remove of another member's leaf, naming the
+  same device's newer KeyPackage, is accepted by members and by replay;
+  one of a current leaf, or naming an older KeyPackage, is refused. A
+  device whose stored leaf predates the cutoff generates a new leaf.
 
 ### Review
 
