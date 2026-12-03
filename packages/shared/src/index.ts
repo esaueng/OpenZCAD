@@ -6200,6 +6200,44 @@ export interface E2eeIdentityRecord {
   wraps: E2eeWrapRecord[];
   /** Display metadata only; live approval wraps determine read-only access. */
   approvedDevices?: E2eeApprovedDeviceRecord[];
+  /**
+   * The generation's post-quantum keys (ADR-024 stage b, migration 0074):
+   * each device's PQ key announcement and every stored public-key record.
+   * Absent from an older Worker or before the migration.
+   */
+  pq?: E2eePqKeysRecord;
+}
+
+/**
+ * A post-quantum public key as stored: `encodePqPublicKeyRecord`, which a
+ * reader checks against the hash a verified list or announcement certifies.
+ */
+export interface E2eePqPublicKeyRecord {
+  /** Lowercase hex `pqPublicKeyHash` the Worker computed. */
+  keyHash: string;
+  /** base64url of the record. */
+  record: string;
+}
+
+/** A device's PQ key announcement (version 1 signed by its device key). */
+export interface E2eePqKeyAnnouncementRecord extends E2eeSignedStatementRecord {
+  deviceId: string;
+}
+
+export interface E2eePqKeysRecord {
+  announcements: E2eePqKeyAnnouncementRecord[];
+  keys: E2eePqPublicKeyRecord[];
+}
+
+/** `POST /api/e2ee/pq-key-announcements`: answered with the account. */
+export interface E2eePqKeyAnnouncementRequest {
+  generation: number;
+  /** base64url `encodePqKeyAnnouncement` and its version 1 signature. */
+  statement: string;
+  signature: string;
+  /** base64url `encodePqPublicKeyRecord` of the announced keys. */
+  mlDsaKey: string;
+  mlKemKey: string;
 }
 
 export interface E2eeApprovedDeviceRecord {

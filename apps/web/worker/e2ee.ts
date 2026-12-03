@@ -20,7 +20,6 @@ import {
   MAX_LISTED_DEVICES,
   accountKeySequence,
   decodeDeviceApprovalGrant,
-  decodeDeviceListEntry,
   decodeIdentityTransition,
   deviceKeysHash,
   fromBase64Url,
@@ -30,12 +29,19 @@ import {
   toBase64Url,
   toHex,
   verifyDeviceApprovalGrant,
-  verifyDeviceList,
   verifyIdentityTransition,
   type DeviceListEntry,
-  type SignedDeviceListEntry,
-  type VerifiedDeviceList
+  type SignedDeviceListEntry
 } from '@openzcad/crypto';
+import {
+  DEVICE_APPROVAL_GRANT_VERSION_3,
+  HYBRID_SIGNATURE_BYTES,
+  IDENTITY_TRANSITION_VERSION_2,
+  isPqDeviceListEntry,
+  type PqDeviceListEntry,
+  type PqUnlockTarget,
+  type VerifiedPqDeviceList
+} from '@openzcad/crypto/post-quantum';
 import type {
   E2eeAccountKeyHistoryInput,
   E2eeAccountKeyHistoryRecord,
@@ -123,6 +129,7 @@ import {
   checkPqHeadWraps,
   checkSeal2Deliveries,
   checkSeal2Delivery,
+  decodeStoredEntry,
   HISTORICAL_WRAP_CONFLICT_CODE,
   historicalRetention,
   historicalRetentionHolds,
@@ -133,6 +140,26 @@ import {
   SEAL_2_TEXT_SQL,
   SEALED_ACCOUNT_KEY_PURPOSES_SQL
 } from './e2eePqAccountKeys';
+import {
+  MAX_PQ_RECORDS,
+  MAX_PQ_RECORD_CHARS,
+  PQ_FLOOR_HYBRID_REQUIRED_CODE,
+  PQ_UNAVAILABLE_CODE,
+  PqKeysError,
+  VERSION_1_SIGNATURE_BYTES,
+  announcementRecords,
+  certifiedPqKeys,
+  handlePqKeyAnnouncement,
+  insertPqKey,
+  isVersion4EntryText,
+  isE2eePqKeyStorageReady,
+  parsePqKeyRecords,
+  pqKeysStatements,
+  refusePqStorageMissing,
+  storedPqKeyHashes,
+  verifyAccountDeviceList,
+  type ParsedPqKey
+} from './e2eePqKeys';
 import {
   DEVICE_LAST_USED_ROUTE,
   deviceLastUsedReplacementStatements,
@@ -414,18 +441,40 @@ function insertHistory(
     );
 }
 
+/**
+ * A signed entry from a request, parsed: its signature at most a hybrid
+ * one long. `requireEntrySignatureLength` then holds it to its entry's
+ * version, after the Seal 2 delivery check (whose refusal comes first, as
+ * the epoch-wrap fence defines it); the chain verifier checks its version
+ * byte before anything is stored.
+ */
 function signedEntryOf(body: Record<string, unknown>): {
   signed: SignedDeviceListEntry;
   entryText: string;
   signatureText: string;
 } {
   const entry = bytesField(body.entry, 'entry', { max: 32 * 1024 });
-  const signature = bytesField(body.signature, 'signature', { exact: 65 });
+  const signature = bytesField(body.signature, 'signature', {
+    max: HYBRID_SIGNATURE_BYTES
+  });
   return {
     signed: { entry, signature },
     entryText: body.entry as string,
     signatureText: body.signature as string
   };
+}
+
+/**
+ * Versions 1 to 3 carry a version 1 signature (65 bytes), version 4 a
+ * hybrid one (`u8 2 | 64 | 3309`, 3374 bytes), exactly.
+ */
+function requireEntrySignatureLength(signed: SignedDeviceListEntry): void {
+  const bytes = isPqEntryBytes(signed.entry)
+    ? HYBRID_SIGNATURE_BYTES
+    : VERSION_1_SIGNATURE_BYTES;
+  if (signed.signature.byteLength !== bytes) {
+    invalid(`signature must be ${bytes} bytes`);
+  }
 }
 
 function refuseKeys(error: E2eeError): never {
@@ -436,16 +485,65 @@ function refuseKeys(error: E2eeError): never {
   );
 }
 
+/**
+ * Verifies a chain of `generation`, which may have switched: version 4
+ * entries under both halves of the identity (`verifyAccountDeviceList`).
+ */
 async function verifiedChain(
+  db: D1Database,
+  userId: string,
+  generation: number,
   identityKey: Uint8Array,
-  chain: SignedDeviceListEntry[]
-): Promise<VerifiedDeviceList> {
+  chain: SignedDeviceListEntry[],
+  supplied?: ReadonlyMap<string, ParsedPqKey>
+): Promise<VerifiedPqDeviceList> {
   try {
-    return await verifyDeviceList(identityKey, chain);
+    return await verifyAccountDeviceList(
+      db,
+      userId,
+      generation,
+      identityKey,
+      chain,
+      supplied
+    );
   } catch (error) {
     if (error instanceof E2eeError) refuseKeys(error);
     throw error;
   }
+}
+
+/**
+ * A new identity's first entry stays in versions 1 to 3 for now: a genesis
+ * that starts at a PQ floor (a new account's, or a switched account's
+ * replacement) needs its key records and hybrid transition, which a later
+ * stage (b) change accepts.
+ */
+function refuseVersion4Genesis(entry: Uint8Array): void {
+  if (isPqEntryBytes(entry)) {
+    refuse(
+      501,
+      PQ_UNAVAILABLE_CODE,
+      'A device list that starts with post-quantum keys is not accepted yet.'
+    );
+  }
+}
+
+/** Refuses a version 1 write of an account-scoped kind after the floor. */
+function refuseClassicalAfterFloor(kind: string): never {
+  refuse(
+    400,
+    PQ_FLOOR_HYBRID_REQUIRED_CODE,
+    `This account uses post-quantum keys: a classically signed ${kind} is refused. Update OpenZCAD and try again.`
+  );
+}
+
+/** Refuses a hybrid statement kind this Worker does not store yet. */
+function refuseHybridUnavailable(kind: string): never {
+  refuse(
+    501,
+    PQ_UNAVAILABLE_CODE,
+    `A post-quantum ${kind} is not accepted yet.`
+  );
 }
 
 // --- Storage --------------------------------------------------------------
@@ -631,7 +729,7 @@ function currentDeviceIds(account: E2eeAccountResponse): Set<string> | null {
   if (!head) return null;
   try {
     return new Set(
-      decodeDeviceListEntry(fromBase64Url(head.entry)).devices.map(
+      decodeStoredEntry(fromBase64Url(head.entry)).devices.map(
         (device) => device.deviceId
       )
     );
@@ -648,12 +746,16 @@ async function loadAccount(
   // identity replacement cannot split the chain from the keys it commits.
   const currentGeneration =
     '(SELECT MAX(generation) FROM e2ee_identities WHERE user_id = ?)';
+  // The generation's PQ keys, once migration 0074 is in (stage b).
+  const pqReady = await isE2eePqKeyStorageReady(db);
   const [
     identityResult,
     entryResult,
     wrapResult,
     approvedResult,
-    previousResult
+    previousResult,
+    announcementResult,
+    pqKeyResult
   ] = await db.batch([
     db
       .prepare(
@@ -703,7 +805,10 @@ async function loadAccount(
            WHERE h.user_id = e.user_id AND h.generation = e.generation
          )`
       )
-      .bind(userId, userId, PREVIOUS_GENERATIONS)
+      .bind(userId, userId, PREVIOUS_GENERATIONS),
+    ...(pqReady
+      ? pqKeysStatements(db, userId, currentGeneration, [userId])
+      : [])
   ]);
   if (
     !identityResult ||
@@ -771,7 +876,26 @@ async function loadAccount(
       targetId: row.target_id,
       keySequence: row.key_sequence,
       wrapped: row.wrapped
-    }))
+    })),
+    ...(pqReady && announcementResult && pqKeyResult
+      ? {
+          pq: {
+            announcements: announcementRecords(
+              (announcementResult.results ?? []) as {
+                device_id: string;
+                statement: string;
+                signature: string;
+              }[]
+            ),
+            keys: (
+              (pqKeyResult.results ?? []) as {
+                key_hash: string;
+                record: string;
+              }[]
+            ).map((row) => ({ keyHash: row.key_hash, record: row.record }))
+          }
+        }
+      : {})
   };
   return { current: currentRecord, previous: previousRecords };
 }
@@ -924,10 +1048,12 @@ async function handleSetup(
     exact: 65
   });
   const { signed, entryText, signatureText } = signedEntryOf(body);
+  refuseVersion4Genesis(signed.entry);
   const wraps = parseWraps(body.wraps);
   // An identity that starts at its own PQ floor is delivered by Seal 2 only.
   if (isPqEntryBytes(signed.entry)) checkSeal2Deliveries(wraps);
-  const list = await verifiedChain(identityKey, [signed]);
+  requireEntrySignatureLength(signed);
+  const list = await verifiedChain(db, userId, 1, identityKey, [signed]);
   if (list.userId !== userId) invalid('The device list is for another user');
   if (list.head.previousIdentityKeyHash !== null) {
     invalid('A first setup replaces no identity');
@@ -977,8 +1103,9 @@ async function handleReplaceIdentity(
     statement: bytesField(transitionBody.statement, 'transition.statement', {
       max: 384
     }),
+    // A hybrid one is refused below with its own reason, not its length.
     signature: bytesField(transitionBody.signature, 'transition.signature', {
-      exact: 65
+      max: HYBRID_SIGNATURE_BYTES
     })
   };
   const current = await currentIdentity(db, userId);
@@ -997,9 +1124,34 @@ async function handleReplaceIdentity(
   if (isPqEntryBytes(signed.entry) || (await accountPastFloor(db, userId))) {
     checkSeal2Deliveries(wraps);
   }
-  const list = await verifiedChain(identityKey, [signed]);
-  if (list.userId !== userId) invalid('The device list is for another user');
+  requireEntrySignatureLength(signed);
+  // Verify the old list once, and bind the write to its head below.
   const oldIdentityKey = fromBase64Url(current.identity_key);
+  const oldList = await verifiedChain(
+    db,
+    userId,
+    current.generation,
+    oldIdentityKey,
+    (await entryRows(db, userId, current.generation)).map(toSigned)
+  );
+  // A switched identity is replaced only by a hybrid transition to a
+  // genesis that is itself a floor (ADR-024, Anti-downgrade): never by a
+  // version 1 transition. Neither is accepted yet. The write is fenced on
+  // this list's head, so a floor landing after this read makes it conflict.
+  if (oldList.floor) {
+    if (transition.statement[3] === IDENTITY_TRANSITION_VERSION_2) {
+      refuseHybridUnavailable('identity replacement');
+    }
+    refuseClassicalAfterFloor('identity transition');
+  }
+  refuseVersion4Genesis(signed.entry);
+  if (transition.signature.byteLength !== VERSION_1_SIGNATURE_BYTES) {
+    invalid(`transition.signature must be ${VERSION_1_SIGNATURE_BYTES} bytes`);
+  }
+  const list = await verifiedChain(db, userId, generation, identityKey, [
+    signed
+  ]);
+  if (list.userId !== userId) invalid('The device list is for another user');
   const oldIdentityHash = await publicKeyHash(oldIdentityKey);
   if (
     !list.head.previousIdentityKeyHash ||
@@ -1027,11 +1179,6 @@ async function handleReplaceIdentity(
   ) {
     invalid('The identity transition does not describe this replacement');
   }
-  // Verify the old list once, and bind the write to its head below.
-  const oldList = await verifiedChain(
-    oldIdentityKey,
-    (await entryRows(db, userId, current.generation)).map(toSigned)
-  );
   // The new account key must carry the replaced identity's current one.
   const history = parseHistory(body.history, {
     generation: current.generation,
@@ -1384,6 +1531,7 @@ async function handleAppend(
   const checkedPastFloor =
     isPqEntryBytes(signed.entry) || (await accountPastFloor(db, userId));
   if (checkedPastFloor) checkSeal2Deliveries(wraps);
+  requireEntrySignatureLength(signed);
   const identityKey = fromBase64Url(current.identity_key);
   const before = rows.at(-1)!;
   const incoming = decodeOrRefuse(signed.entry);
@@ -1394,10 +1542,38 @@ async function handleAppend(
       'The device list changed meanwhile. Reload and try again.'
     );
   }
-  const list = await verifiedChain(identityKey, [
-    ...rows.map(toSigned),
-    signed
-  ]);
+  // ADR-024 stage (b): from the floor on every entry is version 4 and
+  // hybrid signed; the first version 4 entry is the floor itself.
+  const switched = rows.some((row) => isVersion4Row(row));
+  const pqEntry = isPqDeviceListEntry(incoming) ? incoming : null;
+  if (switched && !pqEntry) refuseClassicalAfterFloor('device-list entry');
+  if (pqEntry && !(await isE2eePqKeyStorageReady(db))) {
+    refusePqStorageMissing();
+  }
+  if (!pqEntry && body.pqKeys !== undefined) {
+    invalid('Only a version 4 entry carries post-quantum keys');
+  }
+  const pqKeys = await parsePqKeyRecords(body.pqKeys);
+  const floorFields = pqEntry?.floor ?? null;
+  const contactsFence = floorFields
+    ? parseContactsFence(body.contactsRecordHash, floorFields)
+    : null;
+  if (!floorFields && body.contactsRecordHash !== undefined) {
+    invalid('Only the PQ floor names the contacts list');
+  }
+  const list = await verifiedChain(
+    db,
+    userId,
+    current.generation,
+    identityKey,
+    [...rows.map(toSigned), signed],
+    pqKeys
+  );
+  if (pqEntry) {
+    await checkPqKeyRecords(db, userId, current.generation, pqEntry, pqKeys);
+  }
+  if (contactsFence)
+    await checkContactsFence(db, userId, current.generation, contactsFence);
   const previous = list.entries.at(-2)!.entry;
   const rotation =
     toHex(previous.accountKeyCommitment) !==
@@ -1423,7 +1599,24 @@ async function handleAppend(
       invalid('Only a rotation replaces the account key');
     }
   }
-  for (const target of newTargets) {
+  // A target migrated now (every target with an ML-KEM key at the floor,
+  // or one that gains it later) gets the identity sealed again by Seal 2
+  // and its target key wrapped again, as a new target does.
+  const migratedTargets = pqEntry
+    ? pqEntry.unlockTargets.filter((target) => {
+        if (!target.mlKemKeyHash) return false;
+        const kept = previous.unlockTargets.find(
+          (t) => t.targetId === target.targetId
+        );
+        if (!kept) return false;
+        return (
+          !isPqDeviceListEntry(previous) ||
+          (kept as PqUnlockTarget).mlKemKeyHash === null
+        );
+      })
+    : [];
+  const keyedTargets = [...newTargets, ...migratedTargets];
+  for (const target of keyedTargets) {
     for (const purpose of [
       'account-key',
       'identity-key',
@@ -1434,7 +1627,9 @@ async function handleAppend(
           (w) => w.purpose === purpose && w.targetId === target.targetId
         )
       ) {
-        invalid(`A new unlock target requires ${purpose}`);
+        invalid(
+          `A new or migrated unlock target requires ${purpose} (${target.targetId})`
+        );
       }
     }
   }
@@ -1442,11 +1637,11 @@ async function handleAppend(
     wraps.some(
       (w) =>
         (w.purpose === 'identity-key' || w.purpose === 'unlock-target-key') &&
-        !newTargets.some((target) => target.targetId === w.targetId)
+        !keyedTargets.some((target) => target.targetId === w.targetId)
     )
   ) {
     invalid(
-      'Only a new unlock target may supply identity and target-key wraps'
+      'Only a new or migrated unlock target may supply identity and target-key wraps'
     );
   }
   const newDevices = list.head.devices.filter(
@@ -1546,6 +1741,10 @@ async function handleAppend(
   // The projects its cutoffs were checked against must not move before
   // the batch runs; nothing lands if they did.
   const projectsFence = cutoffs?.fence ?? { sql: '1', binds: [] };
+  // The floor lands only on the contacts list it names (open issue 1).
+  const contactsSql = contactsFence
+    ? contactsFenceSql(userId, current.generation, contactsFence)
+    : { sql: '1', binds: [] };
   const statements: D1PreparedStatement[] = [
     db
       .prepare(
@@ -1556,7 +1755,8 @@ async function handleAppend(
                 WHERE user_id = ? AND generation = ?) = ?
            AND (SELECT MAX(generation) FROM e2ee_identities WHERE user_id = ?) = ?
            AND ${projectsFence.sql} AND ${stagedFence.sql}
-           AND ${retentionGuard.sql} AND ${floorState.sql}`
+           AND ${retentionGuard.sql} AND ${floorState.sql}
+           AND ${contactsSql.sql}`
       )
       .bind(
         userId,
@@ -1575,8 +1775,13 @@ async function handleAppend(
         ...projectsFence.binds,
         ...stagedFence.binds,
         ...retentionGuard.binds,
-        ...floorState.binds
+        ...floorState.binds,
+        ...contactsSql.binds
       ),
+    // Every post-quantum key the entry certifies, unless already stored.
+    ...[...pqKeys.values()].map((key) =>
+      insertPqKey(db, userId, current.generation, key, now, guard)
+    ),
     ...(rotation
       ? [
           // A rotation replaces every wrap of the old account key, so a
@@ -1632,6 +1837,11 @@ async function handleAppend(
   ];
   const results = await db.batch(statements);
   if ((results[0]?.meta?.changes ?? 0) !== 1) {
+    // A contacts append or reseal landed between staging and the floor:
+    // the browser re-reads the list and restages the floor.
+    if (contactsFence) {
+      await checkContactsFence(db, userId, current.generation, contactsFence);
+    }
     // A project created, shared, committed to or saved to since the
     // cutoffs were checked, or one cut over to encrypted storage: the
     // browser signs them again.
@@ -1657,12 +1867,132 @@ async function handleAppend(
   return loadAccount(db, userId);
 }
 
-function decodeOrRefuse(entry: Uint8Array): DeviceListEntry {
+function decodeOrRefuse(
+  entry: Uint8Array
+): DeviceListEntry | PqDeviceListEntry {
   try {
-    return decodeDeviceListEntry(entry);
+    return decodeStoredEntry(entry);
   } catch (error) {
     if (error instanceof E2eeError) refuseKeys(error);
     throw error;
+  }
+}
+
+/** A stored row in device-list format version 4 (`PQ_DEVICE_LIST_ENTRY_PREFIX`). */
+function isVersion4Row(row: EntryRow): boolean {
+  return isVersion4EntryText(row.entry);
+}
+
+/**
+ * The post-quantum keys of a version 4 entry: every record a request
+ * supplies must be one the entry certifies, and every key the entry
+ * certifies must have a record, supplied or already stored, so a reader can
+ * always fetch what the list names.
+ */
+async function checkPqKeyRecords(
+  db: D1Database,
+  userId: string,
+  generation: number,
+  entry: PqDeviceListEntry,
+  supplied: ReadonlyMap<string, ParsedPqKey>
+): Promise<void> {
+  const certified = certifiedPqKeys(entry);
+  for (const key of supplied.values()) {
+    if (certified.get(key.keyHash) !== key.algorithm) {
+      invalid(
+        'A post-quantum key record names a key the entry does not certify'
+      );
+    }
+  }
+  const stored = await storedPqKeyHashes(db, userId, generation);
+  for (const [hash, algorithm] of certified) {
+    if (!supplied.has(hash) && stored.get(hash) !== algorithm) {
+      invalid(`The ${algorithm} key ${hash} the entry certifies has no record`);
+    }
+  }
+}
+
+/**
+ * What the PQ floor append fences the contacts list on (ADR-024, Per-account
+ * switch, open issue 1). The floor names the **inner** head the client
+ * verified; the Worker cannot open sealed records, so the client also names
+ * the stored row it read at that sequence by its `entry_hash` (the sealed
+ * record's hash, or a plaintext entry's own). Null for an empty list.
+ */
+interface ContactsFence {
+  /** Rows the generation holds: the named sequence + 1, or 0. */
+  readonly count: number;
+  /** The stored head row's `entry_hash`; null for an empty list. */
+  readonly headRecordHash: string | null;
+}
+
+function parseContactsFence(
+  value: unknown,
+  floor: NonNullable<PqDeviceListEntry['floor']>
+): ContactsFence {
+  const head = floor.contactsHead;
+  if (head === null) {
+    if (value !== undefined && value !== null) {
+      invalid('An empty contacts list has no head record');
+    }
+    return { count: 0, headRecordHash: null };
+  }
+  if (typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value)) {
+    invalid('contactsRecordHash must be the hex hash of the contacts head row');
+  }
+  return { count: head.sequence + 1, headRecordHash: value };
+}
+
+/**
+ * The predicate, in the floor's own insert: the generation holds exactly
+ * `count` contacts rows, and for a non-empty list its row at `count - 1`
+ * is the one the client named. A contacts append changes the count and a
+ * reseal the head row's hash, so either one landing first makes the floor
+ * conflict.
+ */
+function contactsFenceSql(
+  userId: string,
+  generation: number,
+  fence: ContactsFence
+): { sql: string; binds: (string | number)[] } {
+  const count = `(SELECT COUNT(*) FROM e2ee_contact_entries
+                  WHERE user_id = ? AND generation = ?) = ?`;
+  if (fence.headRecordHash === null) {
+    return { sql: count, binds: [userId, generation, 0] };
+  }
+  return {
+    sql: `${count} AND (SELECT entry_hash FROM e2ee_contact_entries
+                        WHERE user_id = ? AND generation = ? AND sequence = ?) = ?`,
+    binds: [
+      userId,
+      generation,
+      fence.count,
+      userId,
+      generation,
+      fence.count - 1,
+      fence.headRecordHash
+    ]
+  };
+}
+
+/** Refuses the floor when the stored contacts list is not the one named. */
+async function checkContactsFence(
+  db: D1Database,
+  userId: string,
+  generation: number,
+  fence: ContactsFence
+): Promise<void> {
+  const predicate = contactsFenceSql(userId, generation, fence);
+  const row = await db
+    .prepare(`SELECT (${predicate.sql}) AS same`)
+    .bind(...predicate.binds)
+    .first<{ same: number | null }>();
+  if (row?.same !== 1) {
+    refuse(
+      409,
+      'E2EE_CONTACTS_CONFLICT',
+      'Your contacts list changed meanwhile. Reload it and switch again.'
+    );
   }
 }
 
@@ -1922,8 +2252,9 @@ async function handleCompleteApproval(
   const statement = bytesField(grantBody.statement, 'grant.statement', {
     max: 384
   });
+  // A hybrid one is refused below with its own reason, not its length.
   const signature = bytesField(grantBody.signature, 'grant.signature', {
-    exact: 65
+    max: HYBRID_SIGNATURE_BYTES
   });
   const sealed =
     body.sealedAccountKey === undefined
@@ -1948,9 +2279,31 @@ async function handleCompleteApproval(
     }
   }
   const list = await verifiedChain(
+    db,
+    userId,
+    current.generation,
     fromBase64Url(current.identity_key),
     (await entryRows(db, userId, current.generation)).map(toSigned)
   );
+  // After the floor an approval is a version 3 grant, hybrid signed by the
+  // approving device's pair, and the account key reaches the new device by
+  // Seal 2 only (ADR-024, After the floor). Version 1 and 2 grants and a
+  // Seal 1 copy are refused; version 3 is not accepted yet. The floor comes
+  // from the list whose head the batch below is fenced on, so a floor
+  // landing after this read makes the completion conflict.
+  if (list.floor) {
+    // Checked again here: the floor may have landed since the check above.
+    if (sealed !== null) {
+      checkSeal2Delivery('account-key-approval', sealed, 'sealedAccountKey');
+    }
+    if (statement[3] === DEVICE_APPROVAL_GRANT_VERSION_3) {
+      refuseHybridUnavailable('device approval');
+    }
+    refuseClassicalAfterFloor('device approval grant');
+  }
+  if (signature.byteLength !== VERSION_1_SIGNATURE_BYTES) {
+    invalid(`grant.signature must be ${VERSION_1_SIGNATURE_BYTES} bytes`);
+  }
   let grant;
   try {
     grant = decodeDeviceApprovalGrant(statement);
@@ -2155,6 +2508,8 @@ function approvalIdOf(segment: string): string {
 }
 
 const APPROVALS_ROUTE = /^\/api\/e2ee\/approvals\/([^/]+)$/;
+/** A device's PQ key announcement (ADR-024 stage b, migration 0074). */
+export const PQ_KEY_ANNOUNCEMENTS_ROUTE = '/api/e2ee/pq-key-announcements';
 const APPROVAL_ACTION_ROUTE =
   /^\/api\/e2ee\/approvals\/([^/]+)\/(respond|reveal|complete)$/;
 
@@ -2631,11 +2986,37 @@ export async function handleE2eeRequest(
         await handleAppend(
           db,
           userId,
-          // Room for a revocation's cutoff statement next to the entry.
-          await readBody(request, MAX_BODY_BYTES + MAX_APPEND_CUTOFFS_CHARS),
+          // Room for a revocation's cutoff statement next to the entry, and
+          // for the post-quantum key records a version 4 entry certifies.
+          await readBody(
+            request,
+            MAX_BODY_BYTES +
+              MAX_APPEND_CUTOFFS_CHARS +
+              MAX_PQ_RECORDS * (MAX_PQ_RECORD_CHARS + 3)
+          ),
           projectsEnabled
         )
       );
+    }
+    if (pathname === PQ_KEY_ANNOUNCEMENTS_ROUTE && method === 'POST') {
+      // A device's post-quantum keys, before the switch (stage b).
+      const body = await readBody(request);
+      const current = await currentIdentity(db, userId);
+      if (!current) {
+        refuse(409, 'E2EE_NOT_SET_UP', 'Encryption keys are not set up yet.');
+      }
+      await handlePqKeyAnnouncement(
+        rawDb,
+        userId,
+        db.authorization,
+        body,
+        {
+          generation: current.generation,
+          identityKey: fromBase64Url(current.identity_key)
+        },
+        (await entryRows(db, userId, current.generation)).map(toSigned)
+      );
+      return json(await loadAccount(db, userId), 201);
     }
     if (pathname === '/api/e2ee/identity' && method === 'POST') {
       return json(
@@ -2723,7 +3104,7 @@ export async function handleE2eeRequest(
     }
     return refuse(404, 'NOT_FOUND', 'Not found.');
   } catch (error) {
-    if (error instanceof E2eeRouteError) {
+    if (error instanceof E2eeRouteError || error instanceof PqKeysError) {
       return json({ error: error.message, code: error.code }, error.status);
     }
     if (error instanceof RouteError) {

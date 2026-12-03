@@ -12,6 +12,7 @@ import {
   decodeProjectInvitation,
   fromBase64Url,
   contactsEntryHash,
+  deviceListEntryHash,
   isSealedContactsRecord,
   MAX_CONTACTS_ENTRIES,
   readSealedContactsHeader,
@@ -86,6 +87,20 @@ import {
   newServer,
   type Server
 } from './support/e2ee-documents';
+import {
+  announceAll,
+  appendContact,
+  appendPq,
+  contactsChain,
+  floorFor,
+  innerHash,
+  nextPqEntry,
+  pqAppendBody,
+  resealBody,
+  seedClassicalAccount,
+  seedPlaintextContact
+} from './support/e2ee-pq';
+import { readPqFloor } from '../apps/web/worker/e2eePqFloor';
 
 /**
  * Approves as the tests did before approval always certified (L11 plan T1):
@@ -2714,9 +2729,11 @@ describe('sealed contacts lists (ADR-024 amendment 2026-11-14)', () => {
     // #1522 review: the whole list goes in one PUT, which outgrew the 512 KiB
     // every other encrypted route takes at about 720 entries.
     const { srv, alice } = await plaintextList();
+    // The longest list is hybrid signed throughout, as a reseal after the
+    // account's PQ floor is (ADR-024 stage b).
     const record = {
       entry: toBase64Url(new Uint8Array(SEALED_CONTACTS_RECORD_BYTES.next)),
-      signature: toBase64Url(new Uint8Array(65))
+      signature: toBase64Url(new Uint8Array(1 + 64 + 3309))
     };
     const body = (count: number) => ({
       generation: alice.account.generation,
@@ -2846,5 +2863,224 @@ describe('sealed contacts lists (ADR-024 amendment 2026-11-14)', () => {
     await expect(loadContacts(stranger.contacts, locked)).rejects.toMatchObject(
       { code: 'locked' }
     );
+  });
+});
+
+// ADR-024 stage (b), open issue 1: the floor append lands only on the
+// contacts list it names, and from the floor on the list is hybrid only.
+describe('the contacts list at the post-quantum floor', () => {
+  const SWITCHER = 'user_switcher';
+
+  async function switching() {
+    const srv = newServer([]);
+    const account = await seedClassicalAccount(srv.db, SWITCHER);
+    await announceAll(srv, account);
+    return { srv, account, chain: contactsChain() };
+  }
+
+  const floorOf = (srv: Server) =>
+    readPqFloor(srv.env.DB as D1Database, SWITCHER, 1);
+
+  const v4Rows = (srv: Server) =>
+    (
+      srv.db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM e2ee_device_list_entries
+           WHERE user_id = ? AND substr(entry, 1, 5) = 'T1pEB'`
+        )
+        .get(SWITCHER) as { n: number }
+    ).n;
+
+  it('a classical contacts append that lands between staging and the floor append makes the floor append conflict; the restaged floor names the new inner head, and a version 1 append after the floor is refused', async () => {
+    const { srv, account, chain } = await switching();
+    expect((await appendContact(srv, account, chain, 'classical')).status).toBe(
+      201
+    );
+    // The switching browser stages the floor on the list it read...
+    const staged = await pqAppendBody(
+      account,
+      await nextPqEntry(account, { floor: await floorFor(chain) }),
+      { contactsRecordHash: toHex(chain.head!.recordHash) }
+    );
+    // ...and another device appends a classical record meanwhile.
+    expect((await appendContact(srv, account, chain, 'classical')).status).toBe(
+      201
+    );
+    const conflicted = await srv.call('POST', '/api/e2ee/device-list', {
+      user: SWITCHER,
+      body: staged.body
+    });
+    expect(conflicted.status).toBe(409);
+    expect(await conflicted.json()).toMatchObject({
+      code: 'E2EE_CONTACTS_CONFLICT'
+    });
+    expect(v4Rows(srv)).toBe(0);
+    expect(await floorOf(srv)).toBeNull();
+
+    // The restaged floor names the new inner head and lands.
+    const fields = await floorFor(chain);
+    expect(fields.contactsHead?.sequence).toBe(1);
+    const restaged = await appendPq(
+      srv,
+      account,
+      await nextPqEntry(account, { floor: fields }),
+      { contactsRecordHash: toHex(chain.head!.recordHash) }
+    );
+    expect(restaged.status).toBe(200);
+    expect(await floorOf(srv)).toEqual({
+      sequence: 1,
+      entryHash: toHex(await deviceListEntryHash(account.chain[1]!.entry)),
+      contactsHead: {
+        sequence: 1,
+        entryHash: toHex(await innerHash(chain.entries[1]!))
+      }
+    });
+
+    // A version 1 append after the floor is refused; a hybrid one lands.
+    const classical = await appendContact(srv, account, chain, 'classical');
+    expect(classical.status).toBe(400);
+    expect(await classical.json()).toMatchObject({
+      code: 'E2EE_PQ_FLOOR_HYBRID_REQUIRED'
+    });
+    expect(chain.entries).toHaveLength(2);
+    expect((await appendContact(srv, account, chain, 'hybrid')).status).toBe(
+      201
+    );
+    expect(chain.entries).toHaveLength(3);
+  });
+
+  it('makes the floor append conflict when a reseal lands between staging and the floor', async () => {
+    const { srv, account, chain } = await switching();
+    const plaintextHash = await seedPlaintextContact(srv.db, account, chain);
+    const staged = await pqAppendBody(
+      account,
+      await nextPqEntry(account, { floor: await floorFor(chain) }),
+      { contactsRecordHash: plaintextHash }
+    );
+    // Same count and inner head, but the head row is now a sealed record.
+    const resealed = await srv.call('PUT', '/api/e2ee/contacts', {
+      user: SWITCHER,
+      body: await resealBody(account, chain, plaintextHash, 'classical')
+    });
+    expect(resealed.status).toBe(200);
+    const conflicted = await srv.call('POST', '/api/e2ee/device-list', {
+      user: SWITCHER,
+      body: staged.body
+    });
+    expect(conflicted.status).toBe(409);
+    expect(await conflicted.json()).toMatchObject({
+      code: 'E2EE_CONTACTS_CONFLICT'
+    });
+    expect(await floorOf(srv)).toBeNull();
+  });
+
+  it('switches an account with no contacts list only while the list stays empty', async () => {
+    const { srv, account, chain } = await switching();
+    const fields = await floorFor(chain);
+    expect(fields.contactsHead).toBeNull();
+    const staged = await pqAppendBody(
+      account,
+      await nextPqEntry(account, { floor: fields })
+    );
+    // An empty list has no head record to name.
+    const named = await srv.call('POST', '/api/e2ee/device-list', {
+      user: SWITCHER,
+      body: { ...staged.body, contactsRecordHash: 'ab'.repeat(32) }
+    });
+    expect(named.status).toBe(400);
+    // A first record appended meanwhile makes the empty-list floor conflict.
+    expect((await appendContact(srv, account, chain, 'classical')).status).toBe(
+      201
+    );
+    const conflicted = await srv.call('POST', '/api/e2ee/device-list', {
+      user: SWITCHER,
+      body: staged.body
+    });
+    expect(conflicted.status).toBe(409);
+    expect(await conflicted.json()).toMatchObject({
+      code: 'E2EE_CONTACTS_CONFLICT'
+    });
+  });
+
+  it('makes every record of a list empty at the floor hybrid', async () => {
+    const { srv, account, chain } = await switching();
+    const response = await appendPq(
+      srv,
+      account,
+      await nextPqEntry(account, { floor: await floorFor(chain) })
+    );
+    expect(response.status).toBe(200);
+    expect(await floorOf(srv)).toMatchObject({
+      sequence: 1,
+      contactsHead: null
+    });
+    const classical = await appendContact(srv, account, chain, 'classical');
+    expect(classical.status).toBe(400);
+    expect(await classical.json()).toMatchObject({
+      code: 'E2EE_PQ_FLOOR_HYBRID_REQUIRED'
+    });
+    expect((await appendContact(srv, account, chain, 'hybrid')).status).toBe(
+      201
+    );
+  });
+
+  it('refuses a floor without the contacts head record, or naming the wrong one', async () => {
+    const { srv, account, chain } = await switching();
+    expect((await appendContact(srv, account, chain, 'classical')).status).toBe(
+      201
+    );
+    const staged = await pqAppendBody(
+      account,
+      await nextPqEntry(account, { floor: await floorFor(chain) })
+    );
+    for (const [hash, status] of [
+      [undefined, 400],
+      ['AB'.repeat(32), 400],
+      ['ab'.repeat(31), 400],
+      ['ab'.repeat(32), 409]
+    ] as const) {
+      const response = await srv.call('POST', '/api/e2ee/device-list', {
+        user: SWITCHER,
+        body: { ...staged.body, contactsRecordHash: hash }
+      });
+      expect(response.status, String(hash)).toBe(status);
+    }
+    expect(await floorOf(srv)).toBeNull();
+  });
+
+  it('refuses a hybrid contacts record before the floor', async () => {
+    const { srv, account, chain } = await switching();
+    const response = await appendContact(srv, account, chain, 'hybrid');
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      code: 'E2EE_CONTACTS_INVALID'
+    });
+  });
+
+  it('takes a post-floor reseal only when every record is hybrid signed', async () => {
+    const { srv, account, chain } = await switching();
+    const plaintextHash = await seedPlaintextContact(srv.db, account, chain);
+    const floor = await appendPq(
+      srv,
+      account,
+      await nextPqEntry(account, { floor: await floorFor(chain) }),
+      { contactsRecordHash: plaintextHash }
+    );
+    expect(floor.status).toBe(200);
+    // The library would read a classical record up to the floor head; the
+    // write boundary takes none.
+    const classical = await srv.call('PUT', '/api/e2ee/contacts', {
+      user: SWITCHER,
+      body: await resealBody(account, chain, plaintextHash, 'classical')
+    });
+    expect(classical.status).toBe(400);
+    expect(await classical.json()).toMatchObject({
+      code: 'E2EE_PQ_FLOOR_HYBRID_REQUIRED'
+    });
+    const hybrid = await srv.call('PUT', '/api/e2ee/contacts', {
+      user: SWITCHER,
+      body: await resealBody(account, chain, plaintextHash, 'hybrid')
+    });
+    expect(hybrid.status).toBe(200);
   });
 });

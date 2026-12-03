@@ -5,7 +5,7 @@
  * unpadded base64url. The Worker stores and checks what it can; browsers
  * verify everything that comes back.
  */
-import type { E2eeDeviceListEntryRecord } from './index';
+import type { E2eeDeviceListEntryRecord, E2eePqPublicKeyRecord } from './index';
 
 /**
  * One identity-signed contacts entry, as stored: a sealed record
@@ -68,5 +68,11 @@ export interface E2eeContactDeviceListResponse {
     identityKey: string;
     /** Oldest first, starting at sequence 0. */
     entries: E2eeDeviceListEntryRecord[];
+    /**
+     * The generation's stored post-quantum public keys, which a version 4
+     * entry certifies by hash (the identity's ML-DSA key among them).
+     * Absent from an older Worker or before migration 0074.
+     */
+    pqKeys?: E2eePqPublicKeyRecord[];
   } | null;
 }

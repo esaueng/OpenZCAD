@@ -32,8 +32,8 @@ import {
   MAX_CONTACTS_ENTRY_BYTES,
   SEALED_CONTACTS_RECORD_BYTES,
   decodeContactsEntry,
-  decodeDeviceListEntry,
   fromBase64Url,
+  fromHex,
   isSealedContactsRecord,
   readSealedContactsHeader,
   toBase64Url,
@@ -42,6 +42,12 @@ import {
   type SignedContactsEntry,
   type VerifiedSealedContactsChain
 } from '@openzcad/crypto';
+import {
+  HYBRID_SIGNATURE_BYTES,
+  HYBRID_SIGNATURE_VERSION,
+  verifySealedContactsChainHybrid,
+  type ContactsFloor
+} from '@openzcad/crypto/post-quantum';
 import type {
   E2eeContactDeviceListResponse,
   E2eeContactPerson,
@@ -54,13 +60,23 @@ import {
   isE2eeProjectGroupStorageReady
 } from '@openzcad/cloudflare-adapters';
 import { deviceListMoved, deviceListUnchanged } from './e2eeProjects';
+import { decodeStoredEntry } from './e2eePqAccountKeys';
 import type { E2eeWriteAuthorization } from './e2eeWriteAuthorization';
+import {
+  PQ_FLOOR_HYBRID_REQUIRED_CODE,
+  identityMlDsaKey,
+  isE2eePqKeyStorageReady,
+  pqKeyRecords,
+  readPqFloorEntry
+} from './e2eePqKeys';
 
 export const CONTACTS_ROUTE = '/api/e2ee/contacts';
 const DEVICE_LIST_ROUTE = /^\/api\/e2ee\/users\/([^/]+)\/device-list$/;
 /** People one contacts response lists at most. */
 export const MAX_CONTACT_PEOPLE = 500;
 const SIGNATURE_BYTES = 65;
+/** A signature after the account's PQ floor (`u8 2 | 64 | 3309`). */
+const HYBRID_BYTES = HYBRID_SIGNATURE_BYTES;
 
 const base64UrlChars = (bytes: number) => Math.ceil((bytes * 4) / 3);
 /**
@@ -73,7 +89,8 @@ const base64UrlChars = (bytes: number) => Math.ceil((bytes * 4) / 3);
 export const MAX_CONTACTS_RESEAL_BODY_BYTES =
   MAX_CONTACTS_ENTRIES *
     (base64UrlChars(SEALED_CONTACTS_RECORD_BYTES.next) +
-      base64UrlChars(SIGNATURE_BYTES) +
+      // After the PQ floor every resealed record is hybrid signed.
+      base64UrlChars(HYBRID_BYTES) +
       64) +
   16 * 1024;
 /**
@@ -357,7 +374,7 @@ async function currentAccountKey(
   const commitments: { sequence: number; commitment: string }[] = [];
   try {
     for (const row of results ?? []) {
-      const entry = decodeDeviceListEntry(fromBase64Url(row.entry));
+      const entry = decodeStoredEntry(fromBase64Url(row.entry));
       commitments.push({
         sequence: entry.sequence,
         commitment: toHex(entry.accountKeyCommitment)
@@ -381,6 +398,15 @@ async function currentAccountKey(
   };
 }
 
+/** Before the floor the identity has no certified ML-DSA key. */
+function refuseHybridBeforeFloor(): never {
+  refuse(
+    400,
+    'E2EE_CONTACTS_INVALID',
+    'A contacts record is hybrid signed only after the account switches to post-quantum keys.'
+  );
+}
+
 function refuseStaleKey(): never {
   refuse(
     409,
@@ -397,12 +423,25 @@ function conflict(): never {
   );
 }
 
-/** A signed record from the request: sealed, or refused before any work. */
+/**
+ * A signed record from the request: sealed, or refused before any work. Its
+ * signature is a version 1 one (65 bytes) or a hybrid one (3374 bytes),
+ * exactly, with the matching version byte; which of the two the account
+ * may use is the floor's to decide (`floorRule`).
+ */
 function signedRecord(value: unknown, signatureValue: unknown) {
   const entry = bytesField(value, 'entry', MAX_CONTACTS_ENTRY_BYTES);
-  const signature = bytesField(signatureValue, 'signature', SIGNATURE_BYTES);
-  if (signature.byteLength !== SIGNATURE_BYTES) {
-    invalid(`signature must be ${SIGNATURE_BYTES} bytes`);
+  const signature = bytesField(signatureValue, 'signature', HYBRID_BYTES);
+  if (
+    !(signature.byteLength === SIGNATURE_BYTES && signature[0] === 1) &&
+    !(
+      signature.byteLength === HYBRID_BYTES &&
+      signature[0] === HYBRID_SIGNATURE_VERSION
+    )
+  ) {
+    invalid(
+      `signature must be a ${SIGNATURE_BYTES}-byte or ${HYBRID_BYTES}-byte hybrid signature`
+    );
   }
   if (!isSealedContactsRecord(entry)) {
     let plaintext = false;
@@ -461,12 +500,82 @@ function sealedHeader(entry: Uint8Array) {
   }
 }
 
+/**
+ * The PQ floor rule for the caller's contacts list (ADR-024, Per-account
+ * switch and the PQ floor): null before the floor; after it, the contacts
+ * head the floor names and the identity's ML-DSA key, so records verify
+ * under both identity halves and every record after that head must be
+ * hybrid.
+ */
+interface FloorRule {
+  readonly floor: ContactsFloor;
+  readonly identityMlDsaKey: Uint8Array;
+}
+
+async function floorRule(
+  db: D1Database,
+  userId: string,
+  generation: number
+): Promise<FloorRule | null> {
+  const found = await readPqFloorEntry(db, userId, generation);
+  if (!found) return null;
+  const key = await identityMlDsaKey(db, userId, generation, found.entry);
+  if (!key) {
+    refuse(
+      503,
+      'E2EE_UNAVAILABLE',
+      "Your account's post-quantum key is unavailable."
+    );
+  }
+  const head = found.floor.contactsHead;
+  return {
+    floor: {
+      head: head
+        ? { sequence: head.sequence, innerEntryHash: fromHex(head.entryHash) }
+        : null
+    },
+    identityMlDsaKey: key
+  };
+}
+
+/**
+ * Refuses a version 1 signature on a record the floor requires to be
+ * hybrid: index `from` and later, after the floor's contacts head.
+ */
+function refuseClassicalAfter(
+  rule: FloorRule,
+  chain: readonly SignedContactsEntry[],
+  from: number
+): void {
+  const last = rule.floor.head === null ? -1 : rule.floor.head.sequence;
+  for (let index = Math.max(from, last + 1); index < chain.length; index += 1) {
+    if (chain[index]!.signature[0] !== HYBRID_SIGNATURE_VERSION) {
+      refuse(
+        400,
+        PQ_FLOOR_HYBRID_REQUIRED_CODE,
+        'This account uses post-quantum keys: a classically signed contacts record is refused. Update OpenZCAD and try again.'
+      );
+    }
+  }
+}
+
 async function checkSealedChain(
   identityKey: string,
   chain: SignedContactsEntry[],
-  signaturesFrom: number
+  signaturesFrom: number,
+  rule: FloorRule | null
 ): Promise<VerifiedSealedContactsChain> {
   try {
+    if (rule) {
+      return await verifySealedContactsChainHybrid(
+        {
+          ecdsaPublicKey: fromBase64Url(identityKey),
+          mlDsaPublicKey: rule.identityMlDsaKey
+        },
+        chain,
+        { floor: rule.floor, signaturesFrom }
+      );
+    }
     return await verifySealedContactsChain(fromBase64Url(identityKey), chain, {
       signaturesFrom
     });
@@ -536,12 +645,22 @@ async function handleAppend(
   ];
   // The sequence first: a stale record is a conflict, not an invalid one.
   if (sealedHeader(entry).sequence !== rows.length) conflict();
+  // The device-list head before the floor: the insert is fenced on it, so
+  // a floor landing after this read makes the append conflict instead of
+  // storing a version 1 record after it.
+  const key = await currentAccountKey(db, userId, current.generation);
+  const rule = await floorRule(db, userId, current.generation);
+  if (rule) {
+    refuseClassicalAfter(rule, chain, rows.length);
+  } else if (signature[0] !== 1) {
+    refuseHybridBeforeFloor();
+  }
   const checked = await checkSealedChain(
     current.identity_key,
     chain,
-    rows.length
+    rows.length,
+    rule
   );
-  const key = await currentAccountKey(db, userId, current.generation);
   if (checked.head.accountKeySequence !== key.keySequence) refuseStaleKey();
   const unchanged = deviceListUnchanged(userId, key);
   let result: { meta?: { changes?: number } } | undefined;
@@ -636,12 +755,18 @@ async function handleReseal(
   ) {
     conflict();
   }
-  const checked = await checkSealedChain(
-    current.identity_key,
-    records.map(({ entry, signature }) => ({ entry, signature })),
-    0
-  );
+  const chain = records.map(({ entry, signature }) => ({ entry, signature }));
   const key = await currentAccountKey(db, userId, current.generation);
+  // After the floor a reseal replaces every record, so every replacement is
+  // hybrid signed: stricter than a read, which accepts version 1 records up
+  // to the floor's contacts head.
+  const rule = await floorRule(db, userId, current.generation);
+  if (rule) {
+    refuseClassicalAfter({ ...rule, floor: { head: null } }, chain, 0);
+  } else if (chain.some((record) => record.signature[0] !== 1)) {
+    refuseHybridBeforeFloor();
+  }
+  const checked = await checkSealedChain(current.identity_key, chain, 0, rule);
   if (
     checked.records.some(
       (record) => record.header.accountKeySequence !== key.keySequence
@@ -747,7 +872,11 @@ async function handleDeviceList(
     identity: {
       generation: current.generation,
       identityKey: current.identity_key,
-      entries: (results ?? []).map(toRecord)
+      entries: (results ?? []).map(toRecord),
+      // The keys a version 4 entry certifies, once migration 0074 is in.
+      ...((await isE2eePqKeyStorageReady(db))
+        ? { pqKeys: await pqKeyRecords(db, targetId, current.generation) }
+        : {})
     }
   };
 }
