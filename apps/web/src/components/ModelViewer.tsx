@@ -4411,6 +4411,13 @@ export function ModelViewer({
               sketches: [regionGroup, sketchGroup],
               objectsByBodyId,
               refreshShadowMap,
+              fitShadows: () =>
+                fitShadowRig(
+                  keyLight,
+                  shadowCatcher,
+                  shadowCasterBounds(scene),
+                  keyLight.shadow.mapSize.x
+                ),
               emphasizeBodyColors: () => {
                 const restores: Array<() => void> = [];
                 for (const body of context.renderedBodies ?? []) {
@@ -15168,7 +15175,9 @@ export function ModelViewer({
       // the shadow of a body previewed outside it, and the millimetre
       // constants it replaced left a part in metres with a blocky, detached,
       // partly missing shadow.
-      if (renderer.shadowMap.needsUpdate) {
+      // Gated on `enabled` too: with shadows off three never clears the flag,
+      // and every frame would refit.
+      if (renderer.shadowMap.enabled && renderer.shadowMap.needsUpdate) {
         fitShadowRig(
           context.keyLight,
           context.shadowCatcher,

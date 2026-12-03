@@ -75,6 +75,14 @@ export interface ViewportImageScene {
    */
   refreshShadowMap(): void;
   /**
+   * Fits the shadow light and catcher around what casts at this moment. A
+   * body-scoped capture calls it once its bodies are the only ones shown:
+   * the live fit covers the view's bodies, and a hidden body drawn for the
+   * picture can stand outside it and lose its shadow. The live view refits
+   * on its own after `refreshShadowMap`.
+   */
+  fitShadows?(): void;
+  /**
    * Puts every body back in its own colour — undoing the dimming a face,
    * edge or feature selection applies to the bodies around it — and
    * returns the restore. The viewer owns the colours, so it does this.
@@ -396,7 +404,11 @@ export function renderViewportImage(
   const shadowUpdate = renderer.shadowMap.needsUpdate;
   // The live map holds every visible body's shadow. A body-scoped picture
   // casts from its own bodies only, and the live view rebuilds afterwards.
-  if (bodyScoped) renderer.shadowMap.needsUpdate = true;
+  if (bodyScoped) {
+    renderer.shadowMap.needsUpdate = true;
+    // After the mask above, so the fit sees the picture's bodies.
+    parts.fitShadows?.();
+  }
   restores.push(() => {
     if (bodyScoped) parts.refreshShadowMap();
     else renderer.shadowMap.needsUpdate = shadowUpdate;
