@@ -6,17 +6,22 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   createNativeDeviceKeys,
+  createNativeDevicePqKeys,
+  decapsulateWithNativeDeviceKey,
+  deleteNativeDeviceKeys,
   desktopCollaborationUrl,
   desktopFetch,
   isDesktopApp,
   NativeDeviceKeysError,
   nativeCadFile,
+  nativeDevicePqPublicKeys,
   openExternalUrl,
   DESKTOP_SLICERS,
   openInDesktopSlicer,
   protectDesktopClose,
   saveCadBinaryFile,
-  saveCadTextFile
+  saveCadTextFile,
+  signPqWithNativeDeviceKey
 } from './desktopBridge';
 import {
   CLOUD_FUNCTIONS_STORAGE_KEY,
@@ -557,6 +562,90 @@ describe('desktop bridge', () => {
       name: 'NativeDeviceKeysError',
       keyId: null
     });
+  });
+
+  it('passes post-quantum device key calls to the host as byte arrays', async () => {
+    markDesktopRuntime();
+    const keyId = 'dk_' + 'b'.repeat(32);
+    vi.mocked(invoke).mockResolvedValueOnce({
+      mlKemPublicKey: [1, 2, 3],
+      mlDsaPublicKey: [4, 5]
+    });
+    const created = await createNativeDevicePqKeys(keyId);
+    expect(created.mlKemPublicKey).toBeInstanceOf(Uint8Array);
+    expect(Array.from(created.mlKemPublicKey)).toEqual([1, 2, 3]);
+    expect(Array.from(created.mlDsaPublicKey)).toEqual([4, 5]);
+    expect(invoke).toHaveBeenLastCalledWith('create_device_pq_keys', {
+      keyId
+    });
+
+    // A key created before post-quantum keys has none: null, not an error.
+    vi.mocked(invoke).mockResolvedValueOnce(null);
+    expect(await nativeDevicePqPublicKeys(keyId)).toBeNull();
+    vi.mocked(invoke).mockResolvedValueOnce({
+      mlKemPublicKey: [6],
+      mlDsaPublicKey: [7]
+    });
+    const stored = await nativeDevicePqPublicKeys(keyId);
+    expect(Array.from(stored!.mlKemPublicKey)).toEqual([6]);
+    expect(Array.from(stored!.mlDsaPublicKey)).toEqual([7]);
+    expect(invoke).toHaveBeenLastCalledWith('device_pq_public_keys', {
+      keyId
+    });
+
+    vi.mocked(invoke).mockResolvedValueOnce([9, 9]);
+    const secret = await decapsulateWithNativeDeviceKey(
+      keyId,
+      new Uint8Array([1, 2])
+    );
+    expect(secret).toBeInstanceOf(Uint8Array);
+    expect(Array.from(secret)).toEqual([9, 9]);
+    expect(invoke).toHaveBeenLastCalledWith('decapsulate_with_device_key', {
+      keyId,
+      ciphertext: [1, 2]
+    });
+
+    vi.mocked(invoke).mockResolvedValueOnce([8]);
+    const signature = await signPqWithNativeDeviceKey(
+      keyId,
+      new Uint8Array([3]),
+      new TextEncoder().encode('ctx')
+    );
+    expect(Array.from(signature)).toEqual([8]);
+    expect(invoke).toHaveBeenLastCalledWith('sign_pq_with_device_key', {
+      keyId,
+      message: [3],
+      context: [0x63, 0x74, 0x78]
+    });
+
+    vi.mocked(invoke).mockResolvedValueOnce(undefined);
+    await deleteNativeDeviceKeys(keyId);
+    expect(invoke).toHaveBeenLastCalledWith('delete_device_keys', { keyId });
+
+    // Host refusals reach the caller unchanged.
+    vi.mocked(invoke).mockRejectedValueOnce(
+      "This device's post-quantum key is not in the Keychain."
+    );
+    await expect(
+      decapsulateWithNativeDeviceKey(keyId, new Uint8Array(1088))
+    ).rejects.toBe("This device's post-quantum key is not in the Keychain.");
+  });
+
+  it('keeps post-quantum device keys to the macOS app', async () => {
+    const keyId = 'dk_' + 'c'.repeat(32);
+    await expect(createNativeDevicePqKeys(keyId)).rejects.toThrow(
+      /only available in the macOS app/
+    );
+    await expect(nativeDevicePqPublicKeys(keyId)).rejects.toThrow(
+      /only available in the macOS app/
+    );
+    await expect(
+      decapsulateWithNativeDeviceKey(keyId, new Uint8Array(1088))
+    ).rejects.toThrow(/only available in the macOS app/);
+    await expect(
+      signPqWithNativeDeviceKey(keyId, new Uint8Array(1), new Uint8Array(0))
+    ).rejects.toThrow(/only available in the macOS app/);
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it('streams a share link blob from Rust piece by piece, only as it is read', async () => {

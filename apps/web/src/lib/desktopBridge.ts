@@ -1017,6 +1017,88 @@ export async function deriveWithNativeDeviceKey(
   );
 }
 
+/**
+ * Removes every Keychain key under `keyId`: the P-256 keys and the
+ * post-quantum seeds, if any.
+ */
 export async function deleteNativeDeviceKeys(keyId: string): Promise<void> {
   await invokeDeviceKeys<void>('delete_device_keys', { keyId });
+}
+
+/**
+ * The post-quantum public keys of a Keychain device key (ADR-024,
+ * post-quantum migration, stage (b)): the 1184-byte ML-KEM-768
+ * encapsulation key and the 1952-byte ML-DSA-65 public key.
+ */
+export interface NativeDevicePqKeys {
+  mlKemPublicKey: Uint8Array;
+  mlDsaPublicKey: Uint8Array;
+}
+
+function nativePqKeys(keys: {
+  mlKemPublicKey: number[];
+  mlDsaPublicKey: number[];
+}): NativeDevicePqKeys {
+  return {
+    mlKemPublicKey: Uint8Array.from(keys.mlKemPublicKey),
+    mlDsaPublicKey: Uint8Array.from(keys.mlDsaPublicKey)
+  };
+}
+
+/**
+ * Gives the Keychain device key `keyId` its ML-KEM-768 and ML-DSA-65 keys
+ * and returns their public halves. Keys it already has are kept, so calling
+ * this again returns the same public keys. Nothing calls it yet.
+ */
+export async function createNativeDevicePqKeys(
+  keyId: string
+): Promise<NativeDevicePqKeys> {
+  return nativePqKeys(
+    await invokeDeviceKeys<{
+      mlKemPublicKey: number[];
+      mlDsaPublicKey: number[];
+    }>('create_device_pq_keys', { keyId })
+  );
+}
+
+/** The post-quantum public keys of `keyId`, or null when it has none yet. */
+export async function nativeDevicePqPublicKeys(
+  keyId: string
+): Promise<NativeDevicePqKeys | null> {
+  const keys = await invokeDeviceKeys<{
+    mlKemPublicKey: number[];
+    mlDsaPublicKey: number[];
+  } | null>('device_pq_public_keys', { keyId });
+  return keys === null ? null : nativePqKeys(keys);
+}
+
+/** ML-KEM-768 decapsulation with the Keychain key: the 32-byte secret. */
+export async function decapsulateWithNativeDeviceKey(
+  keyId: string,
+  ciphertext: Uint8Array
+): Promise<Uint8Array> {
+  return Uint8Array.from(
+    await invokeDeviceKeys<number[]>('decapsulate_with_device_key', {
+      keyId,
+      ciphertext: Array.from(ciphertext)
+    })
+  );
+}
+
+/**
+ * A hedged ML-DSA-65 signature with the Keychain key under the FIPS 204
+ * `context` string (at most 255 bytes): 3309 bytes.
+ */
+export async function signPqWithNativeDeviceKey(
+  keyId: string,
+  message: Uint8Array,
+  context: Uint8Array
+): Promise<Uint8Array> {
+  return Uint8Array.from(
+    await invokeDeviceKeys<number[]>('sign_pq_with_device_key', {
+      keyId,
+      message: Array.from(message),
+      context: Array.from(context)
+    })
+  );
 }

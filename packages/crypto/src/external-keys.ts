@@ -28,8 +28,37 @@ export interface ExternalAgreementKey {
 export type SigningPrivateKey = CryptoKey | ExternalSigningKey;
 export type AgreementPrivateKey = CryptoKey | ExternalAgreementKey;
 
+/**
+ * Post-quantum device keys held outside script (ADR-024, post-quantum
+ * migration, stage (b)). On desktop the native host keeps a device's
+ * ML-KEM-768 unlock key and ML-DSA-65 signing key in the Keychain beside its
+ * P-256 keys. Each half is its own external key, so a hybrid device key pairs
+ * one of these with its P-256 counterpart. Nothing uses them yet.
+ */
+export interface ExternalDecapsulationKey {
+  readonly external: 'ml-kem-768';
+  /**
+   * ML-KEM-768.Decaps (FIPS 203) of a 1088-byte ciphertext: the 32-byte
+   * shared secret, or the implicit-rejection secret for a foreign ciphertext.
+   */
+  decapsulate(ciphertext: Bytes): Promise<Bytes>;
+}
+
+export interface ExternalMlDsaSigningKey {
+  readonly external: 'ml-dsa-65';
+  /**
+   * The 3309-byte ML-DSA-65 signature (FIPS 204, pure, hedged) of `message`
+   * under the context string `context`, at most 255 bytes.
+   */
+  sign(message: Bytes, context: Bytes): Promise<Bytes>;
+}
+
 const P1363_SIGNATURE_BYTES = 64;
 const ECDH_SECRET_BYTES = 32;
+const ML_KEM_CIPHERTEXT_BYTES = 1088;
+const ML_KEM_SECRET_BYTES = 32;
+const ML_DSA_SIGNATURE_BYTES = 3309;
+const ML_DSA_MAX_CONTEXT_BYTES = 255;
 
 export function isExternalSigningKey(key: unknown): key is ExternalSigningKey {
   const k = key as Partial<ExternalSigningKey> | null | undefined;
@@ -41,6 +70,20 @@ export function isExternalAgreementKey(
 ): key is ExternalAgreementKey {
   const k = key as Partial<ExternalAgreementKey> | null | undefined;
   return k?.external === 'ecdh-p256' && typeof k.deriveBits === 'function';
+}
+
+export function isExternalDecapsulationKey(
+  key: unknown
+): key is ExternalDecapsulationKey {
+  const k = key as Partial<ExternalDecapsulationKey> | null | undefined;
+  return k?.external === 'ml-kem-768' && typeof k.decapsulate === 'function';
+}
+
+export function isExternalMlDsaSigningKey(
+  key: unknown
+): key is ExternalMlDsaSigningKey {
+  const k = key as Partial<ExternalMlDsaSigningKey> | null | undefined;
+  return k?.external === 'ml-dsa-65' && typeof k.sign === 'function';
 }
 
 /** True for a key `ecdsaSign` accepts, without signing anything. */
@@ -139,4 +182,101 @@ export async function ecdhDeriveBits(
     );
   }
   return new Uint8Array(secret);
+}
+
+/**
+ * The 32-byte ML-KEM-768 shared secret an external key decapsulates from
+ * `ciphertext`. Both lengths are checked, so a broken host cannot hand back
+ * something that only fails much later in a key derivation.
+ */
+export async function externalDecapsulate(
+  key: ExternalDecapsulationKey,
+  ciphertext: Bytes
+): Promise<Bytes> {
+  if (!isExternalDecapsulationKey(key)) {
+    throw new E2eeError(
+      'invalid-argument',
+      'Expected an external ML-KEM-768 decapsulation key'
+    );
+  }
+  if (
+    !(ciphertext instanceof Uint8Array) ||
+    ciphertext.byteLength !== ML_KEM_CIPHERTEXT_BYTES
+  ) {
+    throw new E2eeError(
+      'invalid-argument',
+      'Expected a 1088-byte ML-KEM-768 ciphertext'
+    );
+  }
+  let secret: Uint8Array;
+  try {
+    secret = await key.decapsulate(new Uint8Array(ciphertext));
+  } catch (cause) {
+    throw new E2eeError(
+      'invalid-argument',
+      'The decapsulation key cannot decapsulate',
+      { cause }
+    );
+  }
+  if (
+    !(secret instanceof Uint8Array) ||
+    secret.byteLength !== ML_KEM_SECRET_BYTES
+  ) {
+    throw new E2eeError(
+      'invalid-argument',
+      'The decapsulation key returned a malformed secret'
+    );
+  }
+  return new Uint8Array(secret);
+}
+
+/**
+ * Signs `message` with an external ML-DSA-65 key under the FIPS 204
+ * `context` string and returns the 3309-byte signature, length-checked like
+ * `ecdsaSign`'s.
+ */
+export async function externalMlDsaSign(
+  key: ExternalMlDsaSigningKey,
+  message: Bytes,
+  context: Bytes
+): Promise<Bytes> {
+  if (!isExternalMlDsaSigningKey(key)) {
+    throw new E2eeError(
+      'invalid-argument',
+      'Expected an external ML-DSA-65 signing key'
+    );
+  }
+  if (!(message instanceof Uint8Array)) {
+    throw new E2eeError('invalid-argument', 'Expected message bytes');
+  }
+  if (
+    !(context instanceof Uint8Array) ||
+    context.byteLength > ML_DSA_MAX_CONTEXT_BYTES
+  ) {
+    throw new E2eeError(
+      'invalid-argument',
+      'Expected an ML-DSA context of at most 255 bytes'
+    );
+  }
+  let signature: Uint8Array;
+  try {
+    signature = await key.sign(
+      new Uint8Array(message),
+      new Uint8Array(context)
+    );
+  } catch (cause) {
+    throw new E2eeError('invalid-argument', 'The signing key cannot sign', {
+      cause
+    });
+  }
+  if (
+    !(signature instanceof Uint8Array) ||
+    signature.byteLength !== ML_DSA_SIGNATURE_BYTES
+  ) {
+    throw new E2eeError(
+      'invalid-argument',
+      'The signing key returned a malformed signature'
+    );
+  }
+  return new Uint8Array(signature);
 }
