@@ -1182,12 +1182,19 @@ async function readOptionalJson(
  * account's copy; an older Worker or a static host reads as no.
  */
 export async function encryptsNewProjects(): Promise<boolean> {
+  const { isPqSwitchedAccount } = await import('./e2ee/pqFloorMarker');
   const decision = await newProjectsDecision();
   // ADR-024 stage (b), enforced here and only here: once this browser
   // knows the account's post-quantum floor, nothing short of a record
   // verified under a post-floor key saying "off" yields plaintext. Unset,
-  // unverified or anything else encrypts (or refuses, above).
-  if (decision.switched && !decision.verifiedOff) return true;
+  // unverified or anything else encrypts (or refuses, above). The floor is
+  // read again after the last await: another tab may have recorded it
+  // while the preference was read, and an "off" then counts only when the
+  // floor was known before the read (so the current key verified it).
+  const switchedNow =
+    decision.switched ||
+    (decision.userId !== null && isPqSwitchedAccount(decision.userId));
+  if (switchedNow && !(decision.switched && decision.verifiedOff)) return true;
   return decision.encrypt;
 }
 
@@ -1200,6 +1207,7 @@ async function newProjectsDecision(): Promise<{
   readonly encrypt: boolean;
   readonly verifiedOff: boolean;
   readonly switched: boolean;
+  readonly userId: string | null;
 }> {
   const [session, config] = await Promise.all([
     readOptionalJson('/api/session'),
@@ -1219,7 +1227,8 @@ async function newProjectsDecision(): Promise<{
   const answer = (encrypt: boolean, verifiedOff = false) => ({
     encrypt,
     verifiedOff,
-    switched
+    switched,
+    userId
   });
   if (config?.defaultOn === true) return answer(true);
   if (config?.enabled !== true || config.projectsEnabled !== true) {
@@ -1279,7 +1288,13 @@ async function newProjectsDecision(): Promise<{
   if (!stored) throw preferenceUnverified();
   const preference = stored.preference as
     { encryptNewProjects?: unknown } | null | undefined;
-  return answer(preference?.encryptNewProjects === true);
+  const encrypt = preference?.encryptNewProjects === true;
+  // Encrypted projects are open, but the session could not be read (a
+  // 503, a dropped request) while its cookie may still work: without the
+  // account there is no pinned opt-in, floor or key to consult, so only
+  // an answer that encrypts stands. Refuse rather than send plaintext.
+  if (!encrypt && userId === null) throw preferenceUnverified();
+  return answer(encrypt);
 }
 
 /**

@@ -128,9 +128,13 @@ function sentPlaintextTo(path: string): boolean {
     );
 }
 
-/** The Worker's config and the account's stored opt-in; anything else via `rest`. */
+/**
+ * The signed-in session, the Worker's config and the account's stored
+ * opt-in; anything else via `rest`.
+ */
 function optIn(encrypt: boolean, rest: () => Response = () => json({}, 404)) {
   vi.mocked(desktopFetch).mockImplementation(async (input) => {
+    if (input === '/api/session') return json({ userId: 'user_1' });
     if (input === '/api/e2ee/config') {
       return json({ enabled: true, projectsEnabled: true });
     }
@@ -773,6 +777,66 @@ describe('a switched account without its keys (ADR-024 stage (b))', () => {
         return json({ enabled: true, projectsEnabled: true });
       if (input === '/api/e2ee/project-preferences')
         return json({ preference: { encryptNewProjects: false } });
+      return json({ project: { projectId: 'proj_plain' } }, 201);
+    });
+    await expect(encryptsNewProjects()).resolves.toBe(true);
+  });
+
+  it.each([
+    ['answers 503', () => new Response('down', { status: 503 })],
+    [
+      'cannot be reached',
+      () => Promise.reject(new TypeError('Failed to fetch'))
+    ]
+  ])(
+    'refuses create, adopt and copy when the session %s, floor or not',
+    async (_label, session) => {
+      // The cookie still works, so a plaintext write would land; without
+      // the session the decision cannot find the account or its floor.
+      floorKnown();
+      vi.mocked(desktopFetch).mockImplementation(async (input) => {
+        if (input === '/api/session') return session();
+        if (input === '/api/e2ee/config')
+          return json({ enabled: true, projectsEnabled: true });
+        if (input === '/api/e2ee/project-preferences')
+          return json({ preference: null });
+        return json({ project: { projectId: 'proj_plain' } }, 201);
+      });
+      const refused = { code: 'E2EE_PREFERENCE_UNVERIFIED' };
+      await expect(encryptsNewProjects()).rejects.toMatchObject(refused);
+      await expect(
+        api.createProject({
+          name: 'Secret',
+          initialDocument: createProjectDocument('Device', 'user_1' as never)
+        })
+      ).rejects.toMatchObject(refused);
+      await expect(
+        api.adoptProject(
+          createProjectDocument('Device', 'user_1' as never),
+          'user_1' as never
+        )
+      ).rejects.toMatchObject(refused);
+      await expect(
+        api.duplicateProject('proj_source', {
+          document: createProjectDocument('Copy', 'user_1' as never)
+        })
+      ).rejects.toMatchObject(refused);
+      expect(sentPlaintextTo('/api/projects')).toBe(false);
+    }
+  );
+
+  it('reads the floor after the preference read, not before it', async () => {
+    // No floor when the decision starts; another tab records it while the
+    // account's stored copy is still on its way.
+    setPqFloorMarkersForTesting(localStoragePqFloorMarkers(null));
+    vi.mocked(desktopFetch).mockImplementation(async (input) => {
+      if (input === '/api/session') return json({ userId: 'user_1' });
+      if (input === '/api/e2ee/config')
+        return json({ enabled: true, projectsEnabled: true });
+      if (input === '/api/e2ee/project-preferences') {
+        floorKnown();
+        return json({ preference: null });
+      }
       return json({ project: { projectId: 'proj_plain' } }, 201);
     });
     await expect(encryptsNewProjects()).resolves.toBe(true);
