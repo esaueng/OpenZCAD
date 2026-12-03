@@ -69,6 +69,10 @@ const INVENTORY: Record<string, typeof PREFIX | readonly Sample[]> = {
   '/api/assistant/status': [['/api/assistant/status', 'read']],
   '/api/auth/config': [['/api/auth/config', 'read']],
   '/api/auth/desktop/approve': [['/api/auth/desktop/approve', 'none']],
+  '/api/auth/desktop/attest': [['/api/auth/desktop/attest', 'none', ['POST']]],
+  '/api/auth/desktop/attest/challenge': [
+    ['/api/auth/desktop/attest/challenge', 'none', ['POST']]
+  ],
   '/api/auth/desktop/config': [['/api/auth/desktop/config', 'read']],
   '/api/auth/desktop/exchange': [['/api/auth/desktop/exchange', 'none']],
   '/api/auth/desktop/logout': [['/api/auth/desktop/logout', 'none']],
