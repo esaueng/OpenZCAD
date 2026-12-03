@@ -538,6 +538,28 @@ describe('commitPqSwitch', () => {
     expect(f.srv.appends).toHaveLength(0);
   });
 
+  it('reports a moved historical wrap as a stale preparation', async () => {
+    const f = await fixture();
+    const api = f.laptop.api;
+    const ctx: E2eeContext = {
+      ...f.laptop,
+      api: {
+        ...api,
+        appendDeviceList: async () => {
+          throw new E2eeApiError(
+            409,
+            'Historical wrap changed.',
+            'E2EE_HISTORICAL_WRAP_CONFLICT'
+          );
+        }
+      }
+    };
+    await expect(commit(f, { ctx })).rejects.toMatchObject({
+      code: 'stale-preparation'
+    });
+    expect(markers.load(USER)).toBeNull();
+  });
+
   it('refuses a second switch', async () => {
     const f = await switched();
     await expect(

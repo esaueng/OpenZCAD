@@ -544,6 +544,8 @@ export type ProjectGroupErrorCode =
    * pending and cannot open the current key (409
    * `E2EE_PQ_UPGRADE_REQUIRED`). Catch-up stops at that epoch, so its
    * keys stay in the device's MLS session until a later upload succeeds.
+   * Also this browser's own refusal to wrap under a key with a Seal 1 copy
+   * or a historical key (`requireEpochWrapKey`).
    */
   | 'account-key-stale'
   | 'no-group'
@@ -556,12 +558,6 @@ export type ProjectGroupErrorCode =
   | 'removed-device'
   /** A reset refused: someone else is in the group, or no confirmation. */
   | 'reset-refused'
-  /**
-   * ADR-024 stage (b), the epoch-wrap fence: the account has switched and
-   * the key at hand has a Seal 1 copy (K₁ or older), or is a historical
-   * key. Nothing is wrapped under it; reload the account and wrap under K₂.
-   */
-  | 'account-key-stale'
   /**
    * A membership change refused before it is sent (slice 5-4): not the
    * owner, not a member, or an ownership transfer.
@@ -625,10 +621,11 @@ function refOf(
 const isApiError = (error: unknown, code: string) =>
   error instanceof E2eeApiError && error.code === code;
 
-/** The Worker's retryable refusals of an epoch's wraps (ADR-024). */
-const isEpochWrapRefusal = (error: unknown) =>
-  isApiError(error, 'E2EE_ACCOUNT_KEY_STALE') ||
-  isApiError(error, 'E2EE_PQ_UPGRADE_REQUIRED');
+/**
+ * The retryable refusals of an epoch's wraps (ADR-024): the Worker's, and
+ * this browser's own refusal to wrap under a key with a Seal 1 copy.
+ */
+const isEpochWrapRefusal = (error: unknown) => retryableWrapRefusal(error);
 
 /**
  * Key epochs whose own wraps the Worker refused (`isEpochWrapRefusal`), by

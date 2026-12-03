@@ -1301,6 +1301,14 @@ export async function commitPqSwitch(
           response = await ctx.api.appendDeviceList(staged.request);
           break;
         } catch (error) {
+          if (apiCode(error) === HISTORICAL_WRAP_CONFLICT_CODE) {
+            // A retained K₁ record moved: the account changed under the
+            // preparation (a rotation or a removed credential).
+            throw new PqSwitchError(
+              'stale-preparation',
+              'Your account changed while switching. Prepare again.'
+            );
+          }
           if (apiCode(error) !== CONTACTS_CONFLICT_CODE) throw error;
           if (attempt >= attempts) {
             throw new PqSwitchError(
