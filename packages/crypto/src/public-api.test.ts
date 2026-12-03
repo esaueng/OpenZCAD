@@ -81,10 +81,25 @@ it('keeps Seal 2, hybrid signatures, ML-KEM, ML-DSA and the post-quantum account
     'verifyPqPublicKeyRecord',
     'verifyRevocationCutoffsForFloor'
   ];
+  // Stage (b) formats on top of them (ADR-024, Per-account switch).
+  const switchNames = [
+    'checkHistoricalAccountKey',
+    'wrapUnlockTargetKeyV2',
+    'unwrapUnlockTargetKeyV2',
+    'contactsFloorOf',
+    'contactsFloorEntryCount',
+    'signContactsEntryHybrid',
+    'signSealedContactsRecordHybrid',
+    'sealContactsEntriesHybrid',
+    'verifyContactsListHybrid',
+    'verifySealedContactsChainHybrid',
+    'verifySealedContactsListHybrid'
+  ];
   const postQuantumNames = [
     ...seal2Names,
     ...hybridSignatureNames,
-    ...accountRecordNames
+    ...accountRecordNames,
+    ...switchNames
   ];
   expect(Object.keys(postQuantum).sort()).toEqual(postQuantumNames.sort());
   for (const name of postQuantumNames)
@@ -109,7 +124,7 @@ it('keeps Seal 2, hybrid signatures, ML-KEM, ML-DSA and the post-quantum account
   expect(
     readFileSync(new URL('./index.ts', import.meta.url), 'utf8')
   ).not.toMatch(
-    /ml-kem|ml-dsa|hybrid-signature|post-quantum|sealKeyV2|devices-pq/
+    /ml-kem|ml-dsa|hybrid-signature|post-quantum|sealKeyV2|contacts-hybrid|pq-account|devices-pq/
   );
   // devices.ts is in the index, so it must not reach ML-DSA either: the
   // version 4 formats live in devices-pq.ts.
@@ -118,6 +133,39 @@ it('keeps Seal 2, hybrid signatures, ML-KEM, ML-DSA and the post-quantum account
   ).not.toMatch(
     /from '\.\/(ml-kem|ml-dsa|hybrid-signature|devices-pq|seal-v2)'/
   );
+});
+
+it('never reaches ML-KEM or ML-DSA from the index, through any module', () => {
+  // The index's modules (contacts, wrap and the rest) gained stage (b)
+  // hooks; the hybrid code itself must stay behind the post-quantum entry.
+  const seen = new Set<string>();
+  const queue = ['index'];
+  while (queue.length > 0) {
+    const name = queue.pop()!;
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const source = readFileSync(
+      new URL(`./${name}.ts`, import.meta.url),
+      'utf8'
+    );
+    for (const [, target] of source.matchAll(/from '\.\/([^']+)'/g)) {
+      queue.push(target!);
+    }
+  }
+  for (const excluded of [
+    'ml-kem',
+    'ml-dsa',
+    'hybrid-signature',
+    'seal-v2',
+    'contacts-hybrid',
+    'pq-account',
+    'devices-pq',
+    'post-quantum'
+  ]) {
+    expect(seen, excluded).not.toContain(excluded);
+  }
+  expect(seen).toContain('contacts');
+  expect(seen).toContain('wrap');
 });
 
 it('resolves the post-quantum entry by package name everywhere', () => {

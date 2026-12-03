@@ -105,6 +105,17 @@ export type WrapContext =
     }
   | {
       /**
+       * The identity's 32-byte ML-DSA-65 seed (ADR-024, Per-account switch
+       * and the PQ floor), sealed with Seal 2 only, to the recovery-key or a
+       * passkey target only; Seal 1 and the symmetric wraps refuse it.
+       */
+      readonly purpose: 'identity-pq-key';
+      readonly userId: string;
+      readonly method: IdentityUnlockMethod;
+      readonly unlockId: string;
+    }
+  | {
+      /**
        * The private half (PKCS #8) of an unlock method's ECDH target, under
        * that method's secret: the recovery key or a passkey PRF output. The
        * identity key hash binds the target to the identity it was made for,
@@ -116,6 +127,29 @@ export type WrapContext =
       readonly unlockId: string;
       /** Lowercase hex `publicKeyHash` of the identity public key. */
       readonly identityKeyHash: string;
+    }
+  | {
+      /**
+       * Version 2 (ADR-024, Anti-downgrade): a migrated target's private
+       * halves, its ML-KEM-768 seed and its ECDH PKCS #8 key
+       * (`wrapUnlockTargetKeyV2`), under the method's secret. Beyond
+       * version 1 it binds the account's PQ floor entry and the identity's
+       * ML-DSA key, so a target opens only with the floor it was made after.
+       */
+      readonly purpose: 'unlock-target-key';
+      readonly version: 2;
+      readonly userId: string;
+      readonly method: IdentityUnlockMethod;
+      readonly unlockId: string;
+      /** Lowercase hex `publicKeyHash` of the identity public key. */
+      readonly identityKeyHash: string;
+      /**
+       * Lowercase hex SHA-256 hash of the identity's ML-DSA-65 public key,
+       * as the floor entry certifies it.
+       */
+      readonly identityMlDsaKeyHash: string;
+      /** Lowercase hex `deviceListEntryHash` of the PQ floor entry. */
+      readonly floorEntryHash: string;
     }
   | {
       /** The encryption private key (PKCS #8) under the account key. */
@@ -249,14 +283,30 @@ export type SealContext =
   | Extract<WrapContext, { purpose: 'identity-key' }>
   | Extract<WrapContext, { purpose: 'project-key' }>;
 
+/**
+ * What Seal 2 seals: every Seal 1 purpose, and the identity's ML-DSA-65
+ * seed (`identity-pq-key`), which only Seal 2 carries.
+ */
+export type SealV2Context =
+  SealContext | Extract<WrapContext, { purpose: 'identity-pq-key' }>;
+
 const SEAL_PURPOSES: readonly WrapPurpose[] = [
   'account-key',
   'identity-key',
   'project-key'
 ];
 
-/** @internal Shared with Seal 2 (`seal-v2.ts`). */
+/** Purposes only Seal 2 carries: never Seal 1, never a symmetric wrap. */
+const SEAL_V2_ONLY_PURPOSES: readonly WrapPurpose[] = ['identity-pq-key'];
+
+/** @internal Seal 1's purposes. */
 export function checkSealContext(context: WrapContext): void {
+  if (SEAL_V2_ONLY_PURPOSES.includes(context?.purpose)) {
+    throw new E2eeError(
+      'invalid-argument',
+      `An ${context.purpose} is sealed only with Seal 2`
+    );
+  }
   if (!SEAL_PURPOSES.includes(context?.purpose)) {
     throw new E2eeError(
       'invalid-argument',
@@ -265,7 +315,29 @@ export function checkSealContext(context: WrapContext): void {
   }
 }
 
-type FieldRule = 'string' | 'uint' | readonly string[];
+/** @internal Seal 2's purposes (`seal-v2.ts`). */
+export function checkSealV2Context(context: WrapContext): void {
+  if (SEAL_V2_ONLY_PURPOSES.includes(context?.purpose)) return;
+  checkSealContext(context);
+}
+
+/** Refuses a seal-only purpose in a symmetric wrap. */
+function checkWrapContext(context: WrapContext): void {
+  if (SEAL_V2_ONLY_PURPOSES.includes(context.purpose)) {
+    throw new E2eeError(
+      'invalid-argument',
+      `An ${context.purpose} is only ever sealed, never wrapped`
+    );
+  }
+}
+
+/**
+ * `string`: 1..256 UTF-8 bytes; `uint`: a u32; `hash`: 64 lowercase hex
+ * digits (a SHA-256 hash), encoded as a string; `{ exactly }`: that u32;
+ * an array: one of its strings.
+ */
+type FieldRule =
+  'string' | 'uint' | 'hash' | { readonly exactly: number } | readonly string[];
 
 const CONTEXT_FIELDS: Record<WrapPurpose, Record<string, FieldRule>> = {
   'account-key': {
@@ -279,6 +351,11 @@ const CONTEXT_FIELDS: Record<WrapPurpose, Record<string, FieldRule>> = {
     unlockId: 'string'
   },
   'encryption-private-key': { userId: 'string', keyId: 'string' },
+  'identity-pq-key': {
+    userId: 'string',
+    method: IDENTITY_UNLOCK_METHODS,
+    unlockId: 'string'
+  },
   'unlock-target-key': {
     userId: 'string',
     method: IDENTITY_UNLOCK_METHODS,
@@ -318,7 +395,34 @@ const CONTEXT_FIELDS: Record<WrapPurpose, Record<string, FieldRule>> = {
   }
 };
 
+/**
+ * Later versions of a purpose's context, chosen by its `version` field: a
+ * context without one is version 1, encoded exactly as before.
+ */
+const VERSIONED_CONTEXT_FIELDS: Partial<
+  Record<WrapPurpose, Record<string, FieldRule>>
+> = {
+  'unlock-target-key': {
+    version: { exactly: 2 },
+    userId: 'string',
+    method: IDENTITY_UNLOCK_METHODS,
+    unlockId: 'string',
+    identityKeyHash: 'hash',
+    identityMlDsaKeyHash: 'hash',
+    floorEntryHash: 'hash'
+  }
+};
+
+/** @internal Whether a context is `unlock-target-key` version 2. */
+export function isUnlockTargetKeyV2(context: WrapContext): boolean {
+  return (
+    context?.purpose === 'unlock-target-key' &&
+    Object.hasOwn(context, 'version')
+  );
+}
+
 const MAX_CONTEXT_STRING = 256;
+const HEX_HASH = /^[0-9a-f]{64}$/;
 
 /**
  * Canonical bytes of a context: fields sorted by name, each as
@@ -327,12 +431,14 @@ const MAX_CONTEXT_STRING = 256;
  */
 export function encodeWrapContext(context: WrapContext): Bytes {
   const purpose = (context as { purpose?: unknown } | null)?.purpose;
-  const fields =
-    typeof purpose === 'string' && Object.hasOwn(CONTEXT_FIELDS, purpose)
-      ? CONTEXT_FIELDS[purpose as WrapPurpose]
-      : undefined;
-  if (!fields) throw new E2eeError('invalid-argument', 'Unknown wrap purpose');
+  const known =
+    typeof purpose === 'string' && Object.hasOwn(CONTEXT_FIELDS, purpose);
+  if (!known) throw new E2eeError('invalid-argument', 'Unknown wrap purpose');
   const record = context as unknown as Record<string, unknown>;
+  const versioned = Object.hasOwn(record, 'version')
+    ? VERSIONED_CONTEXT_FIELDS[purpose as WrapPurpose]
+    : undefined;
+  const fields = versioned ?? CONTEXT_FIELDS[purpose as WrapPurpose];
   const names = Object.keys(record).sort();
   const expected = ['purpose', ...Object.keys(fields)].sort();
   if (
@@ -349,9 +455,15 @@ export function encodeWrapContext(context: WrapContext): Bytes {
     const value = record[name];
     const rule = name === 'purpose' ? 'string' : fields[name]!;
     writer.u8(name.length).bytes(utf8(name));
-    if (rule === 'uint') {
+    if (rule === 'uint' || (typeof rule === 'object' && 'exactly' in rule)) {
       if (!isUint(value, 0xffffffff)) {
         throw new E2eeError('invalid-argument', `${name} must be a u32`);
+      }
+      if (rule !== 'uint' && value !== rule.exactly) {
+        throw new E2eeError(
+          'invalid-argument',
+          `A ${context.purpose} context's ${name} must be ${rule.exactly}`
+        );
       }
       writer.u8(2).u64(value);
       continue;
@@ -361,7 +473,8 @@ export function encodeWrapContext(context: WrapContext): Bytes {
       text === null ||
       text.byteLength === 0 ||
       text.byteLength > MAX_CONTEXT_STRING ||
-      (Array.isArray(rule) && !rule.includes(value))
+      (Array.isArray(rule) && !rule.includes(value)) ||
+      (rule === 'hash' && !HEX_HASH.test(value as string))
     ) {
       throw new E2eeError(
         'invalid-argument',
@@ -386,8 +499,22 @@ export function encodeWrapContext(context: WrapContext): Bytes {
 /** @internal */
 export const MAX_PRIVATE_KEY_BYTES = 4096;
 
-/** Smallest and largest secret a purpose wraps: a PKCS#8 key or 32 bytes. */
+/**
+ * The 64-byte ML-KEM-768 seed an `unlock-target-key` version 2 wrap
+ * carries before its PKCS #8 key; `ML_KEM_768_SEED_BYTES`, repeated here so
+ * this module never imports the ML-KEM implementation.
+ */
+const UNLOCK_TARGET_V2_SEED_BYTES = 64;
+
+/**
+ * Smallest and largest secret a purpose wraps: a PKCS#8 key (after a
+ * 64-byte ML-KEM seed for `unlock-target-key` version 2) or 32 bytes (a
+ * symmetric key, or the ML-DSA-65 seed of `identity-pq-key`).
+ */
 function secretBounds(context: WrapContext): [min: number, max: number] {
+  if (isUnlockTargetKeyV2(context)) {
+    return [UNLOCK_TARGET_V2_SEED_BYTES + 1, MAX_PRIVATE_KEY_BYTES];
+  }
   return PRIVATE_KEY_PURPOSES.includes(context.purpose)
     ? [1, MAX_PRIVATE_KEY_BYTES]
     : [KEY_BYTES, KEY_BYTES];
@@ -404,7 +531,7 @@ export function checkSecretLength(
       'invalid-argument',
       min === max
         ? 'Wrapped keys must be 32 bytes'
-        : `Private key bytes must be 1..${MAX_PRIVATE_KEY_BYTES} bytes`
+        : `Private key bytes must be ${min}..${MAX_PRIVATE_KEY_BYTES} bytes`
     );
   }
 }
@@ -502,6 +629,7 @@ export async function wrapKeyWith(
   kek = snapshotKek(kek);
   context = snapshotContext(context);
   const encodedContext = encodeWrapContext(context);
+  checkWrapContext(context);
   secret = snapshotBytes(secret, 'Secret', MAX_PRIVATE_KEY_BYTES);
   checkSecretLength(secret, context);
   if (!isPrivateKeyPurpose(context.purpose)) {
@@ -593,6 +721,7 @@ export async function unwrapKey(
   kek = snapshotKek(kek);
   context = snapshotContext(context);
   const encodedContext = encodeWrapContext(context);
+  checkWrapContext(context);
   wrapped = snapshotBytes(
     wrapped,
     'Wrapped key',

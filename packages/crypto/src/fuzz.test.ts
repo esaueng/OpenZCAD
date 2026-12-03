@@ -101,6 +101,12 @@ import {
   verifyPqPublicKeyRecord,
   type PqDeviceListEntry
 } from './devices-pq';
+import {
+  contactsFloorOf,
+  signContactsEntryHybrid,
+  verifyContactsListHybrid
+} from './contacts-hybrid';
+import { unwrapUnlockTargetKeyV2, wrapUnlockTargetKeyV2 } from './pq-account';
 import { generateMlDsa65KeyPair } from './ml-dsa';
 import { generateMlKem768KeyPair } from './ml-kem';
 import { openSealedKeyV2, sealKeyV2 } from './seal-v2';
@@ -725,6 +731,121 @@ describe('hybrid signature fuzzing', () => {
           mutate(seed, signature)
         )
       );
+    }
+  });
+});
+
+describe('post-quantum floor fuzzing', () => {
+  it('hybrid contacts lists only throw E2eeError and never verify once a post-floor entry is altered', async () => {
+    const ecdsa = await generateSigningKeyPair(false);
+    const mlDsa = await generateMlDsa65KeyPair();
+    const keys = {
+      ecdsaPublicKey: await exportPublicKey(ecdsa.publicKey),
+      mlDsaPublicKey: mlDsa.publicKey
+    };
+    const first = await signContactsEntry(
+      ecdsa.privateKey,
+      nextContactsEntry(null, 'u1', {
+        issuedAt: 1,
+        action: 'verify',
+        contactUserId: 'u2',
+        identityKeyHash: patternBytes(32, 1),
+        deviceListHead: { sequence: 3, entryHash: patternBytes(32, 2) }
+      })
+    );
+    const list = await verifyContactsList(keys.ecdsaPublicKey, [first]);
+    const floor = contactsFloorOf(list);
+    const second = await signContactsEntryHybrid(
+      { ecdsaPrivateKey: ecdsa.privateKey, mlDsaSeed: mlDsa.seed },
+      nextContactsEntry(list, 'u1', {
+        issuedAt: 2,
+        action: 'untrust',
+        contactUserId: 'u2',
+        identityKeyHash: patternBytes(32, 1),
+        deviceListHead: null
+      })
+    );
+    const outcomes = new Map<string, number>();
+    for (let seed = 1; seed <= 150; seed += 1) {
+      for (const chain of [
+        [
+          first,
+          { ...second, entry: mutate(seed, new Uint8Array(second.entry)) }
+        ],
+        [
+          first,
+          {
+            ...second,
+            signature: mutate(seed, new Uint8Array(second.signature))
+          }
+        ],
+        [
+          {
+            ...first,
+            signature: mutate(seed, new Uint8Array(first.signature))
+          },
+          second
+        ]
+      ]) {
+        const altered =
+          !equalBytes(chain[0]!.signature, first.signature) ||
+          !equalBytes(chain[1]!.entry, second.entry) ||
+          !equalBytes(chain[1]!.signature, second.signature);
+        const outcome = await onlyTypedErrors(() =>
+          verifyContactsListHybrid(keys, chain, { floor })
+        );
+        if (altered) expect(outcome).not.toBe('ok');
+        outcomes.set(outcome, (outcomes.get(outcome) ?? 0) + 1);
+      }
+    }
+    for (const code of ['malformed', 'authentication-failed']) {
+      expect(outcomes.get(code) ?? 0).toBeGreaterThan(0);
+    }
+  });
+
+  it('unlock-target-key version 2 and identity-pq-key records only throw E2eeError', async () => {
+    const secret = patternBytes(32, 0x44);
+    const context = {
+      purpose: 'unlock-target-key',
+      version: 2,
+      userId: 'u1',
+      method: 'recovery-key',
+      unlockId: 'rk',
+      identityKeyHash: '11'.repeat(32),
+      identityMlDsaKeyHash: '22'.repeat(32),
+      floorEntryHash: '33'.repeat(32)
+    } as const;
+    const wrapped = await wrapUnlockTargetKeyV2(
+      secret,
+      { ecdhPrivateKey: patternBytes(138), mlKemSeed: patternBytes(64, 9) },
+      context
+    );
+    const ecdh = await generateEncryptionKeyPair();
+    const mlKem = await generateMlKem768KeyPair();
+    const recipient = {
+      ecdhPrivateKey: ecdh.privateKey,
+      ecdhPublicKey: ecdh.publicKey,
+      mlKemSeed: mlKem.seed,
+      mlKemPublicKey: mlKem.publicKey
+    };
+    const pqContext = {
+      purpose: 'identity-pq-key',
+      userId: 'u1',
+      method: 'passkey-prf',
+      unlockId: 'pk'
+    } as const;
+    const sealed = await sealKeyV2(recipient, patternBytes(32, 5), pqContext);
+    for (let seed = 1; seed <= 150; seed += 1) {
+      const badWrap = mutate(seed, wrapped);
+      const outcome = await onlyTypedErrors(() =>
+        unwrapUnlockTargetKeyV2(secret, badWrap, context)
+      );
+      if (!equalBytes(badWrap, wrapped)) expect(outcome).not.toBe('ok');
+      const badSeal = mutate(seed, sealed);
+      const opened = await onlyTypedErrors(() =>
+        openSealedKeyV2(recipient, badSeal, pqContext)
+      );
+      if (!equalBytes(badSeal, sealed)) expect(opened).not.toBe('ok');
     }
   });
 });

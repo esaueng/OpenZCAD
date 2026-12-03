@@ -484,7 +484,8 @@ function applyEntry(
   }
 }
 
-function checkPin(pin: ContactsListPin): void {
+/** @internal */
+export function checkPin(pin: ContactsListPin): void {
   if (
     pin === null ||
     typeof pin !== 'object' ||
@@ -526,25 +527,87 @@ export async function verifyContactsList(
   // Copy the chain before the first await, so a caller editing it
   // meanwhile cannot change what is verified.
   const captured = captureChain(chain);
-  const signaturesFrom = options.signaturesFrom ?? 0;
+  const signaturesFrom = checkSignaturesFrom(options.signaturesFrom);
+  const pin = options.pin;
+  if (pin !== undefined) checkPin(pin);
+  const check = await versionOneCheck(identityPublicKey);
+  return verifyContactsListUnder(check, captured, signaturesFrom, pin, null);
+}
+
+/** @internal The statement kinds of a contacts list. */
+export type ContactsStatementKind = 'contacts list' | 'sealed contacts list';
+
+/**
+ * @internal How a contacts chain's signatures are checked: version 1 under
+ * the identity key (`versionOneCheck`), or by the post-quantum floor in
+ * `contacts-hybrid.ts`.
+ */
+export interface ContactsSignatureCheck {
+  /** The identity's raw P-256 public key. */
+  readonly identityKey: Bytes;
+  /**
+   * The signature rule for the chain's entry or record at `index`, without
+   * cryptography: it runs for every entry, those before `signaturesFrom`
+   * included, and throws for a signature version not accepted there.
+   */
+  admit(kind: ContactsStatementKind, index: number, signature: Bytes): void;
+  /** Whether `signature` signs `statement`, the entry or record at `index`. */
+  verify(
+    kind: ContactsStatementKind,
+    index: number,
+    statement: Bytes,
+    signature: Bytes
+  ): Promise<boolean>;
+}
+
+/** Version 1 signatures under the identity key, as before the floor. */
+async function versionOneCheck(
+  identityPublicKey: Uint8Array | CryptoKey
+): Promise<ContactsSignatureCheck> {
+  const { key, raw } = await verifyingKey(identityPublicKey);
+  return {
+    identityKey: raw,
+    admit: () => {},
+    verify: (kind, _index, statement, signature) =>
+      statementValid(key, kind, statement, signature)
+  };
+}
+
+/** @internal */
+export function checkSignaturesFrom(value: number | undefined): number {
+  const signaturesFrom = value ?? 0;
   if (!isUint(signaturesFrom, MAX_CONTACTS_ENTRIES)) {
     throw new E2eeError('invalid-argument', 'signaturesFrom is not an index');
   }
-  const pin = options.pin;
-  if (pin !== undefined) checkPin(pin);
-  const { key, raw: identityKey } = await verifyingKey(identityPublicKey);
+  return signaturesFrom;
+}
+
+/**
+ * @internal `verifyContactsList` under `check`, over a captured chain; with
+ * a floor, the list must contain the inner head the floor names.
+ */
+export async function verifyContactsListUnder(
+  check: ContactsSignatureCheck,
+  captured: readonly SignedContactsEntry[],
+  signaturesFrom: number,
+  pin: ContactsListPin | undefined,
+  floor: ContactsFloor | null
+): Promise<VerifiedContactsList> {
+  const identityKey = check.identityKey;
   const identityKeyHash = await publicKeyHash(identityKey);
   checkPinnedIdentity(pin, identityKeyHash);
   const decoded: DecodedEntry[] = [];
   for (const [index, signed] of captured.entries()) {
     const entry = decodeContactsEntry(signed.entry);
+    const signature = asBytes(signed.signature);
+    check.admit('contacts list', index, signature);
     if (
       index >= signaturesFrom &&
-      !(await statementValid(
-        key,
+      !(await check.verify(
         'contacts list',
-        signed.entry,
-        signed.signature
+        index,
+        asBytes(signed.entry),
+        signature
       ))
     ) {
       throw new E2eeError(
@@ -554,7 +617,7 @@ export async function verifyContactsList(
     }
     decoded.push({ bytes: signed.entry, entry });
   }
-  return checkEntries(identityKey, identityKeyHash, decoded, pin, null);
+  return checkEntries(identityKey, identityKeyHash, decoded, pin, null, floor);
 }
 
 function checkPinnedIdentity(
@@ -585,7 +648,8 @@ async function checkEntries(
   identityKeyHash: Bytes,
   decoded: readonly DecodedEntry[],
   pin: ContactsListPin | undefined,
-  sealed: SealedContactsHead | null
+  sealed: SealedContactsHead | null,
+  floor: ContactsFloor | null
 ): Promise<VerifiedContactsList> {
   const entries: { entry: ContactsEntry; hash: Bytes }[] = [];
   const contacts = new Map<string, ContactRecord>();
@@ -622,6 +686,14 @@ async function checkEntries(
       );
     }
   }
+  if (floor?.head) {
+    const named = entries[floor.head.sequence];
+    if (!named || !equalBytes(named.hash, floor.head.innerEntryHash)) {
+      broken(
+        'Contacts list does not contain the head its post-quantum floor names: rolled back or forked'
+      );
+    }
+  }
   return {
     userId: last.entry.userId,
     identityKey,
@@ -637,6 +709,28 @@ async function checkEntries(
     },
     sealed
   };
+}
+
+/**
+ * The contacts head an account's post-quantum floor entry names (ADR-024,
+ * Per-account switch and the PQ floor): the **inner** entry chain's head at
+ * the switch, by sequence and `contactsEntryHash`, never a sealed record's
+ * hash, so a reseal keeps it valid.
+ */
+export interface ContactsFloorHead {
+  readonly sequence: number;
+  /** `contactsEntryHash` of that entry. */
+  readonly innerEntryHash: Uint8Array;
+}
+
+/**
+ * Where an account's PQ floor puts its contacts list. Entries up to and
+ * including `head` may carry version 1 signatures; every later entry must
+ * be hybrid. `head` is null when the account had no contacts list at the
+ * floor: then every entry, from the first, must be hybrid.
+ */
+export interface ContactsFloor {
+  readonly head: ContactsFloorHead | null;
 }
 
 /**
@@ -980,12 +1074,27 @@ export async function signSealedContactsRecord(
 export async function sealContactsEntries(
   identityPrivateKey: SigningPrivateKey,
   accountKey: Uint8Array,
-  input: {
-    readonly userId: string;
-    readonly accountKeySequence: number;
-    readonly previous: SealedContactsHead | null;
-    readonly entries: readonly ContactsEntry[];
-  }
+  input: SealContactsEntriesInput
+): Promise<SignedContactsEntry[]> {
+  return sealContactsEntriesUnder(
+    (record) => signSealedContactsRecord(identityPrivateKey, record),
+    accountKey,
+    input
+  );
+}
+
+export interface SealContactsEntriesInput {
+  readonly userId: string;
+  readonly accountKeySequence: number;
+  readonly previous: SealedContactsHead | null;
+  readonly entries: readonly ContactsEntry[];
+}
+
+/** @internal `sealContactsEntries` with any record signature. */
+export async function sealContactsEntriesUnder(
+  sign: (record: Bytes) => Promise<SignedContactsEntry>,
+  accountKey: Uint8Array,
+  input: SealContactsEntriesInput
 ): Promise<SignedContactsEntry[]> {
   const signed: SignedContactsEntry[] = [];
   let previous = input.previous;
@@ -996,7 +1105,7 @@ export async function sealContactsEntries(
       previous,
       entry
     });
-    signed.push(await signSealedContactsRecord(identityPrivateKey, record));
+    signed.push(await sign(record));
     previous = {
       sequence: entry.sequence,
       recordHash: await sealedContactsRecordHash(record),
@@ -1016,7 +1125,8 @@ export interface VerifiedSealedContactsChain {
   readonly head: SealedContactsHead;
 }
 
-function captureChain(
+/** @internal Copies a chain before the first await. */
+export function captureChain(
   chain: readonly SignedContactsEntry[]
 ): SignedContactsEntry[] {
   if (!Array.isArray(chain) || chain.length === 0) {
@@ -1057,22 +1167,35 @@ export async function verifySealedContactsChain(
   options: Pick<VerifyContactsListOptions, 'signaturesFrom'> = {}
 ): Promise<VerifiedSealedContactsChain> {
   const captured = captureChain(chain);
-  const signaturesFrom = options.signaturesFrom ?? 0;
-  if (!isUint(signaturesFrom, MAX_CONTACTS_ENTRIES)) {
-    throw new E2eeError('invalid-argument', 'signaturesFrom is not an index');
-  }
-  const { key, raw: identityKey } = await verifyingKey(identityPublicKey);
+  const signaturesFrom = checkSignaturesFrom(options.signaturesFrom);
+  const check = await versionOneCheck(identityPublicKey);
+  return verifySealedContactsChainUnder(check, captured, signaturesFrom, null);
+}
+
+/**
+ * @internal `verifySealedContactsChain` under `check`, over a captured
+ * chain; with a floor, the chain must reach the sequence its head names.
+ */
+export async function verifySealedContactsChainUnder(
+  check: ContactsSignatureCheck,
+  captured: readonly SignedContactsEntry[],
+  signaturesFrom: number,
+  floor: ContactsFloor | null
+): Promise<VerifiedSealedContactsChain> {
+  const identityKey = check.identityKey;
   const identityKeyHash = await publicKeyHash(identityKey);
   const records: { header: SealedContactsHeader; hash: Bytes }[] = [];
   for (const [index, signed] of captured.entries()) {
     const header = readSealedContactsHeader(signed.entry);
+    const signature = asBytes(signed.signature);
+    check.admit('sealed contacts list', index, signature);
     if (
       index >= signaturesFrom &&
-      !(await statementValid(
-        key,
+      !(await check.verify(
         'sealed contacts list',
-        signed.entry,
-        signed.signature
+        index,
+        asBytes(signed.entry),
+        signature
       ))
     ) {
       throw new E2eeError(
@@ -1097,6 +1220,11 @@ export async function verifySealedContactsChain(
     });
   }
   const last = records.at(-1)!;
+  if (floor?.head && last.header.sequence < floor.head.sequence) {
+    broken(
+      'Sealed contacts list ends before the head its post-quantum floor names: rolled back'
+    );
+  }
   return {
     identityKey,
     identityKeyHash,
@@ -1136,7 +1264,19 @@ export async function verifySealedContactsList(
   const pin = options.pin;
   if (pin !== undefined) checkPin(pin);
   const captured = captureChain(chain);
-  const outer = await verifySealedContactsChain(identityPublicKey, captured);
+  const check = await versionOneCheck(identityPublicKey);
+  return verifySealedContactsListUnder(check, captured, options, pin, null);
+}
+
+/** @internal `verifySealedContactsList` under `check`, with an optional floor. */
+export async function verifySealedContactsListUnder(
+  check: ContactsSignatureCheck,
+  captured: readonly SignedContactsEntry[],
+  options: Omit<VerifySealedContactsListOptions, 'pin'>,
+  pin: ContactsListPin | undefined,
+  floor: ContactsFloor | null
+): Promise<VerifiedContactsList> {
+  const outer = await verifySealedContactsChainUnder(check, captured, 0, floor);
   checkPinnedIdentity(pin, outer.identityKeyHash);
   const keys = new Map<number, CryptoKey>();
   const decoded: DecodedEntry[] = [];
@@ -1164,6 +1304,7 @@ export async function verifySealedContactsList(
     outer.identityKeyHash,
     decoded,
     pin,
-    outer.head
+    outer.head,
+    floor
   );
 }

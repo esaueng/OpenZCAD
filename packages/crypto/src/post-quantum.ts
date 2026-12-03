@@ -3,7 +3,9 @@
  * keys, hybrid signatures and their ML-DSA-65 keys, and the stage (b)
  * account records built on them (device-list version 4 and the PQ floor,
  * post-quantum key records and announcements, and the hybrid identity
- * transition, device approval grant and revocation cutoffs). A separate entry,
+ * transition, device approval grant and revocation cutoffs, hybrid contacts
+ * lists, the `unlock-target-key` version 2 wrap and the historical
+ * account-key check). A separate entry,
  * not the package index, because no application code writes Seal 2 or a
  * hybrid signature yet and the web app imports the index as a whole
  * namespace in places, which would bundle the ML-KEM and ML-DSA
@@ -95,3 +97,24 @@ export {
   type VerifiedPqDeviceList,
   type VerifyPqDeviceListOptions
 } from './devices-pq';
+export type { SealV2Context } from './wrap';
+export {
+  checkHistoricalAccountKey,
+  unwrapUnlockTargetKeyV2,
+  wrapUnlockTargetKeyV2,
+  type UnlockTargetKeyV2Context,
+  type UnlockTargetPrivateKeysV2
+} from './pq-account';
+export type { ContactsFloor, ContactsFloorHead } from './contacts';
+export {
+  contactsFloorEntryCount,
+  contactsFloorOf,
+  sealContactsEntriesHybrid,
+  signContactsEntryHybrid,
+  signSealedContactsRecordHybrid,
+  verifyContactsListHybrid,
+  verifySealedContactsChainHybrid,
+  verifySealedContactsListHybrid,
+  type VerifyContactsListHybridOptions,
+  type VerifySealedContactsListHybridOptions
+} from './contacts-hybrid';
