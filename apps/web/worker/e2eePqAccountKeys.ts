@@ -141,6 +141,37 @@ export async function accountPastFloor(
   );
 }
 
+/**
+ * Whether a switched account may not store a new plaintext project (#2618):
+ * it has a floor in some generation, and its stored "Encrypt new projects"
+ * record is not an "off" stored at or after the first floor.
+ *
+ * The Worker cannot verify the record's MAC, so the time it was stored
+ * stands in for the key that MAC'd it: the switch MACs the record again
+ * under K₂ right after the floor (`resealProjectPreference`), and an "off"
+ * stored before the floor is one only K₁ vouches for, which the browser
+ * itself reads as unverified and encrypts. An unset record encrypts after
+ * the floor too. False for every classical account. Both tables predate
+ * migration 0031; callers check `isE2eeProjectPreferenceStorageReady`.
+ */
+export async function plaintextProjectsClosedByFloor(
+  db: D1Database,
+  userId: string
+): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `SELECT
+         (SELECT MIN(created_at) FROM e2ee_device_list_entries
+          WHERE user_id = ?1 AND substr(entry, 1, 5) = ?2) AS floor_at,
+         (SELECT updated_at FROM e2ee_project_preferences
+          WHERE user_id = ?1 AND encrypt_new_projects = 0) AS off_at`
+    )
+    .bind(userId, PQ_DEVICE_LIST_ENTRY_PREFIX)
+    .first<{ floor_at: string | null; off_at: string | null }>();
+  if (!row?.floor_at) return false;
+  return row.off_at === null || row.off_at < row.floor_at;
+}
+
 // --- Seal 2 deliveries -----------------------------------------------------
 
 const P256_POINT_BYTES = 65;

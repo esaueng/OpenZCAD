@@ -26,8 +26,10 @@ import { withEncryptedProjectInfo } from './e2eeProjectDocuments';
 import { withProjectSharing } from './projectSharingListing';
 import {
   accountRequiresEncryptedLibrary,
-  accountRequiresEncryptedProjects
+  accountRequiresEncryptedProjects,
+  isE2eeProjectPreferenceStorageReady
 } from './e2eeProjectPreferences';
+import { plaintextProjectsClosedByFloor } from './e2eePqAccountKeys';
 import {
   isE2eeAssistantConsentStorageReady,
   liveAssistantConsent
@@ -315,6 +317,7 @@ import {
   assistantConsentRoute,
   type AssistantConsentVersion,
   E2EE_DEFAULT_ON_CODE,
+  E2EE_PQ_ENCRYPTION_REQUIRED_CODE,
   PROJECT_SHELF_STATE_SEALED_CODE,
   E2EE_MIGRATION_CODES,
   ASSISTANT_DATA_CONSENT_REQUIRED_CODE,
@@ -969,6 +972,13 @@ function emailDeliveryErrorCode(error: unknown): string {
  *
  * ADR-024 slice 8-1: where encryption is the default (`isE2eeDefaultOn`),
  * none is stored whatever the account's preference.
+ *
+ * ADR-024 stage (b), #2618: none is stored for an account past its
+ * post-quantum floor either, unless its "off" was stored after the floor
+ * (`plaintextProjectsClosedByFloor`), whatever the rollout flags say now: a
+ * browser that could not read the session or the config, or decided before
+ * another tab recorded the floor, would otherwise send plaintext. Classical
+ * accounts are untouched.
  */
 async function assertPlaintextCreationAllowed(
   env: Env,
@@ -984,6 +994,17 @@ async function assertPlaintextCreationAllowed(
     (await accountRequiresEncryptedProjects(env.DB, session.userId))
   ) {
     throw new EncryptedProjectsRequiredError();
+  }
+  if (
+    env.DB &&
+    (await isE2eeProjectPreferenceStorageReady(env.DB)) &&
+    (await plaintextProjectsClosedByFloor(env.DB, session.userId))
+  ) {
+    throw new SharingRequestError(
+      409,
+      E2EE_PQ_ENCRYPTION_REQUIRED_CODE,
+      'This account uses post-quantum end-to-end encryption, so new projects are encrypted. Nothing was stored. Unlock encryption in Settings › Encryption and try again.'
+    );
   }
 }
 
