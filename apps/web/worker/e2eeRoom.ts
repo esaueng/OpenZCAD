@@ -32,7 +32,10 @@ import { RouteError, requireEncryptedProjectAccess } from './e2eeProjects';
 import { roomVersionStore } from './e2eeProjectDocuments';
 import { sessionHashWriteAuthorization } from './e2eeWriteAuthorization';
 import { assertPlaintextRoomAccess } from './projectFormatGate';
-import { sessionWriteCredential } from './sessionCredentials';
+import {
+  iosAppAttestPolicy,
+  sessionWriteCredential
+} from './sessionCredentials';
 import type { ProjectAccess } from '@openzcad/persistence';
 
 /** The Durable Object class the Worker exports (`PROJECT_ROOM`). */
@@ -177,7 +180,11 @@ export function e2eeRoomAccount(env: CloudflareEnv): E2eeRoomAccount | null {
         };
       }
       const authorization = input.credential
-        ? sessionHashWriteAuthorization(input.credential, input.userId)
+        ? sessionHashWriteAuthorization(
+            input.credential,
+            input.userId,
+            iosAppAttestPolicy(env)
+          )
         : development
           ? {
               // Development sessions are not durable; erasure still fences.

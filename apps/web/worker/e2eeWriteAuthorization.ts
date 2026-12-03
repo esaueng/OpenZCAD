@@ -4,7 +4,8 @@ import {
 } from '@openzcad/shared';
 import {
   NATIVE_CLIENT_IDS,
-  sessionWriteCredential
+  sessionWriteCredential,
+  type IosAppAttestPolicy
 } from './sessionCredentials';
 
 export interface E2eeWriteAuthorization {
@@ -75,7 +76,8 @@ export async function admitDevelopmentE2eeWrite(
   };
   admittedDevelopmentWrites.set(
     session,
-    writeAuthorization('auth_sessions', tokenHash, userId, dispose)
+    // A browser session row: the iOS policy never applies to it.
+    writeAuthorization('auth_sessions', tokenHash, userId, null, dispose)
   );
 }
 
@@ -90,7 +92,8 @@ export async function releaseDevelopmentE2eeWrite(
 export async function e2eeWriteAuthorization(
   request: Request,
   session: { userId: string },
-  development: boolean
+  development: boolean,
+  iosPolicy: IosAppAttestPolicy | null
 ): Promise<E2eeWriteAuthorization | null> {
   if (development) return admittedDevelopmentWrites.get(session) ?? null;
   const credential = await sessionWriteCredential(request);
@@ -99,6 +102,7 @@ export async function e2eeWriteAuthorization(
         credential.table,
         credential.tokenHash,
         session.userId,
+        iosPolicy,
         async () => {}
       )
     : null;
@@ -109,10 +113,32 @@ const NATIVE_CLIENT_SQL_LIST = NATIVE_CLIENT_IDS.map((id) => `'${id}'`).join(
   ', '
 );
 
+/**
+ * An `openzcad-ios` desktop token writes only while its App Attest key is
+ * one the current policy accepts (`auth.ts` checks the same over HTTP): a
+ * collaboration socket outlives the request that admitted it, so a policy
+ * change or a token from before App Attest must stop its writes here too.
+ */
+function iosAttestedSql(iosPolicy: IosAppAttestPolicy | null): {
+  sql: string;
+  binds: unknown[];
+} {
+  return {
+    sql: `AND (client_id != 'openzcad-ios' OR EXISTS (
+          SELECT 1 FROM ios_app_attest_keys k
+          WHERE k.key_id = desktop_access_tokens.app_attest_key_id
+            AND k.app_id = ?
+            AND (k.environment = 'production' OR ? = 1)))`,
+    // No policy: an App ID no key has, so no iOS token qualifies.
+    binds: [iosPolicy?.appId ?? '', iosPolicy?.allowDevelopment ? 1 : 0]
+  };
+}
+
 function writeAuthorization(
   table: 'auth_sessions' | 'desktop_access_tokens',
   tokenHash: string,
   userId: string,
+  iosPolicy: IosAppAttestPolicy | null,
   dispose: () => Promise<void>
 ): E2eeWriteAuthorization {
   // Expiry admits this request once. Re-evaluating the clock in each batch
@@ -120,13 +146,18 @@ function writeAuthorization(
   // the second changes. Erasure, session deletion and desktop revocation
   // still use live rows inside the transaction, so they revoke every write.
   const admittedAt = Math.floor(Date.now() / 1000);
+  const ios =
+    table === 'desktop_access_tokens'
+      ? iosAttestedSql(iosPolicy)
+      : { sql: '', binds: [] };
   return {
     credential: { table, tokenHash },
     sql: `NOT EXISTS (SELECT 1 FROM account_erasure_requests WHERE user_id = ?)
       AND EXISTS (SELECT 1 FROM ${table}
         WHERE token_hash = ? AND user_id = ? AND expires_at >= ?
-        ${table === 'desktop_access_tokens' ? `AND revoked_at IS NULL AND client_id IN (${NATIVE_CLIENT_SQL_LIST})` : ''})`,
-    binds: [userId, tokenHash, userId, admittedAt],
+        ${table === 'desktop_access_tokens' ? `AND revoked_at IS NULL AND client_id IN (${NATIVE_CLIENT_SQL_LIST})` : ''}
+        ${ios.sql})`,
+    binds: [userId, tokenHash, userId, admittedAt, ...ios.binds],
     dispose
   };
 }
@@ -142,12 +173,14 @@ export function sessionHashWriteAuthorization(
     table: 'auth_sessions' | 'desktop_access_tokens';
     tokenHash: string;
   },
-  userId: string
+  userId: string,
+  iosPolicy: IosAppAttestPolicy | null
 ): E2eeWriteAuthorization {
   return writeAuthorization(
     credential.table,
     credential.tokenHash,
     userId,
+    iosPolicy,
     async () => {}
   );
 }
