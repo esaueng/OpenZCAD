@@ -26,6 +26,7 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   ArtifactQuotaError,
   ArtifactStorageError,
+  UploadSessionExpiredError,
   assertClientAdoption,
   assertClientProjectCopy,
   assertImportSourceCopyRefsComplete,
@@ -6042,9 +6043,7 @@ export class D1R2PersistenceService implements PersistenceService {
     if (!upload?.e2eeBlobKind) assertPlaintextWritesAllowed(this.env);
     const expiresAt = upload ? Date.parse(upload.expiresAt) : Number.NaN;
     if (!upload || !Number.isFinite(expiresAt) || expiresAt < Date.now()) {
-      throw new ArtifactStorageError(
-        'Upload session was not found or expired.'
-      );
+      throw new UploadSessionExpiredError();
     }
     const access = await this.requireProjectEdit(userId, upload.projectId);
     if (!this.env.ARTIFACTS) {
@@ -6614,7 +6613,7 @@ export class D1R2PersistenceService implements PersistenceService {
       session.reservationState !== 'uploading' ||
       session.multipartUploadId !== uploadId
     ) {
-      throw new ArtifactStorageError('Multipart upload was not found.');
+      throw new UploadSessionExpiredError('Multipart upload was not found.');
     }
     if (
       !Number.isInteger(partNumber) ||
@@ -6753,7 +6752,7 @@ export class D1R2PersistenceService implements PersistenceService {
         session.reservationState
       )
     ) {
-      throw new ArtifactStorageError('Multipart upload was not found.');
+      throw new UploadSessionExpiredError('Multipart upload was not found.');
     }
     let frozeCompletion = false;
     if (session.reservationState === 'uploading') {

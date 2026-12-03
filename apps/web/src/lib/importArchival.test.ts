@@ -237,8 +237,7 @@ describe('archiveLocalOnlyImportSources', () => {
     expect(result).toEqual({
       archived: ['local.step', 'local2.step'],
       missing: [],
-      failed: [],
-      reasons: []
+      failed: []
     });
     // The embedded import is never uploaded: it was never a local-only source.
     expect(uploaded).toEqual(['local.step:16', 'local2.step:16']);
@@ -635,7 +634,9 @@ describe('mesh payload references', () => {
         archived: [],
         missing: [],
         failed: ['scan.stl', 'local.step'],
-        reasons: outcome === 'throws' ? ['Project changed after upload'] : []
+        ...(outcome === 'throws'
+          ? { reasons: ['Project changed after upload'] }
+          : {})
       });
       expect(discard).toHaveBeenCalledExactlyOnceWith(
         originating.projectId,

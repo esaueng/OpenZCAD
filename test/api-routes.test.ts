@@ -3338,6 +3338,23 @@ describe('worker api routes', () => {
     });
   });
 
+  it('codes a part for a missing or expired upload session so clients stop re-sending it', async () => {
+    await createProject('Expired Upload Session');
+    const rejected = await worker.fetch(
+      new Request(
+        'https://example.com/api/uploads/upload_session_gone/parts/1?uploadId=mp_gone',
+        { method: 'PUT', body: 'x' }
+      ),
+      env
+    );
+
+    expect(rejected.status).toBe(503);
+    expect(await rejected.json()).toEqual({
+      error: 'Multipart upload was not found.',
+      code: 'UPLOAD_SESSION_EXPIRED'
+    });
+  });
+
   it('lists and downloads completed artifacts', async () => {
     const created = await createProject('Artifact Test');
     const projectId = created.project.projectId;

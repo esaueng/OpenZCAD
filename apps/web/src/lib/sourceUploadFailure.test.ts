@@ -59,6 +59,41 @@ describe('sourceUploadFailureReason', () => {
     );
   });
 
+  it('does not suggest freeing space for a file larger than the allowance', () => {
+    expect(sourceUploadFailureReason(quota(), 110 * MiB)).toBe(
+      "this file (110 MB) is larger than your account's whole 100 MB storage allowance; it needs a larger allowance or a smaller file"
+    );
+  });
+
+  it('does not show a proxy error page or trace verbatim', () => {
+    expect(
+      sourceUploadFailureReason(
+        new ApiError(502, '<html><body>Bad gateway</body></html>')
+      )
+    ).toBe('the account had a server error (502); try again');
+    expect(
+      sourceUploadFailureReason(
+        new ApiError(400, 'upstream failed\n  at handler (worker.js:1)')
+      )
+    ).toBe('the account refused it (400)');
+  });
+
+  it('names an expired upload session and a lost desktop connection', () => {
+    expect(
+      sourceUploadFailureReason(
+        new ApiError(
+          503,
+          'Upload session was not found or expired.',
+          'UPLOAD_SESSION_EXPIRED'
+        )
+      )
+    ).toBe('the upload session ended before it finished; try again');
+    // The macOS host's native transport rejects with a string.
+    expect(accountUploadFailureReason('error sending request')).toBe(
+      'the account could not be reached'
+    );
+  });
+
   it('stays quiet about failures that never reached the account', () => {
     expect(
       accountUploadFailureReason(
@@ -75,6 +110,18 @@ describe('isRetryableUploadFailure', () => {
   it('does not retry a refusal that will answer the same way', () => {
     expect(isRetryableUploadFailure(quota())).toBe(false);
     expect(isRetryableUploadFailure(new ApiError(404, 'gone'))).toBe(false);
+    // A 503 that names an expired session cannot recover on a re-send…
+    expect(
+      isRetryableUploadFailure(
+        new ApiError(503, 'expired', 'UPLOAD_SESSION_EXPIRED')
+      )
+    ).toBe(false);
+    // …but an ordinary storage outage still can.
+    expect(
+      isRetryableUploadFailure(
+        new ApiError(503, 'Artifact storage is unavailable.')
+      )
+    ).toBe(true);
   });
 
   it('retries the network, the server, timeouts and rate limits', () => {

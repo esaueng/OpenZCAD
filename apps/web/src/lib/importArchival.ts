@@ -439,11 +439,13 @@ export async function archiveLocalOnlyImportSources(deps: {
   const result: ArchiveLocalSourcesResult = {
     archived: [],
     missing: [],
-    failed: [],
-    reasons: []
+    failed: []
   };
+  // Present only when a failure gave a reason, so a clean run keeps the
+  // result's established shape.
   const noteReason = (reason: string) => {
-    if (!result.reasons!.includes(reason)) result.reasons!.push(reason);
+    const reasons = (result.reasons ??= []);
+    if (!reasons.includes(reason)) reasons.push(reason);
   };
   for (const source of listLocalOnlyImportSources(deps.document)) {
     // A store that throws reads the same as a store that has nothing: this
