@@ -3819,9 +3819,11 @@ committed WASM package, Worker route, migration or flag.
      | 6 leaves, a middle and the rightmost removed | `NotASubgroup` | joins |
      | a remaining leaf without a KeyPackage (dense or sparse) | `NotASubgroup` | `NotASubgroup` |
 
-   - Any group that has ever removed a non-rightmost member hits this,
-     including the transition's own pre-ReInit removal Commit. As
-     released, the ReInit path fails for nearly every real project.
+   - What matters is the tree at the ReInit: a blank leaf left there by a
+     removal that no later Add has refilled (mls-rs fills the leftmost
+     blank leaf on Add). The transition's own pre-ReInit removal Commit
+     creates such blanks whenever it removes a non-rightmost leaf, so as
+     released the ReInit path fails for most real projects.
    - **The patch** (`reinit-member-count.patch`) compares member counts
      (`members_iter().count()`) instead. RFC 9420 requires the old members
      to be in the new group; it does not require the same tree width. With
@@ -3873,7 +3875,10 @@ committed WASM package, Worker route, migration or flag.
      left, and cap how often it is served.
    - A PQ group refuses a classical KeyPackage (`CipherSuiteMismatch`).
 4. **Message sizes — settled: the limits are exceeded.** Measured in Node
-   (`sizes-*`) and repeated in Chromium and WebKit at 50 leaves. Leaves
+   (`sizes-*`) and repeated in Chromium and WebKit at 50 leaves. The
+   one-joiner rows add one device to a full group (the 51st or 101st
+   leaf), and the Remove, GroupInfo and external-Commit rows follow that
+   Remove. Leaves
    have 36-byte user and device ids and a leaf certification of the real
    size: 73 bytes (version 2) on 0x0002 and 3,382 bytes (version 3 with
    ML-DSA-65) on 0xF002. Welcomes and GroupInfo carry the ratchet tree, as
@@ -3900,12 +3905,18 @@ committed WASM package, Worker route, migration or flag.
      decompose the cost: at 50 leaves the version 3 certification is about
      65% of the GroupInfo and the Welcome, and the ML-KEM keys most of the
      rest.
-   - Commits and KeyPackages fit at both sizes. The one-joiner Welcome,
-     the transition Welcome and the all-member Add Commit do not fit at
-     the member cap, and GroupInfo is within 1.3% of the limit.
+   - Commits and KeyPackages fit at both sizes. At the member cap the
+     transition Welcome and the all-member Add Commit do not fit, the
+     Welcome for one more device (the 51st leaf) does not fit, and
+     GroupInfo is within 1.3% of the limit. The exact leaf count at which
+     a one-joiner Welcome crosses 256 KiB was not measured; it lies
+     between 17 and 51 leaves.
    - **Options for the amendment** (a reviewed step either way):
      - raise `MAX_WELCOME_BYTES` and `MAX_MLS_MESSAGE_BYTES` (about 1 MiB
-       covers 100 leaves);
+       covers 100 leaves), and with them the 256 KiB field limit the MLS
+       authority record's decoder applies to a root's or checkpoint's
+       GroupInfo (`mls-authority.ts` `binary`, ~78), which a 100-leaf
+       GroupInfo (508,155 bytes) also exceeds;
      - send the ratchet tree out of band, as an encrypted blob the Welcome
        names by hash, dropping the ratchet-tree extension;
      - carry the ML-DSA-65 certification outside the leaf credential, for
@@ -3998,21 +4009,32 @@ and 5 remain open.
      listed hashes, in the same statement as the append). After the append
      it refuses any new classical SelfRemove from that account
      (`e2eeProposals.ts` ~328).
-   - Members accept a classical SelfRemove from a floored account only if
-     its hash is listed in the floor statement. Any other departure at a
-     key epoch at or past the floor needs a hybrid departure statement.
+   - Members, including a device catching up after the floor was
+     published, judge a classical SelfRemove from a floored account by the
+     key epoch E it names:
+     - below that project's floor key epoch, it is a pre-floor departure
+       and verifies classically, as today. This covers departures already
+       committed before the floor was signed, which are therefore not
+       listed;
+     - at or past the floor key epoch, it is accepted only if its hash is
+       listed in the floor statement. Any other departure there needs a
+       hybrid departure statement.
+   - A project the account has left, whose departure was already committed,
+     needs no entry: the account has no leaf there, so no later SelfRemove
+     from it can exist.
    - A SelfRemove then has an authenticated order without advancing the
-     epoch: before the floor if listed, refused after it otherwise.
+     epoch: before the floor by its epoch or by its listing, refused after
+     it otherwise.
 2. **Recovery eligibility (proposal).**
    - A member is **recoverable** exactly when no pair of (certified,
      unrevoked device; rejoin-PSK wrap held for it) passes the
      external-commit predicate that `policy.rs` applies today
      (`check_external_commit`, ~465–637):
      - the PSK is inside the retention window;
-     - it is newer than the user's newest revocation cutoff;
+     - it is at or after the user's newest revocation cutoff;
      - it is at or after the member's role `since`;
-     - it is newer than the device's leaf-removal cutoff, per device and
-       key;
+     - it is at or after the device's leaf-removal cutoff, per device and
+       key (the predicate refuses only an epoch below a cutoff);
      - it is at or above the generation's `firstKeyEpoch`;
      - the last-leaf exception, as written.
    - The WASM module exports that predicate as one function, and both the
@@ -4037,6 +4059,20 @@ and 5 remain open.
      both routes alike.
    - The replay `ExternalClient` must be built with a provider that serves
      0xF002 as well as 0x0002. Today it serves only the classical suite.
+   - **Carried state is rebased.** The roles extension carried into the
+     new group holds role `since` values in old MLS epochs, and replay's
+     `check_roster` (`archive.rs` ~85) refuses a root whose `since` is past
+     its own epoch: a role changed at old epoch 20 would fail at the new
+     group's epoch 1. The transition writes carried `since` values and
+     cutoffs as key epochs or rebases them onto the new group's MLS epochs,
+     and the member-side "roles are identical" check compares them after
+     that conversion.
+   - **The same admission in TypeScript.** Manifest verification
+     (`projectAuthority.ts` ~499) refuses roots not signed by an unrevoked
+     owner device before Rust replay runs. A device that first sees the
+     manifest after the transition signer was revoked would be refused
+     there. Manifest verification needs the same historical rule: certified
+     at the transition's key epoch, not now.
 
 **Required tests (stage c, proposed).** These carry over to the
 follow-up amendment:
