@@ -6,6 +6,7 @@ import {
   deviceListEntryHash,
   encodeDeviceListEntry,
   MAX_DEVICE_LIST_ENTRY_BYTES,
+  MAX_DEVICE_LIST_SIGNATURE_BYTES,
   signDeviceApprovalGrant,
   signDeviceListEntry,
   signIdentityTransition,
@@ -21,6 +22,7 @@ import {
 import {
   certifiedPqDevice,
   checkPqFloorMarker,
+  checkPqIdentityReplacement,
   decodeHybridDeviceApprovalGrant,
   decodeHybridIdentityTransition,
   decodePqDeviceListEntry,
@@ -50,12 +52,15 @@ import {
   type HybridIdentityTransition,
   type PqDeviceListEntry,
   type PqFloorMarker,
+  type PqIdentityReplacement,
   type PqListedDevice,
   type PqUnlockTarget,
-  type VerifiedPqDeviceList
+  type VerifiedPqDeviceList,
+  type VerifyPqDeviceListOptions
 } from './devices-pq';
 import { E2eeError, type E2eeErrorCode } from './errors';
 import {
+  HYBRID_SIGNATURE_BYTES,
   signHybrid,
   verifyHybrid,
   type HybridSigningKey
@@ -293,6 +298,8 @@ async function switchedAccount() {
       options: {
         pin?: VerifiedPqDeviceList['pin'];
         marker?: PqFloorMarker;
+        replacement?: PqIdentityReplacement;
+        markedIdentityPin?: VerifiedPqDeviceList['pin'];
       } = {}
     ) =>
       verifyPqDeviceList(identityRaw, signed, {
@@ -768,6 +775,37 @@ describe('device-list version 4 refusals', () => {
     }
   });
 
+  it('refuses a device label that starts with a byte-order mark', async () => {
+    // The UTF-8 decoder strips a leading BOM, so such a label would sign
+    // bytes that never decode canonically.
+    const floor = account.entries[2] as PqDeviceListEntry;
+    const withBom: PqDeviceListEntry = {
+      ...floor,
+      devices: floor.devices.map((d, i) =>
+        i === 0 ? { ...d, label: `\uFEFF${d.label}` } : d
+      )
+    };
+    throwsWith(() => encodePqDeviceListEntry(withBom), 'invalid-argument');
+    await rejectsWith(
+      signPqDeviceListEntry(account.identitySigner, withBom),
+      'invalid-argument'
+    );
+    // A BOM inside the label is an ordinary character.
+    const inner: PqDeviceListEntry = {
+      ...floor,
+      devices: floor.devices.map((d, i) =>
+        i === 0 ? { ...d, label: `a\uFEFF${d.label}` } : d
+      )
+    };
+    const bytes = encodePqDeviceListEntry(inner);
+    expect(decodePqDeviceListEntry(bytes).devices.map((d) => d.label)).toEqual(
+      expect.arrayContaining([`a\uFEFF${floor.devices[0]!.label}`])
+    );
+    expect(encodePqDeviceListEntry(decodePqDeviceListEntry(bytes))).toEqual(
+      bytes
+    );
+  });
+
   it('decodes only canonical version 4 bytes', () => {
     const bytes = encodePqDeviceListEntry(
       account.entries[2] as PqDeviceListEntry
@@ -883,6 +921,37 @@ describe('device-list version 4 refusals', () => {
       'invalid-argument'
     );
   });
+
+  it('checks every entry and signature length before copying the chain', async () => {
+    const chain = account.chain;
+    // An oversized entry or signature within the entry-count limit.
+    const bigEntry = new Uint8Array(MAX_DEVICE_LIST_ENTRY_BYTES + 1);
+    const bigSignature = new Uint8Array(MAX_DEVICE_LIST_SIGNATURE_BYTES + 1);
+    expect(MAX_DEVICE_LIST_SIGNATURE_BYTES).toBeGreaterThan(
+      HYBRID_SIGNATURE_BYTES
+    );
+    for (const item of [
+      { entry: bigEntry, signature: chain[0]!.signature },
+      { entry: chain[0]!.entry, signature: bigSignature }
+    ]) {
+      await rejectsWith(account.verify([...chain, item]), 'limit-exceeded');
+      await rejectsWith(
+        verifyDeviceList(account.identityRaw, [...chain.slice(0, 2), item]),
+        'limit-exceeded'
+      );
+    }
+    // Under the bound, each signature version's exact length still holds.
+    await rejectsWith(
+      account.verify([
+        ...chain.slice(0, 2),
+        {
+          entry: chain[2]!.entry,
+          signature: concatBytes(chain[2]!.signature, new Uint8Array(1))
+        }
+      ]),
+      'malformed'
+    );
+  });
 });
 
 describe('PQ floor marker', () => {
@@ -931,77 +1000,547 @@ describe('PQ floor marker', () => {
 
   it('requires a replacement identity of a switched account to start at a version 4 hybrid floor', async () => {
     const marker = list.marker!;
-    const replacement = await generateSigningKeyPair(false);
-    const replacementRaw = await exportPublicKey(replacement.publicKey);
-    const replacementMlDsa = await generateMlDsa65KeyPair();
-    const dev = await testDevice('dev_new');
-    const recovery = await target('recovery-key', 'recovery_2');
+    const next = await newIdentity('b');
     const classicalGenesis: DeviceListEntry = {
-      userId: USER,
-      sequence: 0,
-      previousEntryHash: null,
-      issuedAt: T0 + 10,
-      previousIdentityKeyHash: account.identityKeyHash,
-      encryptionKey: await rawKey('ECDH'),
-      accountKeyCommitment: await freshCommitment(),
-      devices: [dev.listed],
-      unlockTargets: [recovery.target],
-      revoked: []
+      ...next.genesis,
+      devices: next.genesis.devices.map(({ pq: _pq, ...d }) => d),
+      unlockTargets: next.genesis.unlockTargets.map(
+        ({ mlKemKeyHash: _h, ...t }) => t
+      )
     };
+    delete (classicalGenesis as { identityMlDsaKeyHash?: unknown })
+      .identityMlDsaKeyHash;
+    delete (classicalGenesis as { floor?: unknown }).floor;
+    const classical = await signDeviceListEntry(
+      next.identity.privateKey,
+      classicalGenesis
+    );
     await rejectsWith(
-      verifyPqDeviceList(
-        replacementRaw,
-        [await signDeviceListEntry(replacement.privateKey, classicalGenesis)],
-        { marker }
-      ),
+      verifyPqDeviceList(next.raw, [classical], {
+        marker,
+        replacement: await identityTransition(account, {
+          ...next,
+          genesisHash: await deviceListEntryHash(classical.entry)
+        })
+      }),
       'chain-broken'
-    );
-    const pqGenesis: PqDeviceListEntry = {
-      ...classicalGenesis,
-      identityMlDsaKeyHash: await pqPublicKeyHash(
-        'ML-DSA-65',
-        replacementMlDsa.publicKey
-      ),
-      devices: [withPq(dev)],
-      unlockTargets: [
-        { ...recovery.target, mlKemKeyHash: recovery.mlKemKeyHash }
-      ],
-      floor: { contactsHead: null, historicalWraps: [] }
-    };
-    const signed = await signPqDeviceListEntry(
-      {
-        ecdsaPrivateKey: replacement.privateKey,
-        mlDsaSeed: replacementMlDsa.seed
-      },
-      pqGenesis
-    );
-    const replaced = await verifyPqDeviceList(replacementRaw, [signed], {
-      marker,
-      identityMlDsaPublicKey: replacementMlDsa.publicKey
-    });
-    expect(replaced.floor).toMatchObject({ sequence: 0, preFloor: null });
-    expect(checkPqFloorMarker(replaced, marker)).toEqual(replaced.marker);
-    expect(replaced.marker!.identityKeyHash).toEqual(
-      await publicKeyHash(replacementRaw)
     );
     // The genesis must carry the hybrid signature, not a version 1 one.
     await rejectsWith(
       verifyPqDeviceList(
-        replacementRaw,
+        next.raw,
         [
           {
-            entry: signed.entry,
+            entry: next.chain[0]!.entry,
             signature: await signStatement(
-              replacement.privateKey,
+              next.identity.privateKey,
               'device list',
-              signed.entry
+              next.chain[0]!.entry
             )
           }
         ],
-        { marker, identityMlDsaPublicKey: replacementMlDsa.publicKey }
+        {
+          marker,
+          identityMlDsaPublicKey: next.mlDsa.publicKey,
+          replacement: await identityTransition(account, next)
+        }
       ),
       'unsupported-version'
     );
+  });
+});
+
+/** A new identity of the same user whose list starts at a hybrid floor. */
+async function newIdentity(name: string) {
+  const identity = await generateSigningKeyPair(false);
+  const raw = await exportPublicKey(identity.publicKey);
+  const mlDsa = await generateMlDsa65KeyPair();
+  const signer: HybridSigningKey = {
+    ecdsaPrivateKey: identity.privateKey,
+    mlDsaSeed: mlDsa.seed
+  };
+  const dev = await testDevice(`dev_${name}`);
+  const recovery = await target('recovery-key', `recovery_${name}`);
+  const genesis: PqDeviceListEntry = {
+    userId: USER,
+    sequence: 0,
+    previousEntryHash: null,
+    issuedAt: T0 + 10,
+    previousIdentityKeyHash: null,
+    encryptionKey: await rawKey('ECDH'),
+    accountKeyCommitment: await freshCommitment(),
+    identityMlDsaKeyHash: await pqPublicKeyHash('ML-DSA-65', mlDsa.publicKey),
+    devices: [withPq(dev)],
+    unlockTargets: [
+      { ...recovery.target, mlKemKeyHash: recovery.mlKemKeyHash }
+    ],
+    revoked: [],
+    floor: { contactsHead: null, historicalWraps: [] }
+  };
+  const chain = [await signPqDeviceListEntry(signer, genesis)];
+  return {
+    identity,
+    raw,
+    keyHash: await publicKeyHash(raw),
+    mlDsa,
+    mlDsaKeyHash: genesis.identityMlDsaKeyHash,
+    signer,
+    dev,
+    genesis,
+    chain,
+    genesisHash: await deviceListEntryHash(chain[0]!.entry),
+    verify: (
+      options: {
+        marker?: PqFloorMarker;
+        replacement?: PqIdentityReplacement;
+        markedIdentityPin?: VerifiedPqDeviceList['pin'];
+      } = {}
+    ) =>
+      verifyPqDeviceList(raw, chain, {
+        identityMlDsaPublicKey: mlDsa.publicKey,
+        ...options
+      })
+  };
+}
+
+type NewIdentity = Awaited<ReturnType<typeof newIdentity>>;
+
+/**
+ * A version 2 transition from `from` to `to`, signed by `from`'s identity
+ * pair unless `device` names one of its devices.
+ */
+async function identityTransition(
+  from: {
+    readonly identityRaw?: Uint8Array;
+    readonly raw?: Uint8Array;
+    readonly identitySigner?: HybridSigningKey;
+    readonly signer?: HybridSigningKey;
+    readonly identityKeyHash?: Uint8Array;
+    readonly keyHash?: Uint8Array;
+    readonly identityMlDsa?: MlDsa65KeyPair;
+    readonly mlDsa?: MlDsa65KeyPair;
+    readonly identityMlDsaKeyHash?: Uint8Array;
+    readonly mlDsaKeyHash?: Uint8Array;
+  },
+  to: Pick<NewIdentity, 'raw' | 'mlDsaKeyHash' | 'genesisHash'>,
+  device?: TestDevice,
+  previousList?: VerifiedPqDeviceList
+): Promise<PqIdentityReplacement> {
+  const oldKeyHash = (from.identityKeyHash ?? from.keyHash)!;
+  const signer = device
+    ? {
+        pair: device.signer,
+        keys: {
+          ecdsaPublicKey: device.listed.signingKey,
+          mlDsaPublicKey: device.mlDsa.publicKey
+        },
+        keyHash: device.signingKeyHash,
+        mlDsaKeyHash: device.pq.mlDsaKeyHash
+      }
+    : {
+        pair: (from.identitySigner ?? from.signer)!,
+        keys: {
+          ecdsaPublicKey: (from.identityRaw ?? from.raw)!,
+          mlDsaPublicKey: (from.identityMlDsa ?? from.mlDsa)!.publicKey
+        },
+        keyHash: oldKeyHash,
+        mlDsaKeyHash: (from.identityMlDsaKeyHash ?? from.mlDsaKeyHash)!
+      };
+  const transition = await signHybridIdentityTransition(signer.pair, {
+    userId: USER,
+    oldIdentityKeyHash: oldKeyHash,
+    newIdentityKey: to.raw,
+    newGenesisHash: to.genesisHash,
+    signer: device ? 'device' : 'identity',
+    signerKeyHash: signer.keyHash,
+    signedAt: T0 + 50,
+    newIdentityMlDsaKeyHash: to.mlDsaKeyHash,
+    signerMlDsaKeyHash: signer.mlDsaKeyHash
+  });
+  return {
+    transition,
+    signer: signer.keys,
+    ...(previousList ? { previousList } : {})
+  };
+}
+
+describe('identity replacement under a PQ floor marker', () => {
+  it('accepts a replacement with a transition signed by the marked identity pair', async () => {
+    const next = await newIdentity('b');
+    const replacement = await identityTransition(account, next);
+    const replaced = await next.verify({ marker: list.marker!, replacement });
+    expect(replaced.floor).toMatchObject({ sequence: 0, preFloor: null });
+    expect(replaced.marker!.identityKeyHash).toEqual(next.keyHash);
+    await expect(
+      checkPqIdentityReplacement(
+        replaced,
+        { marker: list.marker! },
+        replacement
+      )
+    ).resolves.toEqual(replaced.marker);
+    // The same-identity path is unchanged.
+    await expect(
+      checkPqIdentityReplacement(list, { marker: list.marker! })
+    ).resolves.toEqual(list.marker);
+  });
+
+  it('accepts a transition signed by a live, switched device only with a list that extends the pin', async () => {
+    const next = await newIdentity('b');
+    const marker = list.marker!;
+    const bySigner = (
+      device: TestDevice,
+      previous?: VerifiedPqDeviceList,
+      pin?: VerifiedPqDeviceList['pin']
+    ) =>
+      identityTransition(account, next, device, previous).then((replacement) =>
+        next.verify({
+          marker,
+          replacement,
+          ...(pin ? { markedIdentityPin: pin } : {})
+        })
+      );
+    const atFloor = await account.verify(account.chain.slice(0, 3));
+    // A list that extends this client's pin, at the pin or past it.
+    await expect(bySigner(account.dev0, list, list.pin)).resolves.toMatchObject(
+      { marker: { identityKeyHash: next.keyHash } }
+    );
+    await expect(
+      bySigner(account.dev0, list, atFloor.pin)
+    ).resolves.toMatchObject({ marker: { identityKeyHash: next.keyHash } });
+    // No pin: only the marked identity may sign, so the user re-verifies
+    // out of band.
+    await rejectsWith(bySigner(account.dev0, list), 'chain-broken');
+    // No list of the marked identity.
+    await rejectsWith(
+      bySigner(account.dev0, undefined, list.pin),
+      'chain-broken'
+    );
+    // dev_1 is revoked at sequence 3, after the floor. The server shows the
+    // authentic prefix ending at the floor, where dev_1 is still live.
+    await rejectsWith(bySigner(account.dev1, atFloor), 'chain-broken');
+    await rejectsWith(
+      bySigner(account.dev1, atFloor, list.pin),
+      'chain-broken'
+    );
+    await rejectsWith(bySigner(account.dev1, list, list.pin), 'chain-broken');
+    // A device still pending in the list shown.
+    const atRemoval = await account.verify(account.chain.slice(0, 4));
+    await rejectsWith(
+      bySigner(account.dev2, atRemoval, atRemoval.pin),
+      'chain-broken'
+    );
+    // A previous list that does not extend the marked floor.
+    const unswitched = await account.verify(account.chain.slice(0, 2));
+    await rejectsWith(
+      bySigner(account.dev0, unswitched, unswitched.pin),
+      'chain-broken'
+    );
+    // A pin that names another entry or another identity.
+    await rejectsWith(
+      bySigner(account.dev0, list, {
+        ...list.pin,
+        entryHash: systemRandom(32)
+      }),
+      'chain-broken'
+    );
+    await rejectsWith(
+      bySigner(account.dev0, list, { ...list.pin, sequence: 5 }),
+      'chain-broken'
+    );
+    await rejectsWith(
+      bySigner(account.dev0, list, {
+        ...list.pin,
+        identityKeyHash: next.keyHash
+      }),
+      'chain-broken'
+    );
+    // A pin on the untrusted proof is never used: with no trusted pin a
+    // device-signed transition stays refused, even the revoked device's
+    // over a prefix whose own pin the server supplies.
+    const withProofPin = async (
+      device: TestDevice,
+      previous: VerifiedPqDeviceList
+    ) =>
+      ({
+        ...(await identityTransition(account, next, device, previous)),
+        pin: previous.pin
+      }) as PqIdentityReplacement;
+    await rejectsWith(
+      next.verify({
+        marker,
+        replacement: await withProofPin(account.dev0, list)
+      }),
+      'chain-broken'
+    );
+    await rejectsWith(
+      next.verify({
+        marker,
+        replacement: await withProofPin(account.dev1, atFloor)
+      }),
+      'chain-broken'
+    );
+    const nextList = await next.verify();
+    await rejectsWith(
+      checkPqIdentityReplacement(
+        nextList,
+        { marker },
+        await withProofPin(account.dev0, list)
+      ),
+      'chain-broken'
+    );
+    await expect(
+      checkPqIdentityReplacement(
+        nextList,
+        { marker, pin: list.pin },
+        await withProofPin(account.dev0, list)
+      )
+    ).resolves.toEqual(nextList.marker);
+    // The marked identity itself needs neither list nor pin.
+    await expect(
+      next.verify({
+        marker,
+        replacement: await identityTransition(account, next)
+      })
+    ).resolves.toMatchObject({ marker: { identityKeyHash: next.keyHash } });
+  });
+
+  it('reads a replacement proof only when the identity changed, within fixed ceilings', async () => {
+    const next = await newIdentity('b');
+    const genuine = await identityTransition(account, next);
+    const oversized: PqIdentityReplacement[] = [
+      {
+        ...genuine,
+        transition: {
+          statement: new Uint8Array(1025),
+          signature: genuine.transition.signature
+        }
+      },
+      {
+        ...genuine,
+        transition: {
+          statement: genuine.transition.statement,
+          signature: new Uint8Array(MAX_DEVICE_LIST_SIGNATURE_BYTES + 1)
+        }
+      },
+      {
+        ...genuine,
+        signer: { ...genuine.signer, ecdsaPublicKey: new Uint8Array(1 << 16) }
+      }
+    ];
+    const malformed = [
+      ...oversized,
+      {
+        ...genuine,
+        signer: { ecdsaPublicKey: genuine.signer.ecdsaPublicKey }
+      } as unknown as PqIdentityReplacement,
+      null as unknown as PqIdentityReplacement
+    ];
+    // A list of the marked identity verifies unchanged, whatever proof
+    // comes with it.
+    for (const replacement of malformed) {
+      const same = await account.verify(account.chain, {
+        marker: list.marker!,
+        replacement
+      });
+      expect(same.marker).toEqual(list.marker);
+      expect(same.pin).toEqual(list.pin);
+    }
+    // For an identity change, each length is refused before it is copied.
+    for (const replacement of oversized.slice(0, 2)) {
+      await rejectsWith(
+        next.verify({ marker: list.marker!, replacement }),
+        'limit-exceeded'
+      );
+    }
+    await rejectsWith(
+      next.verify({ marker: list.marker!, replacement: oversized[2]! }),
+      'malformed'
+    );
+  });
+
+  it('copies the proof before the first await', async () => {
+    const next = await newIdentity('b');
+    const genuine = await identityTransition(account, next);
+    const ownProof = () => {
+      const parts = {
+        statement: copyBytes(genuine.transition.statement),
+        signature: copyBytes(genuine.transition.signature),
+        ecdsa: copyBytes(genuine.signer.ecdsaPublicKey as Uint8Array),
+        mlDsa: copyBytes(genuine.signer.mlDsaPublicKey)
+      };
+      const proof: PqIdentityReplacement = {
+        transition: { statement: parts.statement, signature: parts.signature },
+        signer: { ecdsaPublicKey: parts.ecdsa, mlDsaPublicKey: parts.mlDsa }
+      };
+      const detach = () => {
+        structuredClone(null, {
+          transfer: Object.values(parts).map((part) => part.buffer)
+        });
+        expect(parts.statement.byteLength).toBe(0);
+      };
+      return { proof, detach };
+    };
+    const viaVerify = ownProof();
+    const verified = next.verify({
+      marker: list.marker!,
+      replacement: viaVerify.proof
+    });
+    viaVerify.detach();
+    const nextList = await verified;
+    expect(nextList.marker!.identityKeyHash).toEqual(next.keyHash);
+    const viaCheck = ownProof();
+    const checked = checkPqIdentityReplacement(
+      nextList,
+      { marker: list.marker! },
+      viaCheck.proof
+    );
+    viaCheck.detach();
+    await expect(checked).resolves.toEqual(nextList.marker);
+  });
+
+  it('treats a proof that cannot be read as no proof', async () => {
+    const next = await newIdentity('b');
+    const throwingOption = (
+      identityMlDsaPublicKey: Uint8Array
+    ): VerifyPqDeviceListOptions => ({
+      marker: list.marker!,
+      identityMlDsaPublicKey,
+      get replacement(): PqIdentityReplacement {
+        throw new Error('getter');
+      }
+    });
+    const throwingField = {
+      get transition(): never {
+        throw new Error('getter');
+      },
+      signer: { ecdsaPublicKey: next.raw, mlDsaPublicKey: next.mlDsa.publicKey }
+    } as PqIdentityReplacement;
+    // A list of the marked identity verifies regardless.
+    const same = await verifyPqDeviceList(
+      account.identityRaw,
+      account.chain,
+      throwingOption(account.identityMlDsa.publicKey)
+    );
+    expect(same.marker).toEqual(list.marker);
+    await expect(
+      account.verify(account.chain, {
+        marker: list.marker!,
+        replacement: throwingField
+      })
+    ).resolves.toMatchObject({ marker: list.marker });
+    await expect(
+      checkPqIdentityReplacement(list, { marker: list.marker! }, throwingField)
+    ).resolves.toEqual(list.marker);
+    // An identity change has no usable proof.
+    await rejectsWith(
+      verifyPqDeviceList(
+        next.raw,
+        next.chain,
+        throwingOption(next.mlDsa.publicKey)
+      ),
+      'chain-broken'
+    );
+    await rejectsWith(
+      next.verify({ marker: list.marker!, replacement: throwingField }),
+      'chain-broken'
+    );
+  });
+
+  it('refuses a replacement without a transition, or with a forged or foreign one', async () => {
+    const next = await newIdentity('b');
+    await rejectsWith(next.verify({ marker: list.marker! }), 'chain-broken');
+    // Signed by the new identity itself, claiming to be the old one.
+    const forged = await identityTransition(
+      {
+        identityKeyHash: account.identityKeyHash,
+        identityMlDsaKeyHash: account.identityMlDsaKeyHash,
+        signer: next.signer,
+        raw: next.raw,
+        mlDsa: next.mlDsa
+      },
+      next
+    );
+    await rejectsWith(
+      next.verify({ marker: list.marker!, replacement: forged }),
+      'chain-broken'
+    );
+    // A genuine transition with its signature zeroed.
+    const genuine = await identityTransition(account, next);
+    await rejectsWith(
+      next.verify({
+        marker: list.marker!,
+        replacement: {
+          ...genuine,
+          transition: {
+            statement: genuine.transition.statement,
+            signature: new Uint8Array(genuine.transition.signature.byteLength)
+          }
+        }
+      }),
+      'chain-broken'
+    );
+    // A version 1 transition by the old identity's ECDSA key alone.
+    const classical = await signIdentityTransition(
+      account.identity.privateKey,
+      {
+        userId: USER,
+        oldIdentityKeyHash: account.identityKeyHash,
+        newIdentityKey: next.raw,
+        newGenesisHash: next.genesisHash,
+        signer: 'identity',
+        signerKeyHash: account.identityKeyHash,
+        signedAt: T0 + 50
+      }
+    );
+    await rejectsWith(
+      next.verify({
+        marker: list.marker!,
+        replacement: { ...genuine, transition: classical }
+      }),
+      'chain-broken'
+    );
+  });
+
+  it('refuses a transition naming another genesis or identity than the list', async () => {
+    const next = await newIdentity('b');
+    const other = await newIdentity('c');
+    for (const to of [
+      { ...next, genesisHash: other.genesisHash },
+      { ...next, raw: other.raw },
+      { ...next, mlDsaKeyHash: other.mlDsaKeyHash }
+    ]) {
+      await rejectsWith(
+        next.verify({
+          marker: list.marker!,
+          replacement: await identityTransition(account, to)
+        }),
+        'chain-broken'
+      );
+    }
+  });
+
+  it('refuses a replay of a retired identity after a replacement, even without a pin', async () => {
+    // B (a hybrid floor at its genesis) is replaced by C; the browser keeps
+    // C's marker but has lost its pin. The server replays B's authentic list.
+    const b = await newIdentity('b');
+    const c = await newIdentity('c');
+    const bList = await b.verify();
+    const toC = await identityTransition(b, c);
+    const cList = await c.verify({ marker: bList.marker!, replacement: toC });
+    const marker = cList.marker!;
+    await rejectsWith(b.verify({ marker }), 'chain-broken');
+    // The B → C transition is no proof for a change back to B.
+    await rejectsWith(b.verify({ marker, replacement: toC }), 'chain-broken');
+    // Nor is the earlier A → B one.
+    await rejectsWith(
+      b.verify({
+        marker,
+        replacement: await identityTransition(account, b)
+      }),
+      'chain-broken'
+    );
+    // The stand-alone check refuses an identity change outright.
+    throwsWith(() => checkPqFloorMarker(bList, marker), 'chain-broken');
   });
 });
 
@@ -1403,6 +1942,19 @@ describe('device approval grant under the floor rule', () => {
     mlDsaPublicKey: account.dev0.mlDsa.publicKey
   });
 
+  const hybridExchange = (
+    value: { deviceKeysHash: Uint8Array },
+    marker: PqFloorMarker | null = null
+  ) => ({
+    marker,
+    exchange: 'hybrid' as const,
+    deviceKeysHash: value.deviceKeysHash
+  });
+  const classicalExchange = (
+    deviceKeysHash: Uint8Array,
+    marker: PqFloorMarker | null = null
+  ) => ({ marker, exchange: 'classical' as const, deviceKeysHash });
+
   it('is hybrid signed by the approving device and carries the floor', async () => {
     const value = await grant();
     const signed = await signHybridDeviceApprovalGrant(
@@ -1414,12 +1966,16 @@ describe('device approval grant under the floor rule', () => {
     const verified = (await verifyDeviceApprovalGrantForFloor(
       signed,
       approverKeys(),
-      null
+      hybridExchange(value)
     )) as HybridDeviceApprovalGrant;
     expect(pqFloorMarkerFromGrant(verified)).toEqual(list.marker);
     // A returning device with the same marker accepts it too.
     await expect(
-      verifyDeviceApprovalGrantForFloor(signed, approverKeys(), list.marker)
+      verifyDeviceApprovalGrantForFloor(
+        signed,
+        approverKeys(),
+        hybridExchange(value, list.marker)
+      )
     ).resolves.toEqual(value);
     // The approver it names is a certified device of the head it names.
     expect(
@@ -1427,28 +1983,96 @@ describe('device approval grant under the floor rule', () => {
     ).toEqual(verified.approverMlDsaKeyHash);
   });
 
+  it('takes only the grant version of the approval exchange, even with no marker', async () => {
+    const value = await grant();
+    const { floor: _f, approverMlDsaKeyHash: _a, ...v2 } = value;
+    // An attacker holding only the approver's ECDSA key answers a hybrid
+    // exchange with a classical grant naming the same four-key pk_new and
+    // a pre-floor head. A fresh receiver has no marker, and still refuses.
+    const downgraded = await signDeviceApprovalGrant(
+      account.dev0.signing.privateKey,
+      { ...v2, headSequence: 1, headHash: account.hashes[1]! }
+    );
+    await rejectsWith(
+      verifyDeviceApprovalGrantForFloor(
+        downgraded,
+        approverKeys(),
+        hybridExchange(value)
+      ),
+      'authentication-failed'
+    );
+    // A hybrid grant does not answer a classical exchange.
+    const hybrid = await signHybridDeviceApprovalGrant(
+      account.dev0.signer,
+      value
+    );
+    await rejectsWith(
+      verifyDeviceApprovalGrantForFloor(
+        hybrid,
+        approverKeys(),
+        classicalExchange(value.deviceKeysHash)
+      ),
+      'context-mismatch'
+    );
+    // Either version must name the exchange's pk_new.
+    await rejectsWith(
+      verifyDeviceApprovalGrantForFloor(hybrid, approverKeys(), {
+        ...hybridExchange(value),
+        deviceKeysHash: systemRandom(32)
+      }),
+      'context-mismatch'
+    );
+    await rejectsWith(
+      verifyDeviceApprovalGrantForFloor(
+        downgraded,
+        approverKeys(),
+        classicalExchange(systemRandom(32))
+      ),
+      'context-mismatch'
+    );
+    await rejectsWith(
+      verifyDeviceApprovalGrantForFloor(hybrid, approverKeys(), {
+        marker: null,
+        exchange: 'quantum' as 'hybrid',
+        deviceKeysHash: value.deviceKeysHash
+      }),
+      'invalid-argument'
+    );
+  });
+
   it('refuses a classical grant after the floor, another floor and the identity as signer', async () => {
     const value = await grant();
     const { floor: _f, approverMlDsaKeyHash: _a, ...v2 } = value;
+    const pkNew = systemRandom(32);
     const classical = await signDeviceApprovalGrant(
       account.dev0.signing.privateKey,
-      { ...v2, deviceKeysHash: systemRandom(32) }
+      { ...v2, deviceKeysHash: pkNew }
     );
     await expect(
-      verifyDeviceApprovalGrantForFloor(classical, approverKeys(), null)
+      verifyDeviceApprovalGrantForFloor(
+        classical,
+        approverKeys(),
+        classicalExchange(pkNew)
+      )
     ).resolves.toMatchObject({ deviceId: 'dev_new' });
     await rejectsWith(
-      verifyDeviceApprovalGrantForFloor(classical, approverKeys(), list.marker),
+      verifyDeviceApprovalGrantForFloor(
+        classical,
+        approverKeys(),
+        classicalExchange(pkNew, list.marker)
+      ),
       'authentication-failed'
     );
-    const elsewhere = await signHybridDeviceApprovalGrant(
-      account.dev0.signer,
-      await grant({
-        floor: { ...value.floor, entryHash: systemRandom(32) }
-      })
-    );
+    const elsewhere = await signHybridDeviceApprovalGrant(account.dev0.signer, {
+      ...value,
+      floor: { ...value.floor, entryHash: systemRandom(32) }
+    });
     await rejectsWith(
-      verifyDeviceApprovalGrantForFloor(elsewhere, approverKeys(), list.marker),
+      verifyDeviceApprovalGrantForFloor(
+        elsewhere,
+        approverKeys(),
+        hybridExchange(value, list.marker)
+      ),
       'chain-broken'
     );
     // Signed by the identity pair instead of the approving device.
@@ -1463,12 +2087,16 @@ describe('device approval grant under the floor rule', () => {
           ecdsaPublicKey: account.identityRaw,
           mlDsaPublicKey: account.identityMlDsa.publicKey
         },
-        null
+        hybridExchange(value)
       ),
       'context-mismatch'
     );
     await rejectsWith(
-      verifyDeviceApprovalGrantForFloor(byIdentity, approverKeys(), null),
+      verifyDeviceApprovalGrantForFloor(
+        byIdentity,
+        approverKeys(),
+        hybridExchange(value)
+      ),
       'authentication-failed'
     );
     // The approver's ML-DSA half from another device.
@@ -1476,7 +2104,7 @@ describe('device approval grant under the floor rule', () => {
       verifyDeviceApprovalGrantForFloor(
         await signHybridDeviceApprovalGrant(account.dev0.signer, value),
         { ...approverKeys(), mlDsaPublicKey: account.dev3.mlDsa.publicKey },
-        null
+        hybridExchange(value)
       ),
       'context-mismatch'
     );
@@ -1512,7 +2140,7 @@ describe('device approval grant under the floor rule', () => {
       verifyDeviceApprovalGrantForFloor(
         await signDeviceApprovalGrant(account.dev2.signing.privateKey, v2),
         { ecdsaPublicKey: account.dev2.listed.signingKey },
-        atRemoval.marker
+        classicalExchange(v2.deviceKeysHash, atRemoval.marker)
       ),
       'authentication-failed'
     );

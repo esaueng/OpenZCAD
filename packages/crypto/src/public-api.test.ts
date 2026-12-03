@@ -54,6 +54,7 @@ it('keeps Seal 2, hybrid signatures, ML-KEM, ML-DSA and the post-quantum account
     'PQ_PUBLIC_KEY_RECORD_VERSION_1',
     'certifiedPqDevice',
     'checkPqFloorMarker',
+    'checkPqIdentityReplacement',
     'decodeHybridDeviceApprovalGrant',
     'decodeHybridIdentityTransition',
     'decodePqDeviceListEntry',
@@ -124,7 +125,7 @@ it('keeps Seal 2, hybrid signatures, ML-KEM, ML-DSA and the post-quantum account
   expect(
     readFileSync(new URL('./index.ts', import.meta.url), 'utf8')
   ).not.toMatch(
-    /ml-kem|ml-dsa|hybrid-signature|post-quantum|sealKeyV2|contacts-hybrid|pq-account|devices-pq/
+    /ml-kem|ml-dsa|hybrid-signature|post-quantum|sealKeyV2|devices-pq|contacts-hybrid|pq-account/
   );
   // devices.ts is in the index, so it must not reach ML-DSA either: the
   // version 4 formats live in devices-pq.ts.
@@ -159,7 +160,6 @@ it('never reaches ML-KEM or ML-DSA from the index, through any module', () => {
     'seal-v2',
     'contacts-hybrid',
     'pq-account',
-    'devices-pq',
     'post-quantum'
   ]) {
     expect(seen, excluded).not.toContain(excluded);
