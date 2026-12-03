@@ -2644,7 +2644,7 @@ moves:
 - project invitation, invitation acceptance;
 - MLS authority manifest, MLS authority trust, MLS commit submission;
 - the new kinds this amendment adds: PQ key announcement, group
-  transition and departure.
+  transition, departure and joined.
 
 The following also move:
 
@@ -2658,12 +2658,28 @@ The following also move:
   credential 0xF0A2) carries it unchanged.
 - **MLS framing signatures** stay ECDSA P-256 even on the PQ suite below,
   because no MLS library this record can use offers ML-DSA in a
-  hybrid-signature suite. In a PQ group, each member therefore checks the
-  stored hybrid **MLS commit submission** statement of every Commit before
-  processing it, as well as the leaf's framing signature. Today only the
-  Worker checks that statement (`mls-commit.ts`). A quantum forger of a
-  leaf's P-256 key then still cannot get a Commit accepted. Application
-  content is already covered by hybrid envelope signatures.
+  hybrid-signature suite. Each member therefore checks the stored hybrid
+  **MLS commit submission** statement of a Commit before processing it, as
+  well as the leaf's framing signature. Today only the Worker checks that
+  statement (`mls-commit.ts`). Member-side processing
+  (`projectGroups.ts` `processCommit`, ~3541) checks only what the engine
+  checks. A quantum forger of a leaf's P-256 key then still cannot get a
+  Commit accepted. Application content is already covered by hybrid
+  envelope signatures.
+- **The signature floor applies per signer account, in every group.**
+  The PQ floor belongs to an account, not to a group. In any group,
+  classical or PQ, a member therefore applies the rules below to a Commit
+  whose committer's account is past its PQ floor, as the member's pinned
+  copy of that account's device list shows. They apply equally to a
+  SelfRemove whose sender's account is past its floor.
+  - A switched owner's membership changes in a shared project that still
+    waits on its classical group are therefore never accepted on a
+    classical signature alone.
+  - A Commit or departure from an account that has not switched is still
+    checked classically, as today. Its account has no floor yet.
+  - **Regression test:** `projectGroups.test.ts`, "a classical group
+    refuses a Commit from a floored committer without a valid hybrid
+    submission", plus the matching departure case.
 - **Proposals by reference.** A Commit's hybrid submission authenticates
   the committer, not the members whose proposals it includes by reference.
   - Today the client admits only SelfRemove by reference
@@ -2671,13 +2687,14 @@ The following also move:
     SelfRemove into a removal of its sender (`policy.rs` ~318). In a PQ
     group, someone who forges a member's P-256 leaf signature could
     therefore forge that member's SelfRemove and have them removed.
-  - In a PQ group, a leaving member's device therefore also signs a hybrid
-    **departure** statement. It names the user, device, project, group id,
+  - A leaving device whose account is past its floor therefore also signs
+    a hybrid **departure** statement, in every group (per signer account,
+    above). It names the user, device, project, group id,
     MLS epoch and the SelfRemove's ProposalRef (RFC 9420 §5.2), and it is
     stored with the proposal.
   - A committer verifies the departure statement before it processes the
-    proposal, and a SelfRemove without a valid one is settled as rejected,
-    as a malformed proposal is today.
+    proposal. A SelfRemove from a floored account without a valid one is
+    settled as rejected, as a malformed proposal is today.
   - Every member also verifies, for each SelfRemove a Commit includes by
     reference, a departure statement bound to that ProposalRef before
     accepting the Commit. Otherwise it refuses the Commit.
@@ -2690,6 +2707,9 @@ The following also move:
     proposal, so those changes can appear only inline in a Commit, which
     the hybrid commit submission covers. An external Commit's ExternalInit
     and PSK proposals are inline already.
+  - **Regression test:** `projectGroups.test.ts`, "a SelfRemove with a
+    valid P-256 frame but no hybrid departure from a floored account is
+    neither committed nor accepted".
 
 The Worker's validators accept the new lengths. Today they check exact
 signature sizes, for example `STATEMENT_SIGNATURE_BYTES` in
@@ -2887,11 +2907,30 @@ own device that was offline at the switch, or to a contact.
   - It opens only its old target's Seal 1 `account-key` record. It never
     opens the `identity-key` record, so it gives no classical identity
     signing after the floor.
-  - The opened key K₁ is checked against the `accountKeyCommitment` of the
-    signed pre-floor entry that certified that target, in the verified
-    chain up to the floor. It is not checked against the current head's
-    commitment: today's check (`accountKeys.ts` ~1180) compares with the
-    current head, and K₁ would fail it.
+  - **What it opens.** Every account-key rotation deletes all account-key
+    wraps and seals the new key to every remaining device and target
+    (`e2ee.ts` ~1479, `accountKeys.ts` `accountWraps`, ~1939). An
+    un-migrated passkey's Seal 1 record therefore holds the **last
+    pre-floor** account key K₁, not the key current when it was certified.
+    The floor append would also delete that record as an ordinary
+    rotation.
+  - The floor append, in the same D1 batch, therefore **retains** each
+    un-migrated credential's current Seal 1 `account-key` record as a
+    **historical wrap**. It binds that wrap to the last pre-floor entry,
+    whose `accountKeyCommitment` is the commitment of K₁, and the floor
+    entry names it. The Worker keeps historical wraps through later
+    rotations, which delete only current wraps, until stage (d) or until
+    the credential is migrated or retired.
+  - The opened K₁ is checked against the `accountKeyCommitment` of that
+    signed last pre-floor entry, in the verified chain up to the floor. It
+    is not checked against the current head's commitment: today's check
+    (`accountKeys.ts` ~1180) compares with the current head, and K₁ would
+    fail it.
+  - **Regression test:** `test/e2ee-account-keys.test.ts`, "a passkey
+    certified before an earlier device removal and left un-migrated opens
+    K₁ by historical unlock after the floor". The fixture certifies a
+    passkey, removes a device (rotation), then switches, so the passkey's
+    record holds the rotated key and not its certification-time key.
   - K₁ is marked historical. It opens only the project-key wraps and
     archives made under K₁ and older keys. It is never used to wrap
     anything and never becomes the current key. It cannot reach K₂,
@@ -2984,10 +3023,39 @@ datatracker and IANA):
 The transition works as follows.
 
 1. **Preconditions.**
-   - A project moves only after **every member's account has switched**.
+   - A project moves only after **every member's account has switched**,
+     or when its cut-off passes, or when its owner moves it early.
    - Each switched account publishes PQ KeyPackages, including one
      last-resort package per device, so every member device can be
      welcomed while it is offline.
+   - **A complete eligible roster, before any ReInit.** A ReInit Commit
+     ends the old group: RFC 9420 §11.2 sends no further messages in it.
+     A member joining by the reinit Welcome must also see a new group whose
+     tree has the old tree's size and whose identities are a subset of the
+     old ones. mls-rs 0.56.0 refuses anything else with `NotASubgroup`
+     (`group/resumption.rs`, `check_that_subgroup_is_a_subset`, ~342–363;
+     RFC 9420 §12.4.2). The new group would never form, and the project
+     would be frozen.
+   - The owner device therefore first commits an **ordinary Commit in the
+     old group**. It removes every leaf that will not carry over: leaves of
+     members removed at the cut-off or by an early move, and leaves with no
+     PQ KeyPackage, such as an un-upgraded or lost device of a switched
+     member.
+   - Only when the client holds a PQ KeyPackage for **every** remaining
+     leaf does it commit the ReInit. Otherwise it commits nothing further
+     and retries later.
+   - Devices removed for lack of a package come back after the transition
+     through the pending-member path (below). Removing a leaf changes no
+     role: the member's identity stays in the roles extension.
+   - The spike gate must show that the new group passes mls-rs's subset and
+     tree-size check when the old tree has blank leaves. If that cannot be
+     met, the transition creates a fresh group linked only by the
+     group-transition statement, without the reinit PSK, and this record
+     is amended.
+   - **Regression test:** `packages/mls/src/scenarios.ts` scenario "reinit
+     with a leaf lacking a PQ KeyPackage": the transition removes that leaf
+     first, the ReInit's Welcome is accepted by every remaining member, and
+     no ReInit is committed while a package is missing.
 2. **The transition.**
    - An owner device commits a ReInit in the old group, naming:
      - the new group id;
@@ -2999,7 +3067,8 @@ The transition works as follows.
      - the old group id and its final key epoch;
      - the new group id and suite;
      - the new `keyEpochBase`, which **equals the old group's final key
-       epoch** F (see Key epochs across the transition, below);
+       epoch** F, and the new group's **first usable key epoch**, F + 1
+       (see Key epochs across the transition, below);
      - the hash of the role and authority manifest carried over.
    - It creates the new group with the reinit resumption PSK and Welcomes
      every member device that has a PQ KeyPackage.
@@ -3020,8 +3089,28 @@ The transition works as follows.
        hold unchanged.
      - MLS epoch 0 of a transitioned group would map to key epoch F, which
        is the old group's. Nothing is exported, wrapped or written at that
-       epoch: no project key, rejoin PSK or content. Readers refuse a key
-       epoch that claims to come from it.
+       epoch: no project key, rejoin PSK or content.
+     - **First usable key epoch.** The offset arithmetic stays (key epoch =
+       `keyEpochBase` + MLS epoch). The group-transition statement and the
+       new generation's root in the MLS authority manifest also carry an
+       authenticated `firstKeyEpoch` = F + 1. Every lookup that maps a key
+       epoch to a generation uses it in place of `keyEpochBase`:
+       - **History lookup** picks the newest root whose `firstKeyEpoch` is
+         at or below the key epoch. Today it picks the newest root whose
+         `keyEpochBase` is at or below it (`projectGroups.ts` ~3978), which
+         would send a document saved at F to the new generation's refused
+         epoch 0.
+       - **Rejoin selection** accepts a rejoin PSK as new-generation only at
+         or above `firstKeyEpoch`. Today `newestRejoinPsk` skips only PSKs
+         below `keyEpochBase` (~2366), so an old PSK at F would count.
+       - Key epoch F therefore always resolves to the old group. A root
+         without the field (every root before this amendment) has
+         `firstKeyEpoch` = `keyEpochBase`, as today.
+     - **Regression test:** `projectGroups.test.ts`, "a version saved at
+       the old group's final key epoch F opens through the old generation
+       after a transition, and a rejoin PSK at F is not taken as
+       new-generation". Alongside it, the contiguity test under Required
+       tests.
 3. **Offline members** join whenever they return.
    - The old group stays **open**: its Commit log, final epoch and
      transition statement remain stored and processable. No new content
@@ -3031,8 +3120,14 @@ The transition works as follows.
    - Once one of a member's devices is in the new group, their other devices
      join through the existing same-user paths: an Add by an own device, or
      an external Commit with a rejoin PSK of the new group's generation.
-   - **Pending members.** A member none of whose devices has joined yet is
-     **pending**.
+   - **Pending members.** A member is **pending** until one of their devices
+     gives an observable **join signal** for the new generation. That
+     signal is its hybrid-signed "joined" statement (a new kind, naming the
+     user, device, project, new group id and MLS epoch), posted with its
+     first new-generation rejoin-PSK wrap.
+     - Roster presence does not count. An Add puts the leaf in the roster
+       (`session.rs` `status`, ~1306) before the device has processed its
+       Welcome, and that device may since have been lost.
      - Such a member cannot rejoin alone. A Welcome opens only with the
        private state of the KeyPackage it was made for, which only that
        device stored (`session.rs` `export`, ~1383). The new generation
@@ -3043,12 +3138,29 @@ The transition works as follows.
      - The pending member's identity stays in the carried roles extension
        with its role, whether or not any of its leaves has joined.
      - While the member is pending, every committer re-Welcomes the
-       devices that the member's **current** signed device list certifies,
-       that have a PQ KeyPackage and that are not yet in the group. Any
-       member may do this, under the existing rule that any member may Add
-       a leaf for a listed identity with its existing role (`policy.rs`).
-       Clients check pending members on every Commit they make and on each
-       unlock.
+       devices that the member's **current** signed device list certifies
+       and that have a PQ KeyPackage but no join signal. Any member may do
+       this, under the existing rule that any member may Add a leaf for a
+       listed identity with its existing role (`policy.rs`). Clients check
+       pending members on every Commit they make and on each unlock.
+     - A device that already has a leaf but never gave a join signal, and
+       that the member's list no longer certifies or that has a newer
+       KeyPackage, is handled in one Commit: the committer **removes the
+       stale leaf and re-adds** the device or its replacement. The policy
+       allows this for a pending member's leaves only, whatever the
+       committer's role. It may remove a leaf the member's current list
+       does not certify, or one with no join signal, and must re-add the
+       same identity with its existing role.
+     - **A Worker route for recovery Welcomes.** Today the only route that
+       stores a Welcome requires the project owner and an accepted
+       invitation (`e2eeInvitations.ts` `prepareAdd`, ~1459). A new route
+       accepts a re-Welcome Commit from any current member.
+       - It stores the Welcome only for KeyPackages of a pending member's
+         devices that member's current device list certifies.
+       - It refuses an Add of any identity not already in the roles
+         extension.
+       - It requires the hybrid commit submission, and records nothing in
+         `project_members` or the invitation tables.
      - That includes a replacement device approved or recovered after a
        loss. It publishes a KeyPackage, and the next committer welcomes it.
      - Leaves of lost devices leave the group by the ordinary revocation
@@ -3056,6 +3168,11 @@ The transition works as follows.
      - **Device loss never removes a pending member.** The cut-off below
        applies only to members whose accounts have not switched. The owner
        can still remove anyone through the ordinary removal path.
+     - **Regression test:** `test/e2ee-pq-transition.test.ts`, "an editor
+       re-Welcomes the replacement device of a pending member whose only
+       welcomed device was lost". The member's lost leaf is still in the
+       roster, so the test also shows the member stays pending until the
+       replacement's join signal arrives.
    - The old group's state is deleted only at stage (d), and only once
      every member device has joined or been removed.
 4. **Members who never switch — DECIDED (owner, 2026-12-02).**
@@ -3157,9 +3274,26 @@ The transition works as follows.
   - deletion stays blocked until every credential is migrated or retired
     and the recovery test succeeds.
 - A **pending member who loses their only device** after the transition
-  Welcome and before joining: a replacement device's KeyPackage is
-  re-Welcomed by the next committer, and the member is never removed for
-  the loss.
+  Welcome and before joining (`test/e2ee-pq-transition.test.ts`):
+  - an editor removes the stale leaf and re-Welcomes the replacement
+    device through the recovery Welcome route;
+  - the member stays pending until the replacement's join signal arrives;
+  - the member is never removed for the loss.
+- **ReInit roster** (`packages/mls/src/scenarios.ts`): no ReInit is
+  committed while a remaining leaf lacks a PQ KeyPackage. Leaves without
+  one are removed by an earlier ordinary Commit, and the reinit Welcome is
+  then accepted, including from an old tree with blank leaves.
+- **First usable key epoch** (`projectGroups.test.ts`): a version at the
+  old group's final key epoch F resolves to the old generation, and a
+  rejoin PSK at F is not taken as new-generation.
+- **Historical wrap after a rotation** (`test/e2ee-account-keys.test.ts`):
+  a passkey certified before a device removal, and left un-migrated,
+  opens the last pre-floor key K₁ by historical unlock after the floor,
+  and the Worker keeps that wrap through a later rotation.
+- **Floored committer in a classical group** (`projectGroups.test.ts`):
+  a Commit or SelfRemove from an account past its floor, without a valid
+  hybrid submission or departure statement, is refused in a group that
+  is still classical.
 - **Key-epoch contiguity** across a transition: the old group's final key
   epoch F is followed by exactly F + 1 at the new group's MLS epoch 1, with
   no gap or duplicate. Archive replay and the reset check pass across the
