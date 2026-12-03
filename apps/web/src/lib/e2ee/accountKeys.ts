@@ -467,13 +467,22 @@ const pqPublicKeys = (pq: PqRequestKeys) => ({
 });
 
 /**
- * `ctx`, with this browser's stored PQ device keys as the Seal 2 recipient
- * after the floor, unless the page supplied its own.
+ * Runs `open` with this browser's stored PQ device keys as the Seal 2
+ * recipient after the floor, unless the page supplied its own, and zeroes
+ * every seed it opened once `open` settles.
  */
-async function withPqRecipient(ctx: E2eeContext): Promise<E2eeContext> {
-  if (ctx.pqDeviceRecipient) return ctx;
+async function withPqRecipient<T>(
+  ctx: E2eeContext,
+  open: (ctx: E2eeContext) => Promise<T>
+): Promise<T> {
+  if (ctx.pqDeviceRecipient) return open(ctx);
   const { storedPqDeviceRecipient } = await import('./pqDeviceKeys');
-  return { ...ctx, pqDeviceRecipient: storedPqDeviceRecipient(ctx) };
+  const stored = storedPqDeviceRecipient(ctx);
+  try {
+    return await open({ ...ctx, pqDeviceRecipient: stored.recipient });
+  } finally {
+    stored.wipe();
+  }
 }
 
 /**
@@ -928,14 +937,14 @@ async function unlockThisDevice(
   );
   const accountKey = isPqSwitchedAccount(ctx.userId, list)
     ? // After the floor: Seal 2 to a certified PQ device only (ADR-024).
-      await (
-        await import('./pqSwitch')
-      ).openDeviceAccountKeyPq(
-        await withPqRecipient(ctx),
-        list,
-        device,
-        sealed,
-        certified ? 'device' : 'device-approval'
+      await withPqRecipient(ctx, async (pqCtx) =>
+        (await import('./pqSwitch')).openDeviceAccountKeyPq(
+          pqCtx,
+          list,
+          device,
+          sealed,
+          certified ? 'device' : 'device-approval'
+        )
       )
     : await openSealedKey(
         {
