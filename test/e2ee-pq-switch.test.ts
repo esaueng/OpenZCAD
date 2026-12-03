@@ -922,6 +922,46 @@ describe('after the floor', () => {
     );
   });
 
+  it('repairs a migrated target’s missing ML-DSA seed in the next migration', async () => {
+    const f = await switched();
+    // A floor a Worker without migration 0075 accepted kept no seed for KEEP.
+    f.srv.seeds.delete(KEEP);
+    const account = ready(await loadEncryption(f.laptop));
+    const keepTarget = account.list.unlockTargets.find(
+      (t) => t.targetId === KEEP
+    )!;
+    await expect(
+      openTargetIdentityPq(f.laptop, account, keepTarget, passkeySecret(KEEP))
+    ).rejects.toBeTruthy();
+    const appends = f.srv.appends.length;
+    const repaired = ready(
+      await migratePqCredential({
+        ctx: f.laptop,
+        account,
+        migrated: f.recoveryCredential(),
+        credential: {
+          kind: 'passkey',
+          targetId: OLD,
+          secret: passkeySecret(OLD)
+        }
+      })
+    );
+    const sent = f.srv.appends[appends]!.wraps.filter(
+      (w) => (w.purpose as string) === 'identity-pq-key'
+    );
+    expect(sent.map((w) => w.targetId).sort()).toEqual([KEEP, OLD].sort());
+    // KEEP opens both identity halves again.
+    const opened = await openTargetIdentityPq(
+      f.laptop,
+      repaired,
+      repaired.list.unlockTargets.find((t) => t.targetId === KEEP)!,
+      passkeySecret(KEEP)
+    );
+    expect(toHex(await accountKeyCommitment(opened.accountKey))).toBe(
+      toHex(repaired.list.head.accountKeyCommitment)
+    );
+  });
+
   it('needs a migrated credential to migrate another', async () => {
     const f = await switched();
     await expect(

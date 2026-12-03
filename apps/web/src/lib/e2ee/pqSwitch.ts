@@ -1380,6 +1380,57 @@ export async function commitPqSwitch(
   });
 }
 
+/**
+ * `identity-pq-key` wraps for the targets `entry` lists as migrated that
+ * hold none on the server (`account.wraps`), sealed to their certified
+ * ECDH and ML-KEM keys. `skip` names targets the append keys anyway.
+ */
+async function seedRepairs(
+  ctx: E2eeContext,
+  account: AccountView,
+  entry: PqDeviceListEntry,
+  identityMlDsaSeed: Bytes,
+  skip: readonly string[]
+): Promise<PqWrapInput[]> {
+  const missing = entry.unlockTargets.filter(
+    (t) =>
+      t.mlKemKeyHash &&
+      !skip.includes(t.targetId) &&
+      !account.wraps.some(
+        (w) =>
+          (w.purpose as string) === 'identity-pq-key' &&
+          w.targetId === t.targetId
+      )
+  );
+  if (missing.length === 0) return [];
+  const keys = (await ctx.api.account()).current?.pq?.keys;
+  const repairs: PqWrapInput[] = [];
+  for (const target of missing) {
+    const mlKemPublicKey = await certifiedKey(
+      keys,
+      'ML-KEM-768',
+      target.mlKemKeyHash!
+    );
+    repairs.push({
+      purpose: 'identity-pq-key',
+      targetId: target.targetId,
+      wrapped: b64(
+        await sealKeyV2(
+          { ecdhPublicKey: target.publicKey, mlKemPublicKey },
+          identityMlDsaSeed,
+          sealContext(
+            'identity-pq-key',
+            ctx.userId,
+            targetMethod(target),
+            target.targetId
+          )
+        )
+      )
+    });
+  }
+  return repairs;
+}
+
 /** `resealProjectPreference` from K₁ to K₂; never throws. */
 async function resealPreferenceAtFloor(
   userId: string,
@@ -1749,6 +1800,14 @@ export async function migratePqCredential(
           )
         }
       ];
+      // Repair (wave 6A): a migrated target with no `identity-pq-key` (one
+      // a Worker without migration 0075 accepted) gets the ML-DSA seed now,
+      // once; the Worker takes it in any version 4 append.
+      wraps.push(
+        ...(await seedRepairs(ctx, account, entry, identity.identityMlDsaSeed, [
+          target.targetId
+        ]))
+      );
       ctx.assertActive?.();
       await requirePqSwitchEnabled(ctx.api);
       const request: E2eePqDeviceListAppendRequest = {
