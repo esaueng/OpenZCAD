@@ -3,12 +3,12 @@
  * b).
  *
  * `isE2eePqSwitchEnabled(env, email)` decides whether an account may
- * *start* the switch. Here that is the deployment-wide E2EE_PQ_SWITCH_ENABLED
- * flag (with the key routes open to the account) and nothing else: no
- * per-account canary list is read yet, so turning the flag on opens the
- * switch to every account the key routes serve. The Worker enforces it
- * here, not only in the UI: every write that would create an account's PQ
- * floor, or prepare one, calls `requirePqSwitchOpen` first.
+ * *start* the switch: the deployment-wide E2EE_PQ_SWITCH_ENABLED flag, the
+ * key routes open to the account, and the E2EE_PQ_SWITCH_CANARY_EMAILS
+ * secret naming it (or `*`; unset or empty names nobody). The Worker
+ * enforces it here, not only in the UI: every write that would create an
+ * account's PQ floor, or prepare one, calls `requirePqSwitchOpen` first
+ * (`docs/runbooks/post-quantum-switch-rollout.md`).
  *
  * Closing the gate never reaches an account that already switched. The
  * switch is one way (Anti-downgrade): once the account has a PQ floor in any

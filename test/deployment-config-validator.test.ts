@@ -530,6 +530,29 @@ describe('deployment configuration preflight', () => {
       );
     });
 
+    it('keeps post-quantum switch canary accounts out of vars but accepts "*"', () => {
+      for (const value of [
+        'someone@example.test',
+        '*, someone@example.test',
+        true
+      ]) {
+        expect(
+          validateDeploymentConfig(
+            withFlags({ E2EE_PQ_SWITCH_CANARY_EMAILS: value }),
+            { target: 'selfhost' }
+          )
+        ).toContain(
+          'vars.E2EE_PQ_SWITCH_CANARY_EMAILS may only be "*" in the config; set an account list with wrangler secret put'
+        );
+      }
+      expect(
+        validateDeploymentConfig(
+          withFlags({ E2EE_PQ_SWITCH_CANARY_EMAILS: ' * ' }),
+          { target: 'selfhost' }
+        )
+      ).toEqual([]);
+    });
+
     it('lets the official deployment run the canary but keeps the rest of the order', () => {
       const canary = officialConfig();
       Object.assign(canary.vars, {

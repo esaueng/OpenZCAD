@@ -1,0 +1,397 @@
+/**
+ * The post-quantum switch's rollout gate (ADR-024 stage b, wave 8): the
+ * E2EE_PQ_SWITCH_CANARY_EMAILS list narrows E2EE_PQ_SWITCH_ENABLED, the
+ * Worker enforces it on every write that would create a PQ floor (not only
+ * in `/api/e2ee/config`), and closing it never reaches an account that has
+ * already switched.
+ */
+import type { DatabaseSync } from 'node:sqlite';
+import { beforeAll, describe, expect, it } from 'vitest';
+import {
+  accountKeyCommitment,
+  deviceListEntryHash,
+  exportPublicKey,
+  generateEncryptionKeyPair,
+  generateSigningKeyPair,
+  generateSymmetricKey,
+  signDeviceListEntry,
+  toBase64Url,
+  toHex,
+  type DeviceListEntry
+} from '@openzcad/crypto';
+import {
+  encodePqDeviceListEntry,
+  type PqDeviceListEntry
+} from '@openzcad/crypto/post-quantum';
+import {
+  isE2eePqSwitchCanary,
+  isE2eePqSwitchEnabled,
+  type CloudflareEnv
+} from '@openzcad/cloudflare-adapters';
+import worker from '../apps/web/worker/index';
+import { PQ_SWITCH_CLOSED_CODE } from '../apps/web/worker/e2eePqSwitchGate';
+import { PQ_SWITCH_CLOSED_CODE as CLIENT_PQ_SWITCH_CLOSED_CODE } from '../apps/web/src/lib/e2ee/pqSwitch';
+import { migratedDatabase, sqliteD1 } from './support/sqlite-d1';
+
+const USER = 'user_pq_canary';
+const NEWCOMER = 'user_pq_newcomer';
+const NOW = '2026-12-03T00:00:00.000Z';
+const ADDED_AT = 1_700_000_000_000;
+
+const random = (length: number) =>
+  crypto.getRandomValues(new Uint8Array(length));
+const ecdh = async () =>
+  exportPublicKey((await generateEncryptionKeyPair()).publicKey);
+
+let genesisBytes: Uint8Array;
+let genesisHash: Uint8Array;
+let floorBytes: Uint8Array;
+let floorHash: Uint8Array;
+
+beforeAll(async () => {
+  const identity = await generateSigningKeyPair(false);
+  const genesis: DeviceListEntry = {
+    userId: USER,
+    sequence: 0,
+    previousEntryHash: null,
+    issuedAt: ADDED_AT,
+    previousIdentityKeyHash: null,
+    encryptionKey: await ecdh(),
+    accountKeyCommitment: await accountKeyCommitment(generateSymmetricKey()),
+    devices: [
+      {
+        deviceId: 'dev_a',
+        label: 'dev_a',
+        signingKey: await exportPublicKey(
+          (await generateSigningKeyPair(false)).publicKey
+        ),
+        unlockKey: await ecdh(),
+        addedAt: ADDED_AT
+      }
+    ],
+    unlockTargets: [
+      {
+        kind: 'recovery-key',
+        targetId: 'rk_1',
+        publicKey: await ecdh(),
+        addedAt: ADDED_AT
+      }
+    ],
+    revoked: []
+  };
+  const signed = await signDeviceListEntry(identity.privateKey, genesis);
+  genesisBytes = signed.entry;
+  genesisHash = await deviceListEntryHash(signed.entry);
+  const floor: PqDeviceListEntry = {
+    ...genesis,
+    sequence: 1,
+    previousEntryHash: genesisHash,
+    issuedAt: ADDED_AT + 1,
+    accountKeyCommitment: await accountKeyCommitment(generateSymmetricKey()),
+    identityMlDsaKeyHash: random(32),
+    devices: [
+      {
+        ...genesis.devices[0]!,
+        pq: { mlDsaKeyHash: random(32), mlKemKeyHash: random(32) }
+      }
+    ],
+    unlockTargets: [{ ...genesis.unlockTargets[0]!, mlKemKeyHash: random(32) }],
+    floor: { contactsHead: null, historicalWraps: [] }
+  };
+  floorBytes = encodePqDeviceListEntry(floor);
+  floorHash = await deviceListEntryHash(floorBytes);
+});
+
+interface Server {
+  db: DatabaseSync;
+  call(
+    method: string,
+    path: string,
+    body?: unknown,
+    user?: string
+  ): Promise<Response>;
+}
+
+/**
+ * A classical account (genesis only) behind the given flags. Development
+ * sessions carry no email, so a named canary list never matches them: only
+ * `*` opens the switch to this account.
+ */
+function newServer(vars: Partial<CloudflareEnv>): Server {
+  const db = migratedDatabase();
+  for (const user of [USER, NEWCOMER]) {
+    db.prepare(
+      'INSERT INTO users (id, email, created_at) VALUES (?, NULL, ?)'
+    ).run(user, NOW);
+  }
+  db.prepare(
+    `INSERT INTO e2ee_identities (user_id, generation, identity_key, created_at)
+     VALUES (?, 1, ?, ?)`
+  ).run(USER, toBase64Url(random(65)), NOW);
+  insertEntry(db, 0, genesisBytes, genesisHash);
+  const env: CloudflareEnv = {
+    ENVIRONMENT: 'development',
+    AUTH_MODE: 'development',
+    DB: sqliteD1(db),
+    E2EE_KEYS_ENABLED: 'true',
+    ...vars
+  };
+  return {
+    db,
+    call: (method, path, body, user = USER) =>
+      worker.fetch(
+        new Request(`https://example.com${path}`, {
+          method,
+          headers: {
+            'x-openzcad-development-user': user,
+            ...(body === undefined
+              ? {}
+              : { 'content-type': 'application/json' })
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) })
+        }),
+        env
+      )
+  };
+}
+
+function insertEntry(
+  db: DatabaseSync,
+  sequence: number,
+  entry: Uint8Array,
+  entryHash: Uint8Array
+): void {
+  db.prepare(
+    `INSERT INTO e2ee_device_list_entries
+       (user_id, generation, sequence, entry, signature, entry_hash, created_at)
+     VALUES (?, 1, ?, ?, ?, ?, ?)`
+  ).run(
+    USER,
+    sequence,
+    toBase64Url(entry),
+    toBase64Url(random(65)),
+    toHex(entryHash),
+    NOW
+  );
+}
+
+/** The account as the floor append stores it: entry 1 is version 4. */
+const switchAccount = (srv: Server) =>
+  insertEntry(srv.db, 1, floorBytes, floorHash);
+
+const entryCount = (srv: Server, user = USER) =>
+  (
+    srv.db
+      .prepare(
+        'SELECT COUNT(*) AS n FROM e2ee_device_list_entries WHERE user_id = ?'
+      )
+      .get(user) as { n: number }
+  ).n;
+
+async function codeOf(response: Response): Promise<unknown> {
+  return ((await response.json()) as { code?: unknown }).code;
+}
+
+/** A version 4 append on top of the account's head (sequence `sequence`). */
+const pqAppend = (srv: Server, sequence: number) =>
+  srv.call('POST', '/api/e2ee/device-list', {
+    generation: 1,
+    entry: toBase64Url(
+      Uint8Array.of(...floorBytes.slice(0, 4), ...random(64 + sequence))
+    ),
+    signature: toBase64Url(random(65)),
+    wraps: []
+  });
+
+const pqSetup = (srv: Server) =>
+  srv.call(
+    'POST',
+    '/api/e2ee/setup',
+    {
+      identityKey: toBase64Url(random(65)),
+      entry: toBase64Url(floorBytes),
+      signature: toBase64Url(random(65)),
+      wraps: []
+    },
+    NEWCOMER
+  );
+
+const pqReplaceIdentity = (srv: Server) =>
+  srv.call('POST', '/api/e2ee/identity', {
+    generation: 2,
+    identityKey: toBase64Url(random(65)),
+    entry: toBase64Url(floorBytes),
+    signature: toBase64Url(random(65)),
+    transition: {
+      statement: toBase64Url(random(64)),
+      signature: toBase64Url(random(65))
+    },
+    wraps: []
+  });
+
+const CLOSED: Partial<CloudflareEnv>[] = [
+  // The official default: the flag off.
+  { E2EE_PQ_SWITCH_ENABLED: 'false', E2EE_PQ_SWITCH_CANARY_EMAILS: '*' },
+  // The flag on but no canary list: nobody, not everybody.
+  { E2EE_PQ_SWITCH_ENABLED: 'true' },
+  { E2EE_PQ_SWITCH_ENABLED: 'true', E2EE_PQ_SWITCH_CANARY_EMAILS: ' , ' },
+  // A list that does not name this account.
+  {
+    E2EE_PQ_SWITCH_ENABLED: 'true',
+    E2EE_PQ_SWITCH_CANARY_EMAILS: 'someone@example.test'
+  }
+];
+const OPEN: Partial<CloudflareEnv> = {
+  E2EE_PQ_SWITCH_ENABLED: 'true',
+  E2EE_PQ_SWITCH_CANARY_EMAILS: '*'
+};
+
+describe('isE2eePqSwitchEnabled', () => {
+  const env = (vars: Partial<CloudflareEnv>): CloudflareEnv => ({
+    E2EE_KEYS_ENABLED: 'true',
+    E2EE_PQ_SWITCH_ENABLED: 'true',
+    ...vars
+  });
+
+  it('opens the switch only to listed accounts, case and space blind', () => {
+    const listed = env({
+      E2EE_PQ_SWITCH_CANARY_EMAILS: ' Owner@Example.test ,second@example.test'
+    });
+    expect(isE2eePqSwitchEnabled(listed, 'owner@example.test')).toBe(true);
+    expect(isE2eePqSwitchEnabled(listed, ' SECOND@example.test ')).toBe(true);
+    expect(isE2eePqSwitchEnabled(listed, 'other@example.test')).toBe(false);
+    expect(isE2eePqSwitchEnabled(listed)).toBe(false);
+    // An empty entry never matches an account without an email.
+    expect(
+      isE2eePqSwitchCanary(env({ E2EE_PQ_SWITCH_CANARY_EMAILS: 'a@x.test,,' }))
+    ).toBe(false);
+  });
+
+  it('names nobody while the list is missing or empty', () => {
+    for (const list of [undefined, '', ' ', ',']) {
+      const closed = env({ E2EE_PQ_SWITCH_CANARY_EMAILS: list });
+      expect(isE2eePqSwitchEnabled(closed, 'owner@example.test')).toBe(false);
+    }
+  });
+
+  it('opens it to every account with "*"', () => {
+    const everyone = env({ E2EE_PQ_SWITCH_CANARY_EMAILS: 'a@x.test, * ' });
+    expect(isE2eePqSwitchEnabled(everyone, 'owner@example.test')).toBe(true);
+    expect(isE2eePqSwitchEnabled(everyone)).toBe(true);
+  });
+
+  it('only narrows the flag and the key routes, never widens them', () => {
+    for (const flag of [undefined, 'false', 'off']) {
+      expect(
+        isE2eePqSwitchEnabled(
+          env({
+            E2EE_PQ_SWITCH_ENABLED: flag,
+            E2EE_PQ_SWITCH_CANARY_EMAILS: '*,owner@example.test'
+          }),
+          'owner@example.test'
+        )
+      ).toBe(false);
+    }
+    // Key routes closed and the account not on E2EE_CANARY_EMAILS.
+    expect(
+      isE2eePqSwitchEnabled(
+        env({
+          E2EE_KEYS_ENABLED: 'false',
+          E2EE_PQ_SWITCH_CANARY_EMAILS: 'owner@example.test'
+        }),
+        'owner@example.test'
+      )
+    ).toBe(false);
+    // E2EE_CANARY_EMAILS opens the key routes, and the PQ list the switch.
+    expect(
+      isE2eePqSwitchEnabled(
+        env({
+          E2EE_KEYS_ENABLED: 'false',
+          E2EE_CANARY_EMAILS: 'owner@example.test',
+          E2EE_PQ_SWITCH_CANARY_EMAILS: 'owner@example.test'
+        }),
+        'owner@example.test'
+      )
+    ).toBe(true);
+  });
+});
+
+describe('the Worker gate', () => {
+  it('shares its refusal code with the client', () => {
+    expect(CLIENT_PQ_SWITCH_CLOSED_CODE).toBe(PQ_SWITCH_CLOSED_CODE);
+  });
+
+  it('reports pqSwitchEnabled per account', async () => {
+    for (const vars of CLOSED) {
+      const config: unknown = await (
+        await newServer(vars).call('GET', '/api/e2ee/config')
+      ).json();
+      expect(config, JSON.stringify(vars)).not.toHaveProperty(
+        'pqSwitchEnabled'
+      );
+    }
+    expect(
+      await (await newServer(OPEN).call('GET', '/api/e2ee/config')).json()
+    ).toMatchObject({ enabled: true, pqSwitchEnabled: true });
+  });
+
+  it('refuses every write that would create a floor while closed, storing nothing', async () => {
+    for (const vars of CLOSED) {
+      const srv = newServer(vars);
+      const label = JSON.stringify(vars);
+      for (const response of [
+        await pqAppend(srv, 1),
+        await pqReplaceIdentity(srv),
+        await pqSetup(srv)
+      ]) {
+        expect(response.status, label).toBe(403);
+        expect(await codeOf(response), label).toBe(PQ_SWITCH_CLOSED_CODE);
+      }
+      expect(entryCount(srv)).toBe(1);
+      expect(entryCount(srv, NEWCOMER)).toBe(0);
+    }
+  });
+
+  it('lets a floor write past the gate while open', async () => {
+    const srv = newServer(OPEN);
+    // The request fails later (its signature is random), but not at the gate.
+    for (const response of [
+      await pqAppend(srv, 1),
+      await pqReplaceIdentity(srv),
+      await pqSetup(srv)
+    ]) {
+      expect(await codeOf(response)).not.toBe(PQ_SWITCH_CLOSED_CODE);
+    }
+  });
+
+  it('never refuses a switched account when the rollout closes', async () => {
+    for (const vars of CLOSED) {
+      const srv = newServer(vars);
+      switchAccount(srv);
+      const label = JSON.stringify(vars);
+      // Its version 4 appends and replacement identity keep going through.
+      for (const response of [
+        await pqAppend(srv, 2),
+        await pqReplaceIdentity(srv)
+      ]) {
+        expect(await codeOf(response), label).not.toBe(PQ_SWITCH_CLOSED_CODE);
+      }
+      // It still reads its account, and the config offers no new switch.
+      expect((await srv.call('GET', '/api/e2ee/account')).status).toBe(200);
+      expect(
+        await (await srv.call('GET', '/api/e2ee/config')).json()
+      ).not.toHaveProperty('pqSwitchEnabled');
+    }
+  });
+
+  it('leaves classical writes of a classical account alone', async () => {
+    const srv = newServer(CLOSED[0]!);
+    const response = await srv.call('POST', '/api/e2ee/device-list', {
+      generation: 1,
+      entry: toBase64Url(genesisBytes),
+      signature: toBase64Url(random(65)),
+      wraps: []
+    });
+    expect(await codeOf(response)).not.toBe(PQ_SWITCH_CLOSED_CODE);
+  });
+});

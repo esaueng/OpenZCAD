@@ -171,6 +171,10 @@
     // 2026-12-02) stays closed: no client commits a PQ floor or writes any
     // Seal 2 record while it is off. The ADR forbids opening it, or shipping
     // stage (b) at all, until all five "Open issues for stage (b)" are closed.
+    // When it is on, the E2EE_PQ_SWITCH_CANARY_EMAILS secret still decides who
+    // may switch: listed accounts, "*" for everyone, nobody while unset. Turning
+    // either off stops new switches only; switched accounts stay switched. See
+    // docs/runbooks/post-quantum-switch-rollout.md.
     "E2EE_PQ_SWITCH_ENABLED": "false",
     // Assistant rollout flags live here, not in the dashboard: a deploy
     // replaces dashboard variables with this block. Each one exposes its

@@ -1,8 +1,8 @@
 /**
  * E2EE_PQ_SWITCH_ENABLED (ADR-024 stage b): the per-account post-quantum
  * switch stays closed in the official config, and `/api/e2ee/config`
- * reports `pqSwitchEnabled` only while the flag and the key routes are
- * both open to the account.
+ * reports `pqSwitchEnabled` only while the flag, the key routes and the
+ * E2EE_PQ_SWITCH_CANARY_EMAILS list are all open to the account.
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -46,6 +46,10 @@ describe('E2EE_PQ_SWITCH_ENABLED', () => {
         previews?: { vars?: CloudflareEnv };
       };
       expect(config.vars.E2EE_PQ_SWITCH_ENABLED, path).toBe('false');
+      // The canary list names accounts: a Worker secret, never a var.
+      expect(config.vars, path).not.toHaveProperty(
+        'E2EE_PQ_SWITCH_CANARY_EMAILS'
+      );
       expect(isE2eePqSwitchEnabled(config.vars, 'a@example.test')).toBe(false);
       if (config.previews?.vars)
         expect(config.previews.vars.E2EE_PQ_SWITCH_ENABLED, path).toBe('false');
@@ -66,10 +70,19 @@ describe('E2EE_PQ_SWITCH_ENABLED', () => {
     expect(
       await fixture({ E2EE_PQ_SWITCH_ENABLED: 'true' })()
     ).not.toHaveProperty('pqSwitchEnabled');
+    // The flag alone opens it to nobody: the canary list must name the
+    // account (development sessions have no email, so only "*" does).
     expect(
       await fixture({
         E2EE_KEYS_ENABLED: 'true',
         E2EE_PQ_SWITCH_ENABLED: 'true'
+      })()
+    ).not.toHaveProperty('pqSwitchEnabled');
+    expect(
+      await fixture({
+        E2EE_KEYS_ENABLED: 'true',
+        E2EE_PQ_SWITCH_ENABLED: 'true',
+        E2EE_PQ_SWITCH_CANARY_EMAILS: '*'
       })()
     ).toMatchObject({ enabled: true, pqSwitchEnabled: true });
   });

@@ -2926,7 +2926,10 @@ describe('the contacts list at the post-quantum floor', () => {
   const SWITCHER = 'user_switcher';
 
   async function switching() {
-    const srv = newServer([], undefined, { E2EE_PQ_SWITCH_ENABLED: 'true' });
+    const srv = newServer([], undefined, {
+      E2EE_PQ_SWITCH_ENABLED: 'true',
+      E2EE_PQ_SWITCH_CANARY_EMAILS: '*'
+    });
     const account = await seedClassicalAccount(srv.db, SWITCHER);
     await announceAll(srv, account);
     return { srv, account, chain: contactsChain() };
