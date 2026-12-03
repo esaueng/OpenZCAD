@@ -3,7 +3,10 @@ import { concatBytes, label } from './bytes';
 import { identityFingerprint, publicKeyHash } from './codes';
 import { pqPublicKeyHash } from './devices-pq';
 import { E2eeError } from './errors';
-import { identityFingerprintV2 } from './fingerprint-v2';
+import {
+  identityFingerprintV2,
+  identityFingerprintV2FromHashes
+} from './fingerprint-v2';
 import { exportPublicKey, generateSigningKeyPair } from './keys';
 import { generateMlDsa65KeyPair } from './ml-dsa';
 import { sha256 } from './primitives';
@@ -37,6 +40,21 @@ describe('the version 2 identity fingerprint', () => {
     expect((await identityFingerprintV2(ecdsa, mlDsa)).code).toBe(v2.code);
     await expect(
       identityFingerprintV2(ecdsa, mlDsa.subarray(1))
+    ).rejects.toBeInstanceOf(E2eeError);
+  });
+
+  it('is the same from the key hashes a version 4 list carries', async () => {
+    const ecdsa = await exportPublicKey(
+      (await generateSigningKeyPair()).publicKey
+    );
+    const mlDsa = (await generateMlDsa65KeyPair()).publicKey;
+    const fromHashes = await identityFingerprintV2FromHashes(
+      await publicKeyHash(ecdsa),
+      await pqPublicKeyHash('ML-DSA-65', mlDsa)
+    );
+    expect(fromHashes).toEqual(await identityFingerprintV2(ecdsa, mlDsa));
+    await expect(
+      identityFingerprintV2FromHashes(new Uint8Array(31), new Uint8Array(32))
     ).rejects.toBeInstanceOf(E2eeError);
   });
 });

@@ -50,6 +50,7 @@ import {
   passkeysAvailable
 } from '../lib/e2ee/passkeys';
 import { invalidateAccountKeyReads } from '../lib/e2ee/unlockedKeys';
+import { announcePqDeviceKeysInPassing } from '../lib/e2ee/pqAnnouncement';
 import {
   encryptionStateChanged,
   observeEncryptionState
@@ -92,6 +93,7 @@ import {
 } from './encryption/SetupDialog';
 import { QrScanner, ScanCodeDisplay } from './encryption/qr';
 import { AddDeviceDialog, DevicesGroup } from './encryption/DevicesGroup';
+import { PostQuantumSettings } from './encryption/PostQuantumSettings';
 import {
   formatDate,
   messageFor,
@@ -227,6 +229,12 @@ function AccountEncryptionSettings({ userId }: { userId: string }) {
       invalidateAccountKeyReads(userId, lifetime);
     };
   }, [reload, lifetime, userId]);
+
+  // ADR-024 stage (a): this device's PQ keys and their announcement.
+  useEffect(() => {
+    if (state?.kind === 'ready')
+      announcePqDeviceKeysInPassing(ctx, state.account);
+  }, [ctx, state]);
 
   const shared: Shared = { ctx, busy, run };
   const closeDialog = () => setDialog(null);
@@ -761,6 +769,15 @@ function AccountPanel({
             )}
           </SettingRow>
         </Group>
+      ) : null}
+
+      {enrolled && !identityChanged ? (
+        <PostQuantumSettings
+          {...shared}
+          account={account}
+          certified={certified}
+          canUsePasskey={canUsePasskey}
+        />
       ) : null}
 
       <DevicesGroup

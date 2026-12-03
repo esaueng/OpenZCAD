@@ -459,14 +459,22 @@ const samePqKeys = (
   a: PqRequestKeys | null | undefined,
   b: PqRequestKeys | null | undefined
 ) =>
-  !a || !b
-    ? !a === !b
-    : a.mlKemKey === b.mlKemKey && a.mlDsaKey === b.mlDsaKey;
+  !a || !b ? !a === !b : a.mlKemKey === b.mlKemKey && a.mlDsaKey === b.mlDsaKey;
 
 const pqPublicKeys = (pq: PqRequestKeys) => ({
   mlKemPublicKey: fromBase64Url(pq.mlKemKey, ML_KEM_768_KEY_BYTES),
   mlDsaPublicKey: fromBase64Url(pq.mlDsaKey, ML_DSA_65_KEY_BYTES)
 });
+
+/**
+ * `ctx`, with this browser's stored PQ device keys as the Seal 2 recipient
+ * after the floor, unless the page supplied its own.
+ */
+async function withPqRecipient(ctx: E2eeContext): Promise<E2eeContext> {
+  if (ctx.pqDeviceRecipient) return ctx;
+  const { storedPqDeviceRecipient } = await import('./pqDeviceKeys');
+  return { ...ctx, pqDeviceRecipient: storedPqDeviceRecipient(ctx) };
+}
 
 /**
  * What the commitment, the scan code and the six digits bind: the P-256
@@ -923,7 +931,7 @@ async function unlockThisDevice(
       await (
         await import('./pqSwitch')
       ).openDeviceAccountKeyPq(
-        ctx,
+        await withPqRecipient(ctx),
         list,
         device,
         sealed,
@@ -2617,6 +2625,9 @@ export async function forgetThisDevice(ctx: E2eeContext): Promise<void> {
       .projectAuthorityStore()
       .deleteAccount(ctx.userId);
     requireActiveKeyContext(ctx);
+    // This device's PQ keys (ADR-024) go with the keys they belong to.
+    await (await pqKeyStoreOf(ctx)).deleteKeys(ctx.userId);
+    requireActiveKeyContext(ctx);
     await ctx.store.deleteDevice(ctx.userId);
   });
 }
@@ -2701,7 +2712,10 @@ export async function requestApproval(
    * switched account (ADR-024, After the floor); omitted for a classical
    * request. A device that has seen the account's floor must give them.
    */
-  pq: { readonly mlKemPublicKey: Uint8Array; readonly mlDsaPublicKey: Uint8Array } | null = null
+  pq: {
+    readonly mlKemPublicKey: Uint8Array;
+    readonly mlDsaPublicKey: Uint8Array;
+  } | null = null
 ): Promise<NewDeviceApprovalStep> {
   const pqKeys: PqRequestKeys | null = pq
     ? {
@@ -2927,7 +2941,10 @@ function requireRequesterRecord(
         fromBase64Url(approval.signingKey, 65),
         device.signingPublicKey
       ) ||
-      !sameBytes(fromBase64Url(approval.unlockKey, 65), device.unlockPublicKey) ||
+      !sameBytes(
+        fromBase64Url(approval.unlockKey, 65),
+        device.unlockPublicKey
+      ) ||
       !samePqKeys(recordPqKeys(approval), pending.pq)
     )
       requesterApprovalChanged();
@@ -3202,7 +3219,14 @@ async function finishApproval(
   };
   const pqRequest = device.approval?.pq ?? null;
   if (pqRequest)
-    return finishHybridApproval(ctx, device, approval, signed, pqRequest, guard);
+    return finishHybridApproval(
+      ctx,
+      device,
+      approval,
+      signed,
+      pqRequest,
+      guard
+    );
   // A classical exchange accepts only a classical grant (a version 3 one
   // covers keys it never bound), and never on a device that has seen the
   // account's PQ floor (ADR-024, Anti-downgrade).
@@ -4170,9 +4194,7 @@ async function approveHybridDevice(
   await ctx.api.completeApproval(approval.id, {
     grant: { statement: b64(grant.statement), signature: b64(grant.signature) }
   });
-  if (
-    compareApprovals.get(comparisonId(ctx, approval.id)) === input.exchange
-  ) {
+  if (compareApprovals.get(comparisonId(ctx, approval.id)) === input.exchange) {
     compareApprovals.delete(comparisonId(ctx, approval.id));
   }
   return loadEncryption(ctx);

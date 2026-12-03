@@ -139,36 +139,22 @@ function openDatabase(): Promise<IDBDatabase> {
 async function transact<T>(
   store: string,
   mode: IDBTransactionMode,
-  step: (
-    objects: IDBObjectStore,
-    done: (value: T) => void,
-    fail: (error: unknown) => void
-  ) => void
+  step: (objects: IDBObjectStore, done: (value: T) => void) => void
 ): Promise<T> {
   const db = await openDatabase();
   return new Promise<T>((resolve, reject) => {
     const tx = db.transaction(store, mode);
     let result: T;
-    let failure: unknown;
     tx.oncomplete = () => resolve(result);
     tx.onabort = tx.onerror = () =>
-      reject(
-        failure ?? tx.error ?? new Error('IndexedDB transaction did not finish')
-      );
-    const fail = (error: unknown) => {
-      failure = error;
-      tx.abort();
-    };
+      reject(tx.error ?? new Error('IndexedDB transaction did not finish'));
     try {
-      step(
-        tx.objectStore(store),
-        (value) => {
-          result = value;
-        },
-        fail
-      );
+      step(tx.objectStore(store), (value) => {
+        result = value;
+      });
     } catch (error) {
-      fail(error);
+      tx.abort();
+      throw error;
     }
   });
 }

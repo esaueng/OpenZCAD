@@ -49,7 +49,7 @@ import { getKeySessionRevision, isCurrentKeySession } from './keySession';
 
 export { AUTHORITY_RESTORE_CONFIRMATION, GROUP_RESET_CONFIRMATION };
 
-function pageGroups(
+export function pageGroups(
   e2ee: E2eeContext,
   account: AccountView,
   fetcher = desktopFetch

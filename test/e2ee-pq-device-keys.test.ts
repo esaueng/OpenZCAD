@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   exportPublicKey,
   generateEncryptionKeyPair,
@@ -46,9 +46,11 @@ import {
   PqDeviceKeysError,
   type PqDeviceContext
 } from '../apps/web/src/lib/e2ee/pqDeviceKeys';
+import { memoryPqKeyStore } from '../apps/web/src/lib/e2ee/pqKeyStore';
 import {
-  memoryPqKeyStore,
-} from '../apps/web/src/lib/e2ee/pqKeyStore';
+  announcePqDeviceKeysInPassing,
+  resetPqAnnouncementsForTesting
+} from '../apps/web/src/lib/e2ee/pqAnnouncement';
 import { newServer } from './support/e2ee-documents';
 
 const USER = 'user_alice';
@@ -343,5 +345,42 @@ describe('announcing a device’s post-quantum keys (stage a)', () => {
         { switched: false }
       )
     ).rejects.toThrow('conflict');
+  });
+});
+
+describe('announcing in passing at load', () => {
+  it('loads nothing and sends nothing while the switch is closed, and announces once a session when open', async () => {
+    resetPqAnnouncementsForTesting();
+    const { ctx, account } = await certifiedAccount();
+    const publish = vi.fn(async () => ({ stored: true }));
+    let open = false;
+    const config = vi.fn(async () => ({
+      ...(await ctx.api.config()),
+      pqSwitchEnabled: open
+    }));
+    const page = {
+      ...ctx,
+      api: { ...ctx.api, config, publishPqKeyAnnouncement: publish }
+    };
+
+    announcePqDeviceKeysInPassing(page, account);
+    await vi.waitFor(() => expect(config).toHaveBeenCalledOnce());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(publish).not.toHaveBeenCalled();
+    expect(await loadPqDeviceKeys(ctx, account.device!)).toBeNull();
+
+    // A new page session with the switch open.
+    resetPqAnnouncementsForTesting();
+    open = true;
+    announcePqDeviceKeysInPassing(page, account);
+    announcePqDeviceKeysInPassing(page, account);
+    await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce());
+    expect(config).toHaveBeenCalledTimes(2);
+    // A locked or uncertified view starts nothing.
+    announcePqDeviceKeysInPassing(
+      { ...page, userId: 'other' },
+      { ...account, unlocked: false }
+    );
+    expect(config).toHaveBeenCalledTimes(2);
   });
 });
