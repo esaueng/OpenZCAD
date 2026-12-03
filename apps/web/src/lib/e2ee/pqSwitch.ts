@@ -109,6 +109,7 @@ import {
   type E2eeContext,
   type EncryptionState
 } from './accountKeys';
+import type { ContactsApi } from './contacts';
 import type { StoredDevice } from './deviceStore';
 import { subscribeKeySession } from './keySession';
 import type { PreparedPqSwitch } from './pqSwitchPrepare';
@@ -323,14 +324,18 @@ export interface PqContactsFence {
   readonly recordHash: string | null;
 }
 
-/** Reads the fence from the account's own verified contacts list. */
-async function defaultContactsFence(
+/**
+ * Reads the fence from the account's own verified contacts list, through
+ * `contactsApi` (the page's default when absent).
+ */
+export async function readPqContactsFence(
   ctx: E2eeContext,
-  account: AccountView
+  account: AccountView,
+  contactsApi?: ContactsApi
 ): Promise<PqContactsFence> {
   const contacts = await import('./contacts');
   const book = await contacts.loadContacts(
-    contacts.contactsContext(ctx),
+    contacts.contactsContext(ctx, contactsApi),
     account
   );
   const list = book.list;
@@ -1274,7 +1279,7 @@ export async function commitPqSwitch(
     const keys = await stageKeys(ctx, account, options.credentials);
     try {
       const readFence =
-        options.readContactsFence ?? (() => defaultContactsFence(ctx, account));
+        options.readContactsFence ?? (() => readPqContactsFence(ctx, account));
       let staged = await buildFloor(ctx, account, keys, await readFence());
       ctx.assertActive?.();
       // Nothing is appended before a credential that survives device loss
