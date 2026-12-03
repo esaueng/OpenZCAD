@@ -3,13 +3,18 @@ import { createProjectDocument } from '@openzcad/document-core';
 import { toUserId } from '@openzcad/shared';
 import type { ExactKernelAdapterOptions } from '@openzcad/kernel-adapter/exact';
 
+import type * as StepTranslationStoreModuleNamespace from '../lib/stepTranslationStore';
 import type {
   ImportRebuildWorkerRequest,
   ImportRebuildWorkerResult
 } from './importRebuildWorker';
 
+type StepTranslationStoreModule = typeof StepTranslationStoreModuleNamespace;
+
 interface FakeWorkerScope {
-  postMessage: ReturnType<typeof vi.fn<(result: ImportRebuildWorkerResult) => void>>;
+  postMessage: ReturnType<
+    typeof vi.fn<(result: ImportRebuildWorkerResult) => void>
+  >;
   onmessage: ((event: MessageEvent<ImportRebuildWorkerRequest>) => void) | null;
 }
 
@@ -70,5 +75,78 @@ describe('disposable exact import rebuild worker', () => {
       typeof createExactKernelAdapter.mock.calls[0]![0].resolveSourceBytes
     ).toBe('function');
     expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('reuses the device translation store and finishes its writes before answering (W01)', async () => {
+    const scope: FakeWorkerScope = {
+      postMessage: vi.fn(),
+      onmessage: null
+    };
+    const document = createProjectDocument(
+      'Exact import',
+      toUserId('user_exact_import')
+    );
+    const derived = {
+      bodyRepresentations: {},
+      exportableBodyIds: [],
+      warnings: [],
+      updatedAt: document.derived.updatedAt
+    };
+    let releaseWrites: () => void = () => undefined;
+    const store = {
+      load: vi.fn(async () => undefined),
+      save: vi.fn(async () => undefined),
+      discard: vi.fn(async () => undefined),
+      settled: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseWrites = resolve;
+          })
+      )
+    };
+    const deviceStepTranslationStore = vi.fn(() => store);
+    const createExactKernelAdapter = vi.fn(
+      async (_options: ExactKernelAdapterOptions) => ({
+        syncDocument: vi.fn(async () => derived),
+        dispose: vi.fn()
+      })
+    );
+    vi.stubGlobal('self', scope);
+    vi.doMock('@openzcad/kernel-adapter/exact', () => ({
+      createExactKernelAdapter,
+      STEP_TRANSLATION_FORMAT: 'step-translation/test'
+    }));
+    vi.doMock('../lib/textFonts', () => ({
+      preloadDocumentFonts: vi.fn(async () => undefined)
+    }));
+    vi.doMock('../lib/stepTranslationStore', async (importOriginal) => ({
+      ...(await importOriginal<StepTranslationStoreModule>()),
+      deviceStepTranslationStore
+    }));
+    await import('./importRebuildWorker');
+
+    scope.onmessage?.({
+      data: { type: 'rebuild', requestId: 'rebuild-2', document }
+    } as MessageEvent<ImportRebuildWorkerRequest>);
+
+    await vi.waitFor(() => expect(store.settled).toHaveBeenCalledOnce());
+    expect(deviceStepTranslationStore).toHaveBeenCalledWith(
+      'step-translation/test'
+    );
+    expect(createExactKernelAdapter.mock.calls[0]![0].stepTranslations).toBe(
+      store
+    );
+    // The main thread terminates the worker on the result: a write still
+    // in flight would be lost, so nothing is posted until it settles.
+    expect(scope.postMessage).not.toHaveBeenCalled();
+    releaseWrites();
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith({
+        type: 'result',
+        requestId: 'rebuild-2',
+        ok: true,
+        derived
+      })
+    );
   });
 });

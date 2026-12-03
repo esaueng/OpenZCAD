@@ -10,19 +10,34 @@ export interface StepInspection {
   structureRefusal?: string;
 }
 
+/**
+ * W01: the stored source an inspection reads, so its translation is kept on
+ * this device for the rebuilds that follow (`stepTranslationStore.ts`).
+ */
+export interface StepInspectionSource {
+  checksumSha256: string;
+  logicalBytes: number;
+}
+
 /** The accepted solids, by the flat reader every guided import uses. */
 export async function inspectStepSolidsInWorker(
   file: File,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  source?: StepInspectionSource
 ): Promise<number[]> {
-  return (await inspectStepInWorker(file, { structure: false }, signal))
-    .solidIndices;
+  return (
+    await inspectStepInWorker(
+      file,
+      { structure: false, ...(source ? { source } : {}) },
+      signal
+    )
+  ).solidIndices;
 }
 
 /** A disposable worker makes even a synchronous WASM parse cancellable. */
 export function inspectStepInWorker(
   file: File,
-  options: { structure: boolean },
+  options: { structure: boolean; source?: StepInspectionSource },
   signal?: AbortSignal
 ): Promise<StepInspection> {
   const cancelled = () =>
@@ -82,7 +97,18 @@ export function inspectStepInWorker(
       });
     };
     try {
-      worker.postMessage({ file, structure: options.structure });
+      worker.postMessage({
+        file,
+        structure: options.structure,
+        ...(options.source
+          ? {
+              source: {
+                checksumSha256: options.source.checksumSha256,
+                logicalBytes: options.source.logicalBytes
+              }
+            }
+          : {})
+      });
     } catch (error) {
       finish(() =>
         reject(error instanceof Error ? error : new Error(String(error)))

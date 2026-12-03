@@ -40,6 +40,11 @@ import {
   type IdleLineageView
 } from './exact-idle-lineage-view';
 import { kernelRefusalRecordOf } from './kernel-refusal';
+import type {
+  StepReaderKind,
+  StepTranslation,
+  StepTranslationKey
+} from './kernel-step-import';
 import { blendAdviceOf } from './exact-edge-modifiers';
 import { noteReferenceRecaptureFeature } from './reference-recapture-slot';
 import {
@@ -83,7 +88,22 @@ export interface ImportedStepStore {
     diagnostics: ImportedStepDiagnostics,
     pinned: ReadonlySet<string>
   ): 'cached' | 'budget-exceeded' | 'rejected-roots';
+  /**
+   * A translation the device-local store held for `key`, found by the
+   * prefetch that produced `sources` (the build's own source map). Such an
+   * import's source bytes were deliberately not read.
+   */
+  heldTranslation?(
+    sources: ReadonlyMap<string, Uint8Array>,
+    key: StepTranslationKey
+  ): StepTranslation | undefined;
+  /** The translator ran for a reference-form import and its result adopted. */
+  translated?(key: StepTranslationKey, translation: StepTranslation): void;
+  /** A held translation refused to adopt; see `heldTranslation`. */
+  rejectedTranslation?(key: StepTranslationKey): void;
 }
+
+export type { StepReaderKind };
 
 /**
  * Strict verdicts the union gate established while producing a solid, keyed

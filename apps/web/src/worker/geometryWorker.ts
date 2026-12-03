@@ -99,6 +99,10 @@ import {
   saveKernelSession,
   touchKernelSession
 } from '../lib/kernelSessionStore';
+import {
+  deviceStepTranslationStore,
+  stepTranslationFormatOf
+} from '../lib/stepTranslationStore';
 import { KernelSessionPersistence } from './kernelSessionPersistence';
 import {
   measureSketchEntityFreedom,
@@ -973,8 +977,14 @@ function loadExactKernel(): Promise<ExactKernel | null> {
         ? module.booleanEvolutionProbeNeeded
         : undefined;
     sessionModule = module;
+    const stepTranslations = deviceStepTranslationStore(
+      stepTranslationFormatOf(module)
+    );
     return module.createExactKernelAdapter({
       resolveSourceBytes: resolveExactSourceBytes,
+      // W01: an import's STEP translation is read from this device's store
+      // instead of translating its source again on every reopen.
+      ...(stepTranslations ? { stepTranslations } : {}),
       // F06 (#2464): every build of another configuration row (an export's
       // named or pinned rows, an interference check's pinned rows) solves
       // the sketches that row's values drive, as Assemble's viewport builds

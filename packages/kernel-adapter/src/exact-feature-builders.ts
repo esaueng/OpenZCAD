@@ -198,8 +198,11 @@ import {
 } from './exact-shape-utils';
 import {
   importedStepCacheKey,
-  importStepStructureWithOwnBudget,
-  importStepWithOwnBudget,
+  adoptStepStructureTranslation,
+  adoptStepTranslation,
+  translateStepWithOwnBudget,
+  type StepTranslation,
+  type StepTranslationKey,
   stepImportEmptyReason
 } from './kernel-step-import';
 import { MEASUREMENT_DEFLECTION, edgeWitnessOf } from './exact-witnesses';
@@ -591,25 +594,68 @@ function buildImportedStepFeature(
       acceptedDeclaredIndices = cached.acceptedDeclaredIndices;
       diagnostics = cached.diagnostics;
     } else {
-      let sourceBytes: Uint8Array;
-      if (data.stepText !== undefined) {
-        sourceBytes = new TextEncoder().encode(data.stepText);
-      } else {
-        const ref = data.stepSourceRef;
-        const resolved = ref
-          ? importSources.get(ref.checksumSha256)
-          : undefined;
-        if (!resolved) {
-          throw new Error(
-            `Import source for "${data.sourceName}" is not available on this device.`
-          );
-        }
-        sourceBytes = resolved;
-      }
       // I02: a structured import numbers its solids by placed occurrence.
-      const imported = structured
-        ? importStepStructureWithOwnBudget(kernel, sourceBytes)
-        : importStepWithOwnBudget(kernel, sourceBytes);
+      const adopt = (translation: StepTranslation) =>
+        structured
+          ? adoptStepStructureTranslation(kernel, translation)
+          : adoptStepTranslation(kernel, translation);
+      // A reference-form import's translation is a pure function of its
+      // source bytes, its reader and the translator build, so a
+      // translation the device-local store held (found by this build's
+      // prefetch, which then skipped reading the source) adopts to
+      // exactly the result translating would (W01, see
+      // docs/step-translation-cache.md).
+      const ref = data.stepText === undefined ? data.stepSourceRef : undefined;
+      const translationKey: StepTranslationKey | undefined = ref
+        ? {
+            checksumSha256: ref.checksumSha256,
+            logicalBytes: ref.logicalBytes,
+            reader: structured ? 'structure' : 'flat'
+          }
+        : undefined;
+      const held = translationKey
+        ? importedSteps?.heldTranslation?.(importSources, translationKey)
+        : undefined;
+      let imported: ReturnType<typeof adopt> | undefined;
+      if (held) {
+        try {
+          imported = adopt(held);
+        } catch {
+          // Never trusted further than it adopts: forget it, and translate
+          // from the source if this build has it (see the refusal below).
+          importedSteps?.rejectedTranslation?.(translationKey!);
+        }
+      }
+      if (!imported) {
+        let sourceBytes: Uint8Array;
+        if (data.stepText !== undefined) {
+          sourceBytes = new TextEncoder().encode(data.stepText);
+        } else {
+          const resolved = ref
+            ? importSources.get(ref.checksumSha256)
+            : undefined;
+          if (!resolved) {
+            throw new Error(
+              held
+                ? // Only a stored translation that refused to adopt lands
+                  // here: its source was not read, because the store had
+                  // vouched for it. It is forgotten, so the next build
+                  // reads and translates the source.
+                  `The stored translation of "${data.sourceName}" could not be restored; it will be read again from its source.`
+                : `Import source for "${data.sourceName}" is not available on this device.`
+            );
+          }
+          sourceBytes = resolved;
+        }
+        const translation = translateStepWithOwnBudget(
+          sourceBytes,
+          structured ? 'structure' : 'flat'
+        );
+        imported = adopt(translation);
+        if (translationKey && translation.document.length > 0) {
+          importedSteps?.translated?.(translationKey, translation);
+        }
+      }
       const declared = Array.from(imported.solids);
       if (declared.length === 0) {
         // The reader's report, not a guess from the byte count: a file whose

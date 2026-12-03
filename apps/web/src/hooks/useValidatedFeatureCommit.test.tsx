@@ -4065,6 +4065,37 @@ describe('what an import reports while it runs', () => {
     expect(manager.canUndo).toBe(false);
   });
 
+  it('names the stored source to the inspection so its translation is kept for the rebuilds (W01)', async () => {
+    vi.mocked(inspectStepInWorker).mockClear();
+    const device = createDevice();
+    const { session, result, manager } = oneTab(device);
+
+    await act(async () => {
+      await importOnce(file, {
+        ...session,
+        run: (command, options) => result.current.run(command, options)
+      });
+    });
+
+    const [feature] = listFeaturesInOrder(manager.document);
+    const ref =
+      feature?.data.featureKind === 'imported-step'
+        ? feature.data.stepSourceRef
+        : undefined;
+    expect(ref).toBeDefined();
+    expect(vi.mocked(inspectStepInWorker)).toHaveBeenCalledWith(
+      expect.objectContaining({ name: file.name }),
+      {
+        structure: true,
+        source: {
+          checksumSha256: ref!.checksumSha256,
+          logicalBytes: ref!.logicalBytes
+        }
+      },
+      undefined
+    );
+  });
+
   /**
    * Turned away before any work started. The status bar already says why, and
    * a card that appeared and vanished in the same breath would read as a

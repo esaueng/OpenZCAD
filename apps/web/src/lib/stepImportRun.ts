@@ -713,18 +713,33 @@ export async function runStepImport(
       !deps.commandFactory && !deps.layout && !deps.inspectSolids;
     let solidIndices: number[] = [];
     let structureInspection: StepInspection | null = null;
+    // W01: naming the stored source lets the inspection keep its
+    // translation on this device, so the validation and geometry rebuilds
+    // below adopt it instead of translating the same bytes again. An
+    // embedded (storage-denied) import has no reference and keeps nothing.
+    const inspected = sourceRef
+      ? {
+          checksumSha256: sourceRef.checksumSha256,
+          logicalBytes: sourceRef.logicalBytes
+        }
+      : undefined;
     if (readsStructure) {
       structureInspection = await (
         deps.inspectStructure ??
         ((source: File, abort?: AbortSignal) =>
-          inspectStepInWorker(source, { structure: true }, abort))
+          inspectStepInWorker(
+            source,
+            { structure: true, ...(inspected ? { source: inspected } : {}) },
+            abort
+          ))
       )(file, signal);
       solidIndices = structureInspection.solidIndices;
     } else if (!deps.commandFactory) {
-      solidIndices = await (deps.inspectSolids ?? inspectStepSolidsInWorker)(
-        file,
-        signal
-      );
+      solidIndices = await (
+        deps.inspectSolids ??
+        ((source: File, abort?: AbortSignal) =>
+          inspectStepSolidsInWorker(source, abort, inspected))
+      )(file, signal);
     }
     const structure = structureInspection?.structure;
     const structureRefusal = structureInspection?.structureRefusal;

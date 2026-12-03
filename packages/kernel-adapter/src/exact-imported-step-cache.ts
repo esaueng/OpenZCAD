@@ -1,16 +1,80 @@
 import type { CachedImportedStep, ImportedStepStore } from './exact-build-loop';
 import type { ImportedMeshCache } from './exact-imported-mesh-cache';
 import type { ImportedStepDiagnostics } from './exact-types';
+import type {
+  StepTranslation,
+  StepTranslationKey,
+  StepTranslationStore
+} from './kernel-step-import';
+
+/** The persisted-translation map key of a {@link StepTranslationKey}. */
+export function stepTranslationKeyString(key: StepTranslationKey): string {
+  return `${key.checksumSha256}:${key.logicalBytes}:${key.reader}`;
+}
 
 /** Bounded optional reuse of the translator's existing exact arena bytes. */
 export class ImportedStepCache implements ImportedStepStore {
   private readonly entries = new Map<string, CachedImportedStep>();
   private bytes = 0;
+  /**
+   * Translations the device-local store held, per prefetch. Keyed by that
+   * prefetch's own source map, which the build it serves carries to the
+   * import builder, so a translation lives exactly as long as that build
+   * can still need it and two interleaved builds never see each other's.
+   */
+  private readonly held = new WeakMap<
+    ReadonlyMap<string, Uint8Array>,
+    Map<string, StepTranslation>
+  >();
+  /** Keys whose held translation refused to adopt; see `trustsStoredTranslation`. */
+  private readonly distrusted = new Set<string>();
 
   constructor(
     private readonly maxBytes: number,
-    readonly meshes?: ImportedMeshCache
+    readonly meshes?: ImportedMeshCache,
+    /** The device-local translation store, when the host provides one. */
+    readonly translations?: StepTranslationStore
   ) {}
+
+  /** Offer a translation the store held to the build that uses `sources`. */
+  holdTranslation(
+    sources: ReadonlyMap<string, Uint8Array>,
+    key: StepTranslationKey,
+    translation: StepTranslation
+  ): void {
+    let held = this.held.get(sources);
+    if (!held) {
+      held = new Map();
+      this.held.set(sources, held);
+    }
+    held.set(stepTranslationKeyString(key), translation);
+  }
+
+  heldTranslation(
+    sources: ReadonlyMap<string, Uint8Array>,
+    key: StepTranslationKey
+  ): StepTranslation | undefined {
+    return this.held.get(sources)?.get(stepTranslationKeyString(key));
+  }
+
+  translated(key: StepTranslationKey, translation: StepTranslation): void {
+    // Write-behind: the store never rejects, and a lost write is a miss.
+    void this.translations?.save(key, translation);
+  }
+
+  rejectedTranslation(key: StepTranslationKey): void {
+    this.distrusted.add(stepTranslationKeyString(key));
+    void this.translations?.discard(key);
+  }
+
+  /**
+   * Whether a prefetch may ask the store for `key`: not once a translation
+   * it held for that key refused to adopt in this adapter, so the next
+   * build reads and translates the source instead.
+   */
+  trustsStoredTranslation(key: StepTranslationKey): boolean {
+    return !this.distrusted.has(stepTranslationKeyString(key));
+  }
 
   lookup(checksum: string): CachedImportedStep | undefined {
     return this.entries.get(checksum);

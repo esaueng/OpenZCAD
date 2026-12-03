@@ -298,7 +298,12 @@ import {
   importedStepCacheKey,
   readStepForInspection,
   stepImportEmptyReason,
-  type StepStructure
+  type HeldStepTranslations,
+  type StepReaderKind,
+  type StepStructure,
+  type StepTranslation,
+  type StepTranslationKey,
+  type StepTranslationStore
 } from './kernel-step-import';
 import {
   buildDocumentHistoryCooperatively,
@@ -1488,6 +1493,14 @@ export interface ExactKernelAdapterOptions {
    * caching; nothing in the app sets it.
    */
   importedStepCacheBytes?: number;
+  /**
+   * The device-local store of STEP translations (W01). Before a rebuild
+   * reads a reference-form import's source, the prefetch asks it for that
+   * source's translation; a hit skips both the source read and the
+   * translator, and a translation the rebuild had to run is saved to it.
+   * Absent, or any miss, translates exactly as before.
+   */
+  stepTranslations?: StepTranslationStore;
   /**
    * Overrides {@link MAX_IMPORTED_MESH_CACHE_BYTES}. Zero disables mesh
    * conversion caching; nothing in the app sets it.
@@ -3656,10 +3669,15 @@ function writeStepBodies(
 }
 
 export type {
+  StepReaderKind,
   StepStructure,
   StepStructureNode,
-  StepStructureSolid
+  StepStructureSolid,
+  StepTranslation,
+  StepTranslationKey,
+  StepTranslationStore
 } from './kernel-step-import';
+export { STEP_TRANSLATION_FORMAT } from './kernel-step-import';
 
 export class RemusKernelAdapter implements ExactKernelAdapter {
   private patternMeshSink?: PatternMeshSink;
@@ -3670,7 +3688,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       options.importedStepCacheBytes ?? MAX_IMPORTED_STEP_CACHE_BYTES,
       new ImportedMeshCache(
         options.importedMeshCacheBytes ?? MAX_IMPORTED_MESH_CACHE_BYTES
-      )
+      ),
+      options.stepTranslations
     );
   }
 
@@ -5813,6 +5832,41 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         pinned.add(key);
         if (this.importedSteps.lookup(key)) {
           continue;
+        }
+        // W01: a translation this device already made of these exact bytes,
+        // with this reader and translator build, replaces reading and
+        // translating the source. The store vouches for the bytes (digest)
+        // and the build (its identity); anything else is a miss.
+        const translations = this.options.stepTranslations;
+        const translationKey: StepTranslationKey = {
+          checksumSha256: ref.checksumSha256,
+          logicalBytes: ref.logicalBytes,
+          reader: data.stepReader === 'structure' ? 'structure' : 'flat'
+        };
+        // Every body of a multi-body import names the same source: one
+        // load serves them all.
+        if (this.importedSteps.heldTranslation(sources, translationKey)) {
+          continue;
+        }
+        if (
+          translations &&
+          this.importedSteps.trustsStoredTranslation(translationKey)
+        ) {
+          let held: StepTranslation | undefined;
+          try {
+            held = await raceBuildCancellation(
+              () => translations.load(translationKey),
+              cancellation
+            );
+          } catch (error) {
+            if (isBuildCancelled(error)) throw error;
+            // A store that fails is a miss, never a failed build.
+            held = undefined;
+          }
+          if (held) {
+            this.importedSteps.holdTranslation(sources, translationKey, held);
+            continue;
+          }
         }
       }
       const resolveSourceBytes = this.options.resolveSourceBytes;
@@ -10825,21 +10879,75 @@ function documentNeedsTranslators(document: ProjectDocument): boolean {
 }
 
 /** Plan the import's body layout. The candidate rebuild diagnoses and
- * measures every committed body before the import is accepted. */
+ * measures every committed body before the import is accepted.
+ *
+ * W01: given `source` (the bytes' checksum and length) and a translation
+ * store, a translation this device already holds is adopted instead of
+ * running the translator, and a translation this inspection runs is saved
+ * before it returns, so the validation and geometry rebuilds that follow
+ * read it instead of translating the same bytes again. */
 export async function discoverStepLayout(
   data: ArrayBuffer,
-  structure: boolean
+  structure: boolean,
+  options: {
+    source?: { checksumSha256: string; logicalBytes: number };
+    translations?: StepTranslationStore;
+  } = {}
 ): Promise<{
   solidIndices: number[];
   structure?: StepStructure;
   structureRefusal?: string;
 }> {
   await loadRemusTranslators();
+  const { source, translations: store } = options;
+  const keyOf = (reader: StepReaderKind): StepTranslationKey | undefined =>
+    source &&
+    source.logicalBytes === data.byteLength &&
+    /^[0-9a-f]{64}$/.test(source.checksumSha256)
+      ? { ...source, reader }
+      : undefined;
+  const held: Partial<Record<StepReaderKind, StepTranslation>> = {};
+  const fresh: [StepTranslationKey, StepTranslation][] = [];
+  const rejected: StepTranslationKey[] = [];
+  if (store) {
+    // The flat reader stands in only when the structure reader refuses, so
+    // its entry is read only when the structure one is not held.
+    for (const reader of structure
+      ? (['structure', 'flat'] as const)
+      : (['flat'] as const)) {
+      const key = keyOf(reader);
+      // A store that fails is a miss, never a failed inspection.
+      const translation = key
+        ? await store.load(key).catch(() => undefined)
+        : undefined;
+      if (translation) {
+        held[reader] = translation;
+        break;
+      }
+    }
+  }
+  const translations: HeldStepTranslations = {
+    held,
+    translated: (reader, translation) => {
+      const key = keyOf(reader);
+      if (key && translation.document.length > 0)
+        fresh.push([key, translation]);
+    },
+    rejected: (reader) => {
+      const key = keyOf(reader);
+      if (key) rejected.push(key);
+    }
+  };
   const kernel = new RemusKernel();
   try {
     let imported: ReturnType<typeof readStepForInspection>;
     try {
-      imported = readStepForInspection(kernel, new Uint8Array(data), structure);
+      imported = readStepForInspection(
+        kernel,
+        new Uint8Array(data),
+        structure,
+        translations
+      );
     } catch {
       // Empty discovery lets the commit validator present the reader's refusal.
       return { solidIndices: [] };
@@ -10860,6 +10968,14 @@ export async function discoverStepLayout(
     };
   } finally {
     kernel.free();
+    // Awaited, not left behind: the validation rebuild starts the moment
+    // this resolves and must find the entry. The store never rejects.
+    if (store) {
+      await Promise.allSettled([
+        ...rejected.map((key) => store.discard(key)),
+        ...fresh.map(([key, translation]) => store.save(key, translation))
+      ]);
+    }
   }
 }
 

@@ -55,3 +55,25 @@ it('terminates a synchronous worker at the wall-clock deadline', async () => {
     vi.useRealTimers();
   }
 });
+
+it('names the stored source so the worker can keep its translation (W01)', async () => {
+  vi.stubGlobal('Worker', FakeWorker);
+  const file = new File(['step'], 'two.step');
+  const source = { checksumSha256: 'c'.repeat(64), logicalBytes: 4 };
+  const pending = inspectStepSolidsInWorker(file, undefined, source);
+  expect(FakeWorker.latest.postMessage).toHaveBeenCalledWith({
+    file,
+    structure: false,
+    source
+  });
+  FakeWorker.latest.onmessage?.({
+    data: { ok: true, solidIndices: [0] }
+  } as MessageEvent<StepImportInspectionResult>);
+  await expect(pending).resolves.toEqual([0]);
+  // Without a stored source (an embedded import) nothing is named.
+  void inspectStepSolidsInWorker(file);
+  expect(FakeWorker.latest.postMessage).toHaveBeenCalledWith({
+    file,
+    structure: false
+  });
+});

@@ -1,5 +1,10 @@
 import type { StepStructure } from '@openzcad/kernel-adapter/exact';
 
+import {
+  deviceStepTranslationStore,
+  stepTranslationFormatOf
+} from '../lib/stepTranslationStore';
+
 export type StepImportInspectionResult =
   | {
       ok: true;
@@ -15,6 +20,12 @@ export type StepImportInspectionResult =
 export interface StepImportInspectionRequest {
   file: File;
   structure: boolean;
+  /**
+   * W01: the stored source's checksum and length. With it, the translation
+   * this inspection runs is kept on this device for the validation and
+   * geometry rebuilds that follow, and one already kept is reused.
+   */
+  source?: { checksumSha256: string; logicalBytes: number };
 }
 
 /** Discover actual accepted solids off the UI thread, using the rebuild's reader. */
@@ -26,11 +37,18 @@ self.onmessage = async (
       ? { file: event.data, structure: false }
       : event.data;
   try {
-    const { discoverStepLayout } =
-      await import('@openzcad/kernel-adapter/exact');
+    const module = await import('@openzcad/kernel-adapter/exact');
+    const { discoverStepLayout } = module;
+    const translations = request.source
+      ? deviceStepTranslationStore(stepTranslationFormatOf(module))
+      : undefined;
     const layout = await discoverStepLayout(
       await request.file.arrayBuffer(),
-      request.structure
+      request.structure,
+      {
+        ...(request.source ? { source: request.source } : {}),
+        ...(translations ? { translations } : {})
+      }
     );
     const result: StepImportInspectionResult = { ok: true, ...layout };
     self.postMessage(result);
