@@ -533,7 +533,9 @@ describe('deployment configuration preflight', () => {
     it('keeps post-quantum switch canary accounts out of vars but accepts "*"', () => {
       for (const value of [
         'someone@example.test',
+        // A mixed wildcard is refused too: the Worker admits nobody for it.
         '*, someone@example.test',
+        '*,',
         true
       ]) {
         expect(

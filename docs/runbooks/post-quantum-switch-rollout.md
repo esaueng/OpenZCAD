@@ -14,20 +14,24 @@ widening of the rollout, and promotion to stable.
 
 Two settings decide whether an account may switch. Both must allow it.
 
-| Setting                        | Kind          | Where                                                        | Values                                                                        |
-| ------------------------------ | ------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------------- |
-| `E2EE_PQ_SWITCH_ENABLED`       | var           | `wrangler.jsonc` (beta) and `wrangler.stable.jsonc` (stable) | `"false"` (the committed default) or `"true"`                                 |
-| `E2EE_PQ_SWITCH_CANARY_EMAILS` | Worker secret | `wrangler secret put` per Worker                             | comma-separated emails, or `*` for every account; unset or empty means nobody |
+| Setting                        | Kind          | Where                                                        | Values                                                                                                        |
+| ------------------------------ | ------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `E2EE_PQ_SWITCH_ENABLED`       | var           | `wrangler.jsonc` (beta) and `wrangler.stable.jsonc` (stable) | `"false"` (the committed default) or `"true"`                                                                 |
+| `E2EE_PQ_SWITCH_CANARY_EMAILS` | Worker secret | `wrangler secret put` per Worker                             | comma-separated emails, or exactly `*` for every account; unset, empty, or `*` mixed with emails means nobody |
 
 The key routes must be open to the account too (`E2EE_KEYS_ENABLED`, which
 is on in beta, or `E2EE_CANARY_EMAILS`).
 
 - **Semantics.** An account may switch only when
   `E2EE_PQ_SWITCH_ENABLED` is on **and** the canary secret lists its email or
-  is `*`. Emails are compared case-insensitively, ignoring surrounding
+  is exactly `*`. Emails are compared case-insensitively, ignoring surrounding
   spaces. Unlike `E2EE_CANARY_EMAILS`, this list only narrows the flag. It
   never opens anything while the flag is off, and an unset list opens the
   switch to nobody.
+- **`*` must be the whole value.** A list that mixes `*` with anything else
+  (`*, tester@example.test`, `*,`) is treated as a misconfiguration and
+  admits **nobody**, not even the named accounts. To narrow an all-account
+  rollout, replace `*` with the list; never append to it.
 - **Where it is enforced.** `isE2eePqSwitchEnabled`
   (`packages/cloudflare-adapters`) decides per account. `/api/e2ee/config`
   reports the answer as `pqSwitchEnabled`, and the UI offers the switch only

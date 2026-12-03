@@ -3,8 +3,8 @@ row: L20
 ---
 
 Stage (b) rollout canary: the `E2EE_PQ_SWITCH_CANARY_EMAILS` Worker secret
-(comma-separated emails matched case- and space-insensitively, or `*`; unset
-or empty opens the switch to nobody) narrows `E2EE_PQ_SWITCH_ENABLED` per
+(comma-separated emails matched case- and space-insensitively, or exactly `*`; unset,
+empty or a mixed `*` list opens the switch to nobody) narrows `E2EE_PQ_SWITCH_ENABLED` per
 account in `isE2eePqSwitchEnabled`, so `/api/e2ee/config` and every Worker
 write that `requirePqSwitchOpen` gates (version 4 setup, append and
 replacement identity, PQ key announcements, version 3 approval requests)

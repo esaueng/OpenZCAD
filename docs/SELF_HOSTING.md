@@ -486,10 +486,10 @@ try encryption on a separate test instance instead.
 `E2EE_PQ_SWITCH_ENABLED` (the per-account post-quantum switch, ADR-024 stage
 (b)) stays `"false"` until that stage ships. Even when it is on, an account
 may switch only if `E2EE_PQ_SWITCH_CANARY_EMAILS` names it: a secret listing
-emails, or `"*"` for every account (the only value the preflight accepts in
-`vars`). Unset, nobody can switch. Closing either stops new switches only;
-an account that already switched keeps its post-quantum keys, because the
-switch is one-way. See `docs/runbooks/post-quantum-switch-rollout.md`.
+emails, or exactly `"*"` for every account (the only value the preflight
+accepts in `vars`). While it is unset, or mixes `"*"` with emails, nobody
+can switch. Closing either stops new switches only; an account that already
+switched keeps its post-quantum keys, because the switch is one-way. See `docs/runbooks/post-quantum-switch-rollout.md`.
 
 After each deployment, sign in and open `/api/e2ee/config`. It reports
 `enabled` (the key routes) and `projectsEnabled`, and adds `migrationEnabled`,

@@ -306,8 +306,9 @@ export interface CloudflareEnv {
   /**
    * The post-quantum switch's canary allowlist (a Worker secret, never a
    * var that lists accounts): comma-separated authenticated emails, or the
-   * single entry `*` for every account. It narrows E2EE_PQ_SWITCH_ENABLED
-   * and never widens it; missing or empty opens the switch to nobody.
+   * whole value `*` for every account. It narrows E2EE_PQ_SWITCH_ENABLED
+   * and never widens it; missing, empty, or `*` mixed with anything else
+   * opens the switch to nobody.
    */
   E2EE_PQ_SWITCH_CANARY_EMAILS?: string;
   AI_PATCH_DIRECT_EDIT_ENABLED?: string;
@@ -664,19 +665,26 @@ export function isE2eeDefaultOn(env: CloudflareEnv, email?: string): boolean {
 }
 
 /**
- * Whether E2EE_PQ_SWITCH_CANARY_EMAILS names this account: its email, or
- * the entry `*` (every account). Missing or empty names nobody, so turning
- * the global flag on without the secret still opens the switch to no one.
+ * Whether E2EE_PQ_SWITCH_CANARY_EMAILS names this account. The whole value
+ * `*` (after trimming) names every account; otherwise it is a comma list of
+ * emails, compared trimmed and lower-cased. Missing or empty names nobody,
+ * so turning the global flag on without the secret opens the switch to no
+ * one. A list with `*` anywhere else in it (`*, a@x.test`, `*,`) is a
+ * misconfiguration and names nobody: narrowing an all-account rollout by
+ * adding a name must never leave it open to everyone, because a switch
+ * cannot be undone. The deployment preflight refuses such a list in vars.
  */
 export function isE2eePqSwitchCanary(
   env: CloudflareEnv,
   email?: string
 ): boolean {
-  const entries = (env.E2EE_PQ_SWITCH_CANARY_EMAILS ?? '')
+  const value = (env.E2EE_PQ_SWITCH_CANARY_EMAILS ?? '').trim();
+  if (value === '*') return true;
+  if (value.includes('*')) return false;
+  const entries = value
     .split(',')
     .map((candidate) => candidate.trim().toLowerCase())
     .filter(Boolean);
-  if (entries.includes('*')) return true;
   const normalizedEmail = email?.trim().toLowerCase();
   return Boolean(normalizedEmail && entries.includes(normalizedEmail));
 }
@@ -685,7 +693,7 @@ export function isE2eePqSwitchCanary(
  * Whether one authenticated account may start the post-quantum switch
  * (ADR-024 stage b): the key routes must be open to it
  * (`isE2eeKeysEnabled`), E2EE_PQ_SWITCH_ENABLED must be on, and
- * E2EE_PQ_SWITCH_CANARY_EMAILS must name it (or be `*`). All three default
+ * E2EE_PQ_SWITCH_CANARY_EMAILS must name it (or be exactly `*`). All three default
  * closed, and the canary list only narrows the flag: unlike
  * E2EE_CANARY_EMAILS it never opens anything while the flag is off.
  *

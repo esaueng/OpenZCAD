@@ -274,10 +274,37 @@ describe('isE2eePqSwitchEnabled', () => {
     }
   });
 
-  it('opens it to every account with "*"', () => {
-    const everyone = env({ E2EE_PQ_SWITCH_CANARY_EMAILS: 'a@x.test, * ' });
-    expect(isE2eePqSwitchEnabled(everyone, 'owner@example.test')).toBe(true);
-    expect(isE2eePqSwitchEnabled(everyone)).toBe(true);
+  it('opens it to every account only when the whole list is "*"', () => {
+    for (const list of ['*', ' * ', '\t*\n']) {
+      const everyone = env({ E2EE_PQ_SWITCH_CANARY_EMAILS: list });
+      expect(isE2eePqSwitchEnabled(everyone, 'owner@example.test')).toBe(true);
+      expect(isE2eePqSwitchEnabled(everyone)).toBe(true);
+    }
+  });
+
+  it('fails closed on "*" mixed with anything else, the listed accounts included', () => {
+    // Narrowing an all-account rollout by adding a name must not leave it
+    // open to everyone: a switch cannot be undone.
+    for (const list of [
+      '*, tester@example.test',
+      'tester@example.test,*',
+      '*,',
+      ',*',
+      '*,*',
+      '**'
+    ]) {
+      const mixed = env({ E2EE_PQ_SWITCH_CANARY_EMAILS: list });
+      expect(isE2eePqSwitchCanary(mixed, 'tester@example.test'), list).toBe(
+        false
+      );
+      expect(isE2eePqSwitchEnabled(mixed, 'tester@example.test'), list).toBe(
+        false
+      );
+      expect(isE2eePqSwitchEnabled(mixed, 'other@example.test'), list).toBe(
+        false
+      );
+      expect(isE2eePqSwitchEnabled(mixed), list).toBe(false);
+    }
   });
 
   it('only narrows the flag and the key routes, never widens them', () => {
@@ -286,7 +313,7 @@ describe('isE2eePqSwitchEnabled', () => {
         isE2eePqSwitchEnabled(
           env({
             E2EE_PQ_SWITCH_ENABLED: flag,
-            E2EE_PQ_SWITCH_CANARY_EMAILS: '*,owner@example.test'
+            E2EE_PQ_SWITCH_CANARY_EMAILS: '*'
           }),
           'owner@example.test'
         )

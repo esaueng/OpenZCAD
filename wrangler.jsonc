@@ -172,8 +172,9 @@
     // Seal 2 record while it is off. The ADR forbids opening it, or shipping
     // stage (b) at all, until all five "Open issues for stage (b)" are closed.
     // When it is on, the E2EE_PQ_SWITCH_CANARY_EMAILS secret still decides who
-    // may switch: listed accounts, "*" for everyone, nobody while unset. Turning
-    // either off stops new switches only; switched accounts stay switched. See
+    // may switch: listed accounts, exactly "*" for everyone, and nobody while
+    // unset or when "*" is mixed with emails. Turning either off stops new
+    // switches only; switched accounts stay switched. See
     // docs/runbooks/post-quantum-switch-rollout.md.
     "E2EE_PQ_SWITCH_ENABLED": "false",
     // Assistant rollout flags live here, not in the dashboard: a deploy
