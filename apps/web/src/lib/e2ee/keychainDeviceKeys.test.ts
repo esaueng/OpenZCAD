@@ -18,6 +18,7 @@ import {
 import {
   createNativeDevicePqKeys,
   decapsulateWithNativeDeviceKey,
+  nativeDevicePqPublicKeys,
   NativeDeviceKeysError,
   signPqWithNativeDeviceKey
 } from '../desktopBridge';
@@ -347,7 +348,17 @@ describe('Keychain post-quantum handles', () => {
     const signature = new Uint8Array(3309).fill(6);
     keychain.decapsulate = vi.fn(async () => secret);
     keychain.signPq = vi.fn(async () => signature);
-    const keys = keychainPqKeys(keychain, keyId)!;
+    const mlKemPublicKey = new Uint8Array(1184).fill(7);
+    const mlDsaPublicKey = new Uint8Array(1952).fill(8);
+    keychain.pqPublicKeys = vi.fn(async () => ({
+      mlKemPublicKey,
+      mlDsaPublicKey
+    }));
+    const keys = (await keychainPqKeys(keychain, keyId))!;
+    expect(keychain.pqPublicKeys).toHaveBeenCalledWith(keyId);
+    // Each handle names the public key the host reports for it.
+    expect(keys.decapsulation.publicKey).toEqual(mlKemPublicKey);
+    expect(keys.mlDsa.publicKey).toEqual(mlDsaPublicKey);
     expect(isExternalDecapsulationKey(keys.decapsulation)).toBe(true);
     expect(isExternalMlDsaSigningKey(keys.mlDsa)).toBe(true);
     expect(keys.decapsulation.keychainKeyId).toBe(keyId);
@@ -366,16 +377,21 @@ describe('Keychain post-quantum handles', () => {
     expect(keychain.signPq).toHaveBeenCalledWith(keyId, message, context);
   });
 
-  it('is null for a host built before the post-quantum commands', () => {
+  it('is null for a host built before the post-quantum commands, or without keys', async () => {
     const { host: keychain } = host();
-    expect(keychainPqKeys(keychain, keyId)).toBeNull();
+    expect(await keychainPqKeys(keychain, keyId)).toBeNull();
     keychain.decapsulate = async () => new Uint8Array(32);
-    expect(keychainPqKeys(keychain, keyId)).toBeNull();
+    keychain.signPq = async () => new Uint8Array(3309);
+    expect(await keychainPqKeys(keychain, keyId)).toBeNull();
+    // The commands exist, but this key id has no PQ keys in the Keychain.
+    keychain.pqPublicKeys = async () => null;
+    expect(await keychainPqKeys(keychain, keyId)).toBeNull();
   });
 
   it('routes the app host to the bridge commands', () => {
     expect(tauriKeychainHost.decapsulate).toBe(decapsulateWithNativeDeviceKey);
     expect(tauriKeychainHost.signPq).toBe(signPqWithNativeDeviceKey);
     expect(tauriKeychainHost.createPq).toBe(createNativeDevicePqKeys);
+    expect(tauriKeychainHost.pqPublicKeys).toBe(nativeDevicePqPublicKeys);
   });
 });

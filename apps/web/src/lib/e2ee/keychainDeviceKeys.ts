@@ -13,6 +13,7 @@ import {
   deleteNativeDeviceKeys,
   deriveWithNativeDeviceKey,
   isDesktopApp,
+  nativeDevicePqPublicKeys,
   NativeDeviceKeysError,
   signPqWithNativeDeviceKey,
   signWithNativeDeviceKey,
@@ -60,6 +61,11 @@ export interface KeychainHost {
     message: Uint8Array,
     context: Uint8Array
   ): Promise<Uint8Array>;
+  /**
+   * The post-quantum public keys `keyId`'s Keychain seeds expand to, or
+   * null when it has none. Optional, as `createPq`.
+   */
+  pqPublicKeys?(keyId: string): Promise<NativeDevicePqKeys | null>;
 }
 
 export const tauriKeychainHost: KeychainHost = {
@@ -69,7 +75,8 @@ export const tauriKeychainHost: KeychainHost = {
   remove: deleteNativeDeviceKeys,
   createPq: createNativeDevicePqKeys,
   decapsulate: decapsulateWithNativeDeviceKey,
-  signPq: signPqWithNativeDeviceKey
+  signPq: signPqWithNativeDeviceKey,
+  pqPublicKeys: nativeDevicePqPublicKeys
 };
 
 interface KeychainSigningKey extends ExternalSigningKey {
@@ -94,19 +101,24 @@ export interface KeychainPqKeys {
 }
 
 /**
- * The PQ handles for `keyId`, or null for a host built before it could
- * decapsulate and sign with them (it then unlocks and approves as a
- * device without PQ keys would).
+ * The PQ handles for `keyId`, each naming the public key the host reports
+ * for it, so `@openzcad/crypto` refuses a handle paired with another key's
+ * public half. Null for a host built before it could decapsulate and sign
+ * with them (it then unlocks and approves as a device without PQ keys
+ * would), or when the Keychain holds no PQ keys under `keyId`.
  */
-export function keychainPqKeys(
+export async function keychainPqKeys(
   host: KeychainHost,
   keyId: string
-): KeychainPqKeys | null {
-  const { decapsulate, signPq } = host;
-  if (!decapsulate || !signPq) return null;
+): Promise<KeychainPqKeys | null> {
+  const { decapsulate, signPq, pqPublicKeys } = host;
+  if (!decapsulate || !signPq || !pqPublicKeys) return null;
+  const publics = await pqPublicKeys.call(host, keyId);
+  if (!publics) return null;
   return {
     decapsulation: {
       external: 'ml-kem-768',
+      publicKey: new Uint8Array(publics.mlKemPublicKey),
       keychainKeyId: keyId,
       // No copy: `@openzcad/crypto` copies the secret and wipes this one.
       decapsulate: async (ciphertext) =>
@@ -114,6 +126,7 @@ export function keychainPqKeys(
     },
     mlDsa: {
       external: 'ml-dsa-65',
+      publicKey: new Uint8Array(publics.mlDsaPublicKey),
       keychainKeyId: keyId,
       sign: async (message, context) =>
         toBytes(await signPq.call(host, keyId, message, context))
