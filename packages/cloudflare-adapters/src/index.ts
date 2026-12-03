@@ -40,6 +40,9 @@ import {
   assertCopiedSourcesArchived,
   importArtifactIds,
   isMeshImportArchiveKind,
+  logicalArtifactDownload,
+  STEP_SOURCE_GZIP_ENCODING,
+  stepSourceArchiveMetadataProblem,
   meshDiscardCommitGuard,
   getInMemoryPersistence,
   ProjectAdoptionError,
@@ -1998,6 +2001,18 @@ interface DestroyTarget {
   instance?: string;
 }
 
+// The copy journal names already-verified logical bytes. Quota queries still
+// use artifacts.bytes, the size of the stored object.
+export const archiveLogicalBytesSql = `CASE
+  WHEN artifacts.kind = 'step-import' AND json_valid(artifacts.metadata_json) THEN
+    CASE
+      WHEN json_extract(artifacts.metadata_json, '$.stepSourceEncoding') IS NULL THEN artifacts.bytes
+      WHEN json_extract(artifacts.metadata_json, '$.stepSourceEncoding') = '${STEP_SOURCE_GZIP_ENCODING}'
+        THEN json_extract(artifacts.metadata_json, '$.logicalBytes')
+    END
+  ELSE artifacts.bytes
+END`;
+
 export class D1R2PersistenceService implements PersistenceService {
   constructor(private readonly env: CloudflareEnv) {}
 
@@ -3170,11 +3185,7 @@ export class D1R2PersistenceService implements PersistenceService {
     }
     const stored = await this.env.ARTIFACTS.get(row.object_key);
     return stored
-      ? {
-          contentType: row.content_type,
-          bytes: row.bytes ?? undefined,
-          body: stored.body
-        }
+      ? logicalArtifactDownload(artifactFromRow(row), stored.body)
       : null;
   }
 
@@ -3752,7 +3763,7 @@ export class D1R2PersistenceService implements PersistenceService {
        (project_id, kind, checksum_sha256, logical_bytes, artifact_id)
        SELECT ?, ?, ?, ?, artifacts.id FROM artifacts JOIN projects ON projects.id = artifacts.project_id
        WHERE artifacts.id = ? AND artifacts.project_id = ? AND projects.user_id = ?
-         AND artifacts.kind = ? AND artifacts.bytes = ?
+         AND artifacts.kind = ? AND (${archiveLogicalBytesSql}) = ?
          AND NOT EXISTS (SELECT 1 FROM artifact_mesh_discards WHERE artifact_id = artifacts.id)
          AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)
        ON CONFLICT(project_id, kind, checksum_sha256, logical_bytes) DO NOTHING`
@@ -3799,7 +3810,7 @@ export class D1R2PersistenceService implements PersistenceService {
         `SELECT source.kind, source.checksum_sha256, source.logical_bytes, source.artifact_id
        FROM project_copy_source_archives source JOIN artifacts ON artifacts.id = source.artifact_id
        WHERE source.project_id = ? AND artifacts.project_id = source.project_id
-         AND artifacts.kind = source.kind AND artifacts.bytes = source.logical_bytes
+         AND artifacts.kind = source.kind AND (${archiveLogicalBytesSql}) = source.logical_bytes
          AND NOT EXISTS (SELECT 1 FROM artifact_mesh_discards WHERE artifact_id = source.artifact_id)`
       )
       .bind(projectId)
@@ -7625,6 +7636,12 @@ export class D1R2PersistenceService implements PersistenceService {
         'Reference image artifact is not a PNG or JPEG within the size limit.'
       );
     }
+    const encodingProblem = stepSourceArchiveMetadataProblem(
+      artifact.kind,
+      artifact.metadata,
+      stored.size
+    );
+    if (encodingProblem) throw new ArtifactStorageError(encodingProblem);
 
     const supersededThumbnails =
       artifact.kind === 'thumbnail'

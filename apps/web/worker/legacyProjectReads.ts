@@ -1,5 +1,8 @@
 /** Storage relay only: no CAD JSON parse, migration, hydration or normalization. */
-import type { CloudflareEnv } from '@openzcad/cloudflare-adapters';
+import {
+  archiveLogicalBytesSql,
+  type CloudflareEnv
+} from '@openzcad/cloudflare-adapters';
 import {
   assertPlaintextProject,
   ProjectObjectStorageError,
@@ -61,7 +64,7 @@ export async function readLegacyProjectStorage(
     `SELECT source.kind, source.checksum_sha256, source.logical_bytes, source.artifact_id
      FROM project_copy_source_archives source JOIN artifacts ON artifacts.id = source.artifact_id
      WHERE source.project_id = ? AND artifacts.project_id = source.project_id
-       AND artifacts.kind = source.kind AND artifacts.bytes = source.logical_bytes
+       AND artifacts.kind = source.kind AND (${archiveLogicalBytesSql}) = source.logical_bytes
        AND NOT EXISTS (SELECT 1 FROM artifact_mesh_discards WHERE artifact_id = source.artifact_id)`
   )
     .bind(projectId)

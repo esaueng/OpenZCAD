@@ -45,6 +45,7 @@ import {
   isProjectCopyDocumentDigest,
   MAX_IMPORT_SOURCE_COPY_REFS,
   openProjectStorageUpload,
+  stepSourceArchiveMetadataProblem,
   type ClientProjectStorage
 } from '@openzcad/persistence';
 import {
@@ -708,6 +709,11 @@ export function parseCreateUploadSessionRequest(
   if (JSON.stringify(metadata).length > 4_000) {
     throw badRequest('"metadata" is too large.');
   }
+  const encodingProblem = stepSourceArchiveMetadataProblem(
+    String(record.kind),
+    metadata
+  );
+  if (encodingProblem) throw badRequest(encodingProblem);
   if (
     Object.values(metadata).some(
       (value) =>

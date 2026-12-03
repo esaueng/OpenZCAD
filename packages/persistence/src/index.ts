@@ -15,6 +15,20 @@ import {
   normalizedForLoad
 } from './stored-document';
 import { ProjectObjectStorageError } from './project-storage-snapshot';
+import {
+  artifactLogicalBytes,
+  logicalArtifactDownload,
+  stepSourceArchiveMetadataProblem
+} from './step-source-archive';
+export {
+  artifactLogicalBytes,
+  compressStepSource,
+  gunzipStepSource,
+  logicalArtifactDownload,
+  MAX_STEP_SOURCE_BYTES,
+  STEP_SOURCE_GZIP_ENCODING,
+  stepSourceArchiveMetadataProblem
+} from './step-source-archive';
 export {
   assertImportSourceCopyRefsComplete,
   copyImportedSources,
@@ -1493,9 +1507,7 @@ export class InMemoryPersistenceService implements PersistenceService {
       return null;
     }
     const body = this.uploadBodies.get(artifact.objectKey);
-    return body
-      ? { contentType: artifact.contentType, bytes: artifact.bytes, body }
-      : null;
+    return body ? logicalArtifactDownload(artifact, body) : null;
   }
 
   async listProjects(userId: UserId): Promise<ListProjectsResponse> {
@@ -1857,7 +1869,7 @@ export class InMemoryPersistenceService implements PersistenceService {
         return (
           artifact?.projectId === projectId &&
           artifact.kind === entry.kind &&
-          artifact.bytes === entry.logicalBytes &&
+          artifactLogicalBytes(artifact) === entry.logicalBytes &&
           !this.discardedMeshArtifacts.has(entry.artifactId)
         );
       }
@@ -2606,6 +2618,12 @@ export class InMemoryPersistenceService implements PersistenceService {
         'Reference image artifact is not a PNG or JPEG within the size limit.'
       );
     }
+    const encodingProblem = stepSourceArchiveMetadataProblem(
+      artifact.kind,
+      artifact.metadata,
+      body.byteLength
+    );
+    if (encodingProblem) throw new ArtifactStorageError(encodingProblem);
     if (artifact.kind === 'thumbnail') {
       for (const [artifactId, existing] of this.artifacts) {
         if (

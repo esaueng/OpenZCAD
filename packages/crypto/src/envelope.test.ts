@@ -832,10 +832,20 @@ describe('decompression limits', () => {
     };
     const sourceLimit = shared.MAX_SOURCE_IMPORT_BYTES;
     expect(sourceLimit).toBe(128 * 1024 * 1024);
+    // The download cap names the persistence STEP source limit; check both.
+    expect(
+      readFileSync(
+        new URL(
+          '../../../apps/web/src/lib/exactSourceResolver.ts',
+          import.meta.url
+        ),
+        'utf8'
+      )
+    ).toContain('MAX_ARTIFACT_DOWNLOAD_BYTES = MAX_STEP_SOURCE_BYTES;');
     expect(
       appConstant(
-        'src/lib/exactSourceResolver.ts',
-        'MAX_ARTIFACT_DOWNLOAD_BYTES'
+        '../../packages/persistence/src/step-source-archive.ts',
+        'MAX_STEP_SOURCE_BYTES'
       )
     ).toBe(sourceLimit);
     expect(

@@ -115,6 +115,7 @@ import {
   ArtifactQuotaError,
   ArtifactStorageError,
   UploadSessionExpiredError,
+  logicalArtifactDownload,
   assertPlaintextProject,
   assertShareableProject,
   DocumentTooLargeError,
@@ -3622,18 +3623,14 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     if (!download) {
       return json({ error: 'Artifact not found.' }, 404);
     }
-    // Streamed bodies carry no byteLength; the recorded size stands in so the
-    // client still gets a content-length for progress and integrity checks.
-    const contentLength =
-      download.body instanceof ArrayBuffer
-        ? download.body.byteLength
-        : download.artifact.bytes;
-    return new Response(download.body, {
+    const { body, bytes, contentType } = logicalArtifactDownload(
+      download.artifact,
+      download.body
+    );
+    return new Response(body, {
       headers: {
-        'content-type': download.artifact.contentType,
-        ...(contentLength !== undefined
-          ? { 'content-length': String(contentLength) }
-          : {}),
+        'content-type': contentType,
+        ...(bytes !== undefined ? { 'content-length': String(bytes) } : {}),
         'content-disposition': `attachment; filename="${download.artifact.name.replace(/["\\\r\n]/g, '_')}"`,
         'x-content-type-options': 'nosniff'
       }

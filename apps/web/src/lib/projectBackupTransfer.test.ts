@@ -39,6 +39,7 @@ import {
 } from './projectBackupTransfer';
 import {
   importProjectCopy,
+  backupSourceBytes,
   backupFileBytes,
   checksum,
   packBackupFile,
@@ -181,8 +182,10 @@ it('enforces streamed download limits even without content-length', async () => 
   ).rejects.toThrow('limit');
 });
 
-it('applies a smaller bulk-export budget before reading sources and preserves the normal individual-export limit', async () => {
-  const bytes = new Uint8Array(4096);
+it('fits a gzip STEP source into a smaller bulk-export budget and still enforces the file limit', async () => {
+  const bytes = new TextEncoder().encode(
+    `ISO-10303-21;\n/* ${'synthetic STEP source '.repeat(2048)} */\nEND-ISO-10303-21;`
+  );
   const ref = await putSourceBlob(bytes);
   const document = importStepBody(
     createProjectDocument('Budgeted source', toUserId('owner')),
@@ -193,19 +196,65 @@ it('applies a smaller bulk-export budget before reading sources and preserves th
       stepSourceRef: ref
     }
   ).document;
-  const source = vi.spyOn(localProjectStore, 'loadSourceBlob');
+  const text = await createProjectBackup(document, false, undefined, {
+    localOnly: true,
+    maxBytes: 4096
+  });
+  const backup = await parseProjectBackup(text);
+  expect(backup.version).toBe(2);
+  expect(backup.sources).toHaveLength(1);
+  expect(backup.sources![0]).toMatchObject({
+    encoding: 'gzip',
+    sha256: ref.checksumSha256,
+    logicalBytes: ref.logicalBytes
+  });
+  expect(new Blob([text]).size).toBeLessThan(bytes.byteLength / 4);
+  expect(await backupSourceBytes(backup.sources![0]!)).toEqual(bytes);
   await expect(
     createProjectBackup(document, false, undefined, {
       localOnly: true,
-      maxBytes: 4096
+      maxBytes: new Blob([text]).size - 1
     })
   ).rejects.toThrow('bulk-download memory budget');
-  expect(source).not.toHaveBeenCalled();
-  const backup = await parseProjectBackup(
-    await createProjectBackup(document, false)
+  // The v1 layout with the same content identity still restores on an empty device.
+  const rawV1 = await parseProjectBackup(
+    JSON.stringify({
+      ...backup,
+      version: 1,
+      sources: [
+        {
+          sha256: ref.checksumSha256,
+          logicalBytes: bytes.length,
+          base64: Buffer.from(bytes).toString('base64')
+        }
+      ]
+    })
   );
-  expect(backup.sources).toHaveLength(1);
-  expect(source).toHaveBeenCalledOnce();
+  for (const saved of [rawV1, backup]) {
+    globalThis.indexedDB = new IDBFactory();
+    await saveImportedProject(importProjectCopy(saved, toUserId('new-owner')));
+    expect(await loadSourceBlob(ref.checksumSha256)).toEqual(bytes);
+  }
+
+  const source = backup.sources![0]!;
+  const zip = Buffer.from(source.base64, 'base64');
+  for (const damaged of [
+    { ...source, base64: zip.subarray(0, -4).toString('base64') },
+    {
+      ...source,
+      base64: Buffer.concat([Buffer.from([0]), zip.subarray(1)]).toString(
+        'base64'
+      )
+    },
+    { ...source, logicalBytes: source.logicalBytes - 1 }
+  ]) {
+    await expect(
+      parseProjectBackup(JSON.stringify({ ...backup, sources: [damaged] }))
+    ).rejects.toThrow('Damaged STEP source: STEP source.');
+  }
+  await expect(
+    parseProjectBackup(JSON.stringify({ ...backup, version: 1 }))
+  ).rejects.toThrow('Invalid source blob.');
 });
 
 it.each([undefined, 12000])(
