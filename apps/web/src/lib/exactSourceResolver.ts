@@ -2,6 +2,7 @@ import {
   documentNodesWithHistory,
   importedSourceReferenceOf
 } from '@openzcad/shared';
+import { MAX_STEP_SOURCE_BYTES } from '@openzcad/persistence';
 import type {
   ArtifactId,
   ImportedSourceReference,
@@ -27,7 +28,7 @@ import { readSharedSourceBytes } from './sharedSourceDownload';
  * (`importStep` in @openzcad/kernel-adapter): anything larger could never be
  * rebuilt, so reading it would only spend memory on bytes that must fail.
  */
-const MAX_ARTIFACT_DOWNLOAD_BYTES = 128 * 1024 * 1024;
+const MAX_ARTIFACT_DOWNLOAD_BYTES = MAX_STEP_SOURCE_BYTES;
 
 /**
  * How long a source download may make no progress — no response, no body

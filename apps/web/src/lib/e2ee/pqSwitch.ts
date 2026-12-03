@@ -201,7 +201,11 @@ export async function pqSwitchEnabled(api: {
   }
 }
 
-/** Every Seal 2 write path calls this first. */
+/**
+ * The commit (the only write that creates a floor) calls this first. A
+ * switched account's own Seal 2 writes do not: closing the rollout never
+ * pushes it back to classical writes (see `migratePqCredential`).
+ */
 async function requirePqSwitchEnabled(api: {
   config(): Promise<E2eeConfigResponse>;
 }): Promise<void> {
@@ -322,6 +326,12 @@ export interface E2eePqDeviceListAppendRequest extends E2eeAppendDeviceListReque
 export const CONTACTS_CONFLICT_CODE = 'E2EE_CONTACTS_CONFLICT';
 /** The Worker's refusal when a retained historical wrap moved (wave 3B). */
 export const HISTORICAL_WRAP_CONFLICT_CODE = 'E2EE_HISTORICAL_WRAP_CONFLICT';
+/**
+ * The Worker's refusal of a floor the deployment has not opened to this
+ * account (`E2EE_PQ_SWITCH_ENABLED` and its canary list): the rollout was
+ * paused, or the account removed from it, after this page read the config.
+ */
+export const PQ_SWITCH_CLOSED_CODE = 'E2EE_PQ_SWITCH_CLOSED';
 
 /**
  * The contacts list as the floor names it: its inner head (sequence and
@@ -1327,6 +1337,13 @@ export async function commitPqSwitch(
           );
           break;
         } catch (error) {
+          if (apiCode(error) === PQ_SWITCH_CLOSED_CODE) {
+            // Nothing was stored: the account is still classical.
+            throw new PqSwitchError(
+              'disabled',
+              'Post-quantum protection is not available for this account yet.'
+            );
+          }
           if (apiCode(error) === HISTORICAL_WRAP_CONFLICT_CODE) {
             // A retained K₁ record moved: the account changed under the
             // preparation (a rotation or a removed credential).
@@ -1719,7 +1736,9 @@ export async function migratePqCredential(
   // The reload at the end reopens the account key: only while the session
   // and view that started the migration still hold.
   const requireSession = keyOperationGuard(ctx.userId, ctx.readScope);
-  await requirePqSwitchEnabled(ctx.api);
+  // Not gated on the rollout flag: the account already switched (checked
+  // next), and pausing the rollout must not strand its un-migrated
+  // credentials, which receive no account key after the floor.
   const list = account.list;
   if (!isSwitchedList(list) || !list.floor || !list.identityMlDsaKeyHash) {
     throw new PqSwitchError(
@@ -1869,7 +1888,6 @@ export async function migratePqCredential(
         ]))
       );
       ctx.assertActive?.();
-      await requirePqSwitchEnabled(ctx.api);
       const request: E2eePqDeviceListAppendRequest = {
         generation: account.generation,
         entry: b64(signed.entry),

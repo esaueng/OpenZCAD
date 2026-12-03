@@ -33,12 +33,12 @@ const TOTALS = `, owned AS (SELECT p.id,p.document_bytes,p.document_object_id FR
  rev AS (SELECT r.document_bytes,r.document_object_id FROM revisions r JOIN owned p ON r.project_id=p.id),
  objects AS (SELECT o.stored_bytes FROM project_document_objects o JOIN owned p ON o.project_id=p.id),
  assets AS (SELECT a.stored_bytes,a.logical_bytes FROM project_storage_assets a JOIN owned p ON a.project_id=p.id),
- artifacts_owned AS (SELECT a.bytes AS bytes FROM artifacts a JOIN owned p ON a.project_id=p.id)`;
+ artifacts_owned AS (SELECT a.bytes AS bytes, CASE WHEN a.kind='step-import' AND json_valid(a.metadata_json) AND json_extract(a.metadata_json,'$.stepSourceEncoding')='gzip-v1' THEN json_extract(a.metadata_json,'$.logicalBytes') ELSE a.bytes END AS logical FROM artifacts a JOIN owned p ON a.project_id=p.id)`;
 const SELECT_TOTALS = ` SELECT (SELECT generation FROM glimpse_census_clock WHERE singleton=1) AS generation,
  (SELECT COUNT(*) FROM enrolled) AS accounts, (SELECT COUNT(*) FROM owned) AS projects,
  (SELECT COUNT(*) FROM rev) AS revisions,
  COALESCE((SELECT SUM(stored_bytes) FROM objects),0)+COALESCE((SELECT SUM(stored_bytes) FROM assets),0)+COALESCE((SELECT SUM(bytes) FROM artifacts_owned),0)+COALESCE((SELECT SUM(document_bytes) FROM owned WHERE document_object_id IS NULL),0)+COALESCE((SELECT SUM(document_bytes) FROM rev WHERE document_object_id IS NULL),0) AS storedBytes,
- COALESCE((SELECT SUM(document_bytes) FROM owned),0)+COALESCE((SELECT SUM(document_bytes) FROM rev),0)+COALESCE((SELECT SUM(logical_bytes) FROM assets),0)+COALESCE((SELECT SUM(bytes) FROM artifacts_owned),0) AS logicalBytes,
+ COALESCE((SELECT SUM(document_bytes) FROM owned),0)+COALESCE((SELECT SUM(document_bytes) FROM rev),0)+COALESCE((SELECT SUM(logical_bytes) FROM assets),0)+COALESCE((SELECT SUM(logical) FROM artifacts_owned),0) AS logicalBytes,
  (SELECT COUNT(*) FROM artifacts_owned WHERE bytes IS NULL) AS unknownArtifacts,
  (SELECT COUNT(*) FROM owned WHERE document_bytes<1048576) AS lt1mib,
  (SELECT COUNT(*) FROM owned WHERE document_bytes>=1048576 AND document_bytes<10485760) AS mib1to10,

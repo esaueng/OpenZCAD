@@ -7,6 +7,7 @@ import {
 } from '@openzcad/shared';
 import { ArtifactStorageError, type PersistenceService } from './index';
 import { isUnreadableStoredDocument } from './stored-document';
+import { artifactLogicalBytes } from './step-source-archive';
 
 export interface CopiedImportArchive {
   projectId: ProjectId;
@@ -79,7 +80,7 @@ export async function verifyCopiedImportArchives(
       archive.projectId !== projectId ||
       artifact.projectId !== projectId ||
       artifact.kind !== archive.kind ||
-      artifact.bytes !== archive.logicalBytes
+      artifactLogicalBytes(artifact) !== archive.logicalBytes
     )
       throw new ArtifactStorageError(
         'The copied import archive is unavailable.'
@@ -96,6 +97,7 @@ export async function verifyCopiedImportArchives(
       const id = (node.data as { artifactId: ArtifactId }).artifactId;
       if (id.startsWith('artifact_local_')) continue;
       const artifact = owned.get(id);
+      const logicalBytes = artifact && artifactLogicalBytes(artifact);
       const kind =
         node.data.featureKind === 'imported-mesh'
           ? 'mesh-payload'
@@ -104,7 +106,7 @@ export async function verifyCopiedImportArchives(
         !artifact ||
         artifact.projectId !== projectId ||
         artifact.kind !== kind ||
-        (artifact.bytes !== undefined && artifact.bytes !== ref.logicalBytes)
+        (logicalBytes !== undefined && logicalBytes !== ref.logicalBytes)
       )
         throw new ArtifactStorageError(
           'The copied project has an unavailable import source.'

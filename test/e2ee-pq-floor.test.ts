@@ -62,7 +62,11 @@ const USER = 'user_pq';
 const ANNOUNCE = '/api/e2ee/pq-key-announcements';
 const DEVICE_LIST = '/api/e2ee/device-list';
 /** The rollout flag that opens the switch to accounts not yet past it. */
-const PQ_SWITCH_OPEN = { E2EE_PQ_SWITCH_ENABLED: 'true' };
+// The flag opens the switch only to accounts the canary list names; '*' is all.
+const PQ_SWITCH_OPEN = {
+  E2EE_PQ_SWITCH_ENABLED: 'true',
+  E2EE_PQ_SWITCH_CANARY_EMAILS: '*'
+};
 
 async function setUp(
   deviceIds: readonly string[] = ['dev_a'],
