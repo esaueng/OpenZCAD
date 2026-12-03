@@ -72,6 +72,7 @@ import {
 import { E2EE_MIGRATION_CODES } from '@openzcad/shared';
 import { checkStagingLease, type StagingLease } from './e2eeMigrationLease';
 import {
+  ACCOUNT_KEY_STALE_CODE,
   decodeStoredEntry,
   epochWrapFence,
   isEpochWrapRefusal,
@@ -282,6 +283,17 @@ export function wrapsField(
       wrap.accountKeySequence,
       `wraps[${index}].accountKeySequence`
     );
+    if (generation < account.generation) {
+      // An identity replacement landed since the device read its key: the
+      // same retryable refusal as a rotated key, so the client keeps the
+      // epoch material and wraps it again under the reloaded key.
+      throw new RouteError(
+        409,
+        ACCOUNT_KEY_STALE_CODE,
+        'The account key changed. Reload it and send these keys again.',
+        { accountKeyGeneration: account.generation }
+      );
+    }
     if (generation !== account.generation || sequence > account.headSequence) {
       invalid(`wraps[${index}] must be under the current account key`);
     }

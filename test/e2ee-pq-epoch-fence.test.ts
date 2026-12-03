@@ -39,7 +39,8 @@ import {
   SEAL_2_RECORD_BYTES,
   checkPqHeadWraps,
   currentWrapsDeletion,
-  historicalRetention
+  historicalRetention,
+  historicalRetentionHolds
 } from '../apps/web/worker/e2eePqAccountKeys';
 import {
   PQ_DEVICE_LIST_ENTRY_PREFIX,
@@ -59,10 +60,14 @@ const ecdh = async () =>
   exportPublicKey((await generateEncryptionKeyPair()).publicKey);
 
 interface Fixture {
+  /** The identity that signs the device list, and its public key's text. */
+  identity: CryptoKeyPair;
+  identityKey: string;
   k1: Uint8Array;
   k2: Uint8Array;
   genesis: DeviceListEntry;
   genesisBytes: Uint8Array;
+  genesisSignature: Uint8Array;
   genesisHash: Uint8Array;
   floor: PqDeviceListEntry;
   floorBytes: Uint8Array;
@@ -153,10 +158,13 @@ beforeAll(async () => {
   const mlKem = await generateMlKem768KeyPair();
   const floorBytes = encodePqDeviceListEntry(floor);
   f = {
+    identity,
+    identityKey: toBase64Url(await exportPublicKey(identity.publicKey)),
     k1,
     k2,
     genesis,
     genesisBytes: signed.entry,
+    genesisSignature: signed.signature,
     genesisHash,
     floor,
     floorBytes,
@@ -183,8 +191,8 @@ function newServer(): Server {
   db.prepare(
     `INSERT INTO e2ee_identities (user_id, generation, identity_key, created_at)
      VALUES (?, 1, ?, ?)`
-  ).run(USER, toBase64Url(random(65)), NOW);
-  insertEntry(db, 0, f.genesisBytes, f.genesisHash);
+  ).run(USER, f.identityKey, NOW);
+  insertEntry(db, 0, f.genesisBytes, f.genesisHash, f.genesisSignature);
   // Every live recipient of K₁ before the switch, the passkey included.
   for (const target of ['dev_a', 'dev_b', 'rk_1']) {
     insertWrap(db, 'account-key', target, 0, seal1Record());
@@ -231,7 +239,8 @@ function insertEntry(
   db: DatabaseSync,
   sequence: number,
   entry: Uint8Array,
-  entryHash: Uint8Array
+  entryHash: Uint8Array,
+  signature: Uint8Array = random(65)
 ): void {
   db.prepare(
     `INSERT INTO e2ee_device_list_entries
@@ -241,7 +250,7 @@ function insertEntry(
     USER,
     sequence,
     toBase64Url(entry),
-    toBase64Url(random(65)),
+    toBase64Url(signature),
     toHex(entryHash),
     NOW
   );
@@ -406,6 +415,43 @@ describe('the epoch-wrap fence', () => {
       { purpose: 'project-key', account_key_sequence: 1 },
       { purpose: 'rejoin-psk', account_key_sequence: 1 }
     ]);
+  });
+
+  it('refuses a wrap from before an identity replacement as stale, so the device keeps the epoch', async () => {
+    const srv = newServer();
+    // The identity is replaced (generation 2); dev_a is certified in it.
+    srv.db
+      .prepare(
+        `INSERT INTO e2ee_identities (user_id, generation, identity_key, created_at)
+         VALUES (?, 2, ?, ?)`
+      )
+      .run(USER, f.identityKey, NOW);
+    srv.db
+      .prepare(
+        `INSERT INTO e2ee_device_list_entries
+           (user_id, generation, sequence, entry, signature, entry_hash, created_at)
+         VALUES (?, 2, 0, ?, ?, ?, ?)`
+      )
+      .run(
+        USER,
+        toBase64Url(f.genesisBytes),
+        toBase64Url(random(65)),
+        toHex(hash()),
+        NOW
+      );
+    expect(await refusal(await postKeys(srv, 'dev_a', 3, 0))).toMatchObject({
+      status: 409,
+      code: ACCOUNT_KEY_STALE_CODE,
+      accountKeyGeneration: 2
+    });
+    expect(storedProjectKeys(srv, 3)).toEqual([]);
+    // A generation that does not exist yet stays malformed.
+    const ahead = await srv.call('POST', `/api/e2ee/projects/${PROJECT}/keys`, {
+      deviceId: 'dev_a',
+      keyEpoch: 3,
+      wraps: projectWraps(3, 0).map((w) => ({ ...w, accountKeyGeneration: 3 }))
+    });
+    expect(ahead.status).toBe(400);
   });
 
   it('refuses a key that is not a key of the list after the floor', async () => {
@@ -692,6 +738,168 @@ describe('account-key delivery after the floor', () => {
       code: 'E2EE_REQUEST_INVALID'
     });
   });
+
+  /** A signed classical append before the floor: it certifies dev_c. */
+  async function addsDevC() {
+    const entry: DeviceListEntry = {
+      ...f.genesis,
+      sequence: 1,
+      previousEntryHash: f.genesisHash,
+      issuedAt: ADDED_AT + 1,
+      devices: [
+        ...f.genesis.devices,
+        {
+          deviceId: 'dev_c',
+          label: 'dev_c',
+          signingKey: await exportPublicKey(
+            (await generateSigningKeyPair(false)).publicKey
+          ),
+          unlockKey: await ecdh(),
+          addedAt: ADDED_AT + 1
+        }
+      ]
+    };
+    const signed = await signDeviceListEntry(f.identity.privateKey, entry);
+    return {
+      signed,
+      hash: await deviceListEntryHash(signed.entry),
+      body: (wraps: unknown[]) => ({
+        generation: 1,
+        entry: toBase64Url(signed.entry),
+        signature: toBase64Url(signed.signature),
+        wraps
+      })
+    };
+  }
+
+  it('lands nothing from a delayed copy of a pre-floor append once the floor landed', async () => {
+    const srv = newServer();
+    const devC = await addsDevC();
+    const k1ForDevC = toBase64Url(seal1Record());
+    const k2ForDevC = seal2Record();
+    const all = () =>
+      srv.db
+        .prepare('SELECT * FROM e2ee_key_wraps ORDER BY purpose, target_id')
+        .all();
+    let landed: unknown[] = [];
+    // Two requests carry the same signed append. One lands before the
+    // floor, then the floor lands and delivers K₂ to dev_c by Seal 2; only
+    // then does the other's batch run, checked against the pre-floor list.
+    beforeBatch(srv, /INSERT INTO e2ee_device_list_entries/, () => {
+      insertEntry(
+        srv.db,
+        1,
+        devC.signed.entry,
+        devC.hash,
+        devC.signed.signature
+      );
+      const floor = encodePqDeviceListEntry({
+        ...f.floor,
+        sequence: 2,
+        previousEntryHash: devC.hash
+      });
+      insertEntry(srv.db, 2, floor, hash());
+      insertWrap(srv.db, 'account-key', 'dev_c', 2, k2ForDevC);
+      landed = all();
+    });
+    const response = await refusal(
+      await srv.call(
+        'POST',
+        '/api/e2ee/device-list',
+        devC.body([
+          { purpose: 'account-key', targetId: 'dev_c', wrapped: k1ForDevC }
+        ])
+      )
+    );
+    expect(response).toMatchObject({
+      status: 409,
+      code: 'E2EE_DEVICE_LIST_CONFLICT'
+    });
+    expect(
+      srv.db
+        .prepare(
+          `SELECT key_sequence, wrapped FROM e2ee_key_wraps WHERE target_id = 'dev_c'`
+        )
+        .get() as { key_sequence: number; wrapped: string }
+    ).toEqual({ key_sequence: 2, wrapped: toBase64Url(k2ForDevC) });
+    // Nor anything else of the delayed request.
+    expect(landed).toHaveLength(6);
+    expect(all()).toEqual(landed);
+  });
+
+  it('lands the same append once, and the copy that lost writes nothing', async () => {
+    const srv = newServer();
+    const devC = await addsDevC();
+    const first = seal1Record();
+    const second = toBase64Url(seal1Record());
+    // The copy that lost reaches its batch after the winner landed, with
+    // no floor in between: its own entry insert changes nothing, and so do
+    // its wraps.
+    beforeBatch(srv, /INSERT INTO e2ee_device_list_entries/, () => {
+      insertEntry(
+        srv.db,
+        1,
+        devC.signed.entry,
+        devC.hash,
+        devC.signed.signature
+      );
+      insertWrap(srv.db, 'account-key', 'dev_c', 1, first);
+    });
+    const response = await refusal(
+      await srv.call(
+        'POST',
+        '/api/e2ee/device-list',
+        devC.body([
+          { purpose: 'account-key', targetId: 'dev_c', wrapped: second }
+        ])
+      )
+    );
+    expect(response.status).toBe(409);
+    expect(
+      (
+        srv.db
+          .prepare(
+            `SELECT wrapped FROM e2ee_key_wraps WHERE target_id = 'dev_c'`
+          )
+          .get() as { wrapped: string }
+      ).wrapped
+    ).toBe(toBase64Url(first));
+  });
+
+  it('appends normally before the floor, and never replaces a Seal 2 record with Seal 1', async () => {
+    const srv = newServer();
+    const devC = await addsDevC();
+    // A pre-floor Seal 2 copy (allowed, not required) of dev_a's key.
+    const sealed = toBase64Url(seal2Record());
+    srv.db
+      .prepare(
+        `UPDATE e2ee_key_wraps SET wrapped = ? WHERE target_id = 'dev_a' AND purpose = 'account-key'`
+      )
+      .run(sealed);
+    const forDevC = toBase64Url(seal1Record());
+    const response = await srv.call(
+      'POST',
+      '/api/e2ee/device-list',
+      devC.body([
+        { purpose: 'account-key', targetId: 'dev_c', wrapped: forDevC },
+        {
+          purpose: 'account-key',
+          targetId: 'dev_a',
+          wrapped: toBase64Url(seal1Record())
+        }
+      ])
+    );
+    expect(response.status).toBe(200);
+    const stored = (targetId: string) =>
+      srv.db
+        .prepare(
+          `SELECT key_sequence, wrapped FROM e2ee_key_wraps
+           WHERE purpose = 'account-key' AND target_id = ?`
+        )
+        .get(targetId);
+    expect(stored('dev_c')).toEqual({ key_sequence: 1, wrapped: forDevC });
+    expect(stored('dev_a')).toEqual({ key_sequence: 0, wrapped: sealed });
+  });
 });
 
 // --- Pending devices and un-migrated targets ----------------------------------
@@ -771,6 +979,52 @@ describe('delivery rules of a version 4 head', () => {
         wraps: []
       })
     ).toThrow(/without post-quantum keys/);
+  });
+
+  it('migrates a credential only with its Seal 2 account-key delivery in the same append', () => {
+    // The passkey gains its ML-KEM key in a later, non-rotating append.
+    const migrated: PqDeviceListEntry = {
+      ...f.floor,
+      sequence: 2,
+      floor: null,
+      unlockTargets: [
+        f.floor.unlockTargets[0]!,
+        { ...f.floor.unlockTargets[1]!, mlKemKeyHash: hash() }
+      ]
+    };
+    expect(() =>
+      checkPqHeadWraps({
+        previous: f.floor,
+        head: migrated,
+        rotation: false,
+        wraps: []
+      })
+    ).toThrow(/pk_1 migrates and must receive the account key/);
+    expect(() =>
+      checkPqHeadWraps({
+        previous: f.floor,
+        head: migrated,
+        rotation: false,
+        wraps: [{ purpose: 'identity-key', targetId: 'pk_1' }]
+      })
+    ).toThrow(/must receive the account key/);
+    expect(() =>
+      checkPqHeadWraps({
+        previous: f.floor,
+        head: migrated,
+        rotation: false,
+        wraps: [{ purpose: 'account-key', targetId: 'pk_1' }]
+      })
+    ).not.toThrow();
+    // A credential already migrated at the floor owes nothing new.
+    expect(() =>
+      checkPqHeadWraps({
+        previous: f.floor,
+        head: { ...migrated, unlockTargets: f.floor.unlockTargets },
+        rotation: false,
+        wraps: []
+      })
+    ).not.toThrow();
   });
 });
 
@@ -927,6 +1181,28 @@ describe('historical wraps', () => {
           .first<{ held: number | null }>()
       )?.held
     ).toBe(0);
+  });
+
+  it('tells a refused floor append whose named record changed after its check', async () => {
+    const srv = newServer();
+    const db = srv.env.DB as D1Database;
+    const retention = await historicalRetention(db, USER, 1, f.floor);
+    expect(await historicalRetentionHolds(db, retention)).toBe(true);
+    expect(await historicalRetentionHolds(db, null)).toBe(true);
+    insertWrap(srv.db, 'account-key', 'pk_1', 0, seal1Record());
+    expect(await historicalRetentionHolds(db, retention)).toBe(false);
+    // The append's refusal reads it back to answer with that code.
+    const source = readFileSync('apps/web/worker/e2ee.ts', 'utf8');
+    const refused = source.slice(
+      source.indexOf(
+        'const results = await db.batch(statements);',
+        source.indexOf('async function handleAppend')
+      ),
+      source.indexOf('function decodeOrRefuse')
+    );
+    expect(refused).toMatch(
+      /historicalRetentionHolds\(db, retention\)[\s\S]*HISTORICAL_WRAP_CONFLICT_CODE[\s\S]*E2EE_DEVICE_LIST_CONFLICT/
+    );
   });
 
   it('accepts no new Seal 1 record for an un-migrated credential after the floor', async () => {

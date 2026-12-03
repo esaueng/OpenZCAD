@@ -123,10 +123,15 @@ import {
   checkPqHeadWraps,
   checkSeal2Deliveries,
   checkSeal2Delivery,
+  HISTORICAL_WRAP_CONFLICT_CODE,
   historicalRetention,
+  historicalRetentionHolds,
   isPqEntryBytes,
   currentWrapsDeletion,
-  pqExemptRecipients
+  pastFloorSql,
+  pqExemptRecipients,
+  SEAL_2_TEXT_SQL,
+  SEALED_ACCOUNT_KEY_PURPOSES_SQL
 } from './e2eePqAccountKeys';
 import {
   DEVICE_LAST_USED_ROUTE,
@@ -511,6 +516,12 @@ const toSigned = (row: EntryRow): SignedDeviceListEntry => ({
   signature: fromBase64Url(row.signature)
 });
 
+/**
+ * Stores (or replaces) one wrap under `guard`. A replacement never turns a
+ * stored Seal 2 account-key delivery back into a Seal 1 one: whatever was
+ * checked before the batch, K₂'s Seal 2 copy is not overwritten by an
+ * older classical record (ADR-024, Anti-downgrade).
+ */
 function insertWrap(
   db: D1Database,
   userId: string,
@@ -528,7 +539,10 @@ function insertWrap(
        ON CONFLICT (user_id, generation, purpose, target_id) DO UPDATE SET
          key_sequence = excluded.key_sequence,
          wrapped = excluded.wrapped,
-         updated_at = excluded.updated_at`
+         updated_at = excluded.updated_at
+       WHERE NOT (${SEAL_2_TEXT_SQL('e2ee_key_wraps.wrapped')}
+                  AND NOT ${SEAL_2_TEXT_SQL('excluded.wrapped')}
+                  AND e2ee_key_wraps.purpose IN ${SEALED_ACCOUNT_KEY_PURPOSES_SQL})`
     )
     .bind(
       userId,
@@ -1367,9 +1381,9 @@ async function handleAppend(
   }
   // From the floor on (and in the floor append itself) every account-key
   // delivery is a Seal 2 record: K₂ never has a Seal 1 copy (ADR-024).
-  if (isPqEntryBytes(signed.entry) || (await accountPastFloor(db, userId))) {
-    checkSeal2Deliveries(wraps);
-  }
+  const checkedPastFloor =
+    isPqEntryBytes(signed.entry) || (await accountPastFloor(db, userId));
+  if (checkedPastFloor) checkSeal2Deliveries(wraps);
   const identityKey = fromBase64Url(current.identity_key);
   const before = rows.at(-1)!;
   const incoming = decodeOrRefuse(signed.entry);
@@ -1479,15 +1493,31 @@ async function handleAppend(
   const now = new Date().toISOString();
   const entryHash = toHex(list.headHash);
   const auth = db.authorization;
+  // Wraps checked before the floor were checked as Seal 1 deliveries: if
+  // the floor lands before the batch, none of this append may land.
+  const floorState = checkedPastFloor
+    ? { sql: '1 = 1', binds: [] as string[] }
+    : (() => {
+        const past = pastFloorSql(userId);
+        return { sql: `NOT ${past.sql}`, binds: past.binds };
+      })();
+  // Every later statement lands only if this request's own entry insert
+  // did: another request carrying the same signed entry inserts a row with
+  // its own `created_at`, so a delayed duplicate (whose insert changed no
+  // rows) writes nothing on the strength of the other's entry.
   const guard = {
     sql: `EXISTS (SELECT 1 FROM e2ee_device_list_entries
                   WHERE user_id = ? AND generation = ? AND sequence = ?
-                    AND entry_hash = ?) AND ${auth.sql}`,
+                    AND entry_hash = ? AND created_at = ? AND signature = ?)
+          AND ${floorState.sql} AND ${auth.sql}`,
     binds: [
       userId,
       current.generation,
       list.head.sequence,
       entryHash,
+      now,
+      signatureText,
+      ...floorState.binds,
       ...auth.binds
     ]
   };
@@ -1505,7 +1535,7 @@ async function handleAppend(
                 WHERE user_id = ? AND generation = ?) = ?
            AND (SELECT MAX(generation) FROM e2ee_identities WHERE user_id = ?) = ?
            AND ${projectsFence.sql} AND ${stagedFence.sql}
-           AND ${retentionGuard.sql}`
+           AND ${retentionGuard.sql} AND ${floorState.sql}`
       )
       .bind(
         userId,
@@ -1523,7 +1553,8 @@ async function handleAppend(
         current.generation,
         ...projectsFence.binds,
         ...stagedFence.binds,
-        ...retentionGuard.binds
+        ...retentionGuard.binds,
+        ...floorState.binds
       ),
     ...(rotation
       ? [
@@ -1588,6 +1619,14 @@ async function handleAppend(
     }
     // Or a record the revoked device staged since the check.
     await refuseIfSigned(db, stagedFence.signed, STAGED_SIGNER_MESSAGE);
+    // Or a historical wrap the floor names, changed since it was hashed.
+    if (!(await historicalRetentionHolds(db, retention))) {
+      refuse(
+        409,
+        HISTORICAL_WRAP_CONFLICT_CODE,
+        'An account key record the floor names changed meanwhile. Reload and try again.'
+      );
+    }
     refuse(
       409,
       'E2EE_DEVICE_LIST_CONFLICT',

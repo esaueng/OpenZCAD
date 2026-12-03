@@ -214,6 +214,24 @@ export function checkSeal2Delivery(
   }
 }
 
+/**
+ * The sealed purposes as an SQL list, for `SEAL_2_TEXT_SQL` guards.
+ * `identity-pq-key` is listed for when a migration makes it storable.
+ */
+export const SEALED_ACCOUNT_KEY_PURPOSES_SQL = `(${Object.keys(
+  SEAL_2_RECORD_BYTES
+)
+  .map((purpose) => `'${purpose}'`)
+  .join(', ')})`;
+
+/**
+ * SQL that holds when the stored base64url text `column` is a Seal 2
+ * record: its first byte, 0x02, encodes as "A" followed by one of 'g'..'v'
+ * (a Seal 1 record's 0x01 gives "A" and 'Q'..'f').
+ */
+export const SEAL_2_TEXT_SQL = (column: string): string =>
+  `(substr(${column}, 1, 2) BETWEEN 'Ag' AND 'Av')`;
+
 /** `checkSeal2Delivery` for each wrap a request carries. */
 export function checkSeal2Deliveries(
   wraps: readonly { purpose: string; targetId: string; wrapped: string }[]
@@ -300,6 +318,29 @@ export function checkPqHeadWraps(input: {
       );
     }
   }
+  // Likewise a credential that migrates (its target gains an ML-KEM key):
+  // the append that marks it migrated also replaces its Seal 1 record with
+  // a Seal 2 one, or the credential would be left with no unlock path
+  // (historical unlock serves un-migrated targets only).
+  if (!isPqDeviceListEntry(previous)) return;
+  const unmigrated = new Set(
+    previous.unlockTargets
+      .filter((target) => target.mlKemKeyHash === null)
+      .map((target) => target.targetId)
+  );
+  for (const target of head.unlockTargets) {
+    if (
+      unmigrated.has(target.targetId) &&
+      target.mlKemKeyHash !== null &&
+      !wraps.some(
+        (w) => w.purpose === 'account-key' && w.targetId === target.targetId
+      )
+    ) {
+      invalid(
+        `${target.targetId} migrates and must receive the account key by Seal 2`
+      );
+    }
+  }
 }
 
 // --- Historical wraps ------------------------------------------------------
@@ -378,6 +419,23 @@ export async function historicalRetention(
     targetIds: floor.entry.floor!.historicalWraps.map((w) => w.targetId),
     guard: NO_GUARD
   };
+}
+
+/**
+ * Whether the records a floor append named are still the stored ones (for
+ * classifying a refused batch). True when there is nothing to check.
+ */
+export async function historicalRetentionHolds(
+  db: D1Database,
+  retention: HistoricalRetention | null
+): Promise<boolean> {
+  if (!retention || retention.guard === NO_GUARD) return true;
+  return (
+    (await db
+      .prepare(`SELECT 1 AS holds WHERE ${retention.guard.sql}`)
+      .bind(...retention.guard.binds)
+      .first<{ holds: number }>()) !== null
+  );
 }
 
 /**
