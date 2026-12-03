@@ -2727,7 +2727,8 @@ from here to Per-credential migration are the stage (b) working design.
        reset from a **pending** device.
      - `POST …/keys` instead answers with the account's stored wraps when
        its other devices already stored both for that epoch, since then
-       nothing is left to keep.
+       nothing is left to keep. This holds for a superseded generation
+       too.
    - **A pending device never obtains K₂ through Seal 1.** After the
      floor, every `account-key`, read-only approval and `identity-key`
      delivery must be a Seal 2 record of its purpose's exact length. None
@@ -2740,8 +2741,11 @@ from here to Per-credential migration are the stage (b) working design.
      hash) carries its Seal 2 `account-key` delivery.
    - **No Seal 1 copy overwrites K₂.** Every write of a device-list
      append lands only with that request's own entry row, and an append
-     checked before the floor lands nothing once the floor has landed. A
-     stored Seal 2 account-key record is never replaced by a Seal 1 one.
+     checked before the floor lands nothing once the floor has landed. Its
+     wraps also land only while the account key it was checked against is
+     unreplaced (no history row for it, the generation still current), so
+     a late copy never delivers a superseded key. A stored Seal 2
+     account-key record is never replaced by a Seal 1 one.
    - **Epoch material is kept.** A client whose wrap upload is refused with
      either code stops catch-up at that epoch, where the MLS session still
      holds the epoch's keys (`account-key-stale`, `projectGroups.ts`).
@@ -2751,7 +2755,11 @@ from here to Per-credential migration are the stage (b) working design.
      stored. The marker lives in the page; after a reload, the first
      catch-up asks the server for the account's wraps of the session's
      epoch once and, when there are none, posts them, so a refusal
-     brings the marker back.
+     brings the marker back. Until the wraps are settled the epoch stays
+     outstanding: a failed lookup or upload stops catch-up there too. The
+     client posts and caches an epoch's keys only when the session's
+     exports are still that epoch's of the server's group, since another
+     tab may have moved the shared session on meanwhile.
    - **Regression tests:** `test/e2ee-project-groups.test.ts` ("after the
      post-quantum floor": the sequencer under K₁ and K₂, a racing
      rotation, a pending device, the kept epoch, a refused epoch at the

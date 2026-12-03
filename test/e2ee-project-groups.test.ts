@@ -2199,6 +2199,111 @@ describe('after the post-quantum floor', () => {
     expect(keySequences(srv, projectId, 2)).toEqual([1, 1]);
   });
 
+  /**
+   * The desktop at key epoch 2 and the laptop at 3; the server holds no
+   * wraps of this account for epoch 2 (a refusal a reload forgot), and the
+   * page has just been reloaded.
+   */
+  async function missingEpochTwo() {
+    const srv = newServer();
+    const projectId = seedProject(srv);
+    const laptop = device(srv, owner, 'owner_laptop');
+    const desktop = device(srv, owner, 'owner_desktop');
+    await createProjectGroup(laptop.ctx, projectId);
+    await joinProjectGroup(desktop.ctx, projectId);
+    await catchUpProjectGroup(laptop.ctx, projectId);
+    await commitProjectGroup(laptop.ctx, projectId);
+    expect(await catchUpProjectGroup(desktop.ctx, projectId)).toEqual({
+      epoch: 2,
+      keyEpoch: 2
+    });
+    await commitProjectGroup(laptop.ctx, projectId);
+    srv.db
+      .prepare(
+        'DELETE FROM e2ee_project_keys WHERE user_id = ? AND project_id = ? AND key_epoch = 2'
+      )
+      .run(OWNER, projectId);
+    resetEpochWrapMarkersForTests();
+    const desktopRef = ref(owner, 'owner_desktop', projectId);
+    const isKeys = (path: string, init: RequestInit, method: string) =>
+      (init.method ?? 'GET') === method &&
+      /\/keys(\?|$)/.test(path) &&
+      (method === 'POST' || /[?&]keyEpoch=2(&|$)/.test(path));
+    return { srv, projectId, desktop, desktopRef, isKeys };
+  }
+
+  it('posts and caches nothing as a refused epoch’s once another tab moved the session on', async () => {
+    const { srv, projectId, desktop, isKeys } = await missingEpochTwo();
+    // Another tab of the same device, over the same session storage, that
+    // posts no wraps of its own: it only moves the session to epoch 3.
+    const otherTab = reload(srv, owner, 'owner_desktop', desktop);
+    otherTab.ctx = {
+      ...otherTab.ctx,
+      api: { ...otherTab.ctx.api, postKeys: undefined }
+    };
+    let raced = false;
+    const posted: string[] = [];
+    desktop.before = async (path, init) => {
+      if (isKeys(path, init, 'POST')) posted.push(path);
+    };
+    // While this tab awaits the server's answer for epoch 2, the other
+    // tab processes the Commit to epoch 3.
+    desktop.after = async (path, init) => {
+      if (raced || !isKeys(path, init, 'GET')) return;
+      raced = true;
+      await catchUpProjectGroup(otherTab.ctx, projectId);
+    };
+    expect(await catchUpProjectGroup(desktop.ctx, projectId)).toEqual({
+      epoch: 3,
+      keyEpoch: 3
+    });
+    expect(raced).toBe(true);
+    expect(posted).toEqual([]);
+    expect(keySequences(srv, projectId, 2)).toEqual([]);
+  });
+
+  it('keeps an epoch outstanding when the lookup after a reload fails, and settles it next time', async () => {
+    const { srv, projectId, desktop, desktopRef, isKeys } =
+      await missingEpochTwo();
+    let failed = false;
+    desktop.before = async (path, init) => {
+      if (failed || !isKeys(path, init, 'GET')) return;
+      failed = true;
+      throw new TypeError('Failed to fetch');
+    };
+    await expect(catchUpProjectGroup(desktop.ctx, projectId)).rejects.toThrow(
+      'Failed to fetch'
+    );
+    expect((await desktop.sessions.status(desktopRef)).epoch).toBe(2);
+    expect(await catchUpProjectGroup(desktop.ctx, projectId)).toEqual({
+      epoch: 3,
+      keyEpoch: 3
+    });
+    expect(keySequences(srv, projectId, 2)).toEqual([0, 0]);
+  });
+
+  it('keeps an epoch outstanding when its upload after a reload fails, and settles it next time', async () => {
+    const { srv, projectId, desktop, desktopRef, isKeys } =
+      await missingEpochTwo();
+    let failed = false;
+    desktop.before = async (path, init) => {
+      if (failed || !isKeys(path, init, 'POST')) return;
+      failed = true;
+      throw new TypeError('Failed to fetch');
+    };
+    await expect(catchUpProjectGroup(desktop.ctx, projectId)).rejects.toThrow(
+      'Failed to fetch'
+    );
+    expect(failed).toBe(true);
+    expect((await desktop.sessions.status(desktopRef)).epoch).toBe(2);
+    expect(keySequences(srv, projectId, 2)).toEqual([]);
+    expect(await catchUpProjectGroup(desktop.ctx, projectId)).toEqual({
+      epoch: 3,
+      keyEpoch: 3
+    });
+    expect(keySequences(srv, projectId, 2)).toEqual([0, 0]);
+  });
+
   it('keeps an epoch whose wraps were refused until a later upload stores them', async () => {
     const srv = newServer();
     const projectId = seedProject(srv);
