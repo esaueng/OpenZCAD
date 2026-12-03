@@ -7,7 +7,13 @@
  * with the in-process MLS engine against the real Worker over SQLite.
  */
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { signRevocationCutoffs, toBase64Url, toHex } from '@openzcad/crypto';
+import {
+  nextContactsEntry,
+  sealContactsEntries,
+  signRevocationCutoffs,
+  toBase64Url,
+  toHex
+} from '@openzcad/crypto';
 import type { E2eeContext } from '../apps/web/src/lib/e2ee/accountKeys';
 import { memoryContactPins } from '../apps/web/src/lib/e2ee/contactPins';
 import {
@@ -236,6 +242,108 @@ describe('co-members’ device lists from contacts (5-1 into 5-2)', () => {
       entryHash: toHex(other.list.headHash),
       keyChanged: false
     });
+  });
+
+  /**
+   * OWNER's contacts list, sealed under the account key as every list is
+   * once written (ADR-024 amendment 2026-11-14): it trusts OTHER.
+   */
+  async function sealOwnersContacts(srv: Server) {
+    const entry = nextContactsEntry(null, OWNER, {
+      issuedAt: 1_700_000_000_000,
+      action: 'trust',
+      contactUserId: OTHER,
+      identityKeyHash: other.list.identityKeyHash,
+      deviceListHead: {
+        sequence: other.list.pin.sequence,
+        entryHash: other.list.headHash
+      }
+    });
+    const [signed] = await sealContactsEntries(
+      owner.identityPrivateKey,
+      owner.accountKey,
+      { userId: OWNER, accountKeySequence: 0, previous: null, entries: [entry] }
+    );
+    const d = device(srv, owner, 'owner_laptop');
+    await createContactsApi((path, init) =>
+      d.fetcher(path, init)
+    ).appendContacts({
+      generation: 1,
+      entry: toBase64Url(signed!.entry),
+      signature: toBase64Url(signed!.signature)
+    });
+  }
+
+  /**
+   * A browser holding only an un-migrated passkey's K₁ (ADR-024 stage (b)):
+   * no certifying device and no current account key cached, so the sealed
+   * contacts list does not open; the directory wired as the page wires it.
+   */
+  function historicalBrowser(srv: Server, pins = memoryContactPins()) {
+    const d: Device = device(srv, owner, null);
+    const requests: string[] = [];
+    d.before = async (path) => {
+      requests.push(path);
+    };
+    Object.assign(d.groups, {
+      account: { ...d.groups.account, list: owner.list, historical: true },
+      members: contactMemberLists({
+        contacts: {
+          keys: { userId: OWNER } as E2eeContext,
+          api: createContactsApi((path, init) => d.fetcher(path, init)),
+          pins
+        },
+        account: {
+          userId: OWNER,
+          generation: 1,
+          list: owner.list,
+          unlocked: false,
+          historical: {
+            userId: OWNER,
+            generation: 1,
+            keySequence: 0,
+            targetId: 'pk_old'
+          }
+        },
+        leaves: (projectId) => d.groups.api.leaves(projectId)
+      })
+    });
+    return { d, pins, requests };
+  }
+
+  it('reads a member’s version under a historical unlock without opening the sealed contacts list', async () => {
+    const { srv, projectId } = await sharedWithEdit();
+    await sealOwnersContacts(srv);
+    // An unlocked browser with no account key cached cannot read the list.
+    const locked = contactsBrowser(srv);
+    await expect(locked.d.store.loadProject(projectId)).rejects.toThrow();
+    const { d, requests } = historicalBrowser(srv);
+    expect((await d.store.loadProject(projectId)).name).toBe('Member edit');
+    expect(requests).toContain(`/api/e2ee/users/${OTHER}/device-list`);
+    expect(requests).not.toContain('/api/e2ee/contacts');
+  });
+
+  it('still refuses, under a historical unlock, a co-member list behind the head this browser pinned', async () => {
+    const { srv, projectId } = await sharedWithEdit();
+    await sealOwnersContacts(srv);
+    const pins = memoryContactPins();
+    await pins.advanceContact(
+      OWNER,
+      {
+        contactUserId: OTHER,
+        identityKeyHash: toHex(other.list.identityKeyHash),
+        sequence: other.list.pin.sequence + 3,
+        entryHash: 'ab'.repeat(32),
+        keyChanged: false,
+        seenAt: 1
+      },
+      { replaceIdentity: true }
+    );
+    const { d } = historicalBrowser(srv, pins);
+    await expect(d.store.loadProject(projectId)).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ContactsError && error.code === 'fork'
+    );
   });
 
   it('refuses a co-member list behind the head this browser pinned', async () => {

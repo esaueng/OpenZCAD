@@ -614,6 +614,104 @@ export async function inspectContact(
 /** The contact pin moved since this inspection read it. */
 class PinMoved extends Error {}
 
+/** A contact's served list, verified (classical, or hybrid past its floor). */
+async function verifiedContactList(
+  identity: NonNullable<E2eeContactDeviceListResponse['identity']>,
+  contactUserId: string
+): Promise<{
+  identityKey: Bytes;
+  chain: SignedDeviceListEntry[];
+  list: VerifiedDeviceList;
+  mlDsaKey: Bytes | undefined;
+}> {
+  let identityKey: Bytes;
+  let chain: SignedDeviceListEntry[];
+  try {
+    identityKey = fromBase64Url(identity.identityKey);
+    chain = identity.entries.map((entry) => ({
+      entry: fromBase64Url(entry.entry),
+      signature: fromBase64Url(entry.signature)
+    }));
+  } catch (error) {
+    throw new ContactsError(
+      'invalid',
+      `The contact's keys are malformed: ${String(error)}`
+    );
+  }
+  let list: VerifiedDeviceList;
+  let mlDsaKey: Bytes | undefined;
+  try {
+    mlDsaKey = await contactMlDsaKey(chain, identity.pqKeys);
+    list = await verifyContactList(identityKey, chain, mlDsaKey);
+  } catch (error) {
+    refused(error, 'device list');
+  }
+  if (list.userId !== contactUserId) {
+    throw new ContactsError('invalid', 'The device list names another user.');
+  }
+  return { identityKey, chain, list, mlDsaKey };
+}
+
+/**
+ * ADR-024 stage (b): an identity this browser saw past its post-quantum
+ * floor never comes back without that floor, whatever the pin moved to
+ * since (another identity replaces a seen pin).
+ */
+function requireSeenFloor(pin: ContactPin | null, list: VerifiedDeviceList) {
+  const identityHash = toHex(list.identityKeyHash);
+  const seenFloor = pin?.pqFloors?.find(
+    (floor) => floor.identityKeyHash === identityHash
+  );
+  if (
+    seenFloor &&
+    toHex(list.entries[seenFloor.floorSequence]?.hash ?? new Uint8Array()) !==
+      seenFloor.floorEntryHash
+  ) {
+    staleAnswer('device list');
+  }
+}
+
+/**
+ * A co-member's list for a read-only historical unlock (ADR-024 stage (b)).
+ * It holds K₁ only, so it cannot open the account's sealed contacts list:
+ * the list is checked as a seen contact's, against this browser's pin for
+ * that identity and every floor it recorded, and nothing is written. The
+ * verified standing a signed contacts entry gives is not consulted, which
+ * a read-only view never shows. Null for someone with no keys.
+ */
+export async function inspectContactReadOnly(
+  ctx: ContactsContext,
+  contactUserId: string
+): Promise<VerifiedDeviceList | null> {
+  requireActive(ctx);
+  const response = await ctx.api.deviceList(contactUserId);
+  requireActive(ctx);
+  if (response.userId !== contactUserId) {
+    throw new ContactsError('invalid', 'The server answered for another user.');
+  }
+  if (!response.identity) return null;
+  const { identityKey, chain, list, mlDsaKey } = await verifiedContactList(
+    response.identity,
+    contactUserId
+  );
+  const pin = await ctx.pins.readContact(ctx.keys.userId, contactUserId);
+  requireActive(ctx);
+  requireSeenFloor(pin, list);
+  if (pin && pin.identityKeyHash === toHex(list.identityKeyHash)) {
+    try {
+      await verifyContactList(identityKey, chain, mlDsaKey, {
+        identityKeyHash: list.identityKeyHash,
+        sequence: pin.sequence,
+        entryHash: fromHex(pin.entryHash)
+      });
+    } catch (error) {
+      refused(error, 'device list');
+    }
+  }
+  requireActive(ctx);
+  return list;
+}
+
 async function inspectContactOnce(
   ctx: ContactsContext,
   book: ContactsBook,
@@ -644,31 +742,10 @@ async function inspectContactOnce(
       fingerprint: null
     };
   }
-  let identityKey: Bytes;
-  let chain: SignedDeviceListEntry[];
-  try {
-    identityKey = fromBase64Url(response.identity.identityKey);
-    chain = response.identity.entries.map((entry) => ({
-      entry: fromBase64Url(entry.entry),
-      signature: fromBase64Url(entry.signature)
-    }));
-  } catch (error) {
-    throw new ContactsError(
-      'invalid',
-      `The contact's keys are malformed: ${String(error)}`
-    );
-  }
-  let list: VerifiedDeviceList;
-  let mlDsaKey: Bytes | undefined;
-  try {
-    mlDsaKey = await contactMlDsaKey(chain, response.identity.pqKeys);
-    list = await verifyContactList(identityKey, chain, mlDsaKey);
-  } catch (error) {
-    refused(error, 'device list');
-  }
-  if (list.userId !== contactUserId) {
-    throw new ContactsError('invalid', 'The device list names another user.');
-  }
+  const { identityKey, chain, list, mlDsaKey } = await verifiedContactList(
+    response.identity,
+    contactUserId
+  );
   const identityHash = toHex(list.identityKeyHash);
   const verifiedSame =
     record?.status === 'verified' &&
@@ -684,19 +761,7 @@ async function inspectContactOnce(
   if (pinnedSame && pin?.keyChanged && pin.identityKeyHash !== identityHash) {
     staleAnswer('device list');
   }
-  // ADR-024 stage (b): an identity this browser saw past its post-quantum
-  // floor never comes back without that floor, whatever the pin moved to
-  // since (another identity replaces a seen pin).
-  const seenFloor = pin?.pqFloors?.find(
-    (floor) => floor.identityKeyHash === identityHash
-  );
-  if (
-    seenFloor &&
-    toHex(list.entries[seenFloor.floorSequence]?.hash ?? new Uint8Array()) !==
-      seenFloor.floorEntryHash
-  ) {
-    staleAnswer('device list');
-  }
+  requireSeenFloor(pin, list);
   const listFloor = (list as { readonly floor?: { readonly sequence: number } })
     .floor;
   const pqFloors: ContactPqFloor[] = listFloor
