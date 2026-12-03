@@ -1130,19 +1130,23 @@ describe('without migration 0031', () => {
       E2EE_KEYS_ENABLED: 'true',
       E2EE_PROJECTS_ENABLED: 'true'
     };
-    const call = (method: string, path: string, body?: unknown) =>
-      worker.fetch(
+    const call = (
+      method: string,
+      path: string,
+      body?: unknown,
+      requestHeaders: Record<string, string> = {}
+    ) => {
+      const headers = new Headers(requestHeaders);
+      if (body !== undefined) headers.set('content-type', 'application/json');
+      return worker.fetch(
         new Request(`https://example.com${path}`, {
           method,
-          ...(body === undefined
-            ? {}
-            : {
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify(body)
-              })
+          headers,
+          ...(body === undefined ? {} : { body: JSON.stringify(body) })
         }),
         env as never
       );
+    };
     return { db, statements, room, call };
   }
 
@@ -1209,7 +1213,13 @@ describe('without migration 0031', () => {
     });
     expect(link.status).toBe(201);
     const { token } = (await link.json()) as { token: string };
-    expect((await call('GET', `/api/share/${token}`)).status).toBe(200);
+    expect(
+      (
+        await call('GET', '/api/share', undefined, {
+          'x-openzcad-share-token': token
+        })
+      ).status
+    ).toBe(200);
 
     const ticket = await call(
       'POST',

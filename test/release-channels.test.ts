@@ -322,7 +322,6 @@ describe('stable promotion', () => {
   const MAIN = 'a'.repeat(40);
   const OLD = 'b'.repeat(40);
   const OFF_MAIN = 'c'.repeat(40);
-  const ACTIONS = { GITHUB_ACTIONS: 'true' };
 
   function fakeGit({
     stable = OLD,
@@ -363,21 +362,16 @@ describe('stable promotion', () => {
     return { git, calls };
   }
 
-  it('fast-forwards to a commit on main and lists the migrations it applies', () => {
+  it('plans a fast-forward to a commit on main and lists its migrations', () => {
     const { git, calls } = fakeGit();
     const lines: string[] = [];
-    const plan = promote(MAIN, {
-      git,
-      log: (line) => lines.push(line),
-      environment: ACTIONS
-    });
+    const plan = promote(MAIN, { git, log: (line) => lines.push(line) });
     expect(plan.migrations).toEqual(['apps/web/migrations/0058_new.sql']);
     expect(lines.join('\n')).toContain('0058_new.sql');
-    expect(calls).toContainEqual([
-      'push',
-      'origin',
-      `${MAIN}:refs/heads/stable`
-    ]);
+    expect(lines.join('\n')).toContain('nothing pushed');
+    // The script never pushes, in Actions or anywhere else: only the
+    // workflow's promote job, which runs no repository code, moves stable.
+    expect(calls.some(([command]) => command === 'push')).toBe(false);
   });
 
   it('refuses a commit that is not on main', () => {
@@ -392,31 +386,25 @@ describe('stable promotion', () => {
     expect(() => planPromotion(MAIN, { git })).toThrow(/only fast-forwards/);
   });
 
-  it('pushes nothing on a dry run or when stable is already there', () => {
-    const dry = fakeGit();
-    promote(MAIN, { git: dry.git, dryRun: true, log: () => {} });
-    expect(dry.calls.some(([command]) => command === 'push')).toBe(false);
+  it('reports stable already at the target without changing anything', () => {
     const same = fakeGit({ stable: MAIN });
-    expect(
-      promote(MAIN, { git: same.git, log: () => {}, environment: ACTIONS })
-        .commits
-    ).toEqual([]);
+    expect(promote(MAIN, { git: same.git, log: () => {} }).commits).toEqual([]);
     expect(same.calls.some(([command]) => command === 'push')).toBe(false);
   });
 
-  it('pushes only from GitHub Actions; a local run may only dry-run', () => {
-    const local = fakeGit();
-    expect(() =>
-      promote(MAIN, { git: local.git, log: () => {}, environment: {} })
-    ).toThrow(/Only the Promote stable workflow/);
-    expect(local.calls).toEqual([]);
-    promote(MAIN, {
-      git: local.git,
-      dryRun: true,
-      log: () => {},
-      environment: {}
-    });
-    expect(local.calls.some(([command]) => command === 'push')).toBe(false);
+  it('hands the workflow the full SHA it resolved', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'promote-stable-output-'));
+    try {
+      const output = join(dir, 'output');
+      promote(MAIN.slice(0, 7), {
+        git: fakeGit().git,
+        log: () => {},
+        githubOutput: output
+      });
+      expect(readFileSync(output, 'utf8')).toBe(`sha=${MAIN}\n`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('takes a commit SHA, never a ref or an option', () => {
@@ -425,39 +413,6 @@ describe('stable promotion', () => {
         /not a commit SHA/
       );
     }
-  });
-
-  it('runs from main in the stable-promotion environment, daily or by hand', () => {
-    const workflow = readFileSync(
-      '.github/workflows/promote-stable.yml',
-      'utf8'
-    );
-    expect(workflow).toMatch(
-      /^on:\n {2}schedule:\n {4}# .*\n {4}- cron: '0 10 \* \* \*'\n {2}workflow_dispatch:/m
-    );
-    // With no commit named, it takes the latest main by full ref name.
-    expect(workflow).toContain(
-      'COMMIT=$(git rev-parse --verify refs/remotes/origin/main^{commit})'
-    );
-    expect(workflow).not.toMatch(/^ {2}(push|pull_request\w*|workflow_run):/m);
-    expect(workflow).toContain('environment: stable-promotion');
-    expect(workflow).toContain(
-      'ssh-key: ${{ secrets.STABLE_PROMOTION_DEPLOY_KEY }}'
-    );
-    expect(workflow).toContain('if [[ "$REF" != refs/heads/main ]]');
-    // Run the workflow code the run started at, not main as it is later.
-    expect(workflow).toContain('ref: ${{ github.sha }}');
-    expect(workflow).not.toMatch(/^\s+ref: main$/m);
-    expect(workflow).toContain('node scripts/promote-stable.mjs');
-    // Inputs reach the shell through env, never interpolated into a script.
-    const inputLines = workflow
-      .split('\n')
-      .filter((line) => line.includes('${{ inputs.'));
-    expect(inputLines.length).toBeGreaterThan(0);
-    for (const line of inputLines) {
-      expect(line).toMatch(/^\s+[A-Z_]+: \$\{\{ inputs\.\w+ \}\}$/);
-    }
-    expect(workflow).toMatch(/^permissions:\n {2}contents: read$/m);
   });
 
   it('resolves a short SHA by object name, never by a ref that shadows it', () => {

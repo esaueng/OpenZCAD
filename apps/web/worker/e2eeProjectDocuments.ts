@@ -79,7 +79,8 @@ import {
   isE2eeContentBlobStorageReady,
   isE2eeProjectGroupStorageReady,
   isE2eeProjectVersionStorageReady,
-  isProjectStorageFormatReady
+  isProjectStorageFormatReady,
+  projectSharingPreferenceEnabledSql
 } from '@openzcad/cloudflare-adapters';
 import {
   collectContentBlobs,
@@ -965,6 +966,10 @@ async function explainRefusedWrite(
       { keyEpoch: current }
     );
   }
+  // A session can remain live while project authority changes. Re-run the
+  // project gate so sharing disablement, removal or demotion keeps its normal
+  // opaque/read-only response instead of masquerading as an expired session.
+  await requireEncryptedProjectAccess(ctx.db, ctx.userId, projectId, 'write');
   refuse(
     401,
     'E2EE_SESSION_REQUIRED',
@@ -1209,10 +1214,12 @@ async function writeVersion(
          ${revisionId === null ? '' : ', last_revision_id = ?, revision_count = COALESCE(revision_count, 0) + 1'}
          WHERE id = ? AND storage_format = 2
            AND status <> 'deleted' AND document_version = ?
-           AND (user_id = ? OR EXISTS (
-             SELECT 1 FROM project_members m
-             WHERE m.project_id = projects.id AND m.user_id = ?
-               AND m.role = 'editor'))
+           AND (user_id = ? OR (
+             ${projectSharingPreferenceEnabledSql('projects')}
+             AND EXISTS (
+               SELECT 1 FROM project_members m
+               WHERE m.project_id = projects.id AND m.user_id = ?
+                 AND m.role = 'editor')))
            AND ${ctx.authorization.sql}
            AND EXISTS (SELECT 1 FROM e2ee_project_versions
                        WHERE project_id = ? AND document_version = ?
@@ -2597,9 +2604,11 @@ export async function withEncryptedProjectInfo(
          FROM e2ee_project_envelopes e
          JOIN projects p ON p.id = e.project_id
          WHERE p.storage_format = 2
-           AND (p.user_id = ? OR EXISTS (
-             SELECT 1 FROM project_members m
-             WHERE m.project_id = p.id AND m.user_id = ?))
+           AND (p.user_id = ? OR (
+             ${projectSharingPreferenceEnabledSql('p')}
+             AND EXISTS (
+               SELECT 1 FROM project_members m
+               WHERE m.project_id = p.id AND m.user_id = ?)))
            AND e.kind = 'project-info' AND e.scope = ''`
       )
       .bind(userId, userId)

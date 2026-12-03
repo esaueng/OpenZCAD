@@ -11,11 +11,9 @@
  *   GET /api/e2ee/share/blobs/:blobId
  *   GET and POST /api/e2ee/share/comments (L08: an encrypted commenter link's)
  *
- * Each is served exactly as the path form that names the token,
- * `/api/share/:token…` and `/api/e2ee/share/:token…`, which the Worker
- * still serves for clients from before the header (macOS builds released
- * without it, and tabs opened before a deploy). Current web and macOS
- * builds send only the header form.
+ * The Worker rejects the retired path forms that named the token,
+ * `/api/share/:token…` and `/api/e2ee/share/:token…`. Current web, desktop,
+ * and iPad builds send only the header form.
  */
 export const SHARE_LINK_TOKEN_HEADER = 'x-openzcad-share-token';
 

@@ -32,7 +32,10 @@ import {
   type E2eeAssistantConsentResponse,
   type E2eeProjectAssistantConsentsResponse
 } from '@openzcad/shared';
-import { isE2eeAssistantConsentStorageReady } from '@openzcad/cloudflare-adapters';
+import {
+  isE2eeAssistantConsentStorageReady,
+  projectSharingPreferenceEnabledSql
+} from '@openzcad/cloudflare-adapters';
 
 export { isE2eeAssistantConsentStorageReady };
 
@@ -118,6 +121,7 @@ async function accessibleEncryptedProject(
          p.user_id = ? OR EXISTS (
            SELECT 1 FROM project_members pm
            WHERE pm.project_id = p.id AND pm.user_id = ?
+             AND ${projectSharingPreferenceEnabledSql('p')}
          )
        )`
     )
@@ -230,6 +234,7 @@ export async function handleAssistantConsentRequest(
            c.user_id = p.user_id OR EXISTS (
              SELECT 1 FROM project_members pm
              WHERE pm.project_id = c.project_id AND pm.user_id = c.user_id
+               AND ${projectSharingPreferenceEnabledSql('p')}
            )
          )
          ORDER BY c.updated_at DESC`

@@ -506,6 +506,32 @@ export interface ProjectCollaborationRollout {
 }
 
 /**
+ * SQL predicate for the project owner's persisted sharing preference.
+ *
+ * Missing and legacy settings rows keep the product's default-on behavior,
+ * while an explicit opt-out revokes every non-owner authorization path. The
+ * alias is limited to an SQL identifier because callers interpolate it into
+ * security-sensitive statements.
+ */
+export function projectSharingPreferenceEnabledSql(
+  projectAlias: string
+): string {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(projectAlias)) {
+    throw new Error('Project SQL alias must be an identifier.');
+  }
+  return `COALESCE((
+    SELECT CASE WHEN json_valid(project_sharing_settings.settings_json)
+      THEN json_extract(
+        project_sharing_settings.settings_json,
+        '$.collaboration.enabled'
+      )
+    END
+    FROM user_settings project_sharing_settings
+    WHERE project_sharing_settings.user_id = ${projectAlias}.user_id
+  ), 1) = 1`;
+}
+
+/**
  * Resolves the collaboration gates for one authenticated account. Global
  * flags remain available for later rollout, while the secret email allowlist
  * opens the complete viewer/editor/lease canary only for named accounts.
@@ -7202,10 +7228,12 @@ export class D1R2PersistenceService implements PersistenceService {
              WHERE id = ? AND user_id = ? AND ${format.sql}
                AND status <> 'deleted'
                AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)
-               AND (user_id = ? OR EXISTS (
-                 SELECT 1 FROM project_members m
-                 WHERE m.project_id = projects.id AND m.user_id = ?
-                   AND m.role = 'editor'))
+               AND (user_id = ? OR (
+                 ${projectSharingPreferenceEnabledSql('projects')}
+                 AND EXISTS (
+                   SELECT 1 FROM project_members m
+                   WHERE m.project_id = projects.id AND m.user_id = ?
+                     AND m.role = 'editor')))
            )
          RETURNING id`
         )
@@ -7233,6 +7261,11 @@ export class D1R2PersistenceService implements PersistenceService {
       // D1's change count includes the upload-accounting trigger. Only the
       // row returned by this fenced insert proves this request created it.
       if (inserted?.id !== uploadSessionId) {
+        await this.requireEncryptedBlobWriter(
+          userId,
+          request.projectId,
+          staging
+        );
         throw new EncryptedBlobError(
           401,
           'E2EE_SESSION_REQUIRED',
@@ -7361,10 +7394,12 @@ export class D1R2PersistenceService implements PersistenceService {
       WHERE id = ? AND user_id = ? AND ${format.sql}
         AND status <> 'deleted'
         AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)
-        AND (user_id = ? OR EXISTS (
-          SELECT 1 FROM project_members m
-          WHERE m.project_id = projects.id AND m.user_id = ?
-            AND m.role = 'editor'))
+        AND (user_id = ? OR (
+          ${projectSharingPreferenceEnabledSql('projects')}
+          AND EXISTS (
+            SELECT 1 FROM project_members m
+            WHERE m.project_id = projects.id AND m.user_id = ?
+              AND m.role = 'editor')))
     ) AND ${authorization.sql}`;
     const fenceBinds = [
       request.uploadSessionId,
@@ -7453,6 +7488,7 @@ export class D1R2PersistenceService implements PersistenceService {
         request.blobId
       );
       if (raced) return raced;
+      await this.requireEncryptedBlobWriter(userId, request.projectId, staging);
       throw new EncryptedBlobError(
         401,
         'E2EE_SESSION_REQUIRED',
