@@ -54,6 +54,7 @@ it('keeps Seal 2, hybrid signatures, ML-KEM, ML-DSA and the post-quantum account
     'PQ_PUBLIC_KEY_RECORD_VERSION_1',
     'certifiedPqDevice',
     'checkPqFloorMarker',
+    'checkPqIdentityReplacement',
     'decodeHybridDeviceApprovalGrant',
     'decodeHybridIdentityTransition',
     'decodePqDeviceListEntry',

@@ -648,12 +648,20 @@ entry)`. The classical `encodeDeviceListEntry` refuses an entry carrying
   version 4 fields rather than silently drop them, and the classical
   decoder and `verifyDeviceList` refuse version 4 (`unsupported-version`),
   so a client that predates the floor fails closed.
+- A version 4 device label may not start with U+FEFF: the UTF-8 decoder
+  strips a leading byte-order mark, so such an entry would sign bytes that
+  never decode canonically. The encoder refuses it (`invalid-argument`).
 - A version 4 entry at the 64-device, 16-target cap with 128-byte ids,
   64-byte labels, 15 un-migrated targets and their historical wraps is
   31 474 bytes, inside `MAX_DEVICE_LIST_ENTRY_BYTES` (32 KiB).
+- Both verifiers check every chain item's length before copying any of
+  them: an entry over `MAX_DEVICE_LIST_ENTRY_BYTES` or a signature over
+  4 KiB (above every signature version) is `limit-exceeded`. Each version's
+  exact signature length is checked when it is verified, so the classical
+  verifier still reports a hybrid signature as `unsupported-version`.
 
 **Verifying a switched list.** `verifyPqDeviceList(identityKey, chain, {
-pin?, realm?, marker?, identityMlDsaPublicKey? })` applies every
+pin?, realm?, marker?, identityMlDsaPublicKey?, replacement? })` applies every
 `verifyDeviceList` rule, verifies entries before the floor (versions 1–3)
 under version 1 signatures and every entry from the floor on under a hybrid
 signature, and adds:
@@ -679,12 +687,24 @@ ML-DSA key, and the `marker` to persist.
 
 **Anti-downgrade marker.** `PqFloorMarker` is `{ userId, floorSequence,
 floorEntryHash, identityKeyHash, identityMlDsaKeyHash }`, kept apart from the
-pin and keyed by user. `checkPqFloorMarker(list, marker)` (and the `marker`
-option) refuses, with `chain-broken`, a list of the marked identity that
-does not contain that floor by sequence and hash with the same ML-DSA key,
-even when the pin was lost, and a list of another identity (a replacement)
-unless its first entry is a hybrid-signed floor. It returns the marker to
-keep.
+pin and keyed by user. `checkPqFloorMarker(list, marker)` refuses, with
+`chain-broken`, a list of the marked identity that does not contain that
+floor by sequence and hash with the same ML-DSA key, even when the pin was
+lost, and a list of any other identity. It returns the marker to keep.
+
+An identity change under a marker needs proof, or a server could replay a
+retired identity's authentic chain (itself starting at a floor) to a
+browser that kept the marker but lost its pin.
+`checkPqIdentityReplacement(list, marker, replacement?)` (and the
+`replacement` option, applied with `marker`) accepts a list of another
+identity only with `PqIdentityReplacement` `{ transition, signer,
+previousList? }`: a version 2 identity transition, verified by
+`verifyIdentityTransitionForFloor` against the marker, that names the
+list's identity key, its ML-DSA key hash and its first entry's hash, which
+must be a floor. It is signed by the marked identity pair, or by a device
+that is live with certified post-quantum keys in `previousList`, a list of
+the marked identity that passes the marker check. Anything else is
+`chain-broken`; for the marked identity it is `checkPqFloorMarker`.
 
 **Historical unlock.** `verifyHistoricalWrap(list, targetId, record)` checks
 a fetched Seal 1 record against the historical wrap the floor names for a
@@ -710,12 +730,12 @@ the ADR makes the announcement classical.
 decides which form a reader accepts (version 1 only for data the floor does
 not predate):
 
-| Statement                       | Hybrid form                                                                                                                                                                                                                                    | Verifier and rule                                                                                                                                                                                                                                 |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| device-list entry               | version 4, above                                                                                                                                                                                                                               | `verifyPqDeviceList`: classical before the floor, hybrid from it                                                                                                                                                                                  |
-| identity transition (`"OZT"`)   | version 2: version 1's fields, then `32-byte new identity ML-DSA key hash \| 32-byte signer ML-DSA key hash`; signed by the old identity pair or a device pair it certified                                                                    | `verifyIdentityTransitionForFloor(signed, signerKeys, oldMarker)`: version 1 only when the old identity never switched, version 2 only when it did; an identity signer must be the marked pair                                                    |
-| device approval grant (`"OZG"`) | version 3: version 2's fields with `pk_new` version 2 (`deviceKeysHashV2`), then `u32 floor sequence \| 32-byte floor entry hash \| 32-byte identity ML-DSA key hash \| 32-byte approver ML-DSA key hash`; signed by the approving device pair | `verifyDeviceApprovalGrantForFloor(signed, approverKeys, marker)`: version 3 hybrid; versions 1–2 refused when the receiving device has a marker; a version 3 grant for the marked identity must carry the marked floor; `pqFloorMarkerFromGrant` |
-| revocation cutoffs (`"OZR"`)    | the same statement bytes under a hybrid signature by the identity pair                                                                                                                                                                         | `verifyRevocationCutoffsForFloor(signed, list, expected)`: hybrid once the list has a floor; version 1 only for cutoffs naming an entry before the floor                                                                                          |
+| Statement                       | Hybrid form                                                                                                                                                                                                                                    | Verifier and rule                                                                                                                                                                                                                                                                                                                         |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| device-list entry               | version 4, above                                                                                                                                                                                                                               | `verifyPqDeviceList`: classical before the floor, hybrid from it                                                                                                                                                                                                                                                                          |
+| identity transition (`"OZT"`)   | version 2: version 1's fields, then `32-byte new identity ML-DSA key hash \| 32-byte signer ML-DSA key hash`; signed by the old identity pair or a device pair it certified                                                                    | `verifyIdentityTransitionForFloor(signed, signerKeys, oldMarker)`: version 1 only when the old identity never switched, version 2 only when it did; an identity signer must be the marked pair                                                                                                                                            |
+| device approval grant (`"OZG"`) | version 3: version 2's fields with `pk_new` version 2 (`deviceKeysHashV2`), then `u32 floor sequence \| 32-byte floor entry hash \| 32-byte identity ML-DSA key hash \| 32-byte approver ML-DSA key hash`; signed by the approving device pair | `verifyDeviceApprovalGrantForFloor(signed, approverKeys, { marker, exchange, deviceKeysHash })`: version 3 after a hybrid exchange, versions 1–2 after a classical one; versions 1–2 also refused when the receiving device has a marker; a version 3 grant for the marked identity must carry the marked floor; `pqFloorMarkerFromGrant` |
+| revocation cutoffs (`"OZR"`)    | the same statement bytes under a hybrid signature by the identity pair                                                                                                                                                                         | `verifyRevocationCutoffsForFloor(signed, list, expected)`: hybrid once the list has a floor; version 1 only for cutoffs naming an entry before the floor                                                                                                                                                                                  |
 
 `pk_new` version 2 is `SHA-256(label "v2 device keys hash" |
 publicKeyHash(signing key, unlock key) | pqPublicKeyHash(ML-DSA key) |
@@ -724,10 +744,15 @@ and its post-quantum parts are the hashes the list certifies. A version 3
 grant's floor is at or before its head. Version 1 after the floor is
 `authentication-failed`; a hybrid statement without a floor has no
 certified ML-DSA key and is `context-mismatch`; a hybrid signature where a
-version 1 one is due, or the reverse, is `unsupported-version`. A device
-that is approved fresh has no marker, so it cannot tell a classical grant
-from a downgrade: that is the ADR's first-sight limit, narrowed by the
-comparison code.
+version 1 one is due, or the reverse, is `unsupported-version`. The grant
+version must match the approval exchange the device ran, marker or not:
+after an exchange whose comparison code committed to all four keys
+(`exchange: 'hybrid'`, `pk_new` version 2) a classical grant is
+`authentication-failed`, and after a classical one a version 3 grant is
+`context-mismatch`; the grant must name the exchange's `deviceKeysHash`.
+A device that is approved fresh through a classical exchange has no
+marker, so it cannot tell a classical grant from a downgrade: that is the
+ADR's first-sight limit, narrowed by the comparison code.
 
 Project-scoped kinds (group resets, MLS statements, share links,
 invitations, envelopes and the version log) stay version 1 and are
@@ -961,8 +986,11 @@ version 2 and a version 3 approval grant. `devices-pq.test.ts` covers their
 round trips and refusals (version 1 after the floor, a stripped or altered
 half, the wrong signer pair, a missing or uncertified post-quantum key, a
 list that does not extend the floor, a marker without a pin, a replacement
-genesis that is not version 4, a pending signer) and the entry size at the
-device and target cap.
+genesis that is not version 4, an identity change without a verified
+transition or with a forged, foreign or mismatched one, a replay of a
+retired identity, a grant that does not match its exchange, a pending
+signer, an oversized entry or signature, a label starting with a
+byte-order mark) and the entry size at the device and target cap.
 `fuzz.test.ts` mutates valid inputs, hybrid signatures and their public
 keys, version 4 entries and switched lists, post-quantum key records and
 the new statements, version log records, contacts entries,

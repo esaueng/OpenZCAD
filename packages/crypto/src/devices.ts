@@ -80,6 +80,13 @@ export const MAX_DEVICE_LABEL_BYTES = 64;
 export const MAX_DEVICE_LIST_ENTRIES = 1024;
 /** Largest canonical entry: 64 devices and 16 targets with long ids. */
 export const MAX_DEVICE_LIST_ENTRY_BYTES = 32 * 1024;
+/**
+ * @internal Longest signature a chain item may carry before it is copied:
+ * above every signature version's length (a hybrid signature is 3374
+ * bytes). Each version's exact length is checked when it is verified, so a
+ * client that does not know a version still reports `unsupported-version`.
+ */
+export const MAX_DEVICE_LIST_SIGNATURE_BYTES = 4 * 1024;
 
 export const UNLOCK_TARGET_KINDS = Object.freeze([
   'recovery-key',
@@ -942,6 +949,44 @@ export interface DeviceListChainFormat {
   step?(previous: DeviceListEntry | undefined, next: DeviceListEntry): void;
 }
 
+/**
+ * @internal Private copies of a chain's entries and signatures. Every item's
+ * type and length is checked first, so an oversized server response is
+ * refused before anything is copied: an entry over
+ * `MAX_DEVICE_LIST_ENTRY_BYTES` or a signature over
+ * `MAX_DEVICE_LIST_SIGNATURE_BYTES` is `limit-exceeded`. The entry count is
+ * the caller's check, so the total is bounded too.
+ */
+export function captureSignedEntries(
+  chain: readonly SignedDeviceListEntry[]
+): { entry: Bytes; signature: Bytes }[] {
+  // Check every length before the first copy, reading each field once so a
+  // getter cannot swap in a larger array after the check.
+  const items = Array.from(chain, (signed) => {
+    if (signed === null || typeof signed !== 'object') {
+      throw new E2eeError('invalid-argument', 'Not a signed device-list entry');
+    }
+    const { entry, signature } = signed;
+    if (!(entry instanceof Uint8Array) || !(signature instanceof Uint8Array)) {
+      throw new E2eeError('invalid-argument', 'Not a signed device-list entry');
+    }
+    if (entry.byteLength > MAX_DEVICE_LIST_ENTRY_BYTES) {
+      throw new E2eeError('limit-exceeded', 'Device list entry is too large');
+    }
+    if (signature.byteLength > MAX_DEVICE_LIST_SIGNATURE_BYTES) {
+      throw new E2eeError(
+        'limit-exceeded',
+        'Device list signature is too large'
+      );
+    }
+    return { entry, signature };
+  });
+  return items.map(({ entry, signature }) => ({
+    entry: copyBytes(entry),
+    signature: copyBytes(signature)
+  }));
+}
+
 const CLASSICAL_DEVICE_LIST: DeviceListChainFormat = {
   decode: decodeDeviceListEntry,
   signatureValid: (_entry, bytes, signature, identityKey) =>
@@ -971,26 +1016,7 @@ export async function verifyDeviceListChain(
     throw new E2eeError('invalid-argument', 'Not a device list realm');
   }
   // Capture before the first await, including sparse or ill-typed entries.
-  const captured = Array.from(
-    chain as readonly SignedDeviceListEntry[],
-    (signed) => {
-      if (
-        signed === null ||
-        typeof signed !== 'object' ||
-        !(signed.entry instanceof Uint8Array) ||
-        !(signed.signature instanceof Uint8Array)
-      ) {
-        throw new E2eeError(
-          'invalid-argument',
-          'Not a signed device-list entry'
-        );
-      }
-      return {
-        entry: copyBytes(signed.entry),
-        signature: copyBytes(signed.signature)
-      };
-    }
-  );
+  const captured = captureSignedEntries(chain);
   const { key, raw: identityKey } = await verifyingKey(identityPublicKey);
   const identityKeyHash = await publicKeyHash(identityKey);
   if (pin && !equalBytes(pin.identityKeyHash, identityKeyHash)) {

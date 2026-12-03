@@ -37,6 +37,7 @@ import {
   TRANSITION_MAGIC,
   broken,
   byId,
+  captureSignedEntries,
   checkEntry,
   checkPin,
   checkRevocationCutoffsContext,
@@ -383,6 +384,11 @@ function checkPqEntry(entry: PqDeviceListEntry, code: E2eeErrorCode): void {
     pqHashes.add(hex);
   };
   for (const device of entry.devices) {
+    // The shared UTF-8 decoder drops a leading byte-order mark, so such a
+    // label would not survive the canonical round trip a verifier makes.
+    if (device.label.startsWith('\uFEFF')) {
+      fail('A device label does not start with a byte-order mark');
+    }
     if (device.pq === null) {
       if (entry.sequence === 0) fail('A first entry lists no pending device');
       continue;
@@ -745,9 +751,16 @@ export interface VerifyPqDeviceListOptions {
   readonly realm?: string;
   /**
    * The account's persisted marker: the list must contain that floor, or,
-   * for a replacement identity, start at a floor of its own.
+   * for a replacement identity, start at a floor of its own and come with
+   * `replacement`.
    */
   readonly marker?: PqFloorMarker;
+  /**
+   * With `marker`, the proof of an identity change: required when the list
+   * belongs to another identity than the marked one
+   * (`checkPqIdentityReplacement`).
+   */
+  readonly replacement?: PqIdentityReplacement;
   /**
    * The identity's ML-DSA-65 public key, fetched from its record. Required
    * when the chain has a version 4 entry; checked against the certified
@@ -882,8 +895,8 @@ function snapshotMarker(marker: PqFloorMarker): PqFloorMarker {
  * (`chain-broken`, `unsupported-version`), a stripped or wrong hybrid half
  * (`malformed`, `authentication-failed`), an identity ML-DSA key that is
  * not the certified one (`context-mismatch`), and, with `marker`, a list
- * that does not contain that floor (`chain-broken`, see
- * `checkPqFloorMarker`).
+ * that does not contain that floor or, for another identity, comes without
+ * a verified transition (`chain-broken`, see `checkPqIdentityReplacement`).
  */
 export async function verifyPqDeviceList(
   identityPublicKey: Uint8Array | CryptoKey,
@@ -900,26 +913,8 @@ export async function verifyPqDeviceList(
       `A device list holds at most ${MAX_DEVICE_LIST_ENTRIES} entries`
     );
   }
-  const captured: SignedDeviceListEntry[] = Array.from(
-    chain as readonly SignedDeviceListEntry[],
-    (signed: SignedDeviceListEntry) => {
-      if (
-        signed === null ||
-        typeof signed !== 'object' ||
-        !(signed.entry instanceof Uint8Array) ||
-        !(signed.signature instanceof Uint8Array)
-      ) {
-        throw new E2eeError(
-          'invalid-argument',
-          'Not a signed device-list entry'
-        );
-      }
-      return {
-        entry: copyBytes(signed.entry),
-        signature: copyBytes(signed.signature)
-      };
-    }
-  );
+  // Every length is checked before anything is copied.
+  const captured = captureSignedEntries(chain);
   const identity =
     identityPublicKey instanceof Uint8Array
       ? copyBytes(identityPublicKey)
@@ -936,6 +931,10 @@ export async function verifyPqDeviceList(
   const realm = options.realm;
   const marker =
     options.marker === undefined ? undefined : snapshotMarker(options.marker);
+  const replacement =
+    options.replacement === undefined
+      ? undefined
+      : snapshotReplacement(options.replacement);
   const mlDsaKey =
     options.identityMlDsaPublicKey === undefined
       ? null
@@ -1023,18 +1022,18 @@ export async function verifyPqDeviceList(
           }
         : null
   };
-  if (marker) checkPqFloorMarker(result, marker);
+  if (marker) await checkPqIdentityReplacement(result, marker, replacement);
   return result;
 }
 
 /**
- * Checks a verified list against the account's persisted marker and returns
- * the marker to keep. The list must be the marker's user's
- * (`context-mismatch`). For the marked identity it must contain the marked
- * floor, by sequence and hash, with the same identity ML-DSA key; a replayed
+ * Checks a verified list of the marked identity against the account's
+ * persisted marker and returns the marker to keep. The list must be the
+ * marker's user's (`context-mismatch`) and must contain the marked floor,
+ * by sequence and hash, with the same identity ML-DSA key; a replayed
  * pre-floor list or a fork fails with `chain-broken` even when the pin is
- * lost. A list of another identity (an identity replacement) must itself
- * start at a floor: its first entry version 4 and hybrid signed.
+ * lost. A list of another identity is refused here too (`chain-broken`):
+ * an identity change needs its transition (`checkPqIdentityReplacement`).
  */
 export function checkPqFloorMarker(
   list: VerifiedPqDeviceList,
@@ -1045,12 +1044,9 @@ export function checkPqFloorMarker(
     throw new E2eeError('context-mismatch', 'The marker is for another user');
   }
   if (!equalBytes(list.identityKeyHash, own.identityKeyHash)) {
-    if (!list.floor || list.floor.sequence !== 0 || !list.marker) {
-      broken(
-        'A replacement identity of a switched account must start at a PQ floor'
-      );
-    }
-    return list.marker;
+    broken(
+      'The identity changed under a PQ floor: its transition must be verified'
+    );
   }
   const floor = list.floor;
   if (
@@ -1061,6 +1057,152 @@ export function checkPqFloorMarker(
     !equalBytes(list.marker.identityMlDsaKeyHash, own.identityMlDsaKeyHash)
   ) {
     broken('The device list does not extend the PQ floor this client saw');
+  }
+  return list.marker;
+}
+
+/**
+ * What proves an identity change to a client that holds a marker (ADR-024,
+ * Identity replacement and Anti-downgrade).
+ */
+export interface PqIdentityReplacement {
+  /** The version 2 identity transition naming the new list's first entry. */
+  readonly transition: SignedStatement;
+  /** The signer's pair: the marked identity's, or a device's it certified. */
+  readonly signer: {
+    readonly ecdsaPublicKey: Uint8Array | CryptoKey;
+    readonly mlDsaPublicKey: Uint8Array;
+  };
+  /**
+   * For a device signer: a verified list of the marked identity that
+   * extends the marked floor, in which the signer is live with certified
+   * post-quantum keys.
+   */
+  readonly previousList?: VerifiedPqDeviceList;
+}
+
+function snapshotReplacement(
+  replacement: PqIdentityReplacement
+): PqIdentityReplacement {
+  const transition = replacement?.transition;
+  const signer = replacement?.signer;
+  if (
+    transition === null ||
+    typeof transition !== 'object' ||
+    !(transition.statement instanceof Uint8Array) ||
+    !(transition.signature instanceof Uint8Array) ||
+    signer === null ||
+    typeof signer !== 'object'
+  ) {
+    throw new E2eeError('invalid-argument', 'Not an identity replacement');
+  }
+  const own = snapshotSigner(signer);
+  return {
+    transition: {
+      statement: copyBytes(transition.statement),
+      signature: copyBytes(transition.signature)
+    },
+    signer: { ecdsaPublicKey: own.ecdsa, mlDsaPublicKey: own.mlDsa },
+    ...(replacement.previousList === undefined
+      ? {}
+      : { previousList: replacement.previousList })
+  };
+}
+
+/**
+ * Checks a verified list against the account's marker when the identity
+ * may have changed, and returns the marker to keep. For the marked
+ * identity this is `checkPqFloorMarker`. A list of another identity is
+ * accepted only with `replacement`: a version 2 identity transition, hybrid
+ * signed under the marked floor (`verifyIdentityTransitionForFloor`), that
+ * replaces the marked identity and names this list's first entry, identity
+ * key and identity ML-DSA key. Its signer is the marked identity pair or,
+ * with `previousList` (a list of the marked identity that passes the marker
+ * check), a device live there with certified post-quantum keys. The new
+ * list must itself start at a floor. Anything less is `chain-broken`, so a
+ * server cannot roll a client back to a retired identity's authentic list.
+ */
+export async function checkPqIdentityReplacement(
+  list: VerifiedPqDeviceList,
+  marker: PqFloorMarker,
+  replacement?: PqIdentityReplacement
+): Promise<PqFloorMarker> {
+  // Read every caller input before the first await.
+  const own = snapshotMarker(marker);
+  if (list.userId !== own.userId) {
+    throw new E2eeError('context-mismatch', 'The marker is for another user');
+  }
+  if (equalBytes(list.identityKeyHash, own.identityKeyHash)) {
+    return checkPqFloorMarker(list, own);
+  }
+  if (replacement === undefined) {
+    broken('The identity changed under a PQ floor without a transition');
+  }
+  const proof = snapshotReplacement(replacement);
+  if (
+    !list.floor ||
+    list.floor.sequence !== 0 ||
+    !list.marker ||
+    !list.identityMlDsaKeyHash
+  ) {
+    broken(
+      'A replacement identity of a switched account must start at a PQ floor'
+    );
+  }
+  // A device signer must be live, with certified post-quantum keys, in a
+  // list of the marked identity that extends the marked floor.
+  let deviceMlDsaKeyHash: Uint8Array | null = null;
+  const statement = proof.transition.statement;
+  if (statement[3] === IDENTITY_TRANSITION_VERSION_2) {
+    const named = decodeHybridIdentityTransition(statement);
+    if (named.signer === 'device') {
+      const previous = proof.previousList;
+      if (!previous) {
+        broken("A device-signed transition needs the marked identity's list");
+      }
+      checkPqFloorMarker(previous, own);
+      let device: PqDeviceRecord & { readonly pq: PqDeviceKeyHashes };
+      try {
+        device = certifiedPqDevice(previous, named.signerKeyHash);
+      } catch (cause) {
+        throw new E2eeError(
+          'chain-broken',
+          'The transition is signed by no live, switched device of the marked identity',
+          { cause }
+        );
+      }
+      deviceMlDsaKeyHash = copyBytes(device.pq.mlDsaKeyHash);
+    }
+  }
+  let value: HybridIdentityTransition;
+  try {
+    value = (await verifyIdentityTransitionForFloor(
+      proof.transition,
+      proof.signer,
+      own
+    )) as HybridIdentityTransition;
+  } catch (cause) {
+    if (cause instanceof E2eeError && cause.code === 'invalid-argument') {
+      throw cause;
+    }
+    throw new E2eeError(
+      'chain-broken',
+      'The identity change has no valid transition from the marked identity',
+      { cause }
+    );
+  }
+  if (
+    deviceMlDsaKeyHash &&
+    !equalBytes(deviceMlDsaKeyHash, value.signerMlDsaKeyHash)
+  ) {
+    broken("The transition names another ML-DSA key than the device's");
+  }
+  if (
+    !equalBytes(value.newGenesisHash, list.entries[0]!.hash) ||
+    !equalBytes(value.newIdentityKey, list.identityKey) ||
+    !equalBytes(value.newIdentityMlDsaKeyHash, list.identityMlDsaKeyHash)
+  ) {
+    broken('The transition names another identity than this list');
   }
   return list.marker;
 }
@@ -1715,17 +1857,35 @@ export function pqFloorMarkerFromGrant(
   });
 }
 
+/** What the receiving device knows of its own approval. */
+export interface DeviceApprovalGrantContext {
+  /** The receiving device's own floor marker (a returning pending device has one), or null. */
+  readonly marker: PqFloorMarker | null;
+  /**
+   * The version of the authenticated approval exchange: `hybrid` when it
+   * committed to all four public keys (`deviceKeysHashV2`), `classical`
+   * when it committed to the signing and unlock keys (`deviceKeysHash`).
+   */
+  readonly exchange: 'classical' | 'hybrid';
+  /** The `pk_new` that exchange committed to; the grant must name it. */
+  readonly deviceKeysHash: Uint8Array;
+}
+
 /**
- * Verifies a device approval grant under the floor rule. `marker` is the
- * receiving device's own floor marker (a returning pending device has
- * one), or null.
+ * Verifies a device approval grant under the floor rule. The grant's
+ * version must match the approval exchange's, whatever the marker: a
+ * hybrid exchange takes only a version 3 grant (`authentication-failed`
+ * otherwise), so a forger of the approver's ECDSA key alone cannot answer
+ * it with a classical grant; a classical exchange takes only versions 1
+ * and 2 (`context-mismatch`). The grant must name the exchange's `pk_new`
+ * (`context-mismatch`).
  *
  * - Version 3: hybrid signed by `approver`'s pair, which must be the keys
  *   the grant names (`context-mismatch`), and, with a marker for the same
  *   identity, carrying that floor (`chain-broken`). Its floor is the marker
  *   to persist (`pqFloorMarkerFromGrant`).
  * - Versions 1 and 2: version 1 signatures (`verifyDeviceApprovalGrant`),
- *   refused when the receiver has a marker (`authentication-failed`).
+ *   also refused when the receiver has a marker (`authentication-failed`).
  *
  * Whether the approver is a certified, non-pending device of the list the
  * grant names is checked once that list is verified (`certifiedPqDevice`).
@@ -1736,19 +1896,54 @@ export async function verifyDeviceApprovalGrantForFloor(
     readonly ecdsaPublicKey: Uint8Array | CryptoKey;
     readonly mlDsaPublicKey?: Uint8Array;
   },
-  marker: PqFloorMarker | null
+  context: DeviceApprovalGrantContext
 ): Promise<DeviceApprovalGrant | HybridDeviceApprovalGrant> {
   const statement = copyBytes(signed.statement);
   const signature = copyBytes(signed.signature);
-  const own = marker === null ? null : snapshotMarker(marker);
+  const exchange = context?.exchange;
+  if (
+    (exchange !== 'classical' && exchange !== 'hybrid') ||
+    !isHash(context.deviceKeysHash) ||
+    context.marker === undefined
+  ) {
+    throw new E2eeError(
+      'invalid-argument',
+      'Expected the approval exchange, its pk_new and the marker'
+    );
+  }
+  const pkNew = copyBytes(context.deviceKeysHash);
+  const own = context.marker === null ? null : snapshotMarker(context.marker);
+  const namesPkNew = (grant: DeviceApprovalGrant): void => {
+    if (!equalBytes(grant.deviceKeysHash, pkNew)) {
+      throw new E2eeError(
+        'context-mismatch',
+        'The grant names another device than the approval exchange'
+      );
+    }
+  };
   if (statement[3] !== DEVICE_APPROVAL_GRANT_VERSION_3) {
+    if (exchange === 'hybrid') {
+      throw new E2eeError(
+        'authentication-failed',
+        'A hybrid approval exchange takes only a hybrid grant'
+      );
+    }
     if (own) refuseClassical('device approval grant');
-    return verifyDeviceApprovalGrant(
+    const classical = await verifyDeviceApprovalGrant(
       { statement, signature },
       approver.ecdsaPublicKey
     );
+    namesPkNew(classical);
+    return classical;
+  }
+  if (exchange !== 'hybrid') {
+    throw new E2eeError(
+      'context-mismatch',
+      'A hybrid grant answers only a hybrid approval exchange'
+    );
   }
   const value = decodeHybridDeviceApprovalGrant(statement);
+  namesPkNew(value);
   const keys = snapshotSigner(approver);
   if (
     own &&
