@@ -4,6 +4,7 @@ import {
   type UploadedArtifactPart
 } from '@openzcad/shared';
 import type { ProjectRequestContext } from './projectWriteGate';
+import { isRetryableUploadFailure } from './sourceUploadFailure';
 
 /**
  * The subset of the API client an artifact upload needs. Injected so the
@@ -241,6 +242,9 @@ async function uploadPartWithRetry(
       );
     } catch (error) {
       lastError = error;
+      // A refusal (over the storage allowance, an expired session) answers
+      // the same way every time; re-sending the part only delays it.
+      if (!isRetryableUploadFailure(error)) break;
       if (attempt < ARTIFACT_PART_UPLOAD_ATTEMPTS) {
         await retryDelay(attempt);
       }

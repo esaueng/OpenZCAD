@@ -295,6 +295,42 @@ function cloudStatus(status: number): string {
               : 'other';
 }
 
+/**
+ * The refusal a failed response carries, with its status, `code` and body
+ * kept. The upload routes used to throw a bare `Error` holding the raw JSON
+ * text, so a part refused over the storage allowance was retried as if the
+ * network had dropped it and then reported to the person as "upload failed"
+ * with no reason (`sourceUploadFailure.ts`).
+ */
+async function apiErrorFromResponse(
+  response: Response,
+  fallbackMessage?: string
+): Promise<ApiError> {
+  const text = await response.text().catch(() => '');
+  let message = text;
+  let code: string | undefined;
+  let details: Record<string, unknown> | undefined;
+  try {
+    const payload = JSON.parse(text) as Record<string, unknown>;
+    if (typeof payload.error === 'string') {
+      message = payload.error;
+    }
+    if (typeof payload.code === 'string') {
+      code = payload.code;
+    }
+    details = payload;
+  } catch {
+    // Plain-text responses remain useful as-is.
+  }
+  return new ApiError(
+    response.status,
+    message || fallbackMessage || `${response.status} ${response.statusText}`,
+    code,
+    details,
+    response.status === 429 ? retryAfterMs(response.headers) : undefined
+  );
+}
+
 async function requestJson<T>(
   input: RequestInfo,
   init?: RequestInit,
@@ -345,29 +381,7 @@ async function requestJson<T>(
   }
 
   if (!response.ok) {
-    const text = await response.text();
-    let message = text;
-    let code: string | undefined;
-    let details: Record<string, unknown> | undefined;
-    try {
-      const payload = JSON.parse(text) as Record<string, unknown>;
-      if (typeof payload.error === 'string') {
-        message = payload.error;
-      }
-      if (typeof payload.code === 'string') {
-        code = payload.code;
-      }
-      details = payload;
-    } catch {
-      // Plain-text responses remain useful as-is.
-    }
-    throw new ApiError(
-      response.status,
-      message || `${response.status} ${response.statusText}`,
-      code,
-      details,
-      response.status === 429 ? retryAfterMs(response.headers) : undefined
-    );
+    throw await apiErrorFromResponse(response);
   }
 
   if (
@@ -2456,8 +2470,9 @@ export const api = {
       })
     );
     if (!response.ok) {
-      throw new Error(
-        (await response.text()) || `Upload failed (${response.status}).`
+      throw await apiErrorFromResponse(
+        response,
+        `Upload failed (${response.status}).`
       );
     }
   },
@@ -2485,9 +2500,9 @@ export const api = {
       })
     );
     if (!response.ok) {
-      throw new Error(
-        (await response.text()) ||
-          `Upload part ${partNumber} failed (${response.status}).`
+      throw await apiErrorFromResponse(
+        response,
+        `Upload part ${partNumber} failed (${response.status}).`
       );
     }
     return (await response.json()) as UploadedArtifactPart;
@@ -2506,9 +2521,9 @@ export const api = {
       })
     );
     if (!response.ok) {
-      throw new Error(
-        (await response.text()) ||
-          `Completing the upload failed (${response.status}).`
+      throw await apiErrorFromResponse(
+        response,
+        `Completing the upload failed (${response.status}).`
       );
     }
   },

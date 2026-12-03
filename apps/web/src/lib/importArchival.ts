@@ -12,6 +12,7 @@ import {
 } from '@openzcad/shared';
 import type { FeatureId, ProjectDocument, ProjectId } from '@openzcad/shared';
 import { importSourceChecksums } from './sourceBlobClaims';
+import { sourceUploadFailureReason } from './sourceUploadFailure';
 import type { ImportedSourceArchiveIdentity } from '@openzcad/document-core';
 
 export {
@@ -391,6 +392,11 @@ export interface ArchiveLocalSourcesResult {
   missing: string[];
   /** Sources whose upload or document update failed; retry later. */
   failed: string[];
+  /**
+   * Why, one clause per distinct reason (`sourceUploadFailureReason`): "your
+   * account storage is full …" asks for something other than a retry.
+   */
+  reasons?: string[];
 }
 
 /**
@@ -433,7 +439,11 @@ export async function archiveLocalOnlyImportSources(deps: {
   const result: ArchiveLocalSourcesResult = {
     archived: [],
     missing: [],
-    failed: []
+    failed: [],
+    reasons: []
+  };
+  const noteReason = (reason: string) => {
+    if (!result.reasons!.includes(reason)) result.reasons!.push(reason);
   };
   for (const source of listLocalOnlyImportSources(deps.document)) {
     // A store that throws reads the same as a store that has nothing: this
@@ -463,8 +473,9 @@ export async function archiveLocalOnlyImportSources(deps: {
       } else {
         result.failed.push(source.sourceName);
       }
-    } catch {
+    } catch (error) {
       result.failed.push(source.sourceName);
+      noteReason(sourceUploadFailureReason(error, source.logicalBytes));
     } finally {
       if (meshArtifactId && !applied && deps.discardMeshPayload) {
         let cleanupIncomplete = false;

@@ -656,7 +656,8 @@ import {
 } from './lib/accountProjectLoad';
 import {
   applyAccountSourceArchives,
-  sourceUploadMessage
+  sourceUploadMessage,
+  uploadFailureClause
 } from './lib/accountImportSources';
 import type { ArchiveArtifactInput } from './lib/archiveArtifact';
 import { cloudArchivable } from './lib/cloudArchivable';
@@ -23355,7 +23356,11 @@ export function App() {
       );
     }
     if (result.failed.length > 0) {
-      notes.push(`upload failed for ${result.failed.join(', ')} — try again`);
+      notes.push(
+        result.reasons?.length
+          ? `upload failed for ${result.failed.join(', ')}${uploadFailureClause(result)}`
+          : `upload failed for ${result.failed.join(', ')} — try again`
+      );
     }
     if (cleanupFailures.length > 0) {
       notes.push(
