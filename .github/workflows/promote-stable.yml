@@ -2,7 +2,7 @@ name: Promote stable
 
 # Moving the `stable` branch is the production release: Workers Builds
 # deploys openzcad-stable from it. A ruleset lets only deploy keys update
-# `stable`, and the one deploy key lives in the `stable-promotion`
+# `stable`, and the one deploy key lives in the `stable-release`
 # environment, which takes runs from main only. So every release is this
 # workflow, on record, and a fast-forward to a commit already on main:
 # once a day to the main the run started at, or by hand to any commit on
@@ -88,7 +88,11 @@ jobs:
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    environment: stable-promotion
+    # Not the pre-split `stable-promotion` environment: a rerun of a run
+    # from before the split keeps that run's workflow, which ran repository
+    # code beside the key, so the replacement key must never be readable
+    # there. docs/release-channels.md.
+    environment: stable-release
     # No token: the repository is public, so the fetch is anonymous, and
     # the push authenticates with the deploy key alone.
     permissions: {}
@@ -115,16 +119,16 @@ jobs:
           git init --quiet --bare --template= "$WORK"
           git() { command git -C "$WORK" -c core.hooksPath=/dev/null "$@"; }
           git fetch --quiet --no-tags "$ORIGIN" +refs/heads/main:refs/promote/main
-          # ls-remote exits 2 only when stable does not exist (the first
-          # promotion creates it); any other failure stops the run.
+          # An unreadable origin stops the run. ls-remote's pattern also
+          # matches refs that merely end in refs/heads/stable, so only an
+          # exact name means stable exists; otherwise the first promotion
+          # creates it.
           current=''
-          status=0
-          git ls-remote --exit-code "$ORIGIN" refs/heads/stable > /dev/null || status=$?
-          if (( status == 0 )); then
+          remote_refs=$(git ls-remote "$ORIGIN" refs/heads/stable) ||
+            fail "could not read stable from $ORIGIN"
+          if printf '%s\n' "$remote_refs" | cut -f2 | grep -qx 'refs/heads/stable'; then
             git fetch --quiet --no-tags "$ORIGIN" +refs/heads/stable:refs/promote/stable
             current=$(git rev-parse --verify 'refs/promote/stable^{commit}')
-          elif (( status != 2 )); then
-            fail "could not read stable from $ORIGIN"
           fi
           # Resolve by object name only, never by a ref of the same name.
           sha=''
@@ -167,6 +171,10 @@ jobs:
           # The key exists on disk only for this push. GitHub's published
           # host keys (https://api.github.com/meta), so nothing is trusted
           # on first use.
+          if [[ -z "${DEPLOY_KEY:-}" ]]; then
+            echo "::error::No STABLE_PROMOTION_DEPLOY_KEY in this environment."
+            exit 1
+          fi
           umask 077
           rm -rf "$SSH_DIR"
           mkdir "$SSH_DIR"

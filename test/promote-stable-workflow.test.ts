@@ -70,7 +70,10 @@ describe('Promote stable workflow: the privileged job', () => {
 
   it('keeps the key in the environment job, which runs no repository code', () => {
     expect(promote).toContain('needs: plan');
-    expect(promote).toContain('environment: stable-promotion');
+    expect(promote).toContain('environment: stable-release');
+    // The pre-split environment may still hold the exposed key, and reruns
+    // of pre-split runs still read it.
+    expect(WORKFLOW).not.toContain('environment: stable-promotion');
     expect(promote).toContain('permissions: {}');
     // No action at all: no checkout, no setup, nothing fetched to run.
     expect(promote).not.toMatch(/^\s+(- )?uses:/m);
@@ -171,7 +174,12 @@ describe('Promote stable workflow: verify and push, run against scratch reposito
 
   function promoteTo(
     repo: ReturnType<typeof scratch>,
-    { requested = '', planned = '', defaultSha = repo.newer } = {}
+    {
+      requested = '',
+      planned = '',
+      defaultSha = repo.newer,
+      deployKey = 'not a key: a local origin needs none'
+    } = {}
   ) {
     const output = join(repo.dir, `output-${Math.random()}`);
     const summary = join(repo.dir, 'summary');
@@ -202,7 +210,7 @@ describe('Promote stable workflow: verify and push, run against scratch reposito
       pushed = spawnSync('bash', ['-c', stepScript('Push stable')], {
         env: {
           ...env,
-          DEPLOY_KEY: 'not a key: a local origin needs none',
+          DEPLOY_KEY: deployKey,
           PUSH_URL: repo.origin,
           SHA: outputs.sha,
           SSH_DIR: join(repo.dir, 'ssh')
@@ -344,6 +352,26 @@ describe('Promote stable workflow: verify and push, run against scratch reposito
     const result = promoteTo(repo, { planned: repo.newer });
     expect(result.verify.status, result.verify.stdout).toBe(0);
     expect(result.stable).toBe(repo.newer);
+  });
+
+  it('creates stable when only a ref ending in refs/heads/stable exists', () => {
+    const repo = scratch();
+    repo.run(['update-ref', '-d', 'refs/heads/stable']);
+    repo.run(['update-ref', 'refs/heads/x/refs/heads/stable', repo.side]);
+    const result = promoteTo(repo, { planned: repo.newer });
+    expect(result.verify.status, result.verify.stderr).toBe(0);
+    expect(result.stable).toBe(repo.newer);
+  });
+
+  it('refuses to push with an empty deploy key', () => {
+    const repo = scratch();
+    const result = promoteTo(repo, { planned: repo.newer, deployKey: '' });
+    expect(result.verify.status).toBe(0);
+    expect(result.pushed?.status).toBe(1);
+    expect(String(result.pushed?.stdout)).toContain(
+      'No STABLE_PROMOTION_DEPLOY_KEY'
+    );
+    expect(result.stable).toBe(repo.base);
   });
 
   it('stops on an unreadable origin rather than treating stable as new', () => {

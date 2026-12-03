@@ -88,7 +88,7 @@ deploy key is:
    migrations the stable deploy will apply and resolves the target to a
    full SHA. It holds no secret, its token is read-only and not persisted,
    and it never pushes. A dry run stops here.
-2. **`promote`** runs in the `stable-promotion` environment, the only place
+2. **`promote`** runs in the `stable-release` environment, the only place
    the deploy key exists. It checks out nothing, installs nothing and uses
    no action. Its inline shell fetches `main` and `stable` (no tags) into an
    empty bare repository, resolves the target from the run's own input (or
@@ -98,7 +98,8 @@ deploy key is:
    writes the key to a private temporary file, pushes
    `<sha>:refs/heads/stable` without force, and deletes the file. A
    repository change cannot reach the key except by changing this workflow
-   file itself; see the settings below.
+   file, or another workflow that names the same environment, on `main`;
+   see the settings below.
 
 `test/promote-stable-workflow.test.ts` keeps the `promote` job free of
 actions, scripts and installs, and runs its two steps verbatim against
@@ -119,35 +120,51 @@ Only that workflow can move `stable`:
   bypass actors, so neither an admin nor an agent session can push
   `stable` directly.
 - The only deploy key with write access is the workflow's, stored as the
-  `STABLE_PROMOTION_DEPLOY_KEY` secret of the `stable-promotion`
-  environment. That environment accepts runs from `main` only.
+  `STABLE_PROMOTION_DEPLOY_KEY` secret of the `stable-release`
+  environment. That environment accepts runs from `main` only. Its branch
+  policy limits the run's ref, not the workflow file: any workflow on
+  `main` that names `stable-release` gets the key once the environment's
+  protection rules pass, so every workflow file on `main` is inside this
+  trust boundary, not only `promote-stable.yml`.
 - With a required reviewer on the environment, every run, the daily one
-  included, waits after `plan` until someone who has read its summary
-  approves the push. Without one the daily run is unattended.
+  included, waits after `plan` until someone approves the push. The `plan`
+  summary comes from repository code and is a convenience, not evidence:
+  the `promote` job corroborates only the target SHA. Before approving,
+  check the D1 migrations yourself, for example
+  `git diff --stat <stable>..<sha> -- apps/web/migrations`.
 
 ### Repository settings the workflow relies on
 
 A pull request cannot change these; the owner keeps them in GitHub's
 settings:
 
-- [ ] **Rotate the deploy key.** Until this workflow's split, the key was
-      persisted in a checkout that then ran `scripts/promote-stable.mjs`
-      from `main`, so treat it as exposed: add a new write deploy key, store
-      it as `STABLE_PROMOTION_DEPLOY_KEY` in the `stable-promotion`
-      environment, and delete the old one (Settings → Deploy keys).
+- [ ] **Rotate the deploy key into a new environment.** Until this
+      workflow's split, the key was persisted in a checkout that then ran
+      `scripts/promote-stable.mjs` from `main`, so treat it as exposed. Do
+      not put the replacement in the old `stable-promotion` environment: a
+      rerun of a pre-split run keeps that run's workflow and reads the
+      environment's secrets when the job starts, so it would hand the new
+      key to repository code. Instead, before this change merges, create
+      the `stable-release` environment (deployment branch policy `main`
+      only, required reviewer below), add a new write deploy key and store
+      it there as `STABLE_PROMOTION_DEPLOY_KEY`. Then delete the old deploy
+      key (Settings → Deploy keys) and the `stable-promotion` environment
+      with its secret. Until `stable-release` holds the key, the push step
+      fails without pushing.
 - [ ] **One write deploy key only.** The ruleset's bypass is the
       `DeployKey` actor type with bypass mode `always`: every write deploy
       key on the repository may update `stable`, and the bypass also
       exempts it from the ruleset's deletion and non-fast-forward rules.
       The workflow never forces or deletes, but the key could. Keep no other
       write deploy key.
-- [ ] **Required reviewer on `stable-promotion`** (Settings →
+- [ ] **Required reviewer on `stable-release`** (Settings →
       Environments), with "Prevent self-review" if more than one person can
       approve, keeping the deployment branch policy at `main` only. This
       makes the daily run wait for approval.
 - [ ] **Review workflow changes.** A change to
       `.github/workflows/promote-stable.yml` on `main` changes what the
-      privileged job runs. Require a code-owner review for
+      privileged job runs, and any other workflow on `main` can name the
+      `stable-release` environment. Require a code-owner review for
       `.github/workflows/` (`CODEOWNERS` plus "Require review from Code
       Owners" on `main`) so that such a change cannot merge unreviewed.
 
