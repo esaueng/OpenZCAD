@@ -1992,7 +1992,7 @@ describe('replacing the recovery key', () => {
       .run('user_other', new Date().toISOString());
     srv.db
       .prepare(
-        `INSERT INTO e2ee_identities SELECT 'user_other', generation, identity_key, transition_statement, transition_signature, created_at FROM e2ee_identities WHERE user_id = ?`
+        `INSERT INTO e2ee_identities (user_id, generation, identity_key, transition_statement, transition_signature, created_at) SELECT 'user_other', generation, identity_key, transition_statement, transition_signature, created_at FROM e2ee_identities WHERE user_id = ?`
       )
       .run(USER);
     srv.db

@@ -481,7 +481,8 @@ function replacedKeySequence(account: PqAccount): number {
  * The request body that appends `entry` (hybrid signed by the identity
  * pair): Seal 2 account-key wraps for every device and target with PQ
  * keys and the encryption key on a rotation; for each target migrated at
- * the floor, the identity re-sealed and its target key re-wrapped.
+ * the floor, the identity and its ML-DSA seed re-sealed and its target key
+ * re-wrapped.
  */
 export async function pqAppendBody(
   account: PqAccount,
@@ -519,6 +520,12 @@ export async function pqAppendBody(
       wraps.push(
         {
           purpose: 'identity-key',
+          targetId: t.targetId,
+          wrapped: seal2Placeholder()
+        },
+        // The identity's ML-DSA seed, sealed to the migrated target (0075).
+        {
+          purpose: 'identity-pq-key',
           targetId: t.targetId,
           wrapped: seal2Placeholder()
         },
