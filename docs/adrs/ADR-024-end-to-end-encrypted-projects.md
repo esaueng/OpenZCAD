@@ -3254,8 +3254,9 @@ to post-quantum protection. It was shaped by three review rounds and still
 has open issues (Open issues, below).
 
 - It needs the MLS spike (Open before stage (c), below). The spike ran
-  on 2026-12-03 (Spike outcomes, below). Safari and WKWebView, the ReInit
-  route and the message-size approach remain open.
+  on 2026-12-03 (Spike outcomes, below). The owner decided the library,
+  the ReInit route and the size approach (Stage (c) decisions, below).
+  Safari and WKWebView remain open.
 - It needs a **follow-up amendment with its own independent review**.
 - No stage (c) code, format, Worker route or migration starts before
   that amendment is accepted.
@@ -4004,6 +4005,33 @@ committed WASM package, Worker route, migration or flag.
   - and someone runs Safari and WKWebView on a Mac (item 1).
 - The amendment then folds in the proposed resolutions below, and open
   issues 4 and 5, which the spike does not address.
+
+**Stage (c) decisions — DECIDED (owner, 2026-12-03).** These settle the
+questions the spike left to the owner. They are inputs to the follow-up
+amendment. They do not approve stage (c), which stays proposed and NOT
+approved until that amendment is reviewed and accepted.
+
+- **Library.** Stay on mls-rs, bumped to 0.58.0, with the rust-hpke-based
+  `MLKEM768-P256` provider on private-use suite 0xF002. `hpke` 0.15.2,
+  `ml-kem` 0.3.4 and `p256` 0.14 are accepted as new, unaudited
+  dependencies. The amendment flags them as such.
+- **ReInit route: carry the member-count patch.** mls-rs is patched with
+  the one-line `NotASubgroup` member-count fix
+  (`reinit-member-count.patch`). The patch is pinned: a
+  `[patch.crates-io]` entry against a fixed commit of a fork. The fix is
+  sent upstream, and the patch is dropped once a release contains it. The
+  transition keeps the reinit PSK. The fresh-group fallback is not used.
+- **Sizes: shrink both ways.** PQ leaves keep the version 2 leaf
+  certification (73 bytes), and the ratchet tree travels outside the
+  Welcome. At 50 leaves the version 2 certification alone brings every
+  measured message under the 256 KiB limits (the `PQ, 50, v2 cert`
+  column). At 100 leaves the one-time all-member transition Commit
+  still exceeds them: its 99 KeyPackages alone are about 288 KB at
+  2,913 bytes each (an estimate from the measured rows, not a 100-leaf
+  run of that combination). The amendment decides whether those
+  messages get a higher limit or are split across several messages.
+- **Safari and WKWebView** remain the owner's call. The `apple-silicon`
+  workflow is not dispatched for them.
 
 **Open issues from the third review round (2026-12-02).** These are
 unresolved in the text above, and the follow-up amendment must resolve each
