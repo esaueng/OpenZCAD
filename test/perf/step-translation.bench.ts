@@ -79,7 +79,8 @@ function syntheticStep(targetBytes: number): Uint8Array {
 }
 
 interface Phase {
-  phase: 'inspection' | 'validation' | 'geometry' | 'reopen';
+  phase:
+    'inspection' | 'inspection writes' | 'validation' | 'geometry' | 'reopen';
   translations: number;
   translateMs: number;
   wallMs: number;
