@@ -2434,6 +2434,21 @@ describe('erasure', () => {
     const alice = await person(srv, ALICE);
     const bob = await person(srv, BOB);
     share(srv);
+    srv.db
+      .prepare(
+        `INSERT INTO projects
+           (id, user_id, name, document_json, updated_at, storage_format)
+         VALUES ('proj_encrypted', ?, 'Encrypted', '{}',
+                 '2026-10-24T00:00:00.000Z', 2)`
+      )
+      .run(ALICE);
+    srv.db
+      .prepare(
+        `INSERT INTO project_members
+           (project_id, user_id, role, added_by_user_id, created_at, updated_at)
+         VALUES ('proj_encrypted', ?, 'editor', ?, 1, 1)`
+      )
+      .run(BOB, ALICE);
     for (const [me, other] of [
       [alice, BOB],
       [bob, ALICE]
@@ -2451,7 +2466,11 @@ describe('erasure', () => {
       (
         await srv.call('POST', '/api/account/delete-data', {
           user: ALICE,
-          body: { scope: 'profile', confirmation: 'DELETE CLOUD PROFILE' }
+          body: {
+            scope: 'profile',
+            confirmation: 'DELETE CLOUD PROFILE',
+            acknowledgedEncryptedProjectCount: 1
+          }
         })
       ).status
     ).toBe(200);
@@ -2460,12 +2479,37 @@ describe('erasure', () => {
         .prepare('SELECT user_id FROM e2ee_contact_entries ORDER BY user_id')
         .all()
     ).toEqual([{ user_id: BOB }]);
-    // Bob's contacts list is untouched, but the profile deletion retired the
-    // plaintext membership that authorized looking Alice up through it.
+    expect(
+      srv.db
+        .prepare(
+          `SELECT id, storage_format FROM projects
+           WHERE id = 'proj_encrypted'`
+        )
+        .all()
+    ).toEqual([{ id: 'proj_encrypted', storage_format: 2 }]);
+    expect(
+      srv.db
+        .prepare(
+          `SELECT project_id, user_id FROM project_members
+           ORDER BY project_id, user_id`
+        )
+        .all()
+    ).toEqual([{ project_id: 'proj_encrypted', user_id: BOB }]);
+    // Bob remains related through the encrypted project and sees that Alice's
+    // keys are gone; his otherwise untouched contacts list grants no access
+    // by itself. Carol had only the plaintext membership, so her lookup is
+    // refused after that membership is retired.
+    expect(
+      await json(
+        await srv.call('GET', `/api/e2ee/users/${ALICE}/device-list`, {
+          user: BOB
+        })
+      )
+    ).toEqual({ userId: ALICE, identity: null });
     const lookup = await srv.call(
       'GET',
       `/api/e2ee/users/${ALICE}/device-list`,
-      { user: BOB }
+      { user: CAROL }
     );
     expect(lookup.status).toBe(404);
     expect(await json(lookup)).toMatchObject({

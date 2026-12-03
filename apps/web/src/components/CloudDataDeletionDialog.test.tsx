@@ -25,7 +25,8 @@ const preview: AccountDeletionPreview = {
   documentBytes: 1_024,
   revisionBytes: 2_048,
   revisionCount: 5,
-  collaboratorCount: 0
+  collaboratorCount: 0,
+  plaintextProjectCount: 2
 };
 
 describe('CloudDataDeletionDialog', () => {
@@ -90,7 +91,9 @@ describe('CloudDataDeletionDialog', () => {
   it('explains which retained projects lose or keep collaborator access', async () => {
     vi.spyOn(api, 'accountDeletionPreview').mockResolvedValue({
       ...preview,
+      projectCount: 1,
       collaboratorCount: 2,
+      plaintextProjectCount: 1,
       encryptedProjectCount: 1
     });
     render(
@@ -120,6 +123,7 @@ describe('CloudDataDeletionDialog', () => {
     vi.spyOn(api, 'accountDeletionPreview').mockResolvedValue({
       ...preview,
       collaboratorCount: 2,
+      plaintextProjectCount: 0,
       encryptedProjectCount: 2
     });
     render(
@@ -146,6 +150,7 @@ describe('CloudDataDeletionDialog', () => {
       ...preview,
       projectCount: 0,
       collaboratorCount: 0,
+      plaintextProjectCount: 0,
       encryptedProjectCount: 0
     });
     render(

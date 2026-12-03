@@ -99,9 +99,7 @@ export function CloudDataDeletionDialog({
   const [error, setError] = useState<string | null>(null);
   const copy = COPY[scope];
   const encryptedProjectCount = preview?.encryptedProjectCount ?? 0;
-  const unencryptedProjectCount = preview
-    ? Math.max(0, preview.projectCount - encryptedProjectCount)
-    : 0;
+  const plaintextProjectCount = preview?.plaintextProjectCount;
   useModalFocus(dialogRef, {
     autoFocus: true,
     initialFocusRef: inputRef
@@ -227,16 +225,22 @@ export function CloudDataDeletionDialog({
             <div className="cloud-deletion-impact">
               <strong>This cannot be undone in OpenZCAD.</strong>
               <p>{inventory(scope, preview)}</p>
-              {scope === 'profile' && unencryptedProjectCount > 0 ? (
+              {scope === 'profile' && plaintextProjectCount === undefined ? (
+                <p>
+                  Sharing on retained unencrypted projects will be revoked:
+                  collaborators lose access, and the projects’ share links and
+                  invitations stop working.
+                </p>
+              ) : scope === 'profile' && (plaintextProjectCount ?? 0) > 0 ? (
                 <p>
                   Collaborators will lose access to{' '}
                   {countLabel(
-                    unencryptedProjectCount,
+                    plaintextProjectCount ?? 0,
                     'retained unencrypted project',
                     'retained unencrypted projects'
                   )}
                   . Share links and invitations for{' '}
-                  {unencryptedProjectCount === 1
+                  {plaintextProjectCount === 1
                     ? 'that project'
                     : 'those projects'}{' '}
                   will stop working.

@@ -149,6 +149,26 @@ async function ownedEncryptedProjectCount(
 }
 
 /**
+ * Every owned plaintext project whose sharing capabilities profile deletion
+ * retires, including trashed projects. Before migration 0031 every project is
+ * plaintext and the cleanup deliberately uses this same unfiltered set.
+ */
+async function ownedPlaintextProjectCount(
+  db: D1Database,
+  userId: UserId
+): Promise<number> {
+  const formatReady = await isProjectStorageFormatReady(db);
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM projects
+       WHERE user_id = ?${formatReady ? ' AND storage_format = 1' : ''}`
+    )
+    .bind(userId)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+/**
  * What a profile deletion's fence must also hold: the account owns no more
  * encrypted projects than the request acknowledges. `beginErasure` checks
  * it in the very statement that installs the fence, and the fence refuses
@@ -238,6 +258,10 @@ export async function accountDeletionPreview(
     revisionBytes: usage.revisionBytes,
     revisionCount: usage.revisionCount,
     collaboratorCount: collaborators?.collaborator_count ?? 0,
+    plaintextProjectCount: await ownedPlaintextProjectCount(
+      env.DB!,
+      session.userId
+    ),
     encryptedProjectCount: await ownedEncryptedProjectCount(
       env.DB!,
       session.userId

@@ -7706,6 +7706,12 @@ export interface AccountDeletionPreview {
    */
   collaboratorCount: number;
   /**
+   * Owned plaintext projects whose memberships, invitations and share links
+   * a profile deletion retires, trashed ones included. Absent from older
+   * servers, whose clients must warn without claiming an exact count.
+   */
+  plaintextProjectCount?: number;
+  /**
    * Owned end-to-end encrypted cloud projects, trashed ones included. A
    * profile deletion keeps them but erases the only account keys that open
    * them, so the account cannot open their cloud copies again, even after

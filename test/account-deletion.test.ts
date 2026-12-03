@@ -58,6 +58,12 @@ function database(
         if (query.includes('collaborator_count')) {
           return { collaborator_count: 2 };
         }
+        if (
+          query.includes('SELECT COUNT(*) AS n FROM projects') &&
+          !query.includes('storage_format = 2')
+        ) {
+          return { n: 3 };
+        }
         if (query.includes('SELECT scope FROM account_erasure_requests')) {
           return fence.existingScope ? { scope: fence.existingScope } : null;
         }
@@ -170,6 +176,7 @@ describe('account cloud-data deletion', () => {
       revisionBytes: 2_048,
       revisionCount: 4,
       collaboratorCount: 2,
+      plaintextProjectCount: 3,
       // No encrypted projects here; test/e2ee-identity-reset counts them.
       encryptedProjectCount: 0
     });
@@ -349,6 +356,52 @@ describe('account cloud-data deletion', () => {
     expect(queries).toContain('DELETE FROM user_settings');
     expect(queries).toContain('UPDATE users SET email = NULL');
     expect(queries).not.toContain('DELETE FROM users WHERE id');
+  });
+
+  it('counts trashed projects with the same format boundary as sharing revocation', async () => {
+    const raw = migratedDatabase();
+    const owner = toUserId('user_profile_preview_owner');
+    raw
+      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)')
+      .run(owner, 'preview-owner@example.com', '2026-12-02T00:00:00.000Z');
+    raw
+      .prepare(
+        `INSERT INTO projects
+           (id, user_id, name, document_json, updated_at, status, storage_format)
+         VALUES (?, ?, 'Active plaintext', ?, '2026-12-02T00:00:00.000Z',
+                 'active', 1)`
+      )
+      .run(
+        'project_preview_plaintext',
+        owner,
+        JSON.stringify(createProjectDocument('Active plaintext', owner))
+      );
+    raw
+      .prepare(
+        `INSERT INTO projects
+           (id, user_id, name, document_json, updated_at, status, storage_format)
+         VALUES ('project_preview_encrypted', ?, 'Trashed encrypted', '{}',
+                 '2026-12-02T00:00:00.000Z', 'deleted', 2)`
+      )
+      .run(owner);
+    const db = sqliteD1(raw);
+    const preview = await accountDeletionPreview(
+      {
+        userId: owner,
+        displayName: 'owner',
+        email: 'preview-owner@example.com',
+        mode: 'email-code'
+      },
+      'profile',
+      { DB: db },
+      new D1R2PersistenceService({ DB: db })
+    );
+
+    expect(preview).toMatchObject({
+      projectCount: 1,
+      plaintextProjectCount: 1,
+      encryptedProjectCount: 1
+    });
   });
 
   it('retires every plaintext sharing capability with a deleted profile', async () => {
