@@ -2700,7 +2700,7 @@ from here to Per-credential migration are the stage (b) working design.
    pending device that cannot open K₂, and keep its epoch material until
    an upload succeeds.
    **Resolved by the Worker's epoch-wrap fence (stage (b) wave 3B,
-   PR #PR_NUMBER).**
+   PR #2599).**
    - **Rule.** Once the user has a floor in any identity generation, the
      Worker stores a `project-key` or `rejoin-psk` wrap only under the
      current account key. That key must be in the current generation,
