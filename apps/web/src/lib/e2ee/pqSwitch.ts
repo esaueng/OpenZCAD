@@ -132,6 +132,7 @@ import {
 } from './pqFloorMarker';
 import {
   clearCachedAccountKeys,
+  keyOperationGuard,
   rememberUnlockedAccount
 } from './unlockedKeys';
 
@@ -1248,6 +1249,9 @@ export async function commitPqSwitch(
 ): Promise<CommittedPqSwitch> {
   const { ctx, account } = options;
   const markers = options.markers ?? pqFloorMarkers();
+  // A sign-out or lock while the commit runs (here or in another tab)
+  // must not leave K₂ cached on this page afterwards.
+  const requireSession = keyOperationGuard(ctx.userId);
   await requirePqSwitchEnabled(ctx.api);
   if (account.userId !== ctx.userId) {
     throw new EncryptionFlowError(
@@ -1339,15 +1343,19 @@ export async function commitPqSwitch(
         keys,
         markers
       );
+      const encryptionPrivateKey = await importEncryptionPrivateKey(
+        await exportPrivateKey(keys.encryption.privateKey),
+        false
+      );
+      // The floor has landed; a session that ended meanwhile keeps
+      // nothing, and the next unlock adopts the floor from the Worker.
+      requireSession();
       // This page holds K₂ now; K₁ is no longer current anywhere.
       rememberUnlockedAccount(ctx.userId, {
         generation: account.generation,
         commitment: toHex(list.head.accountKeyCommitment),
         accountKey: new Uint8Array(keys.accountKey),
-        encryptionPrivateKey: await importEncryptionPrivateKey(
-          await exportPrivateKey(keys.encryption.privateKey),
-          false
-        )
+        encryptionPrivateKey
       });
       // K₁ has Seal 1 copies: carry the opt-in over to K₂ now, so browsers
       // find a record no quantum forger can make. Best effort: the switch
@@ -1966,6 +1974,7 @@ export async function openHistoricalAccount(
   account: AccountView,
   credential: Extract<PqCredential, { kind: 'passkey' }>
 ): Promise<HistoricalAccount> {
+  const requireSession = keyOperationGuard(ctx.userId);
   const list = account.list;
   if (!isSwitchedList(list) || !list.floor?.preFloor) {
     throw new PqSwitchError(
@@ -2040,6 +2049,12 @@ export async function openHistoricalAccount(
     targetId: target.targetId,
     list
   };
+  try {
+    requireSession();
+  } catch (error) {
+    key.fill(0);
+    throw error;
+  }
   holdHistoricalKey(historical, key);
   return historical;
 }

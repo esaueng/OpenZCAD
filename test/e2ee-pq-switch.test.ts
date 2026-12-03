@@ -66,8 +66,10 @@ import {
 import { createContactsApi } from '../apps/web/src/lib/e2ee/contacts';
 import {
   allowKeySession,
+  confirmKeySessionEnded,
   getKeySessionRevision
 } from '../apps/web/src/lib/e2ee/keySession';
+import { heldHistoricalKey } from '../apps/web/src/lib/e2ee/historicalAccess';
 import {
   localStoragePqFloorMarkers,
   PqDowngradeError,
@@ -979,6 +981,46 @@ describe('after the floor', () => {
     expect(() =>
       refuseSeal1AfterFloor(USER, f.account.list, seal1, 'account key', markers)
     ).toThrow(PqSwitchError);
+  });
+});
+
+describe('a key session that ends while unlocking', () => {
+  it('keeps no K₂ when the session ends during the commit, though the floor lands', async () => {
+    const f = await fixture();
+    const ctx: E2eeContext = {
+      ...f.laptop,
+      api: {
+        ...f.laptop.api,
+        appendDeviceList: async (input) => {
+          const response = await f.laptop.api.appendDeviceList(input);
+          // Signed out in another tab while the append was in flight; a
+          // later sign-in must not revive this page's commit.
+          confirmKeySessionEnded();
+          allowKeySession(getKeySessionRevision());
+          return response;
+        }
+      }
+    };
+    await expect(commit(f, { ctx })).rejects.toHaveProperty(
+      'name',
+      'AbortError'
+    );
+    expect(unlockedAccount(USER)).toBeUndefined();
+    // The floor is on the Worker; the next unlock adopts it.
+    expect(f.srv.appends).toHaveLength(1);
+  });
+
+  it('holds no K₁ when the session ends during a historical unlock', async () => {
+    const f = await switched();
+    const work = openHistoricalAccount(f.laptop, f.account, {
+      kind: 'passkey',
+      targetId: OLD,
+      secret: passkeySecret(OLD)
+    });
+    confirmKeySessionEnded();
+    allowKeySession(getKeySessionRevision());
+    await expect(work).rejects.toHaveProperty('name', 'AbortError');
+    expect(heldHistoricalKey(USER)).toBeUndefined();
   });
 });
 
