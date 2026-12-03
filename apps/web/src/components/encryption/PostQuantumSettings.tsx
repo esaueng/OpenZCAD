@@ -15,6 +15,7 @@ import type {
   StagedPqSwitchSummary
 } from '../../lib/e2ee/pagePqSwitch';
 import { Group, Meter, Notice, SettingRow, Status } from '../settingsControls';
+import { preSwitchDeletion } from '../../lib/e2ee/pqDeletionGate';
 import { EncryptionDialog } from './EncryptionDialog';
 import {
   isWrongRecoveryKey,
@@ -129,6 +130,10 @@ export function PostQuantumSettings({
     account.list.devices.find((d) => d.deviceId === deviceId)?.label ??
     'A device';
   const pendingDevices = status.devices.filter((d) => !d.postQuantum);
+  // The commit appends the floor only after its recovery test passed.
+  const deletion = preSwitchDeletion(status, {
+    recoveryTested: status.switched
+  });
   const thisDevicePending =
     status.switched &&
     account.device !== null &&
@@ -178,6 +183,14 @@ export function PostQuantumSettings({
               )}
             </SettingRow>
           ))}
+          {deletion.pendingTargetIds.length > 0 ? (
+            <SettingRow
+              title="Keys from before the switch"
+              hint="Kept while a passkey is not upgraded: it still opens what you had before the switch. Upgrade or remove it to retire them."
+            >
+              <Status>Kept</Status>
+            </SettingRow>
+          ) : null}
           {thisDevicePending ? (
             <Notice tone="warning">
               This device has no post-quantum keys yet. Approve it again from an
