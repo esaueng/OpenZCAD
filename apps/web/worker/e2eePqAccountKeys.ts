@@ -67,6 +67,13 @@ export const PQ_UPGRADE_REQUIRED_CODE = 'E2EE_PQ_UPGRADE_REQUIRED';
 export const PQ_SEAL_REQUIRED_CODE = 'E2EE_PQ_SEAL_REQUIRED';
 
 /**
+ * 400: a Seal 2 record for an account with no floor, outside the gated
+ * version 4 write that creates it. Classical clients cannot open one, and
+ * the anti-downgrade upsert would keep it over their Seal 1 repairs.
+ */
+export const PQ_SEAL_BEFORE_FLOOR_CODE = 'E2EE_PQ_SEAL_BEFORE_FLOOR';
+
+/**
  * 409: a historical wrap the floor names is not the stored record (it
  * changed or went after the client staged the floor). Re-read and restage.
  */
@@ -231,6 +238,42 @@ export const SEALED_ACCOUNT_KEY_PURPOSES_SQL = `(${Object.keys(
  */
 export const SEAL_2_TEXT_SQL = (column: string): string =>
   `(substr(${column}, 1, 2) BETWEEN 'Ag' AND 'Av')`;
+
+/**
+ * Before the floor (an account with no version 4 entry in any generation,
+ * outside its own gated floor write): refuses a Seal 2 record of a sealed
+ * purpose, exactly what `SEAL_2_TEXT_SQL` would read as one. Other
+ * purposes are not seals, so their first byte means nothing here.
+ */
+export function checkNoSeal2Delivery(
+  purpose: string,
+  wrapped: string,
+  what: string
+): void {
+  if (!isSealedPurpose(purpose)) return;
+  let record: Uint8Array;
+  try {
+    record = fromBase64Url(wrapped);
+  } catch {
+    invalid(`${what} is not base64url`);
+  }
+  if (record[0] === SEAL_VERSION_2) {
+    refuse(
+      400,
+      PQ_SEAL_BEFORE_FLOOR_CODE,
+      'This account does not use post-quantum keys yet: its keys are delivered only by Seal 1.'
+    );
+  }
+}
+
+/** `checkNoSeal2Delivery` for each wrap a request carries. */
+export function checkNoSeal2Deliveries(
+  wraps: readonly { purpose: string; targetId: string; wrapped: string }[]
+): void {
+  wraps.forEach((wrap, index) =>
+    checkNoSeal2Delivery(wrap.purpose, wrap.wrapped, `wraps[${index}].wrapped`)
+  );
+}
 
 /** `checkSeal2Delivery` for each wrap a request carries. */
 export function checkSeal2Deliveries(

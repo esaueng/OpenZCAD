@@ -128,8 +128,11 @@ import { PROJECT_MIGRATING_CODE } from '@openzcad/shared';
 import {
   accountPastFloor,
   checkPqHeadWraps,
+  checkNoSeal2Deliveries,
+  checkNoSeal2Delivery,
   checkSeal2Deliveries,
   checkSeal2Delivery,
+  PQ_SEAL_REQUIRED_CODE,
   decodeStoredEntry,
   HISTORICAL_WRAP_CONFLICT_CODE,
   historicalRetention,
@@ -617,12 +620,17 @@ const toSigned = (row: EntryRow): SignedDeviceListEntry => ({
 });
 
 /**
- * Stores (or replaces) one wrap under `guard`. A replacement never turns a
- * stored Seal 2 account-key delivery back into a Seal 1 one: whatever was
- * checked before the batch, K₂'s Seal 2 copy is not overwritten by an
- * older classical record (ADR-024, Anti-downgrade).
+ * Stores (or replaces) one wrap under `guard`. From the floor on, a
+ * replacement never turns a stored Seal 2 account-key delivery back into a
+ * Seal 1 one: whatever was checked before the batch, K₂'s Seal 2 copy is
+ * not overwritten by an older classical record (ADR-024, Anti-downgrade).
+ * Such a replacement fails its batch (the NULL breaks `wrapped`'s NOT
+ * NULL, rolling back every statement) rather than keep the stored record
+ * and report success: run the batch through `batchWithWraps`. Before the
+ * floor the record sent always replaces the stored one, so a Seal 1 repair
+ * of a Seal 2 copy (which no pre-floor write may store any more) lands.
  */
-function insertWrap(
+export function insertWrap(
   db: D1Database,
   userId: string,
   generation: number,
@@ -631,6 +639,7 @@ function insertWrap(
   now: string,
   guard: { sql: string; binds: unknown[] }
 ): D1PreparedStatement {
+  const past = pastFloorSql(userId);
   return db
     .prepare(
       `INSERT INTO e2ee_key_wraps
@@ -638,11 +647,15 @@ function insertWrap(
        SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}
        ON CONFLICT (user_id, generation, purpose, target_id) DO UPDATE SET
          key_sequence = excluded.key_sequence,
-         wrapped = excluded.wrapped,
-         updated_at = excluded.updated_at
-       WHERE NOT (${SEAL_2_TEXT_SQL('e2ee_key_wraps.wrapped')}
-                  AND NOT ${SEAL_2_TEXT_SQL('excluded.wrapped')}
-                  AND e2ee_key_wraps.purpose IN ${SEALED_ACCOUNT_KEY_PURPOSES_SQL})`
+         wrapped = CASE
+           WHEN ${SEAL_2_TEXT_SQL('e2ee_key_wraps.wrapped')}
+                AND NOT ${SEAL_2_TEXT_SQL('excluded.wrapped')}
+                AND e2ee_key_wraps.purpose IN ${SEALED_ACCOUNT_KEY_PURPOSES_SQL}
+                AND ${past.sql}
+           THEN NULL
+           ELSE excluded.wrapped
+         END,
+         updated_at = excluded.updated_at`
     )
     .bind(
       userId,
@@ -652,8 +665,35 @@ function insertWrap(
       keySequence,
       wrap.wrapped,
       now,
-      ...guard.binds
+      ...guard.binds,
+      ...past.binds
     );
+}
+
+/**
+ * Runs a batch holding `insertWrap` statements: a replacement that would
+ * turn a stored Seal 2 record back into Seal 1 rolls the whole batch back
+ * and answers 409 `E2EE_PQ_SEAL_REQUIRED`, never a success that kept
+ * another record than the one sent.
+ */
+export async function batchWithWraps(
+  db: D1Database,
+  statements: D1PreparedStatement[]
+): Promise<Awaited<ReturnType<D1Database['batch']>>> {
+  try {
+    return await db.batch(statements);
+  } catch (error) {
+    if (
+      /NOT NULL constraint failed: e2ee_key_wraps\.wrapped/.test(String(error))
+    ) {
+      refuse(
+        409,
+        PQ_SEAL_REQUIRED_CODE,
+        'This account uses post-quantum keys: its keys are delivered only by Seal 2. Update and reload.'
+      );
+    }
+    throw error;
+  }
 }
 
 // --- Wrap rules -----------------------------------------------------------
@@ -1037,7 +1077,7 @@ async function writeGeneration(
       guard
     ))
   ];
-  const results = await db.batch(statements);
+  const results = await batchWithWraps(db, statements);
   return (results[0]?.meta?.changes ?? 0) === 1;
 }
 
@@ -1056,8 +1096,12 @@ async function handleSetup(
   if (isPqEntryBytes(signed.entry)) {
     await requirePqSwitchOpen(db, userId, pqSwitchOpen);
   }
-  // An identity that starts at its own PQ floor is delivered by Seal 2 only.
+  // An identity that starts at its own PQ floor is delivered by Seal 2
+  // only; any other, of an account with no floor, by Seal 1 only.
   if (isPqEntryBytes(signed.entry)) checkSeal2Deliveries(wraps);
+  else if (!(await accountPastFloor(db, userId))) {
+    checkNoSeal2Deliveries(wraps);
+  }
   // Then refused as a format not accepted yet, after the delivery check.
   refuseVersion4Genesis(signed.entry);
   requireEntrySignatureLength(signed);
@@ -1134,9 +1178,12 @@ async function handleReplaceIdentity(
     await requirePqSwitchOpen(db, userId, pqSwitchOpen);
   }
   // A switched account (its marker is per user, not per identity) gets
-  // every key of a replacement identity by Seal 2 only.
+  // every key of a replacement identity by Seal 2 only; an account with no
+  // floor, by Seal 1 only.
   if (isPqEntryBytes(signed.entry) || (await accountPastFloor(db, userId))) {
     checkSeal2Deliveries(wraps);
+  } else {
+    checkNoSeal2Deliveries(wraps);
   }
   requireEntrySignatureLength(signed);
   // Verify the old list once, and bind the write to its head below.
@@ -1550,7 +1597,10 @@ async function handleAppend(
   // delivery is a Seal 2 record: K₂ never has a Seal 1 copy (ADR-024).
   const checkedPastFloor =
     isPqEntryBytes(signed.entry) || (await accountPastFloor(db, userId));
+  // Before it, a classical append carries Seal 1 records only: a Seal 2
+  // one reaches an account only in its own gated floor.
   if (checkedPastFloor) checkSeal2Deliveries(wraps);
+  else checkNoSeal2Deliveries(wraps);
   requireEntrySignatureLength(signed);
   const identityKey = fromBase64Url(current.identity_key);
   const before = rows.at(-1)!;
@@ -1861,7 +1911,7 @@ async function handleAppend(
       guard
     ))
   ];
-  const results = await db.batch(statements);
+  const results = await batchWithWraps(db, statements);
   if ((results[0]?.meta?.changes ?? 0) !== 1) {
     // A contacts append or reseal landed between staging and the floor:
     // the browser re-reads the list and restages the floor.
@@ -2400,14 +2450,15 @@ async function handleCompleteApproval(
     refuse(409, 'E2EE_NOT_SET_UP', 'Encryption keys are not set up yet.');
   }
   // A read-only approval is an account-key delivery too: Seal 2 only after
-  // the floor, and a Seal 1 record no larger than before it.
+  // the floor; before it a Seal 1 record no larger than it ever was.
   if (sealed !== null) {
     if (await accountPastFloor(db, userId)) {
       checkSeal2Delivery('account-key-approval', sealed, 'sealedAccountKey');
-    } else if (
-      fromBase64Url(sealed).byteLength > MAX_SEALED_APPROVAL_V1_BYTES
-    ) {
-      invalid('sealedAccountKey is too long');
+    } else {
+      checkNoSeal2Delivery('account-key-approval', sealed, 'sealedAccountKey');
+      if (fromBase64Url(sealed).byteLength > MAX_SEALED_APPROVAL_V1_BYTES) {
+        invalid('sealedAccountKey is too long');
+      }
     }
   }
   const list = await verifiedChain(
@@ -2615,7 +2666,7 @@ async function handleCompleteApproval(
       )
     );
   }
-  const results = await db.batch(statements);
+  const results = await batchWithWraps(db, statements);
   if ((results[0]?.meta?.changes ?? 0) !== 1) {
     refuse(
       409,

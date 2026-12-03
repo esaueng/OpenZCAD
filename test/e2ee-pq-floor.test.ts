@@ -28,6 +28,7 @@ import {
   signPqDeviceListEntry
 } from '@openzcad/crypto/post-quantum';
 import type { E2eeAccountResponse } from '@openzcad/shared';
+import { batchWithWraps, insertWrap } from '../apps/web/worker/e2ee';
 import { readPqFloor } from '../apps/web/worker/e2eePqFloor';
 import {
   databaseBefore,
@@ -43,6 +44,7 @@ import {
   floorFor,
   mlDsaRecord,
   mlKemRecord,
+  nextClassicalAddition,
   nextClassicalRevocation,
   nextPqEntry,
   pqAppendBody,
@@ -51,7 +53,8 @@ import {
   seal2Placeholder,
   seedClassicalAccount,
   seedClassicalEntry,
-  seedPlaintextContact
+  seedPlaintextContact,
+  type PqAccount
 } from './support/e2ee-pq';
 import { sqliteD1 } from './support/sqlite-d1';
 
@@ -794,6 +797,210 @@ describe('the switch rollout flag (E2EE_PQ_SWITCH_ENABLED)', () => {
       srv.db
         .prepare('SELECT COUNT(*) AS n FROM e2ee_identities WHERE user_id = ?')
         .get('user_fresh')
+    ).toEqual({ n: 0 });
+  });
+});
+
+describe('Seal 2 records before the floor', () => {
+  /** A classical append adding `dev_b`, its account key in `wrapped`. */
+  async function addition(srv: Server, pq: PqAccount, wrapped: string) {
+    const signed = await signDeviceListEntry(
+      pq.identity.privateKey,
+      await nextClassicalAddition(pq, 'dev_b')
+    );
+    return srv.call('POST', DEVICE_LIST, {
+      user: USER,
+      body: {
+        generation: 1,
+        entry: toBase64Url(signed.entry),
+        signature: toBase64Url(signed.signature),
+        wraps: [{ purpose: 'account-key', targetId: 'dev_b', wrapped }]
+      }
+    });
+  }
+
+  const wrapsOf = (srv: Server, targetId: string) =>
+    srv.db
+      .prepare(
+        `SELECT purpose, wrapped FROM e2ee_key_wraps
+         WHERE user_id = ? AND target_id = ?`
+      )
+      .all(USER, targetId)
+      .map((row) => ({ ...row }));
+
+  for (const flag of ['false', 'true']) {
+    it(`refuses one in a classical append, storing nothing (switch ${flag === 'true' ? 'open' : 'closed'})`, async () => {
+      const { srv, account: pq } = await setUp();
+      srv.env.E2EE_PQ_SWITCH_ENABLED = flag;
+      await expectRefused(
+        await addition(srv, pq, seal2Placeholder()),
+        400,
+        'E2EE_PQ_SEAL_BEFORE_FLOOR'
+      );
+      expect(headSequence(srv)).toBe(0);
+      expect(wrapsOf(srv, 'dev_b')).toEqual([]);
+      // The same append delivering Seal 1 lands.
+      const sealed = seal1Placeholder();
+      const response = await addition(srv, pq, sealed);
+      expect(response.status, await response.clone().text()).toBe(200);
+      expect(wrapsOf(srv, 'dev_b')).toEqual([
+        { purpose: 'account-key', wrapped: sealed }
+      ]);
+    });
+  }
+
+  it('refuses one at setup, in an identity replacement and in an approval, storing nothing', async () => {
+    const { srv, account: pq } = await setUp();
+    srv.env.E2EE_PQ_SWITCH_ENABLED = 'false';
+    // Setup: a fresh account's classical genesis.
+    srv.db
+      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, NULL, ?)')
+      .run('user_fresh', '2026-12-01T00:00:00.000Z');
+    const genesis = await signDeviceListEntry(pq.identity.privateKey, {
+      ...pq.entries[0]!,
+      userId: 'user_fresh'
+    });
+    await expectRefused(
+      await srv.call('POST', '/api/e2ee/setup', {
+        user: 'user_fresh',
+        body: {
+          identityKey: toBase64Url(pq.identityRaw),
+          entry: toBase64Url(genesis.entry),
+          signature: toBase64Url(genesis.signature),
+          wraps: [
+            {
+              purpose: 'account-key',
+              targetId: 'dev_a',
+              wrapped: seal2Placeholder()
+            }
+          ]
+        }
+      }),
+      400,
+      'E2EE_PQ_SEAL_BEFORE_FLOOR'
+    );
+    expect(
+      srv.db
+        .prepare('SELECT COUNT(*) AS n FROM e2ee_identities WHERE user_id = ?')
+        .get('user_fresh')
+    ).toEqual({ n: 0 });
+    // A classical identity replacement.
+    await expectRefused(
+      await srv.call('POST', '/api/e2ee/identity', {
+        user: USER,
+        body: {
+          generation: 2,
+          identityKey: toBase64Url(pq.identityRaw),
+          entry: toBase64Url(pq.chain[0]!.entry),
+          signature: toBase64Url(pq.chain[0]!.signature),
+          wraps: [
+            {
+              purpose: 'identity-key',
+              targetId: 'rk_1',
+              wrapped: seal2Placeholder()
+            }
+          ],
+          transition: {
+            statement: bytesOf(120, 0x4f),
+            signature: bytesOf(65, 1)
+          }
+        }
+      }),
+      400,
+      'E2EE_PQ_SEAL_BEFORE_FLOOR'
+    );
+    expect(count(srv, 'e2ee_identities')).toBe(1);
+    // A read-only approval's copy: refused by its version byte, at a
+    // Seal 1 record's length.
+    const request = await srv.call('POST', '/api/e2ee/approvals', {
+      user: USER,
+      body: {
+        deviceId: 'dev_new',
+        label: 'New device',
+        signingKey: toBase64Url(
+          await exportPublicKey((await generateSigningKeyPair(false)).publicKey)
+        ),
+        unlockKey: toBase64Url(
+          await exportPublicKey((await generateEncryptionKeyPair()).publicKey)
+        )
+      }
+    });
+    expect(request.status).toBe(201);
+    const { id } = (await request.json()) as { id: string };
+    const versioned = fromBase64Url(seal1Placeholder());
+    versioned[0] = 2;
+    await expectRefused(
+      await srv.call('POST', `/api/e2ee/approvals/${id}/complete`, {
+        user: USER,
+        body: {
+          grant: {
+            statement: bytesOf(200, 0x4f, [3, 1]),
+            signature: bytesOf(65, 1)
+          },
+          sealedAccountKey: toBase64Url(versioned)
+        }
+      }),
+      400,
+      'E2EE_PQ_SEAL_BEFORE_FLOOR'
+    );
+    expect(wrapsOf(srv, 'dev_new')).toEqual([]);
+  });
+
+  it('lets a Seal 1 repair replace a stored Seal 2 copy, instead of keeping it and succeeding', async () => {
+    const { srv, account: pq } = await setUp();
+    // A Seal 2 copy an earlier Worker let a pre-floor account store.
+    srv.db
+      .prepare(
+        `INSERT INTO e2ee_key_wraps
+           (user_id, generation, purpose, target_id, key_sequence, wrapped, updated_at)
+         VALUES (?, 1, 'account-key', 'dev_b', 0, ?, '2026-12-01T00:00:00.000Z')`
+      )
+      .run(USER, seal2Placeholder());
+    const repaired = seal1Placeholder();
+    const response = await addition(srv, pq, repaired);
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(wrapsOf(srv, 'dev_b')).toEqual([
+      { purpose: 'account-key', wrapped: repaired }
+    ]);
+  });
+
+  it('fails the batch, from the floor on, rather than keep a Seal 2 record over a Seal 1 one sent', async () => {
+    const { srv } = await switched(['dev_a']);
+    const db = srv.env.DB as D1Database;
+    const before = wrapsOf(srv, 'dev_a');
+    expect(fromBase64Url(before[0]!.wrapped as string)[0]).toBe(2);
+    // No route sends one (each checks Seal 2 first and fences the floor),
+    // so the statement itself: a Seal 1 replacement of K₂'s copy.
+    const statement = insertWrap(
+      db,
+      USER,
+      1,
+      1,
+      {
+        purpose: 'account-key',
+        targetId: 'dev_a',
+        wrapped: seal1Placeholder()
+      },
+      '2026-12-03T00:00:00.000Z',
+      { sql: '1 = 1', binds: [] }
+    );
+    const marker = db
+      .prepare(
+        `UPDATE e2ee_key_wraps SET updated_at = 'touched'
+         WHERE user_id = ? AND target_id = 'rk_1' AND purpose = 'account-key'`
+      )
+      .bind(USER);
+    await expect(batchWithWraps(db, [marker, statement])).rejects.toMatchObject(
+      { status: 409, code: 'E2EE_PQ_SEAL_REQUIRED' }
+    );
+    // Nothing of the batch landed.
+    expect(wrapsOf(srv, 'dev_a')).toEqual(before);
+    expect(
+      srv.db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM e2ee_key_wraps WHERE updated_at = 'touched'`
+        )
+        .get()
     ).toEqual({ n: 0 });
   });
 });

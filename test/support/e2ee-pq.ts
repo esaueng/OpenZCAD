@@ -393,6 +393,52 @@ export async function nextClassicalRevocation(
   };
 }
 
+/**
+ * The next classical (version 1) entry, adding device `deviceId` (made
+ * here, as `addDevices` makes one) without rotating the account key,
+ * unsigned.
+ */
+export async function nextClassicalAddition(
+  account: PqAccount,
+  deviceId: string
+): Promise<DeviceListEntry> {
+  const head = account.entries.at(-1)!;
+  const made = await pqDevice(deviceId);
+  account.devices.set(deviceId, made);
+  return {
+    userId: account.userId,
+    sequence: head.sequence + 1,
+    previousEntryHash: await deviceListEntryHash(account.chain.at(-1)!.entry),
+    issuedAt: head.issuedAt + 1000,
+    previousIdentityKeyHash: null,
+    encryptionKey: head.encryptionKey,
+    accountKeyCommitment: head.accountKeyCommitment,
+    devices: [
+      ...head.devices.map((d) => ({
+        deviceId: d.deviceId,
+        label: d.label,
+        signingKey: d.signingKey,
+        unlockKey: d.unlockKey,
+        addedAt: d.addedAt
+      })),
+      {
+        deviceId,
+        label: deviceId,
+        signingKey: made.signingRaw,
+        unlockKey: made.unlockRaw,
+        addedAt: ADDED_AT + 50
+      }
+    ],
+    unlockTargets: head.unlockTargets.map((t) => ({
+      kind: t.kind,
+      targetId: t.targetId,
+      publicKey: t.publicKey,
+      addedAt: t.addedAt
+    })),
+    revoked: []
+  };
+}
+
 /** Stores a classical entry straight into `db`, as an older build did. */
 export async function seedClassicalEntry(
   db: DatabaseSync,

@@ -942,10 +942,11 @@ describe('account-key delivery after the floor', () => {
     ).toEqual({ key_sequence: 2, wrapped: toBase64Url(k2ForDevC) });
   });
 
-  it('appends normally before the floor, and never replaces a Seal 2 record with Seal 1', async () => {
+  it('appends normally before the floor, where a Seal 1 repair replaces a stored Seal 2 copy', async () => {
     const srv = newServer();
     const devC = await addsDevC();
-    // A pre-floor Seal 2 copy (allowed, not required) of dev_a's key.
+    // A pre-floor Seal 2 copy of dev_a's key, as an earlier Worker let one
+    // be stored (no pre-floor write may store one now).
     const sealed = toBase64Url(seal2Record());
     srv.db
       .prepare(
@@ -953,16 +954,13 @@ describe('account-key delivery after the floor', () => {
       )
       .run(sealed);
     const forDevC = toBase64Url(seal1Record());
+    const repair = toBase64Url(seal1Record());
     const response = await srv.call(
       'POST',
       '/api/e2ee/device-list',
       devC.body([
         { purpose: 'account-key', targetId: 'dev_c', wrapped: forDevC },
-        {
-          purpose: 'account-key',
-          targetId: 'dev_a',
-          wrapped: toBase64Url(seal1Record())
-        }
+        { purpose: 'account-key', targetId: 'dev_a', wrapped: repair }
       ])
     );
     expect(response.status).toBe(200);
@@ -974,7 +972,9 @@ describe('account-key delivery after the floor', () => {
         )
         .get(targetId);
     expect(stored('dev_c')).toEqual({ key_sequence: 1, wrapped: forDevC });
-    expect(stored('dev_a')).toEqual({ key_sequence: 0, wrapped: sealed });
+    // The repair lands as sent: before the floor nothing keeps the Seal 2
+    // copy over it (anti-downgrade guards K₂, from the floor on).
+    expect(stored('dev_a')).toEqual({ key_sequence: 1, wrapped: repair });
   });
 });
 
@@ -1271,7 +1271,7 @@ describe('historical wraps', () => {
     const source = readFileSync('apps/web/worker/e2ee.ts', 'utf8');
     const refused = source.slice(
       source.indexOf(
-        'const results = await db.batch(statements);',
+        'const results = await batchWithWraps(db, statements);',
         source.indexOf('async function handleAppend')
       ),
       source.indexOf('function decodeOrRefuse')
