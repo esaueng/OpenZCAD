@@ -140,9 +140,19 @@ export async function signHybridWith(
   const mlDsaKey = signer.mlDsaSeed;
   if (isExternalMlDsaSigningKey(mlDsaKey)) {
     // The native host draws the hedging randomness itself; `random` is
-    // only for a seed signed here.
+    // only for a seed signed here. Its half is verified against the public
+    // key it names before anything is returned, so a host that signed the
+    // wrong message or context, or with another key, is refused here, not
+    // by a verifier later.
+    const publicKey = snapshotMlDsaPublicKey(mlDsaKey.publicKey);
     const rs = await ecdsaSign(ecdsaPrivateKey, message);
     const pq = await externalMlDsaSign(mlDsaKey, message, ML_DSA_CONTEXT);
+    if (!(await mlDsa65.verify(publicKey, message, pq, ML_DSA_CONTEXT))) {
+      throw new E2eeError(
+        'invalid-argument',
+        'The ML-DSA host key returned a signature that does not verify'
+      );
+    }
     return concatBytes(Uint8Array.of(HYBRID_SIGNATURE_VERSION), rs, pq);
   }
   const seed = snapshotMlDsaSeed(mlDsaKey);

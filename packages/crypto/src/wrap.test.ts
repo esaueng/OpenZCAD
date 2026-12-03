@@ -1489,9 +1489,11 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
     const sealed = await sealKeyV2(recipient, PROJECT_KEY, CONTEXT);
     const returned: Uint8Array[] = [];
     const hostKey = (
-      answer: (ciphertext: Uint8Array) => Promise<Uint8Array<ArrayBuffer>>
+      answer: (ciphertext: Uint8Array) => Promise<Uint8Array<ArrayBuffer>>,
+      publicKey: Uint8Array = recipient.mlKemPublicKey
     ): ExternalDecapsulationKey => ({
       external: 'ml-kem-768',
+      publicKey,
       async decapsulate(ciphertext) {
         const secret = await answer(ciphertext);
         returned.push(secret);
@@ -1576,20 +1578,59 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
         'invalid-argument'
       );
     }
-    // The public key an external key is named with cannot be checked
-    // against a seed; a wrong one fails authentication instead.
+  });
+
+  it('refuses a host ML-KEM key paired with another public key, before decapsulating', async () => {
+    // Device A's host key, named with device B's public key: a record that
+    // encapsulated to A while its KDF salt names B must not open.
+    const a = await hybridRecipient();
+    const b = await hybridRecipient();
+    let asked = 0;
+    const hostKey = (publicKey: Uint8Array): ExternalDecapsulationKey => ({
+      external: 'ml-kem-768',
+      publicKey,
+      async decapsulate(ciphertext) {
+        asked++;
+        return mlKem768.decapsulate(ciphertext, a.mlKemSeed);
+      }
+    });
+    const sealed = await sealKeyV2(a, PROJECT_KEY, CONTEXT);
+    for (const [named, hostPublicKey] of [
+      [b.mlKemPublicKey, a.mlKemPublicKey], // the caller names B
+      [a.mlKemPublicKey, b.mlKemPublicKey] // the host key claims B
+    ] as const) {
+      await rejectsWith(
+        openSealedKeyV2(
+          {
+            ...a,
+            mlKemSeed: hostKey(hostPublicKey),
+            mlKemPublicKey: named
+          },
+          sealed,
+          CONTEXT
+        ),
+        'invalid-argument'
+      );
+    }
+    // A host key naming a malformed public key is refused as malformed.
     await rejectsWith(
       openSealedKeyV2(
-        {
-          ...recipient,
-          mlKemSeed: host,
-          mlKemPublicKey: (await generateMlKem768KeyPair()).publicKey
-        },
+        { ...a, mlKemSeed: hostKey(new Uint8Array(1183)) },
         sealed,
         CONTEXT
       ),
-      'authentication-failed'
+      'malformed'
     );
+    expect(asked).toBe(0);
+    // Control: the matching pair opens.
+    expect(
+      await openSealedKeyV2(
+        { ...a, mlKemSeed: hostKey(a.mlKemPublicKey) },
+        sealed,
+        CONTEXT
+      )
+    ).toEqual(PROJECT_KEY);
+    expect(asked).toBe(1);
   });
 
   it('keeps Seal 1 and Seal 2 apart by version byte', async () => {

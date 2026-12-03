@@ -108,6 +108,7 @@ describe('hybrid signatures', () => {
     const calls: Array<{ message: Uint8Array; context: Uint8Array }> = [];
     const external: ExternalMlDsaSigningKey = {
       external: 'ml-dsa-65',
+      publicKey: keys.mlDsaPublicKey,
       sign: async (message, context) => {
         calls.push({ message, context });
         return mlDsa65.sign(seed, message, context, patternBytes(32, 4));
@@ -152,11 +153,69 @@ describe('hybrid signatures', () => {
       await rejectsWith(
         signHybrid('device list', STATEMENT, {
           ...signer,
-          mlDsaSeed: { external: 'ml-dsa-65', sign }
+          mlDsaSeed: {
+            external: 'ml-dsa-65',
+            publicKey: keys.mlDsaPublicKey,
+            sign
+          }
         }),
         'invalid-argument'
       );
     }
+  });
+
+  it('refuses a host ML-DSA half that does not verify under the key it names', async () => {
+    const { signer, keys } = await hybridPair();
+    const seed = signer.mlDsaSeed;
+    const other = await generateMlDsa65KeyPair();
+    const randomness = patternBytes(32, 4);
+    const host = (
+      sign: (message: Uint8Array, context: Uint8Array) => Promise<Uint8Array>,
+      publicKey: Uint8Array = keys.mlDsaPublicKey
+    ): ExternalMlDsaSigningKey => ({
+      external: 'ml-dsa-65',
+      publicKey,
+      sign: async (message, context) =>
+        new Uint8Array(await sign(message, context))
+    });
+    const refusals: ExternalMlDsaSigningKey[] = [
+      // A real signature, but under another context string.
+      host((message) =>
+        mlDsa65.sign(seed, message, label('other'), randomness)
+      ),
+      // A real signature, but over another message.
+      host((_message, context) =>
+        mlDsa65.sign(seed, label('other message'), context, randomness)
+      ),
+      // A real signature, but by another key than the one it names.
+      host((message, context) =>
+        mlDsa65.sign(other.seed, message, context, randomness)
+      ),
+      // The right signature, but the host names another public key.
+      host(
+        (message, context) => mlDsa65.sign(seed, message, context, randomness),
+        other.publicKey
+      )
+    ];
+    for (const mlDsaSeed of refusals) {
+      await rejectsWith(
+        signHybrid('device list', STATEMENT, { ...signer, mlDsaSeed }),
+        'invalid-argument'
+      );
+    }
+    // A host key naming a malformed public key is refused before it signs.
+    let signed = false;
+    await rejectsWith(
+      signHybrid('device list', STATEMENT, {
+        ...signer,
+        mlDsaSeed: host(async () => {
+          signed = true;
+          return new Uint8Array(3309);
+        }, new Uint8Array(1951))
+      }),
+      'malformed'
+    );
+    expect(signed).toBe(false);
   });
 
   it('signs M\' = label "v2 <kind> hybrid signature" | statement with context "OpenZCAD E2EE hybrid"', async () => {

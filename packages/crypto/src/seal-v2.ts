@@ -88,10 +88,8 @@ export interface SealV2Recipient {
    */
   readonly mlKemSeed: Uint8Array | ExternalDecapsulationKey;
   /**
-   * Bound into the KDF; it must be the key the seed expands to. A seed is
-   * checked against it; an external key cannot be, so a mismatched public
-   * key there fails to open as a foreign seal does
-   * (`authentication-failed`).
+   * Bound into the KDF; it must be the key the seed expands to, or the
+   * public key an external key names (`invalid-argument` otherwise).
    */
   readonly mlKemPublicKey: Uint8Array;
 }
@@ -299,6 +297,17 @@ export async function openSealedKeyV2(
       ecdhPublicKey,
       mlKemPublicKey
     });
+    // A host key names its own public key; it must be the one the caller
+    // binds into the KDF, checked before the host decapsulates anything.
+    if (
+      external &&
+      !equalBytes(snapshotMlKemPublicKey(external.publicKey), keys.mlKem)
+    ) {
+      throw new E2eeError(
+        'invalid-argument',
+        'The ML-KEM public key does not belong to the ML-KEM host key'
+      );
+    }
     // All start now, so each copies its raw bytes before anything is awaited.
     const [ephemeral, own, derived] = await Promise.all([
       toEncryptionPublicKey(ephemeralRaw),

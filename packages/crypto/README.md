@@ -214,7 +214,9 @@ u8 2 | 64-byte ECDSA P-256 r ‖ s | 3309-byte ML-DSA-65 signature
   signing key is expanded for each signature and then wiped. On desktop the
   seed stays in the native host instead, and `mlDsaSeed` is an
   `ExternalMlDsaSigningKey` that signs `M'` under the same context string
-  with its own hedging randomness; its signature is length-checked. The
+  with its own hedging randomness. Its signature is length-checked and
+  verified against the public key the host key names before the hybrid
+  signature is returned (`invalid-argument` otherwise). The
   verifier
   takes both public keys: the 65-byte P-256 key (raw or imported) and the
   1952-byte ML-DSA-65 key from `generateMlDsa65KeyPair` or
@@ -415,10 +417,10 @@ key. Sealing takes both public keys; opening takes the ECDH private key (a
 `CryptoKey` or an external host key, as for Seal 1), the seed and both
 public keys, and refuses an ML-KEM public key the seed does not produce
 (`invalid-argument`). In place of the seed, `mlKemSeed` may be an
-`ExternalDecapsulationKey` the native host decapsulates with: its 32-byte
-secret is length-checked and wiped once used, and since a host key cannot
-be checked against the public key it is named with, a mismatched one fails
-authentication (`authentication-failed`). An ML-KEM public key of the wrong size, or one that
+`ExternalDecapsulationKey` the native host decapsulates with. It names the
+host's own public key, which must equal the recipient's `mlKemPublicKey`
+(`invalid-argument` otherwise, before the host is asked), and its 32-byte
+secret is length-checked and wiped once used. An ML-KEM public key of the wrong size, or one that
 fails FIPS 203's modulus check, is `malformed`. A record is at most 1088
 bytes longer than Seal 1's limit. A reader picks the opener from the
 version byte: `openSealedKey` refuses a Seal 2 as an unknown version

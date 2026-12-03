@@ -87,6 +87,7 @@ function rustDecapsulation(): ExternalDecapsulationKey & {
   const returned: Uint8Array[] = [];
   return {
     external: 'ml-kem-768',
+    publicKey: v.ml_kem_public_key,
     returned,
     decapsulate: async (ciphertext) => {
       expect(ciphertext).toEqual(v.ciphertext);
@@ -100,6 +101,7 @@ function rustDecapsulation(): ExternalDecapsulationKey & {
 function rustMlDsa(): ExternalMlDsaSigningKey {
   return {
     external: 'ml-dsa-65',
+    publicKey: v.ml_dsa_public_key,
     sign: async (message, context) => {
       expect(message).toEqual(v.message);
       expect(context).toEqual(v.context);
@@ -231,17 +233,20 @@ describe('desktop post-quantum device key cross vectors', () => {
         length === 32 ? v.encapsulation_randomness.slice() : new Uint8Array(12)
     );
     const other = (await mlKem768.keygen(new Uint8Array(64).fill(9))).publicKey;
+    const host = rustDecapsulation();
     const refused = await openSealedKeyV2(
       {
         ecdhPrivateKey: recipient.privateKey,
         ecdhPublicKey: recipient.publicKey,
-        mlKemSeed: rustDecapsulation(),
+        mlKemSeed: host,
         mlKemPublicKey: other
       },
       sealed,
       accountKeyContext
     ).catch((error: unknown) => error);
     expect(refused).toBeInstanceOf(E2eeError);
-    expect((refused as E2eeError).code).toBe('authentication-failed');
+    // The host key names the vectors' public key: refused before it runs.
+    expect((refused as E2eeError).code).toBe('invalid-argument');
+    expect(host.returned).toHaveLength(0);
   });
 });

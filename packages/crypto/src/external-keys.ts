@@ -36,9 +36,15 @@ export type AgreementPrivateKey = CryptoKey | ExternalAgreementKey;
  * one of these with its P-256 counterpart: `openSealedKeyV2` takes an
  * `ExternalDecapsulationKey` as a recipient's `mlKemSeed`, and `signHybrid`
  * an `ExternalMlDsaSigningKey` as a signer's `mlDsaSeed`.
+ *
+ * Each names its own public key, as the host reports it, so the library can
+ * refuse a host key paired with another key's public half before using it:
+ * a seed is checked by expanding it, a host key by this field.
  */
 export interface ExternalDecapsulationKey {
   readonly external: 'ml-kem-768';
+  /** The host key's 1184-byte ML-KEM-768 encapsulation key. */
+  readonly publicKey: Uint8Array;
   /**
    * ML-KEM-768.Decaps (FIPS 203) of a 1088-byte ciphertext: the 32-byte
    * shared secret, or the implicit-rejection secret for a foreign ciphertext.
@@ -48,6 +54,8 @@ export interface ExternalDecapsulationKey {
 
 export interface ExternalMlDsaSigningKey {
   readonly external: 'ml-dsa-65';
+  /** The host key's 1952-byte ML-DSA-65 public key. */
+  readonly publicKey: Uint8Array;
   /**
    * The 3309-byte ML-DSA-65 signature (FIPS 204, pure, hedged) of `message`
    * under the context string `context`, at most 255 bytes.
@@ -78,14 +86,22 @@ export function isExternalDecapsulationKey(
   key: unknown
 ): key is ExternalDecapsulationKey {
   const k = key as Partial<ExternalDecapsulationKey> | null | undefined;
-  return k?.external === 'ml-kem-768' && typeof k.decapsulate === 'function';
+  return (
+    k?.external === 'ml-kem-768' &&
+    typeof k.decapsulate === 'function' &&
+    k.publicKey instanceof Uint8Array
+  );
 }
 
 export function isExternalMlDsaSigningKey(
   key: unknown
 ): key is ExternalMlDsaSigningKey {
   const k = key as Partial<ExternalMlDsaSigningKey> | null | undefined;
-  return k?.external === 'ml-dsa-65' && typeof k.sign === 'function';
+  return (
+    k?.external === 'ml-dsa-65' &&
+    typeof k.sign === 'function' &&
+    k.publicKey instanceof Uint8Array
+  );
 }
 
 /** True for a key `ecdsaSign` accepts, without signing anything. */
@@ -234,7 +250,21 @@ export async function externalDecapsulate(
     }
     return new Uint8Array(secret);
   } finally {
-    if (secret instanceof Uint8Array) secret.fill(0);
+    wipeHostBuffer(secret);
+  }
+}
+
+/**
+ * Zeroes a buffer a host returned. A view over a detached `ArrayBuffer`
+ * (a transferred IPC reply) holds no bytes and throws on `fill`; it is
+ * skipped, so the length check's `invalid-argument` is what surfaces.
+ */
+function wipeHostBuffer(value: unknown): void {
+  if (!(value instanceof Uint8Array)) return;
+  try {
+    value.fill(0);
+  } catch {
+    // Detached: nothing left to wipe.
   }
 }
 

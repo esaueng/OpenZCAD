@@ -269,6 +269,7 @@ describe('post-quantum device keys held outside script', () => {
   } {
     return {
       external: 'ml-kem-768',
+      publicKey: patternBytes(1184, 1),
       decapsulate: vi.fn(async () => secret as Uint8Array<ArrayBuffer>)
     };
   }
@@ -278,6 +279,7 @@ describe('post-quantum device keys held outside script', () => {
   ): ExternalMlDsaSigningKey & { sign: ReturnType<typeof vi.fn> } {
     return {
       external: 'ml-dsa-65',
+      publicKey: patternBytes(1952, 2),
       sign: vi.fn(async () => signature as Uint8Array<ArrayBuffer>)
     };
   }
@@ -296,6 +298,14 @@ describe('post-quantum device keys held outside script', () => {
     expect(isExternalDecapsulationKey({ external: 'ml-kem-768' })).toBe(false);
     expect(
       isExternalMlDsaSigningKey({ external: 'ml-dsa-65', sign: 'no' })
+    ).toBe(false);
+    // Each must name its public key, so the library can check the pairing.
+    const { publicKey: _kem, ...noKemKey } = decapsulation;
+    const { publicKey: _dsa, ...noDsaKey } = mlDsa;
+    expect(isExternalDecapsulationKey(noKemKey)).toBe(false);
+    expect(isExternalMlDsaSigningKey(noDsaKey)).toBe(false);
+    expect(
+      isExternalDecapsulationKey({ ...decapsulation, publicKey: [1, 2] })
     ).toBe(false);
     // Neither post-quantum key passes for a P-256 key, nor the reverse.
     for (const key of [decapsulation, mlDsa]) {
@@ -357,10 +367,19 @@ describe('post-quantum device keys held outside script', () => {
       // A refused secret is wiped too.
       expect(secret.every((byte) => byte === 0)).toBe(true);
     }
+    // A reply over a transferred (detached) buffer is refused as malformed,
+    // not masked by a TypeError from wiping it.
+    const transferred = new Uint8Array(32).fill(4);
+    structuredClone(transferred.buffer, { transfer: [transferred.buffer] });
+    expect(transferred.buffer.byteLength).toBe(0);
+    await rejectsWith(
+      externalDecapsulate(hostDecapsulation(transferred), ciphertext),
+      'invalid-argument'
+    );
     await rejectsWith(
       externalDecapsulate(
         {
-          external: 'ml-kem-768',
+          ...hostDecapsulation(),
           decapsulate: async () =>
             Array.from(new Uint8Array(32)) as unknown as Uint8Array<ArrayBuffer>
         },
@@ -371,7 +390,7 @@ describe('post-quantum device keys held outside script', () => {
     await rejectsWith(
       externalDecapsulate(
         {
-          external: 'ml-kem-768',
+          ...hostDecapsulation(),
           decapsulate: async () => {
             throw new Error('Keychain locked');
           }
@@ -438,7 +457,7 @@ describe('post-quantum device keys held outside script', () => {
     await rejectsWith(
       externalMlDsaSign(
         {
-          external: 'ml-dsa-65',
+          ...hostMlDsa(),
           sign: async () => {
             throw new Error('Keychain locked');
           }
