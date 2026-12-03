@@ -47,12 +47,12 @@ import {
   MAX_SEAL_RECORD_BYTES,
   SEAL_VERSION_1,
   checkCiphertextLength,
-  checkSealContext,
+  checkSealV2Context,
   checkSecretLength,
   encodeWrapContext,
   readVersion,
   snapshotContext,
-  type SealContext,
+  type SealV2Context,
   type WrapPurpose
 } from './wrap';
 
@@ -142,13 +142,13 @@ async function sealV2Kek(
 export async function sealKeyV2With(
   recipient: SealV2PublicKeys,
   secret: Uint8Array,
-  context: SealContext,
+  context: SealV2Context,
   ephemeral: CryptoKeyPair,
   random: RandomSource
 ): Promise<Bytes> {
   context = snapshotContext(context);
   const aadContext = encodeWrapContext(context);
-  checkSealContext(context);
+  checkSealV2Context(context);
   secret = snapshotBytes(secret, 'Secret', MAX_PRIVATE_KEY_BYTES);
   checkSecretLength(secret, context);
   const keys = snapshotSealV2PublicKeys(recipient);
@@ -199,17 +199,18 @@ export async function sealKeyV2With(
 /**
  * Seals a key to a recipient's ECDH P-256 and ML-KEM-768 public keys
  * together (Seal 2, hybrid post-quantum), for the same purposes as
- * `sealKey`. Output: `u8 2, 65-byte ephemeral public key, 1088-byte
+ * `sealKey` and the identity's ML-DSA-65 seed (`identity-pq-key`), which
+ * only Seal 2 carries. Output: `u8 2, 65-byte ephemeral public key, 1088-byte
  * ML-KEM ciphertext, 12-byte IV, ciphertext+tag`. The secret stays
  * confidential while either ECDH P-256 or ML-KEM-768 is unbroken.
  */
 export async function sealKeyV2(
   recipient: SealV2PublicKeys,
   secret: Uint8Array,
-  context: SealContext
+  context: SealV2Context
 ): Promise<Bytes> {
   context = snapshotContext(context);
-  checkSealContext(context);
+  checkSealV2Context(context);
   // Copy caller bytes before the first await (see `snapshotBytes`).
   const keys = snapshotSealV2PublicKeys(recipient);
   const secretBytes = snapshotBytes(secret, 'Secret', MAX_PRIVATE_KEY_BYTES);
@@ -249,11 +250,11 @@ function readSealV2Version(bytes: Uint8Array): void {
 export async function openSealedKeyV2(
   recipient: SealV2Recipient,
   sealed: Uint8Array,
-  context: SealContext
+  context: SealV2Context
 ): Promise<Bytes> {
   context = snapshotContext(context);
   const aadContext = encodeWrapContext(context);
-  checkSealContext(context);
+  checkSealV2Context(context);
   sealed = snapshotBytes(
     sealed,
     'Sealed key',

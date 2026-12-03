@@ -12,12 +12,18 @@ export { E2eeError, isE2eeError, type E2eeErrorCode } from './errors';
 export {
   ecdhDeriveBits,
   ecdsaSign,
+  externalDecapsulate,
+  externalMlDsaSign,
   isAgreementPrivateKey,
   isExternalAgreementKey,
+  isExternalDecapsulationKey,
+  isExternalMlDsaSigningKey,
   isExternalSigningKey,
   isSigningPrivateKey,
   type AgreementPrivateKey,
   type ExternalAgreementKey,
+  type ExternalDecapsulationKey,
+  type ExternalMlDsaSigningKey,
   type ExternalSigningKey,
   type SigningPrivateKey
 } from './external-keys';

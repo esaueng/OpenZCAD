@@ -6,8 +6,16 @@ import {
   ecdsaSign,
   encryptProjectEnvelope,
   exportPublicKey,
+  externalDecapsulate,
+  externalMlDsaSign,
   generateEncryptionKeyPair,
   generateSigningKeyPair,
+  isAgreementPrivateKey,
+  isExternalAgreementKey,
+  isExternalDecapsulationKey,
+  isExternalMlDsaSigningKey,
+  isExternalSigningKey,
+  isSigningPrivateKey,
   openSealedKey,
   publicKeyHash,
   sealKey,
@@ -17,6 +25,8 @@ import {
   verifyProjectEnvelopeSignature,
   type E2eeErrorCode,
   type ExternalAgreementKey,
+  type ExternalDecapsulationKey,
+  type ExternalMlDsaSigningKey,
   type ExternalSigningKey
 } from './index';
 import { patternBytes } from './test-support';
@@ -244,6 +254,202 @@ describe('device keys held outside WebCrypto', () => {
           key as unknown as ExternalAgreementKey,
           ecdh.publicKey,
           await exportPublicKey(ecdh.publicKey)
+        ),
+        'invalid-argument'
+      );
+    }
+  });
+});
+
+describe('post-quantum device keys held outside script', () => {
+  function hostDecapsulation(
+    secret: Uint8Array = patternBytes(32, 9)
+  ): ExternalDecapsulationKey & {
+    decapsulate: ReturnType<typeof vi.fn>;
+  } {
+    return {
+      external: 'ml-kem-768',
+      decapsulate: vi.fn(async () => secret as Uint8Array<ArrayBuffer>)
+    };
+  }
+
+  function hostMlDsa(
+    signature: Uint8Array = patternBytes(3309, 3)
+  ): ExternalMlDsaSigningKey & { sign: ReturnType<typeof vi.fn> } {
+    return {
+      external: 'ml-dsa-65',
+      sign: vi.fn(async () => signature as Uint8Array<ArrayBuffer>)
+    };
+  }
+
+  it('tells each external key form apart', async () => {
+    const decapsulation = hostDecapsulation();
+    const mlDsa = hostMlDsa();
+    expect(isExternalDecapsulationKey(decapsulation)).toBe(true);
+    expect(isExternalMlDsaSigningKey(mlDsa)).toBe(true);
+    for (const key of [mlDsa, null, undefined, {}, 'ml-kem-768']) {
+      expect(isExternalDecapsulationKey(key)).toBe(false);
+    }
+    for (const key of [decapsulation, null, undefined, {}, 'ml-dsa-65']) {
+      expect(isExternalMlDsaSigningKey(key)).toBe(false);
+    }
+    expect(isExternalDecapsulationKey({ external: 'ml-kem-768' })).toBe(false);
+    expect(
+      isExternalMlDsaSigningKey({ external: 'ml-dsa-65', sign: 'no' })
+    ).toBe(false);
+    // Neither post-quantum key passes for a P-256 key, nor the reverse.
+    for (const key of [decapsulation, mlDsa]) {
+      expect(isExternalSigningKey(key)).toBe(false);
+      expect(isExternalAgreementKey(key)).toBe(false);
+      expect(isSigningPrivateKey(key)).toBe(false);
+      expect(isAgreementPrivateKey(key)).toBe(false);
+    }
+    const ecdh = await generateEncryptionKeyPair(false);
+    for (const key of [
+      hostAgreement(ecdh.privateKey),
+      { external: 'ecdsa-p256-sha256', sign: async () => new Uint8Array(64) },
+      ecdh.privateKey
+    ]) {
+      expect(isExternalDecapsulationKey(key)).toBe(false);
+      expect(isExternalMlDsaSigningKey(key)).toBe(false);
+    }
+  });
+
+  it('hands the host a copy of the ciphertext and returns a copy of its secret', async () => {
+    const secret = patternBytes(32, 9);
+    const key = hostDecapsulation(secret);
+    const ciphertext = patternBytes(1088, 5);
+    const result = await externalDecapsulate(key, ciphertext);
+    expect(result).toEqual(secret);
+    expect(result).not.toBe(secret);
+    expect(key.decapsulate).toHaveBeenCalledOnce();
+    const passed = key.decapsulate.mock.calls[0]![0] as Uint8Array;
+    expect(passed).toEqual(ciphertext);
+    expect(passed).not.toBe(ciphertext);
+  });
+
+  it('refuses malformed ciphertexts, keys and host secrets', async () => {
+    for (const ciphertext of [
+      new Uint8Array(0),
+      new Uint8Array(1087),
+      new Uint8Array(1089),
+      Array.from(new Uint8Array(1088))
+    ]) {
+      const key = hostDecapsulation();
+      await rejectsWith(
+        externalDecapsulate(key, ciphertext as Uint8Array<ArrayBuffer>),
+        'invalid-argument'
+      );
+      expect(key.decapsulate).not.toHaveBeenCalled();
+    }
+    const ciphertext = new Uint8Array(1088);
+    for (const secret of [new Uint8Array(31), new Uint8Array(33)]) {
+      await rejectsWith(
+        externalDecapsulate(hostDecapsulation(secret), ciphertext),
+        'invalid-argument'
+      );
+    }
+    await rejectsWith(
+      externalDecapsulate(
+        {
+          external: 'ml-kem-768',
+          decapsulate: async () =>
+            Array.from(new Uint8Array(32)) as unknown as Uint8Array<ArrayBuffer>
+        },
+        ciphertext
+      ),
+      'invalid-argument'
+    );
+    await rejectsWith(
+      externalDecapsulate(
+        {
+          external: 'ml-kem-768',
+          decapsulate: async () => {
+            throw new Error('Keychain locked');
+          }
+        },
+        ciphertext
+      ),
+      'invalid-argument'
+    );
+    for (const key of [null, {}, hostMlDsa()]) {
+      await rejectsWith(
+        externalDecapsulate(
+          key as unknown as ExternalDecapsulationKey,
+          ciphertext
+        ),
+        'invalid-argument'
+      );
+    }
+  });
+
+  it('signs through the host with a context of at most 255 bytes', async () => {
+    const signature = patternBytes(3309, 3);
+    const message = patternBytes(40, 1);
+    for (const context of [new Uint8Array(0), patternBytes(255, 2)]) {
+      const key = hostMlDsa(signature);
+      const result = await externalMlDsaSign(key, message, context);
+      expect(result).toEqual(signature);
+      expect(result).not.toBe(signature);
+      const [passedMessage, passedContext] = key.sign.mock.calls[0]! as [
+        Uint8Array,
+        Uint8Array
+      ];
+      expect(passedMessage).toEqual(message);
+      expect(passedMessage).not.toBe(message);
+      expect(passedContext).toEqual(context);
+      expect(passedContext).not.toBe(context);
+    }
+  });
+
+  it('refuses long contexts, wrong keys and malformed host signatures', async () => {
+    const message = patternBytes(40, 1);
+    for (const [msg, context] of [
+      [message, new Uint8Array(256)],
+      [message, 'OpenZCAD E2EE hybrid'],
+      ['message', new Uint8Array(0)]
+    ] as const) {
+      const key = hostMlDsa();
+      await rejectsWith(
+        externalMlDsaSign(
+          key,
+          msg as Uint8Array<ArrayBuffer>,
+          context as Uint8Array<ArrayBuffer>
+        ),
+        'invalid-argument'
+      );
+      expect(key.sign).not.toHaveBeenCalled();
+    }
+    const context = new Uint8Array(0);
+    for (const signature of [new Uint8Array(3308), new Uint8Array(3310)]) {
+      await rejectsWith(
+        externalMlDsaSign(hostMlDsa(signature), message, context),
+        'invalid-argument'
+      );
+    }
+    await rejectsWith(
+      externalMlDsaSign(
+        {
+          external: 'ml-dsa-65',
+          sign: async () => {
+            throw new Error('Keychain locked');
+          }
+        },
+        message,
+        context
+      ),
+      'invalid-argument'
+    );
+    for (const key of [
+      null,
+      { external: 'ecdsa-p256-sha256', sign: async () => new Uint8Array(64) },
+      hostDecapsulation()
+    ]) {
+      await rejectsWith(
+        externalMlDsaSign(
+          key as unknown as ExternalMlDsaSigningKey,
+          message,
+          context
         ),
         'invalid-argument'
       );
