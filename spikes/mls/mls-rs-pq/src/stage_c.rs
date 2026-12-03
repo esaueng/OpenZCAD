@@ -855,6 +855,8 @@ async fn size_scenario(hooks: &Hooks, report: &mut Report, project_id: &[u8], le
     // GroupInfo for external commits, and a rejoin external Commit.
     let gi = g(&mut devs[0])?.group_info_message_allowing_ext_commit(true).await.map_err(s)?;
     report.sizes.insert("group_info_with_external_pub".into(), size(&gi));
+    let gi_bare = g(&mut devs[0])?.group_info_message_allowing_ext_commit(false).await.map_err(s)?;
+    report.sizes.insert("group_info_without_tree".into(), size(&gi_bare));
     let old_index = g(&mut devs[2])?.current_member_index();
     let rejoin = device!(users[2].as_str(), uuid_like("device-", 2).as_str(), dir, true, true);
     let t = hooks.now();

@@ -89,3 +89,9 @@ Every case met its expectation: Node 24 30/30 on mls-rs 0.56.0 and 0.58.0,
 (HeadlessChrome 156) and WebKit (27.2) on 0.56.0 and 0.58.0. Sizes agree
 across hosts to within about 30 bytes (ECDSA signature encodings vary in
 length). ADR-024's stage (c) section records the outcomes.
+
+**Follow-up (2026-12-03).** `sizes-pq-50-v2cert-notree` and
+`sizes-pq-100-v2cert-notree` measure the size approach the owner chose
+(version 2 leaf certification, ratchet tree outside the Welcome), and every
+size case now also reports `group_info_without_tree`. Raw JSON:
+`../results/stage-c/node-mls-rs-pq-sizes.json` (Node, `--only sizes`).

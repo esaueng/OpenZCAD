@@ -178,7 +178,9 @@ export const SIZE_CASES = [
   [CLASSICAL, 50, 0, true, ''],
   [PQ, 50, 73, true, '-v2cert'],
   [PQ, 50, 0, false, '-notree'],
+  [PQ, 50, 73, false, '-v2cert-notree'],
   [PQ, 100, 0, true, ''],
+  [PQ, 100, 73, false, '-v2cert-notree'],
   [CLASSICAL, 100, 0, true, '']
 ].map(([suite, leaves, cert, tree, tag]) => ({
   id: `sizes-${suite === PQ ? 'pq' : 'classical'}-${leaves}${tag}`,
