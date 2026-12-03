@@ -103,6 +103,7 @@ import {
   wrapKey,
   wrapKeyWith,
   type SealContext,
+  type SealV2Context,
   type WrapContext
 } from './wrap';
 
@@ -1080,6 +1081,253 @@ describe('contacts entry v1 vector', () => {
     await expect(
       verifyContactsList(identity.publicKey, [{ entry, signature }])
     ).rejects.toMatchObject({ code: 'chain-broken' });
+  });
+});
+
+// The contacts entry v1 vector above, as a post-floor entry would carry it.
+const CONTACTS_VECTOR_ENTRY =
+  '4f5a4b010000000120a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf0b757365725f766563746f7200000199c82cc002010c757365725f636f6e746163747c48bdb0d12667c8d36fb0be229cbe23adfe9cc429f0b4820d16b8a5f84c700b00000000204a3f11c0f7482a9b193bf696dbec5190b6c5820766dbd7ec21955df10b14e8';
+// A recorded ECDSA half by the fixed identity key over
+// label "v2 contacts list hybrid signature" | entry.
+const CONTACTS_HYBRID_ECDSA_RS =
+  '4f1495347da6f8228fcf5ec6fdc7cc862355f8012359709adb3cfd1e3f741ef26465fe4ab67afc76149f864d6ec90038f062239d1aa05a8090c85d2ca7007746';
+
+describe('hybrid contacts entry vector', () => {
+  const ENTRY = fromHex(CONTACTS_VECTOR_ENTRY);
+  const ML_DSA_SEED = patternBytes(32, 0x90);
+  const ML_DSA_RANDOMNESS = patternBytes(32, 0xb0);
+  const MESSAGE = concatBytes(
+    utf8('OpenZCAD E2EE v2 contacts list hybrid signature'),
+    ENTRY
+  );
+
+  async function vector() {
+    const identity = await importFixedPair(TEST_IDENTITY_JWK, 'ECDSA');
+    const mlDsaPublicKey = await mlDsa65PublicKey(ML_DSA_SEED);
+    const recorded: ExternalSigningKey = {
+      external: 'ecdsa-p256-sha256',
+      sign: async (message) => {
+        expect(message).toEqual(MESSAGE);
+        return fromHex(CONTACTS_HYBRID_ECDSA_RS);
+      }
+    };
+    const signature = await signHybridWith(
+      'contacts list',
+      ENTRY,
+      { ecdsaPrivateKey: recorded, mlDsaSeed: ML_DSA_SEED },
+      queuedRandom(ML_DSA_RANDOMNESS)
+    );
+    return { identity, mlDsaPublicKey, signature };
+  }
+
+  it('keeps the entry bytes and hash, and signs them with the identity pair', async () => {
+    const { identity, mlDsaPublicKey, signature } = await vector();
+    // The entry is unchanged by the floor: same version, bytes and hash.
+    expect(decodeContactsEntry(ENTRY).sequence).toBe(1);
+    expect(toHex(await contactsEntryHash(ENTRY))).toBe(
+      'ae661f9ec22df754dfdd8cb254504a200bd1f3c626fde6f7386bbffee41d72c3'
+    );
+    expect(toHex(signature.subarray(0, 65))).toBe(
+      '02' + CONTACTS_HYBRID_ECDSA_RS
+    );
+    expect(toHex(await sha256(signature))).toMatchInlineSnapshot(
+      `"e2246934eb41169f4d5f58c547a0d77292b64ea144725ad0bf70d84a2ce3d9aa"`
+    );
+    expect(
+      await verifyHybrid('contacts list', ENTRY, signature, {
+        ecdsaPublicKey: identity.publicKey,
+        mlDsaPublicKey
+      })
+    ).toBe(true);
+    // Not a sealed-contacts-list or device-list signature.
+    expect(
+      await verifyHybrid('sealed contacts list', ENTRY, signature, {
+        ecdsaPublicKey: identity.publicKey,
+        mlDsaPublicKey
+      })
+    ).toBe(false);
+  });
+
+  it('verifies with raw WebCrypto and FIPS 204 ML-DSA following the specification', async () => {
+    const { identity, mlDsaPublicKey, signature } = await vector();
+    expect(signature[0]).toBe(2);
+    expect(
+      await subtle.verify(
+        { name: 'ECDSA', hash: 'SHA-256' },
+        identity.publicKey,
+        signature.subarray(1, 65),
+        MESSAGE
+      )
+    ).toBe(true);
+    const context = utf8('OpenZCAD E2EE hybrid');
+    expect(
+      ml_dsa65.verify(signature.subarray(65), MESSAGE, mlDsaPublicKey, {
+        context
+      })
+    ).toBe(true);
+    expect(signature.subarray(65)).toEqual(
+      ml_dsa65.sign(MESSAGE, ml_dsa65.keygen(ML_DSA_SEED).secretKey, {
+        context,
+        extraEntropy: ML_DSA_RANDOMNESS
+      })
+    );
+  });
+});
+
+describe('stage (b) wrap context vectors', () => {
+  const hex = (fill: number) => toHex(patternBytes(32, fill));
+  const PQ_CONTEXT: SealV2Context = {
+    purpose: 'identity-pq-key',
+    userId: 'usr_1',
+    method: 'recovery-key',
+    unlockId: 'rk_1'
+  };
+  const TARGET_V2_CONTEXT: WrapContext = {
+    purpose: 'unlock-target-key',
+    version: 2,
+    userId: 'usr_1',
+    method: 'passkey-prf',
+    unlockId: 'cred_1',
+    identityKeyHash: hex(0x10),
+    identityMlDsaKeyHash: hex(0x30),
+    floorEntryHash: hex(0x50)
+  };
+
+  it('encodes the identity-pq-key and unlock-target-key version 2 contexts canonically', () => {
+    // Computed from the documented layout (Python), not from this code.
+    expect(toHex(encodeWrapContext(PQ_CONTEXT))).toBe(
+      '066d6574686f6401000c7265636f766572792d6b657907707572706f736501000f6964656e746974792d70712d6b657908756e6c6f636b4964010004726b5f31067573657249640100057573725f31'
+    );
+    expect(toHex(encodeWrapContext(TARGET_V2_CONTEXT))).toBe(
+      '0e666c6f6f72456e74727948617368010040353035313532353335343535353635373538353935613562356335643565356636303631363236333634363536363637363836393661366236633664366536660f6964656e746974794b65794861736801004031303131313231333134313531363137313831393161316231633164316531663230323132323233323432353236323732383239326132623263326432653266146964656e746974794d6c4473614b65794861736801004033303331333233333334333533363337333833393361336233633364336533663430343134323433343434353436343734383439346134623463346434653466066d6574686f6401000b706173736b65792d70726607707572706f7365010011756e6c6f636b2d7461726765742d6b657908756e6c6f636b4964010006637265645f31067573657249640100057573725f310776657273696f6e020000000000000002'
+    );
+  });
+
+  it('produces the fixed unlock-target-key version 2 wrap and opens it with raw WebCrypto', async () => {
+    // 64-byte ML-KEM seed, then the PKCS #8 bytes (a stand-in here).
+    const secret = concatBytes(patternBytes(64, 0x80), patternBytes(40, 0x01));
+    const wrapped = await wrapKeyWith(
+      KEK,
+      secret,
+      TARGET_V2_CONTEXT,
+      queuedRandom(patternBytes(12, 0xc0))
+    );
+    expect(toHex(wrapped)).toMatchInlineSnapshot(
+      `"01c0c1c2c3c4c5c6c7c8c9cacb9346f4854eee1f9c76b3289cf2841f8d4e2d70a0b81db8691b3baab90a2449c5c72e9f8f97492659e4b0e51463d1b6f7b6a3e1b1e71e6d12c395bf594058f1d0929bc2ea4168c77a517167e95ca4a921bbd277c2b2d2eafff1b0266aad23597df6ca4dfb7139f76f442965119a956c89eeaaec5df1ca984c"`
+    );
+    // Wrap 1: KEK = HKDF-SHA256(parent, empty salt, label), AAD u8 1 | context.
+    const base = await subtle.importKey('raw', KEK, 'HKDF', false, [
+      'deriveKey'
+    ]);
+    const kek = await subtle.deriveKey(
+      {
+        name: 'HKDF',
+        hash: 'SHA-256',
+        salt: new Uint8Array(),
+        info: utf8('OpenZCAD E2EE v1 wrap unlock-target-key')
+      },
+      base,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['decrypt']
+    );
+    const opened = await subtle.decrypt(
+      {
+        name: 'AES-GCM',
+        iv: wrapped.subarray(1, 13),
+        additionalData: concatBytes(
+          Uint8Array.of(1),
+          encodeWrapContext(TARGET_V2_CONTEXT)
+        )
+      },
+      kek,
+      wrapped.subarray(13)
+    );
+    expect(new Uint8Array(opened)).toEqual(secret);
+  });
+
+  it('produces the fixed Seal 2 of an identity ML-DSA seed', async () => {
+    const recipient = await importFixedPair(TEST_RECIPIENT_JWK, 'ECDH');
+    const ephemeral = await importFixedPair(TEST_EPHEMERAL_JWK, 'ECDH');
+    const mlKemSeed = patternBytes(64, 0x80);
+    const mlKemPublicKey = await mlKem768PublicKey(mlKemSeed);
+    const identitySeed = patternBytes(32, 0x90);
+    const sealed = await sealKeyV2With(
+      { ecdhPublicKey: recipient.publicKey, mlKemPublicKey },
+      identitySeed,
+      PQ_CONTEXT,
+      ephemeral,
+      queuedRandom(patternBytes(32, 0xe0), patternBytes(12, 0xd0))
+    );
+    expect(sealed.byteLength).toBe(1 + 65 + 1088 + 12 + 32 + 16);
+    expect(toHex(await sha256(sealed))).toMatchInlineSnapshot(
+      `"b5b596a508b3ba865813fc356566af80f6649ae1be1ff97da4bea66dd14a1a03"`
+    );
+    expect(
+      await openSealedKeyV2(
+        {
+          ecdhPrivateKey: recipient.privateKey,
+          ecdhPublicKey: recipient.publicKey,
+          mlKemSeed,
+          mlKemPublicKey
+        },
+        sealed,
+        PQ_CONTEXT
+      )
+    ).toEqual(identitySeed);
+    // KEK info `v2 seal identity-pq-key`, from raw WebCrypto and FIPS 203.
+    const ephemeralRaw = sealed.subarray(1, 66);
+    const kemCiphertext = sealed.subarray(66, 1154);
+    const ecdhSecret = new Uint8Array(
+      await subtle.deriveBits(
+        { name: 'ECDH', public: ephemeral.publicKey },
+        recipient.privateKey,
+        256
+      )
+    );
+    const mlKemSecret = ml_kem768.decapsulate(
+      kemCiphertext,
+      ml_kem768.keygen(mlKemSeed).secretKey
+    );
+    const base = await subtle.importKey(
+      'raw',
+      concatBytes(ecdhSecret, mlKemSecret),
+      'HKDF',
+      false,
+      ['deriveKey']
+    );
+    const kek = await subtle.deriveKey(
+      {
+        name: 'HKDF',
+        hash: 'SHA-256',
+        salt: concatBytes(
+          ephemeralRaw,
+          new Uint8Array(await subtle.exportKey('raw', recipient.publicKey)),
+          await sha256(mlKemPublicKey),
+          kemCiphertext
+        ),
+        info: utf8('OpenZCAD E2EE v2 seal identity-pq-key')
+      },
+      base,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['decrypt']
+    );
+    const opened = await subtle.decrypt(
+      {
+        name: 'AES-GCM',
+        iv: sealed.subarray(1154, 1166),
+        additionalData: concatBytes(
+          Uint8Array.of(2),
+          ephemeralRaw,
+          kemCiphertext,
+          encodeWrapContext(PQ_CONTEXT)
+        )
+      },
+      kek,
+      sealed.subarray(1166)
+    );
+    expect(new Uint8Array(opened)).toEqual(identitySeed);
   });
 });
 
