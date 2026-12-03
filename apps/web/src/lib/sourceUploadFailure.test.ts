@@ -78,6 +78,29 @@ describe('sourceUploadFailureReason', () => {
     ).toBe('the account refused it (400)');
   });
 
+  it('does not show a proxy’s one-line plain-text body either', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response('Request Entity Too Large', {
+            status: 413,
+            headers: { 'content-type': 'text/plain' }
+          })
+      )
+    );
+    const error = await api
+      .uploadArtifactPart('us_proxy', 'mp_1', 1, new Blob(['x']), {
+        projectId: 'proj_proxy',
+        payload: 'plaintext'
+      })
+      .catch((caught: unknown) => caught);
+    vi.unstubAllGlobals();
+    expect(sourceUploadFailureReason(error)).toBe(
+      'the account refused it (413)'
+    );
+  });
+
   it('names an expired upload session and a lost desktop connection', () => {
     expect(
       sourceUploadFailureReason(

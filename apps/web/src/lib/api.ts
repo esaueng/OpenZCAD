@@ -320,7 +320,9 @@ async function apiErrorFromResponse(
     }
     details = payload;
   } catch {
-    // Plain-text responses remain useful as-is.
+    // Plain-text responses remain useful as-is, but are marked: a proxy's
+    // page or trace is not worded for a person (`sourceUploadFailure.ts`).
+    if (text) details = { unstructuredBody: true };
   }
   return new ApiError(
     response.status,

@@ -104,7 +104,10 @@ function refusalOf(error: unknown): {
         : null,
     message: message || null,
     structured:
-      bodyError !== null || code !== null || !looksRaw(rawMessage, error)
+      bodyError !== null ||
+      code !== null ||
+      // `apiErrorFromResponse` marks a response body that was not JSON.
+      (details?.unstructuredBody !== true && !looksRaw(rawMessage, error))
   };
 }
 

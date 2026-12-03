@@ -6610,10 +6610,14 @@ export class D1R2PersistenceService implements PersistenceService {
     const session = await this.requireUploadSession(userId, uploadSessionId);
     if (
       (session.singlePart && !allowSingle) ||
-      session.reservationState !== 'uploading' ||
       session.multipartUploadId !== uploadId
     ) {
       throw new UploadSessionExpiredError('Multipart upload was not found.');
+    }
+    // Not coded as gone: a completion that fails before the object commits
+    // returns this same upload to `uploading`, so a retried part can land.
+    if (session.reservationState !== 'uploading') {
+      throw new ArtifactStorageError('Multipart upload was not found.');
     }
     if (
       !Number.isInteger(partNumber) ||
@@ -6747,12 +6751,16 @@ export class D1R2PersistenceService implements PersistenceService {
     let session = await this.requireUploadSession(userId, uploadSessionId);
     if (
       (session.singlePart && !allowSingle) ||
-      session.multipartUploadId !== request.uploadId ||
+      session.multipartUploadId !== request.uploadId
+    ) {
+      throw new UploadSessionExpiredError('Multipart upload was not found.');
+    }
+    if (
       !['uploading', 'completing', 'completed'].includes(
         session.reservationState
       )
     ) {
-      throw new UploadSessionExpiredError('Multipart upload was not found.');
+      throw new ArtifactStorageError('Multipart upload was not found.');
     }
     let frozeCompletion = false;
     if (session.reservationState === 'uploading') {
