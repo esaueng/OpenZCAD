@@ -340,8 +340,21 @@ describe('announcing a device’s post-quantum keys (stage a)', () => {
 
   it('waits for a Worker with the route, and announces nothing for a switched account or an uncertified device', async () => {
     const { ctx, account } = await certifiedAccount();
-    // Today's Worker has no announcement route: try again on a later start.
-    const outcome = await ensurePqDeviceKeys(ctx, account, { switched: false });
+    // A Worker without the route (an older deployment answering 404, as a
+    // stub here so the shipped Worker's own route never changes the
+    // case): try again on a later start.
+    const outcome = await ensurePqDeviceKeys(
+      {
+        ...ctx,
+        api: {
+          publishPqKeyAnnouncement: async () => {
+            throw new E2eeApiError(404, 'Not found');
+          }
+        }
+      },
+      account,
+      { switched: false }
+    );
     expect(outcome.kind).toBe('unavailable');
     if (outcome.kind !== 'unavailable') throw new Error('unavailable');
     expect(outcome.record.announcedFor).toBeNull();
