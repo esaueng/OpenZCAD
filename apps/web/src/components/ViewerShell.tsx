@@ -1276,7 +1276,12 @@ export function ViewerShell({
           {/* How you look at the model: icon instruments down the right edge,
               under the top islands. They never change with the selection. */}
           {!viewMode && (
-            <div className="instrument-rail" ref={instrumentRailRef}>
+            <div
+              className="instrument-rail"
+              ref={instrumentRailRef}
+              // Its help opens toward the stage, never over the panels.
+              data-tooltip-side="left"
+            >
               {viewerToolbar}
               {railExtras}
               {/* The sketch snap and grid spacing: one quiet readout over
