@@ -67,6 +67,7 @@ import {
 import {
   ArtifactQuotaError,
   ArtifactStorageError,
+  UploadSessionExpiredError,
   ProjectFormatUnsupportedError,
   ProjectNotFoundError
 } from '@openzcad/persistence';
@@ -310,7 +311,13 @@ function refusalOf(error: unknown): Response | null {
   }
   if (error instanceof ArtifactStorageError) {
     return json(
-      { error: error.message, code: 'ARTIFACT_STORAGE_UNAVAILABLE' },
+      {
+        error: error.message,
+        code:
+          error instanceof UploadSessionExpiredError
+            ? error.code
+            : 'ARTIFACT_STORAGE_UNAVAILABLE'
+      },
       503
     );
   }

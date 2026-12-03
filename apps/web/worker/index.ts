@@ -113,6 +113,7 @@ import {
 import {
   ArtifactQuotaError,
   ArtifactStorageError,
+  UploadSessionExpiredError,
   assertPlaintextProject,
   assertShareableProject,
   DocumentTooLargeError,
@@ -4028,7 +4029,15 @@ async function dispatchApiRequest(
       );
     }
     if (error instanceof ArtifactStorageError) {
-      return json({ error: error.message }, 503);
+      return json(
+        {
+          error: error.message,
+          ...(error instanceof UploadSessionExpiredError
+            ? { code: error.code }
+            : {})
+        },
+        503
+      );
     }
     if (error instanceof ProjectObjectStorageError) {
       console.error(

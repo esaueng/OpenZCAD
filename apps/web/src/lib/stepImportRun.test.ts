@@ -296,6 +296,18 @@ describe('IGES import naming (#2103, #2380)', () => {
     ).toBe(
       'Imported 2 editable STEP bodies from Frame.step: exact bodies rebuilt (cloud archive unavailable; source saved locally).'
     );
+    // The account's reason, when it gave one: a full allowance needs space
+    // freed, not another try.
+    expect(
+      importSuccessMessage({
+        fileName: 'Frame.step',
+        archived: false,
+        bodies: 2,
+        archiveFailure: 'your account storage is full (100 MB allowance)'
+      })
+    ).toBe(
+      'Imported 2 editable STEP bodies from Frame.step: exact bodies rebuilt, source saved locally only (cloud archive failed: your account storage is full (100 MB allowance)).'
+    );
     expect(
       importSuccessMessage({
         fileName: 'Mixed.IGES',

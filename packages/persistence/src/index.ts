@@ -432,6 +432,22 @@ export class ArtifactStorageError extends Error {
 }
 
 /**
+ * The upload session a part or completion names is gone or past its expiry.
+ * Still a 503 storage refusal on the wire, but with its own code: no retry of
+ * the same request can succeed, so the uploader stops instead of re-sending
+ * the part (`sourceUploadFailure.ts`).
+ */
+export const UPLOAD_SESSION_EXPIRED_CODE = 'UPLOAD_SESSION_EXPIRED';
+
+export class UploadSessionExpiredError extends ArtifactStorageError {
+  readonly code = UPLOAD_SESSION_EXPIRED_CODE;
+  constructor(message = 'Upload session was not found or expired.') {
+    super(message);
+    this.name = 'UploadSessionExpiredError';
+  }
+}
+
+/**
  * A file would take the account over its one storage allowance (files and
  * projects share it). Waiting changes nothing — the remedy is deleting files
  * or projects, so the limit travels with the error for the client to name.
@@ -2373,7 +2389,7 @@ export class InMemoryPersistenceService implements PersistenceService {
   ): Promise<void> {
     const upload = this.uploads.get(uploadSessionId);
     if (!upload) {
-      throw new ArtifactStorageError('Upload session was not found.');
+      throw new UploadSessionExpiredError('Upload session was not found.');
     }
     const access = await this.requireProjectEdit(userId, upload.projectId);
     this.assertArtifactQuota(access.ownerUserId, body.byteLength);
@@ -2387,7 +2403,7 @@ export class InMemoryPersistenceService implements PersistenceService {
   ): Promise<CreateMultipartUploadResponse> {
     const upload = this.uploads.get(uploadSessionId);
     if (!upload) {
-      throw new ArtifactStorageError('Upload session was not found.');
+      throw new UploadSessionExpiredError('Upload session was not found.');
     }
     await this.requireProjectEdit(userId, upload.projectId);
     this.assertMeshUploadNotDiscarded(upload);
@@ -2419,7 +2435,7 @@ export class InMemoryPersistenceService implements PersistenceService {
     const upload = this.uploads.get(uploadSessionId);
     const parts = this.multipartParts.get(`${uploadSessionId}:${uploadId}`);
     if (!upload || !parts) {
-      throw new ArtifactStorageError('Multipart upload was not found.');
+      throw new UploadSessionExpiredError('Multipart upload was not found.');
     }
     if (
       !Number.isInteger(partNumber) ||
@@ -2465,7 +2481,7 @@ export class InMemoryPersistenceService implements PersistenceService {
         this.completedMultipartUploads.get(uploadSessionId) !==
           request.uploadId)
     ) {
-      throw new ArtifactStorageError('Multipart upload was not found.');
+      throw new UploadSessionExpiredError('Multipart upload was not found.');
     }
     await this.requireProjectEdit(userId, upload.projectId);
     this.assertMeshUploadNotDiscarded(upload);
