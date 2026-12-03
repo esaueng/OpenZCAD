@@ -971,16 +971,17 @@ describe('device approval with post-quantum keys', () => {
     if (step.step !== 'waiting') throw new Error('waiting');
     seen(marker);
     const head = headOf(approver.srv);
-    await flowError(
+    // The server's list does not extend the floor this browser saw: the
+    // approver reads it as a downgrade and never approves classically.
+    await expect(
       approveDevice(
         approver.laptop,
         approver.account,
         await onlyApproval(approver.laptop),
         { kind: 'scan', code: step.scanCode },
         approver.recovery.secret
-      ),
-      'invalid-request'
-    );
+      )
+    ).rejects.toBeInstanceOf(PqDowngradeError);
     expect(headOf(approver.srv)).toBe(head);
   });
 

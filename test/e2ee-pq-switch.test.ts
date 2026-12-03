@@ -44,12 +44,15 @@ import { admitDevelopmentE2eeWrite } from '../apps/web/worker/e2eeWriteAuthoriza
 import { handleE2eeRequest } from '../apps/web/worker/e2ee';
 import {
   addPasskey,
+  advanceApprovalAsNewDevice,
+  approveDevice,
   enrollWithPasskey,
   enrollWithRecoveryKey,
   isPqPendingDevice,
   loadEncryption,
   lockAccount,
   removePasskey,
+  requestApproval,
   setUpEncryption,
   type AccountView,
   type E2eeContext,
@@ -1886,69 +1889,66 @@ describe('a pending device returning after the switch (wave 4C)', () => {
   });
 });
 
-describe('reloading after the switch, through the page actions (#2618 item 1)', () => {
-  /**
-   * The laptop announces its own stored PQ keys (`ensurePqDeviceKeys`, as
-   * Settings does in passing), then switches through Settings' page
-   * actions: prepare over the real Worker's routes, then commit.
-   */
-  async function switchedByPage() {
-    const f = await fixture({ announce: false });
-    const laptop: E2eeContext = { ...f.laptop, pqKeys: memoryPqKeyStore() };
-    expect(
-      await ensurePqDeviceKeys(laptop, f.account, { switched: false })
-    ).toMatchObject({ kind: 'announced' });
-    // The same Worker and database, with encrypted projects on, as a
-    // deployment that offers the switch has them.
-    const DB = d1Database(f.srv.db);
-    const env = { DB, AUTH_MODE: 'development', ENVIRONMENT: 'development' };
-    const pageFetcher = async (
-      input: URL | RequestInfo,
-      init?: RequestInit
-    ) => {
-      const path =
-        typeof input === 'string'
-          ? input
-          : input instanceof URL
-            ? input.href
-            : input.url;
-      const session = { userId: USER };
-      if (!['GET', 'HEAD', 'OPTIONS'].includes(init?.method ?? 'GET'))
-        await admitDevelopmentE2eeWrite(DB, session);
-      return handleE2eeRequest(
-        new Request(`https://zcad.test${path}`, init),
-        env,
-        session,
-        true,
-        true,
-        undefined,
-        false,
-        false,
-        false,
-        false,
-        false,
-        f.srv.pqEnabled
-      );
-    };
-    const actions = pagePqSwitchActions(laptop, pageFetcher);
-    const prepared = await actions.prepare(
-      f.account,
-      new Uint8Array(f.recovery.secret),
-      { onProgress: () => {}, signal: new AbortController().signal }
+/**
+ * The laptop announces its own stored PQ keys (`ensurePqDeviceKeys`, as
+ * Settings does in passing), then switches through Settings' page
+ * actions: prepare over the real Worker's routes, then commit.
+ */
+async function switchedByPage() {
+  const f = await fixture({ announce: false });
+  const laptop: E2eeContext = { ...f.laptop, pqKeys: memoryPqKeyStore() };
+  expect(
+    await ensurePqDeviceKeys(laptop, f.account, { switched: false })
+  ).toMatchObject({ kind: 'announced' });
+  // The same Worker and database, with encrypted projects on, as a
+  // deployment that offers the switch has them.
+  const DB = d1Database(f.srv.db);
+  const env = { DB, AUTH_MODE: 'development', ENVIRONMENT: 'development' };
+  const pageFetcher = async (input: URL | RequestInfo, init?: RequestInit) => {
+    const path =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+    const session = { userId: USER };
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(init?.method ?? 'GET'))
+      await admitDevelopmentE2eeWrite(DB, session);
+    return handleE2eeRequest(
+      new Request(`https://zcad.test${path}`, init),
+      env,
+      session,
+      true,
+      true,
+      undefined,
+      false,
+      false,
+      false,
+      false,
+      false,
+      f.srv.pqEnabled
     );
-    const state = await actions.commit(f.account, prepared, {
-      credentials: [f.recoveryCredential(), f.keepCredential()],
-      recoveryTest: async () => f.recoveryCredential(),
-      acknowledgedNotCovered: false
-    });
-    const account = ready(state);
-    expect(isSwitchedList(account.list)).toBe(true);
-    expect(readPqAccountStatus(account, markers).devices).toEqual([
-      { deviceId: f.device.deviceId, postQuantum: true }
-    ]);
-    return { ...f, laptop, account };
-  }
+  };
+  const actions = pagePqSwitchActions(laptop, pageFetcher);
+  const prepared = await actions.prepare(
+    f.account,
+    new Uint8Array(f.recovery.secret),
+    { onProgress: () => {}, signal: new AbortController().signal }
+  );
+  const state = await actions.commit(f.account, prepared, {
+    credentials: [f.recoveryCredential(), f.keepCredential()],
+    recoveryTest: async () => f.recoveryCredential(),
+    acknowledgedNotCovered: false
+  });
+  const account = ready(state);
+  expect(isSwitchedList(account.list)).toBe(true);
+  expect(readPqAccountStatus(account, markers).devices).toEqual([
+    { deviceId: f.device.deviceId, postQuantum: true }
+  ]);
+  return { ...f, laptop, account };
+}
 
+describe('reloading after the switch, through the page actions (#2618 item 1)', () => {
   /** A new page on the same browser: nothing held in memory. */
   const reload = (ctx: E2eeContext) => {
     lockAccount(USER);
@@ -1985,6 +1985,51 @@ describe('reloading after the switch, through the page actions (#2618 item 1)', 
       )
     );
     expect(after.unlocked).toBe(true);
+  });
+});
+
+describe('a version 3 approval after a page switch (#2619 review 2)', () => {
+  it('approves a second browser through the page’s own post-quantum access', async () => {
+    const f = await switchedByPage();
+    expect(f.laptop.pqApproval).toBeUndefined();
+    // A second browser on the same account, with its own key stores and
+    // no post-quantum access injected either.
+    const phone: E2eeContext = {
+      ...f.laptop,
+      store: memoryDeviceStore(),
+      pqKeys: memoryPqKeyStore()
+    };
+    const asking = await requestApproval(phone, null, 'Phone');
+    if (asking.step !== 'waiting') throw new Error('waiting');
+    expect(asking.scanCode.startsWith('OZD2:')).toBe(true);
+    const laptop = ready(await loadEncryption(f.laptop));
+    expect(laptop.unlocked).toBe(true);
+    const { approvals } = await f.laptop.api.listApprovals();
+    expect(approvals).toHaveLength(1);
+    const approved = ready(
+      await approveDevice(
+        f.laptop,
+        laptop,
+        approvals[0]!,
+        { kind: 'scan', code: asking.scanCode },
+        new Uint8Array(f.recovery.secret)
+      )
+    );
+    const phoneDevice = (await phone.store.loadDevice(USER))!;
+    const own = (await phone.pqKeys!.loadKeys(USER))!;
+    const listed = approved.list.devices.find(
+      (d) => d.deviceId === phoneDevice.deviceId
+    ) as { pq?: { mlKemKeyHash: Uint8Array } | null } | undefined;
+    expect(toHex(listed!.pq!.mlKemKeyHash)).toBe(
+      toHex(await pqPublicKeyHash('ML-KEM-768', own.mlKemPublicKey))
+    );
+    // The phone verifies the version 3 grant and unlocks K₂ by Seal 2.
+    lockAccount(USER);
+    const done = await advanceApprovalAsNewDevice(phone);
+    expect(done.step).toBe('done');
+    const unlocked = ready(await loadEncryption(phone));
+    expect(unlocked.unlocked).toBe(true);
+    expect(unlocked.deviceStatus).toBe('certified');
   });
 });
 

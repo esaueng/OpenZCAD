@@ -15,13 +15,6 @@
  * Loaded by `accountKeys.ts` through a dynamic import only, like
  * `pqSwitch.ts`.
  */
-import {
-  deviceListEntryHash,
-  recoveryTarget,
-  toBase64Url,
-  toHex,
-  type UnlockTarget
-} from '@openzcad/crypto';
 import { isPqDeviceListEntry } from '@openzcad/crypto/post-quantum';
 import {
   EncryptionFlowError,
@@ -31,8 +24,7 @@ import {
   type EncryptionState,
   type UnlockAuthorization
 } from './accountKeys';
-import { HistoricalUnlock } from './historicalAccess';
-import { browserPasskeys } from './passkeys';
+import { appendHybridEntry, openCredentialPq } from './pqApprovalPage';
 import {
   hybridCertification,
   signHybridCertification
@@ -40,15 +32,10 @@ import {
 import { devicePqPublicKeys, getOrCreatePqDeviceKeys } from './pqDeviceKeys';
 import {
   isSwitchedList,
-  openHistoricalAccount,
-  openTargetIdentityPq,
   pqSwitchEnabled,
   PqSwitchError,
-  verifyAccountDeviceListPq,
-  type E2eePqDeviceListAppendRequest
+  type OpenedPqCredential
 } from './pqSwitch';
-
-const b64 = toBase64Url;
 
 /**
  * Unlocks this pending device with `authorization` and upgrades it in
@@ -79,75 +66,35 @@ export async function unlockPendingDevice(
       'The device changed in another tab. Refresh and try again.'
     );
   }
-  let target: UnlockTarget;
-  let secret: Uint8Array;
-  if (authorization === 'passkey') {
-    const selected = await (ctx.passkeys ?? browserPasskeys).get();
-    secret = selected.secret;
-    const found = list.unlockTargets.find(
-      (t) => t.kind === 'passkey' && t.targetId === selected.targetId
+  // Refused before any credential is asked for: the switch's rollout
+  // flag closed again after this account switched.
+  if (!(await pqSwitchEnabled(ctx.api))) {
+    throw new PqSwitchError(
+      'disabled',
+      'Post-quantum protection is not available for this account yet.'
     );
-    if (!found) {
-      secret.fill(0);
-      throw new EncryptionFlowError(
-        'wrong-passkey',
-        'That passkey is not certified for this identity. Use another passkey or your recovery key.'
-      );
-    }
-    target = found;
-  } else {
-    target = recoveryTarget(list);
-    secret = new Uint8Array(authorization);
   }
+  const opened = await openCredentialPq(ctx, account, authorization, {
+    historicalFallback: true
+  });
   try {
-    ctx.assertActive?.();
-    let opened;
-    try {
-      opened = await openTargetIdentityPq(ctx, account, target, secret);
-    } catch (error) {
-      if (
-        target.kind !== 'passkey' ||
-        !(error instanceof PqSwitchError) ||
-        error.code !== 'historical-only'
-      ) {
-        throw error;
-      }
-      ctx.assertActive?.();
-      throw new HistoricalUnlock(
-        await openHistoricalAccount(ctx, account, {
-          kind: 'passkey',
-          targetId: target.targetId,
-          secret
-        })
-      );
-    }
-    try {
-      return await upgradeInPlace(ctx, account, opened);
-    } finally {
-      opened.identityPkcs8.fill(0);
-      opened.identityMlDsaSeed.fill(0);
-      opened.accountKey.fill(0);
-    }
+    return await upgradeInPlace(ctx, account, opened);
   } finally {
-    secret.fill(0);
+    opened.identityPkcs8.fill(0);
+    opened.identityMlDsaSeed.fill(0);
+    opened.accountKey.fill(0);
   }
 }
 
 async function upgradeInPlace(
   ctx: E2eeContext,
   account: AccountView,
-  opened: Awaited<ReturnType<typeof openTargetIdentityPq>>
+  opened: OpenedPqCredential
 ): Promise<EncryptionState> {
   const list = account.list;
   const device = account.device!;
   if (!isSwitchedList(list) || !isPqDeviceListEntry(list.head)) {
     throw new PqSwitchError('not-switched', 'The head is not version 4.');
-  }
-  if (!(await pqSwitchEnabled(ctx.api))) {
-    throw new PqSwitchError(
-      'disabled',
-      'Post-quantum protection is not available for this account yet.'
-    );
   }
   const own = await getOrCreatePqDeviceKeys(ctx, device);
   const request = {
@@ -176,33 +123,12 @@ async function upgradeInPlace(
     },
     opened.accountKey
   );
-  ctx.assertActive?.();
-  const appended: E2eePqDeviceListAppendRequest = {
+  await appendHybridEntry(ctx, {
     generation: account.generation,
-    entry: b64(signed.entry),
-    signature: b64(signed.signature),
-    wraps: [
-      {
-        purpose: 'account-key',
-        targetId: device.deviceId,
-        wrapped: b64(wrapped)
-      }
-    ],
-    pqKeys: certification.records.map((record) => b64(record))
-  };
-  const response = await ctx.api.appendDeviceList(appended);
-  const accepted = await verifyAccountDeviceListPq(
-    ctx.userId,
-    response.current!,
-    { pin: list.pin }
-  );
-  const written = toHex(await deviceListEntryHash(signed.entry));
-  if (!accepted.entries.some((e) => toHex(e.hash) === written)) {
-    throw new EncryptionFlowError(
-      'key-mismatch',
-      'The server answered without the device-list entry just written.'
-    );
-  }
-  await ctx.store.savePin(ctx.userId, accepted);
+    signed,
+    wraps: [{ purpose: 'account-key', targetId: device.deviceId, wrapped }],
+    records: certification.records,
+    pin: list.pin
+  });
   return loadEncryption(ctx);
 }

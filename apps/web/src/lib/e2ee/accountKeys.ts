@@ -3524,13 +3524,7 @@ async function finishHybridApproval(
   pq: PqRequestKeys,
   guard: () => void
 ): Promise<EncryptionState> {
-  const access = ctx.pqApproval;
-  if (!access) {
-    throw new EncryptionFlowError(
-      'grant-invalid',
-      'This page cannot finish a post-quantum approval. Reload and try again.'
-    );
-  }
+  const access = await pqApprovalOf(ctx);
   const markers = pqFloorMarkers();
   const known = markers.load(ctx.userId);
   const { markerBytes, storedMarker, verifyHybridApprovalGrant } =
@@ -4172,6 +4166,18 @@ async function approveDeviceWith(
 }
 
 /**
+ * What a version 3 approval reads and writes of a switched account: the
+ * context's own (tests, other hosts), else this page's over the real
+ * Worker. Loads the post-quantum code.
+ */
+async function pqApprovalOf(ctx: E2eeContext): Promise<PqApprovalAccess> {
+  return (
+    ctx.pqApproval ??
+    (await import('./pqApprovalPage')).pagePqApprovalAccess(ctx)
+  );
+}
+
+/**
  * The approving account's list when it has switched (its PQ floor), else
  * null. Without the post-quantum access (the switch closed) an account this
  * device has seen switch is refused rather than approved classically.
@@ -4180,7 +4186,12 @@ async function switchedApproverList(
   ctx: E2eeContext
 ): Promise<VerifiedPqDeviceList | null> {
   const marker = pqFloorMarkers().load(ctx.userId);
-  const list = ctx.pqApproval ? await ctx.pqApproval.verifiedList() : null;
+  // Without a marker this browser has not seen the account switch: a
+  // classical approval loads no post-quantum code.
+  const list =
+    ctx.pqApproval || marker
+      ? await (await pqApprovalOf(ctx)).verifiedList()
+      : null;
   if (list?.floor) return list;
   if (marker) {
     throw new EncryptionFlowError(
@@ -4214,7 +4225,7 @@ async function approveHybridDevice(
     readonly assertComparison: () => void;
   }
 ): Promise<EncryptionState> {
-  const access = ctx.pqApproval!;
+  const access = await pqApprovalOf(ctx);
   const { device, assertComparison } = input;
   const pqApproval = await import('./pqDeviceApproval');
   const pqKeys = await import('./pqDeviceKeys');
