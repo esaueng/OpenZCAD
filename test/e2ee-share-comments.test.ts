@@ -246,12 +246,17 @@ describe('comment request transport limits', () => {
         } as RequestInit),
         srv.env
       );
-      expect(response.status).toBe(413);
-      expect(await response.json()).toMatchObject({
-        code: 'E2EE_REQUEST_TOO_LARGE'
-      });
-      expect(state.cancelled).toBe(true);
-      expect(state.chunks).toBeLessThan(10);
+      if (route === 'visitor path') {
+        expect(response.status).toBe(404);
+        expect(state.chunks).toBe(0);
+      } else {
+        expect(response.status).toBe(413);
+        expect(await response.json()).toMatchObject({
+          code: 'E2EE_REQUEST_TOO_LARGE'
+        });
+        expect(state.cancelled).toBe(true);
+        expect(state.chunks).toBeLessThan(10);
+      }
       expect(body.locked).toBe(false);
       expect(rows(srv, 'SELECT * FROM e2ee_share_comments')).toHaveLength(0);
       expect(rows(srv, 'SELECT * FROM e2ee_share_comment_grants')).toEqual(

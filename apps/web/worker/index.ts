@@ -1223,7 +1223,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   }
 
   // Anonymous share-link reads, registered alongside the other public routes.
-  // The capability token in the path is the entire authorization, so these
+  // shareCapabilityPathname maps only the header capability into this internal
+  // path shape; retired URL capabilities become an unusable token. These
   // deliberately never touch authenticateRequest, and unknown, malformed, and
   // revoked or expired tokens all collapse into one opaque 404.
   const sharedProjectMatch = SHARED_PROJECT_ROUTE.exec(pathname);

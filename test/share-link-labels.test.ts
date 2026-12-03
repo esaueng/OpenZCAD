@@ -317,7 +317,9 @@ describe('share link labels (routes)', () => {
 
     // Visitors never see the owner's label.
     const visitor = await worker.fetch(
-      new Request(`https://example.com/api/share/${token}`),
+      new Request('https://example.com/api/share', {
+        headers: { 'x-openzcad-share-token': token }
+      }),
       routeEnv
     );
     expect(visitor.status).toBe(200);

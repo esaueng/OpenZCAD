@@ -157,7 +157,9 @@ describe('L08 commenter links (migration 0059)', () => {
     await link(service, document, 'share_c', 'c', true);
     const visit = () =>
       worker.fetch(
-        new Request(`https://example.com/api/share/${token('c')}/comments`),
+        new Request('https://example.com/api/share/comments', {
+          headers: { 'x-openzcad-share-token': token('c') }
+        }),
         env
       );
     expect((await visit()).status).toBe(200);
