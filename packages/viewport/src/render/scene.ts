@@ -1875,10 +1875,30 @@ export function updateAxesGizmo(group: THREE.Group, camera: THREE.Camera) {
   }
 }
 
+/**
+ * Where the shadow key stands from the model: right, front and above. Its
+ * distance follows the model (`fitShadowRig`); only the direction is fixed.
+ */
+export const SHADOW_KEY_DIRECTION = new THREE.Vector3(
+  90,
+  -100,
+  140
+).normalize();
+
+/** The catcher's own edge, in world units, before `fitShadowRig` scales it. */
+const SHADOW_CATCHER_SIZE = 1400;
+
+/**
+ * The smallest frustum half-width, only to keep a degenerate (zero-size)
+ * model from collapsing the shadow camera. Not a floor in any unit: geometry
+ * is in the document's units, so a 0.3 m part is 0.3 here.
+ */
+const MIN_SHADOW_EXTENT = 1e-4;
+
 /** Invisible floor that only receives soft shadows, grounding the model. */
 export function createShadowCatcher(): THREE.Mesh {
   const mesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(1400, 1400),
+    new THREE.PlaneGeometry(SHADOW_CATCHER_SIZE, SHADOW_CATCHER_SIZE),
     new THREE.ShadowMaterial({
       ...DECORATION_STENCIL_TEST,
       color: '#000000',
@@ -1934,6 +1954,13 @@ export function shouldShowGroundShadow(
  * and the dither reads as chunky squares once the camera is close enough to
  * magnify shadow texels. The fix is more texels over less world space and a
  * tighter disk, not a wider blur.
+ *
+ * Every length here is a multiple of the frustum's own extent, never a
+ * constant. The scene is in document units, so the millimetre-tuned
+ * constants this used to hold (a 40-unit minimum frustum, a near plane at 1,
+ * a 0.02 normal bias) left a model in metres a few texels wide, its shadow
+ * offset from it by the bias and partly missing. At a 100-unit extent (a
+ * ~60 mm part) the ratios reproduce those constants.
  */
 export function tuneShadowFrustum(
   light: THREE.DirectionalLight,
@@ -1943,22 +1970,54 @@ export function tuneShadowFrustum(
 ) {
   // 1.6 still clears the cast shadow of a model lit from above and to the side,
   // and covers 1.9x less area than 2.2 did — every texel gets that much finer.
-  const extent = Math.max(radius * 1.6, 40);
+  const extent = Math.max(radius * 1.6, MIN_SHADOW_EXTENT);
   const { camera } = light.shadow;
   camera.left = -extent;
   camera.right = extent;
   camera.top = extent;
   camera.bottom = -extent;
-  camera.near = 1;
+  // The light stands 2 extents from the model's centre (fitShadowRig), so
+  // the casters lie between 0.4 and 3.6 extents along it and the floor they
+  // shade no further than the far plane.
+  camera.near = extent * 0.005;
   camera.far = extent * 6;
   camera.updateProjectionMatrix();
   // 3072 rather than 4096: with the tighter frustum this still lands about 2x
   // finer than the old 2048, at roughly half the shadow-texture memory of a
   // 4096 map.
   light.shadow.mapSize.set(mapSize, mapSize);
+  // `bias` is in the shadow map's 0–1 depth, which already spans the
+  // frustum; `normalBias` is a world length and scales with it.
   light.shadow.bias = -0.0002;
-  light.shadow.normalBias = 0.02;
+  light.shadow.normalBias = extent * 2e-4;
   light.shadow.radius = 3;
+}
+
+/**
+ * Fits the grounding shadow to the model in `box`: the key light's frustum,
+ * its distance along {@link SHADOW_KEY_DIRECTION}, and the invisible floor
+ * that catches the shadow — centred under the model, large enough for its
+ * shadow, and just under the grid by a fraction of the model's size rather
+ * than a fixed 0.05 units (5 cm in a metre document).
+ */
+export function fitShadowRig(
+  light: THREE.DirectionalLight,
+  catcher: THREE.Object3D,
+  box: THREE.Box3,
+  /** Texels per edge, as `tuneShadowFrustum` takes it. */
+  mapSize: number
+) {
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  tuneShadowFrustum(light, Math.max(size.x, size.y, size.z) / 2, mapSize);
+  const extent = light.shadow.camera.right;
+  light.position.copy(center).addScaledVector(SHADOW_KEY_DIRECTION, extent * 2);
+  light.target.position.copy(center);
+  light.target.updateMatrixWorld();
+  catcher.position.set(center.x, center.y, -extent * 5e-4);
+  catcher.scale.setScalar(
+    Math.max(SHADOW_CATCHER_SIZE, extent * 8) / SHADOW_CATCHER_SIZE
+  );
 }
 
 export interface CameraPose {

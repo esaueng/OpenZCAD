@@ -223,6 +223,7 @@ import {
   disposeObject,
   keepProgram,
   createShadowCatcher,
+  fitShadowRig,
   aimCameraKey,
   createCameraKeyLight,
   createStudioEnvironment,
@@ -16498,21 +16499,16 @@ export function ModelViewer({
         sceneBox.expandByObject(child);
       }
       if (!sceneBox.isEmpty()) {
-        const sceneSize = sceneBox.getSize(new THREE.Vector3());
-        const sceneCenter = sceneBox.getCenter(new THREE.Vector3());
-        tuneShadowFrustum(
+        // In the model's own scale: the light's distance and the floor that
+        // catches its shadow too, not millimetre offsets that left a part
+        // in metres with a blocky, detached, partly missing shadow.
+        fitShadowRig(
           context.keyLight,
-          Math.max(sceneSize.x, sceneSize.y, sceneSize.z) / 2,
+          context.shadowCatcher,
+          sceneBox,
           // The size the light was created with (viewer/renderBudget.ts).
           context.keyLight.shadow.mapSize.x
         );
-        context.keyLight.position.set(
-          sceneCenter.x + 90,
-          sceneCenter.y - 100,
-          sceneCenter.z + 140
-        );
-        context.keyLight.target.position.copy(sceneCenter);
-        context.keyLight.target.updateMatrixWorld();
       }
       // Bodies are the only dynamic shadow casters; camera and selection-only
       // frames reuse this map until geometry or the light rig changes again.
