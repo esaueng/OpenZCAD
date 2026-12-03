@@ -296,7 +296,7 @@
       "E2EE_REVERSE_ENABLED": "false",
       "E2EE_DEFAULT_ON": "false",
       "E2EE_PLAINTEXT_FROZEN": "false",
-      "E2EE_PQ_SWITCH_ENABLED": "true",
+      "E2EE_PQ_SWITCH_ENABLED": "false",
       "AI_PATCH_DIRECT_EDIT_ENABLED": "true",
       "AI_PATCH_GROWING_HOLDER_ENABLED": "true",
       "AI_PATCH_FACE_SKETCH_ENABLED": "true",
