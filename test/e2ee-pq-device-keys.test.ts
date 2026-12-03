@@ -1,0 +1,378 @@
+import { describe, expect, it } from 'vitest';
+import {
+  exportPublicKey,
+  generateEncryptionKeyPair,
+  generateRecoveryKey,
+  generateSigningKeyPair,
+  fromBase64Url,
+  publicKeyHash
+} from '@openzcad/crypto';
+import {
+  generateMlDsa65KeyPair,
+  generateMlKem768KeyPair,
+  mlDsa65PublicKey,
+  mlKem768PublicKey,
+  pqPublicKeyHash,
+  verifyPqKeyAnnouncement,
+  verifyPqPublicKeyRecord,
+  decodePqKeyAnnouncement,
+  type VerifiedPqDeviceList
+} from '@openzcad/crypto/post-quantum';
+import {
+  setUpEncryption,
+  type AccountView,
+  type E2eeContext,
+  type EncryptionState
+} from '../apps/web/src/lib/e2ee/accountKeys';
+import {
+  createE2eeApi,
+  E2eeApiError,
+  type E2eePqKeyAnnouncementRequest
+} from '../apps/web/src/lib/e2ee/e2eeApi';
+import {
+  memoryDeviceStore,
+  type StoredDevice
+} from '../apps/web/src/lib/e2ee/deviceStore';
+import {
+  createKeychainDeviceKeys,
+  keychainDeviceStore,
+  type KeychainHost
+} from '../apps/web/src/lib/e2ee/keychainDeviceKeys';
+import {
+  ensurePqDeviceKeys,
+  getOrCreatePqDeviceKeys,
+  loadPqDeviceKeys,
+  openPqDeviceSeeds,
+  PqDeviceKeysError,
+  type PqDeviceContext
+} from '../apps/web/src/lib/e2ee/pqDeviceKeys';
+import {
+  memoryPqKeyStore,
+  PqFloorMarkerConflict,
+  type StoredPqFloorMarker
+} from '../apps/web/src/lib/e2ee/pqKeyStore';
+import { newServer } from './support/e2ee-documents';
+
+const USER = 'user_alice';
+const T0 = 1_760_000_000_000;
+
+async function browserDevice(id = 'dev_browser'): Promise<StoredDevice> {
+  const signing = await generateSigningKeyPair(false);
+  const unlock = await generateEncryptionKeyPair(false);
+  return {
+    userId: USER,
+    deviceId: id,
+    label: id,
+    signing,
+    unlock,
+    signingPublicKey: await exportPublicKey(signing.publicKey),
+    unlockPublicKey: await exportPublicKey(unlock.publicKey),
+    createdAt: T0,
+    approval: null
+  };
+}
+
+function context(overrides: Partial<PqDeviceContext> = {}): PqDeviceContext {
+  return {
+    userId: USER,
+    store: memoryDeviceStore(),
+    pqKeys: memoryPqKeyStore(),
+    api: {},
+    now: () => T0,
+    ...overrides
+  };
+}
+
+/** A Keychain host whose PQ seeds are kept per key id, as PR #2585's is. */
+function fakeKeychain() {
+  const pq = new Map<string, { mlKem: Uint8Array; mlDsa: Uint8Array }>();
+  let next = 0;
+  const calls = { createPq: 0 };
+  const signing = new Map<string, CryptoKey>();
+  const host: KeychainHost = {
+    create: async () => {
+      const s = await generateSigningKeyPair(false);
+      const u = await generateEncryptionKeyPair(false);
+      const keyId = `dk_${(++next).toString(16).padStart(32, '0')}`;
+      signing.set(keyId, s.privateKey);
+      return {
+        keyId,
+        signingPublicKey: await exportPublicKey(s.publicKey),
+        unlockPublicKey: await exportPublicKey(u.publicKey)
+      };
+    },
+    sign: async (keyId, message) =>
+      new Uint8Array(
+        await crypto.subtle.sign(
+          { name: 'ECDSA', hash: 'SHA-256' },
+          signing.get(keyId)!,
+          new Uint8Array(message)
+        )
+      ),
+    derive: async () => new Uint8Array(32),
+    remove: async (keyId) => {
+      pq.delete(keyId);
+    },
+    createPq: async (keyId) => {
+      calls.createPq++;
+      let keys = pq.get(keyId);
+      if (!keys) {
+        keys = {
+          mlKem: (await generateMlKem768KeyPair()).publicKey,
+          mlDsa: (await generateMlDsa65KeyPair()).publicKey
+        };
+        pq.set(keyId, keys);
+      }
+      return { mlKemPublicKey: keys.mlKem, mlDsaPublicKey: keys.mlDsa };
+    }
+  };
+  return { host, calls, pq };
+}
+
+describe('per-device post-quantum keys', () => {
+  it('makes a browser device’s keys once and keeps the seeds sealed', async () => {
+    const ctx = context();
+    const device = await browserDevice();
+    const record = await getOrCreatePqDeviceKeys(ctx, device);
+    expect(record.secret.kind).toBe('sealed');
+    if (record.secret.kind !== 'sealed') throw new Error('sealed');
+    expect(record.secret.key.extractable).toBe(false);
+    expect(record.signingKeyHash).toBe(
+      [...(await publicKeyHash(device.signingPublicKey))]
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('')
+    );
+    // The stored bytes are neither seed.
+    const seeds = await openPqDeviceSeeds(record);
+    expect(await mlKem768PublicKey(seeds.mlKemSeed)).toEqual(
+      record.mlKemPublicKey
+    );
+    expect(await mlDsa65PublicKey(seeds.mlDsaSeed)).toEqual(
+      record.mlDsaPublicKey
+    );
+    // Idempotent: the same record on every later call.
+    expect(await getOrCreatePqDeviceKeys(ctx, device)).toBe(record);
+    expect(await loadPqDeviceKeys(ctx, device)).toBe(record);
+  });
+
+  it('replaces keys made for another device and refuses tampered seeds', async () => {
+    const ctx = context();
+    const first = await getOrCreatePqDeviceKeys(ctx, await browserDevice());
+    const replacement = await browserDevice('dev_new');
+    expect(await loadPqDeviceKeys(ctx, replacement)).toBeNull();
+    const second = await getOrCreatePqDeviceKeys(ctx, replacement);
+    expect(second.deviceId).toBe('dev_new');
+    expect(second.mlKemPublicKey).not.toEqual(first.mlKemPublicKey);
+    if (second.secret.kind !== 'sealed') throw new Error('sealed');
+    const sealed = second.secret.sealed.slice();
+    sealed[0] ^= 1;
+    await expect(
+      openPqDeviceSeeds({ ...second, secret: { ...second.secret, sealed } })
+    ).rejects.toThrow(PqDeviceKeysError);
+    // Bound to its device: the same ciphertext under another device id.
+    await expect(
+      openPqDeviceSeeds({ ...second, deviceId: 'dev_other' })
+    ).rejects.toThrow(PqDeviceKeysError);
+  });
+
+  it('asks the Keychain for a desktop device’s keys and keeps no seed in the WebView', async () => {
+    const keychain = fakeKeychain();
+    const store = keychainDeviceStore(memoryDeviceStore(), keychain.host);
+    const pairs = await createKeychainDeviceKeys(keychain.host)();
+    const device: StoredDevice = {
+      userId: USER,
+      deviceId: 'dev_mac',
+      label: 'Mac',
+      ...pairs,
+      signingPublicKey: await exportPublicKey(pairs.signing.publicKey),
+      unlockPublicKey: await exportPublicKey(pairs.unlock.publicKey),
+      createdAt: T0,
+      approval: null
+    };
+    await store.saveDevice(device);
+    const ctx = context({ store, keychainHost: keychain.host });
+    const loaded = (await store.loadDevice(USER))!;
+    const record = await getOrCreatePqDeviceKeys(ctx, loaded);
+    expect(record.secret).toEqual({
+      kind: 'keychain',
+      keychainKeyId: expect.stringMatching(/^dk_/) as unknown
+    });
+    expect(JSON.stringify(record.secret)).not.toMatch(/seed/);
+    expect(keychain.calls.createPq).toBe(1);
+    await expect(openPqDeviceSeeds(record)).rejects.toThrow(/Keychain/);
+    // An older host without the post-quantum commands.
+    const old = { ...keychain.host };
+    delete old.createPq;
+    await expect(
+      getOrCreatePqDeviceKeys(
+        context({ store, keychainHost: old, pqKeys: memoryPqKeyStore() }),
+        loaded
+      )
+    ).rejects.toThrow(/Update the OpenZCAD app/);
+  });
+});
+
+describe('the PQ floor marker store', () => {
+  const marker: StoredPqFloorMarker = {
+    userId: USER,
+    floorSequence: 3,
+    floorEntryHash: 'aa'.repeat(32),
+    identityKeyHash: 'bb'.repeat(32),
+    identityMlDsaKeyHash: 'cc'.repeat(32)
+  };
+
+  it('keeps one floor per identity and replaces an identity only from the stored marker', async () => {
+    const store = memoryPqKeyStore();
+    await store.saveMarker(marker);
+    await store.saveMarker({ ...marker });
+    await expect(
+      store.saveMarker({ ...marker, floorSequence: 4 })
+    ).rejects.toThrow(PqFloorMarkerConflict);
+    const replacement = {
+      ...marker,
+      floorSequence: 0,
+      identityKeyHash: 'dd'.repeat(32)
+    };
+    await expect(store.saveMarker(replacement)).rejects.toThrow(
+      PqFloorMarkerConflict
+    );
+    await store.saveMarker(replacement, { replaceIdentityFrom: marker });
+    expect(await store.loadMarker(USER)).toEqual(replacement);
+  });
+});
+
+// --- Announcing, against the Worker ------------------------------------------
+
+function ready(state: EncryptionState): AccountView {
+  if (state.kind !== 'ready') throw new Error(`Not ready: ${state.kind}`);
+  return state.account;
+}
+
+async function certifiedAccount() {
+  const srv = newServer([]);
+  srv.db
+    .prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)')
+    .run(USER, 'alice@example.com', '2026-10-24T00:00:00.000Z');
+  const ctx: E2eeContext = {
+    userId: USER,
+    api: createE2eeApi((path, init = {}) =>
+      srv.call(init.method ?? 'GET', path, {
+        user: USER,
+        ...(typeof init.body === 'string'
+          ? { body: JSON.parse(init.body) as unknown }
+          : {})
+      })
+    ),
+    store: memoryDeviceStore(),
+    pqKeys: memoryPqKeyStore(),
+    now: () => T0
+  };
+  const recovery = await generateRecoveryKey();
+  const account = ready(
+    await setUpEncryption(ctx, {
+      recoverySecret: recovery.secret,
+      label: 'Laptop'
+    })
+  );
+  return { srv, ctx, account };
+}
+
+describe('announcing a device’s post-quantum keys (stage a)', () => {
+  it('signs an announcement the switch can verify, once per identity', async () => {
+    const { ctx, account } = await certifiedAccount();
+    const sent: E2eePqKeyAnnouncementRequest[] = [];
+    const pqCtx = {
+      ...ctx,
+      api: {
+        publishPqKeyAnnouncement: async (
+          request: E2eePqKeyAnnouncementRequest
+        ) => {
+          sent.push(request);
+          return { stored: true };
+        }
+      }
+    };
+    const [one, two] = await Promise.all([
+      ensurePqDeviceKeys(pqCtx, account, { switched: false }),
+      ensurePqDeviceKeys(pqCtx, account, { switched: false })
+    ]);
+    expect(one.kind).toBe('announced');
+    expect(two.kind).toBe('announced');
+    expect(sent).toHaveLength(1);
+    // Safe on every start: nothing is sent again.
+    expect(
+      (await ensurePqDeviceKeys(pqCtx, account, { switched: false })).kind
+    ).toBe('announced');
+    expect(sent).toHaveLength(1);
+
+    const request = sent[0]!;
+    expect(request.deviceId).toBe(account.device!.deviceId);
+    const list = { ...account.list, floor: null } as VerifiedPqDeviceList;
+    const announcement = await verifyPqKeyAnnouncement(
+      {
+        statement: fromBase64Url(request.statement),
+        signature: fromBase64Url(request.signature)
+      },
+      list
+    );
+    expect(announcement).toEqual(
+      decodePqKeyAnnouncement(fromBase64Url(request.statement))
+    );
+    const record = (await loadPqDeviceKeys(ctx, account.device!))!;
+    expect(record.announcedFor).not.toBeNull();
+    expect(
+      await verifyPqPublicKeyRecord(fromBase64Url(request.mlKemRecord), {
+        algorithm: 'ML-KEM-768',
+        keyHash: announcement.mlKemKeyHash
+      })
+    ).toEqual(record.mlKemPublicKey);
+    expect(announcement.mlDsaKeyHash).toEqual(
+      await pqPublicKeyHash('ML-DSA-65', record.mlDsaPublicKey)
+    );
+  });
+
+  it('waits for a Worker with the route, and announces nothing for a switched account or an uncertified device', async () => {
+    const { ctx, account } = await certifiedAccount();
+    // Today's Worker has no announcement route: try again on a later start.
+    const outcome = await ensurePqDeviceKeys(ctx, account, { switched: false });
+    expect(outcome.kind).toBe('unavailable');
+    if (outcome.kind !== 'unavailable') throw new Error('unavailable');
+    expect(outcome.record.announcedFor).toBeNull();
+    const published: unknown[] = [];
+    const counting = {
+      ...ctx,
+      api: {
+        publishPqKeyAnnouncement: async (request: unknown) => {
+          published.push(request);
+          return { stored: true };
+        }
+      }
+    };
+    expect(
+      await ensurePqDeviceKeys(counting, account, { switched: true })
+    ).toEqual({ kind: 'skipped', reason: 'switched' });
+    expect(
+      await ensurePqDeviceKeys(
+        counting,
+        { ...account, deviceStatus: 'approved' },
+        { switched: false }
+      )
+    ).toEqual({ kind: 'skipped', reason: 'not-certified' });
+    expect(published).toEqual([]);
+    // Any other refusal surfaces.
+    await expect(
+      ensurePqDeviceKeys(
+        {
+          ...ctx,
+          api: {
+            publishPqKeyAnnouncement: async () => {
+              throw new E2eeApiError(409, 'conflict');
+            }
+          }
+        },
+        account,
+        { switched: false }
+      )
+    ).rejects.toThrow('conflict');
+  });
+});
