@@ -2811,33 +2811,57 @@ export async function requestApproval(
         ctx.store.getOrCreateDevice(candidate)
       );
     }
-    if (pq === 'auto' && floorSeen) {
+    const withDeviceKeys = async () => {
       const { devicePqPublicKeys, getOrCreatePqDeviceKeys } =
         await import('./pqDeviceKeys');
       pqKeys = requestKeys(
         devicePqPublicKeys(await getOrCreatePqDeviceKeys(ctx, device))
       );
       requireCurrent();
-    }
+    };
+    if (pq === 'auto' && floorSeen) await withDeviceKeys();
     // Stage the only private keys before publishing their public halves.
     // The cross-tab lock serializes requests; CAS also detects explicit key
     // deletion and other device-state changes outside that lock.
-    const { nonce, commitment } = await commitDeviceApproval(
-      await approvalBindingOf(
-        device.signingPublicKey,
-        device.unlockPublicKey,
-        pqKeys
-      )
-    );
-    requireCurrent();
-    const approval = await ctx.api.createApproval({
-      deviceId: device.deviceId,
-      label: normalizeDeviceLabel(label),
-      signingKey: b64(device.signingPublicKey),
-      unlockKey: b64(device.unlockPublicKey),
-      commitment: b64(commitment),
-      ...(pqKeys ?? {})
-    });
+    const create = async () => {
+      const staged = await commitDeviceApproval(
+        await approvalBindingOf(
+          device.signingPublicKey,
+          device.unlockPublicKey,
+          pqKeys
+        )
+      );
+      requireCurrent();
+      const created = await ctx.api.createApproval({
+        deviceId: device.deviceId,
+        label: normalizeDeviceLabel(label),
+        signingKey: b64(device.signingPublicKey),
+        unlockKey: b64(device.unlockPublicKey),
+        commitment: b64(staged.commitment),
+        ...(pqKeys ?? {})
+      });
+      return { ...staged, approval: created };
+    };
+    let created;
+    try {
+      created = await create();
+    } catch (error) {
+      // A browser that has not seen the account's floor yet asks
+      // classically; a Worker past the floor refuses that, and the request
+      // is made again, once, as version 3 with this device's own PQ keys.
+      // The server's word decides only the request's form: the grant is
+      // still verified against the list and its floor.
+      if (!(
+        pq === 'auto' &&
+        !pqKeys &&
+        error instanceof E2eeApiError &&
+        error.code === 'E2EE_PQ_FLOOR_HYBRID_REQUIRED'
+      ))
+        throw error;
+      await withDeviceKeys();
+      created = await create();
+    }
+    const { nonce, commitment, approval } = created;
     let relayed: PqRequestKeys | null;
     try {
       relayed = recordPqKeys(approval);

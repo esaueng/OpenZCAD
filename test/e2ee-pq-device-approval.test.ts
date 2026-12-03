@@ -648,6 +648,8 @@ function relaying(
     relay: boolean;
     approverView?: (keys: PqFields) => PqFields;
     grant?: (statement: Uint8Array) => Uint8Array;
+    /** Refuse a classical request as a Worker past the floor does. */
+    hybridOnly?: boolean;
   },
   relayed: Map<string, PqFields>,
   role: 'requester' | 'approver'
@@ -658,6 +660,19 @@ function relaying(
       typeof init.body === 'string'
         ? (JSON.parse(init.body) as unknown)
         : undefined;
+    if (
+      options.hybridOnly &&
+      method === 'POST' &&
+      path === '/api/e2ee/approvals' &&
+      !(body as Partial<PqFields> | undefined)?.mlKemKey
+    )
+      return new Response(
+        JSON.stringify({
+          error: 'This account uses post-quantum keys.',
+          code: 'E2EE_PQ_FLOOR_HYBRID_REQUIRED'
+        }),
+        { status: 400, headers: { 'content-type': 'application/json' } }
+      );
     const response = await srv.call(method, path, {
       user,
       ...(body === undefined ? {} : { body })
@@ -724,6 +739,7 @@ async function flowFixture(
     relay?: boolean;
     approverView?: (keys: PqFields) => PqFields;
     grant?: (statement: Uint8Array) => Uint8Array;
+    hybridOnly?: boolean;
   } = {}
 ) {
   const srv = newServer([]);
@@ -976,6 +992,26 @@ describe('device approval with post-quantum keys', () => {
     await expect(advanceApprovalAsNewDevice(marked.newDevice)).rejects.toThrow(
       /post-quantum protection, and this approval has none/
     );
+  });
+
+  it('asks again with this device’s own PQ keys when the server says the account is past its floor', async () => {
+    const { newDevice, laptop } = await flowFixture({ hybridOnly: true });
+    const step = await requestApproval(newDevice, null, 'Phone');
+    if (step.step !== 'waiting') throw new Error('waiting');
+    expect(step.scanCode.startsWith('OZD2:')).toBe(true);
+    const own = (await newDevice.pqKeys!.loadKeys(USER))!;
+    const record = await onlyApproval(laptop);
+    expect(record.mlKemKey).toBe(toBase64Url(own.mlKemPublicKey));
+    expect(record.mlDsaKey).toBe(toBase64Url(own.mlDsaPublicKey));
+    expect(
+      (await newDevice.store.loadDevice(USER))?.approval?.pq?.mlKemKey
+    ).toBe(toBase64Url(own.mlKemPublicKey));
+    // An explicitly classical request is not retried.
+    const classical = await flowFixture({ hybridOnly: true });
+    await expect(
+      requestApproval(classical.newDevice, null, 'Phone', null)
+    ).rejects.toMatchObject({ code: 'E2EE_PQ_FLOOR_HYBRID_REQUIRED' });
+    expect(await classical.newDevice.pqKeys!.loadKeys(USER)).toBeNull();
   });
 
   it('runs today’s classical approval unchanged with no PQ keys given', async () => {
