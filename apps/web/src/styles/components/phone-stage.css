@@ -462,6 +462,29 @@
   }
 }
 
+/* An activity card that needs reading (a warning, a refusal) wraps its
+   reason in full, and beside the "Panels hidden" pill the taller card rose
+   over the orientation cube, taking the taps at its centre (preview check
+   on #2605). Where the lane leaves it 150px clear of the cube's column it
+   ends there. A running or finished card keeps its two rows and stays
+   under the cube. (A card over the cube's foot elsewhere, on beta too, is
+   #2608.) */
+@media (pointer: coarse) and (max-width: 520px) and (min-height: 621px) {
+  .workspace.column-layout
+    .viewer-area:has(> .panels-hidden-pill.is-on-stage):not(
+      :has(.in-place-command)
+    )
+    .activity-lane:has(> .activity-pill.needs-attention) {
+    right: max(
+      var(--notice-right, var(--notice-end)),
+      min(
+        calc(var(--lane-end) + var(--cube-size) + var(--island-gap)),
+        calc(100% - var(--notice-left, var(--notice-start)) - 150px)
+      )
+    );
+  }
+}
+
 /* The notice stack a phone's guide keeps clear above the foot it stands
    on while the activity card is up: that card's real height and the Undo
    row over it (an import's error card under a Box bar stood under the

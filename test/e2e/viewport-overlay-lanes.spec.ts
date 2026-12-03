@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import {
@@ -753,7 +754,10 @@ test.describe('notices on a phone', () => {
   // A running import's card has its clock and Cancel beside the name: in
   // that lane they took the whole row, and the file name and the phase
   // stood 0px wide, even in the 246px card at 390 × 844 (re-check on #2605).
-  // Its words take their own line now.
+  // A long hyphenated name then broke at every hyphen and stood the card
+  // 730px tall, and the taller card covered the orientation cube beside it
+  // (re-check and preview check on #2605). The name keeps one line, the
+  // card a sane height on screen, and the cube its taps.
   for (const [width, height] of [
     [390, 844],
     [390, 640],
@@ -786,13 +790,15 @@ test.describe('notices on a phone', () => {
         await held;
         await route.continue();
       });
-      await page
-        .getByLabel('Import STEP or a mesh file…')
-        .setInputFiles(
+      await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+        name: 'customer-order-1042-rev-c-left-hand-mounting-bracket-assembly-final-final.step',
+        mimeType: 'application/step',
+        buffer: readFileSync(
           fileURLToPath(
             new URL('../../samples/parametric-bracket.step', import.meta.url)
           )
-        );
+        )
+      });
       const card = page.locator('.activity-pill');
       await expect(card.locator('.activity-pill-time')).toBeVisible();
       await waitForSurfacesToSettle(page, ['.activity-pill']);
@@ -804,11 +810,14 @@ test.describe('notices on a phone', () => {
       if (width === 390 && height === 844) {
         // The preview check's own flow: on beta the card is 246 × 148.
         expect(box.width).toBeGreaterThanOrEqual(246);
-        expect(box.height).toBeLessThanOrEqual(160);
+        expect(box.height).toBeLessThanOrEqual(80);
       } else {
         // About 125px wide, its words stack: still a card, not a column.
         expect(box.height).toBeLessThanOrEqual(200);
       }
+      // On screen, under the top bar, whatever the name.
+      const top = (await page.locator('.topbar').boundingBox())!;
+      expect(box.y).toBeGreaterThanOrEqual(top.y + top.height);
       const pill = (await page.locator('.panels-hidden-pill').boundingBox())!;
       expect(overlap(box, pill)).toBe(false);
       // The words themselves, not the card: the name and the phase each
@@ -831,9 +840,33 @@ test.describe('notices on a phone', () => {
       await expect
         .poll(() => reachable(card.getByRole('button', { name: 'Cancel' })))
         .toBe(true);
+      if (height === 844) await expectCubeTakesItsTaps(page);
       release();
       await expectBodyCount(page, 2);
+      // The finished card, still up for its moment, leaves the cube too.
+      if (height === 844 && (await card.isVisible())) {
+        await expectCubeTakesItsTaps(page);
+      }
     });
+  }
+
+  /** A press at the orientation cube's centre reaches the cube. */
+  async function expectCubeTakesItsTaps(page: Page) {
+    const cube = page.locator('.viewer-rail-stack');
+    await expect
+      .poll(() =>
+        cube.evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          const hit = document.elementFromPoint(
+            box.x + box.width / 2,
+            box.y + box.height / 2
+          );
+          return hit !== null && element.contains(hit)
+            ? true
+            : `${hit?.className} at ${Math.round(box.x + box.width / 2)},${Math.round(box.y + box.height / 2)}`;
+        })
+      )
+      .toBe(true);
   }
 
   // In a phone's sketch the status row stands where the Undo toast does.
@@ -882,25 +915,27 @@ test.describe('notices on a phone', () => {
   // A command's bar hides the pill (phone-stage.css), so the notices on
   // that bar keep its centre: keyed on the pill's element alone, they kept
   // the pill's lane and stood 31px off it (re-check on #2605).
-  test('with the panels hidden, a Box bar’s notices keep its centre at 390 × 844', async ({
-    page
-  }) => {
-    test.setTimeout(120_000);
-    await page.setViewportSize({ width: 390, height: 844 });
-    await stubApi(page, { commandFoldClosed: true });
-    await seedDismissedWorkspaceTour(page);
-    await createProject(page, 'Hidden pill Box');
-    await createPrimitiveInPlace(page, 'box');
-    await expectBodyCount(page, 1);
-    await page.keyboard.press('Control+\\');
-    await expect(page.locator('.panels-hidden-pill')).toBeVisible();
-    await page.keyboard.press('b');
-    await expect(
-      page.getByRole('group', { name: 'Box command' })
-    ).toBeVisible();
-    await expect(page.locator('.panels-hidden-pill')).toBeHidden();
-    await centredOnBar(page, '.workspace-toast');
-  });
+  for (const width of [390, 320]) {
+    test(`with the panels hidden, a Box bar’s notices keep its centre at ${width} × 844`, async ({
+      page
+    }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width, height: 844 });
+      await stubApi(page, { commandFoldClosed: true });
+      await seedDismissedWorkspaceTour(page);
+      await createProject(page, 'Hidden pill Box');
+      await createPrimitiveInPlace(page, 'box');
+      await expectBodyCount(page, 1);
+      await page.keyboard.press('Control+\\');
+      await expect(page.locator('.panels-hidden-pill')).toBeVisible();
+      await page.keyboard.press('b');
+      await expect(
+        page.getByRole('group', { name: 'Box command' })
+      ).toBeVisible();
+      await expect(page.locator('.panels-hidden-pill')).toBeHidden();
+      await centredOnBar(page, '.workspace-toast');
+    });
+  }
 });
 
 // An import's error card under a Box bar on a phone stood under the folded

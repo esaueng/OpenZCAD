@@ -1420,8 +1420,9 @@
    That span keeps a usable width, though: where the bar's centre lies
    near or past the pill (390 × 640, 320 × 844) it came to nothing, and the
    status, the import card and Undo were squeezed past their own controls
-   (re-check on #2605). Under --notice-least-w the start gives way first,
-   back to the lane's own, then the end: off the bar's centre, but whole.
+   (re-check on #2605). Under --notice-least-w both sides give way alike,
+   back to the lane's own: off the bar's centre only where one side has
+   nothing left to give, but whole.
    Beside the pill a centred span is never wide enough for the import card
    (140px at 390 × 844, where the card wrapped its file name a letter to a
    line, 554px tall), so there the rows keep the lane the pill leaves, as
@@ -1431,7 +1432,7 @@
    Only on the stage: the compact workspace draws its Undo outside it, on
    the sheet's layer, which keeps its own placement. */
 .viewer-area :is(.workspace-toast, .activity-lane, .toast) {
-  --notice-least-w: 190px;
+  --notice-least-w: 170px;
   --notice-centred-left: max(
     var(--notice-start, 12px),
     calc(
@@ -1447,18 +1448,44 @@
         var(--notice-bar-start, var(--lane-inset, 12px))
     )
   );
+  /* Half of what the centred span lacks of its least width: each side
+     gives that much, still on the bar's centre, and where one side is
+     already at its own edge the other gives the rest. Given all to the
+     end, a 176px span at 320 × 844 stood 7px off the bar (re-check on
+     #2605). */
+  --notice-least-half: calc(
+    (
+        var(--notice-least-w) + var(--notice-centred-left) +
+          var(--notice-centred-right) - 100%
+      ) /
+      2
+  );
+  --notice-half-left: min(
+    var(--notice-centred-left),
+    max(
+      var(--notice-start, 12px),
+      calc(var(--notice-centred-left) - var(--notice-least-half))
+    )
+  );
+  --notice-half-right: min(
+    var(--notice-centred-right),
+    max(
+      var(--notice-end, 12px),
+      calc(var(--notice-centred-right) - var(--notice-least-half))
+    )
+  );
   --notice-left: min(
     var(--notice-centred-left),
     max(
       var(--notice-start, 12px),
-      calc(100% - var(--notice-centred-right) - var(--notice-least-w))
+      calc(100% - var(--notice-half-right) - var(--notice-least-w))
     )
   );
   --notice-right: min(
     var(--notice-centred-right),
     max(
       var(--notice-end, 12px),
-      calc(100% - var(--notice-start, 12px) - var(--notice-least-w))
+      calc(100% - var(--notice-half-left) - var(--notice-least-w))
     )
   );
 }
