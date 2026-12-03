@@ -805,6 +805,11 @@ export async function openSealedKey(
   context = snapshotContext(context);
   const aadContext = encodeWrapContext(context);
   checkSealContext(context);
+  // The version comes before the size cap, so a later, larger format (Seal
+  // 2) is `unsupported-version` at any length, not `malformed`.
+  if (sealed instanceof Uint8Array && sealed.byteLength > 0) {
+    readVersion(sealed, SEAL_VERSION_1, 'Sealed key');
+  }
   sealed = snapshotBytes(
     sealed,
     'Sealed key',

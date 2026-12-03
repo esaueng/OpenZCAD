@@ -24,6 +24,7 @@ import { patternBytes } from './test-support';
 import { openSealedKeyV2, sealKeyV2, type SealV2Recipient } from './seal-v2';
 import {
   encodeWrapContext,
+  MAX_SEAL_RECORD_BYTES,
   openSealedKey,
   sealKey,
   unwrapKey,
@@ -1490,6 +1491,20 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
     await rejectsWith(
       openSealedKey(v1Recipient, v2, CONTEXT),
       'unsupported-version'
+    );
+    // At any length: the version is read before Seal 1's size cap, so a
+    // Seal 2 larger than any Seal 1 is still unknown, not malformed.
+    const largeV2 = new Uint8Array(MAX_SEAL_RECORD_BYTES + 1);
+    largeV2[0] = 2;
+    await rejectsWith(
+      openSealedKey(v1Recipient, largeV2, CONTEXT),
+      'unsupported-version'
+    );
+    const largeV1 = new Uint8Array(MAX_SEAL_RECORD_BYTES + 1);
+    largeV1[0] = 1;
+    await rejectsWith(
+      openSealedKey(v1Recipient, largeV1, CONTEXT),
+      'malformed'
     );
     // A v2 body relabelled as Seal 1 (or v1 as Seal 2) is refused too.
     const relabelled = new Uint8Array(v2);

@@ -67,7 +67,12 @@ export const mlKem768: MlKem768 = {
     const { publicKey, secretKey } = ml_kem768.keygen(seed);
     publicKey.fill(0);
     try {
-      return copyBytes(ml_kem768.decapsulate(ciphertext, secretKey));
+      const shared = ml_kem768.decapsulate(ciphertext, secretKey);
+      try {
+        return copyBytes(shared);
+      } finally {
+        shared.fill(0);
+      }
     } finally {
       secretKey.fill(0);
     }

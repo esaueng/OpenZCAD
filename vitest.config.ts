@@ -122,6 +122,9 @@ export default defineConfig({
           import.meta.url
         )
       ),
+      '@openzcad/crypto/post-quantum': fileURLToPath(
+        new URL('./packages/crypto/src/post-quantum.ts', import.meta.url)
+      ),
       ...workspaceAliases,
       'cloudflare:workers': fileURLToPath(
         new URL('./test/cloudflare-workers.mock.ts', import.meta.url)

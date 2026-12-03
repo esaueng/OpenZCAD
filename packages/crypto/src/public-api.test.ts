@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import * as crypto from './index';
 import * as postQuantum from './post-quantum';
+import * as postQuantumByName from '@openzcad/crypto/post-quantum';
 
 it('keeps key/randomness injectors out of the public crypto entry', () => {
   expect(
@@ -49,4 +50,32 @@ it('keeps Seal 2 and ML-KEM out of the index until the app adopts them', () => {
   expect(
     readFileSync(new URL('./index.ts', import.meta.url), 'utf8')
   ).not.toMatch(/ml-kem|post-quantum|sealKeyV2/);
+});
+
+it('resolves the post-quantum entry by package name everywhere', () => {
+  // A package alias matches its subpaths as a prefix, so without its own
+  // entry `@openzcad/crypto/post-quantum` became `src/index.ts/post-quantum`.
+  expect(postQuantumByName.sealKeyV2).toBe(postQuantum.sealKeyV2);
+  const read = (path: string): string =>
+    readFileSync(new URL(path, import.meta.url), 'utf8');
+  const entry = "'@openzcad/crypto/post-quantum'";
+  // Each config lists it before the spread that adds the package itself,
+  // which would otherwise match first.
+  for (const [config, packageAliases] of [
+    ['../../../apps/web/vite.config.ts', '...Object.fromEntries('],
+    ['../../../vitest.config.ts', '...workspaceAliases,']
+  ] as const) {
+    const text = read(config);
+    expect(text, config).toContain(entry);
+    expect(text.indexOf(packageAliases), config).toBeGreaterThan(-1);
+    expect(text.indexOf(entry), config).toBeLessThan(
+      text.indexOf(packageAliases)
+    );
+  }
+  const tsconfig = JSON.parse(read('../../../tsconfig.base.json')) as {
+    compilerOptions: { paths: Record<string, string[]> };
+  };
+  expect(
+    tsconfig.compilerOptions.paths['@openzcad/crypto/post-quantum']
+  ).toEqual(['./packages/crypto/src/post-quantum.ts']);
 });
