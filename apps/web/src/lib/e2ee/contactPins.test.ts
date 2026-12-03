@@ -418,7 +418,13 @@ describe('contact pins', () => {
         await pins.advanceContact('me', changed, { replaceIdentity: true }),
         name
       ).toBe(true);
-      expect(await pins.readContact('me', 'bob'), name).toEqual(changed);
+      // The replaced identity's head stays on record.
+      expect(await pins.readContact('me', 'bob'), name).toEqual({
+        ...changed,
+        priorHeads: [
+          { identityKeyHash: H('a'), sequence: 3, entryHash: H('3') }
+        ]
+      });
       await pins.advanceContact('me', seen({ contactUserId: 'carol' }));
       await pins.advanceContact('other', seen({ contactUserId: 'dave' }));
       expect(
@@ -754,6 +760,85 @@ describe('contact pins', () => {
       await pins.advanceContact('me', seen({ contactUserId: 'carol' }));
       expect(await pins.readContact('me', 'carol'), name).not.toHaveProperty(
         'pqFloors'
+      );
+    }
+  });
+
+  it('keep a replaced identity’s head, refusing that identity behind it', async () => {
+    for (const [name, pins] of await stores()) {
+      // A at sequence 5 (after a revocation, say).
+      const a5 = seen({ sequence: 5, entryHash: H('5') });
+      expect(await pins.advanceContact('me', a5), name).toBe(true);
+      const c = seen({
+        identityKeyHash: H('c'),
+        sequence: 0,
+        entryHash: H('0'),
+        keyChanged: true
+      });
+      expect(
+        await pins.advanceContact('me', c, { replaceIdentity: true }),
+        name
+      ).toBe(true);
+      const head = { identityKeyHash: H('a'), sequence: 5, entryHash: H('5') };
+      expect(await pins.readContact('me', 'bob'), name).toMatchObject({
+        identityKeyHash: H('c'),
+        priorHeads: [head]
+      });
+      // C moving on keeps A's head.
+      expect(
+        await pins.advanceContact('me', {
+          ...c,
+          sequence: 1,
+          entryHash: H('6')
+        }),
+        name
+      ).toBe(true);
+      expect(await pins.readContact('me', 'bob'), name).toMatchObject({
+        priorHeads: [head]
+      });
+      // A coming back behind its head, or forked at it, is refused.
+      for (const back of [
+        seen({ sequence: 4, entryHash: H('4') }),
+        seen({ sequence: 5, entryHash: H('9') })
+      ])
+        expect(
+          await pins.advanceContact('me', back, { replaceIdentity: true }),
+          name
+        ).toBe(false);
+      // A caller cannot drop the record by proposing its own.
+      expect(
+        await pins.advanceContact(
+          'me',
+          { ...c, sequence: 2, entryHash: H('7'), priorHeads: [] },
+          {}
+        ),
+        name
+      ).toBe(true);
+      expect(await pins.readContact('me', 'bob'), name).toMatchObject({
+        priorHeads: [head]
+      });
+      // A at or past its head comes back, and C's head is kept in turn.
+      expect(
+        await pins.advanceContact(
+          'me',
+          seen({ sequence: 6, entryHash: H('8') }),
+          {
+            replaceIdentity: true
+          }
+        ),
+        name
+      ).toBe(true);
+      expect(await pins.readContact('me', 'bob'), name).toMatchObject({
+        identityKeyHash: H('a'),
+        sequence: 6,
+        priorHeads: [
+          { identityKeyHash: H('c'), sequence: 2, entryHash: H('7') }
+        ]
+      });
+      // A pin never replaced carries none.
+      await pins.advanceContact('me', seen({ contactUserId: 'carol' }));
+      expect(await pins.readContact('me', 'carol'), name).not.toHaveProperty(
+        'priorHeads'
       );
     }
   });

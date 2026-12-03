@@ -360,6 +360,95 @@ describe('co-members’ device lists from contacts (5-1 into 5-2)', () => {
     );
   });
 
+  it('never lets a historical read replace a pinned identity, so its revocation head stays', async () => {
+    const member = await makeAccount(OTHER, ['other_laptop', 'other_desktop']);
+    const { srv, projectId } = await sharedWithEdit(member);
+    await sealOwnersContacts(srv);
+    const before = member.list.entries.length;
+    await member.revoke(srv.db, 'other_desktop');
+    const pins = memoryContactPins();
+    const first = historicalBrowser(srv, pins);
+    expect((await first.d.store.loadProject(projectId)).name).toBe(
+      'Member edit'
+    );
+    const pinned = await pins.readContact(OWNER, OTHER);
+    expect(pinned?.sequence).toBe(member.list.pin.sequence);
+    // The service answers for OTHER with another, self-signed identity.
+    const impostor = await makeAccount(OTHER, ['other_phone']);
+    const elsewhere = newServer([owner, impostor]);
+    const forged = (await (
+      await device(elsewhere, impostor, 'other_phone').fetcher(
+        `/api/e2ee/users/${OTHER}/device-list`
+      )
+    ).json()) as unknown;
+    const second = historicalBrowser(srv, pins);
+    second.d.answer = async (path, _init, response) =>
+      path.endsWith(`/users/${OTHER}/device-list`)
+        ? Response.json(forged)
+        : response;
+    await expect(second.d.store.loadProject(projectId)).rejects.toThrow();
+    // A read-only view never replaces the identity this browser pinned.
+    expect(await pins.readContact(OWNER, OTHER)).toEqual(pinned);
+    // So the pre-revocation head of the pinned identity is still a rollback.
+    const third = historicalBrowser(srv, pins);
+    third.d.answer = async (path, _init, response) => {
+      if (!path.endsWith(`/users/${OTHER}/device-list`)) return response;
+      const body = (await response.json()) as {
+        identity: { entries: unknown[] };
+      };
+      body.identity.entries = body.identity.entries.slice(0, before);
+      return Response.json(body);
+    };
+    await expect(third.d.store.loadProject(projectId)).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ContactsError && error.code === 'fork'
+    );
+  });
+
+  it('keeps a replaced identity’s head, refusing its pre-revocation list when it comes back', async () => {
+    const member = await makeAccount(OTHER, ['other_laptop', 'other_desktop']);
+    const { srv, projectId } = await sharedWithEdit(member);
+    const before = member.list.entries.length;
+    await member.revoke(srv.db, 'other_desktop');
+    const pins = memoryContactPins();
+    expect(
+      (await contactsBrowser(srv, pins).d.store.loadProject(projectId)).name
+    ).toBe('Member edit');
+    // Another identity for OTHER replaces the seen pin (surfaced as a key
+    // change), even though this project then refuses it.
+    const impostor = await makeAccount(OTHER, ['other_phone']);
+    const forged = (await (
+      await device(
+        newServer([owner, impostor]),
+        impostor,
+        'other_phone'
+      ).fetcher(`/api/e2ee/users/${OTHER}/device-list`)
+    ).json()) as unknown;
+    const second = contactsBrowser(srv, pins);
+    second.d.answer = async (path, _init, response) =>
+      path.endsWith(`/users/${OTHER}/device-list`)
+        ? Response.json(forged)
+        : response;
+    await expect(second.d.store.loadProject(projectId)).rejects.toThrow();
+    expect((await pins.readContact(OWNER, OTHER))?.identityKeyHash).toBe(
+      toHex(impostor.list.identityKeyHash)
+    );
+    // The first identity's head from before the revocation comes back.
+    const third = contactsBrowser(srv, pins);
+    third.d.answer = async (path, _init, response) => {
+      if (!path.endsWith(`/users/${OTHER}/device-list`)) return response;
+      const body = (await response.json()) as {
+        identity: { entries: unknown[] };
+      };
+      body.identity.entries = body.identity.entries.slice(0, before);
+      return Response.json(body);
+    };
+    await expect(third.d.store.loadProject(projectId)).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ContactsError && error.code === 'fork'
+    );
+  });
+
   it('still refuses, under a historical unlock, a co-member list behind the head this browser pinned', async () => {
     const { srv, projectId } = await sharedWithEdit();
     await sealOwnersContacts(srv);

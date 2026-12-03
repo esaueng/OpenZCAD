@@ -653,22 +653,30 @@ async function verifiedContactList(
 }
 
 /**
- * ADR-024 stage (b): an identity this browser saw past its post-quantum
- * floor never comes back without that floor, whatever the pin moved to
- * since (another identity replaces a seen pin).
+ * What this browser accepted for an identity stays, whatever the pin moved
+ * to since (another identity replaces a seen pin): an identity seen past
+ * its post-quantum floor never comes back without that floor (ADR-024
+ * stage (b)), and one another identity replaced never comes back behind
+ * the head accepted for it (before a revocation, say). The current
+ * identity's own head is checked against the pin by the caller.
  */
-function requireSeenFloor(pin: ContactPin | null, list: VerifiedDeviceList) {
+function requireSeenHistory(pin: ContactPin | null, list: VerifiedDeviceList) {
   const identityHash = toHex(list.identityKeyHash);
+  const entryHash = (sequence: number) =>
+    toHex(list.entries[sequence]?.hash ?? new Uint8Array());
   const seenFloor = pin?.pqFloors?.find(
     (floor) => floor.identityKeyHash === identityHash
   );
   if (
     seenFloor &&
-    toHex(list.entries[seenFloor.floorSequence]?.hash ?? new Uint8Array()) !==
-      seenFloor.floorEntryHash
-  ) {
+    entryHash(seenFloor.floorSequence) !== seenFloor.floorEntryHash
+  )
     staleAnswer('device list');
-  }
+  const priorHead = pin?.priorHeads?.find(
+    (head) => head.identityKeyHash === identityHash
+  );
+  if (priorHead && entryHash(priorHead.sequence) !== priorHead.entryHash)
+    staleAnswer('device list');
 }
 
 /** The floor record a switched list gives its identity, if any. */
@@ -731,9 +739,18 @@ async function inspectContactReadOnlyOnce(
   );
   const pin = await ctx.pins.readContact(userId, contactUserId);
   requireActive(ctx);
-  requireSeenFloor(pin, list);
+  requireSeenHistory(pin, list);
   const identityHash = toHex(list.identityKeyHash);
-  if (pin && pin.identityKeyHash === identityHash) {
+  // A read-only view cannot surface or accept a key change, so it never
+  // replaces the identity this browser pinned: the read is refused, and
+  // the pinned identity's head (a revocation, say) stays.
+  if (pin && pin.identityKeyHash !== identityHash) {
+    throw new ContactsError(
+      'not-verifiable',
+      'This person’s keys changed since this browser last saw them. Unlock encryption fully to review the change.'
+    );
+  }
+  if (pin) {
     try {
       await verifyContactList(identityKey, chain, mlDsaKey, {
         identityKeyHash: list.identityKeyHash,
@@ -752,15 +769,11 @@ async function inspectContactReadOnlyOnce(
       identityKeyHash: identityHash,
       sequence: list.pin.sequence,
       entryHash: toHex(list.headHash),
-      // Another identity than the one seen here is surfaced, as for any
-      // seen contact, before it replaces the pin.
-      keyChanged:
-        Boolean(pin?.keyChanged) ||
-        (pin !== null && pin.identityKeyHash !== identityHash),
+      keyChanged: Boolean(pin?.keyChanged),
       seenAt: now(ctx),
       pqFloors: pqFloorsOf(list)
     },
-    { replaceIdentity: true, expected: pin }
+    { expected: pin }
   );
   if (!advanced) throw new PinMoved();
   requireActive(ctx);
@@ -818,7 +831,7 @@ async function inspectContactOnce(
   if (pinnedSame && pin?.keyChanged && pin.identityKeyHash !== identityHash) {
     staleAnswer('device list');
   }
-  requireSeenFloor(pin, list);
+  requireSeenHistory(pin, list);
   const pqFloors = pqFloorsOf(list);
   // Fork consistency: the list must extend the signed verification or
   // trust and whatever newer head this browser accepted for the identity.
