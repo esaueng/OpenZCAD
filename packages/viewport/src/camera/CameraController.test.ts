@@ -1219,13 +1219,208 @@ describe('CameraController wheel zoom', () => {
     for (const distance of distances) {
       expect(distance).toBeGreaterThanOrEqual(previous - 1e-9);
       expect(Math.log(distance / previous)).toBeLessThanOrEqual(
-        3 * (frameMs / 1000) + 1e-9
+        8 * (frameMs / 1000) + 1e-9
       );
       previous = distance;
     }
     // Four notches in, six out: the same framing as two notches out.
     expect(distances.at(-1)).toBeCloseTo(
       start * Math.exp(2 * NOTCH_LOG_SCALE),
+      8
+    );
+    clock.restore();
+    controller.dispose();
+  });
+
+  it('follows a trackpad pinch 1:1 on the next frame, without acceleration', () => {
+    let at = 0;
+    const spy = vi.spyOn(performance, 'now').mockImplementation(() => at);
+    const { controller, wheel } = createController(false);
+    const start = orbitDistance(controller);
+    let now = 1_000;
+    const frameMs = 1000 / 60;
+    // A steady pinch: each 60 Hz frame spreads the fingers by e^0.05.
+    for (let frame = 1; frame <= 20; frame += 1) {
+      at += frameMs;
+      const packet = wheel({ ctrlKey: true, deltaY: -5 });
+      expect(packet.preventDefault).toHaveBeenCalledTimes(1);
+      // Settles within the frame that follows the packet: no queued tail.
+      expect(controller.stepZoom(now)).toBe(false);
+      now += frameMs;
+      // Packet n always lands at e^(-0.05 n): the rate never compounds.
+      expect(orbitDistance(controller)).toBeCloseTo(
+        start * Math.exp(-0.05 * frame),
+        8
+      );
+    }
+    spy.mockRestore();
+    controller.dispose();
+  });
+
+  it('keeps a wheel burst bounded when a pinch lands beside it', () => {
+    const clock = isolatedNotchClock();
+    const { controller, wheel } = createController(true);
+    const start = orbitDistance(controller);
+    clock.next();
+    wheel();
+    clock.next();
+    wheel();
+    // The pinch arrives last, before any frame has drawn the notches.
+    wheel({ ctrlKey: true, deltaY: -2 });
+    const frameMs = 1000 / 60;
+    const distances = drainZoom(controller, frameMs);
+    // First frame: the whole pinch, but the notches only at their own
+    // reduced-motion ramp, never the pinch's.
+    expect(Math.log(start / distances[0]!)).toBeCloseTo(
+      0.02 + 6 * (frameMs / 1000),
+      9
+    );
+    expect(distances.length).toBeGreaterThan(1);
+    expect(distances.at(-1)).toBeCloseTo(
+      start * Math.exp(-2 * NOTCH_LOG_SCALE - 0.02),
+      8
+    );
+    clock.restore();
+    controller.dispose();
+  });
+
+  it.each([
+    [120, -15, 2, true],
+    [120, -15, 2, false],
+    // Below 60 Hz a packet after a settled or empty frame takes at most a
+    // nominal frame (0.2), spilling one frame; it never exceeds the bound.
+    [20, -25, 2, true],
+    [20, -25, 2, false]
+  ])(
+    'bounds a pinch by the measured %d Hz frame (delta %d, %d frames, settled first: %s)',
+    (hz, deltaY, frames, settledFirst) => {
+      const { controller, wheel } = createController(false);
+      const frameMs = 1000 / hz;
+      // A steady loop at this rate; the last frame either settles a pinch
+      // packet or draws nothing.
+      let now = 1_000;
+      expect(controller.stepZoom(now)).toBe(false);
+      now += frameMs;
+      if (settledFirst) wheel({ ctrlKey: true, deltaY: -5 });
+      expect(controller.stepZoom(now)).toBe(false);
+      // The next packet arrives before the following frame.
+      const before = orbitDistance(controller);
+      wheel({ ctrlKey: true, deltaY });
+      const steps: number[] = [];
+      let previous = before;
+      for (let frame = 0; frame < 10; frame += 1) {
+        now += frameMs;
+        const zooming = controller.stepZoom(now);
+        const distance = orbitDistance(controller);
+        steps.push(Math.log(previous / distance));
+        previous = distance;
+        if (!zooming) break;
+      }
+      expect(steps).toHaveLength(frames);
+      for (const step of steps) {
+        expect(step).toBeLessThanOrEqual(12 * (frameMs / 1000) + 1e-9);
+      }
+      expect(Math.log(before / previous)).toBeCloseTo(-deltaY / 100, 9);
+      controller.dispose();
+    }
+  );
+
+  it('gives a wheel burst after any idle frames a nominal first step', () => {
+    const clock = isolatedNotchClock();
+    const { controller, wheel } = createController(true);
+    const start = orbitDistance(controller);
+    // Empty frames 80 ms apart look like a 12.5 Hz display, but they are not
+    // presenting zoom, so the burst after them cannot spend that interval.
+    expect(controller.stepZoom(1_000)).toBe(false);
+    expect(controller.stepZoom(1_080)).toBe(false);
+    clock.next();
+    wheel();
+    clock.next();
+    wheel();
+    expect(controller.stepZoom(1_160)).toBe(true);
+    expect(Math.log(start / orbitDistance(controller))).toBeCloseTo(0.1, 9);
+    clock.restore();
+    controller.dispose();
+  });
+
+  it('gives input after a cancelled zoom a nominal first step', () => {
+    const clock = isolatedNotchClock();
+    const { controller, wheel } = createController(true);
+    for (let notch = 0; notch < 3; notch += 1) {
+      clock.next();
+      wheel();
+    }
+    expect(controller.stepZoom(1_000)).toBe(true);
+    // The projection switch drops the rest; no frame draws for 80 ms.
+    controller.applyProjection('orthographic');
+    const zoom = controller.orthographic.zoom;
+    clock.next();
+    wheel();
+    clock.next();
+    wheel();
+    expect(controller.stepZoom(1_080)).toBe(true);
+    expect(Math.log(controller.orthographic.zoom / zoom)).toBeCloseTo(0.1, 9);
+    clock.restore();
+    controller.dispose();
+  });
+
+  it('measures a slow loop while it presents a wheel burst', () => {
+    const clock = isolatedNotchClock();
+    const { controller, wheel } = createController(true);
+    const start = orbitDistance(controller);
+    for (let notch = 0; notch < 4; notch += 1) {
+      clock.next();
+      wheel();
+    }
+    // At 20 Hz: a nominal first frame, then the measured 50 ms per frame.
+    expect(controller.stepZoom(1_000)).toBe(true);
+    expect(Math.log(start / orbitDistance(controller))).toBeCloseTo(0.1, 9);
+    expect(controller.stepZoom(1_050)).toBe(false);
+    expect(orbitDistance(controller)).toBeCloseTo(
+      start * Math.exp(-4 * NOTCH_LOG_SCALE),
+      8
+    );
+    clock.restore();
+    controller.dispose();
+  });
+
+  it('gives a wheel burst after zoom settled and idled a nominal first step', () => {
+    const clock = isolatedNotchClock();
+    const { controller, wheel } = createController(true);
+    // A notch lands at 60 Hz, then the loop idles 80 ms.
+    expect(controller.stepZoom(1_000 - 1000 / 60)).toBe(false);
+    clock.next();
+    wheel();
+    expect(controller.stepZoom(1_000)).toBe(false);
+    const start = orbitDistance(controller);
+    clock.next();
+    wheel();
+    clock.next();
+    wheel();
+    expect(controller.stepZoom(1_080)).toBe(true);
+    // One 60 Hz frame of reduced motion's ramp, not the idle stretch.
+    expect(Math.log(start / orbitDistance(controller))).toBeCloseTo(0.1, 9);
+    clock.restore();
+    controller.dispose();
+  });
+
+  it('gives a wheel burst after an idle frame a nominal first step', () => {
+    const clock = isolatedNotchClock();
+    const { controller, wheel } = createController(true);
+    const start = orbitDistance(controller);
+    // An idle frame, then two notches just before a frame 80 ms later.
+    expect(controller.stepZoom(1_000)).toBe(false);
+    clock.next();
+    wheel();
+    clock.next();
+    wheel();
+    expect(controller.stepZoom(1_080)).toBe(true);
+    // Reduced motion's ramp over one nominal frame, not the idle gap.
+    expect(Math.log(start / orbitDistance(controller))).toBeCloseTo(0.1, 9);
+    // The rest follows on the next frame.
+    expect(controller.stepZoom(1_096)).toBe(false);
+    expect(orbitDistance(controller)).toBeCloseTo(
+      start * Math.exp(-2 * NOTCH_LOG_SCALE),
       8
     );
     clock.restore();
@@ -1565,6 +1760,39 @@ describe('CameraController field of view', () => {
       controller.dispose();
     }
   );
+});
+
+describe('CameraController span-encoded pinch', () => {
+  it('ends a Gecko pinch gesture at a trackpad pan', () => {
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:150.0) Gecko/20100101 Firefox/150.0'
+    });
+    let at = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => at);
+    const { controller, wheel } = createController(false);
+    let now = 1_000;
+    // Gecko: deltaY = 100 x (previous - current) absolute scale, 1 to 2.
+    const pinchToDouble = () => {
+      const before = orbitDistance(controller);
+      for (let packet = 0; packet < 10; packet += 1) {
+        at += 16;
+        wheel({ ctrlKey: true, deltaY: -10 });
+        now += 16;
+        controller.stepZoom(now);
+      }
+      for (let frame = 0; frame < 10 && controller.stepZoom(now); frame += 1) {
+        now += 16;
+      }
+      return before / orbitDistance(controller);
+    };
+    expect(pinchToDouble()).toBeCloseTo(2, 8);
+    // A pan inside the gesture gap, then the fingers pinch again.
+    at += 16;
+    wheel({ deltaX: 4, deltaY: 10 });
+    expect(pinchToDouble()).toBeCloseTo(2, 8);
+    controller.dispose();
+  });
 });
 
 describe('CameraController touch pinch', () => {
