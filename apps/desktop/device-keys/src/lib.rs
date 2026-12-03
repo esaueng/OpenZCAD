@@ -370,18 +370,23 @@ pub fn create_pq(
 ) -> Result<DevicePqPublics, String> {
     let key_id = checked_key_id(key_id)?;
     load_secret(store, &signing_account(key_id))?;
-    let ml_kem_seed = existing_or_new_seed(
+    let seeds = existing_or_new_seed(
         store,
         &ml_kem_account(key_id),
         ML_KEM_SEED_BYTES,
-        fill_random,
-    )?;
-    let ml_dsa_seed = existing_or_new_seed(
-        store,
-        &ml_dsa_account(key_id),
-        ML_DSA_SEED_BYTES,
-        fill_random,
-    )?;
+        &mut *fill_random,
+    )
+    .and_then(|ml_kem_seed| {
+        existing_or_new_seed(
+            store,
+            &ml_dsa_account(key_id),
+            ML_DSA_SEED_BYTES,
+            &mut *fill_random,
+        )
+        .map(|ml_dsa_seed| (ml_kem_seed, ml_dsa_seed))
+    });
+    // Read again even when a write failed: a delete that ran past the check
+    // above must not be left with the seed this call added before failing.
     if store
         .get(&signing_account(key_id))?
         .map(Zeroizing::new)
@@ -392,6 +397,7 @@ pub fn create_pq(
         ml_kem.and(ml_dsa)?;
         return Err("This device's key is not in the Keychain.".to_string());
     }
+    let (ml_kem_seed, ml_dsa_seed) = seeds?;
     pq_publics_from(&ml_kem_seed, &ml_dsa_seed)
 }
 
@@ -1162,6 +1168,25 @@ mod tests {
                 store.secrets.borrow().keys()
             );
         }
+        // A delete before the ML-KEM add, then a failing ML-DSA add: the
+        // ML-KEM seed this call added is still removed.
+        let mut store = MemoryStore::default();
+        let keys = created(&store);
+        store.fail_account = Some(ml_dsa_account(&keys.key_id));
+        let key_id = keys.key_id.clone();
+        *store.before_add.borrow_mut() = Some((
+            ml_kem_account(&keys.key_id),
+            Box::new(move |store: &MemoryStore| delete(store, &key_id).unwrap()),
+        ));
+        assert_eq!(
+            create_pq(&store, &keys.key_id, &mut counter_random()),
+            Err("This device's key is not in the Keychain.".to_string())
+        );
+        assert!(
+            store.secrets.borrow().is_empty(),
+            "{:?}",
+            store.secrets.borrow().keys()
+        );
         // A delete after the creation finished removes the seeds itself.
         let store = MemoryStore::default();
         let (keys, _) = with_pq(&store);
