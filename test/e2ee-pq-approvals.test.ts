@@ -76,6 +76,8 @@ import {
 } from './support/e2ee-pq';
 
 const USER = 'user_pq';
+/** The rollout flag (`requirePqSwitchOpen`), open unless a test closes it. */
+const PQ_SWITCH_OPEN = { E2EE_PQ_SWITCH_ENABLED: 'true' };
 const ISSUED = 1_760_000_500_000;
 
 async function expectRefused(
@@ -114,7 +116,7 @@ async function switched(
     srv?: Server;
   } = {}
 ) {
-  const srv = options.srv ?? newServer([], options.db);
+  const srv = options.srv ?? newServer([], options.db, PQ_SWITCH_OPEN);
   const pq = await seedClassicalAccount(srv.db, USER, deviceIds);
   await announceAll(srv, pq);
   await expectOk(
@@ -518,7 +520,7 @@ describe('device approval after the floor (version 3)', () => {
         )
       };
     };
-    const before = newServer([]);
+    const before = newServer([], undefined, PQ_SWITCH_OPEN);
     await seedClassicalAccount(before.db, USER);
     const record = (await expectOk(
       await createApproval(before, await classicalBody()),
@@ -690,7 +692,7 @@ const genesisBody = (
 
 describe('a version 4 genesis at setup', () => {
   async function fresh(db?: ReturnType<typeof databaseBefore>) {
-    const srv = newServer([], db);
+    const srv = newServer([], db, PQ_SWITCH_OPEN);
     srv.db
       .prepare('INSERT INTO users (id, email, created_at) VALUES (?, NULL, ?)')
       .run('user_fresh', '2026-12-01T00:00:00.000Z');
@@ -1010,7 +1012,7 @@ describe('replacing a switched identity', () => {
   });
 
   it('replaces an identity that has not switched classically only', async () => {
-    const srv = newServer([]);
+    const srv = newServer([], undefined, PQ_SWITCH_OPEN);
     const pq = await seedClassicalAccount(srv.db, USER);
     const genesis = await pqGenesis(USER, {
       replaces: pq.identityRaw,
@@ -1036,7 +1038,7 @@ describe('replacing a switched identity', () => {
 
 describe('the identity’s ML-DSA seed in device-list appends', () => {
   it('is required for every target the floor migrates, and refused anywhere else', async () => {
-    const srv = newServer([]);
+    const srv = newServer([], undefined, PQ_SWITCH_OPEN);
     const pq = await seedClassicalAccount(srv.db, USER);
     await announceAll(srv, pq);
     const floor = await nextPqEntry(pq, {
@@ -1101,7 +1103,7 @@ describe('the identity’s ML-DSA seed in device-list appends', () => {
   });
 
   it('is refused in a classical append', async () => {
-    const srv = newServer([]);
+    const srv = newServer([], undefined, PQ_SWITCH_OPEN);
     const pq = await seedClassicalAccount(srv.db, USER, ['dev_a', 'dev_b']);
     const signed = await signDeviceListEntry(
       pq.identity.privateKey,
@@ -1124,8 +1126,117 @@ describe('the identity’s ML-DSA seed in device-list appends', () => {
         }
       }),
       400,
+      // Any Seal 2 record before the floor is refused first.
+      'E2EE_PQ_SEAL_BEFORE_FLOOR'
+    );
+    // Neither is the purpose taken under any other record.
+    await expectRefused(
+      await srv.call('POST', '/api/e2ee/device-list', {
+        user: USER,
+        body: {
+          generation: 1,
+          entry: toBase64Url(signed.entry),
+          signature: toBase64Url(signed.signature),
+          wraps: [
+            {
+              purpose: 'identity-pq-key',
+              targetId: 'rk_1',
+              wrapped: seal1Placeholder()
+            }
+          ]
+        }
+      }),
+      400,
       'E2EE_REQUEST_INVALID'
     );
+  });
+});
+
+// --- The switch rollout flag ---------------------------------------------------
+
+describe('the switch rollout flag (E2EE_PQ_SWITCH_ENABLED)', () => {
+  const stored = (srv: Server, userId: string) => ({
+    identities: srv.db
+      .prepare('SELECT COUNT(*) AS n FROM e2ee_identities WHERE user_id = ?')
+      .get(userId),
+    entries: srv.db
+      .prepare(
+        'SELECT COUNT(*) AS n FROM e2ee_device_list_entries WHERE user_id = ?'
+      )
+      .get(userId),
+    wraps: srv.db
+      .prepare('SELECT COUNT(*) AS n FROM e2ee_key_wraps WHERE user_id = ?')
+      .get(userId),
+    pqKeys: srv.db
+      .prepare(
+        'SELECT COUNT(*) AS n FROM e2ee_pq_public_keys WHERE user_id = ?'
+      )
+      .get(userId)
+  });
+
+  it('refuses a version 4 genesis at setup while closed, storing nothing', async () => {
+    const srv = newServer([], undefined, { E2EE_PQ_SWITCH_ENABLED: 'false' });
+    srv.db
+      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, NULL, ?)')
+      .run('user_fresh', '2026-12-01T00:00:00.000Z');
+    const genesis = await pqGenesis('user_fresh');
+    await expectRefused(
+      await srv.call('POST', '/api/e2ee/setup', {
+        user: 'user_fresh',
+        body: genesisBody(genesis)
+      }),
+      403,
+      'E2EE_PQ_SWITCH_CLOSED'
+    );
+    expect(stored(srv, 'user_fresh')).toEqual({
+      identities: { n: 0 },
+      entries: { n: 0 },
+      wraps: { n: 0 },
+      pqKeys: { n: 0 }
+    });
+  });
+
+  it('refuses a classical account’s version 4 replacement while closed, storing nothing', async () => {
+    const srv = newServer([], undefined, { E2EE_PQ_SWITCH_ENABLED: 'false' });
+    const pq = await seedClassicalAccount(srv.db, USER);
+    const before = stored(srv, USER);
+    const genesis = await pqGenesis(USER, {
+      replaces: pq.identityRaw,
+      device: pq.devices.get('dev_a')
+    });
+    await expectRefused(
+      await srv.call('POST', '/api/e2ee/identity', {
+        user: USER,
+        body: await replacementBody(
+          pq,
+          genesis,
+          await hybridTransition(pq, genesis, 'identity')
+        )
+      }),
+      403,
+      'E2EE_PQ_SWITCH_CLOSED'
+    );
+    expect(stored(srv, USER)).toEqual(before);
+  });
+
+  it('keeps a switched account’s replacement working once closed', async () => {
+    const { srv, pq } = await switched();
+    srv.env.E2EE_PQ_SWITCH_ENABLED = 'false';
+    const genesis = await pqGenesis(USER, {
+      replaces: pq.identityRaw,
+      device: pq.devices.get('dev_a')
+    });
+    const served = (await expectOk(
+      await srv.call('POST', '/api/e2ee/identity', {
+        user: USER,
+        body: await replacementBody(
+          pq,
+          genesis,
+          await hybridTransition(pq, genesis, 'identity')
+        )
+      })
+    )) as E2eeAccountResponse;
+    expect(served.current?.generation).toBe(2);
   });
 });
 
@@ -1133,7 +1244,7 @@ describe('the identity’s ML-DSA seed in device-list appends', () => {
 
 describe('before migration 0075', () => {
   it('answers 503 on every new path and keeps the classical ones working', async () => {
-    const srv = newServer([], databaseBefore(75));
+    const srv = newServer([], databaseBefore(75), PQ_SWITCH_OPEN);
     const pq = await seedClassicalAccount(srv.db, USER);
     await announceAll(srv, pq);
     // The floor seals the ML-DSA seed, which has no column yet.
@@ -1197,6 +1308,7 @@ function bindRecordingServer() {
   const db = migratedDatabase();
   let widest = { binds: 0, sql: '' };
   const srv = newServer([], db, {
+    ...PQ_SWITCH_OPEN,
     DB: sqliteD1(db, {
       onStatement: (sql, bindings) => {
         if (bindings.length > widest.binds) {
