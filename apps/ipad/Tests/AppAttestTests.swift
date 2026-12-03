@@ -282,6 +282,39 @@ final class AppAttestTests: XCTestCase {
         XCTAssertEqual(count(Self.startPath), 0)
     }
 
+    /// Review finding: a challenge that expires while Apple attests the key
+    /// gets one fresh challenge at registration too, never more.
+    @MainActor
+    func testASpentRegistrationChallengeIsReplacedExactlyOnce() async throws {
+        Self.scriptChallenges(["k", "l", "s"])
+        StubCloud.respond(AppAttestProtocol.attestPath, 400, Self.refusal(AppAttestCode.challengeInvalid))
+        StubCloud.respond(AppAttestProtocol.attestPath, 201, #"{"ok":true}"#)
+        Self.scriptStarted()
+        let device = StubAppAttestDevice()
+        let keys = MemoryAppAttestKeyStore()
+        let session = session(device: device, keys: keys)
+        _ = try await session.start()
+        XCTAssertEqual(count(AppAttestProtocol.attestPath), 2)
+        XCTAssertEqual(device.generatedKeys.count, 2)
+        XCTAssertEqual(device.attestHashes, [Character("k"), "l"].map {
+            AppAttestProtocol.clientDataHash(AppAttestProtocol.attestClientData(challenge: Self.challenge($0)))
+        })
+        let registrations = StubCloud.objects.enumerated().filter { StubCloud.requests[$0.offset] == AppAttestProtocol.attestPath }
+        XCTAssertEqual(registrations.map { $0.element["challenge"] as? String }, [Self.challenge("k"), Self.challenge("l")])
+        XCTAssertEqual(try keys.load(), device.generatedKeys[1])
+        XCTAssertEqual(device.assertions.map(\.keyId), [device.generatedKeys[1]])
+
+        StubCloud.reset()
+        Self.scriptChallenges(["k"])
+        StubCloud.respond(AppAttestProtocol.attestPath, 400, Self.refusal(AppAttestCode.challengeInvalid))
+        let fresh = MemoryAppAttestKeyStore()
+        let again = self.session(device: StubAppAttestDevice(), keys: fresh)
+        await assertThrows(NativeSessionError.appAttestRetryFailed) { _ = try await again.start() }
+        XCTAssertEqual(count(AppAttestProtocol.attestPath), 2)
+        XCTAssertEqual(count(Self.startPath), 0)
+        XCTAssertNil(try fresh.load())
+    }
+
     @MainActor
     func testAKeyTheDeviceLostIsReplacedOnce() async throws {
         Self.scriptChallenges(["k"])

@@ -217,28 +217,39 @@ final class NativeAppAttest {
         do { return try keys.load() } catch { throw NativeSessionError.keychain }
     }
 
+    /// Generates, attests and registers a new key. A challenge that expired
+    /// while Apple attested (`IOS_APP_ATTEST_CHALLENGE_INVALID`) is replaced
+    /// once, with a new key: nothing was registered for the first.
     private func provisionKey() async throws -> String {
-        let keyId: String
-        let attestation: Data
-        let challenge = try await fetchChallenge()
-        do {
-            keyId = try await device.generateKey()
-            attestation = try await device.attestKey(
-                keyId, clientDataHash: AppAttestProtocol.clientDataHash(
-                    AppAttestProtocol.attestClientData(challenge: challenge)))
-        } catch {
-            throw Self.deviceError(error)
-        }
-        let (data, response) = try await http.postJSON(AppAttestProtocol.attestPath, [
-            "clientId": NativeAPI.clientId, "keyId": keyId, "challenge": challenge,
-            "attestation": attestation.base64EncodedString()
-        ])
-        guard response.statusCode == 201 else {
-            throw AppAttestCode.error(for: NativeHTTP.errorCode(data))
+        var retried = false
+        while true {
+            let challenge = try await fetchChallenge()
+            let keyId: String
+            let attestation: Data
+            do {
+                keyId = try await device.generateKey()
+                attestation = try await device.attestKey(
+                    keyId, clientDataHash: AppAttestProtocol.clientDataHash(
+                        AppAttestProtocol.attestClientData(challenge: challenge)))
+            } catch {
+                throw Self.deviceError(error)
+            }
+            let (data, response) = try await http.postJSON(AppAttestProtocol.attestPath, [
+                "clientId": NativeAPI.clientId, "keyId": keyId, "challenge": challenge,
+                "attestation": attestation.base64EncodedString()
+            ])
+            if response.statusCode == 201 {
+                do { try keys.save(keyId) } catch { throw NativeSessionError.keychain }
+                return keyId
+            }
+            let code = NativeHTTP.errorCode(data)
+            if !retried, code == AppAttestCode.challengeInvalid {
+                retried = true
+                continue
+            }
+            throw AppAttestCode.error(for: code)
                 ?? NativeHTTP.serverError(data, fallback: "OpenZCAD could not verify this app.")
         }
-        do { try keys.save(keyId) } catch { throw NativeSessionError.keychain }
-        return keyId
     }
 
     private func fetchChallenge() async throws -> String {
