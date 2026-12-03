@@ -136,6 +136,11 @@ function stubScene() {
     readRenderTargetPixels: vi.fn()
   };
   const refreshShadowMap = vi.fn();
+  // Records which bodies were shown when the shadow rig was fitted.
+  const fitted: Array<{ bodyA: boolean; bodyB: boolean }> = [];
+  const fitShadows = vi.fn(() => {
+    fitted.push({ bodyA: bodyA.visible, bodyB: bodyB.visible });
+  });
   // Stands in for the viewer's undo of the selection's context dimming.
   let emphasized = false;
   const emphasizeBodyColors = vi.fn(() => {
@@ -158,6 +163,7 @@ function stubScene() {
       ['b', bodyB]
     ]),
     refreshShadowMap,
+    fitShadows,
     emphasizeBodyColors
   };
   return {
@@ -173,6 +179,8 @@ function stubScene() {
     edgeBatch,
     grid,
     refreshShadowMap,
+    fitShadows,
+    fitted,
     emphasizeBodyColors,
     isEmphasized: () => emphasized
   };
@@ -216,6 +224,8 @@ describe('renderViewportImage', () => {
     expect(stub.gizmo.visible).toBe(true);
     expect(stub.bodyA.material.emissive.getHex()).toBe(0x112233);
     expect(stub.refreshShadowMap).not.toHaveBeenCalled();
+    // The live fit already covers the view as shown.
+    expect(stub.fitShadows).not.toHaveBeenCalled();
   });
 
   it('draws a selected body alone, even one the view hides, with its own shadow', () => {
@@ -240,6 +250,10 @@ describe('renderViewportImage', () => {
     expect(stub.bodyA.visible).toBe(true);
     expect(stub.bodyB.visible).toBe(false);
     expect(stub.sketches.visible).toBe(true);
+    // The shadow rig is fitted to the picture's own bodies, the hidden one
+    // drawn for it included (review of #2600: fitted to the live view, its
+    // shadow could fall outside the frustum)...
+    expect(stub.fitted).toEqual([{ bodyA: false, bodyB: true }]);
     // ...and the live view rebuilds its map with every body afterwards.
     expect(stub.refreshShadowMap).toHaveBeenCalledTimes(1);
   });
